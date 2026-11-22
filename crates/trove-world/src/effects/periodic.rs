@@ -34,7 +34,8 @@
 //!
 //! A block converter (0x1F4 as `TransformerPrefab`) acts at its add and each action f2 after,
 //! where its holder stands and as it faces, for the instance to put its cells
-//! ([`crate::converters`]; FACT `FUN_140623930`, `FUN_1406237b0`).
+//! ([`crate::converters`]; FACT `FUN_140623930`, `FUN_1406237b0`), but none of a summon's
+//! ([`crate::entities::Entities::summons`]).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -190,8 +191,10 @@ impl Sim {
         };
         let step = period(f64::from(transformer.period));
         effect.state.next_fire = step.and_then(|step| now.checked_add(step));
-        let holder = effect.holder;
-        if let Some(at) = self.at(holder, now) {
+        let (holder, caster) = (effect.holder, effect.caster);
+        // A summon's converts nothing (`Sim::wear_from`).
+        let summon = self.ents.summons(caster, holder);
+        if let Some(at) = self.at(holder, now).filter(|_| !summon) {
             let (transformer, yaw) = (transformer.clone(), self.yaw(holder).unwrap_or(0.0));
             self.converting.push(Conversion {
                 transformer,

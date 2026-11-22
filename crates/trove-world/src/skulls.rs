@@ -492,7 +492,8 @@ impl Instance {
             if *fights {
                 // Born fighting, it takes its target in its birth's frame, and its activation
                 // comes at the next tick, before its first think (crate::mobs).
-                let target = self.sim.wake_fighting(mob, now);
+                let (sim, blocks) = self.sim_and_blocks();
+                let target = sim.wake_fighting(&blocks, mob, now);
                 told.extend(self.to_all(&WorldEvent::MobAwoke {
                     mob,
                     search,

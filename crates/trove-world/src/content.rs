@@ -453,12 +453,15 @@ impl WorldContent {
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
-        // And the mobs their chains bear, which swing and play by their brains (PG3, PG4), and
-        // the players' turrets that throw their own (piratelord step PC3).
+        // And the mobs their chains bear, which swing and play by their brains (PG3, PG4), the
+        // players' turrets that throw their own (piratelord step PC3), and the roster's mobs,
+        // which swing by their files (the glitches step ML1).
         let borne = prefabs.reach_mob(titans.iter().copied()).borne.into_iter();
         let turrets = (prefabs.iter()).filter(|p| prefabs.turret_throw(p).is_some());
+        let roster = data.roster().map(|(_, mob)| mob.prefab.as_str());
         let swung: Vec<&str> = (titans.iter().copied())
             .chain(borne.chain(turrets).map(|creature| creature.path.as_str()))
+            .chain(roster)
             .collect();
         let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
         let channels = ClassChannels::load(install, &abilities, &prefabs)?;
@@ -466,6 +469,14 @@ impl WorldContent {
         let shots = CreatureShots::load(install, &prefabs);
         let mob_kinds =
             crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);
+        laid_clear_of_spawn(&data, &mob_kinds)?;
+        for (&id, _) in mob_kinds.iter().filter(|(_, kind)| kind.falls_back()) {
+            let mob = data.mob(id).name.as_str();
+            tracing::warn!(
+                mob,
+                "a roster mob's move the engine does not run swings as today's"
+            );
+        }
         let throw_points = ThrowPoints::load(install)?;
         let recipes = RecipeBook::load(install)?;
         let tables = install.entries("prefabs/collections/collection_*.binfab")?;
@@ -654,6 +665,24 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
 }
 
 /// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
+/// That no mob of `kinds` the spawner lays takes a player at the world's spawn: none of a biome's
+/// `open_ground` holds a 0x56 f6 of [`crate::spawner::SPAWN_CLEAR`] or more.
+fn laid_clear_of_spawn(
+    data: &crate::data::Data,
+    kinds: &BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
+) -> Result<(), WorldError> {
+    let clear = crate::spawner::SPAWN_CLEAR;
+    let biomes = crate::worlds::Biome::ALL.into_iter();
+    let mut laid = biomes.flat_map(|biome| data.biome(biome).open_ground.iter());
+    let near = |id: &&_| (kinds.get(*id)).is_some_and(|k| k.prefab.search >= Some(clear));
+    if let Some(&id) = laid.find(near) {
+        let mob = &data.mob(id).prefab;
+        let what = format!("{mob}'s 0x56 f6 is not below SPAWN_CLEAR ({clear})");
+        return Err(WorldError::InvalidContent(what));
+    }
+    Ok(())
+}
+
 /// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
 /// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), and the
 /// effects a jump and a placed block put on a player.
@@ -683,4 +712,42 @@ fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String>
         .chain(data.player_jump_effects().iter().cloned())
         .chain(data.player_place_effects().iter().cloned())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Data;
+    use crate::mobs::{MOB_BOUNDS, MOB_GRAVITY, MobAttack, MobKind};
+
+    #[test]
+    fn content_refuses_a_spawner_mob_that_would_take_a_player_at_the_spawn() {
+        let data = Data::builtin();
+        let kinds = |search| -> BTreeMap<_, _> {
+            let prefab = tables::Prefab {
+                search: Some(search),
+                ..tables::Prefab::default()
+            };
+            let kind = MobKind {
+                attack: MobAttack::Melee,
+                bounds: MOB_BOUNDS,
+                gravity: MOB_GRAVITY,
+                reach: 2.0,
+                moves: Vec::new(),
+                plan: None,
+                zone_plan: None,
+                prefab: Arc::new(prefab),
+                body: None,
+                hit: None,
+                walks: true,
+            };
+            (data.roster().map(|(id, _)| (id, kind.clone()))).collect()
+        };
+        assert!(laid_clear_of_spawn(data, &kinds(14.0)).is_ok());
+        let refused = laid_clear_of_spawn(data, &kinds(20.0));
+        assert!(
+            matches!(refused, Err(WorldError::InvalidContent(_))),
+            "{refused:?}"
+        );
+    }
 }

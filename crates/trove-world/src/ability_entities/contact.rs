@@ -14,8 +14,8 @@
 //! it holds the tag `pierce` (`FUN_1407843d0`), asked before the hit lands as the walk's listener
 //! asks it (`FUN_140783fb0`; the handler's second ask after the hit is taken as the same, ours),
 //! up to [`MAX_PIERCED`] (past it the stop is ours: the exe walks on, the projectile marked
-//! stopped); else the projectile stops, its impact at the body with 0xAE f16, else at the
-//! contact with f27, else none. Each body is hit once a projectile (its hit set): one hit
+//! stopped); else the projectile stops, its impact at the body with 0xAE f16, else where it
+//! rests with f27, else none. Each body is hit once a projectile (its hit set): one hit
 //! already stops it bare when it does not pierce, and troved takes it away at the next tick (ours).
 //!
 //! A 0x22A's body (the same handler, its tests `FUN_1406318b0`, `FUN_140631920`, `FUN_140631850`):
@@ -29,9 +29,10 @@
 //!
 //! A block (`FUN_140785650`): skipped when pierced already; worn when the hit's f31 is above 0,
 //! by the block tool's gates and its tally ([`crate::wear`]) with the hitter's stat 14
-//! (`FUN_140765c00`); pierced when f7 holds bit 0 (the world flag `FUN_14092d550` taken as clear,
-//! ours) or its hardness is a plant's (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else a 0x22A with
-//! bit 0 in its f11 turns (`FUN_1407844d0`), else the projectile stops, its impact at the contact.
+//! (`FUN_140765c00`), never by a summon's (`Sim::wear_from`); pierced when f7 holds bit 0 (the
+//! world flag `FUN_14092d550` taken as clear, ours) or its hardness is a plant's
+//! (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else a 0x22A with bit 0 in its f11 turns
+//! (`FUN_1407844d0`), else the projectile stops, its impact where it rests (FACT `FUN_140784670`).
 //!
 //! A friend (`FUN_140784200`), met only by a projectile whose f17 heals: healed once, its f17's
 //! effects first, its caster the healer (`FUN_140784a00`), and the projectile flies on.
@@ -53,6 +54,7 @@ use trove_content::tables::{
 
 use crate::block_kinds::PLANT_HARDNESS;
 use crate::effects::Via;
+use crate::entities::Spawned;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Sim;
@@ -352,18 +354,10 @@ impl Sim {
         if flight.touched.blocks.contains(&cell) {
             return (Vec::new(), None);
         }
-        let root = root_of(&self.ents, walk.caster);
         let attack = in_force(walk.projectile, flight).hit.block_attack();
-        // What a mob's chain cast wears as the mob's use does, by its f31 alone (`uses`).
-        let mob = self.ents.spawned.get(&walk.id).is_some_and(|s| s.mob)
-            && self.ents.brain.contains_key(&root);
         let (blocks, now) = (walk.blocks, walk.now);
         let events = attack.map_or_else(Vec::new, |attack| {
-            if mob {
-                self.wear_by(blocks, (root, None), cell, (attack, attack.damage), now)
-            } else {
-                self.wear_cell(blocks, root, cell, attack, now)
-            }
+            self.wear_from(blocks, walk.id, cell, attack, now)
         });
         let pierces = flight.pierce & TERRAIN_MASK != 0 || hardness == PLANT_HARDNESS;
         if pierces && flight.touched.blocks.len() <= MAX_PIERCED {
@@ -374,7 +368,35 @@ impl Sim {
             turn(walk, flight, contact.point, contact.normal);
             return (events, None);
         }
-        (events, Some(stop_at(contact, Some(contact.point), true)))
+        (events, Some(stop_at(contact, Some(rest_at(contact)), true)))
+    }
+
+    /// One hit of `attack` at `now` on the block at `pos` by `entity`, a bullet, a blast, a beam,
+    /// a swinger or a shaped hit's caster (module docs): none by a summon
+    /// ([`crate::entities::Chain::Summon`]); by its f31 alone, as its mob's, by a mob, a mob's
+    /// minion or what a mob's chain casts but its bullets, while that mob is in the world; else as
+    /// [`Sim::wear_cell`] by its root.
+    pub(super) fn wear_from(
+        &mut self,
+        blocks: &Blocks<'_>,
+        entity: EntityId,
+        pos: BlockPos,
+        attack: BlockAttack,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let ents = &self.ents;
+        if ents.is_summon(entity) {
+            return Vec::new();
+        }
+        let root = root_of(ents, entity);
+        let mob = ents.brain.contains_key(&entity)
+            || ents.minion.contains_key(&entity)
+            || ents.spawned.get(&entity).is_some_and(Spawned::mob);
+        if mob && ents.brain.contains_key(&root) {
+            self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
+        } else {
+            self.wear_cell(blocks, root, pos, attack, now)
+        }
     }
 
     /// One hit of `attack` at `now` on the block at `pos` by the chain `root` roots, a bullet's
@@ -521,17 +543,22 @@ fn body_stop(walk: &Walk<'_>, contact: &Contact, target: &Target) -> Stop {
     let impact_at = if projectile.impact_at_target {
         Some(target.feet)
     } else {
-        projectile.impact_at_contact.then_some(contact.point)
+        projectile.impact_at_contact.then(|| rest_at(contact))
     };
     stop_at(contact, impact_at, false)
 }
 
 /// A stop at `contact`, its impact at `impact_at`, on a block or a body (module docs).
 fn stop_at(contact: &Contact, impact_at: Option<[f32; 3]>, on_block: bool) -> Stop {
-    let rest = [0, 1, 2].map(|axis| contact.point[axis] + REST_OFFSET * contact.normal[axis]);
     Stop {
-        rest,
+        rest: rest_at(contact),
         impact_at,
         on_block,
     }
+}
+
+/// Where a projectile stopped at `contact` rests, and an impact there is born (FACT
+/// `FUN_1408bd970`, `FUN_140784670`).
+fn rest_at(contact: &Contact) -> [f32; 3] {
+    [0, 1, 2].map(|axis| contact.point[axis] + REST_OFFSET * contact.normal[axis])
 }

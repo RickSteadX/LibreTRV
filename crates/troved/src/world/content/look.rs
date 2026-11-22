@@ -237,6 +237,25 @@ impl GearLooks {
             .is_some_and(|entries| entries.iter().any(|entry| entry.item_type == item_type))
     }
 
+    /// The first entry of the class of wire number `class` for a weapon, the one an armed
+    /// summon copies (item types 4, 5, 6, 8, 9 and 14: the mask 0x4370 of FACT `FUN_1407ef640`,
+    /// `FUN_14079f270`).
+    #[must_use]
+    pub fn weapon_entry(&self, class: i64) -> Option<&AttachPoint> {
+        let weapons = [
+            item_type::WEAPON_PISTOL,
+            item_type::WEAPON_BOW,
+            item_type::WEAPON_STAFF,
+            item_type::WEAPON_SPEAR,
+            item_type::WEAPON_FIST,
+            item_type::WEAPON_MELEE,
+        ];
+        let entries = self.entries.get(&class)?;
+        entries
+            .iter()
+            .find(|entry| weapons.contains(&entry.item_type))
+    }
+
     /// The look of the item prefab `path`, when it has a model.
     #[must_use]
     pub fn item(&self, path: &str) -> Option<&ItemLook> {

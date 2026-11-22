@@ -306,6 +306,9 @@ pub(crate) struct Player {
     /// What it rides from its last ride heard ([`crate::abilities::AbilityInput::Rode`]): on
     /// foot at its join.
     pub(crate) ride: crate::abilities::Ride,
+    /// Its 0x5A unfires heard in the air that wait for its landing, each with when it came
+    /// (`crate::effects` trigger docs).
+    pub(crate) landing: Vec<(EntityId, Instant)>,
 }
 
 impl Player {
@@ -1258,6 +1261,7 @@ impl Instance {
             previewed: None,
             mode: 0,
             ride: crate::abilities::Ride::FOOT,
+            landing: Vec::new(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -2449,13 +2453,26 @@ impl Sim {
         (players, lured)
     }
 
-    /// The Pinnacle's Titan `mob`, born at `now`, takes its target in its birth's frame
-    /// (crate::mobs): the one it took.
-    pub(crate) fn wake_fighting(&mut self, mob: EntityId, now: Instant) -> Option<EntityId> {
+    /// The Pinnacle's Titan `mob`, born at `now`, takes its target over `blocks` in its birth's
+    /// frame, the first valid within its search (crate::mobs): the one it took.
+    pub(crate) fn wake_fighting(
+        &mut self,
+        blocks: &Blocks,
+        mob: EntityId,
+        now: Instant,
+    ) -> Option<EntityId> {
         let (players, lured) = self.quarry();
         let mind = self.ents.brain.get_mut(&mob)?;
         mind.ai.lure(&lured);
-        mind.ai.wake_fighting(now, &players)
+        let candidates = mind.ai.candidates(now, mind.ai.search(), &players);
+        // Its walks run on what is left at this tick, so none waits.
+        self.walks.birth(mob);
+        let pick = self
+            .first_valid(blocks, mob, candidates, now)
+            .unwrap_or(None);
+        let mind = self.ents.brain.get_mut(&mob)?;
+        mind.ai.offer(now, pick);
+        mind.ai.wake_fighting(now)
     }
 
     /// What every player present is told of the birth of `view`'s mob: its own effects go on
@@ -3455,6 +3472,18 @@ impl Instance {
         }
         let bonus = self.sim.class_bonus(attacker_class);
         let attacker_stats = CombatStats::of(&attacker.stats).dealing(bonus);
+        let strike = match strike {
+            Strike::Melee {
+                yaw,
+                reach,
+                ability,
+            } => Strike::Melee {
+                yaw,
+                reach: self.sim.placed(attacker_entity, reach),
+                ability,
+            },
+            other => other,
+        };
         // The live mobs and where they stand, in id order.
         let ents = &self.sim.ents;
         let mobs: Vec<(EntityId, [f32; 3])> = ents
@@ -3818,12 +3847,34 @@ impl Sim {
         blocks: &Blocks,
         now: Instant,
     ) -> (Vec<Outgoing>, Vec<(EntityId, [f32; 3])>) {
+        self.walks.tick();
+        self.taken.retain(|_, (until, _)| now < *until);
         if self.ents.brain.is_empty() {
             return (Vec::new(), Vec::new());
         }
         let mut events = self.summons_leave(now);
         events.extend(self.born_health(now));
         let (players, lured) = self.quarry();
+        // Whom each brain that looks for a target at this tick may take, the first valid
+        // (Sim::first_valid); one whose walk waits makes no offer.
+        let brains: Vec<EntityId> = self.ents.brain.keys().copied().collect();
+        for &id in &brains {
+            let Some(mind) = self.ents.brain.get_mut(&id) else {
+                continue;
+            };
+            mind.ai.lure(&lured);
+            let Some(radius) = mind.ai.picks(now) else {
+                continue;
+            };
+            let candidates = mind.ai.candidates(now, radius, &players);
+            if let Ok(pick) = self.first_valid(blocks, id, candidates, now)
+                && let Some(mind) = self.ents.brain.get_mut(&id)
+            {
+                mind.ai.offer(now, pick);
+            }
+        }
+        // Each chaser's path, where due (Sim::route).
+        self.route(blocks, &brains, now);
         let taunters = self.taunters(&players);
         let pulls = self.pulls(now);
         // Those that stand: slower than the allies' `speed_step` on the ground plane.
@@ -3865,31 +3916,49 @@ impl Sim {
             }
         }
         // Which of its sequences' conditions hold, for each mob that draws them (`Sim::meets`),
-        // with their `Shoot`, `Throw` and `finder` gates (`Sim::sights`, `Sim::throws`,
-        // `finder::finds`), and where their gates stand (`Sim::gate_anchors`).
-        let holds: Vec<(EntityId, Vec<bool>, _)> = self
+        // with their gates of no shape (`Sim::aim_gate`), where their shapes stand
+        // (`Sim::gate_anchors`) and their target; a roster birth with no target, which draws
+        // nothing, holds none.
+        let holds: Vec<(EntityId, Vec<bool>, _, _)> = self
             .ents
             .brain
             .iter()
             .filter_map(|(&id, mind)| {
-                let sequences = &mind.ai.plan()?.sequences;
+                let plan = mind.ai.plan()?;
+                if plan.roster && mind.ai.target().is_none() {
+                    return Some((id, Vec::new(), Vec::new(), None));
+                }
+                let sequences = &plan.sequences;
                 let holds = sequences.iter().map(|sequence| {
                     let condition = sequence.condition.as_ref();
+                    let first = sequence.first.as_deref();
                     condition.is_none_or(|condition| self.meets(id, condition, now))
-                        && (sequence.shot).is_none_or(|range| self.sights(blocks, id, range, now))
-                        && (sequence.throw.as_ref())
-                            .is_none_or(|throw| self.throws(blocks, id, throw, now))
-                        && (sequence.finder.as_ref()).is_none_or(|finder| {
-                            crate::ability_entities::finder::finds(self, id, finder, now)
-                        })
+                        && (first.and_then(|first| self.content.prefabs.get(first)))
+                            .is_none_or(|used| self.aim_gate(blocks, id, used, now))
                 });
-                Some((id, holds.collect(), self.gate_anchors(id, now)))
+                let foe = mind.ai.target().and_then(|foe| {
+                    let feet = self.at(foe, now)?;
+                    Some(self.target(foe, feet, id, now))
+                });
+                Some((id, holds.collect(), self.gate_anchors(id, now), foe))
             })
             .collect();
-        for (id, holds, gates) in holds {
+        for (id, holds, gates, foe) in holds {
             if let Some(mind) = self.ents.brain.get_mut(&id) {
                 mind.ai.hold(holds);
-                mind.ai.gates(gates);
+                mind.ai.gates(gates, foe);
+            }
+        }
+        // Whether the gate of each shooter's due shot finds its target (`Sim::gate`).
+        let sighted: Vec<(EntityId, bool)> = (self.ents.brain.iter())
+            .filter_map(|(&id, mind)| {
+                let ability = mind.ai.shot_due(now, self.at(mind.ai.target()?, now)?)?;
+                Some((id, self.gate(blocks, id, ability, now)))
+            })
+            .collect();
+        for (id, open) in sighted {
+            if let Some(mind) = self.ents.brain.get_mut(&id) {
+                mind.ai.sight(now, open);
             }
         }
         let mut told = Vec::new();
@@ -4132,7 +4201,7 @@ impl Sim {
     /// knocks it out); every player present is told. A player already dead takes no hit. Its
     /// shields act on it first, and a hit they took to nothing tells nobody
     /// (docs/abilities-plan.md step 5; crate::combat).
-    fn mob_hits(
+    pub(crate) fn mob_hits(
         &mut self,
         sessions: &[SessionId],
         mob: EntityId,
@@ -4373,6 +4442,13 @@ impl Instance {
         if player.death.is_some() {
             return Ok(ToolHits::default());
         }
+        let reach = match reach {
+            AttackReach::Melee { yaw, reach } => AttackReach::Melee {
+                yaw,
+                reach: self.sim.placed(player.entity, reach),
+            },
+            other => other,
+        };
         let feet = player.position;
         let open = self.is_open();
         let standing =

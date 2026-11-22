@@ -19,7 +19,6 @@ use crate::dungeon_runs::Prop;
 use crate::dungeons::{KitClass, OutOfDraw};
 use crate::gear::{STAT_NAMES, StatKind};
 use crate::mobs::sheet::MOVEMENT_SPEED;
-use crate::spawner::SPAWN_CLEAR;
 use crate::stats::STAT_COUNT;
 use crate::worlds::{Biome, ZoneLevel};
 
@@ -184,7 +183,6 @@ pub struct Ai {
     pub walk_speed: f32,
     pub walk_slow: f32,
     pub wander_tether: f32,
-    pub aggro_radius: f32,
     #[serde(rename = "give_up_ms", deserialize_with = "millis")]
     pub give_up: Duration,
     #[serde(rename = "return_held_ms", deserialize_with = "millis")]
@@ -621,6 +619,15 @@ pub struct Tuning {
     pub crafting: Crafting,
     pub cornerstones: Cornerstones,
     pub gardening: Gardening,
+    pub walks: Walks,
+}
+
+/// The walks brains ask of the terrain (tuning.yaml's `walks`, [`crate::walks`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Walks {
+    pub pops_per_tick: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -865,10 +872,10 @@ impl Data {
             let what = "tuning.yaml: ai.walk_speed is not the chase speed times ai.walk_slow";
             return Err(DataError(what.to_owned()));
         }
-        if tuning.ai.aggro_radius >= SPAWN_CLEAR {
-            let what =
-                format!("tuning.yaml: ai.aggro_radius is not below SPAWN_CLEAR ({SPAWN_CLEAR})");
-            return Err(DataError(what));
+        // A walk runs only while its query's whole limit is left (crate::walks::Budget).
+        if tuning.walks.pops_per_tick < crate::walks::Query::chase(true).limit {
+            let what = "tuning.yaml: walks.pops_per_tick is below a chase walk's limit";
+            return Err(DataError(what.to_owned()));
         }
         let chest_per_hit = f64::from(self.props.chest_per_hit);
         above_zero("biomes.yaml", "props.chest_per_hit", chest_per_hit)?;
@@ -989,6 +996,13 @@ impl Data {
     #[must_use]
     pub fn tuning(&self) -> &Tuning {
         &self.tuning
+    }
+
+    /// This data with `tuning` in place of its own, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_tuning(mut self, tuning: Tuning) -> Self {
+        self.tuning = tuning;
+        self
     }
 
     /// The row of the trap cells of `kind` (traps.yaml); `None` for a kind that is no trap.

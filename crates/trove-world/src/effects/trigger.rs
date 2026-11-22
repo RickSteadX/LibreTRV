@@ -72,7 +72,12 @@
 //! at the ride's end, at a change of kind away from s2 f1 and at its own end. A fire applies s1 to
 //! its holder through CanApply, the trigger its parent, unless the holder holds that effect under
 //! it already; an unfire ends what it applied, told (FACT `FUN_1406fa050`, `FUN_1406f9f20`,
-//! `FUN_1406f9e70`, `FUN_1406c16c0`, `FUN_1406c1650`; the Vanguardian's step CF3).
+//! `FUN_1406f9e70`, `FUN_1406c16c0`, `FUN_1406c1650`; the Vanguardian's step CF3). An unfire heard
+//! while its holder's feet read no block and a 0x310 its applies laid is held waits for the
+//! landing: it runs right after the block triggers of the first move whose feet find a block, or
+//! at once at a jump, a fire of that 0x5A, the holder's death, or [`LANDING_WAIT`] on (the client
+//! dismounts before its landing move, OBSERVED 5 of 8 landings at 0.03 to 0.46 s, while the exe's
+//! 0x310 reads the ground each tick, FACT `FUN_14062c710`; ours the wait; glitches step GL4).
 //!
 //! The block trigger (0x310) hears the block ids its player holder's last move read
 //! ([`Instance::follow_blocks`]): under the feet, the kind of the cell 0.01 below its position when
@@ -88,7 +93,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     BLOCK_TRIGGER_COMPONENT, BlockEntry, EffectDetail, JUMP_STARTED, NEAR_DEATH_REACH, NO_BLOCK,
@@ -105,6 +110,10 @@ use crate::instance::{Instance, Landed, Sim};
 
 /// How far below a player's feet the block it stands on is read (FACT `FUN_1408f7980`).
 const FEET_DROP: f32 = 0.01;
+
+/// How long a 0x5A's unfire waits for its holder's landing (ours: the longest OBSERVED fold to
+/// the ground took 0.88 s; module docs).
+pub(crate) const LANDING_WAIT: Duration = Duration::from_secs(2);
 
 /// A fire a trigger's event queued for the next tick (module docs).
 #[derive(Clone, Debug, PartialEq)]
@@ -512,6 +521,7 @@ impl Sim {
             return Landed::default();
         };
         let (was, holder) = (std::mem::replace(&mut player.ride, ride), player.entity);
+        let aloft = player.blocks[0] == NO_BLOCK;
         let content = Arc::clone(&self.content);
         let heard: Vec<(EntityId, bool)> = (self.effects.on(holder))
             .filter_map(|held| {
@@ -522,16 +532,75 @@ impl Sim {
         let mut landed = Landed::default();
         for (trigger, fires) in heard {
             if fires {
+                landed
+                    .events
+                    .extend(self.alight(session, |waiting, _| waiting == trigger));
                 landed.extend(self.fire_ride(trigger, now));
+            } else if aloft && self.lays_block_trigger(holder, trigger) {
+                let landing = self.players.get_mut(&session).map(|p| &mut p.landing);
+                if let Some(landing) = landing.filter(|l| l.iter().all(|(t, _)| *t != trigger)) {
+                    landing.push((trigger, now));
+                }
             } else {
-                let applied = (self.effects.on(holder))
-                    .filter(|effect| effect.parent == Some(trigger))
-                    .map(|effect| effect.id)
-                    .collect();
-                landed.events.extend(self.end_effects(applied, true));
+                landed.events.extend(self.unfire(holder, trigger));
             }
         }
         landed
+    }
+
+    /// The 0x5A `trigger`'s unfire on `holder`: what it applied ends, told.
+    fn unfire(&mut self, holder: EntityId, trigger: EntityId) -> Vec<Outgoing> {
+        let applied = (self.effects.on(holder))
+            .filter(|effect| effect.parent == Some(trigger))
+            .map(|effect| effect.id)
+            .collect();
+        self.end_effects(applied, true)
+    }
+
+    /// Whether `holder` holds a 0x310 that `trigger`'s applies laid, at any depth.
+    fn lays_block_trigger(&self, holder: EntityId, trigger: EntityId) -> bool {
+        let laid = |held: &super::Effect| {
+            let parents = std::iter::successors(held.parent, |&id| self.effects.get(id)?.parent);
+            parents.take(8).any(|parent| parent == trigger)
+        };
+        (self.effects.on(holder))
+            .filter(|held| held.component == BLOCK_TRIGGER_COMPONENT)
+            .any(laid)
+    }
+
+    /// Runs the unfires that `session`'s player waits to land for, those `due` picks by trigger and
+    /// by when each was heard (module docs).
+    pub(crate) fn alight(
+        &mut self,
+        session: SessionId,
+        due: impl Fn(EntityId, Instant) -> bool,
+    ) -> Vec<Outgoing> {
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        let holder = player.entity;
+        let (ran, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut player.landing)
+            .into_iter()
+            .partition(|&(trigger, at)| due(trigger, at));
+        player.landing = kept;
+        let ran = ran
+            .into_iter()
+            .flat_map(|(trigger, _)| self.unfire(holder, trigger));
+        ran.collect()
+    }
+
+    /// The waiting unfires of dead players, and those [`LANDING_WAIT`] old at `now`, run (module
+    /// docs).
+    pub(crate) fn alight_late(&mut self, now: Instant) -> Vec<Outgoing> {
+        let waiting: Vec<(SessionId, bool)> = (self.players.iter())
+            .filter(|(_, player)| !player.landing.is_empty())
+            .map(|(session, player)| (*session, player.death.is_some()))
+            .collect();
+        let late = |dead| move |_, at: Instant| dead || now >= at + LANDING_WAIT;
+        let waiting = waiting.into_iter();
+        waiting
+            .flat_map(|(session, dead)| self.alight(session, late(dead)))
+            .collect()
     }
 
     /// The 0x5A `trigger` just added at `now`: its fire when its player holder rides as its s2
@@ -730,6 +799,9 @@ impl Instance {
             let landed = self.sim.run_blocks(trigger, now);
             events.extend(landed.events);
             events.extend(self.run_spawns(landed.spawns, now));
+        }
+        if blocks[0] != NO_BLOCK {
+            events.extend(self.sim.alight(session, |_, _| true));
         }
         events
     }

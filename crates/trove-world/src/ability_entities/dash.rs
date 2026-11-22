@@ -97,6 +97,7 @@ impl Sim {
             let inherit = (!spawner.stats.is_empty()).then(|| spawner.stats.clone());
             let spawn = EntitySpawn {
                 yaw,
+                turn: spawner.turn,
                 inherit,
                 ..EntitySpawn::new(&spawner.prefab, feet, owner)
             };

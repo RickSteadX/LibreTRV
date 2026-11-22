@@ -2252,6 +2252,7 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
             entity: minion,
             prefab: "abilities/test/walker".into(),
             skeleton: None,
+            armed: false,
             position: [1.5, 33.5, 2.25],
             velocity: [1.0, 4.0, 2.0],
             yaw: Some(0.5),
@@ -2336,6 +2337,7 @@ fn a_minions_birth_its_activation_and_its_growth_go_out_in_the_official_plants_f
         entity: EntityId(900),
         prefab: "abilities/test/plant".into(),
         skeleton: None,
+        armed: false,
         position: [1.5, 32.001, 2.25],
         velocity: [0.0; 3],
         yaw: Some(0.5),
@@ -2447,6 +2449,7 @@ fn a_creatures_birth_names_its_spawner_in_0x0c_f2_and_its_team_only_off_its_pref
             entity: EntityId(900),
             prefab: prefab.into(),
             skeleton: None,
+            armed: false,
             position: [1.5, 32.001, 2.25],
             velocity: [0.0; 3],
             yaw: None,
@@ -2514,6 +2517,7 @@ fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
             entity: EntityId(900),
             prefab: "abilities/test/plant".into(),
             skeleton: Some(skeleton.to_owned()),
+            armed: false,
             position: [1.5, 32.001, 2.25],
             velocity: [0.0; 3],
             yaw: None,
@@ -2580,6 +2584,85 @@ fn a_minion_wears_the_parts_its_owners_skin_hangs_on_its_skeleton() {
     }
     // A skeleton the skin does not dress keeps its prefab's parts: nothing of them is sent.
     let bytes = run(&born("zq_bulb.skeleton.gr2"), 1);
+    let update = UpdateView::parse(&bytes).unwrap();
+    assert_eq!(update.component(0x50).unwrap().fields(0), [3]);
+    assert!(update.component(0x178).is_none());
+}
+
+#[test]
+fn an_armed_minion_carries_its_owners_shown_weapon_at_ap_weapon_in_its_rig_alone() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_entity::{Change, Patch, UpdateView, Val};
+    use trove_world::ability_entities::MinionView;
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    // Made-up values: Alice's staff 900 of a bare skeleton no skin dresses, as the Fae
+    // Trickster's (0x16E f8 set); her class's first weapon entry is its melee one at `AP_r_prop`.
+    let unarmed = MinionView {
+        entity: EntityId(900),
+        prefab: "abilities/test/staff".into(),
+        skeleton: Some("zq_staff.skeleton.gr2".into()),
+        armed: false,
+        position: [1.5, 32.001, 2.25],
+        velocity: [0.0; 3],
+        yaw: None,
+        owner: EntityId(41),
+        team: 1,
+        parent: None,
+        home: [1, 32, 2],
+        brain: "turret".into(),
+        items: Vec::new(),
+        slots: 0,
+        stats: None,
+        start: None,
+        health: None,
+        tags: Vec::new(),
+    };
+    let armed = MinionView {
+        armed: true,
+        ..unarmed.clone()
+    };
+    let run = |view: &MinionView, to| {
+        let event = WorldEvent::MinionSpawned(view.clone());
+        let frames = f
+            .host
+            .encode(&event, SessionId(to), &Default::default(), None);
+        let [(frame, _)] = &frames[..] else {
+            panic!("{frames:?}");
+        };
+        frame[0]
+            .field(1)
+            .unwrap()
+            .value
+            .as_bytes()
+            .unwrap()
+            .to_vec()
+    };
+    let weapon = Val::Obj(
+        trove_entity::Obj::new()
+            .with(
+                0,
+                Val::Str(format!("{SYNTHETIC_MARK}_adventurer_weapon.blueprint")),
+            )
+            .with(1, Val::Str("AP_weapon".into())),
+    );
+    // Its owner and the others see one part, her starter weapon's model at `AP_weapon`, in the
+    // rig alone.
+    for to in [1, 2] {
+        let bytes = run(&armed, to);
+        let update = UpdateView::parse(&bytes).unwrap();
+        let rig = update.component(0x50).unwrap();
+        let Some(Patch { count, entries, .. }) = rig.patch(0, 1) else {
+            panic!("no parts in the rig");
+        };
+        assert_eq!(count, 1);
+        assert!(matches!(&entries[..], [(0, Change::Replace(part))] if *part == weapon));
+        assert!(update.component(0x178).is_none());
+    }
+    // Unarmed, it keeps its prefab's bare rig: its scale alone.
+    let bytes = run(&unarmed, 1);
     let update = UpdateView::parse(&bytes).unwrap();
     assert_eq!(update.component(0x50).unwrap().fields(0), [3]);
     assert!(update.component(0x178).is_none());
@@ -8082,6 +8165,7 @@ fn ice_mage_fixture_with(
             range: 5.0,
             width: 0.0,
             cost: 15.0,
+            weapon: false,
             cooldown: 0.6,
             cast_modifiers: Vec::new(),
             release: 1,
@@ -9776,6 +9860,172 @@ fn a_flying_conveyances_launcher_joins_her_bar_at_take_off_and_leaves_at_landing
     assert_eq!(components[2].1, protocol::conveyance_body(0, None));
 }
 
+/// Glitches step GL4, Touchdown's landing in its client's order, through the game actions. Her
+/// bar's first item wears R, a 0x5A of the wings' 13 that holds S, a held 0x5C that lays B 2 s on
+/// and ends its children, and B, a shown 0x310, puts on T on any block. A glide from foot comes as
+/// `SetClientMounted (2, 13)`, `HideEquipmentSlot (0, 2, 1)` and `EnableWingsMovement` in one
+/// frame: the others get one kind-2 update with slot 13 and one wing event, and she rides 13 to its
+/// end. Folded at 1.7 s, before B, a glide gives no T. Folded 0.15 over the ground after B, it
+/// ends nothing until her move onto the block, which tells T, then B's end.
+#[test]
+fn a_glides_fold_before_its_landing_move_waits_for_the_ground_so_its_block_trigger_runs() {
+    use crate::world::actions::{Actions, Context, ENGINE_CLASSES, EngineAbilities, WorldClock};
+    use trove_content::tables::{AbilityUse, AbilityUses, Applies, ApplyEffects, BlockEntry};
+    use trove_content::tables::{BARE_EFFECT_COMPONENT, BLOCK_TRIGGER_COMPONENT, Effect};
+    use trove_content::tables::{EffectBase, EffectDetail, ITEM_EFFECTS_USE, ItemEffects, Prefab};
+    use trove_content::tables::{Prefabs, RIDE_TRIGGER_COMPONENT, UseKind, prefab_key};
+    let path = |name: &str| prefab_key(&format!("abilities/zq/gl4_{name}"));
+    let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|worn, content| {
+        let effect = |name: &str, components: Vec<u64>, detail| Prefab {
+            path: path(name),
+            effect: Some(Effect {
+                component: components[0],
+                base: EffectBase {
+                    world_check: true,
+                    duration: -1.0,
+                    player_factor: 1.0,
+                    unique: false,
+                    immunity: Vec::new(),
+                    removable: false,
+                    factor: 1.0,
+                },
+                detail,
+            }),
+            components,
+            ..Prefab::default()
+        };
+        let rides = EffectDetail::RideTrigger {
+            applies: Applies {
+                effect: path("s"),
+                by_holder: true,
+                ..Applies::default()
+            },
+            slot: protocol::WINGS_SLOT,
+            kind: -1,
+        };
+        let lays = EffectDetail::Apply(ApplyEffects {
+            effects: vec![path("b")],
+            held: true,
+            ends_children: true,
+            delay: 2.0,
+            ..ApplyEffects::default()
+        });
+        let feet = vec![BlockEntry {
+            effect: path("t"),
+            blocks: Vec::new(),
+            tracked: false,
+        }];
+        let lands = EffectDetail::BlockTrigger {
+            feet,
+            body: Vec::new(),
+            with_caster: true,
+        };
+        let made = [
+            effect("r", vec![RIDE_TRIGGER_COMPONENT], rides),
+            effect("s", vec![0x5C], lays),
+            effect("b", vec![BLOCK_TRIGGER_COMPONENT, 0x2C], lands),
+            effect("t", vec![BARE_EFFECT_COMPONENT, 0x2C], EffectDetail::Bare),
+        ];
+        content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(made));
+        let worn = AbilityUse {
+            path: prefab_key(worn),
+            components: vec![ITEM_EFFECTS_USE],
+            kind: UseKind::ItemEffects(ItemEffects {
+                effects: vec![path("r")],
+                casts: false,
+            }),
+            ..AbilityUse::default()
+        };
+        content.abilities = AbilityUses::from_uses([worn]).with_readiness(&content.prefabs);
+    });
+    let t0 = Instant::now();
+    let content = Arc::clone(f.host.registry.content());
+    let (abilities, prefabs, items) = (&content.abilities, &content.prefabs, &content.items);
+    let engine = EngineAbilities::of(abilities, prefabs, items, &ENGINE_CLASSES);
+    let (clock, objects) = (WorldClock::new(t0), trove_world::ObjectCatalog::default());
+    let mut actions = Actions::default();
+    // Her client's events of one frame through the game actions to the world host; what the
+    // others are told.
+    let mut act = |f: &mut Fixture, frame: &[(&str, Vec<Param>)]| {
+        let (clock, objects, engine) = (&clock, &objects, &engine);
+        let context = Context {
+            entity: 41,
+            clock,
+            home: None,
+            now: tokio::time::Instant::now(),
+            objects,
+            blocks: &trove_world::BlockCatalog::default(),
+            keys: &[],
+            items: &trove_content::tables::ItemCatalog::default(),
+            prefabs: &trove_content::tables::Prefabs::default(),
+            lootboxes: &trove_world::lootbox::LootboxBook::default(),
+            engine,
+            component: None,
+            catalog: None,
+        };
+        let mut others = Vec::new();
+        for (event, params) in frame {
+            let answer = actions.on_event(&context, event, params).unwrap();
+            if let Some(riding) = answer.riding {
+                f.host.ride(&mut f.store, SessionId(1), riding);
+            }
+            others.extend(answer.others.into_iter().flat_map(|(messages, _)| messages));
+        }
+        others
+    };
+    let (mounts, hides) = (
+        net_event::SET_CLIENT_MOUNTED,
+        net_event::HIDE_EQUIPMENT_SLOT,
+    );
+    let frame = |state, hide: u64| {
+        let mut frame = vec![
+            (mounts, vec![Param::Uint(state), Param::Int(13)]),
+            (hides, vec![Param::Int(0), Param::Uint(hide), Param::Int(1)]),
+        ];
+        frame.extend((state != 0).then(|| (net_event::ENABLE_WINGS_MOVEMENT, Vec::new())));
+        frame
+    };
+    let (take_off, fold) = (frame(2, 2), frame(0, 0));
+    let riding = |f: &Fixture| f.host.members[&SessionId(1)].riding;
+    let think = |f: &mut Fixture, ms| f.host.think(&mut f.store, t0 + Duration::from_millis(ms));
+    let prefab = |name: &str, added: &Overrides| added.iter().any(|(_, at, _)| *at == path(name));
+    f.step(1, [0.0, 0.0, 0.0]);
+    f.step(1, [0.0, 5.0, 0.0]);
+    drain(&mut to_alice);
+    // The others' updates of one take-off; folded before B, the landing gives no T.
+    let others = act(&mut f, &take_off);
+    let update = protocol::conveyance_update(41, protocol::WINGS_KIND, Some(13), 1);
+    let wings = protocol::wings_movement(41, true);
+    assert_eq!(others, [update, protocol::hide_mask_update(41, 1), wings]);
+    think(&mut f, 1_700);
+    assert_eq!(riding(&f), Some(13));
+    act(&mut f, &fold);
+    f.step(1, [0.0, 0.0, 0.0]);
+    think(&mut f, 2_500);
+    let (added, _) = map_patches(&drain(&mut to_alice), 41, 1);
+    assert!(!prefab("b", &added) && !prefab("t", &added));
+    // Again, past B: the fold 0.15 over the ground ends nothing; the landing tells T, then B goes.
+    f.step(1, [0.0, 5.0, 0.0]);
+    act(&mut f, &take_off);
+    think(&mut f, 2_600);
+    let (added, _) = map_patches(&drain(&mut to_alice), 41, 1);
+    let (b, ..) = added.iter().find(|(_, at, _)| *at == path("b")).unwrap();
+    f.step(1, [0.0, 0.15, 0.0]);
+    act(&mut f, &fold);
+    let none = (Vec::new(), Vec::new());
+    assert_eq!(
+        (map_patches(&drain(&mut to_alice), 41, 1), riding(&f)),
+        (none, None)
+    );
+    f.step(1, [0.0, 0.0, 0.0]);
+    let told: Vec<_> = (drain(&mut to_alice).iter())
+        .map(|m| map_patches(std::slice::from_ref(m), 41, 1))
+        .collect();
+    let t = told.iter().position(|(added, _)| prefab("t", added));
+    let gone = told.iter().position(|(_, gone)| gone.contains(b));
+    assert!(t.is_some() && t < gone, "{told:?}");
+}
+
 /// Ship step 2: a swimmer's liquid state goes to her and to Bob. Into troved's sea's top cell,
 /// `{f0, f1 19}` with water's effect added to her 0x102 f1 under that id; a layer down, f2 16
 /// alone; back up, f2 0 alone; out, `{f0 0, f1 0}` with the effect removed; and no gravity.
@@ -11243,14 +11493,28 @@ fn bare_picker_kit_swung(
     let mut class = built::knight();
     let on_bar = |path: &str, slot| (1, built::item(path, Some(slot)));
     class.abilities = vec![on_bar(BARE_PICKER, 17), on_bar(BARE_SWORD, 18)];
-    // Its skin dresses a pet's skeleton, as a dracolyte skin its dragon's (step DR4).
+    // Its skin dresses a pet's skeleton, as a dracolyte skin its dragon's (step DR4), and a
+    // transform body with a small head, as a lunar lancer skin (glitches step GL3).
     for skin in class.skins.values_mut() {
-        let part = trove_content::tables::SkinPart {
-            model: "C_P_zq_pet_wing".to_owned(),
-            attach_point: "AP_wing".to_owned(),
+        let part = |model: &str, point: &str| trove_content::tables::SkinPart {
+            model: model.to_owned(),
+            attach_point: point.to_owned(),
             ..skin.parts[0].clone()
         };
-        skin.creatures = vec![(PET_SKELETON.to_owned(), vec![part])];
+        let body = |skeleton: &str, parts, head_scale| trove_content::tables::SkinBody {
+            skeleton: skeleton.to_owned(),
+            parts,
+            head_scale,
+            ..Default::default()
+        };
+        let transform = vec![
+            part(TRANSFORM_HEAD, "AP_head"),
+            part("C_P_zq_transform_torso", "AP_torso"),
+        ];
+        skin.creatures = vec![
+            body(PET_SKELETON, vec![part("C_P_zq_pet_wing", "AP_wing")], None),
+            body(TRANSFORM_SKELETON, transform, Some(0.25)),
+        ];
     }
     for ability in more.iter().filter(|ability| ability.slot_type != Some(24)) {
         let slot = usize::try_from(ability.slot_type.unwrap()).unwrap();
@@ -12103,9 +12367,12 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_goes() {
         cast(SWAP_FLIP, 1, "abilities/zq/flip_swap"),
         cast(SWAP_VANISH, 3, "abilities/zq/vanish_swap"),
     ];
+    // The flip's swap is refreshable (base f6), as the install's `shadow_flip_effect_swap`.
+    let mut flip_swap = swap("abilities/zq/flip_swap", 19, -1.0, true);
+    flip_swap.refreshes.refreshable = true;
     let prefabs = vec![
         swap("abilities/zq/mark_swap", 23, 8.0, false),
-        swap("abilities/zq/flip_swap", 19, -1.0, true),
+        flip_swap,
         swap("abilities/zq/vanish_swap", 30, -1.0, false),
     ];
     let (mut f, mut to_alice, mut to_bob) = bare_picker_kit(true, more, prefabs);
@@ -12172,6 +12439,35 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_goes() {
     let cancel = protocol::cancel_interaction(41, 6);
     assert!(!drain(&mut to_alice).contains(&cancel) && !drain(&mut to_bob).contains(&cancel));
     assert_eq!(inbox.take_stopped(), [6]);
+    // The 0x12E's CanApply (glitches step GL5): while the flip's swap holds, the mark's, of f6
+    // false, is refused, its begin cancelled with no patch to 23, both begun before one think and
+    // one after the other. Between the two, the picker's begin ends the flip's swap, so the second
+    // flip lays it anew.
+    let base = client.base + Duration::from_secs(20);
+    let at = |n| base + Duration::from_millis(n);
+    for (start, counter, apart) in [(0, 9, false), (1_000, 12, true)] {
+        push(&f, begin(flip, counter - 1, SWAP_FLIP), at(start));
+        if apart {
+            f.host.think(&mut f.store, at(start));
+            assert!(bar_patches(&drain(&mut to_alice)).contains(&plays(19)[0]));
+        }
+        push(&f, begin(mark, counter, SWAP_MARK), at(start + 100));
+        f.host.think(&mut f.store, at(start + 100));
+        f.host.think(&mut f.store, at(start + 400));
+        let told = drain(&mut to_alice);
+        assert!(told.contains(&protocol::cancel_interaction(41, counter)));
+        assert!(!bar_patches(&told).contains(&plays(23)[0]));
+        if !apart {
+            client.late = Duration::from_millis(20_500);
+            client.begin(&mut f, picker, 10, BARE_PICKER);
+            client.verify(&mut f, picker, 10, 19);
+            client.end(&mut f, 10);
+            f.host.think(&mut f.store, at(600));
+            let told = drain(&mut to_alice);
+            assert_eq!(bar_patches(&told), plays(18));
+            assert_eq!(f1_changes(&told, 41).1.len(), 1);
+        }
+    }
 }
 
 /// The click-off of a swap's parent mid-use (tombraiser step TR11's review, as ghost form): Alice's
@@ -13560,6 +13856,9 @@ fn a_held_channel_ticks_from_its_start_event_until_its_end_and_hits_what_its_sha
 
 /// The pet skeleton the class of [`bare_picker_kit`] dresses.
 const PET_SKELETON: &str = "zq_pet.skeleton.gr2";
+/// The transform body the bare picker kit's skin dresses ([`bare_picker_kit_swung`]), and its head.
+const TRANSFORM_SKELETON: &str = "zq_transform.skeleton.gr2";
+const TRANSFORM_HEAD: &str = "C_P_zq_transform_head";
 
 /// The Dracolyte's step DR4. A listed class's familiar at 28 whose NPC rides its player's bone
 /// (0x19A, no brain, no health) goes for Bob in the frame of a switch away, before its update, and
@@ -14556,6 +14855,7 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     let form = Polymorph {
         animations: FORM_SET.to_owned(),
         skeleton: PET_SKELETON.to_owned(),
+        costume: PET_SKELETON.to_owned(),
         hides: true,
         footsteps: 3,
         unread: false,
@@ -14727,6 +15027,117 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     let seen = drain(&mut to_bob);
     assert_eq!(deltas(&seen, 41, 0x50).len(), 1, "no second rig");
     assert_eq!(deltas(&seen, 41, 0xb8).len(), 1);
+}
+
+/// Glitches step GL3 (the Lunar Lancer's huge head). A made-up polymorph on the class's own rig
+/// dressed with the skin's transform body {head part at `AP_head`, torso, head scale 0.25}: at its
+/// start Alice and Bob get her rig's parts in place, the skeleton unchanged, the head at 0.25 and
+/// the torso at its own 1, and 0x178 whole with that body and its head scale; at its end Bob the
+/// class's parts and 0x178. A form dressed with its own rig's body, as the Dracolyte's, tells no
+/// 0x178.
+#[test]
+fn a_form_dressed_with_another_body_keeps_its_rig_and_draws_the_head_at_that_bodys_scale() {
+    use trove_content::tables::{
+        Effect, EffectBase, EffectDetail, POLYMORPH_COMPONENT, Polymorph, Prefab, UseKind,
+        prefab_key,
+    };
+    use trove_entity::{Change, ComponentView, Val};
+    let (moon, dragon) = ("abilities/zq/moonform", "abilities/zq/dragonform");
+    let form = |path: &str, skeleton: &str, costume: &str| Prefab {
+        path: prefab_key(&format!("{path}_effect")),
+        components: vec![POLYMORPH_COMPONENT],
+        effect: Some(Effect {
+            component: POLYMORPH_COMPONENT,
+            base: EffectBase {
+                world_check: true,
+                duration: 2.0,
+                player_factor: 1.0,
+                unique: false,
+                immunity: Vec::new(),
+                removable: false,
+                factor: 1.0,
+            },
+            detail: EffectDetail::Polymorph(Polymorph {
+                animations: "zq_form.gsf".to_owned(),
+                skeleton: skeleton.to_owned(),
+                costume: costume.to_owned(),
+                ..Polymorph::default()
+            }),
+        }),
+        ..Prefab::default()
+    };
+    let cast = |path: &str, slot| {
+        let mut cast = engine_cast(path);
+        cast.slot_type = Some(slot);
+        if let UseKind::SelfCast(cast) = &mut cast.kind {
+            (cast.cost, cast.cooldown) = (0, 0.0);
+            cast.effects = vec![prefab_key(&format!("{path}_effect"))];
+        }
+        cast
+    };
+    let prefabs = vec![
+        form(moon, "zq_medium.skeleton.gr2", TRANSFORM_SKELETON),
+        form(dragon, PET_SKELETON, PET_SKELETON),
+    ];
+    let more = vec![cast(moon, 3), cast(dragon, 2)];
+    let (mut f, mut to_alice, mut to_bob) = bare_picker_kit_with(true, more, prefabs, |_| {});
+    let mut client = PickerClient::new(&f);
+    let (ms, base) = (Duration::from_millis, client.base);
+    let (moon_id, dragon_id) = (bar_id(&f, moon), bar_id(&f, dragon));
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // Whether the rig's change sets a skeleton, each part's blueprint and scale it puts in, and
+    // 0x178's parts' blueprints and head scale.
+    let look = |told: &[RawMessage]| {
+        let rigs = deltas(told, 41, 0x50);
+        assert_eq!(rigs.len(), 1, "one rig change");
+        let rig = ComponentView::parse_delta(0x50, &rigs[0]).unwrap();
+        let parts = rig.patch(0, 1).into_iter().flat_map(|patch| patch.entries);
+        let parts = parts.filter_map(|(_, change)| match change {
+            Change::Replace(Val::Obj(part)) => {
+                Some((part.get(0, 0)?.clone(), part.get(0, 3).cloned()))
+            }
+            _ => None,
+        });
+        let body = deltas(told, 41, 0x178).first().map(|body| {
+            let body = ComponentView::parse(0x178, body).unwrap();
+            let Some(Val::List(parts)) = body.field(1) else {
+                panic!("0x178's parts");
+            };
+            let parts = parts.into_iter().filter_map(|part| match part {
+                Val::Obj(part) => part.get(0, 0).cloned(),
+                _ => None,
+            });
+            (parts.collect::<Vec<_>>(), body.field(2))
+        });
+        (rig.fields(0).contains(&0), parts.collect::<Vec<_>>(), body)
+    };
+    let str = |text: &str| Val::Str(text.to_owned());
+    let (head, torso) = (str(TRANSFORM_HEAD), str("C_P_zq_transform_torso"));
+    client.begin(&mut f, moon_id, 1, moon);
+    for told in [drain(&mut to_alice), drain(&mut to_bob)] {
+        let (skeleton, parts, body) = look(&told);
+        assert!(!skeleton, "the class's rig kept");
+        // The torso's 1 is the part's default, left out.
+        let drawn = [(head.clone(), Some(Val::F32(0.25))), (torso.clone(), None)];
+        assert!(drawn.iter().all(|part| parts.contains(part)), "{parts:?}");
+        let transform = vec![head.clone(), torso.clone()];
+        assert_eq!(body, Some((transform, Some(Val::F32(0.25)))));
+    }
+    f.host.think(&mut f.store, base + ms(2_200));
+    let (_, parts, body) = look(&drain(&mut to_bob));
+    assert!(parts.iter().any(|(part, _)| *part == str("C_P_zq_torso")));
+    let (parts, scale) = body.expect("the class's 0x178");
+    assert!(parts.contains(&str("C_P_zq_torso")) && scale == Some(Val::F32(0.5)));
+    // The dragon's: its rig, no 0x178, at its start and its end.
+    client.late = ms(3_000);
+    client.begin(&mut f, dragon_id, 2, dragon);
+    let started = drain(&mut to_bob);
+    f.host.think(&mut f.store, base + ms(5_200));
+    for told in [started, drain(&mut to_bob)] {
+        let (skeleton, _, body) = look(&told);
+        assert!(skeleton && body.is_none());
+    }
 }
 
 /// The ids of the items on the bar of player 41, in slot order, as a newcomer sees them.

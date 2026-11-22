@@ -20,7 +20,7 @@ use super::{Broken, Health, Instance, Player, Vitals};
 use crate::abilities::Release;
 use crate::class::ClassId;
 use crate::combat::{
-    CombatStats, Dice, INCOMING_DAMAGE, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
+    CombatStats, Dice, INCOMING_DAMAGE, MeleeReach, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
 };
 use crate::content::WorldContent;
 use crate::effects::{EffectStore, Pickup};
@@ -106,6 +106,11 @@ pub(crate) struct Sim {
     pub(crate) soaks: Vec<super::Soak>,
     /// Its holders' fuel pools ([`crate::fuel`]).
     pub(crate) fuel: crate::fuel::Fuel,
+    /// The A* pops its brains' walks take a tick ([`crate::walks::Budget`]).
+    pub(crate) walks: crate::walks::Budget,
+    /// Each brain's answer of whether it may take a target, till when it holds
+    /// (`Sim::valid_target`).
+    pub(crate) taken: BTreeMap<(EntityId, EntityId), (Instant, bool)>,
 }
 
 impl Sim {
@@ -121,6 +126,7 @@ impl Sim {
         let ground = super::ground_of(generator).cloned();
         let level = (ground.as_ref()).map_or(0, |ground| u32::from(ground.world().tier.get()));
         let wear = BlockWear::new(content.data.tuning().wear.max_worn_blocks);
+        let walks = crate::walks::Budget::new(content.data.tuning().walks.pops_per_tick);
         Self {
             ids,
             dice: Dice::default(),
@@ -149,6 +155,8 @@ impl Sim {
             thrown_pinatas: Vec::new(),
             soaks: Vec::new(),
             fuel: crate::fuel::Fuel::default(),
+            walks,
+            taken: BTreeMap::new(),
         }
     }
 
@@ -248,6 +256,11 @@ impl Sim {
         let spawned = self.ents.spawned.get(&id);
         let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
         prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0) * self.size_factor(id)
+    }
+
+    /// `reach` placed on the attacker `id`, at the scale it is drawn at ([`MeleeReach::scaled`]).
+    pub(crate) fn placed(&self, id: EntityId, reach: MeleeReach) -> MeleeReach {
+        reach.scaled(self.scale_of(id))
     }
 
     /// Which way `id` faces, when it does.

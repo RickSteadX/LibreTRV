@@ -11,8 +11,10 @@
 //! it and apply another in its place. CanApply refuses a unique effect already held, a holder that
 //! carries one of its immunity tags, a running cooldown of its path, requirements (0x1DE) its
 //! holder, or with f2 its owner, fails, outside a PvP world a PvP-only damage over time,
-//! death-save block or 0x11A (f20), and in one an effect of base f3 false; a `SetMode` asks an
-//! applied one's again (`Sim::set_mode`).
+//! death-save block or 0x11A (f20), in one an effect of base f3 false, and a slot swap of base f6
+//! false while its holder holds any slot swap (FACT `FUN_1407a0da0`, `FUN_1407a1000`; so the
+//! client itself refuses Final Technique in Shadow Flip, as officially, and a ring's ghost form
+//! keeps a held one's swap); a `SetMode` asks an applied one's again (`Sim::set_mode`).
 //! A 0x5C applies its list at each apply, a refresh's too (OBSERVED: Tomb Raiser soul gains under
 //! 1 s apart; its step TR2), to its holder, or with s1.f4 to its holder's owner and to no one
 //! without one (FACT `FUN_140792a30`; Solarion step SO2), its paths the content lacks skipped and
@@ -178,7 +180,8 @@ use trove_content::tables::{
     Condition, CooldownChange, DRAIN_COMPONENT, DamageInfo, EffectBase, EffectDetail,
     FUEL_POOLS_COMPONENT, GRAPH_MODE, GRAPPLE_ATTACH_COMPONENT, INTERCEPT_COMPONENT,
     InterceptEntry, Modifier, Periodic, Prefab, Prefabs, RandomEffect, Readiness, Requirements,
-    STAT_EFFECT_COMPONENT, SlotCooldown, StatEffect, TAGS_COMPONENT, prefab_key,
+    SLOT_SWAP_COMPONENT, STAT_EFFECT_COMPONENT, SlotCooldown, StatEffect, TAGS_COMPONENT,
+    prefab_key,
 };
 
 use crate::abilities::NO_REDUCTION;
@@ -464,6 +467,8 @@ pub enum Refusal {
     TooDeep,
     /// A copy from the same caster is held and stays as it is: a 0x108's fire by its own shape.
     Held,
+    /// It is a slot swap of base f6 false, and its holder holds a slot swap (module docs).
+    SwapHeld,
 }
 
 /// What became of one prefab an apply reached.
@@ -744,6 +749,14 @@ impl Sim {
         }
         if !effect.base.world_check && self.pvp {
             return Err(Refusal::PveOnly);
+        }
+        if matches!(effect.detail, EffectDetail::SlotSwap(_))
+            && !prefab.refreshes.refreshable
+            && store
+                .on(holder)
+                .any(|other| other.component == SLOT_SWAP_COMPONENT)
+        {
+            return Err(Refusal::SwapHeld);
         }
         Ok(())
     }
@@ -2250,9 +2263,11 @@ impl Sim {
     /// each effect whose end `now` is past, or a mob's pull whose caster is gone (`pull`), ends
     /// with its removal, in id order, a damage over time's owed ticks queued first, but a 0x5C
     /// whose list is due, or a one-period 0x13C whose fire fell due by its end, which fires first
-    /// (`fires_first`).
+    /// (`fires_first`), and a polymorph its player holds (`Sim::holds_form`); the 0x5A unfires
+    /// waiting for a landing too long run first (`Sim::alight_late`).
     pub(crate) fn tick_effects(&mut self, now: Instant) -> Vec<Outgoing> {
         let mut events = self.hear_cooldowns(now);
+        events.extend(self.alight_late(now));
         if self.effects.is_empty() && self.effects.caught.is_empty() {
             return events;
         }
@@ -2272,7 +2287,9 @@ impl Sim {
             } else if effect.state.given_back
                 || effect.state.despawning
                 || self.pull_lost(effect)
-                || effect.end.is_some_and(|end| now > end) && !fires_first(prefabs, effect, now)
+                || effect.end.is_some_and(|end| now > end)
+                    && !fires_first(prefabs, effect, now)
+                    && !self.holds_form(effect)
             {
                 due.push(id);
             }

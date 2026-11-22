@@ -639,6 +639,11 @@ pub struct Prefab {
     /// 0x56 f16: its brain pushes it away from the brained creatures near it (FACT
     /// `FUN_14077b610`).
     pub crowds: bool,
+    /// 0x56 f22 (default true): its brain takes a target only where it can walk to it (FACT
+    /// `FUN_140779bb0`).
+    pub walks_to: bool,
+    /// 0x56 f23: without f22, only one it sees within its f6.
+    pub sees_to: bool,
     /// 0x56 f4: its brain's name key, empty where it holds none.
     pub name: Option<String>,
     /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
@@ -1237,10 +1242,12 @@ impl Prefab {
             phases: first_of(PHASES).map(|object| phases(&object)),
             action_time: first_of(BRAIN).map(|object| float(&object, 3).unwrap_or(5.0)),
             upgrades: first_of(FUEL_UPGRADES_COMPONENT).map(|object| FuelUpgrades::read(&object)),
-            search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(11.0)),
+            search: first_of(BRAIN).map(|object| float(&object, 6).unwrap_or(BRAIN_SEARCH)),
             idle_pace: first_of(BRAIN).map(|object| float(&object, 12).unwrap_or(0.3)),
             back_pace: first_of(BRAIN).map(|object| float(&object, 13).unwrap_or(0.4)),
             crowds: first_of(BRAIN).is_some_and(|object| boolean(&object, 16, false)),
+            walks_to: first_of(BRAIN).is_some_and(|object| boolean(&object, 22, true)),
+            sees_to: first_of(BRAIN).is_some_and(|object| boolean(&object, 23, false)),
             name: first_of(BRAIN).map(|object| text(&object, 4)),
             rig: first_of(RIG)
                 .zip(first_of(ANIMATION_SET))
@@ -1689,6 +1696,11 @@ const ABILITY_SLOTS: u64 = 0x16;
 const BOUNDS: u64 = 0x2A;
 const LOCK: u64 = 0x172;
 pub(super) const BRAIN: u64 = 0x56;
+
+/// A brain's 0x56 f6 where it holds none: it takes a target within this (FACT, the brain's
+/// constructor's default).
+pub const BRAIN_SEARCH: f32 = 11.0;
+
 pub(super) const BEHAVIOUR_HOST: u64 = 0xDE;
 const RIG: u64 = 0x50;
 const ANIMATION_SET: u64 = 0x52;
@@ -2743,6 +2755,11 @@ impl HolderHide {
 /// their 0x84 f2 elements (FACT, the start's `FUN_1407c1db0` calls at `0x14072b29d`).
 pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
 
+/// The slot types whose running use leaves a polymorph past its duration to end; a use of any
+/// other holds it, as its player's mount does (FACT `FUN_14072b8d0`, `FUN_140764c10`, which
+/// flags these when the use's +0xD8 is set, INFERRED a class bar's use).
+pub const POLYMORPH_FREE_USE_SLOTS: [i64; 11] = [1, 2, 3, 17, 18, 19, 23, 24, 39, 51, 52];
+
 /// The 0x1AA (s1; FACT `FUN_14072afc0`, `FUN_14072b450`; the Dracolyte's step DR7): while held,
 /// its player wears this rig and animation set, its footsteps' kind, and with f5 its hat and face
 /// hidden ([`POLYMORPH_HIDES`]); its end gives the class's back and ends the use in progress.
@@ -2750,9 +2767,13 @@ pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
 pub struct Polymorph {
     /// Field 1: the animation set, under `models/`.
     pub animations: String,
-    /// The skeleton its rig takes, under `models/`: field 15 when set, else field 2 (INFERRED,
-    /// strong: the Lunar Lancer's form and its clone wear f15's; the Lancer's D17).
+    /// Field 2: the skeleton its rig takes, under `models/` (FACT `FUN_14072afc0`,
+    /// `FUN_14077df10`).
     pub skeleton: String,
+    /// The skeleton of the worn skin's body it is dressed with: field 15 when set, else field 2
+    /// (FACT `FUN_14077dc40`, `FUN_14073ee90`; the Lunar Lancer's form keeps the class's rig and
+    /// wears its transform body).
+    pub costume: String,
     /// Field 5: whether it hides the hat and the face.
     pub hides: bool,
     /// Field 8: the footsteps' kind, 0xB8 f0.
@@ -2764,8 +2785,9 @@ pub struct Polymorph {
 
 impl Polymorph {
     fn read(s1: &Object<'_>) -> Self {
-        let (animations, rig) = (text(s1, 1), text(s1, 15));
-        let skeleton = if rig.is_empty() { text(s1, 2) } else { rig };
+        let (animations, skeleton) = (text(s1, 1), text(s1, 2));
+        let costume = Some(text(s1, 15)).filter(|key| !key.is_empty());
+        let costume = costume.unwrap_or_else(|| skeleton.clone());
         let copies = !text(s1, 16).is_empty();
         let parts = s1.items(18).is_some_and(|parts| !parts.is_empty());
         let unread = animations.is_empty() || skeleton.is_empty() || copies || parts;
@@ -2775,6 +2797,7 @@ impl Polymorph {
             footsteps: whole(s1, 8).unwrap_or(0),
             animations,
             skeleton,
+            costume,
         }
     }
 
@@ -4367,6 +4390,10 @@ pub struct Spawner {
     pub owned: [bool; 2],
     /// Field 7: the stats the spawned prefab takes from the caster (INFERRED, as 0x11A f17).
     pub stats: Vec<i64>,
+    /// Field 8: the spawn's initial turn, Euler degrees about its own x, y and z after its facing
+    /// (FACT the field, `FUN_140794190`; INFERRED the units and order; [90, 0, 0] stands the Lunar
+    /// Lancer's Blessing spear up, zero elsewhere).
+    pub turn: [f32; 3],
     /// Field 9: a list of prefabs (UNKNOWN; empty in the ice mage's).
     pub field_9: Vec<String>,
 }
@@ -4379,6 +4406,7 @@ impl Spawner {
             rank: whole(object, 2).unwrap_or(0),
             owned: [boolean(object, 3, false), boolean(object, 4, false)],
             stats: wholes(object, 7),
+            turn: floats(object, 8, [0.0; 3]),
             field_9: paths(object, 9),
         }
     }
@@ -5367,6 +5395,7 @@ pub(super) mod tests {
                     int(1, 1),
                     int(2, -1),
                     ints_of(7, &[1, 7]),
+                    field(8, reals(&[90.0, 0.0, 0.0])),
                 ]]),
             ),
             (
@@ -5397,6 +5426,7 @@ pub(super) mod tests {
                 rank: -1,
                 owned: [false; 2],
                 stats: vec![1, 7],
+                turn: [90.0, 0.0, 0.0],
                 field_9: Vec::new(),
             })
         );

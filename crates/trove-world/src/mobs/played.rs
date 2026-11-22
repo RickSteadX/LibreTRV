@@ -93,22 +93,24 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 use trove_content::tables::{
-    BrainShape, BrainThrow, CHANNEL, CLASS_DIR, IDLE_STATE, KeyTimes, MOVE_STATE, MOVESPEED,
-    Prefab, Prefabs, ROTATE, Readiness, SwingSample, THROW_BONE, THROW_EVENTS, ThrowTarget,
+    BRAIN_SEARCH, BrainShape, BrainThrow, CHANNEL, CLASS_DIR, IDLE_STATE, KeyTimes, MOVE_STATE,
+    MOVESPEED, MeleeVolume, Prefab, Prefabs, ROTATE, Readiness, Shooter, SwingSample, THROW_BONE,
+    THROW_EVENTS, ThrowTarget,
 };
 
 use super::leap::Leg;
 use super::sheet::MobModifier;
 use super::{Act, Mind};
-use crate::ability_entities::sweep::Core;
-use crate::ability_entities::{EntitySpawn, pulled_back, unit};
-use crate::combat::{Anchor, rotate, segment_segment};
+use crate::ability_entities::sweep::{Body, Core};
+use crate::ability_entities::{EntitySpawn, NO_AGGRO, finder, pulled_back, root_of, unit};
+use crate::combat::{Anchor, MeleeReach, Sweep, rotate, segment_segment};
 use crate::effects::Via;
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::motion::{Blocks, PLAYER_BOUNDS};
 use crate::tower::{KeyRule, TowerData};
 use crate::traps::lob;
+use crate::walks::{self, Query};
 
 /// How many events one state fires at one tick at most (ours, as a minion's keys).
 const MAX_EVENTS: usize = 8;
@@ -121,6 +123,19 @@ const NO_TARGET_RISE: [f32; 2] = [0.25, 1.0];
 /// mask holds, but its mob's and its target's (FACT `FUN_140700920`'s call `FUN_140885b40(world,
 /// muzzle, target, 0x40, 0x40F, self, target, 1)`).
 const SIGHT_LINE: (i64, i64) = (0x40, 0x40F);
+
+/// A brain's 0x56 f23 line test's group and mask (FACT `FUN_140779bb0`'s call `FUN_140885b40(..,
+/// 0xC0, 0x40F, ..)`).
+const TAKE_LINE: (i64, i64) = (0xC0, 0x40F);
+
+/// How long a brain keeps its walk's answer (FACT `FUN_140779bb0` stamps its tried set now + 0.2;
+/// `FUN_14077b3f0` erases each entry once past, and the found entry of its target with it).
+const TAKEN_FOR: Duration = Duration::from_millis(200);
+
+/// A brain's walk waited for the next tick ([`crate::walks::Budget`]): it makes no offer, and
+/// looks again then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Waited;
 
 /// A state a mob plays (module docs): which, since when, and how many of its events fired.
 #[derive(Clone, Debug, PartialEq)]
@@ -583,20 +598,253 @@ impl Sim {
         frame(at, yaw, self.scale_of(id), pose)
     }
 
-    /// Whether a `Shoot` gate of `range` of the mob `id` finds its target at `now` over `blocks`
-    /// (FACT `FUN_140700920`): the target's box centre within `range` of the mob's, with no block
-    /// bullets meet between and no body of [`SIGHT_LINE`]'s groups but theirs (ours: from its box
-    /// centre, as a muzzle of no bone).
-    pub(crate) fn sights(&self, blocks: &Blocks, id: EntityId, range: f32, now: Instant) -> bool {
-        let Some(mind) = self.ents.brain.get(&id) else {
+    /// Whether the 0x11E gate of `ability` of the creature `id`, a mob or a walker, finds its
+    /// brain's target, else its minion's, at `now` (FACT `FUN_140702120`): an `AreaPhysics`
+    /// shape meets the target's body ([`crate::ability_entities::Target::reached`]), placed on the
+    /// use's own bone as the use's hit is (`Sim::shape_hits`) at its swing's first frame (ours),
+    /// its f5 turned with the bone; on another bone as the Titans' gates where it poses or rests
+    /// that bone ([`Sim::anchor`]), else at the use's swing; off a bone at its feet; and with no
+    /// swing read (a 0x10E's) at the hand's reach; a gate of another class as [`Sim::aim_gate`]
+    /// over `blocks` (the glitches steps GL11, GL12 and ML5).
+    pub(crate) fn gate(&self, blocks: &Blocks, id: EntityId, ability: &str, now: Instant) -> bool {
+        let Some(used) = self.content.prefabs.get(ability) else {
+            return true;
+        };
+        let Some(gate) = used.brain_shape.as_ref() else {
+            return self.aim_gate(blocks, id, used, now);
+        };
+        let (Some(target), Some(at)) = (self.foe_of(id), self.at(id, now)) else {
             return false;
         };
-        let target = mind.ai.target();
-        let (from, to) = (
-            mind.ai.centre(now),
-            target.and_then(|t| self.box_centre(t, now)),
-        );
-        let Some(to) = to else {
+        let Some(feet) = self.at(target, now) else {
+            return false;
+        };
+        let creature = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
+        let path = self.content.swings.get(creature, ability);
+        let hand = (used.melee.as_ref()).or_else(|| used.channel.as_ref()?.volume.as_ref());
+        let on_hand = gate.bone.is_some() && hand.is_some_and(|hand| hand.bone == gate.bone);
+        let anchor = match (path, gate.bone.as_deref()) {
+            (Some(path), Some(_)) if on_hand => path.at(0.0).map(|pose| {
+                let (offset, scale) = (rotate(pose.orientation, gate.offset), self.scale_of(id));
+                Anchor {
+                    at: [0, 1, 2].map(|k| pose.position[k] * scale + offset[k]),
+                    turn: pose.orientation,
+                }
+            }),
+            (Some(_), Some(bone)) => self.anchor(id, bone, gate.offset, now),
+            _ => None,
+        };
+        let reach = match anchor.and_then(|anchor| Sweep::new([anchor])) {
+            Some(sweep) => MeleeReach {
+                shape: gate.shape,
+                on_bone: true,
+                sweep: Some(Arc::new(sweep)),
+            },
+            None => {
+                let (shape, bone) = (gate.shape, gate.bone.clone());
+                self.swing_reach(id, &MeleeVolume { shape, bone }, [path, None], 0.0)
+            }
+        };
+        let target = self.target(target, feet, root_of(&self.ents, id), now);
+        target.reached(&reach, at, self.yaw(id))
+    }
+
+    /// Whether the 0x11E gate of `used`, of no shape, of the creature `id` finds at `now` over
+    /// `blocks`: a `finder` gate's finder someone about it ([`finder::finds`]), a `Shoot` gate its
+    /// target ([`Sim::sights`]), a `Throw` gate's lob its target ([`Sim::throws`]); a gate of
+    /// another class, or none, passes.
+    pub(crate) fn aim_gate(
+        &self,
+        blocks: &Blocks,
+        id: EntityId,
+        used: &Prefab,
+        now: Instant,
+    ) -> bool {
+        if let Some(gate) = used.gate_finder.as_ref() {
+            return finder::finds(self, id, gate, now);
+        }
+        let shoots = (used.brain_use.as_deref()).is_some_and(|c| c.eq_ignore_ascii_case("Shoot"));
+        if let Some(shooter) = used.shooter.as_ref().filter(|_| shoots) {
+            return self.sights(blocks, id, (&used.path, shooter), now);
+        }
+        let thrown = (used.throws.as_deref()).and_then(|path| self.content.prefabs.get(path));
+        match thrown.and_then(Prefab::thrown).filter(|throw| throw.runs()) {
+            Some(throw) => self.throws(blocks, id, throw, now),
+            None => true,
+        }
+    }
+
+    /// The live target of the creature `id`: its brain's, else its minion's.
+    pub(crate) fn foe_of(&self, id: EntityId) -> Option<EntityId> {
+        let brain = self.ents.brain.get(&id).and_then(|mind| mind.ai.target());
+        let target = brain.or_else(|| self.ents.minion.get(&id)?.target);
+        target.filter(|&target| !self.ents.dead(target))
+    }
+
+    /// Where `bone` of the creature `id` stands at `now`: a mob's posed in what it plays
+    /// ([`Sim::posed`]), a minion's at its skeleton's rest pose (ours); `None` for one it lacks.
+    fn muzzle(&self, id: EntityId, bone: &str, now: Instant) -> Option<[f32; 3]> {
+        if self.ents.brain.contains_key(&id) {
+            return self.posed(id, bone, now).map(|(at, ..)| at);
+        }
+        let rest = (self.content.keys).rest(&self.ents.spawned.get(&id)?.prefab, bone)?;
+        Some(frame(self.at(id, now)?, self.yaw(id)?, self.scale_of(id), rest).0)
+    }
+
+    /// The first of `candidates`, in turn, that `brain` may take at `now` ([`Sim::valid_target`];
+    /// FACT `FUN_14077a140`), `None` for none.
+    pub(crate) fn first_valid(
+        &mut self,
+        blocks: &Blocks,
+        brain: EntityId,
+        candidates: Vec<EntityId>,
+        now: Instant,
+    ) -> Result<Option<EntityId>, Waited> {
+        for target in candidates {
+            if self.valid_target(blocks, brain, target, now)? {
+                return Ok(Some(target));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the brain of `id` may take `target` at `now` over `blocks` (FACT `FUN_140779bb0`;
+    /// the glitches step ML4): one alive and without `noaggro`; with its prefab's 0x56 f22, one it
+    /// can walk to by [`Query::VALIDITY`] from its own cell to the target's [`walks::dropped`], an
+    /// answer it keeps [`TAKEN_FOR`]; else with f23, one whose box centre is within its f6 of its
+    /// own with a clear line of [`TAKE_LINE`]; else any. One of no place is not.
+    pub(crate) fn valid_target(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        target: EntityId,
+        now: Instant,
+    ) -> Result<bool, Waited> {
+        if self.ents.dead(target) || self.holds_tag(target, NO_AGGRO) {
+            return Ok(false);
+        }
+        let spawned = self.ents.spawned.get(&id);
+        let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
+        if !prefab.is_some_and(|prefab| prefab.walks_to) {
+            let line = prefab.filter(|prefab| prefab.sees_to).map(|prefab| {
+                let range = prefab.search.unwrap_or(BRAIN_SEARCH);
+                let from = self.aim_centre(id, now);
+                from.is_some_and(|from| {
+                    self.sees(blocks, (id, from), target, range, TAKE_LINE, now)
+                })
+            });
+            return Ok(line.unwrap_or(true));
+        }
+        if let Some(&(_, valid)) = self.taken.get(&(id, target)) {
+            return Ok(valid);
+        }
+        let (Some(from), Some(to)) = (self.at(id, now), self.at(target, now)) else {
+            return Ok(false);
+        };
+        let mut cells = blocks.class_reader();
+        let to = walks::dropped(&mut cells, walks::cell(to));
+        let walked = (self.walks).walk(id, &mut cells, walks::cell(from), to, Query::VALIDITY);
+        let valid = walked.ok_or(Waited)?.path.is_some();
+        self.taken.insert((id, target), (now + TAKEN_FOR, valid));
+        Ok(valid)
+    }
+
+    /// The chase walk over `blocks` of the brain `id` at `from` to its target at `at` (FACT
+    /// `FUN_140704b20`; the glitches step ML6): by [`Query::chase`] from its cell to the target's
+    /// [`walks::dropped`], of drop 1 when that is not the target's own (ours: the exe walks a
+    /// found one again of drop 5); none walked, and its cells empty, where they are one.
+    pub(crate) fn chase_walk(
+        &mut self,
+        blocks: &Blocks,
+        id: EntityId,
+        from: [f32; 3],
+        at: [f32; 3],
+    ) -> Result<Option<Vec<[i32; 3]>>, Waited> {
+        let (mut cells, from, own) = (blocks.class_reader(), walks::cell(from), walks::cell(at));
+        let to = walks::dropped(&mut cells, own);
+        if from == to {
+            return Ok(Some(Vec::new()));
+        }
+        let query = Query::chase(to == own);
+        let walked = self.walks.walk(id, &mut cells, from, to, query);
+        Ok(walked.ok_or(Waited)?.path)
+    }
+
+    /// Asks the chase walk of each brain of `ids` whose path is due at `now`
+    /// ([`crate::mobs::Brain::route_due`]), a mob's or a walker's, and gives it its path; one
+    /// whose walk waits keeps its last.
+    pub(crate) fn route(&mut self, blocks: &Blocks, ids: &[EntityId], now: Instant) {
+        for &id in ids {
+            let Some(brain) = self.any_brain(id) else {
+                continue;
+            };
+            let from = brain.position(now);
+            let at = brain.chased(now).and_then(|target| self.at(target, now));
+            let Some(at) = at.filter(|&at| brain.route_due(now, at)) else {
+                continue;
+            };
+            if let Ok(cells) = self.chase_walk(blocks, id, from, at)
+                && let Some(brain) = self.any_brain_mut(id)
+            {
+                brain.route(now, at, cells);
+            }
+        }
+    }
+
+    /// Whether a `Shoot` gate of `shooter` of the ability `path` of the creature `id` finds its
+    /// target at `now` over `blocks` (FACT `FUN_140700920`): the target's box centre within its
+    /// f0 × f1 of its muzzle, its f24 bone ([`Sim::muzzle`]), else a minion's where its first shot
+    /// event leaves, as its volley's (ours), else its middle, with no block bullets meet between
+    /// and no body of [`SIGHT_LINE`]'s groups but theirs.
+    pub(crate) fn sights(
+        &self,
+        blocks: &Blocks,
+        id: EntityId,
+        (path, shooter): (&str, &Shooter),
+        now: Instant,
+    ) -> bool {
+        let bone = Some(shooter.bone.as_str()).filter(|bone| !bone.is_empty());
+        let shot = || {
+            let creature =
+                (self.ents.spawned.get(&id)).filter(|_| self.ents.minion.contains_key(&id));
+            let creature = &creature?.prefab;
+            let origin = self
+                .content
+                .shots
+                .get(creature, path)?
+                .shots
+                .first()?
+                .origin;
+            let pose = SwingSample {
+                time: 0.0,
+                position: origin,
+                orientation: [0.0, 0.0, 0.0, 1.0],
+            };
+            let yaw = self.yaw(id).unwrap_or(0.0);
+            Some(frame(self.at(id, now)?, yaw, self.scale_of(id), pose).0)
+        };
+        let from = (bone.and_then(|bone| self.muzzle(id, bone, now)))
+            .or_else(shot)
+            .or_else(|| self.aim_centre(id, now));
+        let range = shooter.speed * shooter.life;
+        (self.foe_of(id).zip(from)).is_some_and(|(target, from)| {
+            self.sees(blocks, (id, from), target, range, SIGHT_LINE, now)
+        })
+    }
+
+    /// Whether `target`'s box centre is within `range` of `from`, where `id` looks from, at `now`
+    /// over `blocks`, with no block bullets meet between and no body of `line`'s group and mask
+    /// but theirs.
+    fn sees(
+        &self,
+        blocks: &Blocks,
+        (id, from): (EntityId, [f32; 3]),
+        target: EntityId,
+        range: f32,
+        (group, mask): (i64, i64),
+        now: Instant,
+    ) -> bool {
+        let Some(to) = self.aim_centre(target, now) else {
             return false;
         };
         let away = ((0..3).map(|k| (to[k] - from[k]).powi(2)))
@@ -605,18 +853,18 @@ impl Sim {
         if away > range || crate::ability_entities::sweep::first_block(from, to, blocks).is_some() {
             return false;
         }
-        let (group, mask) = SIGHT_LINE;
         let between = |core: Core| segment_segment(from, to, core.from, core.to) <= core.radius;
         let others = self.targets(id, now).into_iter();
-        let others = others.filter(|other| Some(other.entity) != target);
+        let others = others.filter(|other| other.entity != target);
         let mut met =
             others.filter(|other| other.body.as_ref().is_some_and(|b| b.meets(mask, group)));
         !met.any(|other| other.cores().any(between))
     }
 
-    /// Whether a `Throw` gate on `throw` of the mob `id` finds its target at `now` over `blocks`
-    /// (FACT `FUN_140702450`, `FUN_140886900`): the lob its rule takes from the mob's posed throw
-    /// bone, else its feet, to the target's box centre led by its velocity passes the blocks.
+    /// Whether a `Throw` gate on `throw` of the creature `id` finds its target at `now` over
+    /// `blocks` (FACT `FUN_140702450`, `FUN_140886900`): the lob its rule takes from its throw bone
+    /// ([`Sim::muzzle`]), else its feet, to the target's box centre led by its velocity passes the
+    /// blocks.
     pub(crate) fn throws(
         &self,
         blocks: &Blocks,
@@ -624,15 +872,11 @@ impl Sim {
         throw: &ThrowTarget,
         now: Instant,
     ) -> bool {
-        let Some(mind) = self.ents.brain.get(&id) else {
+        let aimed = self.foe_of(id).and_then(|target| self.aim_at(target, now));
+        let (Some((aim, moving)), Some(here)) = (aimed, self.at(id, now)) else {
             return false;
         };
-        let Some((aim, moving)) = mind.ai.target().and_then(|target| self.aim_at(target, now))
-        else {
-            return false;
-        };
-        let posed = self.posed(id, THROW_BONE, now);
-        let from = posed.map_or_else(|| mind.ai.position(now), |(at, ..)| at);
+        let from = self.muzzle(id, THROW_BONE, now).unwrap_or(here);
         let lobs = lob::lobs(from, aim, moving, throw.speed, throw.gravity);
         let ways = (throw.speed, throw.gravity);
         lob::pick(blocks, from, &lobs, ways, throw.arc).is_some()
@@ -711,19 +955,33 @@ impl Sim {
         self.spawn_at(blocks, spawn, now, 0)
     }
 
-    /// Where a throw at `id` aims at `now`, its box centre, and how it moves, a player's velocity
+    /// Where a throw at `id` aims at `now`, its box centre, and how it moves, [`Sim::velocity_of`]
     /// (FACT `FUN_14086cc20`: led by its velocity × 1.0).
     pub(crate) fn aim_at(&self, id: EntityId, now: Instant) -> Option<([f32; 3], [f32; 3])> {
-        let player = self.player_of(id);
-        let moving = player.map_or([0.0; 3], |(_, player)| player.velocity);
-        Some((self.box_centre(id, now)?, moving))
+        Some((self.box_centre(id, now)?, self.velocity_of(id)))
     }
 
-    /// The middle of the box of `id`, a player or a mob, at `now` (FACT `FUN_14078d860`: the box's
-    /// (min + max) / 2): a player's of [`PLAYER_BOUNDS`] at its size.
+    /// How `id` moves, which a non-player's throw or shot leads by (FACT `FUN_140886900`,
+    /// `FUN_14078d860`: any target's own velocity): a player's, a mob's or a walker's, else none.
+    pub(crate) fn velocity_of(&self, id: EntityId) -> [f32; 3] {
+        if let Some((_, player)) = self.player_of(id) {
+            return player.velocity;
+        }
+        if let Some(mind) = self.ents.brain.get(&id) {
+            return mind.ai.velocity();
+        }
+        let walker = self.ents.minion.get(&id).and_then(|m| m.walker.as_ref());
+        walker.map_or([0.0; 3], |walker| walker.brain().velocity())
+    }
+
+    /// The middle of the box of `id`, a player, a mob or a walker, at `now` (FACT `FUN_14078d860`:
+    /// the box's (min + max) / 2): a player's of [`PLAYER_BOUNDS`] at its size.
     pub(crate) fn box_centre(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
         if let Some(mind) = self.ents.brain.get(&id) {
             return Some(mind.ai.centre(now));
+        }
+        if let Some(walker) = self.ents.minion.get(&id).and_then(|m| m.walker.as_ref()) {
+            return Some(walker.brain().centre(now));
         }
         let [x, y, z] = self.player_of(id)?.1.position.to_array();
         Some([x, y + PLAYER_BOUNDS[1] * self.size_factor(id) / 2.0, z])
@@ -742,6 +1000,22 @@ impl Sim {
         let anchor = |gate: &BrainShape| self.anchor(id, gate.bone.as_deref()?, gate.offset, now);
         let gates = plan.sequences.iter().map(|sequence| sequence.gate.as_ref());
         gates.map(|gate| gate.and_then(anchor)).collect()
+    }
+
+    /// The middle of `id` at `now`: of its box ([`Sim::box_centre`]), else of its prefab's 0x2A
+    /// box over its feet, as a brain's, else of its body over its feet, else its feet (FACT
+    /// `FUN_14078d860`: any entity's box).
+    pub(crate) fn aim_centre(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
+        self.box_centre(id, now).or_else(|| {
+            let [x, y, z] = self.at(id, now)?;
+            let spawned = self.ents.spawned.get(&id);
+            let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
+            let rise = (prefab.and_then(|prefab| prefab.bounds)).map_or_else(
+                || self.ents.body.get(&id).map_or(0.0, Body::centre),
+                |bounds| bounds[1] / 2.0,
+            );
+            Some([x, y + rise, z])
+        })
     }
 
     /// Where a shape at `bone` of the mob `id`, `offset` in the bone's frame, stands at `now` in

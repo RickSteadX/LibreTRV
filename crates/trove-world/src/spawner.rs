@@ -59,7 +59,7 @@ pub const GROUP_SHARE: f32 = 0.06;
 pub const GROUP_MAX: u32 = 2;
 
 /// No mob lives this near the world's spawn point on the ground plane, in blocks (ours:
-/// the AI's `aggro_radius` and a margin, so that a player who arrives or respawns there
+/// a roster mob's 0x56 f6 and a margin, so that a player who arrives or respawns there
 /// is out of a mob's aggro; the owner's rule of 2026-10-27).
 pub const SPAWN_CLEAR: f32 = 20.0;
 

@@ -1448,6 +1448,7 @@ fn ice_mage() -> (Arc<troved::HubEntry>, Arc<WorldContent>) {
         range: 5.0,
         width: 0.0,
         cost: 15.0,
+        weapon: false,
         cooldown: 1.0,
         cast_modifiers: Vec::new(),
         release: 1,

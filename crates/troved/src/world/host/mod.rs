@@ -2544,7 +2544,8 @@ impl WorldHost {
 
     /// After the engine added or ended an effect on `session`'s player: when that changed the
     /// polymorph it wears ([`Member::form`]; the Dracolyte's step DR7), its look changes in place
-    /// for the player and the others ([`HubEntry::changes`]: 0x52, 0x50 whole, 0xB8; its hides go
+    /// for the player and the others ([`HubEntry::changes`]: 0x52, 0x50, whole on another
+    /// skeleton, 0xB8, and 0x178 whole when the body it is dressed with changes; its hides go
     /// with the effect, `trove_world`'s `SlotHidden`), and the end of the one it wore ends its use
     /// in progress, as troved's cancel (FACT `FUN_14072b450`), but a charged shooter's, whose
     /// client's own end sends its shot ([`WorldHost::follow_slot_swaps`]).
@@ -2859,8 +2860,8 @@ impl WorldHost {
         } else if let Some(carried) = carried {
             member.carried = Some((carried, now));
         }
-        // A turn goes out with the next transform, as S1's rotation-carrying updates did (the
-        // others see the turn itself as `SetRotationLocal`).
+        // A turn, the newest yaw kept, goes out with the next transform, as S1's rotation-carrying
+        // updates did (the others see the turn itself as `SetRotationLocal`).
         let turned = due
             && self.members.get_mut(&session).is_some_and(|member| {
                 member.told_yaw.replace(rotation.yaw.to_bits()) != Some(rotation.yaw.to_bits())
@@ -2984,9 +2985,10 @@ impl WorldHost {
         }
     }
 
-    /// A player's facing from its `SetInput` ([`super::actions`]): kept by trove-world, so the
-    /// player's next movement update and its arrival elsewhere carry it. The others already saw the
-    /// turn as `SetRotationLocal`, so the events of the turn itself are not sent.
+    /// A player's facing from its `SetInput` ([`super::actions`]), each new one at once: kept by
+    /// trove-world, so its hits, its next movement update and its arrival elsewhere carry it. The
+    /// others see the turn as `SetRotationLocal`, at most every quarter second, so the events of
+    /// the turn itself are not sent.
     pub(crate) fn face(&mut self, session: SessionId, yaw: f32) {
         if !yaw.is_finite() {
             return;

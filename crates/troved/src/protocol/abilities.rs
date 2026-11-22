@@ -790,9 +790,10 @@ pub struct AbilityEntitySpawn<'a> {
     pub prefab: &'a str,
     /// Where it is, 0x2E f0 (and the spawn's cell).
     pub position: [f32; 3],
-    /// Its facing, 0x2E f6 as [`yaw_quaternion`]'s rotation; `None` leaves it out (OBSERVED: 3 of
-    /// 27 iceshards explosions had none; every rotation of the golden turned about y alone).
-    pub yaw: Option<f32>,
+    /// Its rotation, 0x2E f6: [`yaw_quaternion`]'s but where its spawner's 0x146 f8 turns it
+    /// ([`trove_world::ability_entities::spawn_rotation`]); `None` leaves it out (OBSERVED: 3 of 27
+    /// iceshards explosions had none; every rotation of the golden turned about y alone).
+    pub rotation: Option<[f32; 4]>,
     /// For what flies (an icicle), the world clock of its start, 0xAE f1; `None` leaves 0xAE out.
     pub world_time: Option<f64>,
     /// Its velocity, 0x2E f1, for what a spawn threw (OBSERVED: Mini Bloom's seed, S1); `None`
@@ -880,8 +881,9 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
     if let Some(velocity) = spawn.velocity {
         transform.set(1, Val::Floats(velocity.to_vec()))?;
     }
-    if let Some(yaw) = spawn.yaw.filter(|&yaw| !spawn.trap || yaw != 0.0) {
-        transform.set(6, Val::Floats(yaw_quaternion(yaw).to_vec()))?;
+    let unturned = yaw_quaternion(0.0);
+    if let Some(rotation) = spawn.rotation.filter(|&r| !spawn.trap || r != unturned) {
+        transform.set(6, Val::Floats(rotation.to_vec()))?;
     }
     run.push_delta(&transform);
     if let Some(world_time) = spawn.world_time {

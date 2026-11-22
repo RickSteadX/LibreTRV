@@ -86,6 +86,7 @@ pub use converter::{BLOCK_CONVERTER, BlockConverter, BlockPart, BlockTransformer
 pub use deconstruct::{
     BLACKLIST_PATH, DECONSTRUCT_PATH, DeconstructBook, Deconstructable, YieldRule, rarity_tag,
 };
+pub use effects::BRAIN_SEARCH;
 pub use effects::BodyPart;
 pub use effects::NEAR_DEATH_REACH;
 pub use effects::Returner;
@@ -140,7 +141,7 @@ pub use effects::{
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
 pub use effects::{GRAPPLE_ATTACH_COMPONENT, GRAPPLE_ATTACHED_EFFECT, GrappleAttach};
-pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_HIDES, Polymorph};
+pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_FREE_USE_SLOTS, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
 pub use effects::{REMOVE_COMPONENT, Remove};
 pub use effects::{SET_ALL, SET_ANY, TagOwner};
@@ -167,8 +168,9 @@ pub use keys::{
 pub use language::{LANGUAGES_DIR, LanguageFile, LanguageTable, parse_language_file};
 pub use leaderboards::{Board, BoardSource, LEADERBOARDS_PATH, LeaderboardTable};
 pub use look::{
-    ClassLook, EffectMappings, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR, SecondarySkin, Skin,
-    SkinPart, Skins, SoundMapping, class_effects, class_look, load_skins, secondary_skin, skin,
+    ClassLook, EffectMappings, HEAD_POINTS, ParticleMapping, SECONDARY_SKIN_DIR, SKIN_DIR,
+    SecondarySkin, Skin, SkinBody, SkinPart, Skins, SoundMapping, class_effects, class_look,
+    load_skins, secondary_skin, skin,
 };
 pub use loot::{
     AppearanceGroup, AppearancePool, AppearancePools, DAILY_BONUS_PATH, DailyBonuses, LOOT_DIR,

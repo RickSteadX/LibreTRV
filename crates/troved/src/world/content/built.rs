@@ -78,7 +78,8 @@ use std::sync::Arc;
 
 use trove_content::Install;
 use trove_content::tables::{
-    self, ClassLook, EffectMappings, ParticleMapping, Polymorph, Skin, SkinPart, slot_type,
+    self, ClassLook, EffectMappings, ParticleMapping, Polymorph, Skin, SkinBody, SkinPart,
+    slot_type,
 };
 use trove_entity::{Body, BuildError, Delta, EntityBuilder, Obj, ReadError, Val, wires};
 use trove_store::Wallet;
@@ -2210,7 +2211,11 @@ impl PlayerBuilder {
         )? {
             changes.both(costume::COSTUME, choices);
         }
-        if (switched || worn(before) != worn(after))
+        // A form's edge tells 0x178 whole when it changes the body
+        // ([`PlayerBuilder::attachments`]).
+        let encoded = |profile| Ok::<_, BuildError>(self.attachments(profile)?.map(|b| b.encode()));
+        let body = before.form != after.form && encoded(before)? != encoded(after)?;
+        if (switched || body || worn(before) != worn(after))
             && let Some(attachments) = self.attachments(after)?
         {
             changes.both(costume::ATTACHMENTS, attachments.encode());
@@ -2387,13 +2392,21 @@ impl PlayerBuilder {
     }
 
     /// The attachments 0x178 of `profile`'s player: the worn skin's parts, head scale and effect
-    /// mappings (`super::costume`); `None` without a skin.
+    /// mappings (`super::costume`), in a polymorph dressed with another body than its rig's the
+    /// parts, head scale and mappings of that body (FACT `FUN_14073ee90`; the Lunar Lancer's); the
+    /// other forms keep the class's (ours: today's bytes); `None` without a skin.
     fn attachments(&self, profile: &PlayerProfile) -> Result<Option<Body>, BuildError> {
         let Some((_, skin)) = self.worn_skin(profile, profile.active_class) else {
             return Ok(None);
         };
-        let parts: Vec<Part> = skin.parts.iter().map(skin_part).collect();
-        costume::attachments_body(&parts, skin.head_scale, &skin.effects).map(Some)
+        let form = (profile.form.as_ref()).filter(|form| form.costume != form.skeleton);
+        let (parts, head_scale, effects) = match form.and_then(|form| skin.creature(&form.costume))
+        {
+            Some(body) => (&body.parts, body.head_scale, &body.effects),
+            None => (&skin.parts, skin.head_scale, &skin.effects),
+        };
+        let parts: Vec<Part> = parts.iter().map(skin_part).collect();
+        costume::attachments_body(&parts, head_scale, effects).map(Some)
     }
 
     /// The effect mappings 0x1CA of `profile`'s player: its own, then its boat's
@@ -2415,8 +2428,9 @@ impl PlayerBuilder {
     /// The look of `profile`'s player (`super::look`): on its class's skeleton, the parts of its
     /// gear and of the skin it wears (its costume, else the skin of its level), the head's hat and
     /// face and the face a helmet hides; `None` for a class the builder lacks. In a polymorph
-    /// ([`PlayerProfile::form`]) its rig is the form's skeleton with the parts that skin hangs on
-    /// it alone, the head and the face's hide as they were (the Dracolyte's design, D23).
+    /// ([`PlayerProfile::form`]) its rig is the form's skeleton with the parts of the skin's body
+    /// for its costume alone, the head and the face's hide as they were (the Dracolyte's design,
+    /// D23). Each body is `dressed`.
     #[must_use]
     pub fn look(&self, profile: &PlayerProfile) -> Option<Look> {
         let body = self.classes.get(&profile.active_class)?;
@@ -2424,7 +2438,7 @@ impl PlayerBuilder {
             .worn_skin(profile, profile.active_class)
             .map(|(_, skin)| skin);
         let parts: Vec<Part> = skin
-            .map(|skin| skin.parts.iter().map(skin_part).collect())
+            .map(|skin| dressed(&skin.parts, skin.head_scale).collect())
             .unwrap_or_default();
         let head_scale = skin.and_then(|skin| skin.head_scale).unwrap_or(1.0);
         let look = self
@@ -2433,8 +2447,10 @@ impl PlayerBuilder {
         let Some(form) = &profile.form else {
             return Some(look);
         };
-        let dressed = skin.and_then(|skin| skin.creature_parts(&form.skeleton));
-        let parts = dressed.into_iter().flatten().map(skin_part);
+        let worn = skin.and_then(|skin| skin.creature(&form.costume));
+        let parts = worn
+            .into_iter()
+            .flat_map(|body| dressed(&body.parts, body.head_scale));
         Some(Look {
             skeleton: form.skeleton.clone(),
             parts: (0..).zip(parts).collect(),
@@ -2443,20 +2459,39 @@ impl PlayerBuilder {
     }
 
     /// The parts the skin `profile`'s player wears in its class hangs on a creature of
-    /// `skeleton` (its abilities' minions, `trove_content::tables::Skin::creature_parts`), empty
-    /// when it dresses none; without the priorities, as the official plants' births (OBSERVED 9
-    /// of 9 in golden C).
+    /// `skeleton` (its abilities' minions, `trove_content::tables::Skin::creature`, `dressed`),
+    /// empty when it dresses none; without the priorities, as the official plants' births
+    /// (OBSERVED 9 of 9 in golden C).
     #[must_use]
     pub fn creature_parts(&self, profile: &PlayerProfile, skeleton: &str) -> Vec<Part> {
         self.worn_skin(profile, profile.active_class)
-            .and_then(|(_, skin)| skin.creature_parts(skeleton))
+            .and_then(|(_, skin)| skin.creature(skeleton))
             .into_iter()
-            .flatten()
+            .flat_map(|body| dressed(&body.parts, body.head_scale))
             .map(|part| Part {
                 priorities: Vec::new(),
-                ..skin_part(part)
+                ..part
             })
             .collect()
+    }
+
+    /// The part an armed summon of `profile`'s player carries (a 0x16E's f8): the blueprint its
+    /// look shows at its class's first weapon entry, empty while its weapon is hidden, at
+    /// `AP_weapon` in the entry's mode (FACT `FUN_14079f270`, `FUN_14077daa0`); `None` for a
+    /// class without one.
+    #[must_use]
+    pub fn summoned_weapon(&self, profile: &PlayerProfile) -> Option<Part> {
+        let entry = self.looks.weapon_entry(profile.active_class)?;
+        let look = self.look(profile)?;
+        let shown = look
+            .parts
+            .values()
+            .find(|part| part.point.eq_ignore_ascii_case(&entry.part));
+        Some(Part {
+            blueprint: shown.map(|part| part.blueprint.clone()).unwrap_or_default(),
+            mode: entry.part_mode,
+            ..Part::at("AP_weapon")
+        })
     }
 
     /// The class inventory of `profile`'s player with every class's styled pieces showing their
@@ -2488,6 +2523,18 @@ impl PlayerBuilder {
             .map(|(at, restyle)| Ok((at, restyle.components()?)))
             .collect()
     }
+}
+
+/// A skin body's `parts` as a rig hangs them: one at a [`tables::HEAD_POINTS`] point at the body's
+/// `head_scale` (1 when unset), not its own (FACT `FUN_14073e820`).
+fn dressed(parts: &[SkinPart], head_scale: Option<f32>) -> impl Iterator<Item = Part> + '_ {
+    let head = |point: &str| (tables::HEAD_POINTS.iter()).any(|p| p.eq_ignore_ascii_case(point));
+    parts.iter().map(skin_part).map(move |mut part| {
+        if head(&part.point) {
+            part.scale = head_scale.unwrap_or(1.0);
+        }
+        part
+    })
 }
 
 /// A skin's part as the rig holds it.
@@ -3010,10 +3057,11 @@ fn synthetic_class(stem: &str) -> ClassBody {
                 skeleton,
                 parts: vec![part("torso", "AP_chest"), part("L_hand", "AP_l_hand")],
                 head_scale: Some(0.5),
-                creatures: vec![(
-                    format!("{name}_flower.skeleton.gr2"),
-                    vec![part("flower_bot", "AP_bot"), part("flower_top", "AP_top")],
-                )],
+                creatures: vec![SkinBody {
+                    skeleton: format!("{name}_flower.skeleton.gr2"),
+                    parts: vec![part("flower_bot", "AP_bot"), part("flower_top", "AP_top")],
+                    ..SkinBody::default()
+                }],
                 ..Skin::default()
             },
         )]

@@ -17,7 +17,8 @@
 //! `FUN_14077a140`), but while a taunt's finder turns it to the taunt's holder, which it takes at
 //! each tick (`crate::effects`; the Solarion's step SO7). It runs at a target past its hold, where
 //! the distance² is reach² − [`HOLD_SHARE`] × (reach² − f0²), holds there, and backs away under
-//! 0xDE f0 (FACT `FUN_140613750`, on the ground plane as a mob's, ours).
+//! 0xDE f0 (FACT `FUN_140613750`, on the ground plane as a mob's, ours). What it takes passes
+//! `Sim::valid_target` (the glitches step ML4).
 //!
 //! A `minionMelee`'s map has no `return` state, and what its give-up does then is UNKNOWN, so it
 //! never gives up by time and stays where its target is lost, as a boss's mind does. With no
@@ -44,18 +45,27 @@
 //! a window opens or a use begins, so `hit`s of one use take a target once (FACT `FUN_14076f7f0`,
 //! `FUN_14076e410`). A use of a 0xBA fires one bullet at each shot event, as a mob's, by a turret's
 //! volley at its target (INFERRED, a creature's never seen), and a use of a 0x184 channels as a
-//! mob's does (`uses`), its f14 mods left out (ours; the Dracolyte's step DR10). A use of a 0x10E
-//! is drawn only while its 0x11E shape, a hand's reach about its bone (ours, its skeleton unposed),
-//! meets its target, and puts its f2 on itself at once, as a mob's (FACT `FUN_140702120` runs the
-//! shape as a finder, INFERRED as the server's pick, and `FUN_140742d50`; testing only the brain's
-//! target is ours; the Fae Trickster's step FT7), or behind a `finder` gate while, at its brain's
-//! ask, its finder finds someone about it, as a mob's (the Shadow Hunter's step SH4). The f23 of a
-//! 0x6C, or the f17 of a 0x184, holds that ability from its use, and at its end its 0x112 tells
-//! `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on phoenixes). What its mind asks
-//! waits for the last use's end or a cooled ability while it has a target (ours; OBSERVED, a
-//! phoenix's next use in the frame of that `CooldownComplete`). Left out: the animation's
-//! `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins a pick at once (FACT
-//! `FUN_14077a140`), held only by player-side minions such as decoys, so it matters only in PvP.
+//! mob's does (`uses`), its f14 mods left out (ours; the Dracolyte's step DR10). A sequence whose
+//! first ability, a 0x6C, a 0x184 or a 0x10E, is behind an `AreaPhysics` 0x11E is drawn only while
+//! that shape meets its target's body, on the use's bone placed as its hit at its swing's first
+//! frame, and for a 0x10E, which swings nothing, at the hand's reach (`Sim::gate`; FACT
+//! `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick; testing only the
+//! brain's target is ours; the Fae Trickster's step FT7, the glitches step GL11), and a sequence
+//! holding a 0x6C whose state its set lacks never is (FACT `FUN_14076dda0` plays nothing for it,
+//! which never hits); one behind a `Shoot` or `Throw` gate only while it finds its target
+//! (`Sim::aim_gate`; glitches ML5); with none to draw it follows its target and tells nothing. A
+//! 0x10E puts its f2 on itself at once, as a mob's (FACT `FUN_140742d50`), drawn too behind a
+//! `finder` gate while its finder finds someone about it, as a mob's (the Shadow Hunter's step
+//! SH4); that use is tried at each think while it holds a target, at any distance and without its
+//! mind's ask, one not drawn again after [`RETRY_SHARE`] of its action time (FACT `FUN_1406126c0`,
+//! `FUN_14077a410`), a drawn one after its action time, as its mind's swings (ours; the glitches
+//! step GL12). The f23 of a 0x6C, or the f17 of a 0x184, holds that ability from its use, and at
+//! its end its 0x112 tells `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on
+//! phoenixes). What its mind asks waits for the last use's end or a cooled ability while it has a
+//! target (ours; OBSERVED, a phoenix's next use in the frame of that `CooldownComplete`). Left out:
+//! the animation's `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins a
+//! pick at once (FACT `FUN_14077a140`), held only by player-side minions such as decoys, so it
+//! matters only in PvP.
 //!
 //! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as
 //! a mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
@@ -69,12 +79,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::{EffectDetail, Prefab, StatEffect};
+use trove_content::tables::{EffectDetail, Prefab, Sequence, StatEffect};
 
+use super::EntitySpawn;
 use super::turret::ACTION_TIME_MOD;
 use super::uses::Uses;
-use super::{EntitySpawn, distance, finder};
-use crate::combat::{Dice, MOB_HEIGHT, MeleeReach, TARGET_RADIUS};
+use crate::combat::Dice;
 use crate::content::WorldContent;
 use crate::cooldowns::COOLDOWN_COMPONENT;
 use crate::data::{Ai, Data};
@@ -92,6 +102,10 @@ pub(crate) const SEARCH_MARGIN: f32 = 10.0;
 /// The share of the gap between reach² and near² inside reach where a melee brain holds (FACT
 /// `FUN_140613750`).
 pub(crate) const HOLD_SHARE: f32 = 0.3;
+
+/// The share of a walker's action time after which a refused `finder`-gated use is tried again
+/// (FACT `FUN_14077a410`).
+pub(crate) const RETRY_SHARE: f32 = 0.25;
 
 /// The stat effect of `path`, in `content`.
 fn stat_effect<'a>(content: &'a WorldContent, path: &str) -> Option<&'a StatEffect> {
@@ -169,6 +183,8 @@ pub(crate) struct Walker {
     pub(super) uses: Uses,
     /// Whether its mind would swing, and it has not yet.
     asked: bool,
+    /// When it next tries its `finder`-gated uses (module docs).
+    retry: Instant,
     /// The slots its sequence uses still.
     next: VecDeque<usize>,
     /// Until when each slot's ability cools.
@@ -203,7 +219,6 @@ impl Walker {
         let ai = Ai {
             wake: Duration::ZERO,
             walk_speed: ai.chase_speed() * ai.walk_slow,
-            aggro_radius: search,
             leash_radius: f32::INFINITY,
             close_in: hold,
             attack_period: Duration::try_from_secs_f32(action).unwrap_or_default(),
@@ -214,6 +229,7 @@ impl Walker {
             ai,
             reach,
             near,
+            search,
             // As a boss's, no `return` state (module docs).
             boss: !returns,
             ..MobSeed::new("", data, 1.0).with_body(
@@ -231,6 +247,7 @@ impl Walker {
             slow: None,
             uses: Uses::default(),
             asked: false,
+            retry: now,
             next: VecDeque::new(),
             cooling: BTreeMap::new(),
         }
@@ -264,6 +281,11 @@ impl Walker {
         self.slow
     }
 
+    /// Its brain, which moves it as a mob's.
+    pub(crate) fn brain(&self) -> &Brain {
+        &self.brain
+    }
+
     /// The slot of `ability`.
     fn slot_of(&self, ability: &str) -> Option<usize> {
         self.uses
@@ -272,14 +294,14 @@ impl Walker {
             .position(|(_, path)| path.eq_ignore_ascii_case(ability))
     }
 
-    /// The slots of the sequence of `creature` it uses at `now` among those whose first ability
-    /// `opens` (module docs): `dice` are asked only between two.
-    fn draw(
+    /// The sequence of `creature` it uses at `now` among those that `opens` (module docs):
+    /// `dice` are asked only between two.
+    fn draw<'p>(
         &self,
-        creature: &Prefab,
-        (now, opens): (Instant, impl Fn(&str) -> bool),
+        creature: &'p Prefab,
+        (now, opens): (Instant, &[bool]),
         dice: &mut Dice,
-    ) -> VecDeque<usize> {
+    ) -> Option<&'p Sequence> {
         let cools = |ability: &String| {
             let until = self.slot_of(ability).and_then(|at| self.cooling.get(&at));
             until.is_some_and(|until| now < *until)
@@ -287,8 +309,10 @@ impl Walker {
         let open: Vec<_> = creature
             .sequences
             .iter()
-            .filter(|sequence| sequence.weight > 0 && !sequence.abilities.iter().any(cools))
-            .filter(|sequence| sequence.abilities.first().is_none_or(|first| opens(first)))
+            .zip(opens)
+            .filter(|&(sequence, &opens)| opens && sequence.weight > 0)
+            .map(|(sequence, _)| sequence)
+            .filter(|sequence| !sequence.abilities.iter().any(cools))
             .collect();
         let mut roll = match open.as_slice() {
             [_, _, ..] => dice.unit() * open.iter().map(|s| s.weight).sum::<u32>() as f32,
@@ -300,37 +324,58 @@ impl Walker {
             roll -= weight;
             lands
         });
-        drawn
-            .or(open.last())
-            .map(|sequence| {
-                let slots = sequence.abilities.iter();
-                slots.filter_map(|ability| self.slot_of(ability)).collect()
-            })
-            .unwrap_or_default()
+        drawn.or(open.last()).copied()
     }
 
-    /// Its pick at `now` among `foes`, nearest first (module docs): nothing while idle, where its
-    /// mind takes the nearest within its search, or taunted, where it takes its taunter.
+    /// The slots of `sequence`'s abilities, by their order.
+    fn slots(&self, sequence: &Sequence) -> VecDeque<usize> {
+        let slots = sequence.abilities.iter();
+        slots.filter_map(|ability| self.slot_of(ability)).collect()
+    }
+
+    /// Whether it looks for a target among `foes` at `now`: its search when its retarget is due
+    /// or its target lost, else as its mind looks while idle ([`Brain::picks`]).
+    fn picks(&self, now: Instant, foes: &[(EntityId, [f32; 3])]) -> Option<f32> {
+        let held = self.brain.target().filter(|_| !self.brain.taunted());
+        let due = held.is_some_and(|held| now >= self.picks || !foes.iter().any(|f| f.0 == held));
+        due.then_some(self.search).or_else(|| self.brain.picks(now))
+    }
+
+    /// Its pick at `now` among `foes` (module docs): nothing while idle, where its mind takes
+    /// the target it is offered, or taunted, where it takes its taunter.
     fn pick(&mut self, now: Instant, foes: &[(EntityId, [f32; 3])], acts: &mut Vec<Act>) {
         let Some(held) = self.brain.target().filter(|_| !self.brain.taunted()) else {
             return;
         };
         let lost = !foes.iter().any(|&(foe, _)| foe == held);
-        if !lost && now < self.picks {
+        // A walk that waited made no offer: it looks again at the next tick.
+        if (!lost && now < self.picks) || !self.brain.looked(now) {
             return;
         }
         self.picks = now + self.period;
-        let here = self.brain.position(now);
-        let nearest = foes
-            .iter()
-            .find(|&&(_, at)| distance(here, at) <= self.search);
-        if let Some(&(foe, _)) = nearest.filter(|&&(foe, _)| foe != held) {
+        if let Some(foe) = self.brain.aggro(now).filter(|&foe| foe != held) {
             self.brain.retarget(now, foe, acts);
         }
     }
 }
 
 impl Sim {
+    /// The brain of `id`: a mob's, else a walking minion's.
+    pub(crate) fn any_brain(&self, id: EntityId) -> Option<&Brain> {
+        if let Some(mind) = self.ents.brain.get(&id) {
+            return Some(&mind.ai);
+        }
+        Some(&self.ents.minion.get(&id)?.walker.as_ref()?.brain)
+    }
+
+    /// [`Sim::any_brain`], to change.
+    pub(crate) fn any_brain_mut(&mut self, id: EntityId) -> Option<&mut Brain> {
+        if let Some(mind) = self.ents.brain.get_mut(&id) {
+            return Some(&mut mind.ai);
+        }
+        Some(&mut self.ents.minion.get_mut(&id)?.walker.as_mut()?.brain)
+    }
+
     /// The stat effects of `mods` that the minion `id` of `owner` takes at its birth at `now`
     /// (module docs): those whose own 0x1DE holds, a one-shot 0x5C's list in its place.
     pub(super) fn folded_mods(
@@ -384,21 +429,29 @@ impl Sim {
         let taunter = (taunts.get(&id).into_iter().flatten())
             .find(|&&holder| foes.iter().any(|&(foe, _)| foe == holder))
             .copied();
+        // The first valid of those within its search, nearest first, when it looks (module docs).
+        let walker = self.ents.minion.get(&id).and_then(|m| m.walker.as_ref());
+        let looks = walker.and_then(|walker| {
+            let radius = walker.picks(now, &foes)?;
+            Some(walker.brain.candidates(now, radius, &foes))
+        });
+        let pick = looks.and_then(|looks| self.first_valid(blocks, id, looks, now).ok());
+        if let Some(pick) = pick
+            && let Some(brain) = self.any_brain_mut(id)
+        {
+            brain.offer(now, pick);
+        }
+        self.route(blocks, &[id], now);
         let content = Arc::clone(&self.content);
         let spawned = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let creature = content.prefabs.get(spawned);
-        // A use behind a `finder` gate whose finder finds no one about it now (module docs).
-        let unfound: Vec<&str> = (creature.iter().flat_map(|c| &c.sequences))
-            .filter_map(|sequence| sequence.abilities.first())
-            .filter(|ability| {
-                let gate = content
-                    .prefabs
-                    .get(ability)
-                    .and_then(|u| u.gate_finder.as_ref());
-                gate.is_some_and(|gate| !finder::finds(self, id, gate, now))
-            })
-            .map(String::as_str)
-            .collect();
+        // A self-cast behind a `finder` gate, tried without its mind's ask (module docs).
+        let seeks = |sequence: &Sequence| {
+            let first = sequence.abilities.first();
+            let used = first.and_then(|first| content.prefabs.get(first));
+            used.is_some_and(|used| used.gate_finder.is_some() && used.self_cast.is_some())
+        };
+        let seeking = creature.is_some_and(|c| c.sequences.iter().any(seeks));
         let owner = self.ents.owner.get(&id).and_then(|owner| {
             let player = self.players.get(self.ents.session.get(owner)?)?;
             let going = player.velocity[0].hypot(player.velocity[2]);
@@ -457,34 +510,68 @@ impl Sim {
             }
             !over
         });
-        // A self-cast's shape about its bone must meet the target (module docs).
-        let (here, yaw) = (walker.brain.position(now), walker.brain.yaw());
-        let target = walker.brain.target();
-        let target = target.and_then(|target| foes.iter().find(|(foe, _)| *foe == target));
-        let touches = |ability: &str| {
-            if unfound.contains(&ability) {
-                return false;
-            }
-            let used = content.prefabs.get(ability);
-            let cast = used.filter(|used| used.self_cast.is_some());
-            cast.and_then(|used| used.brain_shape.as_ref())
-                .is_none_or(|gate| {
-                    let reach = MeleeReach {
-                        shape: gate.shape,
-                        on_bone: gate.bone.is_some(),
-                        sweep: None,
-                    };
-                    let meets = |&(_, at): &(EntityId, [f32; 3])| {
-                        reach.reaches(here, Some(yaw), at, TARGET_RADIUS, MOB_HEIGHT)
-                    };
-                    target.is_some_and(meets)
+        let tries = seeking && walker.brain.target().is_some() && now >= walker.retry;
+        let asked = walker.asked;
+        let draws = (asked || tries) && !walker.uses.busy() && walker.next.is_empty();
+        let (at, yaw, target) = (
+            walker.brain.position(now),
+            walker.brain.yaw(),
+            walker.brain.target(),
+        );
+        minion.target = target;
+        if let Some(place) = self.ents.place.get_mut(&id) {
+            place.at = at;
+            place.yaw = Some(yaw);
+        }
+        // Each sequence asked or tried whose first ability's gate finds the target and whose every
+        // ability's state the creature plays (module docs).
+        let opens: Vec<bool> = if draws {
+            let sequences = creature.iter().flat_map(|c| &c.sequences);
+            sequences
+                .map(|sequence| {
+                    let absent = |ability: &String| content.swings.absent(spawned, ability);
+                    let first = sequence.abilities.first();
+                    (if seeks(sequence) { tries } else { asked })
+                        && !sequence.abilities.iter().any(absent)
+                        && first.is_none_or(|first| self.gate(blocks, id, first, now))
                 })
+                .collect()
+        } else {
+            Vec::new()
         };
-        if walker.asked && !walker.uses.busy() && walker.next.is_empty() {
-            walker.next = creature.map_or_else(VecDeque::new, |creature| {
-                walker.draw(creature, (now, touches), &mut self.dice)
-            });
-            walker.asked = walker.next.is_empty();
+        let told = self.told_of(id);
+        let mut events: Vec<Outgoing> = acts
+            .into_iter()
+            .filter_map(|act| told_act(id, &brain, act))
+            .flat_map(|event| self.to_told(&told, &event))
+            .collect();
+        if let Some(change) = rematch {
+            let event = WorldEvent::MobSheetChanged { mob: id, change };
+            events.extend(self.to_told(&told, &event));
+        }
+        for path in cooled {
+            let event = WorldEvent::MinionCooled { minion: id, path };
+            events.extend(self.to_told(&told, &event));
+        }
+        let walker = self.ents.minion.get_mut(&id);
+        let Some(walker) = walker.and_then(|minion| minion.walker.as_deref_mut()) else {
+            return events;
+        };
+        if draws {
+            let drawn =
+                creature.and_then(|creature| walker.draw(creature, (now, &opens), &mut self.dice));
+            walker.next = drawn.map_or_else(VecDeque::new, |sequence| walker.slots(sequence));
+            walker.asked = asked && walker.next.is_empty();
+            if tries {
+                let sought = drawn.is_some_and(seeks) && !walker.next.is_empty();
+                let period = walker.brain.attack_period();
+                walker.retry = now
+                    + if sought {
+                        period
+                    } else {
+                        period.mul_f32(RETRY_SHARE)
+                    };
+            }
         }
         let slot = (!walker.uses.busy()).then(|| walker.next.pop_front());
         let using = slot.flatten().and_then(|slot| {
@@ -515,30 +602,6 @@ impl Sim {
             if let Some(cooldown) = cooldown.filter(|cooldown| !cooldown.is_zero()) {
                 walker.cooling.insert(slot, now + cooldown);
             }
-        }
-        let (at, yaw, target) = (
-            walker.brain.position(now),
-            walker.brain.yaw(),
-            walker.brain.target(),
-        );
-        minion.target = target;
-        if let Some(place) = self.ents.place.get_mut(&id) {
-            place.at = at;
-            place.yaw = Some(yaw);
-        }
-        let told = self.told_of(id);
-        let mut events: Vec<Outgoing> = acts
-            .into_iter()
-            .filter_map(|act| told_act(id, &brain, act))
-            .flat_map(|event| self.to_told(&told, &event))
-            .collect();
-        if let Some(change) = rematch {
-            let event = WorldEvent::MobSheetChanged { mob: id, change };
-            events.extend(self.to_told(&told, &event));
-        }
-        for path in cooled {
-            let event = WorldEvent::MinionCooled { minion: id, path };
-            events.extend(self.to_told(&told, &event));
         }
         if let Some((slot, item)) = used {
             let slot = u8::try_from(slot).unwrap_or(0);

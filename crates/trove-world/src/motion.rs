@@ -6,11 +6,13 @@
 //! by them with its own ([`crate::mobs`]), both over the cells a world shows its players
 //! ([`crate::Instance::blocks`]).
 
+use std::sync::Arc;
+
 use trove_content::kiwi::Cell;
 
 use crate::block::{Block, BlockCatalog};
-use crate::block_kinds;
-use crate::columns::{ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin};
+use crate::block_kinds::{self, CellClass};
+use crate::columns::{ColumnClasses, ColumnTerrain, PROTECTED_CELL_BIT, block_cell, column_origin};
 use crate::cornerstone::Plots;
 use crate::edits::EditLayer;
 use crate::events::EntityId;
@@ -332,6 +334,36 @@ impl<'a> Blocks<'a> {
         self.cell_at(pos, self.open)
     }
 
+    /// The class of the cell shown at `pos` in the variant in force ([`crate::Instance::cell_at`],
+    /// [`CellClass`]), read from the terrain's classes ([`ColumnTerrain::class_at`]) where no
+    /// cornerstone, edit or server change holds the cell, so an edit counts at once.
+    pub fn class_at(&self, pos: BlockPos) -> CellClass {
+        let layered = self.plots.shown_at(pos).is_some()
+            || self.edits.get(pos).is_some()
+            || self.transient.get(pos).is_some();
+        if !layered
+            && let Some(class) = self
+                .generator
+                .columns()
+                .and_then(|terrain| terrain.class_at(pos))
+        {
+            return class;
+        }
+        self.shown_cell(pos)
+            .map_or(CellClass::Free, |cell| CellClass::of(cell.kind))
+    }
+
+    /// A reader of [`Blocks::class_at`] for many reads, a walk's, which holds the classes of the
+    /// column it last read and whether a cornerstone or a server change stands in it, so that a
+    /// read in the same column asks only the edits and the kept classes.
+    #[must_use]
+    pub fn class_reader(&self) -> ClassReader<'_, 'a> {
+        ClassReader {
+            blocks: self,
+            column: None,
+        }
+    }
+
     /// The hardness of the block at `pos` when it is one a player's bullet meets: one the client
     /// is shown, in the variant in force, of a kind whose type holds the bullets' flag
     /// ([`block_kinds::stops_bullets`]); `None` for any other, and outside the world's bounds
@@ -406,6 +438,73 @@ impl Terrain for Blocks<'_> {
             || self
                 .cell_at(BlockPos::new(x, y, z), self.open)
                 .is_some_and(|cell| block_kinds::collides(cell.kind))
+    }
+}
+
+/// [`Blocks::class_reader`]'s reader.
+pub struct ClassReader<'b, 'a> {
+    blocks: &'b Blocks<'a>,
+    /// The column last read: its origin, its kept classes, and whether a cornerstone or a server
+    /// change stands in it.
+    column: Option<([i32; 2], Option<Arc<ColumnClasses>>, bool)>,
+}
+
+impl ClassReader<'_, '_> {
+    /// The class [`Blocks::class_at`] gives at `pos`.
+    pub fn class_at(&mut self, pos: BlockPos) -> CellClass {
+        let origin = column_origin(pos.x, pos.z);
+        let blocks = self.blocks;
+        if self.column.as_ref().is_some_and(|(at, ..)| *at != origin) {
+            self.column = None;
+        }
+        let (_, classes, layered) = self.column.get_or_insert_with(|| {
+            let terrain = blocks.generator.columns();
+            let layered = blocks
+                .plots
+                .at(pos)
+                .is_some_and(|plot| plot.cornerstone.is_some())
+                || blocks.transient.in_column(origin).next().is_some();
+            (
+                origin,
+                terrain.and_then(|terrain| terrain.classes(origin)),
+                layered,
+            )
+        });
+        let kept = classes
+            .as_ref()
+            .filter(|_| !*layered && blocks.edits.get(pos).is_none());
+        match kept.and_then(|classes| classes.at(origin, pos)) {
+            Some(class) => class,
+            None => blocks.class_at(pos),
+        }
+    }
+}
+
+impl crate::walks::WalkCells for ClassReader<'_, '_> {
+    /// A cell outside the world's bounds, whose columns the client is never sent, is the exe's
+    /// unsent cell (INFERRED).
+    fn walk_solid(&mut self, [x, y, z]: [i32; 3]) -> Option<bool> {
+        let pos = BlockPos::new(x, y, z);
+        pos.is_in(self.blocks.bounds)
+            .then(|| self.class_at(pos).walk_solid())
+    }
+
+    fn collides(&mut self, [x, y, z]: [i32; 3]) -> Option<bool> {
+        let pos = BlockPos::new(x, y, z);
+        pos.is_in(self.blocks.bounds)
+            .then(|| self.class_at(pos).collides())
+    }
+
+    /// The shown cell's kind is read only where the column's kept classes, which a class read
+    /// keeps, do not give its cell or say it holds none that refuses.
+    fn refuses_walk(&mut self, [x, y, z]: [i32; 3]) -> bool {
+        let pos = BlockPos::new(x, y, z);
+        self.class_at(pos);
+        let kept = self.blocks.edits.get(pos).is_none()
+            && matches!(&self.column, Some((_, Some(classes), false)) if !classes.refuses_walk());
+        !kept
+            && (self.blocks.shown_cell(pos))
+                .is_some_and(|cell| block_kinds::refuses_walk(cell.kind))
     }
 }
 

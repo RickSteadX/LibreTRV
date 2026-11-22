@@ -2863,7 +2863,8 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
     let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
     // The first spawn of `name` in `log`; the entry of the effect `name` that `log` adds to
     // `holder`, and whether it removes `entry`; whether `log` tells fuel 7 at `want`; the form's
-    // rig on the puppet, and its box (0x2A f0) made 1.5 times the player's; the friends' aura's
+    // head on the puppet's rig at its body's scale, under 1 (glitches step GL3), and its box (0x2A
+    // f0) made 1.5 times the player's; the friends' aura's
     // +1000 Stability on the friend's stats.
     let born = |log: &[RawMessage], name: &str| {
         let path = Some(format!("{LANCER}/{name}"));
@@ -2898,10 +2899,19 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
             let update = wire::WorldEntityUpdate::from_raw(m).ok()?;
             (update.entity_or_container_id as u64 == me).then_some(())?;
             let view = UpdateView::parse_lenient(&update.state).ok()?;
-            match view.component(0x50)?.field(0)? {
-                Val::Str(rig) => rig.contains("transform").then_some(()),
+            let rig = view.component(0x50)?;
+            // The rig is kept: its parts change in place, its skeleton (f0) not at all.
+            (!rig.fields(0).contains(&0)).then_some(())?;
+            let parts = rig.patch(0, 1)?.entries;
+            parts.iter().find_map(|(_, part)| match part {
+                Change::Replace(Val::Obj(part)) => match (part.get(0, 1)?, part.get(0, 3)?) {
+                    (Val::Str(at), Val::F32(scale)) => {
+                        (at == "AP_head" && *scale < 1.0).then_some(())
+                    }
+                    _ => None,
+                },
                 _ => None,
-            }
+            })
         })
     };
     let sized = |log: &[RawMessage]| {
@@ -3066,20 +3076,26 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
 
 /// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
 /// a_puppet_vanguardian`. A level 5 puppet of the install's Vanguardian, listed since crimefighter
-/// step CF6, with its fists, by a fae that neither dies nor walks, watched by a client. Three
-/// punches put the third punch's override on it at the third. Plasma Blast blasts and costs 40.
-/// Force Flash, once the switch's 20 s for its tier have run, pulls the fae from 6 blocks, told
-/// faster than a fae walks, to within 1 block. Laser Leap puts fuel 9 at 1 and the ranged swap on
-/// (its bar rebuild not checked), and fills the energy; the left mouse then shoots and Eyebeam
-/// strikes once for 70, Fired Up puts its buff on. A switch to the knight and back puts the ranged
-/// swap on again. Hero's Charge puts fuel 9 at 0 and the melee boost's mods back, and pulls the
-/// fae from 6 blocks. A puppet clicks, so its shots never reach a hold's fourth, the burst.
+/// step CF6, with its fists, by a fae that neither dies nor walks, watched by a client. Force
+/// Flash unlocks at level 3 in the install's class. Three punches put the third punch's override
+/// on it at the third. Force Flash 5 s after the switch is cancelled and tells nothing; Plasma
+/// Blast then blasts and costs 40. Force Flash, once the switch's 20 s for its tier have run,
+/// pulls the fae from 6 blocks, told faster than a fae walks, to within 1 block, tells its buff's
+/// three mods and six explosions 1 s apart, each hitting the fae once. Laser Leap puts fuel 9 at 1
+/// and the ranged swap on (its bar rebuild not checked), and fills the energy; the left mouse then
+/// shoots and Eyebeam strikes once for 70, and key 1 is Fired Up: its buff, no explosion. A switch
+/// to the knight and back puts the ranged swap on again. Hero's Charge puts fuel 9 at 0 and the
+/// melee boost's mods back, and pulls the fae from 6 blocks. A puppet clicks, so its shots never
+/// reach a hold's fourth, the burst.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_back() {
     use std::sync::Arc;
     use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use trove_content::tables;
     use trove_entity::wires::STATS;
     use trove_entity::{Change, UpdateView, Val};
+    use trove_world::mobs::TICK;
+    use trove_world::stats::NAMES as STAT_NAMES;
     use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const CF: &str = "abilities/crimefighter";
     // A fae's walk in the data (tuning.yaml), which the test turns down.
@@ -3093,6 +3109,15 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
         return;
     }
     let install = trove_content::Install::open(&root).expect("the install opens");
+    // Force Flash unlocks at level 3 (FACT), one of the three reasons key 1 looks dead.
+    let class = install.read(&format!("{}/crimefighter.binfab", tables::CLASS_DIR));
+    let look = tables::class_look(&class.expect("the class reads")).expect("its look");
+    let flash = tables::prefab_key(&format!("{CF}/super_buff"));
+    let unlocks = |(_, paths): &(&u64, &Vec<String>)| {
+        paths.iter().any(|path| tables::prefab_key(path) == flash)
+    };
+    let unlocked = look.abilities.iter().find(unlocks).map(|(at, _)| *at);
+    assert_eq!(unlocked, Some(3));
     let content = troved::world::tables::from_install(&root).expect("the content loads");
     let mut content = Arc::unwrap_or_clone(content);
     // Faes that neither die nor walk, and hurt little.
@@ -3255,8 +3280,24 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     until_seen(world, TIMEOUT, third).await;
     assert_eq!(status(&harness, puppet.id).await.hits_dealt - before, 3);
 
-    // Plasma Blast, once the switch's 4 s have run: its explosion, and a spend told.
-    tokio::time::sleep(Duration::from_millis(4_500).saturating_sub(switched.elapsed())).await;
+    // Force Flash 5 s after the switch, past the picker's 4 s but not its tier's 20 s (FACT
+    // `FUN_1406479d0`): cancelled to the puppet, and nothing told.
+    let mut watched = Watched::default();
+    tokio::time::sleep(Duration::from_millis(5_000).saturating_sub(switched.elapsed())).await;
+    let cancels = async || {
+        let (status, name) = (status(&harness, puppet.id).await, "CancelInteractionRPC");
+        let told = status.received.iter().find(|m| m.name == name);
+        told.map_or(0, |told| told.count)
+    };
+    let (from, cancelled) = (watched.log.len(), cancels().await);
+    act(&harness, puppet.id, ability("super_buff", None)).await;
+    watched.read_for(world, Duration::from_millis(1_200)).await;
+    assert!(cancels().await > cancelled, "not cancelled");
+    let early = &watched.log[from..];
+    assert!(held(early, me, "super_buff_melee_effect").is_none());
+    assert!(born(early, "super_buff_melee_explosion").is_none());
+
+    // Plasma Blast in the same window: its explosion, and a spend told.
     let told = energy_told(&harness, puppet.id).await;
     act(&harness, puppet.id, ability("energy_blast", None)).await;
     let blasted = energy_after(told).await;
@@ -3267,25 +3308,52 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
 
     // Force Flash 6 blocks from the fae, once the switch's 20 s for its melee tier have run
     // (FACT `FUN_1406dd9a0`): it is told coming faster than it walks, and comes within 1 block in
-    // 1.5 s.
+    // 1.5 s. Over its 6 s: its buff's three mods, six explosions 1 s apart give or take a tick,
+    // and one hit on the fae from each.
     tokio::time::sleep(Duration::from_millis(20_500).saturating_sub(switched.elapsed())).await;
     act(&harness, puppet.id, teleport(six_off)).await;
+    let from = watched.log.len();
     act(&harness, puppet.id, ability("super_buff", None)).await;
     let flashed = std::time::Instant::now();
     let pull = |log: &[RawMessage]| pulled(log, fae, six_off, [fx, fy, fz]);
-    until_seen(world, TIMEOUT, pull).await;
+    watched.until(world, from, pull).await;
     while fae_at(fae).await.1 > 1.0 {
         assert!(
             flashed.elapsed() < Duration::from_millis(1_500),
             "{:?}",
             fae_at(fae).await
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        watched.read_for(world, Duration::from_millis(20)).await;
     }
+    let shockwaves = Duration::from_millis(6_500).saturating_sub(flashed.elapsed());
+    watched.read_for(world, shockwaves).await;
+    let (log, at) = (&watched.log[from..], &watched.at[from..]);
+    let stat = |name: &str| STAT_NAMES.iter().position(|it| *it == name).unwrap() as i64;
+    let (speed, taken) = (stat("MovementSpeed"), stat("IncomingDamageMod"));
+    for (stat, amount) in [(speed, 40.0), (speed, 0.05), (taken, 0.75)] {
+        assert!(modded(log, stat, amount).is_some(), "{stat} {amount}");
+    }
+    let blast = Some(format!("{CF}/super_buff_melee_explosion"));
+    let blasts: Vec<_> = (log.iter().zip(at))
+        .filter(|(m, _)| reading::parse_object_spawn(m).is_some_and(|it| it.asset_path == blast))
+        .map(|(_, at)| *at)
+        .collect();
+    assert_eq!(blasts.len(), 6, "{blasts:?}");
+    for pair in blasts.windows(2) {
+        let apart = pair[1] - pair[0];
+        assert!(apart.abs_diff(Duration::from_secs(1)) <= TICK, "{apart:?}");
+    }
+    // Each hit comes after its explosion, give or take a tick, and before the next.
+    let by_me = Some(&Param::Int64(me as i64));
+    let hit = |m: &RawMessage| received_by(m, fae).is_some_and(|it| it.get(1) == by_me);
+    let hits = (log.iter().zip(at)).filter(|(m, _)| hit(m));
+    let hits: Vec<_> = hits.map(|(_, at)| *at).collect();
+    let pulse = |at: &std::time::Instant| blasts.iter().filter(|b| **b <= *at + TICK).count();
+    let pulses: Vec<_> = hits.iter().map(pulse).collect();
+    assert_eq!(pulses, [1, 2, 3, 4, 5, 6], "{hits:?} {blasts:?}");
 
     // Laser Leap, once Force Flash's 6 s of shockwaves have run, so that none hits below: fuel 9
     // at 1, the ranged swap, the energy full again.
-    tokio::time::sleep(Duration::from_millis(6_500).saturating_sub(flashed.elapsed())).await;
     let told = energy_told(&harness, puppet.id).await;
     act(&harness, puppet.id, ability("transform", None)).await;
     let (log, ()) = until_seen(world, TIMEOUT, stance(1.0)).await;
@@ -3320,11 +3388,13 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     until_seen(world, TIMEOUT, debuff).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(status(&harness, puppet.id).await.hits_dealt - before, 1);
+    let from = watched.log.len();
     act(&harness, puppet.id, ability("super_buff", None)).await;
-    until_seen(world, TIMEOUT, |log| {
-        held(log, me, "super_buff_ranged_effect")
-    })
-    .await;
+    let fired_up = |log: &[RawMessage]| held(log, me, "super_buff_ranged_effect");
+    watched.until(world, from, fired_up).await;
+    watched.read_for(world, Duration::from_millis(1_200)).await;
+    let fired = &watched.log[from..];
+    assert!(born(fired, "super_buff_melee_explosion").is_none());
 
     // A switch to the knight and back keeps the ranged stance: the swap is put on again.
     act(&harness, puppet.id, class("knight")).await;
@@ -3435,10 +3505,10 @@ fn received_by(message: &RawMessage, target: u64) -> Option<Vec<Param>> {
 /// most and then 4 % each, three of its four effects are told, the slow among them, and the off
 /// press ends them. Its stabs then hit a fae, put the debuff on it and heal the Revenant after its
 /// hits; Bulwark Bash taunts two faes, and a second Bash at once is refused, cancelled to its
-/// client alone, and strikes nothing. Spirit Storm, once
-/// the switch's 30 s have run, by two faes with a third 8 blocks off: the third told coming in, a
-/// blast born at the head's height, the first delayed hit on a fae beside it, in the effect form,
-/// 1.9 to 2.5 s on, and a cost of 15 %. The watcher sees each begin and none of the passive's
+/// client alone, and strikes nothing. Spirit Storm, once the switch's 30 s have run, 4 blocks from
+/// two faes with a third 6 blocks off: the third told coming in, a blast born at the head's
+/// height, the first delayed hit on a fae beside it, in the effect form, 1.9 to 2.5 s on, and a
+/// cost of 15 %. The watcher sees each begin and none of the passive's
 /// three worn effects. Health is read as shares of the most alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_storms() {
@@ -3740,16 +3810,18 @@ async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_st
     let cancelled = cancels().await > cancelled;
     assert!(cancelled, "the refused Bash was not cancelled");
 
-    // Spirit Storm, once the switch's 30 s have run and the Bash's leech has gone, 2 blocks past
-    // the second fae towards the third, 8 blocks off: the third told coming in faster than a fae
-    // walks, a blast born at the head's height, the first delayed hit on a fae beside it 1.9 to
-    // 2.5 s on, and 15 % of the most taken.
+    // Spirit Storm, once the switch's 30 s have run and the Bash's leech has gone, 4 blocks past
+    // the second fae towards the third, 6 blocks off, out of the faes' reach and pressed once a
+    // hit window of their last swings has closed, so that none takes its cost (`hit_window_ms`):
+    // the third told coming in faster than a fae walks, a blast born at the head's height, the
+    // first delayed hit on a fae beside it 1.9 to 2.5 s on, and 15 % of the most taken.
     let wait = Duration::from_millis(30_500).saturating_sub(switched.elapsed());
     let wait = wait.max(Duration::from_millis(1_500).saturating_sub(bashed.elapsed()));
     watched.read_for(world, wait).await;
-    let here = [tx, fy, tz + 2.0];
+    let here = [tx, fy, tz + 4.0];
     act(&harness, puppet.id, teleport(here)).await;
     act(&harness, puppet.id, face(0.0)).await;
+    watched.read_for(world, Duration::from_millis(400)).await;
     let feet = status(&harness, puppet.id).await.position[1];
     let from = watched.log.len();
     act(&harness, puppet.id, ability("ultimate_spirit_storm")).await;
@@ -3873,12 +3945,12 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     let install = trove_content::Install::open(&root).expect("the install opens");
     let content = troved::world::tables::from_install(&root).expect("the content loads");
     let mut content = Arc::unwrap_or_clone(content);
-    // Faes that neither die nor walk, and hit for 1 % of the most.
+    // Faes that neither die nor walk, and hit for 3 % of the most: of three standing 2 apart, one
+    // or two reach the puppet by their swings' shapes (the glitches step ML1).
     let mobs = include_str!("../../../data/mobs.yaml");
     let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
     let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
     let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.01 ");
     let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
     let (biomes, traps) = (
         include_str!("../../../data/biomes.yaml"),

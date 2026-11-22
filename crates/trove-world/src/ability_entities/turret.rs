@@ -1,24 +1,25 @@
 //! A turret minion's brain (0xDE f0 [`TURRET`], the chloromancer's gatling): its attack state
 //! `shootattackimmobile` as the authority runs it (FACT `FUN_140619360`, `FUN_1406126c0`; the
 //! client runs none of it, target/agents/notes/chloro/map-exe.md section 5). At each tick once it
-//! is active it picks the nearest hostile live target within 0xDE f1 field 1 that holds no
+//! is active it picks the nearest valid target (glitches ML4) within 0xDE f1 field 1 that holds no
 //! [`NO_AGGRO`], a dungeon's prop never (FACT `FUN_14077a140`; the reach INFERRED, the exe's brain
 //! field + 10 unread; the prop ours), anew every 0xDE f1 field 2 seconds or once its target is no
 //! longer one (FACT; with none at every tick, ours). It faces its target, told past tuning.yaml's
 //! `ai.steer_angle` (ours), and tries its attack: while its brain's first sequence's condition
-//! holds (the gatling's `Tags` of its held full spawner) and no use is under way, it uses that
+//! holds (the gatling's `Tags` of its held full spawner), the 0x11E gate of its ability finds its
+//! target (`Sim::gate`, glitches ML5) and no use is under way, it uses that
 //! sequence's ability, its slot 0's, and leaves its attack be for its action time (0x56 f3 × stat
 //! 24; INFERRED, one burst a gatling, OBSERVED 6 of 6), else for [`RETRY_SHARE`] of it (FACT
 //! the time; that it holds the next try INFERRED).
 //!
 //! A use fires at each shot event of the shooter's animation
 //! ([`trove_content::tables::CreatureShots`]) [`VOLLEY`] bullets from the shooter's bone at the
-//! minion's scale, at the target's middle as a mob's shot aims (tuning.yaml's `ai.aim_height`) or
-//! along its facing once the target is gone, at the shooter's speed × stat 27 for its life (FACT
-//! `FUN_14078e3e0`); it ends with its animation. Their hits are the minion's, with its stats.
-//! Left out: the 0x16 first-use touch (as a mob's attack), the state's give-up and a kill's
-//! experience. A mob's use (`uses`) fires so too, at its target's box centre led by its velocity
-//! × 0xBA f26 (FACT `FUN_14078d860`; Shadow Titans step WP6b).
+//! minion's scale, at its target's box centre, its brain's else its minion's, led by its velocity
+//! × 0xBA f26 (FACT `FUN_14078d860`; `Sim::shot_aim`), or along its facing once the target is
+//! gone, at the shooter's speed × stat 27 for its life (FACT `FUN_14078e3e0`); it ends with its
+//! animation. Their hits are the minion's, with its stats. Left out: the 0x16 first-use touch (as
+//! a mob's attack), the state's give-up and a kill's experience. A mob's use (`uses`) fires so
+//! too.
 //!
 //! Piratelord step PC3: a use of its own 0x72 ([`trove_content::tables::Prefabs::turret_throw`])
 //! throws as a mob's does, by one path (`Sim::brain_throw`; FACT `FUN_1407aa6b0` takes any
@@ -86,8 +87,8 @@ impl Sim {
             return Vec::new();
         }
         let mut events = self.volleys(blocks, id, now);
-        events.extend(self.pick(id, now));
-        events.extend(self.attack(id, now));
+        events.extend(self.pick(blocks, id, now));
+        events.extend(self.attack(blocks, id, now));
         events
     }
 
@@ -117,20 +118,26 @@ impl Sim {
         near.into_iter().map(|(_, entity)| entity).collect()
     }
 
-    /// The turret `id`'s pick of its target at `now` (module docs), told when it changes.
-    fn pick(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+    /// The turret `id`'s pick of its target at `now` over `blocks` (module docs), told when it
+    /// changes: the first valid of its foes ([`Sim::first_valid`]), else the one it holds.
+    fn pick(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let reach = self.ents.minion.get(&id).map_or(0.0, |m| m.behaviour.reach);
         let foes = self.foes(id, now, reach);
-        let Some(minion) = self.ents.minion.get_mut(&id) else {
+        let Some(minion) = self.ents.minion.get(&id) else {
             return Vec::new();
         };
         let period = Duration::try_from_secs_f64(minion.behaviour.give_up).unwrap_or_default();
-        let held = minion.target.is_some_and(|target| foes.contains(&target));
-        if held && minion.picked.is_some_and(|picked| now < picked + period) {
+        let held = minion.target.filter(|target| foes.contains(target));
+        if held.is_some() && minion.picked.is_some_and(|picked| now < picked + period) {
             return Vec::new();
         }
+        // A walk that waited makes no pick: it looks again at the next tick.
+        let pick = self.first_valid(blocks, id, foes, now);
+        let (Ok(pick), Some(minion)) = (pick, self.ents.minion.get_mut(&id)) else {
+            return Vec::new();
+        };
         minion.picked = Some(now);
-        let target = foes.first().copied();
+        let target = pick.or(held);
         if target == minion.target {
             return Vec::new();
         }
@@ -141,8 +148,8 @@ impl Sim {
         )
     }
 
-    /// The turret `id`'s turn to its target and its attack at `now` (module docs).
-    fn attack(&mut self, id: EntityId, now: Instant) -> Vec<Outgoing> {
+    /// The turret `id`'s turn to its target and its attack at `now` over `blocks` (module docs).
+    fn attack(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let Some(target) = self.ents.minion.get(&id).and_then(|minion| minion.target) else {
             return Vec::new();
         };
@@ -170,11 +177,15 @@ impl Sim {
         let Some(prefab) = prefab else {
             return events;
         };
-        let open = prefab
-            .sequences
-            .first()
-            .and_then(|sequence| sequence.condition.as_ref())
-            .is_none_or(|condition| self.meets(id, condition, now));
+        let waits = self.ents.minion.get(&id).and_then(|minion| minion.waits);
+        if waits.is_some_and(|until| now < until) {
+            return events;
+        }
+        let sequence = prefab.sequences.first();
+        let open = (sequence.and_then(|sequence| sequence.condition.as_ref()))
+            .is_none_or(|condition| self.meets(id, condition, now))
+            && (sequence.and_then(|sequence| sequence.abilities.first()))
+                .is_none_or(|first| self.gate(blocks, id, first, now));
         let pace = self
             .ents
             .stats
@@ -184,9 +195,6 @@ impl Sim {
             return events;
         };
         let time = minion.action_time.or(prefab.action_time).unwrap_or(0.0) * pace;
-        if minion.waits.is_some_and(|until| now < until) {
-            return events;
-        }
         let uses = open && minion.burst.is_none() && minion.item.is_some();
         let wait = if uses { time } else { time * RETRY_SHARE };
         minion.waits = Some(now + Duration::try_from_secs_f32(wait).unwrap_or_default());
@@ -281,21 +289,20 @@ impl Sim {
         self.brain_throw(blocks, (id, thrown), (here, from, yaw), target, now)
     }
 
-    /// Which way a shot of the mob `id` leaves `origin` at `now` at `speed` (module docs): at its
-    /// target's box centre, led by its velocity × `lead` (FACT `FUN_14078d860`, the gravity-free
-    /// intercept of `FUN_1408860d0`); `None` without a live target.
-    fn mob_aim(
+    /// Which way a shot of `id`, a mob or a minion, leaves `origin` at `now` at `speed` (module
+    /// docs): at its target, its brain's else its minion's, at that one's middle
+    /// ([`Sim::aim_centre`]), led by its velocity × `lead` (FACT `FUN_14078d860`, the
+    /// gravity-free intercept of `FUN_1408860d0`); `None` without a live target.
+    pub(crate) fn shot_aim(
         &self,
         id: EntityId,
         origin: [f32; 3],
         (lead, speed): (f32, f32),
         now: Instant,
     ) -> Option<[f32; 3]> {
-        let target = self.ents.brain.get(&id)?.ai.target();
-        let target = target.filter(|&target| !self.ents.dead(target))?;
-        let centre = self.box_centre(target, now)?;
-        let moving = self.player_of(target).map(|(_, player)| player.velocity);
-        let velocity = moving.unwrap_or_default().map(|axis| axis * lead);
+        let target = self.foe_of(id)?;
+        let centre = self.aim_centre(target, now)?;
+        let velocity = self.velocity_of(target).map(|axis| axis * lead);
         // The time t > 0 at which |d + velocity t| = speed t, where the shot outruns it (ours
         // else: at its centre).
         let d: [f32; 3] = std::array::from_fn(|k| centre[k] - origin[k]);
@@ -325,18 +332,8 @@ impl Sim {
         let yaw = self.yaw(id).unwrap_or(0.0);
         let origin = turned(at, bone, yaw, self.scale_of(id));
         let speed = shooter.speed * stats.stat(PROJECTILE_SPEED);
-        let rise = self.content.data.tuning().ai.aim_height;
-        let aim = self
-            .ents
-            .minion
-            .get(&id)
-            .and_then(|minion| minion.target)
-            .filter(|&target| !self.ents.dead(target))
-            .and_then(|target| self.at(target, now));
-        let way = aim
-            .and_then(|[x, y, z]| unit([x - origin[0], y + rise - origin[1], z - origin[2]]))
-            .or_else(|| self.mob_aim(id, origin, (shooter.lead, shooter.speed), now))
-            .unwrap_or([yaw.sin(), 0.0, yaw.cos()]);
+        let aimed = self.shot_aim(id, origin, (shooter.lead, shooter.speed), now);
+        let way = aimed.unwrap_or([yaw.sin(), 0.0, yaw.cos()]);
         let velocity = way.map(|axis| axis * speed);
         let mut events = Vec::new();
         for k in 0..count {

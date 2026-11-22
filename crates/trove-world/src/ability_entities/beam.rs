@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{DamageParameters, MeleeShape, Prefab};
 
-use super::{EntitySpawn, Target, cells, finder, root_of, sweep};
+use super::{EntitySpawn, Target, cells, finder, sweep};
 use crate::effects::NO_CASTER;
 use crate::events::{EntityId, Outgoing};
 use crate::instance::Sim;
@@ -120,16 +120,16 @@ impl Sim {
         let targets = finder::hostile_in(self, id, None, shape, now);
         let mut events =
             self.hit_targets(blocks, (id, caster, None), (&targets, &beam.hit), now, 0);
-        events.extend(self.beam_blocks(blocks, (id, caster), shape, &beam.hit, now));
+        events.extend(self.beam_blocks(blocks, id, shape, &beam.hit, now));
         events
     }
 
-    /// The blocks a pulse of the entity `id` of `caster` wears at `now` with `hit` in `shape`
-    /// about its place (module docs): each cell of [`cells::shape_cells`] one hit of its f31.
+    /// The blocks a pulse of the entity `id` wears at `now` with `hit` in `shape` about its place
+    /// (module docs): each cell of [`cells::shape_cells`] one hit of its f31.
     fn beam_blocks(
         &mut self,
         blocks: &Blocks,
-        (id, caster): (EntityId, EntityId),
+        id: EntityId,
         shape: MeleeShape,
         hit: &DamageParameters,
         now: Instant,
@@ -138,16 +138,9 @@ impl Sim {
         let (Some(attack), Some(at)) = (attack, self.at(id, now)) else {
             return Vec::new();
         };
-        let root = root_of(&self.ents, caster);
-        let mob = self.ents.spawned.get(&id).is_some_and(|s| s.mob)
-            && self.ents.brain.contains_key(&root);
         let mut events = Vec::new();
         for pos in cells::shape_cells(shape, at, self.yaw(id).unwrap_or(0.0)) {
-            events.extend(if mob {
-                self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
-            } else {
-                self.wear_cell(blocks, root, pos, attack, now)
-            });
+            events.extend(self.wear_from(blocks, id, pos, attack, now));
         }
         events
     }

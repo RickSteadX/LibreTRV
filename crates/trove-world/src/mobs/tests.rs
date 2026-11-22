@@ -150,6 +150,22 @@ fn run(
     run_on(brain, from, seconds, players, &flat())
 }
 
+/// [`Brain::think`] at `now`, offered the nearest of `players` it looks for, as `Sim` offers the
+/// first valid one, and its shot's gate open, as `Sim` finds it over open ground.
+fn think(
+    brain: &mut Brain,
+    now: Instant,
+    players: &[(EntityId, [f32; 3])],
+    terrain: &impl Terrain,
+) -> Vec<Act> {
+    if let Some(radius) = brain.picks(now) {
+        let pick = brain.candidates(now, radius, players).first().copied();
+        brain.offer(now, pick);
+    }
+    brain.sight(now, true);
+    brain.think(now, players, terrain)
+}
+
 /// [`run`] over `terrain`.
 fn run_on(
     brain: &mut Brain,
@@ -162,7 +178,7 @@ fn run_on(
     let steps = (seconds / TICK.as_secs_f32()).round() as u32;
     for step in 1..=steps {
         let now = from + TICK * step;
-        for act in brain.think(now, players, terrain) {
+        for act in think(brain, now, players, terrain) {
             acts.push((now - from, act));
         }
     }
@@ -364,7 +380,7 @@ fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
     let mut acts = Vec::new();
     for step in 1..=1500u32 {
         let now = start + TICK * step;
-        acts.extend(brain.think(now, &[(PLAYER, player)], &flat()));
+        acts.extend(think(&mut brain, now, &[(PLAYER, player)], &flat()));
         // It keeps its distance, inside its range.
         let away = distance(brain.position(now), player);
         assert!((9.5..=10.5).contains(&away), "{away} at {step}");
@@ -561,7 +577,7 @@ fn a_shooter_keeps_its_course_a_moment_after_its_chase_begins() {
     let mut first = None;
     while first.is_none() {
         now += TICK;
-        let acts = brain.think(now, &[(PLAYER, [10.5, 85.0, 0.5])], &flat());
+        let acts = think(&mut brain, now, &[(PLAYER, [10.5, 85.0, 0.5])], &flat());
         if acts
             .iter()
             .any(|act| matches!(act, Act::Move { .. } | Act::Turn { .. }))
@@ -848,9 +864,7 @@ fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
             weight: 1,
             condition: None,
             gate: None,
-            shot: None,
-            throw: None,
-            finder: None,
+            first: None,
             moves: vec![mv],
         }],
         action: 2.0,
@@ -864,6 +878,7 @@ fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
         shoots: None,
         returns: false,
         from_end: false,
+        roster: false,
         still: false,
         phases: None,
         wander: Some(Wander {
@@ -1016,7 +1031,7 @@ fn an_unreached_player_is_given_up_after_five_seconds_and_the_mob_walks_home() {
     let mut acts = Vec::new();
     while brain.target().is_some() || now == start {
         now += TICK;
-        acts.extend(brain.think(now, &[(PLAYER, player)], &flat()));
+        acts.extend(think(&mut brain, now, &[(PLAYER, player)], &flat()));
         assert!(now - start < Duration::from_secs(7));
     }
     let gave_up = now - start;
@@ -1053,16 +1068,12 @@ fn a_hit_provokes_a_mob_and_a_dead_one_thinks_no_more() {
     let now = start + Duration::from_secs(1);
     assert!(brain.provoke(PLAYER, now));
     assert_eq!(brain.target(), Some(PLAYER));
-    let acts = brain.think(now + TICK, &[(PLAYER, far)], &flat());
+    let acts = think(&mut brain, now + TICK, &[(PLAYER, far)], &flat());
     assert!(matches!(acts[..], [Act::Move { .. }]), "{acts:?}");
     assert!(!brain.provoke(PLAYER, now + TICK));
     brain.die(now + TICK * 2);
     assert!(brain.dead() && !brain.moving());
-    assert!(
-        brain
-            .think(now + TICK * 3, &[(PLAYER, far)], &flat())
-            .is_empty()
-    );
+    assert!(think(&mut brain, now + TICK * 3, &[(PLAYER, far)], &flat()).is_empty());
 }
 
 #[test]
@@ -1071,7 +1082,12 @@ fn a_late_tick_does_not_let_a_returning_mob_walk_past_home() {
     let home = [0.5, 85.0, 0.5];
     let mut brain = brain(home, start);
     // It runs at a player for 0.3 s (2 blocks), the player goes, and it walks back...
-    brain.think(start + TICK, &[(PLAYER, [8.5, 85.0, 0.5])], &flat());
+    think(
+        &mut brain,
+        start + TICK,
+        &[(PLAYER, [8.5, 85.0, 0.5])],
+        &flat(),
+    );
     let gone = start + TICK + Duration::from_millis(300);
     let acts = brain.think(gone, &[], &flat());
     assert!(acts.contains(&Act::State(MobState::GiveUp)), "{acts:?}");
@@ -1179,8 +1195,7 @@ fn a_stun_holds_a_shooters_bullet_and_its_shots_slow_so_they_resume_where_they_s
     let mut shot = None;
     for step in 1..=125u32 {
         let now = start + TICK * step;
-        if brain
-            .think(now, &player, &flat())
+        if think(&mut brain, now, &player, &flat())
             .iter()
             .any(|act| matches!(act, Act::Swing { .. }))
         {

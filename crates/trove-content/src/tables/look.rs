@@ -157,19 +157,40 @@ pub struct Skin {
     pub effects: EffectMappings,
     /// The rigs of the root's field 2 after the first: each creature skeleton the skin dresses
     /// and its parts, in file order (module docs).
-    pub creatures: Vec<(String, Vec<SkinPart>)>,
+    pub creatures: Vec<SkinBody>,
 }
 
 impl Skin {
+    /// The body the skin dresses a creature of `skeleton` with, when it dresses one.
+    #[must_use]
+    pub fn creature(&self, skeleton: &str) -> Option<&SkinBody> {
+        (self.creatures.iter()).find(|body| body.skeleton.eq_ignore_ascii_case(skeleton))
+    }
+
     /// The parts the skin hangs on a creature of `skeleton`, when it dresses one.
     #[must_use]
     pub fn creature_parts(&self, skeleton: &str) -> Option<&[SkinPart]> {
-        self.creatures
-            .iter()
-            .find(|(own, _)| own.eq_ignore_ascii_case(skeleton))
-            .map(|(_, parts)| parts.as_slice())
+        self.creature(skeleton).map(|body| body.parts.as_slice())
     }
 }
+
+/// A creature body of a skin, laid out as its first ([`Skin`]): field 0 the skeleton, 1 the
+/// parts, 2 the head's scale, 3 the effect mappings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SkinBody {
+    /// Field 0.
+    pub skeleton: String,
+    /// Field 1, in file order.
+    pub parts: Vec<SkinPart>,
+    /// Field 2: the scale its parts at [`HEAD_POINTS`] are drawn at (FACT `FUN_14073e820`).
+    pub head_scale: Option<f32>,
+    /// Field 3.
+    pub effects: EffectMappings,
+}
+
+/// The attach points of a body's head: a part at one is drawn at the body's head scale, not its
+/// own (FACT `FUN_14073ea40`, `FUN_14073e820`).
+pub const HEAD_POINTS: [&str; 4] = ["AP_head", "AP_hair", "AP_hat", "AP_face"];
 
 /// The effect mappings of a skin, a secondary skin or a class (`SpecialEffectMappings`, module
 /// docs): field 0 the particles, field 1 the sounds.
@@ -362,17 +383,17 @@ pub fn skin(data: &[u8]) -> Option<Skin> {
         .filter_map(first_section)
         .filter_map(|rig| {
             let skeleton = rig.str(0).filter(|s| !s.is_empty())?;
-            Some((skeleton.to_owned(), skin_parts(rig)))
+            let (head_scale, effects) = head_and_effects(rig);
+            let (skeleton, parts) = (skeleton.to_owned(), skin_parts(rig));
+            Some(SkinBody {
+                skeleton,
+                parts,
+                head_scale,
+                effects,
+            })
         })
         .collect();
-    let head_scale = match body.get(2) {
-        Some(Value::Fixed32(bits)) => Some(f32::from_bits(*bits)),
-        _ => None,
-    };
-    let effects = match body.get(3) {
-        Some(Value::Object(object)) => effect_mappings(object),
-        _ => EffectMappings::default(),
-    };
+    let (head_scale, effects) = head_and_effects(body);
     Some(Skin {
         skeleton,
         parts,
@@ -383,6 +404,19 @@ pub fn skin(data: &[u8]) -> Option<Skin> {
         effects,
         creatures,
     })
+}
+
+/// The head's scale and the effect mappings of a skin's rig object, its fields 2 and 3.
+fn head_and_effects(rig: &Object<'_>) -> (Option<f32>, EffectMappings) {
+    let head_scale = match rig.get(2) {
+        Some(Value::Fixed32(bits)) => Some(f32::from_bits(*bits)),
+        _ => None,
+    };
+    let effects = match rig.get(3) {
+        Some(Value::Object(object)) => effect_mappings(object),
+        _ => EffectMappings::default(),
+    };
+    (head_scale, effects)
 }
 
 /// The parts of a skin's rig object, its field 1.

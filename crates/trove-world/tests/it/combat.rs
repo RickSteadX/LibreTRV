@@ -531,15 +531,16 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let spawned = t
-        .registry
-        .spawn_mobs(SessionId(1), mob("fae", HEALTH), 5, start)
-        .unwrap();
-    let mobs: Vec<EntityId> = spawned.mobs.iter().map(|mob| mob.entity).collect();
     // Five fae around her swing until she dies: the last hit shows 0 and her death follows it.
+    // They are born 0.4 s apart, so that their swings do not all fall in her 0.3 s hit window.
+    let mut mobs: Vec<EntityId> = Vec::new();
     let mut now = start;
     let mut death = None;
     while now < start + Duration::from_secs(60) && death.is_none() {
+        if mobs.len() < 5 && now >= start + Duration::from_millis(400) * mobs.len() as u32 {
+            let fae = (t.registry).spawn_mobs(SessionId(1), mob("fae", HEALTH), 1, now);
+            mobs.push(fae.unwrap().mobs[0].entity);
+        }
         now += TICK;
         let told = to(&t.registry.tick(now), 1);
         for (at, event) in told.iter().enumerate() {
@@ -1257,4 +1258,59 @@ fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet
         panic!("a bullet, then the spend: {thrown:?}");
     };
     assert_eq!((holder, emptied), (alice, (2, 2.0, 0.0)));
+}
+
+/// Glitches step GL10 (items 4 and 8): a player's swing on a bone is placed at the scale the
+/// player is drawn at (0.5) and meets each mob by its 0x0A capsule, not a column. A capsule of
+/// radius 0.2 and length 0.5 at model (0, 1, 2), facing +z: mob A (r 0.5, h 2) 0.6 ahead and
+/// mob B (r 1, h 2) 1 to the left and 1.2 ahead are both hit; at scale 1 neither is, and B is
+/// missed by the scale or the capsule alone.
+#[test]
+fn a_players_swing_is_placed_at_its_drawn_scale_and_meets_each_mobs_capsule() {
+    use trove_content::tables::MeleeShape;
+    use trove_world::ability_entities::sweep::{Body, Capsule, Shape};
+    use trove_world::combat::{Anchor, MeleeReach, Sweep};
+    let mut t = Harness::new();
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let now = Instant::now();
+    let anchor = Anchor {
+        at: [0.0, 1.0, 2.0],
+        turn: [0.0, 0.0, 0.0, 1.0],
+    };
+    let swing = Strike::Melee {
+        yaw: Some(0.0),
+        reach: MeleeReach {
+            shape: MeleeShape::Lengthwise {
+                radius: 0.2,
+                length: 0.5,
+            },
+            on_bone: true,
+            sweep: Sweep::new([anchor]).map(Arc::new),
+        },
+        ability: false,
+    };
+    let blow = DamageInfo {
+        flat: 1,
+        damage_type: 0,
+        ..DamageInfo::DEFAULT
+    };
+    for (radius, [aside, ahead]) in [(0.5, [0.0, 0.6]), (1.0, [1.0, 1.2])] {
+        let mut seed = mob("fae", HEALTH);
+        let shape = Shape::Capsule(Capsule::of_prefab(radius, 2.0));
+        seed.body = Body { shape, ..Body::MOB };
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+        let (mob, at) = (spawned.mobs[0].entity, spawned.mobs[0].position);
+        step(&mut t, 1, [at[0] - aside, at[1], at[2] - ahead]);
+        let struck = t
+            .registry
+            .strike(SessionId(1), swing.clone(), Some(&blow), now, &everyone)
+            .unwrap();
+        let told = to(&struck.events, 1).into_iter();
+        let hit = told.filter_map(|event| match event {
+            WorldEvent::MobHit { mob, .. } => Some(mob),
+            _ => None,
+        });
+        assert_eq!(hit.collect::<Vec<_>>(), [mob], "the mob of radius {radius}");
+    }
 }

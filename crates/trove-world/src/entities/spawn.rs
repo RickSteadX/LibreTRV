@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::Prefab;
 
-use super::{Entities, Marked, Place, Spawned};
+use super::{Chain, Entities, Marked, Place, Spawned};
 use crate::ability_entities::finder::STATIONARY_TARGET;
 use crate::ability_entities::sweep::Body;
 use crate::ability_entities::{
@@ -95,6 +95,35 @@ impl Entities {
             && (spawn.mob || self.brain.contains_key(&root_of(self, spawn.caster)))
     }
 
+    /// The chain the ability entity `spawn` asks for is of: a mob's as [`Entities::of_mob`]
+    /// says, a summon's when a player roots it and its caster or its parent is a summon, else a
+    /// player's.
+    pub(crate) fn chain_of(&self, spawn: &EntitySpawn) -> Chain {
+        let summoned =
+            (spawn.parent.into_iter().chain([spawn.caster])).any(|id| self.is_summon(id));
+        if self.of_mob(spawn) {
+            Chain::Mob
+        } else if summoned && self.session.contains_key(&root_of(self, spawn.caster)) {
+            Chain::Summon
+        } else {
+            Chain::Player
+        }
+    }
+
+    /// Whether the entity `id` is stamped a summon ([`Chain::Summon`]), as a minion a player roots
+    /// is at its birth.
+    pub(crate) fn is_summon(&self, id: EntityId) -> bool {
+        self.spawned.get(&id).map(|s| s.chain) == Some(Chain::Summon)
+    }
+
+    /// Whether an effect `caster` cast onto `holder` is a summon's: its caster is a summon, or its
+    /// holder is and one chain roots both (the owner's cast onto its minion; a mob's stays a
+    /// mob's).
+    pub(crate) fn summons(&self, caster: EntityId, holder: EntityId) -> bool {
+        self.is_summon(caster)
+            || (self.is_summon(holder) && root_of(self, caster) == root_of(self, holder))
+    }
+
     /// Fills the stores of the entity `id`, drawn by the caller, as `birth` says (module docs): no
     /// id drawn, no one told.
     pub(crate) fn spawn(&mut self, id: EntityId, birth: Birth<'_>) {
@@ -107,7 +136,7 @@ impl Entities {
                         born,
                         trap: false,
                         mask: None,
-                        mob: false,
+                        chain: Chain::Player,
                         parent: None,
                     };
                     self.spawned.insert(id, spawned);
@@ -177,6 +206,12 @@ impl Entities {
                 born,
             } => {
                 let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
+                // A player's minion is a summon; a mob's (an affix turret) is not.
+                let chain = if self.session.contains_key(&root_of(self, spawn.caster)) {
+                    Chain::Summon
+                } else {
+                    Chain::Player
+                };
                 self.spawned.insert(
                     id,
                     Spawned {
@@ -184,7 +219,7 @@ impl Entities {
                         born,
                         trap,
                         mask,
-                        mob: false,
+                        chain,
                         parent: spawn.parent,
                     },
                 );
@@ -221,7 +256,7 @@ impl Entities {
                 held,
             } => {
                 let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
-                let mob = self.of_mob(spawn);
+                let chain = self.chain_of(spawn);
                 self.spawned.insert(
                     id,
                     Spawned {
@@ -229,7 +264,7 @@ impl Entities {
                         born,
                         trap,
                         mask,
-                        mob,
+                        chain,
                         parent: spawn.parent,
                     },
                 );
@@ -270,6 +305,7 @@ impl Entities {
                 // against 15, 3 of 3; the first-timer reading of the exe does not hold, why
                 // UNKNOWN), else a mob's chain's at its held end, a blast that stays among them.
                 let removes = prefab.explosion.as_ref().is_none_or(|blast| blast.removes);
+                let mob = chain == Chain::Mob;
                 let blasts = self.blast.contains_key(&id) && (removes || !mob);
                 let still = !self.projectile.contains_key(&id) && !blasts;
                 let lasts = spawn.lasts.filter(|_| still);

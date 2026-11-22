@@ -574,11 +574,11 @@ fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() 
     assert!(boss_born(&t.registry.tick(later)));
 }
 
-/// Shadow Titans step WP6a: a dungeon's mobs are born as the roster has them, whatever their kind
-/// draws by when a zone spawn bears it (`MobKind::zone_plan`, made up: no target, no sequence).
-/// Woken beside Alice, both swing at her.
+/// Shadow Titans step WP6a, the glitches step ML1: a dungeon's mobs are born drawing by their
+/// kind's `MobKind::plan`, here none, whatever their kind draws by when a zone spawn bears it
+/// (`MobKind::zone_plan`, made up: no target, no sequence). Woken beside Alice, both swing at her.
 #[test]
-fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan() {
+fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
     use trove_world::mobs::{BossPlan, MobKind, MobRank};
     let data = trove_world::data::Data::builtin();
     let mut content = (*content_with_chest()).clone();
@@ -593,6 +593,7 @@ fn a_dungeons_mobs_swing_as_the_roster_has_them_whatever_their_kinds_zone_plan()
         stays: false,
         returns: false,
         from_end: false,
+        roster: false,
         still: false,
         throws: None,
         shoots: None,

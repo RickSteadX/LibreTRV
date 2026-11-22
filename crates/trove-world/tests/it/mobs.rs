@@ -453,6 +453,28 @@ fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0x
             .iter()
             .all(|body| (body.mask, body.group) == (208, 4))
     );
+    // The glitches step ML4: every roster brain walks to its target (0x56 f22) from its own cell
+    // and falls to the ground. The loaded brains counted: of f22, those of no gravity, and by
+    // class those that, born a minion, never walk and stand on the first block below their spawn.
+    let brains = || (content.prefabs.iter()).filter(|p| p.behaviour.is_some());
+    let walk = || brains().filter(|p| p.walks_to);
+    let floating = walk().filter(|p| p.gravity == Some(0.0)).count();
+    let mut still = std::collections::BTreeMap::<String, usize>::new();
+    for behaviour in walk().filter_map(|p| p.behaviour.as_ref()) {
+        if !behaviour.walks() {
+            *still.entry(behaviour.class.to_lowercase()).or_default() += 1;
+        }
+    }
+    let line = brains().filter(|p| !p.walks_to && p.sees_to).count();
+    let (all, walk) = (brains().count(), walk().count());
+    eprintln!(
+        "brains {all}: f22 {walk}, of no gravity {floating}, standing {still:?}; f23 alone {line}"
+    );
+    assert!(
+        kinds
+            .values()
+            .all(|kind| kind.prefab.walks_to && kind.gravity != 0.0)
+    );
     let uses = &content.abilities;
     let (mut bullets, mut unturned_bullets) = (0, 0);
     for class in uses.classes() {
@@ -4413,6 +4435,7 @@ fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
         shoots: None,
         returns: false,
         from_end: false,
+        roster: false,
         still: false,
         phases: None,
         wander: Some(Wander { sight, pace }),
@@ -5146,5 +5169,587 @@ fn a_titans_keys_tell_its_slow_and_its_turn_but_a_drawn_uses_keys_at_0_s_tell_no
         told.iter()
             .any(|(at, what)| *at >= 1.9 && what == "used None"),
         "{told:?}"
+    );
+}
+
+// ----- the glitches step ML1: roster mobs swing by their files -----
+
+/// The roster's fae as a made-up `meleeBasic` {f1 2, f3 1.3, f6 14, stat 24 at 1}, `norotate`, of
+/// the one sequence `ability`, an `AreaPhysics` use behind `gate`, whose swing plays 1.0 s at its
+/// feet, its hit window 0.30 to 0.47 s: the fixture content with it and its kind.
+fn ml1_content(
+    ability: trove_content::tables::Prefab,
+    gate: Option<trove_content::tables::MeleeShape>,
+) -> std::sync::Arc<trove_world::WorldContent> {
+    ml1_content_as(ability, gate, |fae| fae)
+}
+
+/// [`ml1_content`] with its fae as `made` makes it.
+fn ml1_content_as(
+    ability: trove_content::tables::Prefab,
+    gate: Option<trove_content::tables::MeleeShape>,
+    made: impl FnOnce(trove_content::tables::Prefab) -> trove_content::tables::Prefab,
+) -> std::sync::Arc<trove_world::WorldContent> {
+    use trove_content::tables::{
+        Behaviour, BlockAttacks, BrainShape, CreatureKeys, CreatureShots, Prefab, Prefabs,
+        Sequence, SwingPath, SwingSample, prefab_key,
+    };
+    const FAE: &str = "npc/fae_shadow_mwarrior";
+    let mut stats = vec![0.0; 47];
+    (stats[11], stats[12], stats[24]) = (1.0, 1.0, 1.0);
+    let creature = Prefab {
+        path: FAE.into(),
+        kind: trove_world::mobs::CREATURE_KIND,
+        behaviour: Some(Behaviour {
+            class: "meleeBasic".into(),
+            ..Behaviour::DEFAULT
+        }),
+        sequences: vec![Sequence {
+            abilities: vec![ability.path.clone()],
+            weight: 1,
+            condition: None,
+        }],
+        action_time: Some(1.3),
+        search: Some(14.0),
+        tags: vec!["norotate".into()],
+        stats: Some(stats),
+        ..Prefab::default()
+    };
+    let creature = made(creature);
+    let ability = Prefab {
+        brain_use: Some("AreaPhysics".into()),
+        brain_shape: gate.map(|shape| BrainShape {
+            shape,
+            bone: None,
+            offset: [0.0; 3],
+        }),
+        ..ability
+    };
+    let pose = |time| SwingSample {
+        time,
+        position: [0.0; 3],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let path = SwingPath {
+        ability: prefab_key(&ability.path),
+        state: "melee".into(),
+        variant: "melee".into(),
+        animation: String::new(),
+        bone: String::new(),
+        duration: 1.0,
+        at_attack_speed: false,
+        events: vec![(0.30, "hit_begin".into()), (0.47, "hit_end".into())],
+        samples: vec![pose(0.0), pose(1.0)],
+    };
+    let swings = [((FAE.to_owned(), prefab_key(&ability.path)), path)];
+    let prefabs = Prefabs::from_prefabs([creature.clone(), ability]);
+    let mut content = (*crate::common::content())
+        .clone()
+        .with_prefabs(prefabs.clone());
+    content.swings = swings.into_iter().collect();
+    let (id, mob) = (content.data.roster())
+        .find(|(_, mob)| mob.prefab == FAE)
+        .unwrap();
+    let (attacks, keys, shots) = (
+        BlockAttacks::default(),
+        CreatureKeys::default(),
+        CreatureShots::default(),
+    );
+    let tables = (&attacks, &content.swings, &keys, &shots);
+    let kind = trove_world::MobKind::of(mob, &creature, &prefabs, tables, &content.data);
+    content.mob_kinds.insert(id, kind);
+    std::sync::Arc::new(content)
+}
+
+/// A made-up 0x6C at `path` of no bone, in `shape`, its hit of `block_damage` (f31) at power 1000.
+fn ml1_melee(
+    path: &str,
+    shape: trove_content::tables::MeleeShape,
+    block_damage: i64,
+) -> trove_content::tables::Prefab {
+    use trove_content::tables::{BrainSwing, DamageParameters, MeleeVolume, Prefab};
+    let hit = trove_content::tables::DamageInfo {
+        damage_type: 0,
+        factor: 1.0,
+        power: Some(1_000),
+        block_damage,
+        ..trove_content::tables::DamageInfo::DEFAULT
+    };
+    let hit = DamageParameters {
+        hit,
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    Prefab {
+        path: path.into(),
+        hits: vec![(0x6C, 0, hit)],
+        melee: Some(MeleeVolume { shape, bone: None }),
+        swing: Some(BrainSwing {
+            state: "melee".into(),
+            ..BrainSwing::default()
+        }),
+        ..Prefab::default()
+    }
+}
+
+/// What a fight of the fae of `content` told for 5 s in an adventure world, in ms from its birth:
+/// its uses, its hits on Alice, whether it chased her, the blocks it wore by how much, and where a
+/// red block was laid first beside it where `block`. Alice, of 1e9 health, stands where `place`
+/// puts her each tick from the fae's feet and facing and when it first used.
+struct Ml1Run {
+    laid: Option<trove_world::BlockPos>,
+    uses: Vec<u64>,
+    hits: Vec<u64>,
+    chased: bool,
+    worn: Vec<(trove_world::BlockPos, u32)>,
+}
+
+fn ml1_fight(
+    content: std::sync::Arc<trove_world::WorldContent>,
+    block: bool,
+    place: impl Fn([f32; 3], [f32; 2], Option<u64>) -> [f32; 3],
+) -> Ml1Run {
+    let factory = crate::common::flat_worlds(&content.blocks);
+    let store = trove_store::Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, std::sync::Arc::clone(&content), Box::new(factory));
+    let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+    let alice = crate::common::joined_entity(&joined.unwrap(), 1);
+    let feet = (crate::common::SURFACE + 1) as f32;
+    let stand = |t: &mut Harness, [x, y, z]: [f32; 3]| {
+        let moved = (t.registry).move_player(
+            SessionId(1),
+            Position::new(x, y, z),
+            Rotation::default(),
+            [0.0; 3],
+        );
+        moved.unwrap();
+    };
+    stand(&mut t, [0.5, feet, 0.5]);
+    let kind = content.data.by_prefab("npc/fae_shadow_mwarrior").unwrap();
+    let seed = content.mob_seed(kind, 1, trove_world::mobs::MobRank::Normal);
+    let start = Instant::now();
+    let fae = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    let ahead = [fae.yaw.sin(), fae.yaw.cos()];
+    // A cell 2 ahead and 1 to its side, which a wedge's slam reaches.
+    let [x, y, z] = fae.position;
+    #[allow(clippy::cast_possible_truncation)]
+    let cell = |v: f32| v.floor() as i32;
+    let [sx, sz] = ahead;
+    let beside =
+        trove_world::BlockPos::new(cell(x + 2.0 * sx + sz), cell(y), cell(z + 2.0 * sz - sx));
+    let laid = block.then_some(beside);
+    if let Some(pos) = laid {
+        let laid = t.registry.edit_block(SessionId(1), pos, crate::common::RED);
+        laid.unwrap();
+    }
+    let mut run = Ml1Run {
+        laid,
+        uses: Vec::new(),
+        hits: Vec::new(),
+        chased: false,
+        worn: Vec::new(),
+    };
+    for tick in 1..=125 {
+        let ms = 40 * tick;
+        stand(
+            &mut t,
+            place(fae.position, ahead, run.uses.first().copied()),
+        );
+        for event in to(
+            &t.registry.tick(start + TICK * u32::try_from(tick).unwrap()),
+            1,
+        ) {
+            match event {
+                WorldEvent::MobAttack { mob, .. } if mob == fae.entity => run.uses.push(ms),
+                WorldEvent::PlayerHurt {
+                    victim, attacker, ..
+                } if (victim, attacker) == (alice, fae.entity) => {
+                    run.hits.push(ms);
+                }
+                WorldEvent::MobState {
+                    mob,
+                    state: MobState::Chase { .. },
+                } if mob == fae.entity => {
+                    run.chased = true;
+                }
+                WorldEvent::BlockDamaged {
+                    pos,
+                    amount,
+                    hitter,
+                    ..
+                } if hitter == fae.entity => run.worn.push((pos, amount)),
+                _ => {}
+            }
+        }
+    }
+    run
+}
+
+/// The glitches step ML1, events only: a roster `meleeBasic` swings its 0x6C on the engine, by its
+/// files. Its fae of a `basic_attack_melee`-like capsule r 1.0 × 0.5, gated by one r 1.0 × 1.5,
+/// both at its feet: Alice level 1.2 ahead is hit inside its window and swung at again 1.30 to
+/// 1.40 s on; held 2.5 up 1.0 ahead she is never hit; stepping 1.5 behind it a tick into its
+/// swing, it turning never (`norotate`, as a use's `rotate_off` holds it), its swing misses her;
+/// 20 off she is never chased (its idle take is its f6 of 14; f6 + 10 serves only between
+/// sequences); and a wedge slam of f31 10 wears a block beside it by 10. Today's cylinder hit her
+/// 2.5 up and behind, and wore nothing.
+#[test]
+fn a_roster_mobs_swing_hits_by_its_shape_and_window_and_its_period_runs_from_its_draw() {
+    use trove_content::tables::MeleeShape;
+    let melee = MeleeShape::Lengthwise {
+        radius: 1.0,
+        length: 0.5,
+    };
+    let gate = MeleeShape::Lengthwise {
+        radius: 1.0,
+        length: 1.5,
+    };
+    let content = ml1_content(ml1_melee("abilities/test/ml1_melee", melee, 0), Some(gate));
+    let at = |[x, y, z]: [f32; 3], [sx, sz]: [f32; 2], out: f32, up: f32| {
+        [x + sx * out, y + up, z + sz * out]
+    };
+    let level = ml1_fight(content.clone(), false, |fae, ahead, _| {
+        at(fae, ahead, 1.2, 0.0)
+    });
+    let (first, hits) = (level.uses[0], &level.hits);
+    let inside = hits
+        .iter()
+        .any(|hit| (first + 300..=first + 480).contains(hit));
+    let gap = level.uses[1] - first;
+    assert!(
+        inside && (1_300..=1_400).contains(&gap),
+        "{:?} {hits:?}",
+        level.uses
+    );
+    let high = ml1_fight(content.clone(), false, |fae, ahead, _| {
+        at(fae, ahead, 1.0, 2.5)
+    });
+    assert!(high.chased && high.hits.is_empty(), "{:?}", high.hits);
+    let behind = ml1_fight(content.clone(), false, |fae, ahead, used| match used {
+        Some(_) => at(fae, ahead, -1.5, 0.0),
+        None => at(fae, ahead, 1.2, 0.0),
+    });
+    assert!(
+        !behind.uses.is_empty() && behind.hits.is_empty(),
+        "{:?}",
+        behind.hits
+    );
+    let far = ml1_fight(content, false, |fae, ahead, _| at(fae, ahead, 20.0, 0.0));
+    assert!(!far.chased && far.uses.is_empty());
+    let wedge = MeleeShape::Wedge {
+        near: 0.5,
+        far: 4.0,
+        length: 5.5,
+        height: 2.5,
+    };
+    let slam = ml1_content(ml1_melee("abilities/test/ml1_slam", wedge, 10), None);
+    let slammed = ml1_fight(slam, true, |fae, ahead, _| at(fae, ahead, 1.2, 0.0));
+    let laid = slammed.laid.unwrap();
+    assert!(slammed.worn.contains(&(laid, 10)), "{:?}", slammed.worn);
+}
+
+// ----- the glitches step ML4: who a brain may take -----
+
+/// A fight of a fae of `content` born beside Alice at her height `up`: its cell, the blocks Alice
+/// lays and clears round it, and its ticks.
+struct Ml4 {
+    t: Harness,
+    fae: EntityId,
+    cell: [i32; 3],
+    start: Instant,
+    tick: u32,
+}
+
+impl Ml4 {
+    fn new(content: std::sync::Arc<trove_world::WorldContent>, up: i32) -> Self {
+        let kind = content.data.by_prefab("npc/fae_shadow_mwarrior").unwrap();
+        let seed = content.mob_seed(kind, 1, trove_world::mobs::MobRank::Normal);
+        Self::born(content, up, seed)
+    }
+
+    /// A fight of a mob of `kind` of `content`, as [`Ml4::new`].
+    fn born(content: std::sync::Arc<trove_world::WorldContent>, up: i32, kind: MobSeed) -> Self {
+        let factory = crate::common::flat_worlds(&content.blocks);
+        let store = trove_store::Store::open_in_memory().unwrap();
+        let mut t = Harness::with_factory(store, content.clone(), Box::new(factory));
+        let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
+        let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+        let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+        let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+        joined.unwrap();
+        let (cell, start) = ([0, crate::common::SURFACE + 1, 0], Instant::now());
+        let (fae, tick) = (EntityId(0), 0);
+        let mut run = Self {
+            t,
+            fae,
+            cell,
+            start,
+            tick,
+        };
+        run.alice_at(0, up);
+        let born = run.t.registry.spawn_mobs(SessionId(1), kind, 1, start);
+        let born = &born.unwrap().mobs[0];
+        #[allow(clippy::cast_possible_truncation)]
+        let [x, _, z] = born.position.map(|v| v.floor() as i32);
+        (run.fae, run.cell[0], run.cell[2]) = (born.entity, x, z);
+        run
+    }
+
+    /// Alice stands `dx` along +x of the fae's cell's centre, `up` over the ground.
+    fn alice_at(&mut self, dx: i32, up: i32) {
+        let [x, y, z] = self.cell;
+        let at = Position::new((x + dx) as f32 + 0.5, (y + up) as f32, z as f32 + 0.5);
+        let moved = (self.t.registry).move_player(SessionId(1), at, Rotation::default(), [0.0; 3]);
+        moved.unwrap();
+    }
+
+    /// `block` at each of `cells`, offsets from the fae's cell.
+    fn lay(&mut self, cells: &[[i32; 3]], block: trove_world::Block) {
+        for [dx, dy, dz] in cells {
+            let [x, y, z] = self.cell;
+            let pos = trove_world::BlockPos::new(x + dx, y + dy, z + dz);
+            let laid = self.t.registry.edit_block(SessionId(1), pos, block);
+            laid.unwrap();
+        }
+    }
+
+    /// The ticks of the next `ms`: the ms from its birth of its first chase among them.
+    fn chases_within(&mut self, ms: u32) -> Option<u32> {
+        let told = self.told_within(ms).into_iter();
+        told.filter(|(_, what)| *what == "chase")
+            .map(|(at, _)| at)
+            .next()
+    }
+
+    /// The ticks of the next `ms`: its chases, give-ups, swings, shots and hits on Alice she was
+    /// told, at the ms from its birth.
+    fn told_within(&mut self, ms: u32) -> Vec<(u32, &'static str)> {
+        let mut told = Vec::new();
+        for _ in 0..ms / 40 {
+            self.tick += 1;
+            for event in to(&self.t.registry.tick(self.start + TICK * self.tick), 1) {
+                let (of, what) = match event {
+                    WorldEvent::MobState { mob, state } => match state {
+                        MobState::Chase { .. } => (mob, "chase"),
+                        MobState::GiveUp => (mob, "give up"),
+                        _ => continue,
+                    },
+                    WorldEvent::MobAttack { mob, .. } => (mob, "swing"),
+                    WorldEvent::BulletFired { owner, .. } => (owner, "shot"),
+                    WorldEvent::PlayerHurt { attacker, .. } => (attacker, "hit"),
+                    _ => continue,
+                };
+                if of == self.fae {
+                    told.push((40 * self.tick, what));
+                }
+            }
+        }
+        told
+    }
+}
+
+// ----- the glitches step ML5: the use gate -----
+
+/// The glitches step ML5, events only: a firefly whose shot's `Shoot` gate (FACT `FUN_140700920`)
+/// finds Alice in no line from it, sealed in a hut 4 off, neither swings nor shoots, and gives up
+/// its 10 s after its aggro, as a refused shot leaves its give-up running; the hut gone, it shoots
+/// every 2 s. Today's shot into the hut every 2 s and never gave up. A pen keeps its tactics,
+/// which ignore its walking, and a later path follow from finding a line.
+#[test]
+fn a_firefly_holds_fire_while_no_line_finds_its_target_and_gives_up_on_time() {
+    use trove_content::tables::{Prefab, Prefabs};
+    let shoot = Prefab {
+        path: "abilities/npc/firefly_shoot".into(),
+        brain_use: Some("Shoot".into()),
+        shooter: Some(trove_world::mobs::firefly_shooter()),
+        ..Prefab::default()
+    };
+    let prefabs = Prefabs::from_prefabs([trove_world::mobs::firefly_bullet(), shoot]);
+    let content = std::sync::Arc::new((*crate::common::content()).clone().with_prefabs(prefabs));
+    let ranged = trove_world::MobAttack::Ranged(firefly_attack());
+    let mut run = Ml4::born(content, 0, mob("firefly", HEALTH).with_attack(ranged));
+    run.alice_at(4, 0);
+    run.lay(&hut(), crate::common::STONE);
+    let told = run.told_within(12_000);
+    let at = |what| -> Vec<u32> {
+        let at = told.iter().filter(|(_, told)| *told == what);
+        at.map(|(at, _)| *at).collect()
+    };
+    assert!(at("swing").is_empty() && at("shot").is_empty(), "{told:?}");
+    let given = at("give up")[0] - at("chase")[0];
+    assert!((10_000..=10_400).contains(&given), "{given}");
+    run.lay(&hut(), trove_world::Block::Air);
+    let told = run.told_within(8_000);
+    let shots: Vec<u32> = told
+        .iter()
+        .filter(|(_, what)| *what == "shot")
+        .map(|(at, _)| *at)
+        .collect();
+    assert!(shots.len() >= 2, "{told:?}");
+    assert!(
+        shots.windows(2).all(|pair| pair[1] - pair[0] == 2_000),
+        "{shots:?}"
+    );
+}
+
+/// A sealed hut round the cell 4 along +x of the fae's: walls 2 high, its doorway on the fae's
+/// side first, and a roof.
+fn hut() -> Vec<[i32; 3]> {
+    let walls = [[3, 0], [5, 0], [4, -1], [4, 1]].into_iter();
+    let mut hut: Vec<_> = walls.flat_map(|[x, z]| [[x, 0, z], [x, 1, z]]).collect();
+    hut.push([4, 2, 0]);
+    hut
+}
+
+/// The glitches step ML4, events only: who a brain may take (FACT `FUN_140779bb0`). The roster's
+/// fae of 0x56 f22 and f6 14 never takes Alice sealed in a hut 4 away, in 5 s of picks, and takes
+/// her within 0.3 s of its doorway's cut; one of f23 alone (no walk) takes her only once the hut
+/// is gone; one of no gravity born 3 up takes her on open ground 8 off; and a Titan of f6 35
+/// takes her 30 off with a pillar on the line between. Today's took her through every wall.
+#[test]
+fn a_brain_takes_only_a_target_it_can_walk_to_or_with_f23_see() {
+    use trove_content::tables::{MeleeShape, Prefab};
+    let melee = MeleeShape::Lengthwise {
+        radius: 1.0,
+        length: 0.5,
+    };
+    // Of f22 where `walks_to`, else of f23 alone.
+    let fae = |walks_to: bool, made: fn(Prefab) -> Prefab| {
+        let ability = ml1_melee("abilities/test/ml4_melee", melee, 0);
+        let sees_to = !walks_to;
+        ml1_content_as(ability, None, move |p| {
+            made(Prefab {
+                walks_to,
+                sees_to,
+                ..p
+            })
+        })
+    };
+    let (air, stone, hut) = (trove_world::Block::Air, crate::common::STONE, hut());
+    let mut walker = Ml4::new(fae(true, |p| p), 0);
+    walker.alice_at(4, 0);
+    walker.lay(&hut, stone);
+    assert_eq!(walker.chases_within(5_000), None, "sealed in");
+    walker.lay(&hut[..2], air);
+    let chase = walker.chases_within(1_000).expect("through the doorway");
+    assert!(chase <= 5_000 + 300, "{chase}");
+
+    let mut seer = Ml4::new(fae(false, |p| p), 0);
+    seer.alice_at(4, 0);
+    seer.lay(&hut, stone);
+    assert_eq!(seer.chases_within(2_000), None, "unseen");
+    seer.lay(&hut, air);
+    let chase = seer.chases_within(1_000).expect("seen");
+    assert!(chase <= 2_000 + 300, "{chase}");
+
+    let hovers = |p| Prefab {
+        gravity: Some(0.0),
+        ..p
+    };
+    let mut flyer = Ml4::new(fae(true, hovers), 3);
+    flyer.alice_at(8, 0);
+    assert!(flyer.chases_within(1_000).is_some(), "3 up");
+
+    let titan = |p: Prefab| Prefab {
+        search: Some(35.0),
+        behaviour: Some(trove_content::tables::Behaviour {
+            class: "meleeBoss".into(),
+            ..trove_content::tables::Behaviour::DEFAULT
+        }),
+        ..p
+    };
+    let mut titan = Ml4::new(fae(true, titan), 0);
+    let pillar: Vec<[i32; 3]> = (0..6).map(|dy| [15, dy, 0]).collect();
+    titan.lay(&pillar, stone);
+    titan.alice_at(30, 0);
+    assert!(titan.chases_within(1_000).is_some(), "round the pillar");
+}
+
+// ----- the glitches step ML6: the chase -----
+
+/// The glitches step ML6, events only: a chase walks its path (FACT `FUN_1406130a0`,
+/// `FUN_140704b20`). The roster's fae, turning, outside a house whose one door faces aside, walks
+/// round to it and in and hits Alice inside; three plain fae that come in through a door with
+/// Alice just inside it stand apart round her, at their places; under Alice on a pillar 2 high 3
+/// off, which its walk's climb of 1 cannot reach, it stands and faces her, every heading it is
+/// told the same. Today's pressed on the house's wall and walked into the pillar.
+#[test]
+fn a_chaser_walks_its_path_in_through_a_door_and_stands_under_a_pillar_it_cannot_climb() {
+    use trove_content::tables::{MeleeShape, Prefab};
+    let melee = MeleeShape::Lengthwise {
+        radius: 1.0,
+        length: 0.5,
+    };
+    let ability = ml1_melee("abilities/test/ml6_melee", melee, 0);
+    let turning = |p| Prefab {
+        tags: Vec::new(),
+        ..p
+    };
+    let content = ml1_content_as(ability, None, turning);
+    let mut house = Ml4::new(content.clone(), 0);
+    house.alice_at(5, 0);
+    let walls = (3..=7).flat_map(|x| (-2..=2i32).map(move |z| [x, z]));
+    let walls = walls.filter(|&[x, z]| (x % 4 == 3 || z.abs() == 2) && [x, z] != [5, 2]);
+    let walls: Vec<_> = walls.flat_map(|[x, z]| [[x, 0, z], [x, 1, z]]).collect();
+    house.lay(&walls, crate::common::STONE);
+    let told = house.told_within(8_000);
+    assert!(told.iter().any(|(_, what)| *what == "hit"), "{told:?}");
+
+    // Three plain fae come in through a wider house's door, Alice just inside it: each stands at
+    // its own place round her, none in her cell at its path's end.
+    let mut three = Ml4::born(crate::common::content(), 0, fae());
+    let more = (three.t.registry).spawn_mobs(SessionId(1), fae(), 2, three.start);
+    assert_eq!(more.unwrap().mobs.len(), 2);
+    three.alice_at(6, 0);
+    let walls = (3..=9).flat_map(|x| (-4..=1i32).map(move |z| [x, z]));
+    let walls = walls.filter(|&[x, z]| (x % 6 == 3 || z == -4 || z == 1) && [x, z] != [6, 1]);
+    let walls: Vec<_> = walls.flat_map(|[x, z]| [[x, 0, z], [x, 1, z]]).collect();
+    three.lay(&walls, crate::common::STONE);
+    three.told_within(6_000);
+    let now = three.start + TICK * three.tick;
+    let shown = to(&three.t.registry.show_mobs(SessionId(1), now).unwrap(), 1);
+    let places: Vec<[f32; 3]> = (shown.iter())
+        .filter_map(|event| match event {
+            WorldEvent::MobMoved { position, .. } => Some(*position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(places.len(), 3);
+    for (i, a) in places.iter().enumerate() {
+        for b in &places[i + 1..] {
+            assert!(distance(*a, *b) >= 1.0, "{places:?} apart");
+        }
+    }
+
+    let mut pillar = Ml4::new(content, 0);
+    pillar.lay(&[[3, 0, 0], [3, 1, 0]], crate::common::STONE);
+    pillar.alice_at(3, 2);
+    let mut headings = Vec::new();
+    for _ in 0..75 {
+        pillar.tick += 1;
+        let now = pillar.start + TICK * pillar.tick;
+        for event in to(&pillar.t.registry.tick(now), 1) {
+            match event {
+                WorldEvent::MobMoved {
+                    mob, yaw, velocity, ..
+                } if mob == pillar.fae => {
+                    headings.push((pillar.tick, yaw, velocity));
+                }
+                WorldEvent::MobTurned { mob, yaw } if mob == pillar.fae => {
+                    headings.push((pillar.tick, yaw, [0.0; 3]));
+                }
+                _ => {}
+            }
+        }
+    }
+    // Alice stands along +x of it.
+    let faces = |yaw: f32| (yaw - std::f32::consts::FRAC_PI_2).abs() < 0.3;
+    assert!(!headings.is_empty(), "never faced her");
+    assert!(
+        (headings.iter()).all(|&(_, yaw, velocity)| faces(yaw) && velocity == [0.0; 3]),
+        "{headings:?}"
     );
 }

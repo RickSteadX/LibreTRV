@@ -273,6 +273,7 @@ pub mod tinymt;
 pub mod tower;
 pub mod traps;
 pub mod voxels;
+pub mod walks;
 pub mod wear;
 pub mod worldgen;
 pub mod worlds;

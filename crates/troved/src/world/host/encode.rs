@@ -470,7 +470,7 @@ impl WorldHost {
     /// | `BulletTurned` | one update of its 0x22A: f3 with what its hit changes, f4 empty, f7 ([`protocol::bullet_turned`]) | world, reliable | OBSERVED 75 of 75, the new capture N |
     /// | `AbilityEntitySpawned` | its form-A spawn, a thrown one's velocity in 0x2E f1, its team in 0x0C f1 where its prefab holds another, a fuse's health in 0x02 f22, a capped prefab's birth in 0x162 f5, then the scale and mask its spawner set, in one frame ([`protocol::ability_entity_spawn`]); no model of its own, so the prefab's shows (an override waits for step 10's rig) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; the team, S1's Mini Bloom seed) |
     /// | `AbilityEntityGone` | `WORLD_ENTITY_POSITION` ([`protocol::object_despawn`]) | world, reliable | OBSERVED (docs/research/abilities-icemage.md section 3.7; a mob's bullet's, removed in the next frame, 5 of 5, s8-mob-attacks section 8.2; a minion's, 12 of 12 plants in the chloromancer golden of 2026-10-31) |
-    /// | `MinionSpawned` | its form-A spawn with the overrides of [`crate::world::content::minion_birth`], its stats the listed ones, 0x162 f5 its birth in the recipient's world clock, the parts its owner's worn skin hangs on its skeleton, its team where its prefab holds another and 0x0C f2 its parent | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 12 of 12 plants; f2 on 122 of 122 births whose spawner holds a 0x11A in the five goldens) |
+    /// | `MinionSpawned` | its form-A spawn with the overrides of [`crate::world::content::minion_birth`], its stats the listed ones, 0x162 f5 its birth in the recipient's world clock, the parts its owner's worn skin hangs on its skeleton and an armed one's owner's shown weapon at `AP_weapon` in its rig alone, its team where its prefab holds another and 0x0C f2 its parent | world, reliable | OBSERVED (the chloromancer golden of 2026-10-31: 12 of 12 plants; f2 on 122 of 122 births whose spawner holds a 0x11A in the five goldens) |
     /// | `MinionActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::minion_activation`] ([`protocol::object_activation`]) | world, reliable | OBSERVED (same golden, 12 of 12) |
     /// | `WalkerActivated` | `WORLD_ENTITY_UPDATE` with [`MobCatalog::walker_activation`] | world, reliable | OBSERVED (the new capture, 24 of 24 walkers) |
     /// | `WalkerState` | [`protocol::walker_state`], 0x56, 0x0E and the brain's states as a mob's | world, reliable | OBSERVED (same capture); the key on a change only, ours |
@@ -851,7 +851,8 @@ impl WorldHost {
                 now,
                 dressed,
             } => {
-                // A minion's pieces are those its owner's skin dressed it with at its birth.
+                // A minion's pieces are those its owner's skin dressed it with at its birth (an
+                // armed one's weapon part would count too, were an armed prefab breakable).
                 let worn = dressed.as_ref().and_then(|dressed| {
                     let dressing = self.dressing(dressed.owner, &dressed.skeleton);
                     dressed_pieces(parts, &dressing, &dressed.off)
@@ -2205,7 +2206,7 @@ impl WorldHost {
             entity: view.entity.0,
             prefab: &view.prefab,
             position: view.position,
-            yaw: view.yaw,
+            rotation: view.rotation(),
             world_time: view.flies.then(|| self.world_time_at(to, view.start)),
             velocity: view.velocity,
             model: None,
@@ -2249,6 +2250,15 @@ impl WorldHost {
         dressing.unwrap_or_default()
     }
 
+    /// The part an armed minion of `owner`, a player present, carries
+    /// ([`crate::world::content::PlayerBuilder::summoned_weapon`]).
+    fn summoned_weapon(&self, owner: EntityId) -> Option<Part> {
+        let owner = self.view_of(owner)?;
+        let class = self.classes.wire(owner.class)?;
+        let profile = self.shown_profile(&owner, class);
+        self.entry.players().summoned_weapon(&profile)
+    }
+
     /// The birth of the minion `view`, as `to` is told it ([`crate::world::content::minion_birth`]).
     fn minion_birth(&self, view: &MinionView, to: SessionId) -> RawMessage {
         let listed: Vec<(u64, f32)> = view
@@ -2267,6 +2277,10 @@ impl WorldHost {
             .as_deref()
             .map(|skeleton| self.dressing(view.owner, skeleton))
             .unwrap_or_default();
+        let weapon = view
+            .armed
+            .then(|| self.summoned_weapon(view.owner))
+            .flatten();
         let items: Vec<(&str, u64)> = view
             .items
             .iter()
@@ -2291,6 +2305,7 @@ impl WorldHost {
             born: view.start.map(|start| self.world_time_at(to, start)),
             health: view.health,
             parts: &parts,
+            weapon: weapon.as_ref(),
             prefab,
             tags: &view.tags,
         };

@@ -449,11 +449,14 @@ impl Swings {
 /// of each): the first animation of the ability's state in the creature's set, and its bone's path
 /// (module docs), the feet's where its skeleton lacks the bone, as a chicken's `AP_damage` (FACT, the
 /// install), and its second bone's ([`super::BrainSwing::second`]); a channel's
-/// ([`super::ChannelUse`]) as a swing, its state's and its bone's (Shadow Titans step PG1).
+/// ([`super::ChannelUse`]) as a swing, its state's and its bone's (Shadow Titans step PG1). A
+/// swing whose state the set lacks is kept as absent: its 0x6C plays nothing and never hits (FACT
+/// `FUN_14076dda0`; the glitches step GL11).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureSwings {
     by: BTreeMap<(String, String), SwingPath>,
     seconds: BTreeMap<(String, String), SwingPath>,
+    absent: BTreeSet<(String, String)>,
 }
 
 impl CreatureSwings {
@@ -469,6 +472,19 @@ impl CreatureSwings {
         (self.seconds).get(&(prefab_key(creature), prefab_key(ability)))
     }
 
+    /// Whether `creature`'s set lacks the state of its swing `ability` (type docs).
+    #[must_use]
+    pub fn absent(&self, creature: &str, ability: &str) -> bool {
+        (self.absent).contains(&(prefab_key(creature), prefab_key(ability)))
+    }
+
+    /// The table with `creature`'s swing `ability` absent, for tests and fixtures.
+    #[must_use]
+    pub fn with_absent(mut self, creature: &str, ability: &str) -> Self {
+        (self.absent).insert((prefab_key(creature), prefab_key(ability)));
+        self
+    }
+
     /// Reads the swings of the walkers an engine-ready ability of `abilities` reaches in `prefabs`
     /// and of the `creatures` of `prefabs`, each rig's parse being slow (2 s for the install's
     /// walkers); a creature whose rig or animation cannot be read is left out.
@@ -479,7 +495,7 @@ impl CreatureSwings {
         prefabs: &Prefabs,
         creatures: &[&str],
     ) -> Self {
-        let (mut by, mut seconds) = (BTreeMap::new(), BTreeMap::new());
+        let (mut by, mut seconds, mut absent) = (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
         let ready = abilities.iter().filter(|a| abilities.engine_ready(&a.path));
         let walkers: BTreeMap<&str, &super::Prefab> = ready
             .flat_map(|ability| prefabs.reach(ability.reaches()).prefabs)
@@ -501,10 +517,12 @@ impl CreatureSwings {
                 .flat_map(|sequence| &sequence.abilities)
                 .filter_map(|ability| {
                     let used = prefabs.get(ability)?;
-                    let swing = (used.swing.as_ref())
-                        .map(|swing| (&swing.state, used.melee.as_ref(), swing.second.as_deref()));
+                    let swing = (used.swing.as_ref()).map(|swing| {
+                        let second = swing.second.as_deref();
+                        (&swing.state, used.melee.as_ref(), second, true)
+                    });
                     let channel = (used.channel.as_ref())
-                        .map(|channel| (&channel.state, channel.volume.as_ref(), None));
+                        .map(|channel| (&channel.state, channel.volume.as_ref(), None, false));
                     Some((ability, swing.or(channel)?))
                 })
                 .collect();
@@ -514,13 +532,17 @@ impl CreatureSwings {
             let Ok(rig) = class_rig(install, skeleton, set) else {
                 continue;
             };
-            for (ability, (state, volume, second)) in swings {
+            for (ability, (state, volume, second, swung)) in swings {
+                let key = (creature.path.clone(), prefab_key(ability));
+                if swung && granny::gsf::state_files(&rig.sources, state).is_empty() {
+                    absent.insert(key);
+                    continue;
+                }
                 let bone = volume.and_then(|volume| volume.bone.clone());
                 let Ok(path) = first_swing(install, &rig, ability, state, bone.unwrap_or_default())
                 else {
                     continue;
                 };
-                let key = (creature.path.clone(), prefab_key(ability));
                 let second = second.and_then(|bone| {
                     let (_, samples, _) =
                         swing(install, &rig.skeleton, &path.animation, bone).ok()?;
@@ -535,7 +557,11 @@ impl CreatureSwings {
                 by.insert(key, path);
             }
         }
-        Self { by, seconds }
+        Self {
+            by,
+            seconds,
+            absent,
+        }
     }
 }
 
@@ -549,7 +575,7 @@ impl FromIterator<((String, String), SwingPath)> for CreatureSwings {
                     ((prefab_key(&creature), prefab_key(&ability)), path)
                 })
                 .collect(),
-            seconds: BTreeMap::new(),
+            ..Self::default()
         }
     }
 }

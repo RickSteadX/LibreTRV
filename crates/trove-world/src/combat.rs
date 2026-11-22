@@ -268,7 +268,7 @@ pub(crate) fn swing_hits(at: [f32; 3], yaw: Option<f32>, target: [f32; 3]) -> bo
 }
 
 /// Whether `strike`, made from feet at `at`, reaches `target`, a mob's or a player's body, a
-/// compound's by its shapes ([`Target::reached`]); a shot reaches nothing here ([`shot_hits`]).
+/// melee by its capsules ([`Target::reached`]); a shot reaches nothing here ([`shot_hits`]).
 pub(crate) fn strike_reaches(strike: &Strike, at: [f32; 3], target: &Target) -> bool {
     match strike {
         Strike::Swing { yaw } => swing_hits(at, *yaw, target.feet),

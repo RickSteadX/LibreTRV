@@ -4,15 +4,18 @@
 //!
 //! - A shape on the attacker itself (no bone: the bard's swing, the pirate's shotgun, the
 //!   knight's smash) stands at the attacker's feet turned by its facing (FACT, `FUN_14076ebe0`),
-//!   and a target is hit when its body, an upright column [`TARGET_RADIUS`] wide and its height
-//!   tall, meets the shape (ours: the client meets the target's physics body, which troved models
-//!   for a compound alone, each of its capsules, [`MeleeReach::reaches_capsule`]).
+//!   and a target is hit when its physics body meets the shape, each of its capsules
+//!   ([`MeleeReach::reaches_capsule`]: a mob's 0x0A capsule, a compound's, a player's
+//!   `Body::PLAYER`, whose place on its feet is INFERRED), else an upright column
+//!   [`TARGET_RADIUS`] wide and its height tall (ours, for a body of none or a box). No block
+//!   stands between (FACT, the client's melee tests no ray).
 //! - A shape on a bone (the weapon's: the knight's, the ninja's, the lancer's capsule) moves with
 //!   the swing's animation. With the animation read ([`Sweep`], from the install's Granny files,
-//!   `trove_content::tables::Swings`), the shape is placed at the bone's place and turn at every
-//!   moment of the swing's hit windows and its single hits, turned by the attacker's facing, and
-//!   a target is hit when its body meets the shape at any of them: the volume the client's melee
-//!   component sweeps, overlapping every update between `hit_begin` and `hit_end` (FACT,
+//!   `trove_content::tables::Swings`), the shape is placed at the bone's place, times the scale
+//!   the attacker is drawn at ([`MeleeReach::scaled`]), and turn at every moment of the swing's
+//!   hit windows and its single hits, turned by the attacker's facing, and a target is hit when
+//!   its body meets the shape at any of them: the volume the client's melee component sweeps,
+//!   overlapping every update between `hit_begin` and `hit_end` (FACT,
 //!   docs/research/w13c-granny-swings.md section 4). A sweep is one hit window's or single hit's
 //!   ([`Sweep::of_window`], [`Sweep::of_hit`]): troved's world host strikes it when the client's
 //!   window ends, in the variant the client plays (the knight's left and right swings in turn) at
@@ -197,6 +200,20 @@ impl MeleeReach {
     pub fn with_sweep(mut self, sweep: Option<Arc<Sweep>>) -> Self {
         if self.on_bone {
             self.sweep = sweep;
+        }
+        self
+    }
+
+    /// The reach of an attacker drawn at `scale` (0x2E f4): its bone's places scaled, its turns
+    /// and its shape not (FACT `FUN_14076ebe0`, `FUN_1405fa2f0`, `FUN_14090bf70`).
+    #[must_use]
+    pub fn scaled(mut self, scale: f32) -> Self {
+        if let Some(sweep) = self.sweep.as_deref() {
+            let anchors = sweep.anchors.iter().map(|anchor| Anchor {
+                at: anchor.at.map(|axis| axis * scale),
+                ..*anchor
+            });
+            self.sweep = Sweep::new(anchors).map(Arc::new);
         }
         self
     }

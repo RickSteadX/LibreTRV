@@ -10,16 +10,17 @@
 //! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
 //! ahead as the client sweeps it ([`sweep`]): a ray and a point probe against the bodies of
 //! hostile live entities, and of its friends when its 0xAE f17 heals, and a walk of the blocks it
-//! crosses, their contacts handled in order until one stops it (`contact`). It rests there and is
-//! gone at the next tick; one that flies its life out goes, its impact spawned only with 0xAE f20;
-//! one that falls below y −10 goes with none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5, then wears the
-//! blocks of its shape by the exe's falloff (`Sim::blast_blocks`, `cells`), and goes a tick
-//! later, but a mob's chain's of f4 0 stays (FACT; Shadow Titans L9). A 0x142 removes its entity
-//! after f0 seconds, but one that neither flies nor blasts goes at its spawner's f8 where that is
-//! set, else a mob's chain's at the end of the last finite timed thing its 0x140 puts on it
-//! (`held_end`; Shadow Titans T5). A 0x140 makes the entity an effect holder that applies its
-//! lists to itself, an inline `spawneffectseffect` as the 0x5C it is, flags and all (bard step
-//! BD6), an ability entity in f1 born at it (FACT `FUN_1406be050`; Shadow Titans step
+//! crosses, their contacts handled in order until one stops it (`contact`). It rests there, an
+//! impact at its contact born there too (FACT `FUN_140784670`), and is gone at the next tick; one
+//! that flies its life out goes, its impact spawned only with 0xAE f20; one that falls below
+//! y −10 goes with none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5,
+//! then wears the blocks of its shape by the exe's falloff (`Sim::blast_blocks`, `cells`), and
+//! goes a tick later, but a mob's chain's of f4 0 stays (FACT; Shadow Titans L9). A 0x142 removes
+//! its entity after f0 seconds, but one that neither flies nor blasts goes at its spawner's f8
+//! where that is set, else a mob's chain's at the end of the last finite timed thing its 0x140
+//! puts on it (`held_end`; Shadow Titans T5). A 0x140 makes the entity an effect holder that
+//! applies its lists to itself, an inline `spawneffectseffect` as the 0x5C it is, flags and all
+//! (bard step BD6), an ability entity in f1 born at it (FACT `FUN_1406be050`; Shadow Titans step
 //! DN1), in a mob's chain told to no one, its hits kept (OBSERVED 103-463 capture 2026-11-14:
 //! none of the Dreadnought's 24 salvo bursts was told; its hit FACT data, none seen in 2 chances;
 //! step T5). A fuse ([`Prefab::is_fuse`]) stands where its projectile
@@ -124,13 +125,14 @@
 //! (`NEVER_APPLIED`), on a target it killed only as its drops (the Candy Barbarian's step CB1),
 //! and its f20 on the chain's root with that source, once however many it lands on (ours;
 //! `Sim::second_holder`). A kill gives the caster's player a strike's experience. Not run: a
-//! player's knockback, the f14 bullets' pitch, lag compensation; explosions
-//! and the finder still reach an upright column (`MeleeReach`), their contact tests unread. What a
+//! player's knockback, the f14 bullets' pitch, lag compensation. Explosions and the finder meet a
+//! target's capsules as a swing does (`Target::reached`), a player's `Body::PLAYER` too. What a
 //! mob's chain casts, but its bullet, hits in the mob's form, a blast pushing from where it stands
 //! (FACT `FUN_1407d9ac0`) and a beam along its forward (FACT `FUN_140610a90`), wears blocks as the
 //! mob's use does, is told its last velocity where it stops, as a mob's bullet (OBSERVED, the
 //! thrown bombs), and once the mob is gone deals nothing (FACT for a 0x244; INFERRED for the rest;
-//! WP4 and WP5).
+//! WP4 and WP5). A player's minion and what its chain casts wear no block (`Sim::wear_from`;
+//! ours, the owner's rule).
 //!
 //! The entities' part of the tick comes after the mobs'. Each entity, in id order, is gone when it
 //! stopped, ran out its time, or would never go and its caster has; else it flies or explodes. A
@@ -563,6 +565,8 @@ pub struct AbilityEntityView {
     pub position: [f32; 3],
     /// Its facing; `None` leaves it out.
     pub yaw: Option<f32>,
+    /// Its spawner's turn after the facing, 0x146 f8 ([`spawn_rotation`]).
+    pub turn: [f32; 3],
     /// Its caster, 0x0C f0.
     pub caster: EntityId,
     /// Its team.
@@ -593,6 +597,14 @@ pub struct AbilityEntityView {
     pub health: Option<f64>,
     /// The effects it holds from its birth (0x140), in id order.
     pub effects: Vec<BirthEffect>,
+}
+
+impl AbilityEntityView {
+    /// Its rotation, 0x2E f6: its facing then its spawner's turn ([`spawn_rotation`]).
+    #[must_use]
+    pub fn rotation(&self) -> Option<[f32; 4]> {
+        spawn_rotation(self.yaw, self.turn)
+    }
 }
 
 /// An effect an ability entity holds from its birth, as its spawn's 0x102 carries it: what
@@ -634,6 +646,8 @@ pub(crate) struct EntitySpawn {
     pub(crate) position: [f32; 3],
     /// Its facing.
     pub(crate) yaw: Option<f32>,
+    /// Its spawner's turn, 0x146 f8 ([`AbilityEntityView::turn`]).
+    pub(crate) turn: [f32; 3],
     /// Its caster.
     pub(crate) caster: EntityId,
     /// Its team; `None` takes its caster's.
@@ -649,6 +663,9 @@ pub(crate) struct EntitySpawn {
     pub(crate) life: Option<f32>,
     /// The scale its spawner sets.
     pub(crate) scale: Option<f32>,
+    /// Whether its rig is armed with its caster's shown weapon, a 0x16E's f8
+    /// ([`MinionView::armed`]).
+    pub(crate) armed: bool,
     /// The collision mask its spawner sets, over the prefab's 0xAE f6.
     pub(crate) mask: Option<i64>,
     /// The stats its spawner names, when it inherits its caster's ([`InheritedStats`]).
@@ -693,6 +710,7 @@ impl EntitySpawn {
             prefab: prefab_key(prefab),
             position,
             yaw: None,
+            turn: [0.0; 3],
             caster,
             team: None,
             parent: None,
@@ -700,6 +718,7 @@ impl EntitySpawn {
             gravity: None,
             life: None,
             scale: None,
+            armed: false,
             mask: None,
             inherit: None,
             mods: Vec::new(),
@@ -765,17 +784,15 @@ impl Target {
         cores.chain(boxed).min_by(f32::total_cmp)
     }
 
-    /// Whether `reach` from feet at `at` facing `yaw` meets it: each shape of a compound body,
-    /// else the column of [`TARGET_RADIUS`] and [`MOB_HEIGHT`] on its feet (`crate::combat`).
+    /// Whether `reach` from feet at `at` facing `yaw` meets it: each capsule of its body (a
+    /// player's is `Body::PLAYER`, its place on the feet INFERRED), else, for no body or a box,
+    /// the column of [`TARGET_RADIUS`] and [`MOB_HEIGHT`] on its feet (`crate::combat`).
     pub(crate) fn reached(&self, reach: &MeleeReach, at: [f32; 3], yaw: Option<f32>) -> bool {
-        match &self.body {
-            Some(body) if body.is_compound() => {
-                let reaches =
-                    |core: Core| reach.reaches_capsule(at, yaw, (core.from, core.to), core.radius);
-                self.cores().any(reaches)
-            }
-            _ => reach.reaches(at, yaw, self.feet, TARGET_RADIUS, MOB_HEIGHT),
+        let mut cores = self.cores().peekable();
+        if cores.peek().is_none() {
+            return reach.reaches(at, yaw, self.feet, TARGET_RADIUS, MOB_HEIGHT);
         }
+        cores.any(|core| reach.reaches_capsule(at, yaw, (core.from, core.to), core.radius))
     }
 }
 
@@ -1075,12 +1092,12 @@ impl Sim {
         events
     }
 
-    /// Shoots at `now` over `blocks` the bullet of the mob `mob`, leaving `from` at `velocity`
-    /// (module docs): a `DamageOnly` shot of its shooter's prefab on one id, for its life, mask
-    /// 0x40F, facing the mob's way unless 0xAE f14 says its flight (`shot_yaw`), with the mob's
-    /// whole sheet and swing; its [`WorldEvent::BulletFired`] to every player present, then what
-    /// its first sweep hits. It hits players alone, the first in its way (`Sim::fly`); nothing for
-    /// a mob that does not shoot.
+    /// Shoots at `now` over `blocks` the bullet of the mob `mob`, leaving `from` at the speed of
+    /// `velocity` at its target ([`Sim::shot_aim`]), else along it (module docs): a `DamageOnly`
+    /// shot of its shooter's prefab on one id, for its life, mask 0x40F, facing the mob's way
+    /// unless 0xAE f14 says its flight (`shot_yaw`), with the mob's whole sheet and swing; its
+    /// [`WorldEvent::BulletFired`] to every player present, then what its first sweep hits. It hits
+    /// players alone, the first in its way (`Sim::fly`); nothing for a mob that does not shoot.
     pub(crate) fn mob_shot(
         &mut self,
         blocks: &Blocks,
@@ -1093,6 +1110,10 @@ impl Sim {
         let MobAttack::Ranged(ranged) = mind.ai.attack() else {
             return Vec::new();
         };
+        // Led as every non-player's shot (the glitches step ML5).
+        let speed = velocity.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
+        let aimed = self.shot_aim(mob, from, (ranged.lead, ranged.speed), now);
+        let velocity = aimed.map_or(velocity, |way| way.map(|axis| axis * speed));
         let faces_flight = self
             .content
             .prefabs
@@ -1475,7 +1496,7 @@ impl Sim {
             return Vec::new();
         };
         let elapsed = now.saturating_duration_since(spawned.born).as_secs_f32();
-        let (swing, trap, cast) = (flight.swing.is_some(), spawned.trap, spawned.mob);
+        let (swing, trap, cast) = (flight.swing.is_some(), spawned.trap, spawned.mob());
         let heals = !swing && flight.hit == ShotHit::Full && projectile.heal.heals();
         // A mob's bullet hits players and the minions the mobs fight (`Sim::fought`) alone: once
         // its mob is removed, `Sim::hostile` takes the chain for a player's. What its chain cast
@@ -1578,7 +1599,7 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let rest = self.ents.stopped.get(&walk.id).copied();
         let creature = content.prefabs.get(&impact.prefab).map(|own| own.kind);
-        let chain = self.ents.spawned.get(&walk.id).is_some_and(|s| s.mob);
+        let chain = self.ents.spawned.get(&walk.id).is_some_and(|s| s.mob());
         let ranked = chain && impact.spawn_type == NPC_RANKED;
         let zone = (impact.spawn_type == NPC_ZONE || ranked) && creature == Some(CREATURE_KIND);
         let stands = |prefab: &Prefab| prefab.is_minion() || prefab.is_body();
@@ -1610,10 +1631,11 @@ impl Sim {
         let spawned = self.ents.spawned.get(&walk.id);
         let (trap, mob) = (
             spawned.is_some_and(|s| s.trap),
-            spawned.is_some_and(|s| s.mob),
+            spawned.is_some_and(|s| s.mob()),
         );
         let spawn = EntitySpawn {
             yaw,
+            turn: impact.turn,
             team: walk.prefab.team.filter(|_| trap),
             parent: spawned.and_then(|s| s.parent),
             inherit: (!impact.stats.is_empty()).then(|| impact.stats.clone()),
@@ -1644,7 +1666,7 @@ impl Sim {
         };
         let (at, yaw) = (place.at, place.yaw.unwrap_or(0.0));
         // A mob's chain's that does not remove itself stays (module docs; Shadow Titans L9).
-        let stays = spawned.mob && !explosion.removes;
+        let stays = spawned.mob() && !explosion.removes;
         let turned = cells::turned(explosion.offset, yaw);
         let anchor = [0, 1, 2].map(|axis| at[axis] + turned[axis]);
         let mut met: Vec<(f32, Target)> = match explosion.shape {
@@ -1654,7 +1676,7 @@ impl Sim {
                     on_bone: false,
                     sweep: None,
                 };
-                (self.chain_targets(caster, spawned.mob, now).into_iter())
+                (self.chain_targets(caster, spawned.mob(), now).into_iter())
                     .filter(|target| target.hostile && target.reached(&reach, anchor, Some(yaw)))
                     .map(|target| (distance(at, target.feet), target))
                     .collect()
@@ -1679,18 +1701,17 @@ impl Sim {
             now,
             0,
         );
-        let cast = (caster, self.ents.spawned.get(&id).is_some_and(|s| s.mob));
-        events.extend(self.blast_blocks(blocks, cast, explosion, (at, yaw), now));
+        events.extend(self.blast_blocks(blocks, id, explosion, (at, yaw), now));
         events
     }
 
-    /// The blocks `explosion` of `caster`, a mob's chain's when `mob`, at `at` facing `yaw` wears
-    /// (module docs, FACT `FUN_1407d9720`): each cell of [`cells::blast_cells`] takes one hit at
-    /// f2 of its amount through [`Sim::wear_cell`], with no stat 14, which takes nothing of the air.
+    /// The blocks `explosion`, the blast `id`'s, at `at` facing `yaw` wears (module docs, FACT
+    /// `FUN_1407d9720`): each cell of [`cells::blast_cells`] takes one hit at f2 of its amount
+    /// through [`Sim::wear_from`], with no stat 14, which takes nothing of the air.
     fn blast_blocks(
         &mut self,
         blocks: &Blocks,
-        (caster, mob): (EntityId, bool),
+        id: EntityId,
         explosion: &Explosion,
         (at, yaw): ([f32; 3], f32),
         now: Instant,
@@ -1699,7 +1720,6 @@ impl Sim {
         else {
             return Vec::new();
         };
-        let root = root_of(&self.ents, caster);
         let mut events = Vec::new();
         for (pos, damage) in cells::blast_cells(at, yaw, (shape, explosion.offset), attack.damage) {
             let hit = BlockAttack {
@@ -1707,12 +1727,7 @@ impl Sim {
                 mining_factor: None,
                 ..attack
             };
-            // A mob's wears as their hitter, by its f31 alone, as its own use's (`uses`).
-            events.extend(if mob && self.ents.brain.contains_key(&root) {
-                self.wear_by(blocks, (root, None), pos, (hit, hit.damage), now)
-            } else {
-                self.wear_cell(blocks, root, pos, hit, now)
-            });
+            events.extend(self.wear_from(blocks, id, pos, hit, now));
         }
         events
     }
@@ -1725,17 +1740,10 @@ impl Sim {
             let (part, attack) = (wearing.part, wearing.attack);
             let offset = cells::turned(part.offset, wearing.yaw);
             let anchor = [0, 1, 2].map(|axis| wearing.at[axis] + offset[axis]);
-            let root = root_of(&self.ents, wearing.caster);
-            // A mob's wears as their hitter, by its f31 alone, as its own use's (`uses`).
-            let mob = self.ents.brain.contains_key(&root);
             for pos in cells::shape_cells(part.shape, anchor, wearing.yaw) {
                 let shown = blocks.shown_cell(pos);
                 if shown.is_some_and(|cell| crate::attack::wears(&part, cell.kind, cell.data)) {
-                    events.extend(if mob {
-                        self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
-                    } else {
-                        self.wear_cell(blocks, root, pos, attack, now)
-                    });
+                    events.extend(self.wear_from(blocks, wearing.caster, pos, attack, now));
                 }
             }
         }
@@ -1755,7 +1763,7 @@ impl Sim {
         depth: u8,
     ) -> Vec<Outgoing> {
         // What a mob's chain cast deals nothing once that mob is gone (module docs).
-        let cast = self.ents.spawned.get(&entity).is_some_and(|s| s.mob);
+        let cast = self.ents.spawned.get(&entity).is_some_and(|s| s.mob());
         if cast && !self.ents.brain.contains_key(&root_of(&self.ents, caster)) {
             debug!(entity = %entity, "a mob's ability entity whose mob is gone deals nothing");
             return Vec::new();
@@ -1939,7 +1947,7 @@ impl Sim {
                 debug!(place = %spawn.place, "a spawn place the engine does not know; at the holder");
             }
             let [owner, team, stats] = [spawn.flags[0], spawn.flags[1], spawn.flags[2]];
-            let held_by_mob = (self.ents.spawned.get(&request.holder)).is_some_and(|s| s.mob);
+            let held_by_mob = (self.ents.spawned.get(&request.holder)).is_some_and(|s| s.mob());
             // A player's chain's spawn of f9 false drops no loot (module docs).
             let player = self
                 .player_of(root_of(&self.ents, request.caster))
@@ -2499,6 +2507,7 @@ impl Sim {
                 prefab: prefab.path.clone(),
                 position: spawn.position,
                 yaw: spawn.yaw,
+                turn: spawn.turn,
                 caster: spawn.caster,
                 team,
                 parent: spawn.parent,
@@ -2560,7 +2569,7 @@ impl Sim {
             });
             if let (Some(entity), Some(at)) = (entity, self.at(id, now)) {
                 let held = self.ents.spawned.get(&id);
-                let mob = held.is_some_and(|held| held.mob);
+                let mob = held.is_some_and(|held| held.mob());
                 let birth = EntitySpawn {
                     yaw: self.yaw(id),
                     team: Some(self.ents.team(id)),
@@ -2596,7 +2605,7 @@ impl Sim {
             .ents
             .spawned
             .get(&id)
-            .is_some_and(|spawned| spawned.mob);
+            .is_some_and(|spawned| spawned.mob());
         let shows = |path: &str| self.content.prefabs.get(path).is_some_and(shows);
         self.effects
             .on(id)
@@ -2765,6 +2774,43 @@ fn first_touch(gap: impl Fn(f32) -> f32) -> Option<f32> {
         }
     }
     Some(touching)
+}
+
+/// The rotation (x, y, z, w) of a spawn facing `yaw` and turned by its spawner's `turn` (0x146 f8,
+/// Euler degrees): the yaw about the up axis, then the turn in its own frame about x, then y, then
+/// z (INFERRED: with [90, 0, 0] the Blessing spear's model hangs point down whatever the facing,
+/// FACT `FUN_14020e110`, `FUN_14079a9c0`); exactly the yaw's when it is not turned, `None` when
+/// neither is set.
+#[must_use]
+pub fn spawn_rotation(yaw: Option<f32>, turn: [f32; 3]) -> Option<[f32; 4]> {
+    let about = |axis: usize, angle: f32| {
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        let mut q = [0.0, 0.0, 0.0, cos];
+        q[axis] = sin;
+        q
+    };
+    let facing = yaw.map(|yaw| about(1, yaw));
+    if turn == [0.0; 3] {
+        return facing;
+    }
+    let turns = [0, 1, 2].map(|axis| about(axis, turn[axis].to_radians()));
+    Some(
+        turns
+            .into_iter()
+            .fold(facing.unwrap_or([0.0, 0.0, 0.0, 1.0]), product),
+    )
+}
+
+/// The Hamilton product `a` then `b` of two quaternions (x, y, z, w): `b` turned in `a`'s frame.
+fn product(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    [
+        aw * bx + bw * ax + ay * bz - az * by,
+        aw * by + bw * ay + az * bx - ax * bz,
+        aw * bz + bw * az + ax * by - ay * bx,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
 }
 
 /// The yaw of `velocity` (0 faces +z, growing towards +x), as [`crate::mobs::yaw_to`]'s.

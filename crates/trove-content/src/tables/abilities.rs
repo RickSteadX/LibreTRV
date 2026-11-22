@@ -25,7 +25,7 @@
 //! | 0x2FC fan (s1, s2) | s1 a 0xBA's, s2 0 the transforms | [`Fan`] |
 //! | 0xBE charged shooter (s1) | 0 the tiers by key (0 percent, 1 bullet, 2 speed, 3 energy), 8 seconds to full, 10 cast modifiers, 11, 12 and 13 its bullets' bodies and blocks, 14 cooldown, 15 its ready effect, 16 its ready sound | [`Charged`] |
 //! | 0xC8 blast leap (s1) | 4 explosion, 6 delay, 8 cost, 9 lift, 12 cast modifiers, 13 effects on its user, 15, 16 cooldown, 17 no ray, 18 | [`BlastLeap`] |
-//! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
+//! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 8 armed with the weapon, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
 //! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17 toggle, 18 its wait, 19, 20, 23 charges | [`SelfCast`] |
 //! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, a missing one skipped, 1 whether its wearer casts them; worn beside a lone 0x6C, which is the use | [`ItemEffects`], [`AbilityUse::worn_effects`] |
 //! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 10 the thrower's slow, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
@@ -2867,6 +2867,9 @@ pub struct Summon {
     pub width: f32,
     /// Field 4: the energy it costs; begins only with energy above 0 (FACT `FUN_14079eb20`).
     pub cost: f32,
+    /// Field 8: each summoned rig is armed with the caster's shown weapon at `AP_weapon` (FACT
+    /// `FUN_14079f270`).
+    pub weapon: bool,
     /// Field 10: its cooldown in seconds, started at the begin, raw: no named modifier (FACT
     /// `FUN_14079f120`, the note's section 3.5).
     pub cooldown: f64,
@@ -2898,6 +2901,7 @@ impl Summon {
             range: float(object, 1).unwrap_or(0.0),
             width: float(object, 3).unwrap_or(0.0),
             cost: float(object, 4).unwrap_or(0.0),
+            weapon: boolean(object, 8, false),
             cooldown: double(object, 10).unwrap_or(0.0),
             cast_modifiers: mod_group(object, 12),
             release: whole(object, 13).unwrap_or(0),

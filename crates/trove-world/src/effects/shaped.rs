@@ -9,8 +9,8 @@
 //! Then its block part wears each cell its shape meets about its caster's feet plus its offset,
 //! turned with it, that its filter takes, once, by f0's f31 at f0's power (FACT `FUN_1406688c0`),
 //! with its stat 14 on a player's chain and by its f31 alone on a mob's, as a mob's blast wears
-//! (ours): queued for the tick, which knows the blocks (`Sim::tick_wearing`). Held for a tick (base
-//! f4 0).
+//! (ours), and none when a summon's ([`crate::entities::Entities::summons`]): queued for the
+//! tick, which knows the blocks (`Sim::tick_wearing`). Held for a tick (base f4 0).
 
 use std::time::Instant;
 
@@ -45,7 +45,7 @@ impl Sim {
         depth: u8,
         out: &mut Application,
     ) {
-        let Some(caster) = self.effects.get(id).map(|effect| effect.caster) else {
+        let Some((caster, holder)) = self.effects.get(id).map(|e| (e.caster, e.holder)) else {
             return;
         };
         let Some(dealer) = self.dealer_of(caster, None, now) else {
@@ -104,7 +104,10 @@ impl Sim {
             out.events.extend(self.kill_experience(session, kills));
         }
         let attack = (shaped.hit.hit.block_attack()).filter(|attack| attack.damage > 0);
-        if let (Some(part), Some(attack), Some(at)) = (shaped.blocks, attack, dealer.at) {
+        let summon = self.ents.summons(caster, holder);
+        if let (Some(part), Some(attack), Some(at)) = (shaped.blocks, attack, dealer.at)
+            && !summon
+        {
             let yaw = self.yaw(caster).unwrap_or(0.0);
             (self.wearing).push(Wearing {
                 caster,

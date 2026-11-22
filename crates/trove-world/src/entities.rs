@@ -118,12 +118,31 @@ pub(crate) struct Spawned {
     pub(crate) trap: bool,
     /// The collision mask its spawner set, `None` for its prefab's.
     pub(crate) mask: Option<i64>,
-    /// Whether a mob's chain cast it, but for a mob's bullet: its hits are that mob's while it is
-    /// in the world, and none after (`crate::ability_entities`).
-    pub(crate) mob: bool,
+    /// Whose chain it is of, stamped at its birth ([`Entities::chain_of`]).
+    pub(crate) chain: Chain,
     /// The entity it came from, its 0x0C f2, which its impact names too
     /// (`crate::ability_entities`).
     pub(crate) parent: Option<EntityId>,
+}
+
+impl Spawned {
+    /// Whether a mob's chain cast it ([`Chain::Mob`]).
+    pub(crate) fn mob(&self) -> bool {
+        self.chain == Chain::Mob
+    }
+}
+
+/// Whose chain a spawned entity is of, which says whose its hits and its wear are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Chain {
+    /// A player's, or no one's: its wear is its root player's, with stat 14.
+    Player,
+    /// A mob's, but for a mob's bullet: its hits are that mob's while it is in the world, and
+    /// none after, and it wears by its f31 alone (`crate::ability_entities`).
+    Mob,
+    /// A player's minion, or what one's chain cast: it wears and converts no block (ours, the
+    /// owner's rule; no capture holds a summon's block hit).
+    Summon,
 }
 
 /// Where an entity is, 0x2E f0 and f6.

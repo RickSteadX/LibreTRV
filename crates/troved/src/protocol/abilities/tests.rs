@@ -531,7 +531,7 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         entity: 0x0003_0001,
         prefab: "abilities/zq/made_up_icicle",
         position: [70.25, 90.5, -12.0],
-        yaw: Some(1.5),
+        rotation: Some(yaw_quaternion(1.5)),
         world_time: Some(2000.5),
         velocity: Some([0.75, 3.25, -2.0]),
         model: Some(Model {
@@ -647,7 +647,7 @@ fn an_explosion_names_its_caster_and_its_parent_and_an_impact_entity_holds_its_e
         entity: 0x0003_0002,
         prefab: "abilities/zq/made_up_explosion",
         position: [70.0, 85.0, -12.0],
-        yaw: None,
+        rotation: None,
         world_time: None,
         velocity: None,
         model: None,
@@ -826,7 +826,7 @@ fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_w
         entity: 0x0003_0004,
         prefab: "abilities/zq/made_up_trap_bullet",
         position: [70.5, 90.5, -11.4],
-        yaw: Some(0.0),
+        rotation: Some(yaw_quaternion(0.0)),
         world_time: Some(853.5),
         velocity: Some([0.0, 0.0, 10.0]),
         model: None,
@@ -859,7 +859,7 @@ fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_w
     assert_eq!(projectile.get(0, 6), Some(Val::Int(0xB)));
     // Turned, it carries its rotation; of a team its prefab does not hold, 0x0C f1 alone.
     let turned = AbilityEntitySpawn {
-        yaw: Some(std::f32::consts::FRAC_PI_2),
+        rotation: Some(yaw_quaternion(std::f32::consts::FRAC_PI_2)),
         team: Some(2),
         ..fireball
     };
@@ -868,4 +868,55 @@ fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_w
     let fields = |wire| view.component(wire).unwrap().fields(0);
     assert_eq!(fields(wires::TRANSFORM), [0, 1, 6]);
     assert_eq!(fields(wires::TEAM), [1]);
+}
+
+/// The Lunar Lancer's Blessing spear, made up: facing 30° and turned by its spawner's 0x146 f8
+/// [90, 0, 0], or turned with no facing, its 0x2E f6 is that whole rotation, finite and of unit
+/// length; unturned it is `yaw_quaternion`'s to the bit, and with neither it is left out.
+#[test]
+fn a_spawn_its_spawner_turns_carries_the_whole_rotation_and_an_unturned_one_its_yaw() {
+    use trove_world::ability_entities::spawn_rotation;
+    let f6 = |rotation: Option<[f32; 4]>| {
+        let spear = AbilityEntitySpawn {
+            entity: 0x0003_0005,
+            prefab: "abilities/zq/made_up_spear",
+            position: [70.0, 85.0, -12.0],
+            rotation,
+            world_time: None,
+            velocity: None,
+            model: None,
+            caster: OWN,
+            team: None,
+            parent: None,
+            stats: None,
+            health: None,
+            capped_at: None,
+            effects: &[],
+            scale: None,
+            mask: None,
+            life: None,
+            trap: false,
+        };
+        let (_, _, run) = spawn_parts(&ability_entity_spawn(&spear).unwrap()[0]);
+        let view = UpdateView::parse(&run).unwrap();
+        view.component(wires::TRANSFORM).unwrap().get(0, 6)
+    };
+    let yaw = 30_f32.to_radians();
+    for turned in [Some(yaw), None].map(|yaw| spawn_rotation(yaw, [90.0, 0.0, 0.0])) {
+        let q = turned.unwrap();
+        let length = q.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!(
+            q.iter().all(|v| v.is_finite()) && (length - 1.0).abs() < 1e-6,
+            "{q:?}"
+        );
+        assert_eq!(f6(turned), Some(Val::Floats(q.to_vec())));
+    }
+    let bits = |q: [f32; 4]| q.map(f32::to_bits);
+    let unturned = spawn_rotation(Some(yaw), [0.0; 3]).unwrap();
+    assert_eq!(bits(unturned), bits(yaw_quaternion(yaw)));
+    assert_eq!(
+        f6(Some(unturned)),
+        Some(Val::Floats(yaw_quaternion(yaw).to_vec()))
+    );
+    assert_eq!(f6(spawn_rotation(None, [0.0; 3])), None);
 }

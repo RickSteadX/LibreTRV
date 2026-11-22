@@ -130,6 +130,12 @@ fn the_ice_mage_abilities_hold_the_notes_numbers() {
     );
     assert!(summon.use_target);
     assert_eq!(summon.width, 0.0);
+    assert!(!summon.weapon);
+    // Faerie Dance arms its staves with the caster's weapon (0x16E f8).
+    let dance = uses
+        .get("abilities/trickster/summon_turrets")
+        .expect("held");
+    assert!(matches!(&dance.kind, UseKind::Summon(summon) if summon.weapon));
     assert_eq!(
         icicledrop.spawner.as_ref().map(|s| s.prefab.as_str()),
         Some("abilities/icemage/icicledrop_effect_icicle")
@@ -1003,8 +1009,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert_eq!(breaths, ready[..2]);
     // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; of the
     // install's polymorphs the engine runs, its own, the dino tamer's mount's and the Lunar
-    // Lancer's two (its rig f15 since its step LL4), no listed class reaches the dragon's, and the
-    // abilities and the mobs' brain uses that reach it are printed.
+    // Lancer's two, no listed class reaches the dragon's, and the abilities and the mobs' brain
+    // uses that reach it are printed.
     let avatar = "abilities/dracolyte/dragonman";
     assert!(uses.engine_ready(avatar), "{:?}", uses.readiness(avatar));
     let runs = |prefab: &&Prefab| prefab.polymorph().is_some_and(|form| !form.unread);
@@ -1015,6 +1021,7 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     let dragon = tables::Polymorph {
         animations: "dracolyte_ultimate.gsf".to_owned(),
         skeleton: "dracolyte_ultimate.skeleton.gr2".to_owned(),
+        costume: "dracolyte_ultimate.skeleton.gr2".to_owned(),
         hides: true,
         footsteps: 3,
         unread: false,
@@ -2841,6 +2848,40 @@ fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
             assert!(key.is_some() && hits == [key.unwrap()], "{path} {n}");
         }
     }
+}
+
+/// Glitches step GL3, read from the install: the Lunar Lancer's transform is the one skin body
+/// whose head parts draw at another scale than their own (FACT `FUN_14073e820`: a part at a head
+/// point takes its body's head scale). Printed: the creature bodies' head-point parts whose own
+/// scale is not 1, and by body the head-point parts drawn at another scale.
+#[test]
+fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
+    let (install, ..) = require_tables!();
+    let head = |part: &&tables::SkinPart| {
+        let point = &part.attach_point;
+        (tables::HEAD_POINTS.iter()).any(|p| p.eq_ignore_ascii_case(point))
+    };
+    let (mut own_scale, mut redrawn) = (0, BTreeMap::<String, usize>::new());
+    for entry in install.entries_in_dir(tables::SKIN_DIR) {
+        let data = install.read_entry(entry).expect("read");
+        let Some(skin) = tables::skin(&data) else {
+            continue;
+        };
+        let first = (&skin.skeleton, &skin.parts, skin.head_scale);
+        let creatures = (skin.creatures.iter()).map(|b| (&b.skeleton, &b.parts, b.head_scale));
+        for (n, (skeleton, parts, scale)) in std::iter::once(first).chain(creatures).enumerate() {
+            let heads = || parts.iter().filter(head);
+            own_scale += heads().filter(|part| n > 0 && part.scale != 1.0).count();
+            let scale = scale.unwrap_or(1.0);
+            let off = heads().filter(|part| part.scale != scale).count();
+            *redrawn.entry(skeleton.clone()).or_default() += off;
+        }
+    }
+    redrawn.retain(|_, off| *off > 0);
+    eprintln!("creature head-point parts of a scale not 1: {own_scale}");
+    eprintln!("head-point parts drawn at their body's head scale, not their own: {redrawn:?}");
+    let transform = "lunar_lancer_transform.skeleton.gr2";
+    assert_eq!(redrawn.keys().collect::<Vec<_>>(), [transform]);
 }
 
 /// Piratelord step PC4, read from the install: every skin that dresses the Pirate Captain's decoy

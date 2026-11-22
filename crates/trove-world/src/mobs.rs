@@ -7,13 +7,15 @@
 //! what the players should be told. [`crate::Registry::tick`] runs them and turns what they decide
 //! into events ([`crate::WorldEvent::MobMoved`] and the variants after it).
 //!
-//! The official mobs wander on a 1.335 s think, take the nearest player within about 13.5 blocks,
-//! chase at 6.8 blocks/s, swing in reach, give up 5 s after the aggro and walk home, and troved's
-//! do the same. Ours: a wanderer past `wander_tether` heads home; a chase steers only when off by
-//! `steer_angle`; the give-up also counts from the last swing, or comes past `leash_radius`;
-//! mobs after one player each take a place around it ([`surround_offset`]); and a swing lands
+//! The official mobs wander on a 1.335 s think, take the nearest player within about 13.5 blocks
+//! (troved: its 0x56 f6, 14 for the roster), chase at 6.8 blocks/s, swing in reach, give up 5 s
+//! after the aggro and walk home, and troved's do the same. Ours: a wanderer past `wander_tether`
+//! heads home; a chase steers only when off by `steer_angle`; the give-up also counts from the
+//! last swing, or comes past `leash_radius`; mobs after one player each take a place around it
+//! ([`surround_offset`]); and a swing lands
 //! [`HIT_DELAY`] later if the target is still within `hit_reach` (data/tuning.yaml's `ai`, which
-//! each mob's seed carries, [`MobSeed`]). A player holding `noaggro` is out of the fight as a dead
+//! each mob's seed carries, [`MobSeed`]); a roster `meleeBasic` draws instead, as below (the
+//! glitches step ML1). A player holding `noaggro` is out of the fight as a dead
 //! one is: none aggroes on it, and one chasing it gives up (FACT `FUN_14077a7c0`; at once,
 //! INFERRED). A lure, a player's minion holding `redirectaggro` (`crate::ability_entities`), stands
 //! among the players: a pick takes one within its search before the nearest, one whose lure goes
@@ -24,20 +26,26 @@
 //! holder) at each tick that is a valid target, before any lure or the nearest; while it holds,
 //! the taunter outlasts its picks, a lure's pull, its give-up and its leash, and at the end of
 //! one it holds the mob picks anew, the nearest, else gives up (FACT `FUN_1407a2780`,
-//! `FUN_1407a2ba0`; its order and pins INFERRED from the per-tick set).
+//! `FUN_1407a2ba0`; its order and pins INFERRED from the per-tick set). Its search is its
+//! prefab's 0x56 f6, and a pick takes the first near that `Sim::valid_target` passes (step ML4).
 //!
 //! A mob moves over the blocks by the client's motion rules ([`crate::motion`]), with its own box
 //! and gravity ([`MobSeed`]), as the official server simulated its mobs (INFERRED): it climbs and
 //! drops one-block steps, falls with a velocity told every tick, and stops on a blocked axis. One
-//! held on its way home for `give_up` makes its home where it stands (ours). It is born on the
-//! ground under its spot ([`settle`]).
+//! held on its way home for `give_up` makes its home where it stands (ours); in the air with a
+//! target its give-up's clock stands (FACT `FUN_140612f90`). It is born on the ground under its
+//! spot ([`settle`]). A chaser but a Titan walks the path of its chase walk
+//! ([`crate::walks::Query::chase`]), measures its band in space and stands facing its target where
+//! the walk finds none (FACT `FUN_1406130a0`; glitches step ML6).
 //!
 //! A `shooterBasic` mob, the firefly, attacks from afar ([`MobAttack::Ranged`]). Out of range it
-//! runs at its target. In range it stands, circles or backs away by a tactic it picks every
-//! [`TACTIC_PERIOD`], and shoots on its way every [`Ranged::period`]. The client moves a creature
+//! chases its target. In range it stands, circles or backs away by a tactic it picks every
+//! [`TACTIC_PERIOD`], and shoots on its way every [`Ranged::period`] while its ability's 0x11E gate
+//! finds its target (`Sim::gate`; glitches ML5). The client moves a creature
 //! along its facing (FACT), so a moving shooter faces its way and tells its pace, and it holds its
 //! course for `engage` after the chase begins so the client turns its model to the target. Its
-//! bullet is an ability entity of its shooter's prefab, its hit the mob's swing (`Sim::mob_shot`).
+//! bullet is an ability entity of its shooter's prefab, aimed as every non-player's shot, its hit
+//! the mob's swing (`Sim::mob_shot`).
 //!
 //! An effect's mods go into the mob's modifier sheet ([`sheet`]). Their MovementSpeed scales its
 //! speed: a snare slows it, and a factor of 0 roots it where it stands, told once. A stun also
@@ -81,21 +89,22 @@
 //! ([`BossPlan::shoots`]). A `throwerBasic` holds within its 0xDE f1 of its target, chases beyond,
 //! and at a pick every [`TACTIC_PERIOD`] backs off facing one nearer than f0 with chance f3, for
 //! [`BACK_OFF`] at most and draws nothing while it does (FACT `FUN_14061afc0`, `FUN_14061b2b0`;
-//! Shadow Titans step WP6a). A `Shoot` gate finds the target within its shooter's f0 × f1 with a
-//! clear line, by blocks and bodies (`Sim::sights`), a `Throw` gate where its spawner's lob from
-//! its throw bone, else its feet, passes the blocks (`Sim::throws`; step HK2), and a `finder` gate
-//! where its finder finds someone (`finder::finds`; step DN5); each is read at the tick's start, so
-//! a draw they fail at the tick a mob takes its target tries again at the next (OBSERVED 103-463
-//! capture 2026-11-14: a Titan's summons used first the tick after their targets). A `meleeBoss`'s
-//! 0x10E use ends at its state's [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`), its 0x72's there once it
-//! has thrown (FACT `LAB_1407aa750`). One that stays when its target is lost still begins its
-//! sequence's next use where it aims at nothing ([`BossMove::aimless`]), any other ending it (ours,
-//! Shadow Titans C26). A `turret` drops its target at a pick that finds no one within its search,
-//! and with none it neither turns nor steps nor wanders ([`BossPlan::still`]; Shadow Titans step
-//! LU2). A Titan of shadow_tower.yaml's `crowding` and its zone spawns' mobs, of 0x56 f16, add
-//! their crowd's push to their velocity ([`crowding`]; Shadow Titans step PG6), but for a Titan
-//! that stands (step T3). Any mob on the ground adds its pulls' pull too, stunned or standing, but
-//! not on a drive or a leap (`crate::effects`'s `pull`; the Vanguardian's step CF1).
+//! Shadow Titans step WP6a). A `Shoot` gate finds the target within its shooter's f0 × f1 of its
+//! f24 muzzle with a clear line, by blocks and bodies (`Sim::sights`; glitches ML5), a `Throw` gate
+//! where its spawner's lob from its throw bone, else its feet, passes the blocks (`Sim::throws`;
+//! step HK2), and a `finder` gate where its finder finds someone (`finder::finds`; step DN5); each
+//! is read at the tick's start, so a draw they fail at the tick a mob takes its target tries again
+//! at the next (OBSERVED 103-463 capture 2026-11-14: a Titan's summons used first the tick after
+//! their targets). A `meleeBoss`'s 0x10E use ends at its state's [`INTERRUPTIBLE`] (FACT
+//! `FUN_1407426d0`), its 0x72's there once it has thrown (FACT `LAB_1407aa750`). One that stays
+//! when its target is lost still begins its sequence's next use where it aims at nothing
+//! ([`BossMove::aimless`]), any other ending it (ours, Shadow Titans C26). A `turret` drops its
+//! target at a pick that finds no one within its search, and with none it neither turns nor steps
+//! nor wanders ([`BossPlan::still`]; Shadow Titans step LU2). A Titan of shadow_tower.yaml's
+//! `crowding` and its zone spawns' mobs, of 0x56 f16, add their crowd's push to their velocity
+//! ([`crowding`]; Shadow Titans step PG6), but for a Titan that stands (step T3). Any mob on the
+//! ground adds its pulls' pull too, stunned or standing, but not on a drive or a leap
+//! (`crate::effects`'s `pull`; the Vanguardian's step CF1).
 //!
 //! [`crate::Registry::spawn_mobs`] brings mobs of one kind beside a player, one per offset of
 //! tuning.yaml's `admin_spawn` (one that never walks alone, its `ahead` along the player's facing),
@@ -110,12 +119,12 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{
     Behaviour, BlockAttacks, BrainShape, CHANNEL_USE, Condition, CreatureKeys, CreatureShots,
-    CreatureSwings, DamageInfo, Finder, HitClamp, INTERRUPTIBLE, LEAP_EVENTS, MELEE_COMPONENT,
+    CreatureSwings, DamageInfo, HitClamp, INTERRUPTIBLE, LEAP_EVENTS, MELEE_COMPONENT,
     PROJECTILE_COMPONENT, PhaseRule, PhaseWay, Prefab, Prefabs, Projectile, Readiness,
-    SHOOTER_COMPONENT, SelfCast, Shooter, THROW_EVENTS, TRANSFORM_COMPONENT, ThrowTarget, TimedUse,
-    prefab_key,
+    SHOOTER_COMPONENT, SelfCast, Shooter, THROW_EVENTS, TRANSFORM_COMPONENT, TimedUse, prefab_key,
 };
 
+use crate::ability_entities::Target;
 use crate::ability_entities::sweep::Body;
 use crate::ability_entities::{
     ACTION_TIME_MOD, HOLD_SHARE, PROJECTILE_SPEED, RETRY_SHARE, SEARCH_MARGIN, Uses,
@@ -144,9 +153,38 @@ const PULL_STEP: f32 = 0.5;
 
 /// How long after a swing its hit lands: 0.32 s from `UseItemInSlot` to the damage in the one melee
 /// hit the PS4 server stub measured (INFERRED for PC, docs/research/ps4-stub.md section 3; S1 caught
-/// no clean melee hit, s8-mob-attacks section 3). One delay for every mob for now; it is to come from
-/// each mob's own attack later (the owner, 2026-10-25; docs/backlog.md).
+/// no clean melee hit, s8-mob-attacks section 3), for a mob that draws nothing and a move the engine
+/// does not run; a drawn swing hits in its animation's window (the glitches step ML1).
 pub const HIT_DELAY: Duration = Duration::from_millis(320);
+
+/// The search of a mob of no prefab, in blocks: the roster `meleeBasic`'s 0x56 f6 (FACT, 46 of them;
+/// glitches design 1.3). A known tension: the idle aggro OBSERVED came at 13.6 at most and none at
+/// 13.9.
+pub const ROSTER_SEARCH: f32 = 14.0;
+
+/// How often an idle mob looks for a target (ours, the glitches design D22: the exe's think
+/// period is unread; OBSERVED aggro delays of 0.2 to 2.6 s fit).
+const IDLE_PICK: Duration = Duration::from_millis(200);
+
+/// A chaser asks its path anew this long after its last ask once its target moved more than √2,
+/// and [`ROUTE_LATE`] past that whatever it did (FACT `FUN_1406138f0`: its stamp now + 0.5, then
+/// stamp + 2); one whose walk found none waits for the late one (ours, glitches design 2.14).
+const ROUTE_SOON: Duration = Duration::from_millis(500);
+const ROUTE_LATE: Duration = Duration::from_secs(2);
+
+/// A chaser's path to its target ([`Brain::route`]; the glitches step ML6).
+#[derive(Debug, Clone, PartialEq)]
+struct Route {
+    target: EntityId,
+    /// Its ask plus [`ROUTE_SOON`], and where its target stood then.
+    stamp: Instant,
+    asked_at: [f32; 3],
+    /// Its cells from its start's, `None` for none found; empty for its target's cell its own.
+    cells: Option<Vec<[i32; 3]>>,
+    /// The cell it heads for next, and where it last set its course ([`Brain::set_motion`]).
+    next: usize,
+    steered_at: [f32; 3],
+}
 
 /// The place of the mob `index` of the `count` that chase one player, by entity id (troved's
 /// owner check O5 of 2026-10-23: five mobs that chase one player bunched into one spot, OBSERVED):
@@ -291,6 +329,11 @@ pub struct Ranged {
     /// The slow of a shot while it lasts, on top of its walking slow (OBSERVED: the firefly's
     /// ×0.6, 1.63 blocks/s).
     pub cast_slow: f32,
+    /// Its ability, whose 0x11E gate its due shot asks (`Sim::gate`; the glitches step ML5).
+    pub ability: Arc<str>,
+    /// Its shooter's f26: its aim leads its target by the target's velocity times this (FACT
+    /// `FUN_14078d860`).
+    pub lead: f32,
 }
 
 /// The numbers of a mob prefab's `shooterBasic` behaviour, 0xDE f0's f1, as the client's
@@ -309,14 +352,15 @@ pub struct ShooterBasic {
 }
 
 /// The firefly's shooter, 0xBA s1 of `abilities/npc/firefly_shoot` (FACT, the install: 45
-/// blocks/s, a life of 1 s, [`firefly_bullet`]), for content of no install: tests and troved's
-/// placeholder, as [`ShooterBasic::FIREFLY`].
+/// blocks/s, a life of 1 s, [`firefly_bullet`], a lead of 1), for content of no install: tests
+/// and troved's placeholder, as [`ShooterBasic::FIREFLY`].
 #[must_use]
 pub fn firefly_shooter() -> Shooter {
     Shooter {
         speed: 45.0,
         life: 1.0,
         bullets: vec![firefly_bullet().path],
+        lead: 1.0,
         ..Shooter::default()
     }
 }
@@ -384,11 +428,11 @@ impl Ranged {
         }
     }
 
-    /// A mob that fires `shot` with its prefab's `shooterBasic` numbers, its ability's
-    /// `shooter`'s first bullet flying at its speed for its life; `None` unless it has a bullet,
-    /// the speed is finite and above 0 and the life a `Duration` above 0.
+    /// A mob that fires `shot` of `ability` with its prefab's `shooterBasic` numbers, its
+    /// ability's `shooter`'s first bullet flying at its speed for its life; `None` unless it has a
+    /// bullet, the speed is finite and above 0 and the life a `Duration` above 0.
     #[must_use]
-    pub fn of(shot: &Shot, basic: &ShooterBasic, shooter: &Shooter) -> Option<Self> {
+    pub fn of(ability: &str, shot: &Shot, basic: &ShooterBasic, shooter: &Shooter) -> Option<Self> {
         let life = Duration::try_from_secs_f32(shooter.life).ok()?;
         let bullet = Arc::from(shooter.bullets.first()?.as_str());
         (shooter.speed.is_finite() && shooter.speed > 0.0 && !life.is_zero()).then(|| Self {
@@ -404,6 +448,8 @@ impl Ranged {
             walk_slow: shot.walk_slow,
             cast: Duration::from_millis(shot.cast_ms),
             cast_slow: shot.cast_slow,
+            ability: Arc::from(ability),
+            lead: shooter.lead,
         })
     }
 }
@@ -412,8 +458,8 @@ impl Ranged {
 #[cfg(test)]
 pub(crate) fn firefly_attack() -> Ranged {
     let firefly = Data::builtin().named("firefly").unwrap();
-    let shot = firefly.shot.as_ref().unwrap();
-    Ranged::of(shot, &ShooterBasic::FIREFLY, &firefly_shooter()).unwrap()
+    let (shot, basic) = (firefly.shot.as_ref().unwrap(), ShooterBasic::FIREFLY);
+    Ranged::of(&firefly.ability, shot, &basic, &firefly_shooter()).unwrap()
 }
 
 /// What kind of mob [`crate::Registry::spawn_mobs`] brings into being.
@@ -439,6 +485,9 @@ pub struct MobSeed {
     /// It backs away from a target nearer than this, in blocks (FACT `FUN_140613750`): a walking
     /// minion's brain's f0, 0 for a mob (ours, mobs as they were).
     pub near: f32,
+    /// It looks for a target this near, in blocks: its prefab's 0x56 f6 ([`MobSeed::with_kind`]),
+    /// else [`ROSTER_SEARCH`]; a drawing Titan's or zone spawn's its plan's ([`BossPlan`]).
+    pub search: f32,
     /// Its stats in a hit, as attacker and as target ([`crate::combat::damage_dealt`],
     /// [`crate::combat::damage_taken`]; [`base_stats`] unless a tier's are given, [`TierStats`],
     /// or its own numbers, [`MobSeed::with_numbers`]).
@@ -455,7 +504,8 @@ pub struct MobSeed {
     /// Its moves ([`BossMove`]) when its prefab has several ability sequences; empty for one with
     /// one, which swings its basic attack.
     pub moves: Vec<BossMove>,
-    /// A `meleeBoss`'s brain, which draws its sequences instead ([`BossPlan`]).
+    /// A `meleeBoss`'s or a `meleeBasic`'s brain, which draws its sequences instead
+    /// ([`BossPlan`]).
     pub plan: Option<Arc<BossPlan>>,
     /// Its health at birth when below its most (`!titan`'s share).
     pub health: Option<f64>,
@@ -468,9 +518,8 @@ pub struct MobSeed {
     /// a piñata's `pinata_abuse_prevention` keeps the iceshards explosion off it (INFERRED,
     /// docs/research/abilities-icemage.md section 4.1).
     pub prefab: Option<Arc<Prefab>>,
-    /// What a player's bullet can touch of it, and a swing and a blast of a compound: its prefab's
-    /// capsule or compound, mask and group when its kind gives them ([`MobKind::of`]), else
-    /// [`Body::MOB`] (ours).
+    /// What a player's bullet, swing and blast can touch of it: its prefab's capsule or compound,
+    /// mask and group when its kind gives them ([`MobKind::of`]), else [`Body::MOB`] (ours).
     pub body: Body,
     /// The tags its birth adds to its prefab's: a Titan's floor set's world tags.
     pub tags: Vec<String>,
@@ -576,26 +625,21 @@ pub struct BossMove {
     pub aimless: bool,
 }
 
-/// One ability sequence of a mob that draws them, a `meleeBoss` or a zone spawn's mob (module
-/// docs).
+/// One ability sequence of a mob that draws them, a `meleeBoss`, a roster `meleeBasic` or a zone
+/// spawn's mob (module docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct BossSequence {
-    /// f2.
+    /// f2; 0, never drawn, for one holding a swing whose state its creature's set lacks (FACT
+    /// `FUN_14076dda0`; the glitches step ML1).
     pub weight: u32,
     /// f4, what must hold for its draw.
     pub condition: Option<Condition>,
     /// Its first ability's 0x11E shape, which must find the target where it stands
     /// (`Sim::gate_anchors`); `None` always finds it.
     pub gate: Option<BrainShape>,
-    /// Its first ability's `Shoot` gate, its shooter's f0 × f1: the target within this of its
-    /// muzzle with a clear line (FACT `FUN_140700920`; `Sim::sights`).
-    pub shot: Option<f32>,
-    /// Its first ability's `Throw` gate, its spawner's place: the lob it takes must reach the
-    /// target (FACT `FUN_140702450`; `Sim::throws`).
-    pub throw: Option<ThrowTarget>,
-    /// Its first ability's `finder` gate, which must find someone about the mob (FACT the client's
-    /// gate gathers, `FUN_140701640`; INFERRED the server's draw).
-    pub finder: Option<Finder>,
+    /// Its first ability, whose 0x11E gate of no shape, `Shoot`, `Throw` or `finder`, must find
+    /// its target (`Sim::aim_gate`).
+    pub first: Option<String>,
     /// Its abilities' moves, in turn.
     pub moves: Vec<BossMove>,
 }
@@ -620,7 +664,8 @@ pub struct BossPlan {
     /// It holds within this of a moving target, and within its reach of a standing one:
     /// √(reach² − 0.3 × (reach² − f0²)) (FACT `FUN_140613750`).
     pub hold: f32,
-    /// Its prefab holds [`STAY_IN_COMBAT`].
+    /// Its prefab holds [`STAY_IN_COMBAT`]; a roster birth gives up as one without (ours, where
+    /// FACT `FUN_140612f90` stops its give-up's clock: the tower's roster spider walks home).
     pub stays: bool,
     /// A `throwerBasic`'s 0xDE f3: the chance at a pick that it backs off ([`BACK_OFF`]); it holds
     /// within f1 of any target.
@@ -632,11 +677,17 @@ pub struct BossPlan {
     /// `meleeBasic`'s or `shooterBasic`'s state 6): past its leash it walks back to where it took
     /// its target, then takes the nearest player anew (ours, the roster's walk home).
     pub returns: bool,
-    /// A `meleeBasic`'s: its next draw comes [`BossPlan::action`] after its use's end, not after
-    /// its draw (OBSERVED 103-463 capture 2026-11-14: the pinmen's slams 3.04 s apart in 8 of 19
-    /// gaps, the rest retries, and a swipe to a slam 1.66 s; INFERRED the brain's rule, as the
-    /// pinfae, a `shooterBasic`, drew every 2.02 s from their draws).
+    /// A zone spawn's `meleeBasic`'s: its next draw comes [`BossPlan::action`] after its use's
+    /// end, not after its draw (OBSERVED 103-463 capture 2026-11-14: the pinmen's slams 3.04 s
+    /// apart in 8 of 19 gaps, the rest retries, and a swipe to a slam 1.66 s; INFERRED the brain's
+    /// rule, as the pinfae, a `shooterBasic`, drew every 2.02 s from their draws).
     pub from_end: bool,
+    /// A roster birth's, a `meleeBasic`'s: its draw timer re-arms as a Titan's
+    /// (`Brain::rearm_draws`; OBSERVED the roster's basic uses 1.31 to 1.34 s apart, 9 gaps of 6
+    /// kinds), its take and its picks leave its home at its spawner's, and its first target is
+    /// within its seed's search (OBSERVED 8 of 9 returns to the home block, idle aggro at
+    /// 13.6 at most; the glitches step ML1).
+    pub roster: bool,
     /// A `turret`'s: its pick drops a target beyond its search, and with no target it neither
     /// turns nor steps (FACT `FUN_14077a140`; `FUN_140619360`: its attack state turns only to its
     /// target and has no move step; `idleimmobilehostile`; Shadow Titans step LU2).
@@ -761,7 +812,7 @@ pub struct MobKind {
     pub reach: f32,
     /// A boss's moves ([`BossMove`]); empty for any other mob.
     pub moves: Vec<BossMove>,
-    /// A `meleeBoss`'s brain.
+    /// A `meleeBoss`'s or a `meleeBasic`'s brain, which a roster birth draws by.
     pub plan: Option<Arc<BossPlan>>,
     /// Another brain's, whose every sequence runs on the engine, which a zone spawn's birth draws
     /// by (`MobSeed::zoned`).
@@ -825,9 +876,9 @@ impl MobKind {
     /// without f3 gives the schema's −10, as the client reads it); its `meleeBasic` or `meleeBoss`
     /// reach (f1, which both copy into their attack state, FACT `FUN_14074daf0`, `FUN_14074d7d0`),
     /// the prefab itself, for a prefab of more than one ability sequence a boss's moves
-    /// ([`BossMove`]), and a `meleeBoss`'s brain ([`BossPlan`], its uses timed by `swings` and
-    /// `shots`, and a timed use's states by `keys`, whose keys are its work), or another brain's
-    /// for a zone spawn's births.
+    /// ([`BossMove`]), and a `meleeBoss`'s or a `meleeBasic`'s brain ([`BossPlan`], its uses timed
+    /// by `swings` and `shots`, and a timed use's states by `keys`, whose keys are its work), and
+    /// another brain's for a zone spawn's births.
     #[must_use]
     pub fn of(
         mob: &crate::data::Mob,
@@ -887,23 +938,13 @@ impl MobKind {
                     });
                 let moves = moves.by_ref().take(sequence.abilities.len());
                 let first = prefabs.get(&sequence.abilities[0]);
-                let shoots = |first: &&Prefab| {
-                    let class = first.brain_use.as_deref();
-                    class.is_some_and(|class| class.eq_ignore_ascii_case("Shoot"))
-                };
-                let shooter = first
-                    .filter(shoots)
-                    .and_then(|first| first.shooter.as_ref());
+                let absent = |ability: &String| swings.absent(&prefab.path, ability);
+                let played = !sequence.abilities.iter().any(absent);
                 BossSequence {
-                    weight: sequence.weight,
+                    weight: if played { sequence.weight } else { 0 },
                     condition: sequence.condition.clone(),
                     gate: first.and_then(|first| first.brain_shape.clone()),
-                    shot: shooter.map(|shooter| shooter.speed * shooter.life),
-                    throw: (first.and_then(|first| prefabs.get(first.throws.as_deref()?)))
-                        .and_then(Prefab::thrown)
-                        .filter(|throw| throw.runs())
-                        .cloned(),
-                    finder: first.and_then(|first| first.gate_finder.clone()),
+                    first: sequence.abilities.first().cloned(),
                     moves: moves.map(|mv| BossMove { engine, ..mv }).collect(),
                 }
             })
@@ -926,7 +967,8 @@ impl MobKind {
             && (sequences.iter()).all(|sequence| sequence.moves.iter().all(|mv| mv.engine));
         let throws = behaviour.filter(|b| b.is(THROWER_BRAIN));
         let basic = behaviour.and_then(ShooterBasic::of);
-        let plan = behaviour.filter(|_| boss || whole).map(|brain| {
+        let melee = behaviour.is_some_and(|behaviour| behaviour.is("meleeBasic"));
+        let plan = behaviour.filter(|_| boss || melee || whole).map(|brain| {
             let near = brain.near;
             let slots = prefab.brain_abilities();
             let phases = prefab.phases.as_ref().map(|phases| {
@@ -934,7 +976,7 @@ impl MobKind {
                     |ways: &[PhaseWay]| ways.iter().map(|w| BossWay::of(w, &slots)).collect();
                 phases.iter().map(|phase| ways(phase)).collect()
             });
-            Arc::new(BossPlan {
+            BossPlan {
                 sequences,
                 action: prefab.action_time.unwrap_or(0.0),
                 search: prefab.search.unwrap_or(0.0) + SEARCH_MARGIN,
@@ -953,15 +995,27 @@ impl MobKind {
                 }),
                 returns: RETURN_BRAINS.iter().any(|class| brain.is(class)),
                 from_end: brain.is("meleeBasic"),
+                roster: false,
                 still: brain.is("turret"),
                 phases,
                 wander: boss.then(|| Wander {
                     sight: prefab.search.unwrap_or(0.0),
                     pace: prefab.idle_pace.unwrap_or_default(),
                 }),
+            }
+        });
+        // A roster birth draws as a `meleeBoss` or a `meleeBasic`, its period from its draw, a
+        // zone spawn's where whole.
+        let zone_plan = (plan.clone()).filter(|_| !boss && whole).map(Arc::new);
+        let (roster, from_end) = (!boss, false);
+        let plan = plan.filter(|_| boss || melee);
+        let plan = plan.map(|plan| {
+            Arc::new(BossPlan {
+                roster,
+                from_end,
+                ..plan
             })
         });
-        let (plan, zone_plan) = if boss { (plan, None) } else { (None, plan) };
         let shooter = prefabs
             .get(&mob.ability)
             .and_then(|ability| ability.shooter.as_ref())
@@ -970,7 +1024,9 @@ impl MobKind {
                 bullet.is_some_and(|bullet| bullet.projectile.is_some())
             });
         let ranged = match (mob.shot.as_ref(), basic, shooter) {
-            (Some(shot), Some(basic), Some(shooter)) => Ranged::of(shot, &basic, shooter),
+            (Some(shot), Some(basic), Some(shooter)) => {
+                Ranged::of(&mob.ability, shot, &basic, shooter)
+            }
             _ => None,
         };
         let attack = ranged.map_or(MobAttack::Melee, MobAttack::Ranged);
@@ -990,6 +1046,15 @@ impl MobKind {
             hit: attacks.damage(&mob.ability),
             walks: keys.walks(&prefab.path),
         }
+    }
+
+    /// Whether a roster birth of it draws a sequence the engine does not run whole, whose moves
+    /// land as today's swing ([`BossMove::engine`]; the glitches step ML1).
+    #[must_use]
+    pub fn falls_back(&self) -> bool {
+        let roster = self.plan.as_ref().filter(|plan| plan.roster);
+        let mut drawn = roster.iter().flat_map(|plan| &plan.sequences);
+        drawn.any(|s| s.weight > 0 && s.moves.iter().any(|mv| !mv.engine))
     }
 }
 
@@ -1209,6 +1274,7 @@ impl MobSeed {
             attack: MobAttack::Melee,
             reach: Behaviour::DEFAULT.reach,
             near: 0.0,
+            search: ROSTER_SEARCH,
             stats: base_stats(),
             told: BTreeSet::new(),
             swing: mob_swing(data),
@@ -1241,13 +1307,17 @@ impl MobSeed {
         if never_turns { NO_ROTATE } else { 0 }
     }
 
-    /// This seed born of a zone spawn (`crate::ability_entities`): with no `meleeBoss` brain it
-    /// draws by `plan`, its kind's [`MobKind::zone_plan`] (ours), a thrower holding within its f1,
-    /// else only chases ([`MobAttack::Chase`]), closing to its hold of its reach, either rather
-    /// than to a place round its target (FACT `FUN_140613750`); with [`STAY_IN_COMBAT`] it never
-    /// gives up by time (FACT `FUN_140612f90`).
+    /// This seed born of a zone spawn (`crate::ability_entities`): with no `meleeBoss` brain, a
+    /// roster birth's dropped ([`BossPlan::roster`]), it draws by `plan`, its kind's
+    /// [`MobKind::zone_plan`] (ours), a thrower holding within its f1, else only chases
+    /// ([`MobAttack::Chase`]), closing to its hold of its reach, either rather than to a place
+    /// round its target (FACT `FUN_140613750`); with [`STAY_IN_COMBAT`] it never gives up by time
+    /// (FACT `FUN_140612f90`).
     #[must_use]
     pub(crate) fn zoned(mut self, plan: Option<&Arc<BossPlan>>) -> Self {
+        if self.plan.take_if(|plan| plan.roster).is_some() {
+            self.near = 0.0;
+        }
         if let Some(plan) = plan.filter(|_| self.plan.is_none()) {
             self.draws(plan);
             if plan.throws.is_some() {
@@ -1266,16 +1336,17 @@ impl MobSeed {
     }
 
     /// This seed with its kind: its attack, its box, its reach, its prefab, its body, its swing's
-    /// knockback, a boss's moves, a `meleeBoss`'s brain with its search, hold and give-up, and its
-    /// prefab's stats (0x0E) under its own MaxHealth, PhysicalDamage and SpellDamage (FACT: the
-    /// Titans' and the roster's hold stats 11, 12, 24, 45 and 46 at 1), stat 27 at 1 where they
-    /// give 0.
+    /// knockback, a boss's moves, a `meleeBoss`'s or `meleeBasic`'s brain with its search, hold and
+    /// give-up, and its prefab's stats (0x0E) under its own MaxHealth, PhysicalDamage and
+    /// SpellDamage (FACT: the Titans' and the roster's hold stats 11, 12, 24, 45 and 46 at 1), stat
+    /// 27 at 1 where they give 0.
     #[must_use]
     pub fn with_kind(self, kind: &MobKind) -> Self {
         let mut seed = self
             .with_body(kind.bounds, kind.gravity)
             .with_attack(kind.attack.clone());
         seed.prefab = Some(Arc::clone(&kind.prefab));
+        seed.search = kind.prefab.search.unwrap_or(ROSTER_SEARCH);
         seed.reach = kind.reach;
         seed.walks = kind.walks;
         if let Some(hit) = kind.hit {
@@ -1318,12 +1389,19 @@ impl MobSeed {
         seed
     }
 
-    /// This seed drawing by `plan`, with its search, hold and give-up, and a Titan's steer period.
+    /// This seed drawing by `plan`, with its search, hold and give-up, and a Titan's steer
+    /// period; a roster birth ([`BossPlan::roster`]) keeps its AI's search for its first target
+    /// and its give-up ([`BossPlan::stays`]), and closes to its
+    /// hold with no place round its target (FACT `FUN_140613750`, as [`MobSeed::zoned`]).
     fn draws(&mut self, plan: &Arc<BossPlan>) {
         self.near = plan.near;
-        self.ai.aggro_radius = plan.search;
+        if plan.roster {
+            self.ai.surround_radius = 0.0;
+        } else {
+            self.search = plan.search;
+        }
         self.ai.close_in = plan.hold;
-        if plan.stays {
+        if plan.stays && !plan.roster {
             self.ai.give_up = Duration::MAX;
         }
         if plan.titan() {
@@ -1589,6 +1667,8 @@ struct Drawing {
     /// Where each sequence's gate stands in its frame, told each tick ([`Brain::gates`]); `None`
     /// at its feet.
     gates: Vec<Option<Anchor>>,
+    /// Its target as its gates meet it, told with them.
+    foe: Option<Target>,
     /// Whether its target stands, told each tick ([`Brain::target_stands`]).
     stands: bool,
     /// The drawn sequence's moves to come.
@@ -1663,8 +1743,17 @@ pub(crate) struct Brain {
     fight_from: Instant,
     /// The ground speed it was last told to move at.
     told_speed: f32,
-    /// When its chase began or it last swung.
+    /// When its chase began or it last swung, moved on while it is in the air (FACT
+    /// `FUN_140612f90`; the glitches step ML5).
     engaged: Instant,
+    /// When it last thought, from which that move is timed.
+    thought: Instant,
+    /// Whether its gate found its target for its shot due at that tick ([`Brain::sight`]).
+    sighted: Option<(Instant, bool)>,
+    /// How long after its gate refused its shot it tries again: [`RETRY_SHARE`] of its action
+    /// time, its prefab's 0x56 f3 × its stat 24 (FACT `FUN_1406126c0`, `FUN_14077a410`), else of
+    /// its shot's period (ours).
+    shot_retry: Duration,
     /// Its place around its target while others chase the same one ([`surround_offset`]).
     place: Option<[f32; 2]>,
     /// Its collision box, gravity, melee reach and near distance ([`MobSeed`]).
@@ -1722,6 +1811,8 @@ pub(crate) struct Brain {
     stunned_since: Option<Instant>,
     /// How its mind works ([`MobSeed::ai`]).
     ai: Ai,
+    /// Its search but in a wander or a roster birth's chase ([`MobSeed::search`]).
+    search_radius: f32,
     /// Whether crowding pushes it ([`MobSeed::crowds`]).
     crowds: bool,
     /// The push its crowd gives it at this tick ([`Brain::crowd`]), `[x, z]`.
@@ -1742,6 +1833,10 @@ pub(crate) struct Brain {
     ranked: bool,
     /// The lures among those it may take at this tick ([`Brain::lure`]).
     lures: Vec<EntityId>,
+    /// When it looks for a target next while idle ([`IDLE_PICK`]).
+    next_pick: Instant,
+    /// The target it may take at the tick it was offered ([`Brain::offer`]).
+    pick: Option<(Instant, Option<EntityId>)>,
     /// Whether its target was a lure at its last chase tick.
     lured: bool,
     /// The taunter it chases at this tick, while a taunt holds it ([`Brain::taunt`]).
@@ -1750,6 +1845,8 @@ pub(crate) struct Brain {
     untaunted: bool,
     /// The owner it follows at this tick ([`Brain::lead`]).
     leader: Option<Leader>,
+    /// Its chase's path, while it chases ([`Brain::route`]).
+    route: Option<Route>,
 }
 
 impl Brain {
@@ -1777,6 +1874,17 @@ impl Brain {
             next_swing: now,
             swing: None,
             engaged: now,
+            thought: now,
+            sighted: None,
+            shot_retry: match &seed.attack {
+                MobAttack::Ranged(ranged) => {
+                    let action = seed.prefab.as_ref().and_then(|prefab| prefab.action_time);
+                    let stat = seed.stats.stat(ACTION_TIME_MOD);
+                    let action = action.map_or(ranged.period.as_secs_f32(), |f3| f3 * stat);
+                    Duration::try_from_secs_f32(action * RETRY_SHARE).unwrap_or_default()
+                }
+                _ => Duration::ZERO,
+            },
             place: None,
             attack: seed.attack.clone(),
             tactic: Tactic::Stand,
@@ -1804,6 +1912,7 @@ impl Brain {
                     action: Duration::try_from_secs_f32(action).unwrap_or_default(),
                     holds: Vec::new(),
                     gates: Vec::new(),
+                    foe: None,
                     stands: false,
                     next: VecDeque::new(),
                     ends: now,
@@ -1828,6 +1937,7 @@ impl Brain {
             stunned: false,
             stunned_since: None,
             ai: seed.ai,
+            search_radius: seed.search,
             crowds: seed.crowds,
             crowd: [0.0; 2],
             pushed: [0.0; 2],
@@ -1838,10 +1948,13 @@ impl Brain {
             walks: seed.walks,
             ranked: seed.ranked,
             lures: Vec::new(),
+            next_pick: now,
+            pick: None,
             lured: false,
             taunter: None,
             untaunted: false,
             leader: None,
+            route: None,
         }
     }
 
@@ -1862,6 +1975,7 @@ impl Brain {
     /// Its chase takes the entity `target` from `now` (a walking minion's pick, a lure's pull).
     pub(crate) fn retarget(&mut self, now: Instant, target: EntityId, acts: &mut Vec<Act>) {
         self.state = State::Chase { target };
+        self.new_chase(now, target);
         self.running = true;
         self.engaged = now;
         self.fight_from = now;
@@ -1875,22 +1989,39 @@ impl Brain {
         self.boss
     }
 
-    /// Whether it makes moves of its own ([`BossMove`]) rather than swing its basic attack.
+    /// Whether it makes moves of its own ([`BossMove`]) rather than swing its basic attack: a
+    /// boss's, or any that draws (a roster `meleeBasic`'s too).
     fn has_moves(&self) -> bool {
         !self.moves.is_empty() || self.drawing.is_some()
     }
 
-    /// The brain it draws by, a `meleeBoss`'s or a zone spawn's mob's.
+    /// The brain it draws by, a `meleeBoss`'s, a roster `meleeBasic`'s or a zone spawn's mob's.
     pub(crate) fn plan(&self) -> Option<&BossPlan> {
         self.drawing.as_ref().map(|drawing| &*drawing.plan)
     }
 
-    /// Whether each of its plan's sequences' conditions holds now, and its `Shoot` gate finds its
-    /// target ([`BossSequence::shot`]).
+    /// Whether each of its plan's sequences' conditions holds now, and its gate of no shape finds
+    /// its target ([`BossSequence::first`]).
     pub(crate) fn hold(&mut self, holds: Vec<bool>) {
         if let Some(drawing) = &mut self.drawing {
             drawing.holds = holds;
         }
+    }
+
+    /// The ability of a shooting mob's shot due at `now`, its target at `there` within its range:
+    /// `Sim` asks its gate before its think ([`Brain::sight`]).
+    pub(crate) fn shot_due(&self, now: Instant, there: [f32; 3]) -> Option<&str> {
+        let MobAttack::Ranged(ranged) = &self.attack else {
+            return None;
+        };
+        let due = now >= self.next_swing && distance_3d(self.position(now), there) <= ranged.range;
+        due.then_some(&*ranged.ability)
+    }
+
+    /// Whether the gate of its shot due at `now` finds its target ([`Brain::shot_due`]): its
+    /// shot waits for this, and a refusal tries again after its `shot_retry`.
+    pub(crate) fn sight(&mut self, now: Instant, open: bool) {
+        self.sighted = Some((now, open));
     }
 
     /// The lures among those it may take at this tick: bodies holding `redirectaggro`, which its
@@ -1898,6 +2029,152 @@ impl Brain {
     pub(crate) fn lure(&mut self, lures: &[EntityId]) {
         self.lures.clear();
         self.lures.extend_from_slice(lures);
+    }
+
+    /// The radius it looks for a target within at `now`, when it looks at this tick (module
+    /// docs): idle every [`IDLE_PICK`]; in a chase between its sequences once its retarget is
+    /// due, its taunt ended or chasing a lure.
+    pub(crate) fn picks(&self, now: Instant) -> Option<f32> {
+        if self.dead() || self.stunned || now < self.awake || self.drive.is_some() || self.leaping {
+            return None;
+        }
+        let due = match self.state {
+            State::Chase { .. } => {
+                let between = |d: &Drawing| d.next.is_empty() && now >= d.ends.max(d.picks);
+                self.untaunted || self.lured || self.drawing.as_deref().is_some_and(between)
+            }
+            State::Return | State::Dead => false,
+            _ => now >= self.next_pick,
+        };
+        due.then(|| self.search())
+    }
+
+    /// Its search in its state: in [`Wander`] its sight, in a roster birth's chase its plan's,
+    /// else its seed's ([`MobSeed::search`]).
+    pub(crate) fn search(&self) -> f32 {
+        let (plan, state) = (self.plan(), self.state);
+        let roster = plan.filter(|plan| plan.roster);
+        match (state, plan.and_then(|plan| plan.wander), roster) {
+            (State::Wander { .. }, Some(wander), _) => wander.sight,
+            (State::Chase { .. }, _, Some(roster)) => roster.search,
+            _ => self.search_radius,
+        }
+    }
+
+    /// Those of `players` within `radius` of it at `now` (3D), its lures first, then nearest
+    /// first: whom its pick asks in turn (`Sim::first_valid`).
+    pub(crate) fn candidates(
+        &self,
+        now: Instant,
+        radius: f32,
+        players: &[(EntityId, [f32; 3])],
+    ) -> Vec<EntityId> {
+        let here = self.position(now);
+        let plain = |entity: &EntityId| !self.lures.contains(entity);
+        let mut near: Vec<(EntityId, f32)> = (players.iter())
+            .map(|(entity, at)| (*entity, distance_3d(here, *at)))
+            .filter(|(_, away)| *away <= radius)
+            .collect();
+        near.sort_by(|a, b| plain(&a.0).cmp(&plain(&b.0)).then(a.1.total_cmp(&b.1)));
+        near.into_iter().map(|(entity, _)| entity).collect()
+    }
+
+    /// The target it may take at `now`, the first valid of its candidates, `None` for none; an
+    /// idle one looks again [`IDLE_PICK`] on.
+    pub(crate) fn offer(&mut self, now: Instant, pick: Option<EntityId>) {
+        self.pick = Some((now, pick));
+        if !matches!(self.state, State::Chase { .. }) {
+            self.next_pick = now + IDLE_PICK;
+        }
+    }
+
+    /// Whether it asks its chase's path at `now`, its target at `at` (FACT `FUN_1406138f0`): a
+    /// chaser that walks, on the ground (ours: one thrown or falling keeps its course), but a
+    /// Titan (the glitches design D34), with none for its target yet,
+    /// [`ROUTE_SOON`] on from its last once its target moved more than √2, or past
+    /// [`ROUTE_LATE`] after that.
+    pub(crate) fn route_due(&self, now: Instant, at: [f32; 3]) -> bool {
+        let free = self.grounded && !self.stunned && self.drive.is_none() && !self.leaping;
+        let chases = self.walks && free && !self.titan();
+        let Some(target) = self.chased(now).filter(|_| chases) else {
+            return false;
+        };
+        let route = self.route.as_ref().filter(|route| route.target == target);
+        route.is_none_or(|route| {
+            let moved = distance_3d(route.asked_at, at) > std::f32::consts::SQRT_2;
+            now > route.stamp + ROUTE_LATE || (now > route.stamp && moved && route.cells.is_some())
+        })
+    }
+
+    /// Its chase walk's `cells` at `now` ([`Brain::route_due`]), its target at `at` then: it
+    /// heads along them from the second.
+    pub(crate) fn route(&mut self, now: Instant, at: [f32; 3], cells: Option<Vec<[i32; 3]>>) {
+        let steered_at = self.position(now);
+        self.route = self.chased(now).map(|target| Route {
+            target,
+            stamp: now + ROUTE_SOON,
+            asked_at: at,
+            cells,
+            next: 1,
+            steered_at,
+        });
+    }
+
+    /// Where its path has it head from `here` (FACT `FUN_1406130a0`, `FUN_140705120`,
+    /// `FUN_140705260`): the foot of its next cell's middle, which it passes once it went farther
+    /// from where it last steered than that lies; `Some(None)` with none found, where it holds and
+    /// faces its target (`FUN_140705220`, `FUN_140612a30`). `None` with none for its target yet,
+    /// on a straight one, past its end or with its target's cell its own (ours, so that it stands
+    /// at its place round its target), or in the air, where it runs at its target, or its place,
+    /// as before.
+    fn route_aim(&mut self, here: [f32; 3]) -> Option<Option<[f32; 3]>> {
+        let target = self.target().filter(|_| self.grounded)?;
+        let route = self.route.as_mut().filter(|route| route.target == target)?;
+        let Some(cells) = &route.cells else {
+            return Some(None);
+        };
+        if cells.len() == 2 {
+            return None;
+        }
+        let point = |[x, y, z]: [i32; 3]| [x as f32 + 0.5, y as f32, z as f32 + 0.5];
+        let from = route.steered_at;
+        let gone = |to: [f32; 3]| (0..3).map(|k| (to[k] - from[k]).powi(2)).sum::<f32>();
+        if (cells.get(route.next)).is_some_and(|&cell| gone(point(cell)) < gone(here)) {
+            route.next += 1;
+        }
+        Some(Some(point(*cells.get(route.next)?)))
+    }
+
+    /// A chase of `target` begins at `now`: its path goes but one asked for it at this tick.
+    fn new_chase(&mut self, now: Instant, target: EntityId) {
+        let asked = |route: &mut Route| route.target == target && route.stamp == now + ROUTE_SOON;
+        self.route.take_if(|route| !asked(route));
+    }
+
+    /// Whether it holds a chase's path ([`Brain::route`]).
+    #[cfg(test)]
+    pub(crate) fn routed(&self) -> bool {
+        self.route.is_some()
+    }
+
+    /// Whom it chases at `now`: its target, else the one it was offered to take at this tick.
+    pub(crate) fn chased(&self, now: Instant) -> Option<EntityId> {
+        self.target().or_else(|| self.aggro(now))
+    }
+
+    /// Whether it is a Titan ([`BossPlan::titan`]).
+    fn titan(&self) -> bool {
+        self.plan().is_some_and(BossPlan::titan)
+    }
+
+    /// How far its target at `at` is from `here` for its chase's band: in space (FACT
+    /// `FUN_1406129b0`), a Titan's on the ground plane as before (the glitches design D34).
+    fn band(&self, here: [f32; 3], at: [f32; 3]) -> f32 {
+        if self.titan() {
+            distance(here, at)
+        } else {
+            distance_3d(here, at)
+        }
     }
 
     /// The owner it follows at this tick, a walking minion's (`walker`): it is its home, and with
@@ -1941,10 +2218,11 @@ impl Brain {
         }
     }
 
-    /// Where each of its plan's sequences' gates stands now, in its frame (`Sim::gate_anchors`).
-    pub(crate) fn gates(&mut self, gates: Vec<Option<Anchor>>) {
+    /// Where each of its plan's sequences' gates stands now, in its frame (`Sim::gate_anchors`),
+    /// and its target as they meet it.
+    pub(crate) fn gates(&mut self, gates: Vec<Option<Anchor>>, foe: Option<Target>) {
         if let Some(drawing) = &mut self.drawing {
-            drawing.gates = gates;
+            (drawing.gates, drawing.foe) = (gates, foe);
         }
     }
 
@@ -2127,6 +2405,11 @@ impl Brain {
         self.ai.attack_period = period;
     }
 
+    /// Its time between swings: its 0x56 f3 × stat 24, a walker's.
+    pub(crate) fn attack_period(&self) -> Duration {
+        self.ai.attack_period
+    }
+
     /// The factor its effects put on its speed from now on ([`sheet::MobSheet::movement_factor`]):
     /// its next think sets the course it holds anew at it.
     pub(crate) fn set_speed_factor(&mut self, factor: f32) {
@@ -2162,6 +2445,7 @@ impl Brain {
             }
             // The hit's frame tells the chase, the walking modifier off with it.
             self.state = State::Chase { target: attacker };
+            self.new_chase(now, attacker);
             self.running = true;
             self.fight_from = clock;
         }
@@ -2211,6 +2495,12 @@ impl Brain {
         if !self.dead() {
             self.over_terrain(now, terrain, &mut acts);
         }
+        // In the air with a target, its give-up's clock stands (FACT `FUN_140612f90`).
+        let frame = now.saturating_duration_since(self.thought);
+        self.thought = now;
+        if !self.grounded && self.target().is_some() && !self.stunned {
+            self.engaged = self.engaged.checked_add(frame).unwrap_or(self.engaged);
+        }
         if self.stunned && !self.dead() {
             // Its mind stands, and its course stops: a stun's factor is 0. A pull still moves it.
             self.follow_factor(now, &mut acts);
@@ -2239,7 +2529,7 @@ impl Brain {
             _ if self.drive.is_some() || self.leaping => {}
             State::Idle | State::Walk | State::Wander { .. } | State::Follow => {
                 let beyond = |leader: Leader| distance(here, leader.at) > leader.starts;
-                if let Some(target) = self.aggro(here, players) {
+                if let Some(target) = self.aggro(now) {
                     self.take(now, here, target);
                     acts.push(Act::State(MobState::Chase { target }));
                     self.chase(now, here, players, &mut acts);
@@ -2289,7 +2579,7 @@ impl Brain {
                 // (ours).
                 let back = self
                     .plan()
-                    .filter(|plan| plan.returns)
+                    .filter(|plan| plan.returns && !plan.roster)
                     .map(|_| self.ai.return_held);
                 let wait = back.unwrap_or(self.ai.give_up);
                 if (self.held).is_some_and(|since| now.saturating_duration_since(since) >= wait) {
@@ -2301,6 +2591,10 @@ impl Brain {
                     self.set_motion(now, stop, [0.0; 3], &mut acts);
                     self.state = State::Idle;
                     self.next_think = now + self.ai.wander_think;
+                    // A roster birth home wanders again (ours).
+                    if let Some(drawing) = self.drawing.as_deref_mut() {
+                        drawing.fought &= !drawing.plan.roster;
+                    }
                     acts.push(Act::State(MobState::Idle));
                     acts.push(Act::Home);
                 }
@@ -2445,35 +2739,36 @@ impl Brain {
     /// It takes `target` at `now` from `here`: its chase begins, an aggro's.
     fn take(&mut self, now: Instant, here: [f32; 3], target: EntityId) {
         self.state = State::Chase { target };
+        self.new_chase(now, target);
         self.engaged = now;
         self.fight_from = now;
         self.next_swing = self.next_swing.max(now);
         self.running = true;
         if let Some(drawing) = &mut self.drawing {
-            // Its leash runs from here (FACT `FUN_140613620`).
-            self.home = here;
+            // Its leash runs from here (FACT `FUN_140613620`), a roster birth's from its home.
+            if !drawing.plan.roster {
+                self.home = here;
+            }
             drawing.fought = true;
             drawing.picks = now + drawing.plan.retarget;
         }
     }
 
-    /// A Pinnacle's Titan, born at `now`, takes the nearest of `players` within its search in its
-    /// birth's frame (module docs): the one it took.
-    pub(crate) fn wake_fighting(
-        &mut self,
-        now: Instant,
-        players: &[(EntityId, [f32; 3])],
-    ) -> Option<EntityId> {
+    /// A Pinnacle's Titan, born at `now`, takes the target it was offered in its birth's frame
+    /// (module docs): the one it took.
+    pub(crate) fn wake_fighting(&mut self, now: Instant) -> Option<EntityId> {
         let here = self.position(now);
-        let target = self.aggro(here, players)?;
+        let target = self.aggro(now)?;
         self.take(now, here, target);
         Some(target)
     }
 
-    /// A Titan's draw timer at `now` (module docs): come due while a use runs or its sequence has
-    /// moves to come, it is armed again a period on from this tick, and no draw is made.
+    /// A Titan's or a roster birth's draw timer at `now` (module docs): come due while a use runs
+    /// or its sequence has moves to come, it is armed again a period on from this tick, and no
+    /// draw is made.
     fn rearm_draws(&mut self, now: Instant) {
-        let Some(drawing) = self.drawing.as_deref().filter(|d| d.plan.titan()) else {
+        let rearms = |drawing: &&Drawing| drawing.plan.titan() || drawing.plan.roster;
+        let Some(drawing) = self.drawing.as_deref().filter(rearms) else {
             return;
         };
         let busy = now < drawing.ends || !drawing.next.is_empty();
@@ -2482,28 +2777,23 @@ impl Brain {
         }
     }
 
-    /// The nearest player within its AI's `aggro_radius`, in [`Wander`] its sight (3D), the
-    /// nearest lure within it first ([`Brain::lure`]).
-    fn aggro(&self, here: [f32; 3], players: &[(EntityId, [f32; 3])]) -> Option<EntityId> {
-        let search = match (self.state, self.plan().and_then(|plan| plan.wander)) {
-            (State::Wander { .. }, Some(wander)) => wander.sight,
-            _ => self.ai.aggro_radius,
-        };
-        let plain = |entity: &EntityId| !self.lures.contains(entity);
-        players
-            .iter()
-            .map(|(entity, at)| (*entity, distance_3d(here, *at)))
-            .filter(|(_, away)| *away <= search)
-            .min_by(|a, b| plain(&a.0).cmp(&plain(&b.0)).then(a.1.total_cmp(&b.1)))
-            .map(|(entity, _)| entity)
+    /// The target it may take at `now`, offered at this tick ([`Brain::offer`]).
+    pub(crate) fn aggro(&self, now: Instant) -> Option<EntityId> {
+        self.pick.filter(|&(at, _)| at == now)?.1
     }
 
-    /// Whether a `turret` drops its target at `now` from `here`: at its pick between sequences
+    /// Whether it was offered a pick at `now`, none where its walk waited: it looks again at the
+    /// next tick.
+    pub(crate) fn looked(&self, now: Instant) -> bool {
+        self.pick.is_some_and(|(at, _)| at == now)
+    }
+
+    /// Whether a `turret` drops its target at `now`: at its pick between sequences
     /// ([`Brain::draw`]) no player is within its search (FACT `FUN_14077a140`; Shadow Titans LU2).
-    fn drops(&self, now: Instant, here: [f32; 3], players: &[(EntityId, [f32; 3])]) -> bool {
+    fn drops(&self, now: Instant, players: &[(EntityId, [f32; 3])]) -> bool {
         self.drawing.as_deref().is_some_and(|drawing| {
             let picks = drawing.next.is_empty() && now >= drawing.ends.max(drawing.picks);
-            drawing.plan.still && picks && self.aggro(here, players).is_none()
+            drawing.plan.still && picks && self.candidates(now, self.search(), players).is_empty()
         })
     }
 
@@ -2640,14 +2930,14 @@ impl Brain {
         }
         if self.drawing.is_some() {
             // It walks on through its uses.
-            self.draw(now, here, at, target, players, acts);
+            self.draw(now, here, at, target, acts);
             return false;
         }
         if self.boss_swing.is_some() || now < self.next_swing {
             // It stands in its move.
             return self.boss_swing.is_some();
         }
-        let away = distance(here, at);
+        let away = self.band(here, at);
         let Some(mv) = self.pick_move(away) else {
             return false;
         };
@@ -2672,7 +2962,6 @@ impl Brain {
         here: [f32; 3],
         at: [f32; 3],
         target: EntityId,
-        players: &[(EntityId, [f32; 3])],
         acts: &mut Vec<Act>,
     ) {
         let Some(drawing) = self.drawing.as_deref() else {
@@ -2682,14 +2971,16 @@ impl Brain {
         if now < drawing.ends || (between && now < drawing.picks.min(self.next_swing)) {
             return;
         }
-        if between && now >= drawing.picks {
+        if between && now >= drawing.picks && self.looked(now) {
             let pinned = self.taunted();
-            let nearest = (self.aggro(here, players)).filter(|&other| other != target && !pinned);
+            let nearest = (self.aggro(now)).filter(|&other| other != target && !pinned);
             if let Some(drawing) = &mut self.drawing {
                 drawing.picks = now + drawing.plan.retarget;
             }
             if let Some(other) = nearest {
-                self.home = here;
+                if !self.plan().is_some_and(|plan| plan.roster) {
+                    self.home = here;
+                }
                 self.retarget(now, other, acts);
                 return;
             }
@@ -2701,7 +2992,7 @@ impl Brain {
             return;
         }
         if between && now >= self.next_swing {
-            let drawn = self.pick_sequence(now, here, at);
+            let drawn = self.pick_sequence(now, here, (target, at));
             let Some(drawing) = self.drawing.as_deref_mut() else {
                 return;
             };
@@ -2772,15 +3063,17 @@ impl Brain {
     }
 
     /// The moves of a sequence drawn by weight among those whose condition holds, none of whose
-    /// abilities cools at `now` and whose gate finds the target at `at` from `here` (module docs).
+    /// abilities cools at `now` and whose gate finds the target at `at` from `here`, its body
+    /// where told ([`crate::ability_entities::Target::reached`]; module docs).
     fn pick_sequence(
         &mut self,
         now: Instant,
         here: [f32; 3],
-        at: [f32; 3],
+        (target, at): (EntityId, [f32; 3]),
     ) -> Option<VecDeque<BossMove>> {
         let roll = self.unit();
         let drawing = self.drawing.as_deref()?;
+        let foe = drawing.foe.as_ref().filter(|foe| foe.entity == target);
         let finds = |index: usize, gate: &BrainShape| {
             let anchor = drawing.gates.get(index).copied().flatten();
             let reach = MeleeReach {
@@ -2788,7 +3081,11 @@ impl Brain {
                 on_bone: anchor.is_some(),
                 sweep: anchor.and_then(|anchor| Sweep::new([anchor])).map(Arc::new),
             };
-            reach.reaches(here, Some(self.yaw), at, TARGET_RADIUS, MOB_HEIGHT)
+            let yaw = Some(self.yaw);
+            foe.map_or_else(
+                || reach.reaches(here, yaw, at, TARGET_RADIUS, MOB_HEIGHT),
+                |foe| foe.reached(&reach, here, yaw),
+            )
         };
         let cools = |mv: &BossMove| drawing.cooling.get(&mv.slot).is_some_and(|&to| now < to);
         let open: Vec<&BossSequence> = (drawing.plan.sequences.iter())
@@ -2829,18 +3126,23 @@ impl Brain {
             .find(|(entity, _)| *entity == target)
             .map(|(_, at)| *at);
         // Its taunt over, it picks anew: the nearest, else none, and it gives up (FACT
-        // `FUN_1407a2ba0`).
-        let repick = std::mem::take(&mut self.untaunted).then(|| self.aggro(here, players));
+        // `FUN_1407a2ba0`); where its walk waited, at the next tick.
+        let repick = (self.untaunted && self.looked(now)).then(|| self.aggro(now));
+        self.untaunted &= repick.is_none();
         if let Some(Some(next)) = repick
             && next != target
         {
             self.retarget(now, next, acts);
             return;
         }
-        // Its lure gone, it takes its pick anew before it gives up (FACT `FUN_14077a140`).
+        // Its lure gone, it takes its pick anew before it gives up (FACT `FUN_14077a140`), holding
+        // while its walk waits.
         let lost_lure = found.is_none() && self.lured;
+        if lost_lure && !self.looked(now) {
+            return;
+        }
         self.lured = found.is_some() && self.lures.contains(&target);
-        if let Some(next) = lost_lure.then(|| self.aggro(here, players)).flatten() {
+        if let Some(next) = lost_lure.then(|| self.aggro(now)).flatten() {
             self.retarget(now, next, acts);
             return;
         }
@@ -2856,7 +3158,7 @@ impl Brain {
             None => distance,
         };
         let leashed = measure(here, self.home) > self.ai.leash_radius;
-        let dropped = self.drops(now, here, players);
+        let dropped = self.drops(now, players);
         let held = now.saturating_duration_since(self.engaged) < give_up && !leashed && !dropped;
         let kept = self.taunter == Some(target) || (held && repick != Some(None));
         let Some(at) = found.filter(|_| kept) else {
@@ -2874,7 +3176,9 @@ impl Brain {
             let returns = leashed && self.plan().is_some_and(|plan| plan.returns);
             // Past its leash a `meleeBoss` drops its target for its `idlewander` (module docs).
             let wanders = leashed && wander.is_some();
-            let stays = (self.plan().is_some_and(|plan| plan.stays) && !returns) || self.is_boss();
+            // A roster birth gives up as before it drew ([`BossPlan::stays`]).
+            let kept_on = self.plan().is_some_and(|plan| plan.stays && !plan.roster);
+            let stays = (kept_on && !returns) || self.is_boss();
             // One a chain bore that never walks has no way home ([`MobSeed::ranked`]).
             let stays = stays || (self.ranked && !self.walks);
             if let Some(drawing) = &mut self.drawing {
@@ -2929,7 +3233,7 @@ impl Brain {
                 });
             }
         }
-        let away = distance(here, at);
+        let away = self.band(here, at);
         // A melee mob swings at a target level with it.
         let swings =
             self.attack == MobAttack::Melee && (at[1] - here[1]).abs() <= self.ai.hit_height;
@@ -2964,8 +3268,12 @@ impl Brain {
             Some([dx, dz]) => [at[0] + dx, self.home[1], at[2] + dz],
             None => [at[0], self.home[1], at[2]],
         };
+        // Its target overhead, within its hold on the ground plane but past its reach in space, it
+        // holds and faces rather than head for its place (INFERRED, the glitches design D28).
+        let overhead = !self.titan() && distance(here, at) <= self.ai.close_in && away > self.reach;
         let there = match self.place {
             _ if backs => false,
+            _ if overhead => true,
             Some(_) => self.arrived_within(here, aim, self.ai.place_reached),
             None if self.drawing.as_ref().is_some_and(|drawing| drawing.stands) => {
                 away <= self.reach
@@ -2981,6 +3289,14 @@ impl Brain {
             self.face(now, here, at, acts);
             return;
         }
+        // It walks its path, a back-off aside.
+        let next = self.route.as_ref().map(|route| route.next);
+        let aim = match self.route_aim(here).filter(|_| !backs) {
+            Some(None) => return self.face(now, here, at, acts),
+            Some(Some(cell)) => cell,
+            None => aim,
+        };
+        let passed = next != self.route.as_ref().map(|route| route.next);
         let heading = yaw_to(here, aim);
         let off = angle_between(heading, self.yaw);
         let due = now.saturating_duration_since(self.steered) >= self.ai.steer_period;
@@ -2990,7 +3306,8 @@ impl Brain {
         let held = self.held.is_some();
         if !self.rooted()
             && self.turns()
-            && ((!self.on_course() && !held) || ((due || held) && off > self.ai.steer_angle))
+            && ((!self.on_course() && !held)
+                || ((due || held || passed) && off > self.ai.steer_angle))
         {
             self.head_for(now, here, aim, self.ai.chase_speed(), acts);
         }
@@ -3076,6 +3393,8 @@ impl Brain {
         {
             self.swing = None;
             if let Some((_, aim)) = players.iter().find(|(entity, _)| *entity == on) {
+                // Its way, which the Sim aims anew at its target's middle, led (`Sim::shot_aim`,
+                // the glitches step ML5); this one where that finds none.
                 let from = [here[0], here[1] + self.ai.muzzle_height, here[2]];
                 let to = [aim[0], aim[1] + self.ai.aim_height, aim[2]];
                 let way = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
@@ -3094,7 +3413,13 @@ impl Brain {
             });
         }
         let away = distance_3d(here, at);
-        if away <= ranged.range && now >= self.next_swing {
+        let due = away <= ranged.range && now >= self.next_swing;
+        let sighted = self.sighted.filter(|&(asked, _)| asked == now);
+        if due && sighted == Some((now, false)) {
+            // Its gate refused: it tries again later, its give-up running on (FACT
+            // `FUN_1406126c0`); unasked, at the next tick.
+            self.next_swing = now + self.shot_retry;
+        } else if due && sighted.is_some() {
             self.next_swing = now + ranged.period;
             self.engaged = now;
             self.swing = Some((now + ranged.wind_up, target));
@@ -3146,7 +3471,12 @@ impl Brain {
                 None
             }
         } else if away > ranged.range {
-            Some((towards, self.ai.chase_speed()))
+            // Out of range it chases, along its path ([`Brain::route_aim`]).
+            match self.route_aim(here) {
+                Some(None) => None,
+                Some(Some(cell)) => Some((yaw_to(here, cell), self.ai.chase_speed())),
+                None => Some((towards, self.ai.chase_speed())),
+            }
         } else {
             match self.tactic {
                 // Along the chord of its circle.
@@ -3272,6 +3602,9 @@ impl Brain {
         self.held = None;
         self.since = now;
         self.steered = now;
+        if let Some(route) = &mut self.route {
+            route.steered_at = at;
+        }
         self.told_position = now;
         acts.push(Act::Move {
             position: at,

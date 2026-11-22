@@ -594,6 +594,54 @@ fn a_running_cooldown_for_its_path_refuses_an_effect_on_a_player() {
     );
 }
 
+/// The 0x12E's CanApply (glitches step GL5): a swap of base f6 false goes on no holder of a swap,
+/// as the stealth's refreshable swap refuses Final Technique's; a refreshable one goes on and, by
+/// its start (not CanApply), ends the one held.
+#[test]
+fn a_slot_swap_of_base_f6_false_is_refused_while_its_holder_holds_any_slot_swap() {
+    use trove_content::tables::{SLOT_SWAP_COMPONENT, SlotSwap};
+    const STEALTH: &str = "abilities/test/stealth_swap";
+    const FINAL: &str = "abilities/test/final_swap";
+    const FLIP: &str = "abilities/test/flip_swap";
+    let swap = |path: &str, plays, duration| {
+        let detail = EffectDetail::SlotSwap(SlotSwap {
+            plays,
+            picker: 17,
+            ends_at_begin: false,
+            ends_mid_use: true,
+        });
+        prefab(path, SLOT_SWAP_COMPONENT, base(duration), detail)
+    };
+    let mut rig = Rig::new([
+        refreshable(swap(STEALTH, 19, 2.0), false),
+        swap(FINAL, 23, 8.0),
+        refreshable(swap(FLIP, 19, 2.0), false),
+    ]);
+    let alice = rig.join(1);
+    added(
+        rig.apply(alice, alice, None, STEALTH, Via::Applier, 0)
+            .outcome(),
+    );
+    assert!(!can_apply(rig.view(), alice, alice, FINAL, rig.at(100)));
+    assert_eq!(
+        rig.apply(alice, alice, None, FINAL, Via::Applier, 100)
+            .outcome(),
+        Some(&Outcome::Refused(Refusal::SwapHeld))
+    );
+    rig.tick_effects(2_040);
+    assert!(rig.held(alice).is_empty());
+    assert!(can_apply(rig.view(), alice, alice, FINAL, rig.at(2_100)));
+    added(
+        rig.apply(alice, alice, None, FINAL, Via::Applier, 2_100)
+            .outcome(),
+    );
+    added(
+        rig.apply(alice, alice, None, FLIP, Via::Applier, 2_200)
+            .outcome(),
+    );
+    assert_eq!(rig.held(alice), [prefab_key(FLIP)]);
+}
+
 #[test]
 fn can_apply_asks_canapply_alone_and_refuses_a_missing_holder_or_prefab() {
     let guard = intercept(
@@ -2907,7 +2955,7 @@ fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
     ]);
     let alice = rig.join(1);
     let mut seed = MobSeed::new("testmob", Data::builtin(), 1e9);
-    (seed.ai.aggro_radius, seed.ai.p_start) = (0.0, 0.0);
+    (seed.search, seed.ai.p_start) = (0.0, 0.0);
     seed.prefab = Some(Arc::new(mob_prefab));
     let (mob, other) = (rig.mobs(1, seed.clone(), 1)[0], rig.mobs(1, seed, 1)[0]);
     let outcome = |applied: &Application, name: &str| {

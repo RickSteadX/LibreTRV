@@ -233,7 +233,7 @@ fn candidates(
     let found = targets
         .into_iter()
         .filter(|target| match (&placed, finder.shape) {
-            (Some(reach), _) => touches(reach, at, yaw, target),
+            (Some(reach), _) => target.reached(reach, at, Some(yaw)),
             (None, Some(shape)) => meets(shape, at, yaw, target),
             (None, None) => sim.ents.session.contains_key(&target.entity),
         })
@@ -295,16 +295,6 @@ fn meets(shape: MeleeShape, at: [f32; 3], yaw: f32, target: &Target) -> bool {
         sweep: None,
     };
     target.reached(&reach, at, Some(yaw))
-}
-
-/// Whether `target`'s physics body meets `reach` from feet at `at`, facing `yaw`: each capsule of
-/// it, else the column a melee hit meets (module docs).
-fn touches(reach: &MeleeReach, at: [f32; 3], yaw: f32, target: &Target) -> bool {
-    let mut cores = target.cores().peekable();
-    if cores.peek().is_none() {
-        return target.reached(reach, at, Some(yaw));
-    }
-    cores.any(|core| reach.reaches_capsule(at, Some(yaw), (core.from, core.to), core.radius))
 }
 
 /// Whether `target` passes `filter`, searched for by `by` (module docs).

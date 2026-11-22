@@ -17,7 +17,9 @@
 //! cells of the world's edits baked in and, in the open variant of the protection switch, every
 //! terrain cell opened ([`open_cell`]); [`ColumnTerrain::encode_column`] keeps what it encoded.
 //! [`ColumnTerrain::cell_at`] is the one source of the cells the client is shown: what a column
-//! goes out with and what a refused edit puts back come from the same cells.
+//! goes out with and what a refused edit puts back come from the same cells. Beside them the
+//! terrain keeps what each cell stops ([`ColumnTerrain::class_at`]), two bits a cell, for the
+//! searches that read many cells.
 //!
 //! A column that came from no capture is a [`ColumnData`] too: [`ColumnData::generated`] takes its
 //! cells and makes its shell from a [`ShellTemplate`], the fixed parts of captured chunks per
@@ -42,7 +44,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use trove_content::kiwi::{self, Anchor, Cell, ChunkCells, KiwiChunk, KiwiColumn};
@@ -51,6 +53,7 @@ use trove_content::tables::PlacementMaterial;
 use crate::adventure::AdventureGround;
 use crate::adventure::lots::{LOT_BASE, LOT_DEPTH};
 use crate::block::{Block, BlockCatalog, BlockId};
+use crate::block_kinds::{self, CellClass};
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
 use crate::ground_pool::GroundPool;
@@ -167,6 +170,8 @@ pub fn open_cell(cell: Cell) -> Cell {
 
 fn open_kind(kind: u16) -> u16 {
     if kind == HARD_PLAZA_KIND {
+        // The kept classes hold for both variants ([`ColumnTerrain::class_at`]).
+        debug_assert_eq!(CellClass::of(kind), CellClass::of(OPEN_PLAZA_KIND));
         OPEN_PLAZA_KIND
     } else {
         kind
@@ -400,6 +405,26 @@ impl ChunkStore {
         }
     }
 
+    /// Its cells' classes ([`ChunkClasses`]), one for the chunk where its palette's cells share it.
+    fn classes(&self) -> ChunkClasses {
+        let class = |cell: Cell| CellClass::of(cell.kind);
+        let one = match self {
+            Self::Uniform(cell) => Some(class(*cell)),
+            Self::Paletted { palette, .. } => {
+                let first = palette.first().map_or(CellClass::Free, |&cell| class(cell));
+                palette
+                    .iter()
+                    .all(|&cell| class(cell) == first)
+                    .then_some(first)
+            }
+            Self::Plain(_) => None,
+        };
+        one.map_or_else(
+            || ChunkClasses::packed(|i| class(self.get(i))),
+            ChunkClasses::Uniform,
+        )
+    }
+
     fn unpack(&self) -> ChunkCells {
         match self {
             Self::Uniform(cell) => ChunkCells::filled(*cell),
@@ -435,6 +460,74 @@ impl ChunkStore {
             }
             _ => (0..CHUNK_CELLS).filter(|&i| test(self.get(i))).count(),
         }
+    }
+}
+
+/// The classes of one chunk's cells ([`CellClass`]): one for the chunk, or two bits a cell in
+/// index order, from the low bits up.
+enum ChunkClasses {
+    Uniform(CellClass),
+    Packed(Box<[u64; CHUNK_CELLS / 32]>),
+}
+
+impl ChunkClasses {
+    /// The classes `class` gives each cell index.
+    fn packed(class: impl Fn(usize) -> CellClass) -> Self {
+        let mut words = Box::new([0u64; CHUNK_CELLS / 32]);
+        for i in 0..CHUNK_CELLS {
+            words[i / 32] |= (class(i) as u64) << (i % 32 * 2);
+        }
+        Self::Packed(words)
+    }
+
+    fn get(&self, index: usize) -> CellClass {
+        match self {
+            Self::Uniform(class) => *class,
+            Self::Packed(words) => {
+                let word = words.get(index / 32).copied().unwrap_or(0);
+                CellClass::ALL[(word >> (index % 32 * 2)) as usize & 3]
+            }
+        }
+    }
+}
+
+/// The classes of a map column's cells ([`ColumnData::classes`]), kept by its terrain
+/// ([`ColumnTerrain::class_at`]), and whether a cell's kind refuses a walk
+/// ([`block_kinds::refuses_walk`]).
+pub(crate) struct ColumnClasses(Vec<ChunkClasses>, bool);
+
+/// A terrain's columns' classes by where they are kept.
+type KeptClasses = HashMap<ClassKey, Arc<ColumnClasses>>;
+
+/// Where a terrain keeps a column's classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ClassKey {
+    /// The flat column beyond a map's, whose classes serve every origin it fills.
+    Flat,
+    /// The column at this origin.
+    Column([i32; 2]),
+}
+
+impl ColumnClasses {
+    /// The class of the cell at column-local `x`, `z` (0 to 15) and height `y` (0 to 255), as
+    /// [`ColumnData::cell`] gives its cell; `None` outside the column.
+    pub(crate) fn get(&self, x: usize, y: usize, z: usize) -> Option<CellClass> {
+        let edge = kiwi::CHUNK_EDGE;
+        let index = ChunkCells::index(x, y % edge, z)?;
+        Some(self.0.get(y / edge)?.get(index))
+    }
+
+    /// Whether a cell's kind refuses a walk's step onto it ([`block_kinds::refuses_walk`]).
+    pub(crate) fn refuses_walk(&self) -> bool {
+        self.1
+    }
+
+    /// The class of the cell at block `pos` of the column at `origin`, which holds it.
+    pub(crate) fn at(&self, origin: [i32; 2], pos: BlockPos) -> Option<CellClass> {
+        let y = usize::try_from(pos.y).ok()?;
+        let x = usize::try_from(pos.x - origin[0]).ok()?;
+        let z = usize::try_from(pos.z - origin[1]).ok()?;
+        self.get(x, y, z)
     }
 }
 
@@ -779,6 +872,17 @@ impl ColumnData {
             }
             *chunk = Some(ChunkStore::pack(&cells));
         }
+    }
+
+    /// Its cells' classes ([`CellClass`]); a chunk without cells is free.
+    pub(crate) fn classes(&self) -> ColumnClasses {
+        let chunks = self.cells.iter().map(|chunk| match chunk {
+            Some(chunk) => chunk.classes(),
+            None => ChunkClasses::Uniform(CellClass::of(AIR_CELL.kind)),
+        });
+        let refuses = |cell: Cell| block_kinds::refuses_walk(cell.kind);
+        let refusing = self.cells.iter().flatten().any(|chunk| chunk.any(&refuses));
+        ColumnClasses(chunks.collect(), refusing)
     }
 
     /// Whether chunk `k` holds cells.
@@ -1907,6 +2011,8 @@ struct Inner {
     spawn: Position,
     profile_id: String,
     memo: Mutex<Memo>,
+    /// Its columns' cell classes ([`ColumnTerrain::class_at`]).
+    classes: RwLock<KeptClasses>,
     /// The threads that make its generated columns ahead of the stream
     /// ([`ColumnTerrain::attach_pool`]); none in tests.
     pool: OnceLock<Arc<GroundPool>>,
@@ -2090,6 +2196,7 @@ impl ColumnTerrain {
             spawn: Position::new(0.0, 0.0, 0.0),
             profile_id: String::new(),
             memo: Mutex::new(Memo::default()),
+            classes: RwLock::default(),
             pool: OnceLock::new(),
             warming: Mutex::new(Warming::default()),
         };
@@ -2118,9 +2225,79 @@ impl ColumnTerrain {
                 ground.0,
             ),
         };
-        Ok(Self {
+        let terrain = Self {
             inner: Arc::new(inner),
+        };
+        if let Some(set) = terrain.set() {
+            for (&origin, column) in &set.columns {
+                terrain.keep_classes(ClassKey::Column(origin), column);
+            }
+            if let Beyond::Flat(flat) = &set.beyond {
+                terrain.keep_classes(ClassKey::Flat, flat);
+            }
+        }
+        Ok(terrain)
+    }
+
+    /// The class of the cell [`ColumnTerrain::shown_cell`] gives at `pos` in either variant
+    /// ([`CellClass`]; opening keeps every kind's class), from the classes the terrain keeps of its
+    /// column: a map's columns from the start, generated ground's once it is made
+    /// ([`ColumnTerrain::encode_column`]), by the pool or at send, else at this first read. `None`
+    /// where [`ColumnTerrain::cell_at`] gives no cell.
+    pub fn class_at(&self, pos: BlockPos) -> Option<CellClass> {
+        let origin = column_origin(pos.x, pos.z);
+        self.classes(origin)?.at(origin, pos)
+    }
+
+    /// Whether the terrain keeps the cell classes of the column at `origin` already
+    /// ([`ColumnTerrain::class_at`]).
+    pub fn has_classes(&self, origin: [i32; 2]) -> bool {
+        self.class_key(origin)
+            .is_some_and(|key| self.kept_classes().contains_key(&key))
+    }
+
+    /// The cell classes of the column at `origin`, made from its cells when none are kept; `None`
+    /// for the older form and a column that cannot be made.
+    pub(crate) fn classes(&self, origin: [i32; 2]) -> Option<Arc<ColumnClasses>> {
+        let key = self.class_key(origin)?;
+        if let Some(kept) = self.kept_classes().get(&key) {
+            return Some(Arc::clone(kept));
+        }
+        let data = self.column_data(origin)?.ok()?;
+        Some(self.keep_classes(key, &data))
+    }
+
+    /// Where the classes of the column at `origin` are kept (`Inner::classes`); `None` for the
+    /// older form, which keeps none.
+    fn class_key(&self, origin: [i32; 2]) -> Option<ClassKey> {
+        let set = self.set()?;
+        let flat = matches!(set.beyond, Beyond::Flat(_)) && !set.columns.contains_key(&origin);
+        Some(if flat {
+            ClassKey::Flat
+        } else {
+            ClassKey::Column(origin)
         })
+    }
+
+    /// Keeps the classes of `data` under `key` unless some are kept already, and gives the kept.
+    fn keep_classes(&self, key: ClassKey, data: &ColumnData) -> Arc<ColumnClasses> {
+        if let Some(kept) = self.kept_classes().get(&key) {
+            return Arc::clone(kept);
+        }
+        let classes = Arc::new(data.classes());
+        let mut kept = self
+            .inner
+            .classes
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(kept.entry(key).or_insert(classes))
+    }
+
+    fn kept_classes(&self) -> std::sync::RwLockReadGuard<'_, KeptClasses> {
+        self.inner
+            .classes
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The highest solid height of the profile beyond the columns; with generated ground, its
@@ -2273,11 +2450,16 @@ impl ColumnTerrain {
             None => {
                 let began = Instant::now();
                 let encode = |data: &ColumnData, open| data.encode_with(open, baked, bodies);
+                // Generated ground keeps its classes as it is made.
+                let made = |data: ColumnData| {
+                    self.keep_classes(ClassKey::Column(origin), &data);
+                    encode(&data, false)
+                };
                 let blob: Arc<[u8]> = match spot {
                     Spot::Column(data) => encode(data, open)?,
-                    Spot::Generated(generator) => encode(&generator.column(origin)?, false)?,
-                    Spot::Adventure(ground) => encode(&ground.column(origin)?, false)?,
-                    Spot::Pads(pads, template) => encode(&pads.column(origin, template)?, false)?,
+                    Spot::Generated(generator) => made(generator.column(origin)?)?,
+                    Spot::Adventure(ground) => made(ground.column(origin)?)?,
+                    Spot::Pads(pads, template) => made(pads.column(origin, template)?)?,
                 }
                 .into();
                 let mut memo = self.memo();

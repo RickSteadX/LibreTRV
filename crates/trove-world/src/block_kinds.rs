@@ -429,6 +429,18 @@ pub fn liquid(kind: u16) -> bool {
     LIQUIDS.contains(&kind)
 }
 
+/// The kinds whose type clears its walk byte (+0x34, read by vt+0x140): lava 67 and 69, pain
+/// water 68, pain lava 73, pain air 74 and balefire 86 and 87 (FACT, the only clears, in the
+/// registrations of `FUN_14056eca0`; the base type sets 1, `FUN_140557ff0`).
+const NO_WALK: [u16; 7] = [67, 68, 69, 73, 74, 86, 87];
+
+/// Whether a walk's straight try refuses a step onto a cell of `kind` ([`crate::walks`]; FACT,
+/// `FUN_1407da0d0`).
+#[must_use]
+pub fn refuses_walk(kind: u16) -> bool {
+    NO_WALK.contains(&kind)
+}
+
 /// The kinds besides the liquids whose type's second flag word (+0x1C) holds 0x10, which a block
 /// converter's `Supported` filter replaces: air, 109, 159, 173 and 179 (FACT, exe 103-457
 /// `FUN_140623d60` over the registrations of `FUN_14056eca0`; not the spikes). 14 of the
@@ -461,6 +473,56 @@ const BULLETS_ONLY: [u16; 10] = [8, 9, 34, 59, 62, 63, 64, 106, 162, 171];
 #[must_use]
 pub fn stops_bullets(kind: u16) -> bool {
     BULLETS_ONLY.contains(&kind) || (collides(kind) && !PLAYERS_ONLY.contains(&kind))
+}
+
+/// What a cell of a kind stops, two bits a cell in a terrain's cache
+/// ([`crate::ColumnTerrain::class_at`]). A walk stands only on a kind whose flags hold all of
+/// 0x40E (FACT, `FUN_1407da2d0`, `FUN_1407da480`), where a player's collision takes any of them
+/// ([`collides`]): the two differ on `PLAYERS_ONLY`'s kinds (INFERRED pairing, as
+/// [`stops_bullets`]'s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellClass {
+    /// Stops nothing.
+    Free,
+    /// Stops a bullet, not a player: `BULLETS_ONLY`'s plants and decorations.
+    BulletsOnly,
+    /// Stops a player and nothing else, and a walk does not stand on it: `PLAYERS_ONLY`'s kinds.
+    PlayersOnly,
+    /// Stops a player and a bullet, and a walk stands on it.
+    WalkSolid,
+}
+
+impl CellClass {
+    /// Every class, by its two bits.
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Free,
+        Self::BulletsOnly,
+        Self::PlayersOnly,
+        Self::WalkSolid,
+    ];
+
+    /// The class of a cell of `kind`.
+    #[must_use]
+    pub fn of(kind: u16) -> Self {
+        match (collides(kind), stops_bullets(kind)) {
+            (true, true) => Self::WalkSolid,
+            (true, false) => Self::PlayersOnly,
+            (false, true) => Self::BulletsOnly,
+            (false, false) => Self::Free,
+        }
+    }
+
+    /// Whether it stops a player ([`collides`]).
+    #[must_use]
+    pub fn collides(self) -> bool {
+        matches!(self, Self::PlayersOnly | Self::WalkSolid)
+    }
+
+    /// Whether a walk stands on it.
+    #[must_use]
+    pub fn walk_solid(self) -> bool {
+        self == Self::WalkSolid
+    }
 }
 
 /// The variant of a cell's data word: its material value, wire data bits 0 to 23 (FACT,

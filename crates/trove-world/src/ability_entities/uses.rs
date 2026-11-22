@@ -21,14 +21,14 @@
 //! Dracolyte's step DR2). A mob's 0x6C's f19 slow is on its sheet from its begin to its end, as a
 //! 0xBA's mods (Shadow Titans step PG3, as a walker's `swing_slow`). A mob's 0x78 slows it and
 //! tells its aim at its begin; its states run the rest (`crate::mobs`'s `leap`, Shadow Titans step
-//! DN5).
+//! DN5). A player's walker wears no block (`Sim::wear_from`).
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{ChannelUse, DamageParameters, MeleeVolume, Modifier, SwingPath};
 
-use super::{Target, root_of};
+use super::Target;
 use crate::attack::{self, AttackReach};
 use crate::combat::{Anchor, MeleeReach, Sweep};
 use crate::events::{EntityId, Outgoing};
@@ -222,7 +222,14 @@ impl Sim {
                 self.swung_at(id, reach, (&struck, None), now)
             });
             struck.extend(targets.iter().map(|target| target.entity));
-            events.extend(self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0));
+            if let Some(power) = self.roster_power(id, swing.slot) {
+                let sessions: Vec<_> = self.players.keys().copied().collect();
+                for target in &targets {
+                    events.extend(self.mob_hits(&sessions, id, target.entity, power, now));
+                }
+            } else {
+                events.extend(self.hit_targets(blocks, (id, id, None), (&targets, hit), now, 0));
+            }
             if let Some(reach) = &reach {
                 events.extend(self.swung_blocks(blocks, id, reach, hit, &mut worn, now));
             }
@@ -355,8 +362,8 @@ impl Sim {
     }
 
     /// What `moment` seconds into the `paths` of `volume`, its bone's and its second bone's, the
-    /// creature or player `id` reaches (module docs).
-    fn swing_reach(
+    /// creature or player `id` reaches (module docs), at the scale it is drawn at (`Sim::placed`).
+    pub(crate) fn swing_reach(
         &self,
         id: EntityId,
         volume: &MeleeVolume,
@@ -395,25 +402,31 @@ impl Sim {
         };
         let solid = |pos: BlockPos| blocks.solid([pos.x, pos.y, pos.z]);
         let cells = attack::cells(&melee, Position::new(x, y, z), solid, |_| false);
-        let root = root_of(&self.ents, id);
-        // A mob's own use wears as their hitter, by its f31 alone (module docs).
-        let mob = self.ents.brain.contains_key(&root);
         let mut events = Vec::new();
         for pos in cells {
             if !worn.contains(&pos) {
                 worn.push(pos);
-                events.extend(if mob {
-                    self.wear_by(blocks, (root, None), pos, (attack, attack.damage), now)
-                } else {
-                    self.wear_cell(blocks, root, pos, attack, now)
-                });
+                events.extend(self.wear_from(blocks, id, pos, attack, now));
             }
         }
         events
     }
 
+    /// The power the mob `id`'s use of `slot` lands with when `id` is a roster birth: it lands as
+    /// its plain swing does (`Sim::mob_hits`), with its move's power
+    /// ([`crate::mobs::BossMove::power`]; ours, the glitches step ML1); `None` for any other mob,
+    /// which lands its 0x6C's own hit.
+    fn roster_power(&self, id: EntityId, slot: usize) -> Option<f32> {
+        let plan = self.ents.brain.get(&id)?.ai.plan()?;
+        let moves = plan.sequences.iter().flat_map(|sequence| &sequence.moves);
+        let mut used = moves.filter(|mv| usize::from(mv.slot) == slot);
+        plan.roster.then(|| used.next().map_or(1.0, |mv| mv.power))
+    }
+
     /// The hostile targets in `reach` of the creature or player `id`, but those `struck` (module
-    /// docs), a mob's players alone, as its bullet's, and those of `owner`'s own that are not.
+    /// docs), a mob's players alone, as its bullet's, a roster birth's the minions the mobs fight
+    /// too, as its plain swing's ([`Sim::fought`]; the glitches step ML1), and those of `owner`'s
+    /// own that are not.
     fn swung_at(
         &self,
         id: EntityId,
@@ -424,12 +437,17 @@ impl Sim {
         let (Some(at), yaw) = (self.at(id, now), self.yaw(id)) else {
             return Vec::new();
         };
-        let mob = self.ents.brain.contains_key(&id);
+        let brain = self.ents.brain.get(&id);
+        let mob = brain.is_some();
+        let roster = brain
+            .and_then(|mind| mind.ai.plan())
+            .is_some_and(|plan| plan.roster);
         self.targets(id, now)
             .into_iter()
             .filter(|target| {
-                let foe =
-                    target.hostile && (!mob || self.ents.session.contains_key(&target.entity));
+                let fought =
+                    |id| self.ents.session.contains_key(&id) || (roster && self.fought(id));
+                let foe = target.hostile && (!mob || fought(target.entity));
                 let own = !target.hostile
                     && owner
                         .is_some_and(|owner| self.ents.owner.get(&target.entity) == Some(&owner));

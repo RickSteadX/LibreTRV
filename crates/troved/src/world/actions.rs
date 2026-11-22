@@ -14,9 +14,9 @@
 //! | `SetInput (f32, f32 yaw, int keys, f32, f32)` | nothing | `SetRotationLocal (quaternion about y)` when the yaw changed, at most every [`FACING_INTERVAL`]; when the keys changed, an update of the input 0x24 with them and the locomotion state 0x58 they select ([`protocol::input_update`]), reliably |
 //! | `BeginJumpWithId (n)` | nothing | `DisableWingsMovement` and `BeginJumpWithId (n)` in one frame |
 //! | `EndJumpWithId (n)` | nothing | `EndJumpWithId (n)` |
-//! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 from foot, without a slot from a conveyance, and the mask |
+//! | `EnableWingsMovement` | 0xA2 kind 2 and the 0x84 hide mask; nothing while gliding, as after the wings' `SetClientMounted (2, 13)` | `EnableWingsMovement`, then 0xA2 kind 2 with slot 13 from foot, without a slot from a conveyance, and the mask; the event alone while gliding |
 //! | `DisableWingsMovement` | while gliding: 0xA2 back to the conveyance before, and the mask | while gliding: `DisableWingsMovement`, then the same with the slot; otherwise nothing, since every jump starts with one and the jump's relay carries it |
-//! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared | the same, 0xA2 with the slot |
+//! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
 //! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (the ice mage's, the chloromancer's, a thrown item's, a conveyance's launcher) or, for an unlisted class's basic shot, damage only: nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
@@ -645,8 +645,9 @@ impl Default for Ride {
 /// What a player rides after a change, for the world host ([`super::host::WorldHost::ride`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Riding {
-    /// The slot of the conveyance, through a glide the one ridden before it (`None` on foot):
-    /// the one whose launcher it begins.
+    /// The slot of the conveyance, through a glide the one ridden before it, the wings' 13
+    /// through one from foot that the client mounted (`None` on foot and in a glide from foot it
+    /// did not): the one whose launcher it begins.
     pub(crate) slot: Option<i64>,
     /// The conveyance's kind.
     pub(crate) kind: i64,
@@ -659,11 +660,13 @@ pub(crate) struct Riding {
 
 impl Riding {
     /// The ride as the engine hears it: the slot as the others are told it, else the one ridden
-    /// before a glide, and the kind, neither on foot (the Vanguardian's D8).
+    /// before a glide, and the kind, neither on foot (the Vanguardian's D8), mounted while the
+    /// client says so (glitches step GL4).
     pub(crate) fn ride(&self) -> EngineRide {
         EngineRide {
             slot: self.shown.or(self.slot),
             kind: (self.kind != protocol::ON_FOOT).then_some(self.kind),
+            mounted: self.slot.is_some(),
         }
     }
 }
@@ -1152,6 +1155,9 @@ pub(super) struct Actions {
     ride: Ride,
     /// What it rode before it started gliding, while it glides.
     before_glide: Option<Ride>,
+    /// Whether its client says it is mounted (0xA2 f0): from its `SetClientMounted` of a
+    /// conveyance until it is on foot.
+    mounted: bool,
     /// The `HideEquipmentSlot` reasons in force for the weapon's slot, ORed: the equipment
     /// component's hide mask.
     hide_mask: i64,
@@ -1164,6 +1170,8 @@ pub(super) struct Actions {
     sync: Option<(Instant, Duration)>,
     /// The yaw last relayed, and when.
     facing: Option<(f32, Instant)>,
+    /// The yaw last handed to the world host to keep (`f32` bits).
+    kept_yaw: Option<u32>,
     /// The movement keys of the last `SetInput` relayed.
     keys: Option<i64>,
     /// Relays waiting for the store thread.
@@ -1328,7 +1336,9 @@ impl Actions {
     /// What the player rides, for the world host.
     fn riding(&self) -> Riding {
         Riding {
-            slot: self.before_glide.unwrap_or(self.ride).slot,
+            slot: (self.before_glide.and_then(|before| before.slot))
+                .or(self.ride.slot)
+                .filter(|_| self.mounted),
             kind: self.ride.kind,
             shown: self.ride.slot,
             joins: true,
@@ -1336,9 +1346,10 @@ impl Actions {
     }
 
     /// `SetInput`: its yaw, when it changed and [`FACING_INTERVAL`] has passed since the last one
-    /// relayed, goes to the others as `SetRotationLocal`, and to the world host to keep for the
-    /// player's transform. The client sends `SetInput` every 0.25 s changed or not, so a yaw held
-    /// back goes with the next one.
+    /// relayed, goes to the others as `SetRotationLocal`, and whenever it changed to the world
+    /// host to keep for the player's transform, as the client sets its transform on every
+    /// `SetInput` (FACT `FUN_140774210`). The client sends `SetInput` every 0.25 s changed or not,
+    /// so a yaw held back from the others goes with the next one.
     fn set_input(&mut self, context: &Context<'_>, params: &[Param]) -> Option<Answer> {
         let [_, Param::F32(yaw), keys, ..] = params else {
             return None;
@@ -1371,19 +1382,25 @@ impl Actions {
                 vec![protocol::rotation_local(context.entity, yaw)],
                 Delivery::Lossy,
             ));
+        }
+        if self.kept_yaw.replace(yaw.to_bits()) != Some(yaw.to_bits()) {
             answer.facing = Some(yaw);
         }
         Some(answer)
     }
 
     /// `EnableWingsMovement`: the player glides, conveyance kind 2, until the next
-    /// `DisableWingsMovement` (s7-net-events section 15 item 1).
+    /// `DisableWingsMovement` (s7-net-events section 15 item 1); while it glides already, as after
+    /// the wings' `SetClientMounted`, the others get the event alone.
     fn enable_wings(&mut self, entity: u64) -> Answer {
-        let before = *self.before_glide.get_or_insert(self.ride);
         let mut answer = Answer::for_others(
             vec![protocol::wings_movement(entity, true)],
             Delivery::Lossy,
         );
+        if self.before_glide.is_some() {
+            return answer;
+        }
+        let before = *self.before_glide.insert(self.ride);
         // From a conveyance the others keep its slot (OBSERVED: kind 2 alone in every dragon
         // take-off's update); from foot they get the wings' 13.
         answer.extend(self.ride_on(
@@ -1406,13 +1423,17 @@ impl Actions {
             vec![protocol::wings_movement(entity, false)],
             Delivery::Lossy,
         );
+        if before == Ride::ON_FOOT {
+            self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, false);
+        }
         answer.extend(self.ride_on(entity, before));
         answer
     }
 
     /// `SetClientMounted (uint state, int slot)`: state 0 dismounts, any other mounts the
-    /// conveyance of `slot`; reason 1 of the hide mask follows (OBSERVED: the client sends
-    /// `HideEquipmentSlot (0, 2, 1)` with every mount).
+    /// conveyance of `slot`, the wings' a glide from foot (OBSERVED 2 of 2 with its
+    /// `EnableWingsMovement`; FACT `FUN_140260b30`); reason 1 of the hide mask follows (OBSERVED:
+    /// the client sends `HideEquipmentSlot (0, 2, 1)` with every mount).
     fn set_client_mounted(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let [state, slot, ..] = params else {
             return None;
@@ -1433,7 +1454,9 @@ impl Actions {
                 slot: Some(slot),
             }
         };
-        self.before_glide = None;
+        let wings = ride.slot == Some(protocol::WINGS_SLOT);
+        self.before_glide = wings.then_some(Ride::ON_FOOT);
+        self.mounted = state != 0;
         self.set_hide_reason(protocol::CONVEYANCE_HIDE_REASON, state != 0);
         Some(self.ride_on(entity, ride))
     }
@@ -1469,6 +1492,7 @@ impl Actions {
     /// slot, and to the others, with it.
     fn ride_on(&mut self, entity: u64, ride: Ride) -> Answer {
         self.ride = ride;
+        self.mounted &= ride != Ride::ON_FOOT;
         Answer {
             own: vec![vec![protocol::conveyance_update(
                 entity,
@@ -2567,6 +2591,10 @@ impl Actions {
             return;
         }
         let Some(slot) = RelaySlot::take(&self.in_flight) else {
+            // A dropped facing goes again with the next `SetInput`.
+            if facing.is_some() {
+                self.kept_yaw = None;
+            }
             self.drop_relay(shared);
             return;
         };
@@ -3265,32 +3293,38 @@ mod tests {
         vec![Param::Uint(state), Param::Int(slot)]
     }
 
-    /// The Vanguardian's step CF3: the engine hears a glide from foot as the wings' 13 and kind 2,
-    /// its end as foot, a mount as its 12 and kind 0, a glide off it as 12 and kind 2, and that
-    /// glide's end as the mount again.
+    /// The Vanguardian's step CF3, in its client's order since glitches step GL4: the engine hears
+    /// a glide from foot, `SetClientMounted (2, 13)` then `EnableWingsMovement`, as the wings' 13
+    /// and kind 2, mounted, and its end by `(0, 13)` or a jump's `DisableWingsMovement` as foot; a
+    /// glide from foot the client did not mount as 13 and kind 2, not mounted; a mount as its 12
+    /// and kind 0, a glide off it as 12 and kind 2, and that glide's end as the mount again.
     #[test]
     fn the_engine_hears_a_glide_from_foot_as_the_wings_and_one_off_a_mount_as_the_mount() {
         let mut f = Fixture::new();
         let mut rode =
             |event, params: &[Param]| f.on(event, params).unwrap().riding.map(|r| r.ride());
-        let ride = |slot, kind| {
+        let ride = |slot, kind, mounted| {
             Some(EngineRide {
                 slot: Some(slot),
                 kind: Some(kind),
+                mounted,
             })
         };
-        let (glide, land) = (
+        let (glide, land, mounts) = (
             net_event::ENABLE_WINGS_MOVEMENT,
             net_event::DISABLE_WINGS_MOVEMENT,
+            net_event::SET_CLIENT_MOUNTED,
         );
-        assert_eq!(rode(glide, &[]), ride(13, 2));
+        assert_eq!(rode(mounts, &mount(2, 13)), ride(13, 2, true));
+        assert_eq!(rode(glide, &[]), None);
+        assert_eq!(rode(mounts, &mount(0, 13)), Some(EngineRide::FOOT));
+        rode(mounts, &mount(2, 13));
         assert_eq!(rode(land, &[]), Some(EngineRide::FOOT));
-        assert_eq!(
-            rode(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)),
-            ride(12, 0)
-        );
-        assert_eq!(rode(glide, &[]), ride(12, 2));
-        assert_eq!(rode(land, &[]), ride(12, 0));
+        assert_eq!(rode(glide, &[]), ride(13, 2, false));
+        assert_eq!(rode(land, &[]), Some(EngineRide::FOOT));
+        assert_eq!(rode(mounts, &mount(2, 12)), ride(12, 0, true));
+        assert_eq!(rode(glide, &[]), ride(12, 2, true));
+        assert_eq!(rode(land, &[]), ride(12, 0, true));
     }
 
     #[test]
@@ -3394,6 +3428,43 @@ mod tests {
         // A yaw that is not finite, or another layout, is not read.
         assert!(f.on(net_event::SET_INPUT, &input(f32::NAN)).is_none());
         assert!(f.on(net_event::SET_INPUT, &[Param::F32(1.0)]).is_none());
+    }
+
+    #[test]
+    fn a_new_facing_is_kept_at_once_and_relayed_at_most_every_quarter_second() {
+        let input = |yaw: f32| {
+            vec![
+                Param::F32(0.0),
+                Param::F32(yaw),
+                Param::Int(1),
+                Param::F32(1.0),
+                Param::F32(0.0),
+            ]
+        };
+        // The yaw relayed as `SetRotationLocal`, if any (the keys' update aside).
+        let rotated = |answer: &Answer| {
+            answer.others.iter().find_map(|(frame, _)| {
+                if crate::reading::parse_input_update(&frame[0]).is_some() {
+                    return None;
+                }
+                let (_, name, _, params) = event(&frame[0]);
+                let [Param::Quat([_, y, _, w])] = net_event::parse_params(&params).ok()?[..] else {
+                    return None;
+                };
+                (name == "SetRotationLocal").then(|| 2.0 * y.atan2(w))
+            })
+        };
+        let mut f = Fixture::new();
+        let first = f.on(net_event::SET_INPUT, &input(0.0)).unwrap();
+        assert_eq!((rotated(&first), first.facing), (Some(0.0), Some(0.0)));
+        // Turned 0.1 s later: kept at once, relayed later.
+        f.later(100);
+        let turned = f.on(net_event::SET_INPUT, &input(1.0)).unwrap();
+        assert_eq!((rotated(&turned), turned.facing), (None, Some(1.0)));
+        f.later(200);
+        let relayed = f.on(net_event::SET_INPUT, &input(1.0)).unwrap();
+        assert!(rotated(&relayed).is_some_and(|yaw| (yaw - 1.0).abs() < 1e-5));
+        assert_eq!(relayed.facing, None, "kept already");
     }
 
     #[test]

@@ -172,6 +172,8 @@ pub struct MinionView {
     pub prefab: String,
     /// Its prefab's skeleton, 0x50 f0, which its owner's skin may dress.
     pub skeleton: Option<String>,
+    /// Whether its rig also carries its owner's shown weapon at `AP_weapon` (a 0x16E's f8).
+    pub armed: bool,
     /// Where it stands, or for a walker where it is thrown from.
     pub position: [f32; 3],
     /// A walker's velocity as it is thrown, 0x2E f1 when not 0.
@@ -334,6 +336,7 @@ impl Sim {
             entity: id,
             prefab: prefab.path.clone(),
             skeleton: prefab.rig.as_ref().map(|(skeleton, _)| skeleton.clone()),
+            armed: spawn.armed,
             position,
             velocity: if walks { spawn.velocity } else { [0.0; 3] },
             yaw: spawn.yaw,

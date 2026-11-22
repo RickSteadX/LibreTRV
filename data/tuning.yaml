@@ -26,14 +26,13 @@ ai:
   walk_speed: 2.04            # wandering, going home; OBSERVED; the chase speed x walk_slow, in step
   walk_slow: 0.3              # the npcmovement slow of its activation and a give-up; OBSERVED
   wander_tether: 8.0          # a wanderer this far from home heads back; ours
-  aggro_radius: 13.5          # a player this near draws it; OBSERVED: up to 13.6, none at 13.9
   give_up_ms: 5000            # a chase ends this after the aggro; OBSERVED 5.03 to 5.36 s; from a swing ours
   return_held_ms: 5000        # one walking back from its leash that a block holds this long makes its home there; ours, as give_up_ms for a walk home
   leash_radius: 30.0          # a chase also ends this far from home; ours, and FACT for a meleeBoss, meleeBasic or shooterBasic: its attack state's default, from where it took its target (FUN_140613620)
-  close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3
+  close_in: 1.4               # a lone chaser stops this near; ours, past the official swings' 0.6 to 1.3; a mob that draws (a roster meleeBasic, a Titan) holds at its plan's hold instead (FUN_140613750)
   attack_period_ms: 1330      # between two swings; OBSERVED 1.29 to 1.42 s
-  hit_reach: 3.0              # a swing hits a target still this near when it lands; ours
-  hit_height: 3.0             # most a target stands above or below to be swung at or hit; ours
+  hit_reach: 3.0              # a swing hits a target still this near when it lands; ours, for a mob that draws nothing or a move the engine does not run
+  hit_height: 3.0             # most a target stands above or below to be swung at or hit; ours, the same
   transform_period_ms: 1050   # a moving mob's position goes out this often; OBSERVED, s8-mob-motion 9
   steer_period_ms: 120        # a chase is steered at most this often; ours: the official one every tick
   titan_steer_period_ms: 526  # a Titan's chase (a meleeBoss's); OBSERVED 103-463 capture 2026-11-14: every walking Titan re-headed 0.526 to 0.529 s apart while it chased
@@ -41,7 +40,7 @@ ai:
   surround_radius: 1.3        # how far from a player its chasers stand round it; ours
   place_reached: 0.3          # a chaser this near its place there stops; ours
   muzzle_height: 0.669        # a bullet leaves this far above the shooter's feet; OBSERVED, s8-mob-attacks 3
-  aim_height: 0.55            # and is aimed this far above the target's; ours: about a player's middle
+  aim_height: 0.55            # and is aimed this far above the target's where Sim::shot_aim finds no middle; ours: about a player's middle
   engage_ms: 250              # a shooter holds its course this long into a chase; ours: the official 81
   birth_rise: 64.0            # most a birth is lifted out of the blocks; ours: Coliseum spots lay 53 under
   birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
@@ -202,3 +201,7 @@ gardening:
   max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
   badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier troved pays as garden_recipe_badge (data/metrics.yaml) under world.badges earned: taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule (D10)
   badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT
+
+# The walks brains ask of the terrain (trove_world::walks).
+walks:
+  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first; ours, about 3.3 ms of a 40 ms tick at about 1.6 us a pop (INFERRED, glitches design 2.14)

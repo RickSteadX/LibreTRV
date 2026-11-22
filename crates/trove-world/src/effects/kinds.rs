@@ -25,8 +25,8 @@ use std::time::Instant;
 
 use trove_content::tables::{
     Applies, BLOCK_TRIGGER_COMPONENT, COOLDOWN_WATCH_COMPONENT, EffectDetail, FuelTiers,
-    NO_RIDE_COMPONENT, Polymorph, Prefab, RIDE_TRIGGER_COMPONENT, SLOT_SWAP_COMPONENT, SetEnergy,
-    SlotHide, Taunt, TextKey, prefab_key,
+    NO_RIDE_COMPONENT, POLYMORPH_FREE_USE_SLOTS, Polymorph, Prefab, RIDE_TRIGGER_COMPONENT,
+    SLOT_SWAP_COMPONENT, SetEnergy, SlotHide, Taunt, TextKey, prefab_key,
 };
 
 use super::{Ask, Effect, KindState, NO_INTERACTION_DESPAWN, Outcome, Refresh, Via};
@@ -139,6 +139,27 @@ impl Sim {
             Some(form).filter(|form| !form.unread)
         });
         forms.last()
+    }
+
+    /// Whether `effect`, past its end, is a polymorph its player holder keeps: while the player is
+    /// mounted, or runs a live use whose slot type is not one of [`POLYMORPH_FREE_USE_SLOTS`]
+    /// (FACT `FUN_14072b8d0`; its third hold, fishing, troved keeps no state of; ours: a use of no
+    /// slot type holds nothing).
+    pub(crate) fn holds_form(&self, effect: &Effect) -> bool {
+        let form = self
+            .content
+            .prefabs
+            .get(&effect.prefab)
+            .and_then(Prefab::polymorph);
+        let Some((_, player)) = form.and_then(|_| self.player_of(effect.holder)) else {
+            return false;
+        };
+        let holds = |running: &crate::abilities::Running| {
+            let ability = self.content.abilities.get(&running.path);
+            let slot_type = ability.and_then(|ability| ability.slot_type);
+            slot_type.is_some_and(|slot_type| !POLYMORPH_FREE_USE_SLOTS.contains(&slot_type))
+        };
+        player.ride.mounted || player.interaction().live().is_some_and(holds)
     }
 
     /// Tells every player the hide flags that the 0x298 or polymorph `effect` just changed on its

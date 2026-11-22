@@ -154,6 +154,7 @@ fn crash() -> AbilityUse {
             range: 4.0,
             width: 0.0,
             cost: 12.0,
+            weapon: false,
             cooldown: 0.62,
             cast_modifiers: vec![slow()],
             release: 1,

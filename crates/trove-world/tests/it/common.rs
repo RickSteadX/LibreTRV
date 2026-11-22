@@ -409,5 +409,6 @@ pub fn firefly_attack() -> trove_world::Ranged {
     let firefly = trove_world::data::Data::builtin().named("firefly").unwrap();
     let basic = trove_world::ShooterBasic::FIREFLY;
     let shooter = trove_world::mobs::firefly_shooter();
-    trove_world::Ranged::of(firefly.shot.as_ref().unwrap(), &basic, &shooter).unwrap()
+    let shot = firefly.shot.as_ref().unwrap();
+    trove_world::Ranged::of(&firefly.ability, shot, &basic, &shooter).unwrap()
 }

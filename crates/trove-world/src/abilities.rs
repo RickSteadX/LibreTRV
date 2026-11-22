@@ -454,6 +454,10 @@ pub struct Ride {
     pub slot: Option<i64>,
     /// The conveyance kind.
     pub kind: Option<i64>,
+    /// The client's mounted bit, 0xA2 f0, as its `SetClientMounted` sets it: through a mount, the
+    /// wings' and a glide off a mount, but not a glide from foot begun without it (OBSERVED 3 of
+    /// 10 glides); it holds a polymorph past its end (`Sim::holds_form`).
+    pub mounted: bool,
 }
 
 impl Ride {
@@ -461,6 +465,7 @@ impl Ride {
     pub const FOOT: Self = Self {
         slot: None,
         kind: None,
+        mounted: false,
     };
 }
 
@@ -2508,9 +2513,11 @@ impl Player {
         };
         let owner = self.entity;
         if landed && let Some(spawner) = &ability.spawner {
-            let inherit = (!spawner.stats.is_empty()).then(|| spawner.stats.clone());
-            let spawn = EntitySpawn::new(&spawner.prefab, self.position.to_array(), owner);
-            let spawn = EntitySpawn { inherit, ..spawn };
+            let spawn = EntitySpawn {
+                inherit: (!spawner.stats.is_empty()).then(|| spawner.stats.clone()),
+                turn: spawner.turn,
+                ..EntitySpawn::new(&spawner.prefab, self.position.to_array(), owner)
+            };
             scene.handed.push(Handed::Blast(Box::new(spawn)));
         }
         #[allow(clippy::cast_precision_loss)]
@@ -3387,7 +3394,8 @@ impl Instance {
     /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
     /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]); a jump, what
     /// tuning.yaml's `player.jump_effects` (`Sim::apply_system`), then what its held 0x388 apply
-    /// (`Sim::hear_jump`), a ride its 0x5A's (`Sim::hear_ride`).
+    /// (`Sim::hear_jump`), after the 0x5A unfires waiting for its landing (`Sim::alight`), and a
+    /// ride its 0x5A's (`Sim::hear_ride`).
     /// Nothing for a player not here.
     pub(crate) fn ability_input(
         &mut self,
@@ -3401,11 +3409,12 @@ impl Instance {
         if let AbilityInput::Jumped = input {
             let content = Arc::clone(self.content());
             let jump = content.data.player_jump_effects();
+            let mut events = self.sim.alight(session, |_, _| true);
             let mut landed = self.sim.apply_system(holder, jump, now);
             let heard = self.sim.hear_jump(holder, now);
             landed.events.extend(heard.events);
             landed.spawns.extend(heard.spawns);
-            let mut events = landed.events;
+            events.extend(landed.events);
             events.extend(self.run_spawns(landed.spawns, now));
             events.extend(self.jumped(session, now));
             return events;

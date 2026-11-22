@@ -1022,6 +1022,7 @@ fn crash() -> AbilityUse {
             range: 5.0,
             width: 0.0,
             cost: 0.0,
+            weapon: false,
             cooldown: 0.0,
             cast_modifiers: Vec::new(),
             release: 1,
@@ -1200,6 +1201,77 @@ fn ice_crash_summons_over_its_clamped_point_and_its_chain_lands_in_order() {
             .any(|out| format!("{:?}", out.event).contains(&named)),
         "{told:?}"
     );
+}
+
+/// The impact spawn (items 10 and 12 of the owner's glitches), made up: a bullet into a wall whose
+/// face is x 5 spawns its impact 0.001 short of the face, where the bullet rests (FACT
+/// `FUN_140784670`). Ice Crash turned as the Blessing is, its 0x146 and its icicle's of f8
+/// [90, 0, 0], cast facing 30°: the icicle's rotation and its blast's on the ground both turn the
+/// spear model's offset [0, 0, −6] straight up to (0, 6, 0), where the facing alone gave
+/// (−3, 0, −5.2).
+#[test]
+fn an_impact_rests_off_the_face_and_a_spawners_turn_stands_the_spear_up() {
+    let mut shot = bullet(0.25, "");
+    shot.spawner = Some(Spawner {
+        prefab: prefab_key(IMPACT),
+        ..Spawner::default()
+    });
+    let mut rig = Rig::new(vec![shooter(30.0, 1.0)], vec![shot, impact(1.0, None)]);
+    let alice = rig.join(1);
+    rig.wall(&[[5, 33, 0]]);
+    let mut told = rig.fire(alice, [0.5, 33.5, 0.5], [1.0, 0.0, 0.0], 1, 0);
+    for ms in (40..=320).step_by(40) {
+        told.extend(rig.tick(ms));
+    }
+    let [view] = born(&told)[..] else {
+        panic!("{told:?}");
+    };
+    let [x, y, z] = view.position;
+    assert!((x - (5.0 - REST_OFFSET)).abs() < 1e-5 && near(y, 33.5) && near(z, 0.5));
+    // The turned Ice Crash.
+    let mut turned = crash();
+    let turn = [90.0, 0.0, 0.0];
+    turned.spawner.as_mut().unwrap().turn = turn;
+    let mut falling = icicle();
+    falling.spawner = Some(Spawner {
+        prefab: prefab_key(BLAST),
+        turn,
+        ..Spawner::default()
+    });
+    let mut rig = Rig::new(vec![turned], vec![falling, blast(BLAST, 1.0, 1)]);
+    rig.join(1);
+    let facing = Rotation::new(30_f32.to_radians(), 0.0);
+    rig.registry
+        .move_player(
+            SessionId(1),
+            Position::new(0.5, GROUND, 0.5),
+            facing,
+            [0.0; 3],
+        )
+        .unwrap();
+    let aim = Aim {
+        direction: [1.0, 0.0, 0.0],
+        target: [3.5, GROUND, 0.5],
+    };
+    let mut told = ice_crash(&mut rig, 0, Some(aim));
+    for ms in (40..=800).step_by(40) {
+        told.extend(rig.tick(ms));
+    }
+    let [icicle, blasted] = born(&told)[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(blasted.prefab, prefab_key(BLAST));
+    assert!(
+        near(blasted.position[1], GROUND + REST_OFFSET),
+        "{blasted:?}"
+    );
+    for view in [icicle, blasted] {
+        let up = rotate(view.rotation().unwrap(), [0.0, 0.0, -6.0]);
+        assert!(
+            near(up[0], 0.0) && near(up[1], 6.0) && near(up[2], 0.0),
+            "{up:?} {view:?}"
+        );
+    }
 }
 
 // ----- explosions -----
@@ -4687,6 +4759,7 @@ fn garden(
     let shoot = Prefab {
         path: prefab_key(PLANT_SHOOT),
         components: vec![0xBA],
+        brain_use: Some("Shoot".into()),
         shooter: Some(Shooter {
             speed: 25.0,
             life: 0.7,
@@ -5151,6 +5224,171 @@ fn full_trigger(path: &str, spawner: &str) -> Prefab {
         unread: Vec::new(),
     };
     effect(path, 0x12C, -1.0, &[], EffectDetail::Trigger(trigger))
+}
+
+/// Glitches step GL1 (the owner's items 6 and 17). A bullet of the First Mate's power 500 and f31
+/// 50, fired from a player's turret at a stone wall, wears nothing; the same bullet of its owner,
+/// or of a turret a mob cast (an affix turret), wears the wall; one its owner casts with the
+/// player's turret its parent, as a minion's birth effect spawns, wears nothing.
+#[test]
+fn a_players_turrets_bullet_wears_no_block_but_its_owners_and_a_mobs_turrets_do() {
+    const MATE_BULLET: &str = "abilities/test/mate_bullet";
+    let mut mate = projectile(MATE_BULLET, 0x40F, None, hit(100, ""), 0.0);
+    if let Some(projectile) = &mut mate.projectile {
+        (projectile.hit.hit.power, projectile.hit.hit.block_damage) = (Some(500), 50);
+    }
+    let mut rig = turret_garden(vec![mate], Vec::new());
+    let alice = rig.join(1);
+    let mob = rig.mob(1);
+    let plant = |rig: &mut Rig, caster, z| {
+        let spawn = EntitySpawn::new(SEEDLING_PLANT, [-6.5, GROUND, z], caster);
+        sown(&rig.spawn(spawn, 0))[0].entity
+    };
+    let (own, mobs) = (plant(&mut rig, alice, -10.5), plant(&mut rig, mob, -14.5));
+    // Each bullet flies along +x at its own row of the wall at x 4.
+    let rows = [
+        (own, None, 10),
+        (alice, None, 13),
+        (mobs, None, 16),
+        (alice, Some(own), 19),
+    ];
+    rig.wall(&rows.map(|(_, _, z)| [4, 33, z]));
+    let mut events = Vec::new();
+    for (caster, parent, z) in rows {
+        let spawn = EntitySpawn {
+            parent,
+            velocity: [25.0, 0.0, 0.0],
+            life: Some(1.0),
+            ..EntitySpawn::new(MATE_BULLET, [1.5, 33.5, z as f32 + 0.5], caster)
+        };
+        events.extend(rig.spawn(spawn, 0));
+    }
+    for ms in (40..=200).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let worn: BTreeMap<i32, EntityId> = to(&events, 1)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::BlockDamaged { pos, hitter, .. } => Some((pos.z, *hitter)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(worn, BTreeMap::from([(13, alice), (16, mob)]), "{events:?}");
+}
+
+/// Glitches step ML5, events only: Alice's turret takes a mob's turret 6 off behind a wall 3 high
+/// it can walk round, but its shot's `Shoot` gate finds no line (FACT `FUN_140700920`), so it
+/// never uses its shot; the wall gone, it does. Today's shot into the wall.
+#[test]
+fn a_players_turret_holds_its_shot_while_a_wall_stands_between_it_and_its_target() {
+    let mut rig = turret_rig();
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let mob = rig.mob_at(testmob(), 0.5, 60.5);
+    let plant = |rig: &mut Rig, caster, x| {
+        let spawn = EntitySpawn::new(SEEDLING_PLANT, [x, GROUND, 0.5], caster);
+        sown(&rig.spawn(spawn, 0))[0].entity
+    };
+    let (own, theirs) = (plant(&mut rig, alice, 0.5), plant(&mut rig, mob, 6.5));
+    rig.place(1, 0.5, 30.5);
+    let wall: Vec<[i32; 3]> = (-2..=2)
+        .flat_map(|z| (32..35).map(move |y| [3, y, z]))
+        .collect();
+    rig.wall(&wall);
+    let used = |rig: &mut Rig, span: std::ops::Range<u64>| {
+        let told: Vec<_> = (span.step_by(40)).flat_map(|ms| rig.tick(ms)).collect();
+        let told = to(&told, 1);
+        let target = WorldEvent::MinionTargeted {
+            minion: own,
+            target: Some(theirs),
+        };
+        let uses = told.iter().filter(
+            |event| matches!(event, WorldEvent::MinionUsed { minion, .. } if *minion == own),
+        );
+        (told.contains(&&target), uses.count())
+    };
+    // Full from 1.8 s, it tries every 1.5 s, and goes 5.5 s after full.
+    assert_eq!(used(&mut rig, 40..4_000), (true, 0), "behind the wall");
+    for &[x, y, z] in &wall {
+        let cleared = rig
+            .registry
+            .edit_block(SessionId(1), BlockPos::new(x, y, z), Block::Air);
+        cleared.unwrap();
+    }
+    assert_eq!(used(&mut rig, 4_000..7_000).1, 1, "in the open");
+}
+
+/// Install-gated (`TROVE_INSTALL`), the glitches step ML5: the install's `Shoot` gates are
+/// counted, and of the turrets whose first use is one, the middle a `Shoot` gate aims at
+/// (`Sim::aim_centre`: its prefab's 0x2A box, else its body) stands above the turret's feet. Each
+/// one's muzzle height, its f24 bone at rest else its first shot event's origin, is printed.
+#[test]
+fn the_installs_shoot_turrets_are_aimed_at_above_their_feet() {
+    let Some(real) = installed() else {
+        return;
+    };
+    let prefabs = &real.prefabs;
+    let shoots = |used: &&Prefab| used.brain_use.as_deref() == Some("Shoot");
+    let gates = prefabs.iter().filter(shoots).count();
+    let turret = |found: &&Prefab| found.behaviour.as_ref().is_some_and(|b| b.class == TURRET);
+    let mut heights = Vec::new();
+    for creature in prefabs.iter().filter(turret) {
+        let Some(first) = creature.sequences.first().and_then(|s| s.abilities.first()) else {
+            continue;
+        };
+        let used = prefabs.get(first).filter(shoots);
+        let Some(shooter) = used.and_then(|used| used.shooter.as_ref()) else {
+            continue;
+        };
+        let body = || Some(Body::of(creature.rigid_body.as_ref()?)?.centre());
+        let centre = creature.bounds.map(|bounds| bounds[1] / 2.0).or_else(body);
+        let rest = real.keys.rest(&creature.path, &shooter.bone);
+        let shot = || Some(real.shots.get(&creature.path, first)?.shots.first()?.origin);
+        let muzzle = rest.map(|rest| rest.position).or_else(shot);
+        let muzzle = muzzle.map(|at| at[1] * creature.scale.unwrap_or(1.0));
+        heights.push((creature.path.as_str(), centre, muzzle));
+    }
+    eprintln!("Shoot gates: {gates}; Shoot turrets' middle and muzzle: {heights:?}");
+    assert_eq!((gates, heights.len()), (75, 14));
+    let above = |(_, centre, _): &(_, Option<f32>, _)| centre.is_some_and(|c| c > 0.0);
+    assert!(heights.iter().all(above), "{heights:?}");
+}
+
+/// Glitches step GL9, its review: Alice's turret takes a mob's turret 6 off, a minion of no brain
+/// or walker, and shoots down at its middle (its 0x2A box's since ML5's review, 0.25 up its feet),
+/// where it shot level along its facing.
+#[test]
+fn a_players_turret_shoots_at_the_middle_of_a_mobs_turret() {
+    let mut rig = turret_rig();
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let mob = rig.mob_at(testmob(), 0.5, 60.5);
+    let plant = |rig: &mut Rig, caster, at| {
+        let spawn = EntitySpawn::new(SEEDLING_PLANT, at, caster);
+        sown(&rig.spawn(spawn, 0))[0].entity
+    };
+    let own = plant(&mut rig, alice, [0.5, GROUND, 0.5]);
+    let middle = [6.5, GROUND + 0.25, 0.5];
+    plant(&mut rig, mob, [6.5, GROUND, 0.5]);
+    rig.place(1, 0.5, 30.5);
+    let mut events = Vec::new();
+    for ms in (40..=8_000).step_by(40) {
+        events.extend(rig.tick(ms));
+    }
+    let shot = to(&events, 1).into_iter().find_map(|event| match *event {
+        WorldEvent::BulletFired {
+            owner,
+            origin,
+            velocity,
+            ..
+        } if owner == own => Some((origin, velocity)),
+        _ => None,
+    });
+    let (origin, velocity) = shot.expect("Alice's turret shoots");
+    // How near its line comes to the middle.
+    let d: [f32; 3] = std::array::from_fn(|k| middle[k] - origin[k]);
+    let dot = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| a[k] * b[k]).sum::<f32>();
+    let along = dot(d, velocity) / dot(velocity, velocity);
+    let off: f32 = (0..3).map(|k| (d[k] - velocity[k] * along).powi(2)).sum();
+    assert!(along > 0.0 && off.sqrt() < 0.01, "{origin:?} {velocity:?}");
 }
 
 #[test]
@@ -6186,7 +6424,7 @@ fn a_returner_turns_at_the_mob_it_hits_flies_to_its_owner_past_that_mob_and_expl
     };
     assert_eq!(view.prefab, prefab_key(BLAST));
     assert!(
-        near(view.position[0], 1.1) && near(view.position[2], 0.5),
+        near(view.position[0], 1.1 + REST_OFFSET) && near(view.position[2], 0.5),
         "{view:?}"
     );
     assert!(gone(&flown).is_empty(), "{flown:?}");
@@ -6300,7 +6538,7 @@ fn a_returner_turns_at_a_wall_it_meets_on_its_way_out_and_passes_a_plant() {
     let flown = ticks(&mut rig, 40, 480);
     assert_eq!(turns(&flown).len(), 1, "{flown:?}");
     assert!(
-        matches!(born(&flown)[..], [view] if near(view.position[0], 1.1)),
+        matches!(born(&flown)[..], [view] if near(view.position[0], 1.1 + REST_OFFSET)),
         "{flown:?}"
     );
     assert!(gone(&flown).iter().any(|(entity, _)| *entity == bullet));
@@ -7527,7 +7765,7 @@ fn a_familiar_follows_beside_a_pet_and_goes_for_a_hide_and_off_the_bar() {
 
 // ----- a walking minion (the Boomeranger's step A10) -----
 
-use super::turret::NO_AGGRO;
+use super::turret::{NO_AGGRO, TURRET};
 use crate::data::Ai;
 use crate::mobs::MobState;
 
@@ -7589,8 +7827,8 @@ fn chicken() -> Prefab {
 fn standing_mob() -> MobSeed {
     let seed = testmob();
     MobSeed {
+        search: 0.0,
         ai: Ai {
-            aggro_radius: 0.0,
             p_start: 0.0,
             p_turn: 0.0,
             ..seed.ai
@@ -7663,11 +7901,16 @@ struct WalkerRun {
     worn: Vec<BlockPos>,
     /// Who took an effect of it.
     marked: Vec<EntityId>,
+    /// The highest its feet were told, −∞ if never.
+    highest: f32,
 }
 
 /// [`WalkerRun`] of the walker `id`, `ticks` each 40 ms, its dice landing at `roll` at each.
 fn walker_run(rig: &mut Rig, id: EntityId, roll: f32, ticks: std::ops::Range<u64>) -> WalkerRun {
-    let mut run = WalkerRun::default();
+    let mut run = WalkerRun {
+        highest: f32::NEG_INFINITY,
+        ..WalkerRun::default()
+    };
     for tick in ticks {
         let ms = 10 + tick * 40;
         rig.instance().sim.dice = Dice::landing_at(roll);
@@ -7691,6 +7934,9 @@ fn walker_run(rig: &mut Rig, id: EntityId, roll: f32, ticks: std::ops::Range<u64
                 WorldEvent::BlockDamaged { pos, .. } => run.worn.push(*pos),
                 WorldEvent::EffectAdded { holder, caster, .. } if *caster == id => {
                     run.marked.push(*holder);
+                }
+                WorldEvent::MobMoved { mob, position, .. } if *mob == id => {
+                    run.highest = run.highest.max(position[1]);
                 }
                 _ => {}
             }
@@ -8012,7 +8258,7 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
         ..Prefab::default()
     };
     let star = projectile(STAR, 0x40F, None, hit(0, ""), 0.0);
-    let run = |roll| {
+    let run = |roll, mobs: bool| {
         let creature = Prefab {
             sequences: vec![
                 brain_sequence(&[CUT, STOMP], 2),
@@ -8062,7 +8308,11 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
         rig.join(2);
         rig.place(1, 0.5, 0.5);
         let mob = rig.mob_at(standing_mob(), 4.5, 0.5);
-        let told = ring_key(&mut rig, alice, 10);
+        let told = if mobs {
+            rig.spawn(EntitySpawn::new(THROWN, [2.5, GROUND, 0.5], mob), 10)
+        } else {
+            ring_key(&mut rig, alice, 10)
+        };
         let view = sown(&told)[0].clone();
         let filled: Vec<&str> = view.items.iter().map(|(_, path)| path.as_str()).collect();
         assert_eq!(
@@ -8073,7 +8323,7 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
         (mob, run)
     };
     // 0.1 × 4 lands in the first, of weight 2.
-    let (mob, first) = run(0.1);
+    let (mob, first) = run(0.1, false);
     let uses = &first.uses;
     assert_eq!(
         uses[..4].iter().map(|used| used.1).collect::<Vec<_>>(),
@@ -8090,18 +8340,22 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
             .collect::<Vec<_>>()
     };
     assert_eq!(within(uses[0].0, uses[1].0), [(mob, 100.0)]);
-    // Its two `hit`s take the mob once, and each block once.
+    // Its two `hit`s take the mob once; a player's walker wears no block (glitches step GL1).
     assert_eq!(within(uses[1].0, uses[2].0), [(mob, 150.0)]);
-    let in_stomp = first.worn.len() / uses.iter().filter(|used| used.1 == 1).count();
-    assert!(in_stomp > 0, "{:?}", first.worn);
-    let once: BTreeSet<_> = first.worn.iter().take(in_stomp).collect();
-    assert_eq!(once.len(), in_stomp, "{:?}", first.worn);
+    assert!(first.worn.is_empty(), "{:?}", first.worn);
+    // The same creature cast by a mob wears each block of its stomp once.
+    let (_, mobs) = run(0.1, true);
+    let stomps = mobs.uses.iter().filter(|used| used.1 == 1).count();
+    let in_stomp = mobs.worn.len() / stomps.max(1);
+    assert!(in_stomp > 0, "{:?} {:?}", mobs.uses, mobs.worn);
+    let once: BTreeSet<_> = mobs.worn.iter().take(in_stomp).collect();
+    assert_eq!(once.len(), in_stomp, "{:?}", mobs.worn);
     // 0.6 × 4 in the second.
-    let (_, second) = run(0.6);
+    let (_, second) = run(0.6, false);
     assert!(second.uses.iter().take(4).all(|used| used.1 == 0));
     assert!(second.shots.is_empty() && second.worn.is_empty());
     // 0.9 × 4 in the third: its one bullet at its shot event, at the mob.
-    let (_, third) = run(0.9);
+    let (_, third) = run(0.9, false);
     assert!(third.uses.iter().take(3).all(|used| used.1 == 2));
     assert!(third.hits.is_empty(), "{:?}", third.hits);
     let shots = &third.shots;
@@ -8527,6 +8781,217 @@ fn a_walkers_self_cast_on_touch_explodes_once_at_the_mob_and_removes_it() {
         nearest = nearest.max(rig.view().sim.at(id, rig.at(ms)).expect("placed")[0]);
     }
     assert!((5.5..6.9).contains(&nearest), "{nearest}");
+}
+
+// ----- a walker's draw gate: shape and playable state (the glitches step GL11) -----
+
+const GL11_SWING: &str = "abilities/test/gl11_swing";
+const GL11_UNPLAYED: &str = "abilities/test/gl11_unplayed";
+
+/// A skeleton's swing at `path`: a 0x6C capsule r 0.2 × 2.45 behind an `AreaPhysics` 0x11E
+/// capsule r 0.5 × 2.5, both at an `AP_damage` its rig lacks (FACT, the install's skeleton).
+fn skeleton_swing(path: &str) -> Prefab {
+    let bone = Some("AP_damage".to_owned());
+    let hit = DamageInfo {
+        damage_type: 0,
+        factor: 1.0,
+        text: 4,
+        ..DamageInfo::DEFAULT
+    };
+    let shape = MeleeShape::Lengthwise {
+        radius: 0.2,
+        length: 2.45,
+    };
+    let swing = brain_swing(path, hit, shape, 0.0);
+    let gate = BrainShape {
+        shape: MeleeShape::Lengthwise {
+            radius: 0.5,
+            length: 2.5,
+        },
+        bone: bone.clone(),
+        offset: [0.0; 3],
+    };
+    Prefab {
+        brain_use: Some("AreaPhysics".into()),
+        brain_shape: Some(gate),
+        melee: Some(MeleeVolume { shape, bone }),
+        ..swing
+    }
+}
+
+/// A `minionMelee` {0, 2} of `sequences` of [`GL11_SWING`], posed at its feet with a hit window
+/// of 0.1 to 0.3 s in 0.4 s, and [`GL11_UNPLAYED`], whose state its set lacks, thrown 1 from its
+/// owner at x 0.5, and a still mob of a 0x0A capsule r 0.8 × 2.2 at x 7.5 on a step `step` blocks
+/// high: what the walker told over `ticks` of 40 ms, its dice at 0.5, and the mob.
+fn gated_walker(
+    sequences: Vec<Sequence>,
+    step: i32,
+    ticks: std::ops::Range<u64>,
+) -> (WalkerRun, EntityId) {
+    use trove_content::tables::CreatureSwings;
+    let base = chicken();
+    let creature = Prefab {
+        behaviour: Some(Behaviour {
+            class: "minionMelee".into(),
+            reach: 2.0,
+            give_up: 5.0,
+            ..Behaviour::DEFAULT
+        }),
+        sequences,
+        ..base
+    };
+    let ring = Ring {
+        radius: 1.0,
+        velocity: [0.0; 3],
+        offset: [0.0; 3],
+    };
+    let swings = vec![skeleton_swing(GL11_SWING), skeleton_swing(GL11_UNPLAYED)];
+    let (mut rig, alice) = wearing_ring_in(
+        (ring, 1),
+        (creature, 30.0),
+        (&[], swings),
+        (&[], |mut content: WorldContent| {
+            let path = swing_path(GL11_SWING, 0.4, &[(0.1, "hit_begin"), (0.3, "hit_end")]);
+            let swings: CreatureSwings = [((prefab_key(THROWN), prefab_key(GL11_SWING)), path)]
+                .into_iter()
+                .collect();
+            content.swings = swings.with_absent(THROWN, GL11_UNPLAYED);
+            content
+        }),
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let cells: Vec<[i32; 3]> = (0..step).map(|y| [7, 32 + y, 0]).collect();
+    rig.wall(&cells);
+    let top = GROUND + step as f32;
+    let (place, still) = (Position::new(4.5, top, 0.5), Rotation::default());
+    let moved = rig
+        .registry
+        .move_player(SessionId(2), place, still, [0.0; 3]);
+    moved.unwrap();
+    let body = Body {
+        shape: Shape::Capsule(Capsule::of_prefab(0.8, 2.2)),
+        ..Body::MOB
+    };
+    let seed = MobSeed {
+        body,
+        ..standing_mob()
+    };
+    let mob = rig.mobs(2, seed, 1)[0];
+    let feet = rig.view().sim.at(mob, rig.at(0)).expect("born");
+    assert!(near(feet[0], 7.5) && near(feet[1], top), "{feet:?}");
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    (walker_run(&mut rig, id, 0.5, ticks), mob)
+}
+
+/// The glitches step GL11 (items 8 and 14). A Tomb Raiser's skeleton, its capsules at its feet, by
+/// a mob on a 1-block step hits it within 3 s from the step's foot; on a 2-block step its gate
+/// never finds the mob and it uses nothing. Beside a swing whose state its set lacks, of weight 5
+/// to 1, every use is the swing it plays and the mob takes a hit after each; with that one alone
+/// it uses nothing.
+#[test]
+fn a_walker_draws_only_what_its_gate_finds_and_its_rig_plays() {
+    let (run, mob) = gated_walker(vec![brain_sequence(&[GL11_SWING], 1)], 1, 1..75);
+    assert!(
+        run.hits.iter().any(|&(_, hit, _)| hit == mob),
+        "{:?}",
+        run.hits
+    );
+    let highest = run.highest;
+    assert!((GROUND - 0.1..GROUND + 0.5).contains(&highest), "{highest}");
+    let (run, _) = gated_walker(vec![brain_sequence(&[GL11_SWING], 1)], 2, 1..75);
+    assert!(run.uses.is_empty(), "{:?}", run.uses);
+    let both = vec![
+        brain_sequence(&[GL11_UNPLAYED], 5),
+        brain_sequence(&[GL11_SWING], 1),
+    ];
+    // Twelve action times of 0.5 s.
+    let (run, mob) = gated_walker(both, 0, 1..150);
+    assert!(run.uses.len() >= 6, "{:?}", run.uses);
+    for (k, &(at, slot)) in run.uses.iter().enumerate() {
+        assert_eq!(slot, 1, "{:?}", run.uses);
+        let next = run.uses.get(k + 1).map_or(u64::MAX, |&(next, _)| next);
+        let after = |&(when, hit, _): &(u64, EntityId, f64)| hit == mob && when >= at;
+        let after = |hit: &(u64, EntityId, f64)| after(hit) && hit.0 < next;
+        assert!(run.hits.iter().any(after), "{at}: {:?}", run.hits);
+    }
+    let (run, _) = gated_walker(vec![brain_sequence(&[GL11_UNPLAYED], 5)], 0, 1..150);
+    assert!(run.uses.is_empty(), "{:?}", run.uses);
+}
+
+/// Install-gated (`TROVE_INSTALL`), the glitches step GL11: of every rigged creature's brain uses,
+/// the 0x6C whose state its set lacks are 9, the wraith's melee among them and no class bar's
+/// ability, the table the world loads holding the wraith's; the Pinata God head's breath, a 0x184
+/// whose state its set lacks too, is not among them.
+#[test]
+fn the_installs_brain_swings_whose_state_their_set_lacks_are_nine() {
+    use trove_content::tables::CreatureSwings;
+    let Some(real) = installed() else {
+        return;
+    };
+    let install = trove_content::Install::open(std::env::var_os("TROVE_INSTALL").unwrap()).unwrap();
+    let prefabs = &real.prefabs;
+    let rigged = |creature: &&Prefab| creature.rig.is_some() && !creature.sequences.is_empty();
+    let creatures: Vec<&str> = (prefabs.iter().filter(rigged))
+        .map(|creature| creature.path.as_str())
+        .collect();
+    let swings = CreatureSwings::load(&install, &real.abilities, prefabs, &creatures);
+    let mut absent = BTreeSet::new();
+    for creature in prefabs.iter().filter(rigged) {
+        for ability in creature.brain_abilities() {
+            if swings.absent(&creature.path, ability) {
+                absent.insert((creature.path.as_str(), prefab_key(ability)));
+            }
+        }
+    }
+    eprintln!("swings whose state their set lacks: {absent:?}");
+    assert_eq!(absent.len(), 9);
+    // Two of them `immobile` greybox mobs' basic melee, which the census missed.
+    let basic = prefab_key("abilities/npc/basic_attack_melee");
+    for greybox in ["npc/hoppet_greybox", "npc/howlug_greybox"] {
+        assert!(absent.contains(&(greybox, basic.clone())), "{greybox}");
+    }
+    let wraith = "abilities/spirittank/passive_minion";
+    let melee = format!("{wraith}_melee");
+    assert!(absent.contains(&(wraith, melee.clone())));
+    assert!(real.swings.absent(wraith, &melee));
+    let bar: BTreeSet<String> = real.abilities.bar().map(prefab_key).collect();
+    assert!(absent.iter().all(|(_, ability)| !bar.contains(ability)));
+    let head = "npc/shadowtitan/pinatahead";
+    let breath = "abilities/npc/shadowtitan/pinatagod_breath";
+    assert!(creatures.contains(&head));
+    assert!(swings.get(head, breath).is_none() && !swings.absent(head, breath));
+    // Of the walkers the engine reaches, the first abilities behind an `AreaPhysics` gate:
+    // spheres, which `Sim::gate` meets as any shape; none off its bone by its f5; none on a bone
+    // other than its use's that the walker rests, so each stands at its use's swing as before;
+    // and the one 0x184, the Dracolyte's flamethrower, on its own flame's bone.
+    let census = |odd: &dyn Fn(&Prefab, &Prefab, &BrainShape) -> bool| {
+        let turned = ready_reaching(&real, |reach| {
+            let walks = |found: &&&Prefab| found.behaviour.as_ref().is_some_and(Behaviour::walks);
+            reach.iter().filter(walks).any(|walker| {
+                let mut firsts = (walker.sequences.iter())
+                    .filter_map(|sequence| prefabs.get(sequence.abilities.first()?));
+                firsts.any(|used| (used.brain_shape.as_ref()).is_some_and(|g| odd(walker, used, g)))
+            })
+        });
+        [turned.uses, turned.brain, turned.own].concat()
+    };
+    let spheres = census(&|_, _, gate| matches!(gate.shape, MeleeShape::Sphere { .. }));
+    let offsets = census(&|_, _, gate| gate.offset != [0.0; 3]);
+    let moved = census(&|walker, used, gate| {
+        let hand = (used.melee.as_ref()).or_else(|| used.channel.as_ref()?.volume.as_ref());
+        let other = |bone: &str| hand.is_some_and(|hand| hand.bone.as_deref() != Some(bone));
+        let rests = |bone: &str| real.keys.rest(&walker.path, bone).is_some();
+        (gate.bone.as_deref()).is_some_and(|bone| other(bone) && rests(bone))
+    });
+    let channels = census(&|_, used, _| used.channel.is_some());
+    eprintln!("walker gates: spheres {spheres:?}, offsets {offsets:?}, moved {moved:?}");
+    eprintln!("walker channels behind a gate: {channels:?}");
+    let throw = "abilities/adventurer/revamp/random_throw";
+    assert_eq!(spheres, [throw, "abilities/trickster/blink_kamikaze"]);
+    assert!(offsets.is_empty() && moved.is_empty());
+    assert_eq!(channels, ["abilities/dracolyte/idol_bomb2"]);
 }
 
 // ----- the drain on a player's energy and on any minion (the Tomb Raiser's step TR4) -----
@@ -13931,10 +14396,10 @@ fn the_form_rigs_the_scales_the_applied_tiers_and_the_death_triggers_are_printed
     let forms: BTreeMap<&str, &str> = (prefabs.iter())
         .filter_map(|found| {
             let form = found.polymorph().filter(|form| !form.unread)?;
-            Some((found.path.as_str(), form.skeleton.as_str()))
+            Some((found.path.as_str(), form.costume.as_str()))
         })
         .collect();
-    eprintln!("polymorphs run, with their rigs: {forms:?}");
+    eprintln!("polymorphs run, with the bodies they are dressed with: {forms:?}");
     let own = lancer("madness_effect_polymorph");
     let rig = "lunar_lancer_transform.skeleton.gr2";
     assert_eq!(forms.get(own.as_str()), Some(&rig));
@@ -14187,7 +14652,8 @@ fn lunarform_starts_at_99_ends_by_its_drain_a_death_or_a_switch_and_comes_back_w
     told.see(&formed_at);
     assert_eq!(formed(&told), 2);
     let form = rig.registry.polymorph(SessionId(1)).expect("a form");
-    assert_eq!(form.skeleton, "lunar_lancer_transform.skeleton.gr2");
+    assert_eq!(form.skeleton, "lunar_lancer.skeleton.gr2");
+    assert_eq!(form.costume, "lunar_lancer_transform.skeleton.gr2");
     let resized = WorldEvent::PlayerResized {
         player: alice,
         factor: 1.5,
@@ -15171,6 +15637,7 @@ fn a_random_finder_of_a_negative_count_keeps_one_names_ignore_case_and_a_fire_dr
     rig.join(2);
     let weak = MobSeed {
         ai: standing_mob().ai,
+        search: 0.0,
         ..MobSeed::new("testmob", Data::builtin(), 30.0)
     };
     let (m1, m2) = (
@@ -15499,6 +15966,7 @@ fn a_doubloons_finder_fuels_its_takers_own_turrets_alone_and_a_kill_still_drops_
     rig.place(2, -40.5, 0.5);
     let weak = MobSeed {
         ai: standing_mob().ai,
+        search: 0.0,
         ..MobSeed::new("testmob", Data::builtin(), 30.0)
     };
     let a = rig.mob_at(standing_mob(), 4.5, 0.5);
@@ -15911,9 +16379,11 @@ fn the_man_o_war_turrets_throw_their_own_and_change_no_other_creatures_keys() {
         let length: f32 = times.clips.iter().map(|clip| clip.duration).sum();
         let posed = times.pose(THROW_BONE, throw.unwrap_or(0.0));
         let rest = real.keys.rest(turret, THROW_BONE);
+        // Glitches step GL9: where its shells leave, above its feet at its scale.
+        let height = posed.map(|pose| pose.position[1] * creature.scale.unwrap_or(1.0));
         eprintln!(
             "{turret} {}: throw {throw:?}, interruptible {end:?}, length {length}, bone posed {:?}, \
-             at rest {:?}, still {}",
+             at rest {:?}, still {}, shells leave {height:?} up",
             thrown.state,
             posed.map(|pose| pose.position),
             rest.map(|pose| pose.position),
@@ -15922,13 +16392,16 @@ fn the_man_o_war_turrets_throw_their_own_and_change_no_other_creatures_keys() {
         assert!(throw.is_some() && end.is_some() && posed.is_some());
         assert!(thrown.runs_on_turret());
     }
-    // The list before: the Titans and the mobs their chains bear.
+    // The list without them: the Titans, the mobs their chains bear and the roster's (the
+    // glitches step ML1).
     let install = trove_content::Install::open(std::env::var_os("TROVE_INSTALL").unwrap()).unwrap();
     let titans = crate::tower::TowerData::builtin().floors.iter();
     let titans: Vec<&str> = titans.map(|floor| floor.titan.as_str()).collect();
     let borne = prefabs.reach_mob(titans.iter().copied()).borne;
+    let roster = real.data.roster().map(|(_, mob)| mob.prefab.as_str());
     let before: Vec<&str> = (titans.iter().copied())
         .chain(borne.iter().map(|creature| creature.path.as_str()))
+        .chain(roster)
         .collect();
     let keys = CreatureKeys::load(&install, prefabs, &real.abilities, &before);
     let swings = CreatureSwings::load(&install, &real.abilities, prefabs, &before);
@@ -16133,6 +16606,172 @@ fn a_players_turret_throws_its_own_shell_as_a_mob_throws_on_its_action_time() {
     }
     assert!(at("down").len() >= 2 && at("hit").len() >= 2, "{did:?}");
     assert!(at("heard").first() >= at("hit").first(), "{did:?}");
+}
+
+/// Glitches step GL9 (the owner's item 7). Alice's turret R throws as the Man o' War does (speed
+/// 30, gravity −36, led ×1, the rule 0) and her turret G shoots bullets of radius 0.3 at 25
+/// blocks/s led ×1, each every 0.25 s, at mob A chasing across 10 off at 4 blocks/s. Each of R's
+/// first 8 shells passes within √2 of A's box centre carried on at its velocity, one above 45° and
+/// one below 20° (the rule's two arcs); G's first volley passes within its radius of it.
+#[test]
+fn a_turrets_shells_and_shots_meet_a_walking_mobs_box_centre_where_it_will_be() {
+    use trove_content::tables::{BRAIN_USE_COMPONENT, BrainThrow, THROW_BONE, THROW_EVENTS};
+    let path = |name: &str| prefab_key(&format!("abilities/test/gl9_{name}"));
+    let UseKind::Thrower(mut thrower) = thrower_of(30.0, -36.0).kind else {
+        unreachable!()
+    };
+    thrower.bullet = path("shell");
+    let throw = Prefab {
+        path: path("throw"),
+        components: vec![THROWER_USE, BRAIN_USE_COMPONENT],
+        brain_use: Some("Throw".into()),
+        throws: Some(String::new()),
+        thrower: Some(BrainThrow {
+            thrower,
+            state: "throw".into(),
+            plays: false,
+            unknown: false,
+            lead: 1.0,
+            arc: 0,
+        }),
+        ..Prefab::default()
+    };
+    let UseKind::Shooter(shooter) = shooter(25.0, 1.0).kind else {
+        unreachable!()
+    };
+    let shoot = Prefab {
+        path: path("shoot"),
+        components: vec![0xBA],
+        shooter: Some(Shooter {
+            lead: 1.0,
+            ..shooter
+        }),
+        ..Prefab::default()
+    };
+    let mut stats = vec![0.0; STAT_COUNT];
+    for stat in [2, 11, 12, 24, 27] {
+        stats[stat] = 1.0;
+    }
+    let turret = |name: &str, ability: &str| Prefab {
+        path: path(name),
+        components: vec![0x02, 0x0E, 0x16, 0x2E, 0x56, 0x142, 0xDE],
+        stats: Some(stats.clone()),
+        slots: Some(1),
+        behaviour: Some(Behaviour {
+            class: "turret".into(),
+            reach: 12.0,
+            give_up: 2.0,
+            ..Behaviour::DEFAULT
+        }),
+        action_time: Some(0.25),
+        sequences: vec![Sequence {
+            abilities: vec![path(ability)],
+            weight: 1,
+            condition: None,
+        }],
+        lifetime: Some(10.0),
+        at_spawn: None,
+        ..decoy()
+    };
+    let mut shell = icicle();
+    (shell.path, shell.spawner) = (path("shell"), None);
+    let (r, g) = (turret("r", "throw"), turret("g", "shoot"));
+    let prefabs = vec![throw, shoot, shell, bullet(0.3, ""), r, g];
+    let clip = Clip {
+        duration: 0.2,
+        keys: [(0.05, THROW_EVENTS[0]), (0.1, THROW_EVENTS[1])]
+            .map(|(at, key)| (at, key.to_owned()))
+            .into(),
+        ..Clip::default()
+    };
+    let bone = SwingSample {
+        time: 0.0,
+        position: [0.0, 1.5, 0.0],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let shots = ShotTimes {
+        duration: 0.2,
+        interruptible: None,
+        shots: vec![ShotEvent {
+            time: 0.05,
+            origin: [0.0, 1.0, 0.0],
+        }],
+        sides: false,
+    };
+    let mut rig = Rig::with_content(Vec::new(), prefabs, |mut content| {
+        let state = ((path("r"), "throw".into()), KeyTimes { clips: vec![clip] });
+        let keys: trove_content::tables::CreatureKeys = [state].into_iter().collect();
+        content.keys = keys.with_rest(&path("r"), THROW_BONE, bone);
+        content.shots = [((path("g"), path("shoot")), shots)].into_iter().collect();
+        content
+    });
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let mut walker = MobSeed::new("testmob", Data::builtin(), 1e9);
+    walker.ai = walker.ai.chasing_at(4.0);
+    let a = rig.mob_at(walker, 10.5, -5.5);
+    // A chases Bob across R's and G's line; Alice stands beyond its aggro.
+    rig.place(1, 0.5, -30.5);
+    rig.place(2, 10.5, 7.5);
+    let mut own = |name: &str, z: f32| {
+        let spawn = EntitySpawn::new(&path(name), [0.5, GROUND, z], alice);
+        sown(&rig.spawn(spawn, 0))[0].entity
+    };
+    let (r, g) = (own("r", 0.5), own("g", -1.5));
+    let (mut moves, mut fired) = (Vec::new(), Vec::new());
+    for ms in (20..=3_000).step_by(20) {
+        for event in to(&rig.tick(ms), 1) {
+            if let WorldEvent::MobMoved {
+                mob,
+                position,
+                velocity,
+                ..
+            } = *event
+                && mob == a
+            {
+                moves.push((ms, position, velocity));
+            }
+            if let WorldEvent::BulletFired {
+                owner,
+                origin,
+                velocity,
+                ..
+            } = *event
+            {
+                fired.push((ms, owner, origin, velocity));
+            }
+        }
+    }
+    // How near a flight from `o` at `v` under `fall` comes to A's box centre carried on from `ms`.
+    let nearest = |ms: u64, o: [f32; 3], v: [f32; 3], fall: f32| {
+        let last = moves.iter().rev().find(|(at, ..)| *at <= ms);
+        let (at, p, va) = *last.expect("A moves");
+        #[allow(clippy::cast_precision_loss)]
+        let since = (ms - at) as f32 / 1_000.0;
+        let rise = crate::mobs::MOB_BOUNDS[1] / 2.0;
+        let flight = (1..=360).map(|n| n as f32 / 120.0).map(|t| {
+            let shell = |k: usize| o[k] + v[k] * t + if k == 1 { fall * t * t / 2.0 } else { 0.0 };
+            let mob = |k: usize| p[k] + va[k] * (since + t) + if k == 1 { rise } else { 0.0 };
+            (shell(1) >= GROUND).then(|| (0..3).map(|k| (shell(k) - mob(k)).powi(2)).sum::<f32>())
+        });
+        let nearest = flight.map_while(|away| away).fold(f32::MAX, f32::min);
+        (nearest.sqrt(), va[0].hypot(va[2]))
+    };
+    // Those from once A sets off.
+    fired.retain(|shot| shot.0 > moves[0].0);
+    let shells: Vec<_> = fired.iter().filter(|shot| shot.1 == r).take(8).collect();
+    assert_eq!(shells.len(), 8, "{fired:?}");
+    let mut rises = Vec::new();
+    for &&(ms, _, origin, velocity) in &shells {
+        let (away, pace) = nearest(ms, origin, velocity, -36.0);
+        let rise = (velocity[1].atan2(velocity[0].hypot(velocity[2]))).to_degrees();
+        eprintln!("shell at {ms} ms, rising {rise:.1}°, {away:.2} from A walking {pace:.2}");
+        assert!(away < 2f32.sqrt() && (pace - 4.0).abs() < 0.1, "{moves:?}");
+        rises.push(rise);
+    }
+    assert!(rises.iter().any(|&rise| rise > 45.0) && rises.iter().any(|&rise| rise < 20.0));
+    let volley = fired.iter().find(|shot| shot.1 == g).expect("G shoots");
+    let (away, pace) = nearest(volley.0, volley.2, volley.3, 0.0);
+    assert!(away < 0.3 && pace > 3.9, "{away} {pace} {volley:?}");
 }
 
 /// Install-gated (`TROVE_INSTALL`), piratelord step PC4: the creatures that hold a 0x1B2, printed
@@ -16808,6 +17447,8 @@ fn seeking_walker(foe: bool, life: f64, gate: f32) -> (Rig, EntityId, Option<Ent
             ..Behaviour::DEFAULT
         }),
         search: Some(100.0),
+        // The seekers' 0x56 f22: it takes a foe it can walk to (the glitches step ML4).
+        walks_to: true,
         action_time: Some(1.0),
         sequences: vec![brain_sequence(&[&path("explode")], 1)],
         at_spawn: Some(AtSpawn {
@@ -16837,8 +17478,121 @@ fn seeking_walker(foe: bool, life: f64, gate: f32) -> (Rig, EntityId, Option<Ent
     (rig, sown(&told)[0].entity, mob)
 }
 
+/// The glitches step ML4: a seeker of 0x56 f22 with a mob boxed in (its roof too) 5 on and
+/// another in the open 9 on takes the one it can walk to, whom its blast hits, never the boxed
+/// one; today's took the nearer.
+#[test]
+fn a_seeker_takes_the_mob_it_can_walk_to_over_a_nearer_one_boxed_in() {
+    let (mut rig, _, _) = seeking_walker(false, 15.0, 3.0);
+    let boxed = rig.mob_at(standing_mob(), 5.5, 0.5);
+    let open = rig.mob_at(standing_mob(), 0.5, 9.5);
+    #[allow(clippy::cast_possible_truncation)]
+    let y = GROUND as i32;
+    let walls = [[4, 0], [6, 0], [5, -1], [5, 1]].into_iter();
+    let walls = walls.flat_map(|[x, z]| [[x, y, z], [x, y + 1, z]]);
+    rig.wall(&walls.chain([[5, y + 2, 0]]).collect::<Vec<_>>());
+    let hit: Vec<EntityId> = (1..150u64)
+        .flat_map(|tick| mobs_hit(&rig.tick(10 + tick * 40)))
+        .collect();
+    assert!(hit.contains(&open) && !hit.contains(&boxed), "{hit:?}");
+}
+
+/// The glitches step ML6: a seeker with its mob 8 on behind a wall 7 wide and 2 high walks its
+/// path round the wall's end (FACT `FUN_1406130a0`) until its gate's 3 finds the mob, whom its
+/// blast hits; today's pressed on the wall 4.5 short of it.
+#[test]
+fn a_seeker_walks_round_a_wall_to_the_mob_behind_it() {
+    let (mut rig, _, mob) = seeking_walker(true, 15.0, 3.0);
+    let mob = mob.expect("placed");
+    #[allow(clippy::cast_possible_truncation)]
+    let y = GROUND as i32;
+    let wall: Vec<[i32; 3]> = (-3..=3).flat_map(|z| [[5, y, z], [5, y + 1, z]]).collect();
+    rig.wall(&wall);
+    let hit: Vec<EntityId> = (1..150u64)
+        .flat_map(|tick| mobs_hit(&rig.tick(10 + tick * 40)))
+        .collect();
+    assert!(hit.contains(&mob), "{hit:?}");
+}
+
+/// The glitches step ML6, the bound of the glitches design 2.14 (no bench run): 64 players out of
+/// reach on pillars 6 high, each with 5 idle mobs of 0x56 f22 beside it, whose walks may not climb
+/// so high, and 4 that chase it, whose chase walks may not either. Over 10 s the walks never take
+/// more than the tick's pops, and each brain walks at least once.
+#[test]
+fn a_worlds_walks_keep_within_its_pops_a_tick_and_serve_every_brain() {
+    let walker = Prefab {
+        path: "npc/test/ml6_walker".into(),
+        walks_to: true,
+        ..Prefab::default()
+    };
+    let seed = MobSeed {
+        prefab: Some(Arc::new(walker.clone())),
+        search: 10.0,
+        crowds: false,
+        ..standing_mob()
+    };
+    // A world that keeps them all, past tuning's `max_mobs` of 64.
+    let mut tuning = Data::builtin().tuning().clone();
+    tuning.world.max_mobs = 600;
+    let data = Arc::new((**Data::builtin()).clone().with_tuning(tuning));
+    let mut rig = Rig::with_content(Vec::new(), vec![walker], |content| WorldContent {
+        data,
+        ..content
+    });
+    rig.join(1);
+    rig.join(2);
+    #[allow(clippy::cast_possible_truncation)]
+    let y = GROUND as i32;
+    let stand = |rig: &mut Rig, session, at: [f32; 3]| {
+        let at = Position::new(at[0], at[1], at[2]);
+        let moved =
+            (rig.registry).move_player(SessionId(session), at, Rotation::default(), [0.0; 3]);
+        moved.unwrap();
+    };
+    let (mut idle, mut chasers) = (Vec::new(), Vec::new());
+    for k in 0..64 {
+        let (x, z) = (30 * (k % 8) - 105, 30 * (k / 8) - 105);
+        rig.wall(&(0..6).map(|dy| [x, y + dy, z]).collect::<Vec<_>>());
+        let session = 10 + k as u64;
+        let player = rig.join(session);
+        let top = [x as f32 + 0.5, GROUND + 6.0, z as f32 + 0.5];
+        stand(&mut rig, session, top);
+        for n in 0..9 {
+            let mob = rig.mob_at(seed.clone(), x as f32 + 4.5, z as f32 - 3.5 + n as f32);
+            if n < 5 {
+                idle.push(mob);
+            } else {
+                chasers.push((mob, player));
+            }
+        }
+    }
+    for session in [1, 2] {
+        stand(&mut rig, session, [140.0, GROUND, -140.0]);
+    }
+    let start = rig.at(0);
+    for &(mob, player) in &chasers {
+        let brain = rig.instance().sim.ents.brain.get_mut(&mob).expect("a mob");
+        brain.ai.provoke(player, start);
+    }
+    let per_tick = rig.view().content().data.tuning().walks.pops_per_tick;
+    let mut served = BTreeSet::new();
+    for tick in 1..=250u64 {
+        rig.tick(tick * 40);
+        let sim = &rig.view().sim;
+        assert!(sim.walks.spent() <= per_tick, "{}", sim.walks.spent());
+        served.extend(sim.taken.keys().map(|&(mob, _)| mob));
+        let routed = |&&(mob, _): &&(EntityId, EntityId)| sim.ents.brain[&mob].ai.routed();
+        served.extend(chasers.iter().filter(routed).map(|&(mob, _)| mob));
+    }
+    let unserved = (idle.iter().chain(chasers.iter().map(|(mob, _)| mob)))
+        .filter(|mob| !served.contains(mob))
+        .count();
+    assert_eq!(unserved, 0);
+}
+
 /// The Shadow Hunter's step SH4. A walker whose use casts on itself behind a `finder` gate walks
-/// to a mob 7 on and uses it once, within its reach of 2 (the gate's 3 then holds); the 0x138 it
+/// to a mob 7 on and uses it once, as the gate's 3 first finds it, outside its reach of 2 and with
+/// no swing asked (the glitches step GL12); the 0x138 it
 /// puts on itself takes all its health at its first tick, 0.5 s on, a minion taking its own
 /// effect's hit; its death's blast is born where it fell and hits the mob once. With no foe it
 /// follows its owner, uses nothing and ends at its life with no blast; nor does it use anything
@@ -16849,10 +17603,18 @@ fn a_walkers_finder_gated_self_cast_kills_it_by_its_own_hit_and_its_death_blast_
     let mob = mob.expect("placed");
     let (mut used, mut died, mut hits, mut blasts) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let mut last = None;
+    // Within the gate's 3 plus one tick's step at its chase speed, the chicken's 10 blocks a second.
+    let step = 0.04 * 10.0;
+    let (mut last, mut within) = (None, None);
     for tick in 1..150u64 {
         let ms = 10 + tick * 40;
         let events = rig.tick(ms);
+        let gap = [id, mob].map(|at| rig.view().sim.at(at, rig.at(ms)));
+        if let [Some(here), Some(there)] = gap
+            && (here[0] - there[0]).hypot(here[2] - there[2]) <= 3.0 + step
+        {
+            within.get_or_insert(ms);
+        }
         for event in to(&events, 1) {
             match event {
                 WorldEvent::MinionUsed { minion, .. } if *minion == id => {
@@ -16872,7 +17634,13 @@ fn a_walkers_finder_gated_self_cast_kills_it_by_its_own_hit_and_its_death_blast_
     }
     assert_eq!(used.len(), 1, "{used:?}");
     let (at, gap) = used[0];
-    assert!(at > 500 && gap <= 2.0, "{at} {gap}");
+    assert!(
+        at > 500 && gap > 2.0 && gap <= 3.0 + step,
+        "{at} {gap} {step}"
+    );
+    // A refused try waits 0.25 s: the use comes by the try after the walker first stands there.
+    let first = within.expect("within");
+    assert!(at <= first + 250 + 40, "{at} {first}");
     assert_eq!(died.len(), 1, "{died:?}");
     assert!((at + 480..at + 560).contains(&died[0]), "{at} {died:?}");
     let [(born_at, place)] = blasts[..] else {
@@ -17457,8 +18225,21 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     if let Some(EffectDetail::Spawn(spawn)) = listed.effect.as_mut().map(|e| &mut e.detail) {
         spawn.prefabs = vec![spawn.prefabs[0].clone(); 2];
     }
+    // Its spit's gate's spawner, made up as 38 under −30.
+    let (_, seed) = (real.titan_seed(4, crate::tower::Difficulty::Normal)).unwrap();
+    let spit = seed.plan.as_ref().unwrap().sequences[8].first.as_deref();
+    let gated = real
+        .prefabs
+        .get(spit.unwrap())
+        .and_then(|spit| spit.throws.clone());
+    let mut gate = real.prefabs.get(&gated.unwrap()).unwrap().clone();
+    if let Some(EffectDetail::Spawn(spawn)) = gate.effect.as_mut().map(|e| &mut e.detail) {
+        let throw = spawn.throw.as_mut().unwrap();
+        (throw.speed, throw.gravity) = (38.0, -30.0);
+    }
     let mut rig = Rig::with_content(Vec::new(), Vec::new(), |_| {
-        let prefabs = Prefabs::from_prefabs(real.prefabs.iter().cloned().chain([listed]));
+        let all = std::iter::once(gate).chain(real.prefabs.iter().cloned());
+        let prefabs = Prefabs::from_prefabs(all.chain([listed]));
         real.with_prefabs(prefabs)
     });
     rig.join(1);
@@ -17471,8 +18252,6 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     for (index, sequence) in plan.sequences.iter_mut().enumerate() {
         sequence.weight *= u32::from(index == 8);
     }
-    let gate = plan.sequences[8].throw.as_mut().unwrap();
-    (gate.speed, gate.gravity) = (38.0, -30.0);
     seed.plan = Some(Arc::new(plan));
     let spawned = rig.registry.spawn_mobs(SessionId(1), seed, 1, rig.t0);
     let hydra = spawned.unwrap().mobs[0].clone();
@@ -20163,7 +20942,8 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
         let at = views(&told, &meteor).first().map(|(_, v)| v.position);
         if let (None, Some([x, _, z])) = (first, at) {
             first = at;
-            rig.place(2, x + 1.0, z);
+            // Clear of the fourth geyser (r 1.5) by his capsule (r 0.6): 2.06 from it.
+            rig.place(2, x + 1.0, z - 0.5);
         } else if let (None, Some(_), true) = (killed, at, ms > 32_000) {
             let [x, z] = spot([0.0, 1.0]);
             rig.place(3, x, z);
@@ -20585,7 +21365,7 @@ fn pull_rig() -> (Rig, EntityId, [EntityId; 4]) {
     let alice = rig.join(1);
     rig.join(2);
     let mut still = testmob();
-    (still.ai.aggro_radius, still.ai.p_start) = (0.0, 0.0);
+    (still.search, still.ai.p_start) = (0.0, 0.0);
     let tagged = Prefab {
         tags: vec![Pull::IMMUNE.into()],
         ..Prefab::default()
@@ -21056,7 +21836,13 @@ fn a_ride_trigger_holds_its_effect_while_its_player_glides_from_foot_and_its_end
         (added, removed)
     };
     let (none, t, s2) = ((vec![], 0), vec![path("t")], vec![path("s2")]);
-    let ride = |slot, kind| AbilityInput::Rode(Ride { slot, kind });
+    let ride = |slot, kind| {
+        AbilityInput::Rode(Ride {
+            slot,
+            kind,
+            ..Ride::FOOT
+        })
+    };
     let (glide, foot) = (ride(Some(13), Some(2)), AbilityInput::Rode(Ride::FOOT));
     let worn = vec![(1, path("charm"))];
     let worn = rig.registry.wear(SessionId(1), worn, Vec::new(), rig.at(0));
@@ -21128,6 +21914,95 @@ fn the_ride_triggers_are_printed() {
     assert!(turned.brain.is_empty() && turned.own.is_empty());
 }
 
+// ----- a polymorph past its end (glitches step GL4) -----
+
+/// Glitches step GL4, the Dracolyte's form while mounted. Alice takes F, a polymorph, and N, a bare
+/// effect, both 15 s, and mounts at 1 s: at 16 s Bob is told N's end alone, and F holds until the
+/// tick after her dismount at 20 s. Again, a live use of slot type 0 from 14 s to 18 s holds F to
+/// the tick after its end; a use of slot type 18 does not, nor a glide from foot not mounted.
+#[test]
+fn a_polymorph_past_its_end_holds_while_its_player_is_mounted_or_runs_another_items_use() {
+    use crate::abilities::Ride;
+    use trove_content::tables::{POLYMORPH_COMPONENT, Polymorph};
+    let path = |name: &str| prefab_key(&format!("abilities/test/gl4_{name}"));
+    let form = Polymorph {
+        animations: "zq_form.gsf".to_owned(),
+        skeleton: "zq_form.skeleton.gr2".to_owned(),
+        costume: "zq_form.skeleton.gr2".to_owned(),
+        ..Polymorph::default()
+    };
+    let form = EffectDetail::Polymorph(form);
+    let prefabs = vec![
+        effect(&path("f"), POLYMORPH_COMPONENT, 15.0, &[], form),
+        bare(&path("n"), 15.0),
+        bullet(0.1, ""),
+    ];
+    let uses = [(0, "item"), (18, "flame")].map(|(slot, name)| AbilityUse {
+        path: path(name),
+        slot_type: Some(slot),
+        ..shooter(30.0, 1.0)
+    });
+    let mut rig = Rig::new(uses.to_vec(), prefabs);
+    let alice = rig.join(1);
+    rig.join(2);
+    let put = |rig: &mut Rig, ms| {
+        for name in ["f", "n"] {
+            rig.outside(ms, |instance, now| {
+                instance.apply_effect((alice, alice, None), &path(name), Via::Hit, now)
+            });
+        }
+    };
+    // How many ends Bob is told on Alice, and whether she wears F.
+    let ended = |events: &[Outgoing]| {
+        let ends = to(events, 2).into_iter();
+        ends.filter(|e| matches!(e, WorldEvent::EffectRemoved { holder, .. } if *holder == alice))
+            .count()
+    };
+    let formed = |rig: &Rig| rig.registry.polymorph(SessionId(1)).is_some();
+    let rode = |slot, kind, mounted| {
+        let (slot, kind) = (Some(slot), Some(kind));
+        AbilityInput::Rode(Ride {
+            slot,
+            kind,
+            mounted,
+        })
+    };
+    put(&mut rig, 0);
+    rig.input(1, 1_000, rode(12, 0, true));
+    assert_eq!(ended(&ticks(&mut rig, 40, 16_000)), 1);
+    assert!(formed(&rig));
+    assert_eq!(ended(&ticks(&mut rig, 16_040, 20_000)), 0);
+    rig.input(1, 20_000, AbilityInput::Rode(Ride::FOOT));
+    assert_eq!((ended(&rig.tick(20_040)), formed(&rig)), (1, false));
+    // A use: of slot type 0 it holds F, of 18 not; nor does a glide from foot not mounted.
+    let begin = |name: &str, counter| AbilityInput::Begin {
+        item: 7,
+        counter,
+        path: path(name),
+        hit: ShotHit::Full,
+    };
+    let end = |name: &str, counter| AbilityInput::End {
+        counter,
+        path: path(name),
+        until: None,
+    };
+    put(&mut rig, 30_000);
+    rig.input(1, 44_000, begin("item", 1));
+    assert_eq!(ended(&ticks(&mut rig, 30_040, 48_000)), 1);
+    rig.input(1, 48_000, end("item", 1));
+    assert_eq!((ended(&rig.tick(48_040)), formed(&rig)), (1, false));
+    put(&mut rig, 60_000);
+    rig.input(1, 74_000, begin("flame", 2));
+    assert_eq!(ended(&ticks(&mut rig, 60_040, 76_000)), 2);
+    rig.input(1, 76_000, end("flame", 2));
+    put(&mut rig, 90_000);
+    rig.input(1, 104_000, rode(13, 2, false));
+    assert_eq!(
+        (ended(&ticks(&mut rig, 90_040, 106_000)), formed(&rig)),
+        (2, false)
+    );
+}
+
 // ----- a block trigger (the Vanguardian's step CF4) -----
 
 /// The Vanguardian's step CF4, synthetic. Alice in the air takes B, a 0x310 whose feet run E1 on
@@ -21136,7 +22011,8 @@ fn the_ride_triggers_are_printed() {
 /// E1 ends and E2 goes on, E3 kept; down again E2 ends, E1 is back and E3 is not put on twice.
 /// Bob, standing, takes B: it fires at its add. Then, install-gated, the real Touchdown: a glide
 /// from foot past 2 s lays its 0x310, the landing explodes ahead of Alice along her yaw and takes
-/// the 0x310, and a second landing does nothing; a glide cut by a jump at 1.5 s lays none.
+/// the 0x310, and a second landing does nothing; a glide cut by a jump at 1.5 s lays none; a glide
+/// folded just over the ground, as the client does, explodes at the move onto it.
 #[test]
 fn a_block_trigger_runs_its_lists_as_feet_land_and_touchdown_explodes() {
     use crate::abilities::Ride;
@@ -21244,6 +22120,7 @@ fn a_block_trigger_runs_its_lists_as_feet_land_and_touchdown_explodes() {
     let glide = AbilityInput::Rode(Ride {
         slot: Some(13),
         kind: Some(2),
+        ..Ride::FOOT
     });
     let foot = AbilityInput::Rode(Ride::FOOT);
     step(&mut rig, 1, 100, GROUND + 5.0);
@@ -21261,13 +22138,29 @@ fn a_block_trigger_runs_its_lists_as_feet_land_and_touchdown_explodes() {
     events.extend(ticks(&mut rig, 2_820, 3_200));
     rig.input(1, 3_300, foot.clone());
     events.extend(step(&mut rig, 1, 3_400, GROUND + 5.0));
-    rig.input(1, 3_500, glide);
-    rig.input(1, 5_000, foot);
+    rig.input(1, 3_500, glide.clone());
+    rig.input(1, 5_000, foot.clone());
     events.extend(ticks(&mut rig, 3_520, 6_000));
     events.extend(step(&mut rig, 1, 6_000, GROUND));
     events.extend(ticks(&mut rig, 6_040, 6_400));
     let (laid, _, hit) = seen(&events);
     assert!(laid.is_empty() && hit.is_empty());
+    // The client's own order (glitches step GL4): the fold 0.15 over the ground, then the move
+    // onto it, which explodes.
+    step(&mut rig, 1, 6_500, GROUND + 5.0);
+    rig.input(1, 6_600, glide);
+    let (laid, ..) = seen(&ticks(&mut rig, 6_620, 8_700));
+    assert_eq!(laid.len(), 1);
+    let mut events = step(&mut rig, 1, 8_750, GROUND + 0.15);
+    rig.input(1, 8_760, foot);
+    events.extend(ticks(&mut rig, 8_780, 8_900));
+    let (_, ended, hit) = seen(&events);
+    assert!(!ended.contains(&laid[0]) && hit.is_empty());
+    let mut events = step(&mut rig, 1, 8_950, GROUND);
+    events.extend(ticks(&mut rig, 8_960, 9_300));
+    let (_, ended, hit) = seen(&events);
+    assert!(ended.contains(&laid[0]));
+    assert_eq!(hit, [ahead]);
 }
 
 /// Install-gated (`TROVE_INSTALL`), the Vanguardian's step CF4: every 0x310 and whether its chain
@@ -23770,6 +24663,11 @@ fn a_held_grapple_pulls_its_player_and_lands_with_its_blast_and_a_jump_cuts_it_s
     let [(held, ref attach)] = born(&ticks, ATTACH)[..] else {
         panic!("not one attach");
     };
+    // Held where the hook rests, 0.001 short of the wall's face (FACT `FUN_140784670`).
+    assert!(
+        (attach.position[0] - (20.0 - REST_OFFSET)).abs() < 1e-5,
+        "{attach:?}"
+    );
     let [(landed, ref landing)] = born(&ticks, LANDING)[..] else {
         panic!("not one landing");
     };
@@ -24113,6 +25011,7 @@ fn a_death_tag_gate_hears_a_netted_mobs_death_alone_and_its_meat_drops_while_the
     let (alice, bob) = (rig.join(1), rig.join(2));
     let weak = || MobSeed {
         ai: standing_mob().ai,
+        search: 0.0,
         ..MobSeed::new("testmob", Data::builtin(), 30.0)
     };
     let [m1, m2, m3] =

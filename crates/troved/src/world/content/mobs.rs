@@ -738,6 +738,8 @@ pub struct MinionBirth<'a> {
     /// The parts its owner's skin hangs on its skeleton, 0x50 f1 and 0x178 f1
     /// (`super::PlayerBuilder::creature_parts`).
     pub parts: &'a [Part],
+    /// An armed one's part after them, 0x50 f1 alone (`super::PlayerBuilder::summoned_weapon`).
+    pub weapon: Option<&'a Part>,
     /// Its prefab: a rig (0x50) it holds gets its scale, and a lure ([`Prefab::lures`]) takes a
     /// player's body group and mask (0x0A f12, f11).
     pub prefab: Option<&'a Prefab>,
@@ -827,7 +829,7 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
             .set(12, Val::Int(player.group))?;
         run.push(&body);
     }
-    dressed(&mut run, birth.parts, rigged)?;
+    dressed(&mut run, birth.parts, birth.weapon, rigged)?;
     let (wire, named) = minion_states(birth.brain).unwrap_or((wires::BEHAVIOUR, &[]));
     let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
     host.set(1, Val::Int((wire / 2) as i64))?;
@@ -844,16 +846,23 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
 }
 
 /// The parts its owner's skin hangs on a creature, as a birth carries them: the rig 0x50 with
-/// `parts` inserted from key 0 and its scale, for one `rigged`, then 0x178 f1 for one dressed
-/// ([`MinionBirth::parts`]).
-fn dressed(run: &mut UpdateBuilder, parts: &[Part], rigged: bool) -> Result<(), BuildError> {
+/// `parts` inserted from key 0, then `weapon`, and its scale, for one `rigged`, then 0x178 f1 for
+/// one dressed, without the weapon (FACT `FUN_14079f270` writes only the rig;
+/// [`MinionBirth::parts`]).
+fn dressed(
+    run: &mut UpdateBuilder,
+    parts: &[Part],
+    weapon: Option<&Part>,
+    rigged: bool,
+) -> Result<(), BuildError> {
     if rigged {
         let mut rig = Delta::new(super::look::RIG)?;
-        for (key, part) in (0..).zip(parts) {
+        let carried: Vec<&Part> = parts.iter().chain(weapon).collect();
+        for (key, part) in (0..).zip(&carried) {
             rig.insert_entry(1, key, part.inserted())?;
         }
-        if !parts.is_empty() {
-            rig.map_count(1, parts.len() as u64)?;
+        if !carried.is_empty() {
+            rig.map_count(1, carried.len() as u64)?;
         }
         rig.set(3, Val::F32(RIG_SCALE))?;
         run.push_delta(&rig);
@@ -867,7 +876,8 @@ fn dressed(run: &mut UpdateBuilder, parts: &[Part], rigged: bool) -> Result<(), 
 }
 
 /// The parts `lost` of a minion its owner's skin dresses with `parts`, each one's piece the skin's
-/// part at its attach point, keyed from 0 as at its birth ([`MinionBirth::parts`]), and the pieces
+/// part at its attach point, keyed from 0 as at its birth ([`MinionBirth::parts`]; an armed one's
+/// weapon is not counted, no armed prefab having breakable parts), and the pieces
 /// left once every part at the attach points `off` is off: the exe drops the piece at each lost
 /// part's point from the holder's own rig (FACT `FUN_1407043a0`), which the skin filled. `None`
 /// where the skin dresses nothing.
@@ -917,7 +927,7 @@ fn build_familiar_birth(
     let mut transform = Delta::new(wires::TRANSFORM)?;
     transform.set(0, Val::Floats(position.to_vec()))?;
     run.push_delta(&transform);
-    dressed(&mut run, parts, true)?;
+    dressed(&mut run, parts, None, true)?;
     let mut team = Delta::new(wires::TEAM)?;
     team.set(0, Val::I64(i64::try_from(owner).unwrap_or(i64::MAX)))?
         .set(1, Val::I64(trove_world::PLAYER_TEAM))?;
@@ -1566,7 +1576,8 @@ mod tests {
             // own (meleeBoss, a box of its own) and its minions' aside.
             let kind = &content.mob_kinds[&id];
             let attack = mob.shot.as_ref().map_or(MobAttack::Melee, |shot| {
-                let ranged = Ranged::of(shot, &ShooterBasic::FIREFLY, &firefly_shooter());
+                let basic = ShooterBasic::FIREFLY;
+                let ranged = Ranged::of(&mob.ability, shot, &basic, &firefly_shooter());
                 MobAttack::Ranged(ranged.unwrap())
             });
             let body = (MOB_BOUNDS, MOB_GRAVITY, Behaviour::DEFAULT.reach, attack);

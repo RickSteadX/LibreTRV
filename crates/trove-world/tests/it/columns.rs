@@ -440,3 +440,86 @@ fn a_protection_switch_names_the_players_whose_columns_go_again() {
         .unwrap();
     assert_eq!((flat.changed, flat.resend), (true, Vec::new()));
 }
+
+#[test]
+fn the_terrain_keeps_each_cells_class_as_the_cell_shown_has_it() {
+    use trove_world::block_kinds::CellClass::{self, BulletsOnly, Free, PlayersOnly, WalkSolid};
+    use trove_world::worlds::{TierWorld, ZoneLevel};
+    // The four kinds a player stands on and a walk does not, and a plant only a bullet meets.
+    let cell = |kind| Cell {
+        kind,
+        data: 0,
+        light: 0,
+    };
+    let kinds = [(2, 109), (3, 120), (4, 121), (5, 122), (6, 8)];
+    let extra = kinds.map(|(x, kind)| ([x, GROUND + 1, 3], cell(kind)));
+    let terrain = terrain_with(&extra);
+    assert!(ENTRY.iter().all(|&origin| terrain.has_classes(origin)));
+    let mut t = harness(terrain);
+    let alice = t.account("Alice");
+    t.join(1, alice);
+    let at = |x, y, z| BlockPos::new(x, y, z);
+    let (placed, dug, kept) = (at(40, 21, 40), at(41, 20, 40), at(105, 21, 105));
+    assert_eq!(t.hub().blocks().class_at(placed), Free);
+    t.edit(1, placed, RED).unwrap();
+    t.edit(1, dug, Block::Air).unwrap();
+    t.place(1, LOT).unwrap();
+    t.edit(1, kept, RED).unwrap();
+
+    let class_of = |cell: Option<Cell>| cell.map_or(Free, |c| CellClass::of(c.kind));
+    for open in [false, true] {
+        if open {
+            let hub = t.hub;
+            let switch = t
+                .registry
+                .set_protection(&mut t.store, server(), hub, false, None);
+            switch.unwrap();
+        }
+        let (hub, blocks) = (t.hub(), t.hub().blocks());
+        // An entry column and the cornerstone's on the flat column, every cell, read alone and by
+        // one reader across both columns.
+        let mut reader = blocks.class_reader();
+        for [ox, oz] in [ENTRY[0], LOT] {
+            for (x, y, z) in (0..16 * 256 * 16).map(|i| (ox + i % 16, i / 256, oz + i / 16 % 16)) {
+                let shown = class_of(hub.cell_at(at(x, y, z), open));
+                let read = [blocks.class_at(at(x, y, z)), reader.class_at(at(x, y, z))];
+                assert_eq!(read, [shown; 2], "{x} {y} {z} open {open}");
+            }
+        }
+        let row: Vec<CellClass> = (32..40).map(|x| blocks.class_at(at(x, 21, 35))).collect();
+        assert_eq!(
+            row,
+            [
+                Free,
+                Free,
+                PlayersOnly,
+                PlayersOnly,
+                PlayersOnly,
+                PlayersOnly,
+                BulletsOnly,
+                Free
+            ]
+        );
+        assert_eq!(blocks.class_at(at(33, 20, 33)), WalkSolid, "the plaza cell");
+        assert_eq!(
+            [placed, kept, dug].map(|pos| blocks.class_at(pos).collides()),
+            [true, true, false]
+        );
+    }
+
+    // Generated ground made at send with no pool, and at a first read.
+    let world = TierWorld::new(ZoneLevel::NOVICE, 3);
+    let ground = trove_world::AdventureGround::new(world, crate::worlds::template()).unwrap();
+    let set = ColumnSet::adventure(ground, [[0, 0]]).unwrap();
+    let terrain = ColumnTerrain::from_set(set, &content().blocks, [0, 0]).unwrap();
+    assert!(!terrain.has_classes([0, 0]));
+    terrain.encode_column([0, 0], false, &[]).unwrap();
+    assert!(terrain.has_classes([0, 0]) && !terrain.has_classes([16, 0]));
+    for y in 0..256 {
+        for pos in [at(y % 16, y, 15 - y / 16), at(16 + y % 16, y, y / 16)] {
+            let shown = class_of(terrain.shown_cell(pos, false));
+            assert_eq!(terrain.class_at(pos), Some(shown), "{pos:?}");
+        }
+    }
+    assert!(terrain.has_classes([16, 0]));
+}
