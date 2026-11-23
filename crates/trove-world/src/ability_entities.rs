@@ -2129,8 +2129,13 @@ impl Sim {
         let own = self.content.prefabs.get(prefab);
         let own = own.filter(|own| own.kind == CREATURE_KIND)?;
         let tag = self.content.lootboxes.pinata_tag(&own.tags)?.to_owned();
+        let hatted = own.tags.contains(&format!("{tag}_hat"));
         let thrower = *self.ents.session.get(&root_of(&self.ents, caster))?;
-        Some(Pinata { thrower, tag })
+        Some(Pinata {
+            thrower,
+            tag,
+            hatted,
+        })
     }
 
     /// `seed` of a creature a mob's ranked impact bears (Shadow Titans step LU1,

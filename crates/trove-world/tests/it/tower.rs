@@ -452,6 +452,7 @@ fn pads_with(
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     });
     let layouts = (0..).filter_map(|seed| trove_world::dungeons::assemble(&kit, seed));
     let layout = layouts

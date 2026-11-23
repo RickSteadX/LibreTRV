@@ -610,11 +610,17 @@ pub enum CollectionKindName {
     Badge,
     /// Auras (15).
     Aura,
+    /// Styles over gear (0), by the blueprint name the loot pools give them.
+    Style,
+    /// Costumes (4), by the skin's file stem.
+    Costume,
+    /// Secondary skins (17), by the skin's file stem.
+    SecondarySkin,
 }
 
 impl CollectionKindName {
     /// Every kind, in this order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Recipe,
         Self::Mount,
         Self::Ally,
@@ -628,6 +634,9 @@ impl CollectionKindName {
         Self::Emblem,
         Self::Badge,
         Self::Aura,
+        Self::Style,
+        Self::Costume,
+        Self::SecondarySkin,
     ];
 
     /// The game's `KCollectionType`.
@@ -647,6 +656,9 @@ impl CollectionKindName {
             Self::Emblem => 13,
             Self::Badge => 14,
             Self::Aura => 15,
+            Self::Style => 0,
+            Self::Costume => 4,
+            Self::SecondarySkin => 17,
         }
     }
 
@@ -673,6 +685,9 @@ impl CollectionKindName {
             Self::Emblem => "emblem",
             Self::Badge => "badge",
             Self::Aura => "aura",
+            Self::Style => "style",
+            Self::Costume => "costume",
+            Self::SecondarySkin => "secondary_skin",
         }
     }
 }
@@ -691,6 +706,47 @@ impl std::str::FromStr for CollectionKindName {
 impl std::fmt::Display for CollectionKindName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// Longest collectable key [`CollectableKey`] takes, in characters; ours.
+pub const MAX_COLLECTABLE_KEY_CHARS: usize = 200;
+
+/// A collectable as the collection methods name it: a prefab path below `prefabs/`
+/// (`collections/mount/...`, `recipes/<id>`), a style's blueprint name
+/// (`equipment_weapon_bow_001[Destral].blueprint`) or a skin's stem; 1 to
+/// [`MAX_COLLECTABLE_KEY_CHARS`] printable ASCII characters other than a space. troved knows
+/// which collectables exist.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CollectableKey(String);
+
+impl CollectableKey {
+    /// Validates a collectable key.
+    pub fn new(key: impl Into<String>) -> Result<Self, InvalidValue> {
+        let key = key.into();
+        if key.is_empty()
+            || key.len() > MAX_COLLECTABLE_KEY_CHARS
+            || !key.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(InvalidValue::new(format!(
+                "a collectable has 1 to {MAX_COLLECTABLE_KEY_CHARS} printable ASCII characters and no space"
+            )));
+        }
+        Ok(Self(key))
+    }
+
+    /// The key as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+string_conversions!(CollectableKey);
+
+impl fmt::Display for CollectableKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

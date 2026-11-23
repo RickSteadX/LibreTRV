@@ -294,16 +294,38 @@ impl AdminBackend for Fake {
                     id: AccountId(3),
                     label: Some("Rick".to_owned()),
                 },
+                mode: trove_admin::CollectionsMode::Earned,
                 online: false,
                 power_rank: None,
                 kinds: vec![trove_admin::results::CollectionKindHeld {
                     kind: trove_admin::CollectionKindName::Mount,
-                    owned: 1_199,
+                    owned: 2,
                     total: 1_200,
-                    missing: vec!["collections/mount/dragon_zq".to_owned()],
+                    earned: [
+                        "collections/mount/horse_starter",
+                        "collections/mount/dragon_zq",
+                    ]
+                    .into_iter()
+                    .zip([true, false])
+                    .map(|(key, default)| trove_admin::results::HeldCollectable {
+                        key: key.to_owned(),
+                        default,
+                    })
+                    .collect(),
                     unlocked: Vec::new(),
                 }],
             }),
+            Request::AccountCollections(params) => {
+                to_result(&trove_admin::results::CollectionsModeReport {
+                    account: AccountLabel {
+                        id: AccountId(3),
+                        label: Some("Rick".to_owned()),
+                    },
+                    mode: params.mode,
+                    online: true,
+                    power_rank: Some(2_096),
+                })
+            }
             Request::MasteryGrant(_) | Request::MasterySet(_) => to_result(&MasteryReport {
                 account: AccountLabel {
                     id: AccountId(3),
@@ -1381,7 +1403,8 @@ async fn collection_grant_remove_and_list_name_a_prefab_or_a_kind() {
     let listed = h.run(&["collection", "list", "3", "--kind", "mount"]).await;
     assert_eq!(
         listed.out,
-        "account #3 (Rick)\n  mount         1199 of 1200\n    missing collections/mount/dragon_zq\n"
+        "account #3 (Rick): collections earned\n  mount          2 owned of 1200\n    default \
+         collections/mount/horse_starter\n    earned collections/mount/dragon_zq\n"
     );
     for refused in [
         &["collection", "grant", "3", "--kind", "pets"][..],
@@ -1407,5 +1430,35 @@ async fn collection_grant_remove_and_list_name_a_prefab_or_a_kind() {
         Some(trove_admin::CollectionKindName::FishingPole)
     );
     assert_eq!(listed.kind, Some(trove_admin::CollectionKindName::Mount));
+    h.stop().await;
+}
+
+#[tokio::test]
+async fn account_collections_turns_the_test_switch_all_or_earned() {
+    let h = Harness::start().await;
+    let all = h.run(&["account", "collections", "3", "all"]).await;
+    assert_eq!(all.code, EXIT_OK, "{}", all.err);
+    assert_eq!(
+        all.out,
+        "account #3 (Rick): collections all, power rank 2096; its player sees it now\n"
+    );
+    let earned = h.run(&["account", "collections", "Rick", "earned"]).await;
+    assert_eq!(earned.code, EXIT_OK, "{}", earned.err);
+    for refused in [
+        &["account", "collections", "3", "some"][..],
+        &["account", "collections", "3"],
+    ] {
+        assert_eq!(h.run(refused).await.code, EXIT_USAGE, "{refused:?}");
+    }
+    let seen = h.seen();
+    let [
+        Request::AccountCollections(all),
+        Request::AccountCollections(earned),
+    ] = seen.as_slice()
+    else {
+        panic!("unexpected requests {seen:?}");
+    };
+    assert_eq!(all.mode, trove_admin::CollectionsMode::All);
+    assert_eq!(earned.mode, trove_admin::CollectionsMode::Earned);
     h.stop().await;
 }

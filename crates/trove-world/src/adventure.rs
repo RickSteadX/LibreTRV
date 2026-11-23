@@ -27,7 +27,7 @@
 //! (splitmix64) and `f64` operations each exact under IEEE 754; a change bumps
 //! [`ADVENTURE_VERSION`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -324,6 +324,9 @@ struct Profile {
     /// The lowest `y` of the opening a cave makes down from the surface, `height + 1` where none
     /// does: the cells from it up to the surface are carved and open to the sky.
     shaft: i32,
+    /// Whether it lies within [`CLEAR_MARGIN`](dungeons::CLEAR_MARGIN) of a dungeon's pieces: its
+    /// ground then holds its own cells only, no cave or ore at any depth.
+    bare: bool,
 }
 
 impl Profile {
@@ -1033,16 +1036,7 @@ impl AdventureGround {
             return None;
         }
         let reach = chosen.reach();
-        if [
-            (-reach, -reach),
-            (-reach, reach),
-            (reach, -reach),
-            (reach, reach),
-            (0, 0),
-        ]
-        .into_iter()
-        .any(|(dx, dz)| self.near_dungeon(x + dx, z + dz))
-        {
+        if self.meets_dungeon([x - reach, z - reach], [x + reach, z + reach]) {
             return None;
         }
         let (dx, dz) = (
@@ -1289,7 +1283,8 @@ impl AdventureGround {
         }
         let floor = mix(self.seed ^ mix((x as u64) ^ mix(z as u64)));
         let (caves, mut shaft) = self.caves_of(heights, samples, x, z);
-        let cleared = self.cleared(x, z);
+        let bare = self.near_dungeon(x, z);
+        let cleared = bare || self.lot_of(x, z).is_some();
         if cleared {
             // No cave opens a dungeon's ground.
             shaft = height + 1;
@@ -1309,6 +1304,7 @@ impl AdventureGround {
             plant,
             caves,
             shaft,
+            bare,
         }
     }
 
@@ -1376,7 +1372,9 @@ impl AdventureGround {
     }
 
     /// The caves of the block column `(x, z)` under the roof its slope leaves, before its opening
-    /// is judged, and how deep they open its surface, 0 where they do not.
+    /// is judged, and how deep they open its surface, 0 where they do not. None runs within
+    /// [`CLEAR_MARGIN`](dungeons::CLEAR_MARGIN) of a dungeon's pieces, so the columns beside see
+    /// none there either.
     fn raw_caves(
         &self,
         heights: &mut Heights<'_>,
@@ -1397,6 +1395,7 @@ impl AdventureGround {
         if let Some(biome) = self.zone_at(x, z).map(|zone| self.recipe.zones[zone].biome)
             && biome.row().caves > 0.0
             && self.caves_allowed(x, z, height)
+            && !self.near_dungeon(x, z)
         {
             caves.allowed = true;
             caves.radius = self.cave_radius(biome, x, z, height);
@@ -1853,6 +1852,9 @@ impl AdventureGround {
         if y >= profile.shaft {
             return AIR_CELL;
         }
+        if profile.bare {
+            return cell;
+        }
         if Self::carved(samples, &profile.caves, x, y, z) {
             return CAVE_AIR;
         }
@@ -2002,18 +2004,22 @@ impl AdventureGround {
         {
             height = height.max(y);
         }
-        let height = self
-            .dungeons_covering(x, z, 0)
-            .iter()
-            .flat_map(|dungeon| {
-                self.dungeon_cells(dungeon)
-                    .column(x, z)
-                    .iter()
-                    .filter(|(_, cell)| cell.is_some_and(|cell| cell.kind != 0))
-                    .map(|&(y, _)| y)
-                    .collect::<Vec<_>>()
-            })
-            .fold(height, i32::max);
+        // A dungeon's cells over the ground: where it holds the ground's top as air (a room
+        // under its floor), the top lies under that air.
+        let (mut solid, mut air) = (Vec::new(), BTreeSet::new());
+        for dungeon in self.dungeons_covering(x, z, 0) {
+            for &(y, cell) in self.dungeon_cells(&dungeon).column(x, z) {
+                if cell.is_some_and(|cell| cell.kind != 0) {
+                    solid.push(y);
+                } else {
+                    air.insert(y);
+                }
+            }
+        }
+        while air.contains(&height) {
+            height -= 1;
+        }
+        let height = solid.into_iter().fold(height, i32::max);
         self.placed_near([x, z], [x, z])
             .iter()
             .flat_map(|placed| placed.column(x, z).map(|(y, _)| y).collect::<Vec<_>>())

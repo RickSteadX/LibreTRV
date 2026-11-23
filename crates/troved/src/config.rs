@@ -208,22 +208,10 @@ pub struct WorldConfig {
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]
     pub player_death: PlayerDeath,
-    /// How players get badges: `earned`, the default (the owner, 2026-11-21), by play, each tier
-    /// paying its rewards through the Claims window, the tips owned by all; `owned`, every badge
-    /// owned from the start and none paying (badges and leaderboards design section 3.2).
+    /// Read but no longer used: it chose whether badges were earned or owned by all, and each
+    /// account's own ownership decides that now. The key can go ([`Config::warnings`]).
     #[serde(default)]
-    pub badges: Badges,
-}
-
-/// `world.badges`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Badges {
-    /// Earned by play.
-    #[default]
-    Earned,
-    /// Owned by every account.
-    Owned,
+    pub badges: Option<String>,
 }
 
 /// `world.player_death`.
@@ -728,6 +716,12 @@ impl Config {
                 "world.port_count",
                 "no longer used: a world takes the lowest free port from world.port_base up, \
                  with no limit; the key can go",
+            );
+        }
+        if self.world.badges.is_some() {
+            warnings.push(
+                "world.badges",
+                "no longer used: each account's own ownership decides its badges; the key can go",
             );
         }
         if !self.relay.upstream_as.is_empty() {
@@ -1451,7 +1445,7 @@ admin:
     fn warnings_cover_the_relay_the_port_count_and_the_public_address() {
         let text = format!("{MINIMAL}relay:\n  upstream_as: [192.0.2.1:6560]\n").replace(
             "public_world_address: 127.0.0.1",
-            "port_count: 4\n  public_world_address: 10.9.9.9",
+            "port_count: 4\n  badges: owned\n  public_world_address: 10.9.9.9",
         );
         let config = parse(&text).unwrap();
         let keys: Vec<String> = config.warnings().into_iter().map(|w| w.key).collect();
@@ -1459,6 +1453,7 @@ admin:
             keys,
             [
                 "world.port_count",
+                "world.badges",
                 "relay.upstream_as",
                 "world.public_world_address"
             ]

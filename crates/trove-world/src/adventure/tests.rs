@@ -1163,52 +1163,50 @@ fn souls_mix_into_the_ore_above_novice() {
 /// a floor, its plug at the floor's corner, a pillar of stone under dirt in each inner corner, the
 /// boss's tag inside, a carve under the floor.
 fn made_up_kits() -> crate::dungeons::Kits {
+    let mut cells = Vec::new();
+    for x in 0..9 {
+        for z in 0..9 {
+            cells.push(made_up_cell([x, 0, z], 2, 0x40_5060));
+            if x == 0 || z == 0 || x == 8 || z == 8 {
+                cells.extend((1..4).map(|y| made_up_cell([x, y, z], 21, 0x70_8090)));
+            }
+            if [x, z].iter().all(|&at| at == 1 || at == 7) {
+                cells.push(made_up_cell([x, 1, z], 3, 0));
+                cells.push(made_up_cell([x, 2, z], 1, 0));
+            }
+        }
+    }
+    // The plug's cell is not one of its own: the floor starts beside it.
+    cells.retain(|cell| cell.pos != [0, 0, 0]);
+    made_up_lairs(cells, vec![[4, -1, 4]], [4, 1, 4], [[0, -1, 0], [8, 3, 8]])
+}
+
+fn made_up_cell(pos: [i32; 3], kind: u16, data: u32) -> trove_content::dungeon::PieceCell {
+    trove_content::dungeon::PieceCell { pos, kind, data }
+}
+
+/// A made-up lair kit of every biome's name it stands in, of one piece `room` with these cells and
+/// carves, its plug at [0, 0, 0], the boss's tag at `boss` and its box from `min` to `max`.
+fn made_up_lairs(
+    cells: Vec<trove_content::dungeon::PieceCell>,
+    carves: Vec<[i32; 3]>,
+    boss: [i32; 3],
+    [min, max]: [[i32; 3]; 2],
+) -> crate::dungeons::Kits {
     use std::path::PathBuf;
     use trove_content::blueprint::BoundingBox;
-    use trove_content::dungeon::{
-        Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape,
-    };
+    use trove_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCells, PieceShape};
     let mut source = crate::dungeons::MemoryPieces::new();
     let mut kits = Vec::new();
     for name in [
         "castle", "candy", "dino", "fae", "dragon", "frigid", "lich", "cactus", "treefort",
     ] {
         let path = PathBuf::from(format!("{name}/room.blueprint"));
-        let mut cells = Vec::new();
-        for x in 0..9 {
-            for z in 0..9 {
-                cells.push(PieceCell {
-                    pos: [x, 0, z],
-                    kind: 2,
-                    data: 0x40_5060,
-                });
-                if x == 0 || z == 0 || x == 8 || z == 8 {
-                    for y in 1..4 {
-                        cells.push(PieceCell {
-                            pos: [x, y, z],
-                            kind: 21,
-                            data: 0x70_8090,
-                        });
-                    }
-                }
-                if [x, z].iter().all(|&at| at == 1 || at == 7) {
-                    for (y, kind) in [(1, 3), (2, 1)] {
-                        cells.push(PieceCell {
-                            pos: [x, y, z],
-                            kind,
-                            data: 0,
-                        });
-                    }
-                }
-            }
-        }
-        // The plug's cell is not one of its own: the floor starts beside it.
-        cells.retain(|cell| cell.pos != [0, 0, 0]);
         source.insert(
             path.clone(),
             PieceCells {
-                cells,
-                carves: vec![[4, -1, 4]],
+                cells: cells.clone(),
+                carves: carves.clone(),
                 ..PieceCells::default()
             },
         );
@@ -1224,12 +1222,9 @@ fn made_up_kits() -> crate::dungeons::Kits {
             tags: vec![Joint {
                 number: 4,
                 turns: 0,
-                pos: [4, 1, 4],
+                pos: boss,
             }],
-            bounds: BoundingBox {
-                min: [0, -1, 0],
-                max: [8, 3, 8],
-            },
+            bounds: BoundingBox { min, max },
             collisions: Vec::new(),
             cells: 0,
         };
@@ -1244,6 +1239,7 @@ fn made_up_kits() -> crate::dungeons::Kits {
             bounds: None,
             skipped: Vec::new(),
             folder: String::new(),
+            captured: false,
         });
     }
     crate::dungeons::Kits::new(kits, Arc::new(source), &[])
@@ -1328,6 +1324,292 @@ fn dungeons_stand_on_a_flat_floor_with_their_cells() {
     let _ = hex;
     let ([x0, z0], _) = dungeon.extent();
     assert_eq!(bare.height(x0 - 40, z0 - 40), g.height(x0 - 40, z0 - 40));
+}
+
+/// What grows or digs within [`dungeons::CLEAR_MARGIN`] of `g`'s mapped dungeons' pieces: the
+/// ground cells, at or under each column's surface, that are neither the plain ground nor a
+/// dungeon's, as (ore, cave air, other), and the decorations' cells in those columns.
+fn natural_by_dungeons(g: &AdventureGround) -> ([u32; 3], u32) {
+    use dungeons::CLEAR_MARGIN;
+    let (mut under, mut grown) = ([0u32; 3], 0u32);
+    let mut columns: HashMap<[i32; 2], ColumnData> = HashMap::new();
+    for (_, dungeon) in g.mapped_dungeons() {
+        let m = CLEAR_MARGIN;
+        let ([x0, z0], [x1, z1]) = dungeon.extent();
+        let (low, high) = ([x0 - m, z0 - m], [x1 + m, z1 + m]);
+        let near = (low[0]..=high[0])
+            .flat_map(|x| (low[1]..=high[1]).map(move |z| (x, z)))
+            .filter(|&(x, z)| dungeon.covers(x, z, m))
+            .collect::<Vec<_>>();
+        for &(x, z) in &near {
+            let origin = column_origin(x, z);
+            let column = columns
+                .entry(origin)
+                .or_insert_with(|| g.column(origin).unwrap());
+            let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+            let plain = g.profile_alone(x, z);
+            for y in (plain.height - UNDER_REACH).max(4)..=plain.height {
+                let cell = column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
+                if cell == plain.cell(y) || g.dungeon_cell(x, y, z).is_some() {
+                    continue;
+                }
+                let kind = match cell {
+                    Cell { kind: ORE_KIND, .. } => 0,
+                    CAVE_AIR => 1,
+                    _ => 2,
+                };
+                under[kind] += 1;
+            }
+        }
+        for placed in g.placed_near(low, high) {
+            grown += near
+                .iter()
+                .map(|&(x, z)| placed.column(x, z).count() as u32)
+                .sum::<u32>();
+        }
+    }
+    (under, grown)
+}
+
+#[test]
+fn nothing_natural_digs_or_grows_inside_a_dungeons_footprint() {
+    // Before the change this seed showed (a), 346 cells of surface ore sunk into the ground
+    // there, and (b), 23,995 cells of caves under it. No seed of seven tried showed (c), a
+    // tree's corner over a footprint: these made-up lairs are wider than any made-up tree, so
+    // the old five-point test caught each. The decorations' count still guards it.
+    let g = decorated(3, 77).with_dungeons(made_up_kits());
+    assert!(g.mapped_dungeons().len() >= 10);
+    assert_eq!(natural_by_dungeons(&g), ([0; 3], 0));
+}
+
+/// A made-up lair kit of every biome's name with a cellar under its floor (y counted from the plug,
+/// the floor at −1): a 9 × 9 plate at y 0, a 5 × 5 cellar over x and z 2 to 6 with its floor at
+/// −6 and its walls from −5 to −1, the boss's tag in it at [4, −5, 4], and one column of a carve
+/// at [8, 0, 4] over a block at [8, −6, 4], nothing between them.
+fn cellar_kits() -> (crate::dungeons::Kits, usize) {
+    let mut cells = Vec::new();
+    for x in 0..9 {
+        for z in 0..9 {
+            if [x, z] != [0, 0] && [x, z] != [8, 4] {
+                cells.push(made_up_cell([x, 0, z], 2, 0x40_5060));
+            }
+            let (inside, rim) = (
+                (2..=6).contains(&x) && (2..=6).contains(&z),
+                [x, z].iter().any(|&at| at == 2 || at == 6),
+            );
+            if inside {
+                cells.push(made_up_cell([x, -6, z], 3, 0));
+            }
+            if inside && rim {
+                cells.extend((-5..=-1).map(|y| made_up_cell([x, y, z], 3, 0)));
+            }
+        }
+    }
+    cells.push(made_up_cell([8, -6, 4], 3, 0));
+    // The piece writes its cells, its carve and its boss's tag.
+    let written = cells.len() + 2;
+    let kits = made_up_lairs(cells, vec![[8, 0, 4]], [4, -5, 4], [[0, -6, 0], [8, 0, 8]]);
+    (kits, written)
+}
+
+#[test]
+fn a_dungeons_rooms_under_its_floor_are_air_and_the_ground_stays_around_them() {
+    use crate::dungeons::PlacedDungeon;
+    use trove_content::dungeon::Kit;
+    let (kits, written) = cellar_kits();
+    let source = Arc::clone(kits.source());
+    let g = ground(3, 77).with_dungeons(kits);
+    let mapped = g.mapped_dungeons();
+    assert!(mapped.len() >= 4, "{}", mapped.len());
+    let mut columns: HashMap<[i32; 2], ColumnData> = HashMap::new();
+    for (_, d) in mapped.iter().take(4) {
+        let held = g.dungeon_cells(d);
+        // The cell at the kit's `p` in the column's build, which `g.cell` agrees with.
+        let mut at = |p: [i32; 3]| {
+            let [x, y, z] = d.layout.placed[0].at(p);
+            let [x, y, z] = [x + d.origin[0], y + d.origin[1], z + d.origin[2]];
+            let origin = column_origin(x, z);
+            let column = columns
+                .entry(origin)
+                .or_insert_with(|| g.column(origin).unwrap());
+            let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+            let cell = column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
+            assert_eq!(cell, g.cell(x, y, z), "({x}, {y}, {z})");
+            (cell, [x, y, z])
+        };
+        let plain = |[x, y, z]: [i32; 3]| g.profile_alone(x, z).cell(y);
+        for x in 2..=6 {
+            for z in 2..=6 {
+                let rim = [x, z].iter().any(|&at| at == 2 || at == 6);
+                for y in -6..=-1 {
+                    let (cell, w) = at([x, y, z]);
+                    if y == -6 || rim {
+                        assert_eq!(
+                            held.at(w[0], w[1], w[2]),
+                            Some(Some(cell)),
+                            "the kit's {w:?}"
+                        );
+                    } else {
+                        assert_eq!(cell, CAVE_AIR, "the cellar's air at {w:?}");
+                    }
+                }
+                let (cell, w) = at([x, -7, z]);
+                assert_eq!(cell, plain(w), "the ground under the cellar at {w:?}");
+            }
+        }
+        for y in -5..=-1 {
+            let (cell, w) = at([8, y, 4]);
+            assert_eq!(cell, CAVE_AIR, "a carve anchors its column's span: {w:?}");
+        }
+        let (_, [x, y, z]) = at([8, -6, 4]);
+        assert_eq!(
+            g.top_solid(x, z),
+            y,
+            "the top under a carve's air at ({x}, {z})"
+        );
+        for x in 0..9 {
+            for z in 0..9 {
+                if ![x, z].iter().any(|&at| at == 1 || at == 7) {
+                    continue;
+                }
+                for y in -7..=-1 {
+                    let (cell, w) = at([x, y, z]);
+                    assert_eq!(cell, plain(w), "the ground beside the cellar at {w:?}");
+                }
+            }
+        }
+    }
+    // Off a ground a piece holds what it writes; on one, 9 cellar columns of 5 cells, less the
+    // boss's spot, and the carve's column's 5 more; a captured lair's no more.
+    let d = &mapped[0].1;
+    assert_eq!(d.cells(source.as_ref(), false).unwrap().len(), written);
+    assert_eq!(d.cells(source.as_ref(), true).unwrap().len(), written + 49);
+    let kit = Arc::new(Kit {
+        captured: true,
+        ..Kit::clone(&d.kit)
+    });
+    let captured = PlacedDungeon::new(kit, d.layout.clone(), d.origin);
+    assert_eq!(
+        captured.cells(source.as_ref(), true).unwrap().len(),
+        written
+    );
+}
+
+#[test]
+fn a_dungeons_floor_lies_at_the_median_ground_around_it() {
+    let g = ground(3, 77).with_dungeons(made_up_kits());
+    let spread = crate::data::Data::builtin().tuning().dungeons.site_spread;
+    let mapped = g.mapped_dungeons();
+    assert!(!mapped.is_empty());
+    for (_, d) in &mapped {
+        // The natural ground 2 and 4 blocks out from each footprint's corners and sides' middles,
+        // but beside or inside a footprint: the floor lies within 1 of its median.
+        let mut ring: Vec<i32> = d
+            .footprints()
+            .iter()
+            .flat_map(|&(low, high)| {
+                let middle = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2];
+                [2, 4].into_iter().flat_map(move |out| {
+                    let xs = [low[0] - out, middle[0], high[0] + out];
+                    let zs = [low[1] - out, middle[1], high[1] + out];
+                    xs.into_iter()
+                        .flat_map(move |x| zs.map(|z| [x, z]))
+                        .filter(move |&[x, z]| x != middle[0] || z != middle[1])
+                })
+            })
+            .filter(|&[x, z]| !d.covers(x, z, 1))
+            .map(|[x, z]| g.unpadded_height(x, z))
+            .collect();
+        ring.sort_unstable();
+        let median = ring[ring.len() / 2];
+        assert!(
+            (d.floor() - median).abs() <= 1,
+            "{}: floor {}, ring's median {median}",
+            d.kit.name,
+            d.floor()
+        );
+        let around = g.ground_around(d);
+        // A lair's ground on a 3 × 3 grid over its box and in the ring rises and falls by the
+        // tuning's spread at most (the made-up kits are all lairs).
+        let ([x0, z0], [x1, z1]) = d.extent();
+        let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
+        let under = grid(x0, x1)
+            .into_iter()
+            .flat_map(|x| grid(z0, z1).map(|z| g.unpadded_height(x, z)));
+        let heights: Vec<i32> = under.chain(around).collect();
+        let (low, high) = (heights.iter().min().unwrap(), heights.iter().max().unwrap());
+        assert!(high - low <= spread, "{}: {low} to {high}", d.kit.name);
+    }
+}
+
+#[test]
+fn a_dungeons_edges_ease_back_to_the_ground_around_it() {
+    use crate::worldgen::smoothstep;
+    use dungeons::{FLOOR_RAMP_MOST, eased};
+    // Alone over flat ground, from its floor to the ground at its ramp + 1, by 3 a column at most.
+    let alone: Vec<i32> = (0..=9).map(|r| eased(0, [(r, 8, 16)])).collect();
+    assert_eq!((alone[0], alone[9]), (16, 0));
+    let falls = |w: &[i32]| w[1] <= w[0] && w[0] - w[1] <= 3;
+    assert!(alone.windows(2).all(falls), "{alone:?}");
+    // Two 6 apart, their floors 32 apart, with a lair's ramp and a large dungeon's or two lairs':
+    // the blend steps 8 a column at most, where the nearest's floor would step 26.
+    for far in [8, FLOOR_RAMP_MOST] {
+        let between: Vec<i32> = (0..=6)
+            .map(|r| eased(0, [(r, 8, 16), (6 - r, far, -16)]))
+            .collect();
+        assert_eq!((between[0], between[6]), (16, -16));
+        assert!(
+            between.windows(2).all(|w| (w[0] - w[1]).abs() <= 8),
+            "ramps 8 and {far}: {between:?}"
+        );
+    }
+    // In a world, out from the middle of each footprint's side, where no other ramp or lot is.
+    let g = ground(3, 77).with_dungeons(made_up_kits());
+    let (mut lines, mut steep) = (0, 0);
+    for (_, d) in g.mapped_dungeons() {
+        let (floor, ramp) = (d.floor(), d.ramp());
+        for &(low, high) in d.footprints() {
+            let middle = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2];
+            for out in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
+                let side = |axis: usize| match out[axis] {
+                    -1 => low[axis],
+                    1 => high[axis],
+                    _ => middle[axis],
+                };
+                let line: Vec<[i32; 2]> = (1..=ramp + 1)
+                    .map(|r| [side(0) + out[0] * r, side(1) + out[1] * r])
+                    .collect();
+                let alone = line.iter().all(|&[x, z]| {
+                    let near = g.dungeons_covering(x, z, FLOOR_RAMP_MOST);
+                    let mut others = near.iter().filter(|o| o.origin != d.origin);
+                    g.lot_of(x, z).is_none() && others.all(|o| o.reach(x, z) > o.ramp())
+                });
+                if !alone {
+                    continue;
+                }
+                lines += 1;
+                for (r, [x, z]) in (1..).zip(line) {
+                    assert_eq!(d.reach(x, z), r);
+                    let (natural, height) = (g.unpadded_height(x, z), g.height(x, z));
+                    let at = format!("{} at ({x}, {z}), reach {r} of {ramp}", d.kit.name);
+                    if r > ramp {
+                        assert_eq!(height, natural, "{at}");
+                        continue;
+                    }
+                    let (low, high) = (floor.min(natural), floor.max(natural));
+                    assert!((low..=high).contains(&height), "{at}: {height}");
+                    let s = smoothstep(f64::from(r) / f64::from(ramp + 1));
+                    let most = f64::from((natural - floor).abs()) * s + 1.0;
+                    assert!(
+                        f64::from((height - floor).abs()) <= most,
+                        "{at}: floor {floor}, natural {natural}, height {height}"
+                    );
+                    steep += usize::from(r == 1 && (natural - floor).abs() >= 2);
+                }
+            }
+        }
+    }
+    assert!(lines >= 8 && steep > 0, "{lines} lines, {steep} steep");
 }
 
 #[test]
@@ -1437,14 +1719,15 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
     };
     let is_hall = |dungeon: &Arc<PlacedDungeon>| dungeon.kit.name == "hall";
     let is_vault = |dungeon: &Arc<PlacedDungeon>| dungeon.kit.name == VAULT;
-    // How far the natural ground under a dungeon rises and falls, on a 3 × 3 grid over its box.
+    // How far the natural ground under a dungeon rises and falls, on a 3 × 3 grid over its box,
+    // and in the ring around it.
     let spread = |g: &AdventureGround, dungeon: &PlacedDungeon| {
         let ([x0, z0], [x1, z1]) = dungeon.extent();
         let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
         let heights = grid(x0, x1)
             .into_iter()
             .flat_map(|x| grid(z0, z1).map(|z| g.unpadded_height(x, z)));
-        let heights: Vec<i32> = heights.collect();
+        let heights: Vec<i32> = heights.chain(g.ground_around(dungeon)).collect();
         heights.iter().max().unwrap() - heights.iter().min().unwrap()
     };
     let (adept, found) = world(1, 0, tuning.site_spread);

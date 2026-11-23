@@ -29,7 +29,7 @@ const LEVEL_OFFSET_MIN: i64 = -10;
 pub(super) fn allows(
     piece: &GearData,
     def: &ItemDef,
-    upgrade: i64,
+    (upgrade, owns_aura): (i64, &dyn Fn(&str) -> bool),
     content: &WorldContent,
 ) -> bool {
     match upgrade {
@@ -52,7 +52,7 @@ pub(super) fn allows(
                 Some(slot_type::HAT) => item_rarity::RADIANT1,
                 _ => return false,
             };
-            piece.rarity > above && content.auras.next(def, piece).is_some()
+            piece.rarity > above && content.auras.next(def, piece, owns_aura).is_some()
         }
         _ => false,
     }
@@ -66,11 +66,11 @@ pub(super) fn allows(
 /// new 5-star value as a new roll's ([`top_of`]), so its amount and the power rank stay (design
 /// section 4); PickNewStats draws its last stats anew from `dice` ([`pick_new_stats`]);
 /// AddStatBonus boosts one roll of fewer than 2 boosts drawn from `dice` (WIKI a random stat);
-/// PickNewParticles puts on the next aura ([`super::AuraBook::next`]).
+/// PickNewParticles puts on the next aura its player owns (`owns_aura`, [`super::AuraBook::next`]).
 pub(super) fn apply(
     piece: &mut GearData,
     def: &ItemDef,
-    upgrade: i64,
+    (upgrade, owns_aura): (i64, &dyn Fn(&str) -> bool),
     dice: &mut Dice,
     content: &WorldContent,
 ) {
@@ -116,7 +116,7 @@ pub(super) fn apply(
             }
         }
         upgrade_type::PICK_NEW_PARTICLES => {
-            if let Some(aura) = content.auras.next(def, piece) {
+            if let Some(aura) = content.auras.next(def, piece, owns_aura) {
                 (piece.aura, piece.effects) = (Some(aura.collectable), Some(aura.particles));
             }
         }

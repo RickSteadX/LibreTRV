@@ -102,6 +102,7 @@ fn kits() -> Kits {
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     };
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
@@ -760,9 +761,10 @@ const WING: [i32; 3] = [9, 0, 0];
 /// Its room's barricade, then its wing's, each as a cell of its piece.
 const BARRICADES: [[i32; 3]; 2] = [[8, 1, 8], [2, 1, 2]];
 
-/// A shadow dungeon in every biome, made up but named after one of data/shadow_tower.yaml's kits:
-/// a 9 × 9 room holding its boss's spot and an elite's, and a 3 × 3 wing at [`WING`] holding
-/// another elite's; each piece holds its [`BARRICADES`].
+/// A shadow dungeon in every biome, as an admin would place one ([`Kits::with_biomes`] sets its
+/// draws by hand; a kit data/shadow_tower.yaml names is in no draw otherwise), made up but named
+/// after one of that file's kits: a 9 × 9 room holding its boss's spot and an elite's, and a 3 × 3
+/// wing at [`WING`] holding another elite's; each piece holds its [`BARRICADES`].
 fn shadow_kits() -> Kits {
     kits_named(&trove_world::tower::TowerData::builtin().kits[0])
 }
@@ -817,6 +819,7 @@ fn kits_named(name: &str) -> Kits {
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     };
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
@@ -1008,6 +1011,32 @@ fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
     assert_eq!((stopped, gone), (false, true));
 }
 
+/// `content` whose open ground holds no mobs, the dungeons' own standing as before: the zone
+/// spawns keep only the kinds a content's `mob_kinds` holds, every kind if it holds none
+/// (`is_known` in instance.rs's `tick_spawner`), and this one holds only the Spike Walker, whom no
+/// open ground holds.
+fn without_open_ground(mut content: trove_world::WorldContent) -> trove_world::WorldContent {
+    use trove_world::mobs::{MobKind, MobRank};
+    let data = trove_world::data::Data::builtin();
+    let titan = data.by_prefab("npc/shadowtitan/spikewalker").unwrap();
+    let seed = content.mob_seed(titan, 0, MobRank::Boss);
+    let kind = MobKind {
+        attack: seed.attack,
+        bounds: seed.bounds,
+        gravity: seed.gravity,
+        reach: seed.reach,
+        moves: Vec::new(),
+        plan: None,
+        zone_plan: None,
+        prefab: Arc::default(),
+        body: None,
+        hit: None,
+        walks: true,
+    };
+    content.mob_kinds.insert(titan, kind);
+    content
+}
+
 #[test]
 fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_round_her() {
     use trove_content::tables::{
@@ -1086,7 +1115,8 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
     };
     let prefabs = Prefabs::from_prefabs([bomb, blast, noaggro]);
     let uses = AbilityUses::from_uses([charm]).with_readiness(&prefabs);
-    let content = (*content()).clone().with_prefabs(prefabs);
+    // No mob of the open ground walks down the room's edge into her hit window.
+    let content = without_open_ground((*content()).clone()).with_prefabs(prefabs);
     let mut t = harness_with(
         Store::open_in_memory().unwrap(),
         Arc::new(content.with_abilities(uses)),

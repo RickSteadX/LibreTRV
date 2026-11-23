@@ -272,6 +272,8 @@ pub struct CollectionReport {
 pub struct CollectionListReport {
     /// The account.
     pub account: AccountLabel,
+    /// Whether its all-collections test switch is on (`account.collections`).
+    pub mode: crate::request::CollectionsMode,
     /// Whether its player is in a world.
     pub online: bool,
     /// Its power rank, for a player in a world.
@@ -286,16 +288,42 @@ pub struct CollectionListReport {
 pub struct CollectionKindHeld {
     /// The kind.
     pub kind: crate::types::CollectionKindName,
-    /// How many of the kind it owns.
+    /// How many of the kind it owns, the switch's included.
     pub owned: usize,
     /// How many the kind has.
     pub total: usize,
-    /// Those of the kind it does not own, by prefab; none listed for recipes, most of which a
-    /// player has not unlocked.
-    pub missing: Vec<String>,
+    /// Those of the kind it owns of its own, without the switch, by key; none listed for
+    /// recipes, which `unlocked` lists.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earned: Vec<HeldCollectable>,
     /// For recipes, those it unlocked; `owned` counts the ones every player knows as well.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unlocked: Vec<String>,
+}
+
+/// A collectable an account owns of its own ([`CollectionKindHeld::earned`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldCollectable {
+    /// Its key: a prefab path, a style's blueprint name or a skin's stem.
+    pub key: String,
+    /// Whether the game gives it (to every player, or with a class at its level) rather than a
+    /// row of the account's own: no removal takes it away.
+    pub default: bool,
+}
+
+/// Result of `account.collections`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionsModeReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// The switch now.
+    pub mode: crate::request::CollectionsMode,
+    /// Whether its player was in a world, so that it saw the change at once; else at its next
+    /// entry.
+    pub online: bool,
+    /// Its power rank now, for a player in a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_rank: Option<i64>,
 }
 
 /// A mastery level and the experience into it.
@@ -661,9 +689,6 @@ pub struct MetricsReport {
 pub struct BadgesReport {
     /// The account.
     pub account: AccountLabel,
-    /// Whether badges are earned by play (`world.badges`); else every account owns them all and
-    /// none pays.
-    pub earned: bool,
     /// Each badge group, in the install's order.
     pub groups: Vec<BadgeHeld>,
 }

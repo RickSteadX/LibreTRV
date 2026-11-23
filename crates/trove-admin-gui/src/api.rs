@@ -114,6 +114,7 @@ pub fn meta() -> Value {
         "chat_channels": ["say", "world"],
         "item_search_kinds": ["any", "gear", "gem", "equipment", "holdable"],
         "privileges": ["staff", "player"],
+        "collections_modes": ["earned", "all"],
         "currencies": ["credits", "cubits"],
         "world_kinds": ["hub", "adventure"],
         "merge_modes": ["merge", "remote_wins"],
@@ -335,12 +336,10 @@ mod tests {
                 .unwrap()
                 .contains(&json!("big"))
         );
-        assert!(
-            meta["collection_kinds"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("fishing_pole"))
-        );
+        let kinds = meta["collection_kinds"].as_array().unwrap();
+        for kind in ["fishing_pole", "style", "costume", "secondary_skin"] {
+            assert!(kinds.contains(&json!(kind)), "{kind}");
+        }
         assert_eq!(meta["rarities"][0], json!("Common"));
         // Every puppet action the page offers is one trove-admin takes.
         for kind in meta["puppet_actions"].as_array().unwrap() {
@@ -367,6 +366,9 @@ mod tests {
         }
         for name in meta["privileges"].as_array().unwrap() {
             serde_json::from_value::<trove_admin::PrivilegeName>(name.clone()).unwrap();
+        }
+        for name in meta["collections_modes"].as_array().unwrap() {
+            serde_json::from_value::<trove_admin::CollectionsMode>(name.clone()).unwrap();
         }
         for name in meta["currencies"].as_array().unwrap() {
             serde_json::from_value::<trove_admin::CurrencyName>(name.clone()).unwrap();

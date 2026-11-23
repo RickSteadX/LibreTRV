@@ -34,6 +34,7 @@ use crate::data::KitData;
 use crate::error::WorldError;
 use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
+use crate::tower::TowerData;
 use crate::worldgen::mix;
 use crate::worlds::Biome;
 
@@ -75,8 +76,10 @@ pub struct Bounds {
 impl Bounds {
     /// A lair: 42 × 96 × 42, 21 either side, 32 down and 64 up (FACT, `FUN_140529ee0`). A dungeon:
     /// 128 × 256 × 128 (FACT), its root's plug at the middle of its floor plan, 64 either side
-    /// inclusive, and 96 above its bottom (ours: where the client puts the anchor in that box is
-    /// UNKNOWN; the owner's kits reach 71 below their root's plug).
+    /// inclusive. The client puts the plug at (64, 100, 64) in that box, 100 down and 156 up
+    /// (FACT, `FUN_140528540`, `FUN_140529ee0`, `FUN_1407e6780`); troved puts it 96 above the
+    /// bottom (ours), so that a Shadow Tower pad's box fits the world's 256 cells. The owner's kits
+    /// reach 86 below their root's plug (frozenmines).
     #[must_use]
     pub const fn of(kind: KitKind) -> Self {
         match kind {
@@ -534,6 +537,10 @@ pub enum OutOfDraw {
     Event,
     /// An exact copy of a kit an earlier source holds.
     Copy,
+    /// A kit the Shadow Tower places itself (data/shadow_tower.yaml: its rooms, Pinnacles and
+    /// lobby); the owner, 2026-11-23: none stands in an adventure world. Tested first, listed last
+    /// so that the other reasons keep their bytes in [`Kits::digest`].
+    Tower,
 }
 
 /// The master quest's tag, which marks a five-star kit (FACT, the exe's tag names).
@@ -572,7 +579,9 @@ impl KitDraw {
         let biome = KitData::builtin().event_biome(&kit.name, biome);
         let tags = || kit.pieces.iter().flat_map(|piece| &piece.shape.tags);
         let boss = |tag: &Joint| matches!(Spot::of(tag.number), Some(Spot::Quest | Spot::Boss));
-        let out = if biome.is_none() || matches!(class, KitClass::Outpost | KitClass::Unused) {
+        let out = if TowerData::builtin().places(&kit.name) {
+            Some(OutOfDraw::Tower)
+        } else if biome.is_none() || matches!(class, KitClass::Outpost | KitClass::Unused) {
             Some(OutOfDraw::NoBiome)
         } else if !tags().any(boss) {
             Some(OutOfDraw::NoBoss)
@@ -1008,6 +1017,8 @@ pub struct PlacedDungeon {
     /// Its pieces' footprints in the world, and their box.
     boxes: Vec<([i32; 2], [i32; 2])>,
     extent: ([i32; 2], [i32; 2]),
+    /// How far around its footprints the ground eases back to the natural ground, in blocks.
+    ramp: i32,
 }
 
 impl PlacedDungeon {
@@ -1032,6 +1043,7 @@ impl PlacedDungeon {
             origin,
             boxes,
             extent,
+            ramp: 0,
         }
     }
 
@@ -1039,6 +1051,43 @@ impl PlacedDungeon {
     #[must_use]
     pub fn with_class(self, class: KitClass) -> Self {
         Self { class, ..self }
+    }
+
+    /// This dungeon with its floor ([`PlacedDungeon::floor`]) at `floor`, its root's plug one cell
+    /// above it. Its footprints, in x and z only, stay.
+    #[must_use]
+    pub fn with_floor(self, floor: i32) -> Self {
+        let [x, _, z] = self.origin;
+        Self {
+            origin: [x, floor + 1, z],
+            ..self
+        }
+    }
+
+    /// This dungeon with the ground easing back from its floor over `ramp` blocks around its
+    /// footprints ([`PlacedDungeon::ramp`]).
+    #[must_use]
+    pub fn with_ramp(self, ramp: i32) -> Self {
+        Self { ramp, ..self }
+    }
+
+    /// How far around its footprints, in blocks along x or z ([`PlacedDungeon::reach`]), the
+    /// ground eases back from its floor to the natural ground: 0, none, but for a ground's.
+    #[must_use]
+    pub fn ramp(&self) -> i32 {
+        self.ramp
+    }
+
+    /// The blocks from the block column `(x, z)` to its nearest piece's footprint, the larger of
+    /// the gaps along x and along z: 0 inside one.
+    #[must_use]
+    pub fn reach(&self, x: i32, z: i32) -> i32 {
+        let gap = |at: i32, low: i32, high: i32| (low - at).max(at - high).max(0);
+        self.boxes
+            .iter()
+            .map(|(low, high)| gap(x, low[0], high[0]).max(gap(z, low[1], high[1])))
+            .min()
+            .unwrap_or(i32::MAX)
     }
 
     /// Where its record on the world map stands (docs/worldgen.md section 9): a large dungeon's at
@@ -1158,20 +1207,19 @@ impl PlacedDungeon {
     /// it included.
     #[must_use]
     pub fn covers(&self, x: i32, z: i32, margin: i32) -> bool {
-        let (low, high) = self.extent;
-        if x < low[0] - margin
-            || x > high[0] + margin
-            || z < low[1] - margin
-            || z > high[1] + margin
-        {
-            return false;
-        }
-        self.boxes.iter().any(|(low, high)| {
-            x >= low[0] - margin
-                && x <= high[0] + margin
-                && z >= low[1] - margin
-                && z <= high[1] + margin
-        })
+        self.meets([x, z], [x, z], margin)
+    }
+
+    /// Whether the box of block columns from `low` to `high`, both inclusive, meets a piece's
+    /// footprint, `margin` blocks around it included.
+    #[must_use]
+    pub fn meets(&self, low: [i32; 2], high: [i32; 2], margin: i32) -> bool {
+        let meets = |(at_low, at_high): &([i32; 2], [i32; 2])| {
+            (0..2).all(|axis| {
+                high[axis] >= at_low[axis] - margin && low[axis] <= at_high[axis] + margin
+            })
+        };
+        meets(&self.extent) && self.boxes.iter().any(meets)
     }
 
     /// The objects its pieces place ([`trove_content::dungeon::PieceObject`]), in the world, each
@@ -1218,11 +1266,12 @@ impl PlacedDungeon {
     }
 
     /// Its cells in the world by block column, with their records and where its traps stand, in
-    /// which part: `Some` a block, `None` a carve's air or a spot's (INFERRED: a mob or the boss
-    /// stands at its tag). A later piece's cell takes an earlier one's place; a cell takes a carve's.
-    /// `hardened` on an adventure world's ground, where a kit's dirt and stone stand as hard dirt
-    /// and hard stone ([`HARD_DIRT_KIND`], [`HARD_STONE_KIND`]); a Shadow Tower room's keep their
-    /// kinds.
+    /// which part: `Some` a block, `None` air: a carve's, a spot's (INFERRED: a mob or the boss
+    /// stands at its tag) or, `on_ground`, a cell at or under the floor between its block column's
+    /// lowest and highest block or carve that no piece writes (not for a [`Kit::captured`] lair). A
+    /// later piece's cell takes an earlier one's place; a cell takes a carve's. `on_ground` on an
+    /// adventure world's ground, where also a kit's dirt and stone stand as hard dirt and hard
+    /// stone ([`HARD_DIRT_KIND`], [`HARD_STONE_KIND`]); a Shadow Tower room's keep their kinds.
     ///
     /// # Errors
     ///
@@ -1230,20 +1279,22 @@ impl PlacedDungeon {
     pub fn cells(
         &self,
         source: &dyn PieceSource,
-        hardened: bool,
+        on_ground: bool,
     ) -> Result<DungeonCells, WorldError> {
         let mut columns: HashMap<(i32, i32), HashMap<i32, Option<trove_content::kiwi::Cell>>> =
             HashMap::new();
         let mut records: HashMap<[i32; 3], Vec<u8>> = HashMap::new();
         let mut parts: HashMap<[i32; 3], usize> = HashMap::new();
+        let mut spots: Vec<[i32; 3]> = Vec::new();
         for (part, placed) in self.layout.placed.iter().enumerate() {
             let shape = &self.kit.pieces[placed.piece].shape;
             let cells = source.cells(shape)?;
-            let spots = shape
+            let tags = shape
                 .tags
                 .iter()
                 .filter(|tag| Spot::of(tag.number).is_some());
-            for carve in cells.carves.iter().chain(spots.map(|tag| &tag.pos)) {
+            spots.extend(tags.map(|tag| self.world(placed.at(tag.pos))));
+            for carve in &cells.carves {
                 let [x, y, z] = self.world(placed.at(*carve));
                 columns.entry((x, z)).or_default().entry(y).or_insert(None);
             }
@@ -1255,7 +1306,7 @@ impl PlacedDungeon {
                 columns
                     .entry((x, z))
                     .or_default()
-                    .insert(y, Some(world_cell(cell, placed.turns, hardened)));
+                    .insert(y, Some(world_cell(cell, placed.turns, on_ground)));
                 if TRAP_KINDS.contains(&cell.kind) {
                     parts.insert([x, y, z], part);
                 }
@@ -1265,6 +1316,27 @@ impl PlacedDungeon {
                     None => records.remove(&[x, y, z]),
                 };
             }
+        }
+        // FACT (exe 103-457, `FUN_1408b5040`): the stamper records each block and carve it writes
+        // by column, not a tag, and makes air of every cell between them; OBSERVED, 99.3 % of such
+        // cells under the official ground are air and none is terrain. Ours: only on a ground, at
+        // or under the floor, where nothing else leaves air there, and not for a captured lair,
+        // whose air there is all carves. The exe's fill skips the 15/26/60 guard its piece writes
+        // keep; `fits` keeps pieces at y 4 and up, so that cannot matter here.
+        if on_ground && !self.kit.captured {
+            let floor = self.floor();
+            for cells in columns.values_mut() {
+                let (Some(&lo), Some(&hi)) = (cells.keys().min(), cells.keys().max()) else {
+                    continue;
+                };
+                for y in lo + 1..hi.min(floor + 1) {
+                    cells.entry(y).or_insert(None);
+                }
+            }
+        }
+        // A spot's air after the fill: a tag stretches no column's span.
+        for [x, y, z] in spots {
+            columns.entry((x, z)).or_default().entry(y).or_insert(None);
         }
         let mut carried: HashMap<(i32, i32), RecordColumn> = HashMap::new();
         for ([x, y, z], record) in records {
@@ -1530,6 +1602,7 @@ pub fn own_lair(
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     };
     Ok((kit, cells))
 }

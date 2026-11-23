@@ -1,6 +1,6 @@
-//! Badges earned by play (badges and leaderboards design sections 3.2 to 3.4), where
-//! `world.badges` is `earned` ([`WorldHost::set_badges_earned`]): the badges with a group and rank
-//! are owned only once earned (`super::collections`), the tips by all. Each member's tally keeps
+//! Badges earned by play (badges and leaderboards design sections 3.2 to 3.4): the badges with a
+//! group and rank are owned only once earned, as rows (`super::collections`), even under an
+//! admin's all-collections switch; the tips by all. Each member's tally keeps
 //! per counter the least target of the tiers due next, so that an act reaching one marks it due.
 //! After the think's routing, and at the first think after a join, a due member's groups pay each
 //! tier whose goal is met, lowest rank first ([`WorldHost::pay_badges`]): one
@@ -12,7 +12,10 @@
 //! entitlement, or a tier of no counter met as data/metrics.yaml's `badges` says (section 3.3).
 //! Those of no counter are checked at the join and when what they read changes: a Paragon level,
 //! a soul or a recipe item consumed. `badges.grant` pays a tier as a crossing would
-//! ([`WorldHost::grant_badge`]).
+//! ([`WorldHost::grant_badge`]). The New Year dragon's tier is met by earning the mount
+//! (data/metrics.yaml), whose child rule writes the bronze badge's row beside it, outside the
+//! tier's mark (`super::collections`); the tier then pays at the next check, and both writes
+//! hold once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -63,7 +66,7 @@ fn counted(goal: &Goal) -> Option<(usize, i64)> {
 /// The recipes the recipe items of the gardening badge's tag (data/tuning.yaml's `badge_tag`)
 /// teach, as the registry spells them; none, known by no player, when they teach none or one the
 /// book lacks.
-fn badge_recipes(content: &WorldContent) -> Option<BTreeSet<String>> {
+pub(super) fn badge_recipes(content: &WorldContent) -> Option<BTreeSet<String>> {
     let tag = &content.data.tuning().gardening.badge_tag;
     let items = content.items.items.iter();
     let tagged = items.filter(|def| def.tags.contains(tag));
@@ -74,27 +77,8 @@ fn badge_recipes(content: &WorldContent) -> Option<BTreeSet<String>> {
 }
 
 impl WorldHost {
-    /// Whether badges are earned by play (`world.badges`), else owned by every account.
-    pub(crate) fn set_badges_earned(&mut self, on: bool) {
-        let items = &self.registry.content().items;
-        let players = self.entry.players();
-        let badges = players.collectables_of(collection_type::BADGE).into_iter();
-        let earnable = badges.filter(|key| items.get(key).is_some_and(|item| item.badge.is_some()));
-        let earnable: BTreeSet<String> = earnable.map(str::to_owned).collect();
-        self.badges = on.then(|| Arc::new(earnable));
-        self.badge_recipes = on.then(|| badge_recipes(self.registry.content())).flatten();
-    }
-
-    /// Whether badges are earned by play.
-    pub(crate) fn badges_earned(&self) -> bool {
-        self.badges.is_some()
-    }
-
     /// Pays the badge tiers each due member met (module docs).
     pub(super) fn pay_badges(&mut self, store: &mut Store) {
-        if self.badges.is_none() {
-            return;
-        }
         let due = self
             .members
             .iter()
@@ -192,8 +176,10 @@ impl WorldHost {
             }
             Goal::None => match none_rule(group) {
                 Some(NoneRule::Owns(key)) => {
-                    let owns = self.entry.players().kind_of(key).is_some();
-                    owns && !member.unowned.contains(key)
+                    let players = self.entry.players();
+                    let kind = players.kind_of(key);
+                    // Earned, not the switch's: the switch writes nothing (`collections`).
+                    kind.is_some_and(|kind| players.earned_of(&member.collected, kind, key))
                 }
                 Some(NoneRule::KnowsBadgeRecipes) => (self.badge_recipes.as_ref())
                     .is_some_and(|recipes| recipes.is_subset(&member.recipes)),
@@ -219,8 +205,7 @@ impl WorldHost {
         let account = self.members.get(&session)?.account;
         let paid: Paid = self.read_extra(store, account, BADGES_KEY)?;
         let next = next_tier(group, &paid).filter(|t| t.goal == Goal::None);
-        next.filter(|_| self.badges.is_some())
-            .map(|tier| (group.id.clone(), tier.rank))
+        next.map(|tier| (group.id.clone(), tier.rank))
     }
 
     /// An admin's `badges.grant` of `account`'s tier of `group` at `rank` (design section 2.7):
@@ -236,9 +221,6 @@ impl WorldHost {
         account: AccountId,
         (group, rank): (&str, i64),
     ) -> Result<(), String> {
-        if self.badges.is_none() {
-            return Err("badges are owned (world.badges)".into());
-        }
         let content = Arc::clone(self.registry.content());
         let group = content.badges.group(group);
         let Some(group) = group.filter(|g| g.tiers.iter().any(|t| t.rank == rank)) else {

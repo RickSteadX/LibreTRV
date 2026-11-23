@@ -108,7 +108,7 @@ fn hat(path: &str, rarity: i64) -> ItemDef {
 /// step's materials, and the power ranks of Common, Shadow1, Crystal5 and Mystic1.
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
-        .starter_items()
+        .starter_items(None)
         .into_iter()
         .map(|(kind, _, stack)| ItemDef {
             category: if kind == ContainerKind::Build {
@@ -1171,7 +1171,8 @@ async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_fall
     use trove_world::forge::{AuraBook, AuraEntry, ForgeData};
 
     // The Enchanted Forge's own cost, 75 Glim; the data file's weapon kinds and fallback, with a
-    // rotation of three auras: the second's collectable the install lacks, the third's spear file.
+    // rotation of four auras: the second's collectable the install lacks, the third the player
+    // does not own, the fourth's spear file.
     let glim = vec![Material {
         prefab: GLIM.into(),
         count: 75,
@@ -1179,7 +1180,7 @@ async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_fall
     let offered = [(upgrade_type::PICK_NEW_PARTICLES, glim)];
     let mut content = forge_content(upgrade_station::ADVANCED_FORGE, &offered, BTreeMap::new());
     let mut lists = ForgeData::builtin().auras.clone();
-    lists.weapon = ["zq_acid", "zq_gone", "zq_heart"]
+    lists.weapon = ["zq_acid", "zq_gone", "zq_bone", "zq_heart"]
         .map(|name| AuraEntry::Name(name.into()))
         .into();
     let lacks = [
@@ -1225,7 +1226,8 @@ async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_fall
         ),
         row(ContainerKind::Currency, 0, GLIM, 225, None),
     ];
-    let hub = Some(dressed_hub());
+    let owned = ["zq_acid", "zq_heart", "zq_halo", "zq_star"];
+    let hub = Some(with_auras(dressed_players(), &["zq_bone"], &owned));
     let (mut harness, tap, mut session, forge) =
         at_forge(900_000_000_000_778, content, rows, hub).await;
     let own = session.own_entity_id().unwrap();
@@ -1320,7 +1322,7 @@ async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_fall
     let (_, gear) = changes.iter().find(|(at, _)| *at == 0x100).unwrap();
     let gear = trove_entity::ComponentView::parse_delta(0x100, gear).unwrap();
     assert_eq!(gear.get(0, 10), text("collections/aura/aura_zq_acid"));
-    // The spear: the next aura the install holds, in the melee file.
+    // The spear: the next aura the install holds and the player owns, in the melee file.
     let (sent, aura, particles, _) = &auras[1];
     assert_eq!(sent, &[0x196, 0x120]);
     let melee = "particles/weapon_aura_melee_zq_heart.pkfx";
@@ -1364,8 +1366,13 @@ async fn the_enchanted_forge_previews_the_next_aura_and_the_upgrade_puts_it_on()
         row(ContainerKind::Adventure, 0, SPEAR, 1, None),
         row(ContainerKind::Currency, 0, GLIM, 150, None),
     ];
+    let hub = Some(with_auras(
+        PlayerBuilder::synthetic(),
+        &[],
+        &["zq_acid", "zq_heart"],
+    ));
     let (mut harness, tap, mut session, forge) =
-        at_forge(900_000_000_000_779, content, rows, None).await;
+        at_forge(900_000_000_000_779, content, rows, hub).await;
     let own = session.own_entity_id().unwrap();
     // The spear's id, as the bag holds it.
     let entity = own_entity(&tap);
@@ -1913,6 +1920,34 @@ const CROWN: &str = "zq_crown.blueprint";
 /// and a sword at `AP_r_prop`, each with its effects there too, the test's hats and sword have a
 /// model, and [`CROWN`] is a hat style.
 fn dressed_hub() -> Arc<HubEntry> {
+    Arc::new(HubEntry::synthetic_with(dressed_players(), None).unwrap())
+}
+
+/// `players` knowing the auras `unowned` and `owned` (`collections/aura/aura_<name>`), every
+/// player owning those of `owned` beside the synthetic defaults, as the install's own eight.
+fn with_auras(players: PlayerBuilder, unowned: &[&str], owned: &[&str]) -> Arc<HubEntry> {
+    use trove_content::tables::{Collectable, Unlocks, collection_type};
+    use troved::world::content::SYNTHETIC_MARK;
+
+    let aura = |name: &&str| format!("collections/aura/aura_{name}");
+    let known = unowned.iter().chain(owned).map(aura).collect();
+    let first = [(2, "mount"), (5, "magrider"), (6, "flask")]
+        .map(|(kind, dir)| (kind, format!("collections/{dir}/{SYNTHETIC_MARK}_1")));
+    let defaults = first
+        .into_iter()
+        .chain(owned.iter().map(|name| (collection_type::AURA, aura(name))));
+    let unlocks = Unlocks {
+        defaults: defaults
+            .map(|(kind, key)| Collectable { kind, key })
+            .collect(),
+        children: Vec::new(),
+    };
+    let players = players.with_owned_only(collection_type::AURA, known);
+    Arc::new(HubEntry::synthetic_with(players.with_unlocks(&unlocks), None).unwrap())
+}
+
+/// The synthetic builder with the looks of [`dressed_hub`].
+fn dressed_players() -> PlayerBuilder {
     use trove_content::tables::{Appearance, AttachPoint, appearance_type};
     let point = |at: &str, item_type| AttachPoint {
         part: at.into(),
@@ -1958,9 +1993,7 @@ fn dressed_hub() -> Arc<HubEntry> {
         },
         item_type: item_type::HAT,
     };
-    let players =
-        PlayerBuilder::synthetic().with_looks(GearLooks::from_parts(entries, items, vec![crown]));
-    Arc::new(HubEntry::synthetic_with(players, None).unwrap())
+    PlayerBuilder::synthetic().with_looks(GearLooks::from_parts(entries, items, vec![crown]))
 }
 
 /// The updates of `entity` the tap saw going to its client, each as its component runs, that
@@ -2020,6 +2053,7 @@ async fn two_players_see_each_others_hat_its_style_and_its_removal() {
     })
     .await;
     let id = harness.allow_and_skip(GLYPH, NAME).await;
+    harness.collect(id, CROWN).await;
     harness.allow_and_skip(GLYPH + 1, "Zq Watcher").await;
     let (tap_a, tap_b) = (
         Tap::start(&harness, untouched()).await,

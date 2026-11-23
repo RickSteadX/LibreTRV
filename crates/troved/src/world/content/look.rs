@@ -220,8 +220,8 @@ impl GearLooks {
             .and_then(|index| self.styles.get(*index))
     }
 
-    /// Every style, in pool order: what every player owns (0x1BC field 0, decision 3 of
-    /// docs/gear-plan.md).
+    /// Every style, in pool order: those a player may own (0x1BC field 0 lists those it owns,
+    /// `super::PlayerBuilder::owns`).
     pub fn styles(&self) -> impl Iterator<Item = &Style> {
         self.styles.iter()
     }

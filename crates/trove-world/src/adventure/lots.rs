@@ -9,7 +9,7 @@
 //!   starting zones fit that (OBSERVED: another lot within a column of 19 of their 60 lots and
 //!   within two of 56; the rule gives 19 and 50); the biomes' spacing is INFERRED (`cornerstones01`
 //!   lots within two columns 6 of 59, within three 17; the rule 14 and 25). None lies on the
-//!   spawn's plateau or near a dungeon.
+//!   spawn's plateau, near a dungeon or on its ramp.
 //! - Its floor lies at the median of its ground's surface (OBSERVED: the floor less the median
 //!   ground just outside is 0 at 27 of the 82 plots, its median, −19 to −1 at 29, 1 at 24 and 2 at
 //!   2), over [`LOT_DEPTH`] cells of [`LOT_BASE`] (OBSERVED, every lot), air above but for
@@ -183,8 +183,10 @@ impl AdventureGround {
         if dx * dx + dz * dz <= far * far {
             return None;
         }
-        let (m, last) = (CLEAR_MARGIN, COLUMN_EDGE - 1);
+        // Off each dungeon's ramp, where the ground eases back to its floor.
+        let last = COLUMN_EDGE - 1;
         let near_dungeon = self.dungeons_by_column([x, z]).iter().any(|dungeon| {
+            let m = dungeon.ramp().max(CLEAR_MARGIN);
             let ([x0, z0], [x1, z1]) = dungeon.extent();
             x0 - m <= x + last && x1 + m >= x && z0 - m <= z + last && z1 + m >= z
         });

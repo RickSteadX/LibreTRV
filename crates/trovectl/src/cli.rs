@@ -10,8 +10,8 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand, ValueEnum};
 use trove_admin::{
     AUDIT_TAIL_MAX, AccountRef, AreaId, CLASS_LEVEL_MAX, ChatChannel, ChatText, ClassName,
-    CollectionKindName, ContainerName, DEFAULT_SOCKET_PATH, DisplayName, Emote, EntityRef,
-    GARDEN_AGE_MAX, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType,
+    CollectableKey, CollectionKindName, ContainerName, DEFAULT_SOCKET_PATH, DisplayName, Emote,
+    EntityRef, GARDEN_AGE_MAX, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType,
     GlyphAccountId, ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX,
     MASTERY_LEVEL_MAX, MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath,
     PuppetAction, StatGiven, StyleName, TowerDifficulty, WALLET_GRANT_MAX, WorldKind, WorldName,
@@ -148,9 +148,10 @@ pub enum Command {
     /// world sees it at once).
     #[command(subcommand)]
     Store(StoreCommand),
-    /// Give back or take away a player's collectables (mounts, wings, flasks, ...; every player
-    /// owns all of them until taken away) or unlock and lock its recipes, or list what it owns; a
-    /// player in a world sees its collections, bar and power rank change at once.
+    /// Give or take away a player's collectables (mounts, wings, styles, ...; a player owns what
+    /// the game gives every player and what it earned, or every one while `account collections`
+    /// has its test switch on) or unlock and lock its recipes, or list what it owns; a player in
+    /// a world sees its collections, bar and power rank change at once.
     #[command(subcommand)]
     Collection(CollectionCommand),
     /// Put a build into a player's cornerstone slot.
@@ -313,18 +314,20 @@ pub enum LevelCommand {
 }
 
 /// `collection` verbs. KIND is one of recipe, mount, magrider, flask, wings, tome, boat, sail,
-/// fishing_pole, emblem, badge, aura. A recipe is named recipes/ID; every player knows the
-/// recipes that need no unlocking, and those are refused.
+/// fishing_pole, emblem, badge, aura, style, costume, secondary_skin. A recipe is named
+/// recipes/ID; every player knows the recipes that need no unlocking and the collectables the
+/// game gives every player, and those are refused.
 #[derive(Debug, Subcommand)]
 pub enum CollectionCommand {
-    /// Give back a collectable taken away, or with --kind alone every one of the kind.
+    /// Give a collectable, or with --kind alone every one of the kind.
     Grant {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The collectable, by its prefab path below prefabs/ (collections/mount/...).
-        #[arg(value_parser = quiet::<PrefabPath>())]
-        prefab: Option<PrefabPath>,
+        /// The collectable: its prefab path below prefabs/ (collections/mount/...), a style's
+        /// blueprint name or a skin's stem.
+        #[arg(value_parser = quiet::<CollectableKey>())]
+        prefab: Option<CollectableKey>,
         /// The kind: every collectable of it without PREFAB.
         #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
         kind: Option<CollectionKindName>,
@@ -335,9 +338,9 @@ pub enum CollectionCommand {
         /// Local account id, or else its display name.
         #[arg(value_parser = quiet::<AccountRef>())]
         account: AccountRef,
-        /// The collectable, by its prefab path below prefabs/ (collections/mount/...).
-        #[arg(value_parser = quiet::<PrefabPath>())]
-        prefab: Option<PrefabPath>,
+        /// The collectable, as grant names it.
+        #[arg(value_parser = quiet::<CollectableKey>())]
+        prefab: Option<CollectableKey>,
         /// The kind: every collectable of it without PREFAB.
         #[arg(long, value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
         kind: Option<CollectionKindName>,
@@ -760,6 +763,18 @@ pub enum AccountCommand {
         #[arg(value_enum)]
         level: Privilege,
     },
+    /// Turn an account's all-collections test switch on (`all`: every collectable but the
+    /// recipes and the badges play earns) or off (`earned`, the default: what the game gives
+    /// every player and what it earned); its own collectables are kept either way. Audited, and
+    /// seen at once by a player in a world.
+    Collections {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// All or earned.
+        #[arg(value_enum)]
+        mode: CollectionsMode,
+    },
     /// Wipe an account's profile (characters, inventory, collections and owned classes,
     /// profile metadata, held items) after snapshotting it; its next login starts from the
     /// generic profile with the starter class. Cornerstones are kept; refused while the account
@@ -1041,6 +1056,15 @@ pub enum Privilege {
     Player,
     /// Staff (400).
     Staff,
+}
+
+/// Whether an account owns every collectable, for testing, or what it earned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CollectionsMode {
+    /// What the game gives every player and what it earned.
+    Earned,
+    /// Every collectable but the recipes and the badges play earns.
+    All,
 }
 
 /// A currency of the store.

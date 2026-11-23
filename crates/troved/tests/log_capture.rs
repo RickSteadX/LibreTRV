@@ -661,9 +661,9 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         ))
         .await
         .unwrap();
-    // The player held what a new player holds: every class's starter weapon and the blocks.
+    // The player held what a new player holds: the starter class's weapon and the blocks.
     let held = troved::world::content::PlayerBuilder::synthetic()
-        .starter_items()
+        .starter_items(Some(STARTER))
         .len();
     assert_eq!(
         reset["removed"]["items"],

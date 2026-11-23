@@ -118,13 +118,19 @@ pub struct PinataRolls {
     /// The thrower's own.
     #[serde(default)]
     pub thrower: Vec<Row>,
+    /// Every player's too, of a piñata whose creature also carries the tag with `_hat` after it
+    /// (the eight hatted Bobble Pods).
+    #[serde(default)]
+    pub hatted: Vec<Row>,
 }
 
-/// A piñata born of a throw: its thrower and its creature's tag ([`LootboxBook::pinata_tag`]).
+/// A piñata born of a throw: its thrower, its creature's tag ([`LootboxBook::pinata_tag`]) and
+/// whether the creature also carries the tag's `_hat` ([`PinataRolls::hatted`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Pinata {
     pub(crate) thrower: SessionId,
     pub(crate) tag: String,
+    pub(crate) hatted: bool,
 }
 
 /// The ring boxes' rings (design section 8): a box whose use spawns an entity of the tag
@@ -464,6 +470,7 @@ impl LootboxBook {
         };
         for rolls in pinatas.tags.values_mut() {
             rolls.anyone.retain(fits);
+            rolls.hatted.retain(fits);
             rolls.thrower.retain(fits);
         }
         let boxes: Vec<_> = items
@@ -472,7 +479,7 @@ impl LootboxBook {
             .filter_map(|i| i.lockbox.as_ref())
             .collect();
         let rolled = pinatas.tags.values();
-        let rolled = rolled.flat_map(|r| r.anyone.iter().chain(&r.thrower));
+        let rolled = rolled.flat_map(|r| r.anyone.iter().chain(&r.hatted).chain(&r.thrower));
         let rows = tables.values().flat_map(|table| &table.rows).chain(rolled);
         for name in tables.keys() {
             let drawn = rows.clone().any(|row| row.table.as_ref() == Some(name));
@@ -672,22 +679,23 @@ impl LootboxBook {
         (self.data.pinatas.others, self.data.pinatas.nearby)
     }
 
-    /// What one player of the piñata of `tag` rolls with `seed` ([`PinataRule`]): its anyone rows,
-    /// and its `thrower`'s rows for its thrower.
+    /// What one player of `pinata` rolls with `seed` ([`PinataRule`]): its tag's anyone rows,
+    /// its hatted rows for a hatted one, and its `thrower`'s rows for its thrower.
     pub(crate) fn roll_pinata(
         &self,
         content: &WorldContent,
-        tag: &str,
+        pinata: &Pinata,
         thrower: bool,
         seed: u64,
     ) -> Drawn {
-        let Some(rolls) = self.data.pinatas.tags.get(tag) else {
+        let Some(rolls) = self.data.pinatas.tags.get(&pinata.tag) else {
             return Drawn::default();
         };
         let mut dice = Dice(seed);
         let own = rolls.thrower.iter().filter(|_| thrower);
+        let hatted = rolls.hatted.iter().filter(|_| pinata.hatted);
         let mut items = Vec::new();
-        for (turn, roll) in (0_u64..).zip(rolls.anyone.iter().chain(own)) {
+        for (turn, roll) in (0_u64..).zip(rolls.anyone.iter().chain(hatted).chain(own)) {
             #[allow(clippy::cast_possible_truncation)] // a percent's millionths
             let [chance, whole] = [roll.p, 100.0].map(|p| (p * WEIGHT_PER_PERCENT).round() as i64);
             if dice.below(whole) >= chance {

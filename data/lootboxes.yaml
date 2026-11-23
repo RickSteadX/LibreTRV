@@ -209,10 +209,14 @@ pinatas:
         - {p: 40, table: pinata_starbar_styles, src: ours}
         - {p: 100, table: pinata_starbar_common, n: [100, 100]}
     # Bobble Pods (gardening design section 8): the tag of all nine pods its explosion's 0x226 draws
-    # (FACT); the hat pods' Ridable Bobble Pod left out, a mount every player owns.
+    # (FACT); the eight hat pods also carry its _hat tag (FACT), and give their "Rare for Bobble Pods spawned with
+    # Hats - 6%" (FACT, the install's odds string), the Ridable Bobble Pod mount's unlocker, to every player who rolls
+    # (INFERRED).
     blastflower_gardening_popper_01:
       src: FACT
       items: [item/consumable/gardening_popper_01]
+      hatted:
+        - {p: 6, item: item/mount/blastflower_gardening, src: FACT}   # Mount: Ridable Bobble Pod - 6%
       anyone:
         - {p: 12.5, item: item/dragon/egg/garden_notrade_fragment}   # Blossoming Dragon Egg Fragment
         - {p: 1, table: gardening_popper_rares}

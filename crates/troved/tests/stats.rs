@@ -1,9 +1,10 @@
 //! A player's stats end to end (docs/gear-plan.md step 7): trove-client logs in, and its own
 //! entity's stats component 0x0E carries the base, the modifiers of its class level, its weapon
-//! and its collection bonus, and the context of an owned class, from which it computes the power
-//! rank and stats troved holds. An admin takes the weapon from its class slot, and a delta of
-//! 0x0E removes the weapon's modifiers by their keys. The class levels, items and bonus are made
-//! up; the players are the synthetic builder's.
+//! and the collection bonus of a dragon it earned, and the context of an owned class, from which
+//! it computes the power rank and stats troved holds; before it earned the dragon, its power rank
+//! lacked the dragon's. An admin takes the weapon from its class slot, and a delta of 0x0E
+//! removes the weapon's modifiers by their keys. The class levels, items and bonus are made up;
+//! the players are the synthetic builder's.
 
 mod support;
 
@@ -23,13 +24,19 @@ use trove_entity::{EntityView, UpdateView, Val};
 use trove_world::WorldContent;
 use trove_world::inventory::ContainerKind;
 use trove_world::stats::{STAT_COUNT, Source, StatSheet, op};
-use troved::world::content::{COLLECTION_KINDS, PlayerBuilder};
+use troved::world::content::{COLLECTION_KINDS, PlayerBuilder, SYNTHETIC_MARK};
 
 use support::e2e::*;
 use support::*;
 
 const GLYPH: u64 = 900_000_000_000_771;
 const NAME: &str = "Zq Stats";
+const EMAIL: &str = "zq.stats@example.invalid";
+
+/// The synthetic builder's second mount: the made-up dragon.
+fn dragon() -> String {
+    format!("collections/mount/{SYNTHETIC_MARK}_2")
+}
 /// The stats component.
 const STATS: u64 = 0x0e;
 
@@ -47,12 +54,12 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str, flags: i64) -> Modifie
 }
 
 /// The placeholder content with: the synthetic builder's blocks, and its weapons as common gear
-/// that adds 12 to stat 0; the first mount it gives every player as a dragon of 500 health and
-/// the `Dragon` key; every class's first level 30 % more health; a table of 1 for a common piece
+/// that adds 12 to stat 0; its second mount, which no player owns until it earns it ([`dragon()`]),
+/// as a dragon of 500 health and the `Dragon` key; every class's first level 30 % more health; a table of 1 for a common piece
 /// and 30 for a dragon.
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
-        .starter_items()
+        .starter_items(None)
         .into_iter()
         .map(|(kind, _, stack)| {
             if kind == ContainerKind::Build {
@@ -82,11 +89,7 @@ fn content() -> Arc<WorldContent> {
             }
         })
         .collect();
-    let dragon = PlayerBuilder::synthetic()
-        .owned()
-        .next()
-        .unwrap()
-        .to_owned();
+    let dragon = dragon();
     assert!(dragon.starts_with(COLLECTION_KINDS[0].dir));
     items.push(ItemDef {
         collection_bonus: Some(CollectionBonus {
@@ -219,6 +222,14 @@ async fn the_own_entity_carries_the_stats_and_a_change_goes_by_its_keys() {
     })
     .await;
     let id = harness.allow_and_skip(GLYPH, NAME).await;
+    // Without the dragon: 15 for the class level and 1 for the weapon.
+    let first = enter(&harness, GLYPH, EMAIL, 1).await;
+    let blob = first.loaded.field(2).unwrap().value.as_bytes().unwrap();
+    let (sheet, _) = sheet_of(blob);
+    assert_eq!((sheet.power_rank(), sheet.integer(2)), (16, 1300));
+    drop(first);
+    harness.wait_for_sessions(0).await;
+    harness.collect(id, &dragon()).await;
     let tap = Tap::start(&harness, untouched()).await;
     let session = login_with(tap.as_addr(), client_config(GLYPH)).await;
     let own = session.own_entity_id().unwrap();

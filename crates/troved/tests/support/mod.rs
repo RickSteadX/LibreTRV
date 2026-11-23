@@ -374,6 +374,18 @@ impl Harness {
         account.id.0
     }
 
+    /// `account` earns the collectable `key`, as an admin's `collection.grant` gives it (troved's
+    /// world host's collections).
+    pub async fn collect(&self, account: u64, key: &str) {
+        let mut admin = self.admin().await;
+        let grant = Request::CollectionGrant(trove_admin::CollectionParams {
+            account: AccountRef::Id(trove_admin::AccountId(account)),
+            prefab: Some(trove_admin::CollectableKey::new(key).unwrap()),
+            kind: None,
+        });
+        admin.call(&grant).await.unwrap();
+    }
+
     /// Waits until `trovectl status` reports `count` sessions.
     pub async fn wait_for_sessions(&self, count: usize) {
         let mut admin = self.admin().await;

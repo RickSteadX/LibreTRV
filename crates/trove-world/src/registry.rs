@@ -279,8 +279,8 @@ pub struct PlayerSeed {
     /// [`PlayerSeed::new`].
     pub inventory: Inventory,
     /// What a new player holds: at a join of an account with no stored item at all, each stack
-    /// goes into its container's slot, when that is empty, under a new id (troved: every class's
-    /// starter weapon in its class inventory slot and the generic blocks in the build bag, the
+    /// goes into its container's slot, when that is empty, under a new id (troved: the starter
+    /// class's weapon in its class inventory slot and the generic blocks in the build bag, the
     /// owner's decision 2). None by [`PlayerSeed::new`].
     pub starter_items: Vec<(ContainerKind, usize, ItemStack)>,
     /// Whether the player's client still has to load the world it joins: until the host says it
@@ -2355,13 +2355,19 @@ impl Registry {
     }
 
     /// Grants `class` to the player of `session` (a gameplay write to trove-store's class
-    /// collection), so that it may switch to it. Returns whether the player did not own it before.
+    /// collection), so that it may switch to it, and puts each of `starter`, the class's starter
+    /// items at their slots, in its slot when that is empty: the game's `SetClass` grants them on
+    /// the class's first play (components.md 0x14, FACT `FUN_1406469c0`), and a filled slot gets
+    /// nothing (ours: no second weapon for an account that holds it). `None` when the player owned
+    /// the class before; else what the starter items changed, noted for the flush and with the
+    /// events that tell it, which a caller that tells the change itself leaves out.
     pub fn grant_class(
         &mut self,
         store: &mut Store,
         session: SessionId,
         class: ClassId,
-    ) -> Result<bool, WorldError> {
+        starter: &[(ContainerKind, usize, ItemStack)],
+    ) -> Result<Option<crate::grants::HeldChange>, WorldError> {
         let key = &self
             .content
             .classes
@@ -2373,7 +2379,21 @@ impl Registry {
             .player_state(session)
             .ok_or(WorldError::UnknownSession(session))?
             .account;
-        Ok(store.profile().grant_class_local(account, key)?)
+        if !store.profile().grant_class_local(account, key)? {
+            return Ok(None);
+        }
+        let ids = self.entity_ids().clone();
+        let player = self
+            .player_mut(session)
+            .ok_or(WorldError::UnknownSession(session))?;
+        let update = crate::grants::put_empty(&mut player.inventory, starter, &ids);
+        self.note_inventory(account, &update, None);
+        let events = self.gear_outcome(session, update.clone(), &[]);
+        Ok(Some(crate::grants::HeldChange {
+            online: true,
+            update,
+            events,
+        }))
     }
 
     // ----- blocks -----
@@ -2920,7 +2940,7 @@ impl Registry {
             for (turn, (session, own)) in (1..).zip(rolling) {
                 self.acts.push((session, Act::PinataLooted));
                 let book = &content.lootboxes;
-                let drawn = book.roll_pinata(&content, &pinata.tag, own, seed ^ turn);
+                let drawn = book.roll_pinata(&content, &pinata, own, seed ^ turn);
                 events.extend(self.drop_drawn(world, session, at, drawn, now, "a piñata's"));
             }
         }

@@ -27,8 +27,9 @@
 //! the install lacks or of one troved serves no use of, one of a collectable or a recipe its
 //! players cannot own, and a listed one whose name, description or image the install lacks
 //! ([`WorldContent::shown`], design S6). An item has a use when it opens as a lootbox, is a piñata,
-//! is taken by a box that opens, a recipe, an upgrade or the gem forge, is gear or a gem, or gives
-//! a class or a product of the store that passes the check and gives something ([`Uses`]). A
+//! is taken by a box that opens, a recipe, an upgrade or the gem forge, is gear or a gem, unlocks
+//! collectables or draws one when used, or gives a class or a product of the store that passes the
+//! check and gives something, a collectable among it ([`Uses`]). A
 //! grant's target goes on the wire as troved's players own it (design S7). A boost
 //! ([`trove_world::boosts`]) has a use, and a product of items with a boost among them lists them
 //! in f11, where the client's active-boost test reads them (FACT, design section 2.4).
@@ -38,7 +39,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::Deserialize;
 use tracing::{info, warn};
-use trove_content::tables::{Claims, Modifier, StoreItem, collection_type};
+use trove_content::tables::{Claims, Collectable, Modifier, StoreItem, collection_type};
 use trove_entity::{BuildError, Val};
 use trove_store::{AccountId, Actor, Currency};
 use trove_world::boosts::boost;
@@ -86,17 +87,52 @@ const MOST_LISTED: usize = 157;
 /// The collectables a grant names: the collection table, the `KGrantType`, and the
 /// `KCollectionType` the client's handler finds by the grant type's name (FACT: the two enums,
 /// `FUN_140652c00`).
-const COLLECTABLES: [(&str, i64, i64); 9] = [
+const COLLECTABLES: [(&str, i64, i64); 13] = [
     ("recipe", GRANT_RECIPE, 1),
     ("pet", 2, 3),
     ("mount", 3, 2),
     ("skin", 8, 4),
     ("cart", 10, 5),
     ("wings", 12, 7),
+    ("tome", 13, 8),
     ("boat", 14, 9),
     ("sail", 15, 10),
     ("fishingpole", 16, 11),
+    ("flaskeffect", 18, 13),
+    ("aura", 23, 15),
+    ("badge", 25, 14),
 ];
+
+/// `KGrantType` Collectable, which names a collectable of any kind (FACT, as [`GRANT_RECIPE`]).
+const GRANT_COLLECTABLE: i64 = 9;
+
+/// The `KCollectionType`s a claim's collectables may name that troved gives none of: recipes,
+/// which a claim's own grants give, fish, geode companions and mementos
+/// ([`PlayerBuilder::collectable_key`]).
+const UNCLAIMED: [i64; 4] = [
+    collection_type::RECIPE,
+    collection_type::FISH,
+    collection_type::GEODE_COMPANION,
+    collection_type::MEMENTO,
+];
+
+/// The collectable the grant of `KGrantType` `kind` naming `target` gives, its `KCollectionType`
+/// and its key as `players` spell it; `None` for a grant of no collectable, a recipe's among
+/// them, and for one troved's players cannot own.
+pub(crate) fn granted_collectable<'a>(
+    players: &'a PlayerBuilder,
+    kind: i64,
+    target: &str,
+) -> Option<(i64, &'a str)> {
+    let found = COLLECTABLES.iter().find(|(_, grant, _)| *grant == kind);
+    let collection = match found {
+        Some((_, GRANT_RECIPE, _)) => return None,
+        Some((_, _, collection)) => *collection,
+        None if kind == GRANT_COLLECTABLE => players.kind_of(target)?,
+        None => return None,
+    };
+    Some((collection, players.collectable_key(collection, target)?))
+}
 
 const STORE_YAML: &str = include_str!("../../../../../data/store.yaml");
 
@@ -526,9 +562,8 @@ pub struct Product {
     pub home: String,
     /// What it gives: each `KGrantType`, target and count.
     pub grants: Vec<(i64, String, u32)>,
-    /// The badges a claim gives, by key, which only a world of earned badges gives
-    /// (`crate::world::host`'s badges).
-    pub badges: Vec<String>,
+    /// The collectables a claim gives, each `KCollectionType` and key.
+    pub collectables: Vec<(i64, String)>,
     /// Its prices in credits and in cubits.
     pub prices: [Option<u32>; 2],
     /// Its image; none when empty.
@@ -588,12 +623,18 @@ impl Product {
         Some((currency, amount?))
     }
 
-    /// Whether it gives anything a player may lack: an item, a recipe, a class, credits, cubits or
-    /// Patron days; not the collectables every player owns, nor a bag's expansion.
+    /// Whether it gives anything a player may lack: an item, a recipe, a class, a collectable,
+    /// credits, cubits or Patron days; not a bag's expansion.
     fn gives(&self) -> bool {
-        let kinds = [GRANT_ITEM, GRANT_RECIPE, GRANT_PLAYER_CLASS];
-        let granted = self.grants.iter().any(|(kind, ..)| kinds.contains(kind));
-        granted || self.gives_credits > 0 || self.gives_cubits > 0 || self.patron_days > 0
+        let kinds = [GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_COLLECTABLE];
+        let collectable = |kind: &i64| COLLECTABLES.iter().any(|(_, grant, _)| grant == kind);
+        let granted =
+            (self.grants.iter()).any(|(kind, ..)| kinds.contains(kind) || collectable(kind));
+        granted
+            || !self.collectables.is_empty()
+            || self.gives_credits > 0
+            || self.gives_cubits > 0
+            || self.patron_days > 0
     }
 
     /// Its grants, `MTXGrant`s.
@@ -733,10 +774,7 @@ impl<'a> Uses<'a> {
             GRANT_RECIPE => recipes.get(target).map(|recipe| recipe.id.as_str()),
             GRANT_PLAYER_CLASS => enum_name(target),
             GRANT_EXPANSION => Some(""),
-            _ => COLLECTABLES
-                .iter()
-                .find(|(_, grant, _)| *grant == kind)
-                .and_then(|(_, _, kind)| self.players.collectable_key(*kind, target)),
+            _ => granted_collectable(self.players, kind, target).map(|(_, key)| key),
         };
         owned
             .map(str::to_owned)
@@ -779,7 +817,14 @@ impl<'a> Uses<'a> {
             None => false,
         };
         let boost = boost(&content.prefabs, def).is_some();
-        let used = opens || pinata || taken || unlocks || boost;
+        // An unlocker of a recipe or collectable troved gives, or a stash, used from the bag
+        // (`crate::world::host`'s unlocks); a fish, geode companion or memento alone does nothing.
+        let gives = |found: &Collectable| match found.kind {
+            collection_type::RECIPE => content.recipes.get(&found.key).is_some(),
+            kind => self.players.collectable_key(kind, &found.key).is_some(),
+        };
+        let collects = def.unlocks.iter().any(gives) || def.random_unlock.is_some();
+        let used = opens || pinata || taken || unlocks || boost || collects;
         let used = used || def.gear.is_some() || def.gem.is_some();
         (!used).then_some("an item troved serves no use of")
     }
@@ -804,13 +849,13 @@ struct Listing {
     window: [Option<i64>; 2],
     offer: Val,
     granted: Option<Val>,
-    /// Its first grant's type when every player owns all it grants ([`everyone_owns`]).
-    owned: Option<i64>,
+    /// Its first grant's type when all it grants are collectables ([`only_collectables`]).
+    only_collectables: Option<i64>,
 }
 
-/// The type of `product`'s first grant when every player owns all it grants: collectables but
-/// recipes, which every player starts with (decision Q1); `None` for any other product.
-fn everyone_owns(product: &Product) -> Option<i64> {
+/// The type of `product`'s first grant when all it grants are collectables but recipes, which a
+/// tab lists after what else it sells ([`cut`]); `None` for any other product.
+fn only_collectables(product: &Product) -> Option<i64> {
     let collectable = |kind: &i64| {
         *kind != GRANT_RECIPE && COLLECTABLES.iter().any(|(_, grant, _)| grant == kind)
     };
@@ -819,16 +864,16 @@ fn everyone_owns(product: &Product) -> Option<i64> {
     kinds.all(collectable).then_some(first)
 }
 
-/// Cuts each tab of `tabs` to [`MOST_LISTED`] products, keeping first, each in its order, what a
-/// player may buy, then what every player owns, a turn of each grant type at a time; the ids
-/// still listed.
+/// Cuts each tab of `tabs` to [`MOST_LISTED`] products, keeping first, each in its order, what
+/// else it sells, then the collectable products last, a turn of each grant type at a time; the
+/// ids still listed.
 fn cut(tabs: &mut BTreeMap<String, Vec<Listing>>) -> BTreeSet<String> {
     for (tab, listed) in tabs.iter_mut() {
         let mut turns = BTreeMap::<i64, usize>::new();
         let mut keyed: Vec<_> = listed
             .drain(..)
             .map(|listing| {
-                let turn = listing.owned.map(|kind| {
+                let turn = listing.only_collectables.map(|kind| {
                     let turn = turns.entry(kind).or_default();
                     *turn += 1;
                     *turn
@@ -934,7 +979,7 @@ impl Catalog {
                         window: product.window,
                         offer: offer.clone(),
                         granted: granted.clone(),
-                        owned: everyone_owns(&product),
+                        only_collectables: only_collectables(&product),
                     });
                 }
             }
@@ -967,7 +1012,7 @@ impl Catalog {
                 window,
                 offer,
                 granted,
-                owned: None,
+                only_collectables: None,
             })
         });
         let conveyances = conveyances.collect::<Result<_, BuildError>>()?;
@@ -1126,26 +1171,23 @@ impl Catalog {
     /// the claims that give something ([`Catalog::unlock`]).
     #[must_use]
     pub(crate) fn claimed(&self, claims: &Claims, keys: &[String], claiming: Claiming) -> Product {
-        let (mut named, mut grants, mut badges) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut named, mut grants, mut collectables) = (Vec::new(), Vec::new(), Vec::new());
         let (mut credits, mut cubits, mut days) = (0_u32, 0_u32, 0_u32);
         for (key, claim) in keys.iter().filter_map(|key| Some((key, claims.get(key)?))) {
             let conveyed = claim.products.iter().filter_map(|id| self.unlock(id, None));
             let conveyed: Vec<Product> = conveyed.collect();
             let stacks = claim.items.iter().filter(|_| claiming == Claiming::Items);
-            let badge = claim
-                .collectables
-                .iter()
-                .filter(|c| c.kind == collection_type::BADGE);
-            let badge: Vec<String> = badge.map(|c| c.key.clone()).collect();
+            let given = (claim.collectables.iter()).filter(|c| !UNCLAIMED.contains(&c.kind));
+            let given: Vec<(i64, String)> = given.map(|c| (c.kind, c.key.clone())).collect();
             if claim.points == 0
                 && conveyed.is_empty()
                 && stacks.clone().next().is_none()
-                && badge.is_empty()
+                && given.is_empty()
             {
                 continue;
             }
             named.push(key.as_str());
-            badges.extend(badge);
+            collectables.extend(given);
             cubits = cubits.saturating_add(claim.points);
             grants.extend(stacks.map(|(item, count)| (GRANT_ITEM, item.clone(), *count)));
             for product in conveyed {
@@ -1157,7 +1199,7 @@ impl Catalog {
         Product {
             id: named.join(","),
             grants,
-            badges,
+            collectables,
             gives_credits: credits,
             gives_cubits: cubits,
             patron_days: days,
@@ -1332,7 +1374,8 @@ mod tests {
         );
     }
 
-    /// The Style, New, Deals and Patron tabs list what players own and the frameworks they lack.
+    /// The Style, New, Deals and Patron tabs list the collectables a new player lacks and the
+    /// frameworks.
     #[test]
     fn the_style_book_lists_what_players_own_and_the_frameworks_they_lack() {
         let Some((content, players, _, catalog)) = install_catalog() else {
@@ -1355,6 +1398,7 @@ mod tests {
         let fields = types.into_iter().zip([1, 3, 2, 4, 5, 8, 10, 11, 12]);
         let fields: BTreeMap<i64, u64> = fields.collect();
         let (mut by_type, mut lacking) = (BTreeMap::new(), BTreeSet::new());
+        let mut collectables = 0;
         for product in products.iter().filter_map(Value::as_object) {
             for grant in objects(product, 11) {
                 let (kind, target) = (int(grant, 0), grant.str(1).unwrap());
@@ -1362,13 +1406,18 @@ mod tests {
                 if owned(fields[&kind]).is_some_and(|keys| keys.contains(target)) {
                     continue;
                 }
-                assert_eq!(kind, 1, "{target} is not owned");
                 let price = objects(product, 9).next().unwrap();
                 assert_eq!(price.str(0), Some(CREDITS));
                 assert!(int(price, 1) > 0, "{target}");
-                lacking.insert(target);
+                if kind == 1 {
+                    lacking.insert(target);
+                } else {
+                    collectables += 1;
+                }
             }
         }
+        // A new player owns none of the collectables sold: they are earned.
+        assert!(collectables > 0);
         let frameworks = content.recipes.group("Store Frameworks");
         let pictured = &StoreData::builtin().collectables.pictures;
         let pictured = |id: &str| pictured.keys().any(|key| key.eq_ignore_ascii_case(id));
@@ -1416,7 +1465,8 @@ mod tests {
         }
         assert_eq!(hidden, 28);
         let unsold = unsold.iter().map(|id| id.strip_prefix("DEAL_WEEKLY_"));
-        let weekly = "DRAGON_7500 GEODIAN XP_750 BOOSTED";
+        // The dragon deal's Golden Dragon Effigy is used from the bag, so that deal is sold.
+        let weekly = "GEODIAN XP_750 BOOSTED";
         assert!(unsold.eq(weekly.split(' ').map(Some)));
         let patron = book_of_tab(&catalog, "PATRONPASS");
         let patron = binfab::parse_sections(&patron);
@@ -1431,8 +1481,8 @@ mod tests {
         assert!(catalog.loaded(&category, &product).is_some());
     }
 
-    /// A tab longer than the client draws keeps [`MOST_LISTED`] products: first what a player may
-    /// buy, then what every player owns, a turn of each grant type at a time.
+    /// A tab longer than the client draws keeps [`MOST_LISTED`] products: first what else it
+    /// sells, then the collectable products last, a turn of each grant type at a time.
     #[test]
     fn a_long_tab_keeps_what_can_be_bought_then_a_turn_of_each_owned_kind() {
         let listing = |id: String, owned| Listing {
@@ -1441,7 +1491,7 @@ mod tests {
             window: [None; 2],
             offer: Val::Int(0),
             granted: None,
-            owned,
+            only_collectables: owned,
         };
         let mounts = (0..200).map(|n| listing(format!("MOUNT_{n}"), Some(3)));
         let wings = (0..2).map(|n| listing(format!("WINGS_{n}"), Some(12)));

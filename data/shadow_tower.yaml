@@ -22,8 +22,9 @@ portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeabl
 next: {closed: placeable/portal/arena_shadow_tower_next_closed_interactive, open: placeable/portal/arena_shadow_tower_next_interactive}
 left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
 spawn_height: 62   # WIKI LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
-# OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. The owner's Q8:
-# in an adventure world these kits' barricades open when the elites at their quest spots die (trove_world::traps).
+# OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. They stand in no
+# adventure world's draw (the owner, 2026-11-23); the owner's Q8, that there a kit's barricades open when the elites
+# at its quest spots die (trove_world::traps), holds for one an admin places by name.
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
        shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,

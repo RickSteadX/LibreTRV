@@ -60,7 +60,7 @@ const GEM_TIER: i64 = 4;
 /// the gem tiers of [`GEM_TIER`].
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
-        .starter_items()
+        .starter_items(None)
         .into_iter()
         .map(|(kind, _, stack)| {
             let block = kind == ContainerKind::Build;

@@ -176,6 +176,22 @@ impl Fixture {
             .id
     }
 
+    /// `account` earns the collectables `keys` (`KCollectionType`, key), as an admin's grant
+    /// gives them (`collections`).
+    fn collect(&mut self, account: AccountId, keys: &[(i64, String)]) {
+        (self.host)
+            .change_collections(&mut self.store, Actor::server(), account, keys, true)
+            .unwrap();
+    }
+
+    /// `account`'s all-collections switch on, for a test whose subject is not what it owns
+    /// (`collections`); a player in a world sees it at its next join.
+    fn own_all(&mut self, account: AccountId) {
+        let on = serde_json::Value::Bool(true);
+        let extras = [(super::collections::COLLECTIONS_ALL_KEY, &on)];
+        self.store.profile().set_extras(account, &extras).unwrap();
+    }
+
     fn join(
         &mut self,
         session: u64,
@@ -838,14 +854,24 @@ fn players_see_each_others_built_entity() {
 
     // Players troved builds, knights or ice mages of the fixture's body; new ones start as
     // knights and own that class alone, as troved starts the host for the binary's entry.
-    let content = Arc::new(entry::hub(built::builder_of(&[0, 6])));
+    let content = Arc::new(entry::hub(built::builder_of(&[0, 6]), Some(0)));
     // The counter of entity ids from 900,000 on: nothing but Alice's and Bob's starter items
     // draws from it before the purchase.
     let mut f = Fixture::with_hub_entry(Arc::clone(&content), Some(0), 900_000);
     f.host.set_player_health(1000.0);
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
-    let (_to_alice, _) = f.join(1, alice, 41);
+    let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, direct) = f.join(2, bob, 42);
+    // A new player holds its starter class's weapon alone (the owner, 2026-11-23).
+    let weapons = |f: &Fixture| -> Vec<(usize, String)> {
+        let held = f.host.registry().inventory(SessionId(1)).unwrap();
+        let gear = held.container(ContainerKind::Class).unwrap().slots().iter();
+        let gear = gear.enumerate();
+        gear.filter_map(|(at, slot)| Some((at, slot.as_ref()?.item.prefab.clone())))
+            .collect()
+    };
+    let weapon = |at| (at, "equipment/starterweapon_zq".to_owned());
+    assert_eq!(weapons(&f), [weapon(3)]);
 
     // Bob is shown Alice as her own entity without what only she gets: the 130 components in
     // the official order, read whole.
@@ -914,18 +940,39 @@ fn players_see_each_others_built_entity() {
             .collect()
     };
 
-    // Alice buys the ice mage. Its two abilities replace the knight's, new entities with fresh
-    // ids from the counter in their roles; every other item keeps its slot and id.
+    // Alice buys the ice mage. Its starter weapon goes in its weapon slot first, under the next
+    // id from the counter; its two abilities replace the knight's, new entities with fresh ids
+    // in their roles; every other item keeps its slot and id.
+    drain(&mut to_alice);
     let bought = f
         .host
         .purchase_class(&mut f.store, SessionId(1), "icemage")
         .unwrap()
         .expect("granted: she owned the knight alone");
     let embedded = content.embedded_entities() as u64;
-    let first = 900_000 + 2 * f.starters();
+    let first = 900_000 + 2 * f.starters() + 1;
     let joined: Vec<u64> = (1..=embedded).map(|n| 41_000 + n).collect();
     let mut fresh = joined.clone();
     fresh[..2].copy_from_slice(&[first, first + 1]);
+    assert_eq!(weapons(&f), [weapon(3), weapon(39)]);
+    // The weapon's slot goes in the switch's own update, as the game's SetClass grants it before
+    // it loads the equipment, and in no update of its own.
+    let slots = |components: &[(u64, Vec<u8>)]| -> Vec<u64> {
+        let (_, gear) = components.iter().find(|(wire, _)| *wire == 0x1c0).unwrap();
+        let gear = ComponentView::parse_delta(0x1c0, gear).unwrap();
+        gear.patch(0, 0)
+            .unwrap()
+            .entries
+            .iter()
+            .map(|(at, _)| *at)
+            .collect()
+    };
+    assert_eq!(slots(&bought.own), [39]);
+    let updates = drain(&mut to_alice);
+    let mut updates = updates
+        .iter()
+        .filter(|m| wire::WorldEntityUpdate::from_raw(m).is_ok());
+    assert!(updates.all(|m| update_components(m).iter().all(|(wire, _)| *wire != 0x1c0)));
     assert_eq!(
         (bought.wire, bought.key.as_str(), bought.changed),
         (6, "icemage", true)
@@ -946,9 +993,10 @@ fn players_see_each_others_built_entity() {
     assert_eq!(reading::parse_class_update(&told[0]), Some((41, 6)));
     let components = update_components(&told[0]);
     let kinds: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(kinds, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
+    assert_eq!(kinds, [0x194, 0x1c0, 0x52, 0x50, 0x84, 0x14, 0x178]);
     assert_eq!(prefab_ids(&components[0].1), fresh[..2]);
-    let class = ComponentView::parse(0x14, &components[4].1).unwrap();
+    assert_eq!(slots(&components), [39]);
+    let class = ComponentView::parse(0x14, &components[5].1).unwrap();
     assert_eq!(
         (class.fields(0), class.field(2)),
         (vec![2], Some(Val::Int(6)))
@@ -961,6 +1009,7 @@ fn players_see_each_others_built_entity() {
         None
     );
     assert!(drain(&mut to_bob).is_empty());
+    assert_eq!(weapons(&f), [weapon(3), weapon(39)]);
     // A switch back to the knight goes the same way, with fresh ids for its abilities again.
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
     let mut again = joined.clone();
@@ -971,7 +1020,7 @@ fn players_see_each_others_built_entity() {
     assert_eq!(reading::parse_class_update(&told[0]), Some((41, 0)));
     let components = update_components(&told[0]);
     let switched: Vec<u64> = components.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(switched, kinds);
+    assert_eq!(switched, [0x194, 0x52, 0x50, 0x84, 0x14, 0x178]);
     assert_eq!(prefab_ids(&components[0].1), again[..2]);
     // A switch to the class she has changes nothing: her ids stay, nobody is told.
     let same = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
@@ -1646,7 +1695,7 @@ fn a_built_player_alone_gets_fresh_ids_for_its_new_class() {
     use crate::world::content::testing::{built, entry};
 
     // Nobody is told of the switch, and the switcher's own update still needs new entities.
-    let content = Arc::new(entry::hub(built::builder_of(&[0, 6])));
+    let content = Arc::new(entry::hub(built::builder_of(&[0, 6]), None));
     let embedded = content.embedded_entities() as u64;
     let mut f = Fixture::with_hub_entry(content, None, 500);
     let alice = f.account("Alice");
@@ -2702,11 +2751,17 @@ fn a_chosen_collectable_takes_its_slot_alone_and_is_stored() {
 
     let mut f = Fixture::new();
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    f.collect(alice, &[(2, mount.clone())]);
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     drain(&mut to_alice);
     drain(&mut to_bob);
-    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    // Bob has not earned it: refused.
+    assert!(matches!(
+        f.host.equip(&mut f.store, SessionId(2), 2, &mount),
+        Err(EquipRefusal::Unknown)
+    ));
     // An unknown key, or a key under another kind, is refused and changes nothing.
     assert!(matches!(
         f.host
@@ -2769,7 +2824,8 @@ fn a_chosen_collectable_takes_its_slot_alone_and_is_stored() {
     assert_eq!(profile.selected.get(&2), Some(&mount));
 }
 
-/// A collectable taken away empties its bar slot in place and is stored, in a world or not.
+/// A collectable taken away empties its bar slot in place, under a fresh id, and is stored, in a
+/// world or not; a default cannot be taken away.
 #[test]
 fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
     use crate::world::content::SYNTHETIC_MARK;
@@ -2777,41 +2833,47 @@ fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
 
     let mut f = Fixture::new();
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
-    let (mut to_alice, _) = f.join(1, alice, 41);
-    let (mut to_bob, _) = f.join(2, bob, 42);
-    drain(&mut to_alice);
-    drain(&mut to_bob);
     let first = format!("collections/mount/{SYNTHETIC_MARK}_1");
     let second = format!("collections/mount/{SYNTHETIC_MARK}_2");
-    // Unknown names, and both of a kind.
+    f.collect(alice, &[(2, second.clone())]);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.host
+        .equip(&mut f.store, SessionId(1), 2, &second)
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    // Unknown names, both of a kind, and a removal of a kind without its default.
+    let named =
+        |f: &Fixture, key: Option<&str>, kind, grant| f.host.collectables_named(key, kind, grant);
+    assert!(named(&f, Some("collections/mount/nope"), None, true).is_err());
+    assert!(named(&f, Some(&first), Some(5), true).is_err());
     assert_eq!(
-        f.host
-            .collectables_named(Some("collections/mount/nope"), None),
-        None
+        named(&f, None, Some(2), true),
+        Ok(vec![(2, first.clone()), (2, second.clone())])
     );
-    assert_eq!(f.host.collectables_named(Some(&first), Some(5)), None);
     assert_eq!(
-        f.host.collectables_named(None, Some(2)),
-        Some(vec![first.clone(), second.clone()])
+        named(&f, None, Some(2), false),
+        Ok(vec![(2, second.clone())])
     );
+    assert!(named(&f, Some(&first), None, false).is_err(), "a default");
+    let taken = [(2, second.clone())];
     let before = f.host.own_ids(EntityId(41)).embedded;
-    let made = f
-        .host
-        .change_collections(
-            &mut f.store,
-            Actor::server(),
-            alice,
-            std::slice::from_ref(&first),
-            false,
-        )
+    let made = (f.host)
+        .change_collections(&mut f.store, Actor::server(), alice, &taken, false)
         .unwrap();
     assert_eq!(
         (made.changed.clone(), made.online),
-        (vec![first.clone()], true)
+        (vec![second.clone()], true)
     );
-    // No id changes; the mount's slot empties and its slot type is unbound, for both players;
+    // The mount's slot empties under a fresh id and its slot type is unbound, for both players;
     // Alice's collections no longer list it.
-    assert_eq!(f.host.own_ids(EntityId(41)).embedded, before);
+    let after = f.host.own_ids(EntityId(41)).embedded;
+    let role = f.host.entry.collectable_role(2).unwrap();
+    let renewed: Vec<usize> = (0..before.len())
+        .filter(|i| before[*i] != after[*i])
+        .collect();
+    assert_eq!(renewed, [role]);
     let own = drain_frames(&mut to_alice);
     let components = update_components(&own[0][0]);
     let wires: Vec<u64> = components.iter().map(|(wire, _)| *wire).collect();
@@ -2828,63 +2890,195 @@ fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
     );
     let seen = drain_frames(&mut to_bob);
     assert_eq!(update_components(&seen[0][0]), components[..2]);
-    // Taking it away again changes nothing; choosing it is refused; the other mount is chosen.
-    let again = f
-        .host
-        .change_collections(
-            &mut f.store,
-            Actor::server(),
-            alice,
-            std::slice::from_ref(&first),
-            false,
-        )
+    // Taking it away again changes nothing; choosing it is refused; the default is chosen.
+    let again = (f.host)
+        .change_collections(&mut f.store, Actor::server(), alice, &taken, false)
         .unwrap();
     assert!(again.changed.is_empty());
     assert!(matches!(
-        f.host.equip(&mut f.store, SessionId(1), 2, &first),
+        f.host.equip(&mut f.store, SessionId(1), 2, &second),
         Err(EquipRefusal::Unknown)
     ));
+    f.host.equip(&mut f.store, SessionId(1), 2, &first).unwrap();
+    // A grant gives it back to her collections.
+    drain(&mut to_alice);
+    let back = (f.host)
+        .change_collections(&mut f.store, Actor::server(), alice, &taken, true)
+        .unwrap();
+    assert_eq!(back.changed, std::slice::from_ref(&second));
+    let held = f.host.collections_of(&mut f.store, alice, Some(2)).unwrap();
+    let [mounts] = &held.kinds[..] else {
+        panic!("one kind: {held:?}");
+    };
+    let earned = vec![(first.clone(), true), (second.clone(), false)];
+    assert_eq!(
+        (mounts.owned, mounts.total, &mounts.earned),
+        (2, 2, &earned)
+    );
+    // An account in no world: stored, and its player joins with it.
+    let offline = (f.host)
+        .change_collections(&mut f.store, Actor::server(), carol, &taken, true)
+        .unwrap();
+    assert!(!offline.online);
+    f.join(3, carol, 43);
+    let profile = f.host.player_profile(&mut f.store, SessionId(3)).unwrap();
+    assert!(profile.collected.holds(2, &second));
+}
+
+/// A first earned collectable fills its kind's empty slot under a fresh id, every other id kept;
+/// a ridden mount stays on the bar, owned, until the ride ends, then the slot shows what she owns
+/// under a fresh id; a glide from the mount holds its wings so too.
+#[test]
+fn an_earned_collectable_takes_a_fresh_id_and_a_ride_keeps_its_mount() {
+    use crate::world::content::SYNTHETIC_MARK;
+
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let first = format!("collections/mount/{SYNTHETIC_MARK}_1");
+    let second = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    let wings = format!("collections/wings/{SYNTHETIC_MARK}_1");
+    f.collect(alice, &[(2, second.clone())]);
+    let (mut to_alice, _) = f.join(1, alice, 41);
     f.host
         .equip(&mut f.store, SessionId(1), 2, &second)
         .unwrap();
-    // A grant gives it back to her collections.
     drain(&mut to_alice);
-    let back = f
-        .host
-        .change_collections(
-            &mut f.store,
-            Actor::server(),
-            alice,
-            std::slice::from_ref(&first),
-            true,
-        )
-        .unwrap();
-    assert_eq!(back.changed, std::slice::from_ref(&first));
-    let held = f.host.collections_of(&mut f.store, alice, Some(2)).unwrap();
-    assert_eq!(
-        held.kinds,
-        [(2, vec![(first.clone(), true), (second.clone(), true)])]
+    let renewed = |was: &[u64], now: &[u64]| -> Vec<usize> {
+        (0..was.len()).filter(|i| was[*i] != now[*i]).collect()
+    };
+    let on_bar = |f: &mut Fixture| -> Vec<String> {
+        let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
+        let players = f.host.entry.players();
+        let shown = players.chosen_on_bar(&profile).into_iter();
+        shown.map(|(path, _)| path.to_owned()).collect()
+    };
+    let before = f.host.own_ids(EntityId(41)).embedded;
+    f.collect(alice, &[(7, wings.clone())]);
+    let after = f.host.own_ids(EntityId(41)).embedded;
+    let role = |kind| HubEntry::collectable_role(&f.host.entry, kind).unwrap();
+    let (mount_role, wings_role) = (role(2), role(7));
+    assert_eq!(renewed(&before, &after), [wings_role]);
+    assert!(on_bar(&mut f).contains(&wings));
+    assert!(!drain(&mut to_alice).is_empty(), "her bar and collections");
+
+    // Riding the mount: taken away, it stays, its id kept; at the ride's end its slot empties,
+    // as a removal empties it on foot, the id renewed.
+    let riding = |slot| crate::world::actions::Riding {
+        slot,
+        kind: 0,
+        shown: slot,
+        joins: true,
+    };
+    assert!(
+        f.host
+            .ride(&mut f.store, SessionId(1), riding(Some(12)))
+            .is_none()
     );
-    // An account in no world: stored, and its player joins without it.
-    let offline = f
-        .host
-        .change_collections(
-            &mut f.store,
-            Actor::server(),
-            carol,
-            std::slice::from_ref(&second),
-            false,
-        )
+    let taken = [(2, second.clone())];
+    (f.host)
+        .change_collections(&mut f.store, Actor::server(), alice, &taken, false)
         .unwrap();
-    assert!(!offline.online);
-    let held = f.host.collections_of(&mut f.store, carol, Some(2)).unwrap();
-    assert_eq!(
-        held.kinds,
-        [(2, vec![(first.clone(), true), (second.clone(), false)])]
+    assert_eq!(f.host.own_ids(EntityId(41)).embedded, after);
+    assert!(on_bar(&mut f).contains(&second));
+    let dismounted = f.host.ride(&mut f.store, SessionId(1), riding(None));
+    assert!(dismounted.is_some(), "the bar's change");
+    let done = f.host.own_ids(EntityId(41)).embedded;
+    assert_eq!(renewed(&after, &done), [mount_role]);
+    let mounts = on_bar(&mut f);
+    assert!(
+        !mounts
+            .iter()
+            .any(|path| path.starts_with("collections/mount/"))
     );
-    f.join(3, carol, 43);
-    let profile = f.host.player_profile(&mut f.store, SessionId(3)).unwrap();
-    assert!(profile.unowned.contains(&second));
+    // Her default mount is hers to choose again.
+    f.host.equip(&mut f.store, SessionId(1), 2, &first).unwrap();
+
+    // A glide from the mount keeps the mount's slot, and holds the wings it glides on too until
+    // it lands.
+    f.host.ride(&mut f.store, SessionId(1), riding(Some(12)));
+    let glide = crate::world::actions::Riding {
+        kind: crate::protocol::WINGS_KIND,
+        shown: None,
+        ..riding(Some(12))
+    };
+    f.host.ride(&mut f.store, SessionId(1), glide);
+    let taken = [(7, wings.clone())];
+    (f.host)
+        .change_collections(&mut f.store, Actor::server(), alice, &taken, false)
+        .unwrap();
+    assert!(on_bar(&mut f).contains(&wings));
+    f.host.ride(&mut f.store, SessionId(1), riding(None));
+    assert!(!on_bar(&mut f).contains(&wings));
+}
+
+/// The first start after store migration 18 makes what the rewards already paid each account's
+/// own, and turns the switch on for an admin's account alone, once.
+#[test]
+fn the_start_after_migration_18_keeps_what_rewards_paid_and_switches_the_admins_on() {
+    use crate::world::content::SYNTHETIC_MARK;
+    use trove_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
+
+    let dragon = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    let wings = format!("collections/wings/{SYNTHETIC_MARK}_1");
+    let claim = |kind, key: &str| Claim {
+        collectables: vec![Collectable {
+            kind,
+            key: key.to_owned(),
+        }],
+        ..Claim::default()
+    };
+    let mut content = (*tables::placeholder()).clone();
+    content.claims = Claims::from_claims([
+        ("badge_zq_dragon".to_owned(), claim(2, &dragon)),
+        ("zq_gift".to_owned(), claim(7, &wings)),
+    ]);
+    let tier = BadgeTier {
+        rank: 0,
+        rewards: vec!["zq_dragon".into()],
+        class: "made-up".into(),
+        goal: trove_content::tables::Goal::None,
+    };
+    let group = BadgeGroup {
+        id: "zq_dragon_badge".into(),
+        tiers: vec![tier],
+    };
+    let ids = [("zq_dragon".to_owned(), "badge_zq_dragon".to_owned())];
+    content.badges = BadgeTable::from_parts(vec![group], ids, []);
+    let entry = Arc::new(HubEntry::synthetic(None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    // Alice was paid the dragon's tier, Bob holds a claim of the wings; Carol is the admin's.
+    let paid = serde_json::json!({"zq_dragon_badge": 0});
+    let marks = [(super::badges::BADGES_KEY, &paid)];
+    f.store.profile().set_extras(alice, &marks).unwrap();
+    let row = trove_store::ClaimRow {
+        template: Some("zq_gift".into()),
+        ..super::claims::new_row(0)
+    };
+    f.store.claims().add(bob, &row).unwrap();
+    f.host.set_admins([carol]);
+    f.host.settle_collections(&mut f.store);
+    let collected = |f: &mut Fixture, account| f.host.stored_collected(&mut f.store, account);
+    assert!(collected(&mut f, alice).holds(2, &dragon));
+    assert!(collected(&mut f, bob).holds(7, &wings));
+    let switched = [alice, bob, carol].map(|account| collected(&mut f, account).all);
+    assert_eq!(switched, [false, false, true]);
+    let audits = f
+        .store
+        .audit()
+        .tail(5, Some("account.collections"))
+        .unwrap();
+    assert_eq!(audits.len(), 1);
+    // Once: the marker is gone, and a later start changes nothing.
+    assert!(
+        !f.store
+            .profile()
+            .has_marker(super::collections::MIGRATION_MARKER)
+            .unwrap()
+    );
+    f.host.set_admins([alice]);
+    f.host.settle_collections(&mut f.store);
+    assert!(!collected(&mut f, alice).all);
 }
 
 /// A host whose content has three made-up recipes: two every player knows and one to unlock,
@@ -2934,6 +3128,7 @@ fn unlocked_recipes_go_whole_and_only_when_they_change() {
 
     let mut f = recipe_fixture();
     let alice = f.account("Alice");
+    f.own_all(alice);
     let (mut to_alice, _) = f.join(1, alice, 41);
     drain(&mut to_alice);
     let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
@@ -3111,6 +3306,14 @@ fn crafting_content(
                 ..RecipeItem::default()
             },
         ),
+        grant(
+            "recipe_zq_cart",
+            RecipeItem {
+                claim: "crafting_cart_zq".into(),
+                kind: recipe_item_type::CLAIM,
+                ..RecipeItem::default()
+            },
+        ),
     ]);
     let recipes = content.recipes.iter().cloned().chain(more);
     content.recipes = RecipeBook::from_recipes(recipes.collect::<Vec<_>>());
@@ -3118,7 +3321,17 @@ fn crafting_content(
         grants: vec!["PLAYERCLASS_ICESAGE".into()],
         ..Claim::default()
     };
-    content.claims = Claims::from_claims([("crafting_class_zq".to_owned(), mage)]);
+    let cart = Claim {
+        collectables: vec![Collectable {
+            kind: collection_type::CART,
+            key: format!("collections/magrider/{SYNTHETIC_MARK}_2"),
+        }],
+        ..Claim::default()
+    };
+    content.claims = Claims::from_claims([
+        ("crafting_class_zq".to_owned(), mage),
+        ("crafting_cart_zq".to_owned(), cart),
+    ]);
     content.mastery = MasteryTable {
         deltas: vec![0, 0, 25],
         level_rewards: vec![Vec::new(); 3],
@@ -3597,16 +3810,13 @@ fn a_crafted_recipe_class_or_collectable_is_granted_once() {
         "recipe_zq_teach",
         "recipe_zq_mage",
         "recipe_zq_mount",
+        "recipe_zq_cart",
         "recipe_zq_fish",
     ];
     let mut f = crafting_fixture(bench(&recipes));
-    let (station, mut to_alice, _) = at_station(&mut f, 4);
+    let (station, mut to_alice, _) = at_station(&mut f, 5);
     let alice = f.host.members[&SessionId(1)].account;
     let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
-    let taken = std::slice::from_ref(&mount);
-    f.host
-        .change_collections(&mut f.store, Actor::server(), alice, taken, false)
-        .unwrap();
     drain(&mut to_alice);
     let start = Instant::now();
     let mut craft = |f: &mut Fixture, recipe, seconds| {
@@ -3634,17 +3844,186 @@ fn a_crafted_recipe_class_or_collectable_is_granted_once() {
 
     let own = craft(&mut f, "recipe_zq_mount", 4);
     let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
-    assert_eq!(wires, [0x1bc], "the collections, the mount owned again");
-    assert!(!f.host.stored_unowned(&mut f.store, alice).contains(&mount));
+    assert_eq!(wires, [0x1bc], "the collections, the mount earned");
+    assert!(
+        f.host
+            .stored_collected(&mut f.store, alice)
+            .holds(2, &mount)
+    );
     assert!(craft(&mut f, "recipe_zq_mount", 5).is_empty(), "owned");
-    assert!(craft(&mut f, "recipe_zq_fish", 6).is_empty(), "no fish");
+    // A claim's collectable too.
+    let own = craft(&mut f, "recipe_zq_cart", 6);
+    let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
+    assert_eq!(wires, [0x1bc], "the collections, the magrider earned");
+    assert!(craft(&mut f, "recipe_zq_cart", 7).is_empty(), "owned");
+    assert!(craft(&mut f, "recipe_zq_fish", 8).is_empty(), "no fish");
     let ore = f
         .host
         .registry
         .inventory(SessionId(1))
         .unwrap()
         .count_of(ZQ_ORE);
-    assert_eq!(ore, 1, "the four refused took nothing");
+    assert_eq!(ore, 1, "the five refused took nothing");
+}
+
+/// An unlocker used from the bag, a store product's unlocker and a claim each make their
+/// collectables the account's own, with what they bring, once; kept after a rejoin.
+#[test]
+fn an_unlocker_a_product_and_a_claim_each_give_their_collectables_once() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{
+        CLASS_PAGE, Catalog, Claiming, ClassPage, Cost, PlayerBuilder, PurchaseRefusal,
+        SYNTHETIC_MARK, StoreData,
+    };
+    use trove_content::tables::{
+        Claim, Claims, Collectable, ItemCatalog, ItemDef, StoreItem, collection_type,
+    };
+
+    const MOUNT_ITEM: &str = "item/mount/zq_mount";
+    const UNLOCKER: &str = "item/unlocker/zq_wings";
+    // A product of wings, sold as its unlocker alone: before, a product of what every player
+    // owned gave nothing, so its unlocker had no use.
+    const STORE: &str = "
+boxes: []
+products:
+  - {home: UNLOCKS, id: ZQ_WINGS, grants: {12: collections/wings/zqsynthetic_1}, src: made up}
+  - {tab: MORE, id: ZQ_WINGS_UNLOCKER, items: {item/unlocker/zq_wings: 1}, credits: 9, src: made up}
+collectables: {tab: STYLE, tables: {}, observed: {}}
+new: []
+";
+    let made = |dir: &str| format!("collections/{dir}/{SYNTHETIC_MARK}_2");
+    let (mount, wings) = (
+        made("mount"),
+        format!("collections/wings/{SYNTHETIC_MARK}_1"),
+    );
+    let costume = format!("{SYNTHETIC_MARK}_knight_costume");
+    let blade = format!("{SYNTHETIC_MARK}_blade.blueprint");
+    let item = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let mount_item = ItemDef {
+        unlocks: vec![Collectable {
+            kind: collection_type::MOUNT,
+            key: mount.clone(),
+        }],
+        ..item(MOUNT_ITEM)
+    };
+    let unlocker = ItemDef {
+        store_item: Some(StoreItem::Unlocker {
+            category: "UNLOCKS".into(),
+            product: "ZQ_WINGS".into(),
+        }),
+        ..item(UNLOCKER)
+    };
+    let gift = Claim {
+        collectables: vec![
+            Collectable {
+                kind: collection_type::SKIN,
+                key: costume.clone(),
+            },
+            Collectable {
+                kind: collection_type::CART,
+                key: made("magrider"),
+            },
+        ],
+        ..Claim::default()
+    };
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let mut content = content.with_items(ItemCatalog::from_items(vec![mount_item, unlocker]));
+    content.claims = Claims::from_claims([("zq_gift".to_owned(), gift)]);
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let data = StoreData::parse(STORE).unwrap();
+    let content = Arc::clone(f.host.registry().content());
+    let catalog = Catalog::load(classes, &data, &content, &PlayerBuilder::synthetic()).unwrap();
+    assert!(
+        catalog.product("ZQ_WINGS_UNLOCKER").is_some(),
+        "its unlocker has a use"
+    );
+    f.host.set_catalog(Arc::new(catalog.clone()));
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let stack = [
+        trove_world::ItemStack::new(MOUNT_ITEM, 2),
+        trove_world::ItemStack::new(UNLOCKER, 2),
+    ];
+    f.host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+        .unwrap();
+    let held = |f: &Fixture, prefab: &str| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        let found = inventory
+            .items()
+            .find(|(.., slot)| slot.item.prefab == prefab);
+        found.map(|(.., slot)| (slot.item.id.0 as i64, slot.count))
+    };
+    let owns =
+        |f: &Fixture, kind, key: &str| f.host.members[&SessionId(1)].collected.holds(kind, key);
+    drain(&mut to_alice);
+
+    // The mount's item: used up for the mount, OnConsumed, the slot, then 0x1BC in one frame.
+    let (id, _) = held(&f, MOUNT_ITEM).unwrap();
+    f.host.consume_item(&mut f.store, SessionId(1), id);
+    let own = drain_frames(&mut to_alice);
+    assert_eq!(names(&own[0]), ["ReceiveItemRPC"]);
+    let updates = own.iter().flatten();
+    let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+    let wires: Vec<u64> = updates.flat_map(update_components).map(|c| c.0).collect();
+    assert!(
+        wires.contains(&0x196) && wires.contains(&0x1bc),
+        "{wires:?}"
+    );
+    assert!(owns(&f, collection_type::MOUNT, &mount));
+    assert_eq!(held(&f, MOUNT_ITEM).map(|(_, n)| n), Some(1));
+    // The second stays, and nothing answers.
+    f.host.consume_item(&mut f.store, SessionId(1), id);
+    assert!(drain(&mut to_alice).is_empty());
+    assert_eq!(held(&f, MOUNT_ITEM).map(|(_, n)| n), Some(1));
+
+    // The unlocker gives its product's wings once; the second is refused, the item kept.
+    let (id, _) = held(&f, UNLOCKER).unwrap();
+    assert!(
+        f.host
+            .grant_from_item(&mut f.store, SessionId(1), id, None)
+            .is_some()
+    );
+    assert!(owns(&f, collection_type::WINGS, &wings));
+    assert!(
+        f.host
+            .grant_from_item(&mut f.store, SessionId(1), id, None)
+            .is_none()
+    );
+    assert_eq!(held(&f, UNLOCKER).map(|(_, n)| n), Some(1));
+    let product = catalog.product("ZQ_WINGS").unwrap();
+    let refused = f
+        .host
+        .grant_product(&mut f.store, alice, product, Cost::Claim);
+    assert_eq!(refused.err(), Some(PurchaseRefusal::AlreadyOwn));
+
+    // A claim of a costume pays it and the style it brings, and a magrider.
+    let claimed = catalog.claimed(
+        &f.host.registry().content().claims,
+        &["zq_gift".into()],
+        Claiming::Items,
+    );
+    f.host
+        .grant_product(&mut f.store, alice, &claimed, Cost::Claim)
+        .unwrap();
+    assert!(owns(&f, collection_type::SKIN, &costume));
+    assert!(owns(&f, collection_type::EQUIPMENT_APPEARANCE, &blade));
+    assert!(owns(&f, collection_type::CART, &made("magrider")));
+
+    // All of it is the account's after a rejoin.
+    f.host.leave(&mut f.store, SessionId(1));
+    let _ = f.join(1, alice, 41);
+    let kept = [
+        (collection_type::MOUNT, &mount),
+        (collection_type::WINGS, &wings),
+        (collection_type::EQUIPMENT_APPEARANCE, &blade),
+    ];
+    assert!(kept.iter().all(|(kind, key)| owns(&f, *kind, key)));
 }
 
 /// The fastest a client lets `ally` move after the spawn and updates among `messages`: its stat 8,
@@ -3753,6 +4132,9 @@ fn an_ally_follows_its_player_for_everyone_and_goes_when_taken_off() {
     let entry = Arc::new(HubEntry::synthetic(None).unwrap());
     let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, content);
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
+    for account in [alice, bob, carol] {
+        f.own_all(account);
+    }
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     drain(&mut to_alice);
@@ -3891,16 +4273,20 @@ fn a_style_and_a_ride_change_the_rig_in_place_for_everyone() {
             .map(|(wire, _)| *wire)
             .collect()
     };
-    // A name no pool holds is refused and changes nothing.
-    assert!(matches!(
-        f.host
-            .style(&mut f.store, SessionId(1), "zq_nope.blueprint", true),
-        Err(StyleRefusal::Unknown)
-    ));
+    // A name no pool holds, or a style she does not own, is refused and changes nothing.
+    let blade = format!("{SYNTHETIC_MARK}_blade.blueprint");
+    for name in ["zq_nope.blueprint", &blade] {
+        assert!(matches!(
+            f.host.style(&mut f.store, SessionId(1), name, true),
+            Err(StyleRefusal::Unknown)
+        ));
+    }
     assert!(drain(&mut to_alice).is_empty());
+    f.collect(alice, &[(0, blade.clone())]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
     // The blade over Alice's starter sword: the sword changed in place (its new look to her, an
     // empty change to Bob), its part replaced at its key, her class's styles; every id kept.
-    let blade = format!("{SYNTHETIC_MARK}_blade.blueprint");
     let ids = f.host.own_ids(EntityId(41)).embedded;
     f.host
         .style(&mut f.store, SessionId(1), &blade, true)
@@ -3995,16 +4381,22 @@ fn a_costume_changes_the_skin_in_place_for_everyone_and_is_stored() {
     };
     let costume = format!("{SYNTHETIC_MARK}_{}_costume", stem(class));
     let other = format!("{SYNTHETIC_MARK}_{}_costume", stem((class + 1) % 18));
-    // An unknown skin and another class's costume are refused, nothing sent.
-    assert!(matches!(
-        f.host.costume(&mut f.store, SessionId(1), "zq_nope", true),
-        Err(CostumeRefusal::Unknown)
-    ));
+    // An unknown skin, one she does not own and another class's costume are refused, nothing
+    // sent.
+    for name in ["zq_nope", &costume] {
+        assert!(matches!(
+            f.host.costume(&mut f.store, SessionId(1), name, true),
+            Err(CostumeRefusal::Unknown)
+        ));
+    }
     assert!(matches!(
         f.host.costume(&mut f.store, SessionId(1), &other, true),
         Err(CostumeRefusal::NotForClass)
     ));
     assert!(drain(&mut to_alice).is_empty());
+    f.collect(alice, &[(4, costume.clone())]);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
     // On: the skin's parts replaced at their keys, the class's costume, the attachments and the
     // effect mappings, to both, every id kept.
     let ids = f.host.own_ids(EntityId(41)).embedded;
@@ -4159,7 +4551,7 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
         Vec::new(),
         BaseStats::of(Data::builtin()),
     );
-    let mut f = Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500);
+    let mut f = Fixture::with_hub_entry(Arc::new(entry::hub(players, None)), None, 500);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     // Alice's class stands 2 short of level 4 in the store.
     f.join(1, alice, 41);
@@ -6452,7 +6844,7 @@ fn fourth_ability_fixture() -> Fixture {
         Vec::new(),
         BaseStats::of(Data::builtin()),
     );
-    Fixture::with_hub_entry(Arc::new(entry::hub(players)), None, 500)
+    Fixture::with_hub_entry(Arc::new(entry::hub(players, None)), None, 500)
 }
 
 /// The Dino Tamer's step DT5. A listed class's 0x12A passive P that level 3 unlocks, in place of
@@ -6513,7 +6905,7 @@ fn a_passive_its_level_unlocks_is_worn_from_the_level_up_and_off_below_it() {
     content.abilities = AbilityUses::from_uses(vec![worn])
         .with_class("bard", [P])
         .with_readiness(&content.prefabs);
-    let hub = Arc::new(entry::hub(players));
+    let hub = Arc::new(entry::hub(players, Some(16)));
     let mut f = Fixture::start_with_content(None, hub, Some(16), FIRST_ID, Arc::new(content));
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -6941,6 +7333,7 @@ fn one_room(
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     };
     (kit, source)
 }
@@ -7697,8 +8090,8 @@ fn new_bar() -> Vec<(String, u64)> {
 }
 
 /// A host of `content` whose new players are `starter` in `hub`, with Alice (session 1, entity 41)
-/// and Bob (session 2) in the hub, their outboxes drained: the fixture, the outboxes and what each
-/// join sent its own player directly.
+/// and Bob (session 2) in the hub, both owning every collectable (`Fixture::own_all`), their
+/// outboxes drained: the fixture, the outboxes and what each join sent its own player directly.
 fn two_players(
     hub: Arc<HubEntry>,
     starter: Option<i64>,
@@ -7706,6 +8099,8 @@ fn two_players(
 ) -> (Fixture, OutboxReader, OutboxReader, [Vec<RawMessage>; 2]) {
     let mut f = Fixture::start_with_content(None, hub, starter, FIRST_ID, Arc::new(content));
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.own_all(alice);
+    f.own_all(bob);
     let (mut to_alice, joined) = f.join(1, alice, 41);
     let (mut to_bob, seen) = f.join(2, bob, 42);
     drain(&mut to_alice);
@@ -8123,7 +8518,7 @@ fn ice_mage_fixture_with(
     let mut uses = vec![summon, engine_cast(chill), engine_cast(ward), worn];
     adapt(&mut uses, &mut content);
     content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
-    let hub = Arc::new(entry::hub(players));
+    let hub = Arc::new(entry::hub(players, Some(6)));
     let (f, to_alice, to_bob, joins) = two_players(hub, Some(6), content);
     let bar = f.host.ability_bar(SessionId(1)).unwrap();
     (f, to_alice, to_bob, bar, joins)
@@ -10096,7 +10491,7 @@ fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
     content.class_gear = ["bard", "knight"]
         .map(|stem| (stem.to_owned(), gear.clone()))
         .into();
-    let hub = Arc::new(entry::hub(players));
+    let hub = Arc::new(entry::hub(players, Some(16)));
     let (mut f, mut to_alice, mut to_bob, _) = two_players(hub, Some(16), content);
     let alice = f.host.members[&SessionId(1)].account;
     let stacks = PICKER_WEAPONS.map(|(path, _)| trove_world::ItemStack::new(path, 1));
@@ -10937,7 +11332,7 @@ fn bare_picker_kit_swung(
     content.class_gear = [("bard".to_owned(), gear)].into();
     tweak(&mut content);
     let players = players.with_tiers(&content.abilities);
-    let hub = Arc::new(entry::hub(players));
+    let hub = Arc::new(entry::hub(players, Some(16)));
     let (mut f, mut to_alice, mut to_bob, _) = two_players(hub, Some(16), content);
     f.host.set_player_health(1000.0);
     let hub = f.hub;
@@ -16952,6 +17347,7 @@ fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
         .unwrap();
     let inside = stand(dungeon.spots()[0].1);
     let alice = f.account("Alice");
+    f.own_all(alice);
     let stored = serde_json::json!({
         "charge": 100, "auto": 0, "week": WEEK - 7 * 86_400_000,
         "cooling": [format!("collections/tome/{SYNTHETIC_MARK}_old")],
@@ -16960,6 +17356,7 @@ fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
     profile.set_extras(alice, &[("tomes", &stored)]).unwrap();
     let mut readers = vec![f.join(1, alice, 41).0];
     let bob = f.account("Bob");
+    f.own_all(bob);
     readers.push(f.join(2, bob, 42).0);
     let second = format!("collections/tome/{SYNTHETIC_MARK}_2");
     f.host
@@ -17080,6 +17477,7 @@ fn a_full_tome_pays_its_claim_and_a_legendary_one_sleeps_until_the_week_turns() 
         .unwrap();
     let inside = stand(dungeon.spots()[0].1);
     let alice = f.account("Alice");
+    f.own_all(alice);
     let (mut reader, _) = f.join(1, alice, 41);
     f.moved(1, inside);
     let set = TomeSet {
@@ -17856,7 +18254,10 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
         ..ItemDef::new(JUNK)
     };
     let keys = vec![BRONZE.to_owned(), WATER.to_owned()];
-    let players = PlayerBuilder::synthetic().with_owned_only(14, keys);
+    // The builder knows the badges' groups, so that the all-collections switch leaves them earned.
+    let catalog = trove_content::tables::ItemCatalog::from_items(items.to_vec());
+    let players =
+        (PlayerBuilder::synthetic().with_items(Arc::new(catalog))).with_owned_only(14, keys);
     let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
     let mut f = heap_fixture_with(entry, [items.to_vec(), vec![junk]].concat(), |content| {
         content.claims = Claims::from_claims(claims);
@@ -17872,7 +18273,6 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
     f.host.set_catalog(Arc::new(catalog));
-    f.host.set_badges_earned(true);
     let (alice, actor) = (f.account("Alice"), Actor::server());
     let (start, mut at) = (Instant::now(), 0);
     let holds = |m: &RawMessage, key: &str| {
@@ -17962,8 +18362,9 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
     f.host.claim(&mut f.store, SessionId(2), &row.id);
     assert!(drain(&mut to_alice).iter().any(|m| holds(m, WATER)));
 
-    // An admin's removal of an earned badge deletes its row; owned, no badge pays.
-    let gone = [BRONZE.to_owned()];
+    // An admin's removal of an earned badge deletes its row; under the all-collections switch a
+    // badge is still earned, and pays.
+    let gone = [(14, BRONZE.to_owned())];
     f.host
         .change_collections(&mut f.store, actor, alice, &gone, false)
         .unwrap();
@@ -17972,12 +18373,15 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
         .profile()
         .collection_keys(alice, trove_store::BADGE_COLLECTION);
     assert_eq!(held.unwrap(), [WATER]);
-    f.host.set_badges_earned(false);
     let bob = f.account("Bob");
+    f.host
+        .switch_collections(&mut f.store, actor, bob, true)
+        .unwrap();
     let (mut to_bob, _) = f.join(3, bob, 43);
     set(&mut f, bob, (12, 49));
     open_heap(&mut f, bob, 3);
-    assert!(badge_frames(&mut f, &mut to_bob, BRONZE).is_empty());
+    let shown = badge_frames(&mut f, &mut to_bob, BRONZE);
+    assert!(matches!(shown[..], [(_, true)]), "{shown:?}");
 }
 
 /// Souls, boss clears and known recipes pay their badges.
@@ -18084,7 +18488,6 @@ fn souls_boss_clears_and_known_recipes_pay_their_badges() {
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
     f.host.set_catalog(Arc::new(catalog));
-    f.host.set_badges_earned(true);
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
     let mut profile = f.store.profile();
     let known = profile.grant_collection_local(alice, trove_store::RECIPE_COLLECTION, TOME);

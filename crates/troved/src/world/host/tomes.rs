@@ -126,7 +126,8 @@ impl WorldHost {
         let tomes = member.tomes.clone()?.on(self.tome_week());
         let profile = PlayerProfile::new("", 0, [0.0; 3])
             .with_selected(member.selected.clone())
-            .with_unowned(member.unowned.clone());
+            .with_collected(member.collected.clone());
+        let profile = (self.entry.players()).owned_view(profile, &member.ride_pin);
         let players = self.entry.players();
         let chosen = players.chosen_on_bar(&profile).into_iter();
         let mut tome = chosen.filter(|(_, slot)| i64::try_from(*slot) == Ok(slot_type::TOME));
@@ -179,9 +180,8 @@ impl WorldHost {
                 .add_marked(account, rows, marks, (filled, emptied));
             seqs.map_err(|error| GrantError::World(WorldError::Store(error)))
         };
-        let used =
-            self.registry
-                .grant_items_with(store, account, (Some(item), &[]), &starter, commit);
+        let given = (Some(item), &[][..], &[][..]);
+        let used = (self.registry).grant_items_with(store, account, given, &starter, commit);
         let used = used.inspect_err(|error| warn!(%error, "an auto-use item's fill not given"));
         let (change, seqs) = used.map_err(|_| refused)?;
         row.seq = seqs.first().copied().unwrap_or_default();

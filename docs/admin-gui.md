@@ -27,10 +27,10 @@ One tab per area; each card is one admin method, and every call's JSON result go
 | Tab | Methods |
 |---|---|
 | Server | `status`, `audit.tail`, `server.metrics` |
-| Accounts | `account.list`, `import.status`, `account.privilege`, `account.reset_profile`, `account.allow`, `account.deny`, `account.pending`, `account.allow_pending`, `import.arm`, `import.cancel`, `import.apply`, `import.skip` |
+| Accounts | `account.list`, `import.status`, `account.privilege`, `account.collections` (the all-collections test switch), `account.reset_profile`, `account.allow`, `account.deny`, `account.pending`, `account.allow_pending`, `import.arm`, `import.cancel`, `import.apply`, `import.skip` |
 | Players | who is online and where (`status` with `player.where`), `xp.grant`, `level.set`, `mastery.grant`, `mastery.set`, `wallet.grant`, `store.grant`, `claims.list`, `claims.grant`, `metrics.show`, `metrics.set` (a dragon's souls as `DragonSouls4`), `badges.list`, `badges.grant`, `boards.show`, `boards.clear`, `daily.set`, `tome.set` |
 | Items | `item.search` with a pick list, `inventory.grant`, `gear.grant` (a piece named or random, every value optional, force), `gem.grant` (by element and size, or named), `inventory.list`, `inventory.remove` |
-| Collections | `collection.list`, `collection.grant`, `collection.remove` |
+| Collections | `collection.list` (the switch, then per kind how many it owns and its own, defaults marked), `collection.grant`, `collection.remove` |
 | Worlds | `world.list`, `world.tp`, `world.assign`, `world.create`, `world.pvp`, `world.protection`, `world.zone`, `world.dungeons`, `world.dungeon_place`, `world.place_object`, `cornerstone.import` (a file the page reads), `world.areas`, `world.protect`, `world.unprotect`, `world.reset`, `world.regen` |
 | Mobs | `mob.list`, `mob.spawn`, `mob.titan`, `mob.despawn` |
 | Puppets | `puppet.list`, `puppet.add`, `puppet.status`, `puppet.remove`, `puppet.act` (every action), chat lines |

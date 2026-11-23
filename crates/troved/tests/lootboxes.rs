@@ -23,6 +23,7 @@ use trove_store::ItemRow;
 use trove_world::WorldContent;
 use trove_world::inventory::ContainerKind;
 use trove_world::lootbox::{LootboxBook, LootboxData};
+use troved::world::content::{BaseStats, PlayerBuilder};
 use troved::world::net_event::encode_params;
 
 use support::e2e::*;
@@ -146,6 +147,16 @@ async fn start_in(
     extra: serde_json::Value,
     learnt: &'static [&'static str],
 ) -> (Harness, Tap, Session, u64) {
+    start_with_hub(content, rows, (extra, learnt), None).await
+}
+
+/// [`start_in`], the hub entry `hub` (else the harness's).
+async fn start_with_hub(
+    content: Arc<WorldContent>,
+    rows: Vec<ItemRow>,
+    (extra, learnt): (serde_json::Value, &'static [&'static str]),
+    hub: Option<Arc<troved::HubEntry>>,
+) -> (Harness, Tap, Session, u64) {
     let prepare = move |store: &mut trove_store::Store| {
         let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
         let account = store
@@ -172,6 +183,7 @@ async fn start_in(
     };
     let harness = Harness::start_with(Options {
         world_content: Some(content),
+        content: hub,
         prepare: Some(Box::new(prepare)),
         ..Options::default()
     })
@@ -621,7 +633,8 @@ gem_tiers:
     harness.stop().await;
 }
 
-/// A Golden Key opens the install's Cookiephant chest for one of its two mounts.
+/// A Golden Key opens the install's Cookiephant chest for one of its two mounts, whose item,
+/// used, makes the mount the player's own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_golden_key_opens_the_installs_cookiephant_chest_for_one_of_its_two_mounts() {
     const COOKIEPHANT: &str = "item/lootbox/adventure/cookiephant";
@@ -638,12 +651,20 @@ async fn a_golden_key_opens_the_installs_cookiephant_chest_for_one_of_its_two_mo
         return;
     }
     let content = troved::world::tables::from_install(&root).expect("the content loads");
+    let install = trove_content::Install::open(&root).unwrap();
+    let base = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::load(&install, base)
+        .unwrap()
+        .with_world(&content);
+    let hub = Some(Arc::new(
+        troved::HubEntry::synthetic_with(players, None).unwrap(),
+    ));
     let rows = vec![
         row(ContainerKind::Adventure, 0, COOKIEPHANT, 1),
         row(ContainerKind::Adventure, 1, KEY, 1),
     ];
     let (mut harness, tap, mut session, own) =
-        start_in(Arc::clone(&content), rows, json!({}), &[]).await;
+        start_with_hub(Arc::clone(&content), rows, (json!({}), &[]), hub).await;
     let chest = first_in_bag(&tap);
 
     let before = tap.messages(Leg::World, Dir::ToClient).len();
@@ -670,14 +691,53 @@ async fn a_golden_key_opens_the_installs_cookiephant_chest_for_one_of_its_two_mo
     let [(0, Change::Update(Val::Obj(slot))), (1, key)] = &bag[..] else {
         panic!("not the mount in the first slot and the key's emptied: {bag:?}");
     };
-    let Some(Val::Prefab { path, .. }) = slot.get(0, 0) else {
+    let Some(Val::Prefab { path, id, .. }) = slot.get(0, 0) else {
         panic!("not an item: {slot:?}");
     };
     assert_eq!((path, slot.get(0, 1)), (mount, Some(&Val::Int(1))));
     assert_eq!(key, &Change::Update(troved::protocol::empty_slot()));
+
+    // The mount's item used: the mount in 0x1BC's mounts, the item gone.
+    let unlocks = &content.items.get(mount).unwrap().unlocks;
+    let [found] = &unlocks[..] else {
+        panic!("not one collectable: {unlocks:?}");
+    };
+    assert_eq!(found.kind, collection_type::MOUNT);
+    let collected = found.key.clone();
+    let mounts = || {
+        let messages = tap.messages(Leg::World, Dir::ToClient);
+        messages.iter().any(|message| {
+            let run = message.field(1).and_then(|field| field.value.as_bytes());
+            let update = run.and_then(|run| UpdateView::parse(run).ok());
+            let mounts = update.and_then(|u| u.component(0x1bc)?.get(0, 2));
+            let Some(Val::Obj(mounts)) = mounts else {
+                return false;
+            };
+            matches!(mounts.get(0, 0), Some(Val::List(keys)) if keys.contains(&Val::Str(collected.clone())))
+        })
+    };
+    assert!(!mounts());
+    session.send_net_event(&consume(*id)).await.unwrap();
+    wait_for_record(&tap, "the mount collected", |_| mounts()).await;
     drop(session);
     harness.wait_for_sessions(0).await;
     harness.stop().await;
+}
+
+/// A `Consume` of the bag item `item`, as the client sends it.
+fn consume(item: i64) -> NetEvent {
+    let params = vec![
+        NetParam::Int64(item),
+        NetParam::text("Consume"),
+        NetParam::Int(223),
+        NetParam::Int64(0),
+        payload(&[NetParam::Int64(0), NetParam::Int64(0)]),
+    ];
+    NetEvent {
+        name: "ReceiveItemRPCFromClient".into(),
+        params,
+        constant: Some(203),
+    }
 }
 
 /// A Stellar ring box is used up for a Stellar ring as the official server answered (S1, 5 of 5).
@@ -841,23 +901,7 @@ async fn a_recipe_stash_teaches_the_one_recipe_of_its_groups_the_player_lacks() 
     let stash = first_in_bag(&tap);
 
     let before = tap.messages(Leg::World, Dir::ToClient).len();
-    let consume = payload(&[NetParam::Int64(0), NetParam::Int64(0)]);
-    let params = vec![
-        NetParam::Int64(stash),
-        NetParam::text("Consume"),
-        NetParam::Int(223),
-        NetParam::Int64(0),
-        consume,
-    ];
-    let (name, constant) = ("ReceiveItemRPCFromClient".into(), Some(203));
-    session
-        .send_net_event(&NetEvent {
-            name,
-            params,
-            constant,
-        })
-        .await
-        .unwrap();
+    session.send_net_event(&consume(stash)).await.unwrap();
     let known = || {
         let since = tap.messages(Leg::World, Dir::ToClient).split_off(before);
         since.iter().find_map(|message| {

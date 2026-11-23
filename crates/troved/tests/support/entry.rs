@@ -25,7 +25,7 @@ pub const STARTER: i64 = 0;
 pub fn marks_only_held_items(bytes: &[u8]) -> bool {
     let mark = troved::world::content::SYNTHETIC_MARK.as_bytes();
     let dirs: Vec<String> = PlayerBuilder::synthetic()
-        .starter_items()
+        .starter_items(None)
         .into_iter()
         .filter_map(|(_, _, stack)| {
             let at = stack.prefab.find(troved::world::content::SYNTHETIC_MARK)?;

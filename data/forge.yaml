@@ -1,9 +1,9 @@
 # The forges' rules no install table holds (trove_world::forge; gear upgrade design section 3.7). The
 # comment beside a value says its source: FACT (exe or install 103-457), OBSERVED (the goldens), INFERRED or ours.
 
-# The Enchanted Forge's auras (design section 6.1): Change Aura moves a piece to the next entry of its list, and to
-# none after the last. The pool is INFERRED: every aura collectable (every player owns every collectable,
-# docs/gear-plan.md decision 3), less those with no particle file by name. The order is ours; edit both lists freely.
+# The Enchanted Forge's auras (design section 6.1): Change Aura moves a piece to the next entry of its list that the
+# player owns (the install's default auras, or one it earned), and to none after the last. The lists hold every aura
+# collectable but those with no particle file by name (INFERRED). The order is ours; edit both lists freely.
 # An entry <name> is worn as 0x100 f10 collections/aura/aura_<name> and f9 its particle file; troved leaves out, with
 # a warning, an entry whose collectable or particle file the install lacks. Left out: balefire_01, heckbug and
 # stellar_souls_01 (no particle file by name), stellar_blank_01 (hats wear blank_01 as none, OBSERVED).

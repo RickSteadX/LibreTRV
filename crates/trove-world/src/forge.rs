@@ -88,6 +88,9 @@ pub struct UpgradeRequest<'a> {
     pub arg: i64,
     /// The seed of what the upgrade rolls.
     pub seed: u64,
+    /// Whether the player owns the aura of a collectable (`collections/aura/...`), which Change
+    /// Aura puts on only then ([`AuraBook::next`]).
+    pub owns_aura: &'a dyn Fn(&str) -> bool,
 }
 
 /// Why an upgrade changed nothing.
@@ -394,7 +397,9 @@ fn allows(
     content: &WorldContent,
 ) -> bool {
     match data {
-        ItemData::Gear(piece) => gear::allows(piece, def, request.upgrade, content),
+        ItemData::Gear(piece) => {
+            gear::allows(piece, def, (request.upgrade, request.owns_aura), content)
+        }
         ItemData::Gem(gem) => gems::allows(gem, def, request, content),
         ItemData::Plain => false,
     }
@@ -411,7 +416,10 @@ fn apply(
 ) -> i64 {
     let mut dice = Dice(request.seed);
     match data {
-        ItemData::Gear(piece) => gear::apply(piece, def, request.upgrade, &mut dice, content),
+        ItemData::Gear(piece) => {
+            let upgrade = (request.upgrade, request.owns_aura);
+            gear::apply(piece, def, upgrade, &mut dice, content);
+        }
         ItemData::Gem(gem) if request.upgrade == upgrade_type::ADD_GEM_QUALITY => {
             return gems::level(gem, def, request.booster, &mut dice, content);
         }

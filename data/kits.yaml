@@ -1,6 +1,7 @@
 # What troved makes of a kit folder (trove_world::dungeons, docs/worldgen.md section 9): which folders of the dungeon
 # archive it reads, the biome of a land folder, the class of an archive path, the kits out of the draw, the events and
 # how a captured lair finds the kit it was cut from.
+# A kit data/shadow_tower.yaml places (its rooms, Pinnacles and lobby) is in no draw (trove_world::dungeons).
 # Names are archive paths (lair/candy/cookie) or world.dungeons folder names; `*` matches any run of characters, `/`
 # included; in classes the first row that matches wins, and left_out gives the reason of any row that matches.
 kinds: [lair, shrine]                # ours: the folders of the archive's poi folder troved reads
@@ -25,7 +26,7 @@ name_words:                          # a world.dungeons kit's biome by a word it
   [alligator, dino], [tarpit, dino], [fae, fae], [thorvian, fae], [natura, fae], [frog, fae], [dragon, dragon],
   [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, dragon], [frigid, tundra],
   [ice, tundra], [frozen, tundra], [lich, undead], [catacomb, undead], [bone, undead], [haunted, undead],
-  [darktemple, undead], [nighttemple, undead], [ziggurat, undead], [thorn, undead], [shadowdungeon, undead],
+  [darktemple, undead], [nighttemple, undead], [ziggurat, undead], [thorn, undead],
   [cactus, frontier], [desert, frontier], [gulch, frontier], [pueblo, frontier], [wildwest, frontier],
   [sandworm, frontier], [ancient, frontier], [cityofstone, frontier], [kingtomb, frontier], [castle, highlands],
   [highlands, highlands], [regal, highlands], [mansion, highlands], [hedgemaze, highlands], [bathhouse, highlands],
@@ -65,6 +66,7 @@ event_biomes:                        # an event's kit, by its exact name: where 
   snowfest_tree_spires: none             # ours: waits for the Forbidden Spires (D5)
   lair/holiday/snowfest: tundra          # ours
   lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
+  shadowdungeon_sunfest: undead          # ours: the biome its shadowdungeon name word gave it
 cut_lairs:                           # how a lair of world.lairs finds the kit it was cut from, by its cells
   share: 0.9                         # OBSERVED: each cut lair holds a piece of its kit at 90 % or more of the piece's cells
   piece_cells: [200, 60000]          # ours: the pieces compared, by the cells they write

@@ -384,6 +384,15 @@ impl TowerData {
         self.floors.iter().any(|floor| floor.titan == prefab)
     }
 
+    /// Whether the tower places the kit `name` itself: one of its `kits`, a floor's Pinnacle or the
+    /// lobby, by exact name as [`Tower::new`]'s pool takes them.
+    #[must_use]
+    pub fn places(&self, name: &str) -> bool {
+        let pinnacles = self.floors.iter().map(|floor| &floor.pinnacle.kit);
+        let mut kits = self.kits.iter().chain(pinnacles);
+        kits.any(|kit| kit == name) || self.lobby.kit == name
+    }
+
     /// How long after a Titan's death its live summons leave ([`TowerData::summons_leave_after`]).
     #[must_use]
     pub fn summons_leave(&self) -> Duration {

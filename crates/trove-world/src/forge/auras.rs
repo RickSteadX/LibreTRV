@@ -1,9 +1,9 @@
 //! The Enchanted Forge's auras (gear upgrade design section 6.1). Change Aura moves a piece to the
 //! aura after its own in the rotation of its slot type, the weapons' or the hats' of
-//! data/forge.yaml, and to none after the last. A piece wears an aura as its 0x100 field 10, the
+//! data/forge.yaml, among those its player owns, and to none after the last. A piece wears an aura as its 0x100 field 10, the
 //! aura's collectable, and field 9, its particles, set together (OBSERVED, 133 pieces); a weapon
-//! the particle file of its kind, else of the fallback kind. The pool is INFERRED and the order
-//! ours (the data file says why); an entry stays only while the install holds its collectable and
+//! the particle file of its kind, else of the fallback kind. The order is ours (the data file says
+//! why); an entry stays only while the install holds its collectable and
 //! its particle file (FACT, checked at load), so a misnamed row never reaches a client.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -187,24 +187,41 @@ impl AuraBook {
     }
 
     /// The aura after the one `piece` of `def` wears (its 0x100 field 10; none when it has none of
-    /// its rotation) in the rotation of its slot type, and none after the last (module docs);
-    /// `None` for a piece neither a weapon nor a hat, or whose rotation is empty.
+    /// its rotation) among those of the rotation of its slot type its player owns (`owns`, by the
+    /// aura's collectable), and none after the last (module docs); `None` for a piece neither a
+    /// weapon nor a hat, one whose rotation is empty, and one that wears none with no aura owned
+    /// after it.
     #[must_use]
-    pub fn next(&self, def: &ItemDef, piece: &GearData) -> Option<Aura> {
+    pub fn next(
+        &self,
+        def: &ItemDef,
+        piece: &GearData,
+        owns: &dyn Fn(&str) -> bool,
+    ) -> Option<Aura> {
         let worn = |collectable: &String| piece.aura.as_ref() == Some(collectable);
         let after = |at: Option<usize>| at.map_or(0, |at| at + 1);
         let next = match def.equip.as_ref()?.slot_type {
             slot_type::WEAPON if !self.weapon.is_empty() => {
                 let at = self.weapon.iter().position(|aura| worn(&aura.collectable));
-                let next = self.weapon.get(after(at));
+                let mut next = self.weapon.iter().skip(after(at));
+                let next = next.find(|aura| owns(&aura.collectable));
                 next.map(|aura| aura.on(def.item_type))
             }
             slot_type::HAT if !self.hat.is_empty() => {
                 let at = self.hat.iter().position(|aura| worn(&aura.collectable));
-                self.hat.get(after(at)).cloned()
+                let mut next = self.hat.iter().skip(after(at));
+                next.find(|aura| owns(&aura.collectable)).cloned()
             }
             _ => return None,
         };
-        Some(next.unwrap_or_else(|| self.none.clone()))
+        let bare = piece
+            .aura
+            .as_ref()
+            .is_none_or(|aura| *aura == self.none.collectable);
+        match next {
+            Some(next) => Some(next),
+            None if bare => None,
+            None => Some(self.none.clone()),
+        }
     }
 }

@@ -23,7 +23,7 @@
 //! | 0xD4 tags | 0 and 1 | `tags` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
-//! | 0x1BE collectable | 5 to 7 a random unlock's groups and kinds, 8 the collectables it unlocks, in its second section | [`RandomUnlock`]; `teaches`: the recipes among them; `collection` |
+//! | 0x1BE collectable | 5 to 7 a random unlock's groups and kinds, 8 the collectables it unlocks, 9 one of them drawn, in its second section | [`RandomUnlock`]; `unlocks`, `unlock_one`; `teaches`: the recipes among them; `collection` |
 //! | 0x370 | 1 its slots | `slot_count` |
 //! | 0x1DE interaction requirements | 0 and 1 the requirements | `requirements` |
 //! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
@@ -490,6 +490,12 @@ pub struct ItemDef {
     /// 0x1BE field 8: the recipes the item teaches, the keys of its collectables of kind Recipe
     /// (OBSERVED: 602 items of 103-457, 827 keys, 794 of them distinct).
     pub teaches: Vec<String>,
+    /// 0x1BE field 8: every collectable the item unlocks when used, [`ItemDef::teaches`]' among
+    /// them (FACT: 3,343 items of 103-457).
+    pub unlocks: Vec<Collectable>,
+    /// 0x1BE field 9: whether a use unlocks one of [`ItemDef::unlocks`] alone, drawn (FACT field;
+    /// the Golden Dragon Effigy's text says one of its dragons).
+    pub unlock_one: bool,
     /// 0x1BE fields 5 to 7: a stash's draw.
     pub random_unlock: Option<RandomUnlock>,
     /// 0x1DE: what its player must meet to use it (OBSERVED: the gardening tomes' profession).
@@ -560,6 +566,8 @@ impl ItemDef {
             collection_bonus: None,
             gem: None,
             teaches: Vec::new(),
+            unlocks: Vec::new(),
+            unlock_one: false,
             random_unlock: None,
             requirements: Vec::new(),
             channel: None,
@@ -613,6 +621,9 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         lock_rarity: int(o, 20).unwrap_or(-1),
         ..ItemDef::new(path)
     })?;
+    let unlocks: Vec<Collectable> = (entity.component(COLLECTABLE_COMPONENT))
+        .map(|body| objects(&merged(body), 8).map(Collectable::read).collect())
+        .unwrap_or_default();
     let second = |kind| {
         let body = entity.component(kind)?;
         binfab::parse_sections(body).sections.get(1).cloned()
@@ -712,16 +723,13 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 })
                 .unwrap_or_default(),
         }),
-        teaches: entity
-            .component(COLLECTABLE_COMPONENT)
-            .map(|body| {
-                objects(&merged(body), 8)
-                    .map(Collectable::read)
-                    .filter(|collectable| collectable.kind == collection_type::RECIPE)
-                    .map(|collectable| collectable.key)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        teaches: (unlocks.iter())
+            .filter(|collectable| collectable.kind == collection_type::RECIPE)
+            .map(|collectable| collectable.key.clone())
+            .collect(),
+        unlocks,
+        unlock_one: (entity.component(COLLECTABLE_COMPONENT))
+            .is_some_and(|body| int(&merged(body), 9).is_some_and(|set| set != 0)),
         random_unlock: second(COLLECTABLE_COMPONENT)
             .filter(|unlock| boolean(unlock, 5, false))
             .map(|unlock| RandomUnlock {

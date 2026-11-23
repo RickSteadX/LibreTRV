@@ -71,7 +71,7 @@ dungeons:
   site_tries: 8               # the points a lair site tries before it holds none; ours
   site_gap: 6                 # the blocks between a lair's footprint and another dungeon's of its hex; ours
   large_gap: 92               # the blocks from a lair's boss spot to its hex's large dungeon's plug; OBSERVED: the least from a large dungeon's map record to another's
-  site_spread: 16             # the most the natural ground may rise and fall under a lair; ours
+  site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it; ours
   recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
   wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
   sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
@@ -199,7 +199,7 @@ gardening:
   facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned (OBSERVED); ours
   hold_slack_ms: 0            # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; OBSERVED about 0 (a golden can's water 3.085 s after its begin, round trip 0.11 s)
   max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
-  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier troved pays as garden_recipe_badge (data/metrics.yaml) under world.badges earned: taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule (D10)
+  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier troved pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule (D10)
   badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT
 
 # The walks brains ask of the terrain (trove_world::walks).

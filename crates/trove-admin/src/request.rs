@@ -7,10 +7,10 @@ use serde_json::{Map, Value};
 
 use crate::grants::{GearType, GemAbility, GemElement, GemSize, StatGiven};
 use crate::types::{
-    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectionKindName, ContainerName,
-    DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, ItemQuery, MergeMode, MobName,
-    PendingToken, PrefabPath, StyleName, TowerDifficulty, WorldKind, WorldName, WorldRef,
-    check_free_text,
+    Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectableKey, CollectionKindName,
+    ContainerName, DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, ItemQuery,
+    MergeMode, MobName, PendingToken, PrefabPath, StyleName, TowerDifficulty, WorldKind, WorldName,
+    WorldRef, check_free_text,
 };
 use crate::wire::AdminError;
 
@@ -97,7 +97,7 @@ pub const LOGIN_DAY_MAX: u32 = 7;
 pub const TOME_CHARGE_MAX: u32 = 100_000;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 69] = [
+pub const METHODS: [&str; 70] = [
     "status",
     "server.metrics",
     "account.list",
@@ -141,6 +141,7 @@ pub const METHODS: [&str; 69] = [
     "mastery.grant",
     "mastery.set",
     "account.privilege",
+    "account.collections",
     "wallet.grant",
     "store.grant",
     "claims.list",
@@ -387,6 +388,12 @@ pub enum Request {
     /// player in a world. Returns a [`PrivilegeReport`](crate::results::PrivilegeReport).
     #[serde(rename = "account.privilege")]
     AccountPrivilege(AccountPrivilegeParams),
+    /// `account.collections`: an account's all-collections test switch, `all` owning every
+    /// collectable but the recipes and the badges play earns, `earned` what it owns of its own
+    /// (the default); stored, audited, and seen at once by a player in a world, its rows kept
+    /// either way. Returns a [`CollectionsModeReport`](crate::results::CollectionsModeReport).
+    #[serde(rename = "account.collections")]
+    AccountCollections(AccountCollectionsParams),
     /// `wallet.grant`: give an account `amount` credits or cubits, or take them back with an
     /// amount below 0, never past 0; kept in its wallet's ledger, audited, and shown at once to a
     /// player in a world. Returns a [`WalletReport`](crate::results::WalletReport), which names no
@@ -422,7 +429,7 @@ pub enum Request {
     #[serde(rename = "badges.list")]
     BadgesList(AccountParams),
     /// `badges.grant`: one badge tier paid and marked as play would pay it, refused when it is not
-    /// its group's next or badges are owned; [`BadgesReport`](crate::results::BadgesReport).
+    /// its group's next; [`BadgesReport`](crate::results::BadgesReport).
     #[serde(rename = "badges.grant")]
     BadgesGrant(BadgesGrantParams),
     /// `boards.show`: a leaderboard's rows in its current period, or the one before;
@@ -443,11 +450,12 @@ pub enum Request {
     /// [`TomeReport`](crate::results::TomeReport).
     #[serde(rename = "tome.set")]
     TomeSet(TomeSetParams),
-    /// `collection.grant`: give an account back collectables an admin took away: one by its
-    /// prefab, or every one of a kind; a player in a world sees its collections, bar and power
-    /// rank change at once, an account in no world finds it at its next login. Of kind recipe it
-    /// unlocks recipes, and `collection.remove` locks them again, a recipe every player knows
-    /// refused. Returns a [`CollectionReport`](crate::results::CollectionReport).
+    /// `collection.grant`: give an account collectables, stored as its own: one by its key, or
+    /// every one of a kind; a player in a world sees its collections, bar and power rank change
+    /// at once, an account in no world finds it at its next login. Of kind recipe it unlocks
+    /// recipes, and `collection.remove` locks them again, a recipe every player knows refused,
+    /// as is removing a collectable the game gives every player. Returns a
+    /// [`CollectionReport`](crate::results::CollectionReport).
     #[serde(rename = "collection.grant")]
     CollectionGrant(CollectionParams),
     /// `collection.remove`: take collectables away from an account, as `collection.grant`
@@ -455,7 +463,8 @@ pub enum Request {
     /// [`CollectionReport`](crate::results::CollectionReport).
     #[serde(rename = "collection.remove")]
     CollectionRemove(CollectionParams),
-    /// `collection.list`: what an account owns of each kind, or of one. Returns a
+    /// `collection.list`: an account's all-collections switch and, of each kind or of one, how
+    /// many it owns and those it owns of its own, the game's defaults marked. Returns a
     /// [`CollectionListReport`](crate::results::CollectionListReport).
     #[serde(rename = "collection.list")]
     CollectionList(CollectionListParams),
@@ -988,6 +997,39 @@ pub enum PrivilegeName {
     Staff,
 }
 
+/// Parameters of `account.collections`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountCollectionsParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The switch on (`all`) or off (`earned`).
+    pub mode: CollectionsMode,
+}
+
+/// Whether an account owns every collectable, for testing, or what it earned
+/// (`account.collections`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionsMode {
+    /// What the game gives every player and what the account earned: every account's, unless
+    /// an admin turned the switch on.
+    #[default]
+    Earned,
+    /// Every collectable but the recipes and the badges play earns: an admin's test switch.
+    All,
+}
+
+impl CollectionsMode {
+    /// The name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Earned => "earned",
+            Self::All => "all",
+        }
+    }
+}
+
 /// Parameters of `wallet.grant`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1134,10 +1176,10 @@ pub enum CurrencyName {
 pub struct CollectionParams {
     /// The account whose collections change.
     pub account: AccountRef,
-    /// The collectable, by its prefab path (`collections/mount/...`, or `recipes/<id>` for a
-    /// recipe).
+    /// The collectable, by its key: a prefab path (`collections/mount/...`, or `recipes/<id>` for
+    /// a recipe), a style's blueprint name or a skin's stem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefab: Option<PrefabPath>,
+    pub prefab: Option<CollectableKey>,
     /// The kind: every collectable of it without `prefab` (for recipes, every one that needs
     /// unlocking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1680,6 +1722,7 @@ impl Request {
             Self::MasteryGrant(_) => "mastery.grant",
             Self::MasterySet(_) => "mastery.set",
             Self::AccountPrivilege(_) => "account.privilege",
+            Self::AccountCollections(_) => "account.collections",
             Self::WalletGrant(_) => "wallet.grant",
             Self::StoreGrant(_) => "store.grant",
             Self::ClaimsList(_) => "claims.list",
@@ -1767,6 +1810,7 @@ impl Request {
             | Self::MasteryGrant(_)
             | Self::MasterySet(_)
             | Self::AccountPrivilege(_)
+            | Self::AccountCollections(_)
             | Self::WalletGrant(_)
             | Self::StoreGrant(_)
             | Self::ClaimsGrant(_)
@@ -2265,6 +2309,13 @@ mod tests {
                 json!({"method": "account.privilege", "params": {"account": 3, "level": "staff"}}),
             ),
             (
+                Request::AccountCollections(AccountCollectionsParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    mode: CollectionsMode::All,
+                }),
+                json!({"method": "account.collections", "params": {"account": 3, "mode": "all"}}),
+            ),
+            (
                 Request::WalletGrant(WalletGrantParams {
                     account: AccountRef::Id(AccountId(3)),
                     currency: CurrencyName::Credits,
@@ -2489,7 +2540,7 @@ mod tests {
             (
                 Request::CollectionGrant(CollectionParams {
                     account: AccountRef::Id(AccountId(3)),
-                    prefab: Some(PrefabPath::new("collections/mount/dragon_zq").unwrap()),
+                    prefab: Some(CollectableKey::new("collections/mount/dragon_zq").unwrap()),
                     kind: None,
                 }),
                 json!({"method": "collection.grant", "params": {"account": 3,
@@ -2829,6 +2880,7 @@ mod tests {
             "collection.remove",
             "world.place_object",
             "account.privilege",
+            "account.collections",
             "wallet.grant",
             "store.grant",
             "claims.grant",
@@ -3000,7 +3052,7 @@ mod tests {
         let collection = |prefab: Option<&str>, kind| {
             Request::CollectionRemove(CollectionParams {
                 account: AccountRef::Id(AccountId(1)),
-                prefab: prefab.map(|p| PrefabPath::new(p).unwrap()),
+                prefab: prefab.map(|p| CollectableKey::new(p).unwrap()),
                 kind,
             })
             .validate()

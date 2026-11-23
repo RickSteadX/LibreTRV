@@ -792,7 +792,10 @@ async fn a_chosen_mount_is_on_the_next_entry_too() {
 
     let harness = Harness::start().await;
     let glyph = 900_000_000_000_341;
-    harness.allow_and_skip(glyph, "Rider").await;
+    let id = harness.allow_and_skip(glyph, "Rider").await;
+    harness
+        .collect(id, &format!("collections/mount/{SYNTHETIC_MARK}_2"))
+        .await;
     let mut a = enter(&harness, glyph, EMAIL_A, 31).await;
     let own = |player: &Player| {
         player
@@ -802,7 +805,8 @@ async fn a_chosen_mount_is_on_the_next_entry_too() {
             .unwrap()
             .to_vec()
     };
-    // The harness's starter class is wire number 9; every mount is owned, the first chosen.
+    // The harness's starter class is wire number 9; the default mount stands on the bar, the
+    // second earned.
     let first = format!("collections/mount/{SYNTHETIC_MARK}_1");
     let second = format!("collections/mount/{SYNTHETIC_MARK}_2");
     assert_eq!(chosen_mount(&own(&a), 9), (Some(first), 2));

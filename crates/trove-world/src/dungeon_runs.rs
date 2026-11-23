@@ -322,6 +322,7 @@ mod tests {
             bounds: None,
             skipped: Vec::new(),
             folder: String::new(),
+            captured: false,
         };
         let layout = Layout {
             placed: vec![Placed {

@@ -45,14 +45,17 @@ pub use self::atlas::{
 };
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
-    CollectionKind, EMBLEM_KIND, Equippable, MASTERY, MOTION_MODE, NONE_BY_DEFAULT, OWN_COMPONENTS,
-    OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, Pick, PlayerBuilder, PlayerBuilderError,
-    START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, tower_update,
+    CollectionKind, DEFAULT_MAGRIDER, DEFAULT_MOUNT, EMBLEM_KIND, Equippable, MASTERY, MOTION_MODE,
+    NONE_BY_DEFAULT, OWN_COMPONENTS, OWNED_KINDS, PLAYER_BOUNDS, PLAYER_GRAVITY, Pick,
+    PlayerBuilder, PlayerBuilderError, START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR,
+    STAT_COUNT, SYNTHETIC_MARK, tower_update,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};
 pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
-pub(crate) use self::catalog::{Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product, item_refusal};
+pub(crate) use self::catalog::{
+    Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product, granted_collectable, item_refusal,
+};
 pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
 pub use self::deals::{DEALS, DealBook, DealView, Deals};
 pub use self::dungeon_map::{
@@ -78,7 +81,7 @@ pub use self::mobs::{
     MinionBirth, MobCatalog, MobPrefab, MobRefusal, dressed_pieces, familiar_birth, minion_birth,
     minion_states_wire,
 };
-pub use self::player::{MasteryShown, OwnIds, PlayerProfile};
+pub use self::player::{Collected, MasteryShown, OwnIds, PlayerProfile};
 pub use self::products::{ProductBooks, ProductBooksError, ProductBooksSummary};
 pub use self::rewards::{CapRow, ChestRow, ClaimsRow, RewardsData};
 pub use self::sales::Sales;

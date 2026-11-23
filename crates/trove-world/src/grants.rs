@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::error::WorldError;
-use crate::events::{EntityId, Outgoing, SessionId};
+use crate::events::{EntityId, EntityIds, Outgoing, SessionId};
 use crate::instance::Instance;
 use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, Sweep};
 use crate::loot::ItemStack;
@@ -33,6 +33,14 @@ pub struct HeldChange {
     pub events: Vec<Outgoing>,
 }
 
+/// What [`Registry::grant_items_with`] gives: the item it first takes one of, the stacks, and
+/// what it puts in an empty slot of its own.
+pub type Given<'a> = (
+    Option<EntityId>,
+    &'a [ItemStack],
+    &'a [(ContainerKind, usize, ItemStack)],
+);
+
 /// Why a grant or a removal changed nothing.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -43,6 +51,23 @@ pub enum GrantError {
     /// The store failed.
     #[error(transparent)]
     World(#[from] WorldError),
+}
+
+/// Puts each of `placed` in its slot of `inventory` under a new id from `ids` when the slot is
+/// empty; a filled slot keeps what it holds.
+pub(crate) fn put_empty(
+    inventory: &mut Inventory,
+    placed: &[(ContainerKind, usize, ItemStack)],
+    ids: &EntityIds,
+) -> InventoryUpdate {
+    let mut update = InventoryUpdate::default();
+    for (kind, at, stack) in placed {
+        // A filled slot refuses (`NoRoom`).
+        if let Ok(put) = inventory.put_new(*kind, *at, stack, ids) {
+            update.merge(put);
+        }
+    }
+    update
 }
 
 impl Registry {
@@ -62,12 +87,15 @@ impl Registry {
         starter: &[(ContainerKind, usize, ItemStack)],
     ) -> Result<HeldChange, GrantError> {
         let done = |_: &mut Store, _: &[ItemRow], _: &[(u32, u32)]| Ok(());
-        let (change, ()) = self.grant_items_with(store, account, (None, stacks), starter, done)?;
+        let given = (None, stacks, &[][..]);
+        let (change, ()) = self.grant_items_with(store, account, given, starter, done)?;
         Ok(change)
     }
 
     /// Gives `stacks` as [`Registry::grant_items`] does once `commit` has stored the rows it fills
-    /// and empties, first taking one of the item `spent` names (a Credit Pouch's use); returns
+    /// and empties, first taking one of the item `spent` names (a Credit Pouch's use) and putting
+    /// each of `placed` in its slot when that is empty (the starter weapon of a class a product
+    /// grants, as [`Registry::grant_class`] puts it; a filled slot keeps what it holds); returns
     /// `commit`'s result beside the change.
     ///
     /// # Errors
@@ -78,7 +106,7 @@ impl Registry {
         &mut self,
         store: &mut Store,
         account: AccountId,
-        (spent, stacks): (Option<EntityId>, &[ItemStack]),
+        (spent, stacks, placed): Given<'_>,
         starter: &[(ContainerKind, usize, ItemStack)],
         commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
     ) -> Result<(HeldChange, T), GrantError> {
@@ -96,6 +124,7 @@ impl Registry {
                 update.merge(inventory.take(kind, at, 1)?);
                 update.merge(inventory.clear_quick_slots(kind, at));
             }
+            update.merge(put_empty(inventory, placed, &ids));
             for stack in stacks {
                 update.merge(inventory.add(stack, &items, &ids, now)?);
             }

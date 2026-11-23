@@ -346,6 +346,7 @@ async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch()
     };
     let titan = act(&harness, hidden.id, titan).await.note.unwrap();
     assert!(titan.starts_with("Usage: !titan"), "{titan}");
+    harness.collect(3, "zqsynthetic_blade.blueprint").await;
     let blade = StyleName::new("zqsynthetic_blade.blueprint").unwrap();
     for (action, note) in [
         (
@@ -524,6 +525,7 @@ async fn a_puppets_ally_comes_beside_it_and_goes_when_taken_off() {
     .await;
     assert_eq!(harness.allow_and_skip(PLAYER, "Watcher").await, 1);
     assert_eq!(harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await, 2);
+    harness.collect(2, &pet).await;
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
     let puppet = add(&harness, 2, true).await;
     expect_arrival(&mut player.world).await;

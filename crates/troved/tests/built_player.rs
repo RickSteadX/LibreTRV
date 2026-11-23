@@ -248,17 +248,14 @@ async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
         session.own_position().is_some(),
         "the client's own position"
     );
-    // trove-client sees its bag, 150 empty slots, and its class inventory: every class's starter
-    // weapon at its class's weapon slot, the starter class's bound.
+    // trove-client sees its bag, 150 empty slots, and its class inventory: the starter class's
+    // weapon alone, at its class's weapon slot and bound (the owner, 2026-11-23).
     let bag = session.own_container(0x196).expect("the bag");
     assert_eq!(bag.len(), 150);
     assert!(bag.iter().all(|slot| slot.item.is_none()));
     let gear = session.own_container(0x1c0).expect("the class inventory");
     assert_eq!(gear.len(), 108);
-    assert_eq!(
-        gear.iter().filter(|slot| slot.item.is_some()).count(),
-        CLASSES
-    );
+    assert_eq!(gear.iter().filter(|slot| slot.item.is_some()).count(), 1);
     let weapon = gear[weapon_slot(STARTER)]
         .item
         .as_ref()
@@ -269,7 +266,7 @@ async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
     assert_eq!(
         blocks.iter().filter(|slot| slot.item.is_some()).count(),
         troved::world::content::PlayerBuilder::synthetic()
-            .starter_items()
+            .starter_items(None)
             .iter()
             .filter(|(kind, _, _)| *kind == trove_world::inventory::ContainerKind::Build)
             .count()
@@ -304,7 +301,8 @@ async fn a_bought_class_rebuilds_the_built_player() {
 
     // Bought: the grant's events, then the own update changes the player into the ice mage in
     // place, the class's components in the official update's order: the bar's delta holds the
-    // class's abilities with fresh ids, every other item kept as it was.
+    // class's abilities with fresh ids, every other item kept as it was, and the class
+    // inventory's delta the ice mage's starter weapon, which the game's SetClass grants first.
     a.send_net_event(&purchase(ICEMAGE_PRODUCT)).await.unwrap();
     wait_for_record(&tap, "the bought class's own update", |_| {
         !class_updates(&tap, entity).is_empty()
@@ -317,7 +315,12 @@ async fn a_bought_class_rebuilds_the_built_player() {
         Some((entity, ICEMAGE))
     );
     let bought = UpdateView::parse(run(&updates[0])).expect("the own update reads");
-    assert_eq!(bought.wires().collect::<Vec<_>>(), SWITCH_ORDER);
+    let mut order = SWITCH_ORDER.to_vec();
+    order.insert(1, 0x1c0);
+    assert_eq!(bought.wires().collect::<Vec<_>>(), order);
+    let gear = elements(bought.component(0x1c0).unwrap());
+    assert_eq!(gear.len(), 1);
+    assert_eq!(gear[0].0, weapon_slot(ICEMAGE));
     let class = bought.component(0x14).unwrap();
     assert_eq!(class.field(2), Some(Val::Int(ICEMAGE)));
     assert_eq!(owned(class), [STARTER, ICEMAGE]);
@@ -325,7 +328,7 @@ async fn a_bought_class_rebuilds_the_built_player() {
     assert!(!bar.is_empty());
     assert!(bar.iter().all(|id| !entry_bar.contains(id)), "fresh ids");
     assert!(bar.len() < entry_bar.len(), "the generic abilities stay");
-    // The weapon binding moves to the ice mage's weapon slot; the class inventory stays.
+    // The weapon binding moves to the ice mage's weapon slot.
     assert_eq!(
         binding(bought.component(0x84).unwrap(), 0),
         Some(700 + i64::try_from(weapon_slot(ICEMAGE)).unwrap())

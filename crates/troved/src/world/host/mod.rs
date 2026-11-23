@@ -81,8 +81,9 @@ use trove_world::attack::{AttackReach, converter_tool};
 use trove_world::combat::MeleeReach;
 use trove_world::dungeons::Kits;
 use trove_world::ground_pool::GroundPool;
-use trove_world::inventory::{ContainerKind, resolve_global};
+use trove_world::inventory::{ContainerKind, InventoryUpdate, resolve_global};
 use trove_world::locks::{EARNED, Souls};
+use trove_world::loot::ItemStack;
 use trove_world::loot::LootDrop;
 use trove_world::sockets::HeldSwap;
 use trove_world::tower::{Clears, Difficulty, Times, Tower, TowerData};
@@ -350,7 +351,6 @@ pub(crate) struct HostRecipe {
     pub(crate) stream_pacing: StreamPacing,
     pub(crate) player_health: f64,
     pub(crate) player_death: bool,
-    pub(crate) badges_earned: bool,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
@@ -385,7 +385,6 @@ impl HostRecipe {
         host.set_player_death(self.player_death);
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
-        host.set_badges_earned(self.badges_earned);
         host.set_contests(store, self.contests.clone());
         if let Some(mobs) = &self.mobs {
             host.set_mobs(Arc::clone(mobs));
@@ -676,6 +675,10 @@ struct Member {
     /// The slot of the conveyance it rides, through a glide the one it rode before, as its client
     /// last told it ([`WorldHost::ride`]).
     riding: Option<i64>,
+    /// While it rides: the kind and key of each collectable it rides (the conveyance, the wings
+    /// through a glide), which its bar keeps showing and owns until the ride ends, whatever its
+    /// account's ownership says (`collections`).
+    ride_pin: Vec<(i64, String)>,
     /// The launcher on its bar while it rides that conveyance ([`PlayerProfile::launcher`]).
     launcher: Option<Equippable>,
     /// The block converters that conveyance gives it, which wear what it passes
@@ -723,8 +726,9 @@ struct Member {
     /// The community chest whose window it opened last ([`WorldHost::world_interaction`]): the
     /// one its moves on the world's `gmworldinventory` service go to.
     open_chest: Option<EntityId>,
-    /// The collectables an admin took away from its account (`collections::UNOWNED_KEY`).
-    unowned: std::collections::BTreeSet<String>,
+    /// What its account earned of the collectables, and its all-collections switch
+    /// ([`WorldHost::stored_collected`]).
+    collected: crate::world::content::Collected,
     /// The recipes its account unlocked ([`WorldHost::stored_recipes`]).
     recipes: std::collections::BTreeSet<String>,
     /// Its lockbox karma, as the store keeps it (`lootbox::KARMA_KEY`), kept with each open that
@@ -866,10 +870,8 @@ pub(crate) struct WorldHost {
     tallies_due: Option<Instant>,
     /// When the members were last told their changed counters (`tally`).
     tallies_told: Option<Instant>,
-    /// Whether badges are earned by play (`world.badges`, [`WorldHost::set_badges_earned`]), and
-    /// then the builder's badges that play earns: those with a group and rank (`badges`).
-    badges: Option<Arc<BTreeSet<String>>>,
-    /// While badges are earned, the recipes the gardening badge's tier asks known (`badges`).
+    /// The recipes the gardening badge's tier asks known (`badges`); none when its items teach
+    /// none.
     badge_recipes: Option<BTreeSet<String>>,
     /// What each loaded world's players were sent, as its members last counted it
     /// ([`WorldHost::metrics`]).
@@ -1269,6 +1271,7 @@ impl WorldHost {
         }
         let boards = boards::Boards::new(&registry.content().leaderboards, &BTreeSet::new());
         let boards = Arc::new(boards);
+        let badge_recipes = badges::badge_recipes(registry.content());
         let host = Self {
             registry,
             classes,
@@ -1299,8 +1302,7 @@ impl WorldHost {
             think_phases: ThinkPhases::default(),
             tallies_due: None,
             tallies_told: None,
-            badges: None,
-            badge_recipes: None,
+            badge_recipes,
             traffic: HashMap::new(),
             boards,
             boards_end: None,
@@ -1517,7 +1519,10 @@ impl WorldHost {
         // A player with a map-data connection holds map columns, the entry's from its entry on
         // (trove-world's column view of it, the `mapdata` module's docs); a puppet holds every
         // column.
-        let unowned = self.stored_unowned(store, join.account);
+        let collected = self.stored_collected(store, join.account);
+        let owning = PlayerProfile::new(String::new(), 0, [0.0; 3])
+            .with_selected(self.stored_selections(store, join.account))
+            .with_collected(collected.clone());
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
             .with_base_stats(self.entry.players().stats().0)
@@ -1525,14 +1530,12 @@ impl WorldHost {
             .with_bonuses(collections::collection_bonuses(
                 &self.entry,
                 self.registry.content(),
-                &unowned,
+                &owning,
             ))
             .with_chosen(collections::chosen_bonuses(
                 &self.entry,
                 self.registry.content(),
-                &PlayerProfile::new(String::new(), 0, [0.0; 3])
-                    .with_selected(self.stored_selections(store, join.account))
-                    .with_unowned(unowned.clone()),
+                &owning,
             ))
             .with_starter_items(self.entry.starter_items())
             .with_columns(join.map.is_some())
@@ -1614,6 +1617,7 @@ impl WorldHost {
                 styles,
                 weapon_hidden: 0,
                 riding: None,
+                ride_pin: Vec::new(),
                 launcher: None,
                 converters: Vec::new(),
                 tenders: Vec::new(),
@@ -1624,7 +1628,7 @@ impl WorldHost {
                 look: None,
                 mastery,
                 loot_rarity,
-                unowned,
+                collected,
                 recipes,
                 karma,
                 open_chest: None,
@@ -1658,14 +1662,14 @@ impl WorldHost {
         self.follow_class(join.session);
         // The spawn, built after the join, shows them; the badges and contests are checked at the
         // next think, after the entry (`badges`, `contests`).
-        let (earned, contests) = (self.badges.is_some(), self.contests.is_some());
+        let contests = self.contests.is_some();
         if let Some(tally) = self
             .members
             .get_mut(&join.session)
             .and_then(|m| m.tally.as_mut())
         {
             tally.told();
-            (tally.due, tally.contests) = (earned, contests);
+            (tally.due, tally.contests) = (true, contests);
         }
         // The entry's map data went out in the variant then in force: when a protection switch
         // came since (while the player was entering), trove-world queued its columns to go again.
@@ -1713,13 +1717,21 @@ impl WorldHost {
     /// owns, as wire numbers, and what it owns of the store (their products and its buy-once
     /// keys), its classes' progress, the collectables it chose, the recipes it unlocked, what it
     /// holds (`Registry::inventory`), its swaps ([`WorldHost::swap_ins`]) and its cornerstones
-    /// ([`WorldHost::held_cornerstones`]). `None` when it is in no world or its class has no wire
-    /// number.
+    /// ([`WorldHost::held_cornerstones`]), without what it does not own and with what it rides
+    /// held (`collections`). `None` when it is in no world or its class has no wire number.
     pub(crate) fn player_profile(
         &self,
         store: &mut Store,
         session: SessionId,
     ) -> Option<PlayerProfile> {
+        let profile = self.held_profile(store, session)?;
+        let pin = (self.members.get(&session)).map_or(&[][..], |member| &member.ride_pin);
+        Some(self.entry.players().owned_view(profile, pin))
+    }
+
+    /// [`WorldHost::player_profile`] as the store and the registry hold it, before what it does
+    /// not own is masked ([`crate::world::content::PlayerBuilder::owned_view`]).
+    fn held_profile(&self, store: &mut Store, session: SessionId) -> Option<PlayerProfile> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
         let active = self.classes.wire(view.class)?;
@@ -1760,10 +1772,10 @@ impl WorldHost {
                         .map(|member| member.selected.clone())
                         .unwrap_or_default(),
                 )
-                .with_unowned(
+                .with_collected(
                     self.members
                         .get(&session)
-                        .map(|member| member.unowned.clone())
+                        .map(|member| member.collected.clone())
                         .unwrap_or_default(),
                 )
                 .with_recipes(
@@ -3482,13 +3494,14 @@ impl WorldHost {
             .classes
             .class(wire)
             .ok_or(ClassRefusal::UnknownNumber(wire))?;
-        self.switch_to(store, session, class, wire)
+        self.switch_to(store, session, class, wire, &InventoryUpdate::default())
     }
 
     /// A class bought in the store (docs/showcase.md P6): the class of file stem `key` is granted
-    /// to the player of `session` and made active, the others told and the ids reported as for a
-    /// switch ([`WorldHost::switch_class`]). `None` when the player owned the class already:
-    /// nothing changes.
+    /// to the player of `session` with its starter weapon in its empty weapon slot
+    /// ([`Registry::grant_class`]) and made active, the others told and the ids reported as for a
+    /// switch ([`WorldHost::switch_class`]), the weapon's slot in the switch's own update. `None`
+    /// when the player owned the class already: nothing changes.
     pub(crate) fn purchase_class(
         &mut self,
         store: &mut Store,
@@ -3506,10 +3519,24 @@ impl WorldHost {
             .map(|entry| entry.id)
             .ok_or(ClassRefusal::UnknownKey)?;
         let wire = self.classes.wire(class).ok_or(ClassRefusal::UnknownKey)?;
-        if !self.registry.grant_class(store, session, class)? {
+        let weapon = self.starter_weapon(class);
+        let granted = self
+            .registry
+            .grant_class(store, session, class, weapon.as_slice())?;
+        let Some(granted) = granted else {
             return Ok(None);
-        }
-        self.switch_to(store, session, class, wire).map(Some)
+        };
+        // The weapon goes in the switch's update, not in an update of its own.
+        self.switch_to(store, session, class, wire, &granted.update)
+            .map(Some)
+    }
+
+    /// The starter weapon of `class` at its class inventory slot
+    /// ([`crate::world::content::PlayerBuilder::starter_weapon`]), which comes with the class's
+    /// grant ([`Registry::grant_class`]).
+    fn starter_weapon(&self, class: ClassId) -> Option<(ContainerKind, usize, ItemStack)> {
+        let wire = self.classes.wire(class)?;
+        self.entry.players().starter_weapon(wire)
     }
 
     /// Makes `class` (wire number `wire`) the class of `session`'s player in trove-world and tells
@@ -3524,13 +3551,17 @@ impl WorldHost {
     /// [`ClassSwitch::own`]. When the class changed, the owner also gets the switch's cooldowns
     /// ([`Registry::switch_cooldowns`]), and every player the change of its worn items' effects
     /// ([`Registry::wear`]) with the new bar's ids. An attached familiar goes and comes in the
-    /// frame of the fuel resets, before the update ([`Registry::switch_familiar`]).
+    /// frame of the fuel resets, before the update ([`Registry::switch_familiar`]). The slots of
+    /// `granted`, a new class's starter items, go in the update of a switch that changed the
+    /// class, as the game's `SetClass` grants them before it loads the equipment (components.md
+    /// 0x14, FACT `FUN_1406469c0`).
     fn switch_to(
         &mut self,
         store: &mut Store,
         session: SessionId,
         class: ClassId,
         wire: i64,
+        granted: &InventoryUpdate,
     ) -> Result<ClassSwitch, ClassRefusal> {
         let entity = self
             .members
@@ -3611,6 +3642,21 @@ impl WorldHost {
                 warn!("a class switch without the player's profile; nobody gets its update");
             }
             (false, ..) => {}
+        }
+        if changed {
+            let items = &self.registry.content().items;
+            let deltas = |update: &InventoryUpdate| {
+                let built = update.changes.iter().filter_map(|change| {
+                    let delta = protocol::container_delta(change, items);
+                    let delta = delta.inspect_err(|error| error!(%error, "a granted slot unbuilt"));
+                    delta.ok().flatten()
+                });
+                built
+                    .map(|delta| (delta.wire(), delta.encode()))
+                    .collect::<Vec<_>>()
+            };
+            own.extend(deltas(granted));
+            others.extend(deltas(&granted.for_others()));
         }
         // trove-world names who sees the switch (`ClassChanged`, which the encode table sends
         // nothing for); they get its changes as their view, before its stats.
@@ -4412,7 +4458,7 @@ impl WorldHost {
     /// slot and its binding) and one to the others of its world (the slot and its binding), every
     /// other item kept with its id ([`HubEntry::changes`]), as the official server answered
     /// `Equip` (OBSERVED, s7-net-events section 8). The key it holds already changes nothing. A
-    /// collectable troved's players do not own is refused.
+    /// collectable the player does not own is refused (`collections`).
     pub(crate) fn equip(
         &mut self,
         store: &mut Store,
@@ -4424,8 +4470,8 @@ impl WorldHost {
         // The emblems are not chosen this way (FACT, `FUN_14064e1e0` refuses their kind), and an
         // account chooses only what it owns.
         if kind == crate::world::content::EMBLEM_KIND
-            || !self.entry.owns_collectable(kind, key)
-            || member.unowned.contains(key)
+            || !self.entry.is_collectable(kind, key)
+            || !self.entry.players().owns_of(&member.collected, kind, key)
         {
             return Err(EquipRefusal::Unknown);
         }
@@ -4628,7 +4674,9 @@ impl WorldHost {
     /// change of the bar or of 0x1CA comes back as the updates for the player and the others
     /// ([`HubEntry::changes`]), with the conveyance's when `riding` joins them, in the official
     /// order ([`class_switch_update`]). The engine hears the ride first
-    /// ([`actions::Riding::ride`]).
+    /// ([`actions::Riding::ride`]). While it rides, the collectable it rides stays on its bar,
+    /// owned ([`Member::ride_pin`]); at the ride's end its slot shows what it owns now, under a
+    /// fresh id when that changed, its stats and ally after.
     pub(crate) fn ride(
         &mut self,
         store: &mut Store,
@@ -4670,20 +4718,33 @@ impl WorldHost {
                 path,
                 slot_type: usize::try_from(slot_type).ok(),
             });
+        let pin = self.ride_pin(store, session, riding);
         let member = self.members.get_mut(&session)?;
         (member.converters, member.tenders) = (converters, tenders);
-        if member.launcher == launcher && member.boat == boat {
+        // A pin taken shows what the bar showed; one let go may change it.
+        let let_go = (member.ride_pin.iter()).any(|held| !pin.contains(held));
+        let worn = member.launcher != launcher || member.boat != boat;
+        if !worn && !let_go {
+            member.ride_pin = pin;
             return None;
         }
         let before = self.player_profile(store, session)?;
         let before_ids = self.own_ids(entity);
         let member = self.members.get_mut(&session)?;
-        (member.launcher, member.boat) = (launcher, boat);
+        (member.launcher, member.boat, member.ride_pin) = (launcher, boat, pin);
         let after = self.player_profile(store, session)?;
         self.renew(session, self.entry.renewed_roles(&before, &after));
+        let players = self.entry.players();
+        if let_go && players.chosen_on_bar(&before) != players.chosen_on_bar(&after) {
+            self.regrant(store, session);
+            self.sync_ally(store, session);
+        }
         let changes = self
             .entry
             .changes(&before, &before_ids, &after, &self.own_ids(entity))?;
+        if !worn && changes == crate::world::content::Changes::default() {
+            return None;
+        }
         let conveyance = |slot| {
             let body = protocol::conveyance_body(riding.kind, slot);
             riding
@@ -4697,6 +4758,39 @@ impl WorldHost {
             class_switch_update(entity.0, own),
             class_switch_update(entity.0, others),
         ])
+    }
+
+    /// What [`Member::ride_pin`] holds once `session`'s player rides as `riding` says: for the
+    /// slot of its conveyance, and for the wings' slot through any glide (a glide from a mount
+    /// keeps the mount's slot, [`actions::Riding::slot`]), the pin it holds already for that
+    /// slot's kind, else what its bar shows there now; empty on foot.
+    fn ride_pin(
+        &self,
+        store: &mut Store,
+        session: SessionId,
+        riding: actions::Riding,
+    ) -> Vec<(i64, String)> {
+        let gliding = riding.kind == protocol::WINGS_KIND;
+        let mut slots: Vec<i64> = riding.slot.into_iter().collect();
+        if gliding && riding.slot != Some(protocol::WINGS_SLOT) {
+            slots.push(protocol::WINGS_SLOT);
+        }
+        let held = self.members.get(&session).map(|member| &member.ride_pin);
+        let profile = self.player_profile(store, session);
+        let players = self.entry.players();
+        let pin = |slot: i64| {
+            let kind = crate::world::content::COLLECTION_KINDS
+                .iter()
+                .find(|kind| i64::try_from(kind.slot_type) == Ok(slot))?
+                .kind;
+            if let Some(held) = held?.iter().find(|(held, _)| *held == kind) {
+                return Some(held.clone());
+            }
+            let mut chosen = players.chosen_on_bar(profile.as_ref()?).into_iter();
+            let (key, _) = chosen.find(|(_, slot_type)| i64::try_from(*slot_type) == Ok(slot))?;
+            Some((kind, key.to_owned()))
+        };
+        slots.into_iter().filter_map(pin).collect()
     }
 
     /// `session`'s player's client set its weapon slot's hide mask to `mask` (it mounted,
@@ -4750,8 +4844,8 @@ impl WorldHost {
     /// part with it, the stats unchanged. One update goes to the own client and one to the others
     /// of its world ([`HubEntry::changes`]): the piece changed in place (its new look to the owner
     /// alone), the rig's part at its key, 0x1B6's class, the head. A style already on, or not on,
-    /// changes nothing. Refused: a name no loot pool holds, and an item type the class hangs no
-    /// part of.
+    /// changes nothing. Refused: a name no loot pool holds, a style put on that the player does
+    /// not own (`collections`), and an item type the class hangs no part of.
     pub(crate) fn style(
         &mut self,
         store: &mut Store,
@@ -4772,6 +4866,10 @@ impl WorldHost {
             .style(name)
             .ok_or(StyleRefusal::Unknown)?;
         let (item_type, style_name) = (style.item_type, style.name().to_owned());
+        let style_kind = trove_content::tables::collection_type::EQUIPMENT_APPEARANCE;
+        if on && !self.entry.players().owns(&before, style_kind, &style_name) {
+            return Err(StyleRefusal::Unknown);
+        }
         if !self.entry.players().looks().fits(class, item_type) {
             return Err(StyleRefusal::NotForClass);
         }
@@ -4837,7 +4935,8 @@ impl WorldHost {
     /// them ([`COSTUMES_KEY`], [`SECONDARY_SKINS_KEY`]), and one update goes to the own client and
     /// one to the others of its world ([`HubEntry::changes`]): the skin's parts replaced at their
     /// keys, 0x1AC's class, 0x178 and 0x1CA, every id kept. What it holds already, or does not
-    /// hold, changes nothing. Refused: a name no skin has, and another class's costume.
+    /// hold, changes nothing. Refused: a name no skin has, a skin put on that the player does not
+    /// own (`collections`), and another class's costume.
     pub(crate) fn costume(
         &mut self,
         store: &mut Store,
@@ -4857,9 +4956,13 @@ impl WorldHost {
         let class = before.active_class;
         let players = self.entry.players();
         let found = players.costumes();
+        let owns = |kind| !on || players.owns(&before, kind, name);
         if let Some(skin) = found.skin(name) {
             if skin.class != Some(class) {
                 return Err(CostumeRefusal::NotForClass);
+            }
+            if !owns(trove_content::tables::collection_type::SKIN) {
+                return Err(CostumeRefusal::Unknown);
             }
             let held = costumes.get(&class).map(String::as_str) == Some(name);
             if on == held {
@@ -4872,6 +4975,9 @@ impl WorldHost {
             }
             self.store_extra(store, account, COSTUMES_KEY, &costumes)?;
         } else if let Some(skin) = found.secondary(name) {
+            if !owns(trove_content::tables::collection_type::SECONDARY_SKIN) {
+                return Err(CostumeRefusal::Unknown);
+            }
             let list = secondary.entry(class).or_default();
             let held = list.iter().any(|held| held == name);
             if on == held {

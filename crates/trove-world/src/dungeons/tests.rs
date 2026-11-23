@@ -71,6 +71,7 @@ fn kit(kind: KitKind, pieces: Vec<(Arc<PieceShape>, u32, f32)>) -> Kit {
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     }
 }
 
@@ -340,4 +341,45 @@ fn an_own_lair_stands_on_its_lowest_layer_with_its_spots_around_it() {
         ..blueprint
     };
     assert!(own_lair("none", "x", &empty).is_err());
+}
+
+#[test]
+fn a_kit_the_shadow_tower_places_stands_in_no_draw_and_stays_listed() {
+    let tower = [
+        "shadowdungeon_frozencavern",
+        "shadowdungeon_cityofbones",
+        "shadowdungeon_titan",
+    ];
+    let mut source = MemoryPieces::new();
+    let kits: Vec<Kit> = tower
+        .iter()
+        .chain(&["frozenmines"])
+        .map(|name| {
+            let tags = vec![joint(4, 0, [1, 1, 0])];
+            let root = piece(name, joint(0, 0, [0, 0, 0]), 2, vec![], tags, &mut source);
+            Kit {
+                name: (*name).into(),
+                ..kit(KitKind::Dungeon, vec![(root, 1, 1.0)])
+            }
+        })
+        .collect();
+    let kits = Kits::new(kits, Arc::new(source), &[]);
+    let names = |drawn: Vec<&Arc<Kit>>| -> Vec<String> {
+        drawn.iter().map(|kit| kit.name.clone()).collect()
+    };
+    for biome in Biome::ALL {
+        let drawn = names(kits.in_biome(biome).collect());
+        assert!(
+            tower.iter().all(|name| !drawn.iter().any(|d| d == name)),
+            "{biome:?} draws a tower kit: {drawn:?}"
+        );
+    }
+    let tundra = names(kits.in_draw(Biome::Tundra, KitClass::Large).collect());
+    assert_eq!(tundra, ["frozenmines"]);
+    for (kit, draw) in kits.draws() {
+        let (out, tower_kit) = (draw.out, tower.contains(&kit.name.as_str()));
+        assert_eq!(out == Some(OutOfDraw::Tower), tower_kit, "{}", kit.name);
+    }
+    // A guard for the tower's pool, which reads `list()`: it holds today too.
+    assert_eq!(kits.list().len(), 4);
 }

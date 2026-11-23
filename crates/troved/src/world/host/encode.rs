@@ -1483,7 +1483,7 @@ impl WorldHost {
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
     /// they are shown ([`Join::shown_name`]), where it stands and faces, its health, progress,
     /// choices, what it holds and its stats sheet ([`Registry::stats`]; OBSERVED, S1), none of its
-    /// slots.
+    /// slots, without what it does not own (`collections`).
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
@@ -1505,7 +1505,7 @@ impl WorldHost {
         let swaps = session
             .map(|session| self.swap_ins(session))
             .unwrap_or_default();
-        PlayerProfile::new(name, class, [at.x, at.y, at.z])
+        let profile = PlayerProfile::new(name, class, [at.x, at.y, at.z])
             .facing(view.rotation.yaw)
             .with_health(health)
             .with_progress(progress)
@@ -1514,9 +1514,9 @@ impl WorldHost {
                     .map(|member| member.selected.clone())
                     .unwrap_or_default(),
             )
-            .with_unowned(
+            .with_collected(
                 member
-                    .map(|member| member.unowned.clone())
+                    .map(|member| member.collected.clone())
                     .unwrap_or_default(),
             )
             .with_inventory(inventory)
@@ -1562,7 +1562,9 @@ impl WorldHost {
                     .map(|session| self.fuel_shown(session))
                     .unwrap_or_default(),
             )
-            .with_form(session.and_then(|session| self.registry.polymorph(session)))
+            .with_form(session.and_then(|session| self.registry.polymorph(session)));
+        let pin = member.map_or(&[][..], |member| member.ride_pin.as_slice());
+        self.entry.players().owned_view(profile, pin)
     }
 
     /// The pools of `session`'s player as its spawn shows them, their times in its world's clock.

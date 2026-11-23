@@ -24,10 +24,10 @@ use tracing::{error, info};
 use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClaimListed, ClassProgress,
     ClassProgressReport, CollectionKindHeld, CollectionListReport, CollectionReport,
-    CornerstoneImported, GardenAged, GardenCount, GardenReport, HeldItem, ImportStatus,
-    InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport,
-    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, SessionInfo, SkillSet,
-    TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
+    CornerstoneImported, GardenAged, GardenCount, GardenReport, HeldCollectable, HeldItem,
+    ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress,
+    MasteryReport, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, SessionInfo,
+    SkillSet, TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
@@ -295,12 +295,8 @@ impl Backend {
                     host.change_recipes(store, actor, id, &keys, grant)?
                 } else {
                     let keys = host
-                        .collectables_named(key.as_deref(), kind)
-                        .ok_or_else(|| {
-                            JobError::Refused(
-                                "troved gives no such collectable, or none of that kind".into(),
-                            )
-                        })?;
+                        .collectables_named(key.as_deref(), kind, grant)
+                        .map_err(JobError::Refused)?;
                     host.change_collections(store, actor, id, &keys, grant)?
                 };
                 Ok(CollectionReport {
@@ -1563,6 +1559,24 @@ impl Backend {
                     .await?;
                 to_result(&report)
             }
+            Request::AccountCollections(params) => {
+                let id = self.account_id(params.account).await?;
+                let all = params.mode == trove_admin::CollectionsMode::All;
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = existing(store, id)?;
+                        let (online, power_rank) =
+                            host.switch_collections(store, actor, id, all)?;
+                        Ok(trove_admin::results::CollectionsModeReport {
+                            account: label(&account),
+                            mode: params.mode,
+                            online,
+                            power_rank,
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
             Request::WalletGrant(params) => {
                 let id = self.account_id(params.account).await?;
                 let currency = match params.currency {
@@ -1650,7 +1664,6 @@ impl Backend {
                 account_report!(self, id, |store, host, account| {
                     Ok(trove_admin::results::BadgesReport {
                         account,
-                        earned: host.badges_earned(),
                         groups: host.badges_of(store, id)?,
                     })
                 })
@@ -1663,7 +1676,6 @@ impl Backend {
                         .map_err(JobError::Refused)?;
                     Ok(trove_admin::results::BadgesReport {
                         account,
-                        earned: host.badges_earned(),
                         groups: host.badges_of(store, id)?,
                     })
                 })
@@ -1826,27 +1838,29 @@ impl Backend {
                     .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
                         let held = host.collections_of(store, id, kind)?;
+                        let mode = if held.all {
+                            trove_admin::CollectionsMode::All
+                        } else {
+                            trove_admin::CollectionsMode::Earned
+                        };
+                        let kinds = held.kinds.into_iter().filter_map(|held| {
+                            let earned = held.earned.into_iter();
+                            Some(CollectionKindHeld {
+                                kind: CollectionKindName::of(held.kind)?,
+                                owned: held.owned,
+                                total: held.total,
+                                earned: earned
+                                    .map(|(key, default)| HeldCollectable { key, default })
+                                    .collect(),
+                                unlocked: Vec::new(),
+                            })
+                        });
                         let mut report = CollectionListReport {
                             account: label(&account),
+                            mode,
                             online: held.online,
                             power_rank: held.power_rank,
-                            kinds: held
-                                .kinds
-                                .into_iter()
-                                .filter_map(|(kind, keys)| {
-                                    Some(CollectionKindHeld {
-                                        kind: CollectionKindName::of(kind)?,
-                                        owned: keys.iter().filter(|(_, owned)| *owned).count(),
-                                        total: keys.len(),
-                                        missing: keys
-                                            .into_iter()
-                                            .filter(|(_, owned)| !owned)
-                                            .map(|(key, _)| key)
-                                            .collect(),
-                                        unlocked: Vec::new(),
-                                    })
-                                })
-                                .collect(),
+                            kinds: kinds.collect(),
                         };
                         let recipes = host.recipes_of(store, id);
                         let recipe = CollectionKindName::Recipe;
@@ -1855,7 +1869,7 @@ impl Backend {
                                 kind: recipe,
                                 owned: recipes.known,
                                 total: recipes.total,
-                                missing: Vec::new(),
+                                earned: Vec::new(),
                                 unlocked: recipes.unlocked,
                             };
                             report.kinds.insert(0, held);

@@ -43,6 +43,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(15, "0015_shop.sql"),
     migration!(16, "0016_claims.sql"),
     migration!(17, "0017_metrics.sql"),
+    migration!(18, "0018_collections_earned.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -314,6 +315,39 @@ mod tests {
                 .is_err(),
             "its area still names it"
         );
+    }
+
+    #[test]
+    fn a_store_of_17_loses_its_removed_collectables_and_its_marker_is_taken_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 17) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute_batch(
+            r#"INSERT INTO accounts (glyph_account_id, created_at) VALUES ('test-glyph-0018', '2026-11-23T00:00:00Z');
+               INSERT INTO profile_meta (account_id, extra_json)
+                   VALUES (1, '{"collections_removed": ["collections/mount/zq"], "privilege": 0}');"#,
+        )
+        .unwrap();
+        let mut store = Store::init(conn, crate::StoreOptions::default()).unwrap();
+        let extra: String = (store.conn)
+            .query_row("SELECT extra_json FROM profile_meta", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(extra, r#"{"privilege":0}"#);
+        let marker = "migration18_collections_earned";
+        assert!(store.profile().has_marker(marker).unwrap());
+        let account = crate::AccountId(1);
+        let work = crate::MarkerWork {
+            rows: vec![(account, "mount".into(), "collections/mount/zq".into())],
+            ..Default::default()
+        };
+        assert!(store.profile().take_marker(marker, &work).unwrap());
+        assert!(!store.profile().take_marker(marker, &work).unwrap());
+        assert!(!store.profile().has_marker(marker).unwrap());
+        let rows = store.profile().collection_rows(account).unwrap();
+        assert_eq!(rows, [("mount".into(), "collections/mount/zq".into())]);
     }
 
     #[test]

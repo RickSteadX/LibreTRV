@@ -300,6 +300,15 @@ fn plan(command: Command) -> Result<Plan, Failure> {
                 },
             })
         }
+        Command::Account(AccountCommand::Collections { account, mode }) => {
+            Request::AccountCollections(trove_admin::AccountCollectionsParams {
+                account,
+                mode: match mode {
+                    cli::CollectionsMode::All => trove_admin::CollectionsMode::All,
+                    cli::CollectionsMode::Earned => trove_admin::CollectionsMode::Earned,
+                },
+            })
+        }
         Command::Account(AccountCommand::Pending) => Request::AccountPending,
         Command::Account(AccountCommand::AllowPending { token, name }) => {
             Request::AccountAllowPending(AllowPendingParams {
@@ -1232,6 +1241,7 @@ fn print_result(
         Request::XpGrant(_) | Request::LevelSet(_) => show(out, err, value, render::class_progress),
         Request::MasteryGrant(_) | Request::MasterySet(_) => show(out, err, value, render::mastery),
         Request::AccountPrivilege(_) => show(out, err, value, render::privilege),
+        Request::AccountCollections(_) => show(out, err, value, render::collections_mode),
         Request::WalletGrant(_) => show(out, err, value, render::wallet),
         Request::StoreGrant(_) => show(out, err, value, render::store_grant),
         Request::CollectionGrant(_) | Request::CollectionRemove(_) => {

@@ -63,9 +63,9 @@ pub struct PlayerProfile {
     /// Its Trove mastery as 0x1C4 shows it (docs/gear-plan.md step 9c); `None`, a player without
     /// mastery, leaves 0x1C4 at the client's defaults.
     pub mastery: Option<MasteryShown>,
-    /// The collectables an admin took away from its account (`collection.remove`): every other one
-    /// of [`super::COLLECTION_KINDS`] and [`super::OWNED_KINDS`] it owns (decision 3).
-    pub unowned: BTreeSet<String>,
+    /// What its account earned of the collectables, and its all-collections switch
+    /// ([`super::PlayerBuilder::owns`]).
+    pub collected: Collected,
     /// The recipes it unlocked, as the registry spells their ids; it knows the ones every player
     /// knows as well, which the builder holds ([`super::PlayerBuilder::with_recipes`]).
     pub recipes: BTreeSet<String>,
@@ -139,6 +139,31 @@ pub struct PlayerProfile {
     pub form: Option<Polymorph>,
 }
 
+/// What an account earned of the collectables: its rows, each kind's keys as the builder spells
+/// them (`KCollectionType` to keys), and its all-collections switch, an admin's test setting that
+/// owns every collectable the switch covers without writing a row
+/// ([`super::PlayerBuilder::owns`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Collected {
+    /// Whether the switch is on.
+    pub all: bool,
+    /// The keys it earned, by kind.
+    pub keys: BTreeMap<i64, BTreeSet<String>>,
+}
+
+impl Collected {
+    /// Whether it earned the collectable of kind `kind` keyed `key`.
+    #[must_use]
+    pub fn holds(&self, kind: i64, key: &str) -> bool {
+        self.keys.get(&kind).is_some_and(|keys| keys.contains(key))
+    }
+
+    /// Adds the collectable of kind `kind` keyed `key`; whether it was new.
+    pub fn insert(&mut self, kind: i64, key: impl Into<String>) -> bool {
+        self.keys.entry(kind).or_default().insert(key.into())
+    }
+}
+
 /// A player's Trove mastery as its 0x1C4 shows it ([`super::PlayerBuilder::mastery_body`]): the
 /// level, the experience into it and in all (`trove_world::progress::Mastery`), and the reward
 /// ids of every level from 1 to it (the install's mastery track).
@@ -178,7 +203,7 @@ impl PlayerProfile {
             secondary: BTreeMap::new(),
             mastery: None,
             loot_all_rarity: 0,
-            unowned: BTreeSet::new(),
+            collected: Collected::default(),
             recipes: BTreeSet::new(),
             crafting: Crafting::default(),
             privilege: 0,
@@ -334,10 +359,10 @@ impl PlayerProfile {
         self
     }
 
-    /// This profile without the collectables `unowned` (see [`PlayerProfile::unowned`]).
+    /// This profile with what its account earned (see [`PlayerProfile::collected`]).
     #[must_use]
-    pub fn with_unowned(mut self, unowned: BTreeSet<String>) -> Self {
-        self.unowned = unowned;
+    pub fn with_collected(mut self, collected: Collected) -> Self {
+        self.collected = collected;
         self
     }
 

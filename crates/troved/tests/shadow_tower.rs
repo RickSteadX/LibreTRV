@@ -160,6 +160,7 @@ fn tower(rooms: usize) -> Arc<Tower> {
         bounds: None,
         skipped: Vec::new(),
         folder: String::new(),
+        captured: false,
     };
     let kits = Kits::new(
         data.kits[..3].iter().map(|name| room(name)).collect(),

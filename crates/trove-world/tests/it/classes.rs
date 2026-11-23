@@ -343,13 +343,15 @@ fn with_a_starter_class_players_own_it_and_switch_only_to_classes_granted() {
     ));
     assert!(
         t.registry
-            .grant_class(&mut t.store, SessionId(1), other)
+            .grant_class(&mut t.store, SessionId(1), other, &[])
             .unwrap()
+            .is_some()
     );
     assert!(
-        !t.registry
-            .grant_class(&mut t.store, SessionId(1), other)
+        t.registry
+            .grant_class(&mut t.store, SessionId(1), other, &[])
             .unwrap()
+            .is_none()
     );
     t.registry
         .switch_class(&mut t.store, SessionId(1), other)

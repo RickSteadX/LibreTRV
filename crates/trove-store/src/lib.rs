@@ -170,8 +170,9 @@ pub use items::{ChestItems, ChestRow, ItemRow, Items, MAX_ITEM_PREFAB};
 pub use metrics::{Metrics, Ranked, Score, Standing};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
-    BADGE_COLLECTION, CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, Profile,
-    ProfileMeta, ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport, Tracked,
+    BADGE_COLLECTION, CLASS_COLLECTION, Character, CollectionEntry, InventoryItem, MarkerWork,
+    Profile, ProfileMeta, ProfileSnapshot, Profiles, RECIPE_COLLECTION, RESET_ACTION, ResetReport,
+    Tracked,
 };
 pub use shop::{
     BALANCE_MAX, CLAIM_REASON, Currency, ITEM_REASON, PURCHASE_REASON, Purchase,

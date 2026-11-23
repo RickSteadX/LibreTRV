@@ -330,6 +330,8 @@ const TABS = {
     card({ title: 'Show account', method: 'import.status', fields: [account()] }),
     card({ title: 'Privilege', method: 'account.privilege', fields: [account(), { name: 'level', type: 'select', options: 'privileges' }],
       note: 'staff (400) can open community chests; player is 100.' }),
+    card({ title: 'All collections', method: 'account.collections', fields: [account(), { name: 'mode', type: 'select', options: 'collections_modes' }],
+      note: 'A test switch: all owns every collectable but the recipes and the badges play earns; earned, the default, is what the game gives every player and what the account earned. Its own collectables are kept either way.' }),
     card({ title: 'Reset profile', method: 'account.reset_profile', fields: [account()],
       confirm: 'Wipe this account\'s profile? Its next login starts from the generic profile (a snapshot is kept).' }),
     card({ title: 'Allow a Glyph account', method: 'account.allow', fields: [
@@ -442,7 +444,8 @@ const TABS = {
   },
 
   Collections: () => [
-    card({ title: 'Collections', method: 'collection.list', fields: [account(), { name: 'kind', type: 'select', options: 'collection_kinds', optional: true }], wide: true }),
+    card({ title: 'Collections', method: 'collection.list', fields: [account(), { name: 'kind', type: 'select', options: 'collection_kinds', optional: true }], wide: true,
+      note: 'The all-collections switch (Accounts), then per kind how many the account owns and those it owns of its own, the game\'s defaults marked.' }),
     card({ title: 'Grant', method: 'collection.grant', note: 'One collectable by prefab, or every one of a kind.', fields: [account(),
       { name: 'prefab', type: 'prefab', optional: true }, { name: 'kind', type: 'select', options: 'collection_kinds', optional: true }] }),
     card({ title: 'Remove', method: 'collection.remove', fields: [account(),

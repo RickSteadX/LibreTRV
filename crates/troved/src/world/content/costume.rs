@@ -89,19 +89,20 @@ impl Costumes {
         self.secondary.get(name)
     }
 
-    /// Every skin's stem, which every player owns (0x1BC field 4, decision 3 of
-    /// docs/gear-plan.md).
+    /// Every skin's stem: those a player may own (0x1BC field 4 lists those it owns,
+    /// `super::PlayerBuilder::owns`).
     pub fn skin_names(&self) -> impl Iterator<Item = &str> {
         self.skins.keys().map(String::as_str)
     }
 
-    /// Every secondary skin's stem, which every player owns (0x1BC field 22).
+    /// Every secondary skin's stem: those a player may own (0x1BC field 22).
     pub fn secondary_names(&self) -> impl Iterator<Item = &str> {
         self.secondary.keys().map(String::as_str)
     }
 
     /// The costume `profile` chose for the class of wire number `class`, when it is a skin of
-    /// that class.
+    /// that class; a profile as its player is shown holds only those it owns
+    /// (`super::PlayerBuilder::owned_view`).
     #[must_use]
     pub fn chosen(&self, profile: &PlayerProfile, class: i64) -> Option<(&str, &Skin)> {
         let name = profile.costumes.get(&class)?;

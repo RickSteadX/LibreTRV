@@ -5,8 +5,11 @@
 //! dungeons ([`AdventureGround::dungeons_of`]) by its biome's row ([`DungeonRow`]): a large dungeon
 //! at the row's chance ([`Kits::in_draw`], [`Kits::design_of`], [`crate::dungeons::assemble`]
 //! within [`ASSEMBLY_TRIES`]), inside the hex's cell with [`CLEAR_MARGIN`], then lair sites placed
-//! by tuning.yaml's `dungeons` ([`Refusal`]). Within its footprints the ground lies flat at its
-//! floor, and nothing grows there. An admin may place a kit in a hex
+//! by tuning.yaml's `dungeons` ([`Refusal`]). Its floor lies at the median natural ground around
+//! its footprints ([`FLOOR_RING`]). Within its footprints the ground lies flat at its floor, and
+//! nothing grows there; around them it eases back to the natural ground ([`FLOOR_RAMP`]), blending
+//! where two dungeons' edges meet (`AdventureGround::padded`); its rooms under the floor are dug
+//! out by the client's column rule ([`PlacedDungeon::cells`]). An admin may place a kit in a hex
 //! ([`AdventureGround::with_placed`], `trovectl world dungeon place`), alone and by the large
 //! dungeon's rules.
 
@@ -20,19 +23,46 @@ use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
 use crate::dungeons::{DungeonCells, KitClass, Kits, Layout, PlacedDungeon, assemble};
-use crate::worldgen::mix;
+use crate::worldgen::{mix, smoothstep};
 use crate::worlds::{Biome, ZoneRole};
 use crate::zones::Hex;
 
 /// The seeds an assembly takes before the hex holds no dungeon (ours).
 pub const ASSEMBLY_TRIES: u64 = 3;
 
-/// How far around a dungeon's pieces nothing grows, in blocks (ours).
+/// How far around a dungeon's pieces the ground holds its own cells only, no cave, ore, plant or
+/// decoration, in blocks (ours).
 pub const CLEAR_MARGIN: i32 = 3;
+
+/// How far outside a dungeon's footprints the ground its floor lies at is read, in blocks
+/// (`AdventureGround::ground_around`; ours, within the official ring of 1 to 4, OBSERVED: a
+/// matched official record's root floor lies within 1 block of that ring's median natural ground
+/// in 22 of 34 records).
+pub const FLOOR_RING: [i32; 2] = [2, 4];
+
+/// The blocks between the points read along each side of that ring (ours: few enough samples).
+pub const FLOOR_STEP: i32 = 4;
+
+/// The fewest blocks over which the ground around a dungeon's footprints eases back from its floor
+/// to the natural ground ([`PlacedDungeon::ramp`]; ours: a lair's 16-block `site_spread` then
+/// rises about 3 blocks a column at most, where the ground inside the ramp is as the ring reads
+/// it). A dungeon's ramp is half the largest step from its floor to the ground around it
+/// ([`FLOOR_RING`]), from this to [`FLOOR_RAMP_MOST`]. Whether the official server levels the
+/// ground around a dungeon is UNKNOWN.
+pub const FLOOR_RAMP: i32 = 8;
+
+/// The most blocks of that ramp (ours: a large dungeon's largest step, 78 blocks, then rises
+/// about 5 blocks a column, read as for [`FLOOR_RAMP`]).
+pub const FLOOR_RAMP_MOST: i32 = 24;
 
 /// How far around a dungeon's pieces the dungeons a map column keeps reach ([`AdventureGround::dungeons_covering`]'s
 /// margin at most), in blocks (ours).
 pub const NEAR_MARGIN: i32 = 64;
+
+/// The version of how a ground places its dungeons and makes room for them: a change bumps it,
+/// since stored edits sit on the ground it makes. A ground with dungeons names it in its profile
+/// ([`AdventureGround::profile`]); ours.
+pub const PLACING_VERSION: u32 = 4;
 
 /// The hexes the map's dungeon list covers: this many rings around the spawn's hex (ours).
 pub const MAP_RINGS: u32 = 6;
@@ -57,15 +87,17 @@ type Nearby = Arc<Vec<Arc<PlacedDungeon>>>;
 /// Why a lair site's point held no lair ([`AdventureGround::refusals_of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Refusal {
-    /// The lair, [`CLEAR_MARGIN`] around it included, leaves the hex's cell or reaches the spawn's
-    /// plateau.
+    /// The lair, [`CLEAR_MARGIN`] around it included, leaves the hex's cell, or with its ramp
+    /// ([`FLOOR_RAMP`]) reaches the spawn's plateau.
     Cell,
     /// Its footprint comes within `site_gap` blocks of another dungeon's of the hex, or its boss
     /// spot within `large_gap` blocks of the large dungeon's plug.
     Gap,
-    /// The natural ground under it rises and falls by more than `site_spread` blocks.
+    /// The natural ground under it and around it ([`FLOOR_RING`]) rises and falls by more than
+    /// `site_spread` blocks.
     Spread,
-    /// The point lies on the shore or in the sea, or the lair reaches past the world's height.
+    /// The point, or the median ground around the lair, lies on the shore or in the sea, or the
+    /// lair reaches past the world's height.
     Sea,
 }
 
@@ -137,9 +169,11 @@ impl DungeonPlan {
         self.drawn.get(&(biome, class)).map_or(&[], Vec::as_slice)
     }
 
-    /// A digest of the kits ([`Kits::digest`]), the biomes' rows and the tuning that places them.
+    /// A digest of [`PLACING_VERSION`], the kits ([`Kits::digest`]), the biomes' rows and the
+    /// tuning that places them.
     pub(super) fn digest(&self) -> u64 {
         let mut digest = FNV_START;
+        fnv(&mut digest, &PLACING_VERSION.to_le_bytes());
         fnv(&mut digest, &self.kits.digest().to_le_bytes());
         for (biome, row) in &self.rows {
             fnv(&mut digest, biome.name().as_bytes());
@@ -249,16 +283,41 @@ fn drawn_kit<'a>(
     Some(variations[(variation % variations.len() as u64) as usize])
 }
 
+/// The height of a block column of natural height `natural` beside dungeons, each given as its
+/// reach, ramp and floor ([`PlacedDungeon::reach`], [`PlacedDungeon::ramp`],
+/// [`PlacedDungeon::floor`]): the floor of the first whose footprint holds it, else a blend
+/// (ours). Each dungeon whose ramp reaches the column gives the smoothstep from its floor to the
+/// natural ground, `floor + (natural − floor) · s`, where `s` is the smoothstep of its reach over
+/// its ramp + 1, and weighs `(1 − s) / reach`. Alone, that is its smoothstep, and the natural
+/// ground at its ramp + 1; as a ramp ends its weight falls to 0, so no step opens there. Where two
+/// ramps meet the height steps more than either alone: two floors 32 apart and 6 blocks apart step
+/// 8 a column at most.
+pub(super) fn eased(natural: i32, near: impl IntoIterator<Item = (i32, i32, i32)>) -> i32 {
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for (reach, ramp, floor) in near {
+        if reach <= 0 {
+            return floor;
+        }
+        if reach > ramp {
+            continue;
+        }
+        let s = smoothstep(f64::from(reach) / f64::from(ramp + 1));
+        let w = (1.0 - s) / f64::from(reach);
+        sum += w * (f64::from(floor) + f64::from(natural - floor) * s);
+        weight += w;
+    }
+    if weight <= 0.0 {
+        return natural;
+    }
+    // Between the lowest and the highest height given: the conversion is exact.
+    (sum / weight).round() as i32
+}
+
 /// Whether every footprint of `a` stays `gap` blocks clear of every footprint of `b`.
 fn apart(a: &PlacedDungeon, b: &PlacedDungeon, gap: i32) -> bool {
-    a.footprints().iter().all(|(low, high)| {
-        b.footprints().iter().all(|(other_low, other_high)| {
-            high[0] + gap < other_low[0]
-                || other_high[0] + gap < low[0]
-                || high[1] + gap < other_low[1]
-                || other_high[1] + gap < low[1]
-        })
-    })
+    !a.footprints()
+        .iter()
+        .any(|(low, high)| b.meets(*low, *high, gap))
 }
 
 impl AdventureGround {
@@ -429,7 +488,8 @@ impl AdventureGround {
         placed
     }
 
-    /// A kit of `kits` at `hex`'s site, one cell above the ground there (module docs).
+    /// A kit of `kits` at `hex`'s site, its root's plug one cell above the median natural ground
+    /// around its footprints (module docs).
     fn at_site(
         &self,
         hex: Hex,
@@ -442,19 +502,35 @@ impl AdventureGround {
         let kit = drawn_kit(all, &kits, &unused, draw(2), draw(3 + ASSEMBLY_TRIES))?;
         let [sx, sz] = self.layout.site(hex);
         let (x, z) = (sx.floor() as i32, sz.floor() as i32);
-        let ground = self.unpadded_height(x, z);
-        if ground <= SEA_LEVEL + 1 {
+        if self.unpadded_height(x, z) <= SEA_LEVEL + 1 {
             return None;
         }
         let layout = (0..ASSEMBLY_TRIES).find_map(|n| assemble(kit, draw(3 + n)))?;
-        let placed = PlacedDungeon::new(Arc::clone(kit), layout, [x, ground + 1, z])
+        let placed = PlacedDungeon::new(Arc::clone(kit), layout, [x, 0, z])
             .with_class(self.dungeons.kits.class_of(kit));
+        let (placed, _) = self.on_ground(placed)?;
         self.fits(hex, &placed).ok()?;
         Some(placed)
     }
 
+    /// `placed` on the ground, and the natural ground around it ([`AdventureGround::ground_around`]):
+    /// its root's plug one cell above that ground's median, its ramp ([`FLOOR_RAMP`]) half the
+    /// largest step from its floor to that ground. `None` where the floor would lie on the shore
+    /// or in the sea.
+    fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
+        let around = self.ground_around(&placed);
+        let floor = *around.get(around.len() / 2)?;
+        if floor <= SEA_LEVEL + 1 {
+            return None;
+        }
+        // Sorted: the largest step is to the lowest or the highest.
+        let step = (floor - around[0]).max(around[around.len() - 1] - floor);
+        let ramp = (step / 2).clamp(FLOOR_RAMP, FLOOR_RAMP_MOST);
+        Some((placed.with_floor(floor).with_ramp(ramp), around))
+    }
+
     /// Whether `placed`, a dungeon of `hex`, stays within the world's height, inside the hex's
-    /// cell with [`CLEAR_MARGIN`] around it and clear of the spawn's plateau.
+    /// cell with [`CLEAR_MARGIN`] around it, and with its ramp clear of the spawn's plateau.
     fn fits(&self, hex: Hex, placed: &PlacedDungeon) -> Result<(), Refusal> {
         let (low, high) = placed.layout.bounds(&placed.kit);
         if placed.origin[1] + low[1] < 4 || placed.origin[1] + high[1] > 255 {
@@ -475,11 +551,16 @@ impl AdventureGround {
         if !inside {
             return Err(Refusal::Cell);
         }
-        // Clear of the spawn's plateau and its ramp.
+        // Its ramp clear of the spawn's plateau and the plateau's ramp.
         let (px, pz) = (self.spawn[0], self.spawn[1]);
-        let dx = (f64::from(x0) - px).max(px - f64::from(x1)).max(0.0);
-        let dz = (f64::from(z0) - pz).max(pz - f64::from(z1)).max(0.0);
-        let clear = PLATEAU_RADIUS + PLATEAU_RAMP + f64::from(CLEAR_MARGIN);
+        let m = placed.ramp().max(CLEAR_MARGIN);
+        let dx = (f64::from(x0 - m) - px)
+            .max(px - f64::from(x1 + m))
+            .max(0.0);
+        let dz = (f64::from(z0 - m) - pz)
+            .max(pz - f64::from(z1 + m))
+            .max(0.0);
+        let clear = PLATEAU_RADIUS + PLATEAU_RAMP;
         if dx * dx + dz * dz <= clear * clear {
             return Err(Refusal::Cell);
         }
@@ -511,9 +592,9 @@ impl AdventureGround {
         })
     }
 
-    /// `layout` of `kit` as a lair of `hex` with its plug one cell above the ground at `point`,
-    /// beside `others`, the hex's dungeons so far, `large` the plug of its large dungeon, if
-    /// the point holds it (module docs).
+    /// `layout` of `kit` as a lair of `hex` at `point`, its plug one cell above the median natural
+    /// ground around its footprints, beside `others`, the hex's dungeons so far, `large` the plug
+    /// of its large dungeon, if the point holds it (module docs).
     fn lair_at(
         &self,
         hex: Hex,
@@ -523,12 +604,12 @@ impl AdventureGround {
         others: &[PlacedDungeon],
         large: Option<[i32; 3]>,
     ) -> Result<PlacedDungeon, Refusal> {
-        let ground = self.unpadded_height(x, z);
-        if ground <= SEA_LEVEL + 1 {
+        if self.unpadded_height(x, z) <= SEA_LEVEL + 1 {
             return Err(Refusal::Sea);
         }
-        let lair = PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, ground + 1, z])
+        let lair = PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, 0, z])
             .with_class(self.dungeons.kits.class_of(kit));
+        let (lair, around) = self.on_ground(lair).ok_or(Refusal::Sea)?;
         self.fits(hex, &lair)?;
         let tuning = &self.dungeons.tuning;
         let [bx, _, bz] = lair.record_spot();
@@ -542,19 +623,47 @@ impl AdventureGround {
         if !far || !clear {
             return Err(Refusal::Gap);
         }
-        // A 3 × 3 grid over its footprint's box.
+        // A 3 × 3 grid over its footprint's box, and the ring around it.
         let ([x0, z0], [x1, z1]) = lair.extent();
         let grid = |low: i32, high: i32| [low, low + (high - low) / 2, high];
         let heights = grid(x0, x1)
             .into_iter()
             .flat_map(|x| grid(z0, z1).map(|z| self.unpadded_height(x, z)));
-        let (low, high) = heights.fold((i32::MAX, i32::MIN), |(low, high), y| {
-            (low.min(y), high.max(y))
-        });
+        let (low, high) = heights
+            .chain(around)
+            .fold((i32::MAX, i32::MIN), |(low, high), y| {
+                (low.min(y), high.max(y))
+            });
         if high - low > tuning.site_spread {
             return Err(Refusal::Spread);
         }
         Ok(lair)
+    }
+
+    /// The natural heights ([`AdventureGround::unpadded_height`]), sorted, around `placed`'s
+    /// footprints: [`FLOOR_RING`] blocks outside each footprint's sides, every [`FLOOR_STEP`]
+    /// blocks along them and at their corners, but for points inside or beside a footprint.
+    pub(super) fn ground_around(&self, placed: &PlacedDungeon) -> Vec<i32> {
+        let along = |low: i32, high: i32| {
+            let steps = (0..).map(move |n| low + n * FLOOR_STEP);
+            steps.take_while(move |&at| at < high).chain([high])
+        };
+        let mut points = BTreeSet::new();
+        for &(low, high) in placed.footprints() {
+            for out in FLOOR_RING {
+                let ([x0, z0], [x1, z1]) =
+                    ([low[0] - out, low[1] - out], [high[0] + out, high[1] + out]);
+                points.extend(along(x0, x1).flat_map(|x| [[x, z0], [x, z1]]));
+                points.extend(along(z0, z1).flat_map(|z| [[x0, z], [x1, z]]));
+            }
+        }
+        let mut heights: Vec<i32> = points
+            .into_iter()
+            .filter(|&[x, z]| !placed.covers(x, z, 1))
+            .map(|[x, z]| self.unpadded_height(x, z))
+            .collect();
+        heights.sort_unstable();
+        heights
     }
 
     /// A point drawn evenly, by the three draws `words`, in the hexagon of the grid's hex size
@@ -631,8 +740,9 @@ impl AdventureGround {
             .collect()
     }
 
-    /// The height at `(x, z)` with the floors: under a lot's floor in its column
-    /// ([`super::lots`]), a dungeon's floor within its pieces' footprints, `height` elsewhere.
+    /// The height at `(x, z)` with the floors, `height` the natural one: under a lot's floor in
+    /// its column ([`super::lots`]), a dungeon's floor within its pieces' footprints, easing back
+    /// to `height` over the dungeons' ramps around them ([`eased`]), `height` elsewhere.
     pub(super) fn padded(&self, x: i32, z: i32, height: i32) -> i32 {
         if let Some(lot) = self.lot_of(x, z) {
             return lot.floor - 1;
@@ -640,9 +750,12 @@ impl AdventureGround {
         if self.dungeons.is_empty() {
             return height;
         }
-        self.dungeons_covering(x, z, 0)
-            .first()
-            .map_or(height, |dungeon| dungeon.floor())
+        let near = self.dungeons_covering(x, z, FLOOR_RAMP_MOST);
+        eased(
+            height,
+            near.iter()
+                .map(|dungeon| (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor())),
+        )
     }
 
     /// Whether nothing grows at `(x, z)`: in a lot, or [`AdventureGround::near_dungeon`].
@@ -652,7 +765,22 @@ impl AdventureGround {
 
     /// Whether `(x, z)` lies within [`CLEAR_MARGIN`] of a dungeon's pieces.
     pub(super) fn near_dungeon(&self, x: i32, z: i32) -> bool {
-        !self.dungeons.is_empty() && !self.dungeons_covering(x, z, CLEAR_MARGIN).is_empty()
+        self.meets_dungeon([x, z], [x, z])
+    }
+
+    /// Whether the box of block columns from `low` to `high`, both inclusive, comes within
+    /// [`CLEAR_MARGIN`] of a dungeon's pieces. The box is a few blocks across, as a decoration's
+    /// reach is: the dungeons near its centre's map column cover it.
+    pub(super) fn meets_dungeon(&self, low: [i32; 2], high: [i32; 2]) -> bool {
+        if self.dungeons.is_empty() {
+            return false;
+        }
+        let half = |axis: usize| (high[axis] - low[axis] + 1) / 2;
+        debug_assert!(half(0).max(half(1)) + CLEAR_MARGIN <= NEAR_MARGIN);
+        let centre = [low[0] + half(0), low[1] + half(1)];
+        self.dungeons_by_column(column_origin(centre[0], centre[1]))
+            .iter()
+            .any(|dungeon| dungeon.meets(low, high, CLEAR_MARGIN))
     }
 
     /// A placed dungeon's cells, kept within the ground's budget of cells ([`CellsMemo`]).

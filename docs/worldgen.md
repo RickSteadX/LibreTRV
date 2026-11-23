@@ -393,16 +393,18 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   one of its biome's: those of the owner's folder `world.dungeons`, each in the biome its name says, and of the
   dungeon archive, or troved's own lairs from the install's blueprints without either, and the captured lairs of
   `world.lairs`, each in the biome its name's first word says (outposts in none), held by its own box. A hex draws its
-  designs without repeats, a design first, then one of its variations. Each is assembled with a seed of the hex (up to
-  three tries): the large dungeon with its root's plug at the hex's site, one cell above the ground there; a lair at
-  the first of up to 8 points drawn evenly in the hexagon about the site where its footprint stays 6 blocks clear of
-  the hex's other dungeons, its boss spot 92 blocks or more from the large dungeon's plug, and the natural ground
-  under it rises and falls by 16 blocks at most (tuning.yaml `dungeons`).
+  designs without repeats, a design first, then one of its variations. Each is assembled with a seed of the hex (up
+  to three tries): the large dungeon at the hex's site; a lair at the first of up to 8 points drawn evenly in the
+  hexagon about the site where its footprint stays 6 blocks clear of the hex's other dungeons, its boss spot 92
+  blocks or more from the large dungeon's plug, and the natural ground under it and around it rises and falls by 16
+  blocks at most (tuning.yaml `dungeons`). Each one's root's plug lies one cell above the median natural ground
+  around its footprint, read 2 and 4 blocks out (OBSERVED: within 1 block for 22 of 34 matched official records).
 - With `world.dungeon_archive`, the dungeon archive's `lair` and `shrine` kits load too, each named by its path
   (`lair/candy/cookie`), in its land folder's biome, with its path's class (data/kits.yaml). A kit stays out of every
   draw, placeable by name only, without a biome or boss spot, with the five-star tag 77, as an archive kit with a
-  piece that did not load, as a copy of an earlier source's kit, or where data/kits.yaml leaves it out (the owner's,
-  `*_test`, `*_debug`). An event's kits (data/kits.yaml `events`: the Shadows Eve pumpkin lairs, the Snowfest trees
+  piece that did not load, as a copy of an earlier source's kit, as a room, Pinnacle or lobby of the Shadow Tower
+  (data/shadow_tower.yaml), which places them itself, or where data/kits.yaml leaves it out (the owner's, `*_test`,
+  `*_debug`). An event's kits (data/kits.yaml `events`: the Shadows Eve pumpkin lairs, the Snowfest trees
   and present lair, the Sunfest and Bunfest kits) are drawn only while `world.live_events` names the event, none by
   default, each Snowfest tree then in its own land's biome. A `world.dungeons` kit whose name gives no biome takes its
   parent folder's (`giantlands`), and an absent `Quantity` means 100 (FACT). With the archive, troved matches each
@@ -412,22 +414,31 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   design, of its class, and left out or an event's as that kit is, and the log names each match. The kits are the
   work of the game's developers and of the players and builders the archive's CONTRIBUTORS.md credits; troved reads
   them from the owner's folder and never redistributes them.
-- It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each
-  stands in its zone. A site on the shore or in the sea, a dungeon reaching the spawn's plateau, or one past the
-  world's height holds none.
-- Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground
-  is cut down to it and lower ground raised. No cave opens there, and no plant, decoration or surface ore grows
-  within 3 blocks of the pieces. The pieces' cells take their places over the ground; a carve's cell and a spot
-  tag's are air. A colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire bit 29,
-  as in the official dungeons, so only a blast breaks a wall and it gives nothing
-  ([research/drops.md](research/drops.md) section 1). A kit's dirt and stone stand as hard dirt and hard stone
-  (kinds 50 and 51, 500 hardness where theirs is 200, so the block tool cannot break them), as 78 % and 99.3 % of
-  those voxels do in the official lairs (OBSERVED); a Shadow Tower room keeps them, the official tower's being
-  UNKNOWN. Every cell keeps its voxel's fourth byte in wire bits 24 to 28, its quarter turn turned with its piece; a
-  voxel an entity record stands on (a trap, decoration or plant) stands with the record as its block entity, beside
-  the plants' in the chunk, but stations, NPCs, signs, portals and LEDs (kinds 5, 7, 61, 76, 77, 94) are left out
-  with theirs (the owner's choice), as are the unnamed kinds 66, 72 and 82 until a capture shows them drawn; small
-  spikes are hard (value 8) and turrets on.
+- It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each stands
+  in its zone. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
+  (below) reaches the spawn's plateau, or one past the world's height holds none.
+- Within its pieces' footprints the ground lies flat at its floor, the cell under the root's plug: higher ground is
+  cut down to it and lower ground raised, and eases back to the natural ground over 8 to 24 blocks around them: the
+  ramp is half the largest step from the floor to that ground. Where two dungeons' ramps meet, the ground blends
+  their slopes, each ruling its own edge, and steps more than either alone: two floors 32 apart and 6 blocks apart
+  step 8 a column at most (ours; whether the official server levels the ground there is UNKNOWN). Steep ground beyond that stays steep. Within 3 blocks of the
+  pieces the ground holds its own cells only: no cave or ore at any depth, no plant and no decoration (ours). The
+  pieces' cells take their places over the ground; a carve's cell and a spot tag's are air, and, at and under the
+  floor, so is every cell of a block column between its lowest and highest block or carve that no piece writes, over
+  all the pieces (FACT, the client's stamper records carves but not tags; OBSERVED, 99.3 % of those cells under the
+  official ground are air and none is terrain); below and above that the ground stays. A lair cut from a captured
+  world gets no such fill: its air there is already its carves (ours). So the flat floor is the ground's, and the
+  rooms under it are dug out by this rule; under some surface plates (sandworm, faetemple) it opens a large cavern
+  walled by natural ground. A colour voxel (21, 24) becomes kind 23 and the kinds every official cell marks get wire
+  bit 29, as in the official dungeons, so only a blast breaks a wall and it gives nothing
+  ([research/drops.md](research/drops.md) section 1). A kit's dirt and stone stand as hard dirt and hard stone (kinds
+  50 and 51, 500 hardness where theirs is 200, so the block tool cannot break them), as 78 % and 99.3 % of those
+  voxels do in the official lairs (OBSERVED); a Shadow Tower room keeps them, the official tower's being UNKNOWN.
+  Every cell keeps its voxel's fourth byte in wire bits 24 to 28, its quarter turn turned with its piece; a voxel an
+  entity record stands on (a trap, decoration or plant) stands with the record as its block entity, beside the
+  plants' in the chunk, but stations, NPCs, signs, portals and LEDs (kinds 5, 7, 61, 76, 77, 94) are left out with
+  theirs (the owner's choice), as are the unnamed kinds 66, 72 and 82 until a capture shows them drawn; small spikes
+  are hard (value 8) and turrets on.
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex, each of its class's
   type (FACT: a lair 2, a recipe lair 3, a crowd lair 5, a large dungeon 1): a lair's, a recipe lair's or a crowd
   lair's record at its boss spot, the roster's (its first tag 4, else its first tag 3; OBSERVED, the official record
@@ -441,31 +452,37 @@ the crowd lair, in 7.5 s unoptimised, and the Novice, Adept, Master and Uber 2 w
 105, 84 and 74 dungeons in those rings, where they held 37, 39 and 40 with `world.dungeons` alone before the rows
 (`crates/trove-world/tests/it/dungeons.rs`, gated on `TROVEPS_DUNGEONS`, the archive's and the cut lairs' folders
 joined by `TROVEPS_DUNGEON_ARCHIVE` and `TROVEPS_LAIRS`, counts only), holding 6 to 9 M cells at about 25 bytes a
-cell; it gives each biome's lairs and large dungeons a hex beside its row's, the lair sites' points refused, by
-why, and with every event live each biome's event kits in its draw. A ground keeps its dungeons' cells up to
-tuning.yaml's `dungeons.cells_budget` (4 M cells, ours), the least recently read going first and the one being read
-always kept. The ground's profile names a digest of the kits, the rows and the tuning, so stored edits sit on the
-ground they were made on. A world without kits keeps its ground and its profile as before.
+cell; it gives each biome's lairs and large dungeons a hex beside its row's, the lair sites' points refused, by why,
+and with every event live each biome's event kits in its draw. A ground keeps its dungeons' cells up to tuning.yaml's
+`dungeons.cells_budget` (4 M cells, ours), the least recently read going first and the one being read always kept.
+The ground's profile names a digest of the kits, the rows, the tuning and how the ground places its dungeons
+(`PLACING_VERSION`), so stored edits sit on the ground they were made on. A world without kits keeps its ground and
+its profile as before.
 
-Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a ground with made-up lairs: a flat
-floor in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a
-carve, nothing growing on it, the same dungeons each time, and a ground without kits unchanged
-(`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); a hex's large dungeon, its recipe lair and
-a lair once no recipe design is left, each inside its cell, apart and on its own floor, the lairs alone in Novice,
-fewer beside the large dungeon with the gap, and none over steep ground but where the tuning allows it
-(`a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row`); a wall, a kit's stone and dirt, hard, and a
-tree's cells as the client is sent them
-(`a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not`), and a tower room's stone
-kept (`a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand`); a lair's traps
-turned and its decoration, with their records beside the plants', and no station
+Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a ground with made-up lairs: a flat floor
+in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a carve,
+nothing growing on it, the same dungeons each time, and a ground without kits unchanged
+(`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); no cave, ore or decoration within 3 blocks of
+their pieces (`nothing_natural_digs_or_grows_inside_a_dungeons_footprint`); a made-up cellar's rooms under the floor
+in air, a carve anchoring its column, the ground under and beside it kept, and no fill off a ground or for a captured
+lair (`a_dungeons_rooms_under_its_floor_are_air_and_the_ground_stays_around_them`); a dungeon's floor at the median
+natural ground around it, and a lair's ground under and around it rising and falling by 16 blocks at most
+(`a_dungeons_floor_lies_at_the_median_ground_around_it`); a dungeon's edges easing back to the natural ground, and
+two dungeons' edges blending in bounded steps (`a_dungeons_edges_ease_back_to_the_ground_around_it`); a
+hex's large dungeon, its recipe lair and a lair once no recipe design is left, each inside its cell, apart and on its
+own floor, the lairs alone in Novice, fewer beside the large dungeon with the gap, and none over steep ground but
+where the tuning allows it (`a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row`); a wall, a kit's stone
+and dirt, hard, and a tree's cells as the client is sent them
+(`a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not`), and a tower room's stone kept
+(`a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand`); a lair's traps turned and its
+decoration, with their records beside the plants', and no station
 (`a_lair_s_traps_and_decorations_stand_with_their_records_beside_the_plants`); a made-up archive's lairs in their
 biomes and an event's kits only while it is live
 (`an_archives_lairs_stand_in_their_biomes_and_an_events_kits_only_while_it_is_live`); made-up cut lairs, one holding
 an archive kit's two pieces, turned and moved, standing as its variation, one of its pumpkin only at Shadows Eve
-(`a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_waits_for_its_event`); troved's own
-lairs from the install standing in a world; in troved, an admin's made-up recipe lair on the map as one at its tag
-3, its boss leaving the recipe chest
-(`an_admins_recipe_lair_shows_on_the_map_at_its_boss_and_leaves_the_recipe_chest`).
+(`a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_waits_for_its_event`); troved's own lairs
+from the install standing in a world; in troved, an admin's made-up recipe lair on the map as one at its tag 3, its
+boss leaving the recipe chest (`an_admins_recipe_lair_shows_on_the_map_at_its_boss_and_leaves_the_recipe_chest`).
 
 ## 10. Cornerstone lots
 
@@ -476,7 +493,7 @@ the goldens' seven adventure worlds (144 lots, counts only):
   the starting zones, 0.9 to 2.4 % in the biomes, none in Sundered Uplands (OBSERVED, each zone's `cornerstones`
   layer). Two lots never share an edge (5 pairs of the 144 do), which spaces the starting zones' lots as the
   goldens do and the biomes' only roughly (INFERRED there; the counts are in `lots`' docs). None lies on the
-  spawn's plateau, near a dungeon, on the shore or in the sea.
+  spawn's plateau, near a dungeon or on its ramp, on the shore or in the sea.
 - A lot is 51 cells of the cornerstone base (kind 6) under its floor (OBSERVED, every lot) and air over it, but for
   the decorations standing beside it that reach over it (OBSERVED in 25 of 81 free lots, 15 of 23 in the
   highlands). Its floor lies at the median of its ground, its base a block under the ground around it (OBSERVED,

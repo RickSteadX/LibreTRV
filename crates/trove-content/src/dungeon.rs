@@ -520,6 +520,9 @@ pub struct Kit {
     /// Its folder's path under the root a walk read it from, in lower case with `/` between the
     /// parts (`giantlands/larvaeparty`, `lair/candy/cookie`); empty for a kit read alone.
     pub folder: String,
+    /// A lair cut from a captured official world ([`load_lairs`]): its air under the floor is all
+    /// carves already.
+    pub captured: bool,
 }
 
 fn read_bounded(path: &Path, limit: u64, what: &'static str) -> Result<Vec<u8>, KitError> {
@@ -703,6 +706,7 @@ fn read_kit(
         bounds: None,
         skipped,
         folder: String::new(),
+        captured: false,
     })
 }
 
@@ -968,6 +972,7 @@ fn lair_kit(shape: PieceShape) -> Kit {
         }),
         skipped: Vec::new(),
         folder: String::new(),
+        captured: true,
     }
 }
 
@@ -1022,6 +1027,7 @@ pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit,
         bounds: None,
         skipped,
         folder: String::new(),
+        captured: false,
     })
 }
 

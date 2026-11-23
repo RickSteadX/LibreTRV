@@ -99,8 +99,8 @@ products:
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_PROGRESSION_02, deal: weekly, items: {item/crafting/boundbrilliance: 20, item/consumable/xp_double: 10, item/crafting/goldenkey_gem_notrade: 25}, credits: 7500, image: ui/store/deal_advancement_weekly.dds, src: FACT; WIKI-x Deals price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_XP_750, deal: weekly, items: {item/consumable/xp_level_10: 1, item/unlocker/patron_3_notrade: 3}, credits: 750, image: ui/store/ui_store_patron_30.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_BOOSTED, deal: weekly, items: {item/unlocker/luxion_event: 1, item/unlocker/patron_15_notrade: 1, item/lootbox/prestige_prime: 5}, credits: 3000, image: ui/store/2023_store/ui_store_pack_pursuit_weekly.dds, src: OBSERVED price; FACT contents}
-# Packs (OBSERVED, hub's Deals book; shop design section 5.1): a row gives the class and items, the collectables in it
-# every player owns (shop Q1). Those of real money are in no tab, with the credits their f10 gave.
+# Packs (OBSERVED, hub's Deals book; shop design section 5.1): a row gives the class and items, and the collectables
+# in it the account has not earned. Those of real money are in no tab, with the credits their f10 gave.
   - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_SPARK_PACK, grants: {6: Solarion}, once: TROVE_SOLARION_SPARK_PACK, credits: 1500, image: ui/store/2022_store/ui_store_pack_2022_solarion_01_sunspot.dds, src: OBSERVED}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_EMBER_PACK, grants: {6: Solarion}, items: {item/crafting/gl_sundercharge_crystal: 50}, once: TROVE_SOLARION_EMBER_PACK, credits: 3500, image: ui/store/2022_store/ui_store_pack_2022_solarion_02_sunbeam.dds, src: OBSERVED; the crystals INFERRED from their entitlement's id}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_FLARE_PACK, grants: {6: Solarion}, items: {item/crafting/gl_sundercharge_crystal: 50}, once: TROVE_SOLARION_FLARE_PACK, credits: 5000, image: ui/store/2022_store/ui_store_pack_2022_solarion_03_solarflare.dds, src: OBSERVED; the crystals as the Ember pack's}
@@ -215,8 +215,8 @@ products:
 # (OBSERVED): STORE_ and the key after collections/, / as _, in capitals; the prefab's own name and description keys, a
 # recipe's those of the item it makes; its picture; the table's price in credits, or the regular price of the
 # collectable's own product in S1's Style book. The install holds a store picture for few collectables, and a tile of
-# another's picture shows the wrong item (the owner, 2026-11-06), so a member without one is not sold. Every player owns
-# every collectable (owner decision 3, shop Q1), and a player who knows a recipe sees it Owned.
+# another's picture shows the wrong item (the owner, 2026-11-06), so a member without one is not sold. A purchase makes
+# the collectable the account's own, and the client draws it Owned once 0x1BC lists it, a recipe once it is known.
 collectables:
   tab: STYLE
   tables:

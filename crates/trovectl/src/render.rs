@@ -626,6 +626,27 @@ pub(crate) fn privilege(
     )
 }
 
+/// `account collections`.
+pub(crate) fn collections_mode(
+    out: &mut dyn Write,
+    report: &trove_admin::results::CollectionsModeReport,
+) -> io::Result<()> {
+    let power_rank = report
+        .power_rank
+        .map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    writeln!(
+        out,
+        "account {}: collections {}{power_rank}; {}",
+        clean(&report.account.to_string()),
+        report.mode.as_str(),
+        if report.online {
+            "its player sees it now"
+        } else {
+            "at its next login"
+        }
+    )
+}
+
 /// `world place`.
 pub(crate) fn object_placed(out: &mut dyn Write, placed: &ObjectPlaced) -> io::Result<()> {
     let [x, y, z] = placed.at;
@@ -1019,8 +1040,9 @@ pub(crate) fn collections_changed(
     Ok(())
 }
 
-/// `collection list`: per kind, how many the player owns of how many, and those it lacks (for
-/// recipes, those it unlocked).
+/// `collection list`: the all-collections switch, then per kind how many the player owns of
+/// how many and those it owns of its own, the game's marked `default` (for recipes, those it
+/// unlocked).
 pub(crate) fn collections_held(
     out: &mut dyn Write,
     report: &CollectionListReport,
@@ -1030,20 +1052,22 @@ pub(crate) fn collections_held(
         .map_or_else(String::new, |rank| format!(", power rank {rank}"));
     writeln!(
         out,
-        "account {}{power_rank}{}",
+        "account {}: collections {}{power_rank}{}",
         clean(&report.account.to_string()),
+        report.mode.as_str(),
         if report.online { ", in a world" } else { "" }
     )?;
     for kind in &report.kinds {
         writeln!(
             out,
-            "  {:<13} {} of {}",
+            "  {:<14} {} owned of {}",
             kind.kind.as_str(),
             kind.owned,
             kind.total
         )?;
-        for key in &kind.missing {
-            writeln!(out, "    missing {}", clean(key))?;
+        for held in &kind.earned {
+            let from = if held.default { "default" } else { "earned" };
+            writeln!(out, "    {from} {}", clean(&held.key))?;
         }
         for key in &kind.unlocked {
             writeln!(out, "    unlocked {}", clean(key))?;

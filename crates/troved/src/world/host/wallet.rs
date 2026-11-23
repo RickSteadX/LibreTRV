@@ -10,14 +10,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tracing::{debug, error, warn};
+use trove_admin::CollectionKindName;
 use trove_codec::RawMessage;
 use trove_content::tables::{Modifier, StoreItem};
 use trove_entity::Delta;
 use trove_store::claims::CLAIMED;
 use trove_store::{
-    AccountId, BADGE_COLLECTION, CLASS_COLLECTION, ClaimRow, ClaimWrite, CollectionEntry, Currency,
-    Purchase, RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
+    AccountId, CLASS_COLLECTION, ClaimRow, ClaimWrite, CollectionEntry, Currency, Purchase,
+    RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
 };
+use trove_world::inventory::InventoryUpdate;
 use trove_world::stats::Granted;
 use trove_world::{
     EntityId, GrantError, InventoryRefusal, ItemStack, SessionId, WorldError, WorldEvent,
@@ -28,6 +30,7 @@ use super::{ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
     Catalog, Cost, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal,
+    granted_collectable,
 };
 
 /// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`trove_world::crafting::next_reset`]).
@@ -83,9 +86,10 @@ impl WorldHost {
     }
 
     /// Gives `account` what of `product` it lacks for `cost` (shop design section 2.3): the items,
-    /// each prefab's counts summed, the recipes, classes, credits and Patron days, in one store
-    /// transaction or not at all; a player in a world is told, an account in no world finds it at
-    /// its next entry.
+    /// each prefab's counts summed, the recipes, classes (each new one with its starter weapon in
+    /// its empty weapon slot, `Registry::grant_class`), collectables (`super::collections`),
+    /// credits and Patron days, in one store transaction or not at all; a player in a world is
+    /// told, an account in no world finds it at its next entry.
     ///
     /// # Errors
     ///
@@ -187,6 +191,12 @@ impl WorldHost {
             unlocked_at: Some(time::OffsetDateTime::now_utc()),
         };
         let (mut items, mut unlocks) = (BTreeMap::<&str, u32>::new(), Vec::new());
+        // A class new to the account brings its starter weapon (`Registry::grant_class`).
+        let mut weapons = Vec::new();
+        let players = self.entry.players();
+        let mut given: Vec<(i64, &str)> = (product.collectables.iter())
+            .map(|(kind, key)| (*kind, key.as_str()))
+            .collect();
         for (kind, target, count) in &product.grants {
             let recipe = content.recipes.get(target);
             let lacked = recipe.filter(|r| r.needs_unlock && !known.contains(&r.id));
@@ -196,19 +206,22 @@ impl WorldHost {
                 GRANT_RECIPE if lacked.is_some() => unlocks.push(entry(RECIPE_COLLECTION, target)),
                 GRANT_PLAYER_CLASS if !owned.contains(&class) => {
                     unlocks.push(entry(CLASS_COLLECTION, &class));
+                    let id = content.classes.by_key(&class).map(|class| class.id);
+                    weapons.extend(id.and_then(|id| self.starter_weapon(id)));
                 }
-                // A collectable every player owns, or nothing to give (design section 3.5).
-                _ => {}
+                _ => given.extend(granted_collectable(players, *kind, target)),
             }
         }
-        // A badge play earns, in a world of earned badges (badges and leaderboards design 2.5).
-        if let Some(earnable) = self.badges.clone().filter(|_| !product.badges.is_empty()) {
-            let held = store.profile().collection_keys(account, BADGE_COLLECTION);
-            let held = held.map_err(|_| Refused(NotAllowed))?;
-            let new = (product.badges.iter()).filter(|key| earnable.contains(*key));
-            let new = new.filter(|key| !held.contains(key));
-            unlocks.extend(new.map(|key| entry(BADGE_COLLECTION, key)));
-        }
+        // The collectables it gives the account has not earned, kept as rows in its commit.
+        let earned = self.stored_collected(store, account);
+        let collected = players.collectables_given(given).into_iter();
+        let collected: Vec<(i64, String)> = collected
+            .filter(|(kind, key)| !earned.holds(*kind, key))
+            .collect();
+        let names = collected
+            .iter()
+            .filter_map(|(kind, key)| Some(entry(CollectionKindName::of(*kind)?.as_str(), key)));
+        unlocks.extend(names);
         // A boost bought while one of its kind runs (FACT reason 12; shop design section 6.4).
         if let Cost::Paid(session, ..) = cost
             && items
@@ -269,7 +282,7 @@ impl WorldHost {
             let wallet = store.wallets().buy(account, &product.id, price, &purchase);
             wallet.map_err(|error| GrantError::World(WorldError::Store(error)))
         };
-        let stacks = (spent, &stacks[..]);
+        let stacks = (spent, &stacks[..], &weapons[..]);
         let granted = self
             .registry
             .grant_items_with(store, account, stacks, &starter, commit);
@@ -324,9 +337,7 @@ impl WorldHost {
                 .filter(|u| u.kind == RECIPE_COLLECTION)
                 .count();
             let learnt = u32::try_from(learnt).unwrap_or(u32::MAX);
-            let badged = unlocks.iter().any(|u| u.kind == BADGE_COLLECTION);
-            let unowned = badged.then(|| self.stored_unowned(store, account));
-            self.show_unlocked(store, session, (&before, &ids), learnt, unowned);
+            self.show_unlocked(store, session, (&before, &ids), learnt, &collected);
         }
         if let Some((_, level)) = patron.filter(|_| began) {
             self.tell_patron(session, level);
@@ -373,7 +384,7 @@ impl WorldHost {
             Some((class, self.classes.wire(class)?))
         });
         let switch = class.and_then(|(class, wire)| {
-            let switch = self.switch_to(store, session, class, wire);
+            let switch = self.switch_to(store, session, class, wire, &InventoryUpdate::default());
             switch
                 .inspect_err(|error| warn!(%error, "a class an item gave not switched to"))
                 .ok()

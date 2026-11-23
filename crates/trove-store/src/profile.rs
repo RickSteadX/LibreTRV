@@ -454,6 +454,18 @@ pub const BADGE_COLLECTION: &str = "badge";
 /// The audit action of [`Profiles::reset`].
 pub const RESET_ACTION: &str = "account.reset_profile";
 
+/// What troved does when it takes a migration's marker ([`Profiles::take_marker`]), audited as
+/// the server.
+#[derive(Debug, Default)]
+pub struct MarkerWork<'a> {
+    /// Collection rows to hold: account, kind, key.
+    pub rows: Vec<(AccountId, String, String)>,
+    /// Values of `profile_meta`'s `extra` to set: account, key, value.
+    pub extras: Vec<(AccountId, &'a str, Value)>,
+    /// Audit rows: account, action, note.
+    pub audits: Vec<(AccountId, &'a str, String)>,
+}
+
 /// What [`Profiles::reset`] did: the snapshot it took and the rows it removed, per table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResetReport {
@@ -616,6 +628,65 @@ impl Profiles<'_> {
             .query_map(params![account, kind], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         Ok(keys)
+    }
+
+    /// Every collection row of `account` as `(kind, key)`, sorted.
+    pub fn collection_rows(&self, account: AccountId) -> Result<Vec<(String, String)>> {
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT kind, key FROM collections WHERE account_id = ?1 ORDER BY kind, key",
+        )?;
+        let rows = statement
+            .query_map([account], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Whether the marker `name` a migration left in `lb_state` for troved's next start is there
+    /// ([`Profiles::take_marker`]).
+    pub fn has_marker(&self, name: &str) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM lb_state WHERE name = ?1)";
+        Ok(self.store.conn.query_row(sql, [name], |row| row.get(0))?)
+    }
+
+    /// Does what the marker `name` asks, in one transaction with its removal: holds each
+    /// collection row of `work` (a row held already is kept), sets each of its extras and
+    /// appends its audit rows. Returns whether the marker was there; nothing is written when it
+    /// was not.
+    pub fn take_marker(&mut self, name: &str, work: &MarkerWork<'_>) -> Result<bool> {
+        let tx = self.store.conn.transaction()?;
+        if tx.execute("DELETE FROM lb_state WHERE name = ?1", [name])? == 0 {
+            return Ok(false);
+        }
+        let now = ts::now();
+        for (account, kind, key) in &work.rows {
+            let entry = CollectionEntry {
+                kind: kind.clone(),
+                key: key.clone(),
+                unlocked_at: Some(now),
+            };
+            validate_collection(&entry)?;
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO collections (account_id, kind, key, unlocked_at, modified_locally)
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+            )?
+            .execute(params![account, kind, key, Ts(now)])
+            .map_err(|err| map_account_fk(err, *account))?;
+        }
+        for (account, key, value) in &work.extras {
+            set_extra(&tx, *account, key, value.clone())?;
+        }
+        for (account, action, note) in &work.audits {
+            let target = account.audit_target();
+            let record = AuditRecord {
+                action,
+                target: Some(&target),
+                note: Some(note),
+                ..AuditRecord::default()
+            };
+            audit::append(&tx, Actor::server(), &record)?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Gameplay grant of `key` of collection kind `kind`: a row unlocked now, marked modified

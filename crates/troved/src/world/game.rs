@@ -2147,7 +2147,7 @@ mod tests {
     fn the_own_update_is_the_switch_s_changes_in_the_official_order() {
         // The knight to the ice mage: the builder's changes, framed with the bar first, the class
         // progression after the animation, the rig and the bindings, the head's scale last.
-        let hub_entry = entry::hub(built::builder_of(&[0, 6]));
+        let hub_entry = entry::hub(built::builder_of(&[0, 6]), Some(0));
         let knight = PlayerProfile::new("Zq", 0, [63.5, 85.0, 64.5]).with_owned(vec![0, 6]);
         let icemage = PlayerProfile::new("Zq", 6, [63.5, 85.0, 64.5]).with_owned(vec![0, 6]);
         let embedded = hub_entry.embedded_entities() as u64;

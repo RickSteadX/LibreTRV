@@ -3,7 +3,8 @@
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
 //! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
 //! upgrade stations and costs, the Loot Collector's yields, the Shadow Tower's floor sets, the
-//! fuel definitions, gardening's plants, the badges and the leaderboards.
+//! fuel definitions, gardening's plants, the badges and the leaderboards, and what every player
+//! owns of the collectables.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -41,6 +42,7 @@ mod stations;
 mod swing;
 mod throw_points;
 mod tower;
+mod unlocks;
 mod upgrades;
 
 pub use abilities::Picker;
@@ -207,6 +209,7 @@ pub use throw_points::{
     DEFAULT_THROW_POINT, REST_STATE, THROW_BONE, THROW_STATE, ThrowPoint, ThrowPoints,
 };
 pub use tower::{FLOOR_SETS_PATH, FloorLevel, FloorSet, FloorSets};
+pub use unlocks::{UNLOCKS_PATH, Unlocks};
 pub use upgrades::{
     ITEM_UPGRADES_PATH, ItemUpgrades, Material, Offer, UPGRADE_STATION_COMPONENT, UpgradeStation,
 };

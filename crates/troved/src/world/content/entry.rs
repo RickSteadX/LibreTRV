@@ -1428,10 +1428,10 @@ impl HubEntry {
             .ok()
     }
 
-    /// Whether every built player owns the collectable of kind `kind` (a `KCollectionType`) keyed
-    /// `key` ([`PlayerBuilder::collectable`]).
+    /// Whether the collectable of kind `kind` (a `KCollectionType`) keyed `key` is one a built
+    /// player may hold on its bar ([`PlayerBuilder::collectable`]).
     #[must_use]
-    pub fn owns_collectable(&self, kind: i64, key: &str) -> bool {
+    pub fn is_collectable(&self, kind: i64, key: &str) -> bool {
         self.players.collectable(kind, key).is_some()
     }
 
@@ -1472,11 +1472,12 @@ impl HubEntry {
             .ok()
     }
 
-    /// What a new player holds ([`PlayerBuilder::starter_items`]): trove-world places it at the
-    /// first join of an account that holds nothing (`trove_world::PlayerSeed::with_starter_items`).
+    /// What a new player holds ([`PlayerBuilder::starter_items`] of the starter class): trove-world
+    /// places it at the first join of an account that holds nothing
+    /// (`trove_world::PlayerSeed::with_starter_items`).
     #[must_use]
     pub fn starter_items(&self) -> Vec<(ContainerKind, usize, ItemStack)> {
-        self.players.starter_items()
+        self.players.starter_items(self.starter)
     }
 
     /// The profile of an entry troved did not fill in: no name, the starter class (without one the
@@ -1668,9 +1669,9 @@ pub(crate) mod testing {
     }
 
     /// The synthetic shared entry of [`shared_file`] with players built by `players`, new ones
-    /// starting as knights.
-    pub(crate) fn hub(players: PlayerBuilder) -> HubEntry {
-        HubEntry::new(&shared_file(), Arc::new(players), Some(0)).unwrap()
+    /// starting in `starter`, the host's starter class (`None`: every class is available).
+    pub(crate) fn hub(players: PlayerBuilder, starter: Option<i64>) -> HubEntry {
+        HubEntry::new(&shared_file(), Arc::new(players), starter).unwrap()
     }
 }
 
@@ -2459,7 +2460,10 @@ mod tests {
             hub.equipment(&profile, Some(201)),
             players.equipment_body(&profile, Some(201)).ok()
         );
-        assert_eq!(hub.starter_items(), players.starter_items());
+        assert_eq!(
+            hub.starter_items(),
+            players.starter_items(hub.starter_class())
+        );
         // The others' entity carries the social id the own entity got at the entry: the local
         // account id of the entry context.
         let at = EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, 77, [63, 91, 64])

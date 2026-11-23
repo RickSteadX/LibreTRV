@@ -6,12 +6,17 @@
 //! any inventory change, and the player alone of the items that failed (the encode table's
 //! `DeconstructFailed` row). A row's lock is kept the same way ([`WorldHost::set_lock`]), and a
 //! `BuyBack` is done at the station found the same way ([`trove_world::Registry::buy_back`]).
+//! Each piece collected gives its player its style, its model's (FACT quest text "Collect All ...
+//! unlock styles"; OBSERVED style grants beside `Deconstruct`; the key INFERRED), kept as its row
+//! (`super::collections`).
 
 use std::sync::Arc;
 
+use tracing::warn;
+use trove_content::tables::collection_type::EQUIPMENT_APPEARANCE;
 use trove_content::tables::{RecipeItem, Requirement, Station};
 use trove_store::Store;
-use trove_world::InventoryError;
+use trove_world::{InventoryError, Outgoing, WorldEvent};
 
 use super::{SessionId, WorldHost, crafting, unlocks};
 
@@ -67,8 +72,36 @@ impl WorldHost {
             Operation::Collect => self.registry.deconstruct(session, items, station, now)?,
             Operation::BuyBack => self.registry.buy_back(session, items, station, now)?,
         };
+        let styles = match request.operation {
+            Operation::Collect => self.styles_collected(&events),
+            Operation::BuyBack => Vec::new(),
+        };
         self.route(events, None);
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return Ok(());
+        };
+        let given = styles
+            .iter()
+            .map(|style| (EQUIPMENT_APPEARANCE, style.as_str()));
+        match self.collect(store, account, given) {
+            Ok(new) => self.show_collected(store, session, &new),
+            Err(error) => warn!(%error, "a style collected was not stored"),
+        }
         Ok(())
+    }
+
+    /// The styles of the pieces a collect among `events` took: each record's item's model
+    /// (0x4A), which the player now owns as its style (module docs).
+    fn styles_collected(&self, events: &[Outgoing]) -> Vec<String> {
+        let content = self.registry.content();
+        let records = events.iter().filter_map(|out| match &out.event {
+            WorldEvent::Deconstructed { log, .. } => Some(log),
+            _ => None,
+        });
+        let items = records.flatten().filter_map(|(_, record)| record.as_ref());
+        let models =
+            items.filter_map(|record| content.items.get(&record.item.prefab)?.blueprint.clone());
+        models.collect()
     }
 
     /// `SetDeconstructLocked` of `session`'s player: `item` locked or unlocked
