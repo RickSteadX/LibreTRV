@@ -1117,6 +1117,13 @@ pub enum WorldEvent {
         /// Its energy now, the whole number.
         energy: i32,
     },
+    /// A heal with s1.f8 forgot a player's last death save (`Sim::rearm_save`): its 0x02 f11 at
+    /// −10, to its owner (FACT `FUN_1408c1be0`; OBSERVED hub-world, after each of 7 automatic
+    /// drinks of the Death-Defying Vial).
+    SaveRearmed {
+        /// The player entity.
+        player: EntityId,
+    },
     /// A fuel pool's add, spend or reset ([`crate::fuel`]): `OnFuelChanged (type, old, new)` and
     /// the pool's 0x1CC entry, to every player present (FACT `FUN_1406dc030`, mode 3).
     FuelChanged {

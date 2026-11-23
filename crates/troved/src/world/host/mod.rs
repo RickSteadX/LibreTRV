@@ -125,6 +125,7 @@ mod daily_bonus;
 mod deals;
 mod deconstruct;
 mod encode;
+mod flask;
 mod forge;
 mod garden;
 mod lootbox;
@@ -506,6 +507,8 @@ pub(crate) enum EquipRefusal {
     NotInWorld,
     #[error("no collectable of that kind and key is owned")]
     Unknown,
+    #[error("the player's flask did not read")]
+    FlaskUnread,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -668,6 +671,9 @@ struct Member {
     /// at the join and kept with each choice, so that its own entity and the others' view of it
     /// hold the same ones.
     selected: BTreeMap<i64, String>,
+    /// The emblems it put in the flask's two slots, as the store keeps them (`flask`'s
+    /// [`flask::FLASK_KEY`]): read at the join and kept with each placement.
+    emblems: [String; 2],
     /// The styles it put over its gear, as the store keeps them ([`STYLES_KEY`]).
     styles: Styles,
     /// Its weapon slot's hide mask, as its client last set it ([`WorldHost::hide_weapon`]).
@@ -1520,8 +1526,10 @@ impl WorldHost {
         // (trove-world's column view of it, the `mapdata` module's docs); a puppet holds every
         // column.
         let collected = self.stored_collected(store, join.account);
+        let emblems = self.stored_emblems(store, join.account);
         let owning = PlayerProfile::new(String::new(), 0, [0.0; 3])
             .with_selected(self.stored_selections(store, join.account))
+            .with_emblems(emblems.clone())
             .with_collected(collected.clone());
         let seed = PlayerSeed::new(join.account)
             .with_entity(join.entity)
@@ -1614,6 +1622,7 @@ impl WorldHost {
                 shown_name: join.shown_name,
                 swing: None,
                 selected,
+                emblems,
                 styles,
                 weapon_hidden: 0,
                 riding: None,
@@ -1674,9 +1683,11 @@ impl WorldHost {
         // The entry's map data went out in the variant then in force: when a protection switch
         // came since (while the player was entering), trove-world queued its columns to go again.
         self.send_resent(join.session);
+        // Its flask's charges, before the others are shown it (`flask`).
+        self.seed_flask(store, join.session);
         let mut direct = self.route(events, Some(join.session));
         let (worn, bar) = (self.worn(join.session), self.bar(join.session));
-        let effects = self.registry.wear(join.session, worn, bar, now);
+        let effects = self.registry.entry_wear(join.session, worn, bar, now);
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
@@ -1770,6 +1781,12 @@ impl WorldHost {
                     self.members
                         .get(&session)
                         .map(|member| member.selected.clone())
+                        .unwrap_or_default(),
+                )
+                .with_emblems(
+                    self.members
+                        .get(&session)
+                        .map(|member| member.emblems.clone())
                         .unwrap_or_default(),
                 )
                 .with_collected(
@@ -1910,7 +1927,8 @@ impl WorldHost {
     /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the use of its
     /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
     /// or community chest's stands, its window the client's (gear plan step 16), as does a crafting
-    /// station's ([`WorldHost::station_at`]), a plot's is a claim (the `plots` module), a ready
+    /// station's ([`WorldHost::station_at`]), a refiller's fills its flask and health
+    /// ([`Registry::refill`]), a plot's is a claim (the `plots` module), a ready
     /// garden plant's upkeep entity's in its own lot its harvest (`garden`), and anything else
     /// troved does not serve is cancelled, for the player and those shown it, as the connection
     /// cancelled it before (`CancelInteractionRPC (counter)`).
@@ -1959,8 +1977,15 @@ impl WorldHost {
             }
             return;
         }
-        // A station's window is the client's too, where troved serves it (`crafting`).
+        // A station's window is the client's too, where troved serves it (`crafting`); a refiller
+        // fills (the Rejuvenation Station, `trove_world::flask`).
         let station = self.station_at(session, subject);
+        if let Some(refiller) = station.as_ref().and_then(|(_, at)| at.refiller.as_ref()) {
+            trace!(session = %session, "a refiller used");
+            let filled = self.registry.refill(session, refiller, now);
+            self.route(filled, None);
+            return;
+        }
         if station.is_some_and(|(_, station)| crafting::serves(&station, self.registry.content())) {
             trace!(session = %session, "a station's window opened");
             return;
@@ -2655,6 +2680,7 @@ impl WorldHost {
     /// them on leave; a failed write stays pending for the next flush.
     pub(crate) fn leave(&mut self, store: &mut Store, session: SessionId) {
         self.keep_boosts(store, session, Instant::now());
+        self.keep_flask(store, session);
         let Some(mut member) = self.members.remove(&session) else {
             return;
         };
@@ -2973,21 +2999,25 @@ impl WorldHost {
         )
     }
 
-    /// The items of `session`'s player's bar its level has unlocked, each ability's prefab path
-    /// and the entity id it has ([`HubEntry::usable_bar_at`]): what it may begin and wear, and
-    /// what a puppet uses and shows to the others as a client's are relayed (`BeginInteraction`
-    /// with that id, [`crate::world::actions`]). `None` when it is in no world or its class has
-    /// no wire number.
+    /// The items of `session`'s player's bar its level has unlocked, the collectables it chose
+    /// among them, each ability's prefab path and the entity id it has
+    /// ([`HubEntry::usable_bar_at`]): what it may begin and wear, and what a puppet uses and shows
+    /// to the others as a client's are relayed (`BeginInteraction` with that id,
+    /// [`crate::world::actions`]). `None` when it is in no world or its class has no wire number.
     pub(crate) fn usable_bar(&self, session: SessionId) -> Option<Vec<(String, u64)>> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
         let class = self.classes.wire(view.class)?;
         let level = self.level(session);
         let (swaps, tiers) = (self.swap_ins(session), self.engine_class(session));
-        Some(
-            self.entry
-                .usable_bar_at(class, level, &swaps, tiers, &self.own_ids(view.entity)),
-        )
+        let choices = self.members.get(&session).map(|member| {
+            PlayerProfile::new(String::new(), class, [0.0; 3])
+                .with_selected(member.selected.clone())
+                .with_emblems(member.emblems.clone())
+                .with_collected(member.collected.clone())
+        });
+        let ids = self.own_ids(view.entity);
+        Some((self.entry).usable_bar_at(class, level, choices.as_ref(), &swaps, tiers, &ids))
     }
 
     /// The slot type at which `session`'s player's usable bar binds `path`
@@ -3289,17 +3319,22 @@ impl WorldHost {
 
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
     /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`];
-    /// chloromancer step C9), whose use is a 0x12A, or a 0x6C with one beside it, or a 0x9A the
-    /// engine can run, each by its id and path, then the class's own f30 ([`CLASS_WORN`]; the
-    /// bard's step BD2), for a class in [`actions::ENGINE_CLASSES`]; none otherwise
-    /// (docs/abilities-plan.md step 8).
+    /// chloromancer step C9), whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one
+    /// beside it, or a 0x9A the engine can run (a vial or an emblem by each ready effect of its
+    /// list, `trove_world::flask::in_flask`), each by its id and path, then the class's own f30
+    /// ([`CLASS_WORN`]; the bard's step BD2), for a class in [`actions::ENGINE_CLASSES`]; none
+    /// otherwise (docs/abilities-plan.md step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
         };
         let abilities = &self.registry.content().abilities;
+        // A flask by its use alone, a flask or an emblem by each effect of its list
+        // (`trove_world::flask`).
         let wears = |path: &str| {
-            abilities.engine_ready(path)
+            (abilities.engine_ready(path)
+                || abilities.drinkable(path)
+                || trove_world::flask::in_flask(abilities, path))
                 && abilities.get(path).is_some_and(|ability| {
                     ability.worn_effects().is_some() || ability.familiar.is_some()
                 })
@@ -3701,6 +3736,10 @@ impl WorldHost {
                 .registry
                 .switch_wear(session, worn, bar, Instant::now());
             self.route(effects, None);
+            // The flask's and its emblems' lists go on again after the switch's cooldowns, their
+            // 0x322 starting the flask's 5 s (FACT `FUN_14064e6f0`, `trove_world::flask`).
+            let refit = self.registry.refit_flask(session, Instant::now());
+            self.route(refit, None);
         }
         self.follow_swaps(store, session);
         Ok(ClassSwitch {
@@ -4465,7 +4504,9 @@ impl WorldHost {
     /// slot and its binding) and one to the others of its world (the slot and its binding), every
     /// other item kept with its id ([`HubEntry::changes`]), as the official server answered
     /// `Equip` (OBSERVED, s7-net-events section 8). The key it holds already changes nothing. A
-    /// collectable the player does not own is refused (`collections`).
+    /// collectable the player does not own is refused (`collections`), and so is an emblem, as the
+    /// client refuses it here: it goes into the flask by 0x22E's `Equip`
+    /// ([`WorldHost::place_emblem`]).
     pub(crate) fn equip(
         &mut self,
         store: &mut Store,
@@ -4474,8 +4515,8 @@ impl WorldHost {
         key: &str,
     ) -> Result<(), EquipRefusal> {
         let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
-        // The emblems are not chosen this way (FACT, `FUN_14064e1e0` refuses their kind), and an
-        // account chooses only what it owns.
+        // The emblems are not chosen this way (FACT, `FUN_14064e1e0` refuses their kind on both
+        // sides), and an account chooses only what it owns.
         if kind == crate::world::content::EMBLEM_KIND
             || !self.entry.is_collectable(kind, key)
             || !self.entry.players().owns_of(&member.collected, kind, key)
@@ -4491,7 +4532,8 @@ impl WorldHost {
     /// `session`'s player took the collectable `key` of kind `kind` off in its collections window
     /// (`Unequip`, `crate::world::game`): when it stands on the bar, the kind's choice is cleared
     /// and stored, its bar slot empties in place for the player and the others, every id kept,
-    /// and its stats and ally follow ([`WorldHost::equip`]'s way). Anything else changes nothing.
+    /// and its stats and ally follow ([`WorldHost::equip`]'s way). Anything else changes nothing,
+    /// an emblem too: 0x22E's `Unequip` takes it out ([`WorldHost::place_emblem`]).
     pub(crate) fn unequip_collectable(
         &mut self,
         store: &mut Store,
@@ -4540,16 +4582,28 @@ impl WorldHost {
         }
         if !key.is_empty() {
             // A fresh id for the collectable.
-            self.renew(session, self.entry.collectable_role(kind));
+            let entry = content::COLLECTION_KINDS.iter().find(|k| k.kind == kind);
+            let role = entry.and_then(|k| self.entry.collectable_role(k.slot_type));
+            self.renew(session, role);
         }
         let after = self
             .player_profile(store, session)
             .ok_or(EquipRefusal::NotInWorld)?;
         self.send_changes(session, &before, &before_ids, &after);
         self.regrant(store, session);
+        self.rewear(session);
         self.sync_ally(store, session);
         debug!(account = %account, kind, "a collectable chosen");
         Ok(())
+    }
+
+    /// What `session`'s player wears follows its bar, which the engine holds first, after a choice
+    /// and its stats: a new vial's or emblem's 0x322 starts the vial's own 5 s (OBSERVED, the new
+    /// vial got the entry; `trove_world::flask`).
+    fn rewear(&mut self, session: SessionId) {
+        let (worn, bar) = (self.worn(session), self.bar(session));
+        let effects = self.registry.wear(session, worn, bar, Instant::now());
+        self.route(effects, None);
     }
 
     /// What changed of `session`'s player's entity from the player of `before`, whose own entity
@@ -6027,9 +6081,15 @@ impl WorldHost {
             .filter(|key| own(key))
             .map(|&(session, holder)| (session, written.get(&holder).copied()))
             .collect();
+        // The count a flask fed by a changed pool shows, in the same update (`flask`).
+        let mut bars: BTreeMap<u64, Option<Vec<u8>>> = BTreeMap::new();
         for ((to, holder), held) in fuel {
+            let kinds: Vec<u32> = held.keys().copied().collect();
+            let bar = bars
+                .entry(holder)
+                .or_insert_with(|| self.charges_patch(holder, &kinds));
             let entries: Vec<protocol::FuelEntry> = held.into_values().collect();
-            let update = protocol::fuel_update(holder, &entries);
+            let update = protocol::fuel_update(holder, &entries, bar.clone());
             let update = update.inspect_err(|error| error!(%error, "a fuel update failed"));
             match update {
                 Ok(update) if Some(to) == newcomer => direct.push(Direct::Message(update)),

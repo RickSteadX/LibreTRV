@@ -1024,7 +1024,15 @@ async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
 /// one counter of them, then the activations [`protocol::ACTIVATION_DELAY`] later.
 async fn spawn(shared: &Shared, account: AccountId, mob: MobId, count: usize) -> Reply {
     let name = shared.world_content.data.mob(mob).name.clone();
-    match spawn_mobs(shared, account, mob, count).await {
+    match spawn_mobs(
+        shared,
+        account,
+        mob,
+        count,
+        trove_world::mobs::MobRole::Normal,
+    )
+    .await
+    {
         Ok(spawned) => Reply::new(
             "spawned",
             format!(
@@ -1089,14 +1097,15 @@ pub(crate) enum SpawnFailure {
     ShuttingDown,
 }
 
-/// `count` mobs of `mob` beside `account`'s player, as `!spawn` and the admin's `mob.spawn` bring
-/// them: the births, then the activations [`protocol::ACTIVATION_DELAY`] later to the same players
-/// (module docs).
+/// `count` mobs of `mob` of `role` beside `account`'s player, as `!spawn` (an ordinary one) and
+/// the admin's `mob.spawn` bring them: the births, then the activations
+/// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
 pub(crate) async fn spawn_mobs(
     shared: &Shared,
     account: AccountId,
     mob: MobId,
     count: usize,
+    role: trove_world::mobs::MobRole,
 ) -> Result<MobsSpawned, SpawnFailure> {
     let Some(mobs) = shared.mobs.as_deref() else {
         return Err(SpawnFailure::NoPrefabs);
@@ -1106,7 +1115,7 @@ pub(crate) async fn spawn_mobs(
     }
     let spawned = shared
         .host_of(account)
-        .call_world(move |_, world| world.spawn_objects(account, mob, count))
+        .call_world(move |_, world| world.spawn_objects(account, mob, count, role))
         .await;
     activated(shared, spawned).await
 }

@@ -205,6 +205,7 @@ mod tests {
                 class: -1,
                 level: -1,
                 pool: Vec::new(),
+                more: Vec::new(),
                 augments: Vec::new(),
             }),
             ..ItemDef::new(path)

@@ -73,6 +73,8 @@ pub(crate) struct CollectionsChanged {
     pub(crate) online: bool,
     /// Its power rank after the change, for a player in a world.
     pub(crate) power_rank: Option<i64>,
+    /// Its Light after the change, for a player in a world.
+    pub(crate) light: Option<i64>,
 }
 
 /// An account's collections ([`WorldHost::collections_of`]).
@@ -87,6 +89,8 @@ pub(crate) struct CollectionsHeld {
     pub(crate) online: bool,
     /// Its power rank, for a player in a world.
     pub(crate) power_rank: Option<i64>,
+    /// Its Light, for a player in a world.
+    pub(crate) light: Option<i64>,
 }
 
 /// What an account holds of one kind ([`CollectionsHeld`]).
@@ -208,7 +212,7 @@ impl WorldHost {
     /// Turns `account`'s all-collections switch on (`all`) or off, as an admin does
     /// (`account.collections`; module docs): stored, audited, and shown at once to its player in
     /// a world ([`WorldHost::show_collections`]); its rows stay as they are. Returns whether its
-    /// player was in a world, and its power rank then.
+    /// player was in a world, and its power rank and Light then.
     ///
     /// # Errors
     ///
@@ -219,7 +223,7 @@ impl WorldHost {
         actor: Actor,
         account: AccountId,
         all: bool,
-    ) -> Result<(bool, Option<i64>), StoreError> {
+    ) -> Result<(bool, Option<i64>, Option<i64>), StoreError> {
         let before: bool = self.stored_extra(store, account, COLLECTIONS_ALL_KEY);
         self.store_extra(store, account, COLLECTIONS_ALL_KEY, &all)?;
         let mode = |all: bool| if all { "all" } else { "earned" };
@@ -233,11 +237,15 @@ impl WorldHost {
             if let Some(member) = session.and_then(|s| self.members.get_mut(&s)) {
                 member.collected.all = all;
             }
-            return Ok((false, None));
+            return Ok((false, None, None));
         };
         let collected = self.stored_collected(store, account);
         self.show_collections(store, session, collected, &[]);
-        Ok((true, self.registry.power_rank(session)))
+        Ok((
+            true,
+            self.registry.power_rank(session),
+            self.registry.light(session),
+        ))
     }
 
     /// The collectables an admin's change names among what the builder may give, each with its
@@ -342,11 +350,15 @@ impl WorldHost {
             audit_change(store, actor, account, grant, &note);
             debug!(account = %account, changed = changed.len(), grant, "collections changed");
         }
+        if grant && session.is_none() {
+            self.fill_stored_flask(store, account, &changed);
+        }
         let Some(session) = session.filter(|_| !changed.is_empty()) else {
             return Ok(CollectionsChanged {
                 changed: keys,
                 online: session.is_some(),
                 power_rank: session.and_then(|s| self.registry.power_rank(s)),
+                light: session.and_then(|s| self.registry.light(s)),
             });
         };
         if grant {
@@ -354,12 +366,14 @@ impl WorldHost {
             self.show_collected(store, session, &changed, false);
         } else {
             // A collectable taken away from the bar clears its kind's choice: the slot empties.
+            // The flask's emblems are shown as owned alone, their pair kept (`flask`).
             let mut cleared = Vec::new();
             if let Some(profile) = self.player_profile(store, session) {
                 let players = self.entry.players();
                 for (path, _) in players.chosen_on_bar(&profile) {
                     if keys.iter().any(|key| key == path)
                         && let Some(kind) = players.kind_of(path)
+                        && kind != crate::world::content::EMBLEM_KIND
                     {
                         cleared.push(kind);
                     }
@@ -380,6 +394,7 @@ impl WorldHost {
             changed: keys,
             online: true,
             power_rank: self.registry.power_rank(session),
+            light: self.registry.light(session),
         })
     }
 
@@ -407,7 +422,8 @@ impl WorldHost {
 
     /// `session`'s player's account now holds `collected`, and the kinds of `cleared` have
     /// nothing chosen: its collections and bar change in place for it and the others
-    /// ([`WorldHost::show_change`]), then its stats ([`WorldHost::regrant`]) and its ally.
+    /// ([`WorldHost::show_change`]), then its stats ([`WorldHost::regrant`]), what it wears
+    /// ([`WorldHost::rewear`]: a vial or an emblem taken away stops working) and its ally.
     pub(super) fn show_collections(
         &mut self,
         store: &mut Store,
@@ -422,6 +438,7 @@ impl WorldHost {
             }
         });
         self.regrant(store, session);
+        self.rewear(session);
         self.sync_ally(store, session);
     }
 
@@ -540,6 +557,7 @@ impl WorldHost {
             changed,
             online: session.is_some(),
             power_rank: session.and_then(|s| self.registry.power_rank(s)),
+            light: session.and_then(|s| self.registry.light(s)),
         })
     }
 
@@ -663,6 +681,7 @@ impl WorldHost {
             kinds,
             online: session.is_some(),
             power_rank: session.and_then(|s| self.registry.power_rank(s)),
+            light: session.and_then(|s| self.registry.light(s)),
         })
     }
 

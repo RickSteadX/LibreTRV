@@ -1,42 +1,91 @@
 #[test]
-fn a_mobs_tier_scales_its_health_and_swing_through_the_combat_formula() {
-    use crate::combat::{damage_dealt, damage_taken};
+fn a_mobs_role_and_prefab_scale_its_levels_health_and_stat_12_and_its_birth_tells_them() {
+    use crate::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE, STABILITY};
+    use crate::dungeons::KitClass;
     let data = Data::builtin();
-    let novice = TierStats::of(data, 0, MobRank::Normal);
-    assert_eq!(novice.max_health, f64::from(data.mob_health));
-    // A mob without a tier hits as before mobs had stats: 3 % of the player's maximum.
-    let seed = MobSeed::new("fae", Data::builtin(), 1_100.0);
-    let player = base_stats();
-    let dealt = damage_dealt(Some(&seed.stats), &seed.swing, 10_000, &mut || 1.0);
-    assert_eq!(damage_taken(&dealt, Some(&seed.stats), Some(&player)), 300);
-    // A Novice mob adds its physical damage.
-    let dealt = damage_dealt(Some(&novice.stats), &novice.swing, 10_000, &mut || 1.0);
-    assert_eq!(
-        damage_taken(&dealt, Some(&novice.stats), Some(&player)),
-        350
-    );
-    // Higher levels and ranks hit harder and live longer.
-    let boss = TierStats::of(data, 5, MobRank::Boss);
-    let elite = TierStats::of(data, 5, MobRank::Elite);
-    let normal = TierStats::of(data, 5, MobRank::Normal);
-    assert_eq!(normal.max_health, 1_100.0 * 36.0);
-    assert_eq!(boss.max_health, normal.max_health * 12.0);
-    assert_eq!(elite.max_health, normal.max_health * 4.0);
-    let hit = |tier: &TierStats| {
-        let dealt = damage_dealt(Some(&tier.stats), &tier.swing, 10_000, &mut || 1.0);
-        damage_taken(&dealt, Some(&tier.stats), Some(&player))
+    let row = |level| data.mob_tier(crate::worlds::ZoneLevel::new(level).unwrap());
+    let out = |tier: &TierStats| tier.stats.stat(OUTGOING_DAMAGE);
+    // A lair's boss at Uber 9: 3.8 times the row's health, 1.1 times its stat 12, the row's
+    // physical, spell and stability, all told at its birth.
+    let lair = TierStats::of(data, 12, MobRole::boss_of(KitClass::Lair), None);
+    assert_eq!(lair.max_health, row(12).health * 3.8);
+    assert_eq!(out(&lair), row(12).outgoing * 1.1);
+    let own = [PHYSICAL_DAMAGE, SPELL_DAMAGE, STABILITY].map(|stat| lair.stats.stat(stat));
+    assert_eq!(own, [12.0, 12.0, 212.0]);
+    let told: BTreeSet<usize> = lair.told().collect();
+    assert_eq!(told, BTreeSet::from(TIER_TOLD));
+    // A wave's mob hits at half an ordinary one's stat 12, at its health.
+    let wave = TierStats::of(data, 5, MobRole::Wave, None);
+    assert_eq!((wave.max_health, out(&wave)), (20_000.0, 32.5 * 0.5));
+    // A shooter's 0.75 adds to a mini boss's 1.8 (2.55); its damage factors multiply.
+    let shooter = trove_content::tables::Prefab {
+        path: "npc/zq_cannon".into(),
+        behaviour: Some(Behaviour {
+            class: "shooterBasic".into(),
+            ..Behaviour::DEFAULT
+        }),
+        ..Default::default()
     };
-    assert!(hit(&boss) > hit(&elite) && hit(&elite) > hit(&normal) && hit(&normal) > 350);
-    // Past Uber 12 the table holds.
+    let mini = TierStats::of(data, 12, MobRole::MiniBoss, Some(&shooter));
+    assert!((mini.max_health / row(12).health - 2.55).abs() < 1e-9);
+    assert_eq!(out(&mini), row(12).outgoing * 0.85);
+    // A merchant takes level 0's row in any world; past Uber 12 the table holds.
+    let merchant = trove_content::tables::Prefab {
+        path: "npc/hub/merchant_zq".into(),
+        ..Default::default()
+    };
+    let at_12 = TierStats::of(data, 12, MobRole::Normal, Some(&merchant));
+    assert_eq!(at_12, TierStats::of(data, 0, MobRole::Normal, None));
+    let past = TierStats::of(data, 40, MobRole::Normal, None);
+    assert_eq!(past, TierStats::of(data, 15, MobRole::Normal, None));
+}
+
+#[test]
+fn a_level_12_mobs_basic_swing_deals_72000_before_the_players_side_and_no_share() {
+    // Its attack's stat 0 (12) times 1, times its stat 12 (6,000), then a target of incoming 1
+    // with no Light or Dark (FACT `FUN_1408bfb90`): the same at any of the target's health.
+    let mob = TierStats::of(Data::builtin(), 12, MobRole::Normal, None).stats;
+    let target = base_stats();
+    let hit = |most| {
+        let dealt = crate::combat::damage_dealt(Some(&mob), &mob_swing(), most, &mut || 1.0);
+        crate::combat::damage_taken(&dealt, Some(&mob), Some(&target))
+    };
+    assert_eq!((hit(1_000), hit(1_000_000)), (72_000, 72_000));
+}
+
+#[test]
+fn from_uber_10_a_tiered_mob_carries_its_levels_dark_and_tells_it() {
+    // Its level's Dark over its prefab's 0, told at its birth (mob_tiers.yaml); below, none.
+    let data = Data::builtin();
+    let prefab = trove_content::tables::Prefab {
+        stats: Some(vec![0.0; crate::stats::STAT_COUNT]),
+        ..Default::default()
+    };
+    let kind = MobKind {
+        attack: MobAttack::Melee,
+        bounds: MOB_BOUNDS,
+        gravity: MOB_GRAVITY,
+        reach: Behaviour::DEFAULT.reach,
+        prefab: Arc::new(prefab),
+        body: None,
+        hit: None,
+        plan: None,
+        zone_plan: None,
+        walks: true,
+        moves: Vec::new(),
+    };
+    let dark = crate::combat::DARK;
+    let seed = |level| MobSeed::of_tier("spider", data, level, MobRole::Boss, None);
+    let uber_10 = seed(13).with_kind(&kind);
+    assert_eq!(uber_10.stats.stat(dark), 2_125.0);
+    assert!(uber_10.told.contains(&dark));
     assert_eq!(
-        TierStats::of(data, 40, MobRank::Normal),
-        TierStats::of(data, 15, MobRank::Normal)
+        uber_10.stats.stat(crate::combat::OUTGOING_DAMAGE),
+        12_650.0 * 1.1
     );
-    let seed = MobSeed::of_tier("spider", data, 2, MobRank::Elite);
-    assert_eq!(
-        seed.max_health,
-        TierStats::of(data, 2, MobRank::Elite).max_health
-    );
+    let uber_9 = seed(12).with_kind(&kind);
+    assert_eq!(uber_9.stats.stat(dark), 0.0);
+    assert_eq!(uber_9.told, BTreeSet::from(TIER_TOLD));
 }
 use super::*;
 use crate::test_rig::ground_speed;

@@ -1,0 +1,337 @@
+# The official values of new gear rolls (trove_world::gear, module `values`; light and gems design section 3.1).
+# A row gives one roll of a stat on one class of piece at one rarity: the roll's 0x100 field 8's f8 (its 0-star value)
+# is `low` and its f9 (its 5-star value) is `high`, exactly, with no spread; its amount follows its level and boosts as
+# every roll's does. A roll without a row takes tuning.yaml's ours ranges (`gear.ranges`). Only new and restatted
+# rolls follow a row: a stored piece keeps its own.
+#
+# rarity: KItemRarity (12 Radiant 1, 13 Stellar 1, 14 Radiant 2 and so on to 21 Stellar 5, 22 Crystal 1 to 26 Crystal
+# 5, 27 Mystic 1). slots: weapon (KItemType 4, 5, 6, 8, 9, 14), hat_face (12, 13) or ring (15 to 18). stat and op: the
+# modifier's, op 1 an Add and 0 a percent. source: FACT (exe or install 103-457), OBSERVED (the goldens, game-wide
+# values only), INFERRED or ours.
+#
+# Light (stat 39): every Crystal and Mystic piece rolls it second, nothing lower (OBSERVED, 542 of 542 Light rolls on
+# 775 pieces of s1, c1 and hub-world). Weapons hold the full value, hats and faces half, rings a quarter. Each row's
+# high over its low is forge.yaml's star_gain light (4.0, 1.75, 1.4286, 1.3, 1.2308, 1.125). Mystic 2 to 5 (28 to 31)
+# have no row (none seen): tuning's ours range.
+rows:
+  - {rarity: 22, slots: weapon, stat: 39, op: 1, low: 100, high: 400, source: OBSERVED}
+  - {rarity: 23, slots: weapon, stat: 39, op: 1, low: 400, high: 700, source: OBSERVED}
+  - {rarity: 24, slots: weapon, stat: 39, op: 1, low: 700, high: 1000, source: OBSERVED}
+  - {rarity: 25, slots: weapon, stat: 39, op: 1, low: 1000, high: 1300, source: OBSERVED}
+  - {rarity: 26, slots: weapon, stat: 39, op: 1, low: 1300, high: 1600, source: "OBSERVED, the lower of two (56 of 69 pieces)"}
+  - {rarity: 27, slots: weapon, stat: 39, op: 1, low: 1600, high: 1800, source: "INFERRED: rarity 26's upper range, the ring row times 4"}
+  - {rarity: 22, slots: hat_face, stat: 39, op: 1, low: 50, high: 200, source: OBSERVED}
+  - {rarity: 23, slots: hat_face, stat: 39, op: 1, low: 200, high: 350, source: OBSERVED}
+  - {rarity: 24, slots: hat_face, stat: 39, op: 1, low: 350, high: 500, source: OBSERVED}
+  - {rarity: 25, slots: hat_face, stat: 39, op: 1, low: 500, high: 650, source: OBSERVED}
+  - {rarity: 26, slots: hat_face, stat: 39, op: 1, low: 650, high: 800, source: "OBSERVED, the lower of two (111 of 128 pieces)"}
+  - {rarity: 27, slots: hat_face, stat: 39, op: 1, low: 800, high: 900, source: "INFERRED: rarity 26's upper range, the ring row times 2"}
+  - {rarity: 22, slots: ring, stat: 39, op: 1, low: 25, high: 100, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
+  - {rarity: 23, slots: ring, stat: 39, op: 1, low: 100, high: 175, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
+  - {rarity: 24, slots: ring, stat: 39, op: 1, low: 175, high: 250, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
+  - {rarity: 25, slots: ring, stat: 39, op: 1, low: 250, high: 325, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
+  - {rarity: 26, slots: ring, stat: 39, op: 1, low: 325, high: 400, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
+  - {rarity: 27, slots: ring, stat: 39, op: 1, low: 400, high: 450, source: "OBSERVED on types 17 and 18; 15 and 16 INFERRED alike"}
+
+  # Every other stat at Radiant and up (light and gems design section 3.2): the primary (a weapon's physical or magic
+  # damage, a hat's and a face's maximum health, a ring's damage or lasermancy) and the secondaries, wherever the
+  # goldens show one range for a rarity, class and stat (OBSERVED, 775 pieces of s1, c1 and hub-world; the count is
+  # the pieces holding it). From Radiant 2 up most secondaries are fixed values (low = high). Rarity 26 alone carries
+  # two ranges, the upper starting where the lower ends; the lower is Crystal 5's and the upper, on 30 pieces, is
+  # taken as Mystic 1's (INFERRED: each upper range's high over its low is forge.yaml's star_gain 27). INFERRED rows
+  # fill a ladder whose neighbours are seen; Radiant hats, faces and rings, which no golden shows, take the Stellar
+  # row of the same step times that step's Radiant-over-Stellar weapon ratio. A stat with no row here (most
+  # secondaries of Radiant 1, 4 and 5 and Stellar 2 and 5, a health ring, Mystic 2 to 5) and every rarity below
+  # Radiant, where one rarity carries several ranges and what picks one is UNKNOWN, keep tuning's ours ranges.
+  # rarity 12
+  - {rarity: 12, slots: weapon, stat: 0, op: 1, low: 2036, high: 2086, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
+  - {rarity: 12, slots: weapon, stat: 1, op: 1, low: 2036, high: 2086, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
+  - {rarity: 12, slots: hat_face, stat: 2, op: 1, low: 5266.2, high: 5290.8, source: "INFERRED: the Stellar hat and face ladder row of the step (10685 to 10735) times the step's weapon ratio 2036/4131 = 0.493"}
+  - {rarity: 12, slots: ring, stat: 0, op: 1, low: 2646.8, high: 2678.8, source: "INFERRED: the Stellar ring ladder row of the step (5370.3 to 5435.3) times the step's weapon ratio 2036/4131 = 0.493"}
+  - {rarity: 12, slots: ring, stat: 1, op: 1, low: 2646.8, high: 2678.8, source: "INFERRED: the Stellar ring ladder row of the step (5370.3 to 5435.3) times the step's weapon ratio 2036/4131 = 0.493"}
+  # rarity 13
+  - {rarity: 13, slots: weapon, stat: 0, op: 1, low: 2566, high: 4181, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: weapon, stat: 1, op: 1, low: 2566, high: 4181, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 13, slots: weapon, stat: 4, op: 1, low: 3366, high: 5836, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: weapon, stat: 5, op: 1, low: 110, high: 120, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: weapon, stat: 8, op: 1, low: 12, high: 12, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: hat_face, stat: 0, op: 1, low: 846.78, high: 1379.73, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: hat_face, stat: 1, op: 1, low: 846.78, high: 1379.73, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 13, slots: hat_face, stat: 2, op: 0, low: 0.73, high: 1.08, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: hat_face, stat: 2, op: 1, low: 6385, high: 10735, source: "OBSERVED, 4 pieces"}
+  - {rarity: 13, slots: hat_face, stat: 4, op: 1, low: 3366, high: 5836, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: hat_face, stat: 8, op: 1, low: 12, high: 12, source: "OBSERVED, 2 pieces"}
+  - {rarity: 13, slots: hat_face, stat: 9, op: 1, low: 14, high: 14, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: hat_face, stat: 14, op: 1, low: 198, high: 214, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: hat_face, stat: 15, op: 1, low: 22, high: 22, source: "OBSERVED, 3 pieces"}
+  - {rarity: 13, slots: hat_face, stat: 22, op: 1, low: 30, high: 30, source: "OBSERVED, 2 pieces"}
+  - {rarity: 13, slots: ring, stat: 0, op: 1, low: 3335.8, high: 5435.3, source: "INFERRED: the magic damage row's, as wherever both are seen on its class"}
+  - {rarity: 13, slots: ring, stat: 1, op: 1, low: 3335.8, high: 5435.3, source: "OBSERVED, 2 pieces"}
+  - {rarity: 13, slots: ring, stat: 4, op: 1, low: 4375.8, high: 7586.8, source: "OBSERVED, 1 piece"}
+  - {rarity: 13, slots: ring, stat: 5, op: 1, low: 143, high: 156, source: "OBSERVED, 1 piece"}
+  # rarity 14
+  - {rarity: 14, slots: weapon, stat: 0, op: 1, low: 2136, high: 2186, source: "OBSERVED, 1 piece"}
+  - {rarity: 14, slots: weapon, stat: 1, op: 1, low: 2136, high: 2186, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 14, slots: weapon, stat: 7, op: 1, low: 22, high: 22, source: "OBSERVED, 1 piece"}
+  - {rarity: 14, slots: weapon, stat: 22, op: 1, low: 21, high: 21, source: "OBSERVED, 1 piece"}
+  - {rarity: 14, slots: hat_face, stat: 2, op: 1, low: 5444.8, high: 5470, source: "INFERRED: the Stellar hat and face ladder row of the step (10785 to 10835) times the step's weapon ratio 2136/4231 = 0.505"}
+  - {rarity: 14, slots: ring, stat: 0, op: 1, low: 2776.8, high: 2809.6, source: "INFERRED: the Stellar ring ladder row of the step (5500.3 to 5565.3) times the step's weapon ratio 2136/4231 = 0.505"}
+  - {rarity: 14, slots: ring, stat: 1, op: 1, low: 2776.8, high: 2809.6, source: "INFERRED: the Stellar ring ladder row of the step (5500.3 to 5565.3) times the step's weapon ratio 2136/4231 = 0.505"}
+  # rarity 15
+  - {rarity: 15, slots: weapon, stat: 0, op: 1, low: 4231, high: 4281, source: "INFERRED: the Stellar weapon ladder, 4131 + 100 a step to + 50"}
+  - {rarity: 15, slots: weapon, stat: 1, op: 1, low: 4231, high: 4281, source: "INFERRED: the Stellar weapon ladder, 4131 + 100 a step to + 50"}
+  - {rarity: 15, slots: hat_face, stat: 2, op: 1, low: 10785, high: 10835, source: "INFERRED: the Stellar hat and face ladder, 10685 + 100 a step to + 50"}
+  - {rarity: 15, slots: ring, stat: 0, op: 1, low: 5500.3, high: 5565.3, source: "OBSERVED, 2 pieces"}
+  - {rarity: 15, slots: ring, stat: 1, op: 1, low: 5500.3, high: 5565.3, source: "OBSERVED, 5 pieces"}
+  - {rarity: 15, slots: ring, stat: 5, op: 1, low: 157.3, high: 157.3, source: "OBSERVED, 1 piece"}
+  - {rarity: 15, slots: ring, stat: 6, op: 1, low: 397.8, high: 397.8, source: "OBSERVED, 1 piece"}
+  - {rarity: 15, slots: ring, stat: 7, op: 1, low: 40.3, high: 40.3, source: "OBSERVED, 2 pieces"}
+  - {rarity: 15, slots: ring, stat: 9, op: 1, low: 18.2, high: 18.2, source: "OBSERVED, 3 pieces"}
+  - {rarity: 15, slots: ring, stat: 13, op: 1, low: 109.5, high: 109.5, source: "OBSERVED, 1 piece"}
+  - {rarity: 15, slots: ring, stat: 14, op: 1, low: 280.8, high: 280.8, source: "OBSERVED, 1 piece"}
+  # rarity 16
+  - {rarity: 16, slots: weapon, stat: 0, op: 1, low: 2236, high: 2286, source: "OBSERVED, 1 piece"}
+  - {rarity: 16, slots: weapon, stat: 1, op: 1, low: 2236, high: 2286, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 16, slots: weapon, stat: 9, op: 1, low: 13, high: 13, source: "OBSERVED, 1 piece"}
+  - {rarity: 16, slots: weapon, stat: 15, op: 1, low: 20, high: 20, source: "OBSERVED, 1 piece"}
+  - {rarity: 16, slots: hat_face, stat: 2, op: 1, low: 5619.7, high: 5645.5, source: "INFERRED: the Stellar hat and face ladder row of the step (10885 to 10935) times the step's weapon ratio 2236/4331 = 0.516"}
+  - {rarity: 16, slots: ring, stat: 0, op: 1, low: 2906.8, high: 2940.4, source: "INFERRED: the Stellar ring ladder row of the step (5630.3 to 5695.3) times the step's weapon ratio 2236/4331 = 0.516"}
+  - {rarity: 16, slots: ring, stat: 1, op: 1, low: 2906.8, high: 2940.4, source: "INFERRED: the Stellar ring ladder row of the step (5630.3 to 5695.3) times the step's weapon ratio 2236/4331 = 0.516"}
+  # rarity 17
+  - {rarity: 17, slots: weapon, stat: 0, op: 1, low: 4331, high: 4381, source: "OBSERVED, 3 pieces"}
+  - {rarity: 17, slots: weapon, stat: 1, op: 1, low: 4331, high: 4381, source: "OBSERVED, 2 pieces"}
+  - {rarity: 17, slots: weapon, stat: 4, op: 1, low: 5986, high: 6036, source: "OBSERVED, 3 pieces"}
+  - {rarity: 17, slots: weapon, stat: 5, op: 1, low: 121, high: 121, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: weapon, stat: 6, op: 1, low: 306, high: 306, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: weapon, stat: 7, op: 1, low: 31, high: 31, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: weapon, stat: 8, op: 1, low: 12, high: 12, source: "OBSERVED, 4 pieces"}
+  - {rarity: 17, slots: weapon, stat: 15, op: 1, low: 22, high: 22, source: "OBSERVED, 2 pieces"}
+  - {rarity: 17, slots: weapon, stat: 22, op: 1, low: 32, high: 32, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: hat_face, stat: 0, op: 1, low: 1429.23, high: 1445.73, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: hat_face, stat: 1, op: 1, low: 1429.23, high: 1445.73, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 17, slots: hat_face, stat: 2, op: 1, low: 10885, high: 10935, source: "OBSERVED, 2 pieces"}
+  - {rarity: 17, slots: hat_face, stat: 8, op: 1, low: 12, high: 12, source: "OBSERVED, 2 pieces"}
+  - {rarity: 17, slots: hat_face, stat: 13, op: 1, low: 73, high: 73, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: hat_face, stat: 15, op: 1, low: 22, high: 22, source: "OBSERVED, 2 pieces"}
+  - {rarity: 17, slots: ring, stat: 0, op: 1, low: 5630.3, high: 5695.3, source: "OBSERVED, 3 pieces"}
+  - {rarity: 17, slots: ring, stat: 1, op: 1, low: 5630.3, high: 5695.3, source: "OBSERVED, 3 pieces"}
+  - {rarity: 17, slots: ring, stat: 5, op: 1, low: 157.3, high: 157.3, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: ring, stat: 6, op: 1, low: 397.8, high: 397.8, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: ring, stat: 7, op: 1, low: 40.3, high: 40.3, source: "OBSERVED, 2 pieces"}
+  - {rarity: 17, slots: ring, stat: 9, op: 1, low: 18.2, high: 18.2, source: "OBSERVED, 1 piece"}
+  - {rarity: 17, slots: ring, stat: 13, op: 1, low: 109.5, high: 109.5, source: "OBSERVED, 1 piece"}
+  # rarity 18
+  - {rarity: 18, slots: weapon, stat: 0, op: 1, low: 2336, high: 2386, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
+  - {rarity: 18, slots: weapon, stat: 1, op: 1, low: 2336, high: 2386, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
+  - {rarity: 18, slots: hat_face, stat: 2, op: 1, low: 5791.2, high: 5817.6, source: "INFERRED: the Stellar hat and face ladder row of the step (10985 to 11035) times the step's weapon ratio 2336/4431 = 0.527"}
+  - {rarity: 18, slots: ring, stat: 0, op: 1, low: 3036.8, high: 3071.1, source: "INFERRED: the Stellar ring ladder row of the step (5760.3 to 5825.3) times the step's weapon ratio 2336/4431 = 0.527"}
+  - {rarity: 18, slots: ring, stat: 1, op: 1, low: 3036.8, high: 3071.1, source: "INFERRED: the Stellar ring ladder row of the step (5760.3 to 5825.3) times the step's weapon ratio 2336/4431 = 0.527"}
+  # rarity 19
+  - {rarity: 19, slots: weapon, stat: 0, op: 1, low: 4431, high: 4481, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: weapon, stat: 1, op: 1, low: 4431, high: 4481, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 19, slots: weapon, stat: 7, op: 1, low: 31, high: 31, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: weapon, stat: 8, op: 1, low: 12, high: 12, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: weapon, stat: 15, op: 1, low: 22, high: 22, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: hat_face, stat: 2, op: 1, low: 10985, high: 11035, source: "OBSERVED, 2 pieces"}
+  - {rarity: 19, slots: hat_face, stat: 8, op: 1, low: 12, high: 12, source: "OBSERVED, 2 pieces"}
+  - {rarity: 19, slots: hat_face, stat: 9, op: 1, low: 14, high: 14, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: hat_face, stat: 13, op: 1, low: 73, high: 73, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: hat_face, stat: 15, op: 1, low: 22, high: 22, source: "OBSERVED, 2 pieces"}
+  - {rarity: 19, slots: ring, stat: 0, op: 1, low: 5760.3, high: 5825.3, source: "OBSERVED, 3 pieces"}
+  - {rarity: 19, slots: ring, stat: 1, op: 1, low: 5760.3, high: 5825.3, source: "OBSERVED, 3 pieces"}
+  - {rarity: 19, slots: ring, stat: 5, op: 1, low: 157.3, high: 157.3, source: "OBSERVED, 2 pieces"}
+  - {rarity: 19, slots: ring, stat: 6, op: 1, low: 397.8, high: 397.8, source: "OBSERVED, 1 piece"}
+  - {rarity: 19, slots: ring, stat: 7, op: 1, low: 40.3, high: 40.3, source: "OBSERVED, 2 pieces"}
+  - {rarity: 19, slots: ring, stat: 13, op: 1, low: 109.5, high: 109.5, source: "OBSERVED, 2 pieces"}
+  - {rarity: 19, slots: ring, stat: 14, op: 1, low: 280.8, high: 280.8, source: "OBSERVED, 1 piece"}
+  # rarity 20
+  - {rarity: 20, slots: weapon, stat: 0, op: 1, low: 2436, high: 2486, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
+  - {rarity: 20, slots: weapon, stat: 1, op: 1, low: 2436, high: 2486, source: "INFERRED: the Radiant weapon ladder, 2036 + 100 a step to + 50"}
+  - {rarity: 20, slots: hat_face, stat: 2, op: 1, low: 5959.6, high: 5986.5, source: "INFERRED: the Stellar hat and face ladder row of the step (11085 to 11135) times the step's weapon ratio 2436/4531 = 0.538"}
+  - {rarity: 20, slots: ring, stat: 0, op: 1, low: 3166.8, high: 3201.7, source: "INFERRED: the Stellar ring ladder row of the step (5890.3 to 5955.3) times the step's weapon ratio 2436/4531 = 0.538"}
+  - {rarity: 20, slots: ring, stat: 1, op: 1, low: 3166.8, high: 3201.7, source: "INFERRED: the Stellar ring ladder row of the step (5890.3 to 5955.3) times the step's weapon ratio 2436/4531 = 0.538"}
+  # rarity 21
+  - {rarity: 21, slots: weapon, stat: 0, op: 1, low: 4531, high: 4581, source: "INFERRED: the Stellar weapon ladder, 4131 + 100 a step to + 50"}
+  - {rarity: 21, slots: weapon, stat: 1, op: 1, low: 4531, high: 4581, source: "INFERRED: the Stellar weapon ladder, 4131 + 100 a step to + 50"}
+  - {rarity: 21, slots: hat_face, stat: 2, op: 1, low: 11085, high: 11135, source: "INFERRED: the Stellar hat and face ladder, 10685 + 100 a step to + 50"}
+  - {rarity: 21, slots: ring, stat: 0, op: 1, low: 5890.3, high: 5955.3, source: "OBSERVED, 1 piece"}
+  - {rarity: 21, slots: ring, stat: 1, op: 1, low: 5890.3, high: 5955.3, source: "OBSERVED, 1 piece"}
+  - {rarity: 21, slots: ring, stat: 5, op: 1, low: 158.6, high: 158.6, source: "OBSERVED, 1 piece"}
+  - {rarity: 21, slots: ring, stat: 9, op: 1, low: 19.5, high: 19.5, source: "OBSERVED, 2 pieces"}
+  - {rarity: 21, slots: ring, stat: 14, op: 1, low: 286, high: 286, source: "OBSERVED, 1 piece"}
+  # rarity 22
+  - {rarity: 22, slots: weapon, stat: 0, op: 1, low: 4200, high: 5000, source: "OBSERVED, 10 pieces"}
+  - {rarity: 22, slots: weapon, stat: 1, op: 1, low: 4200, high: 5000, source: "OBSERVED, 12 pieces"}
+  - {rarity: 22, slots: weapon, stat: 2, op: 1, low: 7260, high: 8580, source: "OBSERVED, 4 pieces"}
+  - {rarity: 22, slots: weapon, stat: 4, op: 1, low: 6000, high: 7000, source: "OBSERVED, 3 pieces"}
+  - {rarity: 22, slots: weapon, stat: 5, op: 1, low: 120, high: 130, source: "OBSERVED, 3 pieces"}
+  - {rarity: 22, slots: weapon, stat: 6, op: 1, low: 305, high: 330, source: "OBSERVED, 5 pieces"}
+  - {rarity: 22, slots: weapon, stat: 7, op: 1, low: 32, high: 35, source: "OBSERVED, 4 pieces"}
+  - {rarity: 22, slots: weapon, stat: 8, op: 1, low: 12, high: 13, source: "OBSERVED, 8 pieces"}
+  - {rarity: 22, slots: weapon, stat: 9, op: 1, low: 14, high: 15, source: "OBSERVED, 8 pieces"}
+  - {rarity: 22, slots: weapon, stat: 13, op: 1, low: 72, high: 90, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: weapon, stat: 15, op: 1, low: 22, high: 23, source: "OBSERVED, 14 pieces"}
+  - {rarity: 22, slots: weapon, stat: 22, op: 1, low: 30, high: 31, source: "OBSERVED, 7 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 0, op: 1, low: 1386, high: 1650, source: "OBSERVED, 5 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 1, op: 1, low: 1386, high: 1650, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 2, op: 0, low: 1.08, high: 1.2, source: "OBSERVED, 4 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 2, op: 1, low: 11000, high: 13000, source: "OBSERVED, 23 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 4, op: 1, low: 6000, high: 7000, source: "OBSERVED, 1 piece"}
+  - {rarity: 22, slots: hat_face, stat: 8, op: 1, low: 12, high: 13, source: "OBSERVED, 10 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 9, op: 1, low: 14, high: 15, source: "OBSERVED, 8 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 13, op: 1, low: 72, high: 90, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 14, op: 1, low: 216, high: 240, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 15, op: 1, low: 22, high: 23, source: "OBSERVED, 13 pieces"}
+  - {rarity: 22, slots: hat_face, stat: 22, op: 1, low: 30, high: 31, source: "OBSERVED, 13 pieces"}
+  - {rarity: 22, slots: ring, stat: 0, op: 1, low: 5460, high: 6500, source: "OBSERVED, 4 pieces"}
+  - {rarity: 22, slots: ring, stat: 1, op: 1, low: 5460, high: 6500, source: "OBSERVED, 4 pieces"}
+  - {rarity: 22, slots: ring, stat: 5, op: 1, low: 156, high: 169, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: ring, stat: 7, op: 1, low: 41.6, high: 45.5, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: ring, stat: 9, op: 1, low: 18.2, high: 19.5, source: "OBSERVED, 2 pieces"}
+  - {rarity: 22, slots: ring, stat: 13, op: 1, low: 108, high: 135, source: "OBSERVED, 2 pieces"}
+  # rarity 23
+  - {rarity: 23, slots: weapon, stat: 0, op: 1, low: 4800, high: 6000, source: "OBSERVED, 12 pieces"}
+  - {rarity: 23, slots: weapon, stat: 1, op: 1, low: 4800, high: 6000, source: "OBSERVED, 13 pieces"}
+  - {rarity: 23, slots: weapon, stat: 2, op: 1, low: 8250, high: 9900, source: "OBSERVED, 8 pieces"}
+  - {rarity: 23, slots: weapon, stat: 4, op: 1, low: 6800, high: 8000, source: "OBSERVED, 4 pieces"}
+  - {rarity: 23, slots: weapon, stat: 6, op: 1, low: 325, high: 350, source: "OBSERVED, 2 pieces"}
+  - {rarity: 23, slots: weapon, stat: 7, op: 1, low: 34, high: 38, source: "OBSERVED, 6 pieces"}
+  - {rarity: 23, slots: weapon, stat: 8, op: 1, low: 12, high: 14, source: "OBSERVED, 14 pieces"}
+  - {rarity: 23, slots: weapon, stat: 9, op: 1, low: 15, high: 16, source: "OBSERVED, 5 pieces"}
+  - {rarity: 23, slots: weapon, stat: 13, op: 1, low: 85, high: 120, source: "OBSERVED, 8 pieces"}
+  - {rarity: 23, slots: weapon, stat: 15, op: 1, low: 22, high: 24, source: "OBSERVED, 15 pieces"}
+  - {rarity: 23, slots: weapon, stat: 22, op: 1, low: 31, high: 32, source: "OBSERVED, 6 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 0, op: 1, low: 1584, high: 1980, source: "INFERRED: the magic damage row's, as wherever both are seen on its class"}
+  - {rarity: 23, slots: hat_face, stat: 1, op: 1, low: 1584, high: 1980, source: "OBSERVED, 1 piece"}
+  - {rarity: 23, slots: hat_face, stat: 2, op: 0, low: 1.17, high: 1.3, source: "OBSERVED, 3 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 2, op: 1, low: 12500, high: 15000, source: "OBSERVED, 17 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 4, op: 1, low: 6800, high: 8000, source: "OBSERVED, 3 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 8, op: 1, low: 12, high: 14, source: "OBSERVED, 13 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 9, op: 1, low: 15, high: 16, source: "OBSERVED, 4 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 13, op: 1, low: 85, high: 120, source: "OBSERVED, 9 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 15, op: 1, low: 22, high: 24, source: "OBSERVED, 8 pieces"}
+  - {rarity: 23, slots: hat_face, stat: 22, op: 1, low: 31, high: 32, source: "OBSERVED, 6 pieces"}
+  - {rarity: 23, slots: ring, stat: 0, op: 1, low: 6240, high: 7800, source: "OBSERVED, 3 pieces"}
+  - {rarity: 23, slots: ring, stat: 1, op: 1, low: 6240, high: 7800, source: "OBSERVED, 4 pieces"}
+  - {rarity: 23, slots: ring, stat: 5, op: 1, low: 166.4, high: 182, source: "OBSERVED, 1 piece"}
+  - {rarity: 23, slots: ring, stat: 7, op: 1, low: 44.2, high: 49.4, source: "OBSERVED, 2 pieces"}
+  - {rarity: 23, slots: ring, stat: 9, op: 1, low: 19.5, high: 20.8, source: "OBSERVED, 2 pieces"}
+  - {rarity: 23, slots: ring, stat: 13, op: 1, low: 127.5, high: 180, source: "OBSERVED, 2 pieces"}
+  # rarity 24
+  - {rarity: 24, slots: weapon, stat: 0, op: 1, low: 5650, high: 8000, source: "OBSERVED, 9 pieces"}
+  - {rarity: 24, slots: weapon, stat: 1, op: 1, low: 5650, high: 8000, source: "OBSERVED, 16 pieces"}
+  - {rarity: 24, slots: weapon, stat: 2, op: 1, low: 9240, high: 11880, source: "OBSERVED, 4 pieces"}
+  - {rarity: 24, slots: weapon, stat: 4, op: 1, low: 7700, high: 10000, source: "OBSERVED, 6 pieces"}
+  - {rarity: 24, slots: weapon, stat: 5, op: 1, low: 136, high: 150, source: "OBSERVED, 8 pieces"}
+  - {rarity: 24, slots: weapon, stat: 6, op: 1, low: 340, high: 375, source: "OBSERVED, 2 pieces"}
+  - {rarity: 24, slots: weapon, stat: 7, op: 1, low: 37, high: 42, source: "OBSERVED, 3 pieces"}
+  - {rarity: 24, slots: weapon, stat: 8, op: 1, low: 12, high: 15, source: "OBSERVED, 13 pieces"}
+  - {rarity: 24, slots: weapon, stat: 9, op: 1, low: 16, high: 17, source: "OBSERVED, 3 pieces"}
+  - {rarity: 24, slots: weapon, stat: 13, op: 1, low: 110, high: 150, source: "OBSERVED, 11 pieces"}
+  - {rarity: 24, slots: weapon, stat: 15, op: 1, low: 22, high: 25, source: "OBSERVED, 10 pieces"}
+  - {rarity: 24, slots: weapon, stat: 22, op: 1, low: 32, high: 33, source: "OBSERVED, 4 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 0, op: 1, low: 1864.5, high: 2640, source: "INFERRED: the magic damage row's, as wherever both are seen on its class"}
+  - {rarity: 24, slots: hat_face, stat: 1, op: 1, low: 1864.5, high: 2640, source: "OBSERVED, 1 piece"}
+  - {rarity: 24, slots: hat_face, stat: 2, op: 0, low: 1.25, high: 1.5, source: "OBSERVED, 5 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 2, op: 1, low: 14000, high: 18000, source: "OBSERVED, 23 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 4, op: 1, low: 7700, high: 10000, source: "OBSERVED, 2 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 6, op: 1, low: 340, high: 375, source: "OBSERVED, 3 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 8, op: 1, low: 12, high: 15, source: "OBSERVED, 17 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 9, op: 1, low: 16, high: 17, source: "OBSERVED, 3 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 13, op: 1, low: 110, high: 150, source: "OBSERVED, 10 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 14, op: 1, low: 250, high: 300, source: "OBSERVED, 1 piece"}
+  - {rarity: 24, slots: hat_face, stat: 15, op: 1, low: 22, high: 25, source: "OBSERVED, 15 pieces"}
+  - {rarity: 24, slots: hat_face, stat: 22, op: 1, low: 32, high: 33, source: "OBSERVED, 7 pieces"}
+  - {rarity: 24, slots: ring, stat: 0, op: 1, low: 7345, high: 10400, source: "OBSERVED, 4 pieces"}
+  - {rarity: 24, slots: ring, stat: 1, op: 1, low: 7345, high: 10400, source: "OBSERVED, 4 pieces"}
+  - {rarity: 24, slots: ring, stat: 5, op: 1, low: 176.8, high: 195, source: "OBSERVED, 2 pieces"}
+  - {rarity: 24, slots: ring, stat: 7, op: 1, low: 48.1, high: 54.6, source: "OBSERVED, 2 pieces"}
+  - {rarity: 24, slots: ring, stat: 9, op: 1, low: 20.8, high: 22.1, source: "OBSERVED, 2 pieces"}
+  - {rarity: 24, slots: ring, stat: 13, op: 1, low: 165, high: 225, source: "OBSERVED, 2 pieces"}
+  # rarity 25
+  - {rarity: 25, slots: weapon, stat: 0, op: 1, low: 6750, high: 11000, source: "OBSERVED, 30 pieces"}
+  - {rarity: 25, slots: weapon, stat: 1, op: 1, low: 6750, high: 11000, source: "OBSERVED, 19 pieces"}
+  - {rarity: 25, slots: weapon, stat: 2, op: 1, low: 10230, high: 14520, source: "OBSERVED, 3 pieces"}
+  - {rarity: 25, slots: weapon, stat: 4, op: 1, low: 8700, high: 12000, source: "OBSERVED, 5 pieces"}
+  - {rarity: 25, slots: weapon, stat: 5, op: 1, low: 144, high: 160, source: "OBSERVED, 4 pieces"}
+  - {rarity: 25, slots: weapon, stat: 6, op: 1, low: 350, high: 405, source: "OBSERVED, 8 pieces"}
+  - {rarity: 25, slots: weapon, stat: 7, op: 1, low: 41, high: 47, source: "OBSERVED, 8 pieces"}
+  - {rarity: 25, slots: weapon, stat: 8, op: 1, low: 13, high: 16, source: "OBSERVED, 29 pieces"}
+  - {rarity: 25, slots: weapon, stat: 9, op: 1, low: 17, high: 18, source: "OBSERVED, 12 pieces"}
+  - {rarity: 25, slots: weapon, stat: 13, op: 1, low: 150, high: 200, source: "OBSERVED, 16 pieces"}
+  - {rarity: 25, slots: weapon, stat: 15, op: 1, low: 23, high: 26, source: "OBSERVED, 31 pieces"}
+  - {rarity: 25, slots: weapon, stat: 22, op: 1, low: 33, high: 34, source: "OBSERVED, 23 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 0, op: 1, low: 2227.5, high: 3630, source: "OBSERVED, 11 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 1, op: 1, low: 2227.5, high: 3630, source: "OBSERVED, 6 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 2, op: 0, low: 1.32, high: 1.8, source: "OBSERVED, 15 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 2, op: 1, low: 15500, high: 22000, source: "OBSERVED, 123 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 4, op: 1, low: 8700, high: 12000, source: "OBSERVED, 20 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 6, op: 1, low: 350, high: 405, source: "OBSERVED, 16 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 8, op: 1, low: 13, high: 16, source: "OBSERVED, 71 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 9, op: 1, low: 17, high: 18, source: "OBSERVED, 39 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 13, op: 1, low: 150, high: 200, source: "OBSERVED, 28 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 14, op: 1, low: 270, high: 360, source: "OBSERVED, 10 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 15, op: 1, low: 23, high: 26, source: "OBSERVED, 54 pieces"}
+  - {rarity: 25, slots: hat_face, stat: 22, op: 1, low: 33, high: 34, source: "OBSERVED, 45 pieces"}
+  - {rarity: 25, slots: ring, stat: 0, op: 1, low: 8775, high: 14300, source: "OBSERVED, 4 pieces"}
+  - {rarity: 25, slots: ring, stat: 1, op: 1, low: 8775, high: 14300, source: "OBSERVED, 3 pieces"}
+  - {rarity: 25, slots: ring, stat: 5, op: 1, low: 187.2, high: 208, source: "OBSERVED, 2 pieces"}
+  - {rarity: 25, slots: ring, stat: 7, op: 1, low: 53.3, high: 61.1, source: "OBSERVED, 2 pieces"}
+  - {rarity: 25, slots: ring, stat: 9, op: 1, low: 22.1, high: 23.4, source: "OBSERVED, 1 piece"}
+  - {rarity: 25, slots: ring, stat: 13, op: 1, low: 225, high: 300, source: "OBSERVED, 2 pieces"}
+  # rarity 26
+  - {rarity: 26, slots: weapon, stat: 0, op: 1, low: 8100, high: 15000, source: "OBSERVED, the lower of two (40 of 52 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 1, op: 1, low: 8100, high: 15000, source: "OBSERVED, the lower of two (16 of 17 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 2, op: 1, low: 11220, high: 17820, source: "OBSERVED, 17 pieces"}
+  - {rarity: 26, slots: weapon, stat: 4, op: 1, low: 9800, high: 16000, source: "OBSERVED, the lower of two (5 of 7 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 5, op: 1, low: 152, high: 170, source: "OBSERVED, the lower of two (4 of 5 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 6, op: 1, low: 360, high: 440, source: "OBSERVED, the lower of two (12 of 17 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 7, op: 1, low: 46, high: 53, source: "OBSERVED, the lower of two (7 of 8 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 8, op: 1, low: 13, high: 17, source: "OBSERVED, the lower of two (34 of 44 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 9, op: 1, low: 18, high: 19, source: "OBSERVED, 15 pieces"}
+  - {rarity: 26, slots: weapon, stat: 13, op: 1, low: 200, high: 250, source: "OBSERVED, the lower of two (17 of 22 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 15, op: 1, low: 23, high: 27, source: "OBSERVED, the lower of two (18 of 25 pieces)"}
+  - {rarity: 26, slots: weapon, stat: 22, op: 1, low: 34, high: 35, source: "OBSERVED, the lower of two (29 of 37 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 0, op: 1, low: 2673, high: 4950, source: "OBSERVED, the lower of two (15 of 21 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 1, op: 1, low: 2673, high: 4950, source: "OBSERVED, the lower of two (7 of 8 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 2, op: 0, low: 1.38, high: 2.2, source: "OBSERVED, the lower of two (13 of 14 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 2, op: 1, low: 17000, high: 27000, source: "OBSERVED, the lower of two (111 of 128 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 4, op: 1, low: 9800, high: 16000, source: "OBSERVED, the lower of two (32 of 33 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 6, op: 1, low: 360, high: 440, source: "OBSERVED, the lower of two (20 of 23 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 8, op: 1, low: 13, high: 17, source: "OBSERVED, the lower of two (60 of 73 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 9, op: 1, low: 18, high: 19, source: "OBSERVED, the lower of two (25 of 26 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 13, op: 1, low: 200, high: 250, source: "OBSERVED, the lower of two (24 of 29 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 14, op: 1, low: 292, high: 440, source: "OBSERVED, 7 pieces"}
+  - {rarity: 26, slots: hat_face, stat: 15, op: 1, low: 23, high: 27, source: "OBSERVED, the lower of two (41 of 49 pieces)"}
+  - {rarity: 26, slots: hat_face, stat: 22, op: 1, low: 34, high: 35, source: "OBSERVED, the lower of two (50 of 62 pieces)"}
+  - {rarity: 26, slots: ring, stat: 0, op: 1, low: 10530, high: 19500, source: "OBSERVED, 1 piece"}
+  - {rarity: 26, slots: ring, stat: 1, op: 1, low: 10530, high: 19500, source: "INFERRED: the physical damage row's, as wherever both are seen on its class"}
+  - {rarity: 26, slots: ring, stat: 7, op: 1, low: 59.8, high: 68.9, source: "OBSERVED, 1 piece"}
+  # rarity 27
+  - {rarity: 27, slots: weapon, stat: 0, op: 1, low: 15000, high: 17500, source: "INFERRED: rarity 26's upper range (12 pieces), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 1, op: 1, low: 15000, high: 17500, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 4, op: 1, low: 16000, high: 17500, source: "INFERRED: rarity 26's upper range (2 pieces), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 5, op: 1, low: 170, high: 180, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 6, op: 1, low: 440, high: 500, source: "INFERRED: rarity 26's upper range (5 pieces), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 7, op: 1, low: 53, high: 54, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 8, op: 1, low: 17, high: 18, source: "INFERRED: rarity 26's upper range (10 pieces), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 13, op: 1, low: 250, high: 300, source: "INFERRED: rarity 26's upper range (5 pieces), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 15, op: 1, low: 27, high: 29, source: "INFERRED: rarity 26's upper range (7 pieces), Mystic values"}
+  - {rarity: 27, slots: weapon, stat: 22, op: 1, low: 35, high: 37, source: "INFERRED: rarity 26's upper range (8 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 0, op: 1, low: 4950, high: 5775, source: "INFERRED: rarity 26's upper range (6 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 1, op: 1, low: 4950, high: 5775, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 2, op: 0, low: 2.2, high: 2.4, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 2, op: 1, low: 27000, high: 29000, source: "INFERRED: rarity 26's upper range (17 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 4, op: 1, low: 16000, high: 17500, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 6, op: 1, low: 440, high: 500, source: "INFERRED: rarity 26's upper range (3 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 8, op: 1, low: 17, high: 18, source: "INFERRED: rarity 26's upper range (13 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 9, op: 1, low: 19, high: 23, source: "INFERRED: rarity 26's upper range (1 piece), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 13, op: 1, low: 250, high: 300, source: "INFERRED: rarity 26's upper range (5 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 15, op: 1, low: 27, high: 29, source: "INFERRED: rarity 26's upper range (8 pieces), Mystic values"}
+  - {rarity: 27, slots: hat_face, stat: 22, op: 1, low: 35, high: 37, source: "INFERRED: rarity 26's upper range (12 pieces), Mystic values"}
+  - {rarity: 27, slots: ring, stat: 0, op: 1, low: 19500, high: 22750, source: "OBSERVED, 4 pieces"}
+  - {rarity: 27, slots: ring, stat: 1, op: 1, low: 19500, high: 22750, source: "OBSERVED, 3 pieces"}
+  - {rarity: 27, slots: ring, stat: 5, op: 1, low: 221, high: 234, source: "OBSERVED, 2 pieces"}
+  - {rarity: 27, slots: ring, stat: 7, op: 1, low: 68.9, high: 70.2, source: "OBSERVED, 2 pieces"}
+  - {rarity: 27, slots: ring, stat: 9, op: 1, low: 24.7, high: 29.9, source: "OBSERVED, 2 pieces"}
+  - {rarity: 27, slots: ring, stat: 13, op: 1, low: 375, high: 450, source: "OBSERVED, 1 piece"}

@@ -304,6 +304,7 @@ impl Backend {
                     online: made.online,
                     changed: made.changed,
                     power_rank: made.power_rank,
+                    light: made.light,
                 })
             })
             .await?;
@@ -1565,13 +1566,14 @@ impl Backend {
                 let report = self
                     .for_account(id, move |store, host| {
                         let account = existing(store, id)?;
-                        let (online, power_rank) =
+                        let (online, power_rank, light) =
                             host.switch_collections(store, actor, id, all)?;
                         Ok(trove_admin::results::CollectionsModeReport {
                             account: label(&account),
                             mode: params.mode,
                             online,
                             power_rank,
+                            light,
                         })
                     })
                     .await?;
@@ -1860,6 +1862,7 @@ impl Backend {
                             mode,
                             online: held.online,
                             power_rank: held.power_rank,
+                            light: held.light,
                             kinds: kinds.collect(),
                         };
                         let recipes = host.recipes_of(store, id);
@@ -2143,7 +2146,16 @@ impl Backend {
         let name = data.mob(mob).name.clone();
         let (id, account) = self.online_account(params.account).await?;
         let count = usize::try_from(params.count).unwrap_or(usize::MAX);
-        let spawned = crate::chat::spawn_mobs(&self.shared, id, mob, count)
+        let role = match params.role.unwrap_or_default() {
+            trove_admin::MobRole::Normal => trove_world::mobs::MobRole::Normal,
+            trove_admin::MobRole::Wave => trove_world::mobs::MobRole::Wave,
+            trove_admin::MobRole::MiniBoss => trove_world::mobs::MobRole::MiniBoss,
+            trove_admin::MobRole::Boss => trove_world::mobs::MobRole::Boss,
+            trove_admin::MobRole::DungeonBoss => trove_world::mobs::MobRole::DungeonBoss,
+            trove_admin::MobRole::WorldBoss => trove_world::mobs::MobRole::WorldBoss,
+            trove_admin::MobRole::Clone => trove_world::mobs::MobRole::Clone,
+        };
+        let spawned = crate::chat::spawn_mobs(&self.shared, id, mob, count, role)
             .await
             .map_err(|failure| spawn_failure(id, &name, failure))?;
         let note = format!(

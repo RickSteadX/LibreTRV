@@ -26,8 +26,8 @@
 //! | 0xBE charged shooter (s1) | 0 the tiers by key (0 percent, 1 bullet, 2 speed, 3 energy), 8 seconds to full, 10 cast modifiers, 11, 12 and 13 its bullets' bodies and blocks, 14 cooldown, 15 its ready effect, 16 its ready sound | [`Charged`] |
 //! | 0xC8 blast leap (s1) | 4 explosion, 6 delay, 8 cost, 9 lift, 12 cast modifiers, 13 effects on its user, 15, 16 cooldown, 17 no ray, 18 | [`BlastLeap`] |
 //! | 0x16E summon (s1) | 0 count, 1 range, 3 width, 4 cost, 8 armed with the weapon, 10 cooldown, 12 cast modifiers, 13 release, 14 end state, 15 height, 16 aim marker, 17 use target, 19 scale, 20 charges | [`Summon`] |
-//! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 11, 14 weapon check, 16, 17 toggle, 18 its wait, 19, 20, 23 charges | [`SelfCast`] |
-//! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, a missing one skipped, 1 whether its wearer casts them; worn beside a lone 0x6C, which is the use | [`ItemEffects`], [`AbilityUse::worn_effects`] |
+//! | 0x10E self-cast (s1) | 0 state, 2 effects, 3 cooldown, 4 its ready effect, 13 its ready sound, 7 cost, 8, 9 deferred, 10 consumes, 11, 14 weapon check, 16, 17 toggle, 18 its wait, 19, 20, 23 charges | [`SelfCast`] |
+//! | 0x12A item effects (s0) | 0 the effects its wearer holds while it is equipped, a missing one skipped, 1 whether its wearer casts them; worn beside a lone 0x6C or 0x10E, which is the use | [`ItemEffects`], [`AbilityUse::worn_effects`] |
 //! | 0x72 thrower (s1) | 0 projectile, 1 speed, 2 gravity, 9 consume, 10 the thrower's slow, 11 cost, 12 predicted, 16 cooldown, 20 fuel, 22, 24 and 25 masks, 26 charges | [`Thrower`] |
 //! | 0x222 launcher (s1) | 1 projectile, 2 cost, 3 speed, 4 gravity, 6 cooldown, 8 bone, 11 lift, 13 repeat, 16 life, 18 mask | [`Launcher`] |
 //! | 0x6C melee (s1) | 5 cost, 19 its slow, 23 cooldown, 31 debt, 32 charges; troved's swings run the rest | [`UseKind::Melee`] |
@@ -47,6 +47,9 @@
 //! makes the item a picker ([`AbilityUses::picker`]): beside a 0x12A that wears a 0x224, the
 //! weapon sets its variant; a bare one plays its prefab's. A 0x1D0 plays one of its tier items by
 //! its holder's fuel, each on its class's list after it.
+//!
+//! A flask ([`FLASK_PREFABS`]) is a 0x10E that consumes (f10) beside its charges 0x174
+//! ([`ItemCharges`]) and its worn 0x12A; its use alone is judged ([`AbilityUses::drinkable`]).
 //!
 //! Beside its use an ability may carry a prefab spawner 0x146 ([`super::Spawner`]), an entity
 //! finder 0x1B0 ([`super::Finder`]) and named modifiers 0x382 ([`NamedModifier`]). FACT, the
@@ -131,6 +134,13 @@ pub const GRAPPLE_USE: u64 = 0x27C;
 /// The animated use, the dodge's and the Vanguardian's leap and charge (index 167; FACT
 /// `FUN_140672ef0`, `FUN_140672b70`; [`Animated`]).
 pub const ANIMATED_USE: u64 = 0x14E;
+/// The item charges (index 186; FACT `FUN_140732d30`, exe.md of the flask design): the count of an
+/// item fed by a fuel pool, the flasks' charges ([`ItemCharges`]).
+pub const ITEM_CHARGES_COMPONENT: u64 = 0x174;
+/// The prefabs of the collectables whose 0x10E or 0x12A the engine runs: the 23 flasks and their 26
+/// emblems, each of the 49 holding one or both (FACT, the install; no other prefab holds a 0x10E
+/// beside a 0x12A).
+pub const FLASK_PREFABS: &str = "prefabs/collections/flask/";
 /// The item's named modifiers (index 449; the schema: a map of `UpgradableModData`).
 pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
@@ -185,12 +195,15 @@ pub const RUN_USES: [u64; 21] = [
 
 /// The kinds the ability engine runs (ours; it grows with each class): the uses of [`RUN_USES`],
 /// their companions, the effects, the ability entities and a minion's kinds ([`MINION_KINDS`]).
-pub const RUN: [u64; 84] = [
+pub const RUN: [u64; 91] = [
     SHOOTER_USE,
     FAN_USE,
     SUMMON_USE,
     SELF_CAST_USE,
     ITEM_EFFECTS_USE,
+    // Read where a use consumes (`trove_world::flask`).
+    ITEM_CHARGES_COMPONENT,
+    super::USE_SLOT_COMPONENT,
     THROWER_USE,
     LAUNCHER_USE,
     super::FINDER_COMPONENT,
@@ -198,6 +211,11 @@ pub const RUN: [u64; 84] = [
     super::SHIELD_EFFECT_COMPONENT,
     super::STUN_COMPONENT,
     super::RANDOM_EFFECT_COMPONENT,
+    super::RANDOM_LISTENER_COMPONENT,
+    super::USE_TRIGGER_COMPONENT,
+    super::PLAYER_EVENT_COMPONENT,
+    super::FORCED_USE_COMPONENT,
+    super::REFLECT_COMPONENT,
     super::DROP_COMPONENT,
     super::DROP_TABLE_COMPONENT,
     super::PICKUP_COMPONENT,
@@ -575,9 +593,16 @@ pub const SPAWN_PLACES: [&str; 8] = [
 ];
 
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
-/// `turret`, the `immobile` of the lasher and the bloom, which does nothing (chloromancer steps
-/// C4 and C6), and the walkers' `meleeBasic` and `minionMelee` (Boomeranger step A10).
-pub const BRAIN_CLASSES: [&str; 4] = ["turret", "immobile", "meleeBasic", "minionMelee"];
+/// `turret`, the `immobile` of the lasher, the bloom and the flask's decoy, which does nothing
+/// (chloromancer steps C4 and C6), and the walkers' `meleeBasic` and `minionMelee` (Boomeranger
+/// step A10) and the flask's floating eyes' `throwerBasic` (flask step FE6).
+pub const BRAIN_CLASSES: [&str; 5] = [
+    "turret",
+    "immobile",
+    "meleeBasic",
+    "minionMelee",
+    super::Behaviour::THROWER,
+];
 
 /// The 0x11E classes the engine runs, ASCII case ignored (FACT, the install's two `NoTarget` are
 /// the Spike Walkers' rolls); `Throw` where it runs ([`super::Prefab::throws`]), `finder` gated
@@ -588,17 +613,19 @@ pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "
 /// On any other prefab the engine does not run it.
 const AREA_PHYSICS: &str = "AreaPhysics";
 
-/// What `ability` puts on its own player: its self-cast's effects, but through
-/// a finder of foes, or its worn ones.
+/// What `ability` puts on its own player: its self-cast's effects, but through a finder of foes,
+/// and its worn ones (a flask's beside its drink).
 fn own_effects(ability: &AbilityUse) -> Vec<&str> {
-    match &ability.kind {
+    let cast = match &ability.kind {
         UseKind::SelfCast(cast) if !ability.finder.as_ref().is_some_and(finds_foes) => {
-            cast.effects.iter().map(String::as_str).collect()
+            &cast.effects[..]
         }
-        _ => (ability.worn_effects().iter())
-            .flat_map(|worn| worn.effects.iter().map(String::as_str))
-            .collect(),
-    }
+        _ => &[],
+    };
+    let worn = ability
+        .worn_effects()
+        .map_or(&[][..], |worn| &worn.effects[..]);
+    cast.iter().chain(worn).map(String::as_str).collect()
 }
 
 /// What `roots` put on their own holder: themselves and on, through a held or a passing 0x5C's
@@ -710,8 +737,11 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
         for ability in abilities {
             let used = effects.get(ability)?;
             let whole = swings_whole(used);
-            let plain =
-                |shooter: &Shooter| shooter.cast_modifiers.is_empty() && shooter.cooldown == 0.0;
+            // Its f11 nothing or a slow alone, as a swing's f19 (a floating eye's ×0.6).
+            let plain = |shooter: &Shooter| {
+                let slows = shooter.cast_modifiers.is_empty() || shooter.slow().is_some();
+                slows && shooter.cooldown == 0.0
+            };
             let shoots = used.shooter.as_ref().is_some_and(plain)
                 && used
                     .brain_use
@@ -728,8 +758,9 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     Some(uses)
 }
 
-/// Whether the engine runs the f14 of `spawn`: stat effects on walkers (`walker`, trove-world) or
-/// on zone mobs ([`super::NPC_ZONE`]); a walker not of a zone spawn skips a bare 0x1D2.
+/// Whether the engine runs the f14 of `spawn`: stat effects on the minions of a brain it runs
+/// (`walker` and `minion`, trove-world; OBSERVED on walkers, INFERRED on a still one, the flask's
+/// decoy) or on zone mobs ([`super::NPC_ZONE`]); a walker not of a zone spawn skips a bare 0x1D2.
 fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
     let detail = |path: &String| Some(&effects.get(path)?.effect.as_ref()?.detail);
     let stats = |path: &String| matches!(detail(path), Some(EffectDetail::Stats(_)));
@@ -746,17 +777,22 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
             .and_then(|c| c.behaviour.as_ref())
             .is_some_and(Behaviour::walks)
     };
-    let walker = |path: &String| {
+    let minion = |path: &String| {
         let creature = effects.get(path);
         let mob = creature.is_some_and(|c| c.kind == CREATURE && spawn.spawn_type == NPC_ZONE);
-        mob || walks(path)
+        let class = creature
+            .and_then(|c| c.behaviour.as_ref())
+            .map(|b| b.class.as_str());
+        let runs =
+            class.is_some_and(|class| BRAIN_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class)));
+        mob || (runs && creature.is_some_and(|c| c.is_minion()))
     };
     let bare = |path: &String| {
         let bare = matches!(detail(path), Some(EffectDetail::Bare));
         bare && spawn.spawn_type != NPC_ZONE && spawn.prefabs.iter().all(walks)
     };
     let mods = |path: &String| stats(path) || listed(path) || bare(path);
-    spawn.field_14.iter().all(mods) && spawn.prefabs.iter().all(walker)
+    spawn.field_14.iter().all(mods) && spawn.prefabs.iter().all(minion)
 }
 
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
@@ -789,6 +825,8 @@ pub struct AbilityUses {
     ready: BTreeMap<String, Readiness>,
     /// The abilities that are pickers ([`AbilityUses::with_readiness`]).
     pickers: BTreeMap<String, Picker>,
+    /// The items whose use alone runs ([`AbilityUses::drinkable`]).
+    drinkable: BTreeSet<String>,
 }
 
 impl AbilityUses {
@@ -844,6 +882,17 @@ impl AbilityUses {
             .by_path
             .iter()
             .filter_map(|(path, ability)| Some((path.clone(), Picker::of(ability, effects)?)))
+            .collect();
+        self.drinkable = (self.by_path.values())
+            .filter(|ability| ability.consumes_charges())
+            .filter(|ability| {
+                let alone = AbilityUse {
+                    worn_list: None,
+                    ..(*ability).clone()
+                };
+                Readiness::of(&alone, effects).is_ready()
+            })
+            .map(|ability| ability.path.clone())
             .collect();
         self.check_fuel_picks();
         self.check_slot_swaps(effects);
@@ -1019,6 +1068,23 @@ impl AbilityUses {
                 table.by_path.insert(path, ability);
             }
         }
+        // The flasks and their emblems, each with its use or its worn list.
+        let flasks = format!("{FLASK_PREFABS}*.binfab");
+        for (entry, data) in install.scan(install.entries(&flasks)?) {
+            let path = prefab_key(entry.path());
+            let ability = AbilityUse::read(&path, &data?);
+            let used = |kind| {
+                ability
+                    .as_ref()
+                    .is_some_and(|a| a.components.contains(&kind))
+            };
+            if (used(SELF_CAST_USE) || used(ITEM_EFFECTS_USE))
+                && !table.by_path.contains_key(&path)
+                && let Some(ability) = ability
+            {
+                table.by_path.insert(path, ability);
+            }
+        }
         let start: Vec<String> = parsed
             .keys()
             .cloned()
@@ -1121,6 +1187,24 @@ impl AbilityUses {
     #[must_use]
     pub fn engine_ready_count(&self) -> usize {
         self.ready.values().filter(|ready| ready.is_ready()).count()
+    }
+
+    /// Whether the engine runs the use of the item at `path` that consumes its charges
+    /// ([`AbilityUse::consumes_charges`]): its 0x10E, its f2 chain and its 0x174, not its worn
+    /// list, whose effects go on each as its own chain allows (the flask design's section 2). A
+    /// flask whose emblem listener does not run yet is drinkable all the same.
+    #[must_use]
+    pub fn drinkable(&self, path: &str) -> bool {
+        self.drinkable.contains(&prefab_key(path))
+    }
+
+    /// Sets the cooldown f3 of the self-cast at `path` to `seconds`, a data row's trial value
+    /// (`trove_world::flask`): its file value before, `None` when it holds no self-cast.
+    pub fn set_cooldown(&mut self, path: &str, seconds: f64) -> Option<f64> {
+        match &mut self.by_path.get_mut(&prefab_key(path))?.kind {
+            UseKind::SelfCast(cast) => Some(std::mem::replace(&mut cast.cooldown, seconds)),
+            _ => None,
+        }
     }
 
     /// The picker at `path`, as a begin names it.
@@ -1250,7 +1334,8 @@ pub struct Readiness {
     /// Prefabs the chain names that are missing.
     pub missing: Vec<String>,
     /// Those of them that only 0x5C lists, or the item's own 0x12A, name, which the engine skips,
-    /// applying the rest of each list (the Solarion's step SO2): not missing.
+    /// applying the rest of each list (the Solarion's step SO2), and a 0x2A6's missing entries,
+    /// whose draw gives nothing (FACT `FUN_140797620`): not missing.
     pub skipped: Vec<String>,
     /// Prefabs the chain names whose files do not parse ([`Prefabs::unreadable`]).
     pub unreadable: Vec<String>,
@@ -1266,8 +1351,9 @@ pub struct Readiness {
     /// [`Thrower::runs_all`]), and the cases [`Readiness::of`] tests inline: a 0x2BA of a mode but
     /// [`GRAPH_MODE`] and [`NAMED_MODE`], a 0x298 that shows, a 0x216 but on a 0x5C not held or one
     /// that hides on an ability entity, a jump trigger with f1, an energy set with f4, an energy
-    /// VFX with an s1.f0, a zone or ranked impact's creature, and one of [`MINION_KINDS`] on a
-    /// prefab that is no minion.
+    /// VFX with an s1.f0, a zone or ranked impact's creature, one of [`MINION_KINDS`] on a prefab
+    /// that is no minion, and the item's charges that remove it at none
+    /// ([`ItemCharges::removed_at_empty`]).
     pub unread: Vec<String>,
 }
 
@@ -1284,7 +1370,7 @@ impl Readiness {
         // their own check (step DN4). Its tag finders run since the Tomb Raiser's step TR5, its
         // scatters on the server's dice since the Lunar Lancer's step LL5, its arcs fanned from
         // its facing since the Shadow Hunter's step SH3 (FACT `FUN_14086bbc0`).
-        let reach = effects.reach(ability.reaches());
+        let reach = effects.reach_by(ability.reaches(), false, true);
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
         let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
         let bears = impacts.any(|impact| impact.spawn_type == NPC_ZONE && creature(&impact.prefab));
@@ -1374,7 +1460,7 @@ impl Readiness {
         mob: bool,
     ) -> Self {
         let started: BTreeSet<String> = start.iter().map(|path| prefab_key(path)).collect();
-        let reach = effects.reach_by(start, mob);
+        let reach = effects.reach_by(start, mob, true);
         let mut kinds: BTreeSet<u64> = ability
             .components
             .iter()
@@ -1419,6 +1505,7 @@ impl Readiness {
             || matches!(&ability.kind, UseKind::Blink(blink) if blink.unread)
             || matches!(&ability.kind, UseKind::Grapple(grapple) if grapple.unread)
             || matches!(&ability.kind, UseKind::Animated(animated) if animated.unread)
+            || (ability.charges.as_ref()).is_some_and(|charges| charges.removed_at_empty)
         {
             unread.push(ability.path.clone());
         }
@@ -1478,7 +1565,7 @@ impl Readiness {
             }
         });
         let on_found = effects
-            .reach_by(found_by_owner.collect::<Vec<_>>(), mob)
+            .reach_by(found_by_owner.collect::<Vec<_>>(), mob, true)
             .prefabs;
         let drained: BTreeSet<&str> = (reach.prefabs.iter())
             .filter(|prefab| prefab.is_minion())
@@ -1597,6 +1684,7 @@ impl Readiness {
                 Some(EffectDetail::Polymorph(form)) => form.unread,
                 Some(EffectDetail::Redirect(share)) => share.unread(),
                 Some(EffectDetail::Leech(leech)) => leech.unread(),
+                Some(EffectDetail::Reflect(reflect)) => reflect.unread(),
                 Some(EffectDetail::JumpTrigger { field_1, .. }) => *field_1,
                 Some(EffectDetail::SetEnergy(set)) => set.most >= 0,
                 Some(EffectDetail::Aura(aura)) => aura.unread() || unpulsed.contains(&prefab.path),
@@ -1619,7 +1707,9 @@ impl Readiness {
                     let scatters = spawn.target.as_ref().is_some_and(|target| target.scatters);
                     spawn.turned || unrun_mob || unrun_mods || unrun_throw || scatters
                 }
-                Some(EffectDetail::Random(random)) => !random.runs_all(),
+                Some(EffectDetail::Random(random) | EffectDetail::RandomListener(random)) => {
+                    !random.runs_all()
+                }
                 Some(EffectDetail::DamageModifier(modifier)) => modifier.capacity > 0.0,
                 Some(EffectDetail::ShapedHit(hit)) => {
                     hit.hit.hit.block_damage > 0 && hit.blocks.is_none()
@@ -1737,7 +1827,15 @@ impl Readiness {
             let own = worn.contains(path);
             (own || !started.contains(path)) && listed_only(&reach, path, own)
         };
-        let (skipped, missing) = reach.absent.iter().cloned().partition(skips);
+        let (mut skipped, missing): (Vec<String>, _) =
+            reach.absent.iter().cloned().partition(skips);
+        // A 0x2A6's entry the install lacks gives nothing when drawn (FACT `FUN_140797620`).
+        let drawn = reach.prefabs.iter().flat_map(|prefab| prefab.drawn_apart());
+        for (entry, _) in drawn {
+            if effects.get(entry).is_none() && !skipped.contains(entry) {
+                skipped.push(entry.clone());
+            }
+        }
         Self {
             use_kind: ability.kind.component(),
             kinds: kinds
@@ -1804,9 +1902,12 @@ pub struct AbilityUse {
     /// 0x144 s1.f1: a picker's own cooldown in seconds, started at its begin (FACT
     /// `FUN_1406e5610`); s1.f2 is not read (UNKNOWN).
     pub pick_cooldown: f64,
-    /// A 0x12A beside a 0x6C and no other use: the list it wears while it is equipped, the 0x6C
-    /// its use (FACT `FUN_1406cf9b0`, `FUN_1407bb580`; [`AbilityUse::worn_effects`]).
+    /// A 0x12A beside a 0x6C or a 0x10E and no other use: the list it wears while it is equipped,
+    /// the other its use (FACT `FUN_1406cf9b0`, `FUN_1407bb580`; a flask's, `FUN_1406cf620`, which
+    /// wears any equipped item's 0x12A; [`AbilityUse::worn_effects`]).
     pub worn_list: Option<ItemEffects>,
+    /// 0x174: the charges it shows, from its holder's fuel pool ([`ItemCharges`]).
+    pub charges: Option<ItemCharges>,
     /// 0xD4 f0: its tags.
     pub tags: Vec<String>,
     /// 0x9A s0 f0: the NPC prefab that follows its wearer ([`prefab_key`]).
@@ -1833,20 +1934,23 @@ impl AbilityUse {
                 .unwrap_or_default()
         };
         // A melee use and a picker's 0x144 yield to any other use the engine begins, wherever they
-        // stand in the file, and a dash keeps its place among the rest; a 0x12A beside a melee
-        // and no other use is worn beside it.
+        // stand in the file, and a dash keeps its place among the rest; a 0x12A beside a melee or
+        // a self-cast and no other use is worn beside it.
         let (melee, picks) = (super::MELEE_COMPONENT, super::VARIANT_COMPONENT);
         let first = |later: &[u64]| {
             let used = |kind: &u64| RUN_USES.contains(kind) && !later.contains(kind);
             components.iter().copied().find(used)
         };
-        let worn_beside = [melee, ITEM_EFFECTS_USE]
-            .iter()
-            .all(|k| components.contains(k))
-            && !components.contains(&picks)
-            && first(&[melee, picks, DASH_COMPONENT, ITEM_EFFECTS_USE]).is_none();
-        let use_kind = first(&[melee, picks, DASH_COMPONENT])
-            .filter(|_| !worn_beside)
+        let alone = |used: &u64| {
+            [*used, ITEM_EFFECTS_USE]
+                .iter()
+                .all(|k| components.contains(k))
+                && !components.contains(&picks)
+                && first(&[*used, picks, DASH_COMPONENT, ITEM_EFFECTS_USE]).is_none()
+        };
+        let worn_beside = [melee, SELF_CAST_USE].into_iter().find(alone);
+        let use_kind = worn_beside
+            .or_else(|| first(&[melee, picks, DASH_COMPONENT]))
             .or_else(|| components.contains(&melee).then_some(melee))
             .or_else(|| {
                 components.iter().copied().find(|kind| {
@@ -1940,20 +2044,31 @@ impl AbilityUse {
             plays: doc(super::VARIANT_COMPONENT)
                 .map(|_| whole(&section(super::VARIANT_COMPONENT, 1), 0).unwrap_or(0)),
             pick_cooldown: double(&section(super::VARIANT_COMPONENT, 1), 1).unwrap_or(0.0),
-            worn_list: worn_beside.then(|| ItemEffects::read(&section(ITEM_EFFECTS_USE, 0))),
+            worn_list: worn_beside.map(|_| ItemEffects::read(&section(ITEM_EFFECTS_USE, 0))),
+            charges: doc(ITEM_CHARGES_COMPONENT)
+                .map(|_| ItemCharges::read(&section(ITEM_CHARGES_COMPONENT, 0))),
             tags: strings(&section(super::TAGS_COMPONENT, 0), 0),
             requirements: Requirements::read(&section(REQUIREMENTS_COMPONENT, 0)),
             components,
         })
     }
 
-    /// The 0x12A list it wears while it is equipped: its use's, or the one beside its melee.
+    /// The 0x12A list it wears while it is equipped: its use's, or the one beside its melee or its
+    /// self-cast.
     #[must_use]
     pub fn worn_effects(&self) -> Option<&ItemEffects> {
         match &self.kind {
             UseKind::ItemEffects(worn) => Some(worn),
             _ => self.worn_list.as_ref(),
         }
+    }
+
+    /// Whether its use consumes one of its charges: a self-cast with f10 on an item with a 0x174
+    /// (a flask; `trove_world::flask`). The other 0x10E with f10, the bag items, are not charged.
+    #[must_use]
+    pub fn consumes_charges(&self) -> bool {
+        let consumes = matches!(&self.kind, UseKind::SelfCast(cast) if cast.consumes);
+        consumes && self.charges.is_some()
     }
 
     /// Its fuel picker, when it is one.
@@ -2209,6 +2324,22 @@ impl Shooter {
             bone: text(object, 24),
             lead: float(object, 26).unwrap_or(0.0),
             charges: whole(object, 28).unwrap_or(1),
+        }
+    }
+
+    /// The factor its f11 puts on its shooter's MovementSpeed from its begin to its end, when that
+    /// is all f11 holds: one MovementSpeed multiply (a floating eye's ×0.6, FACT the install), as
+    /// a swing's f19 ([`super::BrainSwing::slow`]).
+    #[must_use]
+    pub fn slow(&self) -> Option<f32> {
+        match self.cast_modifiers.as_slice() {
+            [one]
+                if one.stat == super::melee::MOVEMENT_SPEED
+                    && one.op == NamedModifier::MULTIPLY =>
+            {
+                Some(one.amount)
+            }
+            _ => None,
         }
     }
 
@@ -2839,6 +2970,10 @@ pub struct SelfCast {
     /// `FUN_1407428b0`, the note's section 4.3); true, later (UNKNOWN; INFERRED: at its
     /// animation's event).
     pub deferred: bool,
+    /// Field 10: its begin consumes one of its item through its holder's inventory (FACT
+    /// `FUN_140742d50` → `FUN_140764360` → `FUN_1407453e0`): a flask's charge, where the item
+    /// holds [`ItemCharges`] (`trove_world::flask`).
+    pub consumes: bool,
     /// Field 11: false, the ability finishes at its animation's event 3 (FACT `FUN_1407426d0`,
     /// the note's section 4.3); true, only at its end, held on its holder's 0x81 till then (FACT
     /// `FUN_140742d50`, `FUN_140742470`; the Fae Trickster's step FT7).
@@ -2876,6 +3011,7 @@ impl SelfCast {
             cost: whole(object, 7).unwrap_or(0),
             field_8: boolean(object, 8, false),
             deferred: boolean(object, 9, false),
+            consumes: boolean(object, 10, false),
             field_11: boolean(object, 11, false),
             weapon_check: boolean(object, 14, false),
             field_16: boolean(object, 16, false),
@@ -3385,6 +3521,41 @@ impl ItemEffects {
         Self {
             effects: paths(object, 0),
             casts: boolean(object, 1, false),
+        }
+    }
+}
+
+/// The item charges 0x174 (s0; FACT `FUN_140732d30`, `FUN_140732960`, `FUN_140732ac0`, exe.md of
+/// the flask design, section 2), each field at the schema's default when left out: the count of an
+/// item fed by its holder's fuel pool, `clamp(pool, 0, capacity)`, shown on its bar slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemCharges {
+    /// Field 1 (default 1): its capacity where `capacity_stat` names none.
+    pub capacity: i64,
+    /// Field 2 (default −1, none): the holder's stat that gives its capacity, floored (a flask's
+    /// 16, MaxFlasks).
+    pub capacity_stat: i64,
+    /// Field 3 (default true): the item goes when its last charge does (FACT `FUN_1407453e0`); the
+    /// engine removes none, so an item with it is not run ([`Readiness::unread`]; false on every
+    /// flask).
+    pub removed_at_empty: bool,
+    /// Field 4: its model while it holds a charge.
+    pub full: String,
+    /// Field 5: its model at none.
+    pub empty: String,
+    /// Field 6 (default 0): the fuel type of the pool (a flask's 3, `flask`).
+    pub fuel: i64,
+}
+
+impl ItemCharges {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            capacity: whole(object, 1).unwrap_or(1),
+            capacity_stat: whole(object, 2).unwrap_or(-1),
+            removed_at_empty: boolean(object, 3, true),
+            full: text(object, 4),
+            empty: text(object, 5),
+            fuel: whole(object, 6).unwrap_or(0),
         }
     }
 }
@@ -4688,8 +4859,8 @@ mod tests {
         };
         assert!(with(&minion("Turret")).is_ready());
         assert_eq!(
-            with(&minion("throwerBasic")).unknown_classes,
-            ["throwerBasic"]
+            with(&minion("minionShooter")).unknown_classes,
+            ["minionShooter"]
         );
         // A minion's kind on what is no minion does not run.
         let bodied = with(&|snare| {
@@ -4729,6 +4900,7 @@ mod tests {
                     entries: vec![(entry.to_owned(), 1.0)],
                     as_hit,
                     field_2: true,
+                    unique: false,
                 }),
                 ..changed[1].effect.clone().unwrap()
             });

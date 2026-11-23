@@ -1645,7 +1645,9 @@ impl Puppet {
                 return self
                     .host
                     .call_world(move |store, world| {
-                        if on {
+                        if kind == crate::world::content::EMBLEM_KIND {
+                            world.choose_emblem(store, session, &key, on)
+                        } else if on {
                             world.equip(store, session, kind, &key)
                         } else {
                             world.unequip_collectable(store, session, kind, &key)

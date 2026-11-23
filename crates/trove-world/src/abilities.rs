@@ -1030,6 +1030,21 @@ pub(crate) enum Handed {
         /// The integer maximum.
         most: i32,
     },
+    /// A self-cast's consume of one of its item's charges (`Sim::consume`, [`crate::flask`]).
+    Consume {
+        /// The player's entity.
+        owner: EntityId,
+        /// Its ability's path.
+        path: String,
+    },
+    /// A refused begin of an item whose use consumes its charges: its pool told as it is
+    /// (`Sim::unconsumed`, [`crate::flask`]).
+    Unconsumed {
+        /// The player's entity.
+        owner: EntityId,
+        /// The item's path.
+        path: String,
+    },
     /// A toggle's off press's end, which removes its item's effects (`Sim::end_toggle`).
     ToggleOff {
         /// The player's entity.
@@ -1081,6 +1096,8 @@ struct Asked {
     /// The paths of the owner's bar whose own requirements, all read, it fails
     /// ([`Instance::unmet`]).
     unmet: BTreeSet<String>,
+    /// The begins of items whose use consumes their charges that show none ([`crate::flask`]).
+    empty: BTreeSet<String>,
     /// The items of the owner's record that an effect it holds comes from
     /// ([`Instance::held_items`]).
     holding: BTreeSet<u64>,
@@ -1159,6 +1176,23 @@ impl<'a> Scene<'a> {
                 .iter()
                 .map(|&to| Outgoing::new(to, event.clone())),
         );
+    }
+
+    /// [`Scene::cancel`] of a begin of the item at `path` the engine refused or dropped: an item
+    /// whose use consumes its charges also tells its pool as it is ([`crate::flask`]).
+    fn refuse(&mut self, player: EntityId, (counter, path): (i64, &str), to: CancelTo) {
+        self.cancel(player, counter, to);
+        let path = prefab_key(path);
+        if self
+            .abilities
+            .get(&path)
+            .is_some_and(AbilityUse::consumes_charges)
+        {
+            self.handed.push(Handed::Unconsumed {
+                owner: player,
+                path,
+            });
+        }
     }
 
     fn cancel(&mut self, player: EntityId, counter: i64, to: CancelTo) {
@@ -1464,11 +1498,14 @@ impl Player {
         // A thrown creature the engine cannot run runs as a piñata, its chain unread, or is
         // cancelled (lootbox step LB10).
         let ability = abilities.get(&begin.path);
-        let ready = ability.is_some_and(|ability| abilities.engine_ready(&ability.path));
+        // A flask is judged by its use alone (`crate::flask`).
+        let ready = ability.is_some_and(|ability| {
+            abilities.engine_ready(&ability.path) || abilities.drinkable(&ability.path)
+        });
         let pinata = ability.and_then(|a| scene.asked.pinatas.get(&a.path).filter(|_| !ready));
         if pinata == Some(&false) {
             debug!(session = %scene.owner, "a throw of a creature the world does not bear; cancelled");
-            scene.cancel(self.entity, begin.counter, CancelTo::Owner);
+            scene.refuse(self.entity, (begin.counter, &begin.path), CancelTo::Owner);
             return;
         }
         let engine = ability.filter(|ability| match begin.hit {
@@ -1482,6 +1519,12 @@ impl Player {
                 self.begin_arrived(scene, begin);
             }
             None => {
+                // troved cancelled it: a flask the engine does not run tells its count back.
+                if ability.is_some_and(AbilityUse::consumes_charges) {
+                    let path = prefab_key(&begin.path);
+                    let owner = self.entity;
+                    scene.handed.push(Handed::Unconsumed { owner, path });
+                }
                 let slot_type = ability.and_then(|a| a.slot_type);
                 let item = begin.picker.map_or(begin.path, |picker| picker.path);
                 self.other(scene, begin.counter, item, slot_type);
@@ -1498,7 +1541,7 @@ impl Player {
             }
         } else if held > QUEUE_HELD_LIMIT {
             debug!(session = %scene.owner, "a begin to a full queue; refused");
-            scene.cancel(self.entity, begin.counter, CancelTo::Owner);
+            scene.refuse(self.entity, (begin.counter, &begin.path), CancelTo::Owner);
             return;
         }
         trace!(session = %scene.owner, "a begin queued");
@@ -1555,8 +1598,8 @@ impl Player {
     fn clear_queue(&mut self, scene: &mut Scene<'_>) {
         let entity = self.entity;
         for queued in self.interaction_mut().queue.drain(..) {
-            if let Queued::Begin { counter, .. } = queued {
-                scene.cancel(entity, counter, CancelTo::Owner);
+            if let Queued::Begin { counter, path, .. } = queued {
+                scene.refuse(entity, (counter, &path), CancelTo::Owner);
             }
         }
     }
@@ -1632,10 +1675,12 @@ impl Player {
                 false
             }
         };
-        // A 0x10E's CanApply, asked of its f2 before the player was borrowed (module docs).
+        // A 0x10E's CanApply, asked of its f2 before the player was borrowed (module docs), and a
+        // flask's charge.
         let effects = !scene.asked.cannot_apply.contains(&ability.path);
         let met = !scene.asked.unmet.contains(&ability.path);
-        energy && effects && met && self.cooldowns().ready(&ability.path)
+        let charged = !scene.asked.empty.contains(&ability.path);
+        energy && effects && met && charged && self.cooldowns().ready(&ability.path)
     }
 
     /// Starts `begin` when its check passes, interrupting the live ability first: whether it
@@ -1738,6 +1783,13 @@ impl Player {
                 let strings = (cast.cooldown_vfx.as_str(), cast.cooldown_sound.as_str());
                 let duration = cast.cooldown_with(&ability.modifiers);
                 self.start_cooldown(scene, path, duration, strings, charges(cast.charges));
+                // A flask's charge, before its effects go on (`crate::flask`).
+                if ability.consumes_charges() {
+                    scene.handed.push(Handed::Consume {
+                        owner: self.entity,
+                        path: path.to_owned(),
+                    });
+                }
                 // Its effects on the caster once the player is released, or a cast for the
                 // finder's targets (module docs).
                 if ability.finder.is_some() {
@@ -2026,19 +2078,24 @@ impl Player {
         {
             self.end_swing_out(scene, None);
         }
-        let mut gone = Vec::new();
+        let mut gone: Vec<(i64, String)> = Vec::new();
         self.interaction_mut().queue.retain(|queued| match queued {
-            Queued::Begin { item, counter, .. } if !kept.contains(item) => {
-                gone.push(*counter);
+            Queued::Begin {
+                item,
+                counter,
+                path,
+                ..
+            } if !kept.contains(item) => {
+                gone.push((*counter, path.clone()));
                 false
             }
             Queued::Begin { .. } => true,
             Queued::End { counter, .. } | Queued::Rpc { counter, .. } => {
-                cancelled != Some(*counter) && !gone.contains(counter)
+                cancelled != Some(*counter) && !gone.iter().any(|(c, _)| c == counter)
             }
         });
-        for counter in gone {
-            scene.cancel(self.entity, counter, CancelTo::Owner);
+        for (counter, path) in gone {
+            scene.refuse(self.entity, (counter, &path), CancelTo::Owner);
         }
     }
 
@@ -2059,8 +2116,18 @@ impl Player {
         {
             self.end_swing_out(scene, None);
         }
-        if self.interaction().begin_queued(counter) {
-            scene.cancel(self.entity, counter, CancelTo::Owner);
+        let queued = self
+            .interaction()
+            .queue
+            .iter()
+            .find_map(|queued| match queued {
+                Queued::Begin {
+                    counter: c, path, ..
+                } if *c == counter => Some(path.clone()),
+                _ => None,
+            });
+        if let Some(path) = queued {
+            scene.refuse(self.entity, (counter, &path), CancelTo::Owner);
         }
         let queue = &mut self.interaction_mut().queue;
         queue.retain(|queued| queued.counter() != counter);
@@ -2884,7 +2951,7 @@ impl Player {
                     {
                         queue.pop_front();
                     }
-                    scene.cancel(self.entity, counter, CancelTo::Owner);
+                    scene.refuse(self.entity, (counter, &begin.path), CancelTo::Owner);
                 }
                 Queued::End { counter, until } => {
                     self.interaction_mut().queue.pop_front();
@@ -3035,9 +3102,16 @@ impl Instance {
         } else {
             (self.held_items(holder), self.unmet(holder, now))
         };
+        let empty = |path: &&str| self.sim.charges_shown(holder, path) == Some(0);
         Asked {
             cannot_apply: self.cannot_apply(holder, begins.iter().copied(), now),
             unmet,
+            empty: begins
+                .iter()
+                .copied()
+                .filter(empty)
+                .map(prefab_key)
+                .collect(),
             holding,
             held: self.sim.effects.holds_stun(holder) || self.sim.tiers_hold(holder),
             pinatas: begins.iter().filter_map(bears).collect(),
@@ -3268,6 +3342,14 @@ impl Instance {
                 }
                 Handed::Spend { owner, spend } => {
                     events.extend(self.sim.spend_fuel(owner, spend, now));
+                }
+                Handed::Consume { owner, path } => {
+                    let landed = self.sim.consume_alone(owner, &path, now);
+                    events.extend(landed.events);
+                    events.extend(self.run_spawns(landed.spawns, now));
+                }
+                Handed::Unconsumed { owner, path } => {
+                    events.extend(self.sim.unconsumed(owner, &path, now));
                 }
                 Handed::Began {
                     owner,
@@ -3733,13 +3815,14 @@ impl Instance {
     }
 
     /// [`Registry::wear`] for `session`'s player, a player of the instance, the ends of what was
-    /// taken off a bulk end when `switch` ([`Registry::switch_wear`]).
+    /// taken off a bulk end when `switch` ([`Registry::switch_wear`]), the slot cooldowns of what
+    /// it puts on started only when `cools` (`Instance::put_on_worn`).
     pub(crate) fn wear(
         &mut self,
         session: SessionId,
         mut worn: Vec<(u64, String)>,
         bar: Vec<String>,
-        (now, switch): (Instant, bool),
+        (now, switch, cools): (Instant, bool, bool),
     ) -> Vec<Outgoing> {
         // A 0x9A's asks for its familiar; only a 0x12A's item and the class's own are kept.
         let content = self.content();
@@ -3785,17 +3868,21 @@ impl Instance {
             new.iter()
                 .any(|(item, path)| *item == on.item && *path == on.path)
         };
-        events.extend(self.put_on_worn(session, is_new, now));
+        events.extend(self.put_on_worn(session, is_new, cools, now));
         events
     }
 
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
     /// `FUN_1406cfa10`; `Sim::apply_worn`), and for [`CLASS_WORN`] its f30's ready ones with the
-    /// source 0 (`Sim::apply_class_worn`).
+    /// source 0 (`Sim::apply_class_worn`). Without `cools` a slot cooldown 0x322 among them starts
+    /// nothing: a respawn's (OBSERVED c1, 1 of 1: no flask `CooldownComplete` after it, while
+    /// that session's class switch gave the flask's 5 s; INFERRED for the install's two other
+    /// 0x322, the Crimefighter's and the Solarion's, which no worn list names).
     pub(crate) fn put_on_worn(
         &mut self,
         session: SessionId,
         put: impl Fn(&Worn) -> bool,
+        cools: bool,
         now: Instant,
     ) -> Vec<Outgoing> {
         let Some(player) = self.player_mut(session) else {
@@ -3810,18 +3897,28 @@ impl Instance {
             Class,
         }
         let mut events = Vec::new();
+        // An item wears its whole list, but a flask or an emblem whose list holds a listener the
+        // engine does not run yet wears each effect whose own chain is ready (the flask design's
+        // section 2), as a class's own; the content's load names those left off.
+        let ready = |path: &str| Readiness::of_chain(path, &content.prefabs).chain_ready();
+        self.sim.quiet_slots = !cools;
         for on in worn.iter_mut().filter(|on| put(on)) {
             events.extend(self.sim.end_effects(std::mem::take(&mut on.effects), true));
+            let abilities = &content.abilities;
+            let flask =
+                abilities.drinkable(&on.path) || crate::flask::in_flask(abilities, &on.path);
+            let each = flask && !abilities.engine_ready(&on.path);
             let effects: Vec<(&str, By)> = match content
                 .abilities
                 .get(&on.path)
                 .and_then(AbilityUse::worn_effects)
             {
                 Some(uses) => (uses.effects.iter())
+                    .filter(|effect| !each || ready(effect))
                     .map(|effect| (effect.as_str(), By::Item { casts: uses.casts }))
                     .collect(),
                 _ if on.item == CLASS_WORN => (content.abilities.class_worn(&on.path))
-                    .filter(|path| Readiness::of_chain(path, &content.prefabs).chain_ready())
+                    .filter(|path| ready(path))
                     .map(|effect| (effect, By::Class))
                     .collect(),
                 _ => continue,
@@ -3840,6 +3937,7 @@ impl Instance {
                 events.extend(self.run_spawns(applied.spawns, now));
             }
         }
+        self.sim.quiet_slots = false;
         if let Some(player) = self.player_mut(session) {
             player.worn = worn;
         }
@@ -3994,7 +4092,22 @@ impl Registry {
         now: Instant,
     ) -> Vec<Outgoing> {
         self.located_mut(session)
-            .map(|instance| instance.wear(session, worn, bar, (now, false)))
+            .map(|instance| instance.wear(session, worn, bar, (now, false, true)))
+            .unwrap_or_default()
+    }
+
+    /// [`Registry::wear`] at a join, its slot cooldowns started by none (`Instance::put_on_worn`;
+    /// OBSERVED, S1: each of its flask completions after a class switch or a change, none after
+    /// an entry).
+    pub fn entry_wear(
+        &mut self,
+        session: SessionId,
+        worn: Vec<(u64, String)>,
+        bar: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.wear(session, worn, bar, (now, false, false)))
             .unwrap_or_default()
     }
 
@@ -4008,7 +4121,7 @@ impl Registry {
         now: Instant,
     ) -> Vec<Outgoing> {
         self.located_mut(session)
-            .map(|instance| instance.wear(session, worn, bar, (now, true)))
+            .map(|instance| instance.wear(session, worn, bar, (now, true, true)))
             .unwrap_or_default()
     }
 

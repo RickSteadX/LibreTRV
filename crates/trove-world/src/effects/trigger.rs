@@ -696,7 +696,12 @@ impl Sim {
 
     /// The player `holder`'s cooldown of `seconds` for `path`, its owner told; nothing for a holder
     /// that is no player (module docs).
-    fn cool_down(&mut self, holder: EntityId, path: &str, seconds: f64) -> Vec<Outgoing> {
+    pub(super) fn cool_down(
+        &mut self,
+        holder: EntityId,
+        path: &str,
+        seconds: f64,
+    ) -> Vec<Outgoing> {
         let Some(&session) = self.ents.session.get(&holder) else {
             return Vec::new();
         };

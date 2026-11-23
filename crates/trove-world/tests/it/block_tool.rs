@@ -350,6 +350,7 @@ fn blast_harness() -> Harness {
         cost: 0,
         field_8: true,
         deferred: false,
+        consumes: false,
         field_11: false,
         weapon_check: false,
         field_16: false,

@@ -1358,7 +1358,7 @@ fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
     let abdomen = [x + fx * cos + fz * sin, z - fx * sin + fz * cos];
     let kind = (content.data).by_prefab("npc/shadowtitan/spikewalker_minion_spikebot");
     let level = u8::try_from(titan.level.unwrap()).unwrap();
-    let born = content.mob_seed(kind.unwrap(), level, trove_world::mobs::MobRank::Normal);
+    let born = content.mob_seed(kind.unwrap(), level, trove_world::mobs::MobRole::Normal);
     let fifth = |bot: &MobView, event: &WorldEvent| {
         let WorldEvent::MobHealth { mob, health } = event else {
             return false;
@@ -1714,7 +1714,7 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
         put(&mut t, session, [x + 80.0, y, z], [0.0; 3]);
     }
     let kind = (content.data).by_prefab("npc/fae_shadow_mwarrior").unwrap();
-    let fae = content.mob_seed(kind, 1, trove_world::mobs::MobRank::Normal);
+    let fae = content.mob_seed(kind, 1, trove_world::mobs::MobRole::Normal);
     let fae = t.registry.spawn_mobs(SessionId(3), fae, 1, now);
     let fae = fae.unwrap().mobs[0].clone();
     let (Some([px, py, pz]), taken, left) = first_hit(&mut t, fae.entity, carol, &mut now) else {
@@ -1759,13 +1759,16 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
         sequence.weight *= u32::from(index == 3);
         sequence.moves.iter_mut().for_each(|mv| mv.engine = false);
     }
+    let slap = plan.sequences[3].moves[0].power;
     seed.plan = Some(Arc::new(plan));
     // No mob shot reads it before WP6b.
     assert_eq!(seed.stats.stat(27), 1.0);
     let mut now = Instant::now();
     let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
     let titan = spawned.mobs[0].clone();
-    let hard = TowerData::builtin().titan_stats.at(creature, 9).unwrap();
+    let tiers = trove_world::data::Data::builtin().mob_tiers();
+    let hard = TowerData::builtin().titan_stats.at(tiers, creature, 9);
+    let hard = hard.unwrap();
     assert_eq!(titan.max_health, hard.health);
     assert_eq!(titan.speed, 68.0);
     let health = (to(&spawned.events, 1).into_iter()).find_map(|event| match event {
@@ -1790,7 +1793,8 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
             break amount;
         }
     };
-    let dealt = hard.stats[&PHYSICAL_DAMAGE] * hard.stats[&OUTGOING_DAMAGE];
+    // Its physical damage times the slap's power, times its stat 12.
+    let dealt = hard.stats[&PHYSICAL_DAMAGE] * slap * hard.stats[&OUTGOING_DAMAGE];
     assert_eq!(amount, f64::from(dealt));
 }
 
@@ -3420,7 +3424,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
 fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares() {
     use std::f32::consts::{PI, TAU};
     use trove_content::tables::{DamageInfo, Readiness};
-    use trove_world::mobs::{MobRank, angle_between};
+    use trove_world::mobs::{MobRole, angle_between};
     let Some(install) = installed() else { return };
     let content =
         crate::common::uncrowded(&install, "npc/shadowtitan/pinatagod_minion_pinman_basic");
@@ -3496,7 +3500,7 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     let minion = "npc/shadowtitan/pinatagod_minion_pinman_basic";
     let kind = (content.data).by_prefab(minion).unwrap();
     let level = u8::try_from(god.level.unwrap()).unwrap();
-    let whole = (content.mob_seed(kind, level, MobRank::Normal)).max_health;
+    let whole = (content.mob_seed(kind, level, MobRole::Normal)).max_health;
     let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
     for view in &wave {
         let turns = [0.0, PI / 2.0, -PI];
@@ -4603,7 +4607,7 @@ fn ml1_fight(
     };
     stand(&mut t, [0.5, feet, 0.5]);
     let kind = content.data.by_prefab("npc/fae_shadow_mwarrior").unwrap();
-    let seed = content.mob_seed(kind, 1, trove_world::mobs::MobRank::Normal);
+    let seed = content.mob_seed(kind, 1, trove_world::mobs::MobRole::Normal);
     let start = Instant::now();
     let fae = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
     let ahead = [fae.yaw.sin(), fae.yaw.cos()];
@@ -4733,7 +4737,7 @@ struct Ml4 {
 impl Ml4 {
     fn new(content: std::sync::Arc<trove_world::WorldContent>, up: i32) -> Self {
         let kind = content.data.by_prefab("npc/fae_shadow_mwarrior").unwrap();
-        let seed = content.mob_seed(kind, 1, trove_world::mobs::MobRank::Normal);
+        let seed = content.mob_seed(kind, 1, trove_world::mobs::MobRole::Normal);
         Self::born(content, up, seed)
     }
 
@@ -5008,4 +5012,15 @@ fn a_chaser_walks_its_path_in_through_a_door_and_stands_under_a_pillar_it_cannot
         (headings.iter()).all(|&(_, yaw, velocity)| faces(yaw) && velocity == [0.0; 3]),
         "{headings:?}"
     );
+}
+
+/// The install's firefly, a `shooterBasic`, is born at 0.75 of its level's health: the OBSERVED
+/// 825 at level 0 (mob_tiers.yaml's prefab rows).
+#[test]
+fn the_installs_firefly_is_born_at_three_quarters_of_its_levels_health() {
+    let Some(install) = installed() else { return };
+    let content = WorldContent::from_install(&install, "en").unwrap();
+    let firefly = content.data.find("firefly").unwrap();
+    let seed = content.mob_seed(firefly, 0, trove_world::mobs::MobRole::Normal);
+    assert_eq!(seed.max_health, 825.0);
 }

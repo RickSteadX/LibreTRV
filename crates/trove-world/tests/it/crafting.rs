@@ -411,6 +411,7 @@ fn pick(entries: impl IntoIterator<Item = (String, f32)>) -> EffectDetail {
         entries: entries.into_iter().collect(),
         as_hit: true,
         field_2: true,
+        unique: false,
     })
 }
 

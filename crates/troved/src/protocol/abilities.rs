@@ -144,16 +144,24 @@ pub fn on_fuel_changed(entity: u64, kind: u32, old: f32, new: f32) -> RawMessage
     )
 }
 
-/// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x1CC>}` of `entries`, each patched in place (module
-/// docs).
+/// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x194> <0x1CC>}` of `entries`, each patched in place,
+/// after `bar`, the bar's change of the count a flask fed by them shows, when there is one (module
+/// docs; OBSERVED, the 0x194 before the 0x1CC in every drink's update).
 ///
 /// # Errors
 ///
 /// [`BuildError`] when the schema lacks the pool's fields, a bug here.
-pub fn fuel_update(entity: u64, entries: &[FuelEntry]) -> Result<RawMessage, BuildError> {
+pub fn fuel_update(
+    entity: u64,
+    entries: &[FuelEntry],
+    bar: Option<Vec<u8>>,
+) -> Result<RawMessage, BuildError> {
     let mut delta = Delta::new(FUEL_COMPONENT)?;
     delta.set(1, fuel_pools(entries, false))?;
     let mut run = UpdateBuilder::new();
+    if let Some(bar) = bar {
+        run.push_raw(0x194, bar);
+    }
     run.push_delta(&delta);
     Ok(entity_update(entity, &[run.bytes()]))
 }

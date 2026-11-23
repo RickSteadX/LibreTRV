@@ -93,6 +93,7 @@ fn gem(path: &str, rarity: i64) -> ItemDef {
         class: -1,
         level: -1,
         pool: Vec::new(),
+        more: Vec::new(),
         augments: Vec::new(),
     };
     ItemDef {

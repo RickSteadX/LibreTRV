@@ -1,11 +1,12 @@
 # The mobs troved knows: who each is and what its birth gives it.
 # Each value's source is the comment beside it: OBSERVED (the captures), FACT (the exe or the
-# install) or ours. The roster's order is the one !help lists; biomes.yaml names its mobs.
+# install) or ours. The roster's order is the one !help lists; biomes.yaml names its mobs. A mob's
+# health and its stats 0, 1, 6 and 12 at birth are its tier's (mob_tiers.yaml, by zone level, role and
+# prefab); a roster `health` is a mob's own, which an admin's spawn outside a tiered world takes.
 defaults:
-  health: 1100                                # OBSERVED: the fae's and the spider's births; the tiers scale it
   ability: abilities/npc/basic_attack_melee   # OBSERVED: slot 0 of S1's melee births
   attack_state: meleeattack                   # OBSERVED: key 2 of their 0x76
-  birth_stats:                                # by stat index; 2, MaxHealth, is the mob's health
+  birth_stats:                                # by stat index; 2, MaxHealth, is the mob's health; a mob's tier tells its 0, 1, 6 and 12 over these
     0: 6.0                                    # PhysicalDamage; OBSERVED: S1's births
     1: 6.0                                    # SpellDamage; OBSERVED
     6: 5.0                                    # Stability; OBSERVED
@@ -27,7 +28,6 @@ roster:
   - {name: trex, prefab: npc/trex_dev}                         # ours
   - name: firefly                                              # OBSERVED: S1's adventure world
     prefab: npc/bee_firefly                                    # OBSERVED
-    health: 825                                                # OBSERVED
     ability: abilities/npc/firefly_shoot                       # OBSERVED
     attack_state: shootattack                                  # OBSERVED
     shot:

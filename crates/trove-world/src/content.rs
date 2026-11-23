@@ -9,10 +9,11 @@ use std::sync::Arc;
 use trove_content::Install;
 
 use trove_content::tables::{
-    self, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys, CreatureShots,
-    CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
-    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Multipliers, Plants,
-    PowerRankTable, Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    self, AbilityUse, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys,
+    CreatureShots, CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots,
+    GemTiers, ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Multipliers,
+    Plants, PowerRankTable, Prefabs, Professions, Readiness, RecipeBook, ShotKeys, StationBook,
+    ThrowPoints,
 };
 use trove_content::tables::{
     Appearance, AppearancePools, BadgeTable, DailyBonuses, FuelDefs, LeaderboardTable,
@@ -245,25 +246,29 @@ impl WorldContent {
         chest.and_then(|prefab| prefab.slots).unwrap_or(0)
     }
 
-    /// The seed of the data's mob `kind` of `rank` at zone level `level`: its tier's health,
-    /// stats and swing ([`crate::mobs::TierStats`]) with what is known of its kind; a Titan's
-    /// or its summon's own health and stats at that level in place of the tier's
-    /// (shadow_tower.yaml's `titan_stats`, [`crate::tower::TitanStats::at`]).
+    /// The seed of the data's mob `kind` of `role` at zone level `level`: its tier's health
+    /// and stats by its prefab ([`crate::mobs::TierStats`]; its kind's prefab, else the
+    /// table's) with what is known of its kind; a Titan's or its summon's own health and stats at
+    /// that level in place of the tier's (shadow_tower.yaml's `titan_stats`,
+    /// [`crate::tower::TitanStats::at`]).
     #[must_use]
     pub fn mob_seed(
         &self,
         kind: crate::data::MobId,
         level: u8,
-        rank: crate::mobs::MobRank,
+        role: crate::mobs::MobRole,
     ) -> crate::mobs::MobSeed {
         let mob = self.data.mob(kind);
-        let seed = crate::mobs::MobSeed::of_tier(mob.name.as_str(), &self.data, level, rank);
-        let seed = match self.mob_kinds.get(&kind) {
+        let known = self.mob_kinds.get(&kind);
+        let prefab = (known.map(|known| &*known.prefab)).or_else(|| self.prefabs.get(&mob.prefab));
+        let seed =
+            crate::mobs::MobSeed::of_tier(mob.name.as_str(), &self.data, level, role, prefab);
+        let seed = match known {
             Some(known) => seed.with_kind(known),
             None => seed,
         };
         let numbers = &crate::tower::TowerData::builtin().titan_stats;
-        match numbers.at(&mob.prefab, level) {
+        match numbers.at(self.data.mob_tiers(), &mob.prefab, level) {
             Some(numbers) => seed.with_numbers(&numbers),
             None => seed,
         }
@@ -285,9 +290,8 @@ impl WorldContent {
         let set = self.floor_sets.set(&row.set)?;
         let level = set.levels.get(difficulty as usize)?;
         let kind = self.data.by_prefab(&row.titan)?;
-        let rank = crate::mobs::MobRank::Boss;
         let zone = u8::try_from(level.levels[0]).ok()?;
-        let mut seed = self.mob_seed(kind, zone, rank);
+        let mut seed = self.mob_seed(kind, zone, crate::mobs::MobRole::Boss);
         if let Some(f6) = row.search {
             seed = seed.searching(f6);
         }
@@ -432,8 +436,35 @@ impl WorldContent {
         let mastery = MasteryTable::load(install)?;
         let data = Arc::clone(crate::data::Data::builtin());
         let recipes = RecipeBook::load(install)?;
-        let (abilities, prefabs) =
+        let (mut abilities, prefabs) =
             AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog, &recipes))?;
+        crate::flask::use_cooldowns(&mut abilities, &data.tuning().flask.use_cooldowns)?;
+        // What a wear leaves off of a flask the engine runs by its use alone
+        // (`Instance::put_on_worn`).
+        let partly = |item: &&AbilityUse| {
+            abilities.drinkable(&item.path) && !abilities.engine_ready(&item.path)
+        };
+        for item in abilities.iter().filter(partly) {
+            let worn = item
+                .worn_effects()
+                .into_iter()
+                .flat_map(|worn| &worn.effects);
+            for effect in worn.filter(|e| !Readiness::of_chain(e, &prefabs).chain_ready()) {
+                let item = item.path.as_str();
+                tracing::debug!(item, %effect, "a flask's worn effect the engine does not run; left off");
+            }
+        }
+        // What a 0x2A6's draw leaves out (`effects::listener`).
+        for pool in prefabs.iter() {
+            let drawn = pool.drawn_apart().iter().map(|(entry, _)| entry);
+            let unrun = |e: &&String| {
+                prefabs.get(e).is_some() && !Readiness::of_chain(e, &prefabs).chain_ready()
+            };
+            for entry in drawn.filter(unrun) {
+                let pool = pool.path.as_str();
+                tracing::debug!(pool, %entry, "a random listener's entry the engine does not run; left out of its draw");
+            }
+        }
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();

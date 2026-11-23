@@ -24,8 +24,10 @@
 //!   in the Boomeranger capture).
 //! - A class switch (`FUN_1406479d0`, FACT) clears every entry's strings (`FUN_14065c2a0`) and
 //!   starts the bar's slots 1 to 3 at their own cooldown, or 4 s at most, and what a 0x1D0 lists
-//!   (`FUN_1406dd9a0`); the flask's entry was 5.0 in 3 of 3 switches (OBSERVED; INFERRED its own 5
-//!   s); every switch `CooldownComplete` carried two empty strings (OBSERVED, 8 of 8 across the
+//!   (`FUN_1406dd9a0`); the flask's entry was 5.0 in 3 of 3 switches (OBSERVED), the 0x322
+//!   `equip_flask_cooldown_5` every vial and emblem wears, which the switch puts on again (FACT
+//!   `FUN_14064e6f0`; [`crate::flask`]), not its own (a flask's own is 0, FACT, the install);
+//!   every switch `CooldownComplete` carried two empty strings (OBSERVED, 8 of 8 across the
 //!   hub-world and S1 goldens; INFERRED, note open question 11: the subclass slot's second pass
 //!   clears the strings), so troved writes empty strings ([`Cooldowns::start_switch`]).
 //! - A switch away completes what is pending (OBSERVED: iceward's came 0.124 s after the next
@@ -382,7 +384,7 @@ impl Cooldowns {
 
     /// The switch's clear of every entry's VFX and sound (FACT, `FUN_14065c2a0` from
     /// `FUN_1406479d0`).
-    fn clear_strings(&mut self) {
+    pub(crate) fn clear_strings(&mut self) {
         for entry in self.entries.values_mut() {
             entry.vfx.clear();
             entry.sound.clear();

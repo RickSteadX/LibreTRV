@@ -36,16 +36,18 @@
 //!   items carry no 0x82 modifier nor power rank key in 103-457 (FACT, the install).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use trove_content::tables::{
     ArmorStat, ClassGear, CollectionBonus, ItemDef, MasteryTable, Modifier, PowerRankTable,
     StatRoll, Transmute, slot_type,
 };
 
+use crate::WorldContent;
 use crate::class::ClassId;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::gear::GEAR_TYPES;
-use crate::inventory::{ContainerKind, Inventory, Item, ItemData, class_slot};
+use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, Item, ItemData, class_slot};
 use crate::progress::Progress;
 use crate::registry::Registry;
 
@@ -853,6 +855,38 @@ pub fn gem_modifiers<'a>(
     modifiers
 }
 
+/// The authority's rebuild of the gems' stats (FACT, `FUN_140690ef0`): each gem's Gem Gain from
+/// `sheet` first ([`crate::sockets::follow_gains`], `FUN_1406914d0`), then the gems' source of
+/// class block `block` ([`gem_source`]). Its change, and the gems patched.
+pub(crate) fn rebuild_gems(
+    content: &WorldContent,
+    block: usize,
+    inventory: &mut Inventory,
+    sheet: &mut StatSheet,
+) -> (StatChange, InventoryUpdate) {
+    let gains = crate::sockets::follow_gains(inventory, block, sheet, content);
+    let change = sheet.set(Source::Gems, gem_source(content, block, inventory));
+    (change, gains)
+}
+
+/// The gems' modifiers of class block `block` in `inventory` ([`gem_modifiers`]): the stats of
+/// each gem in its slots, unscaled, and the sum of their power ranks, each with its Gem Gain
+/// ([`crate::sockets::item_power_rank`]; FACT, `FUN_140690ef0`).
+fn gem_source(content: &WorldContent, block: usize, inventory: &Inventory) -> Vec<Modifier> {
+    let gems: Vec<_> = crate::sockets::socketed(inventory, block)
+        .map(|(_, item)| item)
+        .collect();
+    let power_rank = gems
+        .iter()
+        .map(|item| crate::sockets::item_power_rank(item, content))
+        .sum();
+    let stats = gems.iter().flat_map(|item| match &item.data {
+        ItemData::Gem(gem) => gem.stats.as_slice(),
+        _ => &[],
+    });
+    gem_modifiers(stats, power_rank)
+}
+
 /// Merges `later` into `change` ([`StatChange`]'s order: removals, then additions).
 pub(crate) fn merge(change: &mut StatChange, later: StatChange) {
     change.merge(later);
@@ -1080,22 +1114,9 @@ impl Registry {
             .collect()
     }
 
-    /// The gems' modifiers of `class` in `inventory` ([`gem_modifiers`]).
+    /// The gems' modifiers of `class` in `inventory` ([`gem_source`]).
     fn gem_source(&self, class: ClassId, inventory: &Inventory) -> Vec<Modifier> {
-        let content = self.content();
-        let block = self.class_block(class);
-        let gems: Vec<_> = crate::sockets::socketed(inventory, block)
-            .map(|(_, item)| item)
-            .collect();
-        let power_rank = gems
-            .iter()
-            .map(|item| crate::sockets::item_power_rank(item, content))
-            .sum();
-        let stats = gems.iter().flat_map(|item| match &item.data {
-            ItemData::Gem(gem) => gem.stats.as_slice(),
-            _ => &[],
-        });
-        gem_modifiers(stats, power_rank)
+        gem_source(self.content(), self.class_block(class), inventory)
     }
 
     /// The item type of what `session`'s player binds at slot type `slot` in its class.
@@ -1175,26 +1196,29 @@ impl Registry {
         sheet
     }
 
-    /// Recomputes `what` of `session`'s player's stats, then its armor: what changed, and its
-    /// power rank when that changed. Its maximum health follows stat 2; its health stays, within
-    /// the new maximum. Nothing for a player in no world.
+    /// Recomputes `what` of `session`'s player's stats, then its gems and armor: what changed,
+    /// its power rank when that changed, and the gems patched for their Gem Gain. Its maximum
+    /// health follows stat 2; its health stays, within the new maximum. Nothing for a player in
+    /// no world.
     pub(crate) fn restat_change(
         &mut self,
         session: SessionId,
         what: Restat,
-    ) -> (StatChange, Option<i64>) {
+    ) -> (StatChange, Option<i64>, InventoryUpdate) {
         self.restat_change_with(session, what, Vec::new())
     }
 
-    /// [`Registry::restat_change`] with `given`'s sources set first, the host's.
+    /// [`Registry::restat_change`] with `given`'s sources set first, the host's; the gems
+    /// follow every restat ([`rebuild_gems`]: a collection earned changes their Gem Gain), and
+    /// the gems patched come last.
     fn restat_change_with(
         &mut self,
         session: SessionId,
         what: Restat,
         given: Vec<(Source, Vec<Modifier>)>,
-    ) -> (StatChange, Option<i64>) {
+    ) -> (StatChange, Option<i64>, InventoryUpdate) {
         let Some(player) = self.player(session) else {
-            return (StatChange::default(), None);
+            return (StatChange::default(), None, InventoryUpdate::default());
         };
         let mut sources = given;
         if what.class {
@@ -1209,11 +1233,9 @@ impl Registry {
                 &player.inventory,
                 &player.unbound,
             ));
-            sources.push((
-                Source::Gems,
-                self.gem_source(player.class, &player.inventory),
-            ));
         }
+        let block = self.class_block(player.class);
+        let content = Arc::clone(self.content());
         let gear = self.class_gear(player.class).cloned();
         let weapon = self.bound_type(
             player.class,
@@ -1221,11 +1243,12 @@ impl Registry {
             &player.unbound,
             slot_type::WEAPON,
         );
+        let nothing = || (StatChange::default(), None, InventoryUpdate::default());
         let Ok(instance) = self.located_mut(session) else {
-            return (StatChange::default(), None);
+            return nothing();
         };
         let Some(player) = instance.player_mut(session) else {
-            return (StatChange::default(), None);
+            return nothing();
         };
         let before = player.stats.power_rank();
         let mut change = StatChange {
@@ -1235,11 +1258,13 @@ impl Registry {
         for (source, modifiers) in sources {
             merge(&mut change, player.stats.set(source, modifiers));
         }
+        let (gems, gains) = rebuild_gems(&content, block, &mut player.inventory, &mut player.stats);
+        merge(&mut change, gems);
         let armor = armor_modifiers(gear.as_ref(), &player.stats, weapon);
         merge(&mut change, player.stats.set(Source::Armor, armor));
         let after = player.stats.power_rank();
         instance.sim.follow_max_health(session);
-        (change, (after != before).then_some(after))
+        (change, (after != before).then_some(after), gains)
     }
 
     /// Recomputes `what` of `session`'s player's stats ([`Registry::restat_change`]): every player
@@ -1304,11 +1329,17 @@ impl Registry {
         let Some(entity) = instance.player_state(session).map(|player| player.entity) else {
             return Vec::new();
         };
-        let (change, power_rank) = self.restat_change_with(session, what, given);
-        if change.is_empty() {
-            return Vec::new();
+        let (change, power_rank, gains) = self.restat_change_with(session, what, given);
+        let others = sessions
+            .iter()
+            .copied()
+            .filter(|&to| to != session)
+            .collect();
+        let mut events = crate::moves::inventory_events(session, entity, gains, others);
+        if !change.is_empty() {
+            events.extend(stats_events(sessions, session, entity, change, power_rank));
         }
-        stats_events(sessions, session, entity, change, power_rank)
+        events
     }
 
     /// [`Registry::restat`] of the class progression after each level up among `events`, the

@@ -17,7 +17,8 @@
 //!   health (INFERRED).
 //! - Every other call tells every player present ([`WorldEvent::FuelChanged`]), one that changed
 //!   nothing too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), then
-//!   its holder's fuel tiers follow it ([`crate::effects`]). Nothing saves the pools (ours).
+//!   its holder's fuel tiers follow it ([`crate::effects`]). Nothing here saves the pools;
+//!   troved keeps the flask's ([`crate::flask`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -67,6 +68,16 @@ impl Fuel {
         self.pools
             .get(&(entity, kind))
             .map_or(0.0, |pool| pool.amount)
+    }
+
+    /// Sets `entity`'s pool of `kind` to `amount` with no time, telling nobody: a pool the host
+    /// kept, at a join ([`crate::flask`]), which the player's entity shows.
+    pub(crate) fn seed(&mut self, entity: EntityId, kind: u32, amount: f32) {
+        let pool = Pool {
+            amount,
+            changed: None,
+        };
+        self.pools.insert((entity, kind), pool);
     }
 
     /// Sets `entity`'s pool of `kind`, made at 0 when missing, to `rule` of its amount; its time
@@ -186,6 +197,23 @@ impl Sim {
             let add = |old: f32| (old + amount).min(max);
             self.fuel.write((holder, kind), now, true, add)
         };
+        self.tell_fuel(&event, now)
+    }
+
+    /// Sets `holder`'s pool of `kind` to `amount`, at most its type's most, adding or spending the
+    /// difference (FACT `FUN_1406dc270`; a flask's consume, [`crate::flask`]); nothing for a type
+    /// with no definition.
+    pub(crate) fn set_fuel(
+        &mut self,
+        holder: EntityId,
+        kind: u32,
+        amount: f32,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(max) = self.content.fuels.get(kind).map(|def| def.max) else {
+            return Vec::new();
+        };
+        let event = (self.fuel).write((holder, kind), now, false, |_| amount.clamp(0.0, max));
         self.tell_fuel(&event, now)
     }
 

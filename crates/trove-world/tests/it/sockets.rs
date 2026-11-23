@@ -36,6 +36,7 @@ fn gem_def(path: &str, tier: i64, colour: i64, augments: &[&str]) -> ItemDef {
             class: -1,
             level: -1,
             pool: Vec::new(),
+            more: Vec::new(),
             augments: augments.iter().map(|a| (*a).to_owned()).collect(),
         }),
         ..ItemDef::new(path)
@@ -108,6 +109,7 @@ fn rolled(tier: i64) -> ItemData {
         steps: Vec::new(),
         karma: None,
         rarity: None,
+        gain: 0.0,
     })
 }
 

@@ -219,7 +219,7 @@ fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
         .data
         .by_prefab("npc/shadowtitan/hydra_snake")
         .unwrap();
-    let snake = content.mob_seed(snake, 0, trove_world::mobs::MobRank::Normal);
+    let snake = content.mob_seed(snake, 0, trove_world::mobs::MobRole::Normal);
     let born = t.registry.spawn_mobs(SessionId(1), snake, 1, at(3_450));
     assert_eq!(born.unwrap().mobs[0].home, [3, y, 0]);
     for ms in (3_500..=4_500).step_by(50) {

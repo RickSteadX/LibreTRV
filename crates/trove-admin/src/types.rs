@@ -963,6 +963,22 @@ impl fmt::Display for TowerDifficulty {
     }
 }
 
+/// The role a spawned mob is born as (`mob.spawn`), which its tier's health and stat 12 scale by
+/// (trove-world's `MobRole`, data/mob_tiers.yaml's `roles`).
+#[allow(missing_docs)] // mob_tiers.yaml's role names
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MobRole {
+    #[default]
+    Normal,
+    Wave,
+    MiniBoss,
+    Boss,
+    DungeonBoss,
+    WorldBoss,
+    Clone,
+}
+
 /// An emote the client plays (`puppet.act` `emote`), by the name its animation has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

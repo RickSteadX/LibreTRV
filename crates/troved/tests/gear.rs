@@ -157,6 +157,7 @@ fn content() -> Arc<WorldContent> {
         class: -1,
         level: -1,
         pool: Vec::new(),
+        more: Vec::new(),
         augments: Vec::new(),
     };
     items.push(ItemDef {
@@ -2423,6 +2424,154 @@ async fn the_gem_forge_raises_a_socketed_gem_s_stat_for_a_focus_and_answers_its_
             (7, 2.0, 1.5, 2.5, vec![0.5, -1.0], 1, 2.0),
         ]
     );
+    drop(session);
+    harness.wait_for_sessions(0).await;
+    harness.stop().await;
+}
+
+/// A Fierce gem rerolls a stat from its whole pool, and Move Boost moves a fraction; each is
+/// answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fierce_gem_rerolls_to_health_from_its_second_list_and_move_boost_moves_a_fraction() {
+    use trove_content::tables::{GemStatRange, GemTier, GemTiers, WeightedStat};
+    const SPARK: &str = "item/gem/booster/chaosspark";
+    const FLARE: &str = "item/gem/booster/chaosflare";
+
+    let one = |prefab: &str| Material {
+        prefab: prefab.into(),
+        count: 1,
+    };
+    let offered = [
+        (upgrade_type::RESELECT_GEM_STATS, Vec::new()),
+        (upgrade_type::MOVE_GEM_UPGRADE, vec![one(FLARE)]),
+    ];
+    let content = forge_content(upgrade_station::GEM_FORGE, &offered, BTreeMap::new());
+    // A red Fierce gem as the install's `red_t10_concat1`: physical damage, critical hit and
+    // critical damage, then the second list's percent and flat health and those three.
+    let weighted = |(stat, op)| WeightedStat {
+        stat,
+        op,
+        weight: 1.0,
+    };
+    let mut items = content.items.items.clone();
+    let def = items.iter_mut().find(|def| def.path == GEM).unwrap();
+    let gem = def.gem.as_mut().unwrap();
+    gem.colours = vec![0];
+    gem.pool = [(0, 1), (7, 1), (22, 1)].map(weighted).to_vec();
+    gem.more = [(2, 0), (2, 1), (0, 1), (7, 1), (22, 1)]
+        .map(weighted)
+        .to_vec();
+    for booster in [SPARK, FLARE] {
+        items.push(ItemDef {
+            category: "Crafting".into(),
+            stackable: true,
+            ..ItemDef::new(booster)
+        });
+    }
+    // Magic damage has a range too: only the gem's pool keeps it out.
+    let range = |(stat, op)| GemStatRange {
+        stat,
+        op,
+        low: 10.0,
+        high: 20.0,
+        step: 1.0,
+    };
+    let ranges = [(0, 1), (1, 1), (7, 1), (22, 1), (2, 0), (2, 1)];
+    let tier = GemTier {
+        highest_level: 5,
+        stat_count: 3,
+        ranges: ranges.map(range).to_vec(),
+        reroll: vec![one(SPARK)],
+        ..GemTier::default()
+    };
+    // The station lists tier 1's Reroll Stat cost (FACT, `FUN_1407efc40`).
+    let content = content
+        .with_items(ItemCatalog::from_items(items))
+        .with_gem_tiers(GemTiers {
+            tiers: BTreeMap::from([(1, tier.clone()), (8, tier)]),
+        });
+    // Physical damage of two fractions, the others of one, in each class's first gem slot; a
+    // Chaos Spark and a Chaos Flare in the currency bag.
+    let modifier = |stat| json!({"stat": stat, "op": 1, "amount": 15.0, "label": "", "flags": 3, "depth_factor": 0.0, "depth_mode": 0, "added": 0.0});
+    let roll =
+        |stat, ups: &[f32]| json!({"stat": stat, "op": 1, "ups": ups, "low": 10.0, "high": 20.0});
+    let gem = json!({"gem": {"tier": 8, "level": 2,
+        "stats": [modifier(0), modifier(7), modifier(22)],
+        "rolls": [roll(0, &[0.5, 0.25]), roll(7, &[0.5]), roll(22, &[0.5])]}});
+    let socketed = |class: i64| {
+        let slot = u32::try_from(class << 16).unwrap();
+        row(ContainerKind::Gems, slot, GEM, 1, Some(gem.clone()))
+    };
+    let mut rows: Vec<ItemRow> = CLASS_NUMBERS.iter().map(|(n, _)| socketed(*n)).collect();
+    rows.push(row(ContainerKind::Currency, 0, SPARK, 1, None));
+    rows.push(row(ContainerKind::Currency, 1, FLARE, 1, None));
+    let (mut harness, tap, mut session, forge) =
+        at_forge(900_000_000_000_783, content, rows, None).await;
+    let own = session.own_entity_id().unwrap();
+    let entity = own_entity(&tap);
+    let view = EntityView::parse(&entity).unwrap();
+    let Some(Val::Int(class)) = view.component(0x14).unwrap().get(0, 2) else {
+        panic!("no active class");
+    };
+    let forged = |upgrade, booster: &str, arg| {
+        let mut event = upgrade_item(class << 16, upgrade, forge);
+        event.params[1] = NetParam::Int(i64::from(ContainerKind::Gems.index()));
+        event.params[4] = NetParam::Text(booster.as_bytes().to_vec().into());
+        event.params[5] = NetParam::Int(arg);
+        event
+    };
+    let rolls_after = |count: usize| {
+        let runs = own_updates(&tap, own, 0x2d8);
+        assert_eq!(runs.len(), count);
+        sent_rolls(&patched_gem(
+            &UpdateView::parse(runs.last().unwrap()).unwrap(),
+            class,
+        ))
+    };
+
+    // Reroll Stat on critical hit: health, flat or percent, its fraction kept.
+    let reroll = forged(upgrade_type::RESELECT_GEM_STATS, SPARK, 1);
+    session.send_net_event(&reroll).await.unwrap();
+    wait_for_record(&tap, "the reroll's update", |_| {
+        !own_updates(&tap, own, 0x2d8).is_empty()
+    })
+    .await;
+    let rolled: Vec<(i64, Vec<f32>)> = rolls_after(1).into_iter().map(|r| (r.0, r.4)).collect();
+    assert_eq!(
+        rolled,
+        [(0, vec![0.5, 0.25]), (2, vec![0.5]), (22, vec![0.5])]
+    );
+
+    // Move Boost on physical damage: its last fraction to one of the others.
+    let moved = forged(upgrade_type::MOVE_GEM_UPGRADE, FLARE, 0);
+    session.send_net_event(&moved).await.unwrap();
+    wait_for_record(&tap, "the move's update", |_| {
+        own_updates(&tap, own, 0x2d8).len() == 2
+    })
+    .await;
+    let ups: Vec<Vec<f32>> = rolls_after(2).into_iter().map(|r| r.4).collect();
+    assert_eq!(ups[0], [0.5]);
+    let mut others = [ups[1].clone(), ups[2].clone()];
+    others.sort_by_key(Vec::len);
+    assert_eq!(others, [vec![0.5], vec![0.5, 0.25]]);
+
+    // Each answered OnUpgradeFinished with Success.
+    let mut result = troved::world::net_event::encode_params(&[NetParam::Int(2)]);
+    result.push(0);
+    let answer = [
+        NetParam::text("OnUpgradeFinished"),
+        NetParam::Int(361),
+        NetParam::text(result),
+    ];
+    let messages = tap.messages(Leg::World, Dir::ToClient);
+    let answers: Vec<_> = messages
+        .iter()
+        .filter(|message| message.type_id == wire::WorldNetEvent::TYPE_ID)
+        .map(server_event)
+        .filter(|event| event.1 == "ReceiveItemRPC")
+        .map(|event| event.2[1..].to_vec())
+        .collect();
+    assert_eq!(answers, [answer.clone(), answer]);
     drop(session);
     harness.wait_for_sessions(0).await;
     harness.stop().await;

@@ -15,7 +15,7 @@
 //! section 5.2).
 //! What the admin gives is taken, checked against these ([`GemRefusal`]); the rest is rolled.
 
-use trove_content::tables::{Gem, GemTier, ItemDef, Modifier, gem_level_reward as reward};
+use trove_content::tables::{GemTier, ItemDef, Modifier, WeightedStat, gem_level_reward as reward};
 
 use crate::WorldContent;
 use crate::gear::stat_kind::{MAGIC_DAMAGE, PHYSICAL_DAMAGE};
@@ -341,7 +341,7 @@ pub fn make(
             return Err(GemRefusal::Twice(given.kind));
         }
     }
-    let mut pool = pool(gem, record, |_| false);
+    let mut pool = pool(&gem.pool, record, |_| false);
     let count = usize::try_from(record.stat_count)
         .unwrap_or_default()
         .min(pool.len());
@@ -450,7 +450,7 @@ pub(crate) fn level_up(gem: &mut GemData, def: &ItemDef, tier: &GemTier, dice: &
     let one_damage = held.iter().any(damage);
     let made = def.gem.as_ref();
     let barred = |kind: &StatKind| held.contains(kind) || (one_damage && damage(kind));
-    let mut pool = made.map_or_else(Vec::new, |made| pool(made, tier, barred));
+    let mut pool = made.map_or_else(Vec::new, |made| pool(&made.pool, tier, barred));
     let ups = |kind: &StatKind| gem.roll(kind.stat, kind.op).map(|roll| roll.ups.clone());
     let mut rolls: Vec<_> = held
         .iter()
@@ -512,20 +512,22 @@ fn reach(
                     rolls[index].1.push(dice.unit());
                 }
             }
+            // UpgradeSetBonuses (4) is in no 103-457 level record, and no gem has a set bonus
+            // (FACT, gem_upgradedata; 0x2D2 field 3's field 2 empty in every gem).
             _ => {}
         }
     }
 }
 
-/// The stats of `made`'s pool with a weight and a range at `record`, each once with its weight,
-/// but none `barred`.
-pub(crate) fn pool(
-    made: &Gem,
+/// The stats of `entries` (a gem's `Gem::pool` or `Gem::offered`) with a weight and a range
+/// at `record`, each once with its weight, but none `barred`.
+pub(crate) fn pool<'a>(
+    entries: impl IntoIterator<Item = &'a WeightedStat>,
     record: &GemTier,
     barred: impl Fn(&StatKind) -> bool,
 ) -> Vec<(StatKind, f32)> {
     let mut pool: Vec<(StatKind, f32)> = Vec::new();
-    for entry in &made.pool {
+    for entry in entries {
         let kind = StatKind {
             stat: entry.stat,
             op: entry.op,

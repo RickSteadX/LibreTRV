@@ -16,13 +16,14 @@ use trove_content::dungeon::Kit;
 use trove_content::tables::{FloorLevel, FloorSets, Recipe, RecipeBook};
 use trove_store::{AccountId, TowerArrival, WorldId};
 
-use crate::data::DataError;
+use crate::data::{DataError, MobTiers};
 use crate::dungeons::{Kits, Layout, PieceSource, Spot, assemble};
 use crate::error::WorldError;
 use crate::loot_tags::Roll;
 use crate::objects::ObjectSpec;
 use crate::pads::{Pads, Station};
 use crate::worldgen::mix;
+use crate::worlds::ZoneLevel;
 
 /// The lobby's name in the store (ours).
 pub const LOBBY_NAME: &str = "shadowtower_lobby";
@@ -187,21 +188,27 @@ pub struct MobNumbers {
 }
 
 impl TitanStats {
-    /// The numbers of a mob of `prefab` at `level`: its row's, its health times the square of
-    /// (1 + `level`) over (1 + its row's level) and its stat 12 times that ratio, as the tiers
-    /// scale (ours, INFERRED); `None` for a prefab without a row.
+    /// The numbers of a mob of `prefab` at `level`: its row's, its health and stat 12 grown from
+    /// its row's level to `level` as an ordinary mob's grow in `tiers` (mob_tiers.yaml: health
+    /// times health(`level`) over health(row level), stat 12 times outgoing(`level`) over
+    /// outgoing(row level); ours, INFERRED, the owner's Q3 "as the tiers do", light and gems step
+    /// LG6). At its row's level both ratios are 1, so the OBSERVED row holds exactly. `None` for a
+    /// prefab without a row.
     #[must_use]
-    pub fn at(&self, prefab: &str, level: u8) -> Option<MobNumbers> {
+    pub fn at(&self, tiers: &MobTiers, prefab: &str, level: u8) -> Option<MobNumbers> {
         let row = self.rows.get(prefab)?;
-        let ratio = (1.0 + f64::from(level)) / (1.0 + f64::from(row.level));
+        let tier = |level: u8| tiers.level(ZoneLevel::clamped(level.into()));
+        let (to, from) = (tier(level), tier(row.level));
+        let health = to.health / from.health;
+        let outgoing = f64::from(to.outgoing) / f64::from(from.outgoing);
         let mut stats = self.shared.clone();
         stats.extend(&row.more);
         stats.insert(crate::combat::STABILITY, row.stability);
-        #[allow(clippy::cast_possible_truncation)]
-        let outgoing = (f64::from(row.outgoing) * ratio) as f32;
+        #[allow(clippy::cast_possible_truncation)] // a Titan's stat 12, far inside f32
+        let outgoing = (f64::from(row.outgoing) * outgoing) as f32;
         stats.insert(crate::combat::OUTGOING_DAMAGE, outgoing);
         Some(MobNumbers {
-            health: (row.health * ratio * ratio).round(),
+            health: (row.health * health).round(),
             stats,
         })
     }

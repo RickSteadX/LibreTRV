@@ -31,6 +31,7 @@ fn gem(path: &str, tier: i64) -> ItemDef {
                 weighted(4, 0.0),
                 weighted(1, 0.5),
             ],
+            more: Vec::new(),
             augments: Vec::new(),
         }),
         ..ItemDef::new(path)

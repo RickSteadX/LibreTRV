@@ -471,8 +471,9 @@ impl WorldHost {
 
     /// Shows `session`'s player what the store keeps of it now, its own entity having been the
     /// player of `before` with its ids: its recipes, classes, the recipes `learnt` and the
-    /// collectables `collected` it just earned ([`WorldHost::collect`]), each bar slot whose item
-    /// changed under a fresh id; the one step after every grant. Earned in `play`, they pay their
+    /// collectables `collected` it just earned ([`WorldHost::collect`]), a new emblem in the flask's
+    /// first empty slot ([`WorldHost::fill_flask`]), each bar slot whose item changed under a fresh
+    /// id; the one step after every grant. Earned in `play`, they pay their
     /// mastery (module docs).
     pub(super) fn show_unlocked(
         &mut self,
@@ -498,6 +499,8 @@ impl WorldHost {
                 member.collected.insert(*kind, key.clone());
             }
         }
+        // A new emblem goes into the flask's first empty slot, shown with the rest (`flask`).
+        let placed = self.fill_flask(store, session, collected);
         if let Some(after) = self.player_profile(store, session) {
             self.renew(session, self.entry.renewed_roles(before, &after));
             self.send_changes(session, before, ids, &after);
@@ -505,6 +508,9 @@ impl WorldHost {
         if given {
             self.regrant(store, session);
             self.sync_ally(store, session);
+        }
+        if placed {
+            self.rewear(session);
         }
         if play {
             let recipes = learnt

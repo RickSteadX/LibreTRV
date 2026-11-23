@@ -61,6 +61,7 @@ pub use abilities::{BrainThrow, RANKED_INLINE_CLASS, REDIRECT_AGGRO_EFFECT};
 pub use abilities::{CHANNEL_EVENTS, CHANNEL_LONGEST, CHANNEL_USE, ChannelUse};
 pub use abilities::{CHARGE_MOVEMENT, Dash, LEAP_MOVEMENT, LeapUse, Rush, TELEPORT_MOVEMENT};
 pub use abilities::{CHARGED_THROW_USE, ThrowCharge, ThrowTier};
+pub use abilities::{FLASK_PREFABS, ITEM_CHARGES_COMPONENT, ItemCharges};
 pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
@@ -93,6 +94,7 @@ pub use effects::BodyPart;
 pub use effects::NEAR_DEATH_REACH;
 pub use effects::Returner;
 pub use effects::SLOW_FALL_COMPONENT;
+pub use effects::USE_SLOT_COMPONENT;
 pub use effects::{
     ABSORB_COMPONENT, Absorb, FUEL_POOLS_COMPONENT, LEECH_COMPONENT, Leech, REDIRECT_COMPONENT,
     REMOVABLE_COMPONENT, Redirect,
@@ -140,11 +142,15 @@ pub use effects::{
     ENERGY_SET_COMPONENT, ENERGY_VFX_COMPONENT, IMMUNITY_COMPONENT, SLOT_COOLDOWN_COMPONENT,
     SetEnergy, SlotCooldown,
 };
+pub use effects::{
+    FORCED_USE_COMPONENT, PLAYER_EVENT_COMPONENT, PlayerEvent, REFLECT_COMPONENT, Reflect,
+};
 pub use effects::{FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, FuelTiers, RENEW_COMPONENT, Renew};
 pub use effects::{FUEL_UPGRADES_COMPONENT, FuelUpgrade, FuelUpgrades};
 pub use effects::{GRAPPLE_ATTACH_COMPONENT, GRAPPLE_ATTACHED_EFFECT, GrappleAttach};
 pub use effects::{POLYMORPH_COMPONENT, POLYMORPH_FREE_USE_SLOTS, POLYMORPH_HIDES, Polymorph};
 pub use effects::{PhaseRule, PhaseWay};
+pub use effects::{RANDOM_LISTENER_COMPONENT, USE_TRIGGER_COMPONENT, UseTrigger};
 pub use effects::{REMOVE_COMPONENT, Remove};
 pub use effects::{SET_ALL, SET_ANY, TagOwner};
 pub use effects::{TRANSMUTE_COMPONENT, Transmutation, Transmute};
@@ -200,7 +206,8 @@ pub use recipes::{
 pub use shots::{CreatureShots, SHOT_EVENT, SIDE_SHOT_EVENTS, ShotEvent, ShotTimes};
 pub use stations::{
     CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
-    ProfessionTier, Professions, STATION_COMPONENT, Station, StationBook,
+    ProfessionTier, Professions, REFILLER_COMPONENT, Refiller, STATION_COMPONENT, Station,
+    StationBook,
 };
 pub use swing::{
     ChannelRig, ClassChannels, CreatureSwings, MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle,

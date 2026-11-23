@@ -13,7 +13,9 @@
 //! second section; two vendors carry a 0x7A with no categories, which is no station. A profession
 //! file's root field 0 lists its tiers `{0 name key, 1 skill, 2 recipe ids}`, the skill a zigzag
 //! int as the format's ints are (INFERRED). The 15 upgrade stations, forges and deconstructors,
-//! carry 0x124 and neither ([`UpgradeStation`]).
+//! carry 0x124 and neither ([`UpgradeStation`]). The Rejuvenation Station
+//! (`placeable/refiller_healthflask_interactive`) is the one prefab with a refiller 0x176
+//! ([`Refiller`]).
 
 use std::collections::BTreeMap;
 
@@ -34,6 +36,9 @@ pub const CRAFTING_COMPONENT: u64 = 0x7A;
 
 /// The interaction requirement component.
 pub const INTERACTION_REQUIREMENT_COMPONENT: u64 = 0x1DE;
+
+/// The refiller component, the Rejuvenation Station's ([`Refiller`]).
+pub const REFILLER_COMPONENT: u64 = 0x176;
 
 /// The folder of the profession files.
 pub const PROFESSION_DIR: &str = "prefabs/professions";
@@ -61,12 +66,38 @@ pub struct Station {
     pub requirement: Vec<u8>,
     /// Component 0x124, an upgrade station's; `None` without one.
     pub upgrades: Option<UpgradeStation>,
+    /// Component 0x176, a refiller's; `None` without one.
+    pub refiller: Option<Refiller>,
+}
+
+/// The refiller 0x176 (s1; FACT `FUN_140733640`): a use of it fills every item at its slot types
+/// that holds charges to its capacity (`trove_world::flask`), and its user's health to full with
+/// f1 and its energy with f2. Its f0 and f3 to f5 are what the client plays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Refiller {
+    /// Field 6: the slot types it fills (the station's `[7]`, the flask's).
+    pub slot_types: Vec<i64>,
+    /// Field 1: it heals its user to full.
+    pub health: bool,
+    /// Field 2: it fills its user's energy.
+    pub energy: bool,
+}
+
+impl Refiller {
+    fn read(object: &binfab::Object<'_>) -> Self {
+        let items = object.items(6).unwrap_or_default();
+        Self {
+            slot_types: items.iter().filter_map(binfab::Value::as_zigzag).collect(),
+            health: int(object, 1).is_some_and(|v| v != 0),
+            energy: int(object, 2).is_some_and(|v| v != 0),
+        }
+    }
 }
 
 impl Station {
     /// The station an entity is from its own components (an install prefab, or a spawn that
-    /// carries them inline): one with 0x98, 0x124, or a 0x7A that lists categories; `None` for
-    /// any other, a vendor's empty 0x7A among them.
+    /// carries them inline): one with 0x98, 0x124, 0x176, or a 0x7A that lists categories; `None`
+    /// for any other, a vendor's empty 0x7A among them.
     #[must_use]
     pub fn of<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<Self> {
         let station = entity.component(STATION_COMPONENT);
@@ -78,7 +109,9 @@ impl Station {
         let categories: Vec<Category> = objects(&crafting, 14).map(category).collect();
         let upgrades = entity.component(UPGRADE_STATION_COMPONENT);
         let upgrades = upgrades.map(|body| UpgradeStation::read(&merged(body)));
-        if station.is_none() && categories.is_empty() && upgrades.is_none() {
+        let refiller = entity.component(REFILLER_COMPONENT);
+        let refiller = refiller.map(|body| Refiller::read(&merged(body)));
+        if station.is_none() && categories.is_empty() && upgrades.is_none() && refiller.is_none() {
             return None;
         }
         let station = merged(station.unwrap_or_default());
@@ -91,6 +124,7 @@ impl Station {
                 .unwrap_or_default()
                 .to_vec(),
             upgrades,
+            refiller,
         })
     }
 

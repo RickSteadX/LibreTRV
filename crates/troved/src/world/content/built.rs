@@ -485,6 +485,9 @@ pub struct PlayerBuilder {
     items: Arc<tables::ItemCatalog>,
     /// The fuel pickers' tier items ([`PlayerBuilder::with_tiers`]).
     tiers: Tiers,
+    /// The charges 0x174 of the items whose use consumes them, the flasks, by key
+    /// ([`PlayerBuilder::with_charges`]).
+    charged: BTreeMap<String, tables::ItemCharges>,
 }
 
 /// The tier items of the fuel pickers ([`PlayerBuilder::with_tiers`]).
@@ -657,9 +660,11 @@ pub const NONE_BY_DEFAULT: usize = usize::MAX;
 pub const ALLY_KIND: i64 = 3;
 
 /// The collection kinds troved puts on the bar, in the order of their bar slots (gear plan step
-/// 14), each player's chosen one of those it owns ([`PlayerBuilder::owns`]) bound on its bar (OBSERVED: slot types 12, 22 and 13 bound to bar slots 13, 15
-/// and 17 in the hub capture's own entity); the emblems are not chosen by `Equip`, which the client
-/// refuses for their kind (FACT, `FUN_14064e1e0`).
+/// 14), each player's chosen one of those it owns ([`PlayerBuilder::owns`]) bound on its bar
+/// (OBSERVED: slot types 12, 22 and 13 bound to bar slots 13, 15 and 17 in the hub capture's own
+/// entity). The emblems' two entries are the flask's two slots, [`EMBLEM_SLOT_TYPES`]: they are
+/// chosen not by 0x1BC's `Equip`, which the client refuses for their kind (FACT,
+/// `FUN_14064e1e0`), but by 0x22E's, into [`PlayerProfile::emblems`].
 pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     CollectionKind::new(2, 2, 12, "collections/mount"),
     CollectionKind::new(5, 5, 22, "collections/magrider"),
@@ -669,13 +674,14 @@ pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     CollectionKind::new(9, 10, 14, "collections/boat"),
     CollectionKind::new(10, 11, 26, "collections/sail"),
     CollectionKind::new(11, 12, 27, "collections/fishing"),
-    // The emblems' slots stay empty (the owner's decision of 2026-10-27).
+    // The flask's two emblem slots, empty until the player puts one in.
     CollectionKind {
         pick: NONE_BY_DEFAULT,
         ..CollectionKind::new(EMBLEM_KIND, 14, 30, "collections/flask")
     },
     CollectionKind {
         pick: NONE_BY_DEFAULT,
+        // Every emblem's 0x82 names slot type 30 (FACT); slot 31's item says 31 in an override.
         prefab_slot_type: 30,
         ..CollectionKind::new(EMBLEM_KIND, 14, 31, "collections/flask")
     },
@@ -687,9 +693,18 @@ pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     },
 ];
 
-/// The emblems' `KCollectionType`, `FlaskEffect` (FACT, the exe's enum), which `Equip` cannot
-/// choose (FACT, `FUN_14064e1e0` refuses kinds 1 and 13).
+/// The emblems' `KCollectionType`, `FlaskEffect` (FACT, the exe's enum), which 0x1BC's `Equip`
+/// cannot choose (FACT, `FUN_14064e1e0` refuses kinds 1 and 13): 0x22E's `Equip` puts them in the
+/// flask ([`EMBLEM_SLOT_TYPES`]).
 pub const EMBLEM_KIND: i64 = 13;
+
+/// The slot types of the flask's two emblem slots, 0x22E's index 0 and 1 (FACT `FUN_1406d9c70`:
+/// the emblem's item is built with 0x82 f0 30 or 31), each of [`PlayerProfile::emblems`].
+pub const EMBLEM_SLOT_TYPES: [usize; 2] = [30, 31];
+
+/// 0x22E `FlaskUserComponent`, the flask's emblems per class (FACT `FUN_1406da3b0`; its index,
+/// 279, is the field 4 of its `Equip` and `Unequip`).
+pub const FLASK_USER: u64 = 0x22e;
 
 /// The collection kinds troved fills with nothing on the bar: their `KCollectionType`, 0x1BC
 /// field and directory (FACT, gear-items.md section 6.1): badges and auras, every prefab of their
@@ -836,6 +851,7 @@ impl PlayerBuilder {
             recipes: Vec::new(),
             items: Arc::default(),
             tiers: Tiers::default(),
+            charged: BTreeMap::new(),
         };
         Ok(builder.with_unlocks(&unlocks))
     }
@@ -865,6 +881,7 @@ impl PlayerBuilder {
             recipes: Vec::new(),
             items: Arc::default(),
             tiers: Tiers::default(),
+            charged: BTreeMap::new(),
         }
     }
 
@@ -887,7 +904,8 @@ impl PlayerBuilder {
     /// This builder with the world content's attacks ([`PlayerBuilder::with_attacks`]), player
     /// scale, so that a player is drawn at the scale its throws are worked out at, the recipes
     /// every player knows ([`PlayerBuilder::with_recipes`]) and the item catalog
-    /// ([`PlayerBuilder::with_items`]) and its fuel pickers' tiers ([`PlayerBuilder::with_tiers`]).
+    /// ([`PlayerBuilder::with_items`]), its fuel pickers' tiers ([`PlayerBuilder::with_tiers`])
+    /// and its flasks' charges ([`PlayerBuilder::with_charges`]).
     #[must_use]
     pub fn with_world(self, content: &trove_world::WorldContent) -> Self {
         Self {
@@ -897,7 +915,39 @@ impl PlayerBuilder {
                 .with_recipes(content.recipes.defaults())
                 .with_items(Arc::clone(&content.items))
                 .with_tiers(&content.abilities)
+                .with_charges(&content.abilities)
         }
+    }
+
+    /// This builder with the charges 0x174 of the items of `abilities` whose use consumes them
+    /// (`trove_world::flask`): a bar slot of one holds the count its holder's pool and stats show
+    /// ([`PlayerProfile::fuel`], [`PlayerProfile::stats`]; OBSERVED, every own entry and 183 of
+    /// 183 strangers).
+    #[must_use]
+    pub fn with_charges(mut self, abilities: &tables::AbilityUses) -> Self {
+        let charged = abilities.iter().filter(|item| item.consumes_charges());
+        self.charged = charged
+            .filter_map(|item| Some((item.path.clone(), item.charges.clone()?)))
+            .collect();
+        self
+    }
+
+    /// Whether a pool of `kinds` feeds an item whose use consumes charges
+    /// ([`PlayerBuilder::with_charges`]).
+    #[must_use]
+    pub fn feeds_charges(&self, kinds: &[u32]) -> bool {
+        let fuel = |charges: &tables::ItemCharges| u32::try_from(charges.fuel).ok();
+        (self.charged.values()).any(|charges| fuel(charges).is_some_and(|f| kinds.contains(&f)))
+    }
+
+    /// The count `item` shows on `profile`'s bar, its 0x174 f0, when its use consumes charges
+    /// and `profile` holds its pool ([`PlayerBuilder::with_charges`]).
+    fn charges_of(&self, item: &Equippable, profile: &PlayerProfile) -> Option<i64> {
+        let charges = self.charged.get(&tables::prefab_key(&item.path))?;
+        let fuel = u32::try_from(charges.fuel).ok()?;
+        let pool = profile.fuel.iter().find(|entry| entry.kind == fuel)?;
+        let capacity = trove_world::flask::capacity(charges, profile.stats.as_ref());
+        Some(trove_world::flask::shown(pool.amount?, capacity))
     }
 
     /// This builder with the tier items of the engine-ready fuel pickers on `abilities`' class
@@ -1413,6 +1463,8 @@ impl PlayerBuilder {
     /// the one it chose when it owns it, none when its choice is empty (it took it off, or an
     /// admin took the chosen one away), else the kind's [`CollectionKind::pick`]: its default
     /// when it owns that, else the first it owns. Without a profile it owns the defaults alone.
+    /// An emblem slot's choice is its [`PlayerProfile::emblems`] entry: the one pair, filtered
+    /// by ownership here, that the bar, the power rank and 0x22E show alike.
     fn selected(&self, profile: Option<&PlayerProfile>, index: usize) -> Option<&Equippable> {
         let items = self.collections.get(index)?;
         let kind = COLLECTION_KINDS.get(index)?;
@@ -1420,9 +1472,10 @@ impl PlayerBuilder {
             Some(profile) => self.owns(profile, kind.kind, &item.path),
             None => self.is_default(kind.kind, &item.path),
         };
-        let chosen = profile
-            .filter(|_| kind.kind != EMBLEM_KIND)
-            .and_then(|p| p.selected.get(&kind.kind));
+        let chosen = profile.and_then(|p| match emblem_slot(kind) {
+            Some(slot) => p.emblems.get(slot),
+            None => p.selected.get(&kind.kind),
+        });
         let fallback = || {
             if kind.pick == NONE_BY_DEFAULT {
                 return None;
@@ -1454,6 +1507,31 @@ impl PlayerBuilder {
             .map(|index| self.selected(profile, index))
             .chain([profile.and_then(|profile| profile.launcher.as_ref())])
             .collect()
+    }
+
+    /// The emblems `profile` has in the flask's two slots ([`EMBLEM_SLOT_TYPES`]), "" for none:
+    /// those of [`PlayerProfile::emblems`] it owns.
+    #[must_use]
+    pub fn emblems(&self, profile: &PlayerProfile) -> [String; 2] {
+        EMBLEM_SLOT_TYPES.map(|slot_type| {
+            let index = COLLECTION_KINDS
+                .iter()
+                .position(|k| k.slot_type == slot_type);
+            let item = index.and_then(|index| self.selected(Some(profile), index));
+            item.map(|item| item.path.clone()).unwrap_or_default()
+        })
+    }
+
+    /// 0x22E of `profile`: its [`PlayerBuilder::emblems`] in each of the 18 classes' entries,
+    /// always two strings (FACT `FUN_1406d9630` makes the array of 2), since troved's players
+    /// choose their collectables for every class at once (docs/research/client-crashes.md
+    /// section 6).
+    fn flask_user(&self, profile: &PlayerProfile) -> Result<Body, BuildError> {
+        let pair: Vec<Val> = self.emblems(profile).into_iter().map(Val::Str).collect();
+        let class = Val::Obj(Obj::new().with(0, Val::List(pair)));
+        let mut body = Body::new(FLASK_USER)?;
+        body.set(0, Val::List(vec![class; SELECTION_SLOTS]))?;
+        Ok(body)
     }
 
     /// The collectables `profile` has on its bar with the slot type each binds, for their stats
@@ -1578,8 +1656,9 @@ impl PlayerBuilder {
                 .filter(|item| self.owns(profile, kind.kind, &item.path))
                 .map(|item| Val::Str(item.path.clone()))
                 .collect();
-            let chosen = self
-                .selected(Some(profile), index)
+            // The emblems' choice lives in 0x22E, f14.f1 empty (OBSERVED, every own entry).
+            let chosen = (self.selected(Some(profile), index))
+                .filter(|_| kind.kind != EMBLEM_KIND)
                 .map(|item| item.path.clone())
                 .unwrap_or_default();
             let selections = vec![Val::Str(chosen); SELECTION_SLOTS];
@@ -1818,12 +1897,15 @@ impl PlayerBuilder {
             .count()
     }
 
-    /// The id role of the collectables of kind `kind` (a `KCollectionType`): the index into
-    /// [`OwnIds::embedded`] of the id the chosen one has; `None` for a kind the builder holds none
-    /// of. A newly chosen collectable takes a fresh id there, the one id that changes.
+    /// The id role of the collectable bound at slot type `slot_type`, one entry of
+    /// [`COLLECTION_KINDS`] (an emblem kind has two): the index into [`OwnIds::embedded`] of the
+    /// id the one there has; `None` for an entry the builder holds none of. A newly chosen
+    /// collectable takes a fresh id there, the one id that changes.
     #[must_use]
-    pub fn collectable_role(&self, kind: i64) -> Option<usize> {
-        let index = COLLECTION_KINDS.iter().position(|k| k.kind == kind)?;
+    pub fn collectable_role(&self, slot_type: usize) -> Option<usize> {
+        let index = COLLECTION_KINDS
+            .iter()
+            .position(|k| k.slot_type == slot_type)?;
         if self.collections.get(index)?.is_empty() {
             return None;
         }
@@ -1867,23 +1949,65 @@ impl PlayerBuilder {
     }
 
     /// [`PlayerBuilder::bar_at`] with `swaps` in place ([`PlayerProfile::swaps`]) and with
-    /// `tiers` its tier items ([`PlayerProfile::tiers`]), without the items `level` has not
-    /// unlocked: what the player can begin and wear.
+    /// `tiers` its tier items ([`PlayerProfile::tiers`]), the collectables `choices` chose
+    /// ([`PlayerProfile::selected`], [`PlayerProfile::collected`]; the defaults without it), as
+    /// its built bar has them, without the items `level` has not unlocked: what the player can
+    /// begin and wear.
     #[must_use]
     pub fn usable_bar_at(
         &self,
         class: i64,
         level: u64,
+        choices: Option<&PlayerProfile>,
         swaps: &BTreeMap<String, Equippable>,
         tiers: bool,
         ids: &OwnIds,
     ) -> Vec<(String, u64)> {
-        let chosen = self.chosen(None);
+        let chosen = self.chosen(choices);
         let Layout { bar, locked } = self.layout(class, level, chosen, swaps, tiers, ids);
         bar.into_iter()
             .filter(|(slot, _, _)| !locked.contains(slot))
             .map(|(_, item, id)| (item.path.clone(), u64::try_from(id).unwrap_or(0)))
             .collect()
+    }
+
+    /// 0x194's in-place change, of `profile`'s bar, of the count shown by each item fed by a pool
+    /// of `kinds` (`<0x174 f0>` alone in its slot, a pick's form, which keeps the entity), when its
+    /// bar holds one ([`PlayerBuilder::with_charges`]): sent with the pool's 0x1CC (OBSERVED, every
+    /// drink and refill of the goldens, to the owner and the others alike).
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError`] when the schema lacks the fields, a bug here.
+    pub fn charges_patch(
+        &self,
+        profile: &PlayerProfile,
+        kinds: &[u32],
+    ) -> Result<Option<Vec<u8>>, BuildError> {
+        let ids = OwnIds {
+            entity: 0,
+            embedded: Vec::new(),
+        };
+        let (class, level, chosen) = (
+            profile.active_class,
+            profile.level(),
+            self.chosen(Some(profile)),
+        );
+        let layout = self.layout(class, level, chosen, &profile.swaps, profile.tiers, &ids);
+        let mut bar = Delta::new(0x194)?;
+        for (index, item, _) in &layout.bar {
+            let fuel = self.charged.get(&tables::prefab_key(&item.path));
+            let fuel = fuel.and_then(|charges| u32::try_from(charges.fuel).ok());
+            let Some(shown) = fuel
+                .filter(|fuel| kinds.contains(fuel))
+                .and_then(|_| self.charges_of(item, profile))
+            else {
+                continue;
+            };
+            let patch = patched_slot(vec![(tables::ITEM_CHARGES_COMPONENT, item_charges(shown)?)]);
+            bar.set_index(0, BAR_SLOTS as u64, *index as u64, patch)?;
+        }
+        Ok((!bar.is_empty()).then(|| bar.encode()))
     }
 
     /// The slot type at which [`PlayerBuilder::usable_bar_at`]'s bar binds the item `path`, its
@@ -2088,6 +2212,9 @@ impl PlayerBuilder {
                 }
                 0x1bc => {
                     entity.push(&self.collections(profile, self.knows_recipes(profile))?);
+                }
+                FLASK_USER => {
+                    entity.push(&self.flask_user(profile)?);
                 }
                 protocol::CRAFTING_COMPONENT => {
                     entity.push_raw(wire, protocol::crafting_body(&profile.crafting)?);
@@ -2319,7 +2446,8 @@ impl PlayerBuilder {
     /// - 0x14 whole when the class progression changed, for the own entity, and for the others
     ///   as their view of it (the active class alone) when the active class did; 0x1BC whole,
     ///   owner-only, when the collections did, with the recipes (field 1) only when they did;
-    ///   0xA6 field 8 whole, owner-only, when what the account owns of the store did.
+    ///   0xA6 field 8 whole, owner-only, when what the account owns of the store did; 0x22E
+    ///   whole, owner-only, when the emblems in the flask did.
     ///
     /// # Errors
     ///
@@ -2404,7 +2532,8 @@ impl PlayerBuilder {
                 (_, Some((_, item, id))) => {
                     placed.extend(item.slot_type);
                     let pick = pick_of(item, &after.picks);
-                    let whole = slot(item, *id, new.locked.contains(&index), pick)?;
+                    let locked = new.locked.contains(&index);
+                    let whole = slot(item, *id, locked, pick, self.charges_of(item, after))?;
                     (whole.clone(), whole)
                 }
                 (_, None) => (protocol::empty_slot(), protocol::empty_slot()),
@@ -2415,6 +2544,13 @@ impl PlayerBuilder {
         if !bar.is_empty() {
             changes.own.push((0x194, bar.encode()));
             changes.others.push((0x194, seen_bar.encode()));
+        }
+        // The emblems' 0x22E, whole and the owner's alone (OBSERVED in the reply to an `Equip` on
+        // 0x22E, between the bar and the binding; the update frames it after the class switch's
+        // leading components).
+        let flask = self.flask_user(after)?.encode();
+        if self.flask_user(before)?.encode() != flask {
+            changes.own.push((FLASK_USER, flask));
         }
         self.restyle_changes(before, after, &mut changes)?;
         let look = match (self.look(before), self.look(after)) {
@@ -2597,7 +2733,8 @@ impl PlayerBuilder {
             steps.set(0, Val::Int(footsteps(profile)))?;
             bodies.push(steps);
         }
-        bodies.push(ability_bar(layout, &profile.picks)?);
+        let charges = |item: &Equippable| self.charges_of(item, profile);
+        bodies.push(ability_bar(layout, &profile.picks, charges)?);
         bodies.push(equipment(
             layout,
             profile,
@@ -3123,20 +3260,45 @@ fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
 /// 2026-10-26: `0x62 {22: 1}` on every slot, `0x68 {1: true}` on each locked ability). The
 /// client draws a slot's lock from that field (FACT, the bar's `FUN_14033d4d0`, item core +0x108).
 /// A picker playing another than its prefab's says so in its 0x144 (OBSERVED: 4 of 4 melee bars, no
-/// bow bar).
-fn slot(item: &Equippable, id: i64, locked: bool, pick: Option<&Pick>) -> Result<Val, BuildError> {
+/// bow bar), and an item whose use consumes charges holds the count it shows, `charges`, in its
+/// 0x174 f0 (OBSERVED: the flask of every own entry; [`PlayerBuilder::with_charges`]). An emblem
+/// in the flask's second slot says slot type 31 in its 0x82 f0, which its prefab gives as 30
+/// (FACT `FUN_1407612e0`; OBSERVED in the reply to an `Equip` at index 1).
+fn slot(
+    item: &Equippable,
+    id: i64,
+    locked: bool,
+    pick: Option<&Pick>,
+    charges: Option<i64>,
+) -> Result<Val, BuildError> {
     let mut overrides = vec![(0x62, item_field_22()?)];
     if locked {
         overrides.push((0x68, item_lock(true)?));
     }
+    if item.slot_type == Some(EMBLEM_SLOT_TYPES[1]) {
+        let mut equip = Body::new(0x82)?;
+        equip.set(0, Val::Int(EMBLEM_SLOT_TYPES[1] as i64))?;
+        overrides.push((0x82, equip.encode()));
+    }
     if let Some(pick) = pick.filter(|pick| pick.slot != pick.default) {
         overrides.push((tables::VARIANT_COMPONENT, item_pick(pick.slot)?));
+    }
+    if let Some(shown) = charges {
+        overrides.push((tables::ITEM_CHARGES_COMPONENT, item_charges(shown)?));
     }
     Ok(Val::Obj(
         Obj::new()
             .with(0, Val::prefab_with(&item.path, id, overrides))
             .with(1, Val::Int(1)),
     ))
+}
+
+/// Which of the flask's emblem slots `kind` is, 0 or 1 ([`EMBLEM_SLOT_TYPES`]); `None` for
+/// another kind.
+fn emblem_slot(kind: &CollectionKind) -> Option<usize> {
+    let emblem = kind.kind == EMBLEM_KIND;
+    let slot = EMBLEM_SLOT_TYPES.iter().position(|t| *t == kind.slot_type);
+    slot.filter(|_| emblem)
 }
 
 /// The item component (0x62) with field 22 [`BAR_ITEM_F22`] alone, as a bar item's override.
@@ -3150,6 +3312,13 @@ fn item_field_22() -> Result<Vec<u8>, BuildError> {
 fn item_lock(locked: bool) -> Result<Vec<u8>, BuildError> {
     let mut body = Body::new(0x68)?;
     body.set(1, Val::Bool(locked))?;
+    Ok(body.encode())
+}
+
+/// The item charges (0x174) with f0, the count shown, alone.
+fn item_charges(shown: i64) -> Result<Vec<u8>, BuildError> {
+    let mut body = Body::new(tables::ITEM_CHARGES_COMPONENT)?;
+    body.set(0, Val::Int(shown))?;
     Ok(body.encode())
 }
 
@@ -3170,13 +3339,17 @@ fn patched_slot(changes: Vec<(u64, Vec<u8>)>) -> Val {
     Val::Obj(Obj::new().with(0, Val::Patch { changes }))
 }
 
-/// The ability bar: `layout`'s items at their slots, each picker as `picks` has it, the rest of its
-/// [`BAR_SLOTS`] empty.
-fn ability_bar(layout: &Layout<'_>, picks: &BTreeMap<String, Pick>) -> Result<Body, BuildError> {
+/// The ability bar: `layout`'s items at their slots, each picker as `picks` has it, each item with
+/// the count `charges` gives it, the rest of its [`BAR_SLOTS`] empty.
+fn ability_bar(
+    layout: &Layout<'_>,
+    picks: &BTreeMap<String, Pick>,
+    charges: impl Fn(&Equippable) -> Option<i64>,
+) -> Result<Body, BuildError> {
     let mut slots: Vec<Val> = (0..BAR_SLOTS).map(|_| protocol::empty_slot()).collect();
     for (index, item, id) in &layout.bar {
         let locked = layout.locked.contains(index);
-        slots[*index] = slot(item, *id, locked, pick_of(item, picks))?;
+        slots[*index] = slot(item, *id, locked, pick_of(item, picks), charges(item))?;
     }
     let mut body = Body::new(0x194)?;
     body.set(0, Val::List(slots))?;
@@ -3514,10 +3687,10 @@ mod tests {
     /// The components the others' view of a built player holds less of than its own entity: the
     /// private containers troved fills (the twelve but the auction's), the quick slots, the
     /// crafting skills, the cornerstone slots, the class progression, the objectives, the
-    /// collections and the health, in the entity's order.
-    const OWNER_ONLY: [u64; 18] = [
+    /// collections, the flask's emblems and the health, in the entity's order.
+    const OWNER_ONLY: [u64; 19] = [
         0x192, 0x120, 0x5e, 0x7a, 0x96, 0x14, 0x23a, 0xf2, 0xf4, 0xf6, 0xf8, 0x390, 0x82e, 0x2aa,
-        0x1bc, 0x150, 0x2d8, 0x02,
+        0x1bc, 0x150, 0x22e, 0x2d8, 0x02,
     ];
 
     /// [`OWNER_ONLY`] for a builder without collectables, whose 0x1BC stays at the defaults.
@@ -5053,8 +5226,9 @@ mod tests {
             PlayerProfile::new("Zq", 0, [0.0; 3])
                 .with_progress([(0, Progress::at(level, 0))].into())
         };
-        let usable =
-            |level: u32| builder.usable_bar_at(0, level.into(), &BTreeMap::new(), false, &ids);
+        let usable = |level: u32| {
+            builder.usable_bar_at(0, level.into(), None, &BTreeMap::new(), false, &ids)
+        };
         let held = |path: &str, id| (path.to_owned(), id);
         // At level 2 P0 is held and bound at 15, P and D locked.
         assert_eq!(
@@ -5300,7 +5474,7 @@ mod tests {
             entity: 5,
             embedded: (300..300 + players.max_embedded() as u64).collect(),
         };
-        let role = players.collectable_role(5).unwrap();
+        let role = players.collectable_role(22).unwrap();
         let mut after_ids = before_ids.clone();
         after_ids.embedded[role] = 999;
         let magrider = format!("collections/magrider/{SYNTHETIC_MARK}_2");
@@ -5385,7 +5559,7 @@ mod tests {
             slots,
             [(0, ability("shards"), 900), (1, ability("chill"), 901)]
         );
-        let usable = players.usable_bar_at(0, swapped.level(), &swaps, false, &fresh);
+        let usable = players.usable_bar_at(0, swapped.level(), None, &swaps, false, &fresh);
         assert_eq!(
             usable[..2],
             [(ability("shards"), 900), (ability("chill"), 901)]
@@ -5401,7 +5575,7 @@ mod tests {
             slots,
             [(0, ability("basic"), 902), (1, ability("passive"), 903)]
         );
-        let usable = players.usable_bar_at(0, plain.level(), &BTreeMap::new(), false, &back);
+        let usable = players.usable_bar_at(0, plain.level(), None, &BTreeMap::new(), false, &back);
         assert_eq!(
             usable[..2],
             [(ability("basic"), 902), (ability("passive"), 903)]
@@ -5453,7 +5627,7 @@ mod tests {
         };
         let level = PlayerProfile::new("Zq", 0, [0.0; 3]).level();
         let last = |swaps: &BTreeMap<String, Equippable>, n| {
-            let bar = players.usable_bar_at(0, level, swaps, true, &ids);
+            let bar = players.usable_bar_at(0, level, None, swaps, true, &ids);
             bar[bar.len() - n..].to_vec()
         };
         // The tier roles are the last three ids; the picker's two tiers take the first two.
@@ -5482,7 +5656,7 @@ mod tests {
             entity: 5,
             embedded: (300..300 + players.max_embedded() as u64).collect(),
         };
-        let bar = players.usable_bar_at(0, level, &BTreeMap::new(), true, &ids);
+        let bar = players.usable_bar_at(0, level, None, &BTreeMap::new(), true, &ids);
         let laid: Vec<&String> = bar.iter().map(|(path, _)| path).collect();
         assert_eq!(laid, [&ability("basic"), &ability("a1"), &ability("a2")]);
         let role = |k: u64| 300 + players.max_embedded() as u64 - 3 + k;
@@ -5646,8 +5820,12 @@ mod tests {
             COLLECTION_KINDS.len() - 3,
             "every kind but the two emblems and the ally"
         );
-        // The emblems stay off the bar, owned (the owner's decision of 2026-10-27).
+        // The emblems stand in the flask only once put there, and only while owned.
         assert!(!shown.iter().any(|p| p.contains("_effect_")), "{shown:?}");
+        let emblem = format!("collections/flask/{SYNTHETIC_MARK}_effect_1");
+        let placed = new.clone().with_emblems([String::new(), emblem.clone()]);
+        assert!(!on_bar(&placed).contains(&emblem));
+        assert!(on_bar(&all(placed)).contains(&emblem));
         let ally = format!("collections/pet/{SYNTHETIC_MARK}_2");
         let chosen = all(profile([(ALLY_KIND, ally.clone())].into()));
         assert!(on_bar(&chosen).contains(&ally));

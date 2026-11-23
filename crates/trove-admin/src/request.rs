@@ -9,8 +9,8 @@ use crate::grants::{GearType, GemAbility, GemElement, GemSize, StatGiven};
 use crate::types::{
     Aabb, AccountRef, AreaId, ChatChannel, ChatText, ClassName, CollectableKey, CollectionKindName,
     ContainerName, DisplayName, Emote, EntityRef, GlyphAccountId, InvalidValue, ItemQuery,
-    MergeMode, MobName, PendingToken, PrefabPath, StyleName, TowerDifficulty, WorldKind, WorldName,
-    WorldRef, check_free_text,
+    MergeMode, MobName, MobRole, PendingToken, PrefabPath, StyleName, TowerDifficulty, WorldKind,
+    WorldName, WorldRef, check_free_text,
 };
 use crate::wire::AdminError;
 
@@ -568,6 +568,9 @@ pub struct MobSpawnParams {
     pub mob: MobName,
     /// How many, 1 to [`MOB_SPAWN_MAX`].
     pub count: u32,
+    /// The role they are born as; [`MobRole::Normal`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<MobRole>,
 }
 
 /// Parameters of `mob.titan`.
@@ -2575,9 +2578,10 @@ mod tests {
                     account: AccountRef::Id(AccountId(3)),
                     mob: MobName::new("spider").unwrap(),
                     count: 2,
+                    role: Some(MobRole::DungeonBoss),
                 }),
                 json!({"method": "mob.spawn",
-                       "params": {"account": 3, "mob": "spider", "count": 2}}),
+                       "params": {"account": 3, "mob": "spider", "count": 2, "role": "dungeon_boss"}}),
             ),
             (
                 Request::MobTitan(MobTitanParams {

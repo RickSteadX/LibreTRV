@@ -212,8 +212,9 @@ pub fn damage_taken(
 /// The factor of a hit on `target` by `attacker` from their [`LIGHT`] and [`DARK`] (FACT,
 /// `FUN_140931e50`): 1 without darkness on either side; else the darkness one side has beyond the
 /// other's set against the other's light, `4725 / (excess + 3500) − 0.35` within 0 and 1, plus or
-/// minus `darkness × 0.1 / (darkness + 50000)`, at least 0. Which entities count (the target's and
-/// attacker's virtual `+0x70`) is INFERRED: those with stats.
+/// minus `darkness × 0.1 / (darkness + 50000)`, at least 0. The exe counts the Dark of an entity
+/// by its kind (FACT: the entity's virtual `+0x70`, not 0; INFERRED, 0 is a player's), so a
+/// player's own would not count; troved gives players none, so both sides are read alike.
 #[must_use]
 pub fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32 {
     let Some(attacker) = attacker else {

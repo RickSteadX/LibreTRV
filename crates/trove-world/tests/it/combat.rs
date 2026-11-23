@@ -35,6 +35,13 @@ fn fae_beside(t: &mut Harness, now: Instant) -> (EntityId, [f32; 3]) {
     (spawned.mobs[0].entity, spawned.mobs[0].position)
 }
 
+/// A fae of zone level `level` (mob_tiers.yaml): its swing deals its stat 0 times 1 times its
+/// stat 12 before the player's side.
+fn fae_of(level: u8) -> trove_world::MobSeed {
+    let data = trove_world::data::Data::builtin();
+    trove_world::MobSeed::of_tier("fae", data, level, trove_world::mobs::MobRole::Normal, None)
+}
+
 fn step(t: &mut Harness, session: u64, at: [f32; 3]) {
     t.registry
         .move_player(
@@ -424,10 +431,16 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    let (mob, at) = fae_beside(&mut t, start);
+    // A fae of zone level 2: its swing is its stat 0 times 1 times its stat 12 (12 × 1 × 3.79,
+    // whole), then her side (her incoming factor 1, no Light or Dark): 45 a hit.
+    let spawned = t
+        .registry
+        .spawn_mobs(SessionId(1), fae_of(2), 1, start)
+        .unwrap();
+    let (mob, at) = (spawned.mobs[0].entity, spawned.mobs[0].position);
     step(&mut t, 1, [at[0] - 1.0, at[1], at[2]]);
-    // Three seconds next to it: it swings, and each hit costs 3 % of the maximum (the health
-    // comes back a little between two swings).
+    // Three seconds next to it: it swings, and each hit costs 45 (the health comes back a little
+    // between two swings).
     let mut now = start;
     let mut healths = Vec::new();
     while now < start + Duration::from_secs(3) {
@@ -445,13 +458,13 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
             {
                 assert_eq!((victim, attacker, kind), (EntityId(1), mob, HitKind::Mob));
                 assert!(!critical);
-                assert!((amount - 1000.0 * tuning().combat.mob_hit_share).abs() < 1e-9);
+                assert_eq!(amount, 45.0);
                 healths.push(health_after);
             }
         }
     }
     assert!(healths.len() >= 2, "{healths:?}");
-    assert_eq!(healths[0], 970.0);
+    assert_eq!(healths[0], 955.0);
     assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
     // Far away, health comes back by 1 % every regen_period up to the maximum, then rests.
     step(&mut t, 1, [at[0] + 200.0, at[1], at[2]]);
@@ -529,14 +542,15 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    // Five fae around her swing until she dies: the last hit shows 0 and her death follows it.
+    // Five fae of zone level 3 (90 a hit) around her swing until she dies: the last hit shows 0
+    // and her death follows it.
     // They are born 0.4 s apart, so that their swings do not all fall in her 0.3 s hit window.
     let mut mobs: Vec<EntityId> = Vec::new();
     let mut now = start;
     let mut death = None;
     while now < start + Duration::from_secs(60) && death.is_none() {
         if mobs.len() < 5 && now >= start + Duration::from_millis(400) * mobs.len() as u32 {
-            let fae = (t.registry).spawn_mobs(SessionId(1), mob("fae", HEALTH), 1, now);
+            let fae = (t.registry).spawn_mobs(SessionId(1), fae_of(3), 1, now);
             mobs.push(fae.unwrap().mobs[0].entity);
         }
         now += TICK;
@@ -879,10 +893,12 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
     t.join(1, alice);
     let start = Instant::now();
     let mut firefly = mob("firefly", HEALTH).with_attack(MobAttack::Ranged(firefly_attack()));
-    // All but sure of a double (or critical) hit, were its bullet's hit to roll dice.
+    // All but sure of a double (or critical) hit, were its bullet's hit to roll dice; level 0's
+    // physical damage, 6.
     let base = trove_world::mobs::base_stats();
     let sure = |stat| match stat {
         CRITICAL_HIT_CHANCE | DOUBLE_HIT_CHANCE => 999.0,
+        trove_world::combat::PHYSICAL_DAMAGE => 6.0,
         _ => base.stat(stat),
     };
     firefly.stats = trove_world::combat::CombatStats::from_values(std::array::from_fn(sure));
@@ -894,7 +910,6 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
         let player = instance.player(SessionId(1)).unwrap();
         (player.entity, player.position.to_array())
     };
-    let most = t.registry.player_health(SessionId(1)).unwrap().max;
     let (ranged, shooter) = (firefly_attack(), firefly_shooter());
     // Beside her it shoots twice; each bullet leaves it, hits her, is told its last velocity in
     // the hit's tick and goes the tick after.
@@ -940,11 +955,8 @@ fn a_fireflys_bullet_keeps_its_timings_and_stops_at_its_target() {
                     ..
                 } if attacker == mob => {
                     assert_eq!((victim, kind, critical), (her, HitKind::Mob, false));
-                    let share = tuning().combat.mob_hit_share;
-                    assert!(
-                        (amount / most - share).abs() < 1e-9,
-                        "not the swing's share"
-                    );
+                    // Its stat 0 times 1 times its stat 12 (1), then her side: 6, no share.
+                    assert_eq!(amount, 6.0, "not the swing's formula");
                     hits.push(now);
                 }
                 WorldEvent::BulletStopped { bullet, velocity } => {

@@ -10,9 +10,11 @@
 //! - The rarity rolled for a loot piece, else its prefab's, 0x62 field 17 overriding it (FACT,
 //!   `FUN_140768630`); the level 0 to 5; the look from its item type's loot pool.
 //!
-//! The values are troved's (the owner's decision 4, data/tuning.yaml's `gear`), a roll landing in
-//! the top tenth; within a group the stats are drawn alike (INFERRED). What the admin gives is
-//! checked against these rules ([`PieceRefusal`]); a roll's amount follows the client's formula
+//! The values are the official ones where data/gear_values.yaml has a row (from Radiant up, as
+//! the goldens show them; [`GearValues`]), else troved's (below Radiant and for a stat without a
+//! row, docs/decisions.md gear 4, data/tuning.yaml's `gear`), a roll landing in the top tenth;
+//! within a group the stats are drawn alike (INFERRED). What the admin gives is checked against
+//! these rules ([`PieceRefusal`]); a roll's amount follows the client's formula
 //! ([`GearData::restat`]).
 
 use std::fmt;
@@ -21,6 +23,7 @@ use trove_content::tables::{
     Appearance, Equip, ItemCatalog, ItemDef, Modifier, StatRoll, item_rarity, item_type, slot_type,
 };
 
+use super::GearValues;
 use crate::WorldContent;
 use crate::data::Gear;
 use crate::forge::ForgeData;
@@ -396,46 +399,89 @@ impl WorldContent {
     }
 }
 
-/// troved's range of `kind` at `rarity` and `level` (module docs) by `tuning`'s ranges: where a
-/// roll's amount lands, from its roll floor (the top tenth) up to the top.
+/// Where a roll of `kind` on a piece of `item_type` at `rarity` and `level` lands (module docs):
+/// with a row of data/gear_values.yaml the official amount at that level, no spread; else
+/// troved's range by `tuning`'s ranges, from its roll floor (the top tenth) up to the top.
 #[must_use]
-pub fn range(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> (f32, f32) {
-    let unit = tuning
-        .ranges
-        .iter()
-        .find(|(known, _)| *known == kind)
-        .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // tiers to 32, f32s
-    let top =
-        (f64::from(unit) * (rarity.max(0) + 1) as f64 * gain(kind, rarity, level, tuning)) as f32;
-    (top * tuning.roll_floor, top)
+pub fn range(kind: StatKind, item_type: i64, rarity: i64, level: i64, tuning: &Gear) -> (f32, f32) {
+    let making = Making::of(kind, item_type, rarity, tuning);
+    #[allow(clippy::cast_possible_truncation)] // an f32
+    let top = (making.top * making.gain(level)) as f32;
+    (top * making.floor, top)
 }
 
-/// The 5-star value of a new roll of `kind` at `rarity` whose 0-star value is `value`: `value` ×
-/// its official star gain, else × (1 + 5 × tuning's `level_gain`) (design sections 3.8 and 14).
+/// The 5-star value of a new roll of `kind` on a piece of `item_type` at `rarity` whose 0-star
+/// value is `value`: `value` times its star gain, a row's 5-star value over its 0-star one (so
+/// the row's own 5-star value for its 0-star one), else forge.yaml's official star gain, else 1 +
+/// 5 × tuning's `level_gain` (gear upgrade design sections 3.8 and 14).
 #[must_use]
 #[allow(clippy::cast_possible_truncation)] // back to an f32
-pub fn top_of(value: f32, kind: StatKind, rarity: i64, tuning: &Gear) -> f32 {
-    (f64::from(value) * gain(kind, rarity, LEVEL_MAX, tuning)) as f32
+pub fn top_of(value: f32, kind: StatKind, item_type: i64, rarity: i64, tuning: &Gear) -> f32 {
+    (f64::from(value) * Making::of(kind, item_type, rarity, tuning).star_gain) as f32
 }
 
-/// A new roll's 0-star value of `kind` at `rarity`, drawn in its [`range`] at level 0.
-pub(crate) fn draw(kind: StatKind, rarity: i64, dice: &mut Dice, tuning: &Gear) -> f32 {
-    let (low, high) = range(kind, rarity, 0, tuning);
+/// A new roll's 0-star value of `kind` on a piece of `item_type` at `rarity`, drawn in its
+/// [`range`] at level 0 (a row's own value, the dice still thrown).
+pub(crate) fn draw(
+    kind: StatKind,
+    item_type: i64,
+    rarity: i64,
+    dice: &mut Dice,
+    tuning: &Gear,
+) -> f32 {
+    let (low, high) = range(kind, item_type, rarity, 0, tuning);
     low + (high - low) * dice.unit()
 }
 
-/// What a new roll of `kind` at `rarity` and `level` is over its 0-star value: 1 + `level` × its
-/// gain a level, a fifth of what its official star gain adds (forge.yaml's `star_gain`), else
-/// tuning's `level_gain`.
-fn gain(kind: StatKind, rarity: i64, level: i64, tuning: &Gear) -> f64 {
-    #[allow(clippy::cast_precision_loss)] // 0 to 5
-    let (level, levels) = (level.clamp(0, LEVEL_MAX) as f64, LEVEL_MAX as f64);
-    let per_level = ForgeData::builtin()
-        .star_gain
-        .of(kind, rarity)
-        .map_or(tuning.level_gain, |ratio| (ratio - 1.0) / levels);
-    1.0 + level * per_level
+/// How new rolls of one stat on one kind of piece at one rarity are made.
+struct Making {
+    /// The highest 0-star value.
+    top: f64,
+    /// The share of `top` the lowest is.
+    floor: f32,
+    /// The 5-star value over the 0-star one.
+    star_gain: f64,
+}
+
+impl Making {
+    /// A row of data/gear_values.yaml's own values ([`GearValues`]); else `tuning`'s range a
+    /// tier, the official star gain where forge.yaml's `star_gain` has one, else tuning's
+    /// `level_gain` a level (ours).
+    fn of(kind: StatKind, item_type: i64, rarity: i64, tuning: &Gear) -> Self {
+        if let Some(row) = GearValues::builtin().row(kind, item_type, rarity) {
+            return Self {
+                top: row.low,
+                floor: 1.0,
+                star_gain: row.high / row.low,
+            };
+        }
+        let unit = tuning
+            .ranges
+            .iter()
+            .find(|(known, _)| *known == kind)
+            .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
+        #[allow(clippy::cast_precision_loss)] // tiers to 32
+        let tier = (rarity.max(0) + 1) as f64;
+        #[allow(clippy::cast_precision_loss)] // 5
+        let levels = LEVEL_MAX as f64;
+        let star_gain = ForgeData::builtin()
+            .star_gain
+            .of(kind, rarity)
+            .unwrap_or(1.0 + levels * tuning.level_gain);
+        Self {
+            top: f64::from(unit) * tier,
+            floor: tuning.roll_floor,
+            star_gain,
+        }
+    }
+
+    /// What a roll at `level` is over its 0-star value: a fifth of what its star gain adds a
+    /// level.
+    fn gain(&self, level: i64) -> f64 {
+        #[allow(clippy::cast_precision_loss)] // 0 to 5
+        let (level, levels) = (level.clamp(0, LEVEL_MAX) as f64, LEVEL_MAX as f64);
+        1.0 + level * (self.star_gain - 1.0) / levels
+    }
 }
 
 /// A stat the admin gives: its kind and, when given, its amount.
@@ -507,7 +553,7 @@ pub enum PieceRefusal {
     #[error("this piece's stats are fixed: {0}")]
     Fixed(String),
     /// An amount outside the stat's range.
-    #[error("{stat} must be from {low} to {high} at {rarity} and level {level} (troved's ranges)")]
+    #[error("{stat} must be from {low} to {high} at {rarity} and level {level}")]
     Amount {
         /// The stat.
         stat: StatKind,
@@ -565,7 +611,7 @@ pub fn make(
                 amount: Some(amount),
                 ..
             }) => {
-                let (low, high) = range(*kind, rarity, level, tuning);
+                let (low, high) = range(*kind, def.item_type, rarity, level, tuning);
                 if !spec.unchecked && !(low..=high).contains(amount) {
                     return Err(PieceRefusal::Amount {
                         stat: *kind,
@@ -575,16 +621,17 @@ pub fn make(
                         level,
                     });
                 }
-                (f64::from(*amount) / gain(*kind, rarity, level, tuning)) as f32
+                let gain = Making::of(*kind, def.item_type, rarity, tuning).gain(level);
+                (f64::from(*amount) / gain) as f32
             }
-            _ => draw(*kind, rarity, &mut dice, tuning),
+            _ => draw(*kind, def.item_type, rarity, &mut dice, tuning),
         };
         rolls.push(StatRoll {
             stat: kind.stat,
             op: kind.op,
             boosts: 0,
             value,
-            top: top_of(value, *kind, rarity, tuning),
+            top: top_of(value, *kind, def.item_type, rarity, tuning),
         });
     }
     let look = match &spec.look {

@@ -583,15 +583,18 @@ async fn until_found<T>(
     }
 }
 
-/// The data rewrites of faes that neither die nor walk, and hurt little ([`Stage::retune`]).
-const STILL_FAES: [(&str, &str); 2] = [
-    ("  health: 1100 ", "  health: 1000000000 "),
+/// The data rewrites of faes that neither die nor walk, and hurt little ([`Stage::retune`]): the
+/// level 0 row's health (mob_tiers.yaml), their speed, and the row's stat 12, so that a swing
+/// (stat 0, 6, times it) deals 1.
+const STILL_FAES: [(&str, &str); 3] = [
+    (
+        "{level: 0, health: 1100, ",
+        "{level: 0, health: 1000000000, ",
+    ),
     ("    8: 68.0 ", "    8: 0.01 "),
+    ("outgoing: 0.95, ", "outgoing: 0.17, "),
 ];
-const STILL_TUNING: [(&str, &str); 2] = [
-    ("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 "),
-    ("walk_speed: 2.04 ", "walk_speed: 0.0003 "),
-];
+const STILL_TUNING: [(&str, &str); 1] = [("walk_speed: 2.04 ", "walk_speed: 0.0003 ")];
 
 /// What a class run starts from: the install at `TROVE_INSTALL`, its content and the base stats;
 /// the hub's class (`Some(n)` starts newcomers as class n and the level set names no class; `None`
@@ -603,6 +606,9 @@ struct Stage {
     base: BaseStats,
     hub: Option<i64>,
     friend: bool,
+    /// The puppet's account with the all-collections switch on, and every collectable's bonuses
+    /// with it (the stage of the class runs written before collections step CE1).
+    all_collections: bool,
     prepare: Option<Prepare>,
 }
 
@@ -623,25 +629,35 @@ impl Stage {
             base: BaseStats::of(trove_world::data::Data::builtin()),
             hub: None,
             friend: false,
+            all_collections: false,
             prepare: None,
         })
     }
 
-    /// The data with each `(from, to)` of `mobs` and `tuning` made, each found.
+    /// The data with each `(from, to)` of `mobs` made in mob_tiers.yaml where it holds `from`,
+    /// else in mobs.yaml, and of `tuning` in tuning.yaml, each found.
     fn retune(&mut self, mobs: &[(&str, &str)], tuning: &[(&str, &str)]) {
-        let edit = |text: &str, edits: &[(&str, &str)]| {
+        let edit = |text: &str, edits: &[&(&str, &str)]| {
             (edits.iter()).fold(text.to_owned(), |text, (from, to)| {
                 assert!(text.contains(from), "{from:?}");
                 text.replace(from, to)
             })
         };
-        let mobs = edit(include_str!("../../../data/mobs.yaml"), mobs);
-        let tuning = edit(include_str!("../../../data/tuning.yaml"), tuning);
+        let tiers_text = include_str!("../../../data/mob_tiers.yaml");
+        let (in_tiers, in_mobs): (Vec<_>, Vec<_>) =
+            mobs.iter().partition(|(from, _)| tiers_text.contains(from));
+        let tiers = edit(tiers_text, &in_tiers);
+        let mobs = edit(include_str!("../../../data/mobs.yaml"), &in_mobs);
+        let tuning = edit(
+            include_str!("../../../data/tuning.yaml"),
+            &tuning.iter().collect::<Vec<_>>(),
+        );
         let (biomes, traps) = (
             include_str!("../../../data/biomes.yaml"),
             include_str!("../../../data/traps.yaml"),
         );
         let data = trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap();
+        let data = data.with_mob_tiers(&tiers).unwrap();
         Arc::make_mut(&mut self.content).data = Arc::new(data);
     }
 
@@ -698,6 +714,9 @@ impl ClassRun {
         let harness = stage.start(players).await;
         harness.allow_and_skip(PLAYER, "Watcher").await;
         let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+        if stage.all_collections {
+            harness.collect_all(account).await;
+        }
         let friend = match stage.friend {
             true => Some(harness.allow_and_skip(FRIEND_ACCOUNT, "Friend").await),
             false => None,
@@ -862,6 +881,7 @@ async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
         account: AccountRef::Id(AccountId(watcher)),
         mob: MobName::new("fae").unwrap(),
         count: 1,
+        role: None,
     });
     let _: serde_json::Value = harness.admin().await.call_as(&spawn).await.unwrap();
     let spawned = |path: &'static str| {
@@ -1370,7 +1390,9 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
     const DRACO: &str = "abilities/dracolyte";
     let (dracolyte, ice_mage) = (3, 6);
     let run = ClassRun::start("dracolyte", 5, None, |stage| {
+        // A thousandth of its damage, which only its collections' bonuses keep above 0.
         stage.base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
+        stage.all_collections = true;
         stage.hub = Some(dracolyte);
         stage.players()
     });
@@ -1939,9 +1961,11 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     let Some(mut stage) = Stage::open() else {
         return;
     };
+    // Faes that do not die and hit for 60 (6 times a stat 12 of 10), about the 5 % of a 1,000
+    // health phoenix the share once dealt.
     stage.retune(
-        &STILL_FAES[..1],
-        &[("mob_hit_share: 0.03 ", "mob_hit_share: 0.05 ")],
+        &[STILL_FAES[0], ("outgoing: 0.95, ", "outgoing: 10.0, ")],
+        &[],
     );
     // The puppet's account, the class gem in the Solarion's first gem slot.
     let gem = "item/gem/large/blue_solarion_swap_t110";
@@ -2815,8 +2839,10 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
         assert_eq!(unlocked, Some(3));
         // Faes that neither die nor walk, and hurt little.
         stage.retune(&STILL_FAES, &STILL_TUNING);
-        // No base regeneration, so the energy moves little between two tells.
+        // No base regeneration, so the energy moves little between two tells: only its
+        // collections' regeneration moves it.
         stage.base.0[trove_world::stats::ENERGY_REGEN] = 0.0;
+        stage.all_collections = true;
         stage.swapped()
     });
     let Some(ClassRun {
@@ -3511,9 +3537,11 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     let Some(mut stage) = Stage::open() else {
         return;
     };
-    // Faes that neither die nor walk, and hit for 3 % of the most: of three standing 2 apart, one
-    // or two reach the puppet by their swings' shapes (the glitches step ML1).
-    stage.retune(&STILL_FAES, &STILL_TUNING[1..]);
+    // Faes that neither die nor walk, and hit for 60 (6 times a stat 12 of 10), a few % of the
+    // puppet's most as the share once dealt: of three standing 2 apart, one or two reach the
+    // puppet by their swings' shapes (the glitches step ML1).
+    let hitting = ("outgoing: 0.95, ", "outgoing: 10.0, ");
+    stage.retune(&[STILL_FAES[0], STILL_FAES[1], hitting], &STILL_TUNING);
     // No health regeneration, so that a told health that rises is a heal, and the energy full
     // again at once, so that each spend tells the maximum less its cost.
     stage.base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
@@ -4469,7 +4497,10 @@ async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
     };
     // Faes that neither die nor walk and hurt little, and a spider of 1 health.
     let spider = ("npc/spider_brown}", "npc/spider_brown, health: 1}");
-    stage.retune(&[STILL_FAES[0], STILL_FAES[1], spider], &STILL_TUNING);
+    stage.retune(
+        &[STILL_FAES[0], STILL_FAES[1], STILL_FAES[2], spider],
+        &STILL_TUNING,
+    );
     // The forms' 0x5C durations, read from the content: the add carries none.
     let time = |form| {
         let form = format!("abilities/dinotamer/dinomount_effect_spawn_{form}");

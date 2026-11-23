@@ -3,8 +3,9 @@
 //!
 //! A made piece ([`make`], module `rolls`) is its equipment prefab with a rarity, a level, a look
 //! and rolled stats (0x100 field 8), each also a modifier of its 0x82 field 1, by the rules the
-//! official pieces showed; the official ranges live on the official server only, troved's are its
-//! own (the owner's decision 4, tuning.yaml's `gear.ranges`).
+//! official pieces showed; its values are the goldens' where data/gear_values.yaml holds a row
+//! (module `values`, from Radiant up), else troved's own (docs/decisions.md gear 4, tuning.yaml's
+//! `gear.ranges`).
 //!
 //! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`), each by global
 //! slot (FACT the functions named):
@@ -524,13 +525,15 @@ impl Registry {
                 (t, global)
             })
             .collect();
-        let (stats, power_rank) = self.restat_change(
+        let (stats, power_rank, gains) = self.restat_change(
             session,
             Restat {
                 class: false,
                 equipment: true,
             },
         );
+        let mut update = update;
+        update.merge(gains);
         equipment_events(session, entity, update, bindings, stats, others, power_rank)
     }
 }
@@ -574,6 +577,7 @@ pub const GEAR_TYPES: [i64; 6] = [
 ];
 
 mod rolls;
+pub mod values;
 
 pub(crate) use rolls::{Dice, draw};
 pub use rolls::{
@@ -582,6 +586,7 @@ pub use rolls::{
     generated_rings, has_light, is_loot, loot_pieces, make, primary, range, roll, secondary_groups,
     stat_kind, top_of,
 };
+pub use values::GearValues;
 
 #[cfg(test)]
 mod tests;

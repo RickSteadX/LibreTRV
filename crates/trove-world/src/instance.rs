@@ -2614,7 +2614,7 @@ impl Instance {
     ) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, Run, RunProp, stand};
         use crate::dungeons::Spot;
-        use crate::mobs::MobRank;
+        use crate::mobs::MobRole;
         let origin = dungeon.origin;
         let pads = self.pads().cloned();
         let cells = match (room, ground) {
@@ -2649,7 +2649,7 @@ impl Instance {
         let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
         if let Some(at) = roster.boss.filter(|_| !cleared) {
             wanted.push((
-                self.content.mob_seed(kinds.boss, level, MobRank::Boss),
+                (self.content).mob_seed(kinds.boss, level, MobRole::boss_of(dungeon.class)),
                 at,
                 Spot::Boss,
             ));
@@ -2657,14 +2657,14 @@ impl Instance {
         for &at in &roster.elites {
             wanted.push((
                 self.content
-                    .mob_seed(kinds.dungeon_mob, level, MobRank::Elite),
+                    .mob_seed(kinds.dungeon_mob, level, MobRole::MiniBoss),
                 at,
                 Spot::Quest,
             ));
         }
         for (&at, &kind) in roster.enemies.iter().zip(enemies.iter().cycle()) {
             wanted.push((
-                self.content.mob_seed(kind, level, MobRank::Normal),
+                self.content.mob_seed(kind, level, MobRole::Normal),
                 at,
                 Spot::Enemy,
             ));
@@ -2958,7 +2958,7 @@ impl Instance {
             };
             let seed = self
                 .content
-                .mob_seed(resident.kind, level, crate::mobs::MobRank::Normal);
+                .mob_seed(resident.kind, level, crate::mobs::MobRole::Normal);
             let view = self.born(
                 &seed,
                 crate::dungeon_runs::stand(resident.home),
@@ -3206,12 +3206,20 @@ impl Instance {
             events.extend(shown.iter().flat_map(|event| self.to_all(event)));
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
-        // Its clear's experience for each player standing in it; a run's room pays its kills'
-        // alone (progression design-v2 2.6).
+        // Its clear's experience for each player standing in it, which its player-event listeners
+        // hear (crate::effects' `listener`); a run's room pays its kills' alone (progression
+        // design-v2 2.6).
         if room.is_none() {
             let zone = crate::worlds::ZoneLevel::clamped(i64::from(self.sim.level));
             for session in self.players_in_dungeons(&[origin]) {
                 events.extend(self.sim.clear_experience(session, zone, class));
+                let Some(player) = self.sim.players.get(&session).map(|player| player.entity)
+                else {
+                    continue;
+                };
+                let heard = self.sim.hear_dungeon_done(player, now);
+                events.extend(heard.events);
+                events.extend(self.run_spawns(heard.spawns, now));
             }
         }
         events.extend(self.clear_traps(&traps));
@@ -3851,7 +3859,8 @@ impl Instance {
             .keys()
             .map(|&to| Outgoing::new(to, event.clone()))
             .collect();
-        events.extend(self.put_on_worn(session, |_| true, now));
+        // Its worn items go on again, their slot cooldowns started by none (`put_on_worn`).
+        events.extend(self.put_on_worn(session, |_| true, false, now));
         events.extend(self.put_on_boosts(session, now));
         events
     }
@@ -4187,8 +4196,9 @@ impl Sim {
     }
 
     /// The swing of the mob `mob` lands on the player entity `target`, or a minion the mobs fight
-    /// ([`Sim::fought`]; crate::combat), costing [`crate::mobs::MobSeed::swing`] times its incoming
-    /// factor after its shields; every player present is told.
+    /// ([`Sim::fought`]; crate::combat): [`crate::mobs::MobSeed::swing`] through the client's
+    /// formula with the mob's stats and the target's, after its shields; every player present is
+    /// told.
     pub(crate) fn mob_hits(
         &mut self,
         sessions: &[SessionId],
@@ -4206,9 +4216,11 @@ impl Sim {
         let Some((from, mob_stats, mut swing)) = attacker else {
             return Vec::new();
         };
-        // A boss's move hits with its share of the boss's swing (crate::mobs::BossMove).
+        // A boss's move troved lands hits with its power times the boss's swing
+        // (crate::mobs::BossMove).
         if power.is_finite() && power > 0.0 && (power - 1.0).abs() > f32::EPSILON {
             swing.health_share *= power;
+            swing.factor *= power;
             #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             {
                 swing.flat = (swing.flat as f32 * power) as i64;
@@ -4220,10 +4232,9 @@ impl Sim {
         if !in_play && !self.fought(target) {
             return Vec::new();
         }
-        // An untiered (admin-spawned) mob's swing, a share only, truncated to 0 on a minion under
-        // 34 health, takes at least 1; a tiered mob's carries its physical damage. The exe's swing
-        // deals the mob's damage stat (6 at birth, OBSERVED), never under 1 (piratelord step PC6;
-        // ours the floor).
+        // A swing on a minion by a mob without a damage stat (a seed of base stats) takes at least
+        // 1; any other carries the mob's damage stat (6 at level 0, OBSERVED). The exe's swing
+        // deals the mob's damage stat, never under 1 (piratelord step PC6; ours the floor).
         let most = self
             .ents
             .vitals

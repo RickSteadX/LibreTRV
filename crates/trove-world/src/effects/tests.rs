@@ -1799,7 +1799,15 @@ fn each_heal_heals_once_up_to_the_most_by_its_caster_and_goes_at_the_next_tick()
         health_share: 0.25,
         ..HealingParameters::default()
     };
-    let mut rig = Rig::new([prefab(MARK, 0x1D6, base(NEVER), EffectDetail::Heal(heal))]);
+    let mut rig = Rig::new([prefab(
+        MARK,
+        0x1D6,
+        base(NEVER),
+        EffectDetail::Heal {
+            heal,
+            resets_save: false,
+        },
+    )]);
     let (alice, bob) = (rig.join(1), rig.join(2));
     rig.hurt_by_bob(10);
     let hurt = rig.registry.player_health(SessionId(1)).unwrap();
@@ -1852,7 +1860,15 @@ fn heal(path: &str, share: f32) -> Prefab {
         health_share: share,
         ..HealingParameters::default()
     };
-    prefab(path, 0x1D6, base(NEVER), EffectDetail::Heal(heal))
+    prefab(
+        path,
+        0x1D6,
+        base(NEVER),
+        EffectDetail::Heal {
+            heal,
+            resets_save: false,
+        },
+    )
 }
 
 /// `prefab` for a holder whose power rank is between `low` and `high` by `mode` (0x1DE).

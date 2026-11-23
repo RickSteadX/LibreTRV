@@ -8,8 +8,8 @@
 //! - Its 0x140 effects are cast by its owner from its spare id, its id + 1 (OBSERVED, the lava
 //!   converter's); its hits take its sheet's stats (INFERRED from the hit's read of the hitter's
 //!   stat 12, FACT `FUN_1408bfb90`).
-//! - At its birth its 0x162 takes away the oldest of the others past its cap within its radius
-//!   (FACT `FUN_1406f4960`, census exe section 7).
+//! - At its birth its 0x162 takes away the oldest of the others past its cap within its radius,
+//!   the cap raised by each f4 tag its owner holds (FACT `FUN_1406f4960`, census exe section 7).
 //! - A hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant), but the
 //!   mob side's on one the mobs fight does ([`Sim::fought`]; INFERRED, the Solarion's step SO8: 1
 //!   decoy of 99 killed by a mob; the
@@ -433,8 +433,8 @@ impl Sim {
     }
 
     /// The 0x162 of the new entity `id` of `prefab` (module docs): the oldest others that match,
-    /// born first and then by id, each told gone, until fewer than its cap stand within its
-    /// radius.
+    /// born first and then by id, each told gone, until fewer than its cap, raised by each f4 tag
+    /// its owner holds, stand within its radius.
     pub(super) fn cap(&mut self, id: EntityId, prefab: &Prefab) -> Vec<Outgoing> {
         let ents = &self.ents;
         let (Some(cap), Some(at)) = (&prefab.area_cap, ents.place.get(&id).map(|place| place.at))
@@ -442,6 +442,10 @@ impl Sim {
             return Vec::new();
         };
         let owner = ents.owner.get(&id);
+        let raised: i64 = (cap.raised.iter())
+            .filter(|(tag, _)| owner.is_some_and(|&owner| self.holds_tag(owner, tag)))
+            .map(|(_, by)| by)
+            .sum();
         let mut near: Vec<(Instant, EntityId)> = ents
             .spawned
             .iter()
@@ -462,7 +466,7 @@ impl Sim {
             .map(|(&other, spawned)| (spawned.born, other))
             .collect();
         near.sort_unstable();
-        let keep = usize::try_from(cap.count.saturating_sub(1)).unwrap_or(0);
+        let keep = usize::try_from((cap.count + raised).saturating_sub(1)).unwrap_or(0);
         let oldest: Vec<EntityId> = near
             .iter()
             .take(near.len().saturating_sub(keep))

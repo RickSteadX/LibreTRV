@@ -12,7 +12,8 @@
 //! - an admin's `trovectl world tp`.
 //!
 //! [`change_world`] lets a tier's or the lobby's join through only when the player's power rank
-//! reaches its level's ([`trove_world::Registry::tier_admission`]), then moves the session's next
+//! and, from level 13, its Light reach its level's ([`trove_world::Registry::tier_admission`]),
+//! then moves the session's next
 //! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
 //! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
 //!
@@ -116,7 +117,10 @@ async fn admit(shared: &Shared, session: &Session, tier: ZoneLevel) -> Result<()
     admission.map_err(|refusal| {
         info!(session = session.id, %refusal, "the tier is locked to the player");
         match refusal {
-            TierRefusal::PowerRank { .. } => protocol::WORLD_REQUIREMENTS_NOT_MET,
+            // `NM_WORLD_INFO` has no Light code (FACT): a short Light is the requirements' too.
+            TierRefusal::PowerRank { .. } | TierRefusal::Light { .. } => {
+                protocol::WORLD_REQUIREMENTS_NOT_MET
+            }
             TierRefusal::NotInWorld => protocol::WORLD_ACCESS_DENIED,
         }
     })

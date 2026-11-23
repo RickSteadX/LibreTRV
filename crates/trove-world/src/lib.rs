@@ -89,6 +89,7 @@ mod error;
 mod events;
 pub mod explored;
 pub mod finder;
+pub mod flask;
 pub mod forge;
 pub mod fuel;
 pub mod garden;

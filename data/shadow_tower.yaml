@@ -129,9 +129,12 @@ floors:
 # They replace the tiers' for these prefabs, on the mob's sheet and in what its birth tells (0x0E f0, over mobs.yaml's
 # birth_stats). `shared` is every row's, by stat index. A row: the level it was seen at, its floor set's Hard level;
 # health (MaxHealth, as the server holds it); outgoing (stat 12, OutgoingDamageMod); stability (stat 6); more, other
-# stats by index. At another level, Normal's or Ultra's, health goes by the square of 1 + level and outgoing by
-# 1 + level, as the tiers do (ours, INFERRED; the owner's Q3) until a Normal or Ultra run is captured. A buff of a
-# prefab's own (the Dreadnought's MaxHealth × 3, the snake's × 0.5) and a summon's stats effect go on top, as built.
+# stats by index. At another level, Normal's (4 to 8) or Ultra's (11 to 12), health and outgoing grow from the row's
+# level as an ordinary mob's do in data/mob_tiers.yaml: health x health(level) / health(row level), outgoing x
+# outgoing(level) / outgoing(row level), so a Normal Spike Walker of level 4 has about 6 M and an Ultra one of level
+# 12 about 6.2 G (ours, INFERRED; the owner's Q3 "as the tiers do"; light and gems step LG6) until a Normal or Ultra
+# run is captured. A buff of a prefab's own (the Dreadnought's MaxHealth x 3, the Hydrakken's x 3 at shadowTower12,
+# the snake's x 0.5; FACT, their prefabs) and a summon's stats effect go on top, as built.
 titan_stats:
   shared: {0: 12.0, 1: 12.0}   # PhysicalDamage, SpellDamage; OBSERVED 103-463 capture 2026-11-14, all rows
   rows:

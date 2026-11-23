@@ -386,6 +386,17 @@ impl Harness {
         admin.call(&grant).await.unwrap();
     }
 
+    /// `account`'s all-collections test switch on, as an admin's `account.collections all` turns
+    /// it: every collectable owned, with its bonuses.
+    pub async fn collect_all(&self, account: u64) {
+        let mut admin = self.admin().await;
+        let switch = Request::AccountCollections(trove_admin::AccountCollectionsParams {
+            account: AccountRef::Id(trove_admin::AccountId(account)),
+            mode: trove_admin::CollectionsMode::All,
+        });
+        admin.call(&switch).await.unwrap();
+    }
+
     /// Waits until `trovectl status` reports `count` sessions.
     pub async fn wait_for_sessions(&self, count: usize) {
         let mut admin = self.admin().await;

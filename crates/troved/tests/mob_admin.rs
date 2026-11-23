@@ -24,6 +24,7 @@ fn spawn(account: u64, mob: &str, count: u32) -> Request {
         account: AccountRef::Id(AccountId(account)),
         mob: MobName::new(mob).unwrap(),
         count,
+        role: None,
     })
 }
 

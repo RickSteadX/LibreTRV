@@ -36,7 +36,7 @@ use super::attacks::MELEE_COMPONENT;
 use super::{MELEE_STATE_FIELD, Modifier, NamedModifier};
 
 /// MovementSpeed, the stat a swing's slow takes (FACT, the stat names of `FUN_140873600`).
-const MOVEMENT_SPEED: i64 = 8;
+pub(super) const MOVEMENT_SPEED: i64 = 8;
 
 /// The melee component's field holding its shape (FACT, module docs).
 pub const MELEE_SHAPE_FIELD: u64 = 22;

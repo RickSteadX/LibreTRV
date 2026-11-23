@@ -1868,7 +1868,7 @@ fn the_chloromancers_plants_heal_on_timers_by_power_rank_bands_and_hold_their_fu
     };
     let heal = |path: &str| {
         let prefab = read(path);
-        let EffectDetail::Heal(heal) = prefab.effect.expect(path).detail else {
+        let EffectDetail::Heal { heal, .. } = prefab.effect.expect(path).detail else {
             panic!("{path}");
         };
         let conditions = prefab.requirements.map(|r| r.conditions);

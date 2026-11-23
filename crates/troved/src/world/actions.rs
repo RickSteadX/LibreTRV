@@ -249,8 +249,8 @@ pub(crate) struct EngineAbilities {
 }
 
 impl EngineAbilities {
-    /// The engine-run abilities of `abilities` for the classes of [`ENGINE_CLASSES`], with
-    /// `prefabs` what they reach and `items` the conveyances.
+    /// The engine-run abilities of `abilities` for the classes of [`ENGINE_CLASSES`] and the
+    /// drinkable flasks, with `prefabs` what they reach and `items` the conveyances.
     pub(crate) fn of(abilities: &AbilityUses, prefabs: &Prefabs, items: &ItemCatalog) -> Self {
         // troved loops a basic attack's 0x6C, and a basic attack's pick ([`picked_held`]), and pays
         // its f5 at the begin alone, so one of those that spends at each swing start is not run
@@ -299,6 +299,16 @@ impl EngineAbilities {
                     runs.entry(ability.path.clone()).or_insert(ShotHit::Full);
                 }
                 predicted.insert(ability.path.clone());
+            }
+        }
+        // A flask, by its use alone (`trove_world::flask`): Q drinks.
+        for ability in abilities
+            .iter()
+            .filter(|a| a.consumes_charges() && engine_begins(a))
+        {
+            if abilities.drinkable(&ability.path) {
+                runs.entry(prefab_key(&ability.path))
+                    .or_insert(ShotHit::Full);
             }
         }
         let (mut conveyances, mut launchers) = (BTreeSet::new(), BTreeSet::new());

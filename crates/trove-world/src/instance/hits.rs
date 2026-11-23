@@ -21,6 +21,8 @@
 //! - A hit override (0x276) swaps a whole strike, resolved once ([`Sim::hit_override`]; INFERRED
 //!   from the exe's queued removal, `FUN_1408c4f70`); a damage share (0x32C) moves a part of each
 //!   landing to its caster ([`Sim::share_out`]; FACT `FUN_14069ae20`, the window ours).
+//! - A damage reflect (0x2A0) its target holds deals each landing's share back to the attacker
+//!   ([`Sim::reflect`]; FACT `FUN_140733eb0`, its order after the target's hurt INFERRED).
 //! - A heal ([`Sim::heal`]) raises anything with vitals up to its most (FACT `FUN_140765970`, role
 //!   0 only); the triggers of a player's chain's entities hear its landings ([`Heard`]; INFERRED).
 //! - A mob's death tail ([`Sim::mob_dies`]) records one [`MobDeath`], its killer the dealer's
@@ -794,6 +796,11 @@ impl Sim {
                 };
                 self.hear(target, taken);
             }
+            // Its damage reflects hit back what it took, a reflected hit or share not again.
+            if moved.is_none() && !own && amount >= 1.0 {
+                let back = self.reflect(target, dealer.entity, &typed, amount, now);
+                landing.events.extend(back);
+            }
             if ended {
                 if self.ents.dead(target) {
                     self.hear(
@@ -842,6 +849,60 @@ impl Sim {
         };
         let landing = self.land(target, &hit, now, Rolls::Never);
         landing.map(|landing| landing.events).unwrap_or_default()
+    }
+
+    /// The hits `holder`'s damage reflects (0x2A0) deal `attacker` at `now` for its landing of
+    /// `amount` of `damage` ([`trove_content::tables::Reflect`]): each one's share of it,
+    /// truncated, from the holder, of the damage type taken, dealt as it is as a share's is
+    /// ([`Sim::landing`] with `moved`), so a reflected hit is never reflected (FACT
+    /// `FUN_140733eb0`: the event's +0x8C, which the hit it makes sets; INFERRED the same flag).
+    /// None on itself, from no one, or on an attacker holding a tag the reflect spares.
+    fn reflect(
+        &mut self,
+        holder: EntityId,
+        attacker: EntityId,
+        damage: &DamageInfo,
+        amount: f64,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        if attacker == holder || attacker == NO_CASTER {
+            return Vec::new();
+        }
+        let content = Arc::clone(&self.content);
+        let detail = |prefab: &str| Some(&content.prefabs.get(prefab)?.effect.as_ref()?.detail);
+        let spares = |tags: &[String]| tags.iter().any(|tag| self.holds_tag(attacker, tag));
+        let shares: Vec<f32> = (self.effects.on(holder))
+            .filter_map(|held| match detail(&held.prefab) {
+                Some(EffectDetail::Reflect(reflect)) if !spares(&reflect.spared_tags) => {
+                    Some(reflect.share)
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(dealer) = shares.first().and(self.dealer_of(holder, None, now)) else {
+            return Vec::new();
+        };
+        let hit = Hit {
+            dealer,
+            damage: DamageInfo {
+                damage_type: damage.damage_type,
+                ..DamageInfo::DEFAULT
+            },
+            form: HitForm::Direct,
+            tags: &[],
+            spike: false,
+        };
+        let mut events = Vec::new();
+        for share in shares {
+            #[allow(clippy::cast_possible_truncation)]
+            let back = (amount * f64::from(share)).trunc() as i64;
+            if back < 1 {
+                continue;
+            }
+            let landing = self.landing(attacker, &hit, now, Rolls::Never, Some(back));
+            events.extend(landing.map(|landing| landing.events).unwrap_or_default());
+        }
+        events
     }
 
     /// What a landing of `amount` of `struck` leaves its target after the damage shares `shares` it
@@ -1436,6 +1497,18 @@ impl Sim {
             levels,
             kills,
         })
+    }
+
+    /// A heal's s1.f8 on `holder`, a player's or nothing: its last death save forgotten, as a
+    /// death forgets it, so that its next lethal hit is saved (FACT `FUN_1408c1be0`, health f11 to
+    /// −10), its owner told.
+    pub(crate) fn rearm_save(&mut self, holder: EntityId) -> Option<Outgoing> {
+        let session = *self.ents.session.get(&holder)?;
+        self.players.get_mut(&session)?.last_save = None;
+        Some(Outgoing::new(
+            session,
+            WorldEvent::SaveRearmed { player: holder },
+        ))
     }
 
     /// `heal` by `healer` on `target` at `now` (module docs): f1 of the target's most and f7

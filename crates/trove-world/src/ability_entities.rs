@@ -76,7 +76,7 @@ use crate::geom::BlockPos;
 use crate::instance::{Dealer, Hit, HitPath, Landing, Player, Rolls, Sim, Vitals};
 use crate::lootbox::Pinata;
 use crate::mobs::sheet::MOVEMENT_SPEED;
-use crate::mobs::{CREATURE_KIND, MobAttack, MobRank, MobSeed, MobView};
+use crate::mobs::{CREATURE_KIND, MobAttack, MobRole, MobSeed, MobView};
 use crate::motion::{Blocks, Terrain, body_box, overlaps};
 use crate::stats::{MAX_HEALTH, STAT_COUNT, client_base_stats};
 use crate::traps::lob;
@@ -102,6 +102,10 @@ pub mod sweep;
 mod turret;
 mod uses;
 mod walker;
+
+/// The tag of a boss's clone, which a spawn's mob is born [`MobRole::Clone`] by (OBSERVED: the
+/// clones' `clone noaffix nokillcredit noloot`).
+const CLONE_TAG: &str = "clone";
 
 /// A bone's turn where its holder poses none: no turn, as the exe's for a bone the skeleton lacks.
 pub(crate) const UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -1987,7 +1991,16 @@ impl Sim {
         let told = told.and_then(|level| u8::try_from(level).ok());
         let level = told.unwrap_or_else(|| u8::try_from(self.level).unwrap_or(u8::MAX));
         let plan = (content.mob_kinds.get(&kind)).and_then(|kind| kind.zone_plan.as_ref());
-        let mut seed = content.mob_seed(kind, level, MobRank::Normal).zoned(plan);
+        // A boss's clone (`spawnclonemultiple`) by its prefab's or its spawn's `clone` tag, any
+        // other ordinary, an affix's and a small summon by their prefab rows (mob_tiers.yaml).
+        let own = content.prefabs.get(prefab).map(|own| &own.tags);
+        let mut tags = (own.into_iter().flatten()).chain(&spawn.tags);
+        let role = if tags.any(|tag| tag.eq_ignore_ascii_case(CLONE_TAG)) {
+            MobRole::Clone
+        } else {
+            MobRole::Normal
+        };
+        let mut seed = content.mob_seed(kind, level, role).zoned(plan);
         let ranked = spawn.spawn_type == NPC_RANKED;
         seed.level = told.map(|level| if ranked { -1 } else { i32::from(level) });
         // A Titan's summon wakes to take its target the tick after its activation and draws at

@@ -158,6 +158,12 @@ pub struct GemData {
     /// prefab's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rarity: Option<i64>,
+    /// Its Gem Gain, 0x2D2 field 10, by which its power rank is multiplied plus 1: what its
+    /// owner's stats give it while it sits in the active class's slots, 0 elsewhere
+    /// ([`crate::sockets::gem_gain`]). Derived at each rebuild of the gems' stats, never
+    /// stored.
+    #[serde(skip)]
+    pub gain: f32,
 }
 
 impl GemData {

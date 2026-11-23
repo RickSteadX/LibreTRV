@@ -265,6 +265,9 @@ pub struct CollectionReport {
     /// Its power rank now, for a player in a world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_rank: Option<i64>,
+    /// Its Light now, for a player in a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<i64>,
 }
 
 /// Result of `collection.list`.
@@ -279,6 +282,9 @@ pub struct CollectionListReport {
     /// Its power rank, for a player in a world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_rank: Option<i64>,
+    /// Its Light, for a player in a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<i64>,
     /// Each kind listed, in order.
     pub kinds: Vec<CollectionKindHeld>,
 }
@@ -324,6 +330,9 @@ pub struct CollectionsModeReport {
     /// Its power rank now, for a player in a world.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub power_rank: Option<i64>,
+    /// Its Light now, for a player in a world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<i64>,
 }
 
 /// A mastery level and the experience into it.

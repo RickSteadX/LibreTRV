@@ -78,13 +78,13 @@ pub(super) fn apply(
     match upgrade {
         upgrade_type::ADD_STAT => {
             if let Some(&stat) = dice.pick(&addable(piece, def)) {
-                let value = draw(stat, piece.rarity, dice, tuning);
+                let value = draw(stat, def.item_type, piece.rarity, dice, tuning);
                 piece.rolls.push(StatRoll {
                     stat: stat.stat,
                     op: stat.op,
                     boosts: 0,
                     value,
-                    top: top_of(value, stat, piece.rarity, tuning),
+                    top: top_of(value, stat, def.item_type, piece.rarity, tuning),
                 });
                 piece.secondaries =
                     i64::try_from(piece.rolls.len() - piece.leading()).unwrap_or_default();
@@ -99,13 +99,17 @@ pub(super) fn apply(
             piece.level = 0;
             for roll in &mut piece.rolls {
                 roll.value = roll.top;
-                roll.top = top_of(roll.value, kind_of(roll), piece.rarity, tuning);
+                roll.top = top_of(
+                    roll.value,
+                    kind_of(roll),
+                    def.item_type,
+                    piece.rarity,
+                    tuning,
+                );
             }
         }
         upgrade_type::PICK_NEW_STATS => {
-            if let Some(kind) = GearKind::of(def.item_type) {
-                pick_new_stats(piece, kind, dice, tuning);
-            }
+            pick_new_stats(piece, def.item_type, dice, tuning);
         }
         upgrade_type::ADD_STAT_BONUS => {
             let open: Vec<usize> = (0..piece.rolls.len())
@@ -157,12 +161,15 @@ fn rerolled_from(piece: &GearData) -> usize {
     piece.leading() + 1
 }
 
-/// PickNewStats on `piece` of `kind` (design section 5): each roll from [`rerolled_from`] takes a
-/// stat of its place's group in the alternation new pieces roll by ([`secondary_groups`],
+/// PickNewStats on `piece` of `item_type` (design section 5): each roll from [`rerolled_from`]
+/// takes a stat of its place's group in the alternation new pieces roll by ([`secondary_groups`],
 /// OBSERVED) that no earlier roll holds, maybe its own again (ours, the largest pool), and a value
 /// drawn as a new roll's. Its boosts carry over (WIKI Chaos Forge) and the piece's stars stay, so
-/// the stat's amount is at them at once.
-fn pick_new_stats(piece: &mut GearData, kind: GearKind, dice: &mut Dice, tuning: &Gear) {
+/// the stat's amount is at them at once. Nothing for a kind of gear the rules do not know.
+fn pick_new_stats(piece: &mut GearData, item_type: i64, dice: &mut Dice, tuning: &Gear) {
+    let Some(kind) = GearKind::of(item_type) else {
+        return;
+    };
     let (rarity, leading) = (piece.rarity, piece.leading());
     let groups = secondary_groups(kind, rarity);
     for at in rerolled_from(piece)..piece.rolls.len() {
@@ -177,7 +184,7 @@ fn pick_new_stats(piece: &mut GearData, kind: GearKind, dice: &mut Dice, tuning:
         };
         let roll = &mut piece.rolls[at];
         (roll.stat, roll.op) = (stat.stat, stat.op);
-        roll.value = draw(stat, rarity, dice, tuning);
-        roll.top = top_of(roll.value, stat, rarity, tuning);
+        roll.value = draw(stat, item_type, rarity, dice, tuning);
+        roll.top = top_of(roll.value, stat, item_type, rarity, tuning);
     }
 }

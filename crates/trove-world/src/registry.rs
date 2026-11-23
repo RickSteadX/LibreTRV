@@ -1563,25 +1563,36 @@ impl Registry {
             .ok_or(WorldError::UnknownWorld(world.id))
     }
 
-    /// Whether `session`'s player may enter the adventure world of `tier`: its power rank as its
-    /// client computes it ([`Registry::power_rank`]) reaches the tier's ([`ZoneLevel::admits`]),
-    /// the rule by which the atlas locks the tier. The atlas's join of a tier asks it before the
-    /// world change; an admin's move does not.
+    /// Whether `session`'s player may enter the adventure world of `tier`: its power rank and its
+    /// Light as its client computes them ([`Registry::power_rank`], [`Registry::light`]) reach the
+    /// tier's ([`ZoneLevel::admits`]), the rule by which the atlas locks the tier. The atlas's join
+    /// of a tier asks it before the world change; an admin's move does not. A player whose Light
+    /// drops inside the world stays (ours).
     ///
     /// # Errors
     ///
     /// [`TierRefusal::NotInWorld`] for a player in no world; [`TierRefusal::PowerRank`] when its
-    /// power rank falls short.
+    /// power rank falls short, else [`TierRefusal::Light`] when its Light does.
     pub fn tier_admission(&self, session: SessionId, tier: ZoneLevel) -> Result<(), TierRefusal> {
         let power_rank = self.power_rank(session).ok_or(TierRefusal::NotInWorld)?;
-        if tier.admits(power_rank) {
-            Ok(())
-        } else {
-            Err(TierRefusal::PowerRank {
-                tier,
-                needs: tier.power_rank(),
-            })
-        }
+        // The atlas's `Stat` requirement compares the computed stat itself, not its rounding.
+        let light = (self.stats(session))
+            .map(|sheet| sheet.value(crate::combat::LIGHT))
+            .ok_or(TierRefusal::NotInWorld)?;
+        tier.admits(power_rank, light)
+    }
+
+    /// The Light of `session`'s player as its client computes it from what it is sent, stat
+    /// [`crate::combat::LIGHT`] of its sheet in its context, rounded as the power rank is
+    /// ([`StatSheet::integer`]): base 0 and every stat-39 modifier that counts, each source's own
+    /// (gear, gems, the ally and food, banners, dragons, Solarion's levels, effects; FACT
+    /// `FUN_1408f35b0`). `None` when it is in no world.
+    ///
+    /// [`StatSheet::integer`]: crate::stats::StatSheet::integer
+    #[must_use]
+    pub fn light(&self, session: SessionId) -> Option<i64> {
+        self.stats(session)
+            .map(|sheet| sheet.integer(crate::combat::LIGHT))
     }
 
     /// `trovectl world create --tier`: makes the unloaded adventure world of `tier` from its newest
@@ -2083,6 +2094,9 @@ impl Registry {
         );
         stats.set(crate::stats::Source::Patron, seed.patron);
         stats.set(crate::stats::Source::DailyBonus, seed.daily_bonus);
+        // The gems' Gem Gain from the whole sheet; the own entity carries it (no patch).
+        let block = self.class_block(class);
+        crate::stats::rebuild_gems(&self.content, block, &mut inventory, &mut stats);
         let max_health = stats.max_health();
         if !(base_health.is_finite() && base_health > 0.0 && max_health > 0.0) {
             return Err(WorldError::InvalidMaxHealth);

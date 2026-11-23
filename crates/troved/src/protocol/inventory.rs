@@ -304,11 +304,15 @@ fn gear_overrides(
 /// its fractions and steps (the entry's field 1, which the gem's power rank reads,
 /// `FUN_1407ddde0`) and its fractions' count (field 5), as on every official gem (OBSERVED); and
 /// once it has karma, its 0x2A4 `{0: [{0: "success", 1: karma}]}`, an empty list at 0 (FACT, the
-/// getter `FUN_1406ec090`; OBSERVED forms, gear upgrade design section 7.4).
+/// getter `FUN_1406ec090`; OBSERVED forms, gear upgrade design section 7.4). Field 10 is its Gem
+/// Gain, which only its power rank reads (FACT, `FUN_140682bd0`; the authority sets it,
+/// `FUN_1406914d0`), always sent so that a patch back to 0 is read too (OBSERVED 0.0 on every
+/// official gem; on the rig, 2026-10-26, a gem with it set did not crash the client).
 fn gem_overrides(gem: &GemData) -> Result<Vec<(u64, Vec<u8>)>, BuildError> {
     let mut data = Delta::new(0x2d2)?;
     data.set(0, Val::Int(gem.tier))?;
     data.set(4, Val::Int(gem.level))?;
+    data.set(10, Val::F32(gem.gain))?;
     let rolls = gem
         .stats
         .iter()
@@ -1270,6 +1274,7 @@ mod tests {
             steps: Vec::new(),
             karma: None,
             rarity: None,
+            gain: 0.0,
         });
         for data in [gear, gem] {
             let slot = Slot {

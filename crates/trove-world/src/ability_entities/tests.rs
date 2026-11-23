@@ -2083,6 +2083,7 @@ fn item_burst(spawner: &str) -> AbilityUse {
             cost: 0,
             field_8: true,
             deferred: false,
+            consumes: false,
             field_11: false,
             weapon_check: false,
             field_16: false,
@@ -4370,6 +4371,7 @@ fn garden(
             radius: 10.0,
             same_owner: true,
             tag: String::new(),
+            raised: Vec::new(),
         }),
         ..Prefab::default()
     };
@@ -4390,10 +4392,13 @@ fn garden(
         delay: 0.0,
         icon: String::new(),
     });
-    let heal = EffectDetail::Heal(HealingParameters {
-        health_share: 0.2,
-        ..HealingParameters::default()
-    });
+    let heal = EffectDetail::Heal {
+        heal: HealingParameters {
+            health_share: 0.2,
+            ..HealingParameters::default()
+        },
+        resets_save: false,
+    };
     let growth = EffectDetail::Scale(GrowthScale {
         scale: [1.0, 3.0],
         share: [0.0, 1.0],
@@ -4597,10 +4602,13 @@ fn a_healing_bullet_heals_its_casters_own_plant_in_a_pvp_world_or_not_and_never_
                 cast: true,
                 sourced: false,
             });
-            let boost = EffectDetail::Heal(HealingParameters {
-                health_share: 0.22,
-                ..HealingParameters::default()
-            });
+            let boost = EffectDetail::Heal {
+                heal: HealingParameters {
+                    health_share: 0.22,
+                    ..HealingParameters::default()
+                },
+                resets_save: false,
+            };
             vec![
                 effect(CATCH, 0x1B4, -1.0, &[], catch),
                 effect(BOOST, 0x1D6, 0.1, &[], boost),
@@ -5349,11 +5357,12 @@ fn bloom_rig() -> Rig {
     {
         kills.applies.by_holder = false;
     }
-    let heal = |share| {
-        EffectDetail::Heal(HealingParameters {
+    let heal = |share| EffectDetail::Heal {
+        heal: HealingParameters {
             health_share: share,
             ..HealingParameters::default()
-        })
+        },
+        resets_save: false,
     };
     let apply = |names: &[&str]| {
         EffectDetail::Apply(ApplyEffects {
@@ -6729,6 +6738,7 @@ fn a_beam_pulses_at_its_first_tick_and_each_period_as_it_grows_and_a_cap_takes_t
             radius: 30.0,
             same_owner: true,
             tag: String::new(),
+            raised: Vec::new(),
         }),
         ..Prefab::default()
     };
@@ -7021,10 +7031,13 @@ fn fairy_rig() -> (Rig, EntityId, EntityId) {
         effects: [SHIELD, CURE, HIDE].map(prefab_key).to_vec(),
         ..ApplyEffects::default()
     });
-    let cure = EffectDetail::Heal(HealingParameters {
-        health_share: 0.5,
-        ..HealingParameters::default()
-    });
+    let cure = EffectDetail::Heal {
+        heal: HealingParameters {
+            health_share: 0.5,
+            ..HealingParameters::default()
+        },
+        resets_save: false,
+    };
     let hide = EffectDetail::SlotHide(SlotHide {
         slot: 28,
         reason: 1,
@@ -8051,6 +8064,7 @@ fn exploding_walker(gate: BrainShape) -> (Rig, EntityId, EntityId) {
         cost: 0,
         field_8: true,
         deferred: false,
+        consumes: false,
         field_11: true,
         weapon_check: false,
         field_16: false,
@@ -8816,9 +8830,19 @@ fn mobs_fight_a_players_minion_of_0x02_f6_its_lure_first_and_never_one_without()
     let alice = rig.join(1);
     rig.join(2);
     rig.place(1, 0.5, 0.5);
-    let m = rig.mob_at(testmob(), 8.5, 0.5);
+    // Both mobs of physical damage 30: a swing or a bullet deals 30 (its stat 0 times 1).
+    let hitting = |seed: MobSeed| {
+        let mut values: [f32; crate::stats::STAT_COUNT] =
+            std::array::from_fn(|stat| seed.stats.stat(stat));
+        values[crate::combat::PHYSICAL_DAMAGE] = 30.0;
+        MobSeed {
+            stats: crate::combat::CombatStats::from_values(values),
+            ..seed
+        }
+    };
+    let m = rig.mob_at(hitting(testmob()), 8.5, 0.5);
     let shooting = standing_mob().with_attack(MobAttack::Ranged(firefly_attack()));
-    let shooter = rig.mob_at(shooting, 12.5, 6.5);
+    let shooter = rig.mob_at(hitting(shooting), 12.5, 6.5);
     // Bob far off, out of the fight.
     rig.place(2, -40.5, 0.5);
     let born = |rig: &mut Rig, prefab: &str, x: f32, ms| {
@@ -8854,7 +8878,7 @@ fn mobs_fight_a_players_minion_of_0x02_f6_its_lure_first_and_never_one_without()
     let (chased, landed) = run(&mut rig, 40..=3_000, w);
     let mut all = chased.clone();
     assert_eq!(chased, [w]);
-    // 3 % of its 1,000, at half.
+    // Its 30, at half.
     let Some(&(first, 15.0)) = landed.first() else {
         panic!("{landed:?}");
     };
@@ -10538,10 +10562,13 @@ fn watched_rig(pvp_only: bool, pvp: bool) -> (Rig, EntityId, EntityId) {
             ..ApplyEffects::default()
         })
     };
-    let cure = EffectDetail::Heal(HealingParameters {
-        health_share: 0.5,
-        ..HealingParameters::default()
-    });
+    let cure = EffectDetail::Heal {
+        heal: HealingParameters {
+            health_share: 0.5,
+            ..HealingParameters::default()
+        },
+        resets_save: false,
+    };
     let watch = EffectDetail::CooldownWatch {
         applies: Applies {
             effect: rv5("h"),
@@ -10781,6 +10808,7 @@ fn picks(path: &str, entries: &[(&str, f32)]) -> Prefab {
         entries: entries.iter().map(|(p, w)| (prefab_key(p), *w)).collect(),
         as_hit: true,
         field_2: true,
+        unique: false,
     };
     effect(path, 0x226, f32::MIN, &[], EffectDetail::Random(random))
 }
@@ -11776,7 +11804,16 @@ fn a_drop_gives_the_near_their_cubes_and_the_server_picks_them_up() {
         health_share: 0.1,
         ..HealingParameters::default()
     };
-    let more = vec![effect(CURE, 0x1D6, f32::MIN, &[], EffectDetail::Heal(cure))];
+    let more = vec![effect(
+        CURE,
+        0x1D6,
+        f32::MIN,
+        &[],
+        EffectDetail::Heal {
+            heal: cure,
+            resets_save: false,
+        },
+    )];
     let (mut rig, alice, bob) = pickup_rig(Vec::new(), 5, &[CURE], more);
     let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
     let max = vitals.max;
@@ -11829,7 +11866,16 @@ fn a_player_out_of_play_has_no_cubes_of_a_drop() {
         health_share: 0.1,
         ..HealingParameters::default()
     };
-    let more = vec![effect(CURE, 0x1D6, f32::MIN, &[], EffectDetail::Heal(cure))];
+    let more = vec![effect(
+        CURE,
+        0x1D6,
+        f32::MIN,
+        &[],
+        EffectDetail::Heal {
+            heal: cure,
+            resets_save: false,
+        },
+    )];
     let (mut rig, alice, bob) = pickup_rig(Vec::new(), 5, &[CURE], more);
     let vitals = rig.instance().sim.ents.vitals.get_mut(&alice).unwrap();
     *vitals = crate::instance::Vitals::born(0.2 * vitals.max, vitals.max).unwrap();
@@ -12477,6 +12523,7 @@ fn every_0x220_sets_the_removal_anew_a_minion_hides_from_birth_and_pvp_picks_its
             radius: 60.5,
             same_owner: true,
             tag: String::new(),
+            raised: Vec::new(),
         }),
         ..minion("h", 5.0)
     };

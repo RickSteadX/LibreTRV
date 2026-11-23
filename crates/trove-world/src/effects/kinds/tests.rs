@@ -1372,8 +1372,16 @@ fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its
     assert!(whole.iter().any(|(ms, _)| *ms > 5_000), "{hurt:?}");
     assert!(!weakened.is_empty() && weakened.iter().all(|(_, amount)| *amount == 50.0));
     assert!(whole.iter().all(|(_, amount)| *amount == 100.0), "{hurt:?}");
-    // The share alone: 3 % of her most, whether it holds the weakening or not.
-    let (hurt, told) = fight(MobSeed::new("testmob", Data::builtin(), 1e9));
+    // A swing of a share alone (an attack's DamageInfo f5): 3 % of her most, whether it holds
+    // the weakening or not.
+    let share = MobSeed {
+        swing: DamageInfo {
+            health_share: 0.03,
+            ..crate::mobs::mob_swing()
+        },
+        ..MobSeed::new("testmob", Data::builtin(), 1e9)
+    };
+    let (hurt, told) = fight(share);
     assert_eq!(told, 1);
     assert!(hurt.iter().any(|(ms, _)| held(ms)), "{hurt:?}");
     assert!(
@@ -1853,8 +1861,20 @@ fn a_mobs_swing_and_bullet_on_a_shielded_player_take_nothing_and_tell_nobody_unt
         Some(1),
     );
     let alice = rig.join(1);
-    let mob = rig.mob(1, 1e9);
-    let fly = rig.fly(1);
+    // Level-0 mobs: a swing is its stat 0 (6) times its stat 12 (0.95), whole: 5.
+    let tier = crate::mobs::TierStats::of(Data::builtin(), 0, crate::mobs::MobRole::Normal, None);
+    let seed = MobSeed {
+        stats: tier.stats,
+        ..MobSeed::new("testmob", Data::builtin(), 1e9)
+    };
+    let mob = rig.mobs(1, seed, 1)[0];
+    let flying = MobSeed::new("testfly", Data::builtin(), 1e9)
+        .with_attack(MobAttack::Ranged(firefly_attack()));
+    let flying = MobSeed {
+        stats: tier.stats,
+        ..flying
+    };
+    let fly = rig.mobs(1, flying, 1)[0];
     rig.apply(alice, alice, WARD, Via::Applier, 0);
     let warded = rig.run(0, 6_000);
     assert!(swings(&warded, mob) > 0 && shots(&warded, fly) > 0);
@@ -1873,11 +1893,7 @@ fn a_mobs_swing_and_bullet_on_a_shielded_player_take_nothing_and_tell_nobody_unt
     };
     assert!(!landed(mob).is_empty());
     assert!(!landed(fly).is_empty());
-    assert!(
-        landed(mob)
-            .iter()
-            .all(|amount| (*amount - PLAYER_HEALTH * 0.03).abs() < 1e-9)
-    );
+    assert!(landed(mob).iter().all(|amount| *amount == 5.0));
 }
 
 #[test]

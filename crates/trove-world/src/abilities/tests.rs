@@ -233,6 +233,7 @@ fn self_cast(path: &str, cost: i64, cooldown: f64, effects: Vec<String>) -> Abil
             cost,
             field_8: true,
             deferred: false,
+            consumes: false,
             field_11: false,
             weapon_check: false,
             field_16: false,
@@ -409,7 +410,16 @@ fn energy_heal(path: &str, energy: i64) -> Prefab {
         energy,
         ..HealingParameters::default()
     };
-    effect(path, 0x1D6, f32::MIN, false, EffectDetail::Heal(heal))
+    effect(
+        path,
+        0x1D6,
+        f32::MIN,
+        false,
+        EffectDetail::Heal {
+            heal,
+            resets_save: false,
+        },
+    )
 }
 
 /// `prefab` with an own 0x1DE asking for the quick-slot mode 0.

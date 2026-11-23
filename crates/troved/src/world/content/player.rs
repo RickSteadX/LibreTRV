@@ -39,6 +39,9 @@ pub struct PlayerProfile {
     /// The collectable it chose of each collection kind (`KCollectionType` to key,
     /// [`super::COLLECTION_KINDS`]); a kind without one takes the builder's first.
     pub selected: BTreeMap<i64, String>,
+    /// The emblems it put in the flask's two slots, slot types 30 and 31 (0x22E's `Equip`,
+    /// [`super::EMBLEM_SLOT_TYPES`]), "" for none; the builder shows those it owns.
+    pub emblems: [String; 2],
     /// What it holds, as trove-world keeps it (`trove_world::Registry::inventory`): its containers
     /// with their items and its quick slots.
     pub inventory: Inventory,
@@ -194,6 +197,7 @@ impl PlayerProfile {
             health: None,
             progress: BTreeMap::new(),
             selected: BTreeMap::new(),
+            emblems: Default::default(),
             inventory: Inventory::new(),
             stats: None,
             unbound: BTreeSet::new(),
@@ -230,6 +234,13 @@ impl PlayerProfile {
             fuel: Vec::new(),
             form: None,
         }
+    }
+
+    /// This profile with the emblems `emblems` in its flask (see [`PlayerProfile::emblems`]).
+    #[must_use]
+    pub fn with_emblems(mut self, emblems: [String; 2]) -> Self {
+        self.emblems = emblems;
+        self
     }
 
     /// This profile with `swaps` (see [`PlayerProfile::swaps`]).
@@ -532,6 +543,10 @@ impl fmt::Debug for PlayerProfile {
             .field("health", &self.health.map(|_| "given"))
             .field("progress", &self.progress.len())
             .field("selected", &self.selected.len())
+            .field(
+                "emblems",
+                &self.emblems.iter().filter(|e| !e.is_empty()).count(),
+            )
             .field(
                 "styles",
                 &self.styles.values().map(BTreeMap::len).sum::<usize>(),

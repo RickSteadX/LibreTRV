@@ -1,5 +1,6 @@
-//! A walking minion's brain (0xDE f0 `meleeBasic`, a chicken's, or `minionMelee`, a phoenix's;
-//! [`trove_content::tables::Behaviour::walks`]): a mob's mind ([`crate::mobs`]) on the minion
+//! A walking minion's brain (0xDE f0 `meleeBasic`, a chicken's, `minionMelee`, a phoenix's, or
+//! `throwerBasic`, a flask's floating eye's; [`trove_content::tables::Behaviour::walks`]): a mob's
+//! mind ([`crate::mobs`]) on the minion
 //! store, so that `Sim::hostile` never takes it for a mob, its motion told as a mob's (OBSERVED,
 //! the new capture's chickens: their velocities, 0x58, 0x2E and state keys are the mobs').
 //!
@@ -23,7 +24,15 @@
 //!   (OBSERVED: off 1.3 s on, the chicken's 1.33 s), and its hit windows hit as a player's 0x6C
 //!   (FACT; OBSERVED 149 hits, 121 within 0.4 s of a use, none past 1.0 s, the chicken's window
 //!   0.33 to 1 s), each target once a use (FACT `FUN_14076f7f0`, `FUN_14076e410`); a
-//!   0xBA fires at each shot event (INFERRED, a creature's never seen).
+//!   0xBA fires one bullet at each shot event at its target, the turret's volley (INFERRED, a
+//!   creature's never seen), slowed by its f11's lone MovementSpeed multiply as by a 0x6C's f19
+//!   (FACT the install, the floating eyes' ×0.6; INFERRED that it acts the same).
+//! - A `throwerBasic`, a mob's ranged brain on a flask's floating eye (flask step FE6), takes,
+//!   chases and gives up as a `meleeBasic`; it holds within its 0xDE f1 and shoots in it (FACT
+//!   `FUN_14061afc0` for the hold), but never backs off: the mob's chance to back off from one
+//!   nearer than f0 (FACT `FUN_14061b2b0`) is left out (ours, a 10 s life). Its states are a
+//!   mob's (FACT `FUN_14074f380` its `throwattack`; OBSERVED the Titans' throwers' births), none
+//!   a follow, so it does not follow its owner (INFERRED).
 //! - An `AreaPhysics` 0x11E gate draws its sequence only while its shape meets the target
 //!   (`Sim::gate`; FACT `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick),
 //!   and a 0x6C whose state its set lacks never (FACT `FUN_14076dda0` plays nothing for it).
@@ -41,7 +50,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::{EffectDetail, Prefab, Sequence, StatEffect};
+use trove_content::tables::{Behaviour, EffectDetail, Prefab, Sequence, StatEffect};
 
 use super::EntitySpawn;
 use super::turret::ACTION_TIME_MOD;
@@ -169,9 +178,16 @@ impl Walker {
         let (reach, near, period) = behaviour.map_or((0.0, 0.0, 0.0), |behaviour| {
             (behaviour.reach, behaviour.near, behaviour.give_up)
         });
+        // A thrower holds within its f1 and never backs off (module docs).
+        let throws = behaviour.is_some_and(|behaviour| behaviour.is(Behaviour::THROWER));
+        let near = if throws { 0.0 } else { near };
         let speed = sheet[MOVEMENT_SPEED];
         let search = prefab.search.unwrap_or(0.0) + SEARCH_MARGIN;
-        let hold = (reach * reach - HOLD_SHARE * (reach * reach - near * near)).sqrt();
+        let hold = if throws {
+            reach
+        } else {
+            (reach * reach - HOLD_SHARE * (reach * reach - near * near)).sqrt()
+        };
         let action = prefab.action_time.unwrap_or(0.0) * sheet[ACTION_TIME_MOD];
         let returns = !behaviour.is_some_and(|behaviour| behaviour.is("minionMelee"));
         let ai = Ai {
@@ -548,7 +564,7 @@ impl Sim {
                 || ability.is_some_and(|ability| ability.self_cast.is_some());
             if lasts {
                 walker.uses.begin(slot, now);
-                slow = ability.and_then(|ability| ability.swing.as_ref()?.slow);
+                slow = ability.and_then(Prefab::use_slow);
             }
             let cooldown = ability.and_then(|ability| {
                 let channel = ability.channel.as_ref().map(|channel| channel.cooldown);

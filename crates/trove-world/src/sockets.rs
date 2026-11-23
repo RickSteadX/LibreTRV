@@ -5,7 +5,8 @@
 //! (`trove_content::tables::GemSlots`).
 //! The gem window asks with two events on the gems component 0x2D6 (FACT, `FUN_140691dc0`,
 //! `FUN_140692aa0`): `Equip`, checked as the client does ([`check`], `FUN_140691180`), moved
-//! (`FUN_14074b710`) and the gem stats recomputed (`FUN_140690ef0`)
+//! (`FUN_14074b710`) and the gem stats recomputed (`FUN_140690ef0`, with each gem's Gem Gain,
+//! [`gem_gain`])
 //! ([`crate::Registry::socket_gem`]); and `Unequip`, which with `keep` moves the gem to the bag and
 //! without it destroys it (FACT, `FUN_140692aa0`), charging nothing (the owner's decision 5,
 //! [`crate::Registry::unsocket_gem`]). The gem stats are [`crate::stats::Source::Gems`]
@@ -20,12 +21,12 @@ use crate::WorldContent;
 use crate::events::{EntityId, Outgoing, SessionId};
 use crate::gear::equipment_events;
 use crate::inventory::{
-    ContainerKind, GEM_SLOTS, Inventory, InventoryRefusal, InventoryUpdate, Item, ItemData,
-    gem_slot,
+    ContainerKind, GEM_SLOTS, GemData, Inventory, InventoryRefusal, InventoryUpdate, Item,
+    ItemData, gem_slot,
 };
 use crate::moves::inventory_events;
 use crate::registry::Registry;
-use crate::stats::Restat;
+use crate::stats::{Restat, StatSheet};
 
 /// A slot swap a player holds ([`Registry::slot_swaps`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,15 +128,16 @@ pub fn check(
 /// `StatUpgradeFixed`, 4 the tier's own key), `PR[4]`, plus per stat roll (0x2D2 field 5's
 /// entries, one per modifier) `PR[0]` and per float of its list, a fraction or −1 for a level
 /// step ([`crate::inventory::GemRoll::ups`]), `PR[1] + (PR[2] − PR[1]) × the float` (a negative
-/// float `PR[3]` instead), the running sum truncated after each roll; the whole times 0x2D2 field
-/// 10 + 1, which troved leaves at 0. `rolls` holds each roll's list. OBSERVED on the rig
+/// float `PR[3]` instead), the running sum truncated after each roll; the whole times `gain` + 1,
+/// truncated (`FUN_140682bd0`: 0x2D2 field 10, the gem's Gem Gain, [`gem_gain`]). `rolls`
+/// holds each roll's list. OBSERVED on the rig
 /// (2026-10-27, gdb at
 /// `FUN_1407ddde0`): the record's keys sit at +0x68, +0x98, +0xC8, +0xF8 and +0x128 as fields 4,
 /// 0, 1, 2 and 3, and a tier-3 gem of three rolls and one float of 1.0 counted 21, `PR[1] +
 /// (PR[2] − PR[1])`, as the gem window showed.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, rolls: &[&[f32]]) -> i64 {
+pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, rolls: &[&[f32]], gain: f32) -> i64 {
     let pr = |n: usize| ranks.get(tier.power_rank_keys[n]) as i32;
     let mut sum: i32 = 0;
     for ups in rolls {
@@ -151,17 +153,17 @@ pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, rolls: &[&[f32]]) 
         sum = (sum as f32 + part) as i32;
     }
     let total = pr(4).wrapping_add(sum);
-    i64::from((total as f32 * 1.0) as i32)
+    i64::from((total as f32 * (gain + 1.0)) as i32)
 }
 
-/// The power rank of the socketed gem `item` ([`gem_power_rank`]): its own tier and rolls, else
-/// its prefab's tier without rolls; 0 for a tier the game lacks.
+/// The power rank of the socketed gem `item` ([`gem_power_rank`]): its own tier, rolls and Gem
+/// Gain, else its prefab's tier without rolls or gain; 0 for a tier the game lacks.
 #[must_use]
 pub fn item_power_rank(item: &Item, content: &WorldContent) -> i64 {
-    let (tier, rolls) = match &item.data {
+    let (tier, rolls, gain) = match &item.data {
         ItemData::Gem(gem) => {
             let ups = |stat: &Modifier| gem.roll(stat.stat, stat.op).map_or(&[][..], |r| &r.ups);
-            (gem.tier, gem.stats.iter().map(ups).collect())
+            (gem.tier, gem.stats.iter().map(ups).collect(), gem.gain)
         }
         _ => (
             content
@@ -170,11 +172,76 @@ pub fn item_power_rank(item: &Item, content: &WorldContent) -> i64 {
                 .and_then(|def| def.gem.as_ref())
                 .map_or(0, |gem| gem.tier),
             Vec::new(),
+            0.0,
         ),
     };
     content.gem_tiers.get(tier).map_or(0, |record| {
-        gem_power_rank(record, &content.power_ranks, &rolls)
+        gem_power_rank(record, &content.power_ranks, &rolls, gain)
     })
+}
+
+/// The owner's stat each gem colour's Gem Gain is (FACT, `FUN_1406914d0`, in its order): red 0
+/// RedGemStatBoost, blue 1 BlueGemStatBoost, yellow 3 YellowGemStatBoost, green 2
+/// GreenGemStatBoost (no 103-457 gem or source has it) and opal 5 OpalGemStatBoost. The gem dragons
+/// give 0.1 of their colour's (FACT, their 0x2E2; the opal one's text "grants 10% increased power
+/// rank from Cosmic Gems").
+const GAIN_STATS: [(i64, usize); 5] = [(0, 28), (1, 29), (3, 30), (2, 38), (5, 41)];
+
+/// The Gem Gain of a gem of `gem` socketed in the active class's slots (FACT, `FUN_1406914d0`,
+/// which the authority's rebuild of the gems' stats `FUN_140690ef0` runs first): the owner's
+/// `stats`, in its context, of each of the gem's colours, summed. The exe adds the slot's field 5
+/// when its field 4 is not −1 (and the gem fits it); every 103-457 slot has −1 and 0.0 (FACT,
+/// `gem_gemuserinfo`), so the slots add nothing and troved reads neither.
+#[must_use]
+pub fn gem_gain(gem: &Gem, stats: &StatSheet) -> f32 {
+    let listed = GAIN_STATS
+        .iter()
+        .filter(|(colour, _)| gem.colours.contains(colour));
+    listed.map(|(_, stat)| stats.value(*stat)).sum()
+}
+
+/// Sets each gem's Gem Gain in `inventory` ([`crate::inventory::GemData::gain`]) to what it is
+/// now: [`gem_gain`] by `stats` for a gem in class block `block`'s slots, 0 for every other gem
+/// (a plain item with no gem data has none to set). What changed is the update of those slots,
+/// each patched in place, which the client reads into the gem it holds (docs/research/
+/// client-crashes.md section 8: never a new entity for a gem the gems window shows).
+pub(crate) fn follow_gains(
+    inventory: &mut Inventory,
+    block: usize,
+    stats: &StatSheet,
+    content: &WorldContent,
+) -> InventoryUpdate {
+    let active: Vec<usize> = (0..GEM_SLOTS)
+        .filter_map(|at| gem_slot(block, at))
+        .collect();
+    let changed: Vec<(ContainerKind, usize, GemData)> = inventory
+        .items()
+        .filter_map(|(kind, at, slot)| {
+            let ItemData::Gem(gem) = &slot.item.data else {
+                return None;
+            };
+            let made = content.items.get(&slot.item.prefab)?.gem.as_ref()?;
+            let socketed = kind == ContainerKind::Gems && active.contains(&at);
+            let gain = if socketed { gem_gain(made, stats) } else { 0.0 };
+            (gain.to_bits() != gem.gain.to_bits()).then(|| {
+                (
+                    kind,
+                    at,
+                    GemData {
+                        gain,
+                        ..gem.clone()
+                    },
+                )
+            })
+        })
+        .collect();
+    let mut update = InventoryUpdate::default();
+    for (kind, at, gem) in changed {
+        if let Ok(patched) = inventory.replace_data(kind, at, ItemData::Gem(gem)) {
+            update.merge(patched);
+        }
+    }
+    update
 }
 
 /// The gems socketed in the slots of class block `block` (the class's number), by slot index.
@@ -420,13 +487,14 @@ impl Registry {
 
     /// What a change of `session`'s player's gems, `update`, tells the players present: one
     /// [`crate::WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
-    /// ([`crate::stats::Source::Gems`]), then the player's power rank when it changed; a change
-    /// of nothing tells nothing. An upgrade's change of a piece tells the same (`crate::forge`),
-    /// as an equip whenever the piece is `worn`, whose look may have changed.
+    /// ([`crate::stats::Source::Gems`]) and the gems whose Gem Gain changed ([`follow_gains`]),
+    /// then the player's power rank when it changed; a change of nothing tells nothing. An
+    /// upgrade's change of a piece tells the same (`crate::forge`), as an equip whenever the
+    /// piece is `worn`, whose look may have changed.
     pub(crate) fn gem_outcome(
         &mut self,
         session: SessionId,
-        update: InventoryUpdate,
+        mut update: InventoryUpdate,
         worn: bool,
     ) -> Vec<Outgoing> {
         let Ok((_, instance)) = self.located(session) else {
@@ -436,13 +504,14 @@ impl Registry {
             return Vec::new();
         };
         let others: Vec<SessionId> = instance.sessions().filter(|&to| to != session).collect();
-        let (stats, power_rank) = self.restat_change(
+        let (stats, power_rank, gains) = self.restat_change(
             session,
             Restat {
                 class: false,
                 equipment: true,
             },
         );
+        update.merge(gains);
         if stats.is_empty() && !worn {
             return inventory_events(session, entity, update, others);
         }

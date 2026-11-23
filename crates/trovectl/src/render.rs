@@ -626,17 +626,23 @@ pub(crate) fn privilege(
     )
 }
 
+/// A player's power rank and Light in a world, `, power rank 1966, Light 610`; nothing for one in
+/// no world.
+fn standing(power_rank: Option<i64>, light: Option<i64>) -> String {
+    let rank = power_rank.map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    let light = light.map_or_else(String::new, |light| format!(", Light {light}"));
+    rank + &light
+}
+
 /// `account collections`.
 pub(crate) fn collections_mode(
     out: &mut dyn Write,
     report: &trove_admin::results::CollectionsModeReport,
 ) -> io::Result<()> {
-    let power_rank = report
-        .power_rank
-        .map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    let standing = standing(report.power_rank, report.light);
     writeln!(
         out,
-        "account {}: collections {}{power_rank}; {}",
+        "account {}: collections {}{standing}; {}",
         clean(&report.account.to_string()),
         report.mode.as_str(),
         if report.online {
@@ -1015,17 +1021,16 @@ pub(crate) fn class_progress(out: &mut dyn Write, report: &ClassProgressReport) 
     )
 }
 
-/// `collection grant`, `collection remove`: how many collectables changed, the power rank.
+/// `collection grant`, `collection remove`: how many collectables changed, the power rank and
+/// Light.
 pub(crate) fn collections_changed(
     out: &mut dyn Write,
     report: &CollectionReport,
 ) -> io::Result<()> {
-    let power_rank = report
-        .power_rank
-        .map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    let standing = standing(report.power_rank, report.light);
     writeln!(
         out,
-        "account {}: {} collectable(s) changed{power_rank}; {}",
+        "account {}: {} collectable(s) changed{standing}; {}",
         clean(&report.account.to_string()),
         report.changed.len(),
         if report.online {
@@ -1047,12 +1052,10 @@ pub(crate) fn collections_held(
     out: &mut dyn Write,
     report: &CollectionListReport,
 ) -> io::Result<()> {
-    let power_rank = report
-        .power_rank
-        .map_or_else(String::new, |rank| format!(", power rank {rank}"));
+    let standing = standing(report.power_rank, report.light);
     writeln!(
         out,
-        "account {}: collections {}{power_rank}{}",
+        "account {}: collections {}{standing}{}",
         clean(&report.account.to_string()),
         report.mode.as_str(),
         if report.online { ", in a world" } else { "" }

@@ -87,7 +87,10 @@ gem_reroll:
 # full bar makes the next try succeed.
 gem_levels:
   chance: install          # install: the level's chance (FACT, gem_upgradedata), times a booster's; always: every try
-  karma_per_failure: 25    # ours: five failures in a row fill the bar, so the sixth try succeeds
+  # ours: five failures in a row fill the bar, so the sixth try succeeds. No file holds what a failure adds (FACT, the
+  # install: gem_upgradedata and gem_insurancedata have no such field); WIKI 2016 says it was "based on success
+  # chance", which would make the high levels about nine times dearer, so it stays a flat 25 until a capture shows it.
+  karma_per_failure: 25
 
 # The official star gains (design part 14): a new roll's 5-star value over its 0-star value (0x100 field 8's f9 over
 # f8), by troved's stat name, then rarity: ratio. Every row OBSERVED, the five goldens read in place: 775 pieces, each

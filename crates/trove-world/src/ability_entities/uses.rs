@@ -267,7 +267,7 @@ impl Sim {
             fired,
             ..swing
         });
-        let slows = ability.and_then(|ability| ability.swing.as_ref()?.slow);
+        let slows = ability.and_then(trove_content::tables::Prefab::use_slow);
         if ends && slows.is_some() {
             events.extend(self.swing_slow(id, item, None));
         }

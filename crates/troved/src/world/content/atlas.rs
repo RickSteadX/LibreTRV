@@ -6,8 +6,9 @@
 //! itself (FACT, w1 section 5): the atlas window (the install's `ui/atlas.swf`) shows a node per
 //! item key, each node's items as its zone levels, and an item's enter button only when its
 //! requirements pass. troved lists what it serves: the hub, and one type-1 item per zone level,
-//! 0 Novice to 15 Uber 12, each with a `ZoneRankPowerRank` requirement of its level, so the
-//! client locks every tier above the player's power rank, as troved's own check refuses it
+//! 0 Novice to 15 Uber 12, each with a `ZoneRankPowerRank` requirement of its level and, from
+//! level 13, a `Stat` requirement of the level's Light ([`ZoneLevel::light_gate`]), so the client
+//! locks every tier above the player's power rank or Light, as troved's own check refuses it
 //! ([`trove_world::Registry::tier_admission`], `crate::travel`). The Shadow Tower's lobby is the
 //! official atlas's `stlobby` item, every field as it holds it but the id ([`LOBBY_ITEM_ID`];
 //! OBSERVED; FACT, the client's lobby join `FUN_14038fda0` looks that key up); the client locks
@@ -38,12 +39,12 @@
 //! | f3 | none for a tier, the world's portal key for another | OBSERVED |
 //! | f14, f27, f28 | true, false, -1 for a tier; false, true, 0 for the hub | OBSERVED; f27 true shows the description in place of the requirement (FACT, `FUN_14016a5f0`) |
 //! | f22, f23 | the install's name and description keys of each level's portal | FACT the keys; OBSERVED which level takes which |
-//! | f29 | `ZoneRankPowerRank {level, false}` for a tier, none for the hub | FACT the class and its check, OBSERVED the form |
+//! | f29 | `ZoneRankPowerRank {level, false}` for a tier, then from level 13 `Stat {39, the level's Light, 0, 0 Min}`; none for the hub | FACT the classes and their checks, OBSERVED the forms and order |
 //! | every other field | as every official item holds it ([`common`]) | OBSERVED; meanings UNKNOWN |
 //!
-//! The official items of levels 13 to 15 (and the Geode's of 12) also ask for a minimum of stat
-//! 39, Light (OBSERVED). troved's players have no light yet, so its items ask for the power rank
-//! alone (ours).
+//! The Light requirements are the official atlas's 16 (OBSERVED, 11 copies): the items of levels
+//! 13 to 15 of the tiers, the Drowned worlds, the Cursed Skylands, the Igneous Islands and the
+//! Geode, and the Geode's of level 12 (100). The Shadow Tower's lobby asks for none.
 
 use std::ops::RangeInclusive;
 
@@ -99,6 +100,15 @@ pub const HUB_NODE: &str = "hub";
 
 /// The requirement class of a tier's item (FACT, the schema's `ZoneRankPowerRank`).
 const POWER_RANK_REQUIREMENT: &str = "ZoneRankPowerRank";
+
+/// The requirement class of a high level's Light (FACT, the schema's `Stat`).
+const STAT_REQUIREMENT: &str = "Stat";
+
+/// The `Stat` requirement's stat: 39, Light (FACT, the stat enum; OBSERVED on all 16).
+const LIGHT_STAT: i64 = 39;
+
+/// The `Stat` requirement's comparison: 0, `Min` (FACT, the enum at `0x141362240`; OBSERVED).
+const AT_LEAST: i64 = 0;
 
 /// The id of `tier`'s item: what `SD_ATLAS_JOIN` field 0 carries back when the atlas joins it.
 #[must_use]
@@ -198,7 +208,7 @@ fn tier_portal(tier: ZoneLevel) -> ObjectBuilder {
         .and_then(|p| p.set(23, Val::Str(description_key(tier))))
         .and_then(|p| p.set(27, Val::Bool(false)))
         .and_then(|p| p.set(28, Val::Int(-1)))
-        .and_then(|p| p.set(29, Val::List(vec![power_rank_requirement(tier)])))
+        .and_then(|p| p.set(29, requirements(tier, tier.light_gate())))
         .expect("the tier item's fields");
     portal
 }
@@ -209,22 +219,28 @@ fn lobby_portal() -> ObjectBuilder {
     let mut portal = world_portal(
         LOBBY_LEVEL,
         LOBBY_KEY,
-        LOBBY_NAME_KEY,
-        LOBBY_DESCRIPTION_KEY.to_owned(),
+        (LOBBY_NAME_KEY, LOBBY_DESCRIPTION_KEY.to_owned()),
+        None,
     );
     portal.set(27, Val::Bool(true)).expect("a bool");
     portal
 }
 
 /// The `portaldata` of a type-14 world's item of `tier` (OBSERVED, every such item of the official
-/// atlas): a tier's of that level but for its type, its portal key `portal` (f3) and its name and
-/// description keys.
-fn world_portal(tier: ZoneLevel, portal: &str, name: &str, description: String) -> ObjectBuilder {
+/// atlas): a tier's of that level but for its type, its portal key `portal` (f3), its name and
+/// description keys and the Light it asks for, `light`.
+fn world_portal(
+    tier: ZoneLevel,
+    portal: &str,
+    (name, description): (&str, String),
+    light: Option<i64>,
+) -> ObjectBuilder {
     let mut data = tier_portal(tier);
     data.set(0, Val::Int(WORLD_ITEM))
         .and_then(|p| p.set(3, Val::List(vec![Val::Str(portal.to_owned())])))
         .and_then(|p| p.set(22, Val::Str(name.to_owned())))
         .and_then(|p| p.set(23, Val::Str(description)))
+        .and_then(|p| p.set(29, requirements(tier, light)))
         .expect("the world item's fields");
     data
 }
@@ -244,6 +260,9 @@ struct OtherWorld {
     name: &'static str,
     /// Its description key, f23, `{}` standing for the level.
     description: &'static str,
+    /// The lowest of its levels whose item asks for the level's Light
+    /// ([`ZoneLevel::light_minimum`]; OBSERVED: 13 for the adventure worlds, 12 for the Geode).
+    light_from: u8,
 }
 
 /// The official atlas's type-14 worlds but the lobby, all of which troved does not serve
@@ -256,6 +275,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
         portal: "adventure2portal_flood",
         name: "$atlas_drowned_worled",
         description: "$prefabs_placeable_portal_adventure2_flood_rank{}_item_description",
+        light_from: 13,
     },
     OtherWorld {
         node: "h8",
@@ -264,6 +284,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
         portal: "adventure2portal_highlands",
         name: "$atlas_cursed_skylands",
         description: "$prefabs_placeable_portal_adventure2_highlands_rank{}_item_description",
+        light_from: 13,
     },
     OtherWorld {
         node: "l10",
@@ -272,6 +293,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
         portal: "adventure2portal_flood_lava",
         name: "$atlas_igneous_islands",
         description: "$prefabs_placeable_portal_adventure2_floodlava_rank{}_item_description",
+        light_from: 13,
     },
     OtherWorld {
         node: "e11",
@@ -280,6 +302,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
         portal: "adventure2portal_shadow",
         name: "$atlas_everdark_shores",
         description: "$prefabs_placeable_portal_adventure2_shadow_rank{}_item_description",
+        light_from: 13,
     },
     OtherWorld {
         node: "sky",
@@ -288,6 +311,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
         portal: "skyrealm",
         name: "$prefabs_placeable_portal_sky_interactive_sign_title",
         description: "$prefabs_placeable_portal_sky_interactive_sign_content",
+        light_from: 13,
     },
     OtherWorld {
         node: "geode11",
@@ -296,6 +320,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
         portal: "geode_vug",
         name: "$atlas_geode_topside",
         description: "$prefabs_placeable_portal_geode_adventure_rank{}_description",
+        light_from: 12,
     },
 ];
 
@@ -306,7 +331,8 @@ impl OtherWorld {
             let tier = ZoneLevel::new(level).expect("a zone level");
             let id = self.first_id - i64::from(level - self.levels.start());
             let description = self.description.replace("{}", &level.to_string());
-            let portal = world_portal(tier, self.portal, self.name, description);
+            let light = (level >= self.light_from).then(|| tier.light_minimum());
+            let portal = world_portal(tier, self.portal, (self.name, description), light);
             item(self.node, id, portal)
         })
     }
@@ -393,6 +419,17 @@ fn common() -> ObjectBuilder {
     portal
 }
 
+/// An item's requirements, f29, at `tier`: its power rank, then, where `light` is given, the
+/// Light it asks for (OBSERVED, the official atlas's order).
+fn requirements(tier: ZoneLevel, light: Option<i64>) -> Val {
+    let light = light.map(light_requirement);
+    Val::List(
+        std::iter::once(power_rank_requirement(tier))
+            .chain(light)
+            .collect(),
+    )
+}
+
 /// `ZoneRankPowerRank {level: tier, by world: false}` as a `polymorphicobject`, the base's string
 /// empty (OBSERVED, the official form of every tier's requirement).
 fn power_rank_requirement(tier: ZoneLevel) -> Val {
@@ -405,6 +442,28 @@ fn power_rank_requirement(tier: ZoneLevel) -> Val {
     let mut holder = ObjectBuilder::new(POLYMORPHIC).expect("in the schema");
     holder
         .set(0, Val::Str(POWER_RANK_REQUIREMENT.to_owned()))
+        .and_then(|h| h.set(1, requirement.into_val()))
+        .expect("the polymorphic object");
+    holder.into_val()
+}
+
+/// `Stat {39, minimum, 0, Min}`, Light of `minimum` or more, as a `polymorphicobject`, the base's
+/// string empty (OBSERVED, the official form of all 16 Light requirements; FACT, the check
+/// `FUN_1408596a0` compares the player's computed stat).
+fn light_requirement(minimum: i64) -> Val {
+    #[allow(clippy::cast_precision_loss)] // at most 10,000
+    let minimum = minimum as f32;
+    let mut requirement = ObjectBuilder::new(STAT_REQUIREMENT).expect("in the schema");
+    requirement
+        .set_in(0, 0, Val::Str(String::new()))
+        .and_then(|r| r.set_in(1, 0, Val::Int(LIGHT_STAT)))
+        .and_then(|r| r.set_in(1, 1, Val::F32(minimum)))
+        .and_then(|r| r.set_in(1, 2, Val::F32(0.0)))
+        .and_then(|r| r.set_in(1, 3, Val::Int(AT_LEAST)))
+        .expect("the requirement's fields");
+    let mut holder = ObjectBuilder::new(POLYMORPHIC).expect("in the schema");
+    holder
+        .set(0, Val::Str(STAT_REQUIREMENT.to_owned()))
         .and_then(|h| h.set(1, requirement.into_val()))
         .expect("the polymorphic object");
     holder.into_val()
@@ -461,6 +520,44 @@ mod tests {
         match portal.get(0, num) {
             Some(Val::Str(value)) => Some(value),
             _ => None,
+        }
+    }
+
+    /// An item's requirements, each its class and its own section.
+    fn requirements(portal: &Obj) -> Vec<(String, Obj)> {
+        let Some(Val::List(requirements)) = portal.get(0, 29) else {
+            panic!("no requirements")
+        };
+        requirements
+            .iter()
+            .map(|holder| {
+                let Val::Obj(holder) = holder else {
+                    panic!("a requirement that is no object")
+                };
+                let Some(Val::Obj(requirement)) = holder.get(0, 1) else {
+                    panic!("no requirement object")
+                };
+                let class = text(holder, 0).expect("a class").to_owned();
+                (class, requirement.clone())
+            })
+            .collect()
+    }
+
+    /// The Light an item asks for: its `Stat` requirement's bound, which must follow its power
+    /// rank's, in the official form (module docs); `None` for an item without requirements.
+    fn light_asked(portal: &Obj) -> Option<f32> {
+        let requirements = requirements(portal);
+        let (class, power) = requirements.first()?;
+        assert_eq!(class, POWER_RANK_REQUIREMENT);
+        assert_eq!(power.get(1, 1), Some(&Val::Bool(false)));
+        let (class, light) = requirements.get(1)?;
+        assert_eq!((class.as_str(), requirements.len()), (STAT_REQUIREMENT, 2));
+        assert_eq!(light.get(1, 0), Some(&Val::Int(LIGHT_STAT)));
+        assert_eq!(light.get(1, 2), Some(&Val::F32(0.0)));
+        assert_eq!(light.get(1, 3), Some(&Val::Int(AT_LEAST)));
+        match light.get(1, 1) {
+            Some(Val::F32(minimum)) => Some(*minimum),
+            other => panic!("a bound that is no float: {other:?}"),
         }
     }
 
@@ -526,20 +623,13 @@ mod tests {
             assert_eq!(portal.get(0, 27), Some(&Val::Bool(false)));
             assert_eq!(text(portal, 22), Some(name_key(tier).as_str()));
             assert_eq!(text(portal, 23), Some(description_key(tier).as_str()));
-            // One requirement: the tier's power rank, by the item's level, not the world's.
-            let Some(Val::List(requirements)) = portal.get(0, 29) else {
-                panic!("{tier}: no requirements")
-            };
-            assert_eq!(requirements.len(), 1, "{tier}");
-            let Val::Obj(holder) = &requirements[0] else {
-                panic!("{tier}: a requirement that is no object")
-            };
-            assert_eq!(text(holder, 0), Some(POWER_RANK_REQUIREMENT));
-            let Some(Val::Obj(requirement)) = holder.get(0, 1) else {
-                panic!("{tier}: no requirement object")
-            };
-            assert_eq!(requirement.get(1, 0), Some(&Val::Int(level)));
-            assert_eq!(requirement.get(1, 1), Some(&Val::Bool(false)));
+            // The tier's power rank, by the item's level, not the world's, then from level 13
+            // its Light.
+            let (_, power) = &requirements(portal)[0];
+            assert_eq!(power.get(1, 0), Some(&Val::Int(level)));
+            #[allow(clippy::cast_precision_loss)]
+            let light = tier.light_gate().map(|light| light as f32);
+            assert_eq!(light_asked(portal), light, "{tier}");
             // The fields every official item holds alike.
             assert_eq!(portal.get(0, 13), Some(&Val::Ints(vec![-1, -1])));
             assert_eq!(portal.get(0, 2), Some(&Val::F32(-1.0)));
@@ -559,10 +649,26 @@ mod tests {
             text(flood, 23),
             Some("$prefabs_placeable_portal_adventure2_flood_rank8_item_description")
         );
-        let Some(Val::List(requirements)) = flood.get(0, 29) else {
-            panic!("no requirements")
-        };
-        assert_eq!(requirements.len(), 1, "the power rank alone");
+        assert_eq!(light_asked(flood), None, "the power rank alone below 13");
+        assert_eq!(light_asked(lobby), None, "the lobby asks for no Light");
+        // The official atlas's 16 Light requirements: levels 13 to 15 of the tiers and of four
+        // other worlds, and the Geode's 100 at 12.
+        let mut asked: Vec<(&str, i64, f32)> = items
+            .iter()
+            .filter_map(|(key, _, portal)| {
+                Some((key.as_str(), int(portal, 1)?, light_asked(portal)?))
+            })
+            .collect();
+        asked.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let high = [(13, 2_125.0), (14, 6_100.0), (15, 10_000.0)];
+        let mut official = vec![("a11", 13, 2_125.0), ("a11", 14, 6_100.0)];
+        official.extend([("rt1", 15, 10_000.0), ("geode11", 12, 100.0)]);
+        for key in ["f6", "h8", "l10", "geode11"] {
+            official.extend(high.map(|(level, light)| (key, level, light)));
+        }
+        official.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(asked, official);
+        assert_eq!(asked.len(), 16);
     }
 
     #[test]

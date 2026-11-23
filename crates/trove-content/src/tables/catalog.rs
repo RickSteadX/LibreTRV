@@ -297,15 +297,40 @@ pub struct Gem {
     /// Field 3, field 1: the stats the gem may roll, `GemGenerationData`'s first `WeightedStat`
     /// list (FACT, the install: the plain gems list physical and magic damage, maximum health and
     /// its percent, health regeneration at weight 0, critical hit and critical damage, the cosmic
-    /// empowered ones light too; the concentrated gems of `small/*_concat*` list just their three).
-    /// Field 3's field 0 (1 in every gem), field 2 (`GemSetBonusInfo`, empty in every gem) and
-    /// field 3 (a second list, only the concentrated gems') are left out.
+    /// empowered ones light too; the concentrated (Fierce) gems of `small/*_concat*` list just
+    /// their three). Field 3's field 0 (1 in every gem) and field 2 (`GemSetBonusInfo`, empty in
+    /// every gem) are left out.
     pub pool: Vec<WeightedStat>,
+    /// Field 3, field 3: a second list, only the Fierce gems' (FACT, the install: field 1's three
+    /// entries and flat and percent health, light too on the cosmic ones; empty on every other
+    /// gem). With field 1 it is what Reroll Stat counts ([`Gem::offered`]).
+    pub more: Vec<WeightedStat>,
     /// The ability augments of an empowered gem, the prefab paths component 0x12A (index 0x95)
     /// names (OBSERVED: `abilities/gems/adventurer_swap_bomb_to_bawk_bomb`). FACT, the socket
     /// check (`FUN_1406923f0`, `FUN_140692490`): a gem whose augment the player already has from
     /// another slot is refused (`$GemDialog_DuplicatePower`). Empty for a plain gem.
     pub augments: Vec<String>,
+}
+
+impl Gem {
+    /// The stats `GemGenerationData` fields 1 and 3 offer, each stat and operation once, in that
+    /// order (FACT: the client allows Reroll Stat while a gem holds fewer rolls than these,
+    /// `FUN_140682660`; flat and percent health are two). On a plain gem field 1's; on a Fierce
+    /// gem field 3's, which holds field 1's. Where an entry is in both lists, field 1's weight is
+    /// kept; that changes nothing today, as a Fierce gem's field 3 holds all of field 1.
+    #[must_use]
+    pub fn offered(&self) -> Vec<WeightedStat> {
+        let mut offered: Vec<WeightedStat> = Vec::new();
+        for entry in self.pool.iter().chain(&self.more) {
+            if !offered
+                .iter()
+                .any(|o| (o.stat, o.op) == (entry.stat, entry.op))
+            {
+                offered.push(*entry);
+            }
+        }
+        offered
+    }
 }
 
 /// A booster's data, component 0x2DE (index 367), which only the server reads (FACT, its fields
@@ -699,19 +724,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 .collect(),
             class: int(o, 2).unwrap_or(-1),
             level: int(o, 4).unwrap_or(-1),
-            pool: o
-                .get(3)
-                .and_then(Value::as_object)
-                .map(|generation| {
-                    objects(generation, 1)
-                        .map(|entry| WeightedStat {
-                            stat: int(entry, 0).unwrap_or_default(),
-                            op: int(entry, 1).unwrap_or(1),
-                            weight: float(entry, 2).unwrap_or_default(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            pool: weighted_stats(o, 1),
+            more: weighted_stats(o, 3),
             augments: entity
                 .component(AUGMENT_COMPONENT)
                 .map(|body| {
@@ -904,6 +918,20 @@ fn folded_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// A zigzag int field.
 pub(super) fn int(object: &Object<'_>, number: u64) -> Option<i64> {
     object.get(number).and_then(Value::as_zigzag)
+}
+
+/// The `WeightedStat` list of field `list` of 0x2D2's `GemGenerationData`, field 3 of `gem`.
+fn weighted_stats(gem: &Object<'_>, list: u64) -> Vec<WeightedStat> {
+    let Some(generation) = gem.get(3).and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    objects(generation, list)
+        .map(|entry| WeightedStat {
+            stat: int(entry, 0).unwrap_or_default(),
+            op: int(entry, 1).unwrap_or(1),
+            weight: float(entry, 2).unwrap_or_default(),
+        })
+        .collect()
 }
 
 /// A float field.
@@ -1166,6 +1194,17 @@ mod tests {
                                         Element::Composite(2),
                                     ),
                                 ),
+                                // A Fierce gem's second list: field 1's and flat health.
+                                field(
+                                    3,
+                                    list(
+                                        vec![
+                                            obj(vec![int(0, 2), int(1, 1), float(2, 1.0)]),
+                                            obj(vec![int(0, 7), int(1, 1), float(2, 1.0)]),
+                                        ],
+                                        Element::Composite(2),
+                                    ),
+                                ),
                             ]),
                         ),
                         int(4, 3),
@@ -1195,6 +1234,8 @@ mod tests {
                 }
             ]
         );
+        let offered: Vec<(i64, i64)> = gem.offered().iter().map(|w| (w.stat, w.op)).collect();
+        assert_eq!(offered, [(7, 1), (2, 0), (2, 1)]);
     }
 
     #[test]

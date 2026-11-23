@@ -117,6 +117,9 @@ pub(crate) struct Sim {
     /// Each brain's answer of whether it may take a target, till when it holds
     /// (`Sim::valid_target`).
     pub(crate) taken: BTreeMap<(EntityId, EntityId), (Instant, bool)>,
+    /// While set, a slot cooldown 0x322 that goes on starts nothing: a respawn's re-wear
+    /// (`Instance::put_on_worn`).
+    pub(crate) quiet_slots: bool,
 }
 
 impl Sim {
@@ -164,6 +167,7 @@ impl Sim {
             fuel: crate::fuel::Fuel::default(),
             walks,
             taken: BTreeMap::new(),
+            quiet_slots: false,
         }
     }
 

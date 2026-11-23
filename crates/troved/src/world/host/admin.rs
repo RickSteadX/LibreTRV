@@ -283,14 +283,15 @@ impl WorldHost {
         Some((Arc::clone(pads), at.to_array()))
     }
 
-    /// `!spawn`: `count` mobs `id` beside `account`'s player, as trove-world brings them into
-    /// being ([`Registry::spawn_mobs`]), born as the mob catalog builds the birth
+    /// `!spawn`: `count` mobs `id` of `role` beside `account`'s player, as trove-world brings
+    /// them into being ([`Registry::spawn_mobs`]), born as the mob catalog builds the birth
     /// ([`MobCatalog::birth`]), sent to every player of its world and to those who enter later.
     pub(crate) fn spawn_objects(
         &mut self,
         account: AccountId,
         id: MobId,
         count: usize,
+        role: trove_world::mobs::MobRole,
     ) -> Result<ObjectsSpawned, ObjectRefusal> {
         let session = self
             .locate(account)
@@ -308,10 +309,9 @@ impl WorldHost {
             });
         }
         // It moves over the blocks with its prefab's box and gravity, attacks as its prefab says
-        // and, a boss, makes its moves (`trove_world::MobKind::of`); one of no kind is a plain
-        // melee mob.
-        // In an adventure world of a tier, a mob of that tier (`trove_world::mobs::TierStats`, as
-        // the world's own are born).
+        // and, a boss, makes its moves (`trove_world::MobKind::of`). In an adventure world of a
+        // tier, a mob of that tier (`trove_world::mobs::TierStats`, as the world's own are born);
+        // elsewhere of level 0's, or of its own health where the roster gives one (a piñata's).
         let level = self
             .registry
             .world_of(session)
@@ -325,15 +325,11 @@ impl WorldHost {
             .iter()
             .position(|row| data.by_prefab(&row.titan) == Some(id))
             .and_then(|floor| content.titan_seed(floor + 1, Difficulty::Normal));
-        let seed = match (titan, level, content.mob_kinds.get(&id)) {
+        let seed = match (titan, level, mob.health) {
             (Some((_, titan)), _, _) => titan,
-            (None, Some(level), _) => {
-                content.mob_seed(id, level, trove_world::mobs::MobRank::Normal)
-            }
-            (None, None, Some(kind)) => {
-                MobSeed::new(&mob.name, &content.data, f64::from(mob.health)).with_kind(kind)
-            }
-            (None, None, None) => MobSeed::new(&mob.name, &content.data, f64::from(mob.health)),
+            (None, Some(level), _) => content.mob_seed(id, level, role),
+            (None, None, Some(own)) => content.mob_seed(id, 0, role).with_health(own.into()),
+            (None, None, None) => content.mob_seed(id, 0, role),
         };
         self.spawn_seeded(session, seed, count)
     }

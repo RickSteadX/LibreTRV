@@ -178,16 +178,14 @@ fn a_roll_values_the_stats_by_rarity_and_level() {
 
 #[test]
 fn a_new_roll_takes_its_stats_official_star_gain() {
-    // A Crystal5 hat's maximum health: its 5-star value over its 0-star one is the goldens' for
-    // that stat at Crystal5 (forge.yaml); at Radiant3, where they show none, 1.5 (tuning's).
+    // A Shadow3 hat's maximum health, which data/gear_values.yaml has no row for: its 5-star value
+    // over its 0-star one is the goldens' for that stat at Shadow3 (forge.yaml); at Shadow4, where
+    // they show none, 1.5 (tuning's).
     let gains = &crate::forge::ForgeData::builtin().star_gain;
     let health = stat_kind::MAXIMUM_HEALTH;
-    assert_eq!(gains.of(health, item_rarity::RADIANT3), None);
-    let crystal = gains.of(health, item_rarity::CRYSTAL5).unwrap();
-    for (rarity, gain) in [
-        (item_rarity::CRYSTAL5, crystal),
-        (item_rarity::RADIANT3, 1.5),
-    ] {
+    assert_eq!(gains.of(health, item_rarity::SHADOW4), None);
+    let shadow = gains.of(health, item_rarity::SHADOW3).unwrap();
+    for (rarity, gain) in [(item_rarity::SHADOW3, shadow), (item_rarity::SHADOW4, 1.5)] {
         let rolled = roll(&hat(0), rarity, 5, 11, gear()).unwrap();
         assert_eq!(kinds(&rolled)[0], health);
         let first = &rolled.rolls[0];
@@ -248,9 +246,9 @@ fn every_rolled_piece_keeps_the_rules() {
                     stat: roll.stat,
                     op: roll.op,
                 };
-                let (low, high) = range(kind, piece.rarity, 0, gear());
+                let (low, high) = range(kind, def.item_type, piece.rarity, 0, gear());
                 assert!((low..=high).contains(&roll.value));
-                let (low, high) = range(kind, piece.rarity, piece.level, gear());
+                let (low, high) = range(kind, def.item_type, piece.rarity, piece.level, gear());
                 assert!(stat.amount >= low * 0.9999 && stat.amount <= high * 1.0001);
             }
             assert!((0..=LEVEL_MAX).contains(&piece.level));
@@ -273,8 +271,8 @@ fn what_the_admin_gives_is_taken_and_checked() {
         look: None,
         unchecked: false,
     };
-    // A Crystal1 hat at level 0: health 2,300 tops, critical damage 23; one of the second group
-    // and an amount given, the rest rolled.
+    // A Crystal1 hat at level 0: health 11,000 and critical damage 30, the official values
+    // (data/gear_values.yaml); one of the second group and an amount given, the rest rolled.
     let piece = make(
         &hat(0),
         &spec(
@@ -282,8 +280,8 @@ fn what_the_admin_gives_is_taken_and_checked() {
             0,
             vec![
                 given(MAGIC_FIND, None),
-                given(CRITICAL_DAMAGE, Some(22.5)),
-                given(MAXIMUM_HEALTH, Some(2200.0)),
+                given(CRITICAL_DAMAGE, Some(30.0)),
+                given(MAXIMUM_HEALTH, Some(11000.0)),
             ],
         ),
         &[],
@@ -296,7 +294,10 @@ fn what_the_admin_gives_is_taken_and_checked() {
         &rolled[..4],
         [MAXIMUM_HEALTH, LIGHT, CRITICAL_DAMAGE, MAGIC_FIND]
     );
-    assert_eq!((piece.rolls[0].value, piece.rolls[2].value), (2200.0, 22.5));
+    assert_eq!(
+        (piece.rolls[0].value, piece.rolls[2].value),
+        (11000.0, 30.0)
+    );
     // A Common hat takes the secondaries given, up to three: two of the first group, one of the
     // second.
     let three = make(
@@ -361,7 +362,7 @@ fn what_the_admin_gives_is_taken_and_checked() {
     );
     assert_eq!(
         amount.to_string(),
-        "maximum_health must be from 90 to 100 at Common and level 0 (troved's ranges)"
+        "maximum_health must be from 90 to 100 at Common and level 0"
     );
     assert_eq!(
         refused(
@@ -508,4 +509,96 @@ fn the_override_takes_what_the_rules_refuse() {
     };
     assert_eq!(amount(MAXIMUM_HEALTH), Some(1_000_000.0));
     assert_eq!(amount(MAGIC_DAMAGE), Some(7.0));
+}
+
+#[test]
+fn a_new_crystal_piece_rolls_the_official_light_and_a_mystic2_one_troveds() {
+    use stat_kind::LIGHT;
+    // data/gear_values.yaml (OBSERVED): each row's 5-star value over its 0-star one is forge.yaml's
+    // star gain wherever it has one, as it has for every Light row.
+    let gains = &crate::forge::ForgeData::builtin().star_gain;
+    for row in GearValues::builtin().rows.iter() {
+        let gain = gains.of(row.kind(), row.rarity);
+        assert!(gain.is_some() || row.stat != LIGHT.stat, "{row:?}");
+        if let Some(gain) = gain {
+            assert!((row.high / row.low - gain).abs() < 1e-4, "{row:?}");
+        }
+    }
+    // A Crystal1 weapon's Light is 100 at 0 stars and 400 at 5, a Crystal3 ring's 175 and 250,
+    // on every piece: no spread. At 2 stars it is two fifths of the way.
+    for (def, rarity, low, high) in [
+        (sword(), item_rarity::CRYSTAL1, 100.0, 400.0),
+        (ring(), item_rarity::CRYSTAL3, 175.0, 250.0),
+    ] {
+        for seed in 0..20 {
+            let piece = roll(&def, rarity, 2, seed, gear()).unwrap();
+            let light = &piece.rolls[1];
+            assert_eq!((light.stat, light.op), (LIGHT.stat, LIGHT.op));
+            assert_eq!((light.value, light.top), (low, high));
+            let at_two = low + (high - low) * 0.4;
+            assert!((piece.stats[1].amount - at_two).abs() < 0.01);
+        }
+    }
+    // Two boosts at 5 stars: 1.3 times 400.
+    let mut boosted = roll(&sword(), item_rarity::CRYSTAL1, 5, 1, gear()).unwrap();
+    boosted.rolls[1].boosts = 2;
+    boosted.restat();
+    assert!((boosted.stats[1].amount - 520.0).abs() < 0.01);
+    // Mystic2 has no row: tuning's 5 a tier (29 tiers, the top tenth) and its 1.5 star gain.
+    let mystic = roll(&sword(), item_rarity::MYSTIC2, 0, 3, gear()).unwrap();
+    let light = &mystic.rolls[1];
+    assert_eq!(light.stat, LIGHT.stat);
+    assert!((130.5..=145.0).contains(&light.value), "{}", light.value);
+    assert!((light.top / light.value - 1.5).abs() < 1e-5);
+}
+
+#[test]
+fn a_new_stellar3_weapon_rolls_the_official_values_and_a_stored_one_keeps_its_own() {
+    use crate::EntityIds;
+    use crate::inventory::{Item, ItemData, row_data, row_item};
+    use stat_kind::{ATTACK_SPEED, CRITICAL_HIT, PHYSICAL_DAMAGE};
+    let mut sword = sword();
+    if let Some(gear) = sword.gear.as_mut() {
+        gear.rolls[0].stat = PHYSICAL_DAMAGE.stat;
+    }
+    // data/gear_values.yaml (OBSERVED): a Stellar3 weapon's physical damage is 4,331 at 0 stars and
+    // 4,381 at 5, its critical hit 31 and attack speed 22 at every star.
+    let given = |kind| GivenStat { kind, amount: None };
+    let spec = PieceSpec {
+        rarity: Some(item_rarity::STELLAR3),
+        level: Some(5),
+        stats: vec![given(CRITICAL_HIT), given(ATTACK_SPEED)],
+        ..PieceSpec::default()
+    };
+    for seed in 0..10 {
+        let piece = make(&sword, &spec, &[], seed, gear()).unwrap();
+        let rolls: Vec<_> = piece
+            .rolls
+            .iter()
+            .map(|roll| (roll.stat, roll.value, roll.top))
+            .collect();
+        let want = [(0, 4331.0, 4381.0), (15, 22.0, 22.0), (7, 31.0, 31.0)];
+        assert_eq!(rolls, want);
+        let amounts: Vec<f32> = piece.stats.iter().map(|stat| stat.amount).collect();
+        assert_eq!(amounts, [4381.0, 22.0, 31.0]);
+    }
+    // A Stellar3 weapon stored with troved's old values reads back with its own rolls and amounts:
+    // a load never restats.
+    let mut stored = roll(&sword, item_rarity::STELLAR3, 3, 1, gear()).unwrap();
+    stored.rolls[0].value = 324.0;
+    stored.rolls[0].top = 356.4;
+    stored.restat();
+    let item = Item {
+        id: crate::EntityId(7),
+        prefab: "equipment/zq_hat".into(),
+        data: ItemData::Gear(stored.clone()),
+        locked: None,
+        decay: Vec::new(),
+    };
+    let row = row_data(&item, None).unwrap();
+    let (mut loaded, _) = row_item(&item.prefab, row.as_ref(), &EntityIds::new(100)).unwrap();
+    loaded
+        .data
+        .settle(&trove_content::tables::GemTiers::default());
+    assert_eq!(loaded.data, ItemData::Gear(stored));
 }

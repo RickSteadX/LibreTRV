@@ -18,7 +18,8 @@
 //!   official totems), and the HUD counts its waves (FACT, `FUN_140820600`); it stays after its end
 //!   until the room sleeps (OBSERVED).
 //!
-//! The ranks are ours: Normal mobs, Elite mini bosses and Dream Monster; a Titan's is `!titan`'s.
+//! The roles are ours: the waves' mobs [`MobRole::Wave`], the mini bosses and the Dream Monster
+//! [`MobRole::MiniBoss`] (light and gems design section 5); a Titan's is `!titan`'s.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -32,7 +33,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 use crate::loot_tags::Roll;
-use crate::mobs::{MobRank, MobSeed};
+use crate::mobs::{MobRole, MobSeed};
 use crate::pads::RoomRun;
 use crate::tower::{Difficulty, FloorQuest, RoomKind, TowerData};
 
@@ -40,14 +41,14 @@ use crate::tower::{Difficulty, FloorQuest, RoomKind, TowerData};
 /// (module docs; OBSERVED 103-463 capture 2026-11-14: 0.08 and 0.12 s).
 pub const RAISE_AFTER: Duration = Duration::from_millis(100);
 
-/// A wave: its mobs' prefabs, one a mob, their rank, what each player in its room rolls at the
+/// A wave: its mobs' prefabs, one a mob, their role, what each player in its room rolls at the
 /// death of one, and a Pinnacle's floor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wave {
     /// The prefabs.
     pub mobs: Vec<String>,
-    /// Their rank.
-    pub rank: MobRank,
+    /// Their role.
+    pub role: MobRole,
     /// The rolls.
     pub loot: Vec<Roll>,
     /// A Pinnacle's: its floor, from 1, whose Titan is its one mob.
@@ -80,9 +81,9 @@ impl Skulls {
     /// or floor type the data lacks.
     #[must_use]
     pub fn of(kind: RoomKind, tower: &TowerData) -> Self {
-        let wave = |mobs, rank, loot: &[Roll], titan| Wave {
+        let wave = |mobs, role, loot: &[Roll], titan| Wave {
             mobs,
-            rank,
+            role,
             loot: loot.to_vec(),
             titan,
         };
@@ -94,7 +95,7 @@ impl Skulls {
                     return Self::default();
                 };
                 titan_quest = Some(row.quest.clone());
-                let titan = wave(vec![row.titan.clone()], MobRank::Boss, &[], Some(floor));
+                let titan = wave(vec![row.titan.clone()], MobRole::Boss, &[], Some(floor));
                 (Vec::new(), vec![titan])
             }
             RoomKind::Dungeon(_) => {
@@ -103,11 +104,14 @@ impl Skulls {
                 };
                 let [mobs, mini_bosses] = kind.waves();
                 let quest = vec![
-                    wave(mobs, MobRank::Normal, &[], None),
-                    wave(mini_bosses, MobRank::Elite, &tower.drops, None),
+                    wave(mobs, MobRole::Wave, &[], None),
+                    wave(mini_bosses, MobRole::MiniBoss, &tower.drops, None),
                 ];
                 let dream = vec![tower.dream_monster.clone()];
-                (quest, vec![wave(dream, MobRank::Elite, &tower.drops, None)])
+                (
+                    quest,
+                    vec![wave(dream, MobRole::MiniBoss, &tower.drops, None)],
+                )
             }
         };
         Self {
@@ -494,11 +498,11 @@ impl Instance {
     /// The seed of the mob `mob` of `wave` in `room`, and whether it is born
     /// fighting: a Titan as `!titan` seeds it at the run's difficulty
     /// ([`crate::WorldContent::titan_seed`]) that wakes after tuning.yaml's `titan_wake_ms`, else
-    /// its stand-in; any other at the room's level and the wave's rank.
+    /// its stand-in; any other at the room's level and the wave's role.
     fn wave_seed(&self, room: &RoomRun, wave: &Wave, mob: &str) -> Option<(MobSeed, bool)> {
         let content = self.content();
         let at_level = |mob| {
-            let seed = content.mob_seed(content.data.by_prefab(mob)?, room.level, wave.rank);
+            let seed = content.mob_seed(content.data.by_prefab(mob)?, room.level, wave.role);
             Some((seed, false))
         };
         let Some(floor) = wave.titan else {

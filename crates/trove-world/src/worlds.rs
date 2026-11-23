@@ -1,8 +1,8 @@
 //! Adventure worlds of a tier: their zone levels and the recipes troved makes them from
 //! (docs/worlds-plan.md step W3).
 //!
-//! A tier is a zone level ([`ZoneLevel`]), 0 Novice to 15 Uber 12: the power rank the atlas asks of
-//! a player, the level's name and its recommended levels (FACT, the exe's tables,
+//! A tier is a zone level ([`ZoneLevel`]), 0 Novice to 15 Uber 12: the power rank and the Light the
+//! atlas asks of a player, the level's name and its recommended levels (FACT, the exe's tables,
 //! docs/research/w1-world-change-and-atlas.md section 4). There is one adventure world per tier,
 //! made on first need and kept until an admin makes it anew (the owner's choice;
 //! [`crate::Registry::tier_world`], [`crate::Registry::admin_regenerate`]).
@@ -29,6 +29,17 @@ pub struct ZoneLevel(u8);
 const POWER_RANKS: [i64; 16] = [
     0, 60, 100, 160, 250, 400, 550, 700, 900, 1_200, 2_500, 5_000, 10_000, 15_000, 30_000, 42_500,
 ];
+
+/// The Light each zone level asks for (FACT, the table `FUN_1409539f0` reads at `0x1411692b0`):
+/// none to Uber 8, then 100, 2,125, 6,100 and 10,000. The official atlas asks the last three on
+/// its items of levels 13 to 15 and the first on its Geode item of level 12 (OBSERVED, 11 copies).
+const LIGHT_MINIMUMS: [i64; 16] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 2_125, 6_100, 10_000,
+];
+
+/// The lowest zone level whose adventure items ask for their Light (OBSERVED: the official atlas's
+/// tier items and other adventure worlds' items ask it from 13; 12's 100 is the Geode item's).
+const LIGHT_GATE_FROM: u8 = 13;
 
 /// Each zone level's name, a text key (FACT, the names at `0x1411692f0`).
 const NAME_KEYS: [&str; 16] = [
@@ -97,15 +108,45 @@ impl ZoneLevel {
         POWER_RANKS[usize::from(self.0)]
     }
 
-    /// Whether a player of `power_rank` may enter a world of the level: the atlas's
-    /// `ZoneRankPowerRank` requirement of the level passes when the player's power rank reaches
-    /// the level's (FACT: `FUN_140859c30` compares the player's power rank, `FUN_1408146d0`, with
-    /// the bound `FUN_1408466e0` sets from [`ZoneLevel::power_rank`], by the comparison `Min`,
-    /// which that function sets too). The atlas draws the lock by this rule and troved refuses a
-    /// join by it ([`crate::Registry::tier_admission`]).
+    /// The Light a player needs for the level (FACT, the table `FUN_1409539f0` reads): 0 below
+    /// level 12.
     #[must_use]
-    pub fn admits(self, power_rank: i64) -> bool {
-        power_rank >= self.power_rank()
+    pub fn light_minimum(self) -> i64 {
+        LIGHT_MINIMUMS[usize::from(self.0)]
+    }
+
+    /// The Light the level's adventure worlds ask for: [`ZoneLevel::light_minimum`] from level 13
+    /// up, `None` below (OBSERVED, the official atlas's items).
+    #[must_use]
+    pub fn light_gate(self) -> Option<i64> {
+        (self.0 >= LIGHT_GATE_FROM).then(|| self.light_minimum())
+    }
+
+    /// Whether a player of `power_rank` and `light` may enter an adventure world of the level: the
+    /// atlas's `ZoneRankPowerRank` requirement of the level passes when the player's power rank
+    /// reaches the level's (FACT: `FUN_140859c30` compares the player's power rank,
+    /// `FUN_1408146d0`, with the bound `FUN_1408466e0` sets from [`ZoneLevel::power_rank`], by the
+    /// comparison `Min`, which that function sets too), and its `Stat` requirement of Light, from
+    /// level 13 ([`ZoneLevel::light_gate`]), when the player's Light, the computed stat unrounded,
+    /// reaches it (FACT `FUN_1408596a0`, `Min`; WIKI 04.2025: exactly the minimum enters). The atlas draws the lock
+    /// by this rule and troved refuses a join by it ([`crate::Registry::tier_admission`]).
+    ///
+    /// # Errors
+    ///
+    /// [`TierRefusal::PowerRank`] when the power rank falls short, else [`TierRefusal::Light`]
+    /// when the Light does.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn admits(self, power_rank: i64, light: f32) -> Result<(), TierRefusal> {
+        if power_rank < self.power_rank() {
+            return Err(TierRefusal::PowerRank {
+                tier: self,
+                needs: self.power_rank(),
+            });
+        }
+        match self.light_gate() {
+            Some(needs) if light < needs as f32 => Err(TierRefusal::Light { tier: self, needs }),
+            _ => Ok(()),
+        }
     }
 
     /// The level's name, a text key such as `$ZoneLevel_Novice` (FACT, the exe's names).
@@ -494,7 +535,7 @@ impl ZoneRecipe {
 /// Why a player may not enter the adventure world of a tier ([`crate::Registry::tier_admission`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TierRefusal {
-    /// The player is in no world, so its power rank is not known.
+    /// The player is in no world, so its power rank and Light are not known.
     #[error("the player is in no world")]
     NotInWorld,
     /// The player's power rank falls short of the tier's ([`ZoneLevel::admits`]).
@@ -503,6 +544,14 @@ pub enum TierRefusal {
         /// The tier.
         tier: ZoneLevel,
         /// The power rank it asks for.
+        needs: i64,
+    },
+    /// The player's Light falls short of the tier's ([`ZoneLevel::light_gate`]).
+    #[error("{tier} asks for a Light of {needs}")]
+    Light {
+        /// The tier.
+        tier: ZoneLevel,
+        /// The Light it asks for.
         needs: i64,
     },
 }

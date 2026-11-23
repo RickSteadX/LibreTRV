@@ -20,7 +20,8 @@
 //! Titan's and its summons', Shadow Tower step T7B) and its AI flags where they are not 0 (f17, a
 //! `norotate` prefab's 8, Shadow Titans B3; OBSERVED in the Hydrakken's spawn); the biome tag and
 //! the tags the birth adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats under the
-//! mob's own told ones (a Titan's and its summons', [`trove_world::MobView::told`]), MovementSpeed
+//! mob's own told ones ([`trove_world::MobView::told`]: a tiered mob's physical, spell, stability,
+//! stat 12 and any Dark, mob_tiers.yaml; a Titan's and its summons' own numbers), MovementSpeed
 //! the mob's speed and MaxHealth its health (0x0E f0, a delta of 47), its own effects' mods (f1,
 //! [`trove_world::MobView::mods`]); the health with them (0x02 f22); the
 //! behaviour host's 59, the registry index of 0x76 (0xDE f1); and 0x76's states 1 `idlewander`, 2
@@ -558,8 +559,8 @@ impl MobCatalog {
 }
 
 /// The view of a birth of `data`'s `mob` at `position` on `home`, facing `yaw`, its slot 0's
-/// ability of id `ability`, with the roster's health and speed, no other slot's ids and nothing
-/// added ([`MobCatalog::birth`]).
+/// ability of id `ability`, with its plain health ([`plain_health`]) and the data's speed, no
+/// other slot's ids and nothing added ([`MobCatalog::birth`]).
 pub(crate) fn plain_view(
     data: &Data,
     mob: MobId,
@@ -576,8 +577,8 @@ pub(crate) fn plain_view(
         home,
         yaw,
         velocity: [0.0; 3],
-        max_health: f64::from(data.mob(mob).health),
-        health: f64::from(data.mob(mob).health),
+        max_health: plain_health(data, mob),
+        health: plain_health(data, mob),
         mods: Vec::new(),
         slots: Vec::new(),
         speed: data.tuning().ai.speed,
@@ -589,6 +590,13 @@ pub(crate) fn plain_view(
         from: None,
         ai_flags: 0,
     }
+}
+
+/// The health of a plain birth of `data`'s `mob`: the roster's own, else level 0's
+/// (mob_tiers.yaml).
+fn plain_health(data: &Data, mob: MobId) -> f64 {
+    let novice = data.mob_tier(trove_world::worlds::ZoneLevel::NOVICE).health;
+    data.mob(mob).health.map_or(novice, f64::from)
 }
 
 /// The ability slot of `path` under the id `id`, with the override 0x62 {f22 1} and f1 1 (module
@@ -622,8 +630,10 @@ type StatesNamed = &'static [(u64, &'static str)];
 /// A minion's brain class, the component that runs its states, and the states it has in that
 /// component's map: those the client builds from 0xDE f0 itself (FACT `FUN_14074f4a0` for `turret`,
 /// `FUN_14074de00` for `immobile`, `FUN_14074daf0` for `meleeBasic`, `FUN_14074eb30` for
-/// `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names).
-const MINION_STATES: [(&str, u64, StatesNamed); 4] = [
+/// `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names). A
+/// `throwerBasic`'s, a flask's floating eye's, are a mob's ([`STATES`] and its `throwattack`, FACT
+/// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion, flask step FE6).
+const MINION_STATES: [(&str, u64, StatesNamed); 5] = [
     (
         "turret",
         wires::BEHAVIOUR,
@@ -643,6 +653,16 @@ const MINION_STATES: [(&str, u64, StatesNamed); 4] = [
         &[
             (1, "idlewander"),
             (ATTACK_STATE, "meleeattack"),
+            (3, "heal"),
+            (6, "return"),
+        ],
+    ),
+    (
+        "throwerBasic",
+        wires::BEHAVIOUR,
+        &[
+            (1, "idlewander"),
+            (ATTACK_STATE, "throwattack"),
             (3, "heal"),
             (6, "return"),
         ],
@@ -1105,14 +1125,15 @@ mod tests {
             slot.get(0, 0),
             Some(Val::Prefab { path, id: 70_001, .. }) if path == "abilities/npc/firefly_shoot"
         ));
-        // Its health, 825, and its MaxHealth with it.
+        // Its health, level 0's (a plain birth carries no prefab's factor), and its MaxHealth with
+        // it.
         let health = run.component(wires::HEALTH).unwrap();
-        assert_eq!(health.field(22), Some(Val::F64(825.0)));
+        assert_eq!(health.field(22), Some(Val::F64(1100.0)));
         let stats =
             ComponentView::parse_delta(wires::STATS, run.component(wires::STATS).unwrap().body())
                 .unwrap();
         let entries = stats.patch(0, 0).unwrap().entries;
-        assert!(entries.contains(&(MAX_HEALTH_STAT, Change::Update(Val::F32(825.0)))));
+        assert!(entries.contains(&(MAX_HEALTH_STAT, Change::Update(Val::F32(1100.0)))));
         assert_eq!(entries.len(), Data::builtin().birth_stats().len() + 1);
         // Its attack state, shootattack, at key 2.
         let behaviour = run.component(wires::BEHAVIOUR).unwrap();
@@ -1230,7 +1251,7 @@ mod tests {
         assert_eq!(stats.entries[2].1, Change::Update(Val::F32(1100.0)));
         assert_eq!(
             component(wires::HEALTH).get(0, 22),
-            Some(Val::F64(f64::from(entry("fae").health)))
+            Some(Val::F64(plain_health(Data::builtin(), mob("fae"))))
         );
         assert_eq!(
             component(wires::BEHAVIOUR_HOST).get(0, 1),

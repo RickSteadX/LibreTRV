@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E, 0x2B0, 0x2C4 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108, 0x2BC and 0x2B0 | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x2A6, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x1E0, 0x2A2, 0x230, 0x2A0, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E, 0x2B0, 0x2C4 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x1E0, 0x2A2, 0x2A6, 0x108, 0x2BC and 0x2B0 | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19, 25 to 27 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | a chest's or a mob's 0x4E | 7, 8, 19 | [`LootSpec`], [`Prefab::loot`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
@@ -74,6 +74,24 @@ pub const INTERCEPT_COMPONENT: u64 = 0x1B4;
 pub const SPAWN_PREFABS_COMPONENT: u64 = 0x11A;
 /// The effect that applies one of its entries by weight (index 275; census exe section 28).
 pub const RANDOM_EFFECT_COMPONENT: u64 = 0x226;
+/// The random listener effect: 0x226's start with its own pick, which applies the picked
+/// listener's effect once (index 339; FACT `FUN_140797620`, `FUN_140797330`; the flask design's
+/// exe.md section 9): [`EffectDetail::RandomListener`], the Chaos and Vanguard Vials'.
+pub const RANDOM_LISTENER_COMPONENT: u64 = 0x2A6;
+/// The consume listener, `InventoryEventEffectSpawner` (index 240; FACT `FUN_1406e7530`,
+/// `FUN_1406e7480`, `FUN_1406e75a0`): [`UseTrigger`], every emblem's "on flask use".
+pub const USE_TRIGGER_COMPONENT: u64 = 0x1E0;
+/// The player-event listener (index 337; FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`;
+/// the flask design's exe.md sections 5 and 10): [`PlayerEvent`], the Quester's and Conjurer's
+/// Vials' charge back.
+pub const PLAYER_EVENT_COMPONENT: u64 = 0x2A2;
+/// The forced use, a timed stat set that uses its holder's item at a slot type again and again
+/// (index 280; FACT `FUN_14061ec80`, `FUN_14061eb00`; exe.md section 10):
+/// [`EffectDetail::ForcedUse`], the Berserker Emblem's frenzy.
+pub const FORCED_USE_COMPONENT: u64 = 0x230;
+/// The damage reflect (index 336; FACT `FUN_1406ed420`, `FUN_140733eb0`; exe.md section 10):
+/// [`Reflect`], the Damage Reflection Emblem's.
+pub const REFLECT_COMPONENT: u64 = 0x2A0;
 /// The effect that drops pickups, by the 0x4E beside it (index 234; the design's section 2.10).
 pub const DROP_COMPONENT: u64 = 0x1D4;
 /// A drop's numbers, on a 0x1D4's prefab; on a mob, server-only data of its own (FACT, the schema).
@@ -177,6 +195,9 @@ pub const COOLDOWN_WATCH_COMPONENT: u64 = 0x2B0;
 /// The death-save block (index 354; FACT ctor `0x14066f630`; the Revenant's step RV5):
 /// [`EffectDetail::SaveBlock`].
 pub const SAVE_BLOCK_COMPONENT: u64 = 0x2C4;
+/// The slot use, `TriggerInteractableEffect` (index 282; FACT `FUN_1407b5340` → `FUN_1407430e0`):
+/// [`EffectDetail::UseSlot`], the Death-Defying Vial's automatic drink.
+pub const USE_SLOT_COMPONENT: u64 = 0x234;
 /// The no-ride (index 384; FACT `FUN_14066f9b0`, `FUN_14066fa30`; the Dino Tamer's step DT6): while
 /// held, its player rides and glides on nothing; its s1 f0, the authority's, says whether it rode
 /// at its start. Read as [`EffectDetail::Other`].
@@ -404,21 +425,24 @@ impl Prefabs {
     /// that do not parse ([`Prefabs::unreadable`]) and those the table lacks.
     #[must_use]
     pub fn reach<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
-        self.reach_by(start, false)
+        self.reach_by(start, false, false)
     }
 
     /// [`Prefabs::reach`] of a mob's chain, which stops at a creature an [`NPC_RANKED`] impact
     /// bears too (Shadow Titans step LU1).
     #[must_use]
     pub fn reach_mob<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
-        self.reach_by(start, true)
+        self.reach_by(start, true, false)
     }
 
-    /// [`Prefabs::reach_mob`] for a `mob`'s chain, else [`Prefabs::reach`].
+    /// [`Prefabs::reach_mob`] for a `mob`'s chain, else [`Prefabs::reach`]; `judged`, a readiness
+    /// walk's, stops at a 0x2A6's entries, which its draw judges each apart
+    /// ([`Prefab::drawn_apart`]).
     pub(super) fn reach_by<'a>(
         &'a self,
         start: impl IntoIterator<Item = &'a str>,
         mob: bool,
+        judged: bool,
     ) -> Reach<'a> {
         let mut reach = Reach::default();
         let mut seen = BTreeSet::new();
@@ -445,7 +469,9 @@ impl Prefabs {
                     let impact =
                         (prefab.spawner.iter()).filter(|s| s.spawn_type == NPC_ZONE || ranked(s));
                     zoned.extend(impact.map(|s| s.prefab.clone()));
-                    queue.extend(prefab.reaches().into_iter().map(prefab_key));
+                    let apart = if judged { prefab.drawn_apart() } else { &[] };
+                    let next = prefab.reaches().into_iter().map(prefab_key);
+                    queue.extend(next.filter(|path| apart.iter().all(|(entry, _)| entry != path)));
                     reach.prefabs.push(prefab);
                 }
                 None if self.unreadable.contains(&path) => reach.unreadable.push(path),
@@ -720,9 +746,8 @@ impl Requirements {
 }
 
 /// The cap 0x162 (FACT `FUN_1406f4960`, census exe section 7): at its entity's birth, while
-/// `count` or more others that match stand within `radius`, the oldest goes. f4's modifier tags,
-/// which raise the cap by a tag the owner holds, are not read (empty in every chloromancer plant,
-/// OBSERVED); f2 has no reader.
+/// `count` (raised by its f4 tags its owner holds) or more others that match stand within
+/// `radius`, the oldest goes; f2 has no reader.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AreaCap {
     /// Field 0: the cap.
@@ -733,6 +758,10 @@ pub struct AreaCap {
     pub same_owner: bool,
     /// Field 6: those holding this tag match; empty, those of the same prefab.
     pub tag: String,
+    /// Field 4's `ModifierTag`s, each `{f0 tag, f1 int}`: the int is added to the cap while the
+    /// owner holds the tag (FACT, census exe section 7; the flask minions' `flaskEffectMultiminion`,
+    /// which the Vial of Minion Multiplication's worn effect holds).
+    pub raised: Vec<(String, i64)>,
 }
 
 /// One condition: a `polymorphicobject` whose f0 names its class and whose own fields follow its
@@ -1087,6 +1116,11 @@ pub struct Behaviour {
 }
 
 impl Behaviour {
+    /// The ranged brain whose attack state is `throwattack` (FACT `FUN_14074f380`): it holds
+    /// within its f1 of a target and backs off from one nearer than f0 by its f3's chance (FACT
+    /// `FUN_14061afc0`, `FUN_14061b2b0`).
+    pub const THROWER: &str = "throwerBasic";
+
     /// The constructor's numbers, of no class.
     pub const DEFAULT: Self = Self {
         class: String::new(),
@@ -1103,11 +1137,12 @@ impl Behaviour {
         self.class.eq_ignore_ascii_case(class)
     }
 
-    /// Whether it walks: a chicken's `meleeBasic` or a phoenix's `minionMelee` (FACT `FUN_14074daf0`,
-    /// `FUN_14074eb30`).
+    /// Whether it walks: a chicken's `meleeBasic`, a phoenix's `minionMelee` (FACT `FUN_14074daf0`,
+    /// `FUN_14074eb30`) or a flask's floating eye's [`Behaviour::THROWER`], a mob's brain on a
+    /// player's minion (flask step FE6).
     #[must_use]
     pub fn walks(&self) -> bool {
-        self.is("meleeBasic") || self.is("minionMelee")
+        self.is("meleeBasic") || self.is("minionMelee") || self.is(Self::THROWER)
     }
 
     fn read(definition: &Object<'_>) -> Self {
@@ -1225,6 +1260,9 @@ impl Prefab {
                 radius: float(&object, 1).unwrap_or(0.0),
                 same_owner: boolean(&object, 3, false),
                 tag: text(&object, 6),
+                raised: objects(&object, 4)
+                    .map(|raise| (text(raise, 0), whole(raise, 1).unwrap_or(0)))
+                    .collect(),
             }),
             text_keys: first_of(TEXT_KEYS_COMPONENT)
                 .map(|object| TextKey::read_list(&object))
@@ -1426,6 +1464,14 @@ impl Prefab {
         self.behaviour.is_some() && self.health.is_some()
     }
 
+    /// The factor on a walker's MovementSpeed while it uses this ability: its 0x6C f19's, else its
+    /// shooter's lone slow ([`super::Shooter::slow`]).
+    #[must_use]
+    pub fn use_slow(&self) -> Option<f32> {
+        let swing = self.swing.as_ref().and_then(|swing| swing.slow);
+        swing.or_else(|| self.shooter.as_ref()?.slow())
+    }
+
     /// Whether a spawn of it is a lure: its 0x140 writes a [`super::REDIRECT_AGGRO_EFFECT`] inline
     /// (the neon ninja's decoy, FACT `FUN_140732310`).
     #[must_use]
@@ -1514,6 +1560,17 @@ impl Prefab {
     #[must_use]
     pub fn on_mob_side(&self) -> bool {
         self.team == Some(2) && self.is_fuse()
+    }
+
+    /// The entries of its 0x2A6, none for any other prefab: its draw leaves out one whose chain the
+    /// engine does not run (ours, the flask design's section 3), so a readiness walk judges each
+    /// apart ([`Prefabs::reach`]).
+    #[must_use]
+    pub fn drawn_apart(&self) -> &[(String, f32)] {
+        match self.effect.as_ref().map(|effect| &effect.detail) {
+            Some(EffectDetail::RandomListener(random)) => &random.entries,
+            _ => &[],
+        }
     }
 
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
@@ -1937,13 +1994,12 @@ impl Effect {
                 share: floats(section(2), 1, [0.0, 1.0]),
                 factor: float(section(1), 3).unwrap_or(1.0),
             }),
-            HEAL_COMPONENT => EffectDetail::Heal(
-                section(1)
-                    .get(9)
-                    .and_then(Value::as_object)
+            HEAL_COMPONENT => EffectDetail::Heal {
+                heal: (section(1).get(9).and_then(Value::as_object))
                     .map(HealingParameters::read)
                     .unwrap_or_default(),
-            ),
+                resets_save: boolean(section(1), 8, false),
+            },
             ANIMATION_COMPONENT => EffectDetail::Animation(PlayAnimation {
                 mode: whole(section(1), 0).unwrap_or(0),
                 state: text(section(1), 2),
@@ -2021,6 +2077,9 @@ impl Effect {
             SAVE_BLOCK_COMPONENT => EffectDetail::SaveBlock {
                 pvp_only: boolean(section(1), 2, false),
             },
+            USE_SLOT_COMPONENT => EffectDetail::UseSlot {
+                slot_type: whole(section(1), 0).unwrap_or(-1),
+            },
             GRAPPLE_ATTACH_COMPONENT => EffectDetail::GrappleAttach(GrappleAttach {
                 slot_types: wholes(section(1), 1),
                 takes_off: section(1).items(2).is_some_and(|taken| !taken.is_empty()),
@@ -2045,6 +2104,35 @@ impl Effect {
                 hides: boolean(section(1), 4, false),
             }),
             RANDOM_EFFECT_COMPONENT => EffectDetail::Random(RandomEffect::read(section(1))),
+            RANDOM_LISTENER_COMPONENT => EffectDetail::RandomListener(RandomEffect {
+                unique: boolean(section(2), 0, false),
+                ..RandomEffect::read(section(1))
+            }),
+            USE_TRIGGER_COMPONENT => EffectDetail::UseTrigger(UseTrigger {
+                applies: Applies::read(section(1)),
+                cooldown: double(section(2), 0).unwrap_or(0.0),
+                chance: float(section(2), 2).unwrap_or(1.0),
+                on_consume: boolean(section(2), 3, false),
+                item_type: whole(section(2), 4).unwrap_or(-1),
+            }),
+            PLAYER_EVENT_COMPONENT => EffectDetail::PlayerEvent(PlayerEvent {
+                applies: Applies::read(section(1)),
+                on_magic_find: boolean(section(2), 0, false),
+                on_dungeon_done: boolean(section(2), 1, false),
+                cooldown: double(section(2), 2).unwrap_or(0.0),
+                #[allow(clippy::cast_possible_truncation)]
+                chance: double(section(2), 3).map_or(1.0, |chance| chance as f32),
+            }),
+            FORCED_USE_COMPONENT => EffectDetail::ForcedUse {
+                stats: StatEffect::read_group(section(1), 3),
+                slot_type: whole(section(1), 2).unwrap_or(0),
+            },
+            REFLECT_COMPONENT => EffectDetail::Reflect(Reflect {
+                share: float(section(1), 2).unwrap_or(1.0),
+                holder_fx: text(section(1), 3),
+                attacker_fx: text(section(1), 4),
+                spared_tags: strings(section(1), 5),
+            }),
             ONE_TIME_COMPONENT => EffectDetail::Once(Applies::read(section(1))),
             RESIZE_COMPONENT => EffectDetail::Resize {
                 factor: float(section(1), 3).unwrap_or(1.0),
@@ -2160,7 +2248,7 @@ impl Effect {
                 out.extend(spawn.prefabs.iter().map(String::as_str));
                 out.extend(spawn.field_14.iter().map(String::as_str));
             }
-            EffectDetail::Heal(heal) => {
+            EffectDetail::Heal { heal, .. } => {
                 out.push(&heal.on_target);
                 out.push(&heal.on_healer);
             }
@@ -2178,12 +2266,14 @@ impl Effect {
                 );
             }
             EffectDetail::Drop(drop) => out.push(&drop.item),
-            EffectDetail::Random(random) => {
+            EffectDetail::Random(random) | EffectDetail::RandomListener(random) => {
                 out.extend(random.entries.iter().map(|(path, _)| path.as_str()));
             }
             EffectDetail::Once(applies)
             | EffectDetail::Periodic(Periodic { applies, .. })
             | EffectDetail::Trigger(Trigger { applies, .. })
+            | EffectDetail::UseTrigger(UseTrigger { applies, .. })
+            | EffectDetail::PlayerEvent(PlayerEvent { applies, .. })
             | EffectDetail::JumpTrigger { applies, .. }
             | EffectDetail::RideTrigger { applies, .. }
             | EffectDetail::CooldownWatch { applies, .. }
@@ -2223,6 +2313,9 @@ impl Effect {
             | EffectDetail::EnergyVfx { .. }
             | EffectDetail::GrappleAttach(_)
             | EffectDetail::SaveBlock { .. }
+            | EffectDetail::UseSlot { .. }
+            | EffectDetail::ForcedUse { .. }
+            | EffectDetail::Reflect(_)
             | EffectDetail::Other => {}
         }
     }
@@ -2318,12 +2411,38 @@ pub enum EffectDetail {
     Spawn(SpawnPrefabs),
     /// 0x1D2: the base alone.
     Bare,
-    /// 0x1D6: its s1.f9.
-    Heal(HealingParameters),
+    /// 0x1D6 (s1; FACT `FUN_1406e5e90`).
+    Heal {
+        /// s1 f9.
+        heal: HealingParameters,
+        /// s1 f8: after the heal its holder's last death save is forgotten, health f11 set to −10,
+        /// so its next lethal hit is saved whatever the 10 s rule says (FACT `FUN_1408c1be0`; the
+        /// Death-Defying Vial's `use_flask_health_30_reset_death_save` alone).
+        resets_save: bool,
+    },
     /// 0x13C.
     Periodic(Periodic),
     /// 0x12C.
     Trigger(Trigger),
+    /// 0x1E0.
+    UseTrigger(UseTrigger),
+    /// 0x2A2.
+    PlayerEvent(PlayerEvent),
+    /// 0x230: its modifiers held as a 0x110's, for its base's time (FACT `FUN_14061ec80` puts
+    /// s1.f3 on as the stat kinds do); while it is held, each tick, unless its holder is using an
+    /// item, the item bound at `slot_type` (its 0x144's redirect followed) has its cooldown entry
+    /// zeroed and is used, as a key press would (FACT `FUN_14061eb00`, `FUN_14061ea60`,
+    /// `FUN_14065c170`, `FUN_140763d50`): the Berserker's 17, the basic attack. That use is the
+    /// combat input's, which on a player begins at its own client and reaches the server as a
+    /// begin (INFERRED), so the server holds the modifiers alone (ours).
+    ForcedUse {
+        /// s1 f3, a `ModDataGroup` as 0x110's f4.
+        stats: StatEffect,
+        /// s1 f2 (default 0).
+        slot_type: i64,
+    },
+    /// 0x2A0.
+    Reflect(Reflect),
     /// 0x388: what a jump of its holder applies to it, at once, a held copy from the same caster
     /// refreshed (FACT `FUN_140687030`, `FUN_1406c16c0`).
     JumpTrigger {
@@ -2379,6 +2498,10 @@ pub enum EffectDetail {
     Drain(Drain),
     /// 0x226: one of its entries, by weight.
     Random(RandomEffect),
+    /// 0x2A6: the effect of one of its entries, each a [`UseTrigger`], by weight, applied once as
+    /// 0x226 applies an entry; a picked entry that is missing, or no 0x1E0, gives nothing (FACT
+    /// `FUN_140797620`, `FUN_140797330`).
+    RandomListener(RandomEffect),
     /// 0x236: what it applies to its holder at its add.
     Once(Applies),
     /// 0x1D4 with its 0x4E: pickups for the players near.
@@ -2464,6 +2587,13 @@ pub enum EffectDetail {
     SaveBlock {
         /// s1 f2.
         pvp_only: bool,
+    },
+    /// 0x234: at its apply, its holder's bar item of the slot type `slot_type` (s1 f0) is used as
+    /// its use runs, its count above 0: one consumed and its 0x10E f2 on, with no CanBegin, no
+    /// animation and no cooldown (FACT `FUN_1407b5340` → `FUN_1407430e0`; `trove_world::flask`).
+    UseSlot {
+        /// s1 f0 (default −1).
+        slot_type: i64,
     },
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
@@ -2680,6 +2810,9 @@ pub struct RandomEffect {
     pub as_hit: bool,
     /// Field 2 (default true): handed on to that add (FACT; its meaning UNKNOWN).
     pub field_2: bool,
+    /// A 0x2A6's s2 f0: an entry whose path its holder holds as an effect, a worn emblem's
+    /// listener, weighs nothing (FACT `FUN_140797620` → `FUN_1406bf0c0`); false on a 0x226.
+    pub unique: bool,
 }
 
 impl RandomEffect {
@@ -2701,7 +2834,79 @@ impl RandomEffect {
             entries: entries.collect(),
             as_hit: boolean(object, 1, true),
             field_2: boolean(object, 2, true),
+            unique: false,
         }
+    }
+}
+
+/// The 0x1E0 (FACT `FUN_1406e7530`, `FUN_1406e7480`, `FUN_1406e75a0`; the flask design's exe.md
+/// sections 5 and 9): when its holder consumes an item of item type `item_type` and `on_consume`
+/// is set, it applies `applies` in that call, unless its own cooldown, keyed by its own path, runs,
+/// CanApply refuses the effect or a draw in [0, 1] passes `chance`; an apply that made an effect
+/// starts that cooldown, one charge, with no strings. Every s2 field is read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UseTrigger {
+    /// s1: what it applies.
+    pub applies: Applies,
+    /// s2 f0 (default 0): its own cooldown, in seconds.
+    pub cooldown: f64,
+    /// s2 f2 (default 1).
+    pub chance: f32,
+    /// s2 f3: it hears a consume (default false; every install 0x1E0 sets it).
+    pub on_consume: bool,
+    /// s2 f4 (default −1): the consumed item's item type, 0x82 f0 (7, the flask, on every emblem).
+    pub item_type: i64,
+}
+
+/// The 0x2A2 (FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`; the flask design's exe.md
+/// sections 5 and 10): at an event of its player holder that s2 names, it applies `applies` to
+/// it, unless its own cooldown, keyed by its own path, runs, CanApply refuses the effect or a draw
+/// in [0, 1] passes `chance`; an apply that made an effect starts that cooldown, one charge, with
+/// no strings, as the 0x1E0 ([`UseTrigger`]). The exe queues the holders an event names and
+/// applies at its tick; where the events are raised was not found (its listener overrides no
+/// handler, FACT). Every s2 field is read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerEvent {
+    /// s1: what it applies.
+    pub applies: Applies,
+    /// s2 f0: its holder's Magic Find triggering sets it off (INFERRED from the Conjurer's
+    /// Crucible Vial's text, "when your magic find triggers"; ours: troved rolls no Magic Find, so
+    /// it never fires).
+    pub on_magic_find: bool,
+    /// s2 f1: a dungeon its holder completes sets it off (INFERRED from the Quester's Vial's text,
+    /// "when you complete a dungeon"; ours: a lair or dungeon whose clear pays the player,
+    /// `trove_world`'s clear experience).
+    pub on_dungeon_done: bool,
+    /// s2 f2 (default 0): its own cooldown, in seconds.
+    pub cooldown: f64,
+    /// s2 f3 (default 1).
+    pub chance: f32,
+}
+
+/// The 0x2A0 (s1; FACT `FUN_1406ed420`, `FUN_1406ed480`, `FUN_140733eb0`; the flask design's
+/// exe.md section 10): while held it hears each damage its holder takes, and unless the hit is a
+/// reflected one (the event's +0x8C) or its attacker holds a tag of `spared_tags`, deals the
+/// attacker `share` × the damage taken, truncated, as a hit of the holder's of the same damage
+/// type, marked reflected (INFERRED: the flag the same +0x8C), and plays its two FX.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reflect {
+    /// Field 2 (default 1): the share of the damage taken dealt back.
+    pub share: f32,
+    /// Field 3: an FX played on the holder at each reflect (INFERRED a sound or particle name).
+    pub holder_fx: String,
+    /// Field 4: an FX played on the attacker.
+    pub attacker_fx: String,
+    /// Field 5: the tags of the attackers it spares (FACT `FUN_1407a2200`, a test of the
+    /// attacker's tags; INFERRED any of them, the chloromancer's thorns' `shadowtitan` and
+    /// `delveBoss`).
+    pub spared_tags: Vec<String>,
+}
+
+impl Reflect {
+    /// Whether it holds what the engine does not run (ours): an FX, which troved plays nowhere.
+    #[must_use]
+    pub fn unread(&self) -> bool {
+        !(self.holder_fx.is_empty() && self.attacker_fx.is_empty())
     }
 }
 
@@ -3179,9 +3384,14 @@ pub struct StatEffect {
 
 impl StatEffect {
     fn read(object: &Object<'_>) -> Self {
+        Self::read_group(object, 4)
+    }
+
+    /// Its modifiers from the `ModDataGroup` at `field`: 0x110's f4, 0x230's f3.
+    fn read_group(object: &Object<'_>, field: u64) -> Self {
         Self {
             modifiers: object
-                .get(4)
+                .get(field)
                 .and_then(Value::as_object)
                 .map(|group| Modifier::read_list(group, 0))
                 .unwrap_or_default(),
@@ -5371,7 +5581,7 @@ pub(super) mod tests {
             HEAL_COMPONENT,
             body(vec![base(-1.0), vec![field(9, heal)]]),
         )]);
-        let EffectDetail::Heal(heal) = &healer.effect.as_ref().unwrap().detail else {
+        let EffectDetail::Heal { heal, .. } = &healer.effect.as_ref().unwrap().detail else {
             panic!("not a heal")
         };
         assert_eq!(

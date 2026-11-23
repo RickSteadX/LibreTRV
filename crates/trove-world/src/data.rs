@@ -1,7 +1,8 @@
 //! The game data that is ours or seen on the wire, read from the repository's `data/` files:
-//! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick), traps.yaml
-//! (the trap blocks), loot.yaml (what loot gives, [`LootRules`]) and kits.yaml (what a dungeon
-//! kit is, [`KitData`]). Each value's source is the comment beside it there, not here.
+//! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick), mob_tiers.yaml
+//! (a tiered mob's strength by zone level, role and prefab, [`MobTiers`]), traps.yaml (the trap
+//! blocks), loot.yaml (what loot gives, [`LootRules`]) and kits.yaml (what a dungeon kit is,
+//! [`KitData`]). Each value's source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
@@ -33,7 +34,10 @@ pub struct MobId(usize);
 pub struct Mob {
     pub name: String,
     pub prefab: String,
-    pub health: u32,
+    /// Its own health where the roster gives one (the piñatas' and Bobble Pods', their prefabs'
+    /// MaxHealth), which an admin's spawn outside a tiered world takes; every other birth takes
+    /// its tier's ([`crate::mobs::TierStats`]).
+    pub health: Option<u32>,
     pub ability: String,
     pub attack_state: String,
     pub shot: Option<Shot>,
@@ -121,25 +125,203 @@ impl DungeonsRow {
     }
 }
 
-/// What a tier's mob is scaled by (tuning.yaml; [`crate::mobs::TierStats::of`]).
+/// A tiered mob's strength at one zone level (mob_tiers.yaml's `levels`; [`Data::mob_tier`],
+/// [`crate::mobs::TierStats::of`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Tiers {
-    pub(crate) top_level: u8,
-    pub(crate) physical: f64,
-    pub(crate) spell: f64,
-    pub(crate) swing_step: f64,
-    pub(crate) normal: Scale,
-    pub(crate) elite: Scale,
-    pub(crate) boss: Scale,
+pub struct MobTier {
+    /// The zone level, 0 to 15.
+    pub level: u8,
+    /// An ordinary mob's MaxHealth, stat 2.
+    pub health: f64,
+    /// Its stat 12, which scales its every hit.
+    pub outgoing: f32,
+    /// Its stat 6, Stability.
+    pub stability: f32,
+    /// Its stats 0 and 1, PhysicalDamage and SpellDamage, the same.
+    pub physical: f32,
+    /// Its stat 40, Dark, 0 for none.
+    pub dark: f32,
+    /// Where the values come from (FACT, OBSERVED, WIKI, INFERRED or ours).
+    pub source: String,
 }
 
-/// A rank's factors on a tier's health and swing.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// What a role adds to a mob's prefab's health factor and multiplies its stat 12 by
+/// (mob_tiers.yaml's `roles`; [`crate::mobs::MobRole`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Scale {
-    pub(crate) health: f64,
-    pub(crate) swing: f64,
+pub struct RoleFactors {
+    /// Added to the prefab's health factor.
+    pub health_add: f64,
+    /// The stat 12 factor.
+    pub damage: f32,
+    /// Where the values come from.
+    pub source: String,
+}
+
+/// The roles' factors (mob_tiers.yaml's `roles`), one for each [`crate::mobs::MobRole`].
+#[allow(missing_docs)] // mob_tiers.yaml's keys, MobRole's variants
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobRoles {
+    pub normal: RoleFactors,
+    pub wave: RoleFactors,
+    pub mini_boss: RoleFactors,
+    pub boss: RoleFactors,
+    pub dungeon_boss: RoleFactors,
+    pub world_boss: RoleFactors,
+    pub clone: RoleFactors,
+}
+
+/// A prefab row of mob_tiers.yaml's `prefabs`: the prefabs it fits, by path (`*` any text) or by
+/// behaviour host, and their factors.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrefabFactors {
+    /// The paths it fits, `*` standing for any text.
+    #[serde(default)]
+    pub prefab: Option<String>,
+    /// The behaviour host's class it fits (0xDE f0, ASCII case ignored).
+    #[serde(default)]
+    pub host: Option<String>,
+    /// The health factor its role's `health_add` is added to (1 by default).
+    #[serde(default = "one")]
+    pub health: f64,
+    /// Its stat 12 factor (1 by default).
+    #[serde(default = "one_f32")]
+    pub damage: f32,
+    /// Whether it takes the level 0 row whatever its world's level.
+    #[serde(default)]
+    pub untiered: bool,
+    /// Where the values come from.
+    pub source: String,
+}
+
+impl PrefabFactors {
+    /// Whether it fits the prefab at `path` whose behaviour host is `host`.
+    fn fits(&self, path: &str, host: Option<&str>) -> bool {
+        let by_path = (self.prefab.as_deref()).is_some_and(|pattern| glob(pattern, path));
+        let by_host = (self.host.as_deref())
+            .is_some_and(|class| host.is_some_and(|host| host.eq_ignore_ascii_case(class)));
+        by_path || by_host
+    }
+}
+
+/// Whether `text` fits `pattern`, each `*` of which stands for any text, ASCII case ignored.
+fn glob(pattern: &str, text: &str) -> bool {
+    let (pattern, text) = (pattern.to_ascii_lowercase(), text.to_ascii_lowercase());
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn one_f32() -> f32 {
+    1.0
+}
+
+/// mob_tiers.yaml, read and checked ([`Data::mob_tiers`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MobTiers {
+    levels: Vec<MobTier>,
+    /// The roles' factors.
+    pub roles: MobRoles,
+    prefabs: Vec<PrefabFactors>,
+}
+
+impl MobTiers {
+    /// The row of `level`.
+    #[must_use]
+    pub fn level(&self, level: ZoneLevel) -> &MobTier {
+        &self.levels[usize::from(level.get())]
+    }
+
+    /// The first prefab row that fits the prefab at `path` whose behaviour host is `host`.
+    #[must_use]
+    pub fn prefab(&self, path: &str, host: Option<&str>) -> Option<&PrefabFactors> {
+        self.prefabs.iter().find(|row| row.fits(path, host))
+    }
+
+    /// The table of `text`, refused unless its levels are the 16 zone levels in order, and every
+    /// row has a source and numbers in range: health, outgoing, physical and every factor above 0,
+    /// stability, Dark and a role's `health_add` 0 or more; each prefab row fits by path or by
+    /// host, not both.
+    fn parse(text: &str) -> Result<Self, DataError> {
+        let tiers: Self = read("mob_tiers.yaml", text)?;
+        let fault = |what: String| DataError(format!("mob_tiers.yaml: {what}"));
+        let levels = usize::from(ZoneLevel::MAX.get()) + 1;
+        if tiers.levels.len() != levels {
+            return Err(fault(format!(
+                "{} levels, not {levels}",
+                tiers.levels.len()
+            )));
+        }
+        let above = |value: f64| value > 0.0 && value.is_finite();
+        let from_zero = |value: f64| value >= 0.0 && value.is_finite();
+        for (at, row) in tiers.levels.iter().enumerate() {
+            if usize::from(row.level) != at {
+                return Err(fault(format!("row {at} is level {}", row.level)));
+            }
+            let numbers = [row.health, row.outgoing.into(), row.physical.into()];
+            if !numbers.into_iter().all(above)
+                || ![row.stability, row.dark]
+                    .map(f64::from)
+                    .into_iter()
+                    .all(from_zero)
+            {
+                return Err(fault(format!("level {at}: a number out of range")));
+            }
+        }
+        let roles = &tiers.roles;
+        let roles = [
+            ("normal", &roles.normal),
+            ("wave", &roles.wave),
+            ("mini_boss", &roles.mini_boss),
+            ("boss", &roles.boss),
+            ("dungeon_boss", &roles.dungeon_boss),
+            ("world_boss", &roles.world_boss),
+            ("clone", &roles.clone),
+        ];
+        for (name, role) in roles {
+            if !from_zero(role.health_add) || !above(role.damage.into()) {
+                return Err(fault(format!("roles.{name}: a number out of range")));
+            }
+        }
+        for (at, row) in tiers.prefabs.iter().enumerate() {
+            if row.prefab.is_some() == row.host.is_some() {
+                return Err(fault(format!(
+                    "prefabs row {at}: not one of prefab and host"
+                )));
+            }
+            if !above(row.health) || !above(row.damage.into()) {
+                return Err(fault(format!("prefabs row {at}: a factor not above 0")));
+            }
+        }
+        let sources = (tiers.levels.iter().map(|row| &row.source))
+            .chain(roles.iter().map(|(_, role)| &role.source))
+            .chain(tiers.prefabs.iter().map(|row| &row.source));
+        if sources.into_iter().any(|source| source.trim().is_empty()) {
+            return Err(fault("a row without a source".to_owned()));
+        }
+        Ok(tiers)
+    }
 }
 
 /// A boss's move beside its basic attack (mobs.yaml's `boss_moves`).
@@ -312,7 +494,6 @@ pub struct Combat {
     pub ability_factor: f64,
     #[serde(rename = "remove_after_death_ms", deserialize_with = "millis")]
     pub remove_after_death: Duration,
-    pub mob_hit_share: f64,
     pub regen_share: f64,
     #[serde(rename = "regen_period_ms", deserialize_with = "millis")]
     pub regen_period: Duration,
@@ -651,7 +832,6 @@ struct TrapsFile {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tuning {
-    pub(crate) tiers: Tiers,
     pub ai: Ai,
     pub admin_spawn: AdminSpawn,
     pub world: WorldMobs,
@@ -670,6 +850,16 @@ pub struct Tuning {
     pub cornerstones: Cornerstones,
     pub gardening: Gardening,
     pub walks: Walks,
+    pub flask: Flask,
+}
+
+/// The flask (tuning.yaml's `flask`, [`crate::flask`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flask {
+    /// A vial's use cooldown in seconds by its key, in place of its 0x10E f3: by Q and by its own
+    /// trigger alike. A vial with no row keeps its file's (0 on every vial, FACT).
+    pub use_cooldowns: BTreeMap<String, f64>,
 }
 
 /// The walks brains ask of the terrain (tuning.yaml's `walks`, [`crate::walks`]).
@@ -910,7 +1100,6 @@ impl LootGear {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Data {
     mobs: Vec<Mob>,
-    pub(crate) mob_health: u32,
     birth_stats: BTreeMap<u64, f32>,
     biomes: BTreeMap<Biome, BiomeMobs>,
     lots: BTreeMap<Biome, f64>,
@@ -919,6 +1108,7 @@ pub struct Data {
     props: Props,
     boss_moves: BossMoves,
     tuning: Tuning,
+    mob_tiers: MobTiers,
     traps: BTreeMap<u16, Trap>,
     trap_shared: TrapShared,
     loot: LootRules,
@@ -940,7 +1130,6 @@ struct MobsFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Defaults {
-    health: u32,
     ability: String,
     attack_state: String,
     #[serde(deserialize_with = "unique")]
@@ -986,6 +1175,7 @@ pub(crate) const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
 const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
 const LOOT_YAML: &str = include_str!("../../../data/loot.yaml");
+const MOB_TIERS_YAML: &str = include_str!("../../../data/mob_tiers.yaml");
 
 impl Data {
     /// The data files built into the binary.
@@ -1001,7 +1191,7 @@ impl Data {
         &BUILTIN
     }
 
-    /// The data of the four files' texts, with the built-in loot.yaml.
+    /// The data of the four files' texts, with the built-in loot.yaml and mob_tiers.yaml.
     ///
     /// # Errors
     ///
@@ -1024,7 +1214,7 @@ impl Data {
             .map(|row| Mob {
                 name: row.name,
                 prefab: row.prefab,
-                health: row.health.unwrap_or(defaults.health),
+                health: row.health,
                 ability: row.ability.unwrap_or_else(|| defaults.ability.clone()),
                 attack_state: row
                     .attack_state
@@ -1065,7 +1255,6 @@ impl Data {
         })?;
         let data = Self {
             mobs: roster,
-            mob_health: defaults.health,
             birth_stats: defaults.birth_stats,
             biomes: by_biome,
             lots,
@@ -1074,6 +1263,7 @@ impl Data {
             props: biomes.props,
             boss_moves: mobs.boss_moves,
             tuning,
+            mob_tiers: MobTiers::parse(MOB_TIERS_YAML)?,
             traps: traps.kinds,
             trap_shared: traps.shared,
             loot: read("loot.yaml", LOOT_YAML)?,
@@ -1097,8 +1287,9 @@ impl Data {
                 let what = format!("mobs.yaml: {name:?} is not a !spawn name of its own");
                 return Err(DataError(what));
             }
-            let health = f64::from(mob.health);
-            above_zero("mobs.yaml", &format!("roster.{name}.health"), health)?;
+            if let Some(health) = mob.health {
+                above_zero("mobs.yaml", &format!("roster.{name}.health"), health.into())?;
+            }
             if let Some(shot) = &mob.shot {
                 for (key, value) in [
                     ("period_ms", shot.period_ms as f64),
@@ -1111,7 +1302,6 @@ impl Data {
                 }
             }
         }
-        above_zero("mobs.yaml", "defaults.health", f64::from(self.mob_health))?;
         for (&stat, &value) in &self.birth_stats {
             let key = format!("defaults.birth_stats.{stat}");
             if stat == crate::stats::MAX_HEALTH as u64 || stat >= crate::stats::STAT_COUNT as u64 {
@@ -1283,6 +1473,28 @@ impl Data {
     #[must_use]
     pub fn tuning(&self) -> &Tuning {
         &self.tuning
+    }
+
+    /// A tiered mob's strength at `level` (mob_tiers.yaml).
+    #[must_use]
+    pub fn mob_tier(&self, level: ZoneLevel) -> &MobTier {
+        self.mob_tiers.level(level)
+    }
+
+    /// A tiered mob's strength by level, role and prefab (mob_tiers.yaml).
+    #[must_use]
+    pub fn mob_tiers(&self) -> &MobTiers {
+        &self.mob_tiers
+    }
+
+    /// This data with `text` as its mob_tiers.yaml.
+    ///
+    /// # Errors
+    ///
+    /// A [`DataError`] naming mob_tiers.yaml, as the built-in one is checked.
+    pub fn with_mob_tiers(mut self, text: &str) -> Result<Self, DataError> {
+        self.mob_tiers = MobTiers::parse(text)?;
+        Ok(self)
     }
 
     /// What loot gives (loot.yaml).

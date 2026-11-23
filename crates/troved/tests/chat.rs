@@ -65,7 +65,8 @@ fn mob_named(name: &str) -> &'static Mob {
 
 /// A birth of `mob` read through trove-entity's reader: the eight components of the captured
 /// births in their order, the position, the ability `slot` in slot 0 with the id after the
-/// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health, or the health
+/// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health (the roster's
+/// own, else the MaxHealth its birth tells), or the health
 /// its own effects' mods in 0x0E f1 give it (docs/refactor.md step 4.2; Shadow Titans step B5);
 /// after the eight, for a mob whose prefab is of another team than
 /// the mobs', 0x0C with the mobs' team alone (docs/abilities-plan.md step 6a).
@@ -112,7 +113,16 @@ fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let tags = get(wires::TAGS, 1);
     let born = matches!(&tags, Some(Val::List(tags)) if shown(tags));
     assert!(born, "{tags:?}");
-    let health = Some(Val::F64(f64::from(mob.health)));
+    // Its health: the roster's own, else its tier's, the MaxHealth its 0x0E tells.
+    let told = view.component(wires::STATS).and_then(|c| c.patch(0, 0));
+    let most = told.and_then(|told| {
+        let most = told.entries.iter().find(|(index, _)| *index == 2)?;
+        match most.1 {
+            Change::Update(Val::F32(most)) => Some(f64::from(most)),
+            _ => None,
+        }
+    });
+    let health = mob.health.map(f64::from).or(most).map(Val::F64);
     let stats = view.component(wires::STATS).and_then(|c| c.patch(0, 1));
     let own = stats.is_some_and(|mods| !mods.entries.is_empty());
     assert!(titan || own || get(wires::HEALTH, 22) == health);
@@ -770,7 +780,8 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
 }
 
 /// A Titan's own buff at its birth triples its health where its tags allow (OBSERVED 103-463
-/// capture 2026-11-14).
+/// capture 2026-11-14), over its MaxHealth at its floor's level by the zone curve (light and gems
+/// step LG6): the Ultra Hydrakken's 0x02 f22, past 2^31, goes whole as a double.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow() {
     let Some((harness, _)) = install_harness().await else {
@@ -778,10 +789,13 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
     };
     harness.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
-    for (line, times, mods) in [
-        ("!titan 5", 3.0, 1),
-        ("!titan 4 ultra", 3.0, 1),
-        ("!titan 4 hard", 1.0, 0),
+    let (dreadnought, hydra) = ("npc/shadowtitan/dreadnought", "npc/shadowtitan/hydra");
+    // Their floors' levels (FACT, floor_sets.binfab): floor 5 Normal 8, floor 4 Ultra 12 and
+    // Hard 10.
+    for (line, times, mods, (titan, level)) in [
+        ("!titan 5", 3.0, 1, (dreadnought, 8)),
+        ("!titan 4 ultra", 3.0, 1, (hydra, 12)),
+        ("!titan 4 hard", 1.0, 0, (hydra, 10)),
     ] {
         command(&mut admin.as_conn, line).await;
         let birth = expect_births(&mut admin.world, 1).await.remove(0);
@@ -801,6 +815,14 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
                 _ => None,
             });
         let own = stats.patch(0, 1).map_or(0, |mods| mods.entries.len());
+        let curve = trove_world::tower::TowerData::builtin().titan_stats.at(
+            Data::builtin().mob_tiers(),
+            titan,
+            level,
+        );
+        #[allow(clippy::cast_possible_truncation)] // as the birth tells it, an f32
+        let curve = f64::from(curve.unwrap().health as f32);
+        assert_eq!(most, Some(curve), "{line}");
         let share = health / most.expect("its MaxHealth");
         assert!(
             (share - times).abs() < 1e-6 && own == mods,

@@ -103,6 +103,7 @@ fn content() -> Arc<WorldContent> {
                     weight: 1.0,
                 })
                 .to_vec(),
+            more: Vec::new(),
             augments: Vec::new(),
         }),
         ..ItemDef::new(GEM)

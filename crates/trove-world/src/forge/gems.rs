@@ -74,9 +74,11 @@ pub(super) fn allows(
     match request.upgrade {
         upgrade_type::ADD_GEM_STAT_BONUS => gem.stats[named].amount < roll.high,
         upgrade_type::RESELECT_GEM_STATS => {
-            let listed = def.gem.as_ref().map_or(0, |made| made.pool.len());
+            // FACT the rule; INFERRED that the exe counts each stat and operation once (for a
+            // gem of three rolls the count of entries gives the same answer).
+            let offered = def.gem.as_ref().map_or(0, |made| made.offered().len());
             roll.stat != LIGHT.stat
-                && gem.stats.len() < listed
+                && gem.stats.len() < offered
                 && !rerolls(gem, def, at, content).is_empty()
         }
         upgrade_type::MOVE_GEM_UPGRADE => roll.fractions() > 1 && gem.rolls.len() > 1,
@@ -245,10 +247,12 @@ fn roll_at(gem: &GemData, arg: i64) -> Option<(usize, usize)> {
 }
 
 /// The stats Reroll Stat may give roll `at` of `gem` of `def`, each with its weight (design section
-/// 7.2): its pool's with a weight and a range at its tier (FACT weights; health regeneration's 0
-/// fits WIKI "removed permanently"), but none the gem holds, the rerolled one included (WIKI "a
-/// pool of stats that the gem does not previously have"), nor a variant of another one it holds
-/// (data/forge.yaml's `gem_reroll`).
+/// 7.2): those its prefab offers ([`trove_content::tables::Gem::offered`]; INFERRED that the
+/// official server drew from them, so a Fierce gem rerolls to its second list's health) with a
+/// weight and a range at its tier (FACT weights; health regeneration's 0 fits WIKI "removed
+/// permanently"), but none the gem holds, the rerolled one included (WIKI "a pool of stats that
+/// the gem does not previously have"), nor a variant of another one it holds (data/forge.yaml's
+/// `gem_reroll`).
 fn rerolls(
     gem: &GemData,
     def: &ItemDef,
@@ -270,7 +274,7 @@ fn rerolls(
         let variant = |of: &StatKind| groups.iter().any(|g| g.contains(of) && g.contains(new));
         held.contains(new) || held.iter().any(|of| *of != rerolled && variant(of))
     };
-    crate::gems::pool(made, tier, barred)
+    crate::gems::pool(&made.offered(), tier, barred)
 }
 
 /// Roll `at` of `gem` anew over its stat's range at `tier` from its fractions and steps

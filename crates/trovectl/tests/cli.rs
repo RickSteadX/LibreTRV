@@ -287,6 +287,7 @@ impl AdminBackend for Fake {
                     online: true,
                     changed: vec!["collections/mount/dragon_zq".to_owned()],
                     power_rank: Some(1_966),
+                    light: Some(610),
                 })
             }
             Request::CollectionList(_) => to_result(&trove_admin::results::CollectionListReport {
@@ -297,6 +298,7 @@ impl AdminBackend for Fake {
                 mode: trove_admin::CollectionsMode::Earned,
                 online: false,
                 power_rank: None,
+                light: None,
                 kinds: vec![trove_admin::results::CollectionKindHeld {
                     kind: trove_admin::CollectionKindName::Mount,
                     owned: 2,
@@ -324,6 +326,7 @@ impl AdminBackend for Fake {
                     mode: params.mode,
                     online: true,
                     power_rank: Some(2_096),
+                    light: Some(75),
                 })
             }
             Request::MasteryGrant(_) | Request::MasterySet(_) => to_result(&MasteryReport {
@@ -1393,7 +1396,7 @@ async fn collection_grant_remove_and_list_name_a_prefab_or_a_kind() {
     assert_eq!(removed.code, EXIT_OK, "{}", removed.err);
     assert_eq!(
         removed.out,
-        "account #3 (Rick): 1 collectable(s) changed, power rank 1966; its player sees it now\n  \
+        "account #3 (Rick): 1 collectable(s) changed, power rank 1966, Light 610; its player sees it now\n  \
          collections/mount/dragon_zq\n"
     );
     let granted = h
@@ -1440,7 +1443,7 @@ async fn account_collections_turns_the_test_switch_all_or_earned() {
     assert_eq!(all.code, EXIT_OK, "{}", all.err);
     assert_eq!(
         all.out,
-        "account #3 (Rick): collections all, power rank 2096; its player sees it now\n"
+        "account #3 (Rick): collections all, power rank 2096, Light 75; its player sees it now\n"
     );
     let earned = h.run(&["account", "collections", "Rick", "earned"]).await;
     assert_eq!(earned.code, EXIT_OK, "{}", earned.err);

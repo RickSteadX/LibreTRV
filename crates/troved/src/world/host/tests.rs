@@ -35,6 +35,9 @@ fn mob(name: &str) -> trove_world::data::MobId {
 /// then a mob, a placed object or a class switch's new entities get 100, 101 and so on.
 const FIRST_ID: u64 = 100;
 
+/// The role the tests' admin spawns are born as.
+const ROLE: trove_world::mobs::MobRole = trove_world::mobs::MobRole::Normal;
+
 struct Fixture {
     store: Store,
     host: WorldHost,
@@ -1930,7 +1933,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     ));
     f.host.set_mobs(Arc::new(without));
     assert_eq!(
-        f.host.spawn_objects(alice, tortoise, 1),
+        f.host.spawn_objects(alice, tortoise, 1, ROLE),
         Err(ObjectRefusal::Unspawnable {
             mob: "tortoise".to_owned()
         })
@@ -1944,7 +1947,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     // counter's first after the two players' starter items (the refusals drew none), each
     // ability's after its mob's.
     let first = FIRST_ID + 2 * f.starters();
-    let spawned = f.host.spawn_objects(alice, tortoise, 2).unwrap();
+    let spawned = f.host.spawn_objects(alice, tortoise, 2, ROLE).unwrap();
     assert_eq!(spawned.told, [SessionId(1), SessionId(2)]);
     let at = Position::new(at[0], at[1], at[2]);
     let offsets = &tuning().admin_spawn.offsets;
@@ -2050,12 +2053,12 @@ fn a_full_world_refuses_an_admin_spawn() {
     let spider = mob("spider");
     let (offsets, max) = (tuning().admin_spawn.offsets.len(), tuning().world.max_mobs);
     while f.host.whereabouts(alice).unwrap().objects + offsets <= max {
-        f.host.spawn_objects(alice, spider, 5).unwrap();
+        f.host.spawn_objects(alice, spider, 5, ROLE).unwrap();
         drain(&mut to_alice);
     }
     let held = f.host.whereabouts(alice).unwrap().objects;
     assert_eq!(
-        f.host.spawn_objects(alice, spider, 5),
+        f.host.spawn_objects(alice, spider, 5, ROLE),
         Err(ObjectRefusal::Full { held })
     );
 }
@@ -2741,7 +2744,7 @@ fn a_turrets_target_turn_and_use_go_out_as_the_official_plants_and_its_hit_shows
 /// entity of its own, so its id is [`FIRST_ID`].
 fn fae_beside(f: &mut Fixture, alice: AccountId) -> [f32; 3] {
     let fae = mob("fae");
-    f.host.spawn_objects(alice, fae, 1).unwrap().entities[0].1
+    f.host.spawn_objects(alice, fae, 1, ROLE).unwrap().entities[0].1
 }
 
 #[test]
@@ -2777,7 +2780,7 @@ fn a_chosen_collectable_takes_its_slot_alone_and_is_stored() {
     f.host.equip(&mut f.store, SessionId(1), 2, &mount).unwrap();
     // The mount takes a fresh id; every other item keeps its own.
     let after = f.host.own_ids(EntityId(41)).embedded;
-    let role = f.host.entry.collectable_role(2).unwrap();
+    let role = f.host.entry.collectable_role(12).unwrap();
     let renewed: Vec<usize> = (0..before.len())
         .filter(|i| before[*i] != after[*i])
         .collect();
@@ -2869,7 +2872,7 @@ fn a_collectable_taken_away_empties_its_bar_slot_in_place_and_is_stored() {
     // The mount's slot empties under a fresh id and its slot type is unbound, for both players;
     // Alice's collections no longer list it.
     let after = f.host.own_ids(EntityId(41)).embedded;
-    let role = f.host.entry.collectable_role(2).unwrap();
+    let role = f.host.entry.collectable_role(12).unwrap();
     let renewed: Vec<usize> = (0..before.len())
         .filter(|i| before[*i] != after[*i])
         .collect();
@@ -2955,8 +2958,8 @@ fn an_earned_collectable_takes_a_fresh_id_and_a_ride_keeps_its_mount() {
     let before = f.host.own_ids(EntityId(41)).embedded;
     f.collect(alice, &[(7, wings.clone())]);
     let after = f.host.own_ids(EntityId(41)).embedded;
-    let role = |kind| HubEntry::collectable_role(&f.host.entry, kind).unwrap();
-    let (mount_role, wings_role) = (role(2), role(7));
+    let role = |slot_type| HubEntry::collectable_role(&f.host.entry, slot_type).unwrap();
+    let (mount_role, wings_role) = (role(12), role(13));
     assert_eq!(renewed(&before, &after), [wings_role]);
     assert!(on_bar(&mut f).contains(&wings));
     assert!(!drain(&mut to_alice).is_empty(), "her bar and collections");
@@ -5309,13 +5312,15 @@ fn every_player_has_the_power_rank_of_its_class_level() {
 #[test]
 fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     let mut f = Fixture::new();
-    f.host.set_player_health(1000.0);
+    // A maximum of 100, so that the hub mob's small hits outrun her 1 % a regen period.
+    f.host.set_player_health(100.0);
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);
     let mob = fae_beside(&mut f, alice);
     f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
     drain(&mut to_alice);
-    // Three seconds next to it: it swings, and each hit costs 3 % of the maximum.
+    // Three seconds next to it: it swings, and each hit costs its attack's level 0 physical
+    // damage, 6, times 1 times its stat 12, 0.95 (mob_tiers.yaml), 5 whole, and no share.
     let start = Instant::now();
     let mut now = start;
     let mut healths = Vec::new();
@@ -5343,7 +5348,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
         }
     }
     assert!(healths.len() >= 2, "{healths:?}");
-    assert_eq!(healths[0], 970);
+    assert_eq!(healths[0], 95);
     // Far away, health comes back, told as health updates, up to the maximum.
     f.moved(1, [mob[0] + 200.0, mob[1], mob[2]]);
     let mut regen = Vec::new();
@@ -5359,7 +5364,7 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
                 .map(|(_, health)| health),
         );
     }
-    assert_eq!(regen.last(), Some(&1000.0));
+    assert_eq!(regen.last(), Some(&100.0));
 }
 
 #[test]
@@ -6917,7 +6922,12 @@ fn a_firefly_shoots_a_bullet_that_hits_and_goes_for_everyone() {
     let (mut to_bob, _) = f.join(2, bob, 42);
     let firefly = mob("firefly");
     let shooter = mobs::firefly_shooter();
-    let mob = f.host.spawn_objects(alice, firefly, 1).unwrap().entities[0].0;
+    let mob = f
+        .host
+        .spawn_objects(alice, firefly, 1, ROLE)
+        .unwrap()
+        .entities[0]
+        .0;
     drain(&mut to_alice);
     drain(&mut to_bob);
     // The firefly's 0x0E updates: whether each adds a shot's slow (key 1) or removes it.
@@ -8026,10 +8036,18 @@ fn a_swing_with_a_second_bone_sweeps_both_passes_one_hit_a_target() {
         let alice = f.account("Alice");
         let (mut to_alice, _) = f.join(1, alice, 41);
         // Each fae is born 3 blocks east (+x) of Alice; facing east, her left is -z.
-        let (c, at) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+        let (c, at) = f
+            .host
+            .spawn_objects(alice, mob("fae"), 1, ROLE)
+            .unwrap()
+            .entities[0];
         let born = |f: &mut Fixture, dx: f32, dz: f32| {
             f.moved(1, [at[0] - 3.0 + dx, at[1], at[2] + dz]);
-            f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0].0
+            f.host
+                .spawn_objects(alice, mob("fae"), 1, ROLE)
+                .unwrap()
+                .entities[0]
+                .0
         };
         let (a, b) = (born(&mut f, -4.0, 0.0), born(&mut f, -2.0, -2.0));
         f.moved(1, [at[0] - 2.0, at[1], at[2]]);
@@ -8275,6 +8293,7 @@ fn engine_cast(path: &str) -> trove_content::tables::AbilityUse {
             cost: 10,
             field_8: true,
             deferred: false,
+            consumes: false,
             field_11: false,
             weapon_check: false,
             field_16: false,
@@ -8462,6 +8481,7 @@ fn class_gem(
         class: 6,
         level: -1,
         pool: Vec::new(),
+        more: Vec::new(),
         augments: vec![augment.into()],
     };
     content.items = ItemCatalog::from_items(vec![ItemDef {
@@ -9235,10 +9255,13 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             offset: [0.0; 3],
             delay: 1.0,
         });
-        let heal = EffectDetail::Heal(HealingParameters {
-            health_share: 0.1,
-            ..HealingParameters::default()
-        });
+        let heal = EffectDetail::Heal {
+            heal: HealingParameters {
+                health_share: 0.1,
+                ..HealingParameters::default()
+            },
+            resets_save: false,
+        };
         let mut aura = effect(AURA, 0x108, 12.0, aura);
         aura.components.push(0x1B0);
         aura.finder = Some(Finder {
@@ -10687,6 +10710,7 @@ fn picker_fixture_with(unready: bool) -> (Fixture, OutboxReader, OutboxReader) {
             radius: 30.0,
             same_owner: true,
             tag: String::new(),
+            raised: Vec::new(),
         }),
         ..Prefab::default()
     };
@@ -11583,7 +11607,7 @@ fn beside_a_fae(f: &mut Fixture, to_alice: &mut OutboxReader, to_bob: &mut Outbo
     let account = f.host.members[&SessionId(1)].account;
     let (fae, [x, y, z]) = f
         .host
-        .spawn_objects(account, mob("fae"), 1)
+        .spawn_objects(account, mob("fae"), 1, ROLE)
         .unwrap()
         .entities[0];
     f.moved(1, [x - 0.5, y, z]);
@@ -11941,10 +11965,13 @@ fn a_fuel_pick_or_a_swords_list_spends_strikes_and_cools_as_its_data_says() {
         dealt_tag: "tagm".into(),
         ..trigger(GAIN, -1, 0.0)
     });
-    let gain = EffectDetail::Heal(HealingParameters {
-        energy_share: 0.01,
-        ..HealingParameters::default()
-    });
+    let gain = EffectDetail::Heal {
+        heal: HealingParameters {
+            energy_share: 0.01,
+            ..HealingParameters::default()
+        },
+        resets_save: false,
+    };
     let swap = swaps(&[(BARE_SWORD, PLAIN)]);
     let prefabs = vec![
         effect(WORN, vec![0x1D2, 0x2C], -1.0, EffectDetail::Bare),
@@ -13102,7 +13129,11 @@ fn a_blast_leap_pays_at_its_begin_and_blasts_the_ground_below_once_before_anythi
     let (leap, gun, sword) = (bar_id(&f, LEAP), bar_id(&f, GUN), bar_id(&f, BARE_SWORD));
     // Alice 3 blocks above the ground beside a mob, Bob out of the explosions' reach.
     let alice = f.host.members[&SessionId(1)].account;
-    let (mob, at) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    let (mob, at) = f
+        .host
+        .spawn_objects(alice, mob("fae"), 1, ROLE)
+        .unwrap()
+        .entities[0];
     let ground = f.spawn[1];
     let above = |up: f32| [at[0] + 1.0, ground + up, at[2]];
     f.moved(1, above(3.0));
@@ -13238,10 +13269,18 @@ fn a_held_channel_ticks_from_its_start_event_until_its_end_and_hits_what_its_sha
     // Alice facing +x between a mob 3 behind and one 3 ahead, Bob 11 aside.
     let alice = f.host.members[&SessionId(1)].account;
     let start = f.spawn;
-    let (behind, _) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    let (behind, _) = f
+        .host
+        .spawn_objects(alice, mob("fae"), 1, ROLE)
+        .unwrap()
+        .entities[0];
     let at = [start[0] + 6.0, start[1], start[2]];
     f.moved(1, at);
-    let (ahead, _) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    let (ahead, _) = f
+        .host
+        .spawn_objects(alice, mob("fae"), 1, ROLE)
+        .unwrap()
+        .entities[0];
     f.moved(2, [at[0], at[1], at[2] + 11.0]);
     f.host.face(SessionId(1), std::f32::consts::FRAC_PI_2);
     drain(&mut to_alice);
@@ -14202,7 +14241,11 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     let alice = f.host.members[&SessionId(1)].account;
     let at = [f.spawn[0] + 6.0, f.spawn[1], f.spawn[2]];
     f.moved(1, at);
-    let (ahead, _) = f.host.spawn_objects(alice, mob("fae"), 1).unwrap().entities[0];
+    let (ahead, _) = f
+        .host
+        .spawn_objects(alice, mob("fae"), 1, ROLE)
+        .unwrap()
+        .entities[0];
     f.moved(2, [at[0], at[1], at[2] + 11.0]);
     f.host.face(SessionId(1), std::f32::consts::FRAC_PI_2);
     drain(&mut to_alice);
@@ -16841,6 +16884,7 @@ fn a_heap_gives_compost_a_bobble_pod_breaks_for_seeds_and_the_last_alchemy_recip
         entries: vec![(SPAWN.into(), 919.0)],
         as_hit: true,
         field_2: true,
+        unique: false,
     };
     let ring = Ring {
         radius: 0.0,
@@ -18511,7 +18555,7 @@ fn counters_are_written_every_15_s_and_at_the_leave() {
     let mut kill = |f: &mut Fixture, mut count: usize| {
         while count > 0 {
             f.step(1, [0.0; 3]);
-            let spawned = f.host.spawn_objects(alice, mob("fae"), count.min(5));
+            let spawned = f.host.spawn_objects(alice, mob("fae"), count.min(5), ROLE);
             count -= spawned.unwrap().entities.len();
             f.step(1, [2.5, 0.0, 0.0]);
             let strike = |f: &mut Fixture| {
@@ -19077,7 +19121,7 @@ fn a_board_ranks_the_kills_and_throttles_a_fifth_request() {
     // Faes beside the player of `session`, all struck by its class ability.
     let mut kill = |f: &mut Fixture, session: u64, account, count| {
         f.step(session, [0.0; 3]);
-        let spawned = f.host.spawn_objects(account, mob("fae"), count);
+        let spawned = f.host.spawn_objects(account, mob("fae"), count, ROLE);
         assert_eq!(spawned.unwrap().entities.len(), count);
         f.step(session, [2.5, 0.0, 0.0]);
         let strike = |f: &mut Fixture| {
@@ -19644,4 +19688,586 @@ fn a_contest_pays_its_tiers_once_after_the_week_and_never_back() {
     f.host.leave(&mut f.store, SessionId(3));
     let scores = f.store.metrics().scores(bob, MONDAY + 64_000).unwrap();
     assert!(scores.iter().all(|s| s.board != 10019), "{scores:?}");
+}
+
+// ----- the flask (the flask design, step FE2) ----------------------------------------------
+
+/// Q drinks the chosen flask, quick presses each drink, the count is kept over a rejoin and a
+/// station fills it; another vial's choice greys Q for its 5 s, and so does a class switch. The
+/// two vials are made up as the install's: a consuming self-cast at slot type 7 beside its charges
+/// (fuel 3, MaxFlasks) and a worn 0x322 of 5 s, `vial_basic` giving MaxFlasks +8.
+#[test]
+fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
+    use crate::world::content::{COLLECTION_KINDS, Equippable, PlayerBuilder};
+    use trove_content::tables::{
+        AbilityUses, EffectDetail, Equip, FuelDef, FuelDefs, FuelMode, HealingParameters,
+        ITEM_CHARGES_COMPONENT, ITEM_EFFECTS_USE, ItemCatalog, ItemCharges, ItemDef, ItemEffects,
+        Modifier, Prefabs, Refiller, SELF_CAST_USE, SlotCooldown, Station, StationBook, UseKind,
+        prefab_key,
+    };
+    use trove_entity::{Body, Change, ComponentView, Val};
+    use trove_world::abilities::AbilityInput;
+
+    const BASIC: &str = "collections/flask/vial_basic";
+    const BALANCED: &str = "collections/flask/vial_balanced";
+    const DRINK: &str = "abilities/equipment/use_flask_health_40";
+    const FIVE: &str = "abilities/equipment/equip_flask_cooldown_5";
+    let vial = |path: &str| {
+        let mut vial = free_cast(path, Some(7), &[DRINK]);
+        vial.components = vec![SELF_CAST_USE, ITEM_CHARGES_COMPONENT, ITEM_EFFECTS_USE];
+        if let UseKind::SelfCast(cast) = &mut vial.kind {
+            (cast.state, cast.consumes) = ("drink".into(), true);
+        }
+        vial.charges = Some(ItemCharges {
+            capacity: 1,
+            capacity_stat: 16,
+            removed_at_empty: false,
+            full: String::new(),
+            empty: String::new(),
+            fuel: 3,
+        });
+        vial.worn_list = Some(ItemEffects {
+            effects: vec![prefab_key(FIVE)],
+            casts: false,
+        });
+        vial
+    };
+    let mut content = (*tables::placeholder()).clone();
+    let heal = EffectDetail::Heal {
+        heal: HealingParameters {
+            health_share: 0.4,
+            ..HealingParameters::default()
+        },
+        resets_save: false,
+    };
+    let five = EffectDetail::SlotCooldown(SlotCooldown {
+        seconds: 5.0,
+        slots: vec![7],
+    });
+    let added = [
+        effect_prefab(DRINK, vec![0x1D6], f32::MIN, heal),
+        effect_prefab(FIVE, vec![0x322], f32::MIN, five),
+    ];
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(added));
+    content.abilities =
+        AbilityUses::from_uses([vial(BASIC), vial(BALANCED)]).with_readiness(&content.prefabs);
+    assert!(content.abilities.drinkable(BASIC) && content.abilities.drinkable(BALANCED));
+    let flask = FuelDef {
+        max: 1e5,
+        mode: FuelMode::Keep,
+        rate: 0.0,
+        flags: vec![2],
+    };
+    content.fuels = FuelDefs::from_defs([(3, flask)]);
+    let max_flasks = |amount| Modifier {
+        stat: 16,
+        op: 1,
+        amount,
+        label: String::new(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let def = |path, amount| ItemDef {
+        equip: Some(Equip {
+            slot_type: 7,
+            modifiers: vec![max_flasks(amount)],
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ..ItemDef::new(path)
+    };
+    let mut items: Vec<ItemDef> = content.items.items.clone();
+    items.extend([def(BASIC, 8.0), def(BALANCED, 5.0)]);
+    content.items = Arc::new(ItemCatalog::from_items(items));
+    let station = Station {
+        refiller: Some(Refiller {
+            slot_types: vec![7],
+            health: true,
+            energy: false,
+        }),
+        ..Station::default()
+    };
+    content.stations = StationBook::from_stations([(STATION.to_owned(), station)]);
+    let vials = [BASIC, BALANCED].map(|path| Equippable {
+        path: path.to_owned(),
+        slot_type: Some(7),
+    });
+    let collections = COLLECTION_KINDS
+        .iter()
+        .map(|kind| {
+            if kind.kind == 6 {
+                vials.to_vec()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let players = PlayerBuilder::synthetic()
+        .with_collections(collections)
+        .with_charges(&content.abilities);
+    let hub = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut f = Fixture::start_with_content(None, hub, None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.own_all(alice);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let vial_id = |f: &Fixture, path: &str| {
+        let bar = f.host.usable_bar(SessionId(1)).unwrap();
+        bar.into_iter().find(|(held, _)| held == path).unwrap().1
+    };
+    let pool = |f: &Fixture| {
+        let pools = f.host.registry().fuel(SessionId(1));
+        pools
+            .into_iter()
+            .find(|(kind, _)| *kind == 3)
+            .unwrap()
+            .1
+            .amount
+    };
+    // A new player's flask is full: MaxFlasks 8, the chosen vial's.
+    assert!((pool(&f) - 8.0).abs() < f32::EPSILON);
+    let charges = |shown: i64| {
+        let mut body = Body::new(ITEM_CHARGES_COMPONENT).unwrap();
+        body.set(0, Val::Int(shown)).unwrap();
+        vec![(ITEM_CHARGES_COMPONENT, body.encode())]
+    };
+    let cancelled =
+        |messages: &[RawMessage]| names(messages).contains(&"CancelInteractionRPC".into());
+    let q = |f: &mut Fixture, counter: i64, at: Instant| {
+        let item = vial_id(f, BASIC);
+        push(f, begin(item, counter, BASIC), at);
+        let path = BASIC.to_owned();
+        let until = None;
+        push(
+            f,
+            AbilityInput::End {
+                counter,
+                path,
+                until,
+            },
+            at,
+        );
+        f.host.drain_inbox(&mut f.store, SessionId(1));
+    };
+
+    // Q: one charge, told to everyone with the bottle's count in the same update; not cancelled.
+    let t0 = Instant::now();
+    q(&mut f, 1, t0);
+    let (told, seen) = (drain(&mut to_alice), drain(&mut to_bob));
+    assert_eq!(fuel_told(&told), [(41, (3, 8.0, 7.0), Some(230))]);
+    assert_eq!(fuel_told(&seen), [(41, (3, 8.0, 7.0), Some(230))]);
+    assert_eq!(bar_patches(&told), [charges(7)]);
+    assert!(!cancelled(&told) && !cancelled(&seen));
+    // A second press 0.4 s later, the first's drink still playing, drinks too.
+    q(&mut f, 2, t0 + Duration::from_millis(400));
+    let told = drain(&mut to_alice);
+    assert_eq!(fuel_told(&told), [(41, (3, 7.0, 6.0), Some(230))]);
+    assert!(!cancelled(&told));
+
+    // Out and in again: the count is kept, and Bob's view of her bottle shows it.
+    f.host.leave(&mut f.store, SessionId(1));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    assert!((pool(&f) - 6.0).abs() < f32::EPSILON);
+    let full = |m: &RawMessage| m.type_id == wire::WorldPlayerFullData::TYPE_ID;
+    let arrival = drain(&mut to_bob).into_iter().find(full).unwrap();
+    // The override as a prefab's carries it: its wire, its length, its body.
+    let (wire, body) = charges(6).remove(0);
+    let mut shown = Vec::new();
+    trove_content::varint::write_uleb(wire, &mut shown);
+    trove_content::varint::write_uleb(body.len() as u64, &mut shown);
+    shown.extend(body);
+    assert!(
+        shown_blob(&arrival)
+            .windows(shown.len())
+            .any(|w| w == shown)
+    );
+
+    // The Rejuvenation Station fills it, not cancelled.
+    f.step(1, [40.0, 0.0, 0.0]);
+    let cell = [f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32];
+    let hub = f.hub;
+    f.host
+        .place_object_for_admin(&mut f.store, Actor::server(), hub, STATION_ITEM, cell, 0)
+        .unwrap();
+    let station = objects_in(&drain(&mut to_alice)).0[0].entity;
+    drain(&mut to_bob);
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), station as i64, 7);
+    let told = drain(&mut to_alice);
+    assert_eq!(fuel_told(&told), [(41, (3, 6.0, 8.0), Some(230))]);
+    assert_eq!(bar_patches(&told), [charges(8)]);
+    assert!(!cancelled(&told));
+
+    // Another vial greys Q for its own 5 s, the 0x322 it wears; so does a class switch, with the
+    // switch's empty strings.
+    let started = |messages: &[RawMessage]| {
+        let patch = |body: Vec<u8>| {
+            ComponentView::parse_delta(0x112, &body)
+                .ok()?
+                .named_patch(0, 2)
+        };
+        let entries = deltas(messages, 41, 0x112).into_iter().filter_map(patch);
+        let entries = entries.flat_map(|patch| patch.entries);
+        let started = entries.filter_map(|(path, change)| match change {
+            Change::Replace(Val::Obj(entry)) => {
+                let sound = match entry.get(0, 4) {
+                    Some(Val::Str(sound)) => sound.clone(),
+                    _ => String::new(),
+                };
+                Some((path, entry.get(0, 2).cloned(), sound))
+            }
+            _ => None,
+        });
+        started.collect::<Vec<_>>()
+    };
+    f.host
+        .equip(&mut f.store, SessionId(1), 6, BALANCED)
+        .unwrap();
+    let five = Some(Val::F64(5.0));
+    let sound = "$SFX_COOLDOWN".to_owned();
+    assert_eq!(
+        started(&drain(&mut to_alice)),
+        [(BALANCED.to_owned(), five.clone(), sound)]
+    );
+    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let told = started(&drain(&mut to_alice));
+    assert!(
+        told.contains(&(BALANCED.to_owned(), five, String::new())),
+        "{told:?}"
+    );
+}
+
+// ----- the emblems in the flask (the flask design, step FE5) -------------------------------
+
+/// An emblem goes into the flask by 0x22E's `Equip (key, index)`: kept, shown on the bar and in
+/// 0x22E, counted for power rank, and the vial greys for its 5 s; the checks refuse a key in the
+/// other slot and a vial's key under the all-collections switch; one newly earned fills the
+/// empty slot; `Unequip (index)` takes it out in place, and a rejoin finds the pair and the
+/// charges as they were. One taken away stops working: the all-collections switch turned off,
+/// its listener no longer hears a drink. The vial and emblems are made up as the install's: each
+/// emblem wears a listener and the 0x322 of 5 s, the Bountiful one a charge back on a drink that
+/// the engine runs, the other one it does not run here.
+#[test]
+fn an_emblem_put_in_the_flask_is_kept_shown_and_counted() {
+    use super::flask::{FLASK_KEY, Kept};
+    use crate::world::content::{
+        COLLECTION_KINDS, EMBLEM_KIND, Equippable, FLASK_USER, PlayerBuilder,
+    };
+    use trove_content::tables::{
+        AbilityUses, Applies, EffectDetail, Equip, FuelDef, FuelDefs, FuelMode, HealingParameters,
+        ITEM_CHARGES_COMPONENT, ITEM_EFFECTS_USE, ItemCatalog, ItemCharges, ItemDef, ItemEffects,
+        Modifier, PowerRankTable, Prefabs, SELF_CAST_USE, SlotCooldown, USE_TRIGGER_COMPONENT,
+        UseKind, UseTrigger, prefab_key,
+    };
+    use trove_entity::{Body, Change, ComponentView, Obj, Val};
+    use trove_world::abilities::AbilityInput;
+
+    const BASIC: &str = "collections/flask/vial_basic";
+    const CRIT: &str = "collections/flask/effect_crit";
+    const NOCONSUME: &str = "collections/flask/effect_noconsume";
+    const DRINK: &str = "abilities/equipment/use_flask_health_40";
+    const FIVE: &str = "abilities/equipment/equip_flask_cooldown_5";
+    const REFUND: &str = "abilities/equipment/use_flask_restorecharge";
+    const REFUND_EFFECT: &str = "abilities/equipment/use_flask_restorecharge_effect";
+    let mut vial = free_cast(BASIC, Some(7), &[DRINK]);
+    vial.components = vec![SELF_CAST_USE, ITEM_CHARGES_COMPONENT, ITEM_EFFECTS_USE];
+    if let UseKind::SelfCast(cast) = &mut vial.kind {
+        (cast.state, cast.consumes) = ("drink".into(), true);
+    }
+    vial.charges = Some(ItemCharges {
+        capacity: 1,
+        capacity_stat: 16,
+        removed_at_empty: false,
+        full: String::new(),
+        empty: String::new(),
+        fuel: 3,
+    });
+    vial.worn_list = Some(ItemEffects {
+        effects: vec![prefab_key(FIVE)],
+        casts: false,
+    });
+    let emblem = |path: &str, listener: &str| {
+        let mut emblem = wearing(path, &[listener, FIVE]);
+        emblem.slot_type = Some(30);
+        emblem
+    };
+    let mut content = (*tables::placeholder()).clone();
+    let heal = EffectDetail::Heal {
+        heal: HealingParameters {
+            health_share: 0.4,
+            ..HealingParameters::default()
+        },
+        resets_save: false,
+    };
+    let five = EffectDetail::SlotCooldown(SlotCooldown {
+        seconds: 5.0,
+        slots: vec![7],
+    });
+    let refund = EffectDetail::UseTrigger(UseTrigger {
+        applies: Applies {
+            effect: prefab_key(REFUND_EFFECT),
+            by_holder: true,
+            transient: false,
+            removed_at_end: true,
+        },
+        cooldown: 0.0,
+        chance: 1.0,
+        on_consume: true,
+        item_type: 7,
+    });
+    let charge_back = EffectDetail::Fuel {
+        kind: 3,
+        amount: 1.0,
+    };
+    let added = [
+        effect_prefab(DRINK, vec![0x1D6], f32::MIN, heal),
+        effect_prefab(FIVE, vec![0x322], f32::MIN, five),
+        effect_prefab(REFUND, vec![USE_TRIGGER_COMPONENT], f32::MIN, refund),
+        effect_prefab(REFUND_EFFECT, vec![0x20C], 0.0, charge_back),
+    ];
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(added));
+    let uses = [
+        vial,
+        emblem(CRIT, "abilities/equipment/use_flask_criticalhit"),
+        emblem(NOCONSUME, REFUND),
+    ];
+    content.abilities = AbilityUses::from_uses(uses).with_readiness(&content.prefabs);
+    content.fuels = FuelDefs::from_defs([(
+        3,
+        FuelDef {
+            max: 1e5,
+            mode: FuelMode::Keep,
+            rate: 0.0,
+            flags: vec![2],
+        },
+    )]);
+    let max_flasks = Modifier {
+        stat: 16,
+        op: 1,
+        amount: 8.0,
+        label: String::new(),
+        flags: Modifier::DEFAULT_FLAGS,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let def = |path, slot_type, modifiers: Vec<Modifier>, power_rank_key| ItemDef {
+        equip: Some(Equip {
+            slot_type,
+            modifiers,
+            power_rank_key,
+            class: -1,
+        }),
+        ..ItemDef::new(path)
+    };
+    let mut items: Vec<ItemDef> = content.items.items.clone();
+    items.extend([
+        def(BASIC, 7, vec![max_flasks], 0),
+        def(CRIT, 30, Vec::new(), 310),
+        def(NOCONSUME, 30, Vec::new(), 310),
+    ]);
+    content.items = Arc::new(ItemCatalog::from_items(items));
+    content.power_ranks = PowerRankTable {
+        rows: [(310, 50)].into(),
+    };
+    let held = |paths: &[&str], slot_type| {
+        let held = paths.iter().map(|path| Equippable {
+            path: (*path).to_owned(),
+            slot_type: Some(slot_type),
+        });
+        held.collect::<Vec<_>>()
+    };
+    let collections = COLLECTION_KINDS
+        .iter()
+        .map(|kind| match kind.kind {
+            6 => held(&[BASIC], 7),
+            EMBLEM_KIND => held(&[CRIT, NOCONSUME], kind.slot_type),
+            _ => Vec::new(),
+        })
+        .collect();
+    let players = PlayerBuilder::synthetic()
+        .with_collections(collections)
+        .with_charges(&content.abilities);
+    let hub = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut f = Fixture::start_with_content(None, hub, None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.own_all(alice);
+    let kept = Kept {
+        charges: Some(5),
+        emblems: Default::default(),
+    };
+    (f.host)
+        .store_extra(&mut f.store, alice, FLASK_KEY, &kept)
+        .unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let alice_session = SessionId(1);
+    let flask_user = |pair: [&str; 2]| {
+        let pair = Val::List(pair.map(|key| Val::Str(key.into())).to_vec());
+        let mut body = Body::new(FLASK_USER).unwrap();
+        body.set(0, Val::List(vec![Val::Obj(Obj::new().with(0, pair)); 18]))
+            .unwrap();
+        body.encode()
+    };
+    let entries = |body: &[u8], wire| {
+        let view = ComponentView::parse_delta(wire, body).unwrap();
+        view.patch(0, 0).unwrap().entries
+    };
+    let flask_effect = |f: &Fixture, label: &str| {
+        let stats = f.host.registry().stats(alice_session).unwrap();
+        let mods = stats.modifiers().values();
+        let mods = mods.filter(|m| m.label == label && m.stat == 25);
+        mods.map(|m| m.amount).sum::<f32>()
+    };
+    let rank = f.host.registry().power_rank(alice_session).unwrap();
+
+    // Index 1: one update holds the slot whole with its 0x82 f0 31, the binding and 0x22E whole
+    // with the key at [class].f0[1] of all 18 classes; +50 under `FlaskEffect2`; the vial's 5 s.
+    f.host
+        .place_emblem(&mut f.store, alice_session, 1, Some(NOCONSUME))
+        .unwrap();
+    let told = drain(&mut to_alice);
+    let update = told.iter().find(|m| {
+        let wires: Vec<u64> = update_components(m).iter().map(|c| c.0).collect();
+        wires.contains(&FLASK_USER)
+    });
+    let components = update_components(update.expect("an update with 0x22E"));
+    let wires: Vec<u64> = components.iter().map(|c| c.0).collect();
+    let at = |wire| wires.iter().position(|w| *w == wire).unwrap();
+    assert!(
+        wires.contains(&0x194) && wires.contains(&0x84),
+        "{wires:x?}"
+    );
+    assert!(
+        !wires.contains(&0x1bc),
+        "the emblem's choice is not 0x1BC's"
+    );
+    assert_eq!(components[at(FLASK_USER)].1, flask_user(["", NOCONSUME]));
+    let mut slot_31 = Body::new(0x82).unwrap();
+    slot_31.set(0, Val::Int(31)).unwrap();
+    let placed = entries(&components[at(0x194)].1, 0x194);
+    let [(_, Change::Update(Val::Obj(slot)))] = &placed[..] else {
+        panic!("{placed:?}");
+    };
+    match slot.get(0, 0) {
+        Some(Val::Prefab {
+            path, overrides, ..
+        }) => {
+            assert_eq!(path, NOCONSUME);
+            assert!(
+                overrides.contains(&(0x82, slot_31.encode())),
+                "{overrides:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let bound = entries(&components[at(0x84)].1, 0x84);
+    let bar_slot =
+        |(t, c): &(u64, Change)| *t == 31 && matches!(c, Change::Update(Val::Int(n)) if *n >= 0);
+    assert!(bound.iter().any(bar_slot), "{bound:?}");
+    assert_eq!(flask_effect(&f, "FlaskEffect2"), 50.0);
+    assert_eq!(f.host.registry().power_rank(alice_session), Some(rank + 50));
+    let cooled = deltas(&told, 41, 0x112).into_iter().any(|body| {
+        let patch = ComponentView::parse_delta(0x112, &body)
+            .ok()
+            .and_then(|v| v.named_patch(0, 2));
+        patch.is_some_and(|patch| {
+            patch.entries.iter().any(|(path, change)| match change {
+                Change::Replace(Val::Obj(entry)) => {
+                    path == BASIC && entry.get(0, 2) == Some(&Val::F64(5.0))
+                }
+                _ => false,
+            })
+        })
+    });
+    assert!(cooled, "the vial's 5 s");
+    // Bob sees the slot and its binding, not 0x22E.
+    let seen = drain(&mut to_bob);
+    assert!(!deltas(&seen, 41, 0x194).is_empty() && !deltas(&seen, 41, 0x84).is_empty());
+    assert!(deltas(&seen, 41, FLASK_USER).is_empty());
+
+    // Refused: the same key at index 0, an index past 1, and a vial's key, which the switch
+    // owns; nothing is told.
+    for (index, key) in [(0, NOCONSUME), (2, CRIT), (0, BASIC)] {
+        let refused = f
+            .host
+            .place_emblem(&mut f.store, alice_session, index, Some(key));
+        assert!(refused.is_err(), "{index} {key}");
+    }
+    assert!(deltas(&drain(&mut to_alice), 41, FLASK_USER).is_empty());
+
+    // Earned, a new emblem goes into the empty slot 0.
+    f.collect(alice, &[(EMBLEM_KIND, CRIT.to_owned())]);
+    let told = drain(&mut to_alice);
+    assert_eq!(
+        deltas(&told, 41, FLASK_USER),
+        [flask_user([CRIT, NOCONSUME])]
+    );
+    assert_eq!(flask_effect(&f, "FlaskEffect1"), 50.0);
+
+    // `Unequip (1)` empties slot 31 in place: the binding −1, the modifier gone.
+    f.host
+        .place_emblem(&mut f.store, alice_session, 1, None)
+        .unwrap();
+    let told = drain(&mut to_alice);
+    assert_eq!(deltas(&told, 41, FLASK_USER), [flask_user([CRIT, ""])]);
+    let bound = deltas(&told, 41, 0x84);
+    let unbound = (31, Change::Update(Val::Int(-1)));
+    assert!(entries(&bound[0], 0x84).contains(&unbound));
+    assert_eq!(flask_effect(&f, "FlaskEffect2"), 0.0);
+
+    // The store kept the charges beside the pair, and a rejoin finds both.
+    let stored: Kept = f.host.stored_extra(&mut f.store, alice, FLASK_KEY);
+    assert_eq!(stored.charges, Some(5));
+    f.host.leave(&mut f.store, alice_session);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let profile = f.host.player_profile(&mut f.store, alice_session).unwrap();
+    let shown = f.host.entry.players().emblems(&profile);
+    assert_eq!(shown, [CRIT.to_owned(), String::new()]);
+    let pools = f.host.registry().fuel(alice_session);
+    let pool = pools.iter().find(|(kind, _)| *kind == 3).unwrap().1.amount;
+    assert!((pool - 5.0).abs() < f32::EPSILON);
+    assert_eq!(flask_effect(&f, "FlaskEffect1"), 50.0);
+
+    // The Bountiful emblem, placed under the switch, gives its charge back on a drink past the
+    // 5 s; the switch off takes it away, and the next drink, of the vial she earned, spends its
+    // charge alone.
+    let q = |f: &mut Fixture, to: &mut OutboxReader, counter: i64, at: Instant| {
+        // A tick at `at` first, which runs the vial's 5 s out.
+        f.host.think(&mut f.store, at);
+        drain(to);
+        let bar = f.host.usable_bar(alice_session).unwrap();
+        let item = bar.into_iter().find(|(held, _)| held == BASIC).unwrap().1;
+        push(f, begin(item, counter, BASIC), at);
+        let (path, until) = (BASIC.to_owned(), None);
+        let end = AbilityInput::End {
+            counter,
+            path,
+            until,
+        };
+        push(f, end, at);
+        f.host.drain_inbox(&mut f.store, alice_session);
+        fuel_told(&drain(to))
+    };
+    f.host
+        .place_emblem(&mut f.store, alice_session, 1, Some(NOCONSUME))
+        .unwrap();
+    let t0 = Instant::now();
+    f.host.think(&mut f.store, t0);
+    let spend = |from: f32| (41, (3, from, from - 1.0), Some(230));
+    let back = |to: f32| (41, (3, to - 1.0, to), Some(230));
+    let told = q(&mut f, &mut to_alice, 1, t0 + Duration::from_secs(6));
+    assert_eq!(told, [spend(5.0), back(5.0)]);
+    f.collect(alice, &[(6, BASIC.to_owned())]);
+    f.host
+        .switch_collections(&mut f.store, Actor::server(), alice, false)
+        .unwrap();
+    let told = q(&mut f, &mut to_alice, 2, t0 + Duration::from_secs(12));
+    assert_eq!(told, [spend(5.0)]);
 }

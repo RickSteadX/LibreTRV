@@ -1227,18 +1227,19 @@ impl HubEntry {
         self.players.bar_at(class, level, ids)
     }
 
-    /// [`HubEntry::ability_bar_at`] with `swaps` in place and with `tiers` its tier items,
-    /// without its locked items ([`PlayerBuilder::usable_bar_at`]).
+    /// [`HubEntry::ability_bar_at`] with `swaps` in place, with `tiers` its tier items and the
+    /// collectables `choices` chose, without its locked items ([`PlayerBuilder::usable_bar_at`]).
     #[must_use]
     pub fn usable_bar_at(
         &self,
         class: i64,
         level: u64,
+        choices: Option<&PlayerProfile>,
         swaps: &BTreeMap<String, Equippable>,
         tiers: bool,
         ids: &OwnIds,
     ) -> Vec<(String, u64)> {
-        self.players.usable_bar_at(class, level, swaps, tiers, ids)
+        (self.players).usable_bar_at(class, level, choices, swaps, tiers, ids)
     }
 
     /// The items a switch to class `class` at `level`, with `swaps` and `tiers`, starts the
@@ -1411,11 +1412,12 @@ impl HubEntry {
         self.players.renewed_roles(before, after)
     }
 
-    /// The index into [`OwnIds::embedded`] of the id the chosen collectable of kind `kind` has
-    /// ([`PlayerBuilder::collectable_role`]); `None` for a kind no built player holds.
+    /// The index into [`OwnIds::embedded`] of the id the collectable bound at slot type
+    /// `slot_type` has ([`PlayerBuilder::collectable_role`]); `None` for a slot no built player
+    /// holds.
     #[must_use]
-    pub fn collectable_role(&self, kind: i64) -> Option<usize> {
-        self.players.collectable_role(kind)
+    pub fn collectable_role(&self, slot_type: usize) -> Option<usize> {
+        self.players.collectable_role(slot_type)
     }
 
     /// The collections' body (0x1BC) of the player of `profile`

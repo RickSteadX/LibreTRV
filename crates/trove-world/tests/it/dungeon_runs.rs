@@ -327,6 +327,46 @@ fn everyone(_: trove_world::EntityId) -> bool {
     true
 }
 
+/// A large dungeon's boss in an Uber 9 world is born at 5.8 times the level's health and 1.2
+/// times its stat 12, and its birth tells its physical, spell, stability and stat 12.
+#[test]
+fn a_large_dungeons_boss_in_an_uber_9_world_is_born_at_its_roles_share_of_the_level() {
+    let mut t = harness_of(
+        Store::open_in_memory().unwrap(),
+        content_with_chest(),
+        large_kits,
+    );
+    let uber_9 = ZoneLevel::new(12).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber_9).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let ground = ground_of(tier_world, large_kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    assert_eq!(dungeon.class, KitClass::Large);
+    let (_, boss_at) = dungeon
+        .spots()
+        .into_iter()
+        .find(|(s, _)| *s == Spot::Boss)
+        .unwrap();
+    step(&mut t, stand(boss_at));
+    let woke = to(&t.registry.tick(Instant::now() + Duration::from_secs(1)), 1);
+    let boss = woke.iter().find_map(|event| match event {
+        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_") => Some(view),
+        _ => None,
+    });
+    let boss = boss.expect("the boss is born");
+    let level = trove_world::data::Data::builtin().mob_tier(uber_9);
+    assert_eq!(boss.max_health, level.health * 5.8);
+    let told: std::collections::BTreeMap<usize, f32> = boss.told.iter().copied().collect();
+    let outgoing = level.outgoing * 1.2;
+    let wanted = [(0, 12.0), (1, 12.0), (6, 212.0), (12, outgoing)];
+    assert_eq!(told, wanted.into());
+}
+
 #[test]
 fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     let (removal, sleep_after) = (
@@ -379,8 +419,8 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
             .iter()
             .any(|&b| data.mob(data.biome(b).boss).name == boss.kind)
     );
-    // The tier's boss: twelve times the health of a mob of its level, four times level 0's.
-    assert_eq!(boss.max_health, 1_100.0 * 4.0 * 12.0);
+    // A lair's boss of the tier: 3.8 times an ordinary mob of its level (mob_tiers.yaml).
+    assert_eq!(boss.max_health, data.mob_tier(adept).health * 3.8);
     let later = to(&t.registry.tick(start + Duration::from_millis(1_100)), 1);
     let activated = later
         .iter()
@@ -603,7 +643,7 @@ fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() 
 /// A dungeon's mobs draw by their kind's `MobKind::plan`, never its zone plan.
 #[test]
 fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
-    use trove_world::mobs::{BossPlan, MobKind, MobRank};
+    use trove_world::mobs::{BossPlan, MobKind, MobRole};
     let data = trove_world::data::Data::builtin();
     let mut content = (*content_with_chest()).clone();
     let plan = Arc::new(BossPlan {
@@ -626,7 +666,7 @@ fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
     });
     for biome in Biome::ALL {
         let kind = data.biome(biome).dungeon_mob;
-        let seed = content.mob_seed(kind, 0, MobRank::Normal);
+        let seed = content.mob_seed(kind, 0, MobRole::Normal);
         let mob = MobKind {
             attack: seed.attack,
             bounds: seed.bounds,
@@ -1043,10 +1083,10 @@ fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
 /// (`is_known` in instance.rs's `tick_spawner`), and this one holds only the Spike Walker, whom no
 /// open ground holds.
 fn without_open_ground(mut content: trove_world::WorldContent) -> trove_world::WorldContent {
-    use trove_world::mobs::{MobKind, MobRank};
+    use trove_world::mobs::{MobKind, MobRole};
     let data = trove_world::data::Data::builtin();
     let titan = data.by_prefab("npc/shadowtitan/spikewalker").unwrap();
-    let seed = content.mob_seed(titan, 0, MobRank::Boss);
+    let seed = content.mob_seed(titan, 0, MobRole::Boss);
     let kind = MobKind {
         attack: seed.attack,
         bounds: seed.bounds,
@@ -2350,6 +2390,12 @@ fn xp_world(data: Arc<trove_world::data::Data>) -> (Harness, [EntityId; 3]) {
     (t, players)
 }
 
+/// A blow that fells an Uber 9 lair's boss (49,400,000 health, mob_tiers.yaml) in a few.
+const FELLING: DamageInfo = DamageInfo {
+    flat: 10_000_000,
+    ..BLOW
+};
+
 /// Alice beside the first lair's boss of [`xp_world`]'s world, Bob in the lair and Carol 20
 /// blocks outside it from `start`; she strikes until the boss falls: the events of the strike
 /// that felled it, then of a second of ticks.
@@ -2378,9 +2424,13 @@ fn lair_cleared(
     loop {
         now += Duration::from_millis(40);
         assert!(now < start + Duration::from_secs(20), "the boss lives");
-        let struck = t
-            .registry
-            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone);
+        let struck = t.registry.strike(
+            SessionId(1),
+            Strike::Ability,
+            Some(&FELLING),
+            now,
+            &everyone,
+        );
         let struck = struck.unwrap().events;
         if struck.iter().any(felled) {
             let ticks = (1..=25).map(|step| now + Duration::from_millis(40 * step));

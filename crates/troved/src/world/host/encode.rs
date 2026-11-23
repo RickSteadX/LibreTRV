@@ -46,6 +46,10 @@ use super::{Delivery, Member, WorldHost};
 /// The world service component of the world health bar's list, `worldhealthservice`'s (FACT).
 const WORLD_HEALTH: u64 = 0x2CE;
 
+/// The 0x02 f11 of a death save forgotten: no save for long (FACT `FUN_1408c1be0`, the respawn's
+/// value too).
+const SAVE_REARMED: f64 = -10.0;
+
 /// The prefab a grapple's attach's 0x27E is told over (OBSERVED 4 of 4 attaches, the goldens).
 const GRAPPLE_CARRIER: &str = "abilities/npc/affixes/affix";
 
@@ -440,7 +444,8 @@ impl WorldHost {
     /// | `DashLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::dash_leap`]), to the others | world, reliable | FACT mode 2 (`FUN_14075c980`); the field 4 ours |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
-    /// | `FuelChanged` | `OnFuelChanged (type, old, new)` ([`protocol::on_fuel_changed`]); after a route's events, one 0x1CC update of each holder's pools they changed ([`protocol::fuel_update`], `WorldHost::route`) | world, reliable | FACT, OBSERVED (the ninja design's section 2.5) |
+    /// | `SaveRearmed` | `<0x02 {11: −10}>` ([`protocol::death_save_update`], [`SAVE_REARMED`]), to the owner | world, reliable | FACT `FUN_1408c1be0`, OBSERVED after each of 7 automatic drinks (hub-world) |
+    /// | `FuelChanged` | `OnFuelChanged (type, old, new)` ([`protocol::on_fuel_changed`]); after a route's events, one 0x1CC update of each holder's pools they changed ([`protocol::fuel_update`], `WorldHost::route`), led by 0x194's in-place change of the count each flask they feed shows (`<0x174 f0>`, [`crate::world::content::PlayerBuilder::charges_patch`]) | world, reliable | FACT, OBSERVED (the ninja design's section 2.5; the flask's, every drink and refill of the goldens) |
     /// | `FuelDropped` | no event; its pool's entry at 0 in that 0x1CC update | world, reliable | OBSERVED 3 of 3 (the knight design's D5); op 2 ours, the goldens op 1 (docs/refactor.md) |
     /// | `CooldownChanged` | 0x112 op 2 with f5, f6 at a wrap or a spend, to the owner | world, reliable | OBSERVED (the owner's sync; Boomeranger design section 2.5) |
     /// | `CooldownStarted`, `CooldownCompleted` | 0x112 op 1 with the whole entry ([`protocol::cooldowns_update`]); `CooldownComplete (path, vfx, sound)` then op 3, in one frame; to the owner, the count what its client was told ([`Told`]) | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.5); op 3 with the completion, ours |
@@ -1483,7 +1488,7 @@ impl WorldHost {
     }
 
     /// trove-world's view of `entity`'s player, when it is in a world.
-    fn view_of(&self, entity: EntityId) -> Option<PlayerView> {
+    pub(super) fn view_of(&self, entity: EntityId) -> Option<PlayerView> {
         let session = self.session_of_entity(entity)?;
         let world = self.registry.world_of(session)?;
         self.registry.instance(world)?.player(session)
@@ -1521,6 +1526,11 @@ impl WorldHost {
             .with_selected(
                 member
                     .map(|member| member.selected.clone())
+                    .unwrap_or_default(),
+            )
+            .with_emblems(
+                member
+                    .map(|member| member.emblems.clone())
                     .unwrap_or_default(),
             )
             .with_collected(
@@ -1814,6 +1824,9 @@ impl WorldHost {
             WorldEvent::EnergySet { player, energy } if own(*player) => one(
                 protocol::set_combat_energy_local(player.0, i64::from(*energy)),
             ),
+            WorldEvent::SaveRearmed { player } if own(*player) => {
+                one(protocol::death_save_update(player.0, SAVE_REARMED))
+            }
             WorldEvent::CooldownStarted { player, started } if own(*player) => {
                 let Some(size) = told_size else {
                     return Some(Vec::new());
@@ -1870,6 +1883,7 @@ impl WorldHost {
                 ..
             } => one(protocol::on_fuel_changed(entity.0, *kind, *old, *new)),
             WorldEvent::EnergySet { .. }
+            | WorldEvent::SaveRearmed { .. }
             | WorldEvent::FuelDropped { .. }
             | WorldEvent::CooldownStarted { .. }
             | WorldEvent::CooldownChanged { .. }

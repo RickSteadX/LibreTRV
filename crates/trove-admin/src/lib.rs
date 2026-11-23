@@ -67,7 +67,7 @@ pub use types::{
     CollectionKindName, ContainerName, DisplayName, Emote, EntityRef, GlyphAccountId, ImportState,
     InvalidValue, ItemQuery, MAX_CHAT_CHARS, MAX_CLASS_NAME_CHARS, MAX_COLLECTABLE_KEY_CHARS,
     MAX_ITEM_QUERY_CHARS, MAX_MOB_NAME_CHARS, MAX_PREFAB_CHARS, MAX_STYLE_CHARS, MergeMode,
-    MobName, PendingToken, PrefabPath, StyleName, Timestamp, TowerDifficulty, WorldId, WorldKind,
-    WorldName, WorldRef,
+    MobName, MobRole, PendingToken, PrefabPath, StyleName, Timestamp, TowerDifficulty, WorldId,
+    WorldKind, WorldName, WorldRef,
 };
 pub use wire::{AdminError, MAX_LINE_BYTES, Response};

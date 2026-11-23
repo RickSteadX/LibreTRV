@@ -43,8 +43,9 @@ primary first, light second from Crystal on, then the secondary stats, as many a
 drops with (0 Common, 1 Uncommon and Rare, 2 Epic to Crystal, 3 Mystic; 1 a ring) or up to 3 when
 more are given, each from its type's groups. A gem: its element, size, ability and tier, its
 level, and its tier's number of stats, drawn by weight from those its prefab names. STAT is NAME
-or NAME=AMOUNT, the amount within the stat's range at that rarity and level (troved's ranges for
-gear, the install's for gems): physical_damage, magic_damage, maximum_health,
+or NAME=AMOUNT, the amount within the stat's range at that rarity and level (for gear from
+Radiant up, where the captures show the official value, only that value at that level; else
+troved's ranges; the install's for gems): physical_damage, magic_damage, maximum_health,
 maximum_health_percent (0.2 is 20 %), health_regen, energy_regen, stability, critical_hit,
 movement_speed, jump, magic_find, lasermancy, attack_speed, critical_damage, light; also
 physical, magic, health, health_percent, crit, crit_damage."
@@ -1303,9 +1304,10 @@ pub enum ActionArg {
         #[arg(value_name = "SKIN", value_parser = quiet::<StyleName>())]
         costume: StyleName,
     },
-    /// Choose a collectable for its bar: an ally (KIND ally), a mount, a flask, ...
+    /// Choose a collectable for its bar: an ally (KIND ally), a mount, a flask, ...; an emblem
+    /// goes into the flask's first empty slot.
     Choose {
-        /// The kind: ally, mount, magrider, flask, wings, tome, boat, sail, fishing_pole.
+        /// The kind: ally, mount, magrider, flask, emblem, wings, tome, boat, sail, fishing_pole.
         #[arg(value_name = "KIND", value_parser = quiet::<CollectionKindName>())]
         collection: CollectionKindName,
         /// The collectable, by its prefab path below prefabs/ (collections/pet/...).

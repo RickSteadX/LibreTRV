@@ -44,15 +44,17 @@ fn zone_levels_follow_the_exe_tables() {
 fn a_level_admits_the_power_rank_it_asks_for_and_more() {
     // The atlas's comparison is Min: the level's power rank or more passes.
     for level in ZoneLevel::all() {
-        let needs = level.power_rank();
-        assert!(level.admits(needs), "{level}");
-        assert!(level.admits(needs + 1), "{level}");
-        assert!(!level.admits(needs - 1), "{level}");
+        let (needs, light) = (level.power_rank(), level.light_minimum() as f32);
+        assert!(level.admits(needs, light).is_ok(), "{level}");
+        assert!(level.admits(needs + 1, light).is_ok(), "{level}");
+        assert!(level.admits(needs - 1, light).is_err(), "{level}");
     }
-    assert!(ZoneLevel::NOVICE.admits(0));
-    assert!(!ZoneLevel::new(1).unwrap().admits(59));
-    assert!(ZoneLevel::MAX.admits(42_500));
-    assert!(!ZoneLevel::MAX.admits(42_499));
+    assert!(ZoneLevel::NOVICE.admits(0, 0.0).is_ok());
+    assert!(ZoneLevel::new(1).unwrap().admits(59, 0.0).is_err());
+    assert!(ZoneLevel::MAX.admits(42_500, 10_000.0).is_ok());
+    assert!(ZoneLevel::MAX.admits(42_499, 10_000.0).is_err());
+    // The Light is compared unrounded, as the atlas does: 9,999.5 rounds to 10,000 but is short.
+    assert!(ZoneLevel::MAX.admits(42_500, 9_999.5).is_err());
 }
 
 #[test]

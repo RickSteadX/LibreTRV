@@ -413,11 +413,12 @@ pub struct MobSeed {
     /// [`crate::combat::damage_taken`]; [`base_stats`] unless a tier's are given, [`TierStats`],
     /// or its own numbers, [`MobSeed::with_numbers`]).
     pub stats: CombatStats,
-    /// The stats of `stats` its birth tells over mobs.yaml's `birth_stats` (0x0E f0): a Titan's
-    /// and its summons' own numbers, a ranked creature's copies; none for any other mob, whose
-    /// birth tells the data's (OBSERVED: S1's births).
+    /// The stats of `stats` its birth tells over mobs.yaml's `birth_stats` (0x0E f0): a tiered
+    /// mob's [`TierStats::told`], a Titan's and its summons' own numbers, a ranked creature's
+    /// copies; none for any other mob, whose birth tells the data's (OBSERVED: S1's births).
     pub told: BTreeSet<usize>,
-    /// What one of its swings or shots deals ([`mob_swing`] unless a tier's is given).
+    /// What one of its swings or shots deals: its kind's attack's [`DamageInfo`]
+    /// ([`MobSeed::with_kind`]), else [`mob_swing`].
     pub swing: DamageInfo,
     /// How its mind works: the AI tuning of [`MobSeed::new`]'s data, which its brain keeps. The
     /// instance and the host read the same values from the registry's data, so it is that data's.
@@ -430,7 +431,7 @@ pub struct MobSeed {
     pub plan: Option<Arc<BossPlan>>,
     /// Its health at birth when below its most (`!titan`'s share).
     pub health: Option<f64>,
-    /// Whether it is a dungeon's boss ([`MobRank::Boss`]): as the client's `meleeboss` it neither
+    /// Whether it is a boss ([`MobRole::is_boss`]): as the client's `meleeboss` it neither
     /// wanders nor walks home.
     pub boss: bool,
     /// Its prefab, which its kind gives ([`MobKind::of`]); `None` by [`MobSeed::new`]. Its birth
@@ -471,9 +472,10 @@ pub struct MobSeed {
     pub marked: bool,
 }
 
-/// A mob's stats without a tier: the incoming and outgoing factors at 1, every other stat 0, so
-/// that a hit on it is the attacker's side alone and its swing deals its [`DamageInfo`] as it is
-/// (ours, the seam with gear, docs/gear-plan.md step 12).
+/// A seed's stats without a tier, [`MobSeed::new`]'s (a player's walker's brain, a host's own
+/// seed): the incoming and outgoing factors at 1, every other stat 0, so that a hit on it is the
+/// attacker's side alone and its swing deals its [`DamageInfo`] as it is (ours). A roster mob is
+/// born of its tier ([`TierStats`]), an untiered one of level 0's.
 #[must_use]
 pub fn base_stats() -> CombatStats {
     let mut values = [0.0; crate::stats::STAT_COUNT];
@@ -482,14 +484,15 @@ pub fn base_stats() -> CombatStats {
     CombatStats::from_values(values)
 }
 
-/// A mob's swing without a tier: the data's mob hit share of the player's maximum health,
-/// physical (ours, as before mobs had stats).
+/// A mob's swing where its kind gives no attack: `abilities/npc/basic_attack_melee`'s DamageInfo,
+/// physical damage times 1 with no share of the target's health and no flat amount (FACT, the
+/// install: f11 0, f12 1, f5 0; every roster mob's attack but the firefly's spell bullet holds the
+/// same). A hit makes it the mob's stat 0 times its stat 12 before the target's side (FACT
+/// `FUN_1408bfb90`, [`crate::combat::damage_dealt`] and [`crate::combat::damage_taken`]; OBSERVED
+/// 1 : 2 : 4 hits at Uber 9; light and gems step LG5b).
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
-pub fn mob_swing(data: &Data) -> DamageInfo {
+pub fn mob_swing() -> DamageInfo {
     DamageInfo {
-        health_share: data.tuning().combat.mob_hit_share as f32,
-        flat: 0,
         damage_type: 0,
         factor: 1.0,
         ..DamageInfo::DEFAULT
@@ -523,7 +526,7 @@ pub struct BossMove {
     /// A thrown move lands where the target stood when it was thrown; any other where the boss
     /// stands.
     pub thrown: bool,
-    /// Its hit's share of the boss's swing.
+    /// Its hit as a multiple of the boss's swing.
     pub power: f32,
     /// From the move to its use's end, when its sequence's next starts: a 0x6C's `interruptible`
     /// in its swing, else its end (FACT `FUN_14076f890`); a 0x184's release
@@ -743,7 +746,7 @@ pub struct MobKind {
     /// Its prefab's body, when its rigid body 0x0A is a capsule or a box, or a compound's shapes
     /// in its skeleton's rest pose ([`MobSeed::body`]).
     pub body: Option<Body>,
-    /// Its ability's hit (a shooter's, its bullet's), whose knockback its swing takes.
+    /// Its ability's hit (a shooter's, its bullet's), which its swing is.
     pub hit: Option<DamageInfo>,
     /// Whether it walks ([`CreatureKeys::walks`]; Shadow Titans step HK1).
     pub walks: bool,
@@ -1124,62 +1127,126 @@ fn cast_ends(keys: &CreatureKeys, creature: &Prefab, cast: &SelfCast) -> Option<
     keys.get(&creature.path, &cast.state)?.first(INTERRUPTIBLE)
 }
 
-/// A mob's place in a dungeon, which its tier's stats scale by ([`TierStats::of`]).
+/// What a mob is where it is born, which its tier's stats scale by (mob_tiers.yaml's `roles`,
+/// [`TierStats::of`]). The official server's rule for a spawn's role was not found (UNKNOWN);
+/// troved's is each caller's, from the births' tags (light and gems design section 1.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MobRank {
-    /// An ordinary mob.
+pub enum MobRole {
+    /// An ordinary mob: a column's resident, a dungeon's or a run room's.
     Normal,
-    /// A lesser boss of a dungeon.
-    Elite,
-    /// A dungeon's boss.
+    /// A lair's or assault's wave mob (tags `assaultquest quest`, or `quest minion`), a Shadow
+    /// Tower room's wave.
+    Wave,
+    /// A lair's mini boss (`affixes killquest quest`), a dungeon's elite, a Shadow Tower room's
+    /// mini boss and its Dream Monster.
+    MiniBoss,
+    /// A lair's boss, any dungeon's boss but a large one's, a Shadow Titan (until the Titans take
+    /// their own table, light and gems step LG6).
     Boss,
+    /// A large dungeon's boss (INFERRED from the births' tags: `elite boss dungeon killquest
+    /// quest` and a trophy tag).
+    DungeonBoss,
+    /// A world boss (`affixes elite worldboss`); nothing bears one yet, troved has no world boss.
+    WorldBoss,
+    /// A boss's clone (`clone noaffix nokillcredit noloot`, its `spawnclonemultiple`).
+    Clone,
 }
 
-/// A mob's health, stats and swing at a zone level (seam 3 with gear; ours, an interim table until
-/// a capture holds mobs of two tiers, docs/worlds-plan.md step W14).
+impl MobRole {
+    /// The boss of a dungeon of `class`: a large dungeon's [`MobRole::DungeonBoss`], any other's
+    /// [`MobRole::Boss`] (INFERRED, design section 1.3).
+    #[must_use]
+    pub fn boss_of(class: crate::dungeons::KitClass) -> Self {
+        if class == crate::dungeons::KitClass::Large {
+            Self::DungeonBoss
+        } else {
+            Self::Boss
+        }
+    }
+
+    /// Its factors in `roles`.
+    #[must_use]
+    pub fn factors(self, roles: &crate::data::MobRoles) -> &crate::data::RoleFactors {
+        match self {
+            Self::Normal => &roles.normal,
+            Self::Wave => &roles.wave,
+            Self::MiniBoss => &roles.mini_boss,
+            Self::Boss => &roles.boss,
+            Self::DungeonBoss => &roles.dungeon_boss,
+            Self::WorldBoss => &roles.world_boss,
+            Self::Clone => &roles.clone,
+        }
+    }
+
+    /// Whether it is a boss whose brain neither wanders nor walks home ([`MobSeed::boss`]).
+    #[must_use]
+    pub fn is_boss(self) -> bool {
+        matches!(self, Self::Boss | Self::DungeonBoss | Self::WorldBoss)
+    }
+}
+
+/// The stats a tiered mob's birth tells over mobs.yaml's `birth_stats` ([`TierStats::told`]):
+/// PhysicalDamage, SpellDamage, Stability and stat 12 (OBSERVED: every official birth told its
+/// tier's).
+pub const TIER_TOLD: [usize; 4] = [
+    crate::combat::PHYSICAL_DAMAGE,
+    crate::combat::SPELL_DAMAGE,
+    crate::combat::STABILITY,
+    crate::combat::OUTGOING_DAMAGE,
+];
+
+/// A mob's health and stats at a zone level, by its role and its prefab (mob_tiers.yaml; light and
+/// gems step LG5a).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TierStats {
     /// Its health at birth.
     pub max_health: f64,
-    /// Its stats ([`base_stats`] with its physical and spell damage).
+    /// Its stats: its level's physical and spell damage, stability and Dark, its stat 12 by its
+    /// level, prefab and role, its incoming factor at 1.
     pub stats: CombatStats,
-    /// Its swing.
-    pub swing: DamageInfo,
 }
 
 impl TierStats {
-    /// A mob of `rank` at zone level `level`, by the data's tiers (data/tuning.yaml): health,
-    /// swing and physical damage scaled by level and rank, its spell damage the tiers' `spell`
-    /// times that (the owner's Q2, Shadow Titans step WP1); the incoming and outgoing factors at 1.
+    /// A mob of `role` with `prefab` at zone level `level` (mob_tiers.yaml): the level's row (level
+    /// 0's for an `untiered` prefab, level 15's past it), its health the row's times the prefab's
+    /// health factor plus the role's `health_add`, its stat 12 the row's times the prefab's and
+    /// the role's damage factors, its stats 0, 1, 6 and 40 the row's. A prefab no row fits, or
+    /// none, has factors 1 and 1.
     #[must_use]
-    pub fn of(data: &Data, level: u8, rank: MobRank) -> Self {
-        let tiers = &data.tuning().tiers;
-        let level = f64::from(level.min(tiers.top_level));
-        let scale = match rank {
-            MobRank::Normal => tiers.normal,
-            MobRank::Elite => tiers.elite,
-            MobRank::Boss => tiers.boss,
+    pub fn of(data: &Data, level: u8, role: MobRole, prefab: Option<&Prefab>) -> Self {
+        let tiers = data.mob_tiers();
+        let own = prefab.and_then(|prefab| {
+            let host = prefab.behaviour.as_ref().map(|host| host.class.as_str());
+            tiers.prefab(&prefab.path, host)
+        });
+        let level = match own {
+            Some(own) if own.untiered => crate::worlds::ZoneLevel::NOVICE,
+            _ => crate::worlds::ZoneLevel::clamped(level.into()),
         };
+        let row = tiers.level(level);
+        let (health, damage) = own.map_or((1.0, 1.0), |own| (own.health, own.damage));
+        let role = role.factors(&tiers.roles);
         let mut values = [0.0; crate::stats::STAT_COUNT];
         values[crate::combat::INCOMING_DAMAGE] = 1.0;
-        values[crate::combat::OUTGOING_DAMAGE] = 1.0;
-        #[allow(clippy::cast_possible_truncation)]
-        let physical = (tiers.physical * (1.0 + level)) as f32;
-        values[crate::combat::PHYSICAL_DAMAGE] = physical;
-        #[allow(clippy::cast_possible_truncation)]
-        let spell = (f64::from(physical) * tiers.spell) as f32;
-        values[crate::combat::SPELL_DAMAGE] = spell;
-        let hit_share = data.tuning().combat.mob_hit_share;
-        #[allow(clippy::cast_possible_truncation)]
-        let share = (hit_share * (1.0 + level / tiers.swing_step) * scale.swing) as f32;
+        values[crate::combat::OUTGOING_DAMAGE] = row.outgoing * damage * role.damage;
+        values[crate::combat::PHYSICAL_DAMAGE] = row.physical;
+        values[crate::combat::SPELL_DAMAGE] = row.physical;
+        values[crate::combat::STABILITY] = row.stability;
+        values[crate::combat::DARK] = row.dark;
         Self {
-            max_health: f64::from(data.mob_health) * (1.0 + level) * (1.0 + level) * scale.health,
+            max_health: row.health * (health + role.health_add),
             stats: CombatStats::from_values(values),
-            swing: DamageInfo {
-                health_share: share,
-                ..mob_swing(data)
-            },
         }
+    }
+
+    /// The stats of its sheet its birth tells over mobs.yaml's `birth_stats` ([`MobSeed::told`]):
+    /// [`TIER_TOLD`], and its Dark where it has any (ours: the official births of levels 0 to 12
+    /// told none, OBSERVED, and carried none).
+    pub fn told(&self) -> impl Iterator<Item = usize> {
+        let dark = self.stats.stat(crate::combat::DARK) > 0.0;
+        TIER_TOLD
+            .into_iter()
+            .chain(dark.then_some(crate::combat::DARK))
     }
 }
 
@@ -1198,7 +1265,7 @@ impl MobSeed {
             search: ROSTER_SEARCH,
             stats: base_stats(),
             told: BTreeSet::new(),
-            swing: mob_swing(data),
+            swing: mob_swing(),
             ai: data.tuning().ai,
             moves: Vec::new(),
             plan: None,
@@ -1256,11 +1323,12 @@ impl MobSeed {
         self
     }
 
-    /// This seed with its kind: its attack, its box, its reach, its prefab, its body, its swing's
-    /// knockback, a boss's moves, a `meleeBoss`'s or `meleeBasic`'s brain with its search, hold and
-    /// give-up, and its prefab's stats (0x0E) under its own MaxHealth, PhysicalDamage and
-    /// SpellDamage (FACT: the Titans' and the roster's hold stats 11, 12, 24, 45 and 46 at 1), stat
-    /// 27 at 1 where they give 0.
+    /// This seed with its kind: its attack, its box, its reach, its prefab, its body, its swing
+    /// (its attack's [`DamageInfo`] whole, [`MobKind::hit`]), a boss's moves, a `meleeBoss`'s or
+    /// `meleeBasic`'s brain with its search, hold and give-up, and its prefab's stats (0x0E)
+    /// under its own MaxHealth, PhysicalDamage, SpellDamage and the stats it tells
+    /// ([`MobSeed::told`], a tier's Dark; FACT: the Titans' and the roster's hold stats 11, 12,
+    /// 24, 45 and 46 at 1), stat 27 at 1 where they give 0.
     #[must_use]
     pub fn with_kind(self, kind: &MobKind) -> Self {
         let mut seed = self
@@ -1271,14 +1339,7 @@ impl MobSeed {
         seed.reach = kind.reach;
         seed.walks = kind.walks;
         if let Some(hit) = kind.hit {
-            seed.swing = DamageInfo {
-                knockback: hit.knockback,
-                knockback_factor: hit.knockback_factor,
-                knockback_min: hit.knockback_min,
-                knockup: hit.knockup,
-                knockback_from: hit.knockback_from,
-                ..seed.swing
-            };
+            seed.swing = hit;
         }
         seed.moves.clone_from(&kind.moves);
         if let Some(body) = &kind.body {
@@ -1294,7 +1355,8 @@ impl MobSeed {
                 .iter_mut()
                 .zip(own)
                 .for_each(|(to, from)| *to = *from);
-            for stat in [crate::combat::PHYSICAL_DAMAGE, crate::combat::SPELL_DAMAGE] {
+            let own = [crate::combat::PHYSICAL_DAMAGE, crate::combat::SPELL_DAMAGE];
+            for stat in own.into_iter().chain(seed.told.iter().copied()) {
                 values[stat] = seed.stats.stat(stat);
             }
             #[allow(clippy::cast_possible_truncation)]
@@ -1347,15 +1409,35 @@ impl MobSeed {
         self
     }
 
-    /// A melee mob of `kind` of `rank` at zone level `level` ([`TierStats::of`]).
-    pub fn of_tier(kind: impl Into<String>, data: &Data, level: u8, rank: MobRank) -> Self {
-        let tier = TierStats::of(data, level, rank);
+    /// A melee mob of `kind` of `role` with `prefab` at zone level `level` ([`TierStats::of`]).
+    pub fn of_tier(
+        kind: impl Into<String>,
+        data: &Data,
+        level: u8,
+        role: MobRole,
+        prefab: Option<&Prefab>,
+    ) -> Self {
+        let tier = TierStats::of(data, level, role, prefab);
         Self {
             stats: tier.stats,
-            swing: tier.swing,
-            boss: rank == MobRank::Boss,
+            told: tier.told().collect(),
+            boss: role.is_boss(),
             ..Self::new(kind, data, tier.max_health)
         }
+    }
+
+    /// This seed born at `health`, its most, on its sheet too (an admin's spawn of a roster mob
+    /// of its own health outside a tiered world, [`crate::data::Mob::health`]).
+    #[must_use]
+    pub fn with_health(mut self, health: f64) -> Self {
+        let mut values: [f32; crate::stats::STAT_COUNT] =
+            std::array::from_fn(|stat| self.stats.stat(stat));
+        self.max_health = health;
+        #[allow(clippy::cast_possible_truncation)]
+        let most = health as f32;
+        values[crate::stats::MAX_HEALTH] = most;
+        self.stats = CombatStats::from_values(values);
+        self
     }
 
     /// This seed with `numbers` in place of its tier's health and stats, each on its sheet and

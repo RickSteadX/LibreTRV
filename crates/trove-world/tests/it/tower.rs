@@ -12,7 +12,7 @@ use trove_content::tables::FloorSets;
 use trove_store::{TowerArrival, WorldId};
 use trove_world::dungeon_runs::{Prop, stand};
 use trove_world::dungeons::{FilePieces, KitClass, Kits, Spot};
-use trove_world::mobs::{MobRank, MobView, TierStats};
+use trove_world::mobs::{MobRole, MobView, TierStats};
 use trove_world::pads::Pads;
 use trove_world::tower::{
     DIFFICULTIES, Difficulty, NO_FLOOR, NO_FLUX, Room, RoomKind, Tower, TowerData, TowerPlan,
@@ -307,6 +307,30 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         let titan = alone.runs()[0].skulls.boss[0].titan;
         assert_eq!(titan, first.map(|at| at + 1), "{kit}");
     }
+}
+
+/// Light and gems step LG6: a Titan's Normal and Ultra numbers grow from its Hard row as an
+/// ordinary mob's do in mob_tiers.yaml, health by its health column and stat 12 by its outgoing
+/// column, and the OBSERVED Hard row holds at its own level.
+#[test]
+fn a_titans_normal_and_ultra_numbers_follow_the_zone_curve_and_its_hard_row_holds() {
+    use trove_world::combat::OUTGOING_DAMAGE;
+    let numbers = &TowerData::builtin().titan_stats;
+    let tiers = trove_world::data::Data::builtin().mob_tiers();
+    let walker = "npc/shadowtitan/spikewalker";
+    let row = &numbers.rows[walker];
+    let at = |level| {
+        let at = numbers.at(tiers, walker, level).unwrap();
+        (at.health, at.stats[&OUTGOING_DAMAGE])
+    };
+    assert_eq!(at(row.level), (row.health, row.outgoing));
+    // Its row is level 9's (440,000 health, 641 outgoing): Normal's level 4 is 12,500 and 15.7,
+    // Ultra's level 12 13,000,000 and 6,000.
+    let near = |(health, outgoing): (f64, f32), want: (f64, f32)| {
+        (health - want.0).abs() <= 1.0 && (outgoing - want.1).abs() < 1e-2
+    };
+    assert!(near(at(4), (5_963_778.0, 22.23)), "{:?}", at(4));
+    assert!(near(at(12), (6_202_329_545.0, 8_494.54)), "{:?}", at(12));
 }
 
 /// Whether the cell of `at` in room `room` of `pads`, and the one above it, hold no solid block.
@@ -693,7 +717,8 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
         WorldEvent::MobSpawned(mob) => Some((mob.kind.as_str(), mob.position, mob.max_health)),
         _ => None,
     });
-    let health = TierStats::of(trove_world::data::Data::builtin(), 7, MobRank::Normal).max_health;
+    let health =
+        TierStats::of(trove_world::data::Data::builtin(), 7, MobRole::Normal, None).max_health;
     // The floor type's first mob at both (shadow_tower.yaml: 4 Shadow Drones, then 2 Spiders).
     let drone = ("shadow_drone", drone_at, health);
     let other = ("shadow_drone", other_at, health);
@@ -864,11 +889,11 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     let Harness {
         store, registry, ..
     } = &mut t;
-    let tier = |rank| TierStats::of(trove_world::data::Data::builtin(), 7, rank).max_health;
+    let tier = |role| TierStats::of(trove_world::data::Data::builtin(), 7, role, None).max_health;
     let mobs = |kind: &str, rank, count| vec![(kind.to_owned(), tier(rank)); count];
     let wave = [
-        mobs("shadow_drone", MobRank::Normal, 4),
-        mobs("shadow_spider", MobRank::Normal, 2),
+        mobs("shadow_drone", MobRole::Normal, 4),
+        mobs("shadow_spider", MobRole::Normal, 2),
     ]
     .concat();
     let told = |events: &[Outgoing], what: fn(&WorldEvent) -> bool| {
@@ -978,7 +1003,7 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     registry.leave(store, SessionId(3)).unwrap();
     registry.despawn_mobs(SessionId(1), now).unwrap();
     now += Duration::from_secs(1);
-    let elites = mobs("shadow_knight", MobRank::Elite, 2);
+    let elites = mobs("shadow_knight", MobRole::MiniBoss, 2);
     let next = registry.tick(now);
     assert_eq!(born(&next), elites);
     let rest = change(first_quest, quest, killed(0, 6, (1..6).collect()));
@@ -1053,7 +1078,7 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     registry.leave(store, SessionId(3)).unwrap();
 
     let last = registry.use_skulls(SessionId(1), None, now).unwrap();
-    assert_eq!(born(&last), mobs("dream_monster", MobRank::Elite, 1));
+    assert_eq!(born(&last), mobs("dream_monster", MobRole::MiniBoss, 1));
     registry.despawn_mobs(SessionId(1), now).unwrap();
     now += Duration::from_secs(1);
     let cleared = registry.tick(now);
@@ -1231,7 +1256,7 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
         name: "$zq_titan".into(),
         levels: vec![level; 3],
     };
-    let tier = |level, rank| TierStats::of(trove_world::data::Data::builtin(), level, rank);
+    let tier = |level, role| TierStats::of(trove_world::data::Data::builtin(), level, role, None);
     // The run with `content`: Alice, beside the Pinnacle's boss spot once room 1 woke, wakes it
     // and, after `!spawn` filled the world where `full`, uses the Loot key there. What she is told
     // of both, the spot's cell and its rewards.
@@ -1268,7 +1293,8 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     });
     let titan = titan.unwrap();
     let numbers = &data.titan_stats;
-    let boss = numbers.at(&data.floors[0].titan, 5).unwrap().health;
+    let tiers = trove_world::data::Data::builtin().mob_tiers();
+    let boss = numbers.at(tiers, &data.floors[0].titan, 5).unwrap().health;
     let titan_born = (titan.kind.as_str(), titan.max_health, &titan.tags);
     assert_eq!(titan_born, ("spike_walker", boss, &tags));
     let [x, y, z] = titan.position;
@@ -1311,7 +1337,7 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     let (_, (_, summoned), ..) = summon(bare(), false);
     let dream = (
         "dream_monster".to_owned(),
-        tier(7, MobRank::Boss).max_health,
+        tier(7, MobRole::Boss).max_health,
     );
     assert_eq!(born(&summoned), std::slice::from_ref(&dream));
 
@@ -1585,7 +1611,8 @@ fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it(
     };
     let level = u8::try_from(level).unwrap();
     let numbers = &TowerData::builtin().titan_stats;
-    let health = numbers.at("npc/shadowtitan/spikewalker_minion_spikebot", level);
+    let bot_prefab = "npc/shadowtitan/spikewalker_minion_spikebot";
+    let health = numbers.at(content.data.mob_tiers(), bot_prefab, level);
     let born = (bot.kind.as_str(), bot.level, bot.max_health);
     assert_eq!(born, ("spikebot", titan.level, health.unwrap().health));
 }
@@ -1865,11 +1892,11 @@ fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
         stand_at(registry, 1, centre);
         stand_at(registry, 2, away);
         stand_at(registry, 3, away);
-        let tier = TierStats::of(trove_world::data::Data::builtin(), 0, MobRank::Normal);
+        let tier = TierStats::of(trove_world::data::Data::builtin(), 0, MobRole::Normal, None);
         let ranged = MobAttack::Ranged(crate::common::firefly_attack());
         let mobs = [MobAttack::Melee, ranged].map(|attack| {
             let mut mob = crate::common::mob("zq_mob", tier.max_health).with_attack(attack);
-            (mob.stats, mob.swing) = (tier.stats, tier.swing);
+            mob.stats = tier.stats;
             let spawned = registry.spawn_mobs(SessionId(1), mob, 1, now);
             spawned.unwrap().mobs[0].entity
         });

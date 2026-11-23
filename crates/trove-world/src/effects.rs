@@ -21,7 +21,8 @@
 //!   first tick at or past it (FACT `FUN_140792c10`; the end OBSERVED 103-463 capture 2026-11-14:
 //!   the World Ender's bomb came 1.01 s after its delay's add, its base f4 1 and its s1.f10 1.5, 3
 //!   of 3).
-//! - Not held: a 0x226, one entry by weight (FACT `FUN_140797330`); a 0x236, its s1.f0 once (FACT
+//! - Not held: a 0x226, one entry by weight (FACT `FUN_140797330`), and a 0x2A6, the effect of one
+//!   listener by weight (FACT `FUN_140797620`; `listener`); a 0x236, its s1.f0 once (FACT
 //!   `FUN_140703910`); a 0x220, its holder's removal set anew (FACT `FUN_1406ed7f0`).
 //! - A copy from the same caster refreshes as its base's [`trove_content::tables::Refreshes`] lets;
 //!   a 0x108's fire copy takes no refresh alone (FACT `FUN_1406bbd20`; the fire's INFERRED); a
@@ -40,7 +41,9 @@
 //!   refresh's start, `FUN_1406c0560`; INFERRED the writer and the others, census section 33).
 //! - An effect lasts f4 × f25 seconds, × f7 on a player, a negative one forever, and ends at the
 //!   first tick past its end or at its prefab's 0x142 (FACT `FUN_1406ed5f0`); a heal (0x1D6) heals
-//!   once at the first tick after its add (FACT `FUN_1406e5e90`).
+//!   once at the first tick after its add (FACT `FUN_1406e5e90`), and with s1.f8 then forgets its
+//!   player's last death save (FACT `FUN_1408c1be0`); a slot use (0x234) uses its holder's bar item
+//!   of its slot type as its 0x10E runs (FACT `FUN_1407b5340`, [`crate::flask`]).
 //! - A damage over time puts its s1.f8 mods on its holder and each refresh grows its hits by s1.f11
 //!   (FACT `FUN_14066a110`, `FUN_140669c90`); a shield's count of uses starts again at a refresh
 //!   (FACT `FUN_14078bb80`).
@@ -77,7 +80,7 @@ use trove_content::tables::{
     Condition, CooldownChange, DRAIN_COMPONENT, DamageInfo, EffectBase, EffectDetail,
     FUEL_POOLS_COMPONENT, GRAPH_MODE, GRAPPLE_ATTACH_COMPONENT, INTERCEPT_COMPONENT,
     InterceptEntry, Modifier, Periodic, Prefab, Prefabs, RandomEffect, Readiness, Requirements,
-    SLOT_SWAP_COMPONENT, STAT_EFFECT_COMPONENT, SlotCooldown, StatEffect, TAGS_COMPONENT,
+    SLOT_SWAP_COMPONENT, STAT_EFFECT_COMPONENT, SlotCooldown, StatEffect, TAGS_COMPONENT, UseKind,
     prefab_key,
 };
 
@@ -122,10 +125,17 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 /// 4 switch frames), and the aura, as a held 0x5C (ours: no golden holds one; the Lunar Lancer's
 /// step LL6), and the ride trigger (OBSERVED: the Vanguardian's `divebomb_effect_mount` never; the
 /// Vanguardian's step CF3), and the cooldown watcher (FACT: its start runs on the authority alone;
-/// OBSERVED: none of the Revenant's passive told, 1 of 1; the Revenant's step RV5). A held 0x5C or
-/// aura with an icon is told all the same ([`trove_content::tables::ApplyEffects::icon`]).
-pub(crate) const SERVER_ONLY: [u64; 13] = [
-    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388, 0x240, 0x5A, 0x2B0,
+/// OBSERVED: none of the Revenant's passive told, 1 of 1; the Revenant's step RV5), and the flask's
+/// spawners, the slot use 0x234, the consume listener 0x1E0 and the player-event one 0x2A2
+/// (OBSERVED hub-world: `flask_auto_use_effect` and `flask_auto_use` 0 times in 7 automatic drinks,
+/// `use_flask_criticalhit` only in its cooldown lifecycles, never a 0x102 add; ours for 0x2A2: a
+/// client that built a 0x1E0 would hear its own predicted consume and fire it a second time), and
+/// the damage reflect 0x2A0 (ours: its listener runs wherever it is held, FACT `FUN_1406ed420`, and
+/// troved alone deals hits; no golden holds one). A held 0x5C or aura with an icon is told all the
+/// same ([`trove_content::tables::ApplyEffects::icon`]).
+pub(crate) const SERVER_ONLY: [u64; 17] = [
+    0x1B4, 0x5C, 0x11A, 0x12C, 0x13C, 0x278, 0x2BC, 0x156, 0x1D2, 0x388, 0x240, 0x5A, 0x2B0, 0x234,
+    0x1E0, 0x2A2, 0x2A0,
 ];
 
 /// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told as
@@ -829,10 +839,12 @@ pub(crate) fn end_of(base: &EffectBase, on_player: bool, start: Instant) -> Opti
         .and_then(|duration| start.checked_add(duration))
 }
 
-/// The stat mods of an effect prefab's kind, 0x110's or 0x106's.
+/// The stat mods of an effect prefab's kind, 0x110's, 0x106's or 0x230's.
 fn stat_effect(prefab: &Prefab) -> Option<&StatEffect> {
     match &prefab.effect.as_ref()?.detail {
-        EffectDetail::Stats(stats) | EffectDetail::Shield { stats, .. } => Some(stats),
+        EffectDetail::Stats(stats)
+        | EffectDetail::Shield { stats, .. }
+        | EffectDetail::ForcedUse { stats, .. } => Some(stats),
         _ => None,
     }
 }
@@ -1044,6 +1056,13 @@ impl Sim {
                 }
                 return;
             }
+            EffectDetail::RandomListener(random) => {
+                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
+                if let Some(entry) = self.draw_listener(ask.holder, random) {
+                    self.apply_step(ask, &entry, Via::Hit, now, depth + 1, out);
+                }
+                return;
+            }
             EffectDetail::Once(applies) => {
                 self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
                 let caster = self.cast_by(ask.holder, applies);
@@ -1074,7 +1093,7 @@ impl Sim {
                 });
                 return;
             }
-            EffectDetail::Heal(heal) => {
+            EffectDetail::Heal { heal, resets_save } => {
                 // Gone once it healed, so never refreshed: added, told and ended at once.
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                 if let Some(added) = self.effects.get_mut(id) {
@@ -1092,6 +1111,14 @@ impl Sim {
                     }
                 }
                 out.events.extend(self.heal(ask.holder, healer, heal, now));
+                if *resets_save {
+                    out.events.extend(self.rearm_save(ask.holder));
+                }
+                return;
+            }
+            EffectDetail::UseSlot { slot_type } => {
+                self.push_step(ask.holder, found, step(Outcome::Ran), now, out);
+                self.use_slot(ask.holder, *slot_type, now, depth, out);
                 return;
             }
             EffectDetail::Animation(play) => {
@@ -1169,7 +1196,9 @@ impl Sim {
             EffectDetail::SlotCooldown(cooldown) => {
                 let id = self.add_effect(ask, &key, found, via, now, &mut out.events);
                 self.push_step(ask.holder, found, step(Outcome::Added(id)), now, out);
-                out.events.extend(self.start_slots(ask.holder, cooldown));
+                if !self.quiet_slots {
+                    out.events.extend(self.start_slots(ask.holder, cooldown));
+                }
                 return;
             }
             EffectDetail::Aura(aura) => {
@@ -1478,6 +1507,83 @@ impl Sim {
             }
         }
         events
+    }
+
+    /// A 0x234's apply on `holder`, a player's or nothing, at `now` (FACT `FUN_1407b5340` →
+    /// `FUN_1407430e0`; [`crate::flask`]): the drinkable item its bar binds at `slot_type` is used
+    /// as its 0x10E runs, with no CanBegin and no animation: one charge consumed, none at 0, then
+    /// its f2 effects on as its self-cast's ([`crate::abilities`]). Its use cooldown, the 0x10E f3
+    /// after a `data/tuning.yaml` row, is checked and started only above 0 (ours, the flask design's
+    /// section 4): at every file's 0 none is, as the exe, so the 5 s equip entry of the same path
+    /// never stops an automatic drink; while a row sets one, that entry holds the drink too.
+    fn use_slot(
+        &mut self,
+        holder: EntityId,
+        slot_type: i64,
+        now: Instant,
+        depth: u8,
+        out: &mut Application,
+    ) {
+        let content = Arc::clone(&self.content);
+        let abilities = &content.abilities;
+        let Some((session, player)) = self.player_of(holder) else {
+            return;
+        };
+        let bar = player.bar.iter().filter_map(|path| abilities.get(path));
+        let mut bound = bar.filter(|item| item.slot_type == Some(slot_type));
+        let Some(item) = bound.find(|item| abilities.drinkable(&item.path)) else {
+            return;
+        };
+        let UseKind::SelfCast(cast) = &item.kind else {
+            return;
+        };
+        let cooldown = cast.cooldown_with(&item.modifiers);
+        // The id of the bar item, which a self-cast's effects take as their source.
+        let worn = player.worn.iter().find(|worn| worn.path == item.path);
+        let id = worn.map(|worn| worn.item);
+        if cooldown > 0.0 && !player.cooldowns().ready(&item.path) {
+            trace!(%holder, "a slot use while its item cools down; nothing drunk");
+            return;
+        }
+        if !self.consume(holder, &item.path, now, depth, out) {
+            return;
+        }
+        if cooldown > 0.0
+            && let Some(player) = self.players.get_mut(&session)
+        {
+            let (vfx, sound) = (&cast.cooldown_vfx, &cast.cooldown_sound);
+            let charges = i32::try_from(cast.charges).unwrap_or(i32::MAX);
+            let started = (player.cooldowns_mut()).start(
+                &item.path,
+                cooldown,
+                vfx,
+                sound,
+                charges,
+                NO_REDUCTION,
+            );
+            out.events
+                .extend(started.map(|started| Outgoing::new(session, started.told(holder))));
+        }
+        // The id's eight bytes as they are.
+        let ask = match id {
+            Some(id) if !cast.field_20 => Ask {
+                holder,
+                caster: EntityId(id),
+                source: Some(crate::abilities::ITEM_CAST_SOURCE),
+                refresh: Refresh::Source,
+                parent: None,
+            },
+            _ => Ask {
+                holder,
+                caster: holder,
+                source: id.map(|id| id as i64),
+                refresh: Refresh::Caster,
+                parent: None,
+            },
+        };
+        for effect in &cast.effects {
+            self.apply_step(ask, effect, Via::Applier, now, depth + 1, out);
+        }
     }
 
     /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at an apply of
@@ -1924,7 +2030,8 @@ impl Sim {
 
     /// Whether an effect of `prefab` takes its children along at its end: a held 0x5C's when its
     /// s1.f3 says so (FACT `FUN_140792900`), a pulse's with its s1.f11 (FACT `FUN_1405fcd40`) or
-    /// when they are auras (`aura`), a trigger's with its f20, a ride trigger's always (`trigger`)
+    /// when they are auras (`aura`), a trigger's with its f20, a consume listener's with its s1.f11
+    /// (INFERRED, `listener`), a ride trigger's always (`trigger`)
     /// and a cooldown watcher's always (FACT `FUN_14065db90`).
     fn takes_along(&self, prefab: &str) -> bool {
         let found = self.content.prefabs.get(prefab);
@@ -1936,6 +2043,7 @@ impl Sim {
                 pulse.applies.removed_at_end || self.spreads_aura(&pulse.applies)
             }
             Some(EffectDetail::Trigger(trigger)) => trigger.removes_at_end,
+            Some(EffectDetail::UseTrigger(listener)) => listener.applies.removed_at_end,
             Some(EffectDetail::RideTrigger { .. } | EffectDetail::CooldownWatch { .. }) => true,
             _ => false,
         }
@@ -2586,6 +2694,7 @@ mod dot;
 mod drain;
 mod kinds;
 mod leech;
+mod listener;
 mod periodic;
 mod pickups;
 mod pull;

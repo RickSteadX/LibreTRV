@@ -1638,7 +1638,9 @@ async fn grant_event(
 }
 
 /// An `Equip (int kind, string key)` from the collections window: the world host keeps the choice
-/// and rebuilds the player ([`host::WorldHost::equip`]). The key is never logged.
+/// and rebuilds the player ([`host::WorldHost::equip`]). On 0x22E ([`FLASK_USER_COMPONENT`]) it is
+/// `Equip (string key, int index)`, an emblem put into the flask's slot `index`
+/// ([`host::WorldHost::place_emblem`]); on 0x2D6 a gem's. The key is never logged.
 async fn equip(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1665,6 +1667,17 @@ async fn equip(
             },
         )
         .await;
+        return Ok(());
+    }
+    if event.event_constant == Some(FLASK_USER_COMPONENT) {
+        let (Some(key), Some(index)) = (
+            params.first().and_then(text_param),
+            params.get(1).and_then(net_event::Param::as_i64),
+        ) else {
+            note_event(entry, name, "flask Equip in another layout; ignored");
+            return Ok(());
+        };
+        place_emblem(player, index, Some(key)).await;
         return Ok(());
     }
     let (Some(kind), Some(net_event::Param::Text(key))) = (
@@ -1715,6 +1728,22 @@ async fn gem_request(player: &Player<'_>, request: host::GemRequest) {
     .await;
 }
 
+/// The handling component of the collections window's emblem `Equip` and `Unequip`: 0x22E's
+/// index, 279 (FACT `FUN_1406da3b0`; OBSERVED, net-event field 4 of 3 official `Equip`s).
+const FLASK_USER_COMPONENT: u32 = 279;
+
+/// An emblem put into the flask's slot `index`, or taken out of it with no `key`, through the
+/// world host ([`host::WorldHost::place_emblem`]), which answers the player and the others as
+/// [`answer_later`] answers, as its bar and bindings change (OBSERVED: the official reply came
+/// 100 to 200 ms after the `Equip`); a refusal changes nothing.
+async fn place_emblem(player: &Player<'_>, index: i64, key: Option<String>) {
+    let session = player.session;
+    answer_later(player, "an emblem", move |store, world| {
+        world.place_emblem(store, session, index, key.as_deref())
+    })
+    .await;
+}
+
 /// The collection kind of the styles (`KCollectionType` 0, `EquipmentAppearance`).
 const STYLE_KIND: i64 = 0;
 
@@ -1731,8 +1760,9 @@ fn text_param(param: &net_event::Param) -> Option<String> {
 }
 
 /// `Unequip (int kind, string key)` on the collections: a style taken off for kind 0, a costume
-/// or a secondary skin for kinds 4 and 17; troved's other kinds always hold one, so nothing else
-/// is taken off.
+/// or a secondary skin for kinds 4 and 17, a chosen collectable otherwise
+/// ([`host::WorldHost::unequip_collectable`]). On 0x22E it is `Unequip (int index)`, the flask's
+/// emblem slot `index` emptied ([`place_emblem`]); on 0x2D6 a gem's.
 async fn unequip(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1761,6 +1791,18 @@ async fn unequip(
             },
         )
         .await;
+        return Ok(());
+    }
+    if event.event_constant == Some(FLASK_USER_COMPONENT) {
+        let index = params.first().and_then(net_event::Param::as_i64);
+        match index.filter(|_| entry.joined) {
+            Some(index) => place_emblem(player, index, None).await,
+            None => note_event(
+                entry,
+                name,
+                "flask Unequip in another layout or early; ignored",
+            ),
+        }
         return Ok(());
     }
     match (
