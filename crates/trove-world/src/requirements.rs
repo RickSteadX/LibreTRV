@@ -3,39 +3,20 @@
 //!
 //! A requirement is a tree of typed nodes (`trove_content::tables::Requirement`), tested against
 //! the player as the client tests it (FACT, `FUN_140758870`, `FUN_1407354b0`):
-//! - `setall` (and `all`), `setany` and `setnone` combine their children;
-//! - `activeclass` lists class numbers, the client's; `classlevel`, `metalevel` (the Trove
-//!   mastery), `powerrank`, `highestpowerlevel` (the power rank now, troved keeps no highest) and
-//!   `zonelevel` (the zone the player stands in) bound a number by fields 0 and 1 with field 2's
-//!   mode; `profession` and `stat` name their profession or stat in field 0, then the bounds and
-//!   the mode. The modes are INFERRED from the exe's texts, in that order: 0 at least the first
-//!   bound, 1 at most the second, 2 between them, inclusive. A profession's number is its level,
-//!   the tiers the player reached (INFERRED, `Professions::level`);
-//! - `zonetag` holds when the zone the player stands in carries one of its tags;
-//! - `hascollection`, `hastitle` and `hastitleequipped` list what they test in field 0 and check
-//!   it by field 1: 0 any held, 1 all, 2 none (INFERRED: the exe's `HasAny`, `HasAll`, `HasNone`
-//!   in that order, and the 186 recipes whose title-not-owned test fails with
-//!   "already owned" are mode 2). A player holds a collectable the host gives and it does not
-//!   lack ([`crate::CraftRequest::lacks`]; troved: the recipes it knows, and every collectable of
-//!   the kinds its players own unless an admin took it away, the owner's decision 3, but no fish,
-//!   geode companion or memento); troved gives no titles;
-//! - `tags` and `personalobjective` do not hold: troved gives a player none. What a
-//!   `personalobjective`'s fields 2 and 3 mean is UNKNOWN (0 or 1 in the install; field 3 is 1 in
-//!   the 10 January Renewus recipes, on their `renewus_exercise_*` objectives, and on some
-//!   stations): if field 3 asks for an objective not completed, those are refused wrongly;
-//! - `permission` holds for the bits of a world's default permission record, 0x107 (INFERRED,
-//!   components.md 0xE4, the bits every official player had), troved having no clubs; 120 of the
-//!   install's 214 stations ask for one, 117 for 256 and 3 for 2;
-//! - `worldtype` holds in the world types [`world_allows`] lets in, and `clubpermission` never,
-//!   troved serving no clubs (the upkeep interactives', the gardening design's R18);
-//! - `recipe` tests its child against the player when its field 0 is 1 (4 recipes of the
-//!   install); one for the station (field 1, 18 recipes) would test the station's own entity,
-//!   which troved does not, and fails closed.
+//! - the bound modes are INFERRED from the exe's texts (0 at least the first bound, 1 at most the
+//!   second, 2 between, inclusive); a profession's number is the tiers the player reached
+//!   (INFERRED, `Professions::level`);
+//! - `hascollection`, `hastitle` and `hastitleequipped` check field 0 by field 1: 0 any held, 1
+//!   all, 2 none (INFERRED: the exe's `HasAny`, `HasAll`, `HasNone` in that order, and the 186
+//!   recipes whose title-not-owned test fails with "already owned" are mode 2); a player holds a
+//!   collectable the host gives and it does not lack ([`crate::CraftRequest::lacks`]);
+//! - `permission` holds for the default record's bits, 0x107 (INFERRED, components.md 0xE4, the
+//!   bits every official player had; 120 of the install's 214 stations ask for one);
+//! - `tags` and `personalobjective` never hold; what the latter's fields 2 and 3 mean is UNKNOWN
+//!   (field 3 is 1 in the 10 January Renewus recipes), so those may be refused wrongly.
 //!
-//! Any other type, or a mode not listed, fails closed and is logged once; 103-457 has one other,
-//! `lootlevel`, only in the upkeep interactives of event and wild plants, which troved does not
-//! grow and whose requirements it so never tests (a plant's own upkeep's alone are,
-//! crate::garden). A piñata's throw tests its item's `worldtype` nodes alone ([`world_allows`]).
+//! Any other type, or a mode not listed, fails closed and is logged once. A piñata's throw tests
+//! its item's `worldtype` nodes alone ([`world_allows`]).
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;

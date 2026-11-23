@@ -61,9 +61,8 @@ impl Costumes {
         }
     }
 
-    /// Reads them from the install: every skin and secondary skin
-    /// ([`trove_content::tables::load_skins`]) and the class files of `classes` (wire number and
-    /// stem).
+    /// Reads them from the install: every skin and secondary skin, and the class files of
+    /// `classes`.
     ///
     /// # Errors
     ///
@@ -182,8 +181,7 @@ pub fn boat_mappings(tags: &[String]) -> EffectMappings {
 }
 
 /// The delta of 0x1CA that takes a sailed boat's particle mappings from `was` to `now`, after the
-/// player's own `first` (module docs): `now`'s at their keys, the keys past them to `was`'s end
-/// removed, and the map's size after; a boat adds no sound.
+/// player's own `first` (module docs), and the map's size after.
 ///
 /// # Errors
 ///

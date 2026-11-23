@@ -22,7 +22,6 @@ tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 bytes.workspace = true
 futures.workspace = true
-anyhow.workspace = true
 serde.workspace = true
 serde_norway.workspace = true
 clap.workspace = true

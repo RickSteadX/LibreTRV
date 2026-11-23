@@ -577,11 +577,7 @@ fn upgrade_item(slot: i64, upgrade: i64, forge: i64) -> NetEvent {
     }
 }
 
-/// Gear upgrade step F4: `UpgradeItem (bag slot, 8, 1, forge, "", −1)` at a Forge gives a piece a
-/// star for its flux, no sooner than the tooltip's delay: one update with the flux taken and the
-/// piece patched in place, at its new level and its amount by the client's formula. The requests
-/// sent first take and send nothing: a piece at 5 stars, a forge out of reach, a booster, a piece
-/// whose star asks a tentacle the player lacks and one whose star the table does not price.
+/// A star at the Forge takes its flux and patches the piece in place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_star_at_the_forge_takes_its_flux_and_patches_the_piece_in_place() {
     // A Common star costs 2 flux, a sixth too, so only the rule refuses it; an Uncommon one a
@@ -681,11 +677,7 @@ async fn a_star_at_the_forge_takes_its_flux_and_patches_the_piece_in_place() {
     harness.stop().await;
 }
 
-/// Gear upgrade step F5: the rarity step (type 3) of a worn Crystal5 hat at 5 stars takes its
-/// materials and patches the hat in place at Mystic1 and 0 stars, its roll's 0-star value its old
-/// 5-star value, so its amount stays. At class level 25 the hat, which now asks for 30, is unbound
-/// and its modifiers go; at 30 another hat's step leaves its binding, stats and power rank alone.
-/// Back at 25, a login leaves the worn Mystic1 hat unbound, and so does a class switch and back.
+/// The rarity step keeps the amounts and unbinds a hat the class cannot wear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_wear() {
     const STEPPED: u64 = 900_000_000_000_775;
@@ -858,10 +850,7 @@ async fn the_rarity_step_keeps_the_amounts_and_unbinds_a_hat_the_class_cannot_we
     harness.stop().await;
 }
 
-/// Gear upgrade step F6: PickNewStats (type 4) at a Chaos Forge takes its tentacle and flux and
-/// draws a Shadow hat's third and fourth stats anew, each from its place's group, no stat twice,
-/// their boosts and the hat's stars kept; its first two stay as they were. A ring's request, sent
-/// first, takes and sends nothing.
+/// The Chaos Forge draws the last two stats anew and spares the first two, and rings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_chaos_forge_draws_the_last_stats_anew_and_spares_the_first_two_and_rings() {
     use trove_world::gear::{GearKind, StatKind, secondary_groups, stat_kind};
@@ -1004,12 +993,7 @@ async fn the_chaos_forge_draws_the_last_stats_anew_and_spares_the_first_two_and_
     harness.stop().await;
 }
 
-/// Gear upgrade step F7: at an Enchanted Forge a pearl gives a Stellar hat with two secondaries a
-/// third (AddStat, type 0), the next pearl boosts its one roll below two boosts, the new one, its
-/// amount ×1.1 (AddStatBonus, type 5), and a tome gives the hat its own 0x100 field 1, its
-/// prefab's less one (ReduceMinimumLevel, type 2); each takes its material and patches the hat in
-/// place. A boost while every roll has two, a fourth secondary, and a tome for a hat asking level 1
-/// or at the floor of −10 take and send nothing.
+/// The Enchanted Forge adds a stat, boosts it, and lowers the required level.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_enchanted_forge_adds_a_stat_boosts_it_and_lowers_the_required_level() {
     use trove_world::gear::{GearKind, StatKind, secondary_groups, stat_kind};
@@ -1180,12 +1164,7 @@ async fn the_enchanted_forge_adds_a_stat_boosts_it_and_lowers_the_required_level
     harness.stop().await;
 }
 
-/// Gear upgrade step F8: PickNewParticles (type 6) at an Enchanted Forge takes its Glim and puts
-/// the rotation's first aura on a worn Radiant sword with none, in one update: its slot patched in
-/// place with 0x100 f10 the aura's collectable and f9 its melee particles, and the rig's part at
-/// the sword's effects point carrying them; a second player sees the slot patched in place. A
-/// spear wearing the first aura goes to the next the install holds, whose spear file it lacks, so
-/// it takes the melee file. A Stellar hat wearing the hats' first aura goes to their second.
+/// An aura at the Enchanted Forge shows on the worn sword, and a spear falls back to melee.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_falls_back_to_melee() {
     use trove_content::tables::ClassGear;
@@ -1363,12 +1342,7 @@ async fn an_aura_at_the_enchanted_forge_shows_on_the_worn_sword_and_a_spear_fall
     harness.stop().await;
 }
 
-/// Gear upgrade step F9: `PreviewUpgradeItem (bag slot, 8, 6, "")` gets the own 0x126 whole, f0
-/// the spear as Change Aura would make it under an id of its own, f1 the spear's id and f2 0. The
-/// spear has no stats of its own: the following `UpgradeItem` rolls those the preview showed and
-/// puts that aura on in the spear's file, and the preview comes again with the next one. After
-/// `ClearStoredItem` an upgrade brings none; the last aura's preview then shows none, and an empty
-/// slot's holds no item.
+/// The Enchanted Forge previews the next aura, and the upgrade puts it on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_enchanted_forge_previews_the_next_aura_and_the_upgrade_puts_it_on() {
     use trove_world::forge::{AuraBook, AuraEntry, ForgeData};
@@ -1499,11 +1473,7 @@ async fn the_enchanted_forge_previews_the_next_aura_and_the_upgrade_puts_it_on()
     harness.stop().await;
 }
 
-/// Gear upgrade step LC2: at a Loot Collector, `Deconstruct ([3, 4], [1, 1], station)` of a
-/// Legendary hat at 2 stars and a tier 8 yellow gem (the install's rows for them, in made-up
-/// prefabs) with the currency bag full answers only `OnDeconstructFailed (0, false, true)`. With
-/// room, after the tooltip's delay, one update empties both slots, brings their yields and keeps
-/// the gem's copy in the Deleted list, noted as collected, which a `GiveTo` cannot take out.
+/// The Loot Collector turns a hat and a gem into their yields, or says it is full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_loot_collector_turns_a_hat_and_a_gem_into_their_yields_or_says_it_is_full() {
     use trove_content::tables::{DeconstructBook, YieldRule};
@@ -1651,12 +1621,7 @@ async fn the_loot_collector_turns_a_hat_and_a_gem_into_their_yields_or_says_it_i
     harness.stop().await;
 }
 
-/// Gear upgrade step LC3: a flux rock, unlocked by its tag, logs in with 0x62 field 22 at 0, and a
-/// `Deconstruct` of it fails for want of a yield alone. `ReceiveItemRPCFromClient (rock,
-/// "SetDeconstructLocked", 49, 0, (uint 1))` answers one update patching its bag slot in place
-/// with its 0x62 `{22: 1}` alone, and the same `Deconstruct` then answers `OnDeconstructFailed (0,
-/// true, false)` and takes nothing. A rejoin logs it in locked; unlocked with `(uint 0)`, its
-/// stored row keeps nothing.
+/// A lock keeps an item from the Loot Collector and lasts past a rejoin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lock_keeps_an_item_from_the_loot_collector_and_lasts_past_a_rejoin() {
     use trove_entity::ComponentView;
@@ -1767,12 +1732,7 @@ async fn a_lock_keeps_an_item_from_the_loot_collector_and_lasts_past_a_rejoin() 
     assert_eq!(stored.data, None);
 }
 
-/// Gear upgrade step LC4: `Deconstruct ([3, 4], [1, 1], station)` of two Legendary hats at 2 stars
-/// ends its update with their records in 0x214 (op 1: the hat as it was under a new id, count 1, a
-/// time, the yield per unit, the station's kind). One flux short, `BuyBack ([0, 1], [1, 1],
-/// station)` gives one update, the first hat back under a new id with its values, its yield taken
-/// and its record removed (op 3), then `OnBuyBackFailed (1)`; the failed try keeps nothing it
-/// took, so a Block Element trashed leaves 3. A rejoin's 0x214 holds the other.
+/// Buy-back returns a collected hat for its yield again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn buy_back_returns_a_collected_hat_for_its_yield_again() {
     use trove_content::tables::{DeconstructBook, YieldRule};
@@ -2213,14 +2173,7 @@ fn sent_rolls(sent: &[(u64, Vec<u8>)]) -> Vec<SentRoll> {
     entries.iter().zip(&amounts).map(fields).collect()
 }
 
-/// Gear upgrade step F10: gems log in in the official form, on a made-up tier 8 of six levels
-/// whose level 1 gives a stat and its list a second, level 5 a third and every other level a step
-/// to each. A gem made at level 6 has, in each 0x2D2 field 5 entry, its fraction and then a −1 for
-/// each step after the stat came (levels 2 to 4 and 6 for the first two, 6 for the third),
-/// fields 8 and 9 its range plus those steps, field 5 its one fraction, and 0x82 its value. A gem
-/// stored before keeps its amounts: critical hit 2.25 with two steps gets the fraction 0.25,
-/// critical damage 26, above its 10 to 20, the fraction 1 and three steps, and physical damage
-/// 10,000,000, past what the tier's four steps reach, no roll.
+/// Gems log in with their rolls in the official form, and stored ones keep their amounts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gems_log_in_with_their_rolls_in_the_official_form_and_stored_ones_keep_their_amounts() {
     use trove_content::tables::{GemLevel, GemStatRange, GemTier, GemTiers, WeightedStat};
@@ -2312,11 +2265,7 @@ async fn gems_log_in_with_their_rolls_in_the_official_form_and_stored_ones_keep_
     harness.stop().await;
 }
 
-/// Gear upgrade step F11, S1's shape at a Gem Forge: on the active class's socketed gem, after a
-/// request naming no focus, which sends nothing, `UpgradeItem (class × 0x10000, 364, 9, forge,
-/// "item/gem/booster/augment2", 0)` answers `OnUpgradeFinished (int 2)` on the gem inventory, then
-/// one update: Glim −75 and the focus −1, the class's gem entry patched with roll 0's fraction and
-/// value up 5 % of its range and roll 1 as it was, and the gems' stats.
+/// The Gem Forge raises a socketed gem's stat for a focus and answers its result first, as S1's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_gem_forge_raises_a_socketed_gem_s_stat_for_a_focus_and_answers_its_result_first() {
     use trove_content::tables::{Booster, GemStatRange, GemTier, GemTiers};
@@ -2477,13 +2426,7 @@ fn patched_gem(update: &UpdateView, class: i64) -> Vec<(u64, Vec<u8>)> {
     changes.map(|c| (c.wire(), c.body().to_vec())).collect()
 }
 
-/// Gear upgrade step F12, S1's level-up in the Gems tab: the active class's socketed gem at level
-/// 5 of 7, whose level 6 costs flux 19 and yellow dust 10 and is sure (made up) and gives each
-/// roll a step. A request naming a booster the player lacks sends nothing. `UpgradeItem (class ×
-/// 0x10000, 364, 7, 0, "", −1)` answers `OnUpgradeFinished (int 2)`, then one update: the flux and
-/// the dust taken, the gem patched in place at level 6 with a −1 on each roll, and the gems'
-/// stats. The next try, at a level that (made up) never succeeds, still takes its cost, answers
-/// `(int 3)` and leaves the gem at level 6 with 25 karma in its 0x2A4.
+/// A gem level-up takes its dust and steps each roll, and a failure fills the karma.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gem_level_up_takes_its_dust_and_steps_each_roll_and_a_failure_fills_the_karma() {
     use trove_content::tables::{GemDusts, GemInsurance, GemLevel, GemStatRange, GemTier};
@@ -2630,12 +2573,7 @@ async fn a_gem_level_up_takes_its_dust_and_steps_each_roll_and_a_failure_fills_t
     harness.stop().await;
 }
 
-/// Gear upgrade step F13, a tier-up in the Gems tab: the active class's socketed gem at the top
-/// level, 5, of a made-up tier 8 whose record lets it go up as a Crystal1 gem for a converter. A
-/// request naming another converter the tab offers sends nothing. `UpgradeItem (class × 0x10000,
-/// 364, 13, 0, converter, −1)` answers `OnUpgradeFinished (int 2)`, then one update: one converter
-/// taken, the gem patched in place at tier 9 and level 5 with 0x62 field 9 22, each roll's list
-/// kept over tier 9's ranges, and the gems' stats.
+/// A gem at its top level goes up a tier for its converter and keeps its rolls.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gem_at_its_top_level_goes_up_a_tier_for_its_converter_and_keeps_its_rolls() {
     use trove_content::tables::{GemInsurance, GemStatRange, GemTier};

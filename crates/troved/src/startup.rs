@@ -13,37 +13,16 @@
 //!    key files in `protocol.secrets_dir` and keep the first whose digests match the profile.
 //! 4. Read the block palette and the class table the worlds need, from the install unless
 //!    `world.content` names the placeholder ([`crate::world::tables`]).
-//! 5. Read the hub entry `world.entry_content` names, a `troveps-world-entry/2` file
-//!    ([`CapturedEntryContent`]), into troved's model of it with the players troved builds from
-//!    the install's class and skin files ([`load_hub_entry`], [`HubEntry`]), a new player owning
-//!    `world.starter_class` only, every player's base stats those `world.base_stats` names, if
-//!    any, else troved's own. A `troveps-world-entry/1` file, which carries its owner's whole
-//!    profile, is refused. The placeholder content has no class or skin files, so it builds no
-//!    player: the rest loads, for a dry run on an install without archives, and the binary does
-//!    not start ([`Prepared::world_entry`]).
-//! 6. Read the prefabs of the mobs an admin's `!spawn` brings into being from the install
-//!    ([`load_mobs`], [`MobCatalog`]): none on the placeholder content, which has no prefabs, and
-//!    a mob whose prefab does not fit the birth is refused with a warning. Read the spawn
-//!    templates `world.spawn_templates` names, if any ([`SpawnTemplates`]), and refuse a file that
-//!    cannot be used. `!spawn` no longer copies them, and the key goes once the births troved
-//!    builds have shown themselves on the real client (docs/refactor.md step 4.2).
-//!    Read the install's environment blueprints the adventure worlds' ground grows
-//!    ([`load_decorations`], `trove_world::adventure::Decorations`): none on the placeholder
-//!    content, whose worlds grow bare ground.
-//! 7. Read the product books `world.product_books` names, if any ([`ProductBooks`]), and refuse a
-//!    file that cannot be used. The store does not answer from them: it sells the class page troved
-//!    builds from its class table (`crate::world::content::ClassPage`, docs/refactor.md step 4.1),
-//!    and the key goes once that page has shown itself on the real client. Read the store file
-//!    `world.store` names, if any, over data/store.yaml's rows ([`load_store`]), and refuse one
-//!    that does not read.
+//! 5. Read the hub entry `world.entry_content` names ([`CapturedEntryContent`]) into troved's model
+//!    of it with the players troved builds ([`load_hub_entry`], [`HubEntry`]); the placeholder
+//!    content builds no player, so the binary does not start ([`Prepared::world_entry`]).
+//! 6. Read the prefabs of the mobs `!spawn` brings into being ([`load_mobs`], [`MobCatalog`]), the
+//!    spawn templates `world.spawn_templates` names ([`SpawnTemplates`]) and the install's
+//!    environment blueprints ([`load_decorations`]).
+//! 7. Read the product books `world.product_books` names ([`ProductBooks`]) and the store file
+//!    `world.store` names, over data/store.yaml's rows ([`load_store`]).
 //! 8. Read the captured map columns `world.map_columns` names, if any ([`CapturedColumns`]):
 //!    streaming sends them past the entry's columns instead of the flat one, where they have one.
-//!
-//! With `world.map_stream`, the server reads the entry's map columns when it starts
-//! ([`crate::world::columns`]) and refuses to start when they cannot be streamed from;
-//! `check-config` reads them the same way, with the captured columns, and reports what it found,
-//! the official protection the hub's columns carry among it (what `trovectl world protection`
-//! opens, by counts).
 //!
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
 //! and the spawn templates, which come from private captures, are described by counts only.
@@ -206,8 +185,8 @@ pub enum StartupError {
     /// The profile speaks a schema set this build has no code for.
     #[error(
         "protocol profile {build} speaks schema set {set}, but this troved is written against {}; \
-         it needs regenerated message types (cargo xtask gen-proto) and a review of troved's \
-         protocol module",
+         it needs regenerated message types (a line in crates/trove-codec/build.rs and \
+         src/generated/mod.rs) and a review of troved's protocol module",
         protocol::SCHEMA_SET
     )]
     SchemaSet {
@@ -348,9 +327,7 @@ fn load_profiles(config: &Config) -> Result<(Vec<Profile>, Option<Catalog>), Sta
 }
 
 /// Selects the profile of the install's manifest version, which must list the install's exe
-/// digest, else the newest profile with its version check derived from the manifest version (a
-/// patch that keeps the protocol needs no new profile; the key and IV are found by their
-/// digests), and checks that its schema set loads and is the one this build implements.
+/// digest, else the newest profile, and checks that its schema set loads and is this build's.
 ///
 /// # Errors
 ///
@@ -543,10 +520,7 @@ fn base_stats_source(config: &Config) -> String {
 }
 
 /// Step 5: the hub entry of the file `shared` as troved serves it ([`HubEntry`]), with the
-/// players troved builds from the install's class and skin files and the world `content`'s
-/// attacks, player scale and the recipes every player knows, a new player owning
-/// `world.starter_class` only. Nothing of a captured profile reaches a player, so no listen
-/// address is refused.
+/// players troved builds from the install's class and skin files and the world `content`.
 ///
 /// # Errors
 ///
@@ -604,8 +578,7 @@ pub fn load_mobs(config: &Config, content: &WorldContent) -> Option<Arc<MobCatal
 }
 
 /// Step 6: the decorations the adventure worlds' ground grows, read from the install's
-/// environment blueprints (`trove_world::adventure::Decorations::load`); `None` on the
-/// placeholder content, which has none.
+/// environment blueprints; `None` on the placeholder content, which has none.
 ///
 /// # Errors
 ///
@@ -626,12 +599,8 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
 }
 
 /// Step 6 too: the dungeon kits the adventure worlds place: those of the folder `world.dungeons`
-/// names (`trove_content::dungeon::load_kits`, untrusted data read within limits) and of the
-/// dungeon archive `world.dungeon_archive` names (`load_archive`, the same), or troved's own lairs
-/// from the install's blueprints without either (`trove_world::dungeons::own_lairs`), and beside
-/// them the lairs of `world.lairs` (`load_lairs`), each, with the archive, drawn as a variation of
-/// the kit it was cut from (`Kits::linked`), an event's drawn only while `world.live_events` names
-/// it; `None` on the placeholder content.
+/// names, of the archive `world.dungeon_archive` names or troved's own lairs, and of `world.lairs`;
+/// `None` on the placeholder content.
 ///
 /// # Errors
 ///
@@ -705,9 +674,8 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
 }
 
 /// Step 6 too: the Shadow Tower (`trove_world::tower`) of `kits`, the kits of `world.dungeons`,
-/// its lobby and Pinnacles read from that folder too, the install's floor sets, and its key
-/// fragments those of the install's `recipes` ([`TowerData::with_recipes`]); `None`, with a
-/// warning, when any of it does not read, and without `world.dungeons`.
+/// its lobby and Pinnacles read from that folder too; `None`, with a warning, when any of it does
+/// not read.
 pub fn load_tower(
     config: &Config,
     kits: Option<&Kits>,

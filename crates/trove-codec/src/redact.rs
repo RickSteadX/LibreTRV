@@ -4,58 +4,42 @@
 //! survives, while the result still parses and decodes with the same schema:
 //!
 //! - secret ticket XML becomes a placeholder ticket minted for the pseudonymised identity
-//!   ([`crate::ticket::mint_local_ticket`]); other secret text (signatures) becomes a same-length run of `A`;
-//!   secret integers (session tokens) map to stable placeholders from 20000001;
+//!   ([`crate::ticket::mint_local_ticket`]), other secret text a same-length run of `A`, secret
+//!   integers (session tokens) stable placeholders from 20000001;
 //! - account ids map to stable pseudonyms 10000001, 10000002, ... per distinct value;
-//! - personal text becomes `player<k>@example.invalid` when the whole text is one email address
-//!   ([`is_email_address`]), otherwise `player<k>` (a chat line that holds an address, too);
-//! - envelope payloads and nested messages are redacted recursively with their own schema, parsed under
-//!   the set's hints for the type id the schema lays them out as ([`nested_type_id`]: an envelope's
-//!   inner type by its type field, a `message` field's type when it has an id), so that their Floats
-//!   and Results parse;
-//! - embedded structs (wire 23) are redacted with the schema of the type their field names, or else of the
-//!   type their id names ([`trove_schema::SchemaSet::embedded_message`]); list items (wire 31) with the
-//!   list's item kind. A mark on a struct or list field applies to every value inside it. Under `personal`
-//!   only text and bytes are rewritten (integers only where they equal a known account id or token, and
-//!   booleans, single bytes, floats and doubles stay); under `secret` or `account_id` a double, a float or
-//!   a single byte (wire 4) becomes 0 and a boolean stays, and in a field of kind `byte`, `f32` or `f64`
-//!   a 0 or 1 that travelled as wire 0 or 1 becomes wire 0. None of these is learned. A result's text
-//!   (wire 6, parsed under [`crate::Hint::Result`]) is learned and rewritten as any text is, and its code
-//!   stays. A struct whose type id is not the type its field names is laid out by its id, under the
-//!   strongest mark the named type carries ([`trove_schema::SchemaSet::strongest_sensitivity`]);
-//! - a blob whose layout marks parts of itself ([`crate::blob`], an entity's name inside a zlib blob, say)
-//!   has those parts learned and overwritten in place with the same length, and its transform redone; one
-//!   whose marked parts cannot be found is dropped;
-//! - as a second line of defence, every other wire-6 value (a result's text too) is scanned for the
-//!   original values seen so far in the capture (marked values, plus a ticket's signature, `<token>` and
-//!   `<ipAddress>`; not text of fewer than three distinct byte values, nor free text such as a short chat
-//!   line that is not specific enough, [`is_specific_free_text`]) and for ticket-shaped text, which are
-//!   overwritten in place with the same length, and integers equal to a known account id or token are
-//!   replaced too (also in fields marked personal, which only rewrite text).
+//! - personal text becomes `player<k>@example.invalid` when it is one email address
+//!   ([`is_email_address`]), otherwise `player<k>`;
+//! - envelope payloads, nested messages, embedded structs (wire 23) and list items (wire 31) are
+//!   redacted with their own schema ([`nested_type_id`],
+//!   [`trove_schema::SchemaSet::embedded_message`]), parsed under the set's hints; a mark on a
+//!   struct or list field applies to every value inside it, and a struct of another type id than
+//!   its field names takes the strongest mark that type carries
+//!   ([`trove_schema::SchemaSet::strongest_sensitivity`]). Under `personal` only text and bytes are
+//!   rewritten; under `secret` or `account_id` a double, a float or a single byte becomes 0;
+//! - a blob whose layout marks parts of itself ([`crate::blob`]) has them learned and overwritten
+//!   in place with the same length, and one whose marked parts cannot be found is dropped;
+//! - as a second line of defence, every other wire-6 value is scanned for the original values seen
+//!   so far in the capture (not free text too short to be specific, [`is_specific_free_text`]) and
+//!   for ticket-shaped text, overwritten in place with the same length, and integers equal to a
+//!   known account id or token are replaced too.
 //!
-//! Unknown wire-6 values that parse as field sequences are read as such by both passes alike, without
-//! hints (a guess has no type id), so a marked value inside them (in an embedded struct whose id the
-//! schema set knows) is learned before anything is rewritten. A nested sequence that has to be
-//! re-encoded is checked against its own bytes: one that is not its canonical encoding would change bytes
-//! that nothing targeted, and [`RedactionReport::non_canonical`] counts it, so that a caller that must
-//! keep every other byte can drop the message.
+//! Unknown wire-6 values that parse as field sequences are read as such by both passes alike,
+//! without hints. A nested sequence that is not its own canonical encoding and has to be re-encoded
+//! is counted in [`RedactionReport::non_canonical`], so that a caller that must keep every other
+//! byte can drop the message.
 //!
-//! [`Pseudonyms`] is shared across a capture, so values stay consistent across messages and connections.
-//! [`Redactor::learn`] runs the first pass alone: a capture tool that learns from every message before
-//! rewriting any also scrubs values that appear unmarked before their marked occurrence.
-//! [`Redactor::apply_payload`] redacts a whole segment payload, split under the schema set's own hints
-//! (its Floats and Results), and drops what does not parse.
-//! Known limits: values inside zlib-compressed blobs are not scanned (only their marked parts are found),
-//! and a sensitive value whose field the schema does not mark is only caught when the same value also
-//! appears in a marked field.
+//! [`Pseudonyms`] is shared across a capture, so values stay consistent across messages and
+//! connections; [`Redactor::learn`] runs the first pass alone, so that a tool learning from every
+//! message first also scrubs values that appear unmarked before their marked occurrence.
+//! [`Redactor::apply_payload`] redacts a whole segment payload and drops what does not parse. Known
+//! limits: values inside zlib-compressed blobs are not scanned (only their marked parts are found),
+//! and a sensitive value the schema does not mark is only caught when the same value also appears
+//! in a marked field.
 //!
-//! The `_with_limits` variants enforce [`ParseLimits`] (see `crate::limits`). Each pass over a message
-//! parses at most `max_fields` of its fields, down to `max_depth` levels. What lies beyond is dropped and
-//! reported, at the top level and in nested sequences alike. It would parse, so it may hold integers (an
-//! account id, a token) that only a parse replaces and a scan of its bytes misses. A value marked only in
-//! the dropped part is not learned from the message, so an unmarked copy of it elsewhere is scrubbed only
-//! if another message taught it. One message then costs at most three times `max_fields` field slots:
-//! the fields each pass parses and their rewritten copies.
+//! The `_with_limits` variants enforce [`ParseLimits`] (see `crate::limits`): what lies beyond is
+//! dropped and reported, since it may hold integers only a parse replaces, and a value marked only
+//! there is not learned from the message. One message costs at most three times `max_fields` field
+//! slots.
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
@@ -523,19 +507,15 @@ pub enum Scope {
     #[default]
     Full,
     /// The Glyph ticket alone: the ticket XML and its signature where the schema marks them secret
-    /// ([`TICKET_FIELDS`], `AUTH_LOGIN` and `WORLD_LOGIN`), and the ticket's signature and `<token>`
-    /// wherever else they appear, with ticket-shaped text. The placeholder ticket carries a fixed
-    /// placeholder identity ([`TICKET_ONLY_PLACEHOLDER_EMAIL`]). Nothing else is learned or rewritten: account ids, emails, names, chat,
-    /// session tokens and the marked parts of blobs stay as they travelled (the owner's policy of
-    /// 2026-10-23).
+    /// ([`TICKET_FIELDS`]), its signature and `<token>` wherever else they appear, and
+    /// ticket-shaped text, the placeholder ticket carrying [`TICKET_ONLY_PLACEHOLDER_EMAIL`].
+    /// Nothing else is learned or rewritten (the owner's policy of 2026-10-23).
     TicketOnly,
     /// The Glyph ticket as under [`Scope::TicketOnly`], and every value marked `account_id` as
-    /// under [`Scope::Full`]: the account ids the schema marks (the player's own: the Glyph
-    /// account id and the social id, `AUTH_LOGIN`, `WORLD_LOGIN`, `WORLD_PERMISSION_STATE`, ...)
-    /// become their pseudonyms, also where they appear unmarked as integers or decimal text, and
-    /// the placeholder ticket carries the Glyph account id's pseudonym with the placeholder email
-    /// ([`TICKET_ONLY_PLACEHOLDER_EMAIL`]). Nothing else is learned or rewritten (trove-contrib's
-    /// policy of 2026-10-27; its emails are trovecap's to remove).
+    /// under [`Scope::Full`] (the player's own Glyph account id and social id), as its pseudonym
+    /// wherever it appears, the placeholder ticket carrying it with
+    /// [`TICKET_ONLY_PLACEHOLDER_EMAIL`]. Nothing else is learned or rewritten (trove-contrib's
+    /// policy of 2026-10-27).
     TicketAndAccountIds,
 }
 
@@ -619,9 +599,8 @@ impl Redactor {
 
     /// Learns the sensitive values of `raw` and assigns their pseudonyms, without rewriting anything.
     ///
-    /// [`Redactor::apply`] only knows the values of the messages it has seen so far, so a value that shows up
-    /// unmarked before its first marked occurrence would survive. A tool redacting a stored capture calls
-    /// this on every message first and [`Redactor::apply`] on each afterwards.
+    /// A tool redacting a stored capture calls this on every message before [`Redactor::apply`], so
+    /// that a value unmarked before its first marked occurrence does not survive.
     pub fn learn(schema: &SchemaSet, raw: &RawMessage, pseudonyms: &mut Pseudonyms) {
         Self::learn_with_limits(schema, raw, pseudonyms, ParseLimits::UNLIMITED);
     }
@@ -651,12 +630,10 @@ impl Redactor {
 
     /// Redacts a whole segment payload (messages back to back, see [`crate::split_messages`]).
     ///
-    /// The payload is split under the schema set's own hints ([`WireHints`] for [`SchemaSet`]), so the
-    /// Floats and Results of its types parse. Every message that parses is learned from first, then
-    /// rewritten as by [`Redactor::apply`] and re-encoded in order. Bytes that do not form a well-formed
-    /// message are dropped and reported: without a parse nothing tells which of them are sensitive (a
-    /// login message with a field this codec cannot parse still holds a ticket), so they never reach the
-    /// output.
+    /// The payload is split under the schema set's own hints ([`WireHints`] for [`SchemaSet`]);
+    /// every message that parses is learned from, then rewritten as by [`Redactor::apply`]. Bytes
+    /// that do not form a well-formed message are dropped and reported, since without a parse
+    /// nothing tells which of them are sensitive.
     pub fn apply_payload(
         schema: &SchemaSet,
         payload: impl Into<Bytes>,
@@ -821,13 +798,9 @@ fn inner_type_id(def: &MessageDef, fields: &[RawField]) -> u32 {
     type_field_id(def, fields).unwrap_or(0)
 }
 
-/// The type id the nested field sequence of field `fd` is laid out as, in a sequence laid out as `def`
-/// whose fields are `siblings`: for an envelope's payload, the inner type its type field names (listed
-/// for the envelope or not), and for a `message` field, the type it names when that type has an id. A
-/// parse asks the set's hints ([`WireHints`] for [`SchemaSet`]) under that id, so the sequence's Floats
-/// and Results read as such. `None` for every other field, and for a payload whose type field is
-/// absent: a wire-6 value the schema gives no type id, which a walker that guesses it is a field
-/// sequence parses without hints.
+/// The type id the nested field sequence of field `fd` is laid out as, in a sequence laid out as
+/// `def` whose fields are `siblings`: for an envelope's payload the inner type its type field
+/// names, for a `message` field the type it names when that type has an id; `None` otherwise.
 pub fn nested_type_id(
     schema: &SchemaSet,
     def: &MessageDef,
@@ -1546,13 +1519,10 @@ impl Ctx<'_, '_> {
         }
     }
 
-    /// Redacts a nested field sequence laid out as `def` (parsed as type `layout`, see
-    /// [`nested_type_id`]) under `floor`. When it does not parse, the parsed prefix is redacted and the
-    /// rest is dropped if the schema says the sequence holds sensitive fields, or a mark covers it, else
-    /// kept after a scan. What the parse limits stopped is always dropped. It parses, so it may hold
-    /// integers a scan cannot see, such as a known account id that a parse would have replaced. A
-    /// sequence re-encoded although it is not its own canonical encoding is counted in
-    /// [`RedactionReport::non_canonical`].
+    /// Redacts a nested field sequence laid out as `def` (parsed as type `layout`) under `floor`.
+    /// When it does not parse, the parsed prefix is redacted and the rest dropped if it may hold
+    /// sensitive fields, else kept after a scan; what the parse limits stopped is always dropped. A
+    /// non-canonical sequence re-encoded is counted in [`RedactionReport::non_canonical`].
     fn rewrite_nested(
         &mut self,
         def: Option<&MessageDef>,

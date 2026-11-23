@@ -1,56 +1,22 @@
-//! The Cursed Skulls of a Shadow Tower run's rooms (step T5; WIKI ST). An awake room stands a
-//! totem ([`Prop::Skulls`], `quest_assault_trigger`: FACT "Cursed Skulls", "Press `[HK:Loot]` to
-//! activate the cursed skulls."; OBSERVED a spawned entity, an interaction's target, in S1) at each
-//! of its quest spots (tag 3) and at its boss spot (tag 4) whose quest has not ended. Not the
-//! captured lairs' kind-5 cell with its record: a block change carries no record, so such a cell
-//! could not come back after a wipe (ours).
-//!
-//! - The Loot key or an interaction at one within the dungeons' `portal_reach`, or a player's hit
-//!   on it, a strike's or the engine's (the client sends none, FACT; WIKI ST: "attacking it"),
-//!   starts its waves ([`Skulls`]): a tag 3's the room's floor type's mobs, then its mini bosses;
-//!   the tag 4's the Dream Monster, once every tag-3 quest of the room has ended; a Pinnacle's one
-//!   tag 4's its floor's Titan (step T13B; WIKI ST), born as `!titan` bears it but fighting from
-//!   its birth's frame (`crate::mobs`; Shadow Titans B2), else the Dream Monster, and not while
-//!   neither can be. While its waves run its body's mask is 0, so no hit meets it, and a wipe
-//!   gives back its prefab's ([`armed_mask`]; OBSERVED, the official start's 0; INFERRED, the
-//!   re-arm). A wave's mobs stand on the free cells nearest the totem within
-//!   shadow_tower.yaml's `wave_reach` that a walk from it reaches, at the room's level, but a
-//!   Pinnacle's Titan, or its stand-in, on the spot itself, facing its way
-//!   ([`PlacedDungeon::boss_spot`], step T7); the next wave comes once they are all gone, killed
-//!   or taken away by an admin. After its last wave its quest has ended, its rewards at the
-//!   totem's cell plus shadow_tower.yaml's `rewards`: the totem goes, a tag 3's dungeon chest
-//!   ([`Prop::QuestChest`]) comes there in the same tick (OBSERVED, every official quest's end),
-//!   its part's barricades may open ([`crate::traps`]), and for the tag 4 the room is cleared,
-//!   its chest there too ([`crate::dungeon_runs`]). At the death of a mini boss or the Dream
-//!   Monster each player in the room rolls the run's key's fragments at its difficulty
-//!   ([`crate::tower::TowerData::drops`], step T10), which fall for them where it fell.
-//! - A player who died in a room during the wave running there may not respawn until that wave is
-//!   over (WIKI ST: no tombstone, no revive), then comes back at the room's arrival
-//!   ([`crate::pads::RoomRun::arrival`]), as a knockout does at once (deaths off: nobody dies, so
-//!   nothing waits). Once no living player is in the room while a wave runs, that is a wipe: in
-//!   that tick the wave's mobs go with the mobs they own (a Titan's Spikebots) and what all of
-//!   them cast, with no death or kill (`Sim::take_away`; WIKI ST: "start over again from just
-//!   before the totem is activated"), and its totem is armed again, its next start a new Titan.
-//!   Potions are not refilled (the owner's Q6).
-//! - A Pinnacle's wipe waits shadow_tower.yaml's `wipe_after` from the room's last death, and its
-//!   mobs' casts live out their times (OBSERVED 103-463 capture 2026-11-14, 2 of 2). The server
-//!   raises a Pinnacle's dead itself, with no request and no death screen: once no wave holds one
-//!   and `wipe_after` has passed since its death, it goes to the room's arrival
-//!   ([`WorldEvent::PlayerTaken`]; ours, as the arena's respawn point) and lives again
-//!   [`RAISE_AFTER`] later (OBSERVED, the wipe's dead; ours, a dead member when no wipe comes).
-//! - The run's clock starts at its first totem's first start, and a wipe does not reset it
-//!   (OBSERVED 103-463 capture 2026-11-14; ours, in a run of rooms the first room's totem). A
-//!   Titan's fall is looked at in the next tick, so the floor's clear comes with it (OBSERVED: in
-//!   its death's frame).
-//! - A room that sleeps arms its totems again; an ended quest stays ended while the world is
-//!   loaded.
-//! - Each totem names its quest, an entity of its own that no prefab holds, shown once the totem
-//!   may start ([`WorldEvent::QuestShown`]): the client accepts the Loot key or a hit at a totem
-//!   only while that quest is there and not started (FACT, `FUN_14082d200`; OBSERVED, 21 of 21
-//!   official totems). Its changes follow the waves and their mobs' deaths, which the HUD's
-//!   quest line counts (FACT, `FUN_140820600`); after its end it stays, ended, until the room
-//!   sleeps, as the official one stayed (OBSERVED), and a player who comes is shown it so. A
-//!   Pinnacle's quest carries its floor's text and region (shadow_tower.yaml's `quest`).
+//! The Cursed Skulls of a Shadow Tower run's rooms (step T5; WIKI ST). An awake room stands a totem
+//! ([`Prop::Skulls`], `quest_assault_trigger`: FACT "Cursed Skulls", "Press `[HK:Loot]` to activate
+//! the cursed skulls."; OBSERVED a spawned entity, an interaction's target, in S1) at each of its
+//! quest spots (tag 3) and at its boss spot (tag 4) whose quest has not ended. The Loot key, an
+//! interaction or a hit (the client sends none, FACT) starts its waves ([`Skulls`]); after the last
+//! its quest has ended and its rewards fall. The sources of the rules:
+//! - While its waves run its body's mask is 0 ([`armed_mask`]; OBSERVED, the official start's 0;
+//!   INFERRED, the re-arm); at a quest's end a dungeon chest ([`Prop::QuestChest`]) comes in the
+//!   same tick (OBSERVED, every official quest's end).
+//! - A room with no living player while a wave runs is a wipe: its mobs go, with no death or kill
+//!   (`Sim::take_away`), and its totem is armed again; a Pinnacle's waits `wipe_after` (OBSERVED
+//!   103-463 capture 2026-11-14, 2 of 2) and raises its dead [`RAISE_AFTER`] later (OBSERVED, the
+//!   wipe's dead).
+//! - The run's clock starts at its first totem's first start and a wipe does not reset it (OBSERVED
+//!   103-463 capture 2026-11-14); a Titan's fall clears the floor in its death's frame (OBSERVED).
+//! - Each totem names its quest ([`WorldEvent::QuestShown`]): the client accepts the Loot key or a
+//!   hit only while that quest is there and not started (FACT, `FUN_14082d200`; OBSERVED, 21 of 21
+//!   official totems), and the HUD counts its waves (FACT, `FUN_140820600`); it stays after its end
+//!   until the room sleeps (OBSERVED).
 //!
 //! The ranks are ours: Normal mobs, Elite mini bosses and Dream Monster; a Titan's is `!titan`'s.
 
@@ -361,7 +327,7 @@ impl Instance {
         shown
     }
 
-    /// The Loot key or an interaction of the player of `session` at `now` (module docs): the waves
+    /// The Loot key or an interaction of the player of `session` at `now`: the waves
     /// of the totem `named`, or without one of the nearest, that may start within the dungeons'
     /// `portal_reach` begin; `None` when none does (or the player is dead), so that a portal in
     /// reach takes the key.
@@ -519,7 +485,7 @@ impl Instance {
         }
     }
 
-    /// The seed of the mob `mob` of `wave` in `room` (module docs), and whether it is born
+    /// The seed of the mob `mob` of `wave` in `room`, and whether it is born
     /// fighting: a Titan as `!titan` seeds it at the run's difficulty
     /// ([`crate::WorldContent::titan_seed`]) that wakes after tuning.yaml's `titan_wake_ms`, else
     /// its stand-in; any other at the room's level and the wave's rank.
@@ -559,7 +525,7 @@ impl Instance {
         Some((seed, true))
     }
 
-    /// Where `count` mobs of a wave stand around the totem at `at` (module docs): the cells within
+    /// Where `count` mobs of a wave stand around the totem at `at`: the cells within
     /// `reach` on its level with a block under them and air at feet and head, nearest first, that
     /// a walk from the totem over such cells side by side reaches (ours: none behind a wall or a
     /// barricade), in turn when they are fewer; the totem's own without any.
@@ -769,7 +735,7 @@ impl Instance {
         std::mem::take(&mut self.runs.wave_loot)
     }
 
-    /// The dead players a wave holds (module docs): those who died in a room during the wave
+    /// The dead players a wave holds: those who died in a room during the wave
     /// running there.
     pub(crate) fn held_by_waves(&self) -> BTreeSet<SessionId> {
         let Some(pads) = self.pads() else {
@@ -793,7 +759,7 @@ impl Instance {
         held.map(|(&session, _)| session).collect()
     }
 
-    /// Whether the Titan of a running wave died or went since the last look (module docs).
+    /// Whether the Titan of a running wave died or went since the last look.
     pub(crate) fn titan_fell(&self) -> bool {
         let ents = &self.sim.ents;
         let runs = self.runs.runs.values();

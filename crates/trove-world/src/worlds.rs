@@ -6,25 +6,18 @@
 //! docs/research/w1-world-change-and-atlas.md section 4). There is one adventure world per tier,
 //! made on first need and kept until an admin makes it anew (the owner's choice;
 //! [`crate::Registry::tier_world`], [`crate::Registry::admin_regenerate`]).
-//!
-//! A world of a tier is its [`TierWorld`]: the tier, the seed and the version of the built-in
-//! [`Recipe`] it was made with, the three the store keeps. A recipe is troved's own: the hex grid
-//! and the zones of the client's layout ([`crate::zones`]), each with its placement and what the
-//! client shows of it, its name, biome, colour, lighting, weather and tags. The names and assets
-//! are the game's ([`Biome`], FACT from the install); every number is ours. Each recipe has:
-//!
-//! - the world's edge: a ring zone of [`Biome::Sea`] from ring [`EDGE_RING`] outward;
-//! - the starting region: the spawn's hex and its six neighbours, each a fixed zone of the
-//!   starting zone ([`START_OBJECTIVE`], tagged `startingzone` and `peaceful`), so the spawn
-//!   ([`Recipe::spawn`]) is in it whatever the seed;
-//! - between them, a weighted zone for each of the tier's biomes ([`biomes_of`]).
-//!
-//! The same [`TierWorld`] gives the same layout every time. A change to a built-in recipe takes a
-//! new version ([`RECIPE_VERSION`]): a world keeps the version it was made with until an admin
-//! makes it anew, and [`Recipe::of`] builds every version a world may hold.
+//! A world is its [`TierWorld`], and a [`Recipe`] is troved's own: the sea's ring from
+//! [`EDGE_RING`], the starting region of [`START_OBJECTIVE`] around [`Recipe::spawn`], and a
+//! weighted zone for each of the tier's biomes ([`biomes_of`]); the names and assets are the game's
+//! ([`Biome`], FACT from the install), every number ours. A change to a built-in recipe takes a new
+//! [`RECIPE_VERSION`], and [`Recipe::of`] builds every version a world may hold.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 
+use crate::adventure::BiomeGround;
+use crate::adventure::decorations::{Growth, Plant};
 use crate::zones::{CellSeeds, Hex, Placement, ScenarioSpec, ZoneLayout, ZoneRule};
 
 /// A zone level: the tier of an adventure world, 0 (Novice) to 15 (Uber 12).
@@ -214,141 +207,88 @@ impl Biome {
         }
     }
 
-    /// The zone name the map shows, an `$Objective_*` key of the install's language table (FACT,
-    /// the keys; the choice ours).
+    /// Its row of data/biomes.yaml's `worldgen`, the `default` row's values where its own leaves
+    /// them out.
+    ///
+    /// # Panics
+    ///
+    /// Never: every biome's row is read by the tests.
     #[must_use]
-    pub fn objective(self) -> &'static str {
-        match self {
-            Self::Sea => "$Objective_SeaofRegret",
-            Self::Highlands => "$Objective_MedievalHighlands",
-            Self::Peaceful => "$Objective_PeacefulHills",
-            Self::Undead => "$Objective_CursedVale",
-            Self::Fae => "$Objective_FaeForest",
-            Self::Frontier => "$Objective_DesertFrontier",
-            Self::Tundra => "$Objective_Permafrost",
-            Self::Candy => "$Objective_Candoria",
-            Self::Dragon => "$Objective_DragonfirePeaks",
-            Self::Radiant => "$Objective_RadiantRuins",
-            Self::Dino => "$Objective_SaurianSwamp",
-            Self::Giantlands => "$Objective_Giantlands",
-        }
+    pub fn row(self) -> &'static BiomeGen {
+        // Each biome's row sits at its place in [`Biome::ALL`], which is its declaration order.
+        const _: () = {
+            let mut at = 0;
+            while at < Biome::ALL.len() {
+                assert!(Biome::ALL[at] as usize == at);
+                at += 1;
+            }
+        };
+        static ROWS: LazyLock<[BiomeGen; Biome::ALL.len()]> = LazyLock::new(|| {
+            #[derive(serde::Deserialize)]
+            struct File {
+                worldgen: BTreeMap<String, serde_norway::Mapping>,
+            }
+            let file: File = serde_norway::from_str(crate::data::BIOMES_YAML).expect("biomes.yaml");
+            let default = &file.worldgen["default"];
+            let row = |biome: Biome| {
+                let mut row = file.worldgen[biome.name()].clone();
+                for (key, value) in default {
+                    row.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+                serde_norway::from_value(serde_norway::Value::Mapping(row))
+                    .unwrap_or_else(|error| panic!("biomes.yaml: {biome}: {error}"))
+            };
+            Biome::ALL.map(row)
+        });
+        &ROWS[self as usize]
     }
+}
 
-    /// The zone's lighting, one of the install's 36 `prefabs/zonelighting` prefabs (FACT, the
-    /// prefabs; the choice ours, for the two-level biome the official one's, OBSERVED in the
-    /// capture of 2026-10-26).
-    #[must_use]
-    pub fn lighting(self) -> &'static str {
-        match self {
-            Self::Sea => "prefabs/zonelighting/default",
-            Self::Highlands => "prefabs/zonelighting/forest",
-            Self::Peaceful => "prefabs/zonelighting/peaceful",
-            Self::Undead => "prefabs/zonelighting/undead",
-            Self::Fae => "prefabs/zonelighting/fae",
-            Self::Frontier => "prefabs/zonelighting/desert",
-            Self::Tundra => "prefabs/zonelighting/frost",
-            Self::Candy => "prefabs/zonelighting/candy",
-            Self::Dragon => "prefabs/zonelighting/dragon",
-            Self::Radiant => "prefabs/zonelighting/radiant",
-            Self::Dino | Self::Giantlands => "prefabs/zonelighting/dinosaur",
-        }
-    }
+/// A biome's row of data/biomes.yaml's `worldgen` ([`Biome::row`]): what the client shows of its
+/// zones, its ground, what grows there and what lies under it. Each value's source is the comment
+/// beside it there.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BiomeGen {
+    /// What the client shows of its zones.
+    pub look: ZoneLook,
+    /// Whether its ground has two levels, one over the other: the map then draws its zones'
+    /// dungeons with a marker per level (f29).
+    pub two_levels: bool,
+    /// Its ground.
+    pub ground: BiomeGround,
+    /// Its plants ([`crate::adventure::decorations`]).
+    pub plants: Vec<Plant>,
+    /// What grows there ([`crate::adventure::decorations`]).
+    pub growth: Growth,
+    /// How wide its caves run: the radius of its tunnels in the fields' units, 0 for none.
+    pub caves: f64,
+    /// The chance that an ore spot of the biome holds a cluster.
+    pub ores: f64,
+    /// The chance that a surface spot of the biome holds a cluster on the ground.
+    pub surface_ores: f64,
+    /// The soul its ore holds ([`crate::adventure::underground::SOUL_CHANCE`]), if any.
+    pub soul: Option<u32>,
+    /// The share of a non-Novice cluster's cells that are fire ore, value 3.
+    pub fire_vein: f64,
+}
 
-    /// The zone's weather, one of the install's 15 `prefabs/zonefx` prefabs, or none (FACT, the
-    /// prefabs; the choice ours).
-    #[must_use]
-    pub fn weather(self) -> Option<&'static str> {
-        match self {
-            Self::Sea => Some("prefabs/zonefx/rain"),
-            Self::Fae => Some("prefabs/zonefx/pollen"),
-            Self::Frontier => Some("prefabs/zonefx/duststorm"),
-            Self::Tundra => Some("prefabs/zonefx/snow"),
-            Self::Dragon => Some("prefabs/zonefx/embers"),
-            Self::Highlands
-            | Self::Peaceful
-            | Self::Undead
-            | Self::Candy
-            | Self::Radiant
-            | Self::Dino
-            | Self::Giantlands => None,
-        }
-    }
-
-    /// The zone's colour on the map (f11), as `0xRRGGBBAA`: red in the high byte, the form the
-    /// official zones hold, some with alpha 0, which the map's fill drops (OBSERVED, the zones of
-    /// the official adventure worlds of four goldens, each biome's alike; FACT, the fill takes
-    /// three bytes and an opaque alpha, research/w2-zone-layout-and-map.md section 5). The radiant
-    /// ruins' is ours: no golden holds the biome.
-    #[must_use]
-    pub fn colour(self) -> u32 {
-        match self {
-            Self::Sea => 0x3b89_a200,
-            Self::Highlands => 0x49ad_12ff,
-            Self::Peaceful => 0x4761_00ff,
-            Self::Undead => 0x3f48_74ff,
-            Self::Fae => 0x0c33_25ff,
-            Self::Frontier => 0xff4a_24ff,
-            Self::Tundra => 0xdae8_f0ff,
-            Self::Candy => 0xefa7_c300,
-            Self::Dragon => 0x5325_1000,
-            Self::Radiant => 0xe8c5_5aff,
-            Self::Dino => 0x2174_34ff,
-            Self::Giantlands => 0x289b_85ff,
-        }
-    }
-
-    /// The zone's sprite on the map (f13), a `KWorldMapSpriteType` (FACT, the enum's names in the
-    /// exe at `0x141365a98`: 18 `biome_forest`, 19 `biome_candy`, 20 `biome_fae`, 21
-    /// `biome_frontier`, 24 `biome_tundra`, 25 `biome_peaceful`, 26 `biome_dragon`, 27
-    /// `biome_undead`, 28 `biome_radiant`, 29 `biome_dinosaur`, 35 `biome_giantland`; the map draws
-    /// a biome's sprite at each of its zone's cells, `FUN_14052e530`). The sea keeps the field's
-    /// default, 4 (`tower`), as the official sea zones do, which the map does not mark (OBSERVED).
-    #[must_use]
-    pub fn sprite(self) -> i32 {
-        match self {
-            Self::Sea => 4,
-            Self::Highlands => 18,
-            Self::Candy => 19,
-            Self::Fae => 20,
-            Self::Frontier => 21,
-            Self::Tundra => 24,
-            Self::Peaceful => 25,
-            Self::Dragon => 26,
-            Self::Undead => 27,
-            Self::Radiant => 28,
-            Self::Dino => 29,
-            Self::Giantlands => 35,
-        }
-    }
-
-    /// The zone's music (f5), a state of the exe's music table (FACT, the table at `0x1410cea20`
-    /// names each state's biome: 01 Highlands, 02 Frontier, 03 Tundra, 04 Fae, 05 Undead, 06
-    /// Dragon, 08 Candoria, 09 Radiant, 10 Dinosaur, 12 Giantlands). The official peaceful hills
-    /// hold the highlands' and the sea the undead's (OBSERVED).
-    #[must_use]
-    pub fn music(self) -> &'static str {
-        match self {
-            Self::Highlands | Self::Peaceful => "Set_State_mus_biome_01",
-            Self::Frontier => "Set_State_mus_biome_02",
-            Self::Tundra => "Set_State_mus_biome_03",
-            Self::Fae => "Set_State_mus_biome_04",
-            Self::Sea | Self::Undead => "Set_State_mus_biome_05",
-            Self::Dragon => "Set_State_mus_biome_06",
-            Self::Candy => "Set_State_mus_biome_08",
-            Self::Radiant => "Set_State_mus_biome_09",
-            Self::Dino => "Set_State_mus_biome_10",
-            Self::Giantlands => "Set_State_mus_biome_12",
-        }
-    }
-
-    /// Whether the biome's ground has two levels, one over the other: the map then draws its
-    /// dungeons' markers from a second set of sprites, one per level (zone f29; FACT,
-    /// `FUN_1407cd070`; OBSERVED only in the zones of the official two-level biome,
-    /// research/w2-zone-layout-and-map.md section 6).
-    #[must_use]
-    pub fn two_levels(self) -> bool {
-        self == Self::Giantlands
-    }
+/// What the client shows of a biome's zones ([`BiomeGen::look`]).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneLook {
+    /// The zone name the map shows (f0), an `$Objective_*` key of the install's language table.
+    pub objective: String,
+    /// The zone's lighting (f6), a `prefabs/zonelighting` prefab.
+    pub lighting: String,
+    /// The zone's weather (f15), a `prefabs/zonefx` prefab, or none.
+    pub weather: Option<String>,
+    /// The zone's colour on the map (f11), as `0xRRGGBBAA`.
+    pub colour: u32,
+    /// The zone's sprite on the map (f13), a `KWorldMapSpriteType`.
+    pub sprite: i32,
+    /// The zone's music (f5), a state of the exe's music table.
+    pub music: String,
 }
 
 impl fmt::Display for Biome {
@@ -357,10 +297,7 @@ impl fmt::Display for Biome {
     }
 }
 
-/// The newest version of the built-in recipes, the one a world of a tier is made with. Version 2
-/// adds the two-level biome to the tiers from Uber 9 up and gives every biome of a tier the same
-/// share of the weighted cells; version 3 takes the radiant ruins out of every tier, as the
-/// owner chose: the biome is the Radiant Ruins world's alone.
+/// The newest version of the built-in recipes, the one a world of a tier is made with.
 pub const RECIPE_VERSION: u32 = 3;
 
 /// The ring of hexes from which the sea takes every hex outward: the world's edge (ours).
@@ -512,43 +449,6 @@ pub struct ZoneRecipe {
 }
 
 impl ZoneRecipe {
-    /// The zone's lighting (f6).
-    #[must_use]
-    pub fn lighting(&self) -> &'static str {
-        self.biome.lighting()
-    }
-
-    /// The zone's weather (f15), or none.
-    #[must_use]
-    pub fn weather(&self) -> Option<&'static str> {
-        self.biome.weather()
-    }
-
-    /// The zone's colour on the map (f11).
-    #[must_use]
-    pub fn colour(&self) -> u32 {
-        self.biome.colour()
-    }
-
-    /// The zone's sprite on the map (f13).
-    #[must_use]
-    pub fn sprite(&self) -> i32 {
-        self.biome.sprite()
-    }
-
-    /// The zone's music (f5).
-    #[must_use]
-    pub fn music(&self) -> &'static str {
-        self.biome.music()
-    }
-
-    /// Whether the map draws the zone's dungeons with a marker per level (f29): a zone of a
-    /// two-level biome ([`Biome::two_levels`]).
-    #[must_use]
-    pub fn two_levels(&self) -> bool {
-        self.biome.two_levels()
-    }
-
     /// Whether the map labels and marks the zone (f14): every zone of a recipe but the sea at its
     /// edge, as the official sea zones are not (OBSERVED).
     #[must_use]
@@ -703,7 +603,7 @@ impl Recipe {
             ZoneRole::Edge,
             ZoneRule::new(Placement::Ring, EDGE_RING, EDGE_RING),
             Biome::Sea,
-            Biome::Sea.objective(),
+            Biome::Sea.row().look.objective.as_str(),
             &[][..],
         )];
         for hex in start_region() {
@@ -730,7 +630,7 @@ impl Recipe {
                 ZoneRole::Biome,
                 ZoneRule::new(Placement::Weighted, weight, START_RINGS + 1),
                 biome,
-                biome.objective(),
+                biome.row().look.objective.as_str(),
                 &[][..],
             ));
         }
@@ -826,11 +726,11 @@ impl Recipe {
                     return Err(RecipeError::Placement { zone: index });
                 }
             }
-            let weather_ok = zone
-                .weather()
-                .is_none_or(|path| path.starts_with("prefabs/zonefx/"));
+            let row = &zone.biome.row().look;
+            let weather = row.weather.as_ref();
+            let weather_ok = weather.is_none_or(|path| path.starts_with("prefabs/zonefx/"));
             if !zone.name.starts_with("$Objective_")
-                || !zone.lighting().starts_with("prefabs/zonelighting/")
+                || !row.lighting.starts_with("prefabs/zonelighting/")
                 || !weather_ok
                 || zone.level != self.tier
             {

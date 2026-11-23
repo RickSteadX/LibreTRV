@@ -7,28 +7,26 @@
 //! from a tick at 0, as troved's.
 
 use trove_content::tables::{
-    APPLY_EFFECTS_COMPONENT, Applies, ENERGY_VFX_COMPONENT, PERIODIC_COMPONENT, Periodic,
-    Requirements, VARIANT_COMPONENT,
+    APPLY_EFFECTS_COMPONENT, ENERGY_VFX_COMPONENT, PERIODIC_COMPONENT, Periodic, Requirements,
+    VARIANT_COMPONENT,
 };
 use trove_content::tables::{
-    ApplyEffects, BARE_EFFECT_COMPONENT, BLAST_LEAP_USE, BlastLeap, ClassInfo, DamageInfo,
-    DamageParameters, ENERGY_SET_COMPONENT, Effect as Component, EffectBase, EffectDetail,
-    FINDER_COMPONENT, FUEL_CHANGE_COMPONENT, FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef,
-    FuelDefs, FuelMode, FuelTiers, HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef,
-    ItemEffects, MeleeShape, NamedModifier, Prefab, Prefabs, Projectile, REMOVE_COMPONENT, Remove,
-    SELF_CAST_USE, SHOOTER_USE, SUMMON_USE, SelfCast, SetEnergy, Shooter, SpawnPrefabs, Spawner,
-    StatEffect, Stun, Summon, Trigger, prefab_key,
+    ApplyEffects, BARE_EFFECT_COMPONENT, BLAST_LEAP_USE, BlastLeap, DamageInfo, DamageParameters,
+    ENERGY_SET_COMPONENT, EffectBase, EffectDetail, FINDER_COMPONENT, FUEL_CHANGE_COMPONENT,
+    FUEL_TIERS_COMPONENT, Filter, Finder, FuelDef, FuelDefs, FuelMode, FuelTiers,
+    HealingParameters, ITEM_EFFECTS_USE, ItemCatalog, ItemDef, ItemEffects, MeleeShape,
+    NamedModifier, Prefab, Prefabs, Projectile, REMOVE_COMPONENT, Remove, SELF_CAST_USE,
+    SHOOTER_USE, SUMMON_USE, SelfCast, SetEnergy, Shooter, SpawnPrefabs, Spawner, StatEffect, Stun,
+    Summon, prefab_key,
 };
-use trove_store::{AccountId, Actor, Store, WorldId};
+use trove_store::{AccountId, Store, WorldId};
 
 use super::*;
 use crate::ability_entities::PROJECTILE_SPEED;
 use crate::effects::EffectMap;
 use crate::stats::{ENERGY_REGEN, MAX_ENERGY, op};
-use crate::{
-    BlockCatalog, BlockKey, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed, RegistryOptions,
-    Strike, WorldContent,
-};
+use crate::test_rig::*;
+use crate::{BlockCatalog, BlockKey, ClassCatalog, FlatWorlds, PlayerSeed, Strike, WorldContent};
 
 const CRASH: &str = "abilities/test/crash";
 const CRASH_ICICLE: &str = "abilities/test/crash_icicle";
@@ -132,16 +130,7 @@ const OWNER_ENTITY: EntityId = EntityId(5_001);
 
 /// The summon's cast slow: MovementSpeed × 0.4.
 fn slow() -> Modifier {
-    Modifier {
-        stat: 8,
-        op: op::MULTIPLY,
-        amount: 0.4,
-        label: String::new(),
-        flags: Modifier::DEFAULT_FLAGS,
-        depth_factor: 0.0,
-        depth_mode: 0,
-        added: 0.0,
-    }
+    modifier(8, op::MULTIPLY, 0.4, "")
 }
 
 /// A summon costing 12 with a cooldown of 0.62 s and its cast slow, releasing [`CRASH_ICICLE`].
@@ -293,9 +282,8 @@ fn guard() -> AbilityUse {
     }
 }
 
-/// The neon ninja's step NN8: a fill of pool 2 by one, and three fuel tiers on it whose tiers put
-/// on bare effects: `last_1` at 1 and `last_2` at 2, the last crossed alone; `each_1` at 1 and
-/// `each_2` at 2, each crossed (s1.f2); `hold_2` at 2, holding begins (s1.f4).
+/// A fill of pool 2 by one, and fuel tiers on it whose tiers put on bare effects: crossed last
+/// (`last_*`), each (`each_*`, s1.f2) and holding begins (`hold_2`, s1.f4).
 fn fuel_tiers() -> Vec<Prefab> {
     let bare = |name: &str| {
         let (path, detail) = (format!("{TIERS}/{name}"), EffectDetail::Bare);
@@ -342,26 +330,11 @@ fn pools() -> FuelDefs {
 
 /// An effect prefab of `component` lasting `duration` seconds, `unique` or not.
 fn effect(path: &str, component: u64, duration: f32, unique: bool, detail: EffectDetail) -> Prefab {
-    // A bare one shows a particle effect (0x2C), so that it is told.
-    let shown = (component == BARE_EFFECT_COMPONENT).then_some(0x2C);
-    Prefab {
-        path: prefab_key(path),
-        components: [component].into_iter().chain(shown).collect(),
-        effect: Some(Component {
-            component,
-            base: EffectBase {
-                world_check: true,
-                duration,
-                player_factor: 1.0,
-                unique,
-                immunity: Vec::new(),
-                removable: false,
-                factor: 1.0,
-            },
-            detail,
-        }),
-        ..Prefab::default()
-    }
+    let base = EffectBase {
+        unique,
+        ..base(duration)
+    };
+    prefab(path, component, base, detail)
 }
 
 /// The guard's two mods: MovementSpeed + 12 and SpellDamage × 1.5, the effect their source.
@@ -421,7 +394,6 @@ fn crash_icicle() -> Prefab {
     icicle
 }
 
-/// The effects the abilities reach, and a stun of 0.5 s that none does.
 /// A trigger at `path` of its holder's hits when `on_dealt` and of its begins of an item of the
 /// slot type `on_begin`, putting on the bare [`RALLY_EFFECT`].
 fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
@@ -429,44 +401,6 @@ fn rally(path: &str, on_dealt: bool, on_begin: i64) -> Prefab {
         trigger.on_dealt = on_dealt;
         trigger.on_begin = on_begin;
     })
-}
-
-/// A trigger (0x12C) of `applies` on its holder that never ends, cast by it, its event set by
-/// `hears`.
-fn trigger(path: &str, applies: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab {
-    let mut trigger = Trigger {
-        applies: trove_content::tables::Applies {
-            effect: prefab_key(applies),
-            by_holder: true,
-            ..Default::default()
-        },
-        on_taken: false,
-        on_taken_by_brain: false,
-        on_dealt: false,
-        on_death: false,
-        on_critical: false,
-        on_near_death: false,
-        dead_tag: String::new(),
-        on_fell: false,
-        fell_unheard_effects: false,
-        on_saved: false,
-        on_low_victim: false,
-        every: 1,
-        dealt_tag: String::new(),
-        blocked_tags: Vec::new(),
-        on_healed: false,
-        health_share: 0.0,
-        on_begin: -1,
-        removes_at_end: false,
-        energy_at_most: None,
-        energy_at_least: None,
-        chance: 1.0,
-        cooldown: 0.0,
-        on_holder: true,
-        unread: Vec::new(),
-    };
-    hears(&mut trigger);
-    effect(path, 0x12C, f32::MIN, false, EffectDetail::Trigger(trigger))
 }
 
 /// A 0x1D6 of `energy` flat energy and no health.
@@ -597,11 +531,7 @@ fn effects() -> Prefabs {
             f32::MIN,
             false,
             EffectDetail::Periodic(Periodic {
-                applies: Applies {
-                    effect: prefab_key(GLOW_SPAWNER),
-                    by_holder: true,
-                    ..Applies::default()
-                },
+                applies: by_holder(GLOW_SPAWNER),
                 period: 0.5,
                 always: false,
                 at_once: false,
@@ -859,6 +789,21 @@ fn content() -> (AbilityUses, Prefabs) {
     (uses, effects)
 }
 
+/// The owner's energy set to `value` at `millis`.
+fn set_energy(rig: &mut Rig, millis: u64, value: i32) {
+    let now = rig.at(millis);
+    let player = rig.player();
+    let stats = player.energy_stats();
+    let _ = player.energy(now).set(value, stats);
+}
+
+/// Whether the owner's sheet holds no mod of the crash's cast.
+fn uncast(rig: &mut Rig) -> bool {
+    let sheet = &rig.player().stats;
+    let mut keys = sheet.modifiers().keys();
+    keys.all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
+}
+
 fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
@@ -878,12 +823,7 @@ impl Rig {
     /// The owner with a maximum energy of 100, no regeneration and stat 18 at `cooldown_speed`.
     fn new(cooldown_speed: f32) -> Self {
         let mut store = Store::open_in_memory().unwrap();
-        let classes = ["knight", "testmage"].map(|id| ClassInfo {
-            id: id.into(),
-            display_key: None,
-            display_name: None,
-            is_variant: false,
-        });
+        let classes = ["knight", "testmage"].map(class);
         let blocks =
             BlockCatalog::from_keys([BlockKey::path("placeable/block/textured/stone_01")]).unwrap();
         let (abilities, effects) = content();
@@ -911,12 +851,7 @@ impl Rig {
                 .with_fuels(pools()),
         );
         let factory = FlatWorlds::new(&content.blocks).unwrap();
-        let mut registry = Registry::new(
-            content,
-            Box::new(factory),
-            RegistryOptions::default(),
-            EntityIds::new(1),
-        );
+        let mut registry = registry(content, factory);
         let hub = registry.ensure_hub(&mut store).unwrap();
         let owner = allowed(&mut store, "test-glyph-0101", "Alice");
         let viewer = allowed(&mut store, "test-glyph-0102", "Bob");
@@ -967,21 +902,12 @@ impl Rig {
     }
 
     fn begin(&mut self, millis: u64, item: u64, counter: i64, path: &str) -> Vec<Outgoing> {
-        let input = AbilityInput::Begin {
-            item,
-            counter,
-            path: path.into(),
-            hit: ShotHit::Full,
-        };
+        let input = begin(item, counter, path);
         self.input(millis, input)
     }
 
     fn end(&mut self, millis: u64, counter: i64, path: &str) -> Vec<Outgoing> {
-        let input = AbilityInput::End {
-            counter,
-            path: path.into(),
-            until: None,
-        };
+        let input = end(counter, path);
         self.input(millis, input)
     }
 
@@ -1063,8 +989,7 @@ impl Rig {
 }
 
 fn allowed(store: &mut Store, glyph: &str, name: &str) -> AccountId {
-    let admin = Actor::Admin { uid: 1000, pid: 1 };
-    store.accounts().allow(admin, glyph, Some(name)).unwrap().id
+    store.accounts().allow(ADMIN, glyph, Some(name)).unwrap().id
 }
 
 /// The events of `events` that go to `to`, in order.
@@ -1382,13 +1307,7 @@ fn an_other_interrupts_a_live_summon_without_its_release() {
     assert!(rig.interaction().running().is_none());
     // Its end comes with a stale counter now: no icicle, no end to the others.
     assert!(rig.end(30, 1, CRASH).is_empty());
-    let sheet = &rig.player().stats;
-    assert!(
-        sheet
-            .modifiers()
-            .keys()
-            .all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
-    );
+    assert!(uncast(&mut rig));
 }
 
 #[test]
@@ -1453,14 +1372,8 @@ fn the_owners_death_ends_its_interaction_and_clears_its_queue() {
     assert!(rig.begin(20, CRASH_ITEM, 2, CRASH).is_empty());
     // The viewer's lethal hits in a PvP hub, a save and, a hit window on, a death; their events
     // are the strikes' own.
-    let admin = Actor::Admin { uid: 1000, pid: 1 };
-    rig.registry
-        .set_pvp(&mut rig.store, admin, rig.hub, true, None)
-        .unwrap();
-    let lethal = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    pvp(&mut rig.registry, &mut rig.store, rig.hub);
+    let lethal = flat_hit(1_000_000);
     let now = rig.at(30);
     let window = crate::data::Data::builtin().tuning().combat.hit_window;
     for at in [now - window, now] {
@@ -1706,22 +1619,13 @@ fn energy_is_told_to_the_owner_only_when_its_whole_number_changes() {
     assert_eq!(rig.player().energy(now).integer(), 88);
 }
 
-/// The Solarion's step SO4: a player at 50 of 100 energy holds a trigger of a share at or below 0
-/// with a cooldown of 3 s and one at or above a half. A spend to −10 fires the first at the next
-/// tick; a heal's set to −20 a second later is within its cooldown; one to −15 at 4.1 s fires it
-/// again. A heal from 40 to 60 fires the second, and regeneration from −1 across 0 fires neither.
+/// Energy sets crossing a share fire its triggers, within their cooldown; regeneration fires none.
 #[test]
 fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
     let mut rig = Rig::new(100.0);
     rig.put_on_owner(5, DUSK, None);
     rig.put_on_owner(5, NOON, None);
-    let set = |rig: &mut Rig, millis, value| {
-        let now = rig.at(millis);
-        let player = rig.player();
-        let stats = player.energy_stats();
-        let _ = player.energy(now).set(value, stats);
-    };
-    set(&mut rig, 10, 50);
+    set_energy(&mut rig, 10, 50);
     let mut marks = Vec::new();
     for ms in (40..=10_000).step_by(20) {
         let events = match ms {
@@ -1732,7 +1636,7 @@ fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
                     1_100 => SAP,
                     4_100 => SIP,
                     _ => {
-                        set(&mut rig, ms, 40);
+                        set_energy(&mut rig, ms, 40);
                         GULP
                     }
                 };
@@ -1742,7 +1646,7 @@ fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
                 instance.sim.apply(who, heal, Via::Applier, now).events
             }
             7_500 => {
-                set(&mut rig, ms, -1);
+                set_energy(&mut rig, ms, -1);
                 let regen = Modifier {
                     stat: ENERGY_REGEN as i64,
                     op: op::ADD,
@@ -1776,11 +1680,7 @@ fn a_set_of_energy_fires_its_share_triggers_and_regeneration_does_not() {
     assert_eq!(marks, want);
 }
 
-/// The Lunar Lancer's step LL1. A worn energy set (0x7D8, 0 at its start and its end) takes the
-/// owner's 100 to 0, told once; its end at 0 tells nothing; worn again at 40 it tells 0. At 60 a
-/// class switch takes it off and tells no energy. Worn at 0 beside a trigger of a share at or below
-/// 0, its start, untold, fires the trigger at the next tick. A leap of cost −13 with f18 gives 13
-/// at 0 and stops at 100 from 95; without f18 it gives nothing, at 0 or at 10.
+/// A worn energy set sets at its start and end, not at a switch; an f18 leap gains its cost.
 #[test]
 fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f18_gains() {
     let mut rig = Rig::new(100.0);
@@ -1792,12 +1692,6 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
             })
             .collect()
     };
-    let set = |rig: &mut Rig, millis, value| {
-        let now = rig.at(millis);
-        let player = rig.player();
-        let stats = player.energy_stats();
-        let _ = player.energy(now).set(value, stats);
-    };
     let moon = || vec![(MOON_ITEM, MOON.to_owned())];
     let worn = rig.registry.wear(OWNER, moon(), Vec::new(), rig.at(10));
     assert_eq!(sets(&worn), [0]);
@@ -1807,12 +1701,12 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
             .all(|e| !matches!(e, WorldEvent::EnergySet { .. }))
     );
     assert!(sets(&rig.registry.wear(OWNER, Vec::new(), Vec::new(), rig.at(20))).is_empty());
-    set(&mut rig, 30, 40);
+    set_energy(&mut rig, 30, 40);
     assert_eq!(
         sets(&rig.registry.wear(OWNER, moon(), Vec::new(), rig.at(30))),
         [0]
     );
-    set(&mut rig, 40, 60);
+    set_energy(&mut rig, 40, 60);
     let mut switch = switch_to_mage(&mut rig);
     switch.extend(
         rig.registry
@@ -1823,7 +1717,7 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
     assert_eq!(rig.player().energy(now).integer(), 60);
     // Its start at 0 changes nothing and is heard all the same.
     rig.put_on_owner(50, DUSK, None);
-    set(&mut rig, 50, 0);
+    set_energy(&mut rig, 50, 0);
     assert!(sets(&rig.registry.wear(OWNER, moon(), Vec::new(), rig.at(60))).is_empty());
     let marked = to(&rig.tick(80), OWNER).into_iter().any(|event| {
         matches!(event, WorldEvent::EffectAdded { prefab, .. } if *prefab == prefab_key(DUSK_MARK))
@@ -1831,7 +1725,7 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
     assert!(marked);
     // The leaps, each begun and ended.
     let leap = |rig: &mut Rig, millis, energy, (item, path): (u64, &str)| {
-        set(rig, millis, energy);
+        set_energy(rig, millis, energy);
         let counter = i64::try_from(millis).unwrap();
         let gained = sets(&rig.begin(millis, item, counter, path));
         rig.end(millis + 10, counter, path);
@@ -1845,20 +1739,10 @@ fn an_energy_set_sets_at_its_start_and_end_but_not_at_a_switch_and_a_leap_with_f
     assert_eq!(rig.player().energy(now).integer(), 10);
 }
 
-/// The Lunar Lancer's step LL2. A picker whose own 0x1DE asks for 99 % energy is refused at 98, a
-/// cancel to the owner, and plays at 99. A worn timer gated on adventure mode puts on its gated
-/// spawner, whose energy VFX is told once: the refreshes of the next 2 s are not. Build mode ends
-/// the spawner and the VFX, told, the timer kept; back in adventure mode the VFX comes again within
-/// a period and a tick.
+/// An item's own 0x1DE holds its begin, and the quick-slot mode gates what was applied.
 #[test]
 fn an_items_own_requirement_holds_its_begin_and_the_quick_slot_mode_gates_what_was_applied() {
     let mut rig = Rig::new(100.0);
-    let set = |rig: &mut Rig, millis, value| {
-        let now = rig.at(millis);
-        let player = rig.player();
-        let stats = player.energy_stats();
-        let _ = player.energy(now).set(value, stats);
-    };
     let pick = |counter| AbilityInput::Picked {
         item: BRAND_ITEM,
         counter,
@@ -1872,12 +1756,12 @@ fn an_items_own_requirement_holds_its_begin_and_the_quick_slot_mode_gates_what_w
     };
     let (worn, bar) = (vec![(GLOW_ITEM, GLOW.to_owned())], vec![prefab_key(KEEN)]);
     rig.registry.wear(OWNER, worn, bar, rig.at(10));
-    set(&mut rig, 20, 98);
+    set_energy(&mut rig, 20, 98);
     assert!(starts(&rig.input(20, pick(1)), VIEWER).is_empty());
     let cancel = cancelled(1, CancelTo::Owner);
     let mut ticks = rig.ticks(40, 280).into_iter();
     assert!(ticks.any(|(_, events)| to(&events, OWNER).contains(&&cancel)));
-    set(&mut rig, 300, 99);
+    set_energy(&mut rig, 300, 99);
     assert_eq!(starts(&rig.input(300, pick(2)), VIEWER), [KEEN_ITEM]);
     // The VFX, by tick.
     let vfx = |events: &[Outgoing]| -> Vec<&'static str> {
@@ -2038,13 +1922,7 @@ fn a_class_switch_drops_the_interaction_and_its_cast_modifiers() {
     }
     assert!(rig.interaction().running().is_none());
     assert_eq!(rig.interaction().queued_len(), 0);
-    let sheet = &rig.player().stats;
-    assert!(
-        sheet
-            .modifiers()
-            .keys()
-            .all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
-    );
+    assert!(uncast(&mut rig));
 }
 
 #[test]
@@ -2183,14 +2061,8 @@ fn worn_item_effects_come_back_at_the_respawn() {
     );
     // The viewer's lethal hits in a PvP hub, a save and, a hit window on, a death; the death's
     // tick removes them.
-    let admin = Actor::Admin { uid: 1000, pid: 1 };
-    rig.registry
-        .set_pvp(&mut rig.store, admin, rig.hub, true, None)
-        .unwrap();
-    let lethal = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    pvp(&mut rig.registry, &mut rig.store, rig.hub);
+    let lethal = flat_hit(1_000_000);
     let now = rig.at(30);
     let window = crate::data::Data::builtin().tuning().combat.hit_window;
     for at in [now - window, now] {
@@ -2275,13 +2147,7 @@ fn a_world_change_drops_the_interaction_and_its_cast_modifiers() {
     assert_eq!(rig.registry.world_of(OWNER), Some(decision.to));
     assert!(rig.interaction().running().is_none());
     assert_eq!(rig.interaction().queued_len(), 0);
-    let sheet = &rig.player().stats;
-    assert!(
-        sheet
-            .modifiers()
-            .keys()
-            .all(|key| sheet.source_of(*key) != Some(Source::Cast(CRASH_ITEM)))
-    );
+    assert!(uncast(&mut rig));
 }
 
 #[test]
@@ -2506,9 +2372,7 @@ fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagg
     assert!(rig.tick(160).is_empty());
 }
 
-/// The neon ninja's step NN8 (the design's section 2.4): worn fuel tiers follow their pool, told
-/// after its change: the last tier crossed alone, or with s1.f2 each, and with s1.f4 their holder
-/// begins nothing while one of their tiers is on.
+/// Worn fuel tiers follow their pool, and with s1.f4 hold their holder's begins.
 #[test]
 fn fuel_tiers_follow_their_pool_and_hold_begins_with_f4_while_a_tier_is_on() {
     let mut rig = Rig::new(100.0);

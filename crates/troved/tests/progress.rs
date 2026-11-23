@@ -286,10 +286,7 @@ async fn an_admins_mastery_is_in_the_entry_and_a_grant_is_seen_at_once() {
 const BOARDS_GLYPH: u64 = 900_000_000_000_963;
 const BOARDS_EMAIL: &str = "zq.boards@example.invalid";
 
-/// Badges and leaderboards steps BL6A to BL6B over the admin socket, on a made-up weekly
-/// experience board 21005 and mastery board 1: `xp.grant` to a player in a world is on the board
-/// at once and `level.set` adds nothing; `boards.clear` of board 1 is refused, and of 21005 removes
-/// the stored row and the world's unwritten score, so that `boards.show` lists no one after it.
+/// An admin's experience ranks this week, and a cleared board stays empty.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admins_experience_ranks_this_week_and_a_cleared_board_stays_empty() {
     use trove_admin::results::BoardReport;

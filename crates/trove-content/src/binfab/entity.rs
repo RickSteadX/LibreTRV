@@ -21,10 +21,7 @@ use bytes::Bytes;
 use super::tree::{Failure, FailureKind};
 use crate::varint;
 
-/// An entity: its kind byte, its id and its components in order.
-///
-/// `B` is the body type: `&[u8]` from [`parse_entity`], [`Bytes`] once owned, or anything else
-/// that derefs to bytes (a `Vec<u8>` built by a writer).
+/// An entity: its kind byte, its id and its components in order, `B` its body's bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entity<B = Bytes> {
     /// The first byte. Entity prefabs have `0x36`, `0x4E`, `0x58` or `0x3C` (doc §4.4), the own

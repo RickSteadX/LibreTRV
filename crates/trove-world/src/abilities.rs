@@ -4,133 +4,86 @@
 //! the engine runs. A player's energy and cooldowns are [`crate::energy`] and [`crate::cooldowns`].
 //!
 //! troved hands over the client's events as [`AbilityInput`]s in arrival order
-//! ([`crate::Registry::ability_input`]). A begin the engine does not run (below) is an
-//! [`AbilityInput::Other`]: it interrupts the running ability and takes the counter, its owner's
-//! triggers hear it at the slot type its bar binds it at, and it is never queued nor refused,
-//! since troved serves it on today's path. Begins are keyed by their ability's
-//! path ([`trove_content::tables::prefab_key`]). Each Shot draws the owner's next [`Prediction`]
-//! value as it arrives, before anything queues or drops it: the client draws one per shot (FACT),
-//! a fan's FanShot one per transform of its data, a multishot's one per transform of the row its
-//! pool meets, which it spends after its volley runs, a charged shooter's once per counter, and a
-//! breath's once per counter when the tier its pool meets has a shot, which spends the pool there.
+//! ([`crate::Registry::ability_input`]), begins keyed by their ability's path
+//! ([`trove_content::tables::prefab_key`]); a begin the engine does not run ([`engine_begins`]) is
+//! an [`AbilityInput::Other`], which interrupts the running ability and takes the counter, its
+//! owner's triggers hearing it at the slot type its bar binds it at, and is never queued nor
+//! refused. The engine begins what it can run all of, and a [`ShotHit::DamageOnly`] 0xBA whatever
+//! its chain, since its bullets alone fly. What runs outside the player's part is handed off once
+//! the player is released (`Instance::hand_off`), in the order the inputs and the queue made it.
 //!
-//! The queue is the authority's (FACT). A begin starts at once when the queue is empty and its
-//! check passes, is refused past `QUEUE_HELD_LIMIT` entries, and otherwise waits for its check
-//! until `QUEUE_DEADLINE`. An end or an item RPC runs at once for the current counter with nothing
-//! queued; otherwise it queues behind its begin. The queue runs from its head at each tick, before
-//! the cooldowns tick. The check wants the owner alive, not stunned nor held by its fuel tiers
-//! ([`crate::effects`]), enough energy, the item's cooldown ready, and for a 0x10E its effects
-//! passing CanApply on the caster. Ours: an Other and the owner's death clear the queue, each begin
-//! cancelled to its owner, since one left there would start with no end to come.
+//! The uses, as troved runs them:
+//! - Shots: a fan's FanShot draws one value per transform of its data, a multishot's one per
+//!   transform of the row its pool meets, spending that pool after its volley, a charged shooter's
+//!   once per counter, and a breath's once per counter when the tier its pool meets has a shot,
+//!   which spends the pool there.
+//! - The check wants the owner alive, not stunned nor held by its fuel tiers ([`crate::effects`]),
+//!   enough energy, the item's cooldown ready, and for a 0x10E its effects passing CanApply on the
+//!   caster; the stun and CanApply read the whole instance, so they are asked before the player is
+//!   borrowed. An end or an item RPC runs at once for the current counter with nothing queued, else
+//!   behind its begin; the queue runs at each tick before the cooldowns. An Other and the owner's
+//!   death clear the queue, each begin cancelled to its owner (ours).
+//! - A shooter (0xBA, 0x2FC, 0x222) runs a shot loop, firing every Shot of its counter, after its
+//!   End too (ours: troved runs no animation), each Shot's number choosing its bullet, its f11 its
+//!   modifiers from its begin to its end. A thrower carries its slow (`THROWN_LABEL`) from its
+//!   begin to its Throw; a charged throw 0x2F8 throws and spends the tier its hold reached. A
+//!   charged shooter (0xBE) fires once, the tier its hold reached on troved's clock
+//!   ([`trove_content::tables::Charged::tier_at`]), its end running there.
+//! - A melee 0x6C, bare or picked, holds the interaction and its slow, paying its f5 and starting
+//!   its f23 at its begin, since troved swings it ([`RunningKind::Swings`]); its f19 lasts to the
+//!   next-swing point of its swing in progress at its end, as troved's connection times it
+//!   ([`AbilityInput::End`]), at most `MAX_SWING_OUT` on.
+//! - A channel (0x184) ticks each f7 on troved's clock from its state's start event on its
+//!   player's rig ([`trove_content::tables::ClassChannels`]) until any end, each tick its shape's
+//!   hits and wear. A familiar breath (0x198) costs and starts nothing and fires, at its counter's
+//!   first `SetProjectileOriginAndFire` ([`AbilityInput::Breath`]), the tier its owner's pool met.
+//! - A self-cast (0x10E) with no finder and f9 false puts its effects on its caster once the player
+//!   is released, so the next begin's CanApply sees them; with f20 false the item is the caster. A
+//!   summon's release summons at the hand-off (`Sim::summon`), and a finder's cast puts its effects
+//!   on the finder's targets there, as an applier with source −1 (`Instance::cast`).
+//! - A world change or a class switch drops the interaction and its cast modifiers, and a class
+//!   switch ends the effects of its self-casts' and leaps' items ([`Interaction::items`]). An item
+//!   a gem's swap takes off the bar cancels its live ability, sending nothing
+//!   ([`Registry::cancel_gone`]). A picked begin ([`AbilityInput::Picked`]) runs what a picker
+//!   plays, waiting on the picker's cooldown too ([`AbilityUse::pick_cooldown`]), and a bar item's
+//!   own requirements (0x1DE), all read, hold its begin, a picker's what it plays.
+//! - A teleport 0x78 carries its slow, labelled `charge`, to its end, which, farther than `NO_JUMP`
+//!   and paid, records its player `DASH_SHORT` short of its clamped `SetPositionTarget` and hits on
+//!   its way (`Sim::dash`); a charge 0x78 flies there while its client moves its player, hitting at
+//!   each position reported (`Sim::rush_path`), and stops with its end hit (`Sim::rush_end`). A
+//!   blink 0xE6 pays f1 at its first `SetDirection` ([`AbilityInput::Blink`]), its 0x146 born where
+//!   its player stood and its player recorded where its box stops (`Sim::blink`).
+//! - An animated use 0x14E's keys ([`trove_content::tables::MoveKeys`]) fire on troved's clock
+//!   from its begin, one due after its end too (ours).
 //!
-//! The engine begins what it can run all of ([`engine_begins`]), and a [`ShotHit::DamageOnly`] 0xBA
-//! whatever its chain. A shooter fires every Shot of its counter, after its End too (ours: troved
-//! runs no animation, so it owes no shots), each Shot's number in its hold choosing its bullet; the
-//! bullets' rate cap bounds a client's shots. A thrower fires the first Shot of its counter, a
-//! Throw, spending its f11 and starting its f16 cooldown then (FACT `FUN_1407a9b70`, once per
-//! throw); from its begin until then its thrower carries its slow (`THROWN_LABEL`). A charged throw
-//! 0x2F8 throws, and spends, the tier its hold to the earlier of its Throw and its End reached (the
-//! Dino Tamer's step DT4). A shooter's f11
-//! is its modifiers from its begin to its end, and a melee's f19 from its begin to the next-swing
-//! point of its swing in progress at its end, which troved's connection times
-//! ([`AbilityInput::End`]), at most `MAX_SWING_OUT` on: the 0x6C finishes at its first
-//! `interruptible` past the release (FACT `FUN_14076f890`), and its cleanup then takes them off
-//! (INFERRED, `FUN_14076f4c0`); a begin that starts, a cancel, death, its item leaving the bar or a
-//! dropped interaction takes them off at once (INFERRED, its Interrupt). A shot plays its
-//! state's next text key on its owner (`Handed::Shot`). A launcher runs a shooter's loop, since its
-//! authority fires each owed shot a `SetProjectileOrigin` meets as a 0xBA does (FACT
-//! `FUN_14065a7b0` → `FUN_140819d80`; f13 owes one each f6 while held, `FUN_14065af60`), and starts
-//! its f6 cooldown at each shot (FACT `FUN_140659d10`). A charged shooter (0xBE) carries its f10
-//! from its begin and fires once, at its counter's first Shot before its end, the tier its hold
-//! reached on troved's clock ([`trove_content::tables::Charged::tier_at`]), spending that tier's f3
-//! and starting its f14; its end runs there, so the others are told it ended whether or not an End
-//! follows, as its client often ends it alone (the gunslinger design's D4, D5 and D26). Its Shot
-//! draws once per counter ([`AbilityInput::ChargedShot`]). A blast leap (0xC8) spends its f8,
-//! starts its f16 and puts its f13 on its user at its begin, its f12 until its end, and blasts
-//! once, ended or not: at the top of its player's first input or tick past its start + f6, or at
-//! once before any later begin, as its client begins nothing before its own blast (FACT; the
-//! gunslinger design's D11). The blast draws and spawns its f4 on the first solid top at most
-//! `LEAP_RAY` blocks below the player, nothing and no draw over no ground (FACT `FUN_14061f7b0`);
-//! death, a class switch, a world change, its item leaving the bar or troved's take-back of its
-//! counter drops it. A channel (0x184) carries its f14 from its begin to its end and starts its f17
-//! at its begin; from its begin plus its state's start event on its player's rig
-//! ([`trove_content::tables::ClassChannels`]; the rig of its held polymorph, if any, step DR7) it
-//! ticks each f7 on troved's clock until any end, no `stop_fire` nor 3.5 s for a player, each tick
-//! its shape's hits and wear (`Sim::shape_hits`), the ticks due before an input running ahead of it
-//! (the Dracolyte's step DR2, its design's D1). A familiar breath (0x198) costs and starts nothing
-//! and ends at its counter's first `SetProjectileOriginAndFire` ([`AbilityInput::Breath`]), which
-//! fires the tier its owner's pool met at its arrival (the Dracolyte's step DR6, its design's D7 to
-//! D9).
-//!
-//! A self-cast with no finder and f9 false puts its effects on its caster right after its start,
-//! once the player is released, so the next begin's CanApply sees them. With f20 false the item is
-//! the caster, and one copy per prefab is refreshed whatever item cast it ([`crate::effects`]). A
-//! summon's release summons at the hand-off (`Sim::summon`), and a finder's cast puts its effects
-//! on the finder's targets there, as an applier with source −1 (`Instance::cast`). A toggle's
-//! (f17) begin while its caster holds an effect of its item is its off press: it passes once f18
-//! after the item's last paying begin, whatever its cost, cooldown or CanApply, pays, starts and
-//! applies nothing, and its end or cancel removes the item's effects, told (FACT `FUN_140742080`,
-//! `FUN_140742d50`, `FUN_140742470`; the Solarion's step SO12).
-//!
-//! What runs outside the player's part is handed off once the player is released
-//! (`Instance::hand_off`), in the order the inputs and the queue made it, any end of a live use
-//! whose begin its owner's triggers heard among it, for their f20 (`Sim::hear_end`). The stun and
-//! CanApply read the whole instance, so they are asked before the player is borrowed. A world
-//! change or a class switch drops the interaction and its cast modifiers, and a class switch ends
-//! the effects of its self-casts' and leaps' items ([`Interaction::items`]). An item a gem's swap
-//! takes off the bar cancels its live ability, sending nothing, and its queued begins to the owner
-//! ([`Registry::cancel_gone`]). A picked begin ([`AbilityInput::Picked`]) runs the item a picker
-//! plays, shown under the picker's id, waiting on the picker's cooldown too and starting its f1
-//! ([`AbilityUse::pick_cooldown`]; the Lunar Lancer's step LL3), and a bar item's own
-//! requirements, all read, hold its begin, a picker's what it plays. A melee, bare or
-//! picked, holds the interaction and its slow, paying its f5 and starting its f23 at its begin
-//! ([`RunningKind::Swings`]), since troved swings it (the knight's step KN4). A pick
-//! through a fuel picker waits on that picker's cooldown too and starts it ([`PickedBy::fuel`]),
-//! and troved may switch its shot loop to another tier before its first shot
-//! ([`AbilityInput::Retier`]). A teleport 0x78 carries its slow, labelled `charge`, to its end; its
-//! `SetPositionTarget` is kept clamped to `DASH_REACH`, its first relayed to the others as it came;
-//! its end, farther than `NO_JUMP` and paid, records its player `DASH_SHORT` short of it with no
-//! word to its client, unless that lies past the world's bounds, and hits on its way (`Sim::dash`).
-//! A charge 0x78 does so too, but its end, so far and paid, jumps: it flies to `DASH_SHORT` short
-//! of its target while its client moves its player, hitting on its way at each position reported
-//! (`Sim::rush_path`), and stops with its end hit (`Sim::rush_end`) at the exe's three rules, no
-//! closer tested at a new position alone, or before its player's next begin (the knight's step KN8,
-//! its design's D14 and D15); what drops a blast drops it with no hit. A blink 0xE6 starts nothing
-//! at its begin; its first `SetDirection` ([`AbilityInput::Blink`]), before its end or after it,
-//! pays its f1 by the above-zero rule or does nothing at all, then its 0x146 is born where its
-//! player stood and its player recorded where its box swept along the direction stops, with no
-//! word to its client (`Sim::blink`), and its f6 starts (the Fae Trickster's step FT4). A
-//! grapple 0x27C starts nothing at its begin and keeps the first origin its client sends; its
-//! end is its release, which the others are told is its end, starts its f9 and fires its hook at
-//! that origin, or at the first within `GRAPPLE_WAIT` of the release, drawn as it came, and leaves
-//! it live (FACT `FUN_1406e26e0`, `FUN_1406e2200`). Its hook's attach holds it
-//! (`Sim::hold_grapple`); one with no origin within `GRAPPLE_WAIT`, or no hold within f15 of its
-//! fire, or cut short unheld, misses: it ends, its cooldown cut by f34 (FACT `FUN_1406e32e0`; the
-//! Lunar Lancer's step LL8). A held one pulls its player's copy at f17 a second (f17 × dt each
-//! tick), told to no one, and lands where its next step would pass the point or the distance
-//! stalls: it pays f2 by f33's rule, its item's 0x146 is born at its player with no draw, and its
-//! attach goes at the next tick (FACT `FUN_1406e40d0`, `FUN_1406e3850`, `FUN_1406e25c0`,
-//! `FUN_1406e32e0`). A begin or any cancel cuts a released one short, and a jump a held one (FACT
-//! `FUN_1406e3ad0`): its cooldown is cut to 0, then unheld it misses; held, it pays f2 but for a
-//! dead player (ours) and its attach goes (FACT `FUN_1406e3610`; INFERRED ready, the design's D14;
-//! step LL9). An animated use 0x14E, refused while its player or an effect it holds is tagged
-//! `no dodge` (so before a picker's cooldown starts), pays f3 by the not-below-zero rule and
-//! starts f5 at its begin, and runs to its client's end; its state's keys
-//! ([`trove_content::tables::MoveKeys`]) fire on troved's clock from its begin, one due after its
-//! end too (ours, for lag), until a death, a class switch or a world change drops them. Nothing
-//! moves its player, whose client's root motion does (FACT `FUN_140672ef0`; the Vanguardian's
-//! step CF2).
-//! A leap 0x78 runs as a charge, but its end, so far and paid, jumps at f28 × its player's velocity
-//! plus f20 at the target and f21 up, at most twice |(f20, f21)|, which the others are told, and
-//! troved flies its copy under the players' gravity, told to no one, until it falls onto a block,
-//! slamming there (`Sim::leap_slam`), or at the charge's other two rules; one that does not jump
-//! slams where it stands, where a mob's does not (`mobs::leap`; FACT `FUN_14075c400`,
-//! `FUN_14075a930`, `FUN_14075c980`, `FUN_14075d820`; INFERRED the slam at once; ours the slam at
-//! the touchdown, as troved reads no leap state's keys on a player's rig, where the official may
-//! hit earlier, after its f23 look-ahead; the Lunar Lancer's step LL7, exe read R2). Its end is
-//! heard after its slam, or where its flight is dropped (FACT R2: the landing's hit ends the use;
-//! the Candy Barbarian's step CB3); a queued begin stops the queue until its flight slams, as an
-//! arriving begin's does.
+//! The sources of the rules:
+//! - Each Shot draws the owner's next [`Prediction`] value as it arrives, before anything queues or
+//!   drops it: the client draws one per shot (FACT).
+//! - The queue is the authority's (FACT): a begin starts at once when the queue is empty and its
+//!   check passes, is refused past `QUEUE_HELD_LIMIT` entries, and otherwise waits until
+//!   `QUEUE_DEADLINE`.
+//! - A thrower spends its f11 and starts its f16 cooldown at its Throw (FACT `FUN_1407a9b70`, once
+//!   per throw).
+//! - A melee's f19 holds until its swing's first `interruptible` past the release (FACT
+//!   `FUN_14076f890`), its cleanup then taking it off (INFERRED, `FUN_14076f4c0`), and a cancel at
+//!   once (INFERRED, its Interrupt).
+//! - A launcher fires each owed shot a `SetProjectileOrigin` meets (FACT `FUN_14065a7b0` →
+//!   `FUN_140819d80`; f13 owes one each f6 while held, `FUN_14065af60`) and starts its f6 cooldown
+//!   at each shot (FACT `FUN_140659d10`).
+//! - A blast leap (0xC8) blasts once, ended or not, before any later begin (FACT), on the first
+//!   solid top at most `LEAP_RAY` blocks below the player (FACT `FUN_14061f7b0`).
+//! - A toggle's (f17) off press pays, starts and applies nothing, and its end removes the item's
+//!   effects, told (FACT `FUN_140742080`, `FUN_140742d50`, `FUN_140742470`).
+//! - A grapple 0x27C fires its hook at its release (FACT `FUN_1406e26e0`, `FUN_1406e2200`), misses
+//!   with no hold (FACT `FUN_1406e32e0`), lands and pays f2 (FACT `FUN_1406e40d0`, `FUN_1406e3850`,
+//!   `FUN_1406e25c0`, `FUN_1406e32e0`), and is cut short by a begin, a cancel or a jump, its
+//!   cooldown cut to 0 (FACT `FUN_1406e3ad0`), its attach gone (FACT `FUN_1406e3610`; INFERRED
+//!   ready).
+//! - An animated use 0x14E moves nothing: its client's root motion moves its player (FACT
+//!   `FUN_140672ef0`).
+//! - A leap 0x78 jumps at its end, slamming where it lands (`Sim::leap_slam`; FACT `FUN_14075c400`,
+//!   `FUN_14075a930`, `FUN_14075c980`, `FUN_14075d820`; INFERRED the slam at once), its end heard
+//!   after its slam (FACT R2).
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -146,7 +99,7 @@ use trove_content::tables::{
     prefab_key,
 };
 
-use crate::ability_entities::{EntitySpawn, ShotHit};
+use crate::ability_entities::{EntitySpawn, ShotHit, cells};
 use crate::cooldowns::SwitchItem;
 use crate::effects::{Heard, Outcome, SpawnRequest, Via};
 use crate::energy::{EnergyRule, Spend};
@@ -189,12 +142,9 @@ pub(crate) const FINDER_CAST_SOURCE: i64 = -1;
 /// ends and item RPCs count, and are queued with no cap of their own.
 pub(crate) const QUEUE_HELD_LIMIT: usize = 9;
 
-/// The f13s of a 0x16E the engine begins, each summoning at its end: 1 on release (FACT, the
-/// authority's OnEnd `FUN_14079ed30`, note section 4.2), and 0 at its animation's event 5, where
-/// the client's use ends, so the end comes a frame or two after it (FACT `FUN_14079eee0`;
-/// INFERRED the lag; the Fae Trickster design's D9). Where a 0x16E with another f13 summons is
-/// UNKNOWN, so the engine begins none (the plan's rule: the engine runs an ability only when it
-/// can run all of it).
+/// The f13s of a 0x16E the engine begins: 1 on release (FACT `FUN_14079ed30`, note section 4.2),
+/// and 0 at its animation's event 5 (FACT `FUN_14079eee0`; INFERRED the lag); another f13's moment
+/// is UNKNOWN, so the engine begins none.
 pub(crate) const RELEASE_AT_END: [i64; 2] = [0, 1];
 
 /// The charges of a launcher's f6 cooldown, which has no charges field of its own (FACT
@@ -1224,13 +1174,9 @@ impl<'a> Scene<'a> {
     }
 }
 
-/// Whether the engine begins `ability`, troved's rule too: a use it runs an interaction for, a 0xBA
-/// shooter, a 0x2FC fan, a 0x7E0 multishot, a 0xBE charged shooter, a 0x72 thrower, a 0x222
-/// launcher, a 0x78 teleport, charge or leap, a 0x184 channel, a 0x198 breath, a 0x6C melee, which
-/// troved swings, a 0x16E summon with f13 0 or 1 (`RELEASE_AT_END`) or a 0x10E self-cast with f9 false and, with a
-/// finder, f20 true, a 0xE6 blink, a 0x27C grapple or a 0x14E animated use.
-/// Not a self-cast with f9 true, since when its effects apply is UNKNOWN (note section 4.3), nor
-/// one with a finder and f20 false, whose refresh key is unread (`FUN_1406c0560` → `FUN_1406bd950`).
+/// Whether the engine begins `ability`, troved's rule too: the use kinds the module docs list, not
+/// a self-cast with f9 true (UNKNOWN when its effects apply, note section 4.3) nor one with a
+/// finder and f20 false (`FUN_1406c0560` → `FUN_1406bd950` unread).
 pub fn engine_begins(ability: &AbilityUse) -> bool {
     match &ability.kind {
         UseKind::Shooter(_)
@@ -1293,12 +1239,6 @@ fn clamped(at: [f32; 3], target: [f32; 3]) -> [f32; 3] {
         return target;
     }
     [0, 1, 2].map(|k| at[k] + way[k] / length * DASH_REACH)
-}
-
-/// `direction` turned by `yaw` degrees about the vertical, a fan's transform (FACT `FUN_140698210`).
-fn turned([x, y, z]: [f32; 3], yaw: f32) -> [f32; 3] {
-    let (sin, cos) = yaw.to_radians().sin_cos();
-    [x * cos + z * sin, y, z * cos - x * sin]
 }
 
 /// The squared distance from `a` to `b`, in `f32` on the arrays a flight holds, against its `f32`
@@ -1409,7 +1349,11 @@ impl Player {
                 // As a Shot's, before anything queues or drops it (module docs).
                 let bullets = yaws
                     .iter()
-                    .map(|yaw| (self.prediction().next_u64(), turned(direction, *yaw)))
+                    // A fan's transform turns by degrees (FACT `FUN_140698210`).
+                    .map(|yaw| {
+                        let turned = cells::turned(direction, yaw.to_radians());
+                        (self.prediction().next_u64(), turned)
+                    })
                     .collect();
                 let arrived = scene.now;
                 let shot = ItemRpc::Fan {
@@ -2311,12 +2255,9 @@ impl Player {
         }
     }
 
-    /// A leap's jump at its end, its item and path `(item, path)`, at `target`, its last
-    /// `SetPositionTarget`'s (FACT `FUN_14075a930`, module docs): farther than [`NO_JUMP`] and paid
-    /// by its f5, it flies from where the authority has the player at f28 × its velocity + f20 at
-    /// the target + f21 up, at most twice |(f20, f21)| (FACT `FUN_14075c980`), which the others are
-    /// told; else it slams where the player stands once released (INFERRED, module docs), its end
-    /// heard after.
+    /// A leap's jump at its end, `(item, path)`, at `target` (FACT `FUN_14075a930`, module docs):
+    /// past [`NO_JUMP`] and paid it flies (FACT `FUN_14075c980`), else it slams where the player
+    /// stands (INFERRED), its end heard after.
     fn leap(&mut self, scene: &mut Scene<'_>, (item, path): (u64, &str), target: Option<[f32; 3]>) {
         let Some(UseKind::Leap(leap)) = scene.abilities.get(path).map(|use_| &use_.kind) else {
             let running = self.interaction_mut().running.as_mut();
@@ -2848,9 +2789,7 @@ impl Player {
     }
 
     /// The interaction's part of the tick: the owner's death, a leap's due blast, the queue, then
-    /// the cooldowns (module docs). Whether the queue stopped after a self-cast whose effects go on
-    /// its caster first, or a leap (module docs): the instance puts them on and runs the part
-    /// again, which goes on with the queue and ticks the cooldowns once it runs to its end.
+    /// the cooldowns (module docs).
     fn tick_interaction(&mut self, scene: &mut Scene<'_>) -> bool {
         if self.death.is_some() {
             self.end_by_death(scene);
@@ -3267,12 +3206,9 @@ impl Instance {
     }
 
     /// Hands off what one player's part recorded at `now`, in the order it recorded it (module
-    /// docs): each shot it let through fires its bullet ([`Instance::fire`], which may fire none),
-    /// each release summons ([`Instance::summon`]), each cast puts its effects on its finder's
-    /// targets ([`Instance::cast`]), each blast spawns its explosion, each unhook's attach goes at
-    /// the next tick, each breath's spend spends its pool, each begin's item goes to the owner's
-    /// held 0x5C with s1.f6 and its slot type to the owner's triggers and slot swaps, each spend's
-    /// energy to its triggers, and each jump to its 0x388. What they tell, in order.
+    /// docs): shots ([`Instance::fire`]), releases ([`Instance::summon`]), casts
+    /// ([`Instance::cast`]), blasts, unhooks, breaths, begins, spends and jumps; what they tell, in
+    /// order.
     fn hand_off(&mut self, handed: Vec<Handed>, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for handed in handed {
@@ -3389,14 +3325,10 @@ impl Instance {
         events
     }
 
-    /// `input` of `session`'s player at `now` (module docs): what it makes for whom, the player's
-    /// part's, then what the part recorded handed off ([`Instance::hand_off`]: a shot's bullet, a
-    /// release's summons, a cast's effects), then a self-cast's effects' on its caster and their
-    /// spawns', then the Cursed Skulls its hits struck ([`Instance::skulls_struck`]); a jump, what
-    /// tuning.yaml's `player.jump_effects` (`Sim::apply_system`), then what its held 0x388 apply
-    /// (`Sim::hear_jump`), after the 0x5A unfires waiting for its landing (`Sim::alight`), and a
-    /// ride its 0x5A's (`Sim::hear_ride`).
-    /// Nothing for a player not here.
+    /// `input` of `session`'s player at `now` (module docs): the player's part, then what it handed
+    /// off ([`Instance::hand_off`]), a self-cast's effects, the Cursed Skulls struck
+    /// ([`Instance::skulls_struck`]), and a jump's or a ride's triggers; nothing for a player not
+    /// here.
     pub(crate) fn ability_input(
         &mut self,
         session: SessionId,
@@ -3467,12 +3399,8 @@ impl Instance {
     }
 
     /// The interactions' part of the tick at `now`, player by player in session order: each
-    /// player's death, queue and cooldowns, what its queue run recorded handed off after it
-    /// ([`Instance::hand_off`]: a queued shot's bullet, a queued end's summons, a queued cast's
-    /// effects), then its self-casts' effects (module docs). A player's queue stops after each
-    /// self-cast whose effects go on its caster and each leap, and goes on once they are on, its
-    /// check and a leap's ground asked again, and at a begin behind a flying leap, which slams
-    /// first (module docs).
+    /// one's death, queue and cooldowns, then what its queue handed off ([`Instance::hand_off`])
+    /// and its self-casts' effects (module docs).
     pub(crate) fn tick_abilities(&mut self, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let sessions: Vec<SessionId> = self.sessions().collect();
@@ -3577,10 +3505,7 @@ impl Instance {
     }
 
     /// The flight of `session`'s living player's charge at `now`, if any (module docs), by
-    /// `by`: what it tells. At a new position it stops within the root of f3 × 0.5 of where it
-    /// flies, no closer than the last, or past [`RUSH_LONGEST`], else hits on its way there; at a
-    /// tick it stops past [`RUSH_LONGEST`]; before a later begin it stops. A stop hits where the
-    /// player stands, and the flight goes. A leap's flight is its own (`Instance::leap_flight`).
+    /// `by`: what it tells.
     pub(crate) fn fly(&mut self, session: SessionId, by: Fly, now: Instant) -> Vec<Outgoing> {
         if let Some(events) = self.leap_flight(session, by, now) {
             return events;
@@ -3865,11 +3790,8 @@ impl Instance {
     }
 
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
-    /// `FUN_1406cfa10`): what an item put on before ends, then each effect of its 0x12A f0 goes on
-    /// (`Sim::apply_worn`, a missing one skipped), its spawns made, and the item keeps the ids it
-    /// added. An item of another use puts nothing on. The class's own entry ([`CLASS_WORN`]) puts
-    /// on each effect of its f30 whose chain is ready, cast by the player with the source 0
-    /// (`Sim::apply_class_worn`).
+    /// `FUN_1406cfa10`; `Sim::apply_worn`), and for [`CLASS_WORN`] its f30's ready ones with the
+    /// source 0 (`Sim::apply_class_worn`).
     pub(crate) fn put_on_worn(
         &mut self,
         session: SessionId,
@@ -3937,11 +3859,8 @@ pub(crate) struct Worn {
 
 impl Registry {
     /// An ability input of `session`'s player at `now`, in the order the client sent it (module
-    /// docs; troved's inbox, docs/abilities-plan.md step 8): what it makes for whom, a shot's
-    /// bullet among it. The queued inputs are retried at every [`Registry::tick`]. A level up of
-    /// a kill among it, a bullet's at its birth, is restatted after it, as a strike's is
-    /// (`Registry::restat_level_ups`), and then a chest it broke drops its loot
-    /// (`Registry::drop_broken_chests`). Nothing for a player in no world.
+    /// docs): what it makes for whom, then its level ups' restat and its broken chests' loot;
+    /// queued inputs retry at every [`Registry::tick`].
     pub fn ability_input(
         &mut self,
         session: SessionId,
@@ -4059,16 +3978,9 @@ impl Registry {
         events
     }
 
-    /// What `session`'s player wears from now on, `worn`: each item's id and the path of its
-    /// 0x12A ability, as troved reads them off its bar (docs/abilities-plan.md step 8) and its
-    /// class gems ([`Registry::class_gems`]), a 0x9A's asking for its familiar
-    /// (`crate::allies`), and [`CLASS_WORN`] with its class file stem for the class's own; an
-    /// entry of another use is not kept. The effects the items that left the list put on end
-    /// with their removals, and the new items' go on at `now` (a dead player's at its respawn;
-    /// `Instance::put_on_worn`); a respawn puts them all on again. `bar` are the paths of its
-    /// bar's items, whose tags a requirement's `Tags` counts as its own and whose slot types a
-    /// 0x322 starts ([`crate::effects`]). What that tells every player of its world; nothing for a
-    /// player in no world.
+    /// What `session`'s player wears from now on, `worn` (each item's id and 0x12A path,
+    /// [`CLASS_WORN`] for the class's own), and its `bar`'s paths: the left items' effects end, the
+    /// new ones' go on (`Instance::put_on_worn`).
     pub fn wear(
         &mut self,
         session: SessionId,
@@ -4117,12 +4029,9 @@ pub(crate) fn familiar_of(
     })
 }
 
-/// An ability's own cooldown as a class switch starts it: a 0xBA's, a 0x2FC's or a 0x7E0's f19, a
-/// 0x16E's f10, a 0x10E's f3 and a 0x72's f16 through their `cooldown`, a 0x222's f6, a 0x78's f24,
-/// a 0xE6's f6, a 0x14E's f5 (INFERRED for the 0x72 and the 0x222 from what their uses start,
-/// `FUN_1407a9b70`, `FUN_140659d10`), a picker's f1 ([`AbilityUse::pick_cooldown`]); 0, so 4 s,
-/// for another use, whose own the switch does not read, a 0xBE's f14, a 0xC8's f16 and a 0x27C's
-/// f9 among them (ours); none without a use, which the switch skips (FACT, `FUN_1406479d0`).
+/// An ability's own cooldown as a class switch starts it, by its use kind (INFERRED for the 0x72
+/// and the 0x222, `FUN_1407a9b70`, `FUN_140659d10`; [`AbilityUse::pick_cooldown`]), 0 for the
+/// others (ours), none without a use (FACT, `FUN_1406479d0`).
 pub(crate) fn own_cooldown(ability: &AbilityUse) -> Option<f64> {
     match &ability.kind {
         UseKind::Shooter(shooter)

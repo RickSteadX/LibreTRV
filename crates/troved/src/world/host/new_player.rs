@@ -140,9 +140,7 @@ impl WorldHost {
     }
 
     /// An admin's `daily.set --login-day` of `account` (design section 2.7): with `day` 1 to 7,
-    /// at most the schedule's last, that day unlocked and waiting, the days before it claimed,
-    /// stamped now; with 0, the seven days anew. Stored and told to its player in a world; with no
-    /// `day`, only read.
+    /// at most the schedule's last, that day unlocked and waiting; with 0, the seven days anew.
     pub(super) fn set_login_day(
         &mut self,
         store: &mut Store,

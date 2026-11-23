@@ -83,16 +83,9 @@ impl WorldHost {
     }
 
     /// Gives `account` what of `product` it lacks for `cost` (shop design section 2.3): the items,
-    /// each prefab's counts summed, the recipes it has not learnt, the classes it does not own,
-    /// granted and not switched to, the credits and the Patron days; the collectables every player
-    /// owns, and what gives nothing, are skipped. The debit and the credits with their ledger rows,
-    /// the buy-once key, the Patron's end, the recipes, the classes, the item slots and an admin's
-    /// audit row commit in one store transaction, or nothing changes. A player in a world is told:
-    /// the others as of any grant, the account's player its recipes, classes, entitlements, Patron
-    /// level and their mastery after its own update of its items and wallet, which an admin's grant
-    /// delivers and a purchase returns for its answer. An account in no world finds it all at its
-    /// next entry. An item's use is a purchase whose price is one of the item, of its player's
-    /// items; a claim of play commits its marks with what it gives, and its caller tells it.
+    /// each prefab's counts summed, the recipes, classes, credits and Patron days, in one store
+    /// transaction or not at all; a player in a world is told, an account in no world finds it at
+    /// its next entry.
     ///
     /// # Errors
     ///
@@ -133,8 +126,7 @@ impl WorldHost {
     }
 
     /// [`WorldHost::grant_marked`], which also writes the claims `claims` in its commit, told
-    /// [`GiveError::NoRoom`] apart (rewards design section 2.2); only an admin's grant is told its
-    /// update here. A purchase of items adds their receipt to its commit and its update.
+    /// [`GiveError::NoRoom`] apart (rewards design section 2.2).
     ///
     /// # Errors
     ///
@@ -350,10 +342,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's `Grant` of its item `item` (shop design section 5.3): the product of
-    /// the catalogue a coin's `pick` names on its page (design M2), or an unlocker's own, given for
-    /// the item ([`WorldHost::grant_product`]); a class so given is then switched to, as the class
-    /// page's purchase switches. `None`, nothing changed, for an item that is no coin or unlocker,
-    /// a product it does not give, or one that gives nothing.
+    /// the catalogue a coin's `pick` names on its page, or an unlocker's own; `None`, nothing
+    /// changed, for an item that gives nothing.
     pub(crate) fn grant_from_item(
         &mut self,
         store: &mut Store,
@@ -444,9 +434,7 @@ impl WorldHost {
     }
 
     /// Tells `session`'s player its Patron level is now `level`, after the own update of its 0x00
-    /// f26: `HandlePatronLevelChange` (design section 4.2) and its Star Bar's next reward, then its
-    /// world its stats with the Patron's while it lasts ([`Granted::Patron`], design section 4.3)
-    /// and its Daily Bonus, twice a Patron's, in one restat.
+    /// f26: `HandlePatronLevelChange` (design section 4.2), then its stats and Daily Bonus.
     fn tell_patron(&mut self, session: SessionId, level: i64) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
@@ -471,9 +459,7 @@ impl WorldHost {
     }
 
     /// Ends the Patron of each player whose Patron ended by `now`, the registry's wall clock (shop
-    /// design section 4.2), as its next join would: once the store forgets it, its client gets its
-    /// own 0x00 f26 and 0xA6 f8 changed in place, then `HandlePatronLevelChange (0)`. A Patron the
-    /// store still holds stays: to its new end, or to the next tick when the store fails.
+    /// design section 4.2), as its next join would; a Patron the store still holds stays.
     pub(super) fn expire_patrons(&mut self, store: &mut Store, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let ended = self.members.iter();

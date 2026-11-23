@@ -3,29 +3,20 @@
 //! counts are the goldens' adventure worlds' (seven worlds, 144 lots, 82 plots on them,
 //! 2026-11-01), per zone.
 //!
-//! - A map column is a lot by a draw of its own and its zone's share, biomes.yaml's: the starting
-//!   zones' or the biome's (OBSERVED: each zone's `cornerstones` layer fills a share of its
-//!   columns, some 9 % in the starting zones, 0.9 to 2.4 % in the biomes, none in Sundered
-//!   Uplands). Of two that share an edge only the lower draw is one, and the draws are taken
-//!   against the threshold that keeps the share (`threshold`). The starting zones fit that
-//!   (OBSERVED: another lot within a column of 19 of their 60 lots and within two of 56; the rule
-//!   over the same captured columns gives 19 and 50). The biomes' spacing is INFERRED: their
-//!   `cornerstones01` zones hold lots a little apart (within two columns 6 of 59, within three
-//!   17; the rule 14 and 25, and no wider gap fits: one of two columns gives 12 and 24, one of
-//!   three none within two), the highlands' `cornerstones03` zones closer (two pairs share an
-//!   edge, within three columns 20 of 22; the rule 14). None lies on the spawn's plateau or near
-//!   a dungeon.
-//! - Its floor, the plot's, lies at the median of its ground's surface, so that its base lies a
-//!   block under the ground around it (OBSERVED: the floor less the median ground just outside is
-//!   0 at 27 of the 82 plots, its median, −19 to −1 at 29, 1 at 24 and 2 at 2); a lot whose floor
-//!   would lie on the shore or in the sea is none.
-//! - Under the floor lie [`LOT_DEPTH`] cells of [`LOT_BASE`] (OBSERVED, every lot); no cave opens
-//!   it, and nothing grows or stands in it. Over it lies air, but for the decorations standing
-//!   beside it, which may reach over it (OBSERVED: 25 of the 81 free plots' lots hold such cells,
-//!   in at most 64 of their 256 block columns; 15 of 23 in the highlands, 5 of 46 in the starting
-//!   zones and 5 of 12 elsewhere).
+//! - A map column is a lot by a draw of its own and its zone's share, biomes.yaml's (OBSERVED: each
+//!   zone's `cornerstones` layer fills some 9 % in the starting zones, 0.9 to 2.4 % in the biomes,
+//!   none in Sundered Uplands), only the lower of two that share an edge (`threshold`). The
+//!   starting zones fit that (OBSERVED: another lot within a column of 19 of their 60 lots and
+//!   within two of 56; the rule gives 19 and 50); the biomes' spacing is INFERRED (`cornerstones01`
+//!   lots within two columns 6 of 59, within three 17; the rule 14 and 25). None lies on the
+//!   spawn's plateau or near a dungeon.
+//! - Its floor lies at the median of its ground's surface (OBSERVED: the floor less the median
+//!   ground just outside is 0 at 27 of the 82 plots, its median, −19 to −1 at 29, 1 at 24 and 2 at
+//!   2), over [`LOT_DEPTH`] cells of [`LOT_BASE`] (OBSERVED, every lot), air above but for
+//!   decorations beside it (OBSERVED: 25 of the 81 free plots' lots, in at most 64 of their 256
+//!   block columns; 15 of 23 in the highlands, 5 of 46 in the starting zones, 5 of 12 elsewhere).
 //! - Its plot stands on the edge over the lowest ground outside, facing in (OBSERVED: 58 of 79
-//!   plots, where a draw would give a quarter), a tie going by `FACINGS`.
+//!   plots), a tie going by `FACINGS`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

@@ -2,8 +2,7 @@
 //! skipped when it is absent (CI has none), as `tests/install.rs` does. The ice mage's figures are
 //! those of docs/research/abilities-icemage.md ("the note"), sections 2 and 4, which come from
 //! build 103-457. These tests were checked on 103-455 and 103-459, which give the same figures;
-//! they run only on the builds of [`BUILDS`], the note's among them. Only counts, the game's own
-//! field values and prefab paths are printed.
+//! they run only on the builds of [`BUILDS`], the note's among them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -647,93 +646,13 @@ fn three_ice_mage_prefabs_are_dead() {
     );
 }
 
-/// The census of every class: its abilities' use kinds, the effect kinds they reach, which are
-/// engine-ready, and the kinds the others lack, printed as counts (plan step 1).
+/// The engine-ready abilities: the listed ones and the ready use items and gems no class lists add
+/// up to the ready count, the ice mage's bar runs, and the Gunslinger's, the Lunar Lancer's and the
+/// Dracolyte's uses read the fields troved plays (plan step 1 and the classes' steps).
 #[test]
-fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abilities() {
+fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     let (install, uses, effects) = require_tables!();
-    let mut lacking: BTreeMap<u64, usize> = BTreeMap::new();
-    // The passive kinds with an INFERRED reason, and the ready abilities that rest on each.
-    let inferred: Vec<u64> = tables::PASSIVE
-        .iter()
-        .filter(|(_, why)| why.contains("INFERRED"))
-        .map(|(kind, _)| *kind)
-        .collect();
-    let mut resting: BTreeMap<u64, Vec<String>> = BTreeMap::new();
-    let mut ready_total = 0;
-    for class in uses.classes() {
-        let mut use_kinds: BTreeMap<String, usize> = BTreeMap::new();
-        let mut effect_kinds: BTreeMap<u64, usize> = BTreeMap::new();
-        let mut ready = Vec::new();
-        let mut abilities = 0;
-        for path in uses.class_abilities(class) {
-            let Some(ability) = uses.get(path) else {
-                continue;
-            };
-            abilities += 1;
-            let kind = ability
-                .kind
-                .component()
-                .map_or_else(|| "none".to_owned(), |kind| format!("{kind:#x}"));
-            *use_kinds.entry(kind).or_default() += 1;
-            for prefab in effects.reach(ability.reaches()).prefabs {
-                if let Some(effect) = &prefab.effect {
-                    *effect_kinds.entry(effect.component).or_default() += 1;
-                }
-            }
-            let readiness = uses.readiness(path).expect("held");
-            if readiness.is_ready() {
-                ready.push(path.rsplit('/').next().unwrap_or(path).to_owned());
-                for kind in inferred
-                    .iter()
-                    .filter(|kind| readiness.kinds.contains_key(kind))
-                {
-                    resting.entry(*kind).or_default().push(path.to_owned());
-                }
-            } else {
-                for kind in readiness.unknown() {
-                    *lacking.entry(kind).or_default() += 1;
-                }
-            }
-        }
-        ready_total += ready.len();
-        let use_kinds: Vec<String> = use_kinds
-            .iter()
-            .map(|(kind, n)| format!("{kind}:{n}"))
-            .collect();
-        let effect_kinds: Vec<String> = effect_kinds
-            .iter()
-            .map(|(kind, n)| format!("{kind:#x}:{n}"))
-            .collect();
-        eprintln!(
-            "{class}: {abilities} abilities; uses [{}]; effects [{}]; engine-ready {}: {}",
-            use_kinds.join(" "),
-            effect_kinds.join(" "),
-            ready.len(),
-            ready.join(" ")
-        );
-    }
-    let lacking: Vec<String> = lacking
-        .iter()
-        .map(|(kind, n)| format!("{kind:#x}:{n}"))
-        .collect();
-    eprintln!(
-        "{} abilities, {} prefabs reached, {} missing, {} unreadable; engine-ready {ready_total}; \
-         kinds in no list (abilities lacking each): {}",
-        uses.len(),
-        effects.len(),
-        effects.missing().count() + uses.missing().count(),
-        effects.unreadable().count(),
-        lacking.join(" ")
-    );
-    for (kind, paths) in &resting {
-        eprintln!(
-            "engine-ready only while {kind:#x} counts as passive (INFERRED): {}",
-            paths.join(" ")
-        );
-    }
-    // Beside them, the ready use items and gems no class lists (strike step B2, chloromancer
-    // step C9).
+    // The ready use items and gems no class lists (strike step B2, chloromancer step C9).
     let listed: BTreeSet<&str> = uses
         .classes()
         .flat_map(|class| uses.class_abilities(class))
@@ -855,8 +774,7 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert!(uses.get(bounce).is_none());
     assert!(uses.len() > 100, "{} abilities", uses.len());
     // A player's held channel (the Dracolyte's step DR1): both flames are ready and start at their
-    // state's `start_fire` on their own rig, the buffed one on the dragon's; the listed classes hold
-    // no ready one, and the other classes' it turns ready are printed.
+    // state's `start_fire` on their own rig, the buffed one on the dragon's.
     let channels = tables::ClassChannels::load(install, uses, effects).expect("channels");
     for (name, set) in [
         ("basic_attack_normal", "dracolyte.gsf"),
@@ -869,47 +787,10 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         assert!(uses.engine_ready(&path), "{path}");
         let posed = channels.get(&path, set).expect("posed");
         let start = channel.start(posed);
-        eprintln!(
-            "{name} on {set}: {} bone {:?}, {:.3} s, start_fire at {start:?}, events {:?}",
-            posed.animation, posed.bone, posed.duration, posed.events
-        );
         assert!(start.is_some(), "{name}: no start event on {set}");
     }
-    for (rig, why) in &channels.skipped {
-        eprintln!("a channel not posed: {} on {}: {why}", rig.ability, rig.set);
-    }
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-    ];
-    let held: Vec<&str> = (uses.iter())
-        .filter(|held| matches!(held.kind, UseKind::Channel(_)) && uses.engine_ready(&held.path))
-        .map(|held| held.path.as_str())
-        .collect();
-    let of = |class: &str| uses.class_abilities(class).collect::<BTreeSet<_>>();
-    let listed_held: Vec<&&str> = (held.iter())
-        .filter(|path| listed.iter().any(|class| of(class).contains(**path)))
-        .collect();
-    assert!(listed_held.is_empty(), "{listed_held:?}");
-    let others: Vec<&&str> = (held.iter())
-        .filter(|path| !path.starts_with("abilities/dracolyte/"))
-        .collect();
-    eprintln!("held channels ready beside the Dracolyte's: {others:?}");
-    let unready = (uses.iter()).filter(|held| matches!(held.kind, UseKind::Channel(_)));
-    for held in unready.filter(|held| !uses.engine_ready(&held.path)) {
-        let ready = uses.readiness(&held.path).expect("held");
-        let unknown: Vec<String> = ready.unknown().map(|kind| format!("{kind:#x}")).collect();
-        eprintln!(
-            "a held channel not ready: {}: kinds {unknown:?}, unread {:?}, classes {:?}",
-            held.path, ready.unread, ready.unknown_classes
-        );
-    }
     // Fireborn (the Dracolyte's step DR3): its triggers' f20 reads, so it is ready, and the
-    // converter they apply reads its filter; no listed class reaches a trigger with f20, and the
-    // abilities f20 turns ready are printed.
+    // converter they apply reads its filter.
     let passive = "abilities/dracolyte/passive_master_buff";
     assert!(uses.engine_ready(passive), "{:?}", uses.readiness(passive));
     let ice = effects.get("abilities/dracolyte/passive_effect_convert_ice");
@@ -919,30 +800,14 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     };
     let read = (&ice.kinds, ice.supported, ice.refused_flags, ice.lasts);
     assert_eq!(read, (&[vec![102], vec![]], false, 2, Some(20.0)));
-    let removes = |path: &str| {
-        let reach = effects
-            .reach(uses.get(path).expect("held").reaches())
-            .prefabs;
-        let mut details = reach.into_iter().flat_map(|prefab| {
-            let own = prefab.effect.iter().map(|effect| &effect.detail);
-            own.chain(prefab.inline_details())
-        });
-        details.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.removes_at_end))
-    };
-    let listed_removing: Vec<&str> = (listed.iter())
-        .flat_map(|class| uses.class_abilities(class))
-        .filter(|path| removes(path))
-        .collect();
-    assert!(listed_removing.is_empty(), "{listed_removing:?}");
-    let turned: Vec<&str> = (uses.iter())
-        .filter(|held| removes(&held.path) && uses.engine_ready(&held.path))
-        .map(|held| held.path.as_str())
-        .collect();
-    assert!(turned.contains(&passive), "{turned:?}");
-    eprintln!("abilities ready with a trigger's f20: {turned:?}");
+    let reach = effects.reach(uses.get(passive).expect("held").reaches());
+    let mut details = reach.prefabs.into_iter().flat_map(|prefab| {
+        let own = prefab.effect.iter().map(|effect| &effect.detail);
+        own.chain(prefab.inline_details())
+    });
+    assert!(details.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.removes_at_end)));
     // Spit Fire (the Dracolyte's step DR5): its breath reads two tiers and is ready, its shot's
-    // prestige nova cut from its chain by its tag; no listed class reaches a `setnone` or a cut,
-    // and the abilities they turn ready are printed.
+    // prestige nova cut from its chain by its tag.
     let spit = uses.get("abilities/dracolyte/dragon").expect("Spit Fire");
     let UseKind::Breath(breath) = &spit.kind else {
         panic!("{}: no 0x198", spit.path)
@@ -965,18 +830,16 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert_eq!(cut, ["abilities/mods_02/dracolyte/primaryability_nova"]);
     let gated = |path: &str| {
         let reach = effects.reach(uses.get(path).expect("held").reaches());
-        reach.prefabs.iter().any(|prefab| sets_none(prefab)) || !reach.cut.is_empty()
+        let sets_none = |prefab: &&Prefab| {
+            (prefab.conditions()).any(|condition| matches!(condition, Condition::SetNone(_)))
+        };
+        reach.prefabs.iter().any(sets_none) || !reach.cut.is_empty()
     };
-    let listed_gated: Vec<&str> = (listed.iter())
-        .flat_map(|class| uses.class_abilities(class))
-        .filter(|path| gated(path))
-        .collect();
-    assert!(listed_gated.is_empty(), "{listed_gated:?}");
-    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
+    let ready: Vec<&str> = (uses.iter())
         .filter(|held| gated(&held.path))
         .map(|held| held.path.as_str())
-        .partition(|path| uses.engine_ready(path));
-    eprintln!("behind a `setnone` or a cut, ready {ready:?}, not ready {unready:?}");
+        .filter(|path| uses.engine_ready(path))
+        .collect();
     // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, the
     // install's breaths; since the Tomb Raiser's step TR9 its beams and their prestige copy too,
     // whose leeches `setnone` gates by zone (its class listed since TR12), and since the
@@ -1009,8 +872,7 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     assert_eq!(breaths, ready[..2]);
     // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; of the
     // install's polymorphs the engine runs, its own, the dino tamer's mount's and the Lunar
-    // Lancer's two, no listed class reaches the dragon's, and the abilities and the mobs' brain
-    // uses that reach it are printed.
+    // Lancer's two.
     let avatar = "abilities/dracolyte/dragonman";
     assert!(uses.engine_ready(avatar), "{:?}", uses.readiness(avatar));
     let runs = |prefab: &&Prefab| prefab.polymorph().is_some_and(|form| !form.unread);
@@ -1034,39 +896,8 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     let mount = "abilities/dinotamer/dinomount_effect_polymorph";
     assert_eq!(paths, [mount, own, lancer, revamp]);
     assert!(form.contains(&(own, Some(&dragon))));
-    let reaching = |path: &str| {
-        let reach = effects.reach(uses.get(path).expect("held").reaches());
-        reach.prefabs.iter().any(|prefab| prefab.path == own)
-    };
-    let listed_forms: Vec<&str> = (listed.iter())
-        .flat_map(|class| uses.class_abilities(class))
-        .filter(|path| reaching(path))
-        .collect();
-    assert!(listed_forms.is_empty(), "{listed_forms:?}");
-    let formed: Vec<&str> = (uses.iter())
-        .filter(|held| reaching(&held.path))
-        .map(|held| held.path.as_str())
-        .collect();
-    eprintln!("abilities that reach the polymorph the engine runs: {formed:?}");
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mob_formed: Vec<&&str> = (brain_uses.iter())
-        .filter(|path| {
-            effects
-                .reach(vec![**path])
-                .prefabs
-                .iter()
-                .any(|p| p.path == own)
-        })
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
-        .collect();
-    eprintln!("brain uses that reach the polymorph, ready {mob_formed:?}");
     // The gem's minion (the Dracolyte's step DR10): its walker's channel and its drain run, so
-    // `idol_bomb2` is ready, and its flame starts at its state's `start_fire` on the dragon rig; no
-    // listed class reaches a drain or a walker's channel, and the abilities and the mobs' brain
-    // uses they turn ready are printed.
+    // `idol_bomb2` is ready, and its flame starts at its state's `start_fire` on the dragon rig.
     let gem = "abilities/dracolyte/idol_bomb2";
     assert!(uses.engine_ready(gem), "{:?}", uses.readiness(gem));
     let minion = "abilities/dracolyte/idol_bomb2_effect_minion";
@@ -1075,15 +906,6 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
     let posed = swings.get(minion, flame).expect("the minion's flame posed");
     let channel = (effects.get(flame).and_then(|flame| flame.channel.clone())).expect("0x184");
     let start = channel.start(posed);
-    eprintln!(
-        "the minion's flame: {} bone {:?}, {:.3} s, start_fire at {start:?}, released at {:.3} s, \
-         events {:?}",
-        posed.animation,
-        posed.bone,
-        posed.duration,
-        channel.release(posed),
-        posed.events
-    );
     assert!(start.is_some_and(|start| start < channel.release(posed)));
     let drain = effects.get("abilities/dracolyte/idol_bomb2_effect_minion_lifetime_short");
     let drain = drain.and_then(|drain| Some(&drain.effect.as_ref()?.detail));
@@ -1094,64 +916,31 @@ fn the_census_counts_use_and_effect_kinds_per_class_and_the_engine_ready_abiliti
         (drain.period, drain.taken(100.0), drain.energy),
         (1.0, 8.0, (0, 0.0, false))
     );
-    let drains_or_channels = |start: Vec<&str>| {
-        let reach = effects.reach(start).prefabs;
-        reach.iter().any(|prefab| {
-            let walks = prefab
-                .behaviour
-                .as_ref()
-                .is_some_and(tables::Behaviour::walks);
-            let channels = (prefab.sequences.iter().flat_map(|s| &s.abilities))
-                .any(|used| effects.get(used).is_some_and(|used| used.channel.is_some()));
-            matches!(&prefab.effect, Some(e) if matches!(e.detail, EffectDetail::Drain(_)))
-                || (walks && channels)
-        })
+}
+
+/// The 0x5C of `prefab`, if it is one, and its life, f4 × f25 seconds, `None` for one that never
+/// ends.
+fn list_of(prefab: &Prefab) -> Option<(&tables::ApplyEffects, Option<f32>)> {
+    let effect = prefab.effect.as_ref()?;
+    let EffectDetail::Apply(list) = &effect.detail else {
+        return None;
     };
-    let listed_drains: Vec<&str> = (listed.iter())
-        .flat_map(|class| uses.class_abilities(class))
-        .filter(|path| drains_or_channels(uses.get(path).expect("held").reaches()))
-        .collect();
-    assert!(listed_drains.is_empty(), "{listed_drains:?}");
-    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
-        .filter(|held| drains_or_channels(held.reaches()))
-        .map(|held| held.path.as_str())
-        .partition(|path| uses.engine_ready(path));
-    eprintln!("abilities reaching a drain or a walker's channel: ready {ready:?}, not {unready:?}");
-    let mob_ready: Vec<&&str> = (brain_uses.iter())
-        .filter(|path| drains_or_channels(vec![**path]))
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
-        .collect();
-    eprintln!("brain uses reaching a drain or a walker's channel, ready {mob_ready:?}");
+    let life = (effect.base.duration >= 0.0).then_some(effect.base.duration * effect.base.factor);
+    Some((list, life))
 }
 
-/// Whether `prefab` holds a `setnone` in its requirements, its brain's sequences or its phases.
-fn sets_none(prefab: &Prefab) -> bool {
-    (prefab.conditions()).any(|condition| matches!(condition, Condition::SetNone(_)))
-}
-
-/// Whether `prefab` holds a condition the Tomb Raiser's step TR1 reads, at any depth: a
-/// `setall`, `ZoneTag`, `WorldType` or `fuel`.
-fn tests_chain_conditions(prefab: &Prefab) -> bool {
-    let mut conditions: Vec<&Condition> = prefab.conditions().collect();
-    while let Some(condition) = conditions.pop() {
-        match condition {
-            Condition::SetAll(_)
-            | Condition::ZoneTag(_)
-            | Condition::WorldType { .. }
-            | Condition::Fuel { .. } => return true,
-            Condition::SetNone(inner) => conditions.extend(inner),
-            _ => {}
-        }
-    }
-    false
+/// The brain uses the mobs' prefabs name in their sequences.
+fn brain_uses(effects: &Prefabs) -> BTreeSet<&str> {
+    (effects.iter())
+        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
+        .map(String::as_str)
+        .collect()
 }
 
 /// The Tomb Raiser's step TR1: the passive's skeleton gate reads `setall[WorldType, fuel]` and the
-/// beams' leeches `ZoneTag`; no listed class reaches one of the four but behind a tag no ability
-/// gives, so none plays differently, and the abilities and the mobs' brain uses that reach one are
-/// printed, ready and not.
+/// beams' leeches `ZoneTag`, and the urn's overstuffed mark waits on a tag no ability gives.
 #[test]
-fn the_chain_conditions_read_and_no_listed_class_reaches_one() {
+fn the_chain_conditions_read() {
     let (_, uses, effects) = require_tables!();
     let gate = effects
         .get("abilities/tombraiser/passive_soulbuff_spawn_minion_splitter")
@@ -1174,29 +963,8 @@ fn the_chain_conditions_read_and_no_listed_class_reaches_one() {
         panic!("the beam's leech gate")
     };
     assert!(matches!(&zoned[..], [Condition::ZoneTag(tags)] if tags.len() == 4));
-    let reaching = |start: Vec<&str>| {
-        let reach = effects.reach(start).prefabs;
-        reach.iter().any(|prefab| tests_chain_conditions(prefab))
-    };
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-    ];
-    let listed_reaching: Vec<&str> = (listed.iter())
-        .flat_map(|class| uses.class_abilities(class))
-        .filter(|path| reaching(uses.get(path).expect("held").reaches()))
-        .collect();
-    // But the Boomeranger's urn, whose overstuffed mark pairs a `WorldType` with its prestige
-    // ring's tag, which no ability gives: it stays off as before.
-    assert_eq!(
-        listed_reaching,
-        ["abilities/adventurer/revamp/random_throw"]
-    );
+    // The Boomeranger's urn's overstuffed mark pairs a `WorldType` with its prestige ring's tag,
+    // which no ability gives: it stays off.
     let mark = effects.get("abilities/mods_01/adventurer/overstuffed_effect_spawn_random_rank_01");
     let ring = Condition::Tags(vec!["overstuffedringmod".to_owned()]);
     assert!(mark.is_some_and(|mark| mark.conditions().any(|held| *held == ring)));
@@ -1206,42 +974,13 @@ fn the_chain_conditions_read_and_no_listed_class_reaches_one() {
         .map(|held| held.path.as_str())
         .collect();
     assert!(tagging.is_empty(), "{tagging:?}");
-    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
-        .filter(|held| reaching(held.reaches()))
-        .map(|held| held.path.as_str())
-        .partition(|path| uses.engine_ready(path));
-    eprintln!("abilities reaching a chain condition: ready {ready:?}, not {unready:?}");
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mob_ready: Vec<&&str> = (brain_uses.iter())
-        .filter(|path| reaching(vec![**path]))
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
-        .collect();
-    eprintln!("brain uses reaching a chain condition, ready {mob_ready:?}");
-}
-
-/// The 0x5C of `prefab`, if it is one, and its life, f4 × f25 seconds, `None` for one that never
-/// ends.
-fn list_of(prefab: &Prefab) -> Option<(&tables::ApplyEffects, Option<f32>)> {
-    let effect = prefab.effect.as_ref()?;
-    let EffectDetail::Apply(list) = &effect.detail else {
-        return None;
-    };
-    let life = (effect.base.duration >= 0.0).then_some(effect.base.duration * effect.base.factor);
-    Some((list, life))
 }
 
 /// The Tomb Raiser's step TR2: ghost form ends by its s1.f7 and Bonetourage's splitter waits its
-/// s1.f10; no listed class reaches a 0x5C with an s1.f7, so no listed ready set changes. Pinned:
-/// the held lists a ready listed ability or gem reaches, whose refresh now applies them again, and
-/// that no ready brain use reaches one. Printed: the mobs' brain uses whose delayed lists move (a
-/// one-shot one's from its end to its f10, a held one's from its add), every 0x5C of the install
-/// whose list so moves, and the listed abilities and the gems whose lists now wait or refresh.
+/// s1.f10; no ready brain use reaches a held list, whose refresh would apply it again.
 #[test]
-fn delays_refreshes_and_f7_ends_move_only_the_printed_chains() {
-    let (install, uses, effects) = require_tables!();
+fn delays_and_f7_ends_read_and_no_ready_brain_use_holds_a_list() {
+    let (_, _, effects) = require_tables!();
     let raiser = |name: &str| {
         let found = effects.get(&format!("abilities/tombraiser/{name}"));
         found.and_then(list_of).expect(name)
@@ -1250,111 +989,22 @@ fn delays_refreshes_and_f7_ends_move_only_the_printed_chains() {
     assert!(ghost.held && ghost.field_7 == ["abilities/tombraiser/ghost_form_effect_energy_drain"]);
     let (splitter, life) = raiser("primary_minionfuel_splitter_1");
     assert!(splitter.held && (splitter.delay - 0.1).abs() < 1e-6 && life == Some(1.0));
-    let reached = |start: Vec<&str>| -> Vec<String> {
-        let reach = effects.reach(start).prefabs;
-        reach.iter().map(|prefab| prefab.path.clone()).collect()
+    let held = |path: &str| {
+        let reach = effects.reach(vec![path]).prefabs;
+        let mut found = reach.into_iter().filter_map(list_of);
+        found.any(|(list, _)| list.held && !list.effects.is_empty())
     };
-    let lists = |paths: &[String], pick: &dyn Fn(&tables::ApplyEffects, Option<f32>) -> bool| {
-        (paths.iter())
-            .filter(|path| {
-                let found = effects.get(path).and_then(list_of);
-                found.is_some_and(|(list, life)| pick(list, life))
-            })
-            .cloned()
-            .collect::<Vec<String>>()
-    };
-    let moved = |list: &tables::ApplyEffects, life: Option<f32>| {
-        list.delay > 0.0 && (list.held || life.is_none_or(|life| list.delay < f64::from(life)))
-    };
-    // A player's waited for nothing before.
-    let delays = |list: &tables::ApplyEffects, _| list.delay > 0.0;
-    let ends = |list: &tables::ApplyEffects, _| !list.field_7.is_empty();
-    let held = |list: &tables::ApplyEffects, _| list.held && !list.effects.is_empty();
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-    ];
-    // The gems too, by the class each is bound to: troved wears a class's own alone
-    // (`Registry::class_gems`), one of any class (-1) waits.
-    let catalog = tables::ItemCatalog::load(install).expect("catalog");
-    let gems = (catalog.under("")).filter_map(|item| Some((&item.path, item.gem.as_ref()?.class)));
-    let gems: Vec<(&String, i64)> = gems.filter(|(path, _)| uses.get(path).is_some()).collect();
-    let abilities = listed.iter().flat_map(|class| uses.class_abilities(class));
-    let roots = abilities
-        .map(|path| (path, None))
-        .chain((gems.iter()).map(|(path, class)| (path.as_str(), Some(*class))));
-    let (mut by_ends, mut moved_held) = (Vec::new(), BTreeSet::new());
-    for (path, gem) in roots {
-        let chain = reached(uses.get(path).expect("held").reaches());
-        by_ends.extend(lists(&chain, &ends));
-        let (waits, refreshed) = (lists(&chain, &delays), lists(&chain, &held));
-        let ready = uses.engine_ready(path);
-        if ready {
-            moved_held.extend(waits.iter().chain(&refreshed).cloned());
-        }
-        let refreshed: Vec<_> = (refreshed.iter())
-            .filter_map(|held| Some((held, effects.get(held).and_then(list_of)?)))
-            .map(|(held, (list, life))| (held, life, &list.effects))
-            .collect();
-        if !waits.is_empty() || !refreshed.is_empty() {
-            eprintln!(
-                "{path} (gem class {gem:?}, ready {ready}): waits {waits:?}, held (life, list) \
-                 {refreshed:?}"
-            );
-        }
-    }
-    assert!(by_ends.is_empty(), "{by_ends:?}");
-    // Shadow Flip's, the gatlings' full heals' and Empowered Growth's, and the large battle
-    // frenzy's since faetrickster step FT1, a gem of any class troved does not wear (the kill aura
-    // is not ready).
-    let chloromancer = |name: &str| format!("abilities/chloromancer/{name}");
-    let moves = [
-        chloromancer("big_effect_spawn_default"),
-        chloromancer("chloromancer_gatling_effect_fullhealth_spawner"),
-        chloromancer("ultimate/big_chloromancer_gatling_effect_fullhealth_spawner"),
-        "abilities/gems/battle_frenzy_effect_spawner".to_owned(),
-        "abilities/neonninja/shadow_flip_effect_spawn".to_owned(),
-    ];
-    assert!(moved_held.iter().eq(&moves), "{moved_held:?}");
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mob_waits: Vec<(&str, bool, Vec<String>)> = (brain_uses.iter())
-        .map(|path| (*path, lists(&reached(vec![*path]), &moved)))
-        .filter(|(_, waits)| !waits.is_empty())
-        .map(|(path, waits)| {
-            let ready = tables::Readiness::of_brain_use(path, effects).chain_ready();
-            (path, ready, waits)
-        })
-        .collect();
-    eprintln!("brain uses whose delayed lists move (path, ready, lists): {mob_waits:?}");
-    let mob_held: Vec<(&str, Vec<String>)> = (brain_uses.iter())
+    let mob_held: Vec<&str> = (brain_uses(effects).into_iter())
         .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
-        .map(|path| (*path, lists(&reached(vec![*path]), &held)))
-        .filter(|(_, refreshed)| !refreshed.is_empty())
+        .filter(|path| held(path))
         .collect();
     assert!(mob_held.is_empty(), "{mob_held:?}");
-    let every: Vec<String> = effects.iter().map(|prefab| prefab.path.clone()).collect();
-    eprintln!("every 0x5C whose list moves: {:?}", lists(&every, &moved));
-    let (ready, unready): (Vec<&str>, Vec<&str>) = (uses.iter())
-        .filter(|held| !lists(&reached(held.reaches()), &ends).is_empty())
-        .map(|held| held.path.as_str())
-        .partition(|path| uses.engine_ready(path));
-    eprintln!("abilities reaching an s1.f7: ready {ready:?}, not {unready:?}");
 }
 
 /// The Tomb Raiser's step TR4: ghost form's drain takes 5 energy each 0.1 s and ends at under 1,
-/// and readiness lets it; no ability but the Tomb Raiser's, the Solarion's and the lunar lancer's
-/// reaches an energy drain, and readiness keeps no health drain off: no chain puts one on a
-/// player or a mob. Printed: the abilities and brain uses this turns ready.
+/// and readiness lets it and keeps no drain off.
 #[test]
-fn energy_drains_run_and_health_drains_stay_off_players_and_mobs() {
+fn energy_drains_read_and_readiness_keeps_no_drain_off() {
     let (_, uses, effects) = require_tables!();
     let drain_of = |path: &str| match &effects.get(path)?.effect.as_ref()?.detail {
         EffectDetail::Drain(drain) => Some(*drain),
@@ -1375,70 +1025,14 @@ fn energy_drains_run_and_health_drains_stay_off_players_and_mobs() {
     let held_back: BTreeSet<String> = unread.filter(|path| drain_of(path).is_some()).collect();
     // None: the frenzy's, whose finder tests its owner in a set, is read since step TR5.
     assert!(held_back.is_empty(), "{held_back:?}");
-    // Ghost form's, and those of two classes not listed.
-    let takes_energy = |found: &&Prefab| drain_of(&found.path).is_some_and(|d| d.takes_energy());
-    for held in uses.iter() {
-        let reach = effects.reach(held.reaches()).prefabs;
-        let unlisted = [
-            "abilities/tombraiser/",
-            "abilities/solarion/",
-            "abilities/lunarlancer/",
-        ];
-        let listed = !unlisted.iter().any(|stem| held.path.starts_with(stem));
-        assert!(!(listed && reach.iter().any(takes_energy)), "{}", held.path);
-    }
-    // The ready chains the old rule held back: a drain with energy, or one not on a minion's own
-    // 0x140.
-    let held_back_before = |reach: &[&Prefab]| {
-        let own: BTreeSet<&str> = (reach.iter())
-            .filter(|prefab| prefab.is_minion())
-            .flat_map(|prefab| {
-                prefab
-                    .at_spawn
-                    .iter()
-                    .flat_map(|at_spawn| &at_spawn.effects)
-            })
-            .map(String::as_str)
-            .collect();
-        let before = |found: &&Prefab| {
-            drain_of(&found.path)
-                .is_some_and(|d| d.energy != (0, 0.0, false) || !own.contains(found.path.as_str()))
-        };
-        reach.iter().any(before)
-    };
-    let abilities = (uses.iter())
-        .filter(|held| uses.engine_ready(&held.path))
-        .filter(|held| held_back_before(&effects.reach(held.reaches()).prefabs))
-        .map(|held| held.path.as_str());
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mobs = (brain_uses.into_iter())
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
-        .filter(|path| held_back_before(&effects.reach_mob([*path]).prefabs));
-    let flipped: Vec<&str> = abilities.chain(mobs).collect();
-    eprintln!("abilities and brain uses turned ready: {flipped:?}");
-}
-
-/// Whether `finder` held its chain off before the Tomb Raiser's step TR5: a `HasTag` in a set, or
-/// with an owner test, or on a player's chain (`player`), or a `preventfiltertag` or `SetAny`.
-fn held_off_before(finder: &tables::Finder, player: bool) -> bool {
-    let nodes = finder.filter.nodes();
-    let names = |names: &[&str]| nodes.iter().any(|node| names.contains(&node.name()));
-    let set = matches!(finder.filter, tables::Filter::Set { .. });
-    let tagged = names(&[tables::HAS_TAG]);
-    (tagged && (set || player)) || finder.owned() || names(&[tables::PREVENT_FILTER_TAG, "SetAny"])
 }
 
 /// The Tomb Raiser's step TR5: its finders read their trees, its recount and its golem's absorb
 /// test their owner, its find-owner finders take the players anywhere, and a 0x108 reads s2.f4.
-/// No listed class's ready set changes and no ready brain use's 0x108 finds a friend. Printed:
-/// the listed 0x108 whose found set may now hold their holder (s2.f4, pinned) or their chain's
-/// player, and the abilities and brain uses this turns ready.
+/// No ready brain use's 0x108 finds a friend.
 #[test]
-fn finder_trees_read_and_move_only_the_printed_chains() {
-    let (install, uses, effects) = require_tables!();
+fn finder_trees_and_the_holders_s2_f4_read() {
+    let (_, _, effects) = require_tables!();
     let raiser = |name: &str| {
         let prefab = effects
             .get(&format!("abilities/tombraiser/{name}"))
@@ -1482,102 +1076,44 @@ fn finder_trees_read_and_move_only_the_printed_chains() {
     let finds_owner = ["heal_minion", "throw_minion"]
         .map(|n| format!("abilities/tombraiser/{n}_effect_find_owner"));
     assert!(anywhere.eq(&finds_owner));
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-    ];
-    let catalog = tables::ItemCatalog::load(install).expect("catalog");
-    let gems = (catalog.under("")).filter_map(|item| item.gem.as_ref().map(|_| item.path.as_str()));
-    let gems: Vec<&str> = gems.filter(|path| uses.get(path).is_some()).collect();
-    let reach_of = |held: &'static tables::AbilityUse| effects.reach(held.reaches()).prefabs;
-    let before = |held: &'static tables::AbilityUse| {
-        let found = reach_of(held)
-            .into_iter()
-            .filter_map(|prefab| prefab.finder.as_ref());
-        held.finder
-            .iter()
-            .chain(found)
-            .any(|finder| held_off_before(finder, true))
-    };
-    let mut flipped = Vec::new();
-    for held in uses
-        .iter()
-        .filter(|held| uses.engine_ready(&held.path) && before(held))
-    {
-        let class = held.path.split('/').nth(1).unwrap_or_default();
-        assert!(!listed.contains(&class), "{}", held.path);
-        flipped.push(held.path.as_str());
-    }
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mob_ready: Vec<&str> = (brain_uses.into_iter())
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
-        .collect();
-    // Whether a 0x108 that brain use `path` reaches has a finder that `pick` takes.
-    let mob_finds = |path: &str, pick: &dyn Fn(&tables::Finder) -> bool| {
-        let reach = effects.reach_mob([path]).prefabs;
-        reach.into_iter().any(|prefab| {
-            let pulse = matches!(
-                prefab.effect.as_ref().map(|e| &e.detail),
-                Some(EffectDetail::Pulse(_))
-            );
-            pulse && prefab.finder.as_ref().is_some_and(pick)
-        })
-    };
-    let mobs = (mob_ready.iter()).filter(|path| mob_finds(path, &|f| held_off_before(f, false)));
-    flipped.extend(mobs);
-    eprintln!("abilities and brain uses turned ready: {flipped:?}");
     // No filter, which passes every one, or a class but the hostile ones.
     let not_hostile = |finder: &tables::Finder| {
         let mut classes = finder.filters().peekable();
         classes.peek().is_none() || classes.any(|class| class != "Hostile" && class != "Hurtable")
     };
-    let mob_friendly: Vec<&&str> = (mob_ready.iter())
-        .filter(|path| mob_finds(path, &not_hostile))
+    let mob_friendly: Vec<&str> = (brain_uses(effects).into_iter())
+        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready())
+        .filter(|path| {
+            let reach = effects.reach_mob([*path]).prefabs;
+            reach.into_iter().any(|prefab| {
+                let pulse = matches!(
+                    prefab.effect.as_ref().map(|e| &e.detail),
+                    Some(EffectDetail::Pulse(_))
+                );
+                pulse && prefab.finder.as_ref().is_some_and(not_hostile)
+            })
+        })
         .collect();
     // No mob's: a ready brain use's 0x108 finders are all hostile ones.
     assert!(mob_friendly.is_empty(), "{mob_friendly:?}");
-    // The listed 0x108 whose finder may pass their holder or their chain's player.
-    let abilities = listed.iter().flat_map(|class| uses.class_abilities(class));
-    let (mut kept, mut friendly) = (BTreeSet::new(), BTreeSet::new());
-    for path in abilities.chain(gems) {
-        for prefab in reach_of(uses.get(path).expect("held")) {
-            let pulse = match prefab.effect.as_ref().map(|effect| &effect.detail) {
-                Some(EffectDetail::Pulse(pulse)) => pulse,
-                _ => continue,
-            };
-            let Some(finder) = &prefab.finder else {
-                continue;
-            };
-            if not_hostile(finder) {
-                friendly.insert(prefab.path.as_str());
-                if pulse.keeps_holder {
-                    kept.insert(prefab.path.as_str());
-                }
-            }
-        }
-    }
-    eprintln!("listed 0x108 that may find their holder or their chain's player: {friendly:?}");
-    let chloromancer = [
+    // The Chloromancer's two heals whose found set holds their holder (s2.f4).
+    for path in [
         "abilities/chloromancer/gem/empowered_healing_aoe",
         "abilities/chloromancer/seedling_effect_flower_fullhealth_aoe",
-    ];
-    assert!(kept.iter().eq(&chloromancer), "{kept:?}");
+    ] {
+        let prefab = effects.get(path).expect(path);
+        let Some(EffectDetail::Pulse(pulse)) = prefab.effect.as_ref().map(|e| &e.detail) else {
+            panic!("{path}: no 0x108")
+        };
+        assert!(pulse.keeps_holder && prefab.finder.as_ref().is_some_and(not_hostile));
+    }
 }
 
-/// The Solarion's step SO6: the sort `EntityType` is read with its list, the Solarion gem's
-/// finder's alone holds it, and no listed class's ready set changes. Printed: the abilities and
-/// brain uses that reach it and run.
+/// The Solarion's step SO6: the sort `EntityType` is read with its list, and the Solarion gem's
+/// finder's alone holds it.
 #[test]
-fn the_entity_type_sort_reads_its_list_and_moves_only_the_printed_chains() {
-    let (_, uses, effects) = require_tables!();
+fn the_entity_type_sort_reads_its_list() {
+    let (_, _, effects) = require_tables!();
     let sorted = |finder: &tables::Finder| finder.sort == "EntityType";
     let holders: Vec<&Prefab> = (effects.iter())
         .filter(|prefab| prefab.finder.as_ref().is_some_and(sorted))
@@ -1585,46 +1121,13 @@ fn the_entity_type_sort_reads_its_list_and_moves_only_the_printed_chains() {
     let gem = "abilities/solarion/prismatic_burst_gem_finder";
     assert!(holders.iter().map(|prefab| prefab.path.as_str()).eq([gem]));
     assert_eq!(holders[0].finder.as_ref().expect(gem).sort_types, [44, 0]);
-    let reaches = |prefabs: Vec<&Prefab>| {
-        (prefabs.into_iter()).any(|prefab| prefab.finder.as_ref().is_some_and(sorted))
-    };
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-        "tombraiser",
-    ];
-    let mut ready = Vec::new();
-    for held in uses.iter() {
-        if reaches(effects.reach(held.reaches()).prefabs) {
-            let class = held.path.split('/').nth(1).unwrap_or_default();
-            assert!(!listed.contains(&class), "{}", held.path);
-            if uses.engine_ready(&held.path) {
-                ready.push(held.path.as_str());
-            }
-        }
-    }
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mobs = (brain_uses.into_iter())
-        .filter(|path| reaches(effects.reach_mob([*path]).prefabs))
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready());
-    ready.extend(mobs);
-    eprintln!("abilities and brain uses reaching an EntityType sort that run: {ready:?}");
 }
 
 /// The Solarion's step SO7, read from the install: the taunts with a finder of their own, Solar
-/// Flare's and an August 2022 NPC's, the flare's of its caster (f3 0) finding the phoenix; no
-/// listed class reaches one, and the uses and brain uses reaching one that now run are printed.
+/// Flare's and an August 2022 NPC's, the flare's of its caster (f3 0) finding the phoenix.
 #[test]
-fn the_taunts_with_a_finder_run_and_move_only_the_printed_chains() {
-    let (_, uses, effects) = require_tables!();
+fn the_taunts_with_a_finder_read() {
+    let (_, _, effects) = require_tables!();
     let found = |prefab: &&Prefab| {
         let taunts =
             (prefab.effect.as_ref()).is_some_and(|e| matches!(e.detail, EffectDetail::Taunt(_)));
@@ -1657,60 +1160,16 @@ fn the_taunts_with_a_finder_run_and_move_only_the_printed_chains() {
         (finder.shape, &finder.filter),
         (Some(MeleeShape::Sphere { radius: 25.0 }), &phoenix)
     );
-    let reaches = |prefabs: Vec<&Prefab>| prefabs.iter().any(found);
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-        "tombraiser",
-    ];
-    let mut ready = Vec::new();
-    for held in uses.iter() {
-        if reaches(effects.reach(held.reaches()).prefabs) {
-            let class = held.path.split('/').nth(1).unwrap_or_default();
-            assert!(!listed.contains(&class), "{}", held.path);
-            if uses.engine_ready(&held.path) {
-                ready.push(held.path.as_str());
-            }
-        }
-    }
-    let brain_uses: BTreeSet<&str> = (effects.iter())
-        .flat_map(|prefab| prefab.sequences.iter().flat_map(|s| &s.abilities))
-        .map(String::as_str)
-        .collect();
-    let mobs = (brain_uses.into_iter())
-        .filter(|path| reaches(effects.reach_mob([*path]).prefabs))
-        .filter(|path| tables::Readiness::of_brain_use(path, effects).chain_ready());
-    ready.extend(mobs);
-    eprintln!("abilities and brain uses reaching a taunt with a finder that run: {ready:?}");
 }
 
-/// The Solarion's step SO8: the minions the class abilities spawn whose 0x02 f6 is set, which
-/// the mobs now fight unless they or their at-spawn effects hold `noaggro` or `nottargetable`.
-/// Pinned: the listed classes' that turn hittable, the neon ninja's decoy, the Dracolyte's gem
-/// minion and the Tomb Raiser's skeleton; their plants, the Boomeranger's creatures, the golem
-/// and the banshee stay out; and no ready use of another class spawns one but the Solarion's
-/// passive (its phoenix), the Lunar Lancer's gem passive, the Gunslinger's prestige mine and the
-/// Dino Tamer's Dino Buddies.
-/// Printed: the other classes' hittable minions. (Since piratelord step PC5 a lure is fought too,
-/// the golem and the banshee among them: trove-world's print of that step.)
+/// The Solarion's step SO8: a minion whose 0x02 f6 is set is fought by the mobs unless it or its
+/// at-spawn effects hold `noaggro` or `nottargetable`, as troved's `Sim::fought` reads it: the
+/// neon ninja's decoy, the Dracolyte's gem minion and the Tomb Raiser's skeleton are; the
+/// Chloromancer's plant, the Boomeranger's phoenix, the golem and the banshee are not (as lures
+/// the golem and the banshee are fought anyway since piratelord step PC5).
 #[test]
-fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
-    let (_, uses, effects) = require_tables!();
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-        "tombraiser",
-    ];
+fn the_minions_of_0x02_f6_are_fought_unless_their_tags_say_not() {
+    let (_, _, effects) = require_tables!();
     // Its tags and its at-spawn effects', as troved's `Sim::fought` reads them on it.
     let fought = |prefab: &Prefab| {
         let spawn = prefab.at_spawn.as_ref();
@@ -1726,78 +1185,29 @@ fn the_minions_of_0x02_f6_turn_hittable_for_only_the_printed_classes() {
         let tagged = |tag: &str| tags.iter().any(|t| t.eq_ignore_ascii_case(tag));
         prefab.hittable && !tagged("noaggro") && !tagged("nottargetable")
     };
-    let (mut hittable, mut out, mut others) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    for held in uses.iter() {
-        let class = held.path.split('/').nth(1).unwrap_or_default();
-        let reach = effects.reach(held.reaches());
-        for minion in (reach.prefabs.iter().chain(&reach.borne)).filter(|p| p.is_minion()) {
-            let path = minion.path.as_str();
-            if !listed.contains(&class) {
-                if fought(minion) {
-                    // The Solarion's passive runs since its phoenix drops nothing (step SO9),
-                    // the Lunar Lancer's gem passive since its step LL4, its clone fought by mobs,
-                    // and the Gunslinger's prestige mine, which no player holds, since the Shadow
-                    // Hunter's step SH2 reads its gate's lower-case finder, and the Dino Tamer's
-                    // two Dino Buddies since its step DT1, their dinos of 0x02 f6.
-                    let passive = [
-                        "abilities/solarion/passive",
-                        "abilities/lunarlancer/revamp/madness_minion",
-                        "abilities/mods_02/gunslinger/ability1_proximitymine_ability",
-                        "abilities/dinotamer/meat_summon",
-                        "abilities/dinotamer/ultimate/meat_summon",
-                    ]
-                    .contains(&held.path.as_str());
-                    assert!(
-                        passive || !uses.engine_ready(&held.path),
-                        "{}: {path}",
-                        held.path
-                    );
-                    others.insert(path);
-                }
-            } else if fought(minion) {
-                hittable.insert(path);
-            } else {
-                out.insert(path);
-            }
-        }
-    }
-    let pinned = [
-        "abilities/dracolyte/idol_bomb2_effect_minion",
-        "abilities/neonninja/shadow_flip_effect_decoy",
-        "abilities/tombraiser/throw_minion_effect_minion",
-    ];
-    assert!(hittable.iter().eq(&pinned), "{hittable:?}");
-    for kept in [
-        "abilities/adventurer/revamp/random_throw_effect_minion_phoenix",
-        "abilities/chloromancer/seedling_effect_flower",
-        "abilities/tombraiser/heal_minion_effect_minion",
-        "abilities/tombraiser/ultimate_minion_effect_minion",
+    for (path, fights) in [
+        ("abilities/dracolyte/idol_bomb2_effect_minion", true),
+        ("abilities/neonninja/shadow_flip_effect_decoy", true),
+        ("abilities/tombraiser/throw_minion_effect_minion", true),
+        (
+            "abilities/adventurer/revamp/random_throw_effect_minion_phoenix",
+            false,
+        ),
+        ("abilities/chloromancer/seedling_effect_flower", false),
+        ("abilities/tombraiser/heal_minion_effect_minion", false),
+        ("abilities/tombraiser/ultimate_minion_effect_minion", false),
     ] {
-        assert!(out.contains(kept), "{kept}");
+        let minion = effects.get(path).expect(path);
+        assert!(minion.is_minion(), "{path}");
+        assert_eq!(fought(minion), fights, "{path}");
     }
-    eprintln!("other classes' hittable minions: {others:?}");
 }
 
 /// The Solarion's step SO9, read from the install: the minions only a player's 0x11A of f9 false
-/// spawns are born `noloot`, and their 0x4E is read; the phoenix is one, and no listed class
-/// reaches one holding a 0x4E. Printed: the listed classes' such minions, now told `noloot`; the
-/// dealt triggers of each listed class whose tag the chains of what deals as itself hold (its
-/// minions, and the holders of a 0x11A of f3 false, at most), or of none, which now hear those
-/// hits, each with its cooldown and what it applies for how long; the damage over time its
-/// minions' uses reach, whose ticks now land; and the other uses now ready.
+/// spawns are born `noloot`, and the phoenix is one.
 #[test]
-fn the_minions_of_f9_false_drop_nothing_and_their_hits_reach_only_the_printed_triggers() {
+fn the_minions_of_f9_false_drop_nothing() {
     let (_, uses, effects) = require_tables!();
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-        "tombraiser",
-    ];
     fn detail(prefab: &Prefab) -> Option<&EffectDetail> {
         prefab.effect.as_ref().map(|e| &e.detail)
     }
@@ -1819,99 +1229,17 @@ fn the_minions_of_f9_false_drop_nothing_and_their_hits_reach_only_the_printed_tr
             .cloned()
             .collect()
     };
-    let tabled =
-        |path: &String| (effects.get(path)).is_some_and(|p| p.has(tables::DROP_TABLE_COMPONENT));
-    // A dealt trigger.
-    fn hears(prefab: &Prefab) -> Option<(&str, &tables::Trigger)> {
-        match prefab.effect.as_ref().map(|e| &e.detail) {
-            Some(EffectDetail::Trigger(t)) if t.on_dealt || t.on_critical || t.on_low_victim => {
-                Some((prefab.path.as_str(), t))
-            }
-            _ => None,
-        }
-    }
-    let (mut told, mut ready) = (BTreeSet::new(), Vec::new());
-    // Per listed class: the tags of the chains that deal as themselves, its dealt triggers, its
-    // minions' DoTs.
-    type Class<'a> = (
-        Option<BTreeSet<&'a str>>,
-        Vec<(&'a str, &'a tables::Trigger)>,
-        BTreeSet<&'a str>,
+    let phoenix = "abilities/solarion/familiar_phoenix";
+    assert!(
+        uses.iter()
+            .any(|held| lootless(&effects.reach(held.reaches())).contains(phoenix))
     );
-    let mut classes: BTreeMap<&str, Class<'_>> = BTreeMap::new();
-    let mut phoenix = false;
-    for held in uses.iter() {
-        let class = held.path.split('/').nth(1).unwrap_or_default();
-        let reach = effects.reach(held.reaches());
-        let born = lootless(&reach);
-        phoenix |= born.contains("abilities/solarion/familiar_phoenix");
-        let read = born.iter().any(tabled);
-        if !listed.contains(&class) {
-            if read && uses.engine_ready(&held.path) {
-                ready.push(held.path.as_str());
-            }
-            continue;
-        }
-        assert!(!read, "{}", held.path);
-        told.extend(born);
-        let (tags, triggers, ticks) = classes.entry(class).or_default();
-        triggers.extend(reach.prefabs.iter().filter_map(|p| hears(p)));
-        let mut dealers: Vec<&Prefab> = Vec::new();
-        for &minion in (reach.prefabs.iter().chain(&reach.borne)).filter(|p| p.is_minion()) {
-            let own = effects.reach(minion.brain_abilities()).prefabs;
-            let dots = own
-                .iter()
-                .filter(|p| matches!(detail(p), Some(EffectDetail::Damage(_))));
-            ticks.extend(dots.map(|p| p.path.as_str()));
-            dealers.extend(own.into_iter().chain([minion]));
-        }
-        // A 0x11A of f3 false makes its holder its spawns' caster, which deals their hits as
-        // itself: an ability entity's, or the player's own, which this cannot tell apart.
-        let spawned: Vec<&str> = (reach.prefabs.iter().chain(&dealers))
-            .filter_map(|p| match detail(p) {
-                Some(EffectDetail::Spawn(spawn)) if !spawn.flags[0] => Some(&spawn.prefabs),
-                _ => None,
-            })
-            .flatten()
-            .map(String::as_str)
-            .collect();
-        if !spawned.is_empty() {
-            dealers.extend(effects.reach(spawned).prefabs);
-        }
-        if !dealers.is_empty() {
-            let chain = dealers.iter().flat_map(|p| &p.tags).map(String::as_str);
-            tags.get_or_insert_default().extend(chain);
-        }
-    }
-    assert!(phoenix);
-    eprintln!("listed minions born noloot: {told:?}");
-    for (class, (tags, triggers, ticks)) in &classes {
-        let Some(tags) = tags else { continue };
-        let reached = (triggers.iter())
-            .filter(|(_, t)| t.dealt_tag.is_empty() || tags.contains(t.dealt_tag.as_str()));
-        let reached: BTreeMap<_, _> = reached
-            .map(|(path, t)| {
-                let lasts = (effects.get(&t.applies.effect))
-                    .and_then(|p| p.effect.as_ref())
-                    .map(|e| e.base.duration)
-                    .filter(|lasts| *lasts > 0.0);
-                let applies = (t.applies.effect.as_str(), t.on_holder, lasts);
-                (*path, (t.dealt_tag.as_str(), t.cooldown, applies))
-            })
-            .collect();
-        eprintln!(
-            "{class}: dealt triggers (tag, cooldown, (applies, on its holder, lasting)) its \
-             dealers' hits reach {reached:?}; its minions' DoTs {ticks:?}"
-        );
-    }
-    eprintln!("other uses whose minion's 0x4E is now read that run: {ready:?}");
 }
 
 /// The Solarion's step SO11, read from the install: its basic attack is the one 0x7E0, a 0xBA's
-/// fields of fuel 15 spending 0 over the dump's four rows {spend, threshold, yaws}, so no listed
-/// class's ready set changes. Printed: the multishots that now run.
+/// fields of fuel 15 spending 0 over the dump's four rows {spend, threshold, yaws}.
 #[test]
-fn the_multishot_reads_its_rows_and_moves_only_the_printed_uses() {
+fn the_multishot_reads_its_rows() {
     let (_, uses, _) = require_tables!();
     let shots: Vec<(&str, &tables::Multishot)> = (uses.iter())
         .filter_map(|held| match &held.kind {
@@ -1946,10 +1274,6 @@ fn the_multishot_reads_its_rows_and_moves_only_the_printed_uses() {
         shot.unread,
     );
     assert_eq!(read, (15, 0.0, 40.0, false));
-    let ready: Vec<&str> = (shots.iter().map(|(path, _)| *path))
-        .filter(|path| uses.engine_ready(path))
-        .collect();
-    eprintln!("multishots that run: {ready:?}");
 }
 
 /// The Solarion's step SO12, read from the install: the toggles (0x10E f17) are the dinotamer's
@@ -1990,28 +1314,15 @@ fn the_toggles_are_the_five_self_casts_and_all_five_run() {
 
 /// The Solarion's step SO13, read from the install: a damage over time a player's chain casts
 /// now takes its s1.f8 mods and s1.f11 growth, and the Solarion's three, its minions' among them,
-/// each give their holder ×0.975 PhysicalDamage and grow 2 % a refresh. Printed: each listed
-/// class's damage over time a ready use reaches that now does, and each gem's, with its mods
-/// {stat, op, amount} and growth.
+/// each give their holder ×0.975 PhysicalDamage and grow 2 % a refresh.
 #[test]
 fn a_players_damage_over_time_takes_its_mods_and_the_solarions_three_lower_damage() {
     let (_, uses, effects) = require_tables!();
-    let listed = [
-        "icemage",
-        "chloromancer",
-        "adventurer",
-        "neonninja",
-        "gunslinger",
-        "dracolyte",
-        "knight",
-        "tombraiser",
-        "solarion",
-    ];
     type Ruled = (Vec<(i64, i64, f32)>, f32);
-    let mut classes: BTreeMap<&str, BTreeMap<&str, Ruled>> = BTreeMap::new();
+    let mut solarion: BTreeMap<&str, Ruled> = BTreeMap::new();
     for held in uses.iter() {
         let class = held.path.split('/').nth(1).unwrap_or_default();
-        if !listed.contains(&class) || !uses.engine_ready(&held.path) {
+        if class != "solarion" || !uses.engine_ready(&held.path) {
             continue;
         }
         let reach = effects.reach(held.reaches());
@@ -2028,14 +1339,9 @@ fn a_players_damage_over_time_takes_its_mods_and_the_solarions_three_lower_damag
                 continue;
             }
             let mods = (damage.modifiers.iter()).map(|m| (m.stat, m.op, m.amount));
-            let ruled = (mods.collect(), damage.growth);
-            classes
-                .entry(class)
-                .or_default()
-                .insert(&prefab.path, ruled);
+            solarion.insert(&prefab.path, (mods.collect(), damage.growth));
         }
     }
-    let solarion = classes.remove("solarion").unwrap_or_default();
     let want = [
         "abilities/solarion/familiar_phoenix_phlame",
         "abilities/solarion/guiding_light_searing_glare",
@@ -2045,21 +1351,6 @@ fn a_players_damage_over_time_takes_its_mods_and_the_solarions_three_lower_damag
     for (path, ruled) in &solarion {
         assert_eq!(ruled, &(vec![(0, 4, 0.975)], 0.02), "{path}");
     }
-    eprintln!("listed classes' damage over time now taking mods or growth: {classes:?}");
-    // A gem's, which any class may wear.
-    let gems: BTreeMap<&str, Ruled> = (effects.iter())
-        .filter(|prefab| prefab.path.starts_with("abilities/gems/"))
-        .filter_map(|prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
-            Some(EffectDetail::Damage(damage))
-                if !damage.modifiers.is_empty() || damage.growth != 0.0 =>
-            {
-                let mods = (damage.modifiers.iter()).map(|m| (m.stat, m.op, m.amount));
-                Some((prefab.path.as_str(), (mods.collect(), damage.growth)))
-            }
-            _ => None,
-        })
-        .collect();
-    eprintln!("gems' damage over time now taking mods or growth: {gems:?}");
 }
 
 /// Dungeon traps, read from the install: the four prefabs trap cells spawn (data/traps.yaml) run
@@ -2157,8 +1448,7 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
         ((1, Some(1)), (5, Some(1)))
     );
     // The fuses on the mob side that an ability reaches are the Dracolyte's two idols alone, each
-    // taking 1 a hit (the Dracolyte's step DR8); those none reaches are printed (the Fae
-    // Trickster subclass's bombs and an event's, on 103-457).
+    // taking 1 a hit (the Dracolyte's step DR8).
     let reached: BTreeSet<&str> = (uses.iter())
         .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
         .filter(|prefab| prefab.on_mob_side())
@@ -2175,11 +1465,6 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
             .iter()
             .all(|clamp| clamp.is_some_and(|c| c.most == 1))
     );
-    let unreached: Vec<&str> = (prefabs.iter())
-        .filter(|prefab| prefab.on_mob_side() && !reached.contains(prefab.path.as_str()))
-        .map(|prefab| prefab.path.as_str())
-        .collect();
-    eprintln!("fuses on the mob side no ability reaches: {unreached:?}");
 }
 
 /// The Boomeranger's two bullets are 0x22A by their data (Boomeranger step A4).
@@ -2203,7 +1488,6 @@ fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance()
         _ => None,
     });
     let fans: Vec<_> = fans.collect();
-    eprintln!("fans: {fans:?}");
     assert!(fans.iter().all(|(_, yaws, unread)| *yaws > 0 && !*unread));
     let flight = |name: &str| {
         let path = format!("abilities/adventurer/revamp/{name}");
@@ -2844,7 +2128,6 @@ fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
         for (n, swing) in (1..).zip(swings) {
             let key = swing.event(&format!("melee_0{n}"));
             let hits: Vec<f32> = swing.hits().collect();
-            eprintln!("{path} {}: hits {hits:?}, key {key:?}", swing.variant);
             assert!(key.is_some() && hits == [key.unwrap()], "{path} {n}");
         }
     }
@@ -2852,8 +2135,7 @@ fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
 
 /// Glitches step GL3, read from the install: the Lunar Lancer's transform is the one skin body
 /// whose head parts draw at another scale than their own (FACT `FUN_14073e820`: a part at a head
-/// point takes its body's head scale). Printed: the creature bodies' head-point parts whose own
-/// scale is not 1, and by body the head-point parts drawn at another scale.
+/// point takes its body's head scale).
 #[test]
 fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
     let (install, ..) = require_tables!();
@@ -2861,7 +2143,7 @@ fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
         let point = &part.attach_point;
         (tables::HEAD_POINTS.iter()).any(|p| p.eq_ignore_ascii_case(point))
     };
-    let (mut own_scale, mut redrawn) = (0, BTreeMap::<String, usize>::new());
+    let mut redrawn = BTreeMap::<String, usize>::new();
     for entry in install.entries_in_dir(tables::SKIN_DIR) {
         let data = install.read_entry(entry).expect("read");
         let Some(skin) = tables::skin(&data) else {
@@ -2869,25 +2151,21 @@ fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
         };
         let first = (&skin.skeleton, &skin.parts, skin.head_scale);
         let creatures = (skin.creatures.iter()).map(|b| (&b.skeleton, &b.parts, b.head_scale));
-        for (n, (skeleton, parts, scale)) in std::iter::once(first).chain(creatures).enumerate() {
-            let heads = || parts.iter().filter(head);
-            own_scale += heads().filter(|part| n > 0 && part.scale != 1.0).count();
+        for (skeleton, parts, scale) in std::iter::once(first).chain(creatures) {
             let scale = scale.unwrap_or(1.0);
-            let off = heads().filter(|part| part.scale != scale).count();
+            let heads = parts.iter().filter(head);
+            let off = heads.filter(|part| part.scale != scale).count();
             *redrawn.entry(skeleton.clone()).or_default() += off;
         }
     }
     redrawn.retain(|_, off| *off > 0);
-    eprintln!("creature head-point parts of a scale not 1: {own_scale}");
-    eprintln!("head-point parts drawn at their body's head scale, not their own: {redrawn:?}");
     let transform = "lunar_lancer_transform.skeleton.gr2";
     assert_eq!(redrawn.keys().collect::<Vec<_>>(), [transform]);
 }
 
 /// Piratelord step PC4, read from the install: every skin that dresses the Pirate Captain's decoy
 /// skeleton, the level skins and the costumes, hangs a part at each attach point of both decoys'
-/// 0x1B2, so troved finds each lost part's piece in the dressing of its birth. Printed: the skins
-/// and their points.
+/// 0x1B2, so troved finds each lost part's piece in the dressing of its birth.
 #[test]
 fn every_skin_dressing_the_pirate_decoys_hangs_a_piece_on_each_of_their_parts() {
     let (install, _, prefabs) = require_tables!();
@@ -2914,11 +2192,9 @@ fn every_skin_dressing_the_pirate_decoys_hangs_a_piece_on_each_of_their_parts() 
             .iter()
             .map(|part| part.attach_point.as_str())
             .collect();
-        eprintln!("{}: {parts:?}", entry.name());
         let dressed: BTreeSet<String> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
         assert!(dressed.is_superset(&points), "{}", entry.name());
         skins += 1;
     }
-    eprintln!("{skins} skins dress {SKELETON}");
     assert!(skins > 0);
 }

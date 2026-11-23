@@ -613,14 +613,8 @@ fn slot_paths(birth: &Birth) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// Install-gated (`TROVE_INSTALL`), names and counts only: `!titan 1 hard` brings the Spike
-/// Walker beside the admin as a boss of floor 1's Hard level, which its birth tells (0x56 f10;
-/// Shadow Tower step T7B), its brain's seven abilities in its slots in the order they first
-/// appear, its floor set's world tag among its tags, its own name (no 0x56 f4), and its Hard
-/// numbers in 0x0E f0 and 0x02 f22 (Shadow Titans step B1, OBSERVED 103-463 capture 2026-11-14):
-/// PhysicalDamage and SpellDamage 12, MaxHealth 209,925,000 (as an f32), Stability 21,621.88,
-/// MovementSpeed 68 and stat 12 907.5; a roster boss's slot 0 holds its first sequence's ability
-/// (Shadow Titans step W1).
+/// `!titan` brings a floor's Titan with its slots, tags and level (OBSERVED 103-463 capture
+/// 2026-11-14).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
     let Some((harness, _)) = install_harness().await else {
@@ -723,9 +717,7 @@ async fn health_bar_list(conn: &mut Client, service: u64, skip: bool) -> Vec<i64
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`), ids only, in a made-up hub entry whose service entity holds
-/// 0x2CE: a Titan's birth sends that entity its id in 0x2CE f0, a player who enters later gets
-/// the list, its removal takes the id out, and a roster boss adds nothing (Shadow Titans step W4).
+/// A Titan is on the world health list from its birth to its removal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
     const SERVICE: u64 = 3;
@@ -777,12 +769,8 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`), shares of a Titan's health only (Shadow Titans steps S3a, B1
-/// and B5): a Titan's own 0x140 goes on it at its birth, its mods in its spawn's 0x0E f1 and the
-/// health they give in its 0x02, with nothing told after (OBSERVED 103-463 capture 2026-11-14, 3
-/// of 3 Dreadnoughts). `!titan 5` brings a Dreadnought of 3 × its numbers' MaxHealth, past the
-/// client's bound of 10⁹; `!titan 4 ultra` a Hydrakken of 3 ×, its buff asking for the Ultra floor
-/// set's tag; `!titan 4 hard` one left at its numbers'.
+/// A Titan's own buff at its birth triples its health where its tags allow (OBSERVED 103-463
+/// capture 2026-11-14).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow() {
     let Some((harness, _)) = install_harness().await else {
@@ -837,10 +825,7 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
     }
 }
 
-/// The install's prefabs, once: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test
-/// chat the_installs_mobs_are_born_well_formed -- --nocapture`. Every `!spawn` name is born from
-/// its prefab and its messages checked for form; only counts and sizes are printed. Without the
-/// variable it does nothing.
+/// Every `!spawn` name of the install is born well formed; counts and sizes only.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_installs_mobs_are_born_well_formed() {
     let Some((harness, mobs)) = install_harness().await else {
@@ -1125,9 +1110,7 @@ async fn a_kill_grants_experience_that_the_next_entry_keeps() {
     assert_eq!(class_xp(&update), Some(12));
 }
 
-/// `!drop` and the pick-up (docs/gear-plan.md step 13): a made-up sword drops as a cube that
-/// waits; the admin's `Loot (cube)` makes it fly to the admin, the bag gets the sword and the
-/// "+n" notice follows; a potion's cube collects itself at once.
+/// `!drop` of a sword waits for its loot, and a potion's cube collects itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dropped_sword_waits_for_its_loot_and_a_potion_collects_itself() {
     use trove_content::tables::{Gear, ItemCatalog, ItemDef};

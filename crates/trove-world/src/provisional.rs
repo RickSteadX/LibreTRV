@@ -1,60 +1,34 @@
 //! Every choice this crate makes that the documents do not settle, in one place.
 //!
-//! Nothing below is confirmed on the wire: protocol knowledge so far comes from one prior-art client
-//! (P1) and static analysis of the exe, and the world-side messages are not mapped at all yet. Each
-//! item names its source and the spike that settles it (docs/08-spikes.md): **S7b** decodes
-//! `WORLD_MAP_DATA`, chunks, spawn and movement ticks; **S7c** block edits, cornerstones, class change
-//! and world change. When a capture contradicts an item, change it here; the rest of the crate takes
-//! its values from this module.
-//!
-//! Choices that are ours by design (the protected centre, world bounds, flush timing) are here too,
-//! because they are the knobs an operator or the next capture is most likely to turn.
-//!
-//! # Conventions the code relies on (not constants)
-//!
-//! - **Y is up**, and arrays of blocks (chunks, cornerstone lots, persisted edit cells) are
-//!   linearised with **X fastest, then Z, then Y**: `index = x + z * size_x + y * size_x * size_z`.
-//!   INFERRED from the kiwib v5 blueprint layout (docs/research/p4-content-formats.md §2.6) under
-//!   hypothesis H12, that chunk payloads share the blueprint encoding
-//!   (docs/03-investigation-answers.md §2.8). S7b.
-//! - **One position unit is one block edge**: the block at `(x, y, z)` fills the unit cube from
-//!   `(x, y, z)` to `(x + 1, y + 1, z + 1)`. INFERRED; S7b.
-//! - **Block ids are catalog positions**: a [`crate::BlockId`] is the position of an entry in
-//!   `prefabs/blocks/mapping/mapping.binfab` (docs/research/s6-content-census.md §5.1, read by
-//!   `trove_content::tables::BlockPalette`), followed by the install's block items the palette
-//!   does not list ([`crate::BlockCatalog::with_items`]). Ours: no message carries a block id. The
-//!   client names the held item, and map cells hold a voxel type and colour, the entry's material
-//!   (docs/research/s9-map-columns.md section 12). Persisted voxels do not depend on the ids: they
-//!   store the path and material (see [`crate::voxels`]).
-//! - **Air is not a palette entry**: [`crate::Block::Air`] is our own value. On the wire it is a map
-//!   cell of kind 0 (OBSERVED, docs/research/s9-map-columns.md section 3).
-//! - **Rotation is yaw and pitch** in radians ([`crate::Rotation`]). Ours: on the wire rotations
-//!   travel as unit quaternions, and the real client's `MovementUpdate` carries no facing at all
-//!   (docs/research/s1-gameplay-messages.md sections 3.1 to 3.3), so troved keeps a player's
-//!   rotation as it was.
-//! - **Class ids are table positions**: [`crate::ClassId`] numbers the class table sorted by file
-//!   stem from 0 (see [`crate::ClassCatalog`]), and the same number is stored in trove-store's
-//!   `profile_meta.active_class_id`. Ours: the client's class numbers are not table positions
-//!   (s1-gameplay-messages section 4.2), and troved translates between the two.
-//! - **A cornerstone holds the edits made inside its band**, in its lot's own frame
-//!   ([`crate::LOT_DIMS`]); while it stands, a position it never edited shows the lot's base under
-//!   the floor and air over it (`crate::cornerstone`). When its owner leaves the world it is
-//!   picked up (saved if changed, then removed). INFERRED: the install says a cornerstone stays
-//!   where it is placed (UNKNOWN until a capture shows a leave).
-//! - **Players spawn instance-wide, move within a radius**: spawns and despawns reach every player
-//!   of the instance, movement only those within [`DEFAULT_INTEREST_RADIUS`]. Ours. S1 shows the
-//!   official server replicating players' movement at any distance and other entities within
-//!   about 90 blocks (s1-gameplay-messages section 3.5).
+//! Each item names its source; when a capture contradicts one, change it here, as the rest of the
+//! crate takes its values from this module. Choices that are ours by design (the protected centre,
+//! world bounds, flush timing) are here too, because they are the knobs an operator or the next
+//! capture is most likely to turn. The conventions the code relies on:
+//! - **Y is up**, and arrays of blocks are linearised **X fastest, then Z, then Y**:
+//!   `index = x + z * size_x + y * size_x * size_z` (INFERRED from the kiwib v5 blueprint layout,
+//!   docs/research/p4-content-formats.md §2.6).
+//! - **One position unit is one block edge** (INFERRED).
+//! - **Block ids are catalog positions** ([`crate::BlockId`]) in
+//!   `prefabs/blocks/mapping/mapping.binfab`, then the install's block items
+//!   ([`crate::BlockCatalog::with_items`]); no message carries one (ours), and persisted voxels
+//!   store the path ([`crate::voxels`]).
+//! - **Air is not a palette entry** ([`crate::Block::Air`]); on the wire it is a cell of kind 0
+//!   (OBSERVED, docs/research/s9-map-columns.md section 3).
+//! - **Rotation is yaw and pitch** in radians ([`crate::Rotation`]; ours).
+//! - **Class ids are table positions** ([`crate::ClassId`], [`crate::ClassCatalog`]; ours), which
+//!   troved translates to the client's numbers.
+//! - **A cornerstone holds the edits made inside its band** ([`crate::LOT_DIMS`]) and is picked up
+//!   when its owner leaves the world (INFERRED; UNKNOWN until a capture shows a leave).
+//! - **Players spawn instance-wide, move within a radius** ([`DEFAULT_INTEREST_RADIUS`]; ours).
 
 use std::time::Duration;
 
 /// Edge length, in blocks, of the chunks an instance hands to troved for streaming.
-///
 /// INFERRED placeholder. The client keeps "a radius of chunk columns" and queues chunk updates
-/// (docs/research/s6-content-census.md §6, rows 1 to 10), but nothing local gives the size; S7b
-/// decodes it from `WORLD_MAP_DATA` (docs/03-investigation-answers.md §2.8, H10 and H12). The
-/// chunk geometry is a per-instance parameter ([`crate::InstanceConfig::chunk`]) and persisted
-/// edits do not depend on it, so changing it needs no data migration.
+/// (docs/research/s6-content-census.md §6, rows 1 to 10); the wire's map columns hold chunks of 16
+/// (OBSERVED, docs/research/s9-map-columns.md). It is a per-instance parameter
+/// ([`crate::InstanceConfig::chunk`]) that persisted edits do not depend on, so changing it needs
+/// no data migration.
 pub const DEFAULT_CHUNK_EDGE: u32 = 16;
 
 /// Lowest entity id the registry hands out ([`crate::EntityIds`]). P1 ignores a zero entity id in
@@ -78,7 +52,7 @@ pub const HUB_CENTRE_LABEL: &str = "hub centre";
 /// Hub bounds, inclusive (minimum and maximum block). Ours.
 pub const HUB_BOUNDS: ([i32; 3], [i32; 3]) = ([-256, 0, -256], [255, 255, 255]);
 
-/// Adventure world bounds, inclusive. Ours; the real worlds are larger and streamed (S7b).
+/// Adventure world bounds, inclusive. Ours; the real worlds are larger and streamed by map column.
 pub const ADVENTURE_BOUNDS: ([i32; 3], [i32; 3]) = ([-1024, 0, -1024], [1023, 255, 1023]);
 
 /// Top layer of the flat ground (inclusive) of adventure worlds. Ours: PLAN.md MVP 2 accepts flat
@@ -98,10 +72,6 @@ pub const HUB_SPAWN_COLUMN: [i32; 2] = [63, 64];
 
 /// Top layer of the hub's flat ground (inclusive): the official hub's floors are level at y 85.0
 /// (OBSERVED, s1-gameplay-messages section 7), so the spawn is at (63.5, 85, 64.5).
-///
-/// That is S1's hub. The s1b entry troved replays is another map, whose spawn column tops out at y
-/// 89 (docs/research/s9-map-columns.md section 7). With map streaming, troved gives the hub a
-/// [`crate::ColumnTerrain`] instead, which takes the floor from the entry's columns.
 pub const HUB_SURFACE_Y: i32 = 84;
 
 /// Half-width of the hub's square plaza around spawn: the plaza is 33 x 33 blocks. Ours.

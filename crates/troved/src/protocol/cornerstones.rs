@@ -96,10 +96,8 @@ fn plot_body(plot: &PlotInfo<'_>) -> Body {
 }
 
 /// `WORLD_SPAWN_ENTITY` of the plot `plot` over [`PLOT_PREFAB`] in form A: its transform where it
-/// stands ([`PlotSpec::stand`]) turned a quarter turn per facing (OBSERVED: 90° at facing 1, 270°
-/// at 3), its 0x92 and, with `sign`, the sign's path at a twelfth's scale. The official server
-/// spawned plots as whole entities, form B, with these components (OBSERVED, 103-459); form A over
-/// the prefab is ours, as for placed objects, until the real client shows it.
+/// stands ([`PlotSpec::stand`]) turned a quarter turn per facing (OBSERVED), its 0x92 and its sign;
+/// form A over the prefab is ours, the official spawn form B (OBSERVED, 103-459).
 #[must_use]
 pub fn plot_spawn(plot: &PlotInfo<'_>, sign: Option<&str>) -> RawMessage {
     let position = plot.spec.stand();
@@ -222,9 +220,7 @@ pub fn owner_damage(owner: u64, plot: u64, damageable: bool) -> RawMessage {
 }
 
 /// The `CornerstoneInfo` in 0x96 f0 of the cornerstone of `owner`, its player's entity and name,
-/// on the plot `plot` standing at `spec` (OBSERVED, the claims' updates): f0 the plot, f1 its
-/// lot's origin, f2 its floor, f3 its facing left out at 0, f5 to f7 the owner, f9 `damageable`
-/// (false at both claims of the goldens, the setting off).
+/// on the plot `plot` standing at `spec` (OBSERVED, the claims' updates).
 fn placed_info(plot: u64, spec: PlotSpec, (owner, name): (u64, &str), damageable: bool) -> Obj {
     let [x, z] = spec.origin.map(i64::from);
     let mut info = Obj::new()
@@ -254,11 +250,9 @@ pub struct HeldCornerstones {
 }
 
 /// The player's 0x96 whole, as its entity carries it at entry: f0 the `CornerstoneInfo` of each
-/// cornerstone in `held` standing in its world, the player `owner` named `name`; then, which only
-/// its owner gets (FACT, the schema's owner-only flag), f1 its [`SLOTS`] slots, each with its
-/// name in f5 (an empty element for the client's default name), f2 the selected slot, f3 every
-/// slot enabled (the owner's decision of 2026-10-31), f4 true (it may switch) and f5 its damage
-/// setting. The slots' form is FACT, their values ours.
+/// cornerstone in `held` standing in its world; then, owner-only (FACT, the schema's flag), its
+/// [`SLOTS`] slots, the selected one, all enabled, and its damage setting (the slots' form FACT,
+/// their values ours).
 ///
 /// # Errors
 ///
@@ -334,10 +328,8 @@ pub enum SlotAnswer<'a> {
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `owner`'s 0x96 with `answer`, to it alone (the fields are
-/// owner-only): a name into the slot's f1 entry (op 2), or the entry back at the client's
-/// defaults (op 1, empty); the selected slot in f2 with f4 true, which the client cleared before
-/// it asked; or the damage setting in f5. The fields are FACT, the answers INFERRED: no golden
-/// holds one.
+/// owner-only): a slot's name, the selected slot or the damage setting (the fields FACT, the
+/// answers INFERRED: no golden holds one).
 #[must_use]
 pub fn slot_answer(owner: u64, answer: SlotAnswer<'_>) -> RawMessage {
     let mut held = Delta::new(CORNERSTONES_COMPONENT).expect(IN_SCHEMA);

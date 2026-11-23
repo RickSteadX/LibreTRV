@@ -6,34 +6,33 @@
 //! official pieces showed; the official ranges live on the official server only, troved's are its
 //! own (the owner's decision 4, tuning.yaml's `gear.ranges`).
 //!
-//! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`):
+//! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`), each by global
+//! slot (FACT the functions named):
+//! - `EquipItem` ([`crate::Registry::equip`], [`check`]; `FUN_1407c13f0`, `FUN_1407c2400`,
+//!   `FUN_1407c1910`) moves the item into its slot type's slot, binds 0x84 field 0 there, adds its
+//!   modifiers under the slot type's name and refreshes `ArmorMods`;
+//! - `UnequipItem` ([`crate::Registry::unequip`]; `FUN_1407c37f0`, `FUN_1407c3990`) unbinds the
+//!   bound item and removes its modifiers, the item staying;
+//! - `UnequipAndRemove` ([`crate::Registry::unequip_and_remove`]; `FUN_1407c33e0`) also moves it to
+//!   the bag when the bag can take it.
 //!
-//! | Request | What the authority does | FACT |
-//! |---|---|---|
-//! | `EquipItem (global slot)` ([`crate::Registry::equip`]) | checks the item for the active class ([`check`]), moves it into the class inventory's slot of its slot type, what was there going back to the slot it came from, binds 0x84 field 0 at the slot type to it, adds its modifiers under the slot type's name and refreshes `ArmorMods` | `FUN_1407c13f0`, `FUN_1407c2400`, `FUN_1407c1910` |
-//! | `UnequipItem (global slot)` ([`crate::Registry::unequip`]) | when the item is the one bound at its slot type: unbinds it, removes the slot type's modifiers and refreshes `ArmorMods`; the item stays | `FUN_1407c37f0`, `FUN_1407c3990` |
-//! | `UnequipAndRemove (global slot)` ([`crate::Registry::unequip_and_remove`]) | when the bag can take it: unbinds it and moves it from the class inventory to the bag | `FUN_1407c33e0` |
-//!
-//! troved equips here the gear of the class inventory's six slot types; a request for any other
-//! item changes nothing ([`EquipRefusal::NoPlace`]): the bar's items are chosen through the
-//! collections, the build bag's blocks through `EquipItem`'s block path in troved's host, and the
-//! modules, geode companions and allies wait for later steps. What a refused request changes:
-//! nothing, and the client is told nothing, as it changed nothing itself (the client only asks;
-//! FACT, the client branch of `FUN_1407c13f0`).
+//! Only the
+//! class inventory's six slot types equip here ([`EquipRefusal::NoPlace`]); a refused request
+//! changes and tells nothing (FACT, the client branch of `FUN_1407c13f0`).
 
 use std::collections::BTreeSet;
 
 use trove_content::tables::{ClassGear, ItemDef, item_type, slot_type};
 
 use crate::class::ClassId;
-use crate::events::{Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::inventory::{
     ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData, Slot, class_offset,
     class_slot, global_slot, resolve_global,
 };
 use crate::moves::inventory_events;
 use crate::registry::Registry;
-use crate::stats::Restat;
+use crate::stats::{Restat, StatChange, rank_event};
 
 /// The item types every class may equip (FACT, the list at `0x14110F360`: none, Face, Hat, the
 /// four rings, PVPBanner, GeodeCompanion, Reliquary, Food).
@@ -181,10 +180,8 @@ impl EquipRefusal {
 }
 
 /// Whether the active class, numbered `class` on the wire, at `level`, with the gear table `gear`,
-/// may equip the item of `def` and `data` (FACT, `FUN_1407c1910`): a geode item (types 22 to 24)
-/// is refused, troved having no geode; else its type must be one any class equips
-/// ([`ANY_CLASS_TYPES`]) or, below 19, one the class lists (its weapon types); its 0x82 field 4
-/// must be −1 or the class; and the level must reach [`required_level`].
+/// may equip the item of `def` and `data` (FACT, `FUN_1407c1910`; [`ANY_CLASS_TYPES`],
+/// [`required_level`]); geode items never.
 ///
 /// # Errors
 ///
@@ -255,9 +252,7 @@ impl Registry {
     }
 
     /// `EquipItem` of the item in global inventory slot `global` (module docs): checked, moved
-    /// into the active class's slot of its slot type, bound, its stats added. Every player present
-    /// is told the change in place ([`WorldEvent::EquipmentChanged`]), the player its power rank
-    /// when it changed.
+    /// into the active class's slot of its slot type, bound, its stats added.
     ///
     /// # Errors
     ///
@@ -536,38 +531,35 @@ impl Registry {
                 equipment: true,
             },
         );
-        let shown = update.for_others();
-        let mut events = vec![Outgoing::new(
-            session,
-            WorldEvent::EquipmentChanged {
-                player: entity,
-                update,
-                bindings: bindings.clone(),
-                stats: stats.clone(),
-            },
-        )];
-        events.extend(others.into_iter().map(|to| {
-            Outgoing::new(
-                to,
-                WorldEvent::EquipmentChanged {
-                    player: entity,
-                    update: shown.clone(),
-                    bindings: bindings.clone(),
-                    stats: stats.clone(),
-                },
-            )
-        }));
-        if let Some(power_rank) = power_rank {
-            events.push(Outgoing::new(
-                session,
-                WorldEvent::PowerRankChanged {
-                    player: entity,
-                    power_rank,
-                },
-            ));
-        }
-        events
+        equipment_events(session, entity, update, bindings, stats, others, power_rank)
     }
+}
+
+/// What the players present are told of `update`, a change of `owner`'s equipment, whose player
+/// entity is `entity`: [`WorldEvent::EquipmentChanged`] with every slot to the owner and with the
+/// slots they are shown ([`InventoryUpdate::for_others`]) to each of `others`, each with
+/// `bindings` and `stats`, then the owner its `power_rank` when it changed
+/// ([`crate::stats::rank_event`]).
+pub(crate) fn equipment_events(
+    owner: SessionId,
+    entity: EntityId,
+    update: InventoryUpdate,
+    bindings: Vec<(i64, i64)>,
+    stats: StatChange,
+    others: Vec<SessionId>,
+    power_rank: Option<i64>,
+) -> Vec<Outgoing> {
+    let shown = update.for_others();
+    let told = |update| WorldEvent::EquipmentChanged {
+        player: entity,
+        update,
+        bindings: bindings.clone(),
+        stats: stats.clone(),
+    };
+    let mut events = vec![Outgoing::new(owner, told(update))];
+    events.extend(Outgoing::each(others, &told(shown)));
+    events.extend(rank_event(owner, entity, power_rank));
+    events
 }
 
 /// The slot types of the class inventory's six slots (FACT, `FUN_1406492a0`): hat, face, ring,

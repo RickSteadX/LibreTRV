@@ -49,10 +49,8 @@ use crate::store_actor::{StoreGone, WorldHandle};
 use crate::type_name;
 
 /// How long the map-data connection waits for the world host to make the entry's map data
-/// ([`super::host::WorldHost::entry_map_data`]) before it sends the entry as captured (module
-/// docs): 1 s, ours. The map data then goes out at most 1.1 s after `WORLD_DATA`, inside the 1.2
-/// to 1.4 s the official server took (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section
-/// 4.1).
+/// ([`super::host::WorldHost::entry_map_data`]) before it sends the entry as captured: 1 s, ours,
+/// inside the 1.2 to 1.4 s the official server took (OBSERVED, s2b-s7a section 4.1).
 const ENTRY_MAP_DATA_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) async fn serve(
@@ -227,13 +225,9 @@ async fn cancelled(token: Option<&CancellationToken>) {
 }
 
 /// `messages`, the hub entry's map data, as the world host makes it of the entry's columns of
-/// `world` for `entity`'s player ([`super::host::WorldHost::entry_map_data`]), waited for at most
-/// `wait` (module docs). When the store thread is slower, busy with a long job, the entry goes
-/// out as `captured` gives it, the protected variant, and the host is told so behind the job the
-/// connection stopped waiting for ([`super::host::WorldHost::entry_map_data_sent`]): the store
-/// thread runs both in order, and the player's join after them, so the join compares what the
-/// player was sent with the switch as for any entry. `None` when the world host is gone (troved is
-/// stopping).
+/// `world` for `entity`'s player, waited for at most `wait` (module docs); past it the entry goes
+/// as `captured` gives it, the host told so ([`super::host::WorldHost::entry_map_data_sent`]).
+/// `None` when the world host is gone.
 async fn entry_map_data(
     store: &WorldHandle,
     world: WorldId,

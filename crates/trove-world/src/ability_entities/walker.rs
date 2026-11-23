@@ -3,77 +3,39 @@
 //! store, so that `Sim::hostile` never takes it for a mob, its motion told as a mob's (OBSERVED,
 //! the new capture's chickens: their velocities, 0x58, 0x2E and state keys are the mobs').
 //!
-//! It is born where its spawn throws it, its 0x2E f1 the velocity, at its prefab's 0x02 f22, whole
-//! for a −1 and told (OBSERVED 24 of 24), and falls under its 0x2E f3, steering as it falls, as the
-//! authority's velocity each tick shows (OBSERVED: 2.4 up 0.16 s after 4 up, under −10); what threw
-//! it ends where it lands. Its activation is a mob's, its walking slow on (OBSERVED 24 of 24), and it
-//! acts from the tick after.
-//!
-//! Its mind is a mob's with the prefab's numbers: 0x0E's MovementSpeed its chase, that × the AI's
-//! `walk_slow` its wander (OBSERVED 6.8 and 2.04 blocks/s); the swing every 0x56 f3 × stat 24; no
-//! leash (none in the exe's state, FACT `FUN_14061de30`). It takes the nearest of `turret`'s foes
-//! within 0x56 f6 + [`SEARCH_MARGIN`] (3D), and every 0xDE f2 seconds or when its target is lost
-//! takes the nearest anew, keeping its target when none is near (FACT `FUN_14061de30`,
-//! `FUN_14077a140`), but while a taunt's finder turns it to the taunt's holder, which it takes at
-//! each tick (`crate::effects`; the Solarion's step SO7). It runs at a target past its hold, where
-//! the distance² is reach² − [`HOLD_SHARE`] × (reach² − f0²), holds there, and backs away under
-//! 0xDE f0 (FACT `FUN_140613750`, on the ground plane as a mob's, ours). What it takes passes
-//! `Sim::valid_target` (the glitches step ML4).
-//!
-//! A `minionMelee`'s map has no `return` state, and what its give-up does then is UNKNOWN, so it
-//! never gives up by time and stays where its target is lost, as a boss's mind does. With no
-//! target, farther than its 0xDE f5 from its owner, a player, on the ground plane, it goes to it in
-//! state 5, then stands within it in state 1 (FACT the state map, `FUN_14074eb30`; OBSERVED the
-//! phoenix's 2.45 blocks for its 2.5) until its owner is past it by `allies.follow_margin` (ours,
-//! as an ally's `start_after` over its `keep_near`), at the ally pace (`crate::allies`): its
-//! owner's speed, told as its `MatchOwnerSpeed` set (OBSERVED), while its owner goes faster than
-//! `speed_step`, else its walk; its wander within it and a catch-up are left out (ours). Its state
-//! goes out on 0x25C (FACT `FUN_14074eb30`), the key on a change only, leaving out the official
-//! 0.04 s flicker between 1 and 2 and between 1 and 5 (OBSERVED, unexplained).
-//!
-//! When its mind would swing it uses a sequence of its brain's: a draw by f2's weight among those
-//! not cooling, as a boss's (ours, the exe's pick is not in the client, `FUN_1406126c0` calling a
-//! slot empty there), each ability in turn from the end of the last, in its slot of
-//! [`Prefab::brain_abilities`]; losing its target ends the sequence (ours, the exe is silent). A
-//! use goes out as a mob's, without the 0x16 first-use touch (as a mob's and a turret's). It plays
-//! its 0x6C's state: from the use to the animation's end its f19 slows it (OBSERVED: on at the use,
-//! off 1.3 s on, the chicken's 1.33 s), and in each hit window, or at a single hit, its 0x6C's
-//! shape, at the bone or else its feet, or off a bone at its own place and facing, takes what is
-//! hostile with its 0x6C's hit, from the minion and with its stats, and wears the blocks in it as
-//! an explosion's (FACT, as a player's 0x6C, `crate::combat`'s melee; OBSERVED 149 hits, 121 within
-//! 0.4 s of a use, none past 1.0 s, the chicken's window 0.33 to 1 s). What it hit stays out until
-//! a window opens or a use begins, so `hit`s of one use take a target once (FACT `FUN_14076f7f0`,
-//! `FUN_14076e410`). A use of a 0xBA fires one bullet at each shot event, as a mob's, by a turret's
-//! volley at its target (INFERRED, a creature's never seen), and a use of a 0x184 channels as a
-//! mob's does (`uses`), its f14 mods left out (ours; the Dracolyte's step DR10). A sequence whose
-//! first ability, a 0x6C, a 0x184 or a 0x10E, is behind an `AreaPhysics` 0x11E is drawn only while
-//! that shape meets its target's body, on the use's bone placed as its hit at its swing's first
-//! frame, and for a 0x10E, which swings nothing, at the hand's reach (`Sim::gate`; FACT
-//! `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick; testing only the
-//! brain's target is ours; the Fae Trickster's step FT7, the glitches step GL11), and a sequence
-//! holding a 0x6C whose state its set lacks never is (FACT `FUN_14076dda0` plays nothing for it,
-//! which never hits); one behind a `Shoot` or `Throw` gate only while it finds its target
-//! (`Sim::aim_gate`; glitches ML5); with none to draw it follows its target and tells nothing. A
-//! 0x10E puts its f2 on itself at once, as a mob's (FACT `FUN_140742d50`), drawn too behind a
-//! `finder` gate while its finder finds someone about it, as a mob's (the Shadow Hunter's step
-//! SH4); that use is tried at each think while it holds a target, at any distance and without its
-//! mind's ask, one not drawn again after [`RETRY_SHARE`] of its action time (FACT `FUN_1406126c0`,
-//! `FUN_14077a410`), a drawn one after its action time, as its mind's swings (ours; the glitches
-//! step GL12). The f23 of a 0x6C, or the f17 of a 0x184, holds that ability from its use, and at
-//! its end its 0x112 tells `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on
-//! phoenixes). What its mind asks waits for the last use's end or a cooled ability while it has a
-//! target (ours; OBSERVED, a phoenix's next use in the frame of that `CooldownComplete`). Left out:
-//! the animation's `movespeed_` and `rotate_off` events, and the `redirectaggro` tag that wins a
-//! pick at once (FACT `FUN_14077a140`), held only by player-side minions such as decoys, so it
-//! matters only in PvP.
-//!
-//! The stat effects of its spawn's 0x11A f14 go on its sheet, unended, told in its birth's frame as
-//! a mob's sheet's above its slows' keys, each effect under an id of its own; no 0x102 names them
-//! (OBSERVED 21 of 21, whose keys start at 0: ours, the keys name the entries). One there, or
-//! listed under a one-shot 0x5C there, goes on at its birth only if its own 0x1DE and its 0x5C's
-//! hold, tested on the minion, or with f2 on its owner ([`Sim::meets_as`]; the Shadow Hunter's
-//! step SH3). Its speed is its use's slow times its sheet's effects' factor, as a mob's (the Tomb
-//! Raiser's step TR7).
+//! It is born where its spawn throws it, whole for a −1 and told (OBSERVED 24 of 24), and falls
+//! steering as it falls (OBSERVED: 2.4 up 0.16 s after 4 up, under −10), its walking slow on
+//! (OBSERVED 24 of 24). Its mind is a mob's with the prefab's numbers: 0x0E's MovementSpeed its
+//! chase, that × the AI's `walk_slow` its wander (OBSERVED 6.8 and 2.04 blocks/s), no leash (FACT
+//! `FUN_14061de30`); what it takes passes `Sim::valid_target`. A `minionMelee`'s map has no
+//! `return` state, and what its give-up does then is UNKNOWN, so it never gives up by time. The
+//! sources of the rules:
+//! - It takes the nearest foe within 0x56 f6 + [`SEARCH_MARGIN`], anew every 0xDE f2 seconds,
+//!   keeping its target when none is near (FACT `FUN_14061de30`, `FUN_14077a140`), and holds and
+//!   backs away about 0xDE f0 ([`HOLD_SHARE`]; FACT `FUN_140613750`).
+//! - A `minionMelee` with no target follows its owner past 0xDE f5 in state 5 and stands in state 1
+//!   (FACT the state map, `FUN_14074eb30`; OBSERVED the phoenix's 2.45 blocks for its 2.5), at its
+//!   owner's speed, told as its `MatchOwnerSpeed` set (OBSERVED); its state goes out on 0x25C on a
+//!   change only (FACT `FUN_14074eb30`; the official 0.04 s flicker between 1 and 2 and between 1
+//!   and 5 left out, OBSERVED, unexplained).
+//! - It swings by drawing a sequence of its brain's ([`Prefab::brain_abilities`]; ours, the exe's
+//!   pick is not in the client, `FUN_1406126c0`); its 0x6C's f19 slows it to the animation's end
+//!   (OBSERVED: off 1.3 s on, the chicken's 1.33 s), and its hit windows hit as a player's 0x6C
+//!   (FACT; OBSERVED 149 hits, 121 within 0.4 s of a use, none past 1.0 s, the chicken's window
+//!   0.33 to 1 s), each target once a use (FACT `FUN_14076f7f0`, `FUN_14076e410`); a
+//!   0xBA fires at each shot event (INFERRED, a creature's never seen).
+//! - An `AreaPhysics` 0x11E gate draws its sequence only while its shape meets the target
+//!   (`Sim::gate`; FACT `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick),
+//!   and a 0x6C whose state its set lacks never (FACT `FUN_14076dda0` plays nothing for it).
+//! - A 0x10E puts its f2 on itself at once (FACT `FUN_140742d50`), tried at each think, not again
+//!   for [`RETRY_SHARE`] of its action time (FACT `FUN_1406126c0`, `FUN_14077a410`); a cooled 0x6C
+//!   or 0x184 tells `CooldownComplete` with two empty strings (OBSERVED 5 of 5 on phoenixes), and
+//!   its mind waits for it (OBSERVED, a phoenix's next use in the frame of that
+//!   `CooldownComplete`). Left out: the animation's `movespeed_` and `rotate_off` events, and the
+//!   `redirectaggro` pick (FACT `FUN_14077a140`), which matters only in PvP.
+//! - Its spawn's 0x11A f14 stat effects go on its sheet, told in its birth's frame, no 0x102 naming
+//!   them (OBSERVED 21 of 21, whose keys start at 0), each only if its 0x1DE holds
+//!   ([`Sim::meets_as`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -294,7 +256,7 @@ impl Walker {
             .position(|(_, path)| path.eq_ignore_ascii_case(ability))
     }
 
-    /// The sequence of `creature` it uses at `now` among those that `opens` (module docs):
+    /// The sequence of `creature` it uses at `now` among those that `opens`:
     /// `dice` are asked only between two.
     fn draw<'p>(
         &self,
@@ -429,7 +391,7 @@ impl Sim {
         let taunter = (taunts.get(&id).into_iter().flatten())
             .find(|&&holder| foes.iter().any(|&(foe, _)| foe == holder))
             .copied();
-        // The first valid of those within its search, nearest first, when it looks (module docs).
+        // The first valid of those within its search, nearest first, when it looks.
         let walker = self.ents.minion.get(&id).and_then(|m| m.walker.as_ref());
         let looks = walker.and_then(|walker| {
             let radius = walker.picks(now, &foes)?;
@@ -644,38 +606,18 @@ impl Sim {
 
 /// What the players are told of `act` of the walker `id` of the class `brain`.
 fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
-    Some(match act {
-        Act::Move {
-            position,
-            yaw,
-            look,
-            velocity,
-        } => WorldEvent::MobMoved {
-            mob: id,
-            position,
-            yaw,
-            look,
-            velocity,
-        },
-        Act::Turn { yaw } => WorldEvent::MobTurned { mob: id, yaw },
-        Act::Velocity { velocity } => WorldEvent::MobVelocity { mob: id, velocity },
-        Act::Push { velocity } => WorldEvent::MobPushed { mob: id, velocity },
-        Act::Position {
-            position,
-            velocity,
-            yaw,
-        } => WorldEvent::MobPosition {
-            mob: id,
-            position,
-            velocity,
-            yaw,
-        },
-        Act::Placed { position } => WorldEvent::MobPlaced { mob: id, position },
-        Act::State(state) => WorldEvent::WalkerState {
+    match act {
+        Act::State(state) => Some(WorldEvent::WalkerState {
             minion: id,
             brain: brain.to_owned(),
             state,
-        },
+        }),
+        Act::Move { .. }
+        | Act::Turn { .. }
+        | Act::Velocity { .. }
+        | Act::Push { .. }
+        | Act::Position { .. }
+        | Act::Placed { .. } => act.motion(id),
         Act::Swing { .. }
         | Act::Use { .. }
         | Act::Hit { .. }
@@ -683,8 +625,6 @@ fn told_act(id: EntityId, brain: &str, act: Act) -> Option<WorldEvent> {
         | Act::Pace { .. }
         | Act::Cast { .. }
         | Act::Shoot { .. }
-        | Act::Cooled { .. } => {
-            return None;
-        }
-    })
+        | Act::Cooled { .. } => None,
+    }
 }

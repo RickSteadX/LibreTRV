@@ -1,7 +1,7 @@
-//! World operations troved can carry out without a wire message for them: block edits,
-//! cornerstones and trove-world's own world change stay domain-only here until spikes S7b and S7c
-//! find their messages (docs/flows.md section 8), plus a few reads of the live world state. The
-//! world change the client takes is `crate::travel`'s (docs/flows.md section 7).
+//! World operations troved can carry out without a wire message for them: block edits, plus a few
+//! reads of the live world state. Cornerstones past the claim stay trove-world's (their open
+//! questions are in docs/backlog.md). The world change the client takes is
+//! `crate::travel`'s (docs/flows.md section 7).
 //!
 //! Each operation runs trove-world's own path through the world host on the store thread, with
 //! the same checks, persistence and replication events a client message will trigger (events
@@ -13,8 +13,8 @@
 use trove_codec::RawMessage;
 use trove_store::{AccountId, Store, WorldId};
 use trove_world::{
-    Block, BlockPos, ClassId, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId,
-    FlushReport, PlayerView, Protection, SessionId, TransferDecision, WorldError, WorldTarget,
+    Block, BlockPos, ClassId, EditApplied, FlushReport, PlayerView, Protection, SessionId,
+    WorldError,
 };
 
 use std::sync::Arc;
@@ -132,68 +132,6 @@ impl WorldOps {
     ) -> Result<EditApplied, WorldOpError> {
         self.as_player(account, move |_, host, session| {
             host.edit_block(session, pos, block)
-        })
-        .await
-    }
-
-    /// The player's claim of the plot `plot`: its cornerstone is placed there with its latest
-    /// save, moved there when it stood on another plot.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`].
-    pub async fn claim_plot(
-        &self,
-        account: i64,
-        plot: EntityId,
-    ) -> Result<CornerstonePlacement, WorldOpError> {
-        self.as_player(account, move |store, host, session| {
-            host.claim_plot(store, session, plot)
-        })
-        .await
-    }
-
-    /// Saves the player's placed cornerstone (over its claim's revision once it has one); returns
-    /// its number.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`].
-    pub async fn save_cornerstone(&self, account: i64) -> Result<u32, WorldOpError> {
-        self.as_player(account, move |store, host, session| {
-            host.save_cornerstone(store, session)
-        })
-        .await
-    }
-
-    /// Picks the player's cornerstone up, saving it first if it changed.
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`].
-    pub async fn remove_cornerstone(
-        &self,
-        account: i64,
-    ) -> Result<CornerstoneRemoval, WorldOpError> {
-        self.as_player(account, move |store, host, session| {
-            host.remove_cornerstone(store, session)
-        })
-        .await
-    }
-
-    /// Where a world change would send the player (the target is loaded; nothing moves until
-    /// the wire flow exists, S7c).
-    ///
-    /// # Errors
-    ///
-    /// [`WorldOpError`].
-    pub async fn request_world_change(
-        &self,
-        account: i64,
-        target: WorldTarget,
-    ) -> Result<TransferDecision, WorldOpError> {
-        self.as_player(account, move |store, host, session| {
-            host.request_world_change(store, session, &target)
         })
         .await
     }

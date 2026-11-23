@@ -138,6 +138,23 @@ pub(crate) fn append(conn: &Connection, actor: Actor, record: &AuditRecord<'_>) 
     Ok(conn.last_insert_rowid())
 }
 
+/// [`append`] of a row that holds only `action`, `target` and `note`.
+pub(crate) fn note(
+    conn: &Connection,
+    actor: Actor,
+    action: &str,
+    target: &str,
+    note: &str,
+) -> Result<i64> {
+    let record = AuditRecord {
+        action,
+        target: Some(target),
+        note: Some(note),
+        ..AuditRecord::default()
+    };
+    append(conn, actor, &record)
+}
+
 fn entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEntry> {
     let kind: String = row.get(2)?;
     let uid: Option<u32> = row.get(3)?;

@@ -2,21 +2,27 @@
 //! admin method: its chat lines on the AS connection (over its head on the say channel), its
 //! emotes, swings, jumps, walks and class switches as another player's on the world connection,
 //! and nothing of a hidden puppet.
+//!
+//! The class runs are install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved
+//! --test puppets <name>`; without it they print that they skipped.
 
 mod support;
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use trove_admin::results::PuppetStatus;
 use trove_admin::{
     AccountId, AccountRef, ChatChannel, ChatText, ClassName, DisplayName, Emote, EntityRef,
-    PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams, Request,
+    GearGrantParams, LevelSetParams, PrefabPath, PuppetActParams, PuppetAction, PuppetAddParams,
+    PuppetParams, Request, StatGiven, StatName, StyleName, TowerDifficulty,
 };
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
 use troved::reading::{self, PlayerLine};
+use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
 use troved::world::net_event::Param;
 
 use support::*;
@@ -297,7 +303,6 @@ async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch()
         "{nobody}"
     );
 
-    // Wandering is a mode.
     let wandering = act(&harness, id, PuppetAction::Wander { radius: 3.0 }).await;
     assert_eq!(wandering.mode, "wandering");
     act(&harness, id, PuppetAction::Stop).await;
@@ -326,6 +331,70 @@ async fn a_client_sees_a_visible_puppet_speak_emote_swing_jump_walk_and_switch()
     )
     .await;
     assert!(said.note.unwrap().contains("nobody heard it"));
+
+    // The arms no other test drives, each by its answer: a shot, a fight, a Titan through the
+    // chat command, the synthetic content's style on and off, and a style and a costume the
+    // content has none of, on and off.
+    let shot = act(&harness, hidden.id, PuppetAction::Shoot).await;
+    assert_eq!(shot.note.as_deref(), Some("the shot hit 0 mob(s)"));
+    let fighting = act(&harness, hidden.id, PuppetAction::Fight).await;
+    assert_eq!(fighting.mode, "fighting");
+    act(&harness, hidden.id, PuppetAction::Stop).await;
+    let titan = PuppetAction::Titan {
+        floor: 99,
+        difficulty: TowerDifficulty::Hard,
+    };
+    let titan = act(&harness, hidden.id, titan).await.note.unwrap();
+    assert!(titan.starts_with("Usage: !titan"), "{titan}");
+    let blade = StyleName::new("zqsynthetic_blade.blueprint").unwrap();
+    for (action, note) in [
+        (
+            PuppetAction::Style {
+                style: blade.clone(),
+            },
+            "style on",
+        ),
+        (PuppetAction::Unstyle { style: blade }, "style off"),
+    ] {
+        assert_eq!(
+            act(&harness, hidden.id, action).await.note.as_deref(),
+            Some(note)
+        );
+    }
+    let none = StyleName::new("none").unwrap();
+    for (action, refusal) in [
+        (
+            PuppetAction::Style {
+                style: none.clone(),
+            },
+            "no style",
+        ),
+        (
+            PuppetAction::Unstyle {
+                style: none.clone(),
+            },
+            "no style",
+        ),
+        (
+            PuppetAction::Costume {
+                costume: none.clone(),
+            },
+            "no costume",
+        ),
+        (PuppetAction::Uncostume { costume: none }, "no costume"),
+    ] {
+        let refused = harness
+            .admin()
+            .await
+            .call(&Request::PuppetAct(PuppetActParams {
+                puppet: hidden.id,
+                action,
+            }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(refusal), "{refused}");
+    }
     player.as_conn.stays_open(Duration::from_millis(300)).await;
 }
 
@@ -512,39 +581,275 @@ async fn until_found<T>(
     }
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_chloromancers_gatling`. A puppet of the install's chloromancer, the starter class,
-/// throws its Green Gatling at a mob beside it (chloromancer step C8). The player sees the plant
-/// born, heal up to full, use its slot once full, hurt the mob as its attacker, and go.
+/// The data rewrites of faes that neither die nor walk, and hurt little ([`Stage::retune`]).
+const STILL_FAES: [(&str, &str); 2] = [
+    ("  health: 1100 ", "  health: 1000000000 "),
+    ("    8: 68.0 ", "    8: 0.01 "),
+];
+const STILL_TUNING: [(&str, &str); 2] = [
+    ("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 "),
+    ("walk_speed: 2.04 ", "walk_speed: 0.0003 "),
+];
+
+/// What a class run starts from: the install at `TROVE_INSTALL`, its content and the base stats;
+/// the hub's class (`Some(n)` starts newcomers as class n and the level set names no class; `None`
+/// starts them as knights and the level set names the run's class), whether a friend puppet
+/// comes, and the store's preparation.
+struct Stage {
+    install: trove_content::Install,
+    content: Arc<trove_world::WorldContent>,
+    base: BaseStats,
+    hub: Option<i64>,
+    friend: bool,
+    prepare: Option<Prepare>,
+}
+
+impl Stage {
+    /// The install, or `None`, the run skipped, without one.
+    fn open() -> Option<Stage> {
+        let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
+            eprintln!("TROVE_INSTALL is not set; skipped");
+            return None;
+        };
+        if !root.join("manifest.txt").is_file() {
+            eprintln!("no Trove install at {}: skipped", root.display());
+            return None;
+        }
+        Some(Stage {
+            install: trove_content::Install::open(&root).expect("the install opens"),
+            content: troved::world::tables::from_install(&root).expect("the content loads"),
+            base: BaseStats::of(trove_world::data::Data::builtin()),
+            hub: None,
+            friend: false,
+            prepare: None,
+        })
+    }
+
+    /// The data with each `(from, to)` of `mobs` and `tuning` made, each found.
+    fn retune(&mut self, mobs: &[(&str, &str)], tuning: &[(&str, &str)]) {
+        let edit = |text: &str, edits: &[(&str, &str)]| {
+            (edits.iter()).fold(text.to_owned(), |text, (from, to)| {
+                assert!(text.contains(from), "{from:?}");
+                text.replace(from, to)
+            })
+        };
+        let mobs = edit(include_str!("../../../data/mobs.yaml"), mobs);
+        let tuning = edit(include_str!("../../../data/tuning.yaml"), tuning);
+        let (biomes, traps) = (
+            include_str!("../../../data/biomes.yaml"),
+            include_str!("../../../data/traps.yaml"),
+        );
+        let data = trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap();
+        Arc::make_mut(&mut self.content).data = Arc::new(data);
+    }
+
+    /// The install's classes, with the world's content.
+    fn players(&self) -> PlayerBuilder {
+        let players = PlayerBuilder::load(&self.install, self.base.clone());
+        players.expect("the classes load").with_world(&self.content)
+    }
+
+    /// [`Stage::players`] with the swaps' swings.
+    fn swapped(&self) -> PlayerBuilder {
+        (self.players()).with_swapped_swings(&self.install, &self.content.abilities)
+    }
+
+    /// A harness whose hub starts its newcomers as `players`' class [`Stage::hub`], the knight
+    /// without one, with the install's mobs.
+    async fn start(&mut self, players: PlayerBuilder) -> Harness {
+        let hub = troved::HubEntry::synthetic_with(players, Some(self.hub.unwrap_or(0)));
+        Harness::start_with(Options {
+            content: Some(Arc::new(hub.unwrap())),
+            mobs: Some(Arc::new(MobCatalog::of(
+                &self.content.prefabs,
+                &self.content.data,
+            ))),
+            world_content: Some(Arc::clone(&self.content)),
+            prepare: self.prepare.take(),
+            ..Options::default()
+        })
+        .await
+    }
+}
+
+/// A class run under way: the watcher in the hub, and a visible puppet of `PUPPET_ACCOUNT` (and
+/// its friend of `FRIEND_ACCOUNT`, if the stage asks) switched to its class at its level.
+struct ClassRun {
+    harness: Harness,
+    player: Player,
+    puppet: PuppetStatus,
+    friend: Option<PuppetStatus>,
+    switched: Instant,
+}
+
+impl ClassRun {
+    /// `class` at `level`, `weapon` equipped after the switch; `tweak` sets the stage up and
+    /// builds the players first. `None`, the run skipped, without an install.
+    async fn start(
+        class: &str,
+        level: u32,
+        weapon: Option<Gear<'_>>,
+        tweak: impl FnOnce(&mut Stage) -> PlayerBuilder,
+    ) -> Option<ClassRun> {
+        let mut stage = Stage::open()?;
+        let players = tweak(&mut stage);
+        let harness = stage.start(players).await;
+        harness.allow_and_skip(PLAYER, "Watcher").await;
+        let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
+        let friend = match stage.friend {
+            true => Some(harness.allow_and_skip(FRIEND_ACCOUNT, "Friend").await),
+            false => None,
+        };
+        let player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
+        let puppet = add(&harness, account, true).await;
+        let friend = match friend {
+            Some(friend) => Some(add(&harness, friend, true).await),
+            None => None,
+        };
+        let class = ClassName::new(class).unwrap();
+        let level = Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(account)),
+            level,
+            class: stage.hub.is_none().then(|| class.clone()),
+        });
+        let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+        act(&harness, puppet.id, PuppetAction::Class { class }).await;
+        let switched = Instant::now();
+        if let Some(weapon) = weapon {
+            equip(&harness, &puppet, weapon).await;
+        }
+        Some(ClassRun {
+            harness,
+            player,
+            puppet,
+            friend,
+            switched,
+        })
+    }
+}
+
+/// A weapon a class run grants: plain (rarity and level 0), a class's starter (rarity 0), or one
+/// with every stat given, so that it rolls none.
+struct Gear<'a> {
+    prefab: &'a str,
+    rarity: Option<u32>,
+    level: Option<u32>,
+    stats: Vec<StatGiven>,
+}
+
+impl<'a> Gear<'a> {
+    fn plain(prefab: &'a str) -> Self {
+        let (rarity, level, stats) = (Some(0), Some(0), Vec::new());
+        Gear {
+            prefab,
+            rarity,
+            level,
+            stats,
+        }
+    }
+
+    fn starter(prefab: &'a str) -> Self {
+        let (rarity, level, stats) = (Some(0), None, Vec::new());
+        Gear {
+            prefab,
+            rarity,
+            level,
+            stats,
+        }
+    }
+
+    fn given(prefab: &'a str) -> Self {
+        let stats = [
+            StatName::PhysicalDamage,
+            StatName::MaximumHealth,
+            StatName::Stability,
+            StatName::Light,
+            StatName::Jump,
+        ];
+        let given = |stat| StatGiven {
+            stat,
+            amount: Some(2_000.0),
+        };
+        let stats = stats.map(given).to_vec();
+        Gear {
+            prefab,
+            rarity: None,
+            level: None,
+            stats,
+        }
+    }
+}
+
+/// `gear` granted to `puppet`'s account and equipped.
+async fn equip(harness: &Harness, puppet: &PuppetStatus, gear: Gear<'_>) {
+    let prefab = PrefabPath::new(gear.prefab).unwrap();
+    let grant = Request::GearGrant(GearGrantParams {
+        account: AccountRef::Id(puppet.account),
+        prefab: Some(prefab.clone()),
+        item_type: None,
+        rarity: gear.rarity,
+        level: gear.level,
+        stats: gear.stats,
+        style: None,
+        unchecked: true,
+    });
+    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
+    let equipped = act(harness, puppet.id, PuppetAction::Equip { prefab }).await;
+    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+}
+
+/// A preparation that allows each of `glyphs` as `name`, its import skipped, with the gem `prefab`
+/// in the gem slot `slot`; their ids, once the harness has started.
+fn gemmed(glyphs: &[u64], name: &'static str, slot: u32, prefab: &'static str) -> (Prepare, Ids) {
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let (ids_of, glyphs) = (Arc::clone(&ids), glyphs.to_vec());
+    let prepare = move |store: &mut trove_store::Store| {
+        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
+        for glyph in glyphs {
+            let allowed = store
+                .accounts()
+                .allow(admin, &glyph.to_string(), Some(name));
+            let id = allowed.unwrap().id;
+            store.import().skip(admin, id).unwrap();
+            let gem = trove_store::ItemRow {
+                container: trove_world::inventory::ContainerKind::Gems.index(),
+                slot: slot << 16,
+                prefab: prefab.into(),
+                count: 1,
+                data: None,
+            };
+            store.items().write(id, &[gem], &[]).unwrap();
+            ids_of.lock().unwrap().push(id.0 as u64);
+        }
+    };
+    (Box::new(prepare), ids)
+}
+
+/// The accounts [`gemmed`] allowed.
+type Ids = Arc<Mutex<Vec<u64>>>;
+
+/// `puppet` 24 blocks along x from where it stood, off the watcher; where it stood.
+async fn away(harness: &Harness, puppet: &PuppetStatus) -> [f32; 3] {
+    let [x, y, z] = status(harness, puppet.id).await.position;
+    act(
+        harness,
+        puppet.id,
+        PuppetAction::Teleport { x: x + 24.0, y, z },
+    )
+    .await;
+    [x, y, z]
+}
+
+/// The chloromancer's Green Gatling is born, heals to full, hurts a mob and goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
-    use trove_admin::{MobName, MobSpawnParams, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    use trove_admin::{MobName, MobSpawnParams};
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let chloromancer = 13;
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(chloromancer)).unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
+    let players = PlayerBuilder::load(&stage.install, stage.base.clone());
+    stage.hub = Some(13);
+    let harness = stage.start(players.expect("the classes load")).await;
     let watcher = harness.allow_and_skip(PLAYER, "Watcher").await;
     harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
@@ -603,71 +908,27 @@ async fn a_puppet_chloromancers_gatling_grows_shoots_a_mob_and_goes() {
     until_found(&mut player.world, gone).await;
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_boomeranger`. A puppet of the install's Boomeranger, listed since step A9, swaps from a
-/// bow to a melee weapon, and LMB, RMB and key 1 on each hurt a mob spawned beside it by that
-/// variant's own numbers, its physical damage the least the three show, or a critical hit of them.
+/// Each Boomeranger use, on a bow and on a sword, hurts a fae by its variant's own damage.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_boomeranger_deals_each_variants_own_damage_on_either_weapon() {
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath, StatGiven, StatName};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use trove_admin::MobName;
     const REVAMP: &str = "abilities/adventurer/revamp";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    // A class switch reads its bar anew, the level's unlocks on it.
+    let run = ClassRun::start("adventurer", 10, None, |stage| {
+        stage.hub = Some(9);
+        stage.players()
+    });
+    let Some(ClassRun {
+        harness,
+        player: _player,
+        puppet,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base)
-        .expect("the classes load")
-        .with_world(&content);
-    let boomeranger = 9;
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(boomeranger)).unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let _player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
-    let mut admin = harness.admin().await;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 10,
-        class: None,
-    });
-    let _: serde_json::Value = admin.call_as(&level).await.unwrap();
-    // A class switch reads its bar anew, the level's unlocks on it.
-    let class = ClassName::new("adventurer").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
     // What a critical hit makes of a hit: this puppet's stat 22, 84.
     const CRITICAL: f32 = 1.84;
-    // Every stat given, so that a weapon rolls none.
-    let stats = [
-        StatName::PhysicalDamage,
-        StatName::MaximumHealth,
-        StatName::Stability,
-        StatName::Light,
-        StatName::Jump,
-    ]
-    .map(|stat| StatGiven {
-        stat,
-        amount: Some(2_000.0),
-    });
     // Each weapon's three, the basic attack first: its factor and flat damage.
     let weapons = [
         (
@@ -688,20 +949,8 @@ async fn a_puppet_boomeranger_deals_each_variants_own_damage_on_either_weapon() 
         ),
     ];
     for (weapon, uses) in weapons {
-        let prefab = PrefabPath::new(weapon).unwrap();
-        let grant = Request::GearGrant(GearGrantParams {
-            account: owner.clone(),
-            prefab: Some(prefab.clone()),
-            item_type: None,
-            rarity: None,
-            level: None,
-            stats: stats.to_vec(),
-            style: None,
-            unchecked: true,
-        });
-        let _: serde_json::Value = admin.call_as(&grant).await.unwrap();
-        let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-        assert_eq!(equipped.note.as_deref(), Some("equipped"));
+        // Every stat given, so that a weapon rolls none.
+        equip(&harness, &puppet, Gear::given(weapon)).await;
         let mut hits = Vec::new();
         for (key, factor, flat) in uses {
             let spawn = PuppetAction::Spawn {
@@ -877,88 +1126,26 @@ async fn energy_told(harness: &Harness, puppet: u32) -> u64 {
     told.map_or(0, |told| told.count)
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_neon_ninja`. A puppet of the install's neon ninja, listed since step NN9, away from
-/// the watcher so that the mobs take it, swings its sword at three faes spawned beside it, a star
-/// each. Its Shadow Flip, whose cost of 20 the route check pins, tells its owner its energy, adds a
-/// star at 3, hides it and leaves a decoy that a fae chasing it turns to. Its click then throws the
-/// third tier's shuriken, whose hit deals ×9.75 of the damage stat that the sword's ×2.85 + 250
-/// shows, or a critical hit of it; the stars go to 0 and the stealth ends with them, before it
-/// would run out.
+/// The neon ninja fills its stars, flips to a decoy and throws the third tier's shuriken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_third_tier() {
-    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath, StatGiven, StatName};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const NINJA: &str = "abilities/neonninja";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    // A sword with every stat given, so that it rolls none; the shuriken wants a weapon.
+    let sword = Gear::given("equipment/adventure/weapon_1h_sword_clubits_01");
+    let run = ClassRun::start("neonninja", 10, Some(sword), |stage| {
+        stage.hub = Some(4);
+        stage.players()
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base)
-        .expect("the classes load")
-        .with_world(&content);
-    let ninja = 4;
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(ninja)).unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 10,
-        class: None,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
-    let class = ClassName::new("neonninja").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
-    // A sword with every stat given, so that it rolls none; the shuriken wants a weapon.
-    let stats = [
-        StatName::PhysicalDamage,
-        StatName::MaximumHealth,
-        StatName::Stability,
-        StatName::Light,
-        StatName::Jump,
-    ]
-    .map(|stat| StatGiven {
-        stat,
-        amount: Some(2_000.0),
-    });
-    let prefab = PrefabPath::new("equipment/adventure/weapon_1h_sword_clubits_01").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(prefab.clone()),
-        item_type: None,
-        rarity: None,
-        level: None,
-        stats: stats.to_vec(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
-    let [x, y, z] = status(&harness, puppet.id).await.position;
-    let away = PuppetAction::Teleport { x: x + 24.0, y, z };
-    act(&harness, puppet.id, away).await;
+    away(&harness, &puppet).await;
 
     let sword = format!("{NINJA}/basic_attack");
     let mut swung = Vec::new();
@@ -1054,81 +1241,30 @@ async fn a_puppet_neon_ninja_fills_its_stars_flips_to_a_decoy_and_throws_the_thi
     );
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_gunslinger`. A level 3 puppet of the install's gunslinger, listed since step GS7, with
-/// a pistol, dealing a hundredth, away from the watcher. Its right mouse held to a full charge
-/// fires the full tier's bullet at 150, whose explosion follows and leaves the weakness on the fae,
-/// and its hit gives it the slow fall alone; the shot tells it its energy. Three basic shots that hit put the slow fall
-/// and +100 Stability on it, Blast Jump its own pair, the explosion under it and its energy, and a
-/// dodge then takes both slow falls off and leaves the Stability. What each use spends, 40 and
-/// 65, trove-content's census pins.
+/// The gunslinger fires its full charge, slows its fall, blast-jumps and dodges.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodges() {
-    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
     use trove_entity::{UpdateView, Val, wires::TRANSFORM};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const GUN: &str = "abilities/gunslinger/revamp";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    // A plain pistol, which the charged shot wants.
+    let pistol = Gear::plain("equipment/adventure/weapon_pistol_clubits_01");
+    let run = ClassRun::start("gunslinger", 3, Some(pistol), |stage| {
+        // A hundredth of the damage dealt, so that a fae lives through the full charge to show
+        // the weakness its explosion leaves.
+        stage.base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.01;
+        stage.hub = Some(1);
+        stage.players()
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    // A hundredth of the damage dealt, so that a fae lives through the full charge to show the
-    // weakness its explosion leaves.
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.01;
-    let players = PlayerBuilder::load(&install, base)
-        .expect("the classes load")
-        .with_world(&content);
-    let gunslinger = 1;
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(gunslinger)).unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 3,
-        class: None,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
-    let class = ClassName::new("gunslinger").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
-    // A plain pistol, which the charged shot wants.
-    let prefab = PrefabPath::new("equipment/adventure/weapon_pistol_clubits_01").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(prefab.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: Some(0),
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
-    let [x, y, z] = status(&harness, puppet.id).await.position;
-    let away = PuppetAction::Teleport { x: x + 24.0, y, z };
-    act(&harness, puppet.id, away).await;
+    away(&harness, &puppet).await;
     let spawned = |log: &[RawMessage], name: &str| {
         let mut spawns = log.iter().filter_map(reading::parse_object_spawn);
         spawns.any(|shown| shown.asset_path.is_some_and(|path| path.ends_with(name)))
@@ -1222,57 +1358,29 @@ async fn a_puppet_gunslinger_charges_a_full_shot_slows_its_fall_blasts_and_dodge
     assert!(!gone(&log, steady_id));
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_dracolyte`. A level 5 puppet of the install's Dracolyte, listed since step DR11, with
-/// a plain staff, dealing a thousandth so that a fae lives through each use, away from the
-/// watcher, shows the dragon in form A on its shoulder. Its flame held 1.1 s on a fae hits 4
-/// times, fills Dragonpower to 4 and slows it ×0.6 while held; Spit Fire then empties the pool and
-/// fires the fireball, which explodes. Burnt Offering's idol, flamed, explodes after the flame's
-/// second tick, where its fuse would take 2 s, and the throw tells it its energy. Avatar of Flame
-/// tells its dragon form, the same hold in it hits 5 times, and the class's set comes back about
-/// 15 s on. A switch to the ice mage takes the dragon and the switch back brings a new one, each
-/// before the class is told.
+/// The Dracolyte flames, spits fire, sets off its idol and becomes the dragon.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_dragon() {
-    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
     use trove_entity::wires::{STATS, TAGS, TEAM, TRANSFORM};
     use trove_entity::{Change, UpdateView, Val};
     use trove_world::stats::op::MULTIPLY;
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     use troved::world::net_event::{BEGIN_INTERACTION, END_INTERACTION};
     const DRACO: &str = "abilities/dracolyte";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let (dracolyte, ice_mage) = (3, 6);
+    let run = ClassRun::start("dracolyte", 5, None, |stage| {
+        stage.base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
+        stage.hub = Some(dracolyte);
+        stage.players()
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
-    let players = PlayerBuilder::load(&install, base)
-        .expect("the classes load")
-        .with_world(&content);
-    let (dracolyte, ice_mage) = (3, 6);
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(dracolyte)).unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
     let me = puppet.entity;
     let spawned = |m: &RawMessage, name: &str| {
         let shown = reading::parse_object_spawn(m)?;
@@ -1296,38 +1404,16 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
         let class = ClassName::new(class).unwrap();
         act(&harness, puppet.id, PuppetAction::Class { class }).await;
     };
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: None,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
-    switch("dracolyte").await;
     // The dragon on its shoulder, shown with it.
     let (_, dragon) = until_found(&mut player.world, its_dragon).await;
     // A plain staff: the flame wants a weapon.
-    let prefab = PrefabPath::new("equipment/adventure/weapon_staff_clubits_01").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(prefab.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: Some(0),
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
-    let [x, y, z] = status(&harness, puppet.id).await.position;
-    act(
+    equip(
         &harness,
-        puppet.id,
-        PuppetAction::Teleport { x: x + 24.0, y, z },
+        &puppet,
+        Gear::plain("equipment/adventure/weapon_staff_clubits_01"),
     )
     .await;
+    away(&harness, &puppet).await;
 
     let event = |m: &RawMessage| {
         let is_event = m.type_id == wire::WorldNetEvent::TYPE_ID;
@@ -1506,112 +1592,41 @@ async fn a_puppet_dracolyte_flames_spits_fire_sets_off_its_idol_and_becomes_the_
     );
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_knight`. A level 5 puppet of the install's knight, the starter class listed since
-/// step KN9, with a plain sword dealing a thousandth, so that a fae lives through each hit, away
-/// from the watcher, a knight too; a second puppet is its friend. Three swings leave the
-/// Retribution debuff on a fae. The faes' hits fill the pool to its third glow, and one swing
-/// spends it. Smash turns a fae from the friend to the knight; Iron Will heals the knight to full
-/// and shields both, the friend holding the share; Charge! hits two faes and leaves each stunned
-/// and taunted. Smash and Charge! tell their owner its energy; the route check
-/// (`world/actions.rs`) pins their 20 and 40. The class gem's horse shot is not played, a puppet
-/// socketing no gem, but its swing is the one the swaps add, read 1/6 s in.
+/// The knight debuffs, spends its third glow, taunts, shields a friend and charges.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
-    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const KNIGHT: &str = "abilities/knight";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
-        return;
-    };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
-    let loaded = PlayerBuilder::load(&install, base).expect("the classes load");
-    let loaded = loaded.with_world(&content);
-    let players = (loaded.clone()).with_swapped_swings(&install, &content.abilities);
-    // What swaps put on the listed bars adds the horse shot's swing, hitting 1/6 s into its
-    // animation (D17), the Bard's gem swings (step BD7), the Lunar Lancer's Crescent Combo
-    // (lunarlancer step LL10), the Vanguardian's Eyebeam (crimefighter step CF6), Aegis
-    // Assault's Bash (spirittank step RV7) and the Candy Barbarian's prestige spin, which no ring
-    // troved wears swaps in (candybarbarian step CB5); every other ability swings as before.
-    let hits = |players: &PlayerBuilder, path: &str| {
-        let (source, set) = players.swing_set(path)?;
-        let variants = set.variants.iter();
-        let hits = variants.map(|v| v.hits.iter().map(|hit| hit.0).collect::<Vec<_>>());
-        Some((source, hits.collect::<Vec<_>>()))
-    };
-    let moved: Vec<&str> = (content.abilities.iter())
-        .map(|ability| ability.path.as_str())
-        .filter(|path| hits(&loaded, path) != hits(&players, path))
-        .collect();
-    let swapped = ["01", "02", "03"].map(|n| format!("abilities/bard/basic_attack_gem_{n}"));
-    let combo = "abilities/lunarlancer/revamp/two_hit_combo_transformed".to_owned();
-    let eyebeam = "abilities/crimefighter/eye_beam_ranged".to_owned();
-    eprintln!("Eyebeam's swing {:?}", hits(&players, &eyebeam));
-    let aegis = "abilities/spirittank/active_smash_dot".to_owned();
-    eprintln!("Aegis Assault's swing {:?}", hits(&players, &aegis));
-    let horse = format!("{KNIGHT}/horse_shot");
-    let spin = "abilities/mods_01/candybarbarian/spin_to_win_swirlwind".to_owned();
-    let swapped = [&swapped[..], &[eyebeam, horse, combo, spin, aegis]].concat();
-    assert_eq!(moved, swapped);
-    let horse = hits(&players, &format!("{KNIGHT}/horse_shot")).map(|(_, hits)| hits.concat());
-    let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
-    assert!(
-        matches!(horse.as_deref(), Some(&[at]) if read(at)),
-        "{horse:?}"
-    );
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let friend_account = harness.allow_and_skip(FRIEND_ACCOUNT, "Friend").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let (puppet, friend) = (
-        add(&harness, account, true).await,
-        add(&harness, friend_account, true).await,
-    );
-    let (me, mate) = (puppet.entity, friend.entity);
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: None,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
     // Its bar and its maximum health as the switch builds them, at its level.
-    let class = ClassName::new("knight").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
-    let prefab = PrefabPath::new("equipment/adventure/weapon_1h_sword_clubits_01").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(prefab.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: Some(0),
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
+    let sword = Gear::plain("equipment/adventure/weapon_1h_sword_clubits_01");
+    let run = ClassRun::start("knight", 5, Some(sword), |stage| {
+        stage.base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
+        (stage.hub, stage.friend) = (Some(0), true);
+        let players = stage.swapped();
+        // The horse shot's swing, which the swaps add, hits 1/6 s into its animation (D17).
+        let horse = players.swing_set(&format!("{KNIGHT}/horse_shot"));
+        let horse = horse.map(|(_, set)| {
+            let hits = set.variants.iter().flat_map(|v| &v.hits);
+            hits.map(|hit| hit.0).collect::<Vec<_>>()
+        });
+        let read = |at: f32| (at - 1.0 / 6.0).abs() < 1e-3;
+        assert!(
+            matches!(horse.as_deref(), Some(&[at]) if read(at)),
+            "{horse:?}"
+        );
+        players
     });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        friend,
+        ..
+    }) = run.await
+    else {
+        return;
+    };
+    let friend = friend.expect("the friend");
+    let (me, mate) = (puppet.entity, friend.entity);
     let [x, y, z] = status(&harness, puppet.id).await.position;
     let teleport = |x, z| PuppetAction::Teleport { x, y, z };
     act(&harness, puppet.id, teleport(x + 24.0, z)).await;
@@ -1771,76 +1786,27 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
     );
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_tomb_raiser`. A level 5 puppet of the install's Tomb Raiser, listed since step TR12,
-/// with a plain staff, away from the watcher in the hub, whose world type denies the passive's
-/// skeleton. Its passive tells a soul and brings no skeleton; Banshee's Boon swaps the beam for
-/// the ghost beam, whose leech goes on the puppet, and ends when the drain empties its energy; the
-/// beam leeches on a fae. At 3 souls a right-click brings 3 skeletons and empties the souls; at 3
-/// again it brings 3 more and possesses the 3 that stood; Grave Goliath's golem then takes their possessions
-/// into its fuel 4. Its energy comes back fast (base EnergyRegen 1,000), so that the golem need
-/// not wait. The class gem's banshee is not played, a puppet socketing no gem.
+/// The Tomb Raiser haunts, leeches, summons and possesses, and its golem takes the possessions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_golem() {
-    use trove_admin::{GearGrantParams, LevelSetParams, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const TOMB: &str = "abilities/tombraiser";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let staff = Gear::plain("equipment/adventure/weapon_staff_clubits_01");
+    let run = ClassRun::start("tombraiser", 5, Some(staff), |stage| {
+        stage.base.0[trove_world::stats::ENERGY_REGEN] = 1_000.0;
+        stage.hub = Some(10);
+        stage.players()
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::ENERGY_REGEN] = 1_000.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let tomb_raiser = 10;
-    let harness = Harness::start_with(Options {
-        content: Some(std::sync::Arc::new(
-            troved::HubEntry::synthetic_with(players.with_world(&content), Some(tomb_raiser))
-                .unwrap(),
-        )),
-        mobs: Some(std::sync::Arc::new(MobCatalog::of(
-            &content.prefabs,
-            &content.data,
-        ))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
     let me = puppet.entity;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: None,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
-    let class = ClassName::new("tombraiser").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
-    let prefab = PrefabPath::new("equipment/adventure/weapon_staff_clubits_01").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(prefab.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: Some(0),
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
-    let [x, y, z] = status(&harness, puppet.id).await.position;
+    let [x, y, z] = away(&harness, &puppet).await;
     let away = PuppetAction::Teleport { x: x + 24.0, y, z };
     act(&harness, puppet.id, away).await;
     let ability = |name: &str| PuppetAction::Ability {
@@ -1963,91 +1929,24 @@ async fn a_puppet_tomb_raiser_haunts_leeches_summons_possesses_and_brings_the_go
     .await;
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_solarion`. A level 5 puppet of the install's Solarion, listed since step SO14, its
-/// class gem Prismatic Link socketed, away from the watcher in the hub, among faes its phoenix does
-/// not kill, whose swings take a twentieth of a maximum. Its first volley flies one arrow. One
-/// phoenix is born 4 s after the switch, however often the class and its level are set again, with
-/// `noloot`, and follows; past 22 blocks it goes with no egg, and the next comes within 4.5 s.
-/// Prismatic Blast at no energy ends at once, after the gem's first pulse, a blast at the phoenix
-/// and one at the puppet. The faes kill the phoenix: an egg, which Guiding Light hatches into a new
-/// phoenix with its blast, none coming meanwhile. They kill the puppet: its phoenix goes, and the
-/// next comes about 7 s after the respawn. A switch 1 s after a Solar Flare ends its slow fall's
-/// tail; what the switch leaves held is printed.
+/// The Solarion's phoenix follows, dies to an egg, hatches and comes back after a respawn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_back() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use trove_admin::{LevelSetParams, MobName, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use trove_admin::MobName;
     const SOL: &str = "abilities/solarion";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.05 ");
-    assert_ne!(
-        mobs,
-        include_str!("../../../data/mobs.yaml"),
-        "the faes' health"
+    stage.retune(
+        &STILL_FAES[..1],
+        &[("mob_hit_share: 0.03 ", "mob_hit_share: 0.05 ")],
     );
-    assert_ne!(
-        tuning,
-        include_str!("../../../data/tuning.yaml"),
-        "the mobs' hit share"
-    );
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
     // The puppet's account, the class gem in the Solarion's first gem slot.
-    let account = Arc::new(AtomicU64::new(0));
-    let id_of = Arc::clone(&account);
-    let prepare = move |store: &mut trove_store::Store| {
-        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
-        let glyph = PUPPET_ACCOUNT.to_string();
-        let id = store
-            .accounts()
-            .allow(admin, &glyph, Some("Played"))
-            .unwrap()
-            .id;
-        store.import().skip(admin, id).unwrap();
-        let gem = trove_store::ItemRow {
-            container: trove_world::inventory::ContainerKind::Gems.index(),
-            slot: 17 << 16,
-            prefab: "item/gem/large/blue_solarion_swap_t110".into(),
-            count: 1,
-            data: None,
-        };
-        store.items().write(id, &[gem], &[]).unwrap();
-        id_of.store(id.0 as u64, Ordering::SeqCst);
-    };
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players.with_world(&content), Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        prepare: Some(Box::new(prepare)),
-        ..Options::default()
-    })
-    .await;
-    let account = account.load(Ordering::SeqCst);
+    let gem = "item/gem/large/blue_solarion_swap_t110";
+    let (prepare, account) = gemmed(&[PUPPET_ACCOUNT], "Played", 17, gem);
+    stage.prepare = Some(prepare);
+    let harness = stage.start(stage.players()).await;
+    let account = account.lock().unwrap()[0];
     harness.allow_and_skip(PLAYER, "Watcher").await;
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
     let puppet = add(&harness, account, true).await;
@@ -2302,52 +2201,23 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
     );
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_bard`. Two level 5 puppets of the install's Bard, listed since step BD7, with a fist
-/// weapon, the second with the class gem Melody Master socketed, beside a fae that stands still,
-/// with energy enough. The switch tells the Melody manager and the weapon conversion, nothing else
-/// of the passive or the class's f30, and the swing then deals the weapon's damage as Spell. The
-/// ultimate key at Melody 0 begins Epic Riff: Melody 1 and Bardsong. With Bardsong's windows made
-/// the primary one alone, a Nimble Dance in each of two gives Melody 2, then 3, the second tier's
-/// swap told, and the swing deals ×4.5 where it dealt ×2.5. A thrown crystal stands and puts
-/// Crystal Pop on the bar; Crystal Pop kills it, its swap's end told, and Singing Crystal is back.
-/// 4 blocks off the fae, the gem's swing, 6 long, hits it, and the plain one, 2 long, does not.
+/// Two Bards riff, dance to Melody 3, pop a crystal and reach a fae with the gem's swing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_with_the_gem() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath, StatGiven, StatName};
+    use trove_admin::MobName;
     use trove_content::tables::{EffectDetail, Prefabs};
     use trove_entity::{Change, Val};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const BARD: &str = "abilities/bard";
     // A little past the switch's start of Epic Riff, a tier of the ultimate: its own 10 s (FACT
     // `FUN_1406dd9a0`).
     const SWITCHED: Duration = Duration::from_millis(10_500);
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
     // Faes that neither die, move nor hurt much.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    stage.retune(&STILL_FAES, &STILL_TUNING);
     // Bardsong's windows, the primary one alone, so that no dice choose them.
+    let content = Arc::make_mut(&mut stage.content);
     let selector = format!("{BARD}/bardsong_spawn_selector");
     let (missing, unreadable): (Vec<String>, Vec<String>) = (
         content.prefabs.missing().map(str::to_owned).collect(),
@@ -2365,61 +2235,24 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
     content.prefabs = Prefabs::from_prefabs(prefabs)
         .with_missing(missing.iter().map(String::as_str))
         .with_unreadable(unreadable.iter().map(String::as_str));
-    let content = Arc::new(content);
     // Energy enough for every use at once, and no critical hit, whose chance the class's levels
     // raise, to blur a swing's damage.
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
-    base.0[trove_world::combat::CRITICAL_HIT_CHANCE] = -1_000.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = (players.with_world(&content)).with_swapped_swings(&install, &content.abilities);
+    stage.base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+    stage.base.0[trove_world::combat::CRITICAL_HIT_CHANCE] = -1_000.0;
     // The second puppet's account, the class gem in the Bard's first gem slot.
-    let gemmed = Arc::new(AtomicU64::new(0));
-    let id_of = Arc::clone(&gemmed);
-    let prepare = move |store: &mut trove_store::Store| {
-        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
-        let glyph = FRIEND_ACCOUNT.to_string();
-        let allowed = store.accounts().allow(admin, &glyph, Some("Gemmed"));
-        let id = allowed.unwrap().id;
-        store.import().skip(admin, id).unwrap();
-        let gem = trove_store::ItemRow {
-            container: trove_world::inventory::ContainerKind::Gems.index(),
-            slot: 16 << 16,
-            prefab: "item/gem/large/blue_bard_attackswap_t110".into(),
-            count: 1,
-            data: None,
-        };
-        store.items().write(id, &[gem], &[]).unwrap();
-        id_of.store(id.0 as u64, Ordering::SeqCst);
-    };
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(Arc::clone(&content)),
-        prepare: Some(Box::new(prepare)),
-        ..Options::default()
-    })
-    .await;
+    let gem = "item/gem/large/blue_bard_attackswap_t110";
+    let (prepare, ids) = gemmed(&[FRIEND_ACCOUNT], "Gemmed", 16, gem);
+    stage.prepare = Some(prepare);
+    let harness = stage.start(stage.swapped()).await;
     harness.allow_and_skip(PLAYER, "Watcher").await;
     let plain = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let gemmed = gemmed.load(Ordering::SeqCst);
+    let gemmed = ids.lock().unwrap()[0];
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    // The class's own fist (class f2, Weapon_Fist).
-    let fist = "equipment/starterweapon_bard";
-    let stats = [
-        StatName::PhysicalDamage,
-        StatName::MaximumHealth,
-        StatName::Stability,
-        StatName::Light,
-        StatName::Jump,
-    ]
-    .map(|stat| StatGiven {
-        stat,
-        amount: Some(2_000.0),
-    });
+    // The class's own fist (class f2, Weapon_Fist), every stat given.
+    let fist = || Gear {
+        rarity: Some(0),
+        ..Gear::given("equipment/starterweapon_bard")
+    };
     let class = || PuppetAction::Class {
         class: ClassName::new("bard").unwrap(),
     };
@@ -2445,20 +2278,7 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
                 log.push(message);
             }
         }
-        let prefab = PrefabPath::new(fist).unwrap();
-        let grant = Request::GearGrant(GearGrantParams {
-            account: owner,
-            prefab: Some(prefab.clone()),
-            item_type: None,
-            rarity: Some(0),
-            level: None,
-            stats: stats.to_vec(),
-            style: None,
-            unchecked: true,
-        });
-        let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-        let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab }).await;
-        assert_eq!(equipped.note.as_deref(), Some("equipped"));
+        equip(&harness, &puppet, fist()).await;
         (puppet, switched)
     };
     let mut log = Vec::new();
@@ -2572,70 +2392,28 @@ async fn a_puppet_bard_riffs_dances_to_melody_3_pops_its_crystal_and_reaches_wit
     dealt_on(&harness, gem.id, &swing, &mob).await;
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_fae_trickster`. A level 5 puppet of the install's Fae Trickster, listed since
-/// faetrickster step FT6, with its staff, by a fae that neither dies nor moves. The switch tells
-/// its dodge listener. Its left mouse shoots the plain bullet; after the fae's hit the weak one,
-/// and the plain one again once 4 s pass with no hit. Two jumps 2 s apart add the glide, which
-/// goes 5 s after the second. Blink leaves its decoy where it stood, gone 4 s on, moves the puppet
-/// where the world's blink put it and tells it its energy. Glitterbomb at the fae blasts and stuns
-/// it 0.5 s; Faerie Dance plants 3 staves, gone 15 s on. A switch to the knight ends the dodge
-/// listener at once.
+/// The Fae Trickster shoots weakly once hit, glides, blinks, glitterbombs and dances.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_fae_trickster_shoots_weakly_when_hit_glides_blinks_bombs_and_dances() {
-    use std::sync::Arc;
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use trove_admin::MobName;
     const FAE: &str = "abilities/trickster";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let run = ClassRun::start("faetrickster", 5, None, |stage| {
+        // Faes that neither die nor move, and hurt little.
+        stage.retune(&STILL_FAES, &STILL_TUNING);
+        stage.base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+        stage.players()
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        switched,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
-    // Faes that neither die nor move, and hurt little.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players.with_world(&content), Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
     let me = puppet.entity;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: Some(ClassName::new("faetrickster").unwrap()),
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
     let class = |name: &str| PuppetAction::Class {
         class: ClassName::new(name).unwrap(),
     };
@@ -2666,27 +2444,17 @@ async fn a_puppet_fae_trickster_shoots_weakly_when_hit_glides_blinks_bombs_and_d
     let first = |log: &[RawMessage], name: &str| spawns(log, name).first().copied();
     let world = &mut player.world;
 
-    // The switch tells the dodge listener; a staff on, 24 blocks off, the plain bullet.
-    act(&harness, puppet.id, class("faetrickster")).await;
-    let switched = std::time::Instant::now();
+    // The switch told the dodge listener; a staff on, 24 blocks off, the plain bullet.
     let listener = |log: &[RawMessage]| held(log, me, "dodge_slowfall_listener");
     let (_, listener) = until_seen(world, TIMEOUT, listener).await;
-    let staff = PrefabPath::new("equipment/starterweapon_trickster").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(staff.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: None,
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    act(&harness, puppet.id, PuppetAction::Equip { prefab: staff }).await;
-    let [x, y, z] = status(&harness, puppet.id).await.position;
+    equip(
+        &harness,
+        &puppet,
+        Gear::starter("equipment/starterweapon_trickster"),
+    )
+    .await;
+    away(&harness, &puppet).await;
     let teleport = |x, y, z| PuppetAction::Teleport { x, y, z };
-    act(&harness, puppet.id, teleport(x + 24.0, y, z)).await;
     act(&harness, puppet.id, ability("basic_attack", None)).await;
     until_seen(world, TIMEOUT, |log| first(log, "bullet_basic_attack")).await;
 
@@ -2788,74 +2556,31 @@ async fn until_seen<T>(
     }
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_lunar_lancer`. A level 5 puppet of the install's Lunar Lancer, listed since
-/// lunarlancer step LL10, with its spear, away from the watcher. Its Grapple at the ground ahead:
-/// the hook, the attach and the landing's blast, and Moon Power 8. Lunar Leap: 21, its slow fall
-/// and the grapple's swap, gone 4 s on. Its swings at a pack of faes that neither die nor move
-/// raise the moon by the targets they hit, to 99. Lunarform: fuel 7 at 1, the form's rig and its
-/// box 1.5 times the player's. In it, Eclipse Spear leaves its spear, the combo hits, Lunar Slam
-/// stuns a fae, each spending, and Blessing of the Moon by a second puppet puts the friends' aura
-/// on it; the drain then ends the form, before its 30 s.
+/// The Lunar Lancer fills its moon, grapples, leaps and plays Lunarform until its drain ends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform() {
-    use std::sync::Arc;
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use trove_admin::MobName;
     use trove_entity::wires::STATS;
     use trove_entity::{Change, UpdateView, Val};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const LANCER: &str = "abilities/lunarlancer/revamp";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let run = ClassRun::start("lunarlancer", 5, None, |stage| {
+        // Faes that neither die nor move, and hurt little.
+        stage.retune(&STILL_FAES, &STILL_TUNING);
+        stage.friend = true;
+        stage.swapped()
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        friend,
+        switched,
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
-    // Faes that neither die nor move, and hurt little.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = (players.with_world(&content)).with_swapped_swings(&install, &content.abilities);
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let friend = harness.allow_and_skip(FRIEND_ACCOUNT, "Friend").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
-    let friend = add(&harness, friend, true).await;
+    let friend = friend.expect("the friend");
     let me = puppet.entity;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: Some(ClassName::new("lunarlancer").unwrap()),
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
     let ability = |name: &str, aim: Option<[f32; 3]>| PuppetAction::Ability {
         path: Some(PrefabPath::new(format!("{LANCER}/{name}")).unwrap()),
         aim,
@@ -2954,26 +2679,15 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
     };
     let world = &mut player.world;
 
-    // The switch puts the moon at 0; the spear on, 24 blocks off the watcher.
-    let class = ClassName::new("lunarlancer").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
-    let switched = std::time::Instant::now();
+    // The switch put the moon at 0; the spear on, 24 blocks off the watcher.
     until_energy(&|energy| energy == 0).await;
-    let spear = PrefabPath::new("equipment/starterweapon_lunarlancer").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(spear.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: None,
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    act(&harness, puppet.id, PuppetAction::Equip { prefab: spear }).await;
-    let [x, y, z] = status(&harness, puppet.id).await.position;
-    act(&harness, puppet.id, teleport([x + 24.0, y, z])).await;
+    equip(
+        &harness,
+        &puppet,
+        Gear::starter("equipment/starterweapon_lunarlancer"),
+    )
+    .await;
+    let [x, y, z] = away(&harness, &puppet).await;
     act(&harness, puppet.id, PuppetAction::Face { yaw_degrees: 0.0 }).await;
 
     // Grapple, once the switch's 4 s have run, at the ground 6 ahead: the hook, its attach, the
@@ -3074,92 +2788,46 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
     assert!(formed.elapsed() < Duration::from_secs(29));
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_vanguardian`. A level 5 puppet of the install's Vanguardian, listed since crimefighter
-/// step CF6, with its fists, by a fae that neither dies nor walks, watched by a client. Force
-/// Flash unlocks at level 3 in the install's class. Three punches put the third punch's override
-/// on it at the third. Force Flash 5 s after the switch is cancelled and tells nothing; Plasma
-/// Blast then blasts and costs 40. Force Flash, once the switch's 20 s for its tier have run,
-/// pulls the fae from 6 blocks, told faster than a fae walks, to within 1 block, tells its buff's
-/// three mods and six explosions 1 s apart, each hitting the fae once. Laser Leap puts fuel 9 at 1
-/// and the ranged swap on (its bar rebuild not checked), and fills the energy; the left mouse then
-/// shoots and Eyebeam strikes once for 70, and key 1 is Fired Up: its buff, no explosion. A switch
-/// to the knight and back puts the ranged swap on again. Hero's Charge puts fuel 9 at 0 and the
-/// melee boost's mods back, and pulls the fae from 6 blocks. A puppet clicks, so its shots never
-/// reach a hold's fourth, the burst.
+/// The Vanguardian punches, blasts, pulls a fae, leaps to range and charges back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_back() {
-    use std::sync::Arc;
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
+    use trove_admin::MobName;
     use trove_content::tables;
     use trove_entity::wires::STATS;
     use trove_entity::{Change, UpdateView, Val};
     use trove_world::mobs::TICK;
     use trove_world::stats::NAMES as STAT_NAMES;
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
     const CF: &str = "abilities/crimefighter";
     // A fae's walk in the data (tuning.yaml), which the test turns down.
     const WALK: f32 = 2.04;
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
-        return;
-    };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    // Force Flash unlocks at level 3 (FACT), one of the three reasons key 1 looks dead.
-    let class = install.read(&format!("{}/crimefighter.binfab", tables::CLASS_DIR));
-    let look = tables::class_look(&class.expect("the class reads")).expect("its look");
-    let flash = tables::prefab_key(&format!("{CF}/super_buff"));
-    let unlocks = |(_, paths): &(&u64, &Vec<String>)| {
-        paths.iter().any(|path| tables::prefab_key(path) == flash)
-    };
-    let unlocked = look.abilities.iter().find(unlocks).map(|(at, _)| *at);
-    assert_eq!(unlocked, Some(3));
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
-    // Faes that neither die nor walk, and hurt little.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    // No base regeneration, so the energy moves little between two tells.
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::ENERGY_REGEN] = 0.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = (players.with_world(&content)).with_swapped_swings(&install, &content.abilities);
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
-    let me = puppet.entity;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: Some(ClassName::new("crimefighter").unwrap()),
+    let fists = Gear::starter("equipment/starterweapon_crimefighter");
+    let run = ClassRun::start("crimefighter", 5, Some(fists), |stage| {
+        // Force Flash unlocks at level 3 (FACT), one of the three reasons key 1 looks dead.
+        let class = (stage.install).read(&format!("{}/crimefighter.binfab", tables::CLASS_DIR));
+        let look = tables::class_look(&class.expect("the class reads")).expect("its look");
+        let flash = tables::prefab_key(&format!("{CF}/super_buff"));
+        let unlocks = |(_, paths): &(&u64, &Vec<String>)| {
+            paths.iter().any(|path| tables::prefab_key(path) == flash)
+        };
+        let unlocked = look.abilities.iter().find(unlocks).map(|(at, _)| *at);
+        assert_eq!(unlocked, Some(3));
+        // Faes that neither die nor walk, and hurt little.
+        stage.retune(&STILL_FAES, &STILL_TUNING);
+        // No base regeneration, so the energy moves little between two tells.
+        stage.base.0[trove_world::stats::ENERGY_REGEN] = 0.0;
+        stage.swapped()
     });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        switched,
+        ..
+    }) = run.await
+    else {
+        return;
+    };
+    let me = puppet.entity;
     let class = |name: &str| PuppetAction::Class {
         class: ClassName::new(name).unwrap(),
     };
@@ -3239,24 +2907,8 @@ async fn a_puppet_vanguardian_punches_blasts_pulls_leaps_to_range_and_charges_ba
     };
     let world = &mut player.world;
 
-    // The switch, the fists on, 24 blocks off the watcher, a fae 1.5 blocks ahead.
-    act(&harness, puppet.id, class("crimefighter")).await;
-    let switched = std::time::Instant::now();
-    let fists = PrefabPath::new("equipment/starterweapon_crimefighter").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(fists.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: None,
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    act(&harness, puppet.id, PuppetAction::Equip { prefab: fists }).await;
-    let [x, y, z] = status(&harness, puppet.id).await.position;
-    act(&harness, puppet.id, teleport([x + 24.0, y, z])).await;
+    // Switched, the fists on: 24 blocks off the watcher, a fae 1.5 blocks ahead.
+    away(&harness, &puppet).await;
     let fae = PuppetAction::Spawn {
         mob: MobName::new("fae").unwrap(),
         count: 1,
@@ -3497,92 +3149,47 @@ fn received_by(message: &RawMessage, target: u64) -> Option<Vec<Param>> {
     (at == target && name == "DamageReceived").then_some(params)
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_revenant`. A level 5 puppet of the install's Revenant, listed since spirittank step
-/// RV7, with its spear, by faes that neither die nor walk, watched by a client, its health
-/// regeneration off. Spirit Spears on for 1.2 s at a fae 3 blocks ahead: the fae takes 3 hits or
-/// more, the Revenant's own drain landings, told in the effect form naming it, take 3 % of its
-/// most and then 4 % each, three of its four effects are told, the slow among them, and the off
-/// press ends them. Its stabs then hit a fae, put the debuff on it and heal the Revenant after its
-/// hits; Bulwark Bash taunts two faes, and a second Bash at once is refused, cancelled to its
-/// client alone, and strikes nothing. Spirit Storm, once the switch's 30 s have run, 4 blocks from
-/// two faes with a third 6 blocks off: the third told coming in, a blast born at the head's
-/// height, the first delayed hit on a fae beside it, in the effect form, 1.9 to 2.5 s on, and a
-/// cost of 15 %. The watcher sees each begin and none of the passive's
-/// three worn effects. Health is read as shares of the most alone.
+/// The Revenant drains for its spears, heals by its stab, taunts and storms; health as shares.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_storms() {
-    use std::sync::Arc;
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use trove_admin::MobName;
     const RV: &str = "abilities/spirittank";
     // A fae's walk in the data (tuning.yaml), which the test turns down.
     const WALK: f32 = 2.04;
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let spear = Gear::plain("equipment/starterweapon_spirittank");
+    let run = ClassRun::start("spirittank", 5, Some(spear), |stage| {
+        // Faes that neither die nor walk, and hurt little.
+        stage.retune(&STILL_FAES, &STILL_TUNING);
+        // No regeneration, so that a told health that rises is a heal.
+        stage.base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
+        let players = stage.players();
+        // Main's swing of the stab at attack speed 1, beside the goldens' 0.73 s apart (the
+        // design's RV7 print).
+        let (_, stab) = players
+            .swing_set(&format!("{RV}/basic_melee"))
+            .expect("the stab's swing is read");
+        for variant in &stab.variants {
+            eprintln!(
+                "the stab's swing: {} s, the next swing at {} s, hits at {:?}, at attack speed {}",
+                variant.duration,
+                variant.next_at,
+                variant.hits.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+                variant.at_attack_speed
+            );
+        }
+        players
+    });
+    let Some(ClassRun {
+        harness,
+        mut player,
+        puppet,
+        switched,
+        ..
+    }) = run.await
+    else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
-    // Faes that neither die nor walk, and hurt little.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    // No regeneration, so that a told health that rises is a heal.
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = players.with_world(&content);
-    // Main's swing of the stab at attack speed 1, beside the goldens' 0.73 s apart (the design's
-    // RV7 print).
-    let (_, stab) = players
-        .swing_set(&format!("{RV}/basic_melee"))
-        .expect("the stab's swing is read");
-    for variant in &stab.variants {
-        eprintln!(
-            "the stab's swing: {} s, the next swing at {} s, hits at {:?}, at attack speed {}",
-            variant.duration,
-            variant.next_at,
-            variant.hits.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-            variant.at_attack_speed
-        );
-    }
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
-    harness.allow_and_skip(PLAYER, "Watcher").await;
-    let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
-    let puppet = add(&harness, account, true).await;
     let me = puppet.entity;
-    let owner = AccountRef::Id(AccountId(account));
-    let level = Request::LevelSet(LevelSetParams {
-        account: owner.clone(),
-        level: 5,
-        class: Some(ClassName::new("spirittank").unwrap()),
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&level).await.unwrap();
     let ability = |name: &str| PuppetAction::Ability {
         path: Some(PrefabPath::new(format!("{RV}/{name}")).unwrap()),
         aim: None,
@@ -3651,24 +3258,7 @@ async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_st
     let world = &mut player.world;
     let mut watched = Watched::default();
 
-    // The switch, the spear on, 24 blocks off the watcher; two faes there, a third 10 blocks on.
-    let class = ClassName::new("spirittank").unwrap();
-    act(&harness, puppet.id, PuppetAction::Class { class }).await;
-    let switched = std::time::Instant::now();
-    let spear = PrefabPath::new("equipment/starterweapon_spirittank").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: owner,
-        prefab: Some(spear.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: Some(0),
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab: spear }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    // Switched, the spear on: 24 blocks off the watcher two faes, a third 10 blocks on.
     let [x, y, z] = status(&harness, puppet.id).await.position;
     let faes = |count| PuppetAction::Spawn {
         mob: MobName::new("fae").unwrap(),
@@ -3909,95 +3499,31 @@ fn cube_at(message: &RawMessage) -> Option<[f32; 3]> {
     at.try_into().ok()
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_candy_barbarian`. A level 5 puppet of the install's Candy Barbarian, listed since
-/// candybarbarian step CB5, with its axe, 8 blocks off a watching client in play, by faes that
-/// neither die nor walk and hit for 1 % of the most health, its health regeneration off and its
-/// energy full again at once, so that each spend tells the maximum less its cost. Sugar Crash at
-/// a pack 6 blocks off: the watcher told its leap's velocity, a Sour Candy of its own for each fae
-/// the landing hits (one more if a fae's hit lands in that tick), and its buff for about 4 s. Gum
-/// Drop, standing in the pack: Sour Candies of its own, never two within 1 s. Vanilla Swirlwind
-/// between a fae ahead and one behind: both hit, a Sweet Candy of its own for each, none the
-/// watcher's, each picked about 0.53 s on and healing 10 % of the most. Eis-Crom Cone at the pack
-/// once the switch's 35 s have run: 8 Sweet and 1 Sour Candy of its own and 4 and 1 the
-/// watcher's, and a second at once refused. The three spend 35, 55 and 40 of the same maximum. A
-/// second puppet with a Scoop n' Gloop socketed leaps straight up 5 blocks from a fae: told 15 up
-/// and nothing sideways, the fae told coming in faster than it walks while it flies, and snared
-/// at the landing. The watcher sees none of Gum Drop's trigger. Health is read as shares of the
-/// most alone.
+/// The Candy Barbarian spins, crashes and cones for candies and scoops a pack; health as shares.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops_a_pack() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use trove_admin::{GearGrantParams, LevelSetParams, MobName, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use trove_admin::MobName;
     const CB: &str = "abilities/candybarbarian";
     // A fae's walk in the data (tuning.yaml), which the test turns down.
     const WALK: f32 = 2.04;
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
     // Faes that neither die nor walk, and hit for 3 % of the most: of three standing 2 apart, one
     // or two reach the puppet by their swings' shapes (the glitches step ML1).
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace(&format!("walk_speed: {WALK} "), "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
+    stage.retune(&STILL_FAES, &STILL_TUNING[1..]);
     // No health regeneration, so that a told health that rises is a heal, and the energy full
     // again at once, so that each spend tells the maximum less its cost.
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
-    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = players.with_world(&content);
+    stage.base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
+    stage.base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
     // The second puppet's account, Scoop n' Gloop in the Candy Barbarian's first gem slot.
-    let gemmed = Arc::new(AtomicU64::new(0));
-    let id_of = Arc::clone(&gemmed);
-    let prepare = move |store: &mut trove_store::Store| {
-        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
-        let glyph = FRIEND_ACCOUNT.to_string();
-        let allowed = store.accounts().allow(admin, &glyph, Some("Gemmed"));
-        let id = allowed.unwrap().id;
-        store.import().skip(admin, id).unwrap();
-        let gem = trove_store::ItemRow {
-            container: trove_world::inventory::ContainerKind::Gems.index(),
-            slot: 5 << 16,
-            prefab: "item/gem/large/blue_candybarbarian_swap_t110".into(),
-            count: 1,
-            data: None,
-        };
-        store.items().write(id, &[gem], &[]).unwrap();
-        id_of.store(id.0 as u64, Ordering::SeqCst);
-    };
-    let knight = 0;
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(knight)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        prepare: Some(Box::new(prepare)),
-        ..Options::default()
-    })
-    .await;
+    let gem = "item/gem/large/blue_candybarbarian_swap_t110";
+    let (prepare, ids) = gemmed(&[FRIEND_ACCOUNT], "Gemmed", 5, gem);
+    stage.prepare = Some(prepare);
+    let harness = stage.start(stage.players()).await;
     harness.allow_and_skip(PLAYER, "Watcher").await;
     let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
-    let gemmed = gemmed.load(Ordering::SeqCst);
+    let gemmed = ids.lock().unwrap()[0];
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
     let watcher = player.entity;
     let class = || PuppetAction::Class {
@@ -4027,20 +3553,12 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     level(account).await;
     act(&harness, puppet.id, class()).await;
     let switched = std::time::Instant::now();
-    let axe = PrefabPath::new("equipment/starterweapon_candybarbarian").unwrap();
-    let grant = Request::GearGrant(GearGrantParams {
-        account: AccountRef::Id(AccountId(account)),
-        prefab: Some(axe.clone()),
-        item_type: None,
-        rarity: Some(0),
-        level: Some(0),
-        stats: Vec::new(),
-        style: None,
-        unchecked: true,
-    });
-    let _: serde_json::Value = harness.admin().await.call_as(&grant).await.unwrap();
-    let equipped = act(&harness, puppet.id, PuppetAction::Equip { prefab: axe }).await;
-    assert_eq!(equipped.note.as_deref(), Some("equipped"));
+    equip(
+        &harness,
+        &puppet,
+        Gear::plain("equipment/starterweapon_candybarbarian"),
+    )
+    .await;
     let held = |log: &[RawMessage], holder, name: &str| {
         let path = format!("{CB}/{name}");
         (0..3).find_map(|map| Some((map, added_to(log, holder, map, &path)?)))
@@ -4339,55 +3857,18 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     assert!(held(&watched.log, me, trigger).is_none());
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_shadow_hunter`. Two level 5 puppets of the install's Shadow Hunter, listed since
-/// shadowhunter step SH5, by faes that neither die nor walk and hurt little, their energy full
-/// again at once. A switch starts the cooldowns of the Seekers' picker and its five tiers from
-/// level 1, Sun Snare's from 3 and Sacred Arrow's from 5, never `_01`'s or the basic's, and tells
-/// the watcher the dodge trigger, the fuel's removal and VFX and the mark pulse (a known
-/// difference), never the orb trigger. A pulse marks one of three faes. The basic at the marked
-/// fae blows it up at most once each 0.75 s, each blast a whisper of the hunter's own, which fills
-/// fuel 14. Shadow Seekers at fuel 2 or more: that many seekers, up to 5, born at the hunter in its
-/// 45° fan, fuel 14 at 0, and as many blasts; a press at 0 is cancelled and brings none. A dodge
-/// and another 3 s on: the speed buff ends 8 s after the second. Sun Snare by a fae alone: its mine
-/// blows up within 1 s, stunning the fae about 2.25 s and marking it. Sacred Arrow from each hunter
-/// at one fae: two damage over time copies (a puppet's held use shoots once). The mark's ×1.05
-/// damage is not checked here.
+/// Two Shadow Hunters mark, blast, seek, snare and stack arrows; the mark's ×1.05 is not checked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stacks_arrows() {
-    use std::sync::Arc;
-    use std::time::Instant;
-    use trove_admin::{LevelSetParams, MobName, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
+    use trove_admin::MobName;
     const SH: &str = "abilities/shadowhunter/revamp";
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
     // Faes that neither die nor walk, and hurt little.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    let mut base = BaseStats::of(trove_world::data::Data::builtin());
-    base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = players.with_world(&content);
+    stage.retune(&STILL_FAES, &STILL_TUNING);
+    stage.base.0[trove_world::stats::ENERGY_REGEN] = 5_000.0;
+    let players = stage.players();
     // The switch's cooldowns by level, the class's wire number 7.
     let path = |name: &str| format!("{SH}/{name}");
     let names = "seeker_minion_fuelmanager seeker_npc_02 seeker_npc_03 seeker_npc_04 \
@@ -4397,15 +3878,7 @@ async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stack
         let slots = players.switch_slots(7, level, &BTreeMap::new(), true);
         assert_eq!(slots, cooled[..count], "level {level}");
     }
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        ..Options::default()
-    })
-    .await;
+    let harness = stage.start(players).await;
     harness.allow_and_skip(PLAYER, "Watcher").await;
     let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
     let other = harness.allow_and_skip(FRIEND_ACCOUNT, "Second").await;
@@ -4644,85 +4117,21 @@ async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stack
     watched.until(world, from, copies).await;
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_pirate_captain`. A level 5 puppet of the install's Pirate Captain, listed since
-/// piratelord step PC6, by faes that neither die nor walk and hurt little, a client watching.
-/// Pretend Pirate spends 65 of the full energy; its decoy pulls the faes, loses its health in
-/// thirds and its 16 parts to their hits and blows up at its death, hitting them. The shotgun:
-/// Doubloons of the captain's own, none the watcher's, 0.9 s apart at least, each picked for 10 %
-/// of the most energy. First Mate: a turret whose birth hides the captain's slot 28 and puts on the
-/// speed buff, whose bullets hit, and whose third Doubloon puts the 180 s tag on. A second, away
-/// from the faes: the first goes at its birth, its inherited tier gives it fuel 3, one speed buff
-/// and one tag held, and it stands 8 s past its last Doubloon, past its 10 s. Man o' War: shells
-/// blowing up by the faes, each a Doubloon in its block's middle, a second at once refused. With
-/// Razing Tide, once that turret has gone: First Mate's turret bursts at its birth, hitting a fae,
-/// and the gem Man o' War fires its PvE blast alone, its PvP one alone once PvP is on. The watcher
-/// is told the Doubloon's effects, as any effect's add.
+/// The Pirate Captain lures, shoots for Doubloons, feeds its turrets and bursts them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_and_bursts_them() {
-    use std::sync::{Arc, Mutex};
-    use std::time::Instant;
-    use trove_admin::{LevelSetParams, MobName, PrefabPath, WorldName, WorldPvpParams, WorldRef};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    use trove_admin::{MobName, WorldName, WorldPvpParams, WorldRef};
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
     // Faes that neither die nor walk, and hurt little.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
-    let content = Arc::new(content);
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = players.with_world(&content);
+    stage.retune(&STILL_FAES, &STILL_TUNING);
     // Two accounts with a Razing Tide in the Pirate Captain's first gem slot.
-    let gemmed = Arc::new(Mutex::new(Vec::new()));
-    let ids_of = Arc::clone(&gemmed);
-    let prepare = move |store: &mut trove_store::Store| {
-        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
-        for glyph in [HIDDEN_ACCOUNT, 900_000_000_000_505] {
-            let allowed = store
-                .accounts()
-                .allow(admin, &glyph.to_string(), Some("Gemmed"));
-            let id = allowed.unwrap().id;
-            store.import().skip(admin, id).unwrap();
-            let gem = trove_store::ItemRow {
-                container: trove_world::inventory::ContainerKind::Gems.index(),
-                slot: 8 << 16,
-                prefab: "item/gem/large/blue_piratelord_swap_t110".into(),
-                count: 1,
-                data: None,
-            };
-            store.items().write(id, &[gem], &[]).unwrap();
-            ids_of.lock().unwrap().push(id.0 as u64);
-        }
-    };
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        prepare: Some(Box::new(prepare)),
-        ..Options::default()
-    })
-    .await;
+    let gem = "item/gem/large/blue_piratelord_swap_t110";
+    let glyphs = [HIDDEN_ACCOUNT, 900_000_000_000_505];
+    let (prepare, ids) = gemmed(&glyphs, "Gemmed", 8, gem);
+    stage.prepare = Some(prepare);
+    let harness = stage.start(stage.players()).await;
     harness.allow_and_skip(PLAYER, "Watcher").await;
     let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
@@ -4741,7 +4150,7 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
         puppet.id
     };
     let puppet = captain(account).await;
-    let gemmed: Vec<u64> = gemmed.lock().unwrap().clone();
+    let gemmed: Vec<u64> = ids.lock().unwrap().clone();
     let (one, two) = (captain(gemmed[0]).await, captain(gemmed[1]).await);
     let switched = Instant::now();
     let me = status(&harness, puppet).await.entity;
@@ -5049,93 +4458,29 @@ async fn a_puppet_pirate_captain_lures_shoots_for_doubloons_feeds_its_turrets_an
     }
 }
 
-/// Install-gated: `TROVE_INSTALL=<a 103-457 install> cargo test -p troved --test puppets
-/// a_puppet_dino_tamer`. A level 5 puppet of the install's Dino Tamer, listed since its step DT7,
-/// by faes that neither die nor walk and a spider that dies at a touch, a client watching. A
-/// Clever Snare held full throws the large net, and a second from the same spot lands where the
-/// first did, on the pack. Its darts hit a fae; the net roots the faes and puts its damage over
-/// time on them, and a dart then restarts it; the spider dies in it and drops a meat of the
-/// puppet's own, which is picked, one of a second Dino Tamer's within 20 blocks, and none the
-/// watcher's. Dino Buddy, which the switch's 40 s still hold, is then taken: a dino comes and
-/// bites a fae. Dino Mount, once those 40 s have run: the watcher told the form's set and its
-/// 0x5C, the form's snare throws the large net at once, and the off press 2.5 s on brings back
-/// the set and the bar. The second puppet has a Dino Time socketed: its bar holds the gem's mount
-/// alone, whose 0x5C the watcher is told. The forms' 12 s and 24 s are read from the content,
-/// since the add carries no duration.
+/// The Dino Tamer nets for meat, calls a dino and rides the mount, and Dino Time holds its mount.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
-    use std::sync::{Arc, Mutex};
-    use std::time::Instant;
-    use trove_admin::{LevelSetParams, MobName, PrefabPath};
-    use troved::world::content::{BaseStats, MobCatalog, PlayerBuilder};
-    let Some(root) = std::env::var_os("TROVE_INSTALL").map(std::path::PathBuf::from) else {
-        eprintln!("TROVE_INSTALL is not set; skipped");
+    use trove_admin::MobName;
+    let Some(mut stage) = Stage::open() else {
         return;
     };
-    if !root.join("manifest.txt").is_file() {
-        eprintln!("no Trove install at {}: skipped", root.display());
-        return;
-    }
-    let install = trove_content::Install::open(&root).expect("the install opens");
-    let content = troved::world::tables::from_install(&root).expect("the content loads");
-    let mut content = Arc::unwrap_or_clone(content);
     // Faes that neither die nor walk and hurt little, and a spider of 1 health.
-    let mobs = include_str!("../../../data/mobs.yaml");
-    let mobs = mobs.replace("  health: 1100 ", "  health: 1000000000 ");
-    let mobs = mobs.replace("    8: 68.0 ", "    8: 0.01 ");
-    let mobs = mobs.replace("npc/spider_brown}", "npc/spider_brown, health: 1}");
-    let tuning = include_str!("../../../data/tuning.yaml");
-    let tuning = tuning.replace("mob_hit_share: 0.03 ", "mob_hit_share: 0.001 ");
-    let tuning = tuning.replace("walk_speed: 2.04 ", "walk_speed: 0.0003 ");
-    let (biomes, traps) = (
-        include_str!("../../../data/biomes.yaml"),
-        include_str!("../../../data/traps.yaml"),
-    );
-    content.data = Arc::new(trove_world::data::Data::parse(&mobs, biomes, &tuning, traps).unwrap());
+    let spider = ("npc/spider_brown}", "npc/spider_brown, health: 1}");
+    stage.retune(&[STILL_FAES[0], STILL_FAES[1], spider], &STILL_TUNING);
     // The forms' 0x5C durations, read from the content: the add carries none.
     let time = |form| {
         let form = format!("abilities/dinotamer/dinomount_effect_spawn_{form}");
-        let form = content.prefabs.get(form.as_str());
+        let form = stage.content.prefabs.get(form.as_str());
         form.and_then(|form| Some(form.effect.as_ref()?.base.duration))
     };
     let times = ["default", "dinotime"].map(time);
     assert_eq!(times, [Some(12.0), Some(24.0)]);
-    let content = Arc::new(content);
-    let base = BaseStats::of(trove_world::data::Data::builtin());
-    let players = PlayerBuilder::load(&install, base).expect("the classes load");
-    let players = players.with_world(&content);
     // An account with a Dino Time in the Dino Tamer's first gem slot.
-    let gemmed = Arc::new(Mutex::new(0));
-    let id_of = Arc::clone(&gemmed);
-    let prepare = move |store: &mut trove_store::Store| {
-        let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
-        let glyph = HIDDEN_ACCOUNT.to_string();
-        let id = store
-            .accounts()
-            .allow(admin, &glyph, Some("Gemmed"))
-            .unwrap()
-            .id;
-        store.import().skip(admin, id).unwrap();
-        let gem = trove_store::ItemRow {
-            container: trove_world::inventory::ContainerKind::Gems.index(),
-            slot: 14 << 16,
-            prefab: "item/gem/large/blue_dinotamer_dinotime_t110".into(),
-            count: 1,
-            data: None,
-        };
-        store.items().write(id, &[gem], &[]).unwrap();
-        *id_of.lock().unwrap() = id.0 as u64;
-    };
-    let harness = Harness::start_with(Options {
-        content: Some(Arc::new(
-            troved::HubEntry::synthetic_with(players, Some(0)).unwrap(),
-        )),
-        mobs: Some(Arc::new(MobCatalog::of(&content.prefabs, &content.data))),
-        world_content: Some(content),
-        prepare: Some(Box::new(prepare)),
-        ..Options::default()
-    })
-    .await;
+    let gem = "item/gem/large/blue_dinotamer_dinotime_t110";
+    let (prepare, ids) = gemmed(&[HIDDEN_ACCOUNT], "Gemmed", 14, gem);
+    stage.prepare = Some(prepare);
+    let harness = stage.start(stage.players()).await;
     harness.allow_and_skip(PLAYER, "Watcher").await;
     let account = harness.allow_and_skip(PUPPET_ACCOUNT, "Played").await;
     let mut player = enter(&harness, PLAYER, "watcher@example.invalid", 51).await;
@@ -5154,7 +4499,7 @@ async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
         puppet.id
     };
     let puppet = tamer(account).await;
-    let gem_account = *gemmed.lock().unwrap();
+    let gem_account = ids.lock().unwrap()[0];
     let gem = tamer(gem_account).await;
     let switched = Instant::now();
     let me = status(&harness, puppet).await.entity;

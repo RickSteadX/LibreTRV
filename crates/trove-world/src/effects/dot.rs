@@ -3,13 +3,14 @@
 //! 5; the landing is `crate::instance`'s hit application).
 
 use std::borrow::Cow;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tracing::debug;
 use trove_content::tables::{
     DAMAGE_OVER_TIME_COMPONENT, DamageInfo, DamageOverTime, DamageParameters, EffectDetail, Prefab,
 };
 
+use super::periodic::period;
 use super::{Application, Ask, Effect, EffectStore, KindState, NO_CASTER, Refresh, Via};
 use crate::ability_entities::root_of;
 use crate::content::WorldContent;
@@ -132,18 +133,11 @@ pub(super) fn of(prefab: &Prefab) -> Option<&DamageOverTime> {
     }
 }
 
-/// The grid's step, s1.f5 in seconds; `None` for one that is not finite and above 0, which ticks
-/// never (ours).
-fn interval(damage: &DamageOverTime) -> Option<Duration> {
-    (damage.interval.is_finite() && damage.interval > 0.0)
-        .then(|| Duration::try_from_secs_f64(damage.interval).ok())
-        .flatten()
-}
-
-/// The first tick of `damage` started at `start`: the start + s1.f5 (FACT `FUN_14066a110`;
-/// OBSERVED s1.f7 the start + 0.5 in freezeblast's adds, the note's section 4.3).
+/// The first tick of `damage` started at `start`: the start + s1.f5, the grid's step in seconds
+/// (FACT `FUN_14066a110`; OBSERVED s1.f7 the start + 0.5 in freezeblast's adds, the note's
+/// section 4.3); `None` for a step that is not finite and above 0, which ticks never (ours).
 pub(crate) fn first_tick(damage: &DamageOverTime, start: Instant) -> Option<Instant> {
-    interval(damage).and_then(|step| start.checked_add(step))
+    period(damage.interval).and_then(|step| start.checked_add(step))
 }
 
 impl EffectStore {
@@ -247,7 +241,7 @@ impl Sim {
                 .prefabs
                 .get(&effect.prefab)
                 .and_then(of)
-                .and_then(interval);
+                .and_then(|damage| period(damage.interval));
             let (true, Some(step)) = (present, step) else {
                 stopped.push(id);
                 continue;

@@ -883,12 +883,7 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The binary end to end on the install `TROVE_INSTALL` names, which must be a 103-457 one (the
-/// workspace's own copy is the 103-455 build, which troved refuses): starts from a configuration
-/// with the repository's protocol profiles, the fixture's synthetic hub entry and a made-up base
-/// stats file, builds its players from the install's class and skin files, serves the AS and the
-/// admin socket, and stops cleanly on SIGTERM. Only the install's game files are read. Without
-/// `TROVE_INSTALL` it says so and does nothing.
+/// The binary serves on a 103-457 install `TROVE_INSTALL` names and stops cleanly on SIGTERM.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_binary_serves_and_stops_on_sigterm() {
     let Some(install) = std::env::var_os("TROVE_INSTALL").map(PathBuf::from) else {
@@ -1097,9 +1092,7 @@ fn only_the_builder_problem(code: Option<i32>, stdout: &str) {
     assert!(stdout.ends_with("result: 1 problem\n"), "{stdout}");
 }
 
-/// The configurations of before docs/refactor.md step 3.2, the built players' (`world.player`)
-/// and the generic profile's (a template, census stubs and class templates): each is refused with
-/// the keys to delete, at startup, by `check-config` and by the binary.
+/// An old config with player or template keys is refused by name at startup and by `check-config`.
 #[test]
 fn an_old_config_with_player_or_template_keys_is_refused_by_name() {
     let fixture = Fixture::new();

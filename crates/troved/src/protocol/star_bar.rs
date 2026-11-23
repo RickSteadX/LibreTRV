@@ -56,9 +56,7 @@ pub fn star_bar_body(shown: &StarBarShown) -> Result<Body, BuildError> {
 }
 
 /// The own entity's update of 0x148 from `before` to `after`, then the deltas `more` (0x66's,
-/// then a fill's 0x2E8, design section 2.6): the fields that differ, all three without `before`
-/// (a new day's, which brings back a bar the client hid); `None` when none do and there is no
-/// more.
+/// then a fill's 0x2E8): the fields that differ, all three without `before`; `None` when none do.
 ///
 /// # Errors
 ///

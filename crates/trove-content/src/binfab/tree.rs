@@ -59,8 +59,7 @@
 //! the change (the AI state patches), INFERRED in meaning. After the element tag, a token only a
 //! delta starts with (an index token, a key token of op 1 to 3 or the terminator; for kinds 6 and
 //! 7 an op 1 to 4) means a delta, anything else is the `X` of a container written whole, which
-//! reads as in a full body. This is the rule of [`super::delta_pointers`], whose maps know op 1
-//! only.
+//! reads as in a full body.
 
 use std::fmt;
 use std::ops::Range;

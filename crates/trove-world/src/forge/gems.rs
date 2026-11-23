@@ -47,13 +47,9 @@ pub(super) fn focus(booster: &str, content: &WorldContent) -> Option<f32> {
     Some(def.booster?.augment)
 }
 
-/// Whether `gem` of `def` allows the request's type: a level-up below its tier's highest level; a
-/// tier-up at it, when the next tier exists and the tier's record lets it go there; on the roll it
-/// names, Improve Stat while the roll's amount is below its high (f9); Reroll Stat
-/// on a roll other than light while the gem holds fewer stats than its pool lists (troved reads
-/// the pool's field 1 alone, `Gem::pool`) and one is left to draw ([`rerolls`], ours); Move Boost
-/// on a roll of more than one fraction (f5) with another roll to take it (ours); false for the
-/// types troved does not forge.
+/// Whether `gem` of `def` allows the request's type: a level-up below its tier's highest, a tier-up
+/// at it, Improve Stat, Reroll Stat ([`rerolls`], ours) and Move Boost (ours) on a roll that may
+/// take them; false for the types troved does not forge.
 pub(super) fn allows(
     gem: &GemData,
     def: &ItemDef,
@@ -178,12 +174,9 @@ pub(super) fn level_cost(
     cost
 }
 
-/// A try at `gem`'s next level, its cost taken (design section 7.4; the owner's answer of
-/// 2026-11-04, the game's odds), and its `KGemUpgradeResult`: it succeeds at the level's chance
-/// times the booster's 0x2DE field 2, or always where data/forge.yaml says so or once the karma
-/// bar is full. A success reaches the level, goes on to the next at the level's chance of that
-/// times the booster's field 1 (GreatSuccess; INFERRED, the readings), and empties the bar (ours, a
-/// pity counter); a failure fills the bar by forge.yaml's karma per failure.
+/// A try at `gem`'s next level, its cost taken (design section 7.4): success at the level's chance
+/// × the booster's 0x2DE field 2, or once the karma bar is full; GreatSuccess by field 1
+/// (INFERRED); a failure fills the bar.
 pub(super) fn level(
     gem: &mut GemData,
     def: &ItemDef,

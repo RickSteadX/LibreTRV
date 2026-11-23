@@ -66,10 +66,9 @@ impl Registry {
         Ok(change)
     }
 
-    /// Gives `stacks` as [`Registry::grant_items`] does once `commit` has stored the rows of the
-    /// slots they fill and empty, as a store purchase stores them with its debit, and first takes
-    /// one of the item `spent` names, as a Credit Pouch's use takes the pouch; returns what
-    /// `commit` returned beside the change.
+    /// Gives `stacks` as [`Registry::grant_items`] does once `commit` has stored the rows it fills
+    /// and empties, first taking one of the item `spent` names (a Credit Pouch's use); returns
+    /// `commit`'s result beside the change.
     ///
     /// # Errors
     ///

@@ -3,7 +3,8 @@
 // utils/archive_parser.py (TFIndex.get_files_list, TFArchive.content, TroveFile.content) and
 // models/trove/prefab_ally.py (read_archive_content, _load_index, find_index_entry). See
 // THIRD_PARTY_NOTICES.md. Format restated in docs/research/p4-content-formats.md §1; the directory walk,
-// grouped scans and the byte-bounded cache follow spikes/content_census.py (this project's own code).
+// grouped scans and the byte-bounded cache follow this project's own census script, now removed
+// (`git show 7d24e254:spikes/content_census.py`).
 
 //! The client's archive tree.
 //!
@@ -248,7 +249,6 @@ impl Entry {
 pub struct Archive {
     dir: Box<str>,
     number: u32,
-    compressed_len: u64,
     required_len: u64,
     entries: Vec<usize>,
 }
@@ -267,11 +267,6 @@ impl Archive {
     /// Install-relative path of the `.tfa` file.
     pub fn path(&self) -> String {
         archive_path(&self.dir, self.number)
-    }
-
-    /// Size of the `.tfa` file on disk.
-    pub fn compressed_len(&self) -> u64 {
-        self.compressed_len
     }
 
     /// End of the furthest entry: the inflated stream must be at least this long.
@@ -336,9 +331,8 @@ pub struct Stats {
 
 /// The archive catalog of one client install, opened read-only.
 ///
-/// `Install` is `Send + Sync`; reads from several threads share the cache. Opening and reading
-/// block on file I/O and inflation (milliseconds for a typical 4 MiB archive), so async code should
-/// call them from a blocking thread.
+/// `Send + Sync`: reads share the cache and block on file I/O, so async code calls them from a
+/// blocking thread.
 pub struct Install {
     root: PathBuf,
     options: InstallOptions,
@@ -412,15 +406,14 @@ impl Install {
                     let id = match ids.entry(record.archive) {
                         btree_map::Entry::Occupied(slot) => *slot.get(),
                         btree_map::Entry::Vacant(slot) => {
-                            let Some(&compressed_len) = dir.archives.get(&record.archive) else {
+                            if !dir.archives.contains_key(&record.archive) {
                                 return Err(Error::MissingArchive {
                                     archive: archive_path(&dir.rel, record.archive),
                                 });
-                            };
+                            }
                             archives.push(Archive {
                                 dir: dir.rel.clone().into_boxed_str(),
                                 number: record.archive,
-                                compressed_len,
                                 required_len: 0,
                                 entries: Vec::new(),
                             });
@@ -536,7 +529,8 @@ impl Install {
     }
 
     /// Entries whose path matches a glob, in path order. Matching ignores case and `*` also
-    /// crosses `/` (as with `fnmatch` in `spikes/content_census.py`); `**` works as well.
+    /// crosses `/` (as with `fnmatch` in the removed census script,
+    /// `git show 7d24e254:spikes/content_census.py`); `**` works as well.
     pub fn entries(&self, pattern: &str) -> Result<impl Iterator<Item = &Entry>, Error> {
         let matcher = GlobBuilder::new(pattern)
             .case_insensitive(true)
@@ -556,10 +550,8 @@ impl Install {
     /// Entries whose file name is `name` (a bare name such as `foo.blueprint`; ASCII case is
     /// ignored), wherever they sit, in path order.
     ///
-    /// Content refers to blueprints by bare file name (doc §1.1), and names are not unique: in
-    /// 103-455, 1,032 of the 72,328 distinct blueprint names occur more than once (up to 9 times),
-    /// so the caller chooses among the matches (P4 prefers the path that shares most folders with
-    /// the referring prefab). The name index is built on the first call.
+    /// Names are not unique, so the caller chooses among the matches; the index is built on first
+    /// use.
     pub fn entries_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Entry> {
         let ids = self.by_name.get_or_init(|| {
             let mut ids: Vec<usize> = (0..self.entries.len()).collect();
@@ -618,9 +610,6 @@ impl Install {
 
     /// Reads one entry through the archive cache, bounds-checked and (unless disabled) verified
     /// against its index hash.
-    ///
-    /// A file of at least half its archive shares the cached buffer; smaller files are copied, so
-    /// holding one never pins more than twice its size.
     pub fn read_entry(&self, entry: &Entry) -> Result<Bytes, Error> {
         if !self.owns_entry(entry) {
             return Err(Error::ForeignHandle);
@@ -640,9 +629,7 @@ impl Install {
 
     /// Inflates a whole archive from disk, bypassing the cache.
     ///
-    /// Fails if the stream is corrupt, shorter than its index needs, or more than 1 MiB longer than
-    /// the index implies; a length that differs from [`Archive::expected_len`] within that slack is
-    /// logged as a warning.
+    /// Fails if the stream is corrupt, shorter than its index needs, or over 1 MiB longer.
     pub fn inflate_archive(&self, archive: &Archive) -> Result<InflatedArchive, Error> {
         if !self.owns_archive(archive) {
             return Err(Error::ForeignHandle);
@@ -688,10 +675,8 @@ impl Install {
         })
     }
 
-    /// Reads many entries with one inflation per archive, bypassing the cache: entries are grouped
-    /// by archive and read in offset order. Each item is the entry and its bytes (bounds-checked and,
-    /// unless disabled, hash-verified). The bytes share the archive buffer, which is freed once the
-    /// caller drops them.
+    /// Reads many entries with one inflation per archive, in offset order, bypassing the cache;
+    /// each item is the entry and its checked bytes, which share the archive buffer.
     pub fn scan<'a>(&'a self, entries: impl IntoIterator<Item = &'a Entry>) -> Scan<'a> {
         let mut queue: Vec<&'a Entry> = entries.into_iter().collect();
         queue.sort_by_key(|entry| (entry.archive, entry.offset, entry.size));

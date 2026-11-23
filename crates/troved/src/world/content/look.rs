@@ -152,9 +152,8 @@ impl GearLooks {
         }
     }
 
-    /// Reads it from the install: the classes of `classes` (wire number and file stem), the item
-    /// catalog's gear (the item types with an appearance type: weapons, hats, faces, rings and
-    /// banners) with a blueprint and the loot pools' appearances.
+    /// Reads it from the install: the classes of `classes`, the item catalog's gear and the loot
+    /// pools' appearances.
     ///
     /// # Errors
     ///
@@ -279,9 +278,8 @@ impl GearLooks {
     }
 
     /// The look an item shows in `class` (a wire number) with `profile`'s styles: the style of
-    /// its item type there when it has one that fits, else its own (a rolled piece's own look,
-    /// else its prefab's), with its own effects (an aura's), else its prefab's. `None` for an item
-    /// without a model.
+    /// its item type there when it has one that fits, else its own; `None` for an item without a
+    /// model.
     #[must_use]
     pub fn worn(&self, profile: &PlayerProfile, class: i64, item: &Item) -> Option<Worn> {
         let own = self.items.get(&item.prefab)?;
@@ -719,8 +717,7 @@ impl Look {
     }
 
     /// What changes from `before` to this look (module docs): the rig's entries that changed, or
-    /// the rig whole for another skeleton; the face's hide element of 0x84 field 2; the head's
-    /// changed fields. Each `None` when it did not change.
+    /// the rig whole for another skeleton, the face's hide element and the head's changed fields.
     ///
     /// # Errors
     ///
@@ -806,9 +803,8 @@ fn class_styles(profile: &PlayerProfile, class: usize) -> Val {
 }
 
 /// The delta of 0x1B6 from `before`'s styles to `after`'s: each class whose styles changed, its
-/// element with its names whole, where the official server sent the one name that changed in a
-/// delta of the element's list (OBSERVED); the client holds the same after either. `None` when
-/// no class's changed.
+/// element with its names whole (OBSERVED: one name changed in the official delta); `None` when no
+/// class's changed.
 ///
 /// # Errors
 ///

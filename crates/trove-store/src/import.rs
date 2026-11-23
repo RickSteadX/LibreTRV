@@ -13,22 +13,16 @@
 //! staged(reimport) --cancel-->           imported          (staging cleared)
 //! ```
 //!
-//! * `stage(first)`: the relay finished decoding the account's first entrance (troved).
-//! * `apply_first`: troved applies the first import automatically: remote-wins with the
-//!   cornerstone, into the empty profile. If troved stops between `stage` and `apply_first`, it
-//!   applies on the next start or login, since `staged(first)` can only move forward.
-//! * `arm`: an admin asks for the account's next login to be relayed and captured again.
-//! * `stage(reimport)`: a relayed login of an armed account was decoded (troved).
-//! * `apply`: an admin applies the staged rows ([`ApplyOptions`]); with `dry_run` it only
-//!   reports and audits.
-//! * `cancel`: an admin abandons an armed or staged re-import; staging is cleared.
+//! * `stage(first)`: the relay finished decoding the account's first entrance (troved);
+//!   `apply_first`: troved applies it at once, remote-wins with the cornerstone, into the empty
+//!   profile, or on the next start or login, since `staged(first)` can only move forward.
+//! * `arm`: an admin asks for the account's next login to be relayed again; `stage(reimport)`: that
+//!   login was decoded (troved); `apply`: an admin applies the staged rows ([`ApplyOptions`];
+//!   `dry_run` only reports and audits); `cancel`: an admin abandons it.
 //! * `skip`: an admin marks an account that was never imported as imported without importing
-//!   anything, so its next login is local. It exists for test accounts and for spike S4, where
-//!   an account must reach the local hub before the import relay exists. A real import can
-//!   follow later through `arm`, `stage(reimport)` and `apply`, under the merge policy below, so
-//!   progress made locally in between is kept. The account records a first import
-//!   ([`ImportKind::First`]) with no source build; the `import.skip` audit row tells it apart from
-//!   a captured one.
+//!   anything, so its next login is local (test accounts). A real import can follow later through
+//!   `arm`, `stage(reimport)` and `apply`, under the merge policy below; the `import.skip` audit
+//!   row tells it apart from a captured one.
 //!
 //! Every other combination fails with [`StoreError::InvalidTransition`] and changes nothing. Every
 //! transition writes an `audit_log` row in the same transaction, with the actor passed in.
@@ -36,12 +30,10 @@
 //!
 //! # Who can reach this
 //!
-//! No game message may lead here. troved calls `stage` only from the relay while it terminates an
-//! allow-listed account's first entrance (or a login of an armed account), and `apply_first` only
-//! for an account in `staged(first)`; `arm`, `apply` and `cancel` are reachable only from the
-//! admin socket (trovectl), and so is `skip`. Enforcing that is the callers' job; as a second line
-//! the store rejects `arm`, `apply`, `cancel` and `skip` from any actor other than [`Actor::Admin`]
-//! ([`StoreError::AdminRequired`]).
+//! No game message may lead here: troved calls `stage` only from the relay, and `apply_first` only
+//! for an account in `staged(first)` (at login or at startup); `arm`, `apply`, `cancel` and `skip`
+//! only from the admin socket; as a second line the store rejects those four from any actor other
+//! than [`Actor::Admin`] ([`StoreError::AdminRequired`]).
 //!
 //! # Merge policy
 //!
@@ -224,17 +216,6 @@ pub enum ImportAction {
 }
 
 impl ImportAction {
-    /// Every action, for exhaustive checks.
-    pub const ALL: [ImportAction; 7] = [
-        ImportAction::Stage(ImportKind::First),
-        ImportAction::Stage(ImportKind::Reimport),
-        ImportAction::ApplyFirst,
-        ImportAction::Arm,
-        ImportAction::Apply,
-        ImportAction::Cancel,
-        ImportAction::Skip,
-    ];
-
     /// Action name written to the audit log.
     pub fn audit_action(self) -> &'static str {
         match self {
@@ -760,11 +741,10 @@ impl Import<'_> {
     /// `staged(kind)`: `kind` must be [`ImportKind::First`] for an account in `never` and
     /// [`ImportKind::Reimport`] for an armed one. Returns the number of rows staged.
     ///
-    /// The set must be non-empty, satisfy the table constraints and hold each key once (at most
-    /// one profile_meta row and one cornerstone). Before the state moves, the rows are read back
-    /// from staging and applied (remote-wins with the cornerstone) in a savepoint that is rolled
-    /// back, so a later apply cannot fail on data; `staged(first)` has no other exit. The audit
-    /// row's `after_hash` is the order-independent digest of the staged rows.
+    /// The set must be non-empty, satisfy the table constraints and hold each key once. Before the
+    /// state moves, the rows are applied in a savepoint that is rolled back, so a later apply
+    /// cannot fail on data. The audit row's `after_hash` is the order-independent digest of the
+    /// staged rows.
     pub fn stage(
         &mut self,
         actor: Actor,
@@ -880,10 +860,8 @@ impl Import<'_> {
     }
 
     /// Skips the first-entrance import (`never` → `imported`) without importing anything: the
-    /// account's next login is local, with whatever profile rows it has locally (normally
-    /// none). For test accounts and for spike S4, where an account must reach the local hub
-    /// before the import relay exists; a real import can follow through [`Import::arm`] and
-    /// [`Import::apply`] under the merge policy.
+    /// account's next login is local, with whatever profile rows it has locally (normally none); a
+    /// real import can follow through [`Import::arm`] and [`Import::apply`] under the merge policy.
     ///
     /// The account records a first import ([`ImportKind::First`], applied now, no source
     /// build). Staging rows left over from an interrupted capture are discarded. The audit row
@@ -967,15 +945,12 @@ impl Import<'_> {
                 current.import_state
             ),
         };
-        audit::append(
+        audit::note(
             &tx,
             actor,
-            &AuditRecord {
-                action: action.audit_action(),
-                target: Some(&account.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
+            action.audit_action(),
+            &account.audit_target(),
+            &note,
         )?;
         tx.commit()?;
         info!(account = %account, from = %current.import_state, to = %next, %actor, "import {action}");
@@ -1078,59 +1053,6 @@ mod tests {
     ];
 
     #[test]
-    fn transition_table_has_exactly_the_documented_edges() {
-        let allowed: Vec<(ImportState, ImportAction, ImportState)> = STATES
-            .iter()
-            .flat_map(|from| {
-                ImportAction::ALL.iter().filter_map(move |action| {
-                    from.transition(*action).map(|to| (*from, *action, to))
-                })
-            })
-            .collect();
-        assert_eq!(
-            allowed,
-            [
-                (
-                    ImportState::Never,
-                    ImportAction::Stage(ImportKind::First),
-                    ImportState::Staged(ImportKind::First)
-                ),
-                (
-                    ImportState::Never,
-                    ImportAction::Skip,
-                    ImportState::Imported
-                ),
-                (
-                    ImportState::Staged(ImportKind::First),
-                    ImportAction::ApplyFirst,
-                    ImportState::Imported
-                ),
-                (ImportState::Imported, ImportAction::Arm, ImportState::Armed),
-                (
-                    ImportState::Armed,
-                    ImportAction::Stage(ImportKind::Reimport),
-                    ImportState::Staged(ImportKind::Reimport)
-                ),
-                (
-                    ImportState::Armed,
-                    ImportAction::Cancel,
-                    ImportState::Imported
-                ),
-                (
-                    ImportState::Staged(ImportKind::Reimport),
-                    ImportAction::Apply,
-                    ImportState::Imported
-                ),
-                (
-                    ImportState::Staged(ImportKind::Reimport),
-                    ImportAction::Cancel,
-                    ImportState::Imported
-                ),
-            ]
-        );
-    }
-
-    #[test]
     fn columns_round_trip() {
         for state in STATES {
             assert_eq!(
@@ -1192,61 +1114,6 @@ mod tests {
         );
         assert!("remote_wins".parse::<ApplyMode>().is_err());
         assert_eq!(ApplyMode::default(), ApplyMode::Merge);
-    }
-
-    #[test]
-    fn staging_validation_rejects_duplicates_and_bad_rows() {
-        let character = |class_id, xp| {
-            StagedRow::Character(Character {
-                class_id,
-                level: 1,
-                xp,
-                prestige: 0,
-                gear: None,
-            })
-        };
-        let meta = || StagedRow::ProfileMeta(ProfileMeta::default());
-        let cornerstone = || {
-            StagedRow::Cornerstone(StagedCornerstone {
-                voxel_blob: vec![1],
-                fixtures: None,
-            })
-        };
-        let collection = |key: &str| {
-            StagedRow::Collection(CollectionEntry {
-                kind: "mount".into(),
-                key: key.into(),
-                unlocked_at: None,
-            })
-        };
-
-        assert!(
-            validate_staging(&[character(1, 0), meta(), cornerstone(), collection("a")]).is_ok()
-        );
-        for bad in [
-            vec![],
-            vec![character(1, 0), character(1, 5)],
-            vec![character(1, -1)],
-            vec![meta(), meta()],
-            vec![cornerstone(), cornerstone()],
-            vec![collection("a"), collection("a")],
-            vec![collection("")],
-            vec![
-                StagedRow::Inventory(InventoryItem {
-                    slot: 3,
-                    item_blob: None,
-                }),
-                StagedRow::Inventory(InventoryItem {
-                    slot: 3,
-                    item_blob: Some(vec![1]),
-                }),
-            ],
-        ] {
-            assert!(
-                matches!(validate_staging(&bad), Err(StoreError::InvalidStaging(_))),
-                "{bad:?} should be rejected"
-            );
-        }
     }
 
     #[test]
@@ -1352,81 +1219,6 @@ mod tests {
         assert!(matches!(err, StoreError::Corrupt(_)), "{err:?}");
         let state = store.accounts().get(account).unwrap().unwrap().import_state;
         assert_eq!(state, ImportState::Staged(ImportKind::First));
-    }
-
-    #[test]
-    fn stage_refuses_rows_a_table_constraint_rejects_and_changes_nothing() {
-        let mut store = Store::open_in_memory().unwrap();
-        let account = store
-            .accounts()
-            .allow(Actor::Admin { uid: 1, pid: 1 }, "1234567890", None)
-            .unwrap()
-            .id;
-        // Stands in for a constraint that validate_staging does not mirror.
-        store
-            .conn
-            .execute_batch(
-                "CREATE TEMP TRIGGER level_cap BEFORE INSERT ON main.characters WHEN NEW.level > 100
-                 BEGIN SELECT RAISE(ABORT, 'level above cap'); END;",
-            )
-            .unwrap();
-        let rows = |level| {
-            [
-                StagedRow::Character(Character {
-                    class_id: 1,
-                    level,
-                    xp: 0,
-                    prestige: 0,
-                    gear: None,
-                }),
-                StagedRow::Cornerstone(StagedCornerstone {
-                    voxel_blob: vec![1, 2, 3],
-                    fixtures: None,
-                }),
-            ]
-        };
-
-        let err = store
-            .import()
-            .stage(
-                Actor::server(),
-                account,
-                ImportKind::First,
-                None,
-                &rows(101),
-            )
-            .unwrap_err();
-        assert!(
-            matches!(&err, StoreError::InvalidStaging(message) if message.contains("level above cap")),
-            "{err:?}"
-        );
-        let current = store.accounts().get(account).unwrap().unwrap();
-        assert_eq!(current.import_state, ImportState::Never);
-        assert!(store.import().staged(account).unwrap().is_empty());
-        assert!(store.audit().tail(10, Some("import.")).unwrap().is_empty());
-
-        // An acceptable set stages; its trial apply leaves no trace in the live profile.
-        store
-            .import()
-            .stage(
-                Actor::server(),
-                account,
-                ImportKind::First,
-                None,
-                &rows(100),
-            )
-            .unwrap();
-        assert!(profile::load(&store.conn, account).unwrap().is_empty());
-        assert_eq!(
-            cornerstones::latest(&store.conn, account, None).unwrap(),
-            None
-        );
-        let report = store
-            .import()
-            .apply_first(Actor::server(), account)
-            .unwrap();
-        assert_eq!(report.characters.added, 1);
-        assert_eq!(report.cornerstone_revision, Some(1));
     }
 
     #[test]

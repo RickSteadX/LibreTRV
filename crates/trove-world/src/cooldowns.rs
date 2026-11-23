@@ -4,73 +4,36 @@
 //! The client's component 0x112 (registry index 137, the owner's alone) holds in field 2 a map
 //! from an item's prefab path to an entry, and runs the same code on the authority and on the own
 //! client (FACT, note section 3.5). [`Cooldowns`] is troved's copy, the authority's. An entry
-//! ([`Cooldown`]) holds, with its wire fields:
-//!
-//! | Field | Entry | Its value in the exe |
-//! |---|---|---|
-//! | f0 | the path, the map's key | +0x68 |
-//! | f2 | [`Cooldown::duration`] | +0xb0 |
-//! | f3 | [`Cooldown::vfx`], the ready VFX | +0xe0 |
-//! | f4 | [`Cooldown::sound`], the ready sound | +0x128 |
-//! | f5 | [`Cooldown::remaining`] | +0x200, a replicated copy of +0x208 |
-//! | f6 | [`Cooldown::charges`] left | +0x1d0, a replicated copy of +0x210 |
-//! | f7 | [`Cooldown::maximum`] charges | +0x170 |
-//! | f8 | [`Cooldown::no_reduction`] | +0x1a0 |
-//!
-//! (FACT, the entry's reader `FUN_14065d3e0` against the writes of `FUN_14065ca10`.) The rules,
-//! FACT:
-//!
+//! ([`Cooldown`]) holds f0 the path (+0x68), f2 the duration (+0xb0), f3 the ready VFX (+0xe0), f4
+//! the ready sound (+0x128), f5 the remaining time (+0x200, a copy of +0x208), f6 the charges left
+//! (+0x1d0, a copy of +0x210), f7 the maximum (+0x170) and f8 `no_reduction` (+0x1a0) (FACT, the
+//! entry's reader `FUN_14065d3e0` against the writes of `FUN_14065ca10`). The rules, FACT:
 //! - A start ([`Cooldowns::start`], `FUN_14065ca10`) with a duration above 0 makes a missing entry
-//!   with all its charges (`no_reduction` from the item's tag `nocooldownreduction`, which the
-//!   caller reads). With a charge left and nothing remaining, the remaining time becomes the
-//!   duration and the duration, the VFX and the sound are written; then a charge is spent. So the
-//!   strings are written only while nothing remains, and a duration of 0 or less makes nothing
-//!   (0xBA's f19 of 0).
-//! - The check ([`Cooldowns::ready`], `FUN_14065c770`): an item is cooling down while its entry
-//!   has no charge left and time remaining.
-//! - The tick ([`Cooldowns::tick`], `FUN_14065ce70`) lowers the remaining time by dt × stat 18
-//!   CooldownSpeed × 0.01, or by dt alone with `no_reduction`. At 0 or below a charge comes back;
-//!   below the maximum the timer restarts at the duration, and at the maximum the entry completes
-//!   ([`Completion`], which the authority sends as `CooldownComplete (path, vfx, sound)`) and is
-//!   erased.
-//!
-//! - A change ([`Cooldowns::change`], `FUN_1406f78e0`) of an entry with time remaining makes it
-//!   (remaining + add) × multiply. It stops at the duration (FACT, `FUN_14065c880`), or lengthens
-//!   it when it may (INFERRED: the census says f5 sets it, `FUN_14065c900` is unread, and only
-//!   battle royale's hookshot items hold f5 1). Below 0 it is left for the next tick, which gives
-//!   the charge and restarts at the full duration, nothing carried.
-//!
-//! A start gives what a 0x112 op 1 needs ([`Started`]): the whole entry with its remaining time,
-//! since an op 1 replaces the entry with a fresh default whose f5 is −1 (INFERRED, note section
-//! 3.5). So only the start that makes an entry is an op 1; a charge spent on a live one is an op 2
-//! of f5 and f6 (OBSERVED: 15 of `boomerang_bow`'s 21 casts in the Boomeranger capture).
-//!
-//! # The class switch
-//!
-//! A switch (`FUN_1406479d0`, FACT) first clears the VFX and sound of every entry
-//! (`FUN_14065c2a0`), then, for each of the bar's slots 1, 2 and 3, starts the slot's item at its
-//! own cooldown, or 4 s when that is 4 s or less, with one charge; it skips a locked item (its
-//! 0x68 field 1) and one without a use component, which the caller leaves out. When that item has
-//! component 0x1D0 (index 232), `FUN_1406dd9a0` starts each item its list names the same way,
-//! right after it. The flask's 0x112 entry was 5.0 in 3 of 3 switches (OBSERVED), which fits it
-//! coming so with an own cooldown of 5 s (INFERRED); troved holds no flask constant. The exe
-//! passes `$SFX_COOLDOWN` as the sound unless the item has `silentcooldown`, but every switch
-//! `CooldownComplete` carried two empty strings (OBSERVED, 8 of 8 across the hub-world and S1
-//! goldens), which the subclass slot's second pass clearing the strings would explain (INFERRED,
-//! note open question 11): troved writes empty strings ([`Cooldowns::start_switch`]).
-//!
-//! A switch away completes what is pending (OBSERVED: iceward's came 0.124 s after the next
-//! `SetClass`; by what code is UNKNOWN). They come after the switch has cleared every entry's
-//! strings, so they carry empty strings too (INFERRED; [`Cooldowns::switch_away`]).
-//! [`crate::Registry::switch_cooldowns`] calls [`Cooldowns::switch_away`] for the class left and
-//! then [`Cooldowns::start_switch`] for the class entered, in the same pass (ours), so that the
-//! first never completes what the second starts.
-//!
-//! Completions come in path order (ours).
-//!
-//! Each start that spends a charge and each completion, a switch's too, is kept in order for the
-//! cooldown watchers (0x2B0) its player holds, which hear them at the effects' next tick
-//! (`Watched`; FACT the 0x112 listener list at +0x180, slots 1 and 3; the Revenant's step RV5).
+//!   with all its charges; with a charge left and nothing remaining it writes the duration, VFX and
+//!   sound; then a charge is spent.
+//! - The check ([`Cooldowns::ready`], `FUN_14065c770`): cooling down while no charge is left and
+//!   time remains.
+//! - The tick ([`Cooldowns::tick`], `FUN_14065ce70`) lowers the remaining time by dt × stat 18 ×
+//!   0.01, or dt with `no_reduction`; at 0 a charge comes back, and at the maximum the entry
+//!   completes ([`Completion`]) and is erased.
+//! - A change ([`Cooldowns::change`], `FUN_1406f78e0`) makes the remaining time (remaining + add) ×
+//!   multiply, stopping at the duration (FACT, `FUN_14065c880`) or lengthening it when it may
+//!   (INFERRED: `FUN_14065c900` is unread).
+//! - Only the start that makes an entry is an op 1 ([`Started`]; INFERRED, note section 3.5); a
+//!   charge spent on a live one is an op 2 of f5 and f6 (OBSERVED: 15 of `boomerang_bow`'s 21 casts
+//!   in the Boomeranger capture).
+//! - A class switch (`FUN_1406479d0`, FACT) clears every entry's strings (`FUN_14065c2a0`) and
+//!   starts the bar's slots 1 to 3 at their own cooldown, or 4 s at most, and what a 0x1D0 lists
+//!   (`FUN_1406dd9a0`); the flask's entry was 5.0 in 3 of 3 switches (OBSERVED; INFERRED its own 5
+//!   s); every switch `CooldownComplete` carried two empty strings (OBSERVED, 8 of 8 across the
+//!   hub-world and S1 goldens; INFERRED, note open question 11: the subclass slot's second pass
+//!   clears the strings), so troved writes empty strings ([`Cooldowns::start_switch`]).
+//! - A switch away completes what is pending (OBSERVED: iceward's came 0.124 s after the next
+//!   `SetClass`; by what code is UNKNOWN), with empty strings too (INFERRED;
+//!   [`Cooldowns::switch_away`]), before the entered
+//!   class's starts (ours). Completions come in path order (ours).
+//! - Each spend and completion is kept for the player's cooldown watchers (0x2B0), heard at the
+//!   effects' next tick (`Watched`; FACT the 0x112 listener list at +0x180, slots 1 and 3).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -366,12 +329,9 @@ impl Cooldowns {
             .collect()
     }
 
-    /// A class switch's starts (FACT, `FUN_1406479d0`, module docs): the strings of every entry
-    /// are cleared, then each of `items` starts at its own cooldown or 4 s, whichever is longer
-    /// ([`SwitchItem`]), with one charge and empty strings. The caller gives, in order, each of
-    /// the bar's slots 1, 2 and 3 that holds an unlocked item with a use component, each followed
-    /// by the items of its component 0x1D0's list that pass the same test (`FUN_1406dd9a0`; the
-    /// flask among them, INFERRED). What each start made or changed, in the order given.
+    /// A class switch's starts (FACT, `FUN_1406479d0`, module docs): every entry's strings cleared,
+    /// then each of `items` ([`SwitchItem`], with its 0x1D0 list, `FUN_1406dd9a0`; INFERRED the
+    /// flask) at its own cooldown or 4 s; what each start made, in order.
     pub fn start_switch(&mut self, items: &[SwitchItem<'_>]) -> Vec<Started> {
         self.clear_strings();
         items
@@ -467,9 +427,7 @@ mod tests {
         }
     }
 
-    /// A cut past 0 waits for the tick, which gives one charge and restarts at the full duration;
-    /// an entry with nothing remaining is left alone; a change stops at the duration, unless it
-    /// may lengthen it.
+    /// A cut past 0 wraps at the tick; a change stops at the duration unless it may lengthen.
     #[test]
     fn a_change_past_0_wraps_at_the_next_tick_and_stops_at_the_duration() {
         let mut cooldowns = Cooldowns::new();

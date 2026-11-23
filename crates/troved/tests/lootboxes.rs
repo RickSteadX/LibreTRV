@@ -292,10 +292,7 @@ fn told(tap: &Tap, own: u64, before: usize) -> Vec<Told> {
     told.filter(mine).collect()
 }
 
-/// Lockbox step LB1: with a chest in the bag, its use is not cancelled, and OPEN, `Upgrade (0)` on
-/// 241 with field 4 203, is answered with exactly `OnUpgradeFinished (uint 0, "", 0, 0, 0, 0)` on
-/// 241 in the bag, the game's "problem unlocking" refusal, and nothing changes: no table of the
-/// built-in file names the chest's tags.
+/// A lockbox opens its window, and each open no table names is refused with nothing changed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lockbox_opens_its_window_and_each_open_is_refused_with_nothing_changed() {
     let rows = vec![row(ContainerKind::Adventure, 0, CHEST, 1)];
@@ -324,12 +321,7 @@ async fn a_lockbox_opens_its_window_and_each_open_is_refused_with_nothing_change
     harness.stop().await;
 }
 
-/// Lockbox step LB2: two chests in the bag and a full currency bag. OPEN is refused, nothing
-/// changed, for want of room for the ore the chest gives. With two currency slots trashed, each
-/// OPEN is answered first with `OnUpgradeFinished (uint 2, ore, n, tier, 0, 0)`, n the amount of
-/// the drawn tier's one row, then with one update: at the first, the box slot `{1: 1}` and the ore
-/// as a new stack of n in the first currency slot; at the second, the box quick-slotted, the box
-/// slot emptied, the stack up by its n and the quick slot cleared (review fixes).
+/// A chest gives a row of its drawn tier and is refused without room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chest_gives_a_row_of_its_drawn_tier_and_is_refused_without_room() {
     const JUNK: &str = "item/crafting/zq_junk";
@@ -432,10 +424,7 @@ async fn a_chest_gives_a_row_of_its_drawn_tier_and_is_refused_without_room() {
     harness.stop().await;
 }
 
-/// Lockbox step LB3: a chest with a Karma rule of step 1, whose count the player's profile keeps
-/// at 69. At the login its own 0x2A4 lists the chest at 69; OPEN fills the bar and runs the Karma
-/// rule, so it is answered with the rare row, `(uint 2, ore, 4, 2, 0, 0)`, and its update ends
-/// with the 0x2A4 list whole, the chest at 0.
+/// A free open that fills the karma bar gives a rare and empties the bar.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_free_open_that_fills_the_karma_bar_gives_a_rare_and_empties_the_bar() {
     let mut pity = chest();
@@ -477,11 +466,7 @@ async fn a_free_open_that_fills_the_karma_bar_gives_a_rare_and_empties_the_bar()
     harness.stop().await;
 }
 
-/// Lockbox step LB4: a chest whose every tier draws an empowered Radiant fire gem, among made-up
-/// gems of a Radiant fire one, a Stellar fire one and a Radiant water one; two chests in the bag's
-/// first slot and an item in its second. OPEN is answered `(uint 2, the Radiant fire gem, 1, tier,
-/// Radiant1, 2)`, the gem made, and its update takes a chest and adds the gem whole, at its tier
-/// and level 1, in the bag's lowest free slot, the third.
+/// An empowered gem reward arrives whole in the lowest free bag slot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empowered_gem_reward_arrives_whole_in_the_lowest_free_bag_slot() {
     const RADIANT: &str = "item/gem/large/red_zq_t109";
@@ -559,13 +544,7 @@ tables:
     harness.stop().await;
 }
 
-/// Lockbox step LB5: a made-up gem box with the game's tags of a tier 9 water box and a Key rule
-/// over the rare tier whose cost is a made-up key, two boxes in the bag and one key in the currency
-/// bag; the gem tier rule made up for water, among plain gems of water at tiers 9 and 10 and of
-/// fire at 10. Use Key, `Upgrade (1)`, is answered `(uint 2, the tier 10 water gem, 1, 2,
-/// Stellar1, 2)`, of the rare tag `lockbox_gems_blue_tier10_nodust`, and its update takes a box and
-/// the key and adds the gem whole in the bag's lowest free slot; the same request, the key gone, is
-/// refused and changes nothing.
+/// A key open of a gem box gives its rare tier's gem and takes the key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_open_of_a_gem_box_gives_its_rare_tier_gem_and_takes_the_key() {
     const KEY: &str = "item/crafting/zq_gemkey";
@@ -642,11 +621,7 @@ gem_tiers:
     harness.stop().await;
 }
 
-/// Lockbox step LB6, install-gated (`TROVE_INSTALL`, a 103-457 install), on the install's content
-/// and data/lootboxes.yaml: the install's Cookiephant Adventurer's Chest in the bag's first slot
-/// and a Golden Key in its second. Use Key is answered `(uint 2, one of the two Cookiephant
-/// mounts, 1, 2, its rarity, 0)`, the rare tier the chest's key rule reaches, and its update takes
-/// the chest and the key and puts the mount in the first slot.
+/// A Golden Key opens the install's Cookiephant chest for one of its two mounts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_golden_key_opens_the_installs_cookiephant_chest_for_one_of_its_two_mounts() {
     const COOKIEPHANT: &str = "item/lootbox/adventure/cookiephant";
@@ -705,14 +680,7 @@ async fn a_golden_key_opens_the_installs_cookiephant_chest_for_one_of_its_two_mo
     harness.stop().await;
 }
 
-/// Lootbox step LB8, install-gated (`TROVE_INSTALL`, a 103-457 install), on the install's content
-/// and data/lootboxes.yaml: two of the install's Stellar magic ring boxes in the bag's first slot.
-/// Their use, the Begin alone, is answered as the official server answered (S1, 5 of 5): first a
-/// cube of the player's that collects itself, holding the ring; `OnConsumed` on 398 in the bag;
-/// `OnQueuedText` naming the ring; the update with the box at `{1: 1}` and, in the second slot,
-/// the ring whole, with an empty path, a Stellar2 magic damage ring of level 5 named
-/// `$prefabs_loot_Ring_MagicDamage_17_<quality>_name`; then `CooldownComplete (box, "",
-/// "$SFX_COOLDOWN")`.
+/// A Stellar ring box is used up for a Stellar ring as the official server answered (S1, 5 of 5).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stellar_ring_box_is_used_up_for_a_stellar_ring_as_officially() {
     const RING_BOX: &str = "item/lootbox/newrings/stellar_magic";
@@ -842,11 +810,7 @@ async fn a_stellar_ring_box_is_used_up_for_a_stellar_ring_as_officially() {
     harness.stop().await;
 }
 
-/// Lootbox step LB9: a made-up recipe stash in the bag's first slot, drawing from one group of
-/// three recipes that need unlocking, two of which the player has learnt. Its `Consume` is
-/// answered first with `SetRandomCollectableName (the third, int 1)`, then `OnConsumed (i64 0,
-/// uint 0)`, both on 223 in the bag, then the update emptying the slot; the recipes the own
-/// entity knows (0x1BC field 1) then hold all three.
+/// A recipe stash teaches the one recipe of its group the player lacks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recipe_stash_teaches_the_one_recipe_of_its_groups_the_player_lacks() {
     const STASH: &str = "item/unlocker/zq_stash";

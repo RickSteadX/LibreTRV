@@ -29,8 +29,8 @@
 //! | `!titan <floor> [normal\|hard\|ultra] [health %]` | brings the Titan of that Shadow Tower floor into being beside the admin, a boss at its floor set's level for the difficulty (Normal without one), at that share of its health (whole without one), as `!spawn`'s mobs ([`crate::world::host::WorldHost::spawn_titan`]) |
 //! | `!dungeon [kit] [normal\|hard\|ultra]` | takes the admin into a run of one room of that Shadow Tower kit at the difficulty (Normal without one), free; without a kit it lists them ([`crate::tower::dungeon_line`]) |
 //! | `!arrival [list\|drop <kit>]` | marks the cell the admin stands in, in a tower run's room, as its kit's arrival for the runs made afterwards, and answers with its line for shadow_tower.yaml; lists the marks, or drops a kit's stored one; stored and audited as the server, naming the account ([`crate::tower::arrival_line`]) |
-//! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::pvp_command`]) |
-//! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::protection_command`]) |
+//! | `!pvp [on\|off]` | says whether every player of the admin's world can damage every other, or switches it; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::switch_command`]) |
+//! | `!protection [on\|off]` | says whether the official protection of the admin's world holds, or switches it; off, every block of the captured hub can be mined and its players get their map columns again; a switch is stored and audited as the server, naming the admin's account ([`crate::world::host::WorldHost::switch_command`]) |
 //! | `!probe <kind> <hi> <light>` | sends the admin alone a block change of one cell 2 blocks in front of it and 1 above its feet: kind `kind`, the data word `hi`, light `light` (each 0 to 65535), to see a cell the override lists carry ([`protocol::override_lists`]; [`crate::world::host::WorldHost::probe`]); nothing is stored |
 //! | `!stamp <name> [0\|90\|180\|270]` | stamps the game's blueprint `name` (its file stem) into the admin's world as blocks and its entities as placed objects of the server, in front of the admin, turned by the given degrees or else with the admin's facing; every block and object goes through the world's guard, the stamp is stored like any edit and audited as the server, naming the account ([`crate::world::host::WorldHost::stamp`], [`crate::world::stamp`]) |
 //! | `!unstamp` | takes the admin's last stamp back, block by block where nobody changed it since, and its objects still there; audited the same way ([`crate::world::host::WorldHost::unstamp`]) |
@@ -46,15 +46,8 @@
 //! blocks and objects stay and `!unstamp` has nothing to take back. A blueprint entity whose
 //! prefab the install lacks is not placed.
 //!
-//! A mob is born from its prefab in the install, as the mob catalog builds the birth
-//! ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2). Without the install's
-//! files, as on the placeholder content, `!spawn` says that it cannot bring mobs into being, and
-//! for a mob whose prefab cannot be used it says why. Each mob gets a fresh entity id and one for
-//! its ability, numbered after it as the official server did, and its activation update follows
-//! [`protocol::ACTIVATION_DELAY`] after the births. Command and mob names are matched without
-//! regard to case. An unknown command or a bad argument gets a short system line saying so. Chat
-//! text is never logged: a command is logged by its name (`unknown` for any other) and its
-//! outcome.
+//! Command and mob names are matched without regard to case; an unknown command or a bad argument
+//! gets a short system line saying so. Chat text is never logged: a command is logged by its name.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -74,7 +67,8 @@ use crate::server::Shared;
 use crate::sessions::{Session, channel_language};
 use crate::tower::ArrivalLine;
 use crate::world::host::{
-    ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
+    ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal,
+    Whereabouts, WorldSwitch,
 };
 use crate::world::stamp::{BlueprintError, MAX_STAMP_VOXELS, QuarterTurn};
 
@@ -650,7 +644,7 @@ pub(crate) async fn run_line(shared: &Arc<Shared>, account: AccountId, line: &st
 async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     let answered = shared
         .host_of(account)
-        .call_world(move |store, world| world.pvp_command(store, account, on))
+        .call_world(move |store, world| world.switch_command(store, account, WorldSwitch::Pvp, on))
         .await;
     match answered {
         Ok(Ok((name, state))) => {
@@ -674,7 +668,9 @@ async fn pvp(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
 async fn protection(shared: &Shared, account: AccountId, on: Option<bool>) -> Reply {
     let answered = shared
         .host_of(account)
-        .call_world(move |store, world| world.protection_command(store, account, on))
+        .call_world(move |store, world| {
+            world.switch_command(store, account, WorldSwitch::Protection, on)
+        })
         .await;
     match answered {
         Ok(Ok((name, true))) => Reply::new(
@@ -1025,9 +1021,7 @@ async fn list_blueprints(shared: &Shared, prefix: String) -> Reply {
 }
 
 /// `!spawn`: the mob's prefab from the mob catalog, the births with fresh ids from trove-world's
-/// one counter of them (trove-world draws them once it knows the spawn goes ahead, and the world
-/// host builds each birth with the same catalog), then the activations
-/// [`protocol::ACTIVATION_DELAY`] later to the same players (module docs).
+/// one counter of them, then the activations [`protocol::ACTIVATION_DELAY`] later.
 async fn spawn(shared: &Shared, account: AccountId, mob: MobId, count: usize) -> Reply {
     let name = shared.world_content.data.mob(mob).name.clone();
     match spawn_mobs(shared, account, mob, count).await {
@@ -1380,6 +1374,7 @@ mod tests {
             "pickup" => "Usage: !pickup",
             "give" => GIVE_USAGE,
             "drop" => DROP_USAGE,
+            "protection" => PROTECTION_USAGE,
             "help" => "Usage: !help",
             "where" => "Usage: !where",
             _ => "Usage: !despawn",
@@ -1387,135 +1382,162 @@ mod tests {
         Some(Err(CommandError::Usage { command, usage }))
     }
 
+    /// Each line, without regard to case: its command, its usage, an unknown command, or no
+    /// command at all.
     #[test]
-    fn give_takes_a_prefab_and_a_count() {
-        let give = |prefab: &str, count| {
-            Some(Ok(Command::Give {
-                prefab: PrefabPath::new(prefab).unwrap(),
+    fn each_line_parses_to_its_command_or_its_answer() {
+        let ok = |command| Some(Ok(command));
+        let prefab = |path| PrefabPath::new(path).unwrap();
+        let give = |path, count| {
+            ok(Command::Give {
+                prefab: prefab(path),
                 count,
-            }))
+            })
         };
-        assert_eq!(
-            parse("!give placeable/block/primal/yellow"),
-            give("placeable/block/primal/yellow", 1)
-        );
-        assert_eq!(parse("!GIVE item/zq_potion 40"), give("item/zq_potion", 40));
-        assert_eq!(
-            parse(&format!("!give item/zq {}", trove_admin::GRANT_MAX)),
-            give("item/zq", trove_admin::GRANT_MAX)
-        );
-        for line in [
-            "!give",
-            "!give item/zq 0",
-            "!give item/zq -1",
-            "!give item/zq many",
-            "!give item/zq 1000001",
-            "!give ../item 1",
-            "!give item/zq 1 2",
-        ] {
-            assert_eq!(parse(line), usage("give"), "{line}");
+        let drop = |path, count| {
+            ok(Command::Drop {
+                prefab: prefab(path),
+                count,
+            })
+        };
+        let probe = |kind, hi, light| ok(Command::Probe { kind, hi, light });
+        let stamp = |name: &str, rotation| {
+            let name = name.to_owned();
+            ok(Command::Stamp { name, rotation })
+        };
+        let max = format!("!give item/zq {}", trove_admin::GRANT_MAX);
+        let rows = [
+            (
+                "!give placeable/block/primal/yellow",
+                give("placeable/block/primal/yellow", 1),
+            ),
+            ("!GIVE item/zq_potion 40", give("item/zq_potion", 40)),
+            (&max, give("item/zq", trove_admin::GRANT_MAX)),
+            ("!drop equipment/zq_hat 2", drop("equipment/zq_hat", 2)),
+            ("!Drop item/zq", drop("item/zq", 1)),
+            ("!help", ok(Command::Help)),
+            ("!WHERE", ok(Command::Where)),
+            ("!despawn  ", ok(Command::Despawn)),
+            ("!spawn fae", spawn("fae", 1)),
+            ("!Spawn  Tortoise_Small   5", spawn("tortoise_small", 5)),
+            ("!spawn trex 3\n", spawn("trex", 3)),
+            ("!pvp", ok(Command::Pvp(None))),
+            ("!PvP On", ok(Command::Pvp(Some(true)))),
+            ("!protection", ok(Command::Protection(None))),
+            ("!Protection OFF", ok(Command::Protection(Some(false)))),
+            ("!protection on", ok(Command::Protection(Some(true)))),
+            ("!probe 2 1 0", probe(2, 1, 0)),
+            ("!PROBE 24 65535 15", probe(24, 65_535, 15)),
+            ("!stamp e_f_castle_01", stamp("e_f_castle_01", None)),
+            (
+                "!STAMP  E_F_Castle_01  90",
+                stamp("E_F_Castle_01", Some(QuarterTurn::R90)),
+            ),
+            (
+                "!stamp v1.2-tower 270",
+                stamp("v1.2-tower", Some(QuarterTurn::R270)),
+            ),
+            ("!stamp hut 0", stamp("hut", Some(QuarterTurn::R0))),
+            ("!stamp hut 180", stamp("hut", Some(QuarterTurn::R180))),
+            ("!unstamp", ok(Command::Unstamp)),
+            ("!PickUp", ok(Command::Pickup)),
+            (
+                "!blueprints E_F_",
+                ok(Command::Blueprints {
+                    prefix: "E_F_".to_owned(),
+                }),
+            ),
+            (
+                "!spawn Nobody 2",
+                Some(Err(CommandError::UnknownName("nobody".to_owned()))),
+            ),
+            ("!protect on", Some(Err(CommandError::Unknown))),
+        ];
+        for (line, command) in rows {
+            assert_eq!(parse(line), command, "{line:?}");
         }
-    }
-
-    #[test]
-    fn drop_takes_a_prefab_and_a_count() {
-        assert_eq!(
-            parse("!drop equipment/zq_hat 2"),
-            Some(Ok(Command::Drop {
-                prefab: PrefabPath::new("equipment/zq_hat").unwrap(),
-                count: 2,
-            }))
-        );
-        assert_eq!(
-            parse("!Drop item/zq"),
-            Some(Ok(Command::Drop {
-                prefab: PrefabPath::new("item/zq").unwrap(),
-                count: 1,
-            }))
-        );
-        for line in [
-            "!drop",
-            "!drop item/zq 0",
-            "!drop ../item",
-            "!drop item/zq 1 2",
-        ] {
-            assert_eq!(parse(line), usage("drop"), "{line}");
-        }
-    }
-
-    #[test]
-    fn commands_parse_without_regard_to_case() {
-        assert_eq!(parse("!help"), Some(Ok(Command::Help)));
-        assert_eq!(parse("!WHERE"), Some(Ok(Command::Where)));
-        assert_eq!(parse("!despawn  "), Some(Ok(Command::Despawn)));
-        assert_eq!(parse("!spawn fae"), spawn("fae", 1));
-        assert_eq!(
-            parse("!Spawn  Tortoise_Small   5"),
-            spawn("tortoise_small", 5)
-        );
-        assert_eq!(parse("!spawn trex 3\n"), spawn("trex", 3));
-    }
-
-    #[test]
-    fn switches_are_reported_or_set() {
-        assert_eq!(parse("!pvp"), Some(Ok(Command::Pvp(None))));
-        assert_eq!(parse("!PvP On"), Some(Ok(Command::Pvp(Some(true)))));
-        assert_eq!(parse("!protection"), Some(Ok(Command::Protection(None))));
-        assert_eq!(
-            parse("!Protection OFF"),
-            Some(Ok(Command::Protection(Some(false))))
-        );
-        assert_eq!(
-            parse("!protection on"),
-            Some(Ok(Command::Protection(Some(true))))
-        );
-        for line in ["!protection maybe", "!protection on off"] {
-            assert_eq!(
-                parse(line),
-                Some(Err(CommandError::Usage {
-                    command: "protection",
-                    usage: PROTECTION_USAGE,
-                })),
-                "{line:?}"
-            );
-        }
-        assert_eq!(parse("!protect on"), Some(Err(CommandError::Unknown)));
-        assert_eq!(Command::Protection(None).name(), "protection");
-    }
-
-    #[test]
-    fn other_lines_are_no_commands() {
-        for line in ["hello", "", " !help", "help!", "¡help"] {
-            assert_eq!(parse(line), None, "{line:?}");
-        }
-    }
-
-    #[test]
-    fn unknown_commands_and_bad_arguments_are_answered() {
         for line in ["!", "! help", "!helpme", "!spawnx fae", "!\u{1b}[31m"] {
             assert_eq!(parse(line), Some(Err(CommandError::Unknown)), "{line:?}");
         }
-        assert_eq!(parse("!help me"), usage("help"));
-        assert_eq!(parse("!where now"), usage("where"));
-        assert_eq!(parse("!despawn all"), usage("despawn"));
-        for line in [
-            "!spawn",
-            "!spawn fae 0",
-            "!spawn fae 6",
-            "!spawn fae -1",
-            "!spawn fae two",
-            "!spawn fae 1 2",
-            "!spawn np/c",
-            "!spawn fäe",
-        ] {
-            assert_eq!(parse(line), usage("spawn"), "{line:?}");
+        for line in ["hello", "", " !help", "help!", "¡help"] {
+            assert_eq!(parse(line), None, "{line:?}");
         }
-        let long = format!("!spawn {}", "a".repeat(MAX_NAME + 1));
-        assert_eq!(parse(&long), usage("spawn"));
-        assert_eq!(
-            parse("!spawn Nobody 2"),
-            Some(Err(CommandError::UnknownName("nobody".to_owned())))
-        );
+        let long_spawn = format!("!spawn {}", "a".repeat(MAX_NAME + 1));
+        let long_stamp = format!("!stamp {}", "a".repeat(MAX_BLUEPRINT_NAME + 1));
+        for (command, line) in [
+            ("give", "!give"),
+            ("give", "!give item/zq 0"),
+            ("give", "!give item/zq -1"),
+            ("give", "!give item/zq many"),
+            ("give", "!give item/zq 1000001"),
+            ("give", "!give ../item 1"),
+            ("give", "!give item/zq 1 2"),
+            ("drop", "!drop"),
+            ("drop", "!drop item/zq 0"),
+            ("drop", "!drop ../item"),
+            ("drop", "!drop item/zq 1 2"),
+            ("protection", "!protection maybe"),
+            ("protection", "!protection on off"),
+            ("help", "!help me"),
+            ("where", "!where now"),
+            ("despawn", "!despawn all"),
+            ("spawn", "!spawn"),
+            ("spawn", "!spawn fae 0"),
+            ("spawn", "!spawn fae 6"),
+            ("spawn", "!spawn fae -1"),
+            ("spawn", "!spawn fae two"),
+            ("spawn", "!spawn fae 1 2"),
+            ("spawn", "!spawn np/c"),
+            ("spawn", "!spawn fäe"),
+            ("spawn", &long_spawn),
+            ("probe", "!probe"),
+            ("probe", "!probe 1 2"),
+            ("probe", "!probe 1 2 3 4"),
+            ("probe", "!probe -1 0 0"),
+            ("probe", "!probe 1 65536 0"),
+            ("probe", "!probe a b c"),
+            ("stamp", "!stamp"),
+            ("stamp", "!stamp hut 45"),
+            ("stamp", "!stamp hut -90"),
+            ("stamp", "!stamp hut 360"),
+            ("stamp", "!stamp hut ninety"),
+            ("stamp", "!stamp hut 90 1"),
+            ("stamp", "!stamp ../hut"),
+            ("stamp", "!stamp blue/prints"),
+            ("stamp", "!stamp hüt"),
+            ("stamp", &long_stamp),
+            ("unstamp", "!unstamp now"),
+            ("pickup", "!pickup all"),
+            ("blueprints", "!blueprints"),
+            ("blueprints", "!blueprints a b"),
+            ("blueprints", "!blueprints a*"),
+        ] {
+            assert_eq!(parse(line), usage(command), "{line:?}");
+        }
+        let stamp = |name: &str| Command::Stamp {
+            name: name.to_owned(),
+            rotation: None,
+        };
+        let blueprints = Command::Blueprints {
+            prefix: String::new(),
+        };
+        for (command, name) in [
+            (Command::Protection(None), "protection"),
+            (
+                Command::Probe {
+                    kind: 0,
+                    hi: 0,
+                    light: 0,
+                },
+                "probe",
+            ),
+            (Command::Pickup, "pickup"),
+            (stamp(""), "stamp"),
+            (Command::Unstamp, "unstamp"),
+            (blueprints, "blueprints"),
+        ] {
+            assert_eq!(command.name(), name);
+        }
     }
 
     #[test]
@@ -1568,114 +1590,6 @@ mod tests {
         let off = ChatAccounts::default();
         assert!(off.is_empty());
         assert_eq!(off.command(AccountId(1), "!help", Data::builtin()), None);
-    }
-
-    #[test]
-    fn probe_takes_three_numbers() {
-        assert_eq!(
-            parse("!probe 2 1 0"),
-            Some(Ok(Command::Probe {
-                kind: 2,
-                hi: 1,
-                light: 0
-            }))
-        );
-        assert_eq!(
-            parse("!PROBE 24 65535 15"),
-            Some(Ok(Command::Probe {
-                kind: 24,
-                hi: 65_535,
-                light: 15
-            }))
-        );
-        for line in [
-            "!probe",
-            "!probe 1 2",
-            "!probe 1 2 3 4",
-            "!probe -1 0 0",
-            "!probe 1 65536 0",
-            "!probe a b c",
-        ] {
-            assert_eq!(parse(line), usage("probe"), "{line:?}");
-        }
-        assert_eq!(
-            Command::Probe {
-                kind: 0,
-                hi: 0,
-                light: 0
-            }
-            .name(),
-            "probe"
-        );
-    }
-
-    #[test]
-    fn stamp_takes_a_blueprint_name_and_a_quarter_turn() {
-        let stamp = |name: &str, rotation| {
-            Some(Ok(Command::Stamp {
-                name: name.to_owned(),
-                rotation,
-            }))
-        };
-        assert_eq!(parse("!stamp e_f_castle_01"), stamp("e_f_castle_01", None));
-        assert_eq!(
-            parse("!STAMP  E_F_Castle_01  90"),
-            stamp("E_F_Castle_01", Some(QuarterTurn::R90))
-        );
-        assert_eq!(
-            parse("!stamp v1.2-tower 270"),
-            stamp("v1.2-tower", Some(QuarterTurn::R270))
-        );
-        assert_eq!(parse("!stamp hut 0"), stamp("hut", Some(QuarterTurn::R0)));
-        assert_eq!(
-            parse("!stamp hut 180"),
-            stamp("hut", Some(QuarterTurn::R180))
-        );
-        let long = format!("!stamp {}", "a".repeat(MAX_BLUEPRINT_NAME + 1));
-        for line in [
-            "!stamp",
-            "!stamp hut 45",
-            "!stamp hut -90",
-            "!stamp hut 360",
-            "!stamp hut ninety",
-            "!stamp hut 90 1",
-            "!stamp ../hut",
-            "!stamp blue/prints",
-            "!stamp hüt",
-            long.as_str(),
-        ] {
-            assert_eq!(parse(line), usage("stamp"), "{line:?}");
-        }
-        assert_eq!(parse("!unstamp"), Some(Ok(Command::Unstamp)));
-        assert_eq!(parse("!unstamp now"), usage("unstamp"));
-        assert_eq!(parse("!PickUp"), Some(Ok(Command::Pickup)));
-        assert_eq!(parse("!pickup all"), usage("pickup"));
-        assert_eq!(Command::Pickup.name(), "pickup");
-        assert_eq!(
-            parse("!blueprints E_F_"),
-            Some(Ok(Command::Blueprints {
-                prefix: "E_F_".to_owned()
-            }))
-        );
-        for line in ["!blueprints", "!blueprints a b", "!blueprints a*"] {
-            assert_eq!(parse(line), usage("blueprints"), "{line:?}");
-        }
-        assert_eq!(
-            Command::Stamp {
-                name: String::new(),
-                rotation: None
-            }
-            .name(),
-            "stamp"
-        );
-        assert_eq!(Command::Unstamp.name(), "unstamp");
-        assert_eq!(
-            Command::Blueprints {
-                prefix: String::new()
-            }
-            .name(),
-            "blueprints"
-        );
     }
 
     #[test]

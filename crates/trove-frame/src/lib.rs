@@ -11,32 +11,23 @@
 //! pad16 = p ++ [0x00; n-1] ++ [n]                      n = 16 - len(p) % 16, so 1..=16 bytes
 //! ```
 //!
-//! Each direction owns one CFB register, seeded with the fixed IV when the connection opens and
-//! carried across every frame of that direction, and one zlib stream (RFC 1950 header, sent
-//! once) that starts at the direction's first non-empty flag-1 frame. Nothing resets per frame,
-//! so frames are sealed and opened strictly in wire order. A 16-byte frame holding only padding
-//! (an "empty lead") may carry either flag and never touches the zlib stream. Receivers strip
-//! the padding strictly before inflating. Splitting payloads into messages is the job of the
-//! message codec, not of this crate.
+//! Each direction owns one CFB register, seeded with the fixed IV and carried across its frames,
+//! and one zlib stream (RFC 1950 header, sent once) from its first non-empty flag-1 frame, so
+//! frames are sealed and opened strictly in wire order. An "empty lead", a frame holding only
+//! padding, never touches the zlib stream. Receivers strip the padding strictly before inflating.
 //!
 //! The core is sans-IO: [`FrameSplitter`] cuts a byte stream into [`RawFrame`]s,
-//! [`RecvDirection::open`] turns each into a [`Segment`], and [`SendDirection::seal`] builds
-//! frames; [`ConnectionCrypto`] creates both halves for one side of a connection.
-//! [`FrameCodec`], [`FrameDecoder`] and [`FrameEncoder`] adapt them to `tokio_util::codec`.
-//! A relay or a replay that must keep the original sender's zlib stream passes each received
-//! [`Segment::compressed`] chunk to [`SendDirection::seal_precompressed`] instead of
-//! recompressing it.
+//! [`RecvDirection::open`] turns each into a [`Segment`], [`SendDirection::seal`] builds frames,
+//! and [`ConnectionCrypto`] creates both halves for one side of a connection. [`FrameCodec`],
+//! [`FrameDecoder`] and [`FrameEncoder`] adapt them to `tokio_util::codec`.
 //!
 //! # Provenance
 //!
-//! Specification: `docs/research/p1-frame-layer.md` (verified 2026-10-18). Its port guidance
-//! (sections 8 and 9) supersedes P1's quirks: an oversized length fails instead of stalling,
-//! padding is checked strictly and removed before inflating, unknown flags are rejected, the
-//! cipher follows OpenSSL's streaming CFB128 rather than P1's partial-block rule, and each
-//! direction keeps one continuous deflater and inflater. The behaviour follows prior art P1,
+//! Specification: `docs/research/p1-frame-layer.md` (verified 2026-10-18), whose port guidance
+//! (sections 8 and 9) supersedes P1's quirks. Its behaviour follows prior art P1,
 //! NepoOwen/trove-network-client at commit `aa286acc11c8436e4ac7015558404b04848be644` (MIT,
-//! Copyright (c) 2026 NepoOwen; see `THIRD_PARTY_NOTICES.md`). This is a re-implementation from
-//! that specification; no P1 source is copied, and the crate holds no key material (see
+//! Copyright (c) 2026 NepoOwen; see `THIRD_PARTY_NOTICES.md`); this is a re-implementation from
+//! that specification: no P1 source is copied, and the crate holds no key material (see
 //! [`FramingKeys`]).
 //!
 //! Points the specification marks INFERRED or UNVERIFIED, and how they are isolated here:
@@ -76,7 +67,7 @@ pub use direction::{
 };
 pub use error::FrameError;
 pub use header::{BLOCK, Flag, FrameHeader, HEADER_LEN, MAX_BODY_LEN, RawHeader};
-pub use keys::{FramingKeys, KEY_LEN, KeyMaterialError};
+pub use keys::{FramingKeys, KEY_LEN};
 pub use padding::{PaddingError, pad16, padded_len, unpad16_strict};
 pub use splitter::{FrameSplitter, RawFrame};
 pub use zlib::InflateErrorKind;

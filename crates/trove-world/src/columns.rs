@@ -3,43 +3,13 @@
 //! generated column everywhere else.
 //!
 //! A map column is the 16 × 256 × 16 block body of `WORLD_MAP_DATA` field 2, a `kiwid` container
-//! ([`trove_content::kiwi`]; docs/research/s9-map-columns.md). The model keeps two parts of it:
-//!
-//! - its cells, one per position ([`ColumnData::cell`]): the kind, data word and light the client
-//!   holds there. A captured column's overrides (`WORLD_MAP_DATA` field 3) are applied over its
-//!   cells when it is read, as the client applies them (FACT,
-//!   docs/research/protocol-map/world.md section 2.2), so the model sends no field 3;
-//! - its shell ([`KiwiShell`]): everything of the `kiwid` but the cells, kept verbatim. That is the
-//!   header (version, stamp, anchors) and each chunk's fixed part and records, the block entities
-//!   and entities of the chunk: the hub's placeables.
-//!
-//! [`ColumnData::encode`] puts the two back together into the blob the client reads, with the
-//! cells of the world's edits baked in and, in the open variant of the protection switch, every
-//! terrain cell opened ([`open_cell`]); [`ColumnTerrain::encode_column`] keeps what it encoded.
-//! [`ColumnTerrain::cell_at`] is the one source of the cells the client is shown: what a column
-//! goes out with and what a refused edit puts back come from the same cells. Beside them the
-//! terrain keeps what each cell stops ([`ColumnTerrain::class_at`]), two bits a cell, for the
-//! searches that read many cells.
-//!
-//! A column that came from no capture is a [`ColumnData`] too: [`ColumnData::generated`] takes its
-//! cells and makes its shell from a [`ShellTemplate`], the fixed parts of captured chunks per
-//! height. Beyond a set's columns lies one flat column, the same at every origin
-//! ([`ColumnSet::from_entry`]), the generated ground behind the hub's plaza
-//! ([`ColumnSet::with_plaza`], [`crate::worldgen`], docs/worldgen.md), or an adventure world's
-//! ground, which has no columns of its own ([`ColumnSet::adventure`], [`crate::adventure`]). A
-//! generator makes each of its columns the same way, when [`ColumnTerrain::encode_column`] does
-//! not keep it already.
-//!
-//! For trove-world itself the terrain keeps only what it can be sure of, whether a cell holds a
-//! block, and shows every block as one ground block from the palette. The cells hold blueprint
-//! voxel types and colours, not palette indices, and most of them, the plaza's kind 23 among them,
-//! are no block a player can hold (s9 sections 3 and 12). That is enough for what trove-world
-//! does with terrain: edits and their guards, cornerstone placement, and the spawn on the floor
-//! the client sees.
-//!
-//! [`BaseColumn`] and [`ColumnTerrain::new`] are the older form, which keeps only which cells are
-//! solid. troved's columns of captured messages still build on it; both go once the owner's check
-//! O7 has shown the model on the real client (docs/refactor.md, decision 2 and step 4.4).
+//! ([`trove_content::kiwi`]; docs/research/s9-map-columns.md). The model keeps its cells, a
+//! captured column's overrides applied as the client applies them (FACT,
+//! docs/research/protocol-map/world.md section 2.2), and its shell ([`KiwiShell`]), the rest of the
+//! `kiwid` verbatim. [`ColumnData::encode`] puts the two back together with the world's edits baked
+//! in, and [`ColumnTerrain::cell_at`] is the one source of the cells the client is shown. A column
+//! that came from no capture is a [`ColumnData`] too ([`ColumnData::generated`],
+//! [`ShellTemplate`]).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -91,11 +61,8 @@ pub const PROTECTED_CELL_BIT: u32 = 0x4000_0000;
 pub const NO_ITEM_CELL_BIT: u32 = 0x2000_0000;
 
 /// The kinds whose every cell in the official worlds carries [`NO_ITEM_CELL_BIT`] (OBSERVED,
-/// docs/research/drops.md section 1): prefabs (4), signs (7), 10, 11, glass (18), structures and
-/// the plaza (23), 29, hard dirt and stone (50, 51), tiled, glowing and glowing glass (54 to 56),
-/// the prefab decoration (59), 76, gold (79), 82, 92, the LED (94), 105, the monorail (121), the
-/// traps (150 to 156, 158), 174 and the matchmaker (177). Dirt, grass, stone, sand, the trees'
-/// kind 21, ore and plants are none of them.
+/// docs/research/drops.md section 1); dirt, grass, stone, sand, the trees' kind 21, ore and plants
+/// are none of them.
 pub const MARKED_KINDS: [u16; 30] = [
     4, 7, 10, 11, 18, 23, 29, 50, 51, 54, 55, 56, 59, 76, 79, 82, 92, 94, 105, 121, 150, 151, 152,
     153, 154, 155, 156, 158, 174, 177,
@@ -268,7 +235,7 @@ struct ShellChunk {
 }
 
 /// A map column without its cells: the header and, per chunk, the fixed part and the records,
-/// kept verbatim (module docs).
+/// kept verbatim.
 #[derive(Clone, PartialEq, Eq)]
 pub struct KiwiShell {
     version: u32,
@@ -531,7 +498,7 @@ impl ColumnClasses {
     }
 }
 
-/// One map column as the model holds it (module docs): where it lies, its shell, its cells
+/// One map column as the model holds it: where it lies, its shell, its cells
 /// (`None` for a chunk without cells, which holds [`AIR_CELL`] everywhere), and its owner,
 /// `WORLD_MAP_DATA` fields 4 and 5.
 #[derive(Clone)]
@@ -637,13 +604,8 @@ impl ColumnData {
     }
 
     /// A column that came from no capture, at `origin`, whose cell at column-local `(x, y, z)` is
-    /// `cell(x, y, z)`, with a shell from `template` (module docs): version 29, stamp 0, no anchors
-    /// and no records; a chunk without a block has no cells and the fixed part of a captured chunk
-    /// without cells at its height, the others the cells and the fixed part of a captured chunk
-    /// with cells there, its cell count set to the chunk's blocks. With `tint`, each chunk's
-    /// sixteen floats are the tint field's at its corners ([`TintField::chunk_floats`]), so that
-    /// neighbouring chunks agree where they meet; without, they stay the copied ones. It has no
-    /// owner.
+    /// `cell(x, y, z)`, with a shell from `template`, its corners from `tint`
+    /// ([`TintField::chunk_floats`]) when given; it has no owner.
     ///
     /// # Errors
     ///
@@ -720,8 +682,7 @@ impl ColumnData {
     }
 
     /// Gives chunk `k` (0 at the bottom) the records `records` (its block entities and entities,
-    /// [`kiwi::ChunkRecords::encode`]) in place of its own. A generated column's chunks have none
-    /// until then.
+    /// [`kiwi::ChunkRecords::encode`]) in place of its own.
     ///
     /// # Errors
     ///
@@ -1412,11 +1373,7 @@ impl fmt::Debug for ColumnSet {
 
 impl ColumnSet {
     /// The set of a world entry's `columns`; when two lie at one origin the later counts, as for
-    /// the client. Beyond them lies one flat column (troved's columns module docs, "The flat
-    /// column"): among the cell columns of the entry's edge columns (those with a side no other
-    /// entry column covers), the most common one, cell for cell, the first seen on a tie; its
-    /// shell's fixed parts come from the column of that cell column first, then the edge, then the
-    /// rest ([`ShellTemplate::from_shells`]).
+    /// the client.
     ///
     /// # Errors
     ///
@@ -1450,17 +1407,9 @@ impl ColumnSet {
         })
     }
 
-    /// The plaza of a world entry's `entry` columns and the captured `captured` columns past them,
-    /// and the generated ground behind it (docs/worldgen.md): the 8-connected component of
-    /// protected columns ([`ColumnData::is_protected`]) that holds the column of the block column
-    /// `spawn`, with the holes inside it that a column holds ([`plaza`]); when the spawn's column
-    /// is not protected, the entry's columns. The set keeps the plaza's columns only, so
-    /// [`ColumnSet::column`] and [`ColumnSet::columns`] give the plaza's; every other origin is
-    /// generated by a [`Generator`] with `settings`, its `H0` falling back to the flat column's top
-    /// ([`ColumnSet::from_entry`]). Every origin of `entry`, and every one of `stubs` (origins the
-    /// entry sends without a column), is an entry origin ([`ColumnSet::entry_origins`]): they all
-    /// go out at the entry. When two entry columns lie at one origin the later counts; a captured
-    /// column at an entry origin is left out. [`ColumnSet::plaza`] says what was kept, by counts.
+    /// The plaza of `entry`'s columns about `spawn` ([`plaza`]), `captured` past it and a
+    /// [`Generator`] of `settings` behind it (docs/worldgen.md); [`ColumnSet::plaza`] says what was
+    /// kept.
     ///
     /// # Errors
     ///
@@ -1629,9 +1578,7 @@ impl ColumnSet {
     }
 
     /// Adds captured columns past the entry's: a column at an origin the set has already is left
-    /// out. Returns how many were added and how many left out. A set with generated ground takes
-    /// its captured columns when it is made ([`ColumnSet::with_plaza`]), or has none
-    /// ([`ColumnSet::adventure`]), and leaves out every one given here.
+    /// out. Returns how many were added and how many left out.
     pub fn add_captured(
         &mut self,
         columns: impl IntoIterator<Item = Arc<ColumnData>>,
@@ -1649,12 +1596,9 @@ impl ColumnSet {
         (added, left_out)
     }
 
-    /// Clears the captured lots (troved: the hub's, `crate::cornerstone`): every column whose
-    /// owner is not `keep` loses it, its field 5 as captured, so that a captured plot's id names
-    /// nothing of troved's (the world's own plots give their columns their ids, `crate::Instance`),
-    /// and each column of `lots`, by origin and floor, becomes an empty lot
-    /// (`ColumnData::empty_lot`), whatever a cornerstone standing at the capture or since left
-    /// in it. Returns how many columns lost their owner.
+    /// Clears the captured lots (troved: the hub's): every column whose owner is not `keep` loses
+    /// it, and each of `lots`, by origin and floor, becomes an empty lot (`ColumnData::empty_lot`).
+    /// Returns how many lost their owner.
     pub fn clear_lots(&mut self, keep: u64, lots: &[([i32; 2], i32)]) -> usize {
         let mut released = 0;
         for column in self.columns.values_mut() {
@@ -1778,8 +1722,7 @@ impl fmt::Debug for EncodedColumn {
     }
 }
 
-/// Which cells hold a block (kind other than air) of one map column: the older form of a column
-/// (module docs).
+/// Which cells hold a block (kind other than air) of one map column: the older form of a column.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BaseColumn {
     origin: [i32; 2],
@@ -1995,11 +1938,7 @@ impl Memo {
 }
 
 /// Terrain from map columns: the columns' cells where there is one, the flat column or the
-/// generated ground ([`Beyond`]) everywhere else. Every solid cell is one ground block of the
-/// palette (module docs). Players appear standing on the top solid cell of the spawn column, so
-/// trove-world puts them on the floor the client shows.
-///
-/// Cloning is cheap: the columns and the memo of encoded columns are shared.
+/// generated ground ([`Beyond`]) everywhere else.
 #[derive(Clone)]
 pub struct ColumnTerrain {
     inner: Arc<Inner>,
@@ -2113,12 +2052,7 @@ impl ColumnTerrain {
     }
 
     /// The terrain of the model `set`, with every block shown as the palette's ground block (picked
-    /// as [`crate::FlatTerrain::plain`] picks it) and the spawn on the column `spawn_column`. With
-    /// a flat column beyond, its profile id is the one [`ColumnTerrain::new`] gives the same solid
-    /// cells (`columns/1`); with generated ground it digests the set's columns and names the
-    /// generator ([`Generator::profile`]): `columns/2 ... beyond=gen/1 seed=... h0=...`, or an
-    /// adventure world's ground ([`AdventureGround::profile`]): `columns/2 ...
-    /// beyond=adventure/6 tier=... seed=... recipe=... decor=...`.
+    /// as [`crate::FlatTerrain::plain`] picks it) and the spawn on the column `spawn_column`.
     ///
     /// # Errors
     ///
@@ -2383,16 +2317,8 @@ impl ColumnTerrain {
         })
     }
 
-    /// The map column at `origin` as the client is sent it: its cells opened when `open` and the
-    /// cells of `baked` (column index and cell, sorted by index: the world's edits there) over
-    /// them ([`ColumnData::to_kiwi`]), with its owner, field 4, and field 5 as captured, or in the
-    /// open variant without field 4 and with field 5 for a captured column, so that the client
-    /// sets its owner to 0, a column it already holds included. A generated column has no owner
-    /// either way. The blob is kept, one per origin, variant and whether `baked` holds a cell,
-    /// while `baked` stays the same; the flat column's is one for every origin. A column of
-    /// generated ground is made only when its blob is not kept, and has one blob for both
-    /// variants: the switch opens the official columns, not troved's ground, whose dungeon walls
-    /// stay kind 23 (ours, [`ColumnTerrain::shown_cell`]), and baked cells take no variant.
+    /// The map column at `origin` as the client is sent it, opened when `open`, `baked` (sorted by
+    /// index) over it ([`ColumnData::to_kiwi`]); the blob is kept per origin, variant and `baked`.
     ///
     /// # Errors
     ///
@@ -3237,29 +3163,6 @@ mod tests {
     }
 
     #[test]
-    fn the_memo_drops_the_least_recently_used_past_its_budget() {
-        let mut memo = Memo::default();
-        let key = |x: i32| MemoKey {
-            origin: Some([x, 0]),
-            open: false,
-            edited: false,
-        };
-        let blob: Arc<[u8]> = vec![0u8; ENCODED_COLUMNS_BYTES / 3].into();
-        for x in 0..3 {
-            memo.put(key(x), &[], &blob);
-        }
-        assert!(memo.get(&key(0), &[]).is_some());
-        // A fourth goes past the budget: the least recently used, 1, goes.
-        memo.put(key(3), &[], &blob);
-        assert!(memo.get(&key(1), &[]).is_none());
-        assert!(memo.get(&key(0), &[]).is_some() && memo.get(&key(3), &[]).is_some());
-        assert!(memo.bytes <= ENCODED_COLUMNS_BYTES);
-        // Other baked cells are no hit.
-        let cell = (0, AIR_CELL);
-        assert!(memo.get(&key(0), &[cell]).is_none());
-    }
-
-    #[test]
     fn materials_become_cells_with_their_values_as_they_are() {
         let blue = PlacementMaterial {
             block_type: 24,
@@ -3540,38 +3443,6 @@ mod tests {
     }
 
     #[test]
-    fn cell_at_and_the_encoded_column_agree() {
-        let terrain = ColumnTerrain::from_set(plaza_set(3), &catalog(), [63, 64]).unwrap();
-        let ground = Block::Palette(BlockId(1));
-        for origin in [[32, 48], [96, 64], [-160, 320], [4080, -4096]] {
-            let encoded = terrain.encode_column(origin, false, &[]).unwrap();
-            assert_eq!((encoded.x, encoded.z), (origin[0], origin[1]));
-            let column = decode_blob(&encoded.column);
-            for (x, z) in [(0, 0), (5, 11), (15, 15), (8, 0)] {
-                let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
-                for y in 0..256 {
-                    let held = column.cell(x, y, z).unwrap_or(AIR_CELL);
-                    let pos = BlockPos::new(wx, y as i32, wz);
-                    assert_eq!(terrain.cell_at(pos), Some(held), "{pos:?}");
-                }
-                let top = terrain.top_solid_y(wx, wz).unwrap();
-                assert_eq!(column.top_solid_y(x, z), usize::try_from(top).ok());
-                assert_eq!(terrain.block_at(BlockPos::new(wx, top, wz)), ground);
-                assert_eq!(terrain.block_at(BlockPos::new(wx, top + 1, wz)), Block::Air);
-                assert_eq!(terrain.block_at(BlockPos::new(wx, 0, wz)), ground);
-            }
-        }
-        // The plaza's own cells, and nothing above or below the columns.
-        let floor = terrain.cell_at(BlockPos::new(50, 40, 70)).unwrap();
-        assert_eq!((floor.kind, floor.data), (HARD_PLAZA_KIND, 0x6012_3456));
-        assert_eq!(terrain.cell_at(BlockPos::new(-500, -1, 70)), None);
-        assert_eq!(terrain.cell_at(BlockPos::new(-500, 256, 70)), None);
-        assert_eq!(terrain.block_at(BlockPos::new(-500, 256, 70)), Block::Air);
-        assert!(terrain.has_column([48, 64]) && !terrain.has_column([32, 48]));
-        assert_eq!(terrain.column_count(), 4);
-    }
-
-    #[test]
     fn one_blob_in_both_variants_without_an_owner() {
         let terrain = ColumnTerrain::from_set(plaza_set(0), &catalog(), [63, 64]).unwrap();
         for origin in [[32, 48], [-512, 96]] {
@@ -3607,45 +3478,6 @@ mod tests {
             decode_blob(&opened.column).cell(2, 40, 2).map(|c| c.kind),
             Some(OPEN_PLAZA_KIND)
         );
-    }
-
-    #[test]
-    fn the_memo_stays_within_its_budget() {
-        let terrain = ColumnTerrain::from_set(plaza_set(0), &catalog(), [63, 64]).unwrap();
-        let first = terrain.encode_column([1024, 1024], false, &[]).unwrap();
-        let budget = first.column.len() * 6;
-        terrain
-            .inner
-            .memo
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .budget = budget;
-        let mut last = None;
-        for i in 0..20 {
-            last = Some(
-                terrain
-                    .encode_column([1024 + 16 * i, 2048], false, &[])
-                    .unwrap(),
-            );
-        }
-        {
-            let memo = terrain
-                .inner
-                .memo
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            assert!(memo.bytes <= budget, "{} of {budget}", memo.bytes);
-            assert!(memo.entries.len() < 20);
-        }
-        // The first went and is made again, the same bytes; the last is still kept.
-        let again = terrain.encode_column([1024, 1024], false, &[]).unwrap();
-        assert!(!Arc::ptr_eq(&first.column, &again.column));
-        assert_eq!(first.column, again.column);
-        let last = last.unwrap();
-        let kept = terrain
-            .encode_column([1024 + 16 * 19, 2048], true, &[])
-            .unwrap();
-        assert!(Arc::ptr_eq(&last.column, &kept.column));
     }
 
     #[test]

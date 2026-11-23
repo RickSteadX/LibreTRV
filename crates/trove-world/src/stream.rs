@@ -2,43 +2,16 @@
 //! made of them holds, which go to it next as it moves, and which go to it again after a
 //! protection switch. troved moved this here from its world host.
 //!
-//! A world whose terrain is made of map columns ([`crate::Instance::column_terrain`]) and that
-//! keeps column views ([`crate::InstanceConfig::column_views`]) keeps a view for each player that
-//! receives map columns ([`crate::PlayerSeed::columns`]): the columns it holds, the entry's from its
-//! entry on.
-//!
-//! - **The entry.** troved's map-data connection sends the entry's columns before the player joins,
-//!   in the variant the world's protection switch holds in force then, and the registry records
-//!   which ([`crate::Registry::entry_columns`]). A player whose entry went out in the other variant
-//!   (the switch changed while it entered) gets its columns again from its join on, as after a
-//!   switch. A record waits for its player's join by the player's entity id, at most
-//!   [`MAX_PENDING_ENTRIES`] of them.
-//! - **Streaming.** With [`StreamSettings`], each call of [`crate::Registry::columns_due`] (troved:
-//!   after every movement tick) first forgets the columns the player holds that lie outside the
-//!   circle of the radius around its column ([`within_reach`]), so that they are due again when
-//!   they come back into it, then names the columns inside the circle that it does not hold,
-//!   nearest first ([`stream_offsets`]), at most the budget the caller gives, and inside the
-//!   world's bounds. The circle and the forgetting are the official server's (OBSERVED, the hub
-//!   capture of 2026-10-21: a circle of 12 columns, and a column sent again only after it had left
-//!   it, docs/research/protocol-map/world.md section 2.4); nothing tells the client, as nothing
-//!   told it there. Once every column within the circle is held, nothing is due until the player
-//!   stands in another column.
-//! - **A protection switch** queues every column a player holds to go to it again in the variant
-//!   now in force, the nearest first ([`crate::Registry::set_protection`]), and
-//!   [`crate::Registry::resend_due`] names the next of them, at most the budget; a column the
-//!   player no longer holds is left out.
-//! - **A request.** The client asks for a column it lacks while it holds the four beside it
-//!   (troved: `WORLD_COLUMN_REQUEST`, FACT; docs/research/protocol-map/world.md section 2.4). A
-//!   column the player holds goes to it again ahead of the rest of its re-send queue
-//!   ([`crate::Registry::column_requested`]); one it does not hold is left to streaming.
-//!
-//! The caller keeps the flow control: it asks only while the player's map-data connection has
-//! room, and gives a budget of 0 otherwise, which sends nothing and leaves the player's streaming
-//! unsettled, to go on at its next call. troved asks for the re-send queue first, then streams,
-//! and encodes each column it is told ([`crate::Instance::column`]).
-//!
-//! Without streaming a player holds the entry's columns only, but counts as holding every column
-//! ([`crate::Instance::has_column`]): placed objects reach every player.
+//! A world of map columns that keeps column views ([`crate::InstanceConfig::column_views`]) keeps a
+//! view for each player receiving them ([`crate::PlayerSeed::columns`]).
+//! [`crate::Registry::columns_due`] forgets the held columns outside the circle around the player's
+//! column ([`within_reach`]) and names those inside it it does not hold, nearest first, within the
+//! budget the caller gives (OBSERVED, the hub capture of 2026-10-21: a circle of 12 columns,
+//! docs/research/protocol-map/world.md section 2.4). A protection switch queues every held column
+//! again ([`crate::Registry::resend_due`]); the client asks for a column it lacks while it holds
+//! the four beside it (`WORLD_COLUMN_REQUEST`, FACT). The caller keeps the flow control, and a
+//! budget of 0 sends nothing. Without streaming a player counts as holding every column
+//! ([`crate::Instance::has_column`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -218,7 +191,7 @@ impl ColumnViews {
         true
     }
 
-    /// The player of `session` lacks the column at `origin` (module docs, a request): one it holds
+    /// The player of `session` lacks the column at `origin` (a request): one it holds
     /// goes to the end of its re-send queue, which pops first. Returns whether it was queued: not
     /// for a column it does not hold, nor without a view.
     pub(crate) fn request(&mut self, session: SessionId, origin: [i32; 2]) -> bool {
@@ -254,13 +227,9 @@ impl ColumnViews {
         due
     }
 
-    /// What streaming sends the player of `session`, who stands in the column `here` of a world
-    /// within `bounds`, at most `budget` columns (module docs): the columns due that `ready`
-    /// passes, nearest first, which it holds from now on, after it forgot those that left the
-    /// circle around `here`. Nothing while it stands in the column it settled in, nor without
-    /// streaming or a view. A column `ready` does not pass is not held, the player stays
-    /// unsettled, and the first [`WARM_AHEAD`] budgets of them, nearest first, go to `missing`
-    /// (for the terrain's pool, [`crate::ColumnTerrain::warm`]).
+    /// What streaming sends the player of `session` in the column `here` within `bounds`, at most
+    /// `budget` columns (module docs): those due that `ready` passes, nearest first; the first
+    /// [`WARM_AHEAD`] it does not pass go to `missing` ([`crate::ColumnTerrain::warm`]).
     pub(crate) fn columns_due_ready(
         &mut self,
         session: SessionId,

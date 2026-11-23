@@ -224,10 +224,9 @@ pub struct FoundOffsets {
 /// Finds key and IV in the user's install by the profile's SHA-256 digests, wherever they sit in the
 /// profile's files.
 ///
-/// For a patched exe that keeps the bytes but moves them, so that [`load_framing_keys`] no longer finds
-/// them at the profile's offsets (103-457 moved both 0x500 bytes down). The IV is first looked for right
-/// after the key, where every build so far had it; otherwise each file is searched at 16-aligned offsets,
-/// then at every offset. Only bytes whose digest matches are kept; the file buffers are zeroed.
+/// For a patched exe that moves the bytes (103-457 moved both 0x500 bytes down): the IV is looked
+/// for right after the key, else at 16-aligned offsets, then at every offset. Only bytes whose
+/// digest matches are kept; the file buffers are zeroed.
 ///
 /// # Errors
 ///

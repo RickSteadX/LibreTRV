@@ -14,18 +14,12 @@
 //! ([`LEFT_OUT_ANCHORS`]), a switchable portal's kept aside ([`PieceSwitch`]); a record that names
 //! a prefab and stands on no cell kept is an object the piece places ([`PieceObject`]).
 //!
-//! A lone blueprint holding a plug of number 0 is a one-piece lair kit ([`load_lairs`]: the lairs
-//! `trovecap lairs` cut from captures), a folder of pieces without a `.dungeon` file a kit
-//! rooted at the piece named ([`load_rooted`]), and a folder laid out as the game's
-//! `blueprints/poi` an archive of kits named by their paths ([`load_archive`]).
-//!
-//! The files are untrusted data (a folder the owner names in troved's configuration): every read is
-//! bounded ([`KitLimits`]), only regular files directly in the folder are read, a name that is not a
-//! plain file name is refused, and a malformed file is an error, never a panic.
-//!
-//! A kit holds its pieces' shapes ([`PieceShape`]): joints, tags, bounds and a coarse occupancy, not
-//! their cells, which [`load_piece_cells`] reads again from the file when a placed dungeon needs
-//! them, since the owner's 179 kits hold some 80 million voxels.
+//! A lone blueprint holding a plug 0 is a one-piece lair kit ([`load_lairs`]), a folder without a
+//! `.dungeon` file a kit rooted at a named piece ([`load_rooted`]), and a `blueprints/poi` layout
+//! an archive of kits ([`load_archive`]). The files are untrusted data: every read is bounded
+//! ([`KitLimits`]), only regular files directly in the folder are read, and a malformed file is an
+//! error, never a panic. A kit holds its pieces' shapes ([`PieceShape`]), not their cells, which
+//! [`load_piece_cells`] reads again when a placed dungeon needs them.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -782,12 +776,9 @@ pub fn load_kits(
 }
 
 /// Reads the kits of an archive laid out as the game's `blueprints/poi` folder, untrusted data:
-/// those under its folders `kinds` (`lair`, `shrine`) down to [`ARCHIVE_DEPTH`] levels under
-/// `root`, following no link, in name order. A kit is named by its folder's path under `root`
-/// (`lair/candy/cookie`), and by its file's stem as well (`lair/highlands/tomb`) where its folder
-/// holds several `.dungeon` files or kit folders below it. A folder whose name is not UTF-8, and a
-/// kit whose name another took, are refused ([`KitError::Name`]) and returned, as a folder that
-/// cannot be listed and a kit that cannot be read are, with why.
+/// those under its folders `kinds` down to [`ARCHIVE_DEPTH`] levels, following no link, in name
+/// order, named by their folder's path (and stem where it holds several). A refused name
+/// ([`KitError::Name`]), an unlistable folder and an unreadable kit are returned with why.
 ///
 /// # Errors
 ///

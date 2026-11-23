@@ -4,21 +4,16 @@
 //! Layers, bottom up:
 //!
 //! - [`wire`]: varints, zigzag, tags, length-delimited payloads, and the payload of each wire;
-//! - [`raw`]: [`RawMessage`] keeps every field with its exact wire, so parse then encode is byte-exact:
-//!   integers (wires 0 to 3), single bytes (wire 4), doubles (wire 5), bytes (wire 6), embedded typed
-//!   messages (wire 23) and lists (wire 31), and, where [`WireHints`] from the schema say so, floats
-//!   (wire 5) and results (wire 6); [`split_messages`] walks a segment payload and reports anomalies
-//!   instead of panicking;
-//! - [`limits`]: [`ParseLimits`] bound the memory parsing hostile input may take: field slots per
-//!   message, nesting depth and messages per payload. A strict preset covers input that arrives before
-//!   authentication. Splitting, parsing, typed and schema decoding and the redactor each have a
-//!   variant that enforces the limits;
+//! - [`raw`]: [`RawMessage`] keeps every field with its exact wire, so parse then encode is
+//!   byte-exact, floats and results read where [`WireHints`] from the schema say so;
+//!   [`split_messages`] walks a segment payload and reports anomalies instead of panicking;
+//! - [`limits`]: [`ParseLimits`] bound the memory parsing hostile input may take, with a strict
+//!   preset for input that arrives before authentication;
 //! - [`decode`](mod@decode): schema-driven decoding for tools and logs, sensitive values redacted in every output;
 //! - [`blob`]: the marked parts of typed blobs (an entity's name inside a zlib blob, say), which decoding
 //!   seals and redaction learns and overwrites;
-//! - [`typed`] and [`generated`]: one Rust type per message, generated from `protocol/` by
-//!   `cargo xtask gen-proto`, with each set's `HINTS` for the hinted parsers and its net events
-//!   ([`NetEventSignature`]);
+//! - [`typed`] and [`generated`]: one Rust type per message, generated from `protocol/`, with each
+//!   set's `HINTS` and its net events ([`NetEventSignature`]);
 //! - [`netevent`]: the parameters of a net event (`WORLD_NET_EVENT` field 1), the one codec troved,
 //!   trove-client and trove-tools read and write them with;
 //! - [`redact`]: per-message capture redaction with capture-wide [`Pseudonyms`];
@@ -38,8 +33,6 @@ extern crate self as trove_codec;
 
 pub mod blob;
 pub mod decode;
-// Formatted by prettyplease in `cargo xtask gen-proto`; rustfmt must not reformat it.
-#[rustfmt::skip]
 pub mod generated;
 pub mod keys;
 pub mod limits;

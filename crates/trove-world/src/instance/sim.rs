@@ -16,6 +16,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use trove_content::tables::Prefab;
+
 use super::{Broken, Health, Instance, Player, Vitals};
 use crate::abilities::Release;
 use crate::class::ClassId;
@@ -253,9 +255,14 @@ impl Sim {
         if !self.ents.minion.contains_key(&id) && !self.ents.brain.contains_key(&id) {
             return 1.0;
         }
-        let spawned = self.ents.spawned.get(&id);
-        let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
+        let prefab = self.prefab_of(id);
         prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0) * self.size_factor(id)
+    }
+
+    /// The prefab `id` was born of, if any.
+    pub(crate) fn prefab_of(&self, id: EntityId) -> Option<&Prefab> {
+        let spawned = self.ents.spawned.get(&id)?;
+        self.content.prefabs.get(&spawned.prefab)
     }
 
     /// `reach` placed on the attacker `id`, at the scale it is drawn at ([`MeleeReach::scaled`]).

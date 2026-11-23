@@ -131,7 +131,6 @@ fn edits_are_refused_outside_the_bounds_and_for_unknown_blocks() {
         t.edit(1, BlockPos::new(min[0], min[1], max[2]), RED)
             .is_ok()
     );
-    // Unknown session.
     assert!(matches!(
         t.edit(7, pos, RED),
         Err(WorldError::UnknownSession(SessionId(7)))

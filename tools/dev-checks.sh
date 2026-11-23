@@ -3,9 +3,9 @@
 #
 #   tools/dev-checks.sh [--quick]
 #
-# Runs, in order: cargo fmt --check, clippy and rustdoc with warnings as errors, the generated-code
-# check (cargo xtask gen-proto --check), the whole test suite, a release build of the binaries and
-# tools/ops-selftest.sh (which uses that release trovecap). --quick stops after the tests.
+# Runs, in order: cargo fmt --check, clippy and rustdoc with warnings as errors, the whole test
+# suite, a release build of the binaries and tools/ops-selftest.sh (which uses that release
+# trovecap). --quick stops after the tests.
 # CARGO_TARGET_DIR moves the builds out of target/: build agents use target/agents/<label>, never
 # /tmp (a RAM tmpfs). Stops at the first failing step and exits non-zero.
 set -euo pipefail
@@ -32,8 +32,6 @@ step clippy
 "${low[@]}" cargo clippy --quiet --workspace --all-targets -- -D warnings
 step doc
 RUSTDOCFLAGS='-D warnings' "${low[@]}" cargo doc --quiet --workspace --no-deps
-step gen-proto
-"${low[@]}" cargo xtask gen-proto --check
 step test
 "${low[@]}" cargo test --quiet --workspace
 if ((quick)); then

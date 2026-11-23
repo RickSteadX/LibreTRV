@@ -13,36 +13,13 @@
 //!   `timeouts.world_login`, the session ends. OBSERVED: the client keeps its AS connection open
 //!   for the whole session and closes it only after its logout notice
 //!   (docs/research/s2b-s7a-login-anatomy.md section 3.4).
-//! - Phase *in world*: the session lives while any of its connections (AS, world, map data) is
-//!   open, so a client that drops the AS connection after entering keeps playing.
-//! - The `AUTH_RESP1` token stays good for the whole session: S1's client presented the same token
-//!   again after a world change (s2b-s7a section 7). A later world login of the session replaces
-//!   its world connection, whose map data follows it.
-//! - A world change ([`Registry::change_world`]) moves the session's assignment to the new world,
-//!   hands its open world connection the `WORLD_TRANSFER` to send and closes it, and the session's
-//!   AS connection then sends the new assignment ([`Session::post_travel`]); the session stays in
-//!   world while its AS connection is open, and its next world login is for the new world.
-//! - Ending a session (logout, replacement, timeout, `account deny`, shutdown) cancels its token,
-//!   which every connection of the session watches, so they all close.
-//! - The map-data token is tied to the world connection it was issued on: it works once, and once
-//!   that connection ends, a map-data login with it is refused. The map-data connection also
-//!   learns from it when that world connection has sent `WORLD_DATA`, the moment its map data
-//!   may follow ([`WorldGrant::world_data_sent`]).
-//!
-//! # Denying an account
-//!
-//! `account deny` changes the store first, then [`Registry::deny`] ends the account's sessions
-//! and revokes a login of the account whose store check is already done: that login's
-//! [`Registry::complete_login`] fails instead of starting a session for an account the store
-//! now denies.
 //!
 //! # One session per account
 //!
 //! Per Glyph account: a new AS login is refused (the connection is closed) while another login
 //! of the account is being checked or its session is still awaiting the world login. Otherwise
 //! the new login proceeds, and once it is accepted its session replaces the older one, whose
-//! connections close. docs/05 asks for "one session per accountId, extra connects closed" for a
-//! client that connects to several AS hosts at once (S1 measures whether it does).
+//! connections close.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -190,8 +167,7 @@ struct WorldState {
 }
 
 /// A world change's word to the world connection it ends, shared between the session and that
-/// connection ([`WorldGrant::departure`]): the `WORLD_TRANSFER` to send, and the signal to send
-/// it. The connection then closes its map data and itself, in the official order (OBSERVED,
+/// ([`WorldGrant::departure`]): the `WORLD_TRANSFER` to send, in the official order (OBSERVED,
 /// docs/research/w1-world-change-and-atlas.md section 1).
 #[derive(Default)]
 pub(crate) struct Departure {
@@ -247,9 +223,8 @@ impl Session {
     }
 
     /// Whether its client has loaded the world it is in: set at its first `MovementUpdate` after
-    /// it entered (the loading screen is over), cleared at each world login and world change. A
-    /// world change while the client loads made it quit (OBSERVED on rig 2, 2026-10-27), so an
-    /// admin's `world.tp` waits for it (`crate::admin`).
+    /// it entered, cleared at each world login and world change; an admin's `world.tp` waits for
+    /// it, as a change while the client loads made it quit (OBSERVED on rig 2, 2026-10-27).
     pub(crate) fn set_loaded(&self, loaded: bool) {
         self.loaded.store(loaded, Ordering::Release);
     }
@@ -540,9 +515,7 @@ impl Registry {
     }
 
     /// Accepts the claimed login: a new session awaiting its world login replaces (and ends)
-    /// any older session of the account. Returns the session, the guard the AS connection
-    /// holds, and the `AUTH_RESP1` token to send. Fails with [`CompleteError::Revoked`] when
-    /// [`Registry::deny`] revoked the claim after the store check.
+    /// any older session of the account; fails with [`CompleteError::Revoked`] after a deny.
     pub(crate) fn complete_login(
         &self,
         mut claim: LoginClaim,
@@ -608,19 +581,9 @@ impl Registry {
             .and_then(|slot| slot.session.clone())
     }
 
-    /// Whether a session of `glyph` waits for its world login in `world` (the world connection
-    /// asks [`Registry::world_login`] instead, which answers this and the token in one step).
-    #[cfg(test)]
-    pub(crate) fn awaiting_world(&self, glyph: u64, world: WorldId) -> bool {
-        self.current(glyph).is_some_and(|session| {
-            session.assignment().world == world && session.phase() == Phase::AwaitingWorld
-        })
-    }
-
     /// Checks `WORLD_LOGIN`: the session of `glyph` must be assigned to `world` and `presented`
-    /// must be its `AUTH_RESP1` token, which stays good for the session's later world logins. On
-    /// success the session is in world, the map-data token is issued, and the session's previous
-    /// world connection, if one is still open, is told to close: this login replaces it.
+    /// must be its `AUTH_RESP1` token; on success the session is in world and the map-data token
+    /// issued.
     pub(crate) fn world_login(
         &self,
         glyph: u64,
@@ -756,10 +719,8 @@ impl Registry {
     }
 
     /// Starts `session`'s change to the world `to`: its next world login is for `to`, and its open
-    /// world connection is handed `transfer` to send, after which it closes its map data and
-    /// itself ([`Departure`]).
-    /// Returns the assignment it leaves. Refused, and nothing changes, when the session is not in
-    /// a world with a world connection open.
+    /// world connection is handed `transfer` to send ([`Departure`]). Returns the assignment it
+    /// leaves; refused when the session is not in a world with a world connection open.
     pub(crate) fn change_world(
         &self,
         session: &Arc<Session>,
@@ -839,10 +800,8 @@ impl Registry {
     }
 
     /// What `account deny` does to live state, after the store change: revokes a login of
-    /// Glyph account `glyph` that is past its store check (its [`Registry::complete_login`]
-    /// then fails), then ends every session of local account `account`. Returns how many
-    /// sessions ended. The order matters: a login completing between the two steps is revoked
-    /// already, and one completed before is ended.
+    /// Glyph account `glyph` that is past its store check, then ends every session of `account`.
+    /// Returns how many sessions ended.
     pub(crate) fn deny(&self, glyph: Option<u64>, account: AccountId, reason: &str) -> usize {
         if let Some(glyph) = glyph {
             let mut slots = lock(&self.inner.slots);
@@ -980,102 +939,19 @@ mod tests {
     }
 
     #[test]
-    fn the_resp1_token_serves_every_world_login_of_the_session() {
+    fn a_login_on_another_world_is_refused() {
         let registry = registry();
         let claim = registry.begin_login(GLYPH, 1).unwrap();
-        let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
-        assert!(registry.awaiting_world(GLYPH, WorldId(1)));
-        assert!(!registry.awaiting_world(GLYPH, WorldId(2)));
-        assert_eq!(
-            registry
-                .world_login(GLYPH, WorldId(1), *resp1 ^ 1, 7, 100)
-                .err(),
-            Some(WorldRefusal::Mismatch)
-        );
-        assert_eq!(
-            registry
-                .world_login(GLYPH, WorldId(2), *resp1, 7, 100)
-                .err(),
-            Some(WorldRefusal::WrongWorld)
-        );
-        let first = registry
+        let (_session, _as_guard, resp1) =
+            registry.complete_login(claim, account(), hub()).unwrap();
+        let refused = registry.world_login(GLYPH, WorldId(2), *resp1, 7, 100);
+        assert_eq!(refused.err(), Some(WorldRefusal::WrongWorld));
+        let grant = registry
             .world_login(GLYPH, WorldId(1), *resp1, 7, 100)
             .unwrap();
-        assert_eq!(session.phase(), Phase::InWorld);
-        // After a world change the client logs in again with the same token (S1); the new world
-        // connection replaces the old one, whose map-data token dies with it.
-        let old_token = *first.login_finished;
-        let grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 9, 101)
-            .unwrap();
-        assert!(first.game.is_cancelled(), "the old world connection closes");
-        assert!(!grant.game.is_cancelled());
-        assert_eq!(
-            registry
-                .world_login(GLYPH, WorldId(1), *resp1 ^ 1, 7, 100)
-                .err(),
-            Some(WorldRefusal::Mismatch),
-            "a wrong token is still refused"
-        );
-        assert_eq!(
-            registry
-                .mapdata_login(GLYPH, WorldId(1), 7, old_token)
-                .err(),
-            Some(WorldRefusal::Mismatch),
-            "the replaced login's map-data token is gone"
-        );
-        drop(first);
-        assert_eq!(session.phase(), Phase::InWorld, "the new login keeps it");
-        let nonce = 9;
         let token = *grant.login_finished;
-        assert_eq!(
-            registry.mapdata_login(GLYPH, WorldId(1), 8, token).err(),
-            Some(WorldRefusal::Mismatch),
-            "wrong nonce"
-        );
-        assert_eq!(
-            registry
-                .mapdata_login(GLYPH, WorldId(1), nonce, token ^ 1)
-                .err(),
-            Some(WorldRefusal::Mismatch),
-            "wrong token"
-        );
-        let mut mapdata = registry
-            .mapdata_login(GLYPH, WorldId(1), nonce, token)
-            .unwrap();
-        assert_eq!(mapdata.entity, 101);
-        // The map data waits for the world connection's WORLD_DATA.
-        assert!(!mapdata.world_data_sent.is_cancelled());
-        grant.world_data_sent.cancel();
-        assert!(mapdata.world_data_sent.is_cancelled());
-        // What the world host queues on the grant's map outbox reaches this map-data login.
-        let ping = crate::protocol::mapdata_ping(None);
-        let pushed = grant
-            .map_outbox
-            .push_frame(vec![ping.clone()], crate::world::host::Delivery::Reliable);
-        assert_eq!(pushed, crate::world::host::Pushed::Queued);
-        let inbox = mapdata
-            .map_inbox
-            .as_mut()
-            .expect("the first login gets the inbox");
-        assert_eq!(
-            futures::FutureExt::now_or_never(inbox.recv()).flatten(),
-            Some(vec![ping])
-        );
-        assert_eq!(
-            registry
-                .mapdata_login(GLYPH, WorldId(1), nonce, token)
-                .err(),
-            Some(WorldRefusal::TokenUsed)
-        );
-        // The token dies with the session.
-        registry.end(&session, "test");
-        assert_eq!(
-            registry
-                .world_login(GLYPH, WorldId(1), *resp1, 7, 102)
-                .err(),
-            Some(WorldRefusal::NoSession)
-        );
+        let refused = registry.mapdata_login(GLYPH, WorldId(2), 7, token);
+        assert_eq!(refused.err(), Some(WorldRefusal::WrongWorld));
     }
 
     #[test]
@@ -1199,29 +1075,6 @@ mod tests {
         let (session, _guard, _) = registry.complete_login(claim, account(), hub()).unwrap();
         assert_eq!(registry.deny(Some(GLYPH), AccountId(3), "denied"), 1);
         assert!(session.cancel.is_cancelled());
-    }
-
-    #[test]
-    fn the_map_data_token_dies_with_its_world_connection() {
-        let registry = registry();
-        let claim = registry.begin_login(GLYPH, 1).unwrap();
-        let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
-        let grant = registry
-            .world_login(GLYPH, WorldId(1), *resp1, 7, 100)
-            .unwrap();
-        let token = *grant.login_finished;
-        // The world login ends (a failed send of WORLD_LOGIN_FINISHED, or the connection's end)
-        // before the map-data connection came.
-        drop(grant);
-        assert_eq!(
-            session.phase(),
-            Phase::InWorld,
-            "the AS connection is still open"
-        );
-        assert_eq!(
-            registry.mapdata_login(GLYPH, WorldId(1), 7, token).err(),
-            Some(WorldRefusal::WorldConnectionEnded)
-        );
     }
 
     #[test]

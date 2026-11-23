@@ -26,12 +26,7 @@ use crate::stats::STAT_COUNT;
 /// resolves what the birth carries.
 pub(crate) enum Birth<'a> {
     /// An ability entity's: its prefab, the spawn asked for, the stats it inherits, a fuse's sheet,
-    /// the players told of it and its `held_end`. It reads the prefab's tags, 0x140, 0xAE with its
-    /// gravity, 0xB2 and 0x142 and, with neither a flight nor a blast that removes it, a thrown
-    /// one's gravity and its spawner's f8 where that is set, over its 0x142, whether a mob's chain
-    /// casts it, never its team (which goes out with its birth alone), AI, sequences or body, nor
-    /// but for a fuse its health or stats; a player's chain's fuse on the mob side takes its mark,
-    /// its 0x02 clamp and its body (`crate::ability_entities`).
+    /// the players told of it and its `held_end`.
     Ability {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
@@ -42,9 +37,7 @@ pub(crate) enum Birth<'a> {
         held: Option<Instant>,
     },
     /// A minion's ([`crate::ability_entities`]): its prefab, the spawn asked for with its team
-    /// settled, the 0x0E its birth sends, its vitals and brain, and the players told of it. It
-    /// reads the prefab's tags, 0x140, 0x0A, 0x142 and 0x216 as an ability entity's and a
-    /// creature's, and its 0x1B2 as a boss's.
+    /// settled, the 0x0E its birth sends, its vitals and brain, and the players told of it.
     Minion {
         prefab: &'a Prefab,
         spawn: &'a EntitySpawn,
@@ -65,9 +58,7 @@ pub(crate) enum Birth<'a> {
     /// store's, keyed by session (`instance::Sim::add_player`).
     Player { session: SessionId, vitals: Vitals },
     /// A dungeon prop's: its prefab (biomes.yaml's, when the content holds it), what it is and
-    /// where it stands, and for a chest what a hit takes (biomes.yaml's `chest_per_hit`). It reads
-    /// the prefab's MaxHealth in whole hits for a chest's vitals, its team and its capsule's body,
-    /// never its effects.
+    /// where it stands, and for a chest what a hit takes (biomes.yaml's `chest_per_hit`).
     Prop {
         prefab: Option<&'a Prefab>,
         prop: RunProp,

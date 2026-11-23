@@ -69,15 +69,9 @@ const TAG: &str = "assaultquest";
 const IN_SCHEMA: &str = "the quest's fields are in the component schema, of their types";
 
 /// `WORLD_SPAWN_ENTITY {0: quest, 1: entity, 3/4/5: cell}`: the quest of the totem at the cell
-/// `at`, of the prefab `trigger`, with its `waves`' mobs' prefabs, not started. The entity is of
-/// kind 0x4E with its own section {0: "", 2: 2}, its transform at the cell, its controller, its
-/// assault quest, its team and its tag, in the official order; the controller has the region; map
-/// marks, chests and the components after its tag are left out (ours: the client's check reads
-/// none, FACT `FUN_14082d200`). A Pinnacle's, of its floor's `titan`, has the floor's text in s1
-/// f8, s1 f2 128 and no circle, and its region a box of the floor's size over the arena: centred
-/// on the cell across, from the floor under it up (OBSERVED 103-463 capture 2026-11-14, 6 of 6;
-/// ours, where the box stands). Its vault (0xC0 f14) and completion portals (0x17E) are left out:
-/// their fields' values are not read yet.
+/// `at`, of the prefab `trigger`, with its `waves`' mobs' prefabs, not started, its parts in the
+/// official order (ours what is left out: the client's check reads none, FACT `FUN_14082d200`); a
+/// Pinnacle's region a box over its arena (OBSERVED 103-463 capture 2026-11-14, 6 of 6).
 #[must_use]
 pub fn quest_spawn(
     quest: u64,
@@ -167,14 +161,9 @@ pub fn quest_spawn(
 }
 
 /// The frame of the change of the quest `quest` of the totem `totem` to `stage`:
-/// `WORLD_ENTITY_UPDATE` of the quest's 0xEE s1 f1, the wave or -1, then of the totem's rigid body,
-/// 0x0A f11 0 while a wave runs, else `armed`, its prefab's ([`trove_world::skulls::armed_mask`];
-/// none without one), and its sign, 0xCE f2 true while a wave runs; once it ended, of the quest
-/// alone, 0xC0 f12 true before the -1 (OBSERVED: s1 f1 0, the mask's 0 and the sign's true in the
-/// first wave's frame, s1 f1 1 at the next, 0xC0 f12 and -1 at the end). A wipe's -1, mask and
-/// false are ours (FACT, the client takes the Loot key again at -1). A wave's statuses go with it,
-/// deaths' alone (`statuses`), and the end itself is first `QuestRewardsGranted (vec3f)` on the
-/// quest (OBSERVED).
+/// the wave in the quest's 0xEE s1 f1, the totem's rigid body ([`trove_world::skulls::armed_mask`])
+/// and its sign, at the end `QuestRewardsGranted` (OBSERVED) and 0xC0 f12 first (OBSERVED, boom; a
+/// wipe's ours, FACT that the client takes the Loot key again at -1).
 #[must_use]
 pub fn quest_change(quest: u64, totem: u64, stage: &Stage, armed: Option<i64>) -> Vec<RawMessage> {
     let wave = match stage {

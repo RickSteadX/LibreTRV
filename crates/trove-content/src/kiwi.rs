@@ -18,8 +18,7 @@
 //!
 //! The chunk layout is FACT for build 103-457: it is what the client's column reader
 //! (`FUN_14094f5b0`) and chunk reader (`FUN_14094f170`) read (docs/research/protocol-map/world.md
-//! section 2.1). The first version of this module took it from the data alone, with an 80-byte
-//! fixed part that read the cells two bytes late and the records as raw bytes.
+//! section 2.1).
 //!
 //! OBSERVED in the official columns of the S1 and s1b captures: version 29 in every column and
 //! chunk, and a colour varint of 5 bytes in every chunk. What most parts mean is UNKNOWN or

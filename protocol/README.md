@@ -1,6 +1,6 @@
 # Protocol description
 
-This folder describes the Trove wire protocol per client build, in YAML. `trove-schema` loads and validates it (`Catalog::load("protocol")`), `cargo xtask gen-proto` turns it into Rust types under `crates/trove-codec/src/generated/`, and `trove-codec` decodes, redacts and encodes messages with it. `trovecap` (`crates/trove-tools`) uses it to decode, redact and compare captures. `trove-entity` reads `components/` when it is built and checks every entity component body troved builds or reads against it: troved builds each player's own entity, and what the others get of it, with it.
+This folder describes the Trove wire protocol per client build, in YAML. `trove-schema` loads and validates it (`Catalog::load("protocol")`), `crates/trove-codec/build.rs` turns it into Rust types (`trove_codec::generated`) at every build, and `trove-codec` decodes, redacts and encodes messages with it. `trovecap` (`crates/trove-tools`) uses it to decode, redact and compare captures. `trove-entity` reads `components/` when it is built and checks every entity component body troved builds or reads against it: troved builds each player's own entity, and what the others get of it, with it.
 
 Supporting a new client build should mean adding a profile and, when the messages changed, a new schema set. Code changes should be the exception.
 
@@ -10,7 +10,7 @@ Supporting a new client build should mean adding a profile and, when the message
 protocol/
   README.md
   seeds/p1-messages.yaml            research input from docs/research/p1-message-layer.md (read-only)
-  seeds/exe-103-457/                what the 103-457 exe defines: messages.json, netevents.json (FACT, read-only)
+  seeds/exe-103-457/kinds.txt       the 103-457 exe's field and net-event kinds the tests check (FACT, read-only)
   profiles/<BUILD>.yaml             one per client build
   components/p1-103-457.yaml        the entity component classes of the 103-457 exe, which trove-entity reads
   schemas/<set>/
@@ -24,9 +24,12 @@ protocol/
 ```
 
 `spikes/protomap/` reads the seeds, the component YAML and the `exe-103-457` set out of the client's exe
-([its README](../spikes/protomap/README.md)).
+([its README](../spikes/protomap/README.md)). `seeds/exe-103-457/kinds.txt` is the cut of its seeds that
+`crates/trove-schema/tests/exe_103_457.rs` checks the set against; the full seeds are
+`git show 7d24e254:protocol/seeds/exe-103-457/messages.json` (and `netevents.json`). `gendocs.py` and
+`export_schema.py` there (their `--seed` default) need that copy, or the seeds of a new pipeline run.
 
-Keep mapping keys sorted by name and fields in ascending field number. Write type ids as `"0x"` plus eight hex digits, quoted (`"0x0609C1E0"`). Long notes go in folded blocks (`>-`). Together these keep `git diff` between two builds readable.
+Keep mapping keys sorted by name and fields in ascending field number. Write type ids as `"0x"` plus eight hex digits, quoted (`"0x0609C1E0"`). Long notes go in quoted strings wrapped at about 120 columns (`>-` also loads). Together these keep `git diff` between two builds readable.
 
 ## Profiles
 
@@ -69,6 +72,8 @@ framing:
 ## Schema sets
 
 Three sets exist. `p1-103-453` is prior art P1's view of the message layer. `p1-103-455` is a copy of it corrected and extended from the S1 capture of STABLE-103-455-A-339046, as docs/research/s1-gameplay-messages.md section 11 proposes: renamed and added types, observed field maps, signed world ids and privacy marks. The 103-455 profile names it, the goldens of October 2026 record it, and `trovecap decode` and `opcodescan` read it with `--schema-set p1-103-455`. `exe-103-457` is the message layer of STABLE-103-457-A-339204 as its exe defines it: every type the exe registers (411 top-level, 18 inner), with the field numbers and kinds read from `Trove_x64.exe` (`seeds/exe-103-457/`), the names, notes, examples and marks of `p1-103-455`, and the net events in `netevents.yaml`. `spikes/protomap/export_schema.py` writes it. Its generated module is `trove_codec::generated::exe_103_457`. Since 2026-10-22 the 103-457 profile names it (docs/refactor.md step 1.6), and troved and trove-client speak its generated types; troved refuses a profile that names another set.
+
+The committed files of all three sets are kept compact: a field, net event or short mapping that fits goes on one flow line (`- {num: 0, name: unknown_0, kind: int, int: u32}`), and an entry with longer text stays in block style as in the examples below. Both styles load the same. `export_schema.py` writes block style, which is also fine to commit.
 
 `schema.yaml` holds the set's `name` (equal to its directory), `description`, `status`, `source` and `notes`.
 
@@ -124,7 +129,7 @@ Message keys:
 | `unnumbered_fields` | Fields prior art describes without a number (`name`, `kind`, `notes`). Documentation only; codecs never match them. |
 | `envelope` | Marks the message as an envelope (see below). |
 | `unknown_fields_sensitive` | Sensitivity for every field the entry does not name. `AUTH_RESP2` uses `secret` because its whole content is a session token of unknown layout. |
-| `examples` | Whole top-level messages in hex, header included, with fake values. Set `clean: false` when decoding the example reports anomalies on purpose. `crates/trove-codec/tests/examples.rs` round-trips every example. |
+| `examples` | Whole top-level messages in hex, header included, with fake values. Set `clean: false` when decoding the example reports anomalies on purpose. `schema_examples_round_trip` in `crates/trove-codec/tests/exe_103_457.rs` round-trips every example of schema set exe-103-457. |
 | `notes`, `cite` | Free text and citations. |
 
 Field keys: `num`, `name` (snake_case), `kind`, then by kind `int` (`u8` to `u64`, `i8` to `i64`), `message`, `codec`, `enum` or `items`, and optionally `force_wire`, `optional`, `repeated`, `const`, `default`, `sensitive`, `free_text` and `notes`.
@@ -242,22 +247,21 @@ Parameter kinds are `int`, `uint`, `uint_or_bool`, `bool`, `int64`, `string`, `f
 
 ## Provenance rules
 
-- Every type entry cites where its id comes from in `provenance.source`. `exe_hits` counts little-endian occurrences in `Trove_x64.exe` of STABLE-103-455-A-339046 (docs/research/s2-static-exe-check.md); in `exe-103-457`, the types `p1-103-455` does not name carry their 103-457 counts, which the 103-457 profile listed until docs/refactor.md step 1.6. Every type of `exe-103-457` has its `provenance.exe` addresses from `seeds/exe-103-457/`.
-- `verified_on` stays empty until a capture of a build confirms the entry. Then add that build id.
+- Every type entry cites where its id comes from in `provenance.source`. `exe_hits` counts little-endian occurrences in `Trove_x64.exe` of STABLE-103-455-A-339046 (docs/research/s2-static-exe-check.md); in `exe-103-457`, the types `p1-103-455` does not name carry their 103-457 counts, which the 103-457 profile listed until docs/refactor.md step 1.6. Every type of `exe-103-457` has its `provenance.exe` addresses from the exe seeds (`git show 7d24e254:protocol/seeds/exe-103-457/messages.json`).
+- `verified_on` stays empty until a capture of a build confirms the entry. Then add that build id. An empty `verified_on`, `notes` or `cite` may be left out; they default to empty.
 - Mark a reading nobody states as INFERRED and a claim a review could not confirm as UNVERIFIED, as the research notes do.
 - Examples and notes use fake values only: account 12345678, channel 123, `example.invalid` addresses, placeholder tickets. Never put a ticket, signature, account id, email, capture byte or key byte here. Profiles carry key and IV offsets and digests only.
 - Files derived from prior art say so in a header comment with repository, commit and license; see THIRD_PARTY_NOTICES.md.
-- `seeds/` is research input and is not edited. The p1 sets were converted from `seeds/p1-messages.yaml` once and are maintained by hand from now on; `exe-103-457` was written from `seeds/exe-103-457/` and a copy of `p1-103-455` by `spikes/protomap/export_schema.py`.
+- `seeds/` is research input and is not edited. The p1 sets were converted from `seeds/p1-messages.yaml` once and are maintained by hand from now on; `exe-103-457` was written from the exe seeds (now `git show 7d24e254:protocol/seeds/exe-103-457/messages.json` and `netevents.json`; `seeds/exe-103-457/kinds.txt` keeps the kinds the tests check) and a copy of `p1-103-455` by `spikes/protomap/export_schema.py`.
 
 ## Commands
 
 ```sh
-cargo xtask gen-proto           # validate protocol/ and regenerate crates/trove-codec/src/generated/
-cargo xtask gen-proto --check   # exit non-zero when the committed generated code is stale
+cargo build -p trove-codec      # regenerate the message types of the sets build.rs names
 cargo test -p trove-schema -p trove-codec -p trove-proto-gen
 ```
 
-`gen-proto` also regenerates the generator's test fixture (`crates/trove-codec/tests/fixtures/gen-fixture/` to `crates/trove-codec/tests/generated/`). The generated files are formatted by prettyplease and skipped by rustfmt, so `cargo fmt` and `--check` agree.
+`crates/trove-codec/build.rs` generates a fixed list of sets into `OUT_DIR`, formatted by prettyplease: `exe-103-457`, `p1-103-455`, `p1-103-453` and the generator's test fixture (`crates/trove-codec/tests/fixtures/gen-fixture/`). A new set needs a line there and in `crates/trove-codec/src/generated/mod.rs`.
 
 ## Migrating after a client patch
 
@@ -302,7 +306,7 @@ The install is read-only throughout. Run the commands against the `Live` folder 
 
 6. Decide on the schema set. Type ids did not change between the builds compared so far (H14, s2-static-exe-check.md section 2.2; 103-457 registers the ids of 103-455), so start from the current set, `exe-103-457`. Never edit a set in place: older builds and the goldens keep their layouts. A new set comes one of two ways:
 
-   - From the exe, as `exe-103-457` did: re-import the new exe into the protocol map's Ghidra project and rerun the pipeline and its exporters ([spikes/protomap/README.md](../spikes/protomap/README.md)) into new seeds and a new set. The exporters were written for 103-457: `export_schema.py` names that build and set (`BUILD`, `SET_NAME`) and starts from `p1-103-455` (`--base`), so a new build adapts them first and starts from `exe-103-457`.
+   - From the exe, as `exe-103-457` did: re-import the new exe into the protocol map's Ghidra project and rerun the pipeline and its exporters ([spikes/protomap/README.md](../spikes/protomap/README.md)) into new seeds and a new set (the 103-457 seeds are `git show 7d24e254:protocol/seeds/exe-103-457/messages.json` and `netevents.json`). The exporters were written for 103-457: `export_schema.py` names that build and set (`BUILD`, `SET_NAME`) and starts from `p1-103-455` (`--base`), so a new build adapts them first and starts from `exe-103-457`.
    - From captures, as `p1-103-455` did: copy the current set and edit `types.yaml` and `messages/` from the capture analysis.
 
    ```sh
@@ -327,12 +331,10 @@ The install is read-only throughout. Run the commands against the `Live` folder 
 
    The session still records the set it was extracted with, and the output names both. `opcodescan` then marks every type the new set names as named, and `decode` lists what still does not fit.
 
-7. Regenerate and test.
+7. Test; the build regenerates the message types.
 
    ```sh
-   cargo xtask gen-proto
    cargo test -p trove-schema -p trove-codec -p trove-proto-gen
-   cargo xtask gen-proto --check
    ```
 
 8. Once captures of the build confirm entries, add the build id to their `verified_on`, set `version_check.status` and `framing.status` to `confirmed`, and move the profile to `status: supported`.

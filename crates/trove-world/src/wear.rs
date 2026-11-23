@@ -3,26 +3,12 @@
 //!
 //! The registry decides every hit of the block tool as the client does (FACT,
 //! docs/research/protocol-map/mining.md sections 1 and 2; [`crate::Registry::hit_blocks`]): it
-//! takes no hit the client's gates refuse (a block harder than the tool's power, a cell with wire
-//! bit 30, a column another entity owns, in the variant the world's protection switch puts in
-//! force), a hit does at most what the block has left of the maximum health of its kind
-//! ([`crate::block_kinds::max_health`]), and a block whose wear reaches that maximum is worn out
-//! and goes, as the authority's own tally makes it go (section 1.5). A placed object wears the same
-//! way against tuning.yaml's `wear.object_max_health`, for its owner or an admin
-//! ([`crate::Registry::hit_objects`]). A block the client confirms broken
-//! goes with one last hit of the rest of its health ([`crate::Registry::break_block`]). The host
-//! names the tool ([`BlockTool`]: troved's has the power its prefab holds and does the amount the
-//! client works out from the hitter's stat 14) and turns the events into messages
-//! ([`crate::WorldEvent::BlockDamaged`]). A projectile's block contacts wear blocks through the
-//! same gates into the same tally, which the instance's sim holds (`crate::ability_entities`).
-//!
-//! A block placed or taken away, or a placed object's cell, ends its wear without a regrowth
-//! ([`crate::Registry::forget_wear`]). Its `regrow_after` (tuning.yaml's `wear`) after its last
-//! hit, a block that still stands regrows ([`crate::Registry::tick`],
-//! [`crate::WorldEvent::BlockRegrown`]): OBSERVED delay, docs/research/s1-gameplay-messages.md
-//! section 6.2, where the official server sometimes split the regrowth in steps. Wear is kept in
-//! memory with its instance, at most tuning.yaml's `wear.max_worn_blocks` blocks per world, but a
-//! hit that wears a block out is kept until its break.
+//! takes no hit the client's gates refuse, does at most what the block has left of its kind's
+//! maximum ([`crate::block_kinds::max_health`]), and a block worn out goes; a placed object wears
+//! against `wear.object_max_health` ([`crate::Registry::hit_objects`]). A block still standing
+//! regrows `regrow_after` its last hit ([`crate::WorldEvent::BlockRegrown`]; OBSERVED delay,
+//! docs/research/s1-gameplay-messages.md section 6.2). Wear is kept in memory, at most
+//! `wear.max_worn_blocks` blocks per world.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -95,7 +81,7 @@ impl BlockWear {
     }
 
     /// A hit of `tool` by `hitter` at `now` on the block at `pos` of maximum health `max`, the
-    /// block tool's or a projectile's (module docs): what every player is told, and whether it
+    /// block tool's or a projectile's: what every player is told, and whether it
     /// wore the block out; `None` for a hit of 0, which the client takes as the end of the block's
     /// crack. Neither meets a placed object's cell: objects stand in air, and no edit fills one.
     pub(crate) fn strike(

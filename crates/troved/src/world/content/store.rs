@@ -276,9 +276,7 @@ pub(super) fn listed(
 }
 
 /// A grant-only product of `category`, an `MTXProduct` in the form of S1's class conveyances and
-/// the mana unlocker's `OnProductLoaded` (OBSERVED): `keys` its id, name key and description key,
-/// each key only when not empty, f7 true, three prices of 0, f8 the class product `class` or f11
-/// its `grants`, Inactive.
+/// the mana unlocker's `OnProductLoaded` (OBSERVED), Inactive.
 pub(super) fn conveyance(
     [id, name_key, description_key]: [&str; 3],
     category: &str,
@@ -351,9 +349,7 @@ impl fmt::Debug for ClassPage {
 
 impl ClassPage {
     /// The page of `category` selling the classes of `classes`, `(wire number, class file stem)`
-    /// pairs, in their order (troved gives its class table's, by wire number): one product per
-    /// class the exe's class enum names. A stem the enum does not name, and a stem given again,
-    /// gets no product.
+    /// pairs, one product per class the exe's class enum names.
     ///
     /// # Errors
     ///
@@ -422,9 +418,7 @@ impl ClassPage {
 }
 
 /// A book with no products: `MTXMetadataBook {f0 category, f1 [], f2 []}` (INFERRED: S1 shows no
-/// empty book; the empty lists are written as `HandlePaymentMethods` writes its own, `2e 00 08`).
-/// A category that is not UTF-8, which no client sends, is written with its invalid bytes
-/// replaced.
+/// empty book; the empty lists are written as `HandlePaymentMethods` writes its own).
 #[must_use]
 pub fn empty_book(category: &[u8]) -> Vec<u8> {
     book_of(&String::from_utf8_lossy(category), Vec::new(), Vec::new()).expect(FORMS)
@@ -432,9 +426,7 @@ pub fn empty_book(category: &[u8]) -> Vec<u8> {
 
 /// The `HandlePurchaseUpdate` of a purchase that went through, in S1's form: `MTXPurchaseUpdate
 /// {f0 product, f1 MTXPrice {f0 currency, f1 the amount `paid`, f2 false}, f2 0, f3 0, f5 the
-/// transaction id}` (OBSERVED for the three purchases of S1 that went through,
-/// docs/research/showcase-store.md section 5). Texts that are not UTF-8 are written with their
-/// invalid bytes replaced.
+/// transaction id}` (OBSERVED, docs/research/showcase-store.md section 5).
 #[must_use]
 pub fn purchase_granted(product: &[u8], currency: &[u8], paid: u32, transaction: &str) -> Vec<u8> {
     purchase_update(

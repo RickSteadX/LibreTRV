@@ -1,4 +1,5 @@
-// Port of `harvest_strings` from spikes/content_census.py (this project's own code, documented in
+// Port of `harvest_strings` from this project's own census script, now removed
+// (`git show 7d24e254:spikes/content_census.py`; documented in
 // docs/research/s6-content-census.md §1), which refines P4's desync-proof scan (AallynReed/
 // BetterTroveTools, MIT, commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb: utils/binfab_reader.py
 // harvest_strings). See THIRD_PARTY_NOTICES.md.
@@ -239,10 +240,7 @@ fn candidates(
 
 /// The ends of the chains of strings followed inside one run, by start offset.
 ///
-/// A chain from a given offset always takes the same path (each step takes the first reading
-/// whose text starts within [`CHAIN_WINDOW`] bytes), and many candidates join the same chains, so
-/// remembering where each offset's chain ends keeps a long run linear instead of quadratic without
-/// changing any result.
+/// Remembering where each offset's chain ends keeps a long run linear without changing any result.
 struct Chains {
     run_end: usize,
     ends: HashMap<usize, usize>,

@@ -14,17 +14,6 @@
 //! ([`crate::protocol::MAP_DATA_LIFETIME`]). Neither sends keepalives: the official server sends
 //! them on the AS only. What both send during the entry comes from the hub entry
 //! ([`content::HubEntry`]).
-//!
-//! In game, the player's actions (pings, jumps, facing, conveyances, interactions) are answered
-//! and relayed by the `actions` module, against one world clock per instance. With map streaming
-//! on, the world host sends the hub's columns past the entry's as the player walks ([`columns`]),
-//! those trove-world's instance names, as many as the player's map-data connection has room for.
-//!
-//! This module owns the network side of an instance (its listeners, port and spawn block); the
-//! game side (players and their health, protected areas, edits, the block tool's hits and the wear
-//! of damaged blocks, cornerstones, classes, spawned mobs and combat) is trove-world's instance of
-//! the same world in the host's registry, whose events the host turns into messages in one table
-//! (`host::WorldHost::encode`).
 
 mod actions;
 pub(crate) mod build;
@@ -71,10 +60,8 @@ use crate::world_threads::{Seats, WorldThread};
 
 /// How long after its `EquipItem` of gear a player's answer comes, at the least (ours, within the
 /// official 47 to 190 ms, OBSERVED, docs/research/gear-inventory.md section 3.1). The client's
-/// item tooltip keeps the item it shows by pointer and listens to the bindings (0x84) for the
-/// frame after the pointer reaches the item (FACT, `FUN_14039a9f0`, `FUN_1403a1730`); an answer
-/// in that frame that empties the item's slot and binds the piece calls it with the deleted item,
-/// which crashed the real client (docs/research/client-crashes.md section 8).
+/// item tooltip keeps the item it shows by pointer (FACT, `FUN_14039a9f0`, `FUN_1403a1730`), and an
+/// answer in that frame crashed the real client (docs/research/client-crashes.md section 8).
 pub const EQUIP_ANSWER_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The world listen addresses and port plan.
@@ -124,9 +111,7 @@ pub(crate) struct Instance {
     /// entry's map data (`crate::world::host::WorldHost::entry_map_data`).
     pub(crate) columns: bool,
     /// The world's portal key, its `WORLD_DATA` f10, which a world change's `WORLD_TRANSFER`
-    /// names (OBSERVED, docs/research/w1-world-change-and-atlas.md section 2): an adventure
-    /// world's `adventureportal_zonelevel_<level>`, the hub's from its captured entry; empty
-    /// without one.
+    /// names (OBSERVED, docs/research/w1-world-change-and-atlas.md section 2); empty without one.
     pub(crate) portal_key: String,
     /// Cancelled when the world stops being served ([`WorldManager::stop`]), and at shutdown.
     stop: CancellationToken,
@@ -455,13 +440,9 @@ impl WorldManager {
 }
 
 /// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier, the
-/// entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with the world's
-/// definition built from its recipe ([`crate::protocol::WorldDefinition::adventure`], its spawn's
-/// column in f15), the columns around the spawn ([`columns::adventure_entry`], those the world's
-/// model counts as the entry's) and `dungeon_map`, the dungeons its ground places on its map
-/// (`crate::world::host::WorldHost::entry_dungeon_map`); for the Shadow Tower's lobby and a run's
-/// world the same with the tower's definition, a run's of its floor's zone level `level`
-/// ([`crate::protocol::WorldDefinition::tower`]); for any other world, `hub` itself.
+/// entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with its world's
+/// definition and the columns around the spawn; for the Shadow Tower's worlds the same with the
+/// tower's definition; for any other world, `hub` itself.
 pub(crate) fn adventure_entry(
     hub: &Arc<content::HubEntry>,
     world: &World,

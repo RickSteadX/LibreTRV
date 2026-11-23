@@ -307,9 +307,8 @@ pub(crate) enum ArrivalLine {
 }
 
 /// `!arrival` of `account`'s admin (the owner's Q2): a mark ([`Tower::mark`], off the async
-/// runtime) is stored, audited as the server naming the account, and acts on the runs made
-/// afterwards; it is answered and logged with its line for shadow_tower.yaml's `arrivals`. A drop
-/// names one of the tower's kits, in any case. The outcome for the log, and the answer.
+/// runtime) is stored, audited as the server naming the account, and acts on later runs. The
+/// outcome for the log, and the answer.
 pub(crate) async fn arrival_line(
     shared: &Shared,
     account: AccountId,

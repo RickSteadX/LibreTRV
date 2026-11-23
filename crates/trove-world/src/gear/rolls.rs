@@ -4,24 +4,16 @@
 //! The official server rolls gear, and the client holds only the primary stat of some prefabs
 //! (docs/research/gear-items.md section 2.1). The rules below are what all 7,526 official pieces
 //! of the goldens showed (OBSERVED, counts and forms; section 2.5 there):
+//! - The primary stat by the item's kind, then Light on Crystal and Mystic pieces; secondary stats
+//!   0 to 3 by rarity, 1 on a ring, at most 3 (FACT, `FUN_14078a5e0` case 0), alternating between
+//!   two groups ([`secondary_groups`]), none twice.
+//! - The rarity rolled for a loot piece, else its prefab's, 0x62 field 17 overriding it (FACT,
+//!   `FUN_140768630`); the level 0 to 5; the look from its item type's loot pool.
 //!
-//! | Rule | |
-//! |---|---|
-//! | The primary stat, the first roll | maximum health on hats and faces; physical damage on melee weapons, bows, spears and fists; magic damage on pistols and staffs; each ring's own (health, lasermancy, physical or magic damage) |
-//! | Light | the second roll of every Crystal and Mystic piece, and of no other |
-//! | The secondary stats | 0 on a Common piece, 1 Uncommon and Rare, 2 Epic to Crystal5, 3 Mystic; 1 on a ring; 0x100 field 3 counts them, and another needs it below 3 (FACT, `FUN_14078a5e0` case 0), so a piece holds at most 3 |
-//! | Which | they alternate between two groups of the piece's kind, the first and third from one, the second from the other ([`secondary_groups`]); a ring has one group; no stat twice on a piece |
-//! | The rarity | rolled for a loot piece (a prefab whose name key is a `$prefabs_loot_` one), else its prefab's; 0x62 field 17 overrides it (FACT, `FUN_140768630`) |
-//! | The level | 0 to 5 at every rarity |
-//! | The look | a dropped piece's from the loot pool of its item type, every official piece carrying it in 0x1BA; troved draws one for a loot piece when it is given the pool's looks (`gear grant --random`), and a piece the admin names keeps its own |
-//!
-//! The values are troved's (the owner's decision 4, data/tuning.yaml's `gear`): a stat's tier-1
-//! value, raised by each tier (the rarity + 1) and each level (the stat's official star gain at
-//! the rarity, data/forge.yaml's `star_gain`, else `level_gain`), the top of its range;
-//! a roll lands in the top tenth. Within a group the stats are drawn alike (INFERRED: the counts
-//! were uneven, and the official weights are on the official server). What the admin gives is
-//! taken, checked against these rules ([`PieceRefusal`]); the rest is rolled. A roll keeps its
-//! 0-star and 5-star values, its amount following by the client's formula ([`GearData::restat`]).
+//! The values are troved's (the owner's decision 4, data/tuning.yaml's `gear`), a roll landing in
+//! the top tenth; within a group the stats are drawn alike (INFERRED). What the admin gives is
+//! checked against these rules ([`PieceRefusal`]); a roll's amount follows the client's formula
+//! ([`GearData::restat`]).
 
 use std::fmt;
 
@@ -535,7 +527,6 @@ pub enum PieceRefusal {
 
 /// A piece of `def` made by `spec`, what it leaves out rolled from `seed` by the rules (module
 /// docs); a loot piece without a look given takes one of `looks`, the styles of its item type.
-/// Its stats' ranges are `tuning`'s.
 ///
 /// # Errors
 ///

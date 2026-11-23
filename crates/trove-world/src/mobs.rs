@@ -8,108 +8,32 @@
 //! into events ([`crate::WorldEvent::MobMoved`] and the variants after it).
 //!
 //! The official mobs wander on a 1.335 s think, take the nearest player within about 13.5 blocks
-//! (troved: its 0x56 f6, 14 for the roster), chase at 6.8 blocks/s, swing in reach, give up 5 s
-//! after the aggro and walk home, and troved's do the same. Ours: a wanderer past `wander_tether`
-//! heads home; a chase steers only when off by `steer_angle`; the give-up also counts from the
-//! last swing, or comes past `leash_radius`; mobs after one player each take a place around it
-//! ([`surround_offset`]); and a swing lands
-//! [`HIT_DELAY`] later if the target is still within `hit_reach` (data/tuning.yaml's `ai`, which
-//! each mob's seed carries, [`MobSeed`]); a roster `meleeBasic` draws instead, as below (the
-//! glitches step ML1). A player holding `noaggro` is out of the fight as a dead
-//! one is: none aggroes on it, and one chasing it gives up (FACT `FUN_14077a7c0`; at once,
-//! INFERRED). A lure, a player's minion holding `redirectaggro` (`crate::ability_entities`), stands
-//! among the players: a pick takes one within its search before the nearest, one whose lure goes
-//! picks anew before it gives up (FACT `FUN_14077a140`), and a swing at one lands nothing but on
-//! one the mobs fight. A player's minion the mobs fight (`Sim::fought`: 0x02 f6, no `noaggro` or
-//! `nottargetable`; INFERRED, solarion step SO8) stands among the players after the lures. A
-//! taunt it holds, or one whose finder found it, turns its chase to the taunter (that taunt's
-//! holder) at each tick that is a valid target, before any lure or the nearest; while it holds,
-//! the taunter outlasts its picks, a lure's pull, its give-up and its leash, and at the end of
-//! one it holds the mob picks anew, the nearest, else gives up (FACT `FUN_1407a2780`,
-//! `FUN_1407a2ba0`; its order and pins INFERRED from the per-tick set). Its search is its
-//! prefab's 0x56 f6, and a pick takes the first near that `Sim::valid_target` passes (step ML4).
-//!
-//! A mob moves over the blocks by the client's motion rules ([`crate::motion`]), with its own box
-//! and gravity ([`MobSeed`]), as the official server simulated its mobs (INFERRED): it climbs and
-//! drops one-block steps, falls with a velocity told every tick, and stops on a blocked axis. One
-//! held on its way home for `give_up` makes its home where it stands (ours); in the air with a
-//! target its give-up's clock stands (FACT `FUN_140612f90`). It is born on the ground under its
-//! spot ([`settle`]). A chaser but a Titan walks the path of its chase walk
-//! ([`crate::walks::Query::chase`]), measures its band in space and stands facing its target where
-//! the walk finds none (FACT `FUN_1406130a0`; glitches step ML6).
-//!
-//! A `shooterBasic` mob, the firefly, attacks from afar ([`MobAttack::Ranged`]). Out of range it
-//! chases its target. In range it stands, circles or backs away by a tactic it picks every
-//! [`TACTIC_PERIOD`], and shoots on its way every [`Ranged::period`] while its ability's 0x11E gate
-//! finds its target (`Sim::gate`; glitches ML5). The client moves a creature
-//! along its facing (FACT), so a moving shooter faces its way and tells its pace, and it holds its
-//! course for `engage` after the chase begins so the client turns its model to the target. Its
-//! bullet is an ability entity of its shooter's prefab, aimed as every non-player's shot, its hit
-//! the mob's swing (`Sim::mob_shot`).
-//!
-//! An effect's mods go into the mob's modifier sheet ([`sheet`]). Their MovementSpeed scales its
-//! speed: a snare slows it, and a factor of 0 roots it where it stands, told once. A stun also
-//! stops its mind: it neither moves, turns, swings nor shoots, and its timers resume where they
-//! stood. Its prefab's tags, in the tags store, count when an effect checks immunity tags.
-//!
-//! A `meleeBoss`, a Titan, draws a sequence ([`BossPlan`]) on a timer of 0x56 f3 × stat 24. The
-//! timer is armed again from each tick it comes due, uses or not, and a draw is made at the first
-//! due tick with no use running (OBSERVED 103-463 capture 2026-11-14, every Titan's draws): at any
-//! distance (FACT), by f2's weight (ours) among those whose condition holds (`Sim::meets`), none
-//! of whose abilities cools and whose first ability's 0x11E shape, at its bone
-//! ([`BossSequence::gate`]), finds the target; none found, again after a quarter of the period. A
-//! Pinnacle's Titan is born fighting: in its birth's frame it takes the nearest player within its
-//! search (`Brain::wake_fighting`), and its mind wakes after tuning.yaml's `titan_wake_ms`; while
-//! it chases it steers every `titan_steer_period_ms` (Shadow Titans B2). It uses
-//! their abilities in turn, each from the last's end ([`BossMove::lasts`]), walking on to its reach
-//! of a standing target or its hold of a moving one, and edging back from one nearer than 0xDE f0
-//! at 0x56 f13 of its speed, its back to it until it stops (Shadow Titans T5): on the engine where
-//! the sequence's every ability runs
-//! there ([`BossMove::engine`]), else as today's moves. Between sequences it takes the nearest
-//! player every 0xDE f2; `stay in combat` keeps it from giving up by time; with no target it turns
-//! and sometimes steps every [`NO_TARGET_THINK`] (FACT `FUN_14061de30`, `FUN_140613300`,
-//! `FUN_140613750`, `FUN_140613240`); past its leash, a sphere of `leash_radius` about where it
-//! took its target, it drops it for `idlewander` ([`Wander`]; Shadow Tower step T7C). A mob turns
-//! only while its 0x56 f17 word is 0: its played state's `rotate_off` sets [`ROTATE_OFF`], a
-//! `norotate` prefab holds [`NO_ROTATE`] from its birth (FACT `FUN_14077ae10`, `FUN_14077bff0`,
-//! `FUN_14077b280`). Its players are told the word with a stun's bit in it at each change
-//! (`Brain::ai_flags`), and each drawn ability's cooldown at its end (Shadow Titans B3,
-//! OBSERVED 103-463 capture 2026-11-14), and an effect's apply cooldown on it (T5). One whose set
-//! holds no `move_forward` neither closes on
-//! its target, backs off from one nor steps without one ([`MobKind::walks`], ours; step HK1). Its
-//! 0x270 phase moves on at the tick's start by the first of its phase's ways that holds
-//! ([`BossWay`]); none of it is sent, as the component's one section holds only the phases (FACT,
-//! the schema) and the client runs its own copy (INFERRED).
-//!
-//! A zone spawn's mob (`crate::ability_entities`) of another brain draws by it so where its every
-//! sequence runs on the engine, else only chases, to its hold of its reach (`MobSeed::zoned`);
-//! past its leash a `meleeBasic` or `shooterBasic` walks back to where it took its target
-//! ([`BossPlan::returns`]), a `meleeBasic` draws its period after its use's end
-//! ([`BossPlan::from_end`]; step T3), and a `shooterBasic` moves as the firefly
-//! ([`BossPlan::shoots`]). A `throwerBasic` holds within its 0xDE f1 of its target, chases beyond,
-//! and at a pick every [`TACTIC_PERIOD`] backs off facing one nearer than f0 with chance f3, for
-//! [`BACK_OFF`] at most and draws nothing while it does (FACT `FUN_14061afc0`, `FUN_14061b2b0`;
-//! Shadow Titans step WP6a). A `Shoot` gate finds the target within its shooter's f0 × f1 of its
-//! f24 muzzle with a clear line, by blocks and bodies (`Sim::sights`; glitches ML5), a `Throw` gate
-//! where its spawner's lob from its throw bone, else its feet, passes the blocks (`Sim::throws`;
-//! step HK2), and a `finder` gate where its finder finds someone (`finder::finds`; step DN5); each
-//! is read at the tick's start, so a draw they fail at the tick a mob takes its target tries again
-//! at the next (OBSERVED 103-463 capture 2026-11-14: a Titan's summons used first the tick after
-//! their targets). A `meleeBoss`'s 0x10E use ends at its state's [`INTERRUPTIBLE`] (FACT
-//! `FUN_1407426d0`), its 0x72's there once it has thrown (FACT `LAB_1407aa750`). One that stays
-//! when its target is lost still begins its sequence's next use where it aims at nothing
-//! ([`BossMove::aimless`]), any other ending it (ours, Shadow Titans C26). A `turret` drops its
-//! target at a pick that finds no one within its search, and with none it neither turns nor steps
-//! nor wanders ([`BossPlan::still`]; Shadow Titans step LU2). A Titan of shadow_tower.yaml's
-//! `crowding` and its zone spawns' mobs, of 0x56 f16, add their crowd's push to their velocity
-//! ([`crowding`]; Shadow Titans step PG6), but for a Titan that stands (step T3). Any mob on the
-//! ground adds its pulls' pull too, stunned or standing, but not on a drive or a leap
-//! (`crate::effects`'s `pull`; the Vanguardian's step CF1).
-//!
-//! [`crate::Registry::spawn_mobs`] brings mobs of one kind beside a player, one per offset of
-//! tuning.yaml's `admin_spawn` (one that never walks alone, its `ahead` along the player's facing),
-//! and at most its `world.max_mobs` per world. Mobs live in memory
-//! with their instance and do not survive a restart.
+//! (troved: its 0x56 f6), chase at 6.8 blocks/s, swing in reach, give up 5 s after the aggro and
+//! walk home, and troved's do the same; the tuning is data/tuning.yaml's `ai`, which each mob's
+//! seed carries ([`MobSeed`]). Mobs live in memory with their instance and do not survive a
+//! restart. The sources of the rules:
+//! - A player holding `noaggro` is out of the fight (FACT `FUN_14077a7c0`; at once, INFERRED); a
+//!   lure is picked before the nearest and one whose lure goes picks anew (FACT `FUN_14077a140`); a
+//!   player's minion the mobs fight stands after the lures (`Sim::fought`; INFERRED, solarion step
+//!   SO8); a taunt turns the chase to the taunter (FACT `FUN_1407a2780`, `FUN_1407a2ba0`; its order
+//!   and pins INFERRED).
+//! - A mob moves by the client's motion rules ([`crate::motion`]), as the official server simulated
+//!   its mobs (INFERRED); in the air with a target its give-up's clock stands (FACT
+//!   `FUN_140612f90`); a chaser but a Titan walks its chase walk's path
+//!   ([`crate::walks::Query::chase`]; FACT `FUN_1406130a0`).
+//! - The client moves a creature along its facing (FACT), so a moving shooter faces its way.
+//! - A `meleeBoss`, a Titan, draws a sequence ([`BossPlan`]) at the first due tick with no use
+//!   running (OBSERVED 103-463 capture 2026-11-14), at any distance (FACT); with no target it turns
+//!   and sometimes steps every [`NO_TARGET_THINK`] (FACT `FUN_14061de30`, `FUN_140613300`,
+//!   `FUN_140613750`, `FUN_140613240`); it turns only while its 0x56 f17 word is 0 ([`ROTATE_OFF`],
+//!   [`NO_ROTATE`]; FACT `FUN_14077ae10`, `FUN_14077bff0`, `FUN_14077b280`); each drawn ability's
+//!   cooldown is told at its end (OBSERVED 103-463 capture 2026-11-14); its 0x270 phase is not sent
+//!   (FACT, the schema), the client running its own copy (INFERRED).
+//! - A `throwerBasic` backs off facing one nearer than f0 with chance f3 for [`BACK_OFF`] at most
+//!   (FACT `FUN_14061afc0`, `FUN_14061b2b0`); the use gates are read at the tick's start (OBSERVED
+//!   103-463 capture 2026-11-14: a Titan's summons used first the tick after their targets).
+//! - A `meleeBoss`'s 0x10E use ends at its state's [`INTERRUPTIBLE`] (FACT `FUN_1407426d0`), its
+//!   0x72's there once it has thrown (FACT `LAB_1407aa750`).
 //!
 //! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
 
@@ -131,7 +55,7 @@ use crate::ability_entities::{
 };
 use crate::combat::{Anchor, CombatStats, MOB_HEIGHT, MeleeReach, Sweep, TARGET_RADIUS};
 use crate::data::{Ai, Data, MobId, MoveTuning, Shot};
-use crate::events::EntityId;
+use crate::events::{EntityId, WorldEvent};
 use crate::geom::Position;
 use crate::motion::{FALL_LIMIT, STEP_DOWN, STEP_REST, Terrain, body_box, climb, overlaps, sweep};
 
@@ -139,9 +63,6 @@ pub(crate) mod leap;
 pub(crate) mod parts;
 mod played;
 pub mod sheet;
-
-#[cfg(test)]
-pub(crate) use played::heading;
 
 /// How often the mobs think: the official server's tick (OBSERVED, frames every 40.7 ms median,
 /// s8-mob-motion section 1). troved runs [`crate::Registry::tick`] this often.
@@ -254,7 +175,7 @@ pub const CROWD_RADIUS: f32 = 2.0;
 /// (INFERRED: the exe adds the push to its motion input).
 pub const CROWD_PUSH: f32 = 3.0;
 
-/// The push crowding gives a mob at `here` from the live mobs at `others` (module docs; FACT
+/// The push crowding gives a mob at `here` from the live mobs at `others` (FACT
 /// `FUN_14077b610`): the average, over those within [`CROWD_RADIUS`], of the unit direction away
 /// from each over its distance, on the ground plane at most [`CROWD_PUSH`] long, `[x, z]`. One
 /// where it stands gives no direction and counts for nothing (ours).
@@ -399,7 +320,7 @@ impl ShooterBasic {
     }
 }
 
-/// How a shooting mob moves in its fight (module docs): the firefly's [`Ranged`] numbers, or a
+/// How a shooting mob moves in its fight: the firefly's [`Ranged`] numbers, or a
 /// drawing `shooterBasic`'s ([`BossPlan::shoots`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tactics {
@@ -1622,6 +1543,42 @@ pub(crate) enum Act {
     Home,
     /// The cooldown of its drawn ability in `slot` ended ([`Drawing::cooling`]).
     Cooled { slot: u8 },
+}
+
+impl Act {
+    /// What the players are told of this act of the mob or walker `mob` where it is a motion:
+    /// Move, Turn, Velocity, Push, Position and Placed; `None` for any other act.
+    pub(crate) fn motion(&self, mob: EntityId) -> Option<WorldEvent> {
+        Some(match *self {
+            Act::Move {
+                position,
+                yaw,
+                look,
+                velocity,
+            } => WorldEvent::MobMoved {
+                mob,
+                position,
+                yaw,
+                look,
+                velocity,
+            },
+            Act::Turn { yaw } => WorldEvent::MobTurned { mob, yaw },
+            Act::Velocity { velocity } => WorldEvent::MobVelocity { mob, velocity },
+            Act::Push { velocity } => WorldEvent::MobPushed { mob, velocity },
+            Act::Position {
+                position,
+                velocity,
+                yaw,
+            } => WorldEvent::MobPosition {
+                mob,
+                position,
+                velocity,
+                yaw,
+            },
+            Act::Placed { position } => WorldEvent::MobPlaced { mob, position },
+            _ => return None,
+        })
+    }
 }
 
 /// What a brain is doing.
@@ -3577,7 +3534,7 @@ impl Brain {
     }
 
     /// Sets off from `at` at `velocity` on the ground plane (a zero velocity: it stops there),
-    /// times its effects' factor on its speed ([`sheet`], "The mob's speed"); a falling mob keeps
+    /// times its effects' factor on its speed ([`sheet`] module docs); a falling mob keeps
     /// its fall.
     fn set_motion(&mut self, now: Instant, at: [f32; 3], velocity: [f32; 3], acts: &mut Vec<Act>) {
         let velocity = if self.grounded {

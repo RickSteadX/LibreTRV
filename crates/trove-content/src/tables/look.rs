@@ -463,15 +463,8 @@ fn first_section<'v, 'a>(value: &'v Value<'a>) -> Option<&'v Object<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binfab::{Element, Field, encode_sections};
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
-
-    fn object(fields: Vec<Field<'static>>) -> Object<'static> {
-        Object { fields }
-    }
+    use crate::binfab::testing::{field, object};
+    use crate::binfab::{Element, encode_sections};
 
     fn strings(items: &[&'static str]) -> Value<'static> {
         Value::Vector {

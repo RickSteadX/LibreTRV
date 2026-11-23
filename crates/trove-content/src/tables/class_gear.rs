@@ -184,16 +184,9 @@ pub fn load_class_gear(install: &Install) -> Result<BTreeMap<String, ClassGear>,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binfab::{Element, Field, Object, encode_sections};
+    use crate::binfab::testing::{field, int};
+    use crate::binfab::{Element, Object, encode_sections};
     use crate::varint::zigzag;
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
-
-    fn int(number: u64, value: i64) -> Field<'static> {
-        field(number, Value::Varint(zigzag(value)))
-    }
 
     fn objects_of(items: Vec<Value<'static>>) -> Value<'static> {
         Value::Vector {

@@ -7,25 +7,14 @@
 //! entity of its own ([`Item`]) that keeps its id while it stays in its container; a move to
 //! another container, a split and a pick-up make a clone under a new id from the registry's
 //! counter, as the official server's did (FACT, `FUN_1408c5e00`, `FUN_14074b920`; OBSERVED, section
-//! 3.1). An operation returns what it changed ([`InventoryUpdate`]): the slots of each container it
-//! touched and the quick slots that followed a moved stack, which troved sends as deltas of those
-//! slots alone (section 3.1, docs/research/client-crashes.md).
-//!
-//! FACT, the authority's code, for each operation:
-//!
-//! | Operation | Client request | Rules |
-//! |---|---|---|
-//! | [`Inventory::swap_within`] | `SwapItemsWithinInventory` | `FUN_1408d0c20`: part of a stack, or a stack onto a filled slot, goes there when it may (an empty slot, or the same stackable item with room) as a clone, a merge keeping the target's entity; anything else swaps the two slots, each keeping its entity, and the quick slots follow |
-//! | [`Inventory::give_to`] | `GiveTo`, `TakeFrom` | `FUN_14074b920`: the count moves to the target slot, or with −1 to where it goes (`Container::add_anywhere`), as a clone under a new id or onto a stack of it |
-//! | [`Inventory::add`] | (the server's grants and loot) | `FUN_140744150`: where it goes, by its category's container (`FUN_1408d4bd0`) |
-//! | [`Inventory::take_prefab`] | (a craft's ingredients, [`crate::crafting`]) | `FUN_1407ec9c0`: counted over PlayerInventory and the personal chests ([`ContainerKind::CRAFTING`]; which bags, and the order taken, INFERRED) |
-//! | [`Inventory::trash`] | `TrashItem` | `FUN_140749ea0`: the count goes; equipment above Resplendent, or a geode companion, waits in the Deleted list (`FUN_140706860`) |
-//! | [`Inventory::sort`] | `ReorderAndCleanUp` | `FUN_140746080`: at most once a second, the client's order, then the stacks merged and the range compacted |
-//! | [`Inventory::set_quick_slot`] | `SetQuickSlot` | `FUN_1407896f0`: −1 clears; else the same global slot leaves the mode's other indices first |
-//!
-//! The containers of [`Inventory::new`] are the standard layout ([`ContainerKind::default_size`]):
-//! the owner's decisions (150 bag slots, every personal chest open) and the sizes the goldens
-//! show. The ability bar is troved's player builder's and is not among them.
+//! 3.1). An operation returns what it changed
+//! ([`InventoryUpdate`]), which troved sends as deltas of those slots alone. The operations follow
+//! the authority's code (FACT): [`Inventory::swap_within`] `FUN_1408d0c20`, [`Inventory::give_to`]
+//! `FUN_14074b920`, [`Inventory::add`] `FUN_140744150` (`FUN_1408d4bd0`),
+//! [`Inventory::take_prefab`] `FUN_1407ec9c0` ([`ContainerKind::CRAFTING`]; which bags, and the
+//! order, INFERRED), [`Inventory::trash`] `FUN_140749ea0` (`FUN_140706860`), [`Inventory::sort`]
+//! `FUN_140746080` and [`Inventory::set_quick_slot`] `FUN_1407896f0`. The containers of
+//! [`Inventory::new`] are the standard layout ([`ContainerKind::default_size`]).
 
 mod container;
 mod decay;
@@ -528,13 +517,9 @@ impl Inventory {
         }
     }
 
-    /// `SwapItemsWithinInventory (owner, container, from, to, count)` on `kind` (FACT,
-    /// `FUN_1408d0c20`): with a count of at least 1 and both slots in the container, when `from`
-    /// holds an item, `count` is at most its stack, and either part of the stack moves or `to`
-    /// holds something, the count goes to `to` if it may (`Container::can_place`): into an empty
-    /// slot as a clone under a new id, onto the same item's stack, which keeps its entity. In
-    /// every other case the two slots swap, each stack keeping its entity, and the quick slots
-    /// that name either follow it.
+    /// `SwapItemsWithinInventory` on `kind` (FACT, `FUN_1408d0c20`): the count moves to `to` where
+    /// it may (`Container::can_place`), else the two slots swap, each stack keeping its entity, the
+    /// quick slots following.
     ///
     /// # Errors
     ///
@@ -658,12 +643,9 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
-    /// Moves `count` of the item in slot `at` of `from` into `chest`, another entity's storage (a
-    /// community chest's, `crate::chests`), at `target` or wherever it goes, as [`Inventory::give_to`]
-    /// moves it between the player's own (FACT, `FUN_14074b920`): the count leaves the source,
-    /// a clone under a new id arrives. Any item may go into a chest (ours: `FUN_140749530`'s
-    /// rules for another owner's storage are not read). Returns the player's change and the
-    /// chest's.
+    /// Moves `count` of the item in slot `at` of `from` into `chest`, another entity's storage
+    /// (`crate::chests`), as [`Inventory::give_to`] moves it (FACT, `FUN_14074b920`;
+    /// `FUN_140749530`'s rules unread, ours); returns the player's change and the chest's.
     ///
     /// # Errors
     ///
@@ -770,10 +752,7 @@ impl Inventory {
 
     /// Puts a stack into the container its category names (FACT, `FUN_1408d4bd0`), wherever it
     /// goes there (`Container::add_anywhere`, FACT, `FUN_140744150`), all of it or nothing (FACT,
-    /// `FUN_140744710`): onto a stack of the same item with room, which keeps its entity, and into
-    /// empty slots as new entities under ids from `ids`, a decaying item's statuses the stack's or
-    /// begun at `now`, Unix milliseconds ([`Inventory::decay`]). The server's way to give a player
-    /// items (loot until gear step 13, grants).
+    /// `FUN_140744710`); `now` in Unix milliseconds.
     ///
     /// # Errors
     ///
@@ -1029,10 +1008,8 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
-    /// Moves the whole stack in slot `at` of `kind` into the bag wherever it goes there, as a new
-    /// entity under an id from `ids` or onto a stack of the same item: an unequip's return of a
-    /// piece (FACT, `FUN_1407c33e0`'s give to the bag with target −1, which no request's rules
-    /// limit).
+    /// Moves the whole stack in slot `at` of `kind` into the bag wherever it goes, under an id from
+    /// `ids` or onto a stack: an unequip's return of a piece (FACT, `FUN_1407c33e0`).
     ///
     /// # Errors
     ///
@@ -1272,13 +1249,9 @@ impl Inventory {
         kind == ContainerKind::Deleted && note.is_some_and(|note| note.reason == DECONSTRUCT_REASON)
     }
 
-    /// `ReorderAndCleanUp (first, end, order)` on `kind` (FACT, `FUN_140746080`): at most once a
-    /// [`SORT_GAP`], for `0 ≤ first < end ≤ size`. Each `(slot, id)` of `order` brings the item of
-    /// entity `id` to `slot` by a swap (`FUN_140746200`; INFERRED: the pair is a slot and the id the
-    /// client wants there), then the range's stacks of each stackable item merge into the first
-    /// ones (`FUN_140744e80`) and its items close up toward `first` in their order, by swaps
-    /// (`FUN_140744d80`). Every stack keeps its entity but one a merge empties; the quick slots
-    /// follow the swaps.
+    /// `ReorderAndCleanUp (first, end, order)` on `kind` (FACT, `FUN_140746080`), at most once a
+    /// [`SORT_GAP`]: `order`'s swaps (`FUN_140746200`; INFERRED the pair's meaning), then the
+    /// merges (`FUN_140744e80`) and the close-up (`FUN_140744d80`).
     ///
     /// # Errors
     ///
@@ -1406,10 +1379,9 @@ impl Inventory {
         }
     }
 
-    /// `SetQuickSlot (mode, index, global slot)` (FACT, `FUN_1407896f0`): −1 clears the index;
-    /// otherwise the mode's other indices that name the same global slot are cleared and the index
-    /// names it. The model asks only that the global slot hold an item; the client also checks the
-    /// item against the mode (`FUN_140788f10`), not modelled.
+    /// `SetQuickSlot (mode, index, global slot)` (FACT, `FUN_1407896f0`): −1 clears the index, else
+    /// the mode's other indices naming that slot clear; the client's item check (`FUN_140788f10`)
+    /// is not modelled.
     ///
     /// # Errors
     ///

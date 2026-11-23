@@ -24,9 +24,8 @@ pub(crate) const DEALS_KEY: &str = "deals";
 
 impl WorldHost {
     /// The answer to `session`'s player, of entity `own` and account `account`, asking at `now`
-    /// for the book of `tab`, by the clock its purchases go by ([`WorldHost::buy`]): its own Deals
-    /// tab ([`WorldHost::deals`]), or the catalogue's book then ([`shop::answer`]). `None` without
-    /// a catalogue, and for the Deals tab of a player in no world.
+    /// for the book of `tab`: its own Deals tab ([`WorldHost::deals`]) or the catalogue's
+    /// ([`shop::answer`]).
     pub(crate) fn product_list(
         &mut self,
         store: &mut Store,
@@ -44,9 +43,8 @@ impl WorldHost {
     }
 
     /// The answer to `session`'s player's `RequestProductList` of the Deals tab at `now`: in one
-    /// frame `HandleDealsExpirations`, then the book of what its list holds then; its deals, its
-    /// day rolled and its ended claims dropped, kept for the next. `None` for a player in no world,
-    /// or without a catalogue.
+    /// frame `HandleDealsExpirations`, then the book of what its list holds then; `None` for a
+    /// player in no world.
     pub(crate) fn deals(
         &mut self,
         store: &mut Store,
@@ -77,9 +75,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's purchase of the product `id` in the currency `code` at `now`: one of
-    /// its books' ([`crate::world::content::Catalog::resolve`]), a deal while its list holds it,
-    /// given for its price then ([`WorldHost::grant_product`]), a deal of a group leaving its list
-    /// in the same commit. Returns the product's tab and what the buyer is answered.
+    /// its books' ([`crate::world::content::Catalog::resolve`]), given for its price then. Returns
+    /// the product's tab and the answer.
     ///
     /// # Errors
     ///

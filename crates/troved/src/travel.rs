@@ -11,22 +11,10 @@
 //!   recall (`ability_homeworld`) once it has channelled, both to the hub;
 //! - an admin's `trovectl world tp`.
 //!
-//! [`change_world`] lets the atlas's join of a tier, or of the lobby, through only when the
-//! player's power rank reaches the item's level's, the rule by which the atlas locks it (refused with
-//! [`protocol::WORLD_REQUIREMENTS_NOT_MET`], [`trove_world::Registry::tier_admission`]; an admin's
-//! move is not asked). It finds the world, making the adventure world of a tier or the lobby on its
-//! first visit and serving it at once ([`trove_world::Registry::tier_world`];
-//! [`trove_world::Registry::lobby_world`]), then: the
-//! session's next world login goes there, its world connection sends `WORLD_TRANSFER` and closes
-//! with its map data ([`crate::sessions::Registry::change_world`]; the player leaves its world as
-//! at any close), and [`WORLD_INFO_AFTER_TRANSFER`] later its AS connection leaves the old world's
-//! chat channels, joins the new world's and sends the new `NM_WORLD_INFO`
-//! ([`protocol::world_change_notices`]). The client logs in to the new world with the session's
-//! token. A change that cannot be carried out is refused with `NM_WORLD_INFO {0: code}`, the
-//! player left where it is.
-//!
-//! A world made for one run ([`serve_run`]) is served on the next free port and goes with its
-//! rows and its port the tower data's `linger` after its last player left ([`watch_worlds`]).
+//! [`change_world`] lets a tier's or the lobby's join through only when the player's power rank
+//! reaches its level's ([`trove_world::Registry::tier_admission`]), then moves the session's next
+//! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
+//! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
 //!
 //! With `world.lifetime` (the owner, 2026-11-03: 2 hours), a hub or an adventure world expires
 //! that long after its making ([`trove_world::world_expired`]). No newcomer goes there: the next
@@ -304,9 +292,7 @@ where
 }
 
 /// Ends the run's worlds whose players have all been gone the tower data's `linger` at the
-/// instant `now` gives on the world host, after every earlier leave there
-/// ([`WorldHost::end_idle_runs`]): their rows deleted, their ports and slots freed. Without a
-/// tower there is no run.
+/// instant `now` gives ([`WorldHost::end_idle_runs`]): their rows deleted, their ports freed.
 pub(crate) async fn end_idle_runs<F>(shared: &Shared, now: F)
 where
     F: Fn() -> Instant + Clone + Send + 'static,
@@ -533,10 +519,7 @@ mod tests {
         Arc::new(Tower::new(data, &sets, kits, |_| Ok(room.clone())).unwrap())
     }
 
-    /// A run's world of a made-up room is served by a tower of a made-up linger; one player
-    /// enters, is refused a block of the room's floor, and leaves, and a linger later, not a
-    /// second sooner, the world is gone while the hub stays: its port binds again and the store
-    /// holds no row of it, nor of what the server placed in it.
+    /// A run's world goes a linger after its last player left, not sooner, while the hub stays.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_runs_world_goes_its_linger_after_its_last_player_left() {
         use trove_frame::FramingKeys;

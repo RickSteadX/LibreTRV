@@ -2,57 +2,33 @@
 //! the worlds' drop tables, which hand their stacks to [`crate::Registry::drop_loot`] with the
 //! breaker or the killer as the owner.
 //!
-//! A dungeon's chest ([`of_chest`], ours until a capture shows one opened; worlds-plan section 4,
-//! step 4): one loot piece of gear ([`crate::gear::is_loot`]) of any type, of the rarity its
-//! world's zone level gives (data/tuning.yaml), at level 0, its stats rolled by the gear rules.
-//! S1's chest named its tables in its tags (`smallchest`, `lairchest4`, `fluxrock*`, OBSERVED);
-//! what they hold is the official server's (UNKNOWN).
+//! A dungeon's chest ([`of_chest`], ours) gives one loot piece of gear ([`crate::gear::is_loot`])
+//! of its zone level's rarity; S1's chest named its tables in its tags (`smallchest`, `lairchest4`,
+//! `fluxrock*`, OBSERVED), what they hold UNKNOWN.
 //!
 //! A broken block ([`block_item`], docs/research/drops.md) gives its breaker the item the client's
-//! own "Block" cube shows, into the build bag with no cube of the server's
-//! ([`crate::Registry::break_blocks`]): the authority half of the client's drop, `FUN_140584cd0`,
-//! which the client holds compiled (FACT). OBSERVED: 165 of 165 official terrain breaks (the tool,
-//! a cannon and a bomb, in the hub and in adventure worlds) gave one primal block into the build
-//! bag in the frame of the change, with no cube; on the rig on 2026-10-31 the 103-457 client drew
-//! this rule's item for each of the 78 kinds and variants broken (1,457 breaks). The rule, in the
-//! client's order:
-//!
+//! own "Block" cube shows, into the build bag with no cube: the authority half of the client's
+//! drop, `FUN_140584cd0` (FACT). OBSERVED: 165 of 165 official terrain breaks gave one primal block
+//! into the build bag with no cube, and the 103-457 client drew this rule's item for each of 78
+//! kinds (1,457 breaks). The rule, in the client's order:
 //! 1. A cell with wire bit 29 ([`crate::NO_ITEM_CELL_BIT`]) and the kinds of
 //!    [`block_kinds::NO_ITEM`] give nothing (FACT).
-//! 2. The palette's item for the cell's material, the keys tried in turn (kind, wire bits 24 to
-//!    26, value), (kind, 0, value), (kind, bits 24 to 26, 0) and (kind, 0, 0), with no fallback
-//!    (FACT, `FUN_14055D870`); the block items beyond the palette, the natural blocks among them,
-//!    are not in the client's table.
+//! 2. The palette's item for the cell's material, the keys tried in turn (kind, bits 24 to 26,
+//!    value), (kind, 0, value), (kind, bits 24 to 26, 0) and (kind, 0, 0), with no fallback (FACT,
+//!    `FUN_14055D870`).
 //! 3. Solid (21), the structures (23), player colour (24), path (36) and dirt of value 19: the
-//!    primal of the cell's colour (FACT, `FUN_1405AD570`): grey below a saturation of 0.1, else the
-//!    colour at full saturation and value nearest in CIE Lab (D65) to a primal block's own colour
-//!    made the same way, the first on a tie. A match in RGB would differ on 1.1 % of the install's
-//!    tree voxels (OBSERVED).
-//! 4. Any other kind: its type's primal ([`block_kinds::primal`]), terrain by variant; none for
-//!    the rest (FACT).
+//!    primal of the cell's colour, nearest in CIE Lab (FACT, `FUN_1405AD570`; RGB would differ on
+//!    1.1 % of the install's tree voxels, OBSERVED).
+//! 4. Any other kind: its type's primal ([`block_kinds::primal`]), else none (FACT).
 //!
-//! Officially the objects (5, 61, 77, 177, 180, 181; 89, 94, 160, 174) give their block entity's
-//! item, and the music note (90) and the tracks (120 to 122) their own: troved keeps no block
-//! entity on a cell and places its objects as entities, so these take step 2's (ours). A hit whose
-//! damage flags hold bit 3 gives nothing officially; no ability troved runs sets it (the counts of
-//! 2026-10-31). A full bag loses the item, since the authority half has no fallback (FACT).
-//!
-//! An ore ([`of_ore`]) falls as a loot cube instead:
-//!
-//! - The resource block ([`crate::adventure::ORE_KIND`]) gives the install's item
-//!   `item/crafting/ore_<name>` of its model, if the item catalog holds it (9 of the 34 models).
-//!   The items and the models the exe registers by value
-//!   ([`crate::adventure::underground::ORE_MODELS`]) share their names (FACT both); that a model
-//!   gives the item of its name is INFERRED. One a block: a mined common ore of the capture of
-//!   2026-10-26 gave one cube of one `item/crafting/ore_common` at the block's centre (OBSERVED,
-//!   docs/research/gear-inventory.md section 5.5).
-//! - The somber soul's (value 7, [`crate::adventure::underground::SOMBER_SOUL`]) gives
-//!   `item/crafting/darksoul` (FACT, the install's Somber Soul is that item and is "found in ore
-//!   veins"), the golden soul's (value 4) `item/crafting/goldensoul` (INFERRED, as the ore's value
-//!   is).
-//!
-//! Plants give nothing yet; officially they gave crafting items (warpseed, bulbs, bottles), which
-//! their own drop tables are to give.
+//! The objects officially give their block entity's item; troved keeps none on a cell, so they take
+//! step 2's (ours). A full bag loses the item (FACT). An ore ([`of_ore`]) falls as a loot cube of
+//! `item/crafting/ore_<name>` of its model (FACT both names,
+//! [`crate::adventure::underground::ORE_MODELS`]; INFERRED that a model gives its item; OBSERVED
+//! one cube a block, docs/research/gear-inventory.md section 5.5); the somber soul gives
+//! `item/crafting/darksoul` (FACT, the install's Somber Soul is that item and is "found in ore
+//! veins") and the golden soul `item/crafting/goldensoul` (INFERRED).
+//! Plants give nothing yet.
 
 use trove_content::kiwi::Cell;
 

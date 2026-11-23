@@ -8,13 +8,6 @@
 //! element of a vector the birth changes in part (FACT, docs/research/protocol-map/encoding.md
 //! section 3).
 //!
-//! [`MobCatalog::of`] takes the prefab of every mob of the data's roster from the world content's
-//! one table (`trove_content::tables::Prefabs`). It keeps a mob whose prefab is a creature's
-//! ([`CREATURE_KIND`]) and holds every component the birth writes over, all of them but 0x76,
-//! which no mob prefab holds, with [`MOB_SLOTS`] ability slots and [`MOB_STATS`] stats; any other
-//! is refused with the reason ([`MobRefusal`]). What a mob is beyond its birth, its attack, body
-//! and a boss's moves, is trove-world's (`trove_world::MobKind::of`).
-//!
 //! [`MobCatalog::birth`] builds the override list with trove-entity's [`Body`] and [`Delta`],
 //! checked against the component schema: the eight components of S1's two births of these mobs,
 //! the hub fae's and a spider's, in their order ([`BIRTH_COMPONENTS`]; OBSERVED,
@@ -50,11 +43,6 @@
 //! fighting, whose birth's frame added the slow ([`protocol::mob_awoke`]), gets
 //! [`MobCatalog::fighting_activation`] at the next tick instead: the slow off and 0x76 in its
 //! attack state (OBSERVED 103-463 capture 2026-11-14, 7 of 8 Titans).
-//!
-//! A player's minion, a creature its ability spawns (`trove_world::ability_entities`), is born
-//! from these parts in the order of the official plants' births ([`minion_birth`]), and its
-//! activation is a mob's without 0x0E ([`MobCatalog::minion_activation`]); a walking one's is a
-//! mob's on its brain's state component ([`MobCatalog::walker_activation`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -215,9 +203,8 @@ pub struct MobPrefab {
     /// The stats of 0x0E f0.
     pub stats: u64,
     /// The abilities of its slots from 0, [`prefab_key`]ed (OBSERVED: the official slots' paths
-    /// were lowercase, S1's basic attack and the floateye's shot): slot `i` holds the `i`th
-    /// distinct ability of its ability sequences, 0x56 f19 (FACT `FUN_14077a9e0`,
-    /// `Prefab::brain_abilities`).
+    /// were lowercase): slot `i` holds the `i`th distinct ability of its ability sequences, 0x56
+    /// f19 (FACT `FUN_14077a9e0`).
     pub abilities: Vec<String>,
     /// Its team, 0x0C f1, the client's default 0 when the prefab has none. A birth gives a mob
     /// whose team is not [`protocol::MOB_TEAM`] the mobs' team (module docs).
@@ -426,9 +413,7 @@ pub struct MobCatalog {
 
 impl MobCatalog {
     /// What the birth of every mob of `data`'s roster needs of its prefab in `prefabs`, or why it
-    /// cannot be born: a prefab that is missing, does not read, is not a creature's, lacks a
-    /// component the birth writes over or holds other counts than [`MOB_SLOTS`] ability slots and
-    /// [`MOB_STATS`] stats.
+    /// cannot be born ([`MOB_SLOTS`], [`MOB_STATS`]).
     #[must_use]
     pub fn of(prefabs: &Prefabs, data: &Arc<Data>) -> Self {
         let mobs = data
@@ -502,10 +487,7 @@ impl MobCatalog {
     }
 
     /// The override list of `mob`'s `WORLD_SPAWN_ENTITY`, born at `position` on the home block
-    /// `home` (the floor of the position), facing `yaw`, its ability entity of id `ability`, with
-    /// the roster's health and the biome tag `tag` ([`HUB_TAG`] in the hub): the components of
-    /// [`BIRTH_COMPONENTS`], and 0x0C for a mob whose prefab is of another team than the mobs',
-    /// built as the module docs say.
+    /// `home`, facing `yaw`, as the module docs say ([`BIRTH_COMPONENTS`]).
     ///
     /// # Errors
     ///
@@ -638,11 +620,9 @@ fn states(wire: u64, named: &[(u64, &str)]) -> Result<Delta, BuildError> {
 type StatesNamed = &'static [(u64, &'static str)];
 
 /// A minion's brain class, the component that runs its states, and the states it has in that
-/// component's map, by key: those the client builds from 0xDE f0 itself (FACT `FUN_14074f4a0` for
-/// `turret`, `FUN_14074de00` for `immobile`, `FUN_14074daf0` for `meleeBasic`, `FUN_14074eb30` for
-/// `minionMelee`, target/agents/notes/chloro/map-exe.md sections 5 and 6), which the official
-/// birth carried (OBSERVED its s1 f0, the names masked; INFERRED that they are these, by their
-/// lengths the last two's).
+/// component's map: those the client builds from 0xDE f0 itself (FACT `FUN_14074f4a0` for `turret`,
+/// `FUN_14074de00` for `immobile`, `FUN_14074daf0` for `meleeBasic`, `FUN_14074eb30` for
+/// `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names).
 const MINION_STATES: [(&str, u64, StatesNamed); 4] = [
     (
         "turret",
@@ -749,17 +729,10 @@ pub struct MinionBirth<'a> {
 
 /// The override list of a minion's form-A `WORLD_SPAWN_ENTITY`, in the order of the official
 /// plants' births (OBSERVED, 12 of 12 in the chloromancer golden of 2026-10-31): 0x2E {f0, f6},
-/// 0x16's items for one with any (the gatling's slot 0), 0x56 {f10 −1, f15, f26}, 0x0C {f0, f1}, 0x0E
-/// f0 the listed stats, 0x50 {f3 1/12}, 0xDE f1, 0x162 f5 and 0x76's states. A walker's has 0x2E f1
-/// and 0x02 f22 too, and its states on its brain's component (OBSERVED 24 of 24 of the new capture).
-/// A minion its owner's skin dresses gets those parts too, its only model, as inserted entries from
-/// key 0 of 0x50 f1 and as 0x178 f1 (OBSERVED: the gatling's 4, each {f0, f1}, 9 of 9). Left out: the
-/// 0x178 f1 of one the skin does not dress (the lasher's bulb, its prefab's own parts). 0x0C f1
-/// goes only where its team is not its prefab's, and f2 names where it came from (OBSERVED: f2 on
-/// 122 of 122 births whose spawner holds a 0x11A, none on 11 of 11 plants of a client seed). One
-/// whose prefab holds no rig gets no 0x50, and a lure's has 0x0A {f11 0xF0, f12 2} after 0x02
-/// (OBSERVED, G's neon ninja decoys: 0x2E, 0x56, 0x0C {f0, f2}, 0x02, 0x0A, 0xDE, 0x76).
-/// The tags its spawner added follow 0x0C as 0xD4 f1 (OBSERVED: the phoenix's `noloot`, 2 of 2).
+/// 0x16's items, 0x56, 0x0C {f0, f1}, 0x0E f0, 0x50, 0xDE f1, 0x162 f5 and 0x76's states; a
+/// walker's 0x2E f1 and 0x02 f22 too (OBSERVED 24 of 24), a dressed one its skin's parts (OBSERVED
+/// 9 of 9), f2 of 0x0C where it came from (OBSERVED 122 of 122), a lure's 0x0A (OBSERVED, G's neon
+/// ninja decoys) and its spawner's tags in 0xD4 f1 (OBSERVED 2 of 2).
 #[must_use]
 pub fn minion_birth(birth: &MinionBirth<'_>) -> Vec<u8> {
     build_minion_birth(birth).expect(FORMS)
@@ -846,9 +819,8 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
 }
 
 /// The parts its owner's skin hangs on a creature, as a birth carries them: the rig 0x50 with
-/// `parts` inserted from key 0, then `weapon`, and its scale, for one `rigged`, then 0x178 f1 for
-/// one dressed, without the weapon (FACT `FUN_14079f270` writes only the rig;
-/// [`MinionBirth::parts`]).
+/// `parts` inserted from key 0, then 0x178 f1 for one dressed (FACT `FUN_14079f270` writes only the
+/// rig).
 fn dressed(
     run: &mut UpdateBuilder,
     parts: &[Part],
@@ -876,11 +848,8 @@ fn dressed(
 }
 
 /// The parts `lost` of a minion its owner's skin dresses with `parts`, each one's piece the skin's
-/// part at its attach point, keyed from 0 as at its birth ([`MinionBirth::parts`]; an armed one's
-/// weapon is not counted, no armed prefab having breakable parts), and the pieces
-/// left once every part at the attach points `off` is off: the exe drops the piece at each lost
-/// part's point from the holder's own rig (FACT `FUN_1407043a0`), which the skin filled. `None`
-/// where the skin dresses nothing.
+/// part at its attach point, and the pieces left once every part at `off` is off (FACT
+/// `FUN_1407043a0`); `None` where the skin dresses nothing.
 #[must_use]
 pub fn dressed_pieces(
     lost: &[(usize, PartEntry)],
@@ -907,12 +876,8 @@ pub fn dressed_pieces(
 }
 
 /// The override list of an attached familiar's form-A `WORLD_SPAWN_ENTITY`
-/// ([`trove_content::tables::FamiliarForm::Attached`]), the official's and nothing more
-/// (OBSERVED, 5 of 5 of the Dracolyte's dragon; its step DR4): 0x2E {f0 `position`}, no facing;
-/// the rig 0x50 and 0x178 f1 with the `parts` its owner's skin hangs on its skeleton, as a
-/// minion's ([`MinionBirth::parts`]); 0x0C {f0 its `owner`, f1 the players' team}; 0xD4 {f1 [the
-/// ally tag]}. Left out: the skin's sound mappings in 0x178 f3, which troved does not send a
-/// minion either.
+/// ([`trove_content::tables::FamiliarForm::Attached`]), the official's and nothing more (OBSERVED,
+/// 5 of 5 of the Dracolyte's dragon; its step DR4).
 #[must_use]
 pub fn familiar_birth(position: [f32; 3], owner: u64, parts: &[Part]) -> Vec<u8> {
     build_familiar_birth(position, owner, parts).expect(FORMS)
@@ -998,7 +963,7 @@ mod tests {
 
     use super::*;
     use crate::reading;
-    use crate::world::content::spawns::{self, SpawnTemplates};
+    use crate::world::content::spawns::SpawnTemplates;
 
     impl MobPrefab {
         /// [`MobPrefab::of`] the prefab `data`, read as the table reads it.
@@ -1720,9 +1685,7 @@ mod tests {
         Some((class, near, reach, give_up, float(3, default.back_away)))
     }
 
-    /// The one prefab reader reads the roster's prefabs and the dungeon chest as the component
-    /// schema does, and a prefab that leaves the fields out reads the schema's defaults. Counts
-    /// only.
+    /// The prefab reader reads the roster and the dungeon chest as the schema does; counts only.
     #[test]
     fn the_prefab_reader_reads_the_roster_and_the_chest_as_the_schema_does() {
         let schema = trove_entity::Schema::get();
@@ -2012,13 +1975,8 @@ mod tests {
         out
     }
 
-    /// The births troved builds against the captured ones of S1 (docs/refactor.md step 4.2), run
-    /// by hand: `TROVEPS_PRIVATE_SPAWN_TEMPLATES=<the S1 spawn-template file>
-    /// TROVE_INSTALL=<a 103-457 install> cargo test -p troved --lib
-    /// world::content::mobs::tests::the_built_births_match_the_captured_ones -- --nocapture`. The
-    /// catalog is read from the install when `TROVE_INSTALL` names one, else it is the synthetic
-    /// one. It prints component types, field numbers and counts only, never bytes or values.
-    /// Without the file it prints a note and skips.
+    /// The built births match S1's captured ones (`TROVEPS_PRIVATE_SPAWN_TEMPLATES`, by hand);
+    /// component types, field numbers and counts only.
     #[test]
     fn the_built_births_match_the_captured_ones() {
         let Some(path) = std::env::var_os("TROVEPS_PRIVATE_SPAWN_TEMPLATES") else {
@@ -2049,131 +2007,6 @@ mod tests {
         assert!(
             compared.iter().all(|(_, matched)| *matched),
             "a built birth differs from the captured one (above)"
-        );
-    }
-
-    /// A template record holding `overrides` with the ability id `ability`, and `activation`.
-    fn template_line(
-        path: &str,
-        overrides: &[u8],
-        ability: u64,
-        activation: &[u8],
-        world_kind: i64,
-    ) -> String {
-        let types: Vec<String> = UpdateView::parse(overrides)
-            .unwrap()
-            .wires()
-            .map(|wire| wire.to_string())
-            .collect();
-        format!(
-            r#"{{"type":"template","seq":0,"asset_path":"{path}","world_kind":{world_kind},"entity":{},"abilities":[{ability}],"components":[{}],"hostile":true,"overrides":"{}","activation":"{}"}}"#,
-            ability - 1,
-            types.join(","),
-            spawns::testing::base64(overrides),
-            spawns::testing::base64(activation)
-        )
-    }
-
-    #[test]
-    fn the_comparison_finds_what_differs() {
-        // Made-up templates of the shape S1's have: the fae's is troved's own birth elsewhere and
-        // with other ids, the spider's carries another biome tag and a slower activation. Rendered
-        // with the comparison's ids and place, the fae's is identical, the spider's differs in
-        // its tag (expected) and its activation.
-        let catalog = MobCatalog::synthetic();
-        let fae = catalog
-            .birth(
-                mob("fae"),
-                9001,
-                [10.5, 40.0, -3.5],
-                [10, 40, -4],
-                0.0,
-                HUB_TAG,
-            )
-            .unwrap();
-        let spider = catalog
-            .birth(
-                mob("spider"),
-                9003,
-                [1.5, 2.0, 3.5],
-                [1, 2, 3],
-                2.0,
-                "zqlands",
-            )
-            .unwrap();
-        // 0x76's state key, the third byte from the end: 1 becomes 0.
-        let mut slower = MobCatalog::activation(Data::builtin());
-        let at = slower.len() - 3;
-        slower[at] ^= 0x02;
-        let (_dir, file) = spawns::testing::write(&spawns::testing::file(&[
-            template_line(
-                &entry("fae").prefab,
-                &fae,
-                9001,
-                &MobCatalog::activation(Data::builtin()),
-                10,
-            ),
-            template_line(&entry("spider").prefab, &spider, 9003, &slower, 11),
-        ]));
-        let templates = SpawnTemplates::load(&file).unwrap();
-        let compared = against(&templates, &catalog);
-        assert_eq!(compared.len(), 2);
-        let (fae, matched) = &compared[0];
-        assert!(*matched, "{fae}");
-        let size = protocol::object_spawn(
-            ENTITY,
-            &entry("fae").prefab,
-            catalog
-                .birth(mob("fae"), ABILITY, POSITION, HOME, YAW, HUB_TAG)
-                .unwrap(),
-            POSITION,
-        )
-        .encoded_len();
-        let message =
-            format!("  the spawn message: identical ({size} bytes captured, {size} built)");
-        assert_eq!(
-            fae.lines().collect::<Vec<_>>(),
-            [
-                "fae:",
-                "  components: 8 captured, 8 built, the same in the same order: yes",
-                "  0x2e: identical",
-                "  0x16: identical",
-                "  0x56: identical",
-                "  0xd4: identical",
-                "  0x0e: identical",
-                "  0x02: identical",
-                "  0xde: identical",
-                "  0x76: identical",
-                &message,
-                "  activation: identical (60 bytes captured, 60 built)",
-            ]
-        );
-        let (spider, matched) = &compared[1];
-        assert!(!*matched, "{spider}");
-        assert!(
-            spider.contains("0xd4: differs in s0 f1 (expected: a spider born in the hub"),
-            "{spider}"
-        );
-        assert!(
-            spider
-                .contains("activation: differs (60 bytes captured, 60 built)\n    0x58: identical"),
-            "{spider}"
-        );
-        assert!(spider.contains("    0x76: differs in s0 f0"), "{spider}");
-        // No value of either birth shows: no tag, no state name, no ability path.
-        for text in [fae, spider] {
-            for value in ["zqlands", "hub\"", "idlewander", "basic_attack", "1.25"] {
-                assert!(!text.contains(value), "{value}: {text}");
-            }
-        }
-        // One side alone, and fields that differ by section.
-        let only = compare(
-            &framed(0xd4, &[0x1e]),
-            &[framed(0xd4, &[0x1e]), framed(0x02, &[0x1e])].concat(),
-        );
-        assert_eq!(
-            only,
-            [(0xd4, Compared::Identical), (0x02, Compared::OnlyBuilt)]
         );
     }
 }

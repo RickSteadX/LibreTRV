@@ -1,15 +1,10 @@
 //! Component bodies and entities read back against the [`Schema`]: the reader beside [`Body`].
 //!
-//! [`ComponentView`] reads one body, whole ([`ComponentView::parse`]) or as a delta
-//! ([`ComponentView::parse_delta`]), and gives a field as the [`Val`] its type makes of it
-//! ([`ComponentView::get`]); a container a delta changes in part reads as a [`Patch`]
-//! ([`ComponentView::patch`]). [`EntityView`] frames an entity as `WORLD_LOCAL_PLAYER_LOADED`
-//! field 2 and the spawn messages carry it, [`UpdateView`] a bare run of delta components as
-//! `WORLD_ENTITY_UPDATE` field 1 and a form-A spawn's field 1 carry it (FACT,
-//! docs/research/protocol-map/entities.md sections 4 and 8). [`ObjectView`] reads one object of a
-//! nested class that no component holds, as [`crate::ObjectBuilder`] writes it: the world
-//! definition `WORLD_DATA` field 1 carries, the store's book. [`embedded`] lists the entities a
-//! value embeds, and [`plot_lot`] reads the lot a plot's 0x92 puts it on.
+//! [`ComponentView`] reads one body, whole or as a delta, and gives a field as the [`Val`] its type
+//! makes of it ([`ComponentView::get`]), a container changed in part as a [`Patch`]. [`EntityView`]
+//! frames an entity, [`UpdateView`] a bare run of delta components (FACT,
+//! docs/research/protocol-map/entities.md sections 4 and 8), [`ObjectView`] one object of a nested
+//! class; [`embedded`] lists the entities a value embeds, and [`plot_lot`] reads a plot's lot.
 //!
 //! The reader takes what came and says what it did not expect ([`Note`]): a component the schema
 //! does not have, a section or field the class does not have and a value the field's type does
@@ -941,11 +936,9 @@ fn element_fits(expect: Expect<'_>, value: &Value<'_>) -> bool {
     container_element(expect.kind, expect.element).is_none_or(|want| *tag == want)
 }
 
-/// An object's sections, read by its class where the schema has the class's layout. A nested
-/// class with no section in the schema lacks one because the export did not read it:
-/// `class_unknown`, the export's name for a class it did not resolve, and classes such as
-/// `TinyQuestsComponent.ActiveTinyQuest`, whose fields components.md and the mockups list. Every
-/// field is kept, a repeated number too ([`nth_field`]); [`Obj::get`] gives the first.
+/// An object's sections, read by its class where the schema has the class's layout (a class the
+/// export did not resolve has none); every field is kept, a repeated number too ([`nth_field`]),
+/// and [`Obj::get`] gives the first.
 ///
 /// A polymorphicobject whose f0 names a class of the schema has f1 read as that class
 /// ([`polymorphic`]).

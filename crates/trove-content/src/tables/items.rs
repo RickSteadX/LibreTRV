@@ -6,10 +6,8 @@
 //! `SetPlacement`'s int 50 names (docs/research/s7-action-content.md section 2.3). Its sections are
 //! an empty one and one whose field 0 is an object `{0: block type, 1: value, 2: {}, 3: flags}`,
 //! the material the item places, in the same raw encoding as the block palette's fields 0, 2 and 1
-//! ([`super::palette`]). Every one of the 329 palette entries has an item prefab at
-//! `prefabs/<path>.binfab` with a 0x64 material, equal to the entry's own fields in 294 of 329;
-//! the rest are the music notes and game-rule blocks whose path repeats in the palette (the prefab
-//! names one of the variants) and the player signs, whose prefab leaves out a flags of 0.
+//! ([`super::palette`]). Every palette entry has an item prefab at `prefabs/<path>.binfab` with a
+//! 0x64 material, equal to the entry's own fields in 294 of 329.
 //!
 //! Most block items in a player's inventory are not palette entries: the S1 owner's own entity
 //! names 9 `placeable/block/` paths and none is a palette path, and the material of the 7 with a

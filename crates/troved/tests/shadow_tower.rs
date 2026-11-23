@@ -66,11 +66,8 @@ const ARENA: [&str; 2] = [
     "placeable/portal/zq_arena_shut",
 ];
 
-/// The built-in tower data's tower of one made-up room, its runs of `rooms` dungeons lingering
-/// 10 s: a 9 × 9 floor, its plug at a corner, a mob, a mini boss and a boss, beside its start a
-/// Normal station, a Hard one and one of [`ARENA`], each a switchable portal of the open prefab and
-/// its closed one, and its next portal; the floor sets' Normal flux is [`FLUX`] and their Normal
-/// level [`LEVEL`], the Hard's and Ultra's above, floor 6's 10 levels higher.
+/// The built-in tower data's tower of one made-up room, its runs of `rooms` dungeons lingering 10
+/// s, with its Normal, Hard and [`ARENA`] stations.
 fn tower(rooms: usize) -> Arc<Tower> {
     let data = TowerData {
         linger: 10,
@@ -537,9 +534,7 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
     first.close().await;
 }
 
-/// Admins open what the window refuses them (step T12A2): a player's `!floor 2` is refused with
-/// the install's text, and the `!floor 6` of an admin with nothing cleared and its Power Rank below
-/// floor 6's opens floor 6 at the Hard station, the nearest, for its flux.
+/// An admin's `!floor` opens a floor past its clears and rank; a player's is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_opens_a_floor_past_its_clears_and_rank_and_floor_is_for_admins() {
     const WARDEN: u64 = 900_000_000_000_821;
@@ -590,10 +585,7 @@ async fn an_admin_opens_a_floor_past_its_clears_and_rank_and_floor_is_for_admins
     player.close().await;
 }
 
-/// The Titan room's station (step T12A3), in a run of a Pinnacle alone: it stands closed though its
-/// kit places it open. Alice, with floors 1 and 2 cleared on Hard, opens floor 2 there on Hard,
-/// which its prefabs do not name, and pays; her Loot key at its portal takes her into floor 2's
-/// run, and the window's LOBBY, the atlas's join of the lobby, from there to the lobby.
+/// A Pinnacle's station opens the next floor, and its LOBBY button leads back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pinnacles_station_opens_the_next_floor_and_its_lobby_button_leads_back() {
     const ALICE: u64 = 900_000_000_000_831;

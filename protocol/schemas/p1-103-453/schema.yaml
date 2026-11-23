@@ -2,15 +2,11 @@
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 name: p1-103-453
-description: >-
-  Message layer of build STABLE-103-453 as implemented by prior art P1, used for STABLE-103-455-A-339046 until
-  captures confirm or correct it. 40 top-level types, 8 inner types.
+description: Message layer of build STABLE-103-453 as implemented by prior art P1, used for STABLE-103-455-A-339046 until captures
+  confirm or correct it. 40 top-level types, 8 inner types.
 status: provisional
-source: >-
-  protocol/seeds/p1-messages.yaml and docs/research/p1-message-layer.md, from NepoOwen/trove-network-client @
-  aa286acc11c8436e4ac7015558404b04848be644 (MIT, Copyright (c) 2026 NepoOwen); exe_hits from
-  docs/research/s2-static-exe-check.md (Trove_x64.exe of STABLE-103-455-A-339046).
-notes: >-
-  Nothing here is confirmed on a 103-455 capture, so verified_on is empty everywhere. INFERRED and UNVERIFIED
-  in notes follow the research docs. Integer fields accept wires 0-3 on receipt and are written by value (0 ->
-  wire 0, 1 -> wire 1, negative -> wire 2, else wire 3) unless force_wire says otherwise.
+source: protocol/seeds/p1-messages.yaml and docs/research/p1-message-layer.md, from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
+  (MIT, Copyright (c) 2026 NepoOwen); exe_hits from docs/research/s2-static-exe-check.md (Trove_x64.exe of STABLE-103-455-A-339046).
+notes: Nothing here is confirmed on a 103-455 capture, so verified_on is empty everywhere. INFERRED and UNVERIFIED in notes
+  follow the research docs. Integer fields accept wires 0-3 on receipt and are written by value (0 -> wire 0, 1 -> wire
+  1, negative -> wire 2, else wire 3) unless force_wire says otherwise.

@@ -520,52 +520,6 @@ async fn class_sends_set_class_and_prints_the_others_events() {
     assert_eq!(kinds(&lines).last().map(String::as_str), Some("closed"));
 }
 
-/// The real key file and the committed profile: skipped when `secrets/framing-p1.yaml` is absent.
-#[tokio::test]
-async fn real_secrets_match_the_committed_profile() {
-    let secrets = workspace().join("secrets");
-    let file = secrets.join("framing-p1.yaml");
-    if !file.is_file() {
-        eprintln!(
-            "note: real_secrets_match_the_committed_profile: secrets/framing-p1.yaml is absent (git-ignored); skipping"
-        );
-        return;
-    }
-    let material = trove_codec::load_framing_keys_from_secrets(&file).expect("key file reads");
-    let server = FakeServer::bind_with(FramingKeys::new(material.key, material.iv)).await;
-    drop(material);
-    let as_addr = server.as_addr().to_string();
-    let script = tokio::spawn(async move {
-        let seen = serve_login(&server).await;
-        (server, seen)
-    });
-    let output = trove_hc(&[
-        "login",
-        "--as",
-        &as_addr,
-        "--account-id",
-        "12345678",
-        "--protocol",
-        &arg(&workspace().join("protocol")),
-        "--secrets",
-        &arg(&secrets),
-        "--build",
-        "STABLE-103-455-A-339046",
-        "--json",
-    ])
-    .await;
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let lines = json_lines(&output);
-    assert_eq!(lines[0]["build"], "STABLE-103-455-A-339046");
-    assert!(lines.iter().any(|l| l["kind"] == "in_game"));
-    let _ = script.await.expect("server script");
-}
-
 /// Keys read from the install copy the way troved reads them: skipped without the install.
 #[tokio::test]
 async fn keys_from_the_install_like_troved() {

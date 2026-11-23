@@ -3,7 +3,7 @@
 //! A puppet enters a world through the world host like a real player ([`super::host::WorldHost`]):
 //! it has an account, an entity, a position in trove-world and an outbox, so mobs see it, chase it
 //! and hit it, and its strikes go through the same [`super::host::Strike`] path as a client's.
-//! What the host sends it is read as a client would read it, and kept as a [`PuppetReport`]:
+//! What the host sends it is read as a client would read it, and kept as a [`PuppetStatus`]:
 //! message counts by name, its health, the mobs it was shown and what became of them, and the hits
 //! it dealt and took. A mob's AI state is read from its updates through trove-entity's reader, as
 //! trove-world names the states ([`mob_state`]). The admin endpoint drives it (`trovectl puppet
@@ -16,36 +16,10 @@
 //! moves for them like another player, under its `puppet.add` name when given, else its account's
 //! display name, with the ability ids troved gives it as it gives a client's own entity.
 //!
-//! What the others see of a puppet is what they see of a client: its moves (the host's movement
-//! relay, `SetVelocity` among it) and its movement keys, forward while it walks
-//! ([`protocol::input_update`], from which the client animates its walk), its facing, its swings and
-//! abilities as `BeginInteraction` with the id its entity gives the ability and `EndInteraction`
-//! (s7-net-events section 7.4), its jumps (section 6) and its emotes (`StartEmote`,
-//! [`protocol::EMOTES`]).
-//!
-//! A puppet walks by the client's own motion rules ([`super::walker`]), over the blocks of its
-//! world ([`host::WorldHost::walk`]). A client simulates another player itself from its movement
-//! keys, facing and jumps, so a puppet's forward key, facing and jumps go to the others reliably,
-//! in one frame, when its walker takes them, and its moves only correct a little drift. It speeds
-//! up and slides to a stop as a player does, falls, climbs a step of a block and steps down one,
-//! and steers as one: it sets off for a goal, lets go of forward where its slide ends there, turns
-//! only past 5° ([`TURN_STEP`]), jumps when a block too high to climb stops it, and following a
-//! player it waits until the player is a step away ([`FOLLOW_SLACK`]). The owner saw the puppet of
-//! before, which moved in steps of 0.8 blocks at full speed, showed a new facing at most every
-//! 0.25 s and crept toward the followed player's height, snap back to its path when it followed
-//! the owner in circles, rubber-band at each small step and on stairs, and jitter after jumping
-//! off a ledge (2026-10-23; docs/research/s10-remote-player-motion.md).
-//!
 //! Its chat lines (`say`) go to the real players it is shown to on their AS connections
 //! ([`crate::sessions::Session::post_line`]) as a player's line ([`protocol::player_line`]); on the
 //! say channel their clients show it over the puppet's head when they are within 40 blocks of it,
-//! and do not show it at all otherwise (FACT, the client's chat handler). A line is never logged. A
-//! class switch (`class`) is stored for its account as a client's is; a class the account does not
-//! own is granted to it first, as a store purchase grants one.
-//!
-//! A puppet that dies (a mob's or a PvP hit, `trove_world::combat`) stands still, and once its
-//! respawn is allowed asks for it as a client's death screen does (`RequestImmediateRespawn`,
-//! [`crate::world::host::WorldHost::respawn`]); it comes back at the spawn.
+//! and do not show it at all otherwise (FACT, the client's chat handler). A line is never logged.
 //!
 //! A puppet's account must be an allowed local account that is not in a world. Puppets live in
 //! troved's memory only and end with it.
@@ -59,6 +33,8 @@ use std::time::Duration;
 use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
 use tokio::time::Instant;
 use tracing::{debug, info};
+use trove_admin::results::{MessageCount, PuppetStatus, SeenMob};
+use trove_admin::{ChatChannel, EntityRef, PuppetAction};
 use trove_codec::RawMessage;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_codec::typed::Message;
@@ -71,12 +47,13 @@ use trove_store::{AccountId, WorldId};
 use trove_world::{EntityId, MobState, ObjectCatalog, SessionId};
 
 use super::actions::{
-    self, Actions, Answer, Context, EngineAbilities, FIRST_SWING, SWING_PERIOD, WorldClock,
+    Actions, Answer, Context, EngineAbilities, FIRST_SWING, SWING_PERIOD, WorldClock,
 };
 use super::host::{self, Join, Seat, Strike, TickGate};
 use super::inbox::Inbox;
 use super::net_event::{self, MovementUpdate, Param};
 use super::walker::{Inputs, Pilot, TURN_STEP, Walker};
+use crate::admin::{admin_account, admin_world};
 use crate::chat;
 use crate::net::lock;
 use crate::protocol;
@@ -103,8 +80,7 @@ const MOVE_PERIOD: Duration = Duration::from_millis(200);
 /// troved's base stats at from its relayed movement keys, its MovementSpeed (stat 8, 80) × 0.1
 /// (FACT, `FUN_140775c10`, and `FUN_1408f8eb0`, which smooths a position correction over
 /// `error / (1.5 × max(5, stat 8 × 0.1))` seconds; mobs of stat 68 chased at the 6.8 OBSERVED in
-/// S1). A slower puppet ran
-/// ahead on the owner's client and was pulled back by each transform (2026-10-23).
+/// S1).
 const WALK_SPEED: f32 = 8.0;
 
 /// A fighting or following puppet stops this near its target, in blocks; ours, inside the swing's
@@ -205,122 +181,6 @@ pub(crate) struct PuppetSpec {
     pub(crate) visible: bool,
 }
 
-/// What a puppet is told to do (`puppet.act`). Angles are in degrees, yaw 0 facing +z and 90
-/// facing +x, as the client's `SetInput` yaw.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum PuppetAction {
-    /// Walk to a point.
-    Goto { to: [f32; 3] },
-    /// Stand at a point at once.
-    Teleport { to: [f32; 3] },
-    /// Turn to a yaw.
-    Face { yaw_degrees: f32 },
-    /// Stop walking, attacking and fighting.
-    Stop,
-    /// Hold the basic attack for a while, swinging where it faces.
-    Attack { seconds: f32 },
-    /// Use a class ability once: without a path the bar's class ability, struck at once; with
-    /// the path of an ability on its bar, the inputs a real client sends for it, aimed at `aim`
-    /// or ahead ([`Routing`]).
-    Ability {
-        path: Option<String>,
-        aim: Option<[f32; 3]>,
-    },
-    /// Shoot once where it faces.
-    Shoot,
-    /// Seek the nearest living mob it was shown and fight it, then the next, until told to stop.
-    Fight,
-    /// Walk after an entity (a player or a mob), or a player by name.
-    Follow { target: FollowTarget },
-    /// Spawn mobs beside it, as an admin's `!spawn <mob> <count>`.
-    Spawn { mob: String, count: usize },
-    /// Remove the spawned mobs of its world, as `!despawn`.
-    Despawn,
-    /// Bring floor `floor`'s Titan beside it, as an admin's `!titan <floor> <difficulty>`.
-    Titan {
-        floor: u8,
-        difficulty: trove_admin::TowerDifficulty,
-    },
-    /// Say a chat line to the real players it is shown to, on their say channel or, with
-    /// `world`, their world channel. The text is never logged.
-    Say { text: String, world: bool },
-    /// Jump where it stands.
-    Jump,
-    /// Play the emote of `StartEmote` number `emote` ([`protocol::EMOTES`]) where it stands.
-    Emote { emote: i64 },
-    /// Switch to the class of file stem `class`.
-    Class { class: String },
-    /// Walk about at random within `radius` blocks of where it stands.
-    Wander { radius: f32 },
-    /// Equip the first piece of the prefab `prefab` it holds, as the client's `EquipItem` asks.
-    Equip { prefab: String },
-    /// Put the style `style` on (`on`) or take it off, as the collections window asks.
-    Style { style: String, on: bool },
-    /// Put the costume or secondary skin `skin` on (`on`) or take it off, as `EquipSkin` asks.
-    Costume { skin: String, on: bool },
-    /// Choose the collectable `key` of the `KCollectionType` `kind` for its bar (`on`), or take
-    /// it off, as the collections window's `Equip` and `Unequip` ask.
-    Choose { kind: i64, key: String, on: bool },
-}
-
-/// Whom a following puppet walks after.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum FollowTarget {
-    /// An entity of its world, by id.
-    Entity(u64),
-    /// The player of its world shown under this name, matched without regard to case.
-    Player(String),
-}
-
-/// A mob as a puppet saw it.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct SeenMob {
-    pub(crate) entity: u64,
-    /// `WORLD_SPAWN_ENTITY` field 2.
-    pub(crate) asset_path: Option<String>,
-    /// Where the messages put it now.
-    pub(crate) position: [f32; 3],
-    /// Its distance from the puppet on the ground plane.
-    pub(crate) distance: f32,
-    /// Its health from the last `SetHealthLocal` or health update, if any came.
-    pub(crate) health: Option<i64>,
-    /// Whether it died (`PlayDyingEffects`, or the dead AI state), waiting for its removal.
-    pub(crate) dying: bool,
-}
-
-/// A puppet's state and what it received.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct PuppetReport {
-    pub(crate) id: u32,
-    pub(crate) account: AccountId,
-    pub(crate) entity: u64,
-    pub(crate) world: WorldId,
-    pub(crate) visible: bool,
-    pub(crate) position: [f32; 3],
-    pub(crate) yaw_degrees: f32,
-    /// What it is doing: `idle`, `walking`, `following`, `attacking`, `fighting`, `jumping`,
-    /// `wandering`, or `dead` until its respawn.
-    pub(crate) mode: &'static str,
-    /// Its health as a share of its maximum, in percent (`None` for a maximum that is not above
-    /// 0, which the world host never gives).
-    pub(crate) health_percent: Option<f32>,
-    /// Hits it dealt (combat texts it got) and their damage in all.
-    pub(crate) hits_dealt: u64,
-    pub(crate) damage_dealt: i64,
-    /// Mobs that died after it hit them.
-    pub(crate) kills: u64,
-    /// Hits it took from mobs.
-    pub(crate) hits_taken: u64,
-    /// Its energy as its last `SetCombatEnergyLocal` told it.
-    pub(crate) energy: Option<i64>,
-    /// The mobs it was shown that are still there, nearest first.
-    pub(crate) mobs: Vec<SeenMob>,
-    /// Messages received, by name (net events by event name, others by message type), most first.
-    pub(crate) received: Vec<(String, u64)>,
-    /// What the last action did, when it says more than the state shows.
-    pub(crate) note: Option<String>,
-}
-
 /// Why a puppet request failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum PuppetError {
@@ -330,37 +190,6 @@ pub(crate) enum PuppetError {
     Refused(String),
     #[error("troved is shutting down")]
     Gone,
-}
-
-impl fmt::Display for PuppetAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Goto { .. } => "goto",
-            Self::Teleport { .. } => "teleport",
-            Self::Face { .. } => "face",
-            Self::Stop => "stop",
-            Self::Attack { .. } => "attack",
-            Self::Ability { .. } => "ability",
-            Self::Shoot => "shoot",
-            Self::Fight => "fight",
-            Self::Follow { .. } => "follow",
-            Self::Spawn { .. } => "spawn",
-            Self::Despawn => "despawn",
-            Self::Titan { .. } => "titan",
-            Self::Say { .. } => "say",
-            Self::Jump => "jump",
-            Self::Emote { .. } => "emote",
-            Self::Class { .. } => "class",
-            Self::Wander { .. } => "wander",
-            Self::Equip { .. } => "equip",
-            Self::Style { on: true, .. } => "style",
-            Self::Style { on: false, .. } => "unstyle",
-            Self::Costume { on: true, .. } => "costume",
-            Self::Costume { on: false, .. } => "uncostume",
-            Self::Choose { on: true, .. } => "choose",
-            Self::Choose { on: false, .. } => "unchoose",
-        })
-    }
 }
 
 /// The puppets of a running troved, held in [`crate::server::Shared`].
@@ -392,7 +221,7 @@ impl Puppets {
         &self,
         shared: &Arc<Shared>,
         spec: PuppetSpec,
-    ) -> Result<PuppetReport, PuppetError> {
+    ) -> Result<PuppetStatus, PuppetError> {
         if lock(&self.board).len() >= MAX_PUPPETS {
             return Err(PuppetError::Refused(format!(
                 "troved runs at most {MAX_PUPPETS} puppets"
@@ -409,7 +238,7 @@ impl Puppets {
         shared: &Arc<Shared>,
         id: u32,
         world: WorldId,
-    ) -> Result<PuppetReport, PuppetError> {
+    ) -> Result<PuppetStatus, PuppetError> {
         let mut spec = lock(&self.board)
             .get(&id)
             .map(|handle| handle.spec.clone())
@@ -427,7 +256,7 @@ impl Puppets {
         shared: &Arc<Shared>,
         id: u32,
         spec: PuppetSpec,
-    ) -> Result<PuppetReport, PuppetError> {
+    ) -> Result<PuppetStatus, PuppetError> {
         let kept = spec.clone();
         let session = SessionId(SESSION_BASE + u64::from(id));
         let entity = shared.next_entity_id();
@@ -509,7 +338,6 @@ impl Puppets {
             &shared.world_content.abilities,
             &shared.world_content.prefabs,
             &shared.world_content.items,
-            &actions::ENGINE_CLASSES,
         );
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
         let now = Instant::now();
@@ -566,7 +394,7 @@ impl Puppets {
         &self,
         id: u32,
         action: PuppetAction,
-    ) -> Result<PuppetReport, PuppetError> {
+    ) -> Result<PuppetStatus, PuppetError> {
         let commands = self.commands(id)?;
         let (tx, rx) = oneshot::channel();
         commands
@@ -582,14 +410,14 @@ impl Puppets {
     }
 
     /// Reports puppet `id`.
-    pub(crate) async fn report(&self, id: u32) -> Result<PuppetReport, PuppetError> {
+    pub(crate) async fn report(&self, id: u32) -> Result<PuppetStatus, PuppetError> {
         let board = lock(&self.board);
         let handle = board.get(&id).ok_or(PuppetError::NotFound(id))?;
         Ok(lock(&handle.view).report(id))
     }
 
     /// Reports every puppet, by id.
-    pub(crate) async fn list(&self) -> Vec<PuppetReport> {
+    pub(crate) async fn list(&self) -> Vec<PuppetStatus> {
         let board = lock(&self.board);
         board
             .iter()
@@ -598,7 +426,7 @@ impl Puppets {
     }
 
     /// Takes puppet `id` out of its world; reports it as it was last.
-    pub(crate) async fn remove(&self, id: u32) -> Result<PuppetReport, PuppetError> {
+    pub(crate) async fn remove(&self, id: u32) -> Result<PuppetStatus, PuppetError> {
         let handle = lock(&self.board)
             .remove(&id)
             .ok_or(PuppetError::NotFound(id))?;
@@ -626,10 +454,18 @@ fn report(
     world: WorldId,
     visible: bool,
     view: &Mutex<View>,
-) -> PuppetReport {
+) -> PuppetStatus {
     let mut view = lock(view);
     view.identity = Some((account, entity, world, visible));
     view.report(id)
+}
+
+/// The `StartEmote` number of `emote` ([`protocol::EMOTES`]), 0 for one the client has no number for.
+fn emote_number(emote: trove_admin::Emote) -> i64 {
+    protocol::EMOTES
+        .iter()
+        .find(|(_, name)| *name == emote.name())
+        .map_or(0, |(number, _)| *number)
 }
 
 /// What a puppet does between commands.
@@ -703,12 +539,8 @@ impl Seen {
 }
 
 /// The AI state that a `WORLD_ENTITY_UPDATE` shows of the mob it names, read as a client reads it
-/// through trove-entity's reader ([`UpdateView`]): the state's key in the behaviour's section 0
-/// (0x76 f0: 1 `idlewander`, 2 `meleeattack`, 6 `return`, and at death 4, a key outside the
-/// states' map) and, for a chase, its target in the brain (0x56 f8), as trove-world names the
-/// states (OBSERVED forms, s8-mob-motion section 3.3; [`protocol::mob_state`] writes them, and the
-/// activation leaves a mob idle). `None` for any other message, a key it does not name, and a
-/// chase without a target.
+/// through trove-entity's reader ([`UpdateView`]), as trove-world names the states (OBSERVED forms,
+/// s8-mob-motion section 3.3); `None` for any other message.
 fn mob_state(message: &RawMessage) -> Option<(u64, MobState)> {
     if message.type_id != wire::WorldEntityUpdate::TYPE_ID {
         return None;
@@ -815,7 +647,7 @@ impl View {
         }
     }
 
-    fn report(&self, id: u32) -> PuppetReport {
+    fn report(&self, id: u32) -> PuppetStatus {
         let now = Instant::now();
         let (account, entity, world, visible) =
             self.identity
@@ -836,19 +668,22 @@ impl View {
             })
             .collect();
         mobs.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-        let mut received: Vec<(String, u64)> = self
+        let mut received: Vec<MessageCount> = self
             .received
             .iter()
-            .map(|(name, count)| (name.clone(), *count))
+            .map(|(name, count)| MessageCount {
+                name: name.clone(),
+                count: *count,
+            })
             .collect();
-        received.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        received.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
         let health_percent =
             (self.max_health > 0.0).then(|| (self.health / self.max_health * 100.0) as f32);
-        PuppetReport {
+        PuppetStatus {
             id,
-            account,
+            account: admin_account(account),
             entity,
-            world,
+            world: admin_world(world),
             visible,
             position: self.position,
             yaw_degrees: self.yaw.to_degrees(),
@@ -856,7 +691,8 @@ impl View {
                 "dead"
             } else {
                 self.mode
-            },
+            }
+            .to_owned(),
             health_percent,
             hits_dealt: self.hits_dealt,
             damage_dealt: self.damage_dealt,
@@ -1135,10 +971,8 @@ fn class_ability(bar: &[(String, u64)]) -> Option<u64> {
 }
 
 /// The game connection's routing a puppet's abilities used by path go through: each event a real
-/// client sends for a use goes to [`Actions::on_event`] with the puppet's context, and each answer
-/// is carried out as the game connection carries it out ([`Actions::carry_out`]). So an ability
-/// the engine runs ([`EngineAbilities`] of [`actions::ENGINE_CLASSES`]) reaches the puppet's
-/// inbox, and any other takes a client's path for its kind (a class ability's strike, a shot).
+/// client sends for a use goes to [`Actions::on_event`], and each answer is carried out as a
+/// client's.
 struct Routing {
     /// The puppet's entity id.
     entity: u64,
@@ -1272,9 +1106,7 @@ impl Routing {
     }
 
     /// Routes its client's `SetInput (f32 0, f32 yaw, int keys, f32 1, f32 0)` (OBSERVED,
-    /// s7-net-events section 5.3), so that its strikes go where it faces, as a client's do. The
-    /// answer, its facing and keys for the others, is dropped: the puppet shows those itself
-    /// ([`Puppet::send_inputs`]).
+    /// s7-net-events section 5.3), so that its strikes go where it faces; the answer is dropped.
     fn face(&mut self, yaw: f32, keys: i64, objects: &ObjectCatalog, now: Instant) {
         let input = [
             Param::F32(0.0),
@@ -1361,14 +1193,9 @@ impl Routing {
 }
 
 /// The events a real client sends for one use of the bar item `item` at `path` on interaction
-/// `counter`: `BeginOrQueueInteraction (i64 item, i64 counter, string path)`, the RPC as
-/// `ReceiveItemRPCFromClient (i64 item, string rpc, int component, i64 counter, string
-/// payload·00)` on the component's index (its type halved), then `EndOrQueueInteraction (i64
-/// counter, string path)` (OBSERVED, s7-net-events sections 3.1, 7.1 and 9.1;
-/// docs/research/abilities-icemage.md section 3.3). Field 4 (none, none, 202 for the bar) is not
-/// among the parameters the routing reads: a throw comes from no container, which the world host
-/// takes as the bar. A picker's begin names the picker, then `VerifySlot (int slot)` on 162 under
-/// its id, and the RPC and the end name what it plays (OBSERVED, Boomeranger design section 1.2).
+/// `counter`: `BeginOrQueueInteraction`, the RPC as `ReceiveItemRPCFromClient` on the component's
+/// index, then `EndOrQueueInteraction` (OBSERVED, s7-net-events sections 3.1, 7.1 and 9.1); a
+/// picker's with `VerifySlot` after the begin (OBSERVED, Boomeranger design section 1.2).
 fn use_events(
     item: i64,
     counter: i64,
@@ -1478,13 +1305,8 @@ fn use_events(
 }
 
 /// The RPC a puppet at `position` facing `yaw` (radians) sends for an ability of `kind`: a
-/// shooter's, a fan's, a multishot's, a charged shooter's or a breath's shot from
-/// [`SHOT_HEIGHT`], the charged one held to its full charge and one [`DRIVE`] more, along its
-/// facing or towards `aim`, and a thrower's throw the same way, a charged throw's held as the
-/// charged shot; a summon's aim, its facing or the way to `aim` on the ground plane, at `aim` or
-/// [`AIM_AHEAD`] blocks ahead at its feet's height, and a charge's or a leap's target the same
-/// way; a channel's hold of [`CHANNEL_HOLD`]; none for another use. A blink's direction goes as
-/// a throw's, or its facing for one of f13 0, and a grapple's origin and direction as a shot's.
+/// shot, throw, aim, target or hold as the kind's client sends it, along its facing or towards
+/// `aim`; none for another use.
 fn use_rpc(kind: &UseKind, position: [f32; 3], yaw: f32, aim: Option<[f32; 3]>) -> Option<UseRpc> {
     let [x, y, z] = position;
     let facing = [yaw.sin(), 0.0, yaw.cos()];
@@ -1656,15 +1478,22 @@ impl Puppet {
     /// Carries out a command; `Ok` with a note worth reporting, `Err` with a refusal.
     async fn act(&mut self, action: PuppetAction) -> Result<Option<String>, String> {
         let now = Instant::now();
+        // Style, costume and choose put on what unstyle, uncostume and unchoose take off.
+        let on = !matches!(
+            action,
+            PuppetAction::Unstyle { .. }
+                | PuppetAction::Uncostume { .. }
+                | PuppetAction::Unchoose { .. }
+        );
         match action {
-            PuppetAction::Goto { to } => self.set_mode(Mode::Walk { to }),
-            PuppetAction::Teleport { to } => {
+            PuppetAction::Goto { x, y, z } => self.set_mode(Mode::Walk { to: [x, y, z] }),
+            PuppetAction::Teleport { x, y, z } => {
                 self.set_mode(Mode::Idle);
                 self.advance(now).await;
                 let inputs = self.pilot.halt();
                 self.send_inputs(inputs);
-                // Where it lands, if `to` is in the air, its next moves tell.
-                self.land_at(to, now);
+                // Where it lands, if the point is in the air, its next moves tell.
+                self.land_at([x, y, z], now);
             }
             PuppetAction::Face { yaw_degrees } => {
                 let yaw = self.pilot.face(yaw_degrees.to_radians(), 0.0);
@@ -1691,7 +1520,7 @@ impl Puppet {
             PuppetAction::Ability {
                 path: Some(path),
                 aim,
-            } => return self.use_ability(&path, aim, now).await.map(Some),
+            } => return self.use_ability(path.as_str(), aim, now).await.map(Some),
             // trove-admin's check refuses it first; a guard.
             PuppetAction::Ability {
                 path: None,
@@ -1716,11 +1545,11 @@ impl Puppet {
                 return Ok(Some(format!("the shot hit {hits} mob(s)")));
             }
             PuppetAction::Fight => self.set_mode(Mode::Fight { next: now }),
-            PuppetAction::Follow { target } => {
-                let entity = match target {
-                    FollowTarget::Entity(entity) => entity,
-                    FollowTarget::Player(name) => {
-                        let session = self.session;
+            PuppetAction::Follow { entity } => {
+                let entity = match entity {
+                    EntityRef::Id(entity) => entity,
+                    EntityRef::Name(name) => {
+                        let (session, name) = (self.session, String::from(name));
                         self.host
                             .call_world(move |_, world| world.player_named(session, &name))
                             .await
@@ -1749,7 +1578,10 @@ impl Puppet {
                     chat::run_line(&self.shared, self.account, &line).await,
                 ));
             }
-            PuppetAction::Say { text, world } => return self.say(&text, world).await.map(Some),
+            PuppetAction::Say { text, channel } => {
+                let world = channel == ChatChannel::World;
+                return self.say(text.as_str(), world).await.map(Some);
+            }
             PuppetAction::Jump => {
                 self.advance(now).await;
                 if !self.pilot.walker.jump() {
@@ -1764,9 +1596,12 @@ impl Puppet {
                 self.set_mode(Mode::Idle);
                 let inputs = self.pilot.release();
                 self.send_inputs(inputs);
-                self.relay(vec![protocol::start_emote(self.entity, emote)]);
+                let number = emote_number(emote);
+                self.relay(vec![protocol::start_emote(self.entity, number)]);
             }
-            PuppetAction::Class { class } => return self.switch_class(&class).await.map(Some),
+            PuppetAction::Class { class } => {
+                return self.switch_class(class.as_str()).await.map(Some);
+            }
             PuppetAction::Wander { radius } => self.set_mode(Mode::Wander {
                 home: self.pilot.walker.position,
                 radius: radius.clamp(0.5, 32.0),
@@ -1774,7 +1609,7 @@ impl Puppet {
                 rest: now,
             }),
             PuppetAction::Equip { prefab } => {
-                let session = self.session;
+                let (session, prefab) = (self.session, prefab.as_str().to_owned());
                 return self
                     .host
                     .call_world(move |store, world| world.equip_prefab(store, session, &prefab))
@@ -1782,8 +1617,8 @@ impl Puppet {
                     .map_err(|_| "troved is shutting down".to_owned())?
                     .map(Some);
             }
-            PuppetAction::Style { style, on } => {
-                let session = self.session;
+            PuppetAction::Style { style } | PuppetAction::Unstyle { style } => {
+                let (session, style) = (self.session, style.as_str().to_owned());
                 return self
                     .host
                     .call_world(move |store, world| world.style(store, session, &style, on))
@@ -1792,8 +1627,8 @@ impl Puppet {
                     .map(|()| Some(if on { "style on" } else { "style off" }.to_owned()))
                     .map_err(|refusal| refusal.to_string());
             }
-            PuppetAction::Costume { skin, on } => {
-                let session = self.session;
+            PuppetAction::Costume { costume: skin } | PuppetAction::Uncostume { costume: skin } => {
+                let (session, skin) = (self.session, skin.as_str().to_owned());
                 return self
                     .host
                     .call_world(move |store, world| world.costume(store, session, &skin, on))
@@ -1802,8 +1637,10 @@ impl Puppet {
                     .map(|()| Some(if on { "costume on" } else { "costume off" }.to_owned()))
                     .map_err(|refusal| refusal.to_string());
             }
-            PuppetAction::Choose { kind, key, on } => {
-                let session = self.session;
+            PuppetAction::Choose { collection, prefab }
+            | PuppetAction::Unchoose { collection, prefab } => {
+                let (session, kind, key) =
+                    (self.session, collection.kind(), prefab.as_str().to_owned());
                 return self
                     .host
                     .call_world(move |store, world| {
@@ -1818,18 +1655,17 @@ impl Puppet {
                     .map(|()| Some(if on { "chosen" } else { "taken off" }.to_owned()))
                     .map_err(|refusal| refusal.to_string());
             }
+            // The admin endpoint moves it through the board first ([`Puppets::relocate`]); a guard.
+            PuppetAction::World { .. } => {
+                return Err("the board moves a puppet to another world".to_owned());
+            }
         }
         Ok(None)
     }
 
     /// `ability <path>`: the inputs of the ability `path` of its bar, or of what that picker plays
-    /// on its weapon ([`Played`]), aimed at `aim` or ahead ([`use_rpc`]), facing where it does,
-    /// through the game connection's routing ([`Routing`]), each carried out before the next, as a
-    /// melee pick's end needs its begin's swings, a charged shot or a channel's end after its hold
-    /// ([`Puppet::hold`]), and a charge's line walked or a blink's move made after its end
-    /// ([`Puppet::rush`], [`Puppet::blink`]), or a grapple's pull or a leap's flight ridden
-    /// ([`Puppet::ride`]); its own frames read as its client reads them. A note of the
-    /// interaction, or why it was refused.
+    /// on its weapon ([`Played`]), aimed at `aim` or ahead, through the game connection's routing
+    /// ([`Routing`]); a note of the interaction, or why it was refused.
     async fn use_ability(
         &mut self,
         path: &str,
@@ -1905,9 +1741,7 @@ impl Puppet {
     }
 
     /// Moves itself where the world's blink put it, as its own client moves after its
-    /// `SetDirection`, and tells where it stands ([`WorldHost::moved_to`]); nowhere when the
-    /// world refused the blink. The world runs the direction's drain, queued before this call,
-    /// first: its decoy is born where the puppet stood.
+    /// `SetDirection`, and tells where it stands; nowhere when the world refused the blink.
     async fn blink(&mut self) {
         let (session, feet) = (self.session, self.pilot.walker.position);
         let stop = (self.host).call_world(move |_, host| host.moved_to(session, feet));
@@ -1917,9 +1751,7 @@ impl Puppet {
     }
 
     /// Rides a grapple's pull or a leap's flight as its own client moves itself, telling nothing
-    /// (troved moves its copy the same way, lunarlancer steps LL7 and LL9): it follows the world's
-    /// copy from its first move within [`RIDE_WAIT`] until the copy rests [`RIDE_REST`] polls,
-    /// then tells where it stands. Nothing moves for a miss or a refused use.
+    /// (lunarlancer steps LL7 and LL9), then tells where it stands.
     async fn ride(&mut self) {
         let session = self.session;
         let (start, mut at, mut rest) = (Instant::now(), self.pilot.walker.position, 0);
@@ -2347,11 +2179,8 @@ impl Puppet {
     }
 
     /// Shows the others its new inputs at once, in one frame ([`Puppet::send`]): a new facing as
-    /// `SetRotationLocal`, forward taken or let go as its movement keys, and a jump as a client's
-    /// is relayed (`DisableWingsMovement` and `BeginJumpWithId`, s7-net-events section 6). A
-    /// jump's rise goes to the world at once, as the official relay sent the jumper's first
-    /// `SetVelocity` in the jump's frame (OBSERVED, docs/research/s10-remote-player-motion.md
-    /// section 5.1).
+    /// `SetRotationLocal`, forward as its movement keys, and a jump as a client's is relayed, its
+    /// rise to the world at once (OBSERVED, docs/research/s10-remote-player-motion.md section 5.1).
     fn send_inputs(&mut self, inputs: Inputs) {
         if let Some(forward) = inputs.forward {
             self.move_keys = if forward { FORWARD } else { 0 };
@@ -2377,11 +2206,7 @@ impl Puppet {
     }
 
     /// Relays `frame` (a facing, an interaction's begin or end), followed in the same frame by its
-    /// keys when they changed: the movement keys, and [`ATTACK_KEY`] while its basic attack is
-    /// shown; a facing `yaw` the world keeps first, for its next transform and the players who
-    /// arrive. The others' clients walk, turn and swing it from them, as from a client's relayed
-    /// `SetInput` (`protocol::input_update`), so they go reliably: a lost one would leave its copy
-    /// walking where it does not.
+    /// keys when they changed, reliably: the others' clients walk, turn and swing it from them.
     fn send(&mut self, mut frame: Vec<RawMessage>, yaw: Option<f32>) {
         let attacking = self.shown.is_some() && self.shown == basic_attack(&self.bar);
         let keys = self.move_keys | if attacking { ATTACK_KEY } else { 0 };
@@ -2454,11 +2279,16 @@ mod tests {
         view.perceive(&spawn, 41, now);
     }
 
-    /// With the engine running all three (injected: production keeps `ENGINE_CLASSES`), the
-    /// routing answers a shooter's use by path with the begin, the shot and the end for the inbox
-    /// on one counter, a summon's with the begin, the aim and the end on the next, and a thrower's
-    /// with the begin, the throw and the end on the third. A path not on the bar is refused, and a
-    /// use the engine does not run strikes where the last `SetInput` faced.
+    /// Every emote the admin API names has the client's `StartEmote` number, 10 for the bow.
+    #[test]
+    fn every_admin_emote_has_the_clients_number() {
+        assert_eq!(emote_number(trove_admin::Emote::Bow), 10);
+        for emote in trove_admin::Emote::ALL {
+            assert_ne!(emote_number(emote), 0, "{emote}");
+        }
+    }
+
+    /// An ability by path is routed as a client's inputs, one counter a use.
     #[test]
     fn an_ability_by_path_is_routed_as_a_clients_inputs_on_one_counter() {
         use trove_world::abilities::AbilityInput;

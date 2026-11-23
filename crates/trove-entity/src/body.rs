@@ -381,10 +381,8 @@ pub(crate) fn only_section(
     Ok(section)
 }
 
-/// An object's bytes, a component's body or a nested class's object: each section's set fields in
-/// ascending number, each section closed by END. `defs`, the class's sections, give a container
-/// left empty its element type, at any depth: a nested object's containers take theirs from its
-/// class.
+/// An object's bytes: each section's set fields in ascending number, closed by END; `defs`, the
+/// class's sections, give an empty container its element type at any depth.
 pub(crate) fn encode_obj(obj: &Obj, defs: &[Vec<FieldDef>]) -> Vec<u8> {
     let payloads = Payloads::of(obj.sections.iter().flatten().map(|(_, value)| value));
     let sections: Vec<Object<'_>> = obj

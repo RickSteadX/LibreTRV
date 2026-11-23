@@ -581,12 +581,8 @@ impl FromIterator<((String, String), SwingPath)> for CreatureSwings {
 }
 
 /// The held channels ([`super::ChannelUse`]) of the class bars, posed as swings by (ability,
-/// animation set) (the Dracolyte's step DR1): each engine-ready channel a class's bar holds, on the
-/// class's own rig and on each rig a polymorph puts its holder in ([`super::Prefab::polymorph`])
-/// that a self-cast of the same bar reaches (Avatar of Flame's dragon), its state's first animation
-/// and its bone's path as [`CreatureSwings`] reads a creature's. Each class keeps its own: the class
-/// prefab `dracolyte_ultimate` names the Dracolyte's items on its own rig (FACT, the install), and
-/// the buffed flame's bone `VFX_flame` is on that rig alone.
+/// animation set) on the class's rig and its polymorphs' ([`super::Prefab::polymorph`]); each class
+/// keeps its own (FACT, the install: `dracolyte_ultimate` names the Dracolyte's items on its rig).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClassChannels {
     by: BTreeMap<(String, String), SwingPath>,

@@ -11,23 +11,7 @@
 //! captured columns of `world.map_columns` past them and one generated flat column beyond
 //! (`HubModel::from_entry`, as before world generation). The model is the hub's terrain in
 //! trove-world, with or without streaming, and the one source of every column troved sends and
-//! of the cells a refused block edit puts back (`crate::world::build`):
-//!
-//! - the entry's map data still goes out on the map-data connection (the `mapdata` module), each of
-//!   its columns as the model encodes it, its other messages as captured (`entry_map_data`, which
-//!   the world host runs for the connection in the variant trove-world holds in force,
-//!   docs/refactor.md step 5.3); the world's stored edits follow at the join;
-//! - every column the world host sends later, by streaming or again after a protection switch, is
-//!   the column as trove-world's instance encodes it, with the world's edits inside it baked in
-//!   ([`trove_world::Instance::column`]);
-//! - the cells a refused edit puts back are the instance's ([`trove_world::Instance::cell_at`]).
-//!
-//! Without streaming, the server uses the model when the entry's columns decode, and otherwise
-//! keeps the hub flat and the entry's map data as captured (`crate::ServerBuilder::start`); with
-//! streaming, columns that do not decode stop the start. Every column is encoded once at startup,
-//! in both variants (`warm`), so that neither the entry's map data nor a first walk waits for it;
-//! with generated ground, so is every generated column of the entry and within the streaming
-//! radius of the spawn's column, once, since its blob is the same in both variants.
+//! of the cells a refused block edit puts back (`crate::world::build`).
 //!
 //! # The ground behind the plaza
 //!
@@ -35,44 +19,9 @@
 //! builds the model with [`trove_world::ColumnSet::with_plaza`] from the entry's columns and, with
 //! `world.map_columns`, the captured ones:
 //!
-//! - **The plaza** is the 8-connected block of protected columns around the spawn's column (origin
-//!   48, 64 of [`provisional::HUB_SPAWN_COLUMN`]), the holes inside it included: a column is
-//!   protected when it applies an owner other than 0 or holds a cell with bit 30 or of kind 23
-//!   ([`trove_world::ColumnData::is_protected`]). Its columns go out as captured, as before; when
-//!   the spawn's column is not protected (another hub, a synthetic entry), the plaza is the
-//!   entry's columns, with a warning.
-//! - **Every other origin is generated** ([`trove_world::worldgen`]): a seeded noise heightmap
-//!   (`world.map_seed`, 0 by default) that meets the plaza's outer ground at the seam, its layers
-//!   and light copied from the plaza's edge. The entry's columns outside the plaza go out
-//!   generated too, as does an origin the entry's column manifest lists that no source holds:
-//!   `crate::world::content::CapturedEntryContent::fill_manifest` adds a stub for it
-//!   (`map_stub`), `WORLD_MAP_DATA {0: x, 1: z}` without a column, which `entry_map_data` fills
-//!   from the model, so the client no longer waits for it at "Entering World". The map-data
-//!   connection never sends a stub left unfilled (`drop_stubs`).
-//! - **The plaza's records stop with its columns**: the entry's captured block changes and the
-//!   block-entity updates (field 3, list 4) of generated origins are left out, since they would
-//!   write captured cells into generated ground. The file's columns outside the plaza are left
-//!   out, counted.
-//!
-//! A generated column has no owner in either variant and one blob for both (opening changes none
-//! of its cells); edits and placed objects are baked into it as into any column. Startup and
-//! `troved check-config` print what the cut kept ([`trove_world::PlazaSummary`]).
-//!
-//! # Captured columns past the entry
-//!
-//! With `world.map_columns` (streaming only), [`CapturedColumns`] reads every column a capture's
-//! map-data connection received while the player walked the hub (`trovecap map-columns`, format
-//! [`MAP_COLUMNS_FORMAT`]) into the model. With generated ground they bring the plaza's columns
-//! past the entry's (above). With `world.map_beyond: captured`, `HubModel::add_captured` adds them
-//! all:
-//!
-//! - the entry's own columns stay as they are; a captured column at one of their origins is left
-//!   out (counted);
-//! - streaming sends the captured column where the file has one for an origin, its overrides in
-//!   its cells and its owner as captured (when the file keeps it), and the flat column only where
-//!   it has none;
-//! - trove-world's terrain and the cells refused edits put back take its cells there;
-//! - the flat column's layers stay those of the entry's edge, the hub's ground level.
+//! - **The plaza**, the 8-connected block of protected columns around the spawn's column
+//!   ([`trove_world::ColumnData::is_protected`]), goes out as captured, its records with it.
+//! - **Every other origin is generated** ([`trove_world::worldgen`]), meeting the plaza's ground.
 //!
 //! # Column owners and the protection switch
 //!
@@ -85,62 +34,19 @@
 //! (OBSERVED in 49 of the 62 columns of the 2026-10-21 hub capture's entry, each of them also
 //! holding cells with bit 30 or of kind 23; mining.md section 2.4).
 //!
-//! Every column goes out in one of two variants, which the hub's switch picks (the world row
-//! trove-world keeps in force, [`trove_world::Registry::set_protection`]; `trovectl world
-//! protection`, `!protection`):
-//!
-//! - **protected**: the column as captured, its fields 4 and 5 included;
-//! - **open** ([`trove_world::open_cell`]): every terrain cell's bit 30 cleared and kind 23 turned
-//!   into kind 24, the player colour block (hardness 200, its colour in the same data bits 0 to
-//!   23); field 4 dropped and field 5 set, so that the client sets the column's owner to 0, a
-//!   column it holds already included.
-//!
-//! A plot's lot is one column (`trove_world::cornerstone`). The captured lots lose their owner,
-//! the captured plot's id (`HubModel::clear_lots`): a plot of the entry's, or of the file's past it
-//! ([`CapturedColumns::plots`]), gives its column troved's id instead
-//! (`trove_world::Instance::column`), and a lot whose plot neither holds stays plain hub terrain.
-//! Every such lot is served empty, the cornerstone base under its floor and air over it, as the
-//! goldens' free lots are (the owner's decision of 2026-10-31, and of 2026-11-01 for the base,
-//! which held other players' builds under the floor).
-//!
-//! The flat column and the generated ground have no owner either way; the flat column's open
-//! variant opens its cells the same way. The entry's captured block changes
-//! (`MAPDATA_BLOCK_CHANGE`; the hub capture's entry has 5) go out as captured, opened the same way
-//! in the open variant ([`open_overrides`]), those in generated ground left out. trove-world's
-//! terrain keeps only which cells hold a block, which both variants share.
+//! Every column goes out in one of two variants, which the hub's switch picks
+//! ([`trove_world::Registry::set_protection`]): **protected**, as captured, or **open**
+//! ([`trove_world::open_cell`]): bit 30 cleared, kind 23 turned into 24, field 4 dropped and field
+//! 5 set. A plot's lot is served empty, the cornerstone base under its floor
+//! (`HubModel::clear_lots`).
 //!
 //! # The flat column
 //!
-//! With `world.map_beyond: captured`, [`trove_world::ColumnSet::from_entry`] makes it; every part
-//! of it is copied from the captured columns rather than invented
-//! (docs/research/s9-map-columns.md). The generated ground's chunks copy their fixed parts and
-//! header by the same rules:
-//!
-//! - **Its layers.** Among the cell columns (one per `(x, z)`, 256 cells tall) of the entry's edge
-//!   columns, those with a side not covered by another entry column, the most common one, cell
-//!   for cell: kind, data word and light. A cell column copied whole keeps its layers consistent
-//!   (ground, then air with sky light above), which a mode taken per height would not promise; and
-//!   taken from the edge, the flat ground meets the captured terrain at the height it has there.
-//! - **Its chunks.** A chunk whose 16 layers hold no block has no cells (INFERRED all air, as in
-//!   the captured columns above the ground); the others hold the layers in every cell. Each copies
-//!   the 78-byte fixed part of a captured chunk at the same height and of the same sort (with or
-//!   without cells, no records preferred), from the column the layers came from first. Only the
-//!   cell count is set, to the chunk's non-air cells, which is how most captured chunks hold it.
-//!   Every chunk ends with empty record lists.
-//! - **Its header.** Version 29, stamp 0 (most streamed columns' value), no anchors (their
-//!   positions are absolute, so a column shared by every position cannot carry any), no records
-//!   (they hold the placeables of one place).
-//!
-//! The fallback docs/showcase.md names, one flat captured column as the blob everywhere, would
-//! carry that column's anchors and placeable records to every position; it stays the next step if
-//! the generated chunks render wrong.
-//!
-//! # The older path
-//!
-//! Until owner check O7 shows the model on the real client (docs/refactor.md, decision 2), the
-//! path it replaced stays compiled but unused: `HubColumns` keeps every column as two captured
-//! `WORLD_MAP_DATA` variants ([`open_column`]) and builds the flat column itself. It goes, with
-//! trove-world's [`trove_world::BaseColumn`], once O7 has passed.
+//! With `world.map_beyond: captured`, [`trove_world::ColumnSet::from_entry`] makes it, and the
+//! generated ground's chunks follow its rules: its layers are the most common cell column of the
+//! entry's edge columns, cell for cell; a chunk whose 16 layers hold no block has no cells
+//! (INFERRED all air, as in the captured columns above the ground), and every chunk copies the
+//! 78-byte fixed part of a captured chunk at the same height (docs/research/s9-map-columns.md).
 //!
 //! Nothing read from the entry is logged or kept on disk: [`ColumnsSummary`] holds counts, sizes
 //! and heights only, [`CapturedColumnsSummary`] counts, sizes and the bounds of the column
@@ -148,9 +54,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -167,7 +71,9 @@ use trove_world::{
 pub use trove_world::{HARD_PLAZA_KIND, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, open_cell};
 
 use crate::protocol;
-use crate::world::content::{CapturedPlot, captured_plot, decode_base64, json_problem, parse_line};
+use crate::world::content::{
+    CapturedPlot, FileError, JsonLines, captured_plot, decode_base64, open, parse_line,
+};
 
 /// How far around a player map streaming sends columns: trove-world's, which decides what streams
 /// (docs/refactor.md step 5.3), the official circle of 12 columns.
@@ -181,9 +87,7 @@ pub use trove_world::StreamSettings as MapStreamSettings;
 pub const STREAM_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 16..=512;
 
 /// Columns sent to one player per movement tick, at most; ours (the official server sent 1 to 25
-/// per frame, OBSERVED). The real client ticks at about 5 Hz, so a fresh ring of about 600 columns
-/// fills in under 8 s. The world host gives it as the budget of trove-world's decisions
-/// ([`trove_world::Registry::columns_due`]).
+/// per frame, OBSERVED).
 pub const COLUMNS_PER_FRAME: usize = 16;
 
 /// How map streaming paces the columns past a player's entry (the world host's `send_streamed`):
@@ -201,9 +105,8 @@ pub struct StreamPacing {
 
 impl StreamPacing {
     /// The official server's (OBSERVED, the capture of 2026-10-26, its five world entries, the
-    /// hub's and the adventure worlds' alike): its first streamed column 6.1 to 6.7 s after the
-    /// client's `WORLD_READY`, then a frame of columns about every 0.53 s, most of them 12 to 25
-    /// columns, at most 53.
+    /// hub's and the adventure worlds' alike): the first column 6.1 to 6.7 s after `WORLD_READY`,
+    /// then a frame of columns about every 0.53 s.
     pub const OFFICIAL: Self = Self {
         hold: std::time::Duration::from_secs(6),
         period: std::time::Duration::from_millis(530),
@@ -237,9 +140,7 @@ pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = HUB_STREAM_BOUNDS;
 pub const ADVENTURE_ENTRY_EDGE: i32 = 8;
 
 /// The origins of the columns an adventure world's entry sends, for its spawn at the block
-/// column `spawn`: [`ADVENTURE_ENTRY_EDGE`] by [`ADVENTURE_ENTRY_EDGE`] around the spawn's
-/// column, nearest first by their centres' distance from the spawn's centre (ties in x, then z
-/// order), the order the manifest lists them in.
+/// column `spawn`, nearest first, the order the manifest lists them in.
 #[must_use]
 pub fn adventure_entry(spawn: [i32; 2]) -> Vec<[i32; 2]> {
     let [cx, cz] = trove_world::column_origin(spawn[0], spawn[1]);
@@ -526,12 +427,8 @@ impl OverrideCounts {
 pub(crate) type BlockEntities = HashMap<(i32, i32), Arc<[wire::MapdataChunkOverrides]>>;
 
 /// The block-entity updates of `data`'s field 3: its structs in their order, each with list 4
-/// (and any field the schema does not name) as captured and lists 0 to 3 left out, whose cells
-/// the model holds; `None` when no struct has an update. The client applies them after the
-/// cells (FACT, docs/research/protocol-map/world.md section 2.2). OBSERVED in the hub capture of
-/// 2026-10-21: 1 update in the entry's 62 columns, 891 in the 931 columns streamed past them;
-/// docs/research/s9-map-columns.md section 6 saw none in S1, whose redaction dropped many map-data
-/// payloads.
+/// (and any field the schema does not name) as captured; the client applies them after the cells
+/// (FACT, docs/research/protocol-map/world.md section 2.2; OBSERVED 1 in the entry's 62 columns).
 pub(crate) fn block_entity_overrides(
     data: &wire::WorldMapData,
 ) -> Option<Arc<[wire::MapdataChunkOverrides]>> {
@@ -558,9 +455,8 @@ pub(crate) fn block_entity_overrides(
 }
 
 /// The cells `data`'s field 3 sets, for the model ([`ColumnOverride`]), and what it leaves out.
-/// FACT (docs/research/protocol-map/world.md section 2.2): for the chunk of each struct's place,
-/// list 0 holds the cell's index, list 1 its kind (low 16 bits), list 2 its data word and list 3
-/// its light (low 16 bits); list 4 updates block entities.
+/// FACT (docs/research/protocol-map/world.md section 2.2): lists 0 to 3 hold each cell's index,
+/// kind, data word and light; list 4 updates block entities.
 pub(crate) fn column_overrides(data: &wire::WorldMapData) -> (Vec<ColumnOverride>, OverrideCounts) {
     let mut counts = OverrideCounts::default();
     let mut cells = Vec::new();
@@ -716,7 +612,7 @@ pub fn open_overrides(overrides: &mut wire::MapdataChunkOverrides) -> usize {
     opened
 }
 
-/// One column as troved sent it on the older path, in both variants (module docs).
+/// One column as troved sent it on the older path, in both variants.
 #[derive(Clone)]
 #[cfg_attr(
     not(test),
@@ -754,9 +650,7 @@ pub const MAP_COLUMNS_FORMAT: &str = "troveps-map-columns/1";
 const MAX_COLUMNS_FILE: u64 = 512 << 20;
 
 /// Most captured columns read: 2,048 by 2,048 blocks, far more than the official hub streamed
-/// (its farthest columns lay 320 to 351 blocks from the entry, s9 section 8). Each costs its cells
-/// in the model, packed (some tens of KiB), and its encoded blobs, which
-/// [`trove_world::ENCODED_COLUMNS_BYTES`] bounds.
+/// (its farthest columns lay 320 to 351 blocks from the entry, s9 section 8).
 pub const MAX_CAPTURED_COLUMNS: usize = 16_384;
 
 /// How each captured column is parsed: a `WORLD_MAP_DATA` with up to 16 override structs of five
@@ -767,28 +661,8 @@ const COLUMN_LIMITS: ParseLimits = ParseLimits {
     max_messages: 1,
 };
 
-/// Why a captured map-column file cannot be used. Descriptions hold the path, line numbers and
-/// counts only, never a value of the file.
-#[derive(Debug, thiserror::Error)]
-pub enum CapturedColumnsError {
-    /// The file cannot be read.
-    #[error("{}: {source}", path.display())]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// The error.
-        #[source]
-        source: std::io::Error,
-    },
-    /// The file is not a usable `troveps-map-columns/1` file.
-    #[error("{}: {reason}", path.display())]
-    Format {
-        /// The file.
-        path: PathBuf,
-        /// What is wrong (fixed text, line numbers and counts).
-        reason: String,
-    },
-}
+/// Why a captured map-column file cannot be used ([`FileError`]).
+pub type CapturedColumnsError = FileError;
 
 /// What a captured map-column file holds: counts, sizes and the bounds of the column origins
 /// (safe to log).
@@ -859,7 +733,7 @@ struct CapturedColumn {
     block_entities: Option<Arc<[wire::MapdataChunkOverrides]>>,
 }
 
-/// The columns of a `troveps-map-columns/1` file (module docs), checked: every one decodes. With
+/// The columns of a `troveps-map-columns/1` file, checked: every one decodes. With
 /// them the plots the file holds, spawned past the entry.
 pub struct CapturedColumns {
     /// By origin, as the file lists them.
@@ -891,12 +765,6 @@ struct ColumnsMetaCounts {
     undecodable: Option<u64>,
     #[serde(default)]
     block_changes: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct ColumnsTypeOnly {
-    #[serde(rename = "type")]
-    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -940,28 +808,12 @@ impl CapturedColumns {
     /// where the file has it (older files do not). A plot that stands elsewhere than its lot's
     /// edge, or on a lot an earlier one took, is left out and logged.
     pub fn load(path: &Path) -> Result<Self, CapturedColumnsError> {
-        let io = |source| CapturedColumnsError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
         let bad = |reason: String| CapturedColumnsError::Format {
             path: path.to_path_buf(),
             reason,
         };
-        let file = File::open(path).map_err(io)?;
-        if file.metadata().map_err(io)?.len() > MAX_COLUMNS_FILE {
-            return Err(bad(format!("larger than {} MiB", MAX_COLUMNS_FILE >> 20)));
-        }
-        let mut lines = BufReader::new(file.take(MAX_COLUMNS_FILE))
-            .lines()
-            .enumerate();
-        let mut next = || -> Result<Option<(usize, String)>, CapturedColumnsError> {
-            match lines.next() {
-                None => Ok(None),
-                Some((n, line)) => line.map(|line| Some((n + 1, line))).map_err(io),
-            }
-        };
-        let (_, first) = next()?.ok_or_else(|| bad("empty file".to_owned()))?;
+        let mut lines = JsonLines::new(open(path, MAX_COLUMNS_FILE)?, path);
+        let first = lines.first()?;
         let meta: ColumnsMetaLine =
             parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
         if meta.kind != "meta" || meta.format != MAP_COLUMNS_FORMAT {
@@ -971,17 +823,8 @@ impl CapturedColumns {
         let mut origins: HashMap<(i32, i32), usize> = HashMap::new();
         let (mut plots, mut plot_lines, mut plots_left_out) = (Vec::<CapturedPlot>::new(), 0, 0);
         let mut bytes = 0u64;
-        let mut ended = false;
-        while let Some((n, line)) = next()? {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if ended {
-                return Err(bad(format!("line {n}: a record after the end record")));
-            }
-            let kind: ColumnsTypeOnly = serde_json::from_str(&line)
-                .map_err(|e| bad(format!("line {n}: {}", json_problem(&e))))?;
-            match kind.kind.as_str() {
+        while let Some((n, kind, line)) = lines.record()? {
+            match kind.as_str() {
                 "column" => {
                     if read.len() == MAX_CAPTURED_COLUMNS {
                         return Err(bad(format!("more than {MAX_CAPTURED_COLUMNS} columns")));
@@ -1032,13 +875,9 @@ impl CapturedColumns {
                             end.plots
                         )));
                     }
-                    ended = true;
                 }
                 _ => return Err(bad(format!("line {n}: unknown record type"))),
             }
-        }
-        if !ended {
-            return Err(bad("no end record: the file is incomplete".to_owned()));
         }
         let columns = decode_all(read).map_err(|(n, e)| bad(format!("line {n}: {e}")))?;
         let bounds = columns.iter().fold(None, |bounds: Option<[i32; 4]>, c| {
@@ -1298,11 +1137,8 @@ impl HubModel {
     }
 
     /// Reads the entry's columns (`WORLD_MAP_DATA` messages) and the captured ones of `captured`
-    /// into the model of the hub's plaza and the ground generated with `settings` behind it
-    /// (module docs, "The ground behind the plaza"): `world.map_beyond: generated`. `stubs` are
-    /// the origins the entry sends without a column ([`super::content::HubEntry::map_stubs`]),
-    /// generated. When the entry sends a column twice, the later one counts, as for the client.
-    /// The block-entity updates of the columns generated over are left out, counted.
+    /// into the model of the hub's plaza and the ground generated with `settings` behind it (module
+    /// docs, "The ground behind the plaza"); `stubs` are generated too.
     pub(crate) fn with_plaza(
         columns: &[RawMessage],
         stubs: &[[i32; 2]],
@@ -1422,9 +1258,7 @@ impl HubModel {
     }
 
     /// Clears the captured lots (module docs): every owner but the centre's
-    /// ([`CENTRE_OWNER`]) goes, and the lot of each of the entry's `plots` is an empty lot, its
-    /// base under the floor and air over it, without its block-entity updates. Returns how many
-    /// columns lost their owner.
+    /// ([`CENTRE_OWNER`]) goes, and the lot of each of the entry's `plots` is an empty lot.
     pub(crate) fn clear_lots(&mut self, plots: &[CapturedPlot]) -> usize {
         let lots: Vec<([i32; 2], i32)> = plots
             .iter()
@@ -1444,11 +1278,8 @@ impl HubModel {
 }
 
 /// Encodes every column of `terrain` in both variants, the flat column included, without edits,
-/// as the map-data connections and the world host ask for them (module docs), on as many threads
-/// as the host offers (up to 8); the terrain keeps them. With generated ground it also encodes,
-/// once each since both variants share their blob, the entry's generated origins and every
-/// generated origin within `radius` blocks of the spawn's column (the streaming radius; about 525
-/// columns at 192). Returns how many it encoded.
+/// on as many threads as the host offers (up to 8), and with generated ground the generated origins
+/// within `radius`. Returns how many it encoded.
 pub(crate) fn warm(terrain: &ColumnTerrain, radius: Option<u32>) -> Result<usize, ColumnsError> {
     let Some(set) = terrain.set() else {
         return Ok(0);
@@ -1754,10 +1585,8 @@ impl HubColumns {
     }
 
     /// The cells the client was given at `positions` (block coordinates) in the variant `open`
-    /// names: the entry's and the captured columns' cells where they are, the flat column's
-    /// elsewhere, for block edits that put a cell back (`crate::world::build`). A cell in a chunk
-    /// without cells is air with sky light (INFERRED, s9 section 3). Positions below 0 or above
-    /// the column are left out. Each column needed is decoded once per call.
+    /// names, for block edits that put a cell back; a cell in a chunk without cells is air with sky
+    /// light (INFERRED, s9 section 3).
     pub(crate) fn native_cells(
         &self,
         positions: &[[i32; 3]],
@@ -2479,13 +2308,7 @@ pub(crate) mod tests {
     }
 
     fn load_captured(lines: &[String]) -> Result<CapturedColumns, CapturedColumnsError> {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("hub.map-columns.jsonl");
-        let mut file = File::create(&path).unwrap();
-        for line in lines {
-            writeln!(file, "{line}").unwrap();
-        }
+        let (_dir, path) = crate::world::content::write_lines(lines);
         CapturedColumns::load(&path)
     }
 
@@ -2699,44 +2522,6 @@ pub(crate) mod tests {
         refused(lines, "more than 16384 columns");
     }
 
-    /// Reads the private map-column file `TROVEPS_PRIVATE_MAP_COLUMNS` names (written by `trovecap
-    /// map-columns`), in place, and prints counts and bounds only; with `TROVEPS_PRIVATE_ENTRY`
-    /// too, the hub's model built from both. Skipped without the variable.
-    #[test]
-    fn private_map_columns() {
-        let Some(path) = std::env::var_os("TROVEPS_PRIVATE_MAP_COLUMNS") else {
-            return;
-        };
-        let started = std::time::Instant::now();
-        let captured = CapturedColumns::load(std::path::Path::new(&path)).unwrap();
-        println!(
-            "captured: {} (loaded in {:.1} s)",
-            captured.summary(),
-            started.elapsed().as_secs_f64()
-        );
-        let Some(entry) = std::env::var_os("TROVEPS_PRIVATE_ENTRY") else {
-            return;
-        };
-        let content =
-            crate::world::content::CapturedEntryContent::load(std::path::Path::new(&entry))
-                .unwrap();
-        let mut model = HubModel::from_entry(&content.map_columns()).unwrap();
-        model.add_captured(&captured);
-        println!("hub: {}", model.summary());
-        println!("hub protection: {}", model.protection());
-        let blocks = crate::world::tables::placeholder();
-        let terrain = model.terrain(&blocks.blocks).unwrap();
-        let started = std::time::Instant::now();
-        let encoded = warm(&terrain, None).unwrap();
-        use trove_world::TerrainGenerator;
-        println!(
-            "terrain: {} columns, spawn height {}; {encoded} encodings in {:.1} s",
-            terrain.column_count(),
-            terrain.spawn().y,
-            started.elapsed().as_secs_f64()
-        );
-    }
-
     /// The base of the client's rule for overrides (FACT, docs/research/protocol-map/world.md
     /// section 2.2), applied to a decoded column by hand: each cell set in its chunk, a chunk
     /// without cells filled with air around it, which counts its blocks then.
@@ -2903,11 +2688,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// The real-data check of the model (docs/refactor.md step 4.4): reads the private map-column
-    /// file `TROVEPS_PRIVATE_MAP_COLUMNS` names, in place, decodes every column into the model as
-    /// troved does and encodes it back, and prints counts only, never a cell, a byte or a position.
-    /// A column without field 3 must come back byte for byte; one with field 3 as its base with
-    /// the overrides applied by the client's rule. Skipped without the variable.
+    /// The private map-column file `TROVEPS_PRIVATE_MAP_COLUMNS` names round-trips through the
+    /// model; counts only.
     #[test]
     fn private_map_columns_round_trip_through_the_model() {
         let Some(path) = std::env::var_os("TROVEPS_PRIVATE_MAP_COLUMNS") else {
@@ -2922,9 +2704,8 @@ pub(crate) mod tests {
         report_round_trip(&counts);
     }
 
-    /// The same check on the hub entry's own columns, which every player entering gets: reads the
-    /// private entry file `TROVEPS_PRIVATE_ENTRY` names, in place, and decodes its columns into
-    /// the model as troved does at startup. Counts only. Skipped without the variable.
+    /// The private entry `TROVEPS_PRIVATE_ENTRY` names decodes into the model as at startup; counts
+    /// only.
     #[test]
     fn private_entry_columns_round_trip_through_the_model() {
         let Some(path) = std::env::var_os("TROVEPS_PRIVATE_ENTRY") else {
@@ -2941,125 +2722,6 @@ pub(crate) mod tests {
             round_trip(&message, &model, origin, &mut add);
         }
         report_round_trip(&counts);
-    }
-
-    /// Reads the private entry file `TROVEPS_PRIVATE_ENTRY` names, in place, and prints aggregates
-    /// only (heights, kinds, counts; no positions, no data words): the flat column's layers, its
-    /// chunks, and how the edge's tops compare with it. Skipped without the variable.
-    #[test]
-    fn private_entry_columns() {
-        let Some(path) = std::env::var_os("TROVEPS_PRIVATE_ENTRY") else {
-            return;
-        };
-        let content =
-            crate::world::content::CapturedEntryContent::load(std::path::Path::new(&path)).unwrap();
-        let messages = content.map_columns();
-        let model = HubModel::from_entry(&messages).unwrap();
-        println!("summary: {}", model.summary());
-        println!("protection: {}", model.protection());
-        // Columns by owner (field 4 absent, 1 or another id) and field 5, and by whether their
-        // cells hold bit 30 or kind 23: counts only.
-        let mut owners: std::collections::BTreeMap<(&str, bool, bool), usize> = Default::default();
-        for message in &messages {
-            let owner = match message.field(OWNER_FIELD).and_then(|f| f.value.as_int()) {
-                None => "absent",
-                Some(1) => "1",
-                Some(_) => "other",
-            };
-            let set = message.field(SET_OWNER_FIELD).is_some();
-            let data = typed_column(message).unwrap();
-            let origin = [data.x.unwrap_or(0), data.z.unwrap_or(0)];
-            let (_, opened, _) = model_column(message, &data, origin).unwrap();
-            let protected = opened.protected_cells + opened.hard_cells > 0;
-            *owners.entry((owner, set, protected)).or_default() += 1;
-        }
-        println!("entry columns by (field 4, field 5, protected cells): {owners:?}");
-        let flat = model.set.beyond().flat().unwrap().to_kiwi(false, &[]);
-        let inflated = flat.encode().unwrap();
-        assert_eq!(
-            KiwiColumn::decode(&inflated).unwrap(),
-            flat,
-            "the flat column round-trips"
-        );
-        // The layers as runs of (kind, light nibble, light high bits, data zero or not).
-        type Layer = (u16, u16, u16, bool);
-        let mut runs: Vec<(usize, usize, Layer)> = Vec::new();
-        for y in 0..kiwi::COLUMN_HEIGHT {
-            let key = flat.cell(0, y, 0).map_or((0, 15, 0, false), |c| {
-                (c.kind, c.light & 0x0F, c.light >> 4, c.data != 0)
-            });
-            match runs.last_mut() {
-                Some((_, end, last)) if *last == key => *end = y,
-                _ => runs.push((y, y, key)),
-            }
-        }
-        for (start, end, (kind, sky, high, data)) in runs {
-            println!(
-                "layers y {start}..={end}: kind {kind}, sky light {sky}, light high {high}, data {}",
-                if data { "set" } else { "0" }
-            );
-        }
-        for (k, chunk) in flat.chunks.iter().enumerate() {
-            let parts = chunk.fixed_parts();
-            println!(
-                "chunk {k}: cells {}, colour {}, byte {}, word {}, cell count {}",
-                chunk.cells.is_some(),
-                if parts.colour == 0 { "0" } else { "set" },
-                parts.flag,
-                parts.word,
-                parts.cell_count
-            );
-        }
-        // The tops of the edge's sides that face streamed ground, against the flat top.
-        let flat_top = model.summary().flat_top.unwrap_or(-1);
-        let origins: std::collections::HashSet<[i32; 2]> =
-            model.set.entry_origins().iter().copied().collect();
-        let mut seam: std::collections::BTreeMap<i64, usize> = Default::default();
-        for &[x, z] in &origins {
-            let Some(column) = model.set.column([x, z]) else {
-                continue;
-            };
-            for (dx, dz) in [(16, 0), (-16, 0), (0, 16), (0, -16)] {
-                if origins.contains(&[x + dx, z + dz]) {
-                    continue;
-                }
-                for i in 0..kiwi::CHUNK_EDGE {
-                    let (cx, cz) = match (dx, dz) {
-                        (16, _) => (15, i),
-                        (-16, _) => (0, i),
-                        (_, 16) => (i, 15),
-                        _ => (i, 0),
-                    };
-                    let top = (0..kiwi::COLUMN_HEIGHT)
-                        .rev()
-                        .find(|&y| column.cell(cx, y, cz).is_some_and(|c| c.is_solid()))
-                        .map_or(-1, |y| y as i64);
-                    *seam.entry(top - i64::from(flat_top)).or_default() += 1;
-                }
-            }
-        }
-        println!("edge side tops minus the flat top (difference: cells): {seam:?}");
-        // The cell count against cells and records, over every chunk of the entry.
-        let mut by: std::collections::BTreeMap<(bool, bool, bool), usize> = Default::default();
-        let mut values = std::collections::BTreeSet::new();
-        for message in &messages {
-            let data = typed_column(message).unwrap();
-            let column = KiwiColumn::decode(&kiwi::inflate_column(&data.column).unwrap()).unwrap();
-            for chunk in &column.chunks {
-                let count = chunk.fixed_parts().cell_count;
-                values.insert(count);
-                *by.entry((chunk.cells.is_some(), !chunk.has_no_records(), count != 0))
-                    .or_default() += 1;
-            }
-        }
-        println!(
-            "chunks by (cells, records, cell count set): {by:?}; {} distinct cell counts",
-            values.len()
-        );
-        let blocks = crate::world::tables::placeholder();
-        let terrain = model.terrain(&blocks.blocks).unwrap();
-        use trove_world::TerrainGenerator;
-        println!("spawn height {}", terrain.spawn().y);
     }
 
     /// [`synthetic_column`] with a plaza on its ground layer: kind 23 with the data word
@@ -3975,9 +3637,8 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A run's or the lobby's rooms on their pads are generated ground: a stub of the entry goes
-    /// out as the ground's column, since the client waits at its loading screen for every column
-    /// of its manifest (OBSERVED on rig 2, 2026-11-02, before this held).
+    /// A pads world's entry goes out as its ground's column (OBSERVED on rig 2, 2026-11-02, the
+    /// client waited).
     #[test]
     fn a_pads_worlds_entry_goes_out_from_its_ground() {
         use trove_world::ShellTemplate;
@@ -4108,689 +3769,5 @@ pub(crate) mod tests {
                 RawMessage::empty(wire::WorldMapData::TYPE_ID)
             ]
         );
-    }
-
-    /// Quantiles of `values` (sorted here): minimum, p10, median, p90 and maximum.
-    fn quantiles(values: &mut [i32]) -> String {
-        values.sort_unstable();
-        let Some(&last) = values.last() else {
-            return "none".to_owned();
-        };
-        let at = |q: usize| values[(values.len() - 1) * q / 100];
-        format!(
-            "min {} p10 {} median {} p90 {} max {last}",
-            values[0],
-            at(10),
-            at(50),
-            at(90)
-        )
-    }
-
-    /// Counts of the cells one recipe slot of docs/worldgen.md is taken over (M6): by kind, data
-    /// word (material bits) and light, never printed but as counts.
-    #[derive(Default)]
-    struct SlotCount(std::collections::BTreeMap<(u16, u32, u16), usize>);
-
-    impl SlotCount {
-        fn add(&mut self, cell: Cell) {
-            *self
-                .0
-                .entry((cell.kind, cell.data, cell.light))
-                .or_default() += 1;
-        }
-
-        /// The kind of the most common cell, how many there are, of how many, and how many share
-        /// its data word: counts and a kind only.
-        fn line(&self) -> String {
-            let total: usize = self.0.values().sum();
-            let Some((&(kind, data, _), &count)) = self
-                .0
-                .iter()
-                .max_by_key(|(key, count)| (**count, std::cmp::Reverse(**key)))
-            else {
-                return "no cells".to_owned();
-            };
-            let same_data: usize = self
-                .0
-                .iter()
-                .filter(|((_, d, _), _)| *d == data)
-                .map(|(_, n)| n)
-                .sum();
-            format!(
-                "kind {kind}: {count} of {total} cells; {same_data} of {total} share its data word"
-            )
-        }
-    }
-
-    /// The private measurements M1 to M10 and M12 of docs/worldgen.md section 5 on the owner's hub
-    /// capture: reads the entry file `TROVEPS_PRIVATE_ENTRY` names and, with
-    /// `TROVEPS_PRIVATE_MAP_COLUMNS`, the map-column file, in place, cuts the plaza as troved does
-    /// with `world.map_beyond: generated` and seed 0, and prints what [`plaza_measurements`]
-    /// gives: counts, heights, kinds, light values and distances in columns only, no position,
-    /// no data word, nothing of the account. Skipped without `TROVEPS_PRIVATE_ENTRY`. Run by
-    /// hand, release for the timings of a served hub:
-    ///
-    /// ```text
-    /// TROVEPS_PRIVATE_ENTRY=<entry file> TROVEPS_PRIVATE_MAP_COLUMNS=<map-column file> \
-    ///     cargo test --release -p troved --lib private_plaza_measurements -- --nocapture
-    /// ```
-    #[test]
-    fn private_plaza_measurements() {
-        let Some(entry_path) = std::env::var_os("TROVEPS_PRIVATE_ENTRY") else {
-            return;
-        };
-        let file = std::env::var_os("TROVEPS_PRIVATE_MAP_COLUMNS")
-            .map(|path| CapturedColumns::load(Path::new(&path)).unwrap());
-        let content =
-            crate::world::content::CapturedEntryContent::load(Path::new(&entry_path)).unwrap();
-        for line in plaza_measurements(content, file.as_ref()) {
-            println!("{line}");
-        }
-    }
-
-    /// M1 to M10 and M12 of docs/worldgen.md section 5 for the hub entry `content` and the captured
-    /// columns `file`, as lines of counts, heights, kinds, light values and distances in columns:
-    /// never a position, a data word or a value of the account.
-    fn plaza_measurements(
-        mut content: crate::world::content::CapturedEntryContent,
-        file: Option<&CapturedColumns>,
-    ) -> Vec<String> {
-        use std::collections::{BTreeMap, HashSet};
-        let mut lines = Vec::new();
-        macro_rules! out {
-            ($($arg:tt)*) => {
-                lines.push(format!($($arg)*))
-            };
-        }
-        // M4 before anything else: what the manifest lists that no source holds.
-        let fill = content.fill_manifest(file, false);
-        out!(
-            "M4 manifest origins: {} taken from the file, {} no source holds",
-            fill.added,
-            fill.missing
-        );
-        let messages = content.map_columns();
-        let (spawns, changes) = content.spawn_columns_and_block_changes();
-
-        // M1: columns by source, owner and protected cells.
-        let mut by: BTreeMap<(&str, &str, bool), usize> = BTreeMap::new();
-        let mut entry_columns: HashMap<[i32; 2], Arc<ColumnData>> = HashMap::new();
-        for message in &messages {
-            let data = typed_column(message).unwrap();
-            let origin = [data.x.unwrap_or(0), data.z.unwrap_or(0)];
-            let (column, protection, _) = model_column(message, &data, origin).unwrap();
-            let (owned, _) = owner_of(message);
-            let owner = if owned { "applied, not 0" } else { "not" };
-            let cells = protection.protected_cells + protection.hard_cells > 0;
-            *by.entry(("entry", owner, cells)).or_default() += 1;
-            entry_columns.insert(origin, Arc::new(column));
-        }
-        let mut file_columns: HashMap<[i32; 2], Arc<ColumnData>> = HashMap::new();
-        let mut file_at_entry = 0;
-        for column in file.iter().flat_map(|file| file.columns.iter()) {
-            let origin = [column.origin.0, column.origin.1];
-            let (owned, has_owner) = owner_of(&column.message);
-            let applies = column.message.field(SET_OWNER_FIELD).is_some();
-            let owner = match (owned, has_owner || applies) {
-                (true, _) => "applied, not 0",
-                (false, true) => "not",
-                (false, false) => "unknown (no field 4 or 5)",
-            };
-            let cells = column.protection.protected_cells + column.protection.hard_cells > 0;
-            *by.entry(("file", owner, cells)).or_default() += 1;
-            if entry_columns.contains_key(&origin) {
-                file_at_entry += 1;
-            } else {
-                file_columns.insert(origin, Arc::clone(&column.data));
-            }
-        }
-        for ((source, owner, cells), n) in &by {
-            out!("M1 {source} columns, owner {owner}, protected cells {cells}: {n}");
-        }
-        out!("M1 file columns at an entry origin, left out: {file_at_entry}");
-
-        // M2: protected components around the spawn's column.
-        let flags: BTreeMap<[i32; 2], bool> = entry_columns
-            .iter()
-            .chain(file_columns.iter())
-            .map(|(&origin, column)| (origin, column.is_protected()))
-            .collect();
-        let [sx, sz] = provisional::HUB_SPAWN_COLUMN;
-        let cut = trove_world::plaza(&flags, column_origin(sx, sz));
-        out!(
-            "M2 {} protected components; the spawn's column {}",
-            cut.components.len(),
-            if cut.around_spawn() {
-                "is protected"
-            } else {
-                "is not protected: the plaza falls back to the entry's columns"
-            }
-        );
-        for (i, component) in cut.components.iter().enumerate().take(24) {
-            out!(
-                "M2 component {i}: {} columns, {} columns from the spawn's{}",
-                component.columns,
-                component.distance,
-                if component.spawn { " (the plaza)" } else { "" }
-            );
-        }
-        let lacking = cut
-            .kept
-            .iter()
-            .filter(|&&[x, z]| {
-                [-16, 0, 16].iter().any(|&dx| {
-                    [-16, 0, 16]
-                        .iter()
-                        .any(|&dz| (dx, dz) != (0, 0) && !flags.contains_key(&[x + dx, z + dz]))
-                })
-            })
-            .count();
-        out!(
-            "M2 plaza columns with a neighbour origin the capture lacks: {lacking} of {}",
-            cut.kept.len()
-        );
-
-        // The model troved builds, timed.
-        let started = std::time::Instant::now();
-        let model = HubModel::with_plaza(&messages, &[], file, GenSettings::default()).unwrap();
-        let built = started.elapsed();
-        let summary = model.summary();
-        let plaza = summary.plaza.unwrap();
-        // M3: what the cut kept and replaced.
-        out!(
-            "M3 holes kept {}, box {} by {} columns, plaza columns {}, entry columns generated {}, \
-             file columns left out {} (and {} at entry origins)",
-            plaza.holes,
-            plaza.box_columns[0],
-            plaza.box_columns[1],
-            plaza.plaza_columns,
-            plaza.entry_generated,
-            plaza.file_dropped,
-            plaza.file_at_entry
-        );
-        out!("M3 {summary}");
-
-        // M5: the edge and its ground.
-        let set = &model.set;
-        let generator = set.generator().unwrap();
-        let cell_at = |x: i32, y: i32, z: i32| -> Option<Cell> {
-            let origin = column_origin(x, z);
-            let column = set.column(origin)?;
-            column.cell(
-                usize::try_from(x - origin[0]).ok()?,
-                usize::try_from(y).ok()?,
-                usize::try_from(z - origin[1]).ok()?,
-            )
-        };
-        let edges = generator.seam().edges();
-        let mut grounds: Vec<i32> = edges.iter().filter_map(|edge| edge.ground).collect();
-        out!(
-            "M5 edge cells {}, with ground {}; ground heights {}; flat top {:?}; H0 {} ({})",
-            edges.len(),
-            grounds.len(),
-            quantiles(&mut grounds),
-            set.flat().top,
-            generator.ground(),
-            if generator.ground_from_edge() {
-                "the edge's median"
-            } else {
-                "the fallback"
-            }
-        );
-        let mut wall_kinds: BTreeMap<u16, usize> = BTreeMap::new();
-        let mut wall_tops = Vec::new();
-        for edge in edges.iter().filter(|edge| edge.ground.is_none()) {
-            let top = (0..256).rev().find_map(|y| {
-                let cell = cell_at(edge.x, y, edge.z)?;
-                let skip =
-                    cell.kind == 0 || trove_world::worldgen::DECORATION_KINDS.contains(&cell.kind);
-                (!skip).then_some((y, cell.kind))
-            });
-            match top {
-                Some((y, kind)) => {
-                    *wall_kinds.entry(kind).or_default() += 1;
-                    wall_tops.push(y);
-                }
-                None => *wall_kinds.entry(0).or_default() += 1,
-            }
-        }
-        out!(
-            "M5 edge cells without ground: top kinds {wall_kinds:?}; top heights {}",
-            quantiles(&mut wall_tops)
-        );
-
-        // M6: the recipe's slots, by kind and counts.
-        let protected =
-            |cell: Cell| cell.kind == HARD_PLAZA_KIND || cell.data & PROTECTED_CELL_BIT != 0;
-        let normal = |cell: Cell| Cell {
-            kind: cell.kind,
-            data: cell.data & trove_world::worldgen::MATERIAL_BITS,
-            light: if cell.kind == 0 { cell.light } else { 0 },
-        };
-        let mut depths: Vec<SlotCount> = (0..9).map(|_| SlotCount::default()).collect();
-        let mut bottom: Vec<SlotCount> = (0..4).map(|_| SlotCount::default()).collect();
-        let (mut deep, mut air) = (SlotCount::default(), SlotCount::default());
-        let mut air_nibbles: BTreeMap<u16, usize> = BTreeMap::new();
-        for edge in edges {
-            let Some(ground) = edge.ground else {
-                continue;
-            };
-            let solid = |y: i32| {
-                cell_at(edge.x, y, edge.z)
-                    .filter(|cell| cell.is_solid() && !protected(*cell))
-                    .map(normal)
-            };
-            for (k, slot) in (0i32..).zip(depths.iter_mut()) {
-                if let Some(cell) = solid(ground - k) {
-                    slot.add(cell);
-                }
-            }
-            for k in 9..=30 {
-                if let Some(cell) = solid(ground - k) {
-                    deep.add(cell);
-                }
-            }
-            for (y, slot) in (0i32..).zip(bottom.iter_mut()) {
-                if let Some(cell) = solid(y) {
-                    slot.add(cell);
-                }
-            }
-            for up in 1..=8 {
-                if let Some(cell) = cell_at(edge.x, ground + up, edge.z).filter(|c| c.kind == 0) {
-                    air.add(normal(cell));
-                    *air_nibbles.entry(cell.light & 0x0F).or_default() += 1;
-                }
-            }
-        }
-        for (k, slot) in depths.iter().enumerate() {
-            out!("M6 depth {k}: {}", slot.line());
-        }
-        out!("M6 depths 9 to 30 (the deep cell): {}", deep.line());
-        for (y, slot) in bottom.iter().enumerate() {
-            out!("M6 y {y}: {}", slot.line());
-        }
-        let recipe = generator.recipe();
-        out!(
-            "M6 air 1 to 8 above the ground: {} cells, low nibbles {air_nibbles:?}; the recipe's \
-             air light low nibble {} high bits {}",
-            air.0.values().sum::<usize>(),
-            recipe.air.light & 0x0F,
-            recipe.air.light >> 4
-        );
-        out!(
-            "M6 the recipe's kinds: depths {:?}, deep {}, bottom {:?}, from {} edge cells, \
-             bottom layers {}",
-            recipe.depths.map(|cell| cell.kind),
-            recipe.deep.kind,
-            recipe.bottom.map(|cell| cell.kind),
-            recipe.sources,
-            recipe.bottom_layers()
-        );
-
-        // M7: covered air (a solid above it) in the plaza's columns, by its light.
-        let mut nibbles: BTreeMap<u16, usize> = BTreeMap::new();
-        let mut high: BTreeMap<u16, usize> = BTreeMap::new();
-        let mut open: BTreeMap<u16, usize> = BTreeMap::new();
-        for column in set.columns() {
-            for x in 0..16 {
-                for z in 0..16 {
-                    let mut covered = false;
-                    for y in (0..256).rev() {
-                        let Some(cell) = column.cell(x, y, z) else {
-                            continue;
-                        };
-                        if cell.is_solid() {
-                            covered = true;
-                        } else if covered {
-                            *nibbles.entry(cell.light & 0x0F).or_default() += 1;
-                            *high.entry(cell.light >> 4).or_default() += 1;
-                        } else {
-                            *open.entry(cell.light & 0x0F).or_default() += 1;
-                        }
-                    }
-                }
-            }
-        }
-        let mut common: Vec<(u16, usize)> = high.iter().map(|(&h, &n)| (h, n)).collect();
-        common.sort_by_key(|&(h, n)| (std::cmp::Reverse(n), h));
-        common.truncate(6);
-        out!(
-            "M7 covered air: {} cells, low nibbles {nibbles:?}; {} distinct high bits, the most \
-             common {common:?}; open air low nibbles {open:?}",
-            nibbles.values().sum::<usize>(),
-            high.len()
-        );
-
-        // M8: per plaza edge column, the cell columns the outside reaches without crossing one
-        // that holds a protected cell.
-        let mut reached_per_column = Vec::new();
-        for column in set.columns() {
-            let [ox, oz] = column.origin();
-            let sides = [
-                (set.generates([ox - 16, oz]), 0usize),
-                (set.generates([ox + 16, oz]), 1),
-                (set.generates([ox, oz - 16]), 2),
-                (set.generates([ox, oz + 16]), 3),
-            ];
-            if sides.iter().all(|(open, _)| !open) {
-                continue;
-            }
-            let free = |x: usize, z: usize| {
-                (0..256).all(|y| column.cell(x, y, z).is_none_or(|cell| !protected(cell)))
-            };
-            let mut reached = [[false; 16]; 16];
-            let mut queue = Vec::new();
-            for &(open, side) in &sides {
-                if !open {
-                    continue;
-                }
-                for i in 0..16 {
-                    let (x, z) = match side {
-                        0 => (0, i),
-                        1 => (15, i),
-                        2 => (i, 0),
-                        _ => (i, 15),
-                    };
-                    if !reached[x][z] && free(x, z) {
-                        reached[x][z] = true;
-                        queue.push((x, z));
-                    }
-                }
-            }
-            let mut next = 0;
-            while let Some(&(x, z)) = queue.get(next) {
-                next += 1;
-                let steps = [
-                    (x.wrapping_sub(1), z),
-                    (x + 1, z),
-                    (x, z.wrapping_sub(1)),
-                    (x, z + 1),
-                ];
-                for (nx, nz) in steps {
-                    if nx < 16 && nz < 16 && !reached[nx][nz] && free(nx, nz) {
-                        reached[nx][nz] = true;
-                        queue.push((nx, nz));
-                    }
-                }
-            }
-            reached_per_column.push(i32::try_from(queue.len()).unwrap_or(i32::MAX));
-        }
-        let total: i32 = reached_per_column.iter().sum();
-        let mut buckets: BTreeMap<&str, usize> = BTreeMap::new();
-        for &n in &reached_per_column {
-            let bucket = match n {
-                0 => "a 0",
-                1..=63 => "b 1 to 63",
-                64..=127 => "c 64 to 127",
-                128..=191 => "d 128 to 191",
-                192..=255 => "e 192 to 255",
-                _ => "f 256",
-            };
-            *buckets.entry(bucket).or_default() += 1;
-        }
-        out!(
-            "M8 plaza edge columns {}, cell columns reached from outside {total}; per column {}; \
-             by size {buckets:?}",
-            reached_per_column.len(),
-            quantiles(&mut reached_per_column)
-        );
-
-        // M9: what lies in generated columns.
-        let in_ground = changes
-            .iter()
-            .filter_map(|message| wire::MapdataBlockChange::from_raw(message).ok())
-            .filter(|change| {
-                set.generates(column_origin(
-                    change.chunk_x.unwrap_or(0),
-                    change.chunk_z.unwrap_or(0),
-                ))
-            })
-            .count();
-        let updates: usize = messages
-            .iter()
-            .filter_map(|message| typed_column(message).ok())
-            .map(|data| updates_in(block_entity_overrides(&data).as_ref()))
-            .sum::<usize>()
-            + file
-                .iter()
-                .flat_map(|file| file.columns.iter())
-                .map(|column| updates_in(column.block_entities.as_ref()))
-                .sum::<usize>();
-        let spawned_in_ground = spawns
-            .iter()
-            .filter(|origin| origin.is_some_and(|origin| set.generates(origin)))
-            .count();
-        let without = spawns.iter().filter(|origin| origin.is_none()).count();
-        out!(
-            "M9 block changes in generated ground {in_ground} of {}; block-entity updates left out \
-             {} of {updates}; spawn-burst entities in generated columns {spawned_in_ground} of {} \
-             ({without} name no cell)",
-            changes.len(),
-            summary.block_entities_left_out,
-            spawns.len()
-        );
-
-        // M10: the plaza's chunks per height.
-        /// One height's chunks of the plaza.
-        #[derive(Default)]
-        struct Height {
-            cells: usize,
-            empty: usize,
-            records: usize,
-            colours: HashSet<u32>,
-            words: HashSet<u32>,
-        }
-        let mut heights: BTreeMap<usize, Height> = BTreeMap::new();
-        for column in set.columns() {
-            let kiwi = column.to_kiwi(false, &[]);
-            for (k, chunk) in kiwi.chunks.iter().enumerate() {
-                let row = heights.entry(k).or_default();
-                if chunk.cells.is_some() {
-                    row.cells += 1;
-                } else {
-                    row.empty += 1;
-                }
-                if !chunk.has_no_records() {
-                    row.records += 1;
-                }
-                let parts = chunk.fixed_parts();
-                row.colours.insert(parts.colour);
-                row.words.insert(parts.word);
-            }
-        }
-        for (k, row) in &heights {
-            out!(
-                "M10 chunk {k}: {} with cells, {} without, {} with records; {} distinct colours, \
-                 {} distinct words",
-                row.cells,
-                row.empty,
-                row.records,
-                row.colours.len(),
-                row.words.len()
-            );
-        }
-
-        // M12: the tint at the chunks' corners (trove_world::TintField): plaza chunks side by
-        // side and stacked that agree at their shared corners, and the generated ground's side of
-        // every plaza face against it.
-        /// A chunk corner's bits along x, y and z.
-        type Bits = (usize, usize, usize);
-        let corner = |floats: &[f32; 16], field: usize, bits: Bits| {
-            floats[field * 8 + bits.0 * 4 + bits.1 * 2 + bits.2].to_bits()
-        };
-        // The corners of a face, (bits on this side, bits on the other) for both fields: along
-        // axis 0 (x), 1 (y) or 2 (z).
-        let face = |axis: usize| -> Vec<(Bits, Bits)> {
-            let mut pairs = Vec::new();
-            for a in 0..2 {
-                for b in 0..2 {
-                    let (near, far) = match axis {
-                        0 => ((1, a, b), (0, a, b)),
-                        1 => ((a, 1, b), (a, 0, b)),
-                        _ => ((a, b, 1), (a, b, 0)),
-                    };
-                    pairs.push((near, far));
-                }
-            }
-            pairs
-        };
-        let agree = |near: &[f32; 16], far: &[f32; 16], axis: usize| {
-            face(axis)
-                .iter()
-                .all(|&(n, f)| (0..2).all(|field| corner(near, field, n) == corner(far, field, f)))
-        };
-        let (mut sideways, mut sideways_agree, mut stacked, mut stacked_agree) = (0, 0, 0, 0);
-        let (mut faces, mut generated_agree) = (0, 0);
-        let mut plaza_origins: Vec<[i32; 2]> = set.columns().map(|c| c.origin()).collect();
-        plaza_origins.sort_unstable();
-        for &origin in &plaza_origins {
-            let column = set.column(origin).unwrap();
-            for k in 0..16 {
-                let floats = column.chunk_floats(k).unwrap();
-                if let Some(above) = column.chunk_floats(k + 1) {
-                    stacked += 1;
-                    stacked_agree += usize::from(agree(&floats, &above, 1));
-                }
-                for (axis, step) in [(0, [COLUMN_EDGE, 0]), (2, [0, COLUMN_EDGE])] {
-                    let next = [origin[0] + step[0], origin[1] + step[1]];
-                    let back = [origin[0] - step[0], origin[1] - step[1]];
-                    if let Some(neighbour) = set.column(next) {
-                        sideways += 1;
-                        let theirs = neighbour.chunk_floats(k).unwrap();
-                        sideways_agree += usize::from(agree(&floats, &theirs, axis));
-                    }
-                    if set.generates(next) {
-                        faces += 1;
-                        let theirs = generator.column(next).unwrap().chunk_floats(k).unwrap();
-                        generated_agree += usize::from(agree(&floats, &theirs, axis));
-                    }
-                    if set.generates(back) {
-                        faces += 1;
-                        let theirs = generator.column(back).unwrap().chunk_floats(k).unwrap();
-                        generated_agree += usize::from(agree(&theirs, &floats, axis));
-                    }
-                }
-            }
-        }
-        out!(
-            "M12 plaza chunks agreeing at their shared corners: side by side {sideways_agree} of \
-             {sideways}, stacked {stacked_agree} of {stacked}"
-        );
-        out!(
-            "M12 plaza chunk faces against generated ground: {faces}, the generated side agreeing \
-             {generated_agree}"
-        );
-
-        // The cost (U9): the model, the terrain and the columns around the spawn.
-        let blocks = crate::world::tables::placeholder();
-        let terrain = model.terrain(&blocks.blocks).unwrap();
-        let started = std::time::Instant::now();
-        let encoded = warm(&terrain, Some(STREAM_RADIUS)).unwrap();
-        out!(
-            "cost: the model in {:.2} s; {encoded} encodings within {STREAM_RADIUS} blocks of \
-             the spawn in {:.2} s",
-            built.as_secs_f64(),
-            started.elapsed().as_secs_f64()
-        );
-        use trove_world::TerrainGenerator;
-        out!("spawn height {}", terrain.spawn().y);
-        lines
-    }
-
-    #[test]
-    fn the_plaza_measurements_run_on_a_synthetic_hub() {
-        use crate::world::content::spawns::testing::base64;
-        // A shared entry file of the synthetic hub: the plaza at (48, 64), a manifest that lists
-        // (96, 96) too, which no source holds, a block change and a spawned entity in generated
-        // ground and in the plaza each.
-        let line = |phase: &str, message: &RawMessage, subst: &str| {
-            format!(
-                r#"{{"type":"message","phase":"{phase}","type_id":"0x{:08X}","bytes":"{}","subst":[{subst}]}}"#,
-                message.type_id,
-                base64(&message.encode().unwrap())
-            )
-        };
-        let mut entry = sample_entry();
-        entry[2] = plaza_message(48, 64);
-        let manifest =
-            protocol::column_manifest(&[(48, 48), (64, 48), (48, 64), (64, 64), (96, 96)]);
-        let change = |corner| {
-            let cell = protocol::CellOverride {
-                cell: 5,
-                kind: 3,
-                data: 0x0001_0203,
-                light: 0,
-            };
-            protocol::block_change(corner, &[cell])
-        };
-        let spawn = |x, z| {
-            wire::WorldSpawnEntity {
-                entity_id: Some(9_000),
-                entity: Bytes::from_static(&[0x04, 0x02]),
-                cell_x: Some(x),
-                cell_y: Some(32),
-                cell_z: Some(z),
-                ..wire::WorldSpawnEntity::default()
-            }
-            .to_raw()
-        };
-        let world = RawMessage {
-            type_id: wire::WorldData::TYPE_ID,
-            fields: vec![RawField::int(0, -81_000)],
-        };
-        let loaded = RawMessage {
-            type_id: wire::WorldLocalPlayerLoaded::TYPE_ID,
-            fields: vec![RawField::uint(0, 424_242)],
-        };
-        let mut lines = vec![
-            r#"{"type":"meta","format":"troveps-world-entry/2","own_entity":424242,"own_entity_source":"built","complete":true,"missing":[]}"#
-                .to_owned(),
-            line("map_data", &manifest, ""),
-        ];
-        lines.extend(entry.iter().map(|message| line("map_data", message, "")));
-        lines.push(line("map_data", &change([64, 32, 48]), ""));
-        lines.push(line("map_data", &change([48, 32, 64]), ""));
-        lines.push(line("world_data", &world, r#"{"field":0,"kind":"world"}"#));
-        lines.push(line("world_data", &spawn(64, 48), ""));
-        lines.push(line("world_data", &spawn(48, 64), ""));
-        let mut own = line("player_loaded", &loaded, r#"{"field":0,"kind":"entity"}"#);
-        own.pop();
-        own.push_str(r#","own_entity":"built"}"#);
-        lines.push(own);
-        lines.push(format!(
-            r#"{{"type":"end","messages":{},"bytes":0}}"#,
-            lines.len() - 1
-        ));
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("entry.world-shared.jsonl");
-        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-        let content = crate::world::content::CapturedEntryContent::load(&path).unwrap();
-
-        let out = plaza_measurements(content, Some(&pinned_file()));
-        let text = out.join("\n");
-        println!("{text}");
-        for wanted in [
-            "M1 ", "M2 ", "M3 ", "M4 ", "M5 ", "M6 ", "M7 ", "M8 ", "M9 ", "M10 ", "M12 ", "cost: ",
-        ] {
-            assert!(
-                out.iter().any(|l| l.starts_with(wanted)),
-                "{wanted}\n{text}"
-            );
-        }
-        for wanted in [
-            "M4 manifest origins: 0 taken from the file, 1 no source holds",
-            "M1 entry columns, owner applied, not 0, protected cells true: 1",
-            "M1 entry columns, owner not, protected cells false: 3",
-            "M1 file columns at an entry origin, left out: 1",
-            "M2 2 protected components; the spawn's column is protected",
-            "M2 plaza columns with a neighbour origin the capture lacks: 1 of 1",
-            "M3 holes kept 0, box 1 by 1 columns, plaza columns 1, entry columns generated 3",
-            "M5 edge cells 60, with ground 0",
-            "M8 plaza edge columns 1, cell columns reached from outside 0",
-            "M9 block changes in generated ground 1 of 2",
-            "spawn-burst entities in generated columns 1 of 2 (0 name no cell)",
-        ] {
-            assert!(text.contains(wanted), "{wanted}\n{text}");
-        }
     }
 }

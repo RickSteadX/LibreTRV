@@ -5,20 +5,13 @@
 //! The official worlds write their trees so (OBSERVED, the captures of 2026-10-19, 2026-10-23 and
 //! 2026-10-26, counts only): the cells above their ground are mostly of kind 21, and 99.8 % of
 //! the kind-21 cells above S1's highlands hold a colour some `e_` blueprint's voxel has, read as
-//! [`voxel_cell`] reads it, 0.1 % the other byte order. Matched by colour and size, the objects
-//! there are the blueprints [`Biome::growth`] lists, at the densities it gives.
-//!
-//! A decoration keeps the voxels of the colour kinds a cell draws by itself ([`KEPT_TYPES`]).
-//! Anchors, markers, water and lava go.
-//!
-//! Plants ([`Plant`], [`Biome::plants`]) are model cells: grass, bushes, flowers and pebbles of
-//! the install's `placeable/block/smalldeco/` items (FACT, each item names a kind and a value).
-//! The client draws a model cell from an object it makes for the cell's block type when the
-//! cell's chunk holds a block entity on it (FACT, the chunk reader `FUN_14094f170` reads each
-//! block entity's cell, makes the object by the type's vtable +0x158 and reads the body into it).
-//! Every model cell of the official columns has one, its body the empty object `1E` (OBSERVED:
-//! all 59,787 model cells of the five goldens' map columns have one, and all but the 72 fishing
-//! pools' of kind 179 the empty body).
+//! [`voxel_cell`] reads
+//! it; [`Growth`] lists the blueprints and densities. A decoration keeps the voxels of
+//! [`KEPT_TYPES`]. Plants ([`Plant`], [`BiomeGen::plants`](crate::worlds::BiomeGen::plants)) are
+//! model cells of the install's `placeable/block/smalldeco/` items (FACT), which the client draws
+//! from a block entity on the cell (FACT, the chunk reader `FUN_14094f170`), its body the empty
+//! object `1E` (OBSERVED: all 59,787 model cells of the five goldens' map columns have one, and all
+//! but the 72 fishing pools' of kind 179 the empty body).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -245,7 +238,8 @@ impl Decorations {
         }
     }
 
-    /// Every decoration a biome's growth names ([`Biome::growth`]), read from the install's
+    /// Every decoration a biome's growth names
+    /// ([`BiomeGen::growth`](crate::worlds::BiomeGen::growth)), read from the install's
     /// `blueprints/<name>.blueprint`. A name the install lacks, or whose blueprint keeps no cell,
     /// is left out, and the biomes grow without it.
     ///
@@ -308,8 +302,9 @@ impl Decorations {
 pub const PLANT_BODY: [u8; 1] = [0x1E];
 
 /// A plant: a model cell of `kind` and material value `value` on the surface of a share of a
-/// biome's block columns.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// biome's block columns. data/biomes.yaml gives one as `[kind, value, share]`.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(from = "(u16, u32, f64)")]
 pub struct Plant {
     /// The cell's kind: 8 grass, 9 bushes, 34 flowers and stones, 106 reeds.
     pub kind: u16,
@@ -317,6 +312,12 @@ pub struct Plant {
     pub value: u32,
     /// The share of the biome's block columns it stands on.
     pub share: f64,
+}
+
+impl From<(u16, u32, f64)> for Plant {
+    fn from((kind, value, share): (u16, u32, f64)) -> Self {
+        Self { kind, value, share }
+    }
 }
 
 impl Plant {
@@ -334,412 +335,28 @@ impl Plant {
 
 /// What grows in a biome: how many decorations stand per 10,000 block columns, and the
 /// blueprints they are, each with its weight.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub struct Growth {
     /// Decorations per 10,000 block columns.
     pub density: f64,
-    /// Blueprint names and weights.
-    pub kinds: &'static [(&'static str, u32)],
+    /// Blueprint names and weights, in the order the draw takes them.
+    pub kinds: Vec<(String, u32)>,
 }
 
 /// Every name of every biome's growth, sorted, once each.
-fn growth_names() -> Vec<&'static str> {
+pub(super) fn growth_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Biome::ALL
         .iter()
-        .flat_map(|biome| biome.growth().kinds.iter().map(|&(name, _)| name))
+        .flat_map(|biome| {
+            biome
+                .row()
+                .growth
+                .kinds
+                .iter()
+                .map(|(name, _)| name.as_str())
+        })
         .collect();
     names.sort_unstable();
     names.dedup();
     names
-}
-
-impl Biome {
-    /// The biome's plants (module docs). Where a capture holds the biome, the official worlds'
-    /// plants on their share of its block columns (OBSERVED, docs/worldgen.md section 7);
-    /// elsewhere the install's `smalldeco` items of the biome, ours.
-    #[must_use]
-    pub fn plants(self) -> &'static [Plant] {
-        match self {
-            // OBSERVED, three worlds: highlands grass 1.24 to 1.33 %, flowers 0.59 to 0.62 %.
-            Self::Highlands => &[
-                Plant {
-                    kind: 8,
-                    value: 0,
-                    share: 0.013,
-                },
-                Plant {
-                    kind: 34,
-                    value: 0,
-                    share: 0.006,
-                },
-            ],
-            // OBSERVED, three worlds: peaceful grass 1.49 to 1.54 %, bushes 0.25 to 0.27 %.
-            Self::Peaceful => &[
-                Plant {
-                    kind: 8,
-                    value: 10,
-                    share: 0.015,
-                },
-                Plant {
-                    kind: 9,
-                    value: 1,
-                    share: 0.0026,
-                },
-            ],
-            // Ours: the undead grass and skulls as around the hub of Shadows Eve (OBSERVED, 1.3 to
-            // 2.1 % and 0.01 to 0.07 %).
-            Self::Undead => &[
-                Plant {
-                    kind: 8,
-                    value: 1,
-                    share: 0.017,
-                },
-                Plant {
-                    kind: 34,
-                    value: 23,
-                    share: 0.0004,
-                },
-            ],
-            // Ours: the fae grasses and bushes.
-            Self::Fae => &[
-                Plant {
-                    kind: 8,
-                    value: 6,
-                    share: 0.005,
-                },
-                Plant {
-                    kind: 8,
-                    value: 7,
-                    share: 0.005,
-                },
-                Plant {
-                    kind: 8,
-                    value: 8,
-                    share: 0.005,
-                },
-                Plant {
-                    kind: 34,
-                    value: 5,
-                    share: 0.002,
-                },
-                Plant {
-                    kind: 34,
-                    value: 6,
-                    share: 0.002,
-                },
-            ],
-            // OBSERVED, two worlds: pebbles 1.19 to 1.39 %, grass of value 19 0.44 to 0.55 %, the
-            // frontier grass and stones 0.02 to 0.06 % each.
-            Self::Frontier => &[
-                Plant {
-                    kind: 34,
-                    value: 32,
-                    share: 0.012,
-                },
-                Plant {
-                    kind: 8,
-                    value: 19,
-                    share: 0.0048,
-                },
-                Plant {
-                    kind: 8,
-                    value: 2,
-                    share: 0.0004,
-                },
-                Plant {
-                    kind: 34,
-                    value: 33,
-                    share: 0.0004,
-                },
-            ],
-            // OBSERVED, two candy biomes: the candy stones 0.26 to 0.32 % each, the gumdrops 0.02
-            // to 0.04 % each.
-            Self::Candy => &[
-                Plant {
-                    kind: 34,
-                    value: 24,
-                    share: 0.003,
-                },
-                Plant {
-                    kind: 34,
-                    value: 25,
-                    share: 0.003,
-                },
-                Plant {
-                    kind: 34,
-                    value: 26,
-                    share: 0.0004,
-                },
-                Plant {
-                    kind: 34,
-                    value: 27,
-                    share: 0.0003,
-                },
-                Plant {
-                    kind: 34,
-                    value: 28,
-                    share: 0.0004,
-                },
-                Plant {
-                    kind: 34,
-                    value: 29,
-                    share: 0.0003,
-                },
-            ],
-            // Ours: the dragon grass, bush and rocks.
-            Self::Dragon => &[
-                Plant {
-                    kind: 34,
-                    value: 8,
-                    share: 0.006,
-                },
-                Plant {
-                    kind: 34,
-                    value: 7,
-                    share: 0.002,
-                },
-                Plant {
-                    kind: 34,
-                    value: 9,
-                    share: 0.001,
-                },
-                Plant {
-                    kind: 34,
-                    value: 10,
-                    share: 0.001,
-                },
-            ],
-            // Ours: the radiant grass and flowers.
-            Self::Radiant => &[
-                Plant {
-                    kind: 8,
-                    value: 11,
-                    share: 0.01,
-                },
-                Plant {
-                    kind: 8,
-                    value: 12,
-                    share: 0.003,
-                },
-                Plant {
-                    kind: 8,
-                    value: 13,
-                    share: 0.003,
-                },
-            ],
-            // Ours: the dinosaurs' plants.
-            Self::Dino => &[
-                Plant {
-                    kind: 8,
-                    value: 23,
-                    share: 0.007,
-                },
-                Plant {
-                    kind: 8,
-                    value: 24,
-                    share: 0.007,
-                },
-            ],
-            // OBSERVED, the Uber 9 world: the radiant grass and flowers 0.40 to 0.41 % each, the
-            // giantlands grasses 0.21 to 0.27 % each, on both levels.
-            Self::Giantlands => &[
-                Plant {
-                    kind: 8,
-                    value: 11,
-                    share: 0.004,
-                },
-                Plant {
-                    kind: 8,
-                    value: 12,
-                    share: 0.004,
-                },
-                Plant {
-                    kind: 8,
-                    value: 13,
-                    share: 0.004,
-                },
-                Plant {
-                    kind: 106,
-                    value: 4,
-                    share: 0.0027,
-                },
-                Plant {
-                    kind: 8,
-                    value: 29,
-                    share: 0.0023,
-                },
-                Plant {
-                    kind: 8,
-                    value: 28,
-                    share: 0.0021,
-                },
-            ],
-            // No plant grows on the official tundra's snow (OBSERVED), nor on the sea's floor.
-            Self::Sea | Self::Tundra => &[],
-        }
-    }
-
-    /// What grows in the biome (module docs). Where a capture holds the biome, its blueprints,
-    /// weights and density are what grows there in the official worlds: the objects above the
-    /// ground matched to a blueprint by colour and size, counted (OBSERVED, docs/worldgen.md
-    /// section 7). Elsewhere they are ours, from the install's blueprints of the biome's
-    /// family.
-    #[must_use]
-    pub fn growth(self) -> Growth {
-        let (density, kinds): (f64, &'static [(&'static str, u32)]) = match self {
-            // OBSERVED: 1,033 objects on 589,468 block columns of three worlds' highlands; the
-            // rock `e_f_rock_01` counts the 75 matched to a test piece of its shape and colours.
-            Self::Highlands => (
-                17.0,
-                &[
-                    ("e_f_tree_02", 190),
-                    ("e_f_rock_01", 185),
-                    ("e_f_tree_01", 151),
-                    ("e_f_pinetree_01", 121),
-                    ("e_f_tree_03", 99),
-                    ("e_f_rock_02", 64),
-                    ("e_f_pinetree_02", 57),
-                    ("e_f_rock_03", 43),
-                    ("e_f_tree_small_01", 42),
-                    ("e_f_tree_04", 28),
-                    ("e_f_tree_05", 24),
-                    ("e_f_tree_small_02", 24),
-                    ("e_f_tree_06", 4),
-                ],
-            ),
-            // OBSERVED: 73 objects on 116,050 block columns of three worlds' peaceful hills.
-            Self::Peaceful => (
-                6.0,
-                &[
-                    ("e_fl_tree_orange_04", 18),
-                    ("e_fl_tree_orange_02", 17),
-                    ("e_fl_rock_medium_01", 16),
-                    ("e_fl_tree_orange_01", 10),
-                    ("e_fl_tree_orange_05", 5),
-                    ("e_fl_tree_orange_03", 4),
-                    ("e_fl_rock_large_01", 3),
-                ],
-            ),
-            // Ours: the install's undead trees, weighted as they stand around the hub of
-            // Shadows Eve (OBSERVED, 296 objects on 310,528 block columns of six connections).
-            Self::Undead => (
-                9.0,
-                &[
-                    ("e_u_tree_01", 122),
-                    ("e_a2_u_tree_02", 28),
-                    ("e_u_tree_06", 27),
-                    ("e_u_tree_02", 25),
-                    ("e_a2_u_tree_04", 25),
-                    ("e_u_tree_04", 24),
-                    ("e_a2_u_tree_05", 17),
-                    ("e_u_tree_03", 11),
-                    ("e_a2_u_tree_06", 8),
-                    ("e_u_tree_05", 5),
-                    ("e_a2_u_tree_03", 4),
-                ],
-            ),
-            // Ours: the install's fae trees, rocks and bushes.
-            Self::Fae => (
-                14.0,
-                &[
-                    ("e_fae_tree_med_01", 4),
-                    ("e_fae_tree_med_02", 4),
-                    ("e_fae_tree_small_01", 3),
-                    ("e_fae_tree_small_02", 3),
-                    ("e_fae_bush_01", 3),
-                    ("e_fae_tree_large_01", 2),
-                    ("e_fae_tree_large_02", 2),
-                    ("e_fae_rock_02", 2),
-                    ("e_fae_rock_03", 2),
-                ],
-            ),
-            // OBSERVED: 158 objects on 298,128 block columns of two worlds' frontier.
-            Self::Frontier => (
-                5.0,
-                &[
-                    ("e_d_rock_small", 71),
-                    ("e_d_skull_polish", 27),
-                    ("e_d_rib_01", 24),
-                    ("e_d_rock_small_02", 19),
-                    ("e_d_cactus_large", 14),
-                    ("e_d_rock_pillar_02", 1),
-                    ("e_d_rock_pillar_05", 1),
-                    ("e_d_watertower_01", 1),
-                ],
-            ),
-            // Ours, after the one blueprint matched in the captured tundra (OBSERVED, 5 objects;
-            // its other objects are of other kinds).
-            Self::Tundra => (
-                6.0,
-                &[
-                    ("e_s_ice_plume_01", 5),
-                    ("e_s_ice_spike_01", 3),
-                    ("e_s_ice_spike_02", 3),
-                    ("e_s_ice_spike_03", 2),
-                    ("e_s_ice_hill_01", 2),
-                    ("e_s_icespire_04", 1),
-                ],
-            ),
-            // OBSERVED: 114 objects on 188,458 block columns of two candy biomes.
-            Self::Candy => (
-                6.0,
-                &[
-                    ("e_candy_prop_tree_01", 41),
-                    ("e_candy_prop_mint_stick_01", 25),
-                    ("e_candy_prop_tree_03", 20),
-                    ("e_candy_prop_tree_02", 16),
-                    ("e_candy_prop_mint_stick_02", 9),
-                    ("e_candy_prop_icecream_02", 3),
-                ],
-            ),
-            // Ours: the install's dragon spikes, pillars and rocks.
-            Self::Dragon => (
-                8.0,
-                &[
-                    ("e_dragon_spike_01", 3),
-                    ("e_dragon_spike_02", 3),
-                    ("e_dragon_med_rock_01", 3),
-                    ("e_dragon_med_rock_02", 3),
-                    ("e_dragon_rock_01", 3),
-                    ("e_dragon_pillar_01", 2),
-                    ("e_dragon_pillar_02", 2),
-                    ("e_dragon_pillar_03", 2),
-                    ("e_dragon_bush_01", 2),
-                ],
-            ),
-            // Ours: the install's radiant trees and rocks.
-            Self::Radiant => (
-                10.0,
-                &[
-                    ("e_radiant_tree_01", 3),
-                    ("e_radiant_tree_02", 3),
-                    ("e_radiant_tree_03", 3),
-                    ("e_radiant_tree_04", 3),
-                    ("e_radiant_tree_06", 3),
-                    ("e_radiant_rock_01", 2),
-                    ("e_radiant_tree_05", 1),
-                ],
-            ),
-            // Ours: the install's swamp and forest trees and clutter of the dinosaurs' lands.
-            Self::Dino => (
-                14.0,
-                &[
-                    ("e_dino_forest_tree_medium_01", 3),
-                    ("e_dino_forest_tree_medium_02", 3),
-                    ("e_dino_forest_tree_small_01", 3),
-                    ("e_dino_forest_tree_small_02", 3),
-                    ("e_dino_forest_tree_small_03", 3),
-                    ("e_dino_swamp_clutter_knee_02", 3),
-                    ("e_dino_canopy_tree_01", 2),
-                    ("e_dino_canopy_tree_02", 2),
-                    ("e_dino_canopy_tree_03", 2),
-                    ("e_dino_swamp_grass_gymnosperm_01", 2),
-                ],
-            ),
-            // The sea grows nothing above its water; no blueprint matched the two-level biome's
-            // objects (OBSERVED), so it stays bare until a capture names them.
-            Self::Sea | Self::Giantlands => (0.0, &[]),
-        };
-        Growth { density, kinds }
-    }
 }

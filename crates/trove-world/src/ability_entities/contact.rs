@@ -3,48 +3,25 @@
 //! order, and the first that stops it ends the walk. It rests at that contact, [`REST_OFFSET`] off
 //! along its normal (a zero normal leaves it on the contact: the fallback vector `DAT_1413e3810`
 //! is zeroed at 0x140056930); the contacts past it are never handled. [`Flown`] says how its
-//! steps ended.
+//! steps ended. The handlers:
+//! - A body (`FUN_1407851a0`): its direct hit, then its 0xAE f18 area about the contact
+//!   (`FUN_140784dc0`), at most [`MAX_AREA_TARGETS`] hostile bodies, a sphere against capsules or
+//!   boxes (ours: which builder the area takes is UNKNOWN); pierced by 0xAE f7 or the tag
+//!   `pierce` (`FUN_1407843d0`, asked as `FUN_140783fb0` asks), up to [`MAX_PIERCED`]; each body
+//!   hit once a projectile.
+//! - A 0x22A's body (`FUN_1406318b0`, `FUN_140631920`, `FUN_140631850`): hit when hostile
+//!   (OBSERVED: a melee boomerang's pass shows no hit), turned by its f11; its owner stops it once
+//!   turned (FACT `FUN_1408bde30`: its f18 is of type 0, no shape, X2).
+//! - A block (`FUN_140785650`): worn when the hit's f31 is above 0 ([`crate::wear`], stat 14,
+//!   `FUN_140765c00`), never by a summon's; pierced by f7 bit 0 (the world flag `FUN_14092d550`
+//!   taken as clear, ours) or a plant's hardness (`FUN_1407842c0`); else a 0x22A turns
+//!   (`FUN_1407844d0`), else it stops (FACT `FUN_140784670`).
+//! - A friend (`FUN_140784200`), met only when f17 heals: healed once (`FUN_140784a00`), and it
+//!   flies on.
+//! - A turn ends its step's walk (`FUN_1408bd970`) and waits for its time ([`super::HeldTurn`]).
 //!
-//! A body (`FUN_1407851a0`): the body's direct hit, then the area of the projectile's 0xAE f18
-//! about the contact point (`FUN_140784dc0`: the point the impact gets, turned by the bullet's
-//! rotation, identity by default): at most [`MAX_AREA_TARGETS`] hostile bodies the pair test
-//! passes, in target order, a sphere tested against their capsules or boxes, any other shape as
-//! a sphere of its extent (ours: which builder the area takes is UNKNOWN), in one landing, the
-//! direct target first. It is pierced when its group shares a bit with the projectile's 0xAE f7 or
-//! it holds the tag `pierce` (`FUN_1407843d0`), asked before the hit lands as the walk's listener
-//! asks it (`FUN_140783fb0`; the handler's second ask after the hit is taken as the same, ours),
-//! up to [`MAX_PIERCED`] (past it the stop is ours: the exe walks on, the projectile marked
-//! stopped); else the projectile stops, its impact at the body with 0xAE f16, else where it
-//! rests with f27, else none. Each body is hit once a projectile (its hit set): one hit
-//! already stops it bare when it does not pierce, and troved takes it away at the next tick (ours).
-//!
-//! A 0x22A's body (the same handler, its tests `FUN_1406318b0`, `FUN_140631920`, `FUN_140631850`):
-//! nothing for a body it hit already; a hostile one is hit by the hit in force, f3 and from the
-//! turn on s1.f1, none that deals nothing and carries no effect (OBSERVED: a melee boomerang's pass
-//! shows no hit), and then turns it when its f7 does not hold the group and its f11 does, at the
-//! contact, else it flies on. Its owner stops it once it has turned, else it passes; its impact as
-//! a body's. Friends it never meets (`Sim::fly` lists hostile bodies and the owner). Its contact
-//! with the owner is the swept point against the body as any other's (FACT `FUN_1408bde30`: its
-//! f18 is of type 0, no shape, X2); `Chunk`'s test comes at the catch.
-//!
-//! A block (`FUN_140785650`): skipped when pierced already; worn when the hit's f31 is above 0,
-//! by the block tool's gates and its tally ([`crate::wear`]) with the hitter's stat 14
-//! (`FUN_140765c00`), never by a summon's (`Sim::wear_from`); pierced when f7 holds bit 0 (the
-//! world flag `FUN_14092d550` taken as clear, ours) or its hardness is a plant's
-//! (`FUN_1407842c0`), up to [`MAX_PIERCED`]; else a 0x22A with bit 0 in its f11 turns
-//! (`FUN_1407844d0`), else the projectile stops, its impact where it rests (FACT `FUN_140784670`).
-//!
-//! A friend (`FUN_140784200`), met only by a projectile whose f17 heals: healed once, its f17's
-//! effects first, its caster the healer (`FUN_140784a00`), and the projectile flies on.
-//!
-//! A turn ends its step's walk (`FUN_1408bd970`), and its update waits for its time
-//! ([`super::HeldTurn`]). A flown 0x22A goes at life's end like any other, with no impact unless
-//! f20 (0 on all three), not at f2 + 1 s (the exe's fallback). Its passes hold no cap of 100 as the
-//! exe's do (ours: a hit set that size takes 100 bodies in one flight).
-//!
-//! Left out: a 0xAE's bounce (f11 to f13, 0 in all 484 ability prefabs); f19 (−1 in 483 of 484, and
-//! iceshards' 1 names a 0x0C f2 no shot spawn carries); the wear of a projectile no player's chain
-//! owns (the manager's actor 0, a mob's bullets).
+//! Left out: a 0xAE's bounce (f11 to f13, 0 in all 484 ability prefabs), f19 (−1 in 483 of 484)
+//! and the wear of a projectile no player's chain owns.
 
 use std::time::Instant;
 
@@ -95,7 +72,7 @@ pub(crate) struct Walk<'a> {
     pub(crate) blocks: &'a Blocks<'a>,
     /// The bodies it may meet: the hostile targets with a body, and its friends when it heals.
     pub(crate) targets: &'a [Target],
-    /// Whether it heals its friends (module docs).
+    /// Whether it heals its friends.
     pub(crate) heals: bool,
     /// Its prefab.
     pub(crate) prefab: &'a Prefab,
@@ -136,7 +113,7 @@ pub(crate) enum Flown {
 
 impl Sim {
     /// Sweeps the steps of `flight` that begin before the next tick, `elapsed` seconds after its
-    /// birth (module docs): what their contacts tell, and how it ended.
+    /// birth: what their contacts tell, and how it ended.
     pub(crate) fn sweep_steps(
         &mut self,
         walk: &Walk<'_>,
@@ -189,7 +166,7 @@ impl Sim {
         (events, Flown::On)
     }
 
-    /// Handles `contacts` of one step of `flight` in order (module docs): what they tell, and
+    /// Handles `contacts` of one step of `flight` in order: what they tell, and
     /// where it stopped, `None` while it flies on.
     fn handle_contacts(
         &mut self,
@@ -236,7 +213,7 @@ impl Sim {
         if flight.returner.is_some() {
             return self.touch_as_returner(walk, flight, contact, target, body);
         }
-        // Asked before the hit lands (module docs).
+        // Asked before the hit lands.
         let pierces = flight.pierce & body.group != 0 || self.holds_tag(target.entity, PIERCE_TAG);
         // Hit already: no second hit, and a bare stop unless it pierces.
         if flight.touched.bodies.contains(&target.entity) {
@@ -319,7 +296,7 @@ impl Sim {
         self.to_told(told, &event)
     }
 
-    /// The heal of the projectile of `walk` on its friend `target` (module docs): the effect its
+    /// The heal of the projectile of `walk` on its friend `target`: the effect its
     /// f17 puts on the target, then the healer's, as a hit's f16 with its source, then the health.
     fn heal_friend(&mut self, walk: &Walk<'_>, target: EntityId) -> Vec<Outgoing> {
         let heal = &walk.projectile.heal;
@@ -400,7 +377,7 @@ impl Sim {
     }
 
     /// One hit of `attack` at `now` on the block at `pos` by the chain `root` roots, a bullet's
-    /// or a blast's (module docs): through the block tool's gates into its tally, at most what the
+    /// or a blast's: through the block tool's gates into its tally, at most what the
     /// block has left; its [`WorldEvent::BlockDamaged`] to every player present, and a
     /// [`WorldEvent::BlockWornOut`] to the root's player alone when the block is worn out. A
     /// mining attack adds the root's stat 14 (`FUN_140765c00`); a caller passes a plain amount as
@@ -515,7 +492,7 @@ fn in_force<'a>(projectile: &'a Projectile, flight: &Flight) -> &'a DamageParame
     }
 }
 
-/// The hit a contact of `flight` lands of `projectile` (module docs), a mob's bullet's its swing.
+/// The hit a contact of `flight` lands of `projectile`, a mob's bullet's its swing.
 fn landed(projectile: &Projectile, flight: &Flight) -> DamageParameters {
     let in_force = in_force(projectile, flight);
     let hit = flight.swing.unwrap_or(in_force.hit);

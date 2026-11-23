@@ -7,25 +7,12 @@
 //! (FACT, note section 3.7; that the draw becomes field 7 is INFERRED there). The generator sits
 //! in the combat input (0x6A +0x108), made at its first draw and seeded with the owner's entity
 //! id (`FUN_140767360`), and the client's `ResyncRNG (i64 seed)` seeds it again
-//! (`FUN_140767070`). So troved keeps one per player ([`crate::abilities::Prediction`]), seeded
-//! with its entity id at each world join; the interaction draws once per `SetProjectileOrigin`
-//! received, as it arrives, and seeds it again at `ResyncRNG`, in the client's order
-//! ([`crate::abilities`], plan step 3).
-//!
-//! The exe's generator is the reference TinyMT64 (Saito and Matsumoto's `tinymt64.c`) with its
-//! own parameters, FACT:
-//!
-//! | Part | The exe | Reference |
-//! |---|---|---|
-//! | Parameters `mat1`, `mat2`, `tmat` | 0x8F7011EE, 0xFC78FF1F, 0x58D02FFEFFBFFFBC (`FUN_1408321d0`, `FUN_140832590`) | 0xfa051f40, 0xffd0fff4, 0x58d02ffeffbfffbc in its check program |
-//! | Seeding | `FUN_140537bc0`: status 0 = seed ^ (mat1 << 32), status 1 = mat2 ^ tmat, then seven rounds of status[i & 1] ^= i + 6364136223846793005 × (s ^ (s >> 62)) of the other, then the period certification (a state of all zero bits but status 0's top becomes 'T', 'M'); no draw after it | `tinymt64_init` |
-//! | A draw | `FUN_1408323d0`: the next state, then the tempered output | `tinymt64_generate_uint64` |
-//! | A seed again | `FUN_140767070` → `FUN_140832590`: the parameters and the seeding anew, whatever the state was | `tinymt64_init` |
-//!
-//! [`TinyMt64Of`] takes the three parameters as const generics, so the tests run the reference
-//! parameters against the reference program's published output; [`TinyMt64`] is the exe's. That
-//! the exe's sequence matches troved's is checked on the rig (plan step 10, gdb at
-//! `FUN_140767240`).
+//! (`FUN_140767070`); troved keeps one per player ([`crate::abilities::Prediction`]). The exe's is
+//! the reference TinyMT64 with its own parameters, FACT: `mat1`, `mat2`, `tmat` 0x8F7011EE,
+//! 0xFC78FF1F, 0x58D02FFEFFBFFFBC (`FUN_1408321d0`, `FUN_140832590`); seeding `FUN_140537bc0`, as
+//! `tinymt64_init`; a draw `FUN_1408323d0`; a seed again `FUN_140767070` → `FUN_140832590`.
+//! [`TinyMt64Of`] takes the parameters as const generics, so the tests run the reference's;
+//! [`TinyMt64`] is the exe's, checked on the rig (gdb at `FUN_140767240`).
 
 /// The exe's `mat1` (FACT, `FUN_1408321d0`).
 pub(crate) const MAT1: u32 = 0x8F70_11EE;

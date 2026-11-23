@@ -3,12 +3,12 @@
 //! The classes come from trove-content's class table, one entry per `prefabs/class/*.binfab` (20 on
 //! build 103-455: 18 full classes and two `_ultimate` variants; docs/research/s6-content-census.md
 //! §4). PLAN.md MVP 4 makes every class available whatever its unlock state, so the catalog is also
-//! the list of classes a player may switch to; the `_ultimate` variants are kept and flagged, since
-//! whether the client offers them as classes is not known (S7c).
+//! the list of classes a player may switch to; the `_ultimate` variants are kept and flagged,
+//! though the client's class enum does not name them (troved's world/classes.rs).
 //!
 //! [`ClassId`] numbering is INFERRED ([`crate::provisional`]): the position in the table sorted by
-//! file stem, from 0. The protocol carries an integer class whose numbering S7c will reveal; when it
-//! does, [`ClassCatalog::with_ids`] takes the real numbers and nothing else changes.
+//! file stem, from 0. The wire's class numbers differ, and troved's world/classes.rs translates
+//! them; [`ClassCatalog::with_ids`] takes other numbers where a host wants them.
 
 use std::collections::HashSet;
 use std::fmt;

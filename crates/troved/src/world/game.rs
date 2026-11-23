@@ -24,38 +24,12 @@
 //!            interactions), WORLD_COLUMN_REQUEST (the map column goes again, on the map data)
 //! ```
 //!
-//! troved sends `WORLD_DATA` at the first join, or at `WORLD_READY` if no join came, so it always
-//! precedes `WORLD_LOCAL_PLAYER_LOADED`. The map-data connection sends its map data only once
-//! `WORLD_DATA` and the rest of the hub entry's world data
-//! ([`super::content::HubEntry::world_data_messages`]) are out
-//! ([`crate::sessions::WorldGrant::world_data_sent`]): in all three S1 world logins the official
-//! server sent `WORLD_DATA` about a second before the first map batch, and the client's
-//! `WORLD_READY` followed that batch (docs/research/s2b-s7a-login-anatomy.md section 4.1). The
-//! ticket and signature in `WORLD_LOGIN` are not read:
-//! the `AUTH_RESP1` token authenticates the world login, in every world login of the session.
-//! The official server sends a `WORLD_XC_CHALLENGE` between `WORLD_LOGIN` and
-//! `WORLD_LOGIN_FINISHED`; troved never does (docs/03 §2.5), and whether the real client goes on
-//! without one is spike S4's question.
-//!
 //! The handshake answers the version only, and every question about the session (is a login of
 //! this account waiting, for this world, with this token) is answered at `WORLD_LOGIN`. P1 treats
 //! the world connect as its `VersionCheck` step and a handshake ack without field 0 like the AS
 //! version refusal, while `WORLD_LOGIN_FINISHED` status `00 00` is the login failure it knows
 //! (docs/research/p1-message-layer.md sections 3.2 and 4.10). Refusing a missing session at the
 //! handshake would read as a version problem to such a client (INFERRED choice; docs/flows.md).
-//!
-//! In game, the connection talks to the world host ([`super::host`]) on the store thread: the
-//! entry at `WORLD_READY` and class switches are requests it awaits, movement ticks and action
-//! relays are posted without waiting (at most [`super::host::TICKS_IN_FLIGHT`] and
-//! [`super::actions::RELAYS_IN_FLIGHT`] at a time), and what the world tells this player comes
-//! through its outbox, one frame at a time. Of the net events, `MovementUpdate` moves the player
-//! and is confirmed, `SetClass` switches the class and is answered, and the game actions
-//! (pings, jumps, facing, conveyances, interactions) go to [`super::actions`], whose answers due
-//! later (cooldowns, a teleport, the world clock every `timeouts.world_time_sync`) this loop sends
-//! when they fall due. Any other event, and one that does not read, is logged once per name at info
-//! level with its parameter kinds (never their values), then at debug, and ignored without
-//! counting against the connection. No keepalive goes out here: the official server sends them on
-//! the AS only, and the client's own events keep the connection busy at 5 Hz.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -312,7 +286,6 @@ async fn in_game(
             &shared.world_content.abilities,
             &shared.world_content.prefabs,
             &shared.world_content.items,
-            &actions::ENGINE_CLASSES,
         ),
         ..Entry::default()
     };
@@ -481,10 +454,8 @@ async fn handle(
 }
 
 /// The player enters its world at `WORLD_READY`: trove-world takes it in, then the hub entry's
-/// messages after `WORLD_READY` (`WORLD_LOCAL_PLAYER_LOADED` among them) and the players already
-/// there go out. The own entity troved builds into the entry gets the player as trove-world took
-/// it in (name, class, position, owned classes, what it holds) and fresh entity ids for what its
-/// ability bar embeds (its abilities and chosen collectables).
+/// messages after `WORLD_READY` and the players already there go out, the own entity built as
+/// trove-world took the player in.
 async fn enter(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -595,12 +566,8 @@ async fn enter(
 }
 
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
-/// its class, the inventory, crafting, forge and cornerstone requests, a recipe item learnt, a
-/// lockbox opened and a coin's or unlocker's grant go to the world host ([`inventory_event`],
-/// [`crafting_event`], [`forge_event`], [`cornerstone_event`], [`consume_event`], [`open_event`],
-/// [`grant_event`]), the game actions to
-/// [`super::actions`], anything else is logged by name and parameter kinds and ignored.
-/// Parameter values are never logged: they can hold player names.
+/// its class, the world host's requests go there and the game actions to [`super::actions`];
+/// anything else is logged by name and parameter kinds, never values, and ignored.
 async fn net_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -959,10 +926,8 @@ async fn to_hub(player: &Player<'_>, what: &'static str) {
 }
 
 /// `WORLD_COLUMN_REQUEST {0: x, 1: z}`: the client lacks the map column at that origin while it
-/// holds the four beside it (FACT, docs/research/protocol-map/world.md section 2.4). Posted to the
-/// world host without waiting, under the actions' bound, which sends the column again if the
-/// player holds it ([`super::host::WorldHost::column_requested`]); a request that does not decode
-/// or comes before the player entered its world is ignored, and the client asks again.
+/// holds the four beside it (FACT, docs/research/protocol-map/world.md section 2.4); the world host
+/// sends it again if the player holds it ([`super::host::WorldHost::column_requested`]).
 fn column_request(player: &Player<'_>, conn: &Conn, entry: &mut Entry, message: &RawMessage) {
     if !entry.joined {
         trace!("WORLD_COLUMN_REQUEST before the player entered its world; ignored");
@@ -1034,11 +999,8 @@ async fn movement(
 }
 
 /// `EquipItem (int global slot)`: the player chose the item in that inventory slot. An item of its
-/// build bag becomes its Placeable binding and the player gets its equipment component with it
-/// (FACT: the client only asks, the authority writes 0x84; `FUN_1407c13f0`,
-/// docs/research/protocol-map/player-build.md section 2.5), as the world host holds the player's
-/// items ([`host::WorldHost::holds_block`]). Any other item is an equip of gear
-/// ([`equip_request`]), answered no sooner than [`super::EQUIP_ANSWER_DELAY`] after the request.
+/// build bag becomes its Placeable binding (FACT: the client only asks, the authority writes 0x84;
+/// `FUN_1407c13f0`); any other item is an equip of gear ([`equip_request`]).
 async fn equip_item(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -1090,10 +1052,8 @@ async fn equip_item(
 }
 
 /// An equip request of gear (`EquipItem`, `UnequipItem`, `UnequipAndRemove`, of field 4 = 66, the
-/// equipment component 0x84): the world host applies it, and its answer goes to the player and
-/// the others as the encode table sends `EquipmentChanged` ([`host::WorldHost::equip_request`]).
-/// One troved does not read, or the rules refuse, changes nothing and is noted by name and
-/// reason; slots and ids are never logged.
+/// equipment component 0x84) goes to the world host ([`host::WorldHost::equip_request`]); slots and
+/// ids are never logged.
 async fn equip_request(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1164,9 +1124,7 @@ fn loot_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEven
 }
 
 /// A Shadow Tower station's use (`crate::tower`): the tower window's `OpenPortal (vec3i cell, int
-/// floor set, int difficulty)`, or `InteractWithBlock (vec3i cell)`, goes to the world host
-/// ([`host::WorldHost::open_station`], [`host::WorldHost::use_station`]); one in another layout is
-/// noted and ignored.
+/// floor set, int difficulty)`, or `InteractWithBlock (vec3i cell)`, goes to the world host.
 fn station_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
     if !entry.joined {
         trace!(event = %name, "station event before the player entered its world; ignored");
@@ -1198,9 +1156,7 @@ fn station_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetE
 }
 
 /// An inventory request ([`inventory`]): the world host applies it, and its answer goes to the
-/// player and the others as the encode table sends `InventoryChanged`
-/// ([`host::WorldHost::inventory_request`]). One troved does not read, or the rules refuse, changes
-/// nothing and is noted by name and reason; slots, counts and ids are never logged.
+/// player and the others; slots, counts and ids are never logged.
 async fn inventory_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1288,10 +1244,7 @@ async fn inventory_event(
 }
 
 /// A request of the crafting window on the own crafting component (crafting design section 3):
-/// `BeginCrafting (recipe, count, station)` and `Interrupt ()` go to the world host
-/// ([`host::WorldHost::begin_craft`], [`host::WorldHost::interrupt_craft`]), which tells the
-/// player at its tick; `PurchaseFeaturedCraftable (recipe)` is answered at once, nothing bought
-/// ([`host::WorldHost::refuse_featured`]).
+/// `BeginCrafting`, `Interrupt` and `PurchaseFeaturedCraftable` go to the world host.
 async fn crafting_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1341,9 +1294,8 @@ async fn crafting_event(
 }
 
 /// A request the world host carries out (`job`) no sooner than [`super::EQUIP_ANSWER_DELAY`] after
-/// it arrived: an answer in the frame of the client's tooltip that changes or deletes the item the
-/// tooltip shows crashed the real client (docs/research/client-crashes.md section 8). A refusal,
-/// given back, and a world host gone are logged at debug under the request's `name`.
+/// it arrived: an answer in the frame of the client's tooltip crashed the real client
+/// (docs/research/client-crashes.md section 8).
 async fn answer_later<E, F>(player: &Player<'_>, name: &str, job: F) -> Option<E>
 where
     E: std::fmt::Display + Send + 'static,
@@ -1364,11 +1316,8 @@ where
 }
 
 /// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the own 0x126
-/// (gear upgrade design section 3.1), done by the world host ([`host::WorldHost::upgrade_item`])
-/// as [`answer_later`] answers (OBSERVED, 0.103 s officially); a refusal changes and answers
-/// nothing, a piece whose stats cannot be rolled logged once at info, as the client offers its
-/// upgrade. Its `PreviewUpgradeItem (slot, container, type, booster)` is answered at once and its
-/// `ClearStoredItem ()` not at all (design section 3.6).
+/// (gear upgrade design section 3.1), done by the world host as [`answer_later`] answers (OBSERVED,
+/// 0.103 s officially); `PreviewUpgradeItem` is answered at once.
 async fn forge_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1420,11 +1369,8 @@ async fn forge_event(
 }
 
 /// A Loot Collector window's `Deconstruct (list<int> global slot, list<int> count, i64 station)`
-/// on the own 0x214 (lc/design-lc-final.md section 2.1), done by the world host
-/// ([`host::WorldHost::deconstruct`]) as [`answer_later`] answers, as a collect deletes the item
-/// the tooltip may show (INFERRED; 0.088 to 0.137 s officially, OBSERVED 22 of 22). Lists of
-/// other lengths, or entries that do not read, are noted and ignored; `OnItemLocked` is taken. A
-/// `BuyBack` of records comes in the same form (section 7).
+/// on the own 0x214, done by the world host as [`answer_later`] answers, as a collect deletes the
+/// item the tooltip may show (INFERRED; 0.088 to 0.137 s officially, OBSERVED 22 of 22).
 async fn deconstruct_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1521,8 +1467,7 @@ async fn cornerstone_event(
 
 /// The item a recipe item's `Consume` names (crafting design section 5): of the bare event on
 /// the collectable component, the entity that sends it, the item (FACT, `FUN_140249cd0`); of
-/// the RPC in `ReceiveItemRPCFromClient`'s wrapping, its item (OBSERVED for the dragon souls,
-/// with their own component). Which form a recipe item sends is U2.
+/// the RPC in `ReceiveItemRPCFromClient`'s wrapping, its item (OBSERVED for the dragon souls).
 fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
     let collectable = net_event::COLLECTABLE_COMPONENT_ID;
     match event.event_name.as_str() {
@@ -1649,10 +1594,7 @@ async fn consume_event(player: &Player<'_>, entry: &Entry, item: i64, name: &str
 }
 
 /// A coin's or an unlocker's `Grant` ([`item_grant`]), given by the world host
-/// ([`host::WorldHost::grant_from_item`]) [`super::EQUIP_ANSWER_DELAY`] after it, as an answer that
-/// takes an item waits: in one frame the class events of a class it gave, `OnGrantComplete (2)`,
-/// the own update of the bag and wallet and the class's (OBSERVED, S1's class coin); else
-/// `OnGrantComplete (0)` alone, nothing changed.
+/// ([`host::WorldHost::grant_from_item`]) after [`super::EQUIP_ANSWER_DELAY`] (OBSERVED forms).
 async fn grant_event(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -1953,11 +1895,8 @@ async fn set_class(
 }
 
 /// The update of the player's own entity after `switch`, a class switch or a purchase that made
-/// its class active: what the switch changed in place ([`ClassSwitch::own`]: the class
-/// progression, body, animation set, head scale, the bar slots of the class's items and their
-/// bindings, every item that stays kept with its id), in the order of the official update
-/// ([`host::class_switch_update`]). `None` when the class did not change or nothing was built:
-/// the client then gets no id it holds already.
+/// its class active ([`ClassSwitch::own`]); `None` when the class did not change or nothing was
+/// built.
 fn own_class_update(switch: &ClassSwitch) -> Option<RawMessage> {
     (switch.changed && !switch.own.is_empty())
         .then(|| host::class_switch_update(switch.ids.entity, switch.own.clone()))
@@ -2020,9 +1959,7 @@ async fn store_event(
 }
 
 /// `RequestPurchase` (module docs of [`shop`]): a class product of the class page grants and
-/// activates its class through the world host, and the buyer gets the grant's frames with the
-/// update of its own entity, its class rebuilt as after a switch ([`built_class_update`]).
-/// Anything else is a store product ([`buy`]).
+/// activates its class through the world host; anything else is a store product ([`buy`]).
 async fn purchase(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -2081,10 +2018,7 @@ async fn purchase(
 }
 
 /// A purchase of a store product (module docs of [`shop`]): one of the player's books priced in
-/// the currency named, given for its price by the world host ([`host::WorldHost::buy`]); the
-/// buyer gets the purchase update with the price paid and its own update in one frame, or S1's
-/// refusal form with the reason. One info line names the account and the product's tab, a
-/// catalogue constant.
+/// the currency named, given for its price by the world host ([`host::WorldHost::buy`]).
 async fn buy(
     player: &Player<'_>,
     conn: &mut Conn,

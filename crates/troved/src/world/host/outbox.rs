@@ -29,9 +29,7 @@ use crate::world::net_event;
 pub(crate) const OUTBOX_MESSAGES: usize = 512;
 
 /// Most bytes (encoded messages) one player's outbox holds: 1 MiB. A transform update is under 64
-/// bytes, and a player's arrival and a class change with its ability bar are some kilobytes (the
-/// official ones were 10 to 40 KB, s1-gameplay-messages section 4.3), so this holds a few dozen
-/// of those besides the movement; ours, not a protocol value.
+/// bytes and a class change some kilobytes; ours, not a protocol value.
 pub(crate) const OUTBOX_BYTES: usize = 1024 * 1024;
 
 /// Most frames one player's map-data outbox holds ([`map_outbox`]); ours.

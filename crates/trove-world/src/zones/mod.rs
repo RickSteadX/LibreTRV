@@ -3,37 +3,13 @@
 //!
 //! The client works out which zone every position lies in by itself, from the world definition's
 //! seed and its scenario's zone list, and its world map draws those zones. Adventure-world terrain
-//! made from the zone this layout gives each block column therefore agrees with the map
-//! everywhere (docs/worlds-plan.md, step W1).
-//!
-//! # The grid
-//!
-//! Pointy-top hexes on the world's x and z ([`Hex`]), of the scenario's hex size. Each hex has a
-//! site: its centre moved by up to the jitter in x and z, by two steps of an LCG started from the
-//! hex's seed ([`CellSeeds`]). A position belongs to the hex whose site is nearest among the 19
-//! hexes around the hex it rounds to ([`ZoneLayout::cell_at`]): the client keeps each hex's Voronoi
-//! polygon of those sites and tests them (`FUN_140953170`, `FUN_140951bc0`), which picks the same
-//! hex except on a border (INFERRED, w2 section 4.1).
-//!
-//! # The zones
-//!
-//! A hex takes its zone by the first rule that finds one ([`ZoneLayout::zone_of`],
-//! `FUN_140947320`), with `d` its distance to the origin:
-//!
-//! 1. [`Placement::Fixed`]: the first fixed zone at the hex.
-//! 2. [`Placement::Scattered`]: a scattered zone that drew the hex when the layout was made.
-//! 3. [`Placement::Ring`]: the ring zones whose `a ≤ min(d, outer ring) ≤ b`; one of them by a
-//!    random draw or by the hex's angle ([`ScenarioSpec::ring_random`]).
-//! 4. [`Placement::Weighted`]: the weighted zones whose `b ≤ d`, by a draw weighted by their `a`
-//!    and seeded with the nearest feature point of Worley noise at the hex's site.
-//! 5. The first zone of the list.
-//!
-//! Each quirk of the exe is kept: the weighted walk gives the first zone one value more and the
-//! last one less than their weights; a negative whole quotient loses 1 more than a floor; a
-//! scattered zone drops a free hex its last allowed draw found. What a layout does not port: the
-//! polygons' borders themselves, and the last bit of `atan2f` in the angle split of rings, which
-//! the client takes from its C runtime (INFERRED equal; troved's own recipes are to share rings at
-//! random, docs/worlds-plan.md step W3).
+//! made from the zone this layout gives each block column therefore agrees with the map everywhere
+//! (docs/worlds-plan.md, step W1). A position belongs to the hex ([`Hex`]) whose jittered site
+//! ([`CellSeeds`]) is nearest ([`ZoneLayout::cell_at`]; the client's Voronoi test `FUN_140953170`,
+//! `FUN_140951bc0`, picks the same except on a border, INFERRED, w2 section 4.1), and a hex takes
+//! its zone by the first rule of [`ZoneLayout::zone_of`] (`FUN_140947320`): fixed, scattered, ring,
+//! weighted, else the first zone. Each quirk of the exe is kept; not ported: the polygons' borders
+//! and the last bit of `atan2f` (INFERRED equal).
 
 mod hex;
 mod rng;

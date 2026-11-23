@@ -9,25 +9,16 @@ WORLD_004DBA16:
   fields: []
   unknown_fields_sensitive: personal
   examples:
-    - hex: "0e 00 00 00 16 ba 4d 00 05 00 00 00 00 00 00 00 40 0f"
-      note: "fake: one unknown wire-5 field; the real layout is UNKNOWN"
-  notes: >-
-    Placeholder: every S1 payload was dropped by redaction (mixed parse failures, so probably a wire-5 field),
-    so no field is known. Fields are treated as personal until a capture redacted with this set shows them.
-  cite: "S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 5"
-
+    - hex: 0e 00 00 00 16 ba 4d 00 05 00 00 00 00 00 00 00 40 0f
+      note: 'fake: one unknown wire-5 field; the real layout is UNKNOWN'
+  notes: 'Placeholder: every S1 payload was dropped by redaction (mixed parse failures, so probably a wire-5 field), so no field
+    is known. Fields are treated as personal until a capture redacted with this set shows them.'
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_AREA_TAG:
-  fields:
-    - num: 0
-      name: tag
-      kind: string
-      notes: "FishingPoolGroup in all 9 (OBSERVED)"
-  examples:
-    - hex: "13 00 00 00 8c 97 a1 02 06 0c 45 78 61 6d 70 6c 65 47 72 6f 75 70 0f"
-      note: "fake tag ExampleGroup"
-  notes: "Hub only (OBSERVED). The reading is INFERRED (low)."
-  cite: "S1: docs/research/s1-gameplay-messages.md section 9"
-
+  fields: [{num: 0, name: tag, kind: string, notes: FishingPoolGroup in all 9 (OBSERVED)}]
+  examples: [{hex: 13 00 00 00 8c 97 a1 02 06 0c 45 78 61 6d 70 6c 65 47 72 6f 75 70 0f, note: fake tag ExampleGroup}]
+  notes: Hub only (OBSERVED). The reading is INFERRED (low).
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 9'
 WORLD_CHANNEL_JOIN:
   fields:
     - num: 0
@@ -35,23 +26,18 @@ WORLD_CHANNEL_JOIN:
       kind: int
       int: i64
       optional: true
-      notes: >-
-        the world id of NM_WORLD_INFO field 2, which is negative and travels as zigzag (OBSERVED); P1 sends
-        the number after '$Channel_World#' seen on the AS connection
+      notes: the world id of NM_WORLD_INFO field 2, which is negative and travels as zigzag (OBSERVED); P1 sends the number
+        after '$Channel_World#' seen on the AS connection
   examples:
-    - hex: "07 00 00 00 77 ae 99 0f 03 7b 0f"
-      note: "fake channel 123"
-    - hex: "06 00 00 00 77 ae 99 0f 00 0f"
-      note: "channel 0 as wire 0, what P1 sends when it never saw a channel number"
-    - hex: "08 00 00 00 77 ae 99 0f 02 f5 01 0f"
-      note: "fake world id -123, zigzag, as the official client sends a world id"
-  notes: >-
-    Sent right before WORLD_CHANNEL_JOIN2 once WORLD_POST_LOGIN_ACK_ACK arrives on mapdata; one flag-0
-    segment. S1: the same order, with the negative world id (OBSERVED).
-  cite: >-
-    P1/src/world/world_messages.cpp:111-117, P1/src/world/world_handler.cpp:177-187; S1:
-    docs/research/s2b-s7a-login-anatomy.md sections 3.2 and 5
-
+    - {hex: 07 00 00 00 77 ae 99 0f 03 7b 0f, note: fake channel 123}
+    - hex: 06 00 00 00 77 ae 99 0f 00 0f
+      note: channel 0 as wire 0, what P1 sends when it never saw a channel number
+    - hex: 08 00 00 00 77 ae 99 0f 02 f5 01 0f
+      note: fake world id -123, zigzag, as the official client sends a world id
+  notes: 'Sent right before WORLD_CHANNEL_JOIN2 once WORLD_POST_LOGIN_ACK_ACK arrives on mapdata; one flag-0 segment. S1: the
+    same order, with the negative world id (OBSERVED).'
+  cite: 'P1/src/world/world_messages.cpp:111-117, P1/src/world/world_handler.cpp:177-187; S1: docs/research/s2b-s7a-login-anatomy.md
+    sections 3.2 and 5'
 WORLD_CHANNEL_JOIN2:
   fields:
     - num: 0
@@ -59,14 +45,10 @@ WORLD_CHANNEL_JOIN2:
       kind: int
       int: u32
       const: 192
-      notes: "192 in all three S1 joins (OBSERVED); P1 sends 210; meaning unknown"
-  examples:
-    - hex: "08 00 00 00 ac 02 7f 0e 03 c0 01 0f"
-      note: "the constant 192"
-  notes: "One flag-0 segment, right after WORLD_CHANNEL_JOIN."
-  cite: >-
-    P1/src/world/world_messages.cpp:119-125; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.2 and 5
-
+      notes: 192 in all three S1 joins (OBSERVED); P1 sends 210; meaning unknown
+  examples: [{hex: 08 00 00 00 ac 02 7f 0e 03 c0 01 0f, note: the constant 192}]
+  notes: One flag-0 segment, right after WORLD_CHANNEL_JOIN.
+  cite: 'P1/src/world/world_messages.cpp:119-125; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.2 and 5'
 WORLD_DATA:
   fields:
     - num: 0
@@ -74,206 +56,111 @@ WORLD_DATA:
       kind: int
       int: i64
       optional: true
-      notes: "the world id of NM_WORLD_INFO field 2, negative (OBSERVED)"
+      notes: the world id of NM_WORLD_INFO field 2, negative (OBSERVED)
     - num: 1
       name: world
       kind: bytes
-      notes: >-
-        a reflection-serialised world object, world-level and game-generic: zone, biome and loot-table
-        definitions (OBSERVED; 2,407 B in the hub, 17,811 B in the adventure world)
+      notes: 'a reflection-serialised world object, world-level and game-generic: zone, biome and loot-table definitions (OBSERVED;
+        2,407 B in the hub, 17,811 B in the adventure world)'
   examples:
-    - hex: "0e 00 00 00 82 23 9f 01 02 f5 01 0e 04 00 f5 01 00 0f"
-      note: "fake: world -123 with a 4-byte object"
-  notes: >-
-    P1 logs LoadWorld; the first one starts a 1.5 s timer that sends WORLD_READY unless it already went out.
-    S1: after the channel joins, in a flag-1 frame with the first events and entity updates.
-  cite: >-
-    P1/src/world/world_handler.cpp:73-80, P1/src/world/world_handler.cpp:140-153,
-    P1/src/api/api_handler.cpp:21-23; S1: docs/research/s2b-s7a-login-anatomy.md sections 4.1 and 5
-
+    - {hex: 0e 00 00 00 82 23 9f 01 02 f5 01 0e 04 00 f5 01 00 0f, note: 'fake: world -123 with a 4-byte object'}
+  notes: 'P1 logs LoadWorld; the first one starts a 1.5 s timer that sends WORLD_READY unless it already went out. S1: after
+    the channel joins, in a flag-1 frame with the first events and entity updates.'
+  cite: 'P1/src/world/world_handler.cpp:73-80, P1/src/world/world_handler.cpp:140-153, P1/src/api/api_handler.cpp:21-23; S1:
+    docs/research/s2b-s7a-login-anatomy.md sections 4.1 and 5'
 WORLD_ENTITY_POSITION:
   fields:
-    - num: 0
-      name: entity_id
-      kind: int
-      int: u64
-      optional: true
+    - {num: 0, name: entity_id, kind: int, int: u64, optional: true}
     - num: 1
       name: cell_x
       kind: int
       int: i32
       optional: true
-      notes: "16-aligned origin of the entity's cell, equal to its spawn's field 3 in most cases (OBSERVED)"
-    - num: 2
-      name: cell_y
-      kind: int
-      int: i32
-      optional: true
-    - num: 3
-      name: cell_z
-      kind: int
-      int: i32
-      optional: true
+      notes: 16-aligned origin of the entity's cell, equal to its spawn's field 3 in most cases (OBSERVED)
+    - {num: 2, name: cell_y, kind: int, int: i32, optional: true}
+    - {num: 3, name: cell_z, kind: int, int: i32, optional: true}
   examples:
-    - hex: "0e 00 00 00 bc df 60 04 03 92 21 0a 1f 13 50 1b 20 0f"
-      note: "fake: entity 4242 in cell (-16, 80, 32)"
-  notes: >-
-    P1 comment: entity id + x/y/z. S1: the last message about a non-player entity; at a world change the
-    server sends one for every spawned entity (OBSERVED). INFERRED: "the entity left this client's view", not
-    a position update (low to medium).
-  cite: "P1/src/utils/proto/type_names.hpp:59; S1: docs/research/s1-gameplay-messages.md section 5"
-
+    - {hex: 0e 00 00 00 bc df 60 04 03 92 21 0a 1f 13 50 1b 20 0f, note: 'fake: entity 4242 in cell (-16, 80, 32)'}
+  notes: 'P1 comment: entity id + x/y/z. S1: the last message about a non-player entity; at a world change the server sends
+    one for every spawned entity (OBSERVED). INFERRED: "the entity left this client''s view", not a position update (low
+    to medium).'
+  cite: 'P1/src/utils/proto/type_names.hpp:59; S1: docs/research/s1-gameplay-messages.md section 5'
 WORLD_ENTITY_UPDATE:
   fields:
     - num: 0
       name: entity_or_container_id
       kind: any
-      notes: "P1 comment only; wire and type unknown. S1: the entity id, wire 3 (OBSERVED)"
+      notes: 'P1 comment only; wire and type unknown. S1: the entity id, wire 3 (OBSERVED)'
     - num: 1
       name: state
       kind: bytes
-      notes: >-
-        P1 comment: serialized state. S1: a component blob in the binfab framing of
-        docs/research/p4-content-formats.md section 4.5 (OBSERVED)
-  notes: "Named only in P1."
-  cite: "P1/src/utils/proto/type_names.hpp:54; S1: docs/research/s1-gameplay-messages.md section 3.2"
-
+      notes: 'P1 comment: serialized state. S1: a component blob in the binfab framing of docs/research/p4-content-formats.md
+        section 4.5 (OBSERVED)'
+  notes: Named only in P1.
+  cite: 'P1/src/utils/proto/type_names.hpp:54; S1: docs/research/s1-gameplay-messages.md section 3.2'
 WORLD_HANDSHAKE:
   fields:
-    - num: 0
-      name: version
-      kind: string
-      notes: "same version-check string as AUTH_HANDSHAKE field 0"
-    - num: 1
-      name: unknown_1
-      kind: string
-      const: "1"
-      notes: "always the string 1; meaning unknown"
-    - num: 2
-      name: account_id
-      kind: int
-      int: u64
-      sensitive: account_id
-      notes: "Glyph accountId"
-    - num: 3
-      name: email
-      kind: string
-      sensitive: personal
-      notes: "account email from the ticket's <email> element"
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      const: 1
-      notes: "always 1; meaning unknown"
-  notes: "First message on the world connection, one flag-0 segment. S1: as in this entry (OBSERVED)."
-  cite: >-
-    P1/src/world/world_messages.cpp:49-58, P1/src/world/world_handler.cpp:115-117; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 5
-
+    - {num: 0, name: version, kind: string, notes: same version-check string as AUTH_HANDSHAKE field 0}
+    - {num: 1, name: unknown_1, kind: string, const: '1', notes: always the string 1; meaning unknown}
+    - {num: 2, name: account_id, kind: int, int: u64, sensitive: account_id, notes: Glyph accountId}
+    - {num: 3, name: email, kind: string, sensitive: personal, notes: account email from the ticket's <email> element}
+    - {num: 4, name: unknown_4, kind: int, int: u32, const: 1, notes: always 1; meaning unknown}
+  notes: 'First message on the world connection, one flag-0 segment. S1: as in this entry (OBSERVED).'
+  cite: 'P1/src/world/world_messages.cpp:49-58, P1/src/world/world_handler.cpp:115-117; S1: docs/research/s2b-s7a-login-anatomy.md
+    section 5'
 WORLD_HANDSHAKE_ACK:
   fields:
     - num: 0
       name: accept_marker
       kind: any
       optional: true
-      notes: >-
-        P1 only tests that a field 0 exists, as on the AS; optional here because its absence is the rejection.
-        S1: {0: wire 1} (OBSERVED)
-  notes: "P1 answers with WORLD_HANDSHAKE_DONE; without field 0 it aborts the run."
-  cite: "P1/src/world/world_handler.cpp:21-30; S1: docs/research/s2b-s7a-login-anatomy.md section 5"
-
+      notes: 'P1 only tests that a field 0 exists, as on the AS; optional here because its absence is the rejection. S1: {0:
+        wire 1} (OBSERVED)'
+  notes: P1 answers with WORLD_HANDSHAKE_DONE; without field 0 it aborts the run.
+  cite: 'P1/src/world/world_handler.cpp:21-30; S1: docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_HANDSHAKE_DONE:
   fields: []
-  examples:
-    - hex: "05 00 00 00 1a 83 25 08 0f"
-      note: "empty body"
-  notes: "Empty body, one flag-0 segment."
-  cite: "P1/src/world/world_messages.cpp:60-64"
-
+  examples: [{hex: 05 00 00 00 1a 83 25 08 0f, note: empty body}]
+  notes: Empty body, one flag-0 segment.
+  cite: P1/src/world/world_messages.cpp:60-64
 WORLD_LEADERBOARD_ENTRIES:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: u32
-      optional: true
-    - num: 1
-      name: unknown_1
-      kind: int
-      int: u32
-      optional: true
-    - num: 2
-      name: unknown_2
-      kind: int
-      int: u32
-      optional: true
-    - num: 3
-      name: unknown_3
-      kind: int
-      int: u32
-      optional: true
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      optional: true
+    - {num: 0, name: unknown_0, kind: int, int: u32, optional: true}
+    - {num: 1, name: unknown_1, kind: int, int: u32, optional: true}
+    - {num: 2, name: unknown_2, kind: int, int: u32, optional: true}
+    - {num: 3, name: unknown_3, kind: int, int: u32, optional: true}
+    - {num: 4, name: unknown_4, kind: int, int: u32, optional: true}
     - num: 5
       name: records
       kind: bytes
       sensitive: personal
-      notes: >-
-        a records blob, perhaps P1's LeaderboardRecords (blobs.yaml); not checked. Most of its strings are
-        length-prefixed and alphanumeric, so INFERRED to hold other players' names
+      notes: a records blob, perhaps P1's LeaderboardRecords (blobs.yaml); not checked. Most of its strings are length-prefixed
+        and alphanumeric, so INFERRED to hold other players' names
     - num: 6
       name: unknown_6
       kind: f64
       optional: true
-      notes: "present in 13 of 61, always a whole number (OBSERVED)"
-    - num: 7
-      name: unknown_7
-      kind: int
-      int: i32
-      optional: true
-    - num: 8
-      name: unknown_8
-      kind: int
-      int: i32
-      optional: true
+      notes: present in 13 of 61, always a whole number (OBSERVED)
+    - {num: 7, name: unknown_7, kind: int, int: i32, optional: true}
+    - {num: 8, name: unknown_8, kind: int, int: i32, optional: true}
   examples:
-    - hex: >-
-        20 00 00 00 2c ac cd 0b 03 05 09 13 07 19 23 09 2e 04 00 00 00 00 35 00 00 00 00 00 40 8f 40 3a 01 42
-        01 0f
-      note: "fake values and an empty records blob"
-  notes: >-
-    Unsolicited in S1 (OBSERVED). P1 prints every field with its generic decoder, which may render a wire-6
-    value as LeaderboardRecords. The meanings of the integers are UNKNOWN.
-  cite: >-
-    P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:320-403; S1:
-    docs/research/s1-gameplay-messages.md section 8.5
-
+    - hex: 20 00 00 00 2c ac cd 0b 03 05 09 13 07 19 23 09 2e 04 00 00 00 00 35 00 00 00 00 00 40 8f 40 3a 01 42 01 0f
+      note: fake values and an empty records blob
+  notes: Unsolicited in S1 (OBSERVED). P1 prints every field with its generic decoder, which may render a wire-6 value as LeaderboardRecords.
+    The meanings of the integers are UNKNOWN.
+  cite: 'P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:320-403; S1: docs/research/s1-gameplay-messages.md
+    section 8.5'
 WORLD_LOCALIZED_NOTICE:
   fields:
-    - num: 0
-      name: locale
-      kind: string
-    - num: 1
-      name: key
-      kind: string
-    - num: 2
-      name: text
-      kind: string
+    - {num: 0, name: locale, kind: string}
+    - {num: 1, name: key, kind: string}
+    - {num: 2, name: text, kind: string}
   examples:
-    - hex: >-
-        20 00 00 00 66 17 0f 0c 06 02 65 6e 0e 0c 24 45 78 61 6d 70 6c 65 5f 4b 65 79 16 07 45 78 61 6d 70 6c
-        65 0f
-      note: "fake: en, $Example_Key, Example"
-  notes: >-
-    P1 comment: locale + key + resolved text (UI toast). S1: 16 per world login, byte-identical in all three,
-    store and trading keys in up to four locales (OBSERVED). INFERRED: string overrides.
-  cite: >-
-    P1/src/utils/proto/type_names.hpp:55; S1: docs/research/s2b-s7a-login-anatomy.md section 5
-
+    - hex: 20 00 00 00 66 17 0f 0c 06 02 65 6e 0e 0c 24 45 78 61 6d 70 6c 65 5f 4b 65 79 16 07 45 78 61 6d 70 6c 65 0f
+      note: 'fake: en, $Example_Key, Example'
+  notes: 'P1 comment: locale + key + resolved text (UI toast). S1: 16 per world login, byte-identical in all three, store and
+    trading keys in up to four locales (OBSERVED). INFERRED: string overrides.'
+  cite: 'P1/src/utils/proto/type_names.hpp:55; S1: docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_LOCAL_PLAYER_LOADED:
   fields:
     - num: 0
@@ -281,183 +168,115 @@ WORLD_LOCAL_PLAYER_LOADED:
       kind: int
       int: u64
       force_wire: varint
-      notes: >-
-        the local player's own entity id; P1 accepts it only with wire 3, ignores 0 and keeps the last match
+      notes: the local player's own entity id; P1 accepts it only with wire 3, ignores 0 and keeps the last match
     - num: 2
       name: own_entity
       kind: blob
       codec: ReflectionBody
       optional: true
-      notes: >-
-        the local player's whole entity, about 0.5 MB uncompressed: [0x00][zigzag id][uleb length][components].
-        The player's profile; present in all three S1 logins (OBSERVED). Its name is personal through
-        ReflectionBody's entity_name mark, so redaction x-fills the name and keeps the rest: the client needs the
-        entity to enter a world (S4, 2026-10-21) and S5a reads the profile from it. A golden keeps it, so a
-        golden stays private
+      notes: 'the local player''s whole entity, about 0.5 MB uncompressed: [0x00][zigzag id][uleb length][components]. The player''s
+        profile; present in all three S1 logins (OBSERVED). Its name is personal through ReflectionBody''s entity_name mark,
+        so redaction x-fills the name and keeps the rest: the client needs the entity to enter a world (S4, 2026-10-21)
+        and S5a reads the profile from it. A golden keeps it, so a golden stays private'
   examples:
-    - hex: "30 00 00 00 08 18 cb 08 03 92 21 16 26 00 a4 42 22 00 1c 08 00 20 04 1e 0c 30 01 02 03 10 07 28 04 54 65 73 74 36 00 00 00 00 00 00 f8 3f 1e 2e 02 00 1e 0f"
-      note: "fake: entity 4242 whose component 0 names it Test, and a transform stub"
-  notes: >-
-    Sent once on world join (P1 comment). P1 drops it when it arrives before the first WORLD_DATA. S1: after
-    WORLD_READY, at the end of one flag-1 frame (OBSERVED). Field 2 is the only carrier of the own profile.
-  cite: >-
-    P1/src/api/api_handler.cpp:48-58, P1/src/utils/proto/type_names.hpp:50,
-    P1/src/world/world_handler.cpp:147-153; S1: docs/research/s1-gameplay-messages.md section 12
-
+    - hex: 30 00 00 00 08 18 cb 08 03 92 21 16 26 00 a4 42 22 00 1c 08 00 20 04 1e 0c 30 01 02 03 10 07 28 04 54 65 73 74
+        36 00 00 00 00 00 00 f8 3f 1e 2e 02 00 1e 0f
+      note: 'fake: entity 4242 whose component 0 names it Test, and a transform stub'
+  notes: 'Sent once on world join (P1 comment). P1 drops it when it arrives before the first WORLD_DATA. S1: after WORLD_READY,
+    at the end of one flag-1 frame (OBSERVED). Field 2 is the only carrier of the own profile.'
+  cite: 'P1/src/api/api_handler.cpp:48-58, P1/src/utils/proto/type_names.hpp:50, P1/src/world/world_handler.cpp:147-153; S1:
+    docs/research/s1-gameplay-messages.md section 12'
 WORLD_LOC_NOTIFICATION:
   fields:
-    - num: 1
-      name: key
-      kind: string
-      notes: "a localisation key, such as $Crafting_Complete"
-    - num: 3
-      name: unknown_3
-      kind: int
-      int: i32
-      optional: true
-      notes: "-65536 in the kept copies (OBSERVED)"
+    - {num: 1, name: key, kind: string, notes: 'a localisation key, such as $Crafting_Complete'}
+    - {num: 3, name: unknown_3, kind: int, int: i32, optional: true, notes: -65536 in the kept copies (OBSERVED)}
   examples:
-    - hex: "17 00 00 00 b3 14 fd 04 0e 0c 24 45 78 61 6d 70 6c 65 5f 4b 65 79 1a ff ff 07 0f"
-      note: "fake: $Example_Key, -65536"
-  notes: >-
-    3 of 8 kept in S1. The dropped copies are larger and carry a wire-31 list in a field not known yet
-    (INFERRED). Medium confidence for the reading.
-  cite: "S1: docs/research/s1-gameplay-messages.md sections 2 and 9"
-
+    - hex: 17 00 00 00 b3 14 fd 04 0e 0c 24 45 78 61 6d 70 6c 65 5f 4b 65 79 1a ff ff 07 0f
+      note: 'fake: $Example_Key, -65536'
+  notes: 3 of 8 kept in S1. The dropped copies are larger and carry a wire-31 list in a field not known yet (INFERRED). Medium
+    confidence for the reading.
+  cite: 'S1: docs/research/s1-gameplay-messages.md sections 2 and 9'
 WORLD_LOGIN:
   fields:
-    - num: 0
-      name: account_id
-      kind: int
-      int: u64
-      sensitive: account_id
-      notes: "Glyph accountId"
+    - {num: 0, name: account_id, kind: int, int: u64, sensitive: account_id, notes: Glyph accountId}
     - num: 1
       name: resp1_token
       kind: int
       int: i64
       sensitive: secret
-      notes: "echo of AUTH_RESP1 field 0; S1: the same token for every world login of the AS session"
-    - num: 2
-      name: unknown_2
-      kind: int
-      int: u32
-      const: 1
-      notes: "P1 comment: flag, always 1"
+      notes: 'echo of AUTH_RESP1 field 0; S1: the same token for every world login of the AS session'
+    - {num: 2, name: unknown_2, kind: int, int: u32, const: 1, notes: 'P1 comment: flag, always 1'}
     - num: 4
       name: client_constant
       kind: int
       int: u64
       optional: true
       sensitive: secret
-      notes: "AUTH_LOGIN field 3 (OBSERVED in S1, where P1 says field 4 never occurs)"
+      notes: AUTH_LOGIN field 3 (OBSERVED in S1, where P1 says field 4 never occurs)
     - num: 5
       name: session_nonce
       kind: int
       int: i64
       sensitive: secret
-      notes: >-
-        random signed 32-bit value chosen by the client (P1), reused in WORLD_POST_LOGIN_ACK; negative values
-        travel as zigzag. Read as i64 (INFERRED): redaction replaced S1's values, so their width is unknown,
-        and a wider type also takes an unsigned 32-bit value
-    - num: 6
-      name: signature
-      kind: string
-      sensitive: secret
-      notes: "same text as AUTH_LOGIN field 1"
-    - num: 7
-      name: ticket_xml
-      kind: string
-      sensitive: secret
-      notes: "same XML as AUTH_LOGIN field 0"
-  notes: >-
-    Field 3 is never present. Compressed and framed like AUTH_LOGIN; P1 sends it after the first
-    WORLD_PRE_CHALLENGE. S1: the client sends it as a login pair after WORLD_PRE_CHALLENGE, with no empty
-    frame (OBSERVED). The original wires of fields 1, 4 and 5 were lost to redaction.
-  cite: >-
-    P1/src/world/world_messages.cpp:84-97, P1/src/world/world_messages.hpp:18-25,
-    P1/src/world/world_handler.cpp:108-113; S1: docs/research/s2b-s7a-login-anatomy.md section 5
-
+      notes: 'random signed 32-bit value chosen by the client (P1), reused in WORLD_POST_LOGIN_ACK; negative values travel as
+        zigzag. Read as i64 (INFERRED): redaction replaced S1''s values, so their width is unknown, and a wider type also
+        takes an unsigned 32-bit value'
+    - {num: 6, name: signature, kind: string, sensitive: secret, notes: same text as AUTH_LOGIN field 1}
+    - {num: 7, name: ticket_xml, kind: string, sensitive: secret, notes: same XML as AUTH_LOGIN field 0}
+  notes: 'Field 3 is never present. Compressed and framed like AUTH_LOGIN; P1 sends it after the first WORLD_PRE_CHALLENGE.
+    S1: the client sends it as a login pair after WORLD_PRE_CHALLENGE, with no empty frame (OBSERVED). The original wires
+    of fields 1, 4 and 5 were lost to redaction.'
+  cite: 'P1/src/world/world_messages.cpp:84-97, P1/src/world/world_messages.hpp:18-25, P1/src/world/world_handler.cpp:108-113;
+    S1: docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_LOGIN_FINISHED:
   fields:
     - num: 0
       name: status
       kind: bytes
       optional: true
-      notes: "exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success"
+      notes: exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success
     - num: 1
       name: login_finished_token
       kind: int
       int: i64
       sensitive: secret
-      notes: "returned in WORLD_POST_LOGIN_ACK field 2; P1 takes the last field 1 of any wire, 0 when missing"
-  notes: >-
-    On success P1 opens the mapdata connection to the world socket's numeric peer IP and the same port. S1:
-    success as {1: token}; the failure form was not seen.
-  cite: "P1/src/world/world_handler.cpp:51-66; S1: docs/research/s2b-s7a-login-anatomy.md section 5"
-
+      notes: returned in WORLD_POST_LOGIN_ACK field 2; P1 takes the last field 1 of any wire, 0 when missing
+  notes: 'On success P1 opens the mapdata connection to the world socket''s numeric peer IP and the same port. S1: success as
+    {1: token}; the failure form was not seen.'
+  cite: 'P1/src/world/world_handler.cpp:51-66; S1: docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_MARKET_LISTINGS:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: u32
-      optional: true
-    - num: 1
-      name: unknown_1
-      kind: int
-      int: u32
-      optional: true
-    - num: 2
-      name: listings
-      kind: bytes
-      notes: "perhaps P1's MarketRecords (blobs.yaml); not checked"
-  examples:
-    - hex: "0e 00 00 00 59 12 00 0d 01 0b 05 16 04 01 00 00 00 0f"
-      note: "fake values"
-  notes: >-
-    S1: the answer to a client GetListingsInternal event (OBSERVED). P1 prints every field with its generic
-    decoder.
-  cite: >-
-    P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:405-463; S1:
-    docs/research/s1-gameplay-messages.md section 8.5
-
+    - {num: 0, name: unknown_0, kind: int, int: u32, optional: true}
+    - {num: 1, name: unknown_1, kind: int, int: u32, optional: true}
+    - {num: 2, name: listings, kind: bytes, notes: perhaps P1's MarketRecords (blobs.yaml); not checked}
+  examples: [{hex: 0e 00 00 00 59 12 00 0d 01 0b 05 16 04 01 00 00 00 0f, note: fake values}]
+  notes: 'S1: the answer to a client GetListingsInternal event (OBSERVED). P1 prints every field with its generic decoder.'
+  cite: 'P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:405-463; S1: docs/research/s1-gameplay-messages.md
+    section 8.5'
 WORLD_NET_EVENT:
   fields:
-    - num: 0
-      name: entity_id
-      kind: int
-      int: u64
-      notes: "actor entity id; P1 reads it on receipt only with wire 3"
+    - {num: 0, name: entity_id, kind: int, int: u64, notes: actor entity id; P1 reads it on receipt only with wire 3}
     - num: 1
       name: params
       kind: blob
       codec: NetEventParams
-      notes: "typed parameter list without 0x0F; P1 always writes it, as 0e 00 when there are no params"
+      notes: typed parameter list without 0x0F; P1 always writes it, as 0e 00 when there are no params
     - num: 2
       name: event_name
       kind: string
-      notes: >-
-        e.g. SetClass, SetMode, InvitePlayer, JoinPlayer, GetLeaderboardInternal, RequestSpecificWorld,
-        BeginInteraction
+      notes: e.g. SetClass, SetMode, InvitePlayer, JoinPlayer, GetLeaderboardInternal, RequestSpecificWorld, BeginInteraction
     - num: 4
       name: event_constant
       kind: int
       int: u32
       optional: true
-      notes: >-
-        one value per event name, from P1's captures: SetClass 10, SetMode 47,
-        InvitePlayer/JoinPlayer/RequestSpecificWorld 376, GetLeaderboardInternal 362; omitted when 0. S1:
-        also 1 as wire 1 (OBSERVED)
-  notes: >-
-    Both directions on the world connection; one flag-0 segment when P1 sends it. Field 3 never appears.
-    SetClass with params (int 11, uint 0) carries the params bytes 00 16 02 00. S1: the real client moves
-    through the MovementUpdate event at 5 Hz.
-  cite: >-
-    P1/src/api/api_messages.cpp:106-123, P1/src/api/api_handler.cpp:60-66, P1/src/api/api_handler.hpp:27-30,
-    P1/src/api/api_handler.hpp:37-39, P1/src/api/hotkeys.cpp:30-54; S1:
-    docs/research/s1-gameplay-messages.md sections 3 and 4
-
+      notes: 'one value per event name, from P1''s captures: SetClass 10, SetMode 47, InvitePlayer/JoinPlayer/RequestSpecificWorld
+        376, GetLeaderboardInternal 362; omitted when 0. S1: also 1 as wire 1 (OBSERVED)'
+  notes: 'Both directions on the world connection; one flag-0 segment when P1 sends it. Field 3 never appears. SetClass with
+    params (int 11, uint 0) carries the params bytes 00 16 02 00. S1: the real client moves through the MovementUpdate event
+    at 5 Hz.'
+  cite: 'P1/src/api/api_messages.cpp:106-123, P1/src/api/api_handler.cpp:60-66, P1/src/api/api_handler.hpp:27-30, P1/src/api/api_handler.hpp:37-39,
+    P1/src/api/hotkeys.cpp:30-54; S1: docs/research/s1-gameplay-messages.md sections 3 and 4'
 WORLD_PERMISSION_STATE:
   fields:
     - num: 0
@@ -466,55 +285,29 @@ WORLD_PERMISSION_STATE:
       int: u64
       optional: true
       sensitive: account_id
-      notes: "the account id (OBSERVED)"
-    - num: 1
-      name: unknown_1
-      kind: int
-      int: u32
-      optional: true
-      notes: "3 in S1"
-    - num: 2
-      name: unknown_2
-      kind: int
-      int: u32
-      optional: true
-      notes: "3 in S1"
-    - num: 3
-      name: unknown_3
-      kind: int
-      int: u32
-      optional: true
-      notes: "3 in S1"
+      notes: the account id (OBSERVED)
+    - {num: 1, name: unknown_1, kind: int, int: u32, optional: true, notes: 3 in S1}
+    - {num: 2, name: unknown_2, kind: int, int: u32, optional: true, notes: 3 in S1}
+    - {num: 3, name: unknown_3, kind: int, int: u32, optional: true, notes: 3 in S1}
   examples:
-    - hex: "10 00 00 00 a9 13 6a 09 03 ce c2 f1 05 0b 03 13 03 1b 03 0f"
-      note: "fake: account 12345678, 3, 3, 3"
-  notes: "20 B, once per world login (OBSERVED). INFERRED: permission or tier state (low)."
-  cite: "S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 5"
-
+    - {hex: 10 00 00 00 a9 13 6a 09 03 ce c2 f1 05 0b 03 13 03 1b 03 0f, note: 'fake: account 12345678, 3, 3, 3'}
+  notes: '20 B, once per world login (OBSERVED). INFERRED: permission or tier state (low).'
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_PLAYER_FULL_DATA:
   fields:
-    - num: 0
-      name: entity_id
-      kind: int
-      int: u64
-      optional: true
-      notes: "the other player's entity id (OBSERVED)"
+    - {num: 0, name: entity_id, kind: int, int: u64, optional: true, notes: the other player's entity id (OBSERVED)}
     - num: 1
       name: state
       kind: blob
       codec: ZlibReflectionBody
-      notes: >-
-        the joining player's full serialized state, zlib-compressed inside the message (P1 comments). S1: zlib
-        (78 01, never finished) around an entity of the WORLD_LOCAL_PLAYER_LOADED layout, with the private
-        components as stubs; it holds that player's name, in component 0 in all 138 (OBSERVED), which the
-        entity_name mark of ReflectionBody makes personal
-  notes: >-
-    Not dispatched by P1; other fields unknown. S1: other players only; the main profile carrier is
-    WORLD_LOCAL_PLAYER_LOADED field 2, not this message.
-  cite: >-
-    P1/src/utils/proto/type_names.hpp:58, P1/src/utils/proto/proto.hpp:532-537,
-    P1/src/utils/proto/proto.hpp:602-627; S1: docs/research/s1-gameplay-messages.md sections 5 and 12
-
+      notes: 'the joining player''s full serialized state, zlib-compressed inside the message (P1 comments). S1: zlib (78 01,
+        never finished) around an entity of the WORLD_LOCAL_PLAYER_LOADED layout, with the private components as stubs;
+        it holds that player''s name, in component 0 in all 138 (OBSERVED), which the entity_name mark of ReflectionBody
+        makes personal'
+  notes: 'Not dispatched by P1; other fields unknown. S1: other players only; the main profile carrier is WORLD_LOCAL_PLAYER_LOADED
+    field 2, not this message.'
+  cite: 'P1/src/utils/proto/type_names.hpp:58, P1/src/utils/proto/proto.hpp:532-537, P1/src/utils/proto/proto.hpp:602-627;
+    S1: docs/research/s1-gameplay-messages.md sections 5 and 12'
 WORLD_PLAYER_REMOVED:
   fields:
     - num: 0
@@ -522,201 +315,143 @@ WORLD_PLAYER_REMOVED:
       kind: int
       int: u64
       optional: true
-      notes: "a player of an earlier WORLD_PLAYER_FULL_DATA (OBSERVED)"
-  examples:
-    - hex: "08 00 00 00 b5 01 a4 0a 03 92 21 0f"
-      note: "fake entity 4242"
-  notes: "13 B. INFERRED: the player left (medium-high)."
-  cite: "S1: docs/research/s1-gameplay-messages.md sections 5 and 9"
-
+      notes: a player of an earlier WORLD_PLAYER_FULL_DATA (OBSERVED)
+  examples: [{hex: 08 00 00 00 b5 01 a4 0a 03 92 21 0f, note: fake entity 4242}]
+  notes: '13 B. INFERRED: the player left (medium-high).'
+  cite: 'S1: docs/research/s1-gameplay-messages.md sections 5 and 9'
 WORLD_PRE_CHALLENGE:
   fields:
     - num: 0
       name: unknown_0
       kind: bytes
-      const: "3e 50 00 04 00 14 02 24 0a 34 12 44 14 08 be 01 00 00 08 1e"
-      notes: >-
-        20 bytes, identical in all three S1 logins (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section
-        5); INFERRED to read as a reflection struct; meaning UNKNOWN
+      const: 3e 50 00 04 00 14 02 24 0a 34 12 44 14 08 be 01 00 00 08 1e
+      notes: 20 bytes, identical in all three S1 logins (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5); INFERRED
+        to read as a reflection struct; meaning UNKNOWN
   examples:
-    - hex: "1b 00 00 00 93 72 6a 09 06 14 3e 50 00 04 00 14 02 24 0a 34 12 44 14 08 be 01 00 00 08 1e 0f"
-      note: "the 20-byte constant"
-  notes: >-
-    P1 answers every one with an empty frame (one 16-byte flag-0 segment of padding) and sends WORLD_LOGIN
-    after the first. S1: the client answers with the login pair only.
-  cite: >-
-    P1/src/world/world_handler.cpp:32-49, P1/src/utils/proto/type_names.hpp:37; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 5
-
+    - hex: 1b 00 00 00 93 72 6a 09 06 14 3e 50 00 04 00 14 02 24 0a 34 12 44 14 08 be 01 00 00 08 1e 0f
+      note: the 20-byte constant
+  notes: 'P1 answers every one with an empty frame (one 16-byte flag-0 segment of padding) and sends WORLD_LOGIN after the first.
+    S1: the client answers with the login pair only.'
+  cite: 'P1/src/world/world_handler.cpp:32-49, P1/src/utils/proto/type_names.hpp:37; S1: docs/research/s2b-s7a-login-anatomy.md
+    section 5'
 WORLD_READY:
   fields: []
-  examples:
-    - hex: "05 00 00 00 15 61 fd 01 0f"
-      note: "empty body"
-  notes: >-
-    Empty body, one flag-0 segment, sent at most once per world connection. S1: after the first WORLD_MAP_DATA
-    batch (OBSERVED).
-  cite: >-
-    P1/src/world/world_messages.cpp:127-131, P1/src/world/world_handler.cpp:189-196; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 4.1
-
+  examples: [{hex: 05 00 00 00 15 61 fd 01 0f, note: empty body}]
+  notes: 'Empty body, one flag-0 segment, sent at most once per world connection. S1: after the first WORLD_MAP_DATA batch (OBSERVED).'
+  cite: 'P1/src/world/world_messages.cpp:127-131, P1/src/world/world_handler.cpp:189-196; S1: docs/research/s2b-s7a-login-anatomy.md
+    section 4.1'
 WORLD_SERVICE_STATE:
   fields:
-    - num: 0
-      name: entity_id
-      kind: int
-      int: u64
-      optional: true
-      notes: "a small entity id, 1 to 42 (OBSERVED)"
+    - {num: 0, name: entity_id, kind: int, int: u64, optional: true, notes: 'a small entity id, 1 to 42 (OBSERVED)'}
     - num: 1
       name: entity
       kind: bytes
-      notes: "an entity blob (header byte 0x36, or 0x22 on 3 unnamed 10-byte ones)"
+      notes: an entity blob (header byte 0x36, or 0x22 on 3 unnamed 10-byte ones)
     - num: 2
       name: service_name
       kind: string
       optional: true
-      notes: "a game-generic world service name; absent on 3 of 82 (OBSERVED)"
+      notes: a game-generic world service name; absent on 3 of 82 (OBSERVED)
   examples:
-    - hex: "1c 00 00 00 39 c2 a6 08 03 09 0e 03 36 12 00 16 0e 65 78 61 6d 70 6c 65 73 65 72 76 69 63 65 0f"
-      note: "fake: entity 9, a 3-byte blob, exampleservice"
-  notes: "One per world service entity (OBSERVED); 27 of 28 blobs were identical in both hub logins."
-  cite: "S1: docs/research/s1-gameplay-messages.md section 12.1, docs/research/s2b-s7a-login-anatomy.md section 5"
-
+    - hex: 1c 00 00 00 39 c2 a6 08 03 09 0e 03 36 12 00 16 0e 65 78 61 6d 70 6c 65 73 65 72 76 69 63 65 0f
+      note: 'fake: entity 9, a 3-byte blob, exampleservice'
+  notes: One per world service entity (OBSERVED); 27 of 28 blobs were identical in both hub logins.
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 12.1, docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_SPAWN_ENTITY:
   fields:
-    - num: 0
-      name: entity_id
-      kind: int
-      int: u64
-      optional: true
+    - {num: 0, name: entity_id, kind: int, int: u64, optional: true}
     - num: 1
       name: entity
       kind: bytes
-      notes: "the entity blob; the exact position is in its component 0x2E (OBSERVED)"
+      notes: the entity blob; the exact position is in its component 0x2E (OBSERVED)
     - num: 2
       name: asset_path
       kind: string
       optional: true
-      notes: "an asset path, on 1,272 of 6,559 spawns; never \"Player\" (OBSERVED). P1 calls it type_name"
+      notes: an asset path, on 1,272 of 6,559 spawns; never "Player" (OBSERVED). P1 calls it type_name
     - num: 3
       name: cell_x
       kind: int
       int: i32
       optional: true
-      notes: "origin of the entity's 16-block cell, floor(x / 16) * 16 in most cases (OBSERVED)"
-    - num: 4
-      name: cell_y
-      kind: int
-      int: i32
-      optional: true
-    - num: 5
-      name: cell_z
-      kind: int
-      int: i32
-      optional: true
+      notes: origin of the entity's 16-block cell, floor(x / 16) * 16 in most cases (OBSERVED)
+    - {num: 4, name: cell_y, kind: int, int: i32, optional: true}
+    - {num: 5, name: cell_z, kind: int, int: i32, optional: true}
     - num: 6
       name: owner_entity_id
       kind: int
       int: u64
       optional: true
-      notes: "on ability and projectile spawns (OBSERVED)"
+      notes: on ability and projectile spawns (OBSERVED)
     - num: 7
       name: unknown_7
       kind: int
       int: i64
       optional: true
-      notes: "on ability and projectile spawns; values beyond the i32 range in both signs (OBSERVED)"
+      notes: on ability and projectile spawns; values beyond the i32 range in both signs (OBSERVED)
   examples:
-    - hex: >-
-        2c 00 00 00 70 a1 31 0c 03 92 21 0e 04 4e a4 42 00 16 0d 65 78 61 6d 70 6c 65 2f 61 73 73 65 74 1b 10
-        23 50 2a 3f 33 91 21 3a ff e7 88 87 43 0f
-      note: "fake: entity 4242 in cell (16, 80, -32), owner 4241"
-  notes: >-
-    Spawn of a non-player entity or an effect; players arrive as WORLD_PLAYER_FULL_DATA (OBSERVED). P1
-    dispatches it to its API callback and ignores it there.
-  cite: >-
-    P1/src/utils/proto/type_names.hpp:53, P1/src/world/world_handler.cpp:147-152; S1:
-    docs/research/s1-gameplay-messages.md section 5
-
+    - hex: 2c 00 00 00 70 a1 31 0c 03 92 21 0e 04 4e a4 42 00 16 0d 65 78 61 6d 70 6c 65 2f 61 73 73 65 74 1b 10 23 50 2a
+        3f 33 91 21 3a ff e7 88 87 43 0f
+      note: 'fake: entity 4242 in cell (16, 80, -32), owner 4241'
+  notes: Spawn of a non-player entity or an effect; players arrive as WORLD_PLAYER_FULL_DATA (OBSERVED). P1 dispatches it to
+    its API callback and ignores it there.
+  cite: 'P1/src/utils/proto/type_names.hpp:53, P1/src/world/world_handler.cpp:147-152; S1: docs/research/s1-gameplay-messages.md
+    section 5'
 WORLD_TRANSFER:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: u32
-      optional: true
-      notes: "3 in S1; meaning UNKNOWN"
+    - {num: 0, name: unknown_0, kind: int, int: u32, optional: true, notes: 3 in S1; meaning UNKNOWN}
     - num: 3
       name: from_world_kind
       kind: int
       int: u32
       optional: true
-      notes: "the world kind of NM_WORLD_INFO field 4: 10 hub (INFERRED: the source)"
+      notes: 'the world kind of NM_WORLD_INFO field 4: 10 hub (INFERRED: the source)'
     - num: 4
       name: to_world_kind
       kind: int
       int: u32
       optional: true
-      notes: "12 adventure (INFERRED: the destination)"
+      notes: '12 adventure (INFERRED: the destination)'
     - num: 6
       name: portal_key
       kind: string
-      notes: "the portal key, also in the new world's WORLD_DATA (OBSERVED)"
+      notes: the portal key, also in the new world's WORLD_DATA (OBSERVED)
   examples:
-    - hex: "1b 00 00 00 9f a8 1c 0d 03 03 1b 0a 23 0c 36 0e 70 6f 72 74 61 6c 5f 65 78 61 6d 70 6c 65 0f"
-      note: "fake: 3, 10 to 12, portal_example"
-  notes: >-
-    Sent once in S1, 0.21 s after SD_ATLAS_JOIN and just before the server closed the old world (OBSERVED).
-  cite: "S1: docs/research/s2b-s7a-login-anatomy.md section 6"
-
+    - hex: 1b 00 00 00 9f a8 1c 0d 03 03 1b 0a 23 0c 36 0e 70 6f 72 74 61 6c 5f 65 78 61 6d 70 6c 65 0f
+      note: 'fake: 3, 10 to 12, portal_example'
+  notes: Sent once in S1, 0.21 s after SD_ATLAS_JOIN and just before the server closed the old world (OBSERVED).
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md section 6'
 WORLD_XC_CHALLENGE:
   fields:
     - num: 0
       name: challenge_id
       kind: int
       int: u32
-      notes: "per-challenge counter, echoed in the response; P1 takes it from any wire"
+      notes: per-challenge counter, echoed in the response; P1 takes it from any wire
     - num: 1
       name: challenge
       kind: string
-      notes: >-
-        8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all,
-        INFERRED)
-  notes: >-
-    The official server's challenge on the world and mapdata connections; knowledge only, our server never
-    sends it. P1 ignores a challenge without a non-empty wire-6 field 1. S1: 21, on world connections only,
-    the first before WORLD_LOGIN_FINISHED, then every 120 s (OBSERVED).
-  cite: >-
-    P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30,
-    P1/src/utils/xigncode/challenge.hpp:327-330, P1/src/utils/xigncode/challenge.hpp:550-551; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 5
-
+      notes: 8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all, INFERRED)
+  notes: 'The official server''s challenge on the world and mapdata connections; knowledge only, our server never sends it.
+    P1 ignores a challenge without a non-empty wire-6 field 1. S1: 21, on world connections only, the first before WORLD_LOGIN_FINISHED,
+    then every 120 s (OBSERVED).'
+  cite: 'P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30, P1/src/utils/xigncode/challenge.hpp:327-330,
+    P1/src/utils/xigncode/challenge.hpp:550-551; S1: docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_XC_RESPONSE:
   fields:
-    - num: 0
-      name: challenge_id
-      kind: int
-      int: u32
-      notes: "echo of the challenge's field 0"
+    - {num: 0, name: challenge_id, kind: int, int: u32, notes: echo of the challenge's field 0}
     - num: 3
       name: response
       kind: bytes
-      notes: >-
-        1175 bytes from P1: a 76-character ASCII answer, NUL, zeros; P1 says the real client sends a binary
-        tail instead of zeros
-  notes: >-
-    Framed as a 16-byte flag-1 lead segment plus a flag-0 segment. Which size the server checks is UNVERIFIED.
-  cite: "P1/src/world/world_messages.cpp:66-82, P1/src/utils/xigncode/challenge.hpp:371"
-
+      notes: '1175 bytes from P1: a 76-character ASCII answer, NUL, zeros; P1 says the real client sends a binary tail instead
+        of zeros'
+  notes: Framed as a 16-byte flag-1 lead segment plus a flag-0 segment. Which size the server checks is UNVERIFIED.
+  cite: P1/src/world/world_messages.cpp:66-82, P1/src/utils/xigncode/challenge.hpp:371
 WORLD_ZONE_STATE:
   fields: []
   unknown_fields_sensitive: personal
-  examples:
-    - hex: "05 00 00 00 a2 37 78 08 0f"
-      note: "empty, as in the hub"
-  notes: >-
-    Placeholder: empty in both kept S1 copies (hub), and every adventure-world copy was dropped by redaction,
-    so no field is known; INFERRED to hold a wire-31 list. Fields are treated as personal until a capture
-    redacted with this set shows them.
-  cite: "S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 4.2"
+  examples: [{hex: 05 00 00 00 a2 37 78 08 0f, note: 'empty, as in the hub'}]
+  notes: 'Placeholder: empty in both kept S1 copies (hub), and every adventure-world copy was dropped by redaction, so no field
+    is known; INFERRED to hold a wire-31 list. Fields are treated as personal until a capture redacted with this set shows
+    them.'
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 4.2'

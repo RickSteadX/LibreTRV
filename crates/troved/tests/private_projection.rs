@@ -145,15 +145,7 @@ fn pairs(body: &[u8]) -> HashSet<(usize, u64)> {
         .collect()
 }
 
-/// A built player, as troved serves it from the real shared entry and the install's class files,
-/// against the census: the entity the other players get of it keeps the own entity's kind byte,
-/// id and component order, every component parses, no component that has a stub holds a field
-/// (section and number) that no stranger's stub of it holds, and every type whose modal stub is
-/// ENDs alone gives that stub. Printed besides, by component type only: the types byte for byte
-/// a stranger's stub, the others with a stub, the types without one, and the types left at their
-/// ENDs where the modal stub holds fields (the client's defaults there). On 2026-10-22 the
-/// projection of the former profile template matched 110 of its 117 types with a stub byte for
-/// byte (docs/status.md, step 2.4); a built player's bodies hold troved's values instead.
+/// A built player's projection matches the census; prints by component type only.
 #[test]
 fn private_projection_matches_the_census() {
     let (Some(stubs_path), Some(shared_path)) = (

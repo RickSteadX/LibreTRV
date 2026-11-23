@@ -28,10 +28,9 @@
 //!
 //! Every hit's `DamageParameters` ([`super::DAMAGE_PARAMETERS`]) is read whole; its f16 is the
 //! effect each target gets, its f20 a second one. A kind not read in detail keeps its component
-//! number ([`EffectDetail::Other`], [`Prefab::components`]), so that
-//! [`super::AbilityUses::engine_ready`] sees it. Paths are relative to `prefabs/`, without the
-//! extension, ASCII case folded ([`prefab_key`]), but a brain's sequences: a boss's birth names
-//! them as the install writes them.
+//! number ([`EffectDetail::Other`]), so that [`super::AbilityUses::engine_ready`] sees it; paths
+//! are ASCII case folded ([`prefab_key`]), but a brain's sequences, kept as the install writes
+//! them.
 //!
 //! The tree reader reads only the first section of an object written in a plain field, so the
 //! further sections of a `polymorphicobject`'s held object land in the holder (FACT, the install:
@@ -399,12 +398,9 @@ impl Prefabs {
         self.by_path.is_empty()
     }
 
-    /// The prefabs reached from `start` (each start included), breadth first through
-    /// [`Prefab::reaches`], but a creature a zone spawn ([`NPC_ZONE`]) or a zone impact (0x146 f1
-    /// 2) bears, which is a mob of its own, and a prefab never applied ([`Prefab::out_of_scope`]),
-    /// whose own reach is not followed; the paths among them that do not parse
-    /// ([`Prefabs::unreadable`]); and those the table has not otherwise: the ones the install
-    /// lacks and the ones never read.
+    /// The prefabs reached from `start` breadth first through [`Prefab::reaches`], not past a mob
+    /// of its own ([`NPC_ZONE`]) or a prefab never applied ([`Prefab::out_of_scope`]); the paths
+    /// that do not parse ([`Prefabs::unreadable`]) and those the table lacks.
     #[must_use]
     pub fn reach<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
         self.reach_by(start, false)
@@ -1489,8 +1485,7 @@ impl Prefab {
 
     /// The prefabs it names through the fields read (module docs): its hits' f16, its effect's
     /// lists and entries, what it spawns and applies at spawn or in its area, its brain's
-    /// abilities, a shooter's bullets and a self-cast's effects. Not the abilities a swap puts on
-    /// the bar ([`Swap`]), which are abilities of their own.
+    /// abilities, a shooter's bullets and a self-cast's effects; not a swap's ([`Swap`]).
     #[must_use]
     pub fn reaches(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self

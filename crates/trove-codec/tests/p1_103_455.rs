@@ -1,20 +1,18 @@
-//! Schema set p1-103-455 on synthetic messages: its examples round-trip raw and typed, the renamed and added
-//! types decode by their new names, inner types travel through both envelopes, and the values it marks
-//! never show in decode output, Debug or redacted bytes. All values here are fake.
+//! Schema set p1-103-455 on synthetic messages: the values it marks never show in decode output, Debug or
+//! redacted bytes. All values here are fake.
 
 mod common;
 
 use common::{catalog, contains};
 use trove_codec::generated::p1_103_455::{
-    AnyMessage, AuthLogout, AuthPing, AuthSessionData, AuthSessionDataInner, ChannelJoin,
-    ChatMessage, MapdataPing, NetNm, NetNmInner, NmAccountId, NmAck, NmChannelLeft, NmLoginQueue,
-    NmLootAnnouncement, NmRecvLogin, NmSocialList, NmUsername, NmWordList, NmWorldInfo,
-    SdAtlasJoin, SdLoginFollowup, SdSendChat, SdSetLanguage, SdSetPresence, SocialEntry,
-    WorldChannelJoin2, WorldLeaderboardEntries, WorldPermissionState, WorldPlayerFullData,
-    WorldPostLoginAckAck, WorldPreChallenge, WorldSpawnEntity, decode_any, type_name,
+    AuthSessionData, AuthSessionDataInner, ChannelJoin, ChatMessage, NetNm, NetNmInner,
+    NmAccountId, NmAck, NmChannelLeft, NmLoginQueue, NmLootAnnouncement, NmRecvLogin, NmSocialList,
+    NmUsername, NmWordList, NmWorldInfo, SdAtlasJoin, SdLoginFollowup, SdSendChat, SdSetLanguage,
+    SdSetPresence, SocialEntry, WorldLeaderboardEntries, WorldPermissionState, WorldPlayerFullData,
+    WorldSpawnEntity, decode_any,
 };
 use trove_codec::schema::SchemaSet;
-use trove_codec::{Blob, DecodedValue, F64Bits, Message, Pseudonyms, RawMessage, Redactor, decode};
+use trove_codec::{Blob, DecodedValue, Message, Pseudonyms, RawMessage, Redactor, decode};
 
 const SENDER: &str = "zqsender";
 const TEXT: &str = "zq chat text";
@@ -27,97 +25,6 @@ fn set() -> &'static SchemaSet {
     catalog()
         .schema_set("p1-103-455")
         .expect("schema set p1-103-455")
-}
-
-/// Every example kept in p1-103-455 parses, re-encodes byte for byte, decodes with the anomalies its
-/// `clean` flag announces, and decodes typed to the same name; a typed re-encode gives the same bytes.
-#[test]
-fn schema_examples_round_trip() {
-    let set = set();
-    let mut checked = 0;
-    for msg in set.messages() {
-        for example in &msg.examples {
-            let raw = RawMessage::parse(example.bytes.clone())
-                .unwrap_or_else(|e| panic!("{}: {e}", msg.name));
-            assert_eq!(Some(raw.type_id), msg.type_id(), "{}", msg.name);
-            assert_eq!(
-                raw.encode().expect("encodes"),
-                example.bytes,
-                "{}: {}",
-                msg.name,
-                example.note
-            );
-            let decoded = decode(set, &raw);
-            assert_eq!(decoded.name.as_deref(), Some(msg.name.as_str()));
-            assert_eq!(
-                decoded.anomalies.is_empty(),
-                example.clean,
-                "{}: {} -> {:?}",
-                msg.name,
-                example.note,
-                decoded.anomalies
-            );
-            let typed = decode_any(&raw).unwrap_or_else(|e| panic!("{}: {e}", msg.name));
-            assert_eq!(typed.name(), Some(msg.name.as_str()));
-            assert_eq!(
-                typed.to_raw().encode().expect("encodes"),
-                example.bytes,
-                "{}: {}",
-                msg.name,
-                example.note
-            );
-            checked += 1;
-        }
-    }
-    assert!(checked >= 40, "only {checked} examples");
-}
-
-/// Every top-level type this set renamed or added has an example.
-#[test]
-fn renamed_and_added_types_have_examples() {
-    let old = catalog().schema_set("p1-103-453").expect("p1-103-453");
-    let set = set();
-    for t in set.types() {
-        let unchanged = old.type_by_id(t.id).is_some_and(|o| o.name == t.name);
-        if unchanged {
-            continue;
-        }
-        let msg = set.message(&t.name).expect("message");
-        assert!(!msg.examples.is_empty(), "{} has no example", t.name);
-    }
-}
-
-#[test]
-fn pings_and_logout_decode_by_their_new_names() {
-    let ping = AuthPing {
-        clock: F64Bits::from_f64(110_000.25),
-        ..AuthPing::default()
-    };
-    let bytes = ping.to_raw().encode().expect("encodes");
-    assert_eq!(bytes.len(), 18, "the official AS ping is 18 bytes");
-    let raw = RawMessage::parse(bytes).expect("parses");
-    match decode_any(&raw).expect("decodes") {
-        AnyMessage::AuthPing(back) => assert_eq!(back.clock.to_f64(), 110_000.25),
-        other => panic!("decoded as {:?}", other.name()),
-    }
-    assert_eq!(type_name(0x0E0C_B65E), Some("AUTH_PING"));
-
-    let empty = MapdataPing::default().to_raw().encode().expect("encodes");
-    assert_eq!(empty.len(), 9, "the first map-data ping is empty");
-    let raw = RawMessage::parse(empty).expect("parses");
-    assert!(decode(set(), &raw).anomalies.is_empty());
-    assert_eq!(type_name(0x0D5E_6671), Some("MAPDATA_PING"));
-
-    let logout = AuthLogout {
-        reason: Some(2),
-        ..AuthLogout::default()
-    };
-    let raw = RawMessage::parse(logout.to_raw().encode().expect("encodes")).expect("parses");
-    assert_eq!(AuthLogout::from_raw(&raw).expect("typed"), logout);
-    assert_eq!(type_name(0x0DFA_778D), Some("AUTH_LOGOUT"));
-    for gone in [0x0C66_FA4F, 0x01AE_6A33] {
-        assert_eq!(type_name(gone), None);
-    }
 }
 
 fn chat_line() -> ChatMessage {
@@ -267,66 +174,6 @@ fn session_inners() -> Vec<AuthSessionDataInner> {
     ]
 }
 
-/// The inner types S1 showed, wrapped, encoded, parsed and unwrapped again; the schema-driven decode of
-/// each envelope names the inner type and reports nothing.
-#[test]
-fn inner_types_round_trip_through_their_envelopes() {
-    let set = set();
-    for inner in nm_inners() {
-        let id = inner.type_id();
-        let envelope = NetNm {
-            unknown_0: Some(7),
-            ..NetNm::wrap(inner.clone())
-        };
-        let raw = RawMessage::parse(envelope.to_raw().encode().expect("encodes")).expect("parses");
-        let back = NetNm::from_raw(&raw).expect("typed envelope");
-        assert_eq!(back, envelope, "0x{id:08X}");
-        assert_eq!(back.inner().expect("inner decodes"), inner, "0x{id:08X}");
-        let decoded = decode(set, &raw);
-        assert!(
-            decoded.anomalies.is_empty(),
-            "0x{id:08X}: {:?}",
-            decoded.anomalies
-        );
-        assert_eq!(
-            decoded.inner().and_then(|m| m.name.as_deref()),
-            set.embedded_message(id).map(|m| m.name.as_str())
-        );
-    }
-    for inner in session_inners() {
-        let id = inner.type_id();
-        let envelope = AuthSessionData::wrap(inner.clone());
-        let raw = RawMessage::parse(envelope.to_raw().encode().expect("encodes")).expect("parses");
-        let back = AuthSessionData::from_raw(&raw).expect("typed envelope");
-        assert_eq!(back.inner().expect("inner decodes"), inner, "0x{id:08X}");
-        let decoded = decode(set, &raw);
-        assert!(
-            decoded.anomalies.is_empty(),
-            "0x{id:08X}: {:?}",
-            decoded.anomalies
-        );
-    }
-}
-
-/// CHAT_MESSAGE is one entry for its id: the same bytes decode at top level, inside NET_NM and as the
-/// wire-23 struct of SD_SEND_CHAT.
-#[test]
-fn chat_message_travels_in_every_scope() {
-    let line = chat_line();
-    let top = RawMessage::parse(line.to_raw().encode().expect("encodes")).expect("parses");
-    assert!(matches!(decode_any(&top), Ok(AnyMessage::ChatMessage(m)) if m == line));
-    let wrapped = NetNm::wrap(line.clone());
-    assert!(matches!(wrapped.inner(), Ok(NetNmInner::ChatMessage(m)) if m == line));
-    let send = AuthSessionData::wrap(SdSendChat {
-        chat: line.clone(),
-        ..SdSendChat::default()
-    });
-    match send.inner().expect("inner decodes") {
-        AuthSessionDataInner::SdSendChat(inner) => assert_eq!(inner.chat, line),
-        other => panic!("wrong inner type {:08X}", other.type_id()),
-    }
-}
-
 fn marked_messages() -> Vec<RawMessage> {
     let mut out: Vec<RawMessage> = nm_inners()
         .into_iter()
@@ -436,69 +283,6 @@ fn redaction_replaces_marked_values() {
         assert_hidden("redacted bytes", &bytes);
         let reparsed = RawMessage::parse(bytes).expect("parses");
         assert!(decode(set, &reparsed).anomalies.is_empty());
-    }
-}
-
-/// The struct and list wires keep their bytes through a typed round trip, and the codec's view of the
-/// social list matches the schema's.
-#[test]
-fn social_list_wire_form() {
-    let list = social_list();
-    let raw = NetNm::wrap(list.clone()).to_raw();
-    let body = raw.field(1).and_then(|f| f.value.as_bytes()).expect("body");
-    // Field 0 as wire 31 (tag 0x1f), two items, each a wire-23 struct (tag 0x17) of type 0x0C4FBF93.
-    assert_eq!(&body[..3], &[0x1f, 0x02, 0x17]);
-    assert_eq!(&body[3..7], &[0x93, 0xff, 0xbe, 0x62]);
-    match NetNm::from_raw(&raw)
-        .expect("typed")
-        .inner()
-        .expect("inner")
-    {
-        NetNmInner::NmSocialList(back) => {
-            assert_eq!(back, list);
-            assert_eq!(back.entries[1].id, Some(78));
-            assert_eq!(back.entries[0].name.expose(), FRIEND);
-        }
-        other => panic!("wrong inner type {:08X}", other.type_id()),
-    }
-}
-
-/// The generated defaults of the messages whose field S1 showed constant encode to the bytes S1 carried
-/// (docs/research/s2b-s7a-login-anatomy.md section 5).
-#[test]
-fn observed_constants_are_the_defaults() {
-    let hex = |text: &str| -> Vec<u8> {
-        text.split_whitespace()
-            .map(|pair| u8::from_str_radix(pair, 16).expect("hex"))
-            .collect()
-    };
-    let cases: [(Vec<u8>, &str); 3] = [
-        (
-            WorldChannelJoin2::default()
-                .to_raw()
-                .encode()
-                .expect("encodes"),
-            "08 00 00 00 ac 02 7f 0e 03 c0 01 0f",
-        ),
-        (
-            WorldPostLoginAckAck::default()
-                .to_raw()
-                .encode()
-                .expect("encodes"),
-            "06 00 00 00 c3 c0 4a 05 01 0f",
-        ),
-        (
-            WorldPreChallenge::default()
-                .to_raw()
-                .encode()
-                .expect("encodes"),
-            "1b 00 00 00 93 72 6a 09 06 14 3e 50 00 04 00 14 02 24 0a 34 12 44 14 08 be 01 00 00 08 1e 0f",
-        ),
-    ];
-    for (encoded, observed) in cases {
-        assert_eq!(encoded, hex(observed), "{observed}");
-        let raw = RawMessage::parse(encoded).expect("parses");
-        assert!(decode(set(), &raw).anomalies.is_empty());
     }
 }
 

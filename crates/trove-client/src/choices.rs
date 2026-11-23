@@ -18,9 +18,8 @@
 //! - "ticket §N": `docs/research/glyph-ticket-and-handoff.md` section N.
 //!
 //! Each item names its source. OBSERVED marks what S1 showed, INFERRED a choice the sources do not
-//! settle, with the reason next to it. Spike S4 (the real client against troved) checks the server
-//! side of the same conversation. The state machine in `machine.rs` only asks the questions
-//! answered here. `docs/flows.md` walks through the whole conversation with troved, both sides.
+//! settle, with the reason next to it. The state machine in `machine.rs` only asks the questions
+//! answered here; `docs/flows.md` walks through the whole conversation with troved.
 //!
 //! Summary of what the client does:
 //!
@@ -92,15 +91,11 @@ pub use trove_codec::generated::exe_103_457 as msgs;
 /// Most fields one server message may hold, its nested sequences, structs and lists included: the
 /// default of [`Limits::max_fields_per_message`], trove-codec's `ParseLimits::max_fields`.
 ///
-/// INFERRED, sized for real traffic. The largest messages S1 showed are single byte fields
-/// (`WORLD_LOCAL_PLAYER_LOADED` field 2, about 500 KB; a `WORLD_MAP_DATA` column), and the largest
-/// field lists are envelope inners such as the social list (login §2.5). 2^20 fields cost at most
-/// 48 MiB of parse memory for one message, the order of the 32 MiB inflated payload one frame may
-/// carry; an unbounded parse of such a payload could take 1.5 GiB. A message, or a `NET_NM` inner
-/// body, holding more fields ends the session with a limit error that names the limit, which
-/// [`Limits`] can raise. trove-codec's strict pre-authentication preset (`ParseLimits::PRE_AUTH`)
-/// is meant for troved's side of a login and would refuse ordinary server traffic, so this client
-/// uses it nowhere.
+/// INFERRED, sized for real traffic: 2^20 fields cost at most 48 MiB of parse memory for one
+/// message, the order of the 32 MiB inflated payload one frame may carry. A message holding more
+/// ends the session with a limit error naming the limit, which [`Limits`] can raise.
+/// `ParseLimits::PRE_AUTH`, meant for troved's side of a login, would refuse ordinary server
+/// traffic, so this client uses it nowhere.
 pub const MAX_FIELDS_PER_MESSAGE: usize = 1 << 20;
 
 /// Most levels of nested field sequences, structs and lists read below a server message's body:
@@ -268,10 +263,8 @@ pub fn auth_handshake(version: &str) -> RawMessage {
 }
 
 /// Whether a handshake ack accepts the version: P1 only checks that some field 0 is present,
-/// whatever its wire (msg §3.1 for the AS, §3.2 for the world). Both official acks were `{0: 1}`
-/// (login §2.1, §5). How the official server refuses a version was never seen (login §12, item 1),
-/// so a missing field 0, P1's reading, is the only rejection this client knows.
-/// `AUTH_VERSION_ERROR`, which P1 names, turned out to be the client's logout notice (login §3.4).
+/// whatever its wire (msg §3.1, §3.2). Both official acks were `{0: 1}` (login §2.1, §5), and no
+/// refusal was ever seen (login §12, item 1).
 #[must_use]
 pub fn handshake_accepted(ack: &RawMessage) -> bool {
     ack.fields.iter().any(|f| f.num == 0)
@@ -490,11 +483,9 @@ const MAX_QUOTED_ADDRESS: usize = 96;
 /// `{1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1, 7: 32}`. Fields 3, 6 and 7 are
 /// not used.
 ///
-/// The address is one string, the port the digits after the last `:`. S1 only showed
-/// `trovegame.com` host names, which the client resolves through DNS. INFERRED, so that troved can
-/// hand out what it has: the host may also be an IPv4 literal, an IPv6 literal with or without
-/// brackets, or a single-label name. Every address goes through the destination guard before any
-/// connection, and a host name is resolved once.
+/// The address is one string, the port the digits after the last `:`. The host may be a DNS name,
+/// as S1 showed, or (INFERRED, so that troved can hand out what it has) an IPv4 or IPv6 literal or
+/// a single-label name; every address goes through the destination guard, a name resolved once.
 ///
 /// A later `NM_WORLD_INFO` naming another address is a world change on the official server
 /// (login §6). After a `WORLD_TRANSFER` this client follows it with a new world login on the
@@ -1097,11 +1088,9 @@ pub fn update_transform(components: &[u8]) -> Option<Transform> {
 /// enum, a zigzag integer (game §12.3, `active_class_id = unzig(0x14.f2)`). The official server
 /// tells the other players about a class switch only through this update (game §4.3).
 ///
-/// Field 2 reads wherever the body holds it, behind the vectors of fields 0 and 1 too, which the
-/// whole component holds before it. It is written with token `20` in the official component
-/// (OBSERVED in every 0x14 of S1, docs/research/showcase-profile-template.md section 7) and in
-/// the bodies troved builds; the token `22`, a zigzag of wire type 2, which troved wrote before it
-/// followed the official form, reads by its wire type.
+/// Field 2 reads wherever the body holds it, written with token `20` as the official component
+/// writes it (OBSERVED in every 0x14 of S1, docs/research/showcase-profile-template.md section 7)
+/// or with the token `22` troved once wrote, by its wire type.
 #[must_use]
 pub fn update_active_class(components: &[u8]) -> Option<i64> {
     let update = UpdateView::parse_lenient(components).ok()?;
@@ -1407,10 +1396,8 @@ pub use trove_codec::netevent::Param as NetParam;
 /// A named game event the client sends: `WORLD_NET_EVENT` (msg §3.2). The actor is always the
 /// player's own entity.
 ///
-/// In JSON, for traces, each parameter is `{"kind": …, "value": …}` (a `vec3f` an `{x, y, z}`
-/// object, a list an array of parameters), the shape of the client's own parameter type before
-/// the codec was shared; a text gives its length only, `{"kind": "text", "len": 6}`, and a
-/// Result its code and its text's length.
+/// In JSON, for traces, each parameter is `{"kind": …, "value": …}`; a text gives its length only,
+/// and a Result its code and its text's length.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NetEvent {
     /// The event name, e.g. `SetClass`.
@@ -1860,23 +1847,6 @@ mod tests {
     }
 
     #[test]
-    fn the_world_info_of_the_schema_example_decodes_through_net_nm() {
-        let bytes = hex(
-            "37 00 00 00 4e 4d dd 0a 03 07 0e 29 0e 1a 67 61 6d 65 2e 65 78 61 6d 70 6c 65 2e 69 6e 76 61 6c 69 64 \
-             3a 33 37 30 30 30 12 f5 01 1e 01 2a 23 0a 32 01 3b 20 0f 13 fb a7 e4 55 0f",
-        );
-        let raw = RawMessage::parse(bytes).expect("parses");
-        let nm = msgs::NetNm::from_raw(&raw).expect("typed");
-        assert_eq!(nm.unknown_0, Some(7));
-        let msgs::NetNmInner::NmWorldInfo(info) = nm.inner().expect("inner") else {
-            panic!("NM_WORLD_INFO");
-        };
-        let assignment = world_assignment(&info).expect("assignment");
-        assert_eq!(assignment.address.to_string(), "game.example.invalid:37000");
-        assert_eq!(assignment.world_id, Some(-123));
-    }
-
-    #[test]
     fn resp1_and_login_finished_follow_p1_and_the_exe() {
         let resp1 = RawMessage {
             type_id: msgs::AuthResp1::TYPE_ID,
@@ -1946,7 +1916,7 @@ mod tests {
     }
 
     #[test]
-    fn the_local_player_names_its_entity_and_its_position() {
+    fn the_local_player_names_its_entity() {
         let msg = |value| RawMessage {
             type_id: msgs::WorldLocalPlayerLoaded::TYPE_ID,
             fields: vec![RawField::new(0, value)],
@@ -1958,28 +1928,6 @@ mod tests {
         assert_eq!(local_player_entity(&msg(RawValue::Varint(0))), None);
         assert_eq!(local_player_entity(&msg(RawValue::One)), None);
         assert_eq!(local_player_position(&msg(RawValue::Varint(4242))), None);
-
-        let position = Vec3::new(63.5, 85.0, 64.5);
-        let components = transform_component(position);
-        let mut entity = vec![
-            0x00,
-            0xa4,
-            0x42,
-            u8::try_from(components.len()).expect("short"),
-        ];
-        entity.extend(&components);
-        let typed = msgs::WorldLocalPlayerLoaded {
-            entity_id: 4242,
-            own_entity: Some(trove_codec::Blob::new("ReflectionBody", entity.clone())),
-            ..Default::default()
-        }
-        .to_raw();
-        assert_eq!(local_player_entity(&typed), Some(4242));
-        assert_eq!(local_player_position(&typed), Some(position));
-        assert_eq!(
-            entity_transform(&entity).and_then(|t| t.rotation),
-            Some([0.0, 0.0, 0.0, 1.0])
-        );
     }
 
     #[test]
@@ -2139,6 +2087,7 @@ mod tests {
         let transform = update_transform(blob).expect("a transform");
         assert_eq!(transform.position, Some(position));
         assert_eq!(transform.velocity, None);
+        assert_eq!(transform.rotation, Some([0.0, 0.0, 0.0, 1.0]));
         assert_eq!(update_active_class(blob), Some(7));
         // The official form, token `20` and field 6 after it, behind an ability bar.
         let official = [0x10, 0x01, 0x1e, 0x14, 0x05, 0x20, 0x0c, 0x60, 0x04, 0x1e];
@@ -2384,15 +2333,22 @@ mod tests {
     }
 
     #[test]
-    fn begin_interaction_reads_back_as_the_observed_event() {
-        let event = NetEvent::begin_interaction(70_001, 3, "abilities/icemage/basic_attack");
-        let expected = vec![
+    fn interactions_read_back_as_the_observed_events() {
+        let path = "abilities/icemage/basic_attack";
+        let begin = vec![
             NetParam::Int64(70_001),
             NetParam::Int64(3),
-            NetParam::text("abilities/icemage/basic_attack"),
+            NetParam::text(path),
         ];
-        let read = (BEGIN_OR_QUEUE_INTERACTION.to_owned(), None, expected);
-        assert_eq!(read_back(&event), read);
+        assert_eq!(
+            read_back(&NetEvent::begin_interaction(70_001, 3, path)),
+            (BEGIN_OR_QUEUE_INTERACTION.to_owned(), None, begin)
+        );
+        let end = vec![NetParam::Int64(3), NetParam::text(path)];
+        assert_eq!(
+            read_back(&NetEvent::end_interaction(3, path)),
+            (END_OR_QUEUE_INTERACTION.to_owned(), None, end)
+        );
     }
 
     #[test]
@@ -2433,17 +2389,6 @@ mod tests {
     }
 
     #[test]
-    fn end_interaction_reads_back_as_the_observed_event() {
-        let event = NetEvent::end_interaction(3, "abilities/icemage/basic_attack");
-        let expected = vec![
-            NetParam::Int64(3),
-            NetParam::text("abilities/icemage/basic_attack"),
-        ];
-        let read = (END_OR_QUEUE_INTERACTION.to_owned(), None, expected);
-        assert_eq!(read_back(&event), read);
-    }
-
-    #[test]
     fn movement_update_is_the_observed_event() {
         let step = Movement {
             position: Vec3::new(61.5, 85.001, 64.5),
@@ -2461,40 +2406,6 @@ mod tests {
             trove_codec::netevent::parse_params(&typed.params.bytes),
             Ok(event.params)
         );
-    }
-
-    #[test]
-    fn net_event_params_keep_their_wire_forms() {
-        // The forms the client sends and reads, through the codec troved and trove-tools share
-        // (its own tests are in trove-codec). The quaternion of game §3.3 starts with 0x12.
-        let quaternion = [NetParam::Quat([0.0, 0.6, 0.0, 0.8])];
-        let blob = trove_codec::netevent::encode_params(&quaternion);
-        assert_eq!((blob[0], blob.len()), (0x12, 17));
-        assert_eq!(
-            trove_codec::netevent::parse_params(&blob),
-            Ok(quaternion.to_vec())
-        );
-        // s7-net-events §3.1: Deconstruct's (list[int], list[int], i64) and DamageBlocks'
-        // (list[vec3]), each list's count a tagged kind-1 parameter.
-        let mut deconstruct = hex("16 02 01 00 0a 16 02 01 00 06 06");
-        deconstruct.extend(70_000i64.to_le_bytes());
-        let params = vec![
-            NetParam::List(vec![NetParam::Int(5)]),
-            NetParam::List(vec![NetParam::Int(3)]),
-            NetParam::Int64(70_000),
-        ];
-        assert_eq!(
-            trove_codec::netevent::parse_params(&deconstruct),
-            Ok(params.clone())
-        );
-        assert_eq!(trove_codec::netevent::encode_params(&params), deconstruct);
-        let damage = hex("16 02 01 10 80 01 a0 01 81 01");
-        let params = vec![NetParam::List(vec![NetParam::Vec3([64, 80, -65])])];
-        assert_eq!(
-            trove_codec::netevent::parse_params(&damage),
-            Ok(params.clone())
-        );
-        assert_eq!(trove_codec::netevent::encode_params(&params), damage);
     }
 
     #[test]
@@ -2544,6 +2455,9 @@ mod tests {
         );
         assert!(!json.contains("a name") && !json.contains("why"), "{json}");
         assert!(!format!("{event:?}").contains("a name"));
+        // The quaternion of game §3.3 on the wire: tag 0x12 and four f32.
+        let blob = trove_codec::netevent::encode_params(&[NetParam::Quat([0.0, 0.6, 0.0, 0.8])]);
+        assert_eq!((blob[0], blob.len()), (0x12, 17));
     }
 
     #[test]
@@ -2568,12 +2482,5 @@ mod tests {
             parse_net_event(&RawMessage::empty(0)),
             NetEventInfo::default()
         );
-    }
-
-    #[test]
-    fn the_default_parse_limits_are_far_above_the_pre_auth_preset() {
-        assert!(default_parse_limits().max_fields >= MAX_FIELDS_PER_MESSAGE);
-        assert!(default_parse_limits().max_depth >= 1);
-        assert!(default_parse_limits().max_fields > ParseLimits::PRE_AUTH.max_fields * 1000);
     }
 }

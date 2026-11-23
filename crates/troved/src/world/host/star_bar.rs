@@ -238,11 +238,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's chest (design sections 2.5, 4.3, 5.4 and 5.5): its Star Bar and tome
-    /// bars `gained`, each fill it reaches paid ([`WorldHost::give_claim`]), an auto-use item's
-    /// waiting as it is used up ([`WorldHost::use_up`]), then its hidden claims, told in one
-    /// frame: a fill's `GrantStarBarRewards` or `ApplyLootEffects`, or the `nag`'s `TomeXPNag`,
-    /// the goods' updates and the used item's, then 0x148, 0x66 and the claims added. A fill
-    /// refused but for room commits nothing, its stars or charge kept for the next chest.
+    /// bars `gained`, each fill it reaches paid ([`WorldHost::give_claim`]), then its hidden
+    /// claims, told in one frame; a fill refused but for room commits nothing.
     fn reward_chest(
         &mut self,
         store: &mut Store,

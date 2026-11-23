@@ -1,13 +1,6 @@
 //! What the server sends while a player enters a world, and what troved builds for the world
 //! besides: the hub entry, the players, the mobs and the store's class page.
 //!
-//! P1 shows only that the entry's messages arrive and what they trigger, not their content
-//! (docs/research/p1-message-layer.md sections 3.2, 3.3 and 5): `WORLD_MAP_DATA` on the
-//! map-data connection makes the client send `WORLD_READY`; `WORLD_DATA` after the channel join
-//! starts its loading; `WORLD_LOCAL_PLAYER_LOADED` names its own entity, and P1 drops it unless
-//! a `WORLD_DATA` came first; `WORLD_PLAYER_FULL_DATA` carries the joining player's serialized
-//! state.
-//!
 //! S1 showed far more (docs/research/s2b-s7a-login-anatomy.md sections 4 and 5): a world object in
 //! `WORLD_DATA`, a burst of about 350 spawns, 26 to 28 world services, 64 map columns, and the
 //! own entity of about 500 KB in `WORLD_LOCAL_PLAYER_LOADED` field 2. `trovecap world-entry
@@ -20,27 +13,8 @@
 //! its tests serve [`HubEntry::synthetic`]: a synthetic shared entry, and players built from
 //! made-up class bodies without an install.
 //!
-//! One service of the hub entry is troved's own: the atlas ([`atlas_body`]), which lists the hub
-//! and a tier per zone level, each locked by the client below its power rank (docs/worlds-plan.md
-//! step W9).
-//!
-//! What the other players get of a player, and of its class switches, is the builder's to say
-//! ([`HubEntry::others_entity`], [`HubEntry::class_change_components`]): the player's own entity
-//! without what only its owner gets.
-//!
-//! [`MobCatalog`] builds the births of the mobs an admin's `!spawn` brings into being, from the
-//! install's prefabs and the component schema (docs/refactor.md step 4.2; through
-//! [`crate::ServerBuilder::mobs`]). [`SpawnTemplates`], from a file `trovecap spawn-templates`
-//! wrote, holds the mob births the official server sent, which `!spawn` copied before; it is
-//! still read and checked when `world.spawn_templates` names one, and goes once the built births
-//! have shown themselves on the real client.
-//!
-//! [`ClassPage`] is the store's class page (`crate::world::shop`), built from troved's class
-//! table with every class at 0 credits (docs/refactor.md step 4.1), and [`Catalog`] the store
-//! it is part of, with data/store.yaml's products and each player's Deals tab ([`DealBook`]).
-//! [`ProductBooks`], from a file `trovecap product-books` wrote, is still read and checked when
-//! `world.product_books` names one ([`crate::ServerBuilder::product_books`]), but the store no
-//! longer answers from it; it goes once the built page has shown itself on the real client.
+//! The hub entry's atlas is troved's own ([`atlas_body`]). [`MobCatalog`] builds the births of the
+//! mobs an admin's `!spawn` brings into being, and [`ClassPage`] and [`Catalog`] are the store.
 
 mod atlas;
 mod built;
@@ -50,6 +24,7 @@ mod costume;
 mod deals;
 mod dungeon_map;
 mod entry;
+mod lines;
 mod look;
 mod mobs;
 mod player;
@@ -75,7 +50,7 @@ pub use self::built::{
     START_LEVEL, STARTER_BLOCK_COUNT, STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, tower_update,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
-pub(crate) use self::captured::{decode_base64, json_problem, parse_line};
+pub(crate) use self::captured::{decode_base64, parse_line};
 pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
 pub(crate) use self::catalog::{Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product, item_refusal};
 pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
@@ -88,6 +63,10 @@ pub(crate) use self::entry::captured_plot;
 pub use self::entry::{
     CapturedPlot, HUB_ONLY_SERVICES, HubEntry, HubEntryError, HubEntrySummary, ServiceEntity,
 };
+pub use self::lines::FileError;
+#[cfg(test)]
+pub(crate) use self::lines::write_lines;
+pub(crate) use self::lines::{JsonLines, open};
 pub use self::look::{
     GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, Part, Restyle, STYLE_SLOTS, Style, Worn,
     default_appearance_type,

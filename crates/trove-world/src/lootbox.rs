@@ -5,28 +5,11 @@
 //! checked against the item catalog at load ([`LootboxBook::load`]).
 //!
 //! An open ([`Registry::open_box`]) takes the box's first rule of the kind asked (FACT, the client
-//! finds a rule by its kind) and is refused, nothing changed, unless the box is in neither the
-//! Deleted list nor the overflow, every tier the rule reaches has a table, the player holds its
-//! costs and, the box and its costs taken, every container its rows can give to has a free slot:
-//! the window then shows "There was a problem unlocking this lockbox." and stops opening
-//! ([`WorldEvent::LockboxRefused`]). Otherwise it draws the tier by the file's `split`, a row of
-//! the tier's table by weight, through `table:` rows, and what the row gives: a stack of its item
-//! and amount, a gem of the install's of its element, size and rarity made at level 1, or its
-//! named piece rolled at the piece's rarity, a made one going whole to the lowest free slot
-//! ([`Row`]). The box and costs go, a quick slot naming the box's emptied slot is cleared, and the
-//! reward comes, in one update after the answer ([`WorldEvent::LockboxOpened`]; design section 3,
-//! steps 4 to 8 and 10). The gem boxes' tables come from their tags ([`GemTierRule`]), and a piece
-//! may be one the opener's class wears.
-//!
-//! A box with a served Karma rule counts the player's Free opens of it ([`Karma`]), a Patron's
-//! times the rule's Patron factor: one that fills the bar ([`LOCKBOX_KARMA_BAR`]) runs the Karma
-//! rule, a rare, and a rare empties it; a Key open leaves it (design section 6).
-//!
-//! A ring box (0x31C; design section 8) is used up by its use alone ([`Registry::use_ring_box`]):
-//! the entity its use spawns names its ring by a tag ([`RingRule`]), which a cube brings at once.
-//! A recipe stash's pick is drawn evenly ([`draw_evenly`]). A piñata's throw, of an item its
-//! creatures' tag lists, bears its creatures ([`thrown_creatures`]) as mobs of the world where the
-//! item's own world types allow it, which drop its tag's rolls ([`PinataRule`]) at their death.
+//! finds a rule by its kind), refused with nothing changed ([`WorldEvent::LockboxRefused`]) unless
+//! the player holds its costs and has room; else it draws a tier, a row ([`Row`]) and its reward
+//! ([`WorldEvent::LockboxOpened`]). Free opens fill the Karma bar ([`Karma`],
+//! [`LOCKBOX_KARMA_BAR`]). Ring boxes ([`Registry::use_ring_box`], [`RingRule`]), recipe stashes
+//! ([`draw_evenly`]) and piñatas ([`thrown_creatures`], [`PinataRule`]) are here too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
@@ -576,7 +559,7 @@ impl LootboxBook {
         kinds
     }
 
-    /// A draw of `lockbox`'s served `rule` from `seed` (module docs): the stack it gives and the
+    /// A draw of `lockbox`'s served `rule` from `seed`: the stack it gives and the
     /// answer's reward; `None` only for a split of no weight over the rule's tiers, a loop of
     /// `table:` rows or a gem or piece that cannot be made.
     fn draw(
@@ -1046,9 +1029,8 @@ fn open(
 
 impl Registry {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
-    /// `container` with the box's rule of `kind` (module docs), its draws from `seed`, answered to
-    /// it alone with its `karma` as the open leaves it, counted as a Patron's when `patron`; the
-    /// others present see its inventory change.
+    /// `container` with the box's rule of `kind` (module docs), its draws from `seed`, its `karma`
+    /// as a Patron's when `patron`.
     ///
     /// # Errors
     ///
@@ -1154,8 +1136,7 @@ impl Registry {
     }
 
     /// `session`'s player's use at `now` of its ring box `item` (module docs), its ring from
-    /// `seed`: the box taken, a quick slot naming its emptied slot cleared, and the ring given by a
-    /// cube born a block above the player that flies to it at once (OBSERVED 5 of 5, S1).
+    /// `seed`, given by a cube that flies to it at once (OBSERVED 5 of 5, S1).
     ///
     /// # Errors
     ///

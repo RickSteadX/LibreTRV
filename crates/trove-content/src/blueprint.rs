@@ -19,9 +19,8 @@
 //!
 //! Decoding is strict: every length must come out exactly (no bytes left over, the entity section
 //! ends at the last byte, a placeholder is exactly 32 zero bytes), and everything is bounds-checked,
-//! so a malformed file gives a [`BlueprintError`] rather than a panic. In build 103-455 all 73,984
-//! non-empty `.blueprint` entries decode under these rules (the other 4 are zero-length entries).
-//! [`encode`] writes v5 back as the game does.
+//! so a malformed file gives a [`BlueprintError`] rather than a panic. [`encode`] writes v5 back as
+//! the game does.
 //!
 //! Coordinates are origin-relative in all versions: v5 stores local grid coordinates plus `pos`, the
 //! position of local (0,0,0) relative to the model origin, and this module returns `pos + local`;
@@ -72,24 +71,17 @@ pub struct Blueprint {
 }
 
 impl BlueprintEntity {
-    /// The placed prefab named by the sub-message (doc §2.7): the first non-empty string of fields
-    /// 6, 0 and 2 of its first section. Field 6 is the usual form (4,396 of the 4,885 records in
-    /// 103-455). The other 214 records name two paths: field 0, usually an `_interactive` or `npc/`
-    /// variant, and field 2, the base placeable (`placeable/crafting/deconstructor_interactive`
-    /// and `placeable/crafting/deconstructor`); field 0 is empty in 10 of them. `None` for bare
-    /// records (`1E`). The rule is [`anchor_prefab`]'s.
+    /// The placed prefab named by the sub-message (doc §2.7), as [`anchor_prefab`] reads it; `None`
+    /// for bare records (`1E`).
     pub fn prefab_path(&self) -> Option<&str> {
         let doc = crate::binfab::parse_sections(&self.data);
         anchor_prefab(doc.root()?)
     }
 }
 
-/// The prefab an anchor's sub-message names: the first non-empty string of its fields 6, 0 and
-/// 2. A blueprint's entity records ([`BlueprintEntity::prefab_path`]) and a placeable item's
-/// placement material (its field 2, `crate::tables::PlaceableItem::places`) share this form
-/// (docs/research/s9-map-columns.md section 14): field 6 names a prefab of the item itself for
-/// most decorations, field 0 a world entity (`<item>_interactive`, an `npc/` prefab) with field 1
-/// a NaN f64 and field 2 empty or the base placeable. `None` for a bare record.
+/// The prefab an anchor's sub-message names: the first non-empty string of its fields 6, 0 and 2,
+/// the form blueprint entities and placement materials share (docs/research/s9-map-columns.md
+/// section 14). `None` for a bare record.
 #[must_use]
 pub fn anchor_prefab<'a>(record: &crate::binfab::Object<'a>) -> Option<&'a str> {
     [6, 0, 2]

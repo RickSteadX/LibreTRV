@@ -1,46 +1,15 @@
 //! Combat: players' strikes on mobs and, in a PvP world, on each other, mobs' hits on players,
 //! players' deaths and respawns, and the players' health coming back.
 //!
-//! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s. The registry decides every
-//! hit itself, as the official server did: no client message names the mob. A hit takes what the
-//! formula gives, makes the mob chase the attacker and kills it at 0; the mob goes away
-//! `remove_after_death_ms` later (data/tuning.yaml's `combat`). With PvP on
-//! ([`crate::Registry::set_pvp`]) the other players the attacker sees are hit too, with the
-//! victim's stats. A mob's swing costs a player `mob_hit_share` of its maximum, and a hurt player
-//! gets `regen_share` back every `regen_period`.
-//!
-//! A hit that would leave a player below 1 leaves it at 1 when the death save allows it, every
-//! player alike: at least half of its most before the hit, or 10 s since its last save (FACT
-//! `FUN_1408c2750`). Else it kills it ([`crate::WorldEvent::PlayerDied`] after its
-//! [`crate::WorldEvent::PlayerHurt`]). A dead player is out of the fight: nothing sees, hits or
-//! heals it, and it strikes nothing. `respawn_delay` later it may respawn
-//! ([`crate::WorldEvent::RespawnAllowed`], to it alone), and [`crate::Registry::respawn`] brings it
-//! back at the world's spawn with full health. The order follows the PS4 server stub's death
-//! capture (docs/research/ps4-stub.md section 4). With deaths off
-//! ([`crate::Registry::set_player_death`]) such a hit is a [`crate::WorldEvent::Knockout`] instead.
-//!
-//! A player's hit is the client's own formula ([`damage_dealt`], [`damage_taken`]): the ability's
-//! `DamageInfo` from the install and both sides' stats, a Shadow Tower member's outgoing factor
-//! times its class bonus ([`crate::pads::Pads::class_bonus`]). A strike whose ability has no known
-//! damage hits as [`unknown_attack`]. A mob's stats are its seed's
-//! ([`crate::mobs::MobSeed::stats`]). An effect's mods count in a player's hits; on a mob they go
-//! to its sheet ([`crate::mobs::sheet`]) and change no hit.
-//!
-//! Every hit on a mob or a player then takes the target's side (`instance/hits.rs`): the
-//! modifiers, the target's shields in id order, then its health and events. The engine's hits, an
-//! effect's, a bullet's or an explosion's, differ in three ways: damage type 4 takes the caster's
-//! class's preferred type ([`class_preferred`]), so a mob's type-4 hit lands nothing; a hit that
-//! takes nothing tells only the attacker's player ([`crate::WorldEvent::NothingDealt`]) and
-//! provokes no one; and they roll the instance's dice, not the registry's. Strikes and mobs'
-//! swings and bullets keep today's path: type 4 as it is, and a hit of 0 lands as a hit. A double
-//! hit lands as two hits. A hit that takes 1 or more from a player opens its hit window, in which
-//! nothing lands on it for tuning.yaml's `combat.hit_window_ms`; mobs have none
-//! (`instance/hits.rs`). A mob's hit on a player who lives on pushes it by the exe's formula, on
-//! from the player's own velocity ([`knockback`]; none on a save, OBSERVED); no hit pushes a mob
-//! (a pull moves one, [`crate::effects`]), nor a player's hit in a PvP world (ours).
-//!
-//! The dice for critical and double hits are xorshift64s with a fixed seed, one per registry and
-//! one per instance, so the same hits roll the same way in every run.
+//! A player's attacks reach [`crate::Registry::strike`] as [`Strike`]s, and the registry decides
+//! every hit itself, as the official server did: no client message names the mob. A hit is the
+//! client's own formula ([`damage_dealt`], [`damage_taken`]), and every hit then takes the target's
+//! side (`instance/hits.rs`). A hit that would leave a player below 1 leaves it at 1 when the death
+//! save allows it: at least half of its most before the hit, or 10 s since its last save (FACT
+//! `FUN_1408c2750`); else it kills it, or with deaths off knocks it out. A mob's hit on a player
+//! who lives on pushes it ([`knockback`]; none on a save, OBSERVED). The dice for critical and
+//! double hits are xorshift64s with a fixed seed, one per registry and one per instance, so the
+//! same hits roll the same way in every run.
 //!
 //! Research: docs/research/s8-combat.md.
 

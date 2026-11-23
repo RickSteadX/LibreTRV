@@ -1,33 +1,14 @@
 //! Dungeons in an adventure world's ground (docs/worlds-plan.md step W11, docs/worldgen.md
 //! section 9): where they stand and how the ground makes room for them. All of it is ours.
 //!
-//! - Each hex of the layout whose zone is a biome's, outside the starting region, holds a list of
-//!   dungeons ([`AdventureGround::dungeons_of`]) by its biome's row ([`DungeonRow`]), each by
-//!   draws of its own. From the row's first tier on, a large dungeon stands at the row's chance:
-//!   a large kit of its biome's draw ([`Kits::in_draw`]), a design first and then one of its
-//!   variations ([`Kits::design_of`]), assembled with a seed of the hex
-//!   ([`crate::dungeons::assemble`], up to [`ASSEMBLY_TRIES`] seeds), its root's plug at the hex's
-//!   site, one cell above the ground there. It stands inside the hex's cell, [`CLEAR_MARGIN`]
-//!   around it included, so no two meet and each stands in its zone. A site on the shore or in the
-//!   sea, a dungeon past its cell, reaching the spawn's plateau or past the world's height holds
-//!   none.
-//! - Then come as many lair sites as the row's weights draw, each a recipe lair at the row's share
-//!   from its first tier on (at most `recipe_most` a hex, while a recipe design is left), else a
-//!   lair; a row without a share draws recipe designs among the lair designs, and the hex draws
-//!   its designs without repeats. A site's kit is assembled once and tried, by the same rules, at
-//!   up to `site_tries` points drawn evenly in the hexagon of the grid's hex size about the hex's
-//!   site. A point holds it where its footprints stay `site_gap` blocks clear of the hex's other
-//!   dungeons, its boss spot `large_gap` blocks or more from the large dungeon's plug and the
-//!   natural ground under it rises and falls by `site_spread` blocks at most (tuning.yaml's
-//!   `dungeons`, [`Refusal`]).
-//! - Within its pieces' footprints the ground lies flat at its floor, the cell under the root's
-//!   plug: higher ground is cut down to it, lower ground raised; no cave opens there and nothing
-//!   grows there or within [`CLEAR_MARGIN`] blocks of them.
-//! - Its pieces' cells take their places over the ground; a carve's cell is air.
-//! - An admin may place a kit in a hex ([`AdventureGround::with_placed`], `trovectl world dungeon
-//!   place`): that hex then holds the kit named, drawn or not, or one of its biome's draw of the
-//!   class `lair`, `recipe` or `dungeon` (a large dungeon) names, alone and whatever the hex's own
-//!   draw, by the large dungeon's rules; a hex where it does not fit holds none.
+//! Each hex of the layout whose zone is a biome's, outside the starting region, holds a list of
+//! dungeons ([`AdventureGround::dungeons_of`]) by its biome's row ([`DungeonRow`]): a large dungeon
+//! at the row's chance ([`Kits::in_draw`], [`Kits::design_of`], [`crate::dungeons::assemble`]
+//! within [`ASSEMBLY_TRIES`]), inside the hex's cell with [`CLEAR_MARGIN`], then lair sites placed
+//! by tuning.yaml's `dungeons` ([`Refusal`]). Within its footprints the ground lies flat at its
+//! floor, and nothing grows there. An admin may place a kit in a hex
+//! ([`AdventureGround::with_placed`], `trovectl world dungeon place`), alone and by the large
+//! dungeon's rules.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -73,7 +54,7 @@ const CORNERS: [[f64; 2]; 3] = [
 /// The dungeons near a map column.
 type Nearby = Arc<Vec<Arc<PlacedDungeon>>>;
 
-/// Why a lair site's point held no lair (module docs; [`AdventureGround::refusals_of`]).
+/// Why a lair site's point held no lair ([`AdventureGround::refusals_of`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Refusal {
     /// The lair, [`CLEAR_MARGIN`] around it included, leaves the hex's cell or reaches the spawn's
@@ -245,7 +226,7 @@ fn weighted(weights: &[f64], u: f64) -> usize {
 }
 
 /// A kit of `kits`, some of `all`, drawn as a design first, among those not `used`, by the draw
-/// `design`, then as one of that design's variations by the draw `variation` (module docs).
+/// `design`, then as one of that design's variations by the draw `variation`.
 fn drawn_kit<'a>(
     all: &Kits,
     kits: &[&'a Arc<Kit>],

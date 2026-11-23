@@ -5,7 +5,7 @@
 //! |---|---|---|
 //! | the entity's 0x0E ([`stats_body`]) | 0 the base array, 1 the modifiers by the keys the sheet gave them, 5 the context mask | FACT the fields (`FUN_1408f35b0`, docs/research/protocol-map/alive-and-stats.md section 3.2); the keys are ours, stable while a source's modifiers stay |
 //! | a modifier ([`modifier_obj`], [`map_entry`]) | `ModData` 0 stat, 1 operation, 2 amount, 3 label, 5 flags, 6 to 8 the Delve scaling; in the map also 4, the source entity, −1 | FACT the fields; the −1 is the class progression's (`FUN_140645890` passes it) and the `npcmovement` slow's (OBSERVED, s8-mob-motion section 3.3) |
-//! | a change ([`stats_delta`], in a `WORLD_ENTITY_UPDATE` of the player, [`stats_update`]) | the removed keys, the added entries and the map's size after them, field 5 when the context changed | the map delta's form OBSERVED on the mobs' slows (s8-mob-motion section 3.3); a sheet's change removes and adds whole sources, as the official adders and `FUN_1408f4d20` do |
+//! | a change ([`stats_delta`], in a `WORLD_ENTITY_UPDATE` of the player, [`stats_update_sourced`]) | the removed keys, the added entries and the map's size after them, field 5 when the context changed | the map delta's form OBSERVED on the mobs' slows (s8-mob-motion section 3.3); a sheet's change removes and adds whole sources, as the official adders and `FUN_1408f4d20` do |
 //! | an effect's mods in a change ([`stats_delta_sourced`], [`stats_update_sourced`]) | as a change, the entries of the keys an effect or a cast holds in the effect form: f0 to f3 and f5 at their defaults left out, f4 the effect or the item; the other entries of the same change in the equipping form | OBSERVED on the own player: iceward's four and the icicledrop cast slow (docs/research/abilities-icemage.md section 3.6) |
 //!
 //! The others get the same field 1 and 5: neither is owner-only in the client's class (FACT, the
@@ -82,12 +82,8 @@ pub fn stats_delta(change: &StatChange) -> Result<Option<Delta>, BuildError> {
 }
 
 /// [`stats_delta`] with the modifiers whose key `source` names written in the effect form of
-/// [`super::modifier_entry`]: f0 to f3 and f5 at their defaults left out, f4 the source entity and
-/// f6 to f8 at the class's defaults. That is how an effect's mods reach the player that holds them,
-/// with the effect (or a cast's item) as their source (OBSERVED: iceward's four mods and the
-/// icicledrop cast slow on the own player, docs/research/abilities-icemage.md sections 3.6 and
-/// 4.4). `source` gives a key's source entity, `None` for a class, gear or bonus modifier, which
-/// keeps the equipping form.
+/// [`super::modifier_entry`], `source` giving a key's source entity (OBSERVED: iceward's four mods
+/// and the icicledrop cast slow, docs/research/abilities-icemage.md sections 3.6 and 4.4).
 ///
 /// # Errors
 ///
@@ -126,16 +122,6 @@ pub fn stats_delta_sourced(
         delta.set(5, Val::Int(context))?;
     }
     Ok(Some(delta))
-}
-
-/// The `WORLD_ENTITY_UPDATE` of the player `entity` that `change` makes ([`stats_delta`]); `None`
-/// for a change of nothing.
-///
-/// # Errors
-///
-/// [`BuildError`] when the delta does not fit the client's class, a bug here.
-pub fn stats_update(entity: u64, change: &StatChange) -> Result<Option<RawMessage>, BuildError> {
-    stats_update_sourced(entity, change, |_| None)
 }
 
 /// The `WORLD_ENTITY_UPDATE` of the player `entity` that `change` makes with the sources

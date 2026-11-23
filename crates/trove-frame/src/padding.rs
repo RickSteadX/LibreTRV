@@ -50,9 +50,8 @@ pub fn pad16(payload: &[u8]) -> Vec<u8> {
 
 /// Removes padding added by [`pad16`], checking it strictly.
 ///
-/// The last byte `n` must be in 1..=16 and at most the buffer length, and the `n - 1` bytes
-/// before it must be zero. P1 returned the buffer unchanged on any violation; this crate does
-/// not port that. Block alignment is not checked here (the receiver checks the body length).
+/// The last byte `n` must be in 1..=16 and at most the buffer length, and the `n - 1` bytes before
+/// it zero (P1 returned the buffer unchanged instead); block alignment is the receiver's check.
 ///
 /// # Errors
 ///

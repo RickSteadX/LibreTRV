@@ -2,24 +2,15 @@
 //! ([`LeapUse`]; FACT `FUN_14075cd50`, `FUN_14075a930`, `FUN_14075d820`, `FUN_14075bfc0` but where
 //! marked).
 //!
-//! - Its begin plays f13 until its jump and puts f4 on its MovementSpeed, labelled
-//!   [`CHARGE_LABEL`]; its players are told nothing of where it aims (OBSERVED 103-463 capture
-//!   2026-11-14: no `SetPositionTarget` in 4 of 4 leaps; Shadow Titans T5).
-//! - At that state's `leap` event the slow goes, and it takes the first its gate's finder finds
-//!   while its brain's target is a player in play (asm `0x14075ab83`), at its box centre, else
-//!   where it stands. Within [`NO_JUMP`] of it, it plays f15 and its use ends with no hit (asm
-//!   `0x14075b418`), where a player's slams (`abilities`' module docs; docs/refactor.md). Else it
-//!   lobs from its feet at f20 under its gravity, the high arc where one passes the blocks, else
-//!   along the bisector of its way and up (`FUN_140886900`, `FUN_1408865d0`), facing its target. With none, the point its last leap aimed at stands in
-//!   for it in the 1-block test and the facing, and it rises at f21 (FACT, exe reads row 12); with
-//!   none stored it faces as it did (ours: the exe's is (0, 0, 0)). Its players are told
-//!   `SetLeapVelocity` on its ability, then its move, which turns it to its flight's heading
-//!   (OBSERVED the same capture, 4 of 4: both with `SetVelocity` in the jump's tick).
-//! - It flies as a thrown mob ([`Brain::leap`](super::Brain::leap)), playing f14, its mind
-//!   waiting, so that f14's `rotate_on` turns nothing. Falling, once its box would meet a block
-//!   within f23 (at least [`SWEEP_LEAST`]) seconds of its flight, it plays f15, whose `hit` hits
-//!   each hostile in a sphere of f3 about its box centre once with f1, pushed from its feet, and
-//!   ends its use; past [`LEAP_LONGEST`] from its jump it hits so at once.
+//! - Its begin plays f13 and puts f4 on its MovementSpeed ([`CHARGE_LABEL`]), its aim told to no
+//!   one (OBSERVED 103-463 capture 2026-11-14: no `SetPositionTarget` in 4 of 4 leaps).
+//! - At `leap` it takes its gate finder's first find (asm `0x14075ab83`); within [`NO_JUMP`] it
+//!   lands at once with no hit (asm `0x14075b418`), else it lobs at f20 (`FUN_140886900`,
+//!   `FUN_1408865d0`), with none found rising at f21 (FACT, exe reads row 12); its players are told
+//!   `SetLeapVelocity`, then its move (OBSERVED the same capture, 4 of 4).
+//! - It flies as a thrown mob ([`Brain::leap`](super::Brain::leap)), and its landing's `hit` within
+//!   f23 (at least [`SWEEP_LEAST`]) of a block, or past [`LEAP_LONGEST`], hits each hostile within
+//!   f3 once with f1 and ends its use.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -73,7 +64,7 @@ impl Leg {
 }
 
 impl Sim {
-    /// The mob `id`'s leap of `ability`, its item `item`, at its begin (module docs): what its slow
+    /// The mob `id`'s leap of `ability`, its item `item`, at its begin: what its slow
     /// tells.
     pub(crate) fn leap_begins(
         &mut self,
@@ -87,7 +78,7 @@ impl Sim {
         self.casting(id, item, Some(&[slow]))
     }
 
-    /// The mob `id`'s leap of its `slot` at `now` over `blocks`, at its `leg` (module docs): at its
+    /// The mob `id`'s leap of its `slot` at `now` over `blocks`, at its `leg`: at its
     /// begin's `leap` its jump, in its flight its landing, at its landing's `hit` its hit; what
     /// they tell.
     pub(super) fn leap_on(
@@ -126,7 +117,7 @@ impl Sim {
         }
     }
 
-    /// Where the mob `id`'s leap of `ability` goes at `now` (module docs).
+    /// Where the mob `id`'s leap of `ability` goes at `now`.
     fn leap_target(&mut self, id: EntityId, ability: &Prefab, now: Instant) -> Option<[f32; 3]> {
         let target = self.ents.brain.get(&id)?.ai.target()?;
         self.player_of(target).filter(|(_, p)| p.in_play())?;
@@ -149,7 +140,7 @@ impl Sim {
             return events;
         };
         let (from, gravity) = (mind.ai.position(now), mind.ai.gravity());
-        // With no target, the point its last leap aimed at (module docs).
+        // With no target, the point its last leap aimed at.
         let mark = to.or(mind.ai.leap_mark);
         mind.ai.leap_mark = mark;
         let way = |to: [f32; 3]| [0, 1, 2].map(|k| to[k] - from[k]);

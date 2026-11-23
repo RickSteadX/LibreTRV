@@ -4,24 +4,12 @@
 //! `prefabs/blocks/mapping/mapping.binfab` (329 entries on build 103-455, each naming a placeable
 //! prefab; docs/research/s6-content-census.md §5.1, read by `trove_content::tables::BlockPalette`),
 //! whose ids are its indices; then, with [`BlockCatalog::with_items`], the block items of the
-//! install that the palette does not list. The wire carries no block id: a block edit names the
-//! held item ([`BlockCatalog::item_block`]), and map cells hold a voxel type and colour
-//! (docs/research/s9-map-columns.md section 12), which the catalog gives as each entry's
-//! [`BlockKey::material`].
-//!
-//! Persisted blocks are not stored by id, which a content patch could shift, but by [`BlockKey`]:
-//! the entry's prefab path and its fields 0 to 2 as stored (the voxel material: block type, flags
-//! and value, unique across the 103-455 palette). [`BlockCatalog::find`] maps a key back to the
-//! current id.
-//!
-//! # From a blueprint voxel to a block
-//!
-//! A blueprint voxel is a material too, `(type, colour, w)` ([`voxel_material`]), but most voxels
-//! of the game's blueprints are type 21 "solid", which no catalog entry has, in colours no entry
-//! has. [`BlockCatalog::nearest`] is the one place that picks a block for such a material: the
-//! entry with the same block type if there is one, else an entry of the family the type stands
-//! for, in both cases the nearest colour. The families are the catalog's own groups of materials
-//! (OBSERVED on 103-455, docs/research/s9-map-columns.md section 13):
+//! install that the palette does not list. The wire carries no block id. Persisted blocks are
+//! stored by [`BlockKey`], the prefab path and its material, which [`BlockCatalog::find`] maps back
+//! to the current id. [`BlockCatalog::nearest`] is the one place that picks a block for a blueprint
+//! voxel's material ([`voxel_material`]): the same block type, else its family's nearest colour.
+//! The families are the catalog's own groups of materials (OBSERVED on 103-455,
+//! docs/research/s9-map-columns.md section 13):
 //!
 //! | Family | Material | Entries | Stands in for |
 //! |---|---|---:|---|
@@ -56,7 +44,7 @@ impl fmt::Display for BlockId {
 /// The content of one block position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Block {
-    /// Empty space. Not a palette entry; the wire encoding of air is unknown until S7b.
+    /// Empty space. Not a palette entry; on the wire it is a map cell of kind 0.
     #[default]
     Air,
     /// A block from the palette.
@@ -257,13 +245,9 @@ impl BlockCatalog {
     }
 
     /// This catalog with the install's placeable items
-    /// (`trove_content::tables::load_placeable_items`): each item names the block it places
-    /// ([`BlockCatalog::item_block`]), and the items under [`BLOCK_ITEM_PREFIX`] at a path the
-    /// catalog does not have become entries after the existing ones, keyed by their path and
-    /// material, in the items' order (docs/research/s9-map-columns.md section 12: most block items
-    /// of an inventory are not palette entries). An item at a path the catalog has places the
-    /// entry with its material, else the first with that path. Items whose material is an anchor
-    /// type (objects), and other placeables, place no block.
+    /// (`trove_content::tables::load_placeable_items`): each names its block
+    /// ([`BlockCatalog::item_block`]), and those under [`BLOCK_ITEM_PREFIX`] it lacks join after
+    /// the others.
     ///
     /// # Errors
     ///
@@ -292,14 +276,9 @@ impl BlockCatalog {
         Ok(self)
     }
 
-    /// This catalog with the seeds of `plants` (their material of [`SPROUT_KIND`]) as block items
-    /// after the existing entries: each places its kind and value, keyed by its path, and its cell
-    /// carries the body its material's field 2 holds (the gardening design's section 3, R1). Then
-    /// the blocks their sprouts grow into (crate::garden, a decoration's material from `items`),
-    /// each found by its key and by its sprout's outcome ([`BlockCatalog::grown`]), never by its
-    /// path, so no held item places it and none stands for a blueprint voxel
-    /// ([`BlockCatalog::nearest`]), a garden plant with the upkeep interactive its body names
-    /// ([`BlockCatalog::upkeep`]).
+    /// This catalog with the seeds of `plants` as block items of [`SPROUT_KIND`], then the blocks
+    /// their sprouts grow into, found by key and outcome, never by path ([`BlockCatalog::grown`],
+    /// [`BlockCatalog::upkeep`]).
     ///
     /// # Errors
     ///

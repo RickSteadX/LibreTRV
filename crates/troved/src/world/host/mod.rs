@@ -11,109 +11,45 @@
 //! # Threading and flow control
 //!
 //! The host lives on the store thread ([`crate::store_actor`]) next to the store it writes, so
-//! world logic and SQLite never run on the async runtime and one thread owns both (enough for 2 to
-//! 10 players). Game connections reach it in two ways:
-//!
-//! - requests they await (join, class switch, admin operations): one in flight per connection;
-//! - movement ticks they post without waiting, at most [`TICKS_IN_FLIGHT`] per session; the
-//!   connection drops and counts what does not fit, so one fast client cannot fill the thread's
-//!   queue for the others.
-//!
-//! Events go back through each player's outbox (the `outbox` module).
+//! world logic and SQLite never run on the async runtime. A connection awaits its requests, one in
+//! flight, and posts its movement ticks, at most [`TICKS_IN_FLIGHT`] per session.
 //!
 //! # Movement
 //!
 //! The real client moves with the `MovementUpdate` net event (OBSERVED,
-//! docs/research/s1-gameplay-messages.md section 3.1). Its game connection reads the position and
-//! velocity ([`crate::world::net_event::movement_update`]) and posts them as a [`Tick`];
-//! trove-world keeps the position (refusing one that is not finite or lies outside the world)
-//! and the velocity, whose speed its ally matches, applies its interest radius and names who
-//! should hear of it. Those players get a transform update of the mover
-//! ([`protocol::transform_update`]), the form S1 shows, after a
-//! `SetVelocity` of the mover ([`protocol::set_velocity`]) with every update while it moves and
-//! once at its stop, as the official server relayed a player's movement (OBSERVED,
-//! docs/research/s7-net-events.md section 3.5): the client's transform component takes the
-//! velocity from that event, and its motion step moves the player by it (FACT, `FUN_1408fa410`,
-//! docs/research/s10-remote-player-motion.md section 3.1); with the transform alone the owner saw
-//! a visible puppet glide without its walk animation (2026-10-23). The transform itself goes at the
-//! first update, at a stop and then every [`TRANSFORM_PERIOD`], as the official relay sent it, and
-//! in between the others' clients move the player themselves, from its keys, facing and velocity
-//! (section 4 there). A stop, the velocity 0, goes reliably. A player who comes into range of
-//! another gets that player's position the same way (a catch-up, the encode table's
-//! `PlayerMoved` row, in the `encode` module's docs), and its velocity while it moves, as does a
-//! player entering a world of those that move there. The mover's own update relays its
-//! movement, so the tick builds it ([`WorldHost::tick`]) with the client's velocity, which goes
-//! along only when it is finite and at most [`MAX_SPEED`] (otherwise the update carries the
-//! position alone, and trove-world is given 0), and a turn, once. A tick holds no bytes of
-//! the frame it came in.
+//! docs/research/s1-gameplay-messages.md section 3.1), which the game connection posts as a
+//! [`Tick`]; trove-world keeps the position and names who should hear of it. They get a
+//! `SetVelocity` of the mover with every update while it moves and once at its stop, as the
+//! official server relayed movement (OBSERVED, docs/research/s7-net-events.md section 3.5; the
+//! client's motion step moves the player by it, FACT, `FUN_1408fa410`), and its transform at the
+//! first update, at a stop and every [`TRANSFORM_PERIOD`]. A velocity goes along only when finite
+//! and at most [`MAX_SPEED`].
 //!
 //! # Block edits
 //!
-//! A player's build requests ([`build::BuildRequest`], from its item RPCs) reach
-//! [`WorldHost::build`]: a block placed or taken away is trove-world's edit, and every player of
-//! the world gets the block change on its map-data connection, the editor too; a refused edit
-//! (protected area, another's cornerstone, bounds, out of reach, a cell not free, an item that
-//! places no block) sends the editor alone the cell as the world holds it. Damage and its
-//! regrowth go to every player of the world, and trove-world decides them (docs/refactor.md step
-//! 5.4, [`trove_world::wear`]): the block tool's hits wear a block down against the maximum health
-//! the client gives its kind ([`trove_world::block_kinds`]), only where the client's own gates let
-//! it hit ([`Registry::hit_blocks`]), a placed object for its owner or an admin
-//! ([`Registry::hit_objects`]), and a block worn out or confirmed broken goes with one last hit of
-//! the rest of its health ([`Registry::break_block`]); trove-world keeps the wear and regrows it on
-//! its tick (`BlockRegrown`, from [`WorldHost::think`]). The host gives it the block tool
-//! ([`BlockTool`]: [`build::BLOCK_TOOL_POWER`] and the hit of the players' base stats,
-//! [`build::hit_damage`]), keeps the reach (`crate::world::build`), takes a worn-out object away
-//! as the block tool's break does, and sends the events.
-//! The cell sent is the one trove-world's instance shows ([`trove_world::Instance::cell_at`]):
-//! where the world shows its generated terrain and the hub has the entry's columns ([`MapStream`],
-//! with or without streaming), the model's own cell, in the variant in force, so a refused edit in
-//! the captured hub puts back exactly what the client had. The entry's map data, which the map-data
-//! connection sends before the player joins, holds none of the world's stored edits, so a player
-//! entering gets them after it, nearest first, at most [`build::MAX_ENTRY_EDITS`]; a column the
-//! host sends later carries the edits inside it ([`trove_world::Instance::column`]). Block changes
-//! share map-data frames up to [`build::MAP_FRAME_BYTES`], joined by the player's lane ([`Lane`]),
-//! and so do the hits and changes of one engine pass, a regrowth tick's among them
-//! ([`WorldHost::route_engine`]).
+//! A player's build requests ([`build::BuildRequest`]) reach [`WorldHost::build`]: a block placed
+//! or taken away is trove-world's edit, sent to every player of the world on its map-data
+//! connection, and a refused edit sends the editor alone the cell as the world holds it
+//! ([`trove_world::Instance::cell_at`]): where the world shows its generated terrain and the hub
+//! has the entry's columns ([`MapStream`], with or without streaming), the model's own cell, in the
+//! variant in force. The entry's map data holds none of the world's stored edits, so a player
+//! entering gets them after it, nearest first, at most [`build::MAX_ENTRY_EDITS`]. trove-world
+//! decides damage and regrowth ([`trove_world::wear`]); the host gives it the block tool
+//! ([`BlockTool`]), keeps the reach and sends the events.
 //!
 //! # Placed objects
 //!
-//! A held item that places an object (`trove_world::ObjectCatalog`) reaches [`WorldHost::build`]
-//! as [`BuildRequest::PlaceObject`]: trove-world places the object spawned from the prefab the item
-//! names, through the guard, on a free cell within reach, and stores it at once; every player of
-//! the world gets its spawn on the world connection, the placer too (OBSERVED: the official server
-//! spawned the placed station for its placer). Each object gets an entity id from trove-world's
-//! one counter of them when it is first shown ([`trove_world::ObjectView::entity`]) and keeps it
-//! while troved runs. Objects follow their map column, as stored edits do: a player entering a
-//! world gets those in the columns its entry sent right after the players present
-//! ([`Registry::show_objects`]), and the others as their columns stream in (a client that holds
-//! an object already ignores its spawn again); they survive a restart. When an object goes,
-//! every player gets its cell as air too, for a client
-//! that drew the item's block there when it placed it (the client's building tool writes the cell
-//! itself). Until capture D5 shows the official pick-up, the block tool picks an object up on its
-//! cell, for its owner or an admin (`admin.chat_accounts`; audited as the server naming the
-//! account), and an admin's `!pickup` takes the nearest within reach ([`WorldHost::pickup`]). A
-//! placement takes the item from the build bag and the owner's pick-up gives it back, as a cube
-//! of troved's (docs/research/drops.md); an admin's removal gives nothing.
+//! A held item that places an object reaches [`WorldHost::build`] as [`BuildRequest::PlaceObject`]:
+//! trove-world places and stores it, and every player of the world gets its spawn, the placer too
+//! (OBSERVED: the official server spawned the placed station for its placer). Objects follow their
+//! map column, as stored edits do ([`Registry::show_objects`]), and survive a restart.
 //!
 //! # Mobs alive, and combat
 //!
 //! Every [`trove_world::mobs::TICK`] the store thread runs [`WorldHost::think`], which runs
-//! trove-world's tick ([`Registry::tick`]): each mob decides what it does (wander, chase, swing,
-//! give up, walk home), its swings land on players, dead mobs go away, hurt players heal and worn
-//! blocks regrow, and the host sends the events as the encode table says (the `encode` module's
-//! docs). A mob's swing that lands costs tuning.yaml's `combat.mob_hit_share` of the player's
-//! health, never below 1, and the health comes back by tuning.yaml's `combat.regen_share` every
-//! tuning.yaml's `combat.regen_period_ms`. Every player has health from its entry on, kept by
-//! trove-world with the player ([`Registry::player_health`]): full at the entry, of the maximum
-//! the hub entry's players have, from their base stats, which the host gives each player's seed
-//! ([`WorldHost::set_player_health`]).
-//!
-//! A player's attacks reach the host as [`Strike`]s from its game connection (the swings of a held
-//! basic attack, class abilities, shots; `crate::world::actions`), and trove-world decides every
-//! hit ([`Registry::strike`], [`trove_world::combat`]): the mobs it reaches lose health, chase the
-//! attacker or die, and in a world whose PvP switch is on the other players it reaches are hurt
-//! too, down to their death (a knockout with `world.player_death: off`). The host tells trove-world which players the attacker sees: a hidden
-//! puppet is no target of a client's ([`WorldHost::strike`]).
+//! trove-world's tick ([`Registry::tick`]), and the host sends its events as the encode table says.
+//! A player's attacks reach the host as [`Strike`]s, and trove-world decides every hit
+//! ([`Registry::strike`]); the host tells it which players the attacker sees.
 //!
 //! # Game actions
 //!
@@ -204,7 +140,8 @@ mod wallet;
 
 use admin::LastStamp;
 pub(crate) use admin::{
-    ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal, Whereabouts,
+    ObjectRefusal, ObjectsSpawned, PickupRefusal, StampRefusal, Stamped, SwitchRefusal,
+    Whereabouts, WorldSwitch,
 };
 pub(crate) use deconstruct::{Deconstruct, Operation};
 use encode::Via;
@@ -229,11 +166,8 @@ pub(crate) const TICKS_IN_FLIGHT: usize = 32;
 pub(crate) const MAX_SPEED: f32 = 512.0;
 
 /// How often the others get a moving player's transform: about once a second, as the official
-/// server sent a moving player's 0x2E every 1.06 s (median) between its `SetVelocity` events, by
-/// which the others' clients move the player in between (OBSERVED, docs/research/s7-net-events.md
-/// section 3.5). A transform with every `MovementUpdate` (5 a second) snapped the player back to
-/// a position its client had already carried it past: the owner saw a puppet rubber-band
-/// (2026-10-23).
+/// server sent a moving player's 0x2E every 1.06 s (OBSERVED, docs/research/s7-net-events.md
+/// section 3.5); one with every `MovementUpdate` rubber-banded a puppet (2026-10-23).
 pub(crate) const TRANSFORM_PERIOD: std::time::Duration = std::time::Duration::from_millis(1050);
 
 /// How far, in blocks, a player may stand from where the others' clients carry it (its last
@@ -321,9 +255,7 @@ pub(crate) struct Join {
     pub(crate) map: Option<Outbox>,
     pub(crate) seat: Seat,
     /// The ids of the entities its own entity's bar embeds (its abilities and chosen
-    /// collectables), as its own entity got them: the others' entity of it names the same
-    /// ([`HubEntry::others_entity`]) until a class switch gives its new abilities fresh ones
-    /// ([`ClassSwitch::ids`]).
+    /// collectables), the same the others' entity of it names ([`HubEntry::others_entity`]).
     pub(crate) embedded: Vec<u64>,
     /// The name the others' view shows instead of the account's display name (a puppet's
     /// `puppet.add` name); `None` for a client.
@@ -874,8 +806,6 @@ struct Gain {
 pub(crate) struct WorldHost {
     registry: Registry,
     classes: ClassNumbering,
-    /// The classes the engine runs, by file stem: [`actions::ENGINE_CLASSES`], but in a test.
-    engine_classes: &'static [&'static str],
     members: HashMap<SessionId, Member>,
     /// Each member's session by its player's entity.
     by_entity: HashMap<EntityId, SessionId>,
@@ -1342,7 +1272,6 @@ impl WorldHost {
         let host = Self {
             registry,
             classes,
-            engine_classes: &actions::ENGINE_CLASSES,
             members: HashMap::new(),
             by_entity: HashMap::new(),
             hidden: HashSet::new(),
@@ -2578,7 +2507,7 @@ impl WorldHost {
     }
 
     /// The slot swaps `session`'s player holds ([`Registry::slot_swaps`]), for a class in
-    /// [`WorldHost::engine_classes`] alone.
+    /// [`actions::ENGINE_CLASSES`] alone.
     fn held_swaps(&self, session: SessionId) -> Vec<HeldSwap> {
         if !self.engine_class(session) {
             return Vec::new();
@@ -2638,7 +2567,7 @@ impl WorldHost {
 
     /// What `session`'s player's picker of slot type `picker` plays with no slot swap laid over
     /// (D7), which a swap saves as its f10 (FACT `FUN_1407a1300` saves the picker's f0); `None`
-    /// for no such picker, or for a class not in [`WorldHost::engine_classes`], whose pickers no
+    /// for no such picker, or for a class not in [`actions::ENGINE_CLASSES`], whose pickers no
     /// swap moves.
     fn unswapped(&self, session: SessionId, picker: i64) -> Option<i64> {
         if !self.engine_class(session) {
@@ -2962,12 +2891,6 @@ impl WorldHost {
         self.stream_pacing = pacing;
     }
 
-    /// Lists `classes` as those the engine runs ([`WorldHost::engine_classes`]).
-    #[cfg(test)]
-    pub(crate) fn set_engine_classes(&mut self, classes: &'static [&'static str]) {
-        self.engine_classes = classes;
-    }
-
     /// Sets how often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]).
     #[cfg(test)]
     pub(crate) fn set_transform_period(&mut self, period: std::time::Duration) {
@@ -3071,7 +2994,7 @@ impl WorldHost {
     }
 
     /// Whether `session`'s player's active class is one the engine runs
-    /// ([`WorldHost::engine_classes`]).
+    /// ([`actions::ENGINE_CLASSES`]): false with no world, no player view or an unknown class.
     fn engine_class(&self, session: SessionId) -> bool {
         self.engine_class_key(session).is_some()
     }
@@ -3083,7 +3006,7 @@ impl WorldHost {
             .world_of(session)
             .and_then(|world| self.registry.instance(world)?.player(session))
             .and_then(|view| self.registry.content().classes.get(view.class))
-            .filter(|class| self.engine_classes.contains(&class.key.as_str()))
+            .filter(|class| actions::ENGINE_CLASSES.contains(&class.key.as_str()))
             .map(|class| class.key.clone())
     }
 
@@ -3329,7 +3252,7 @@ impl WorldHost {
 
     /// The class abilities that `session`'s player's socketed gems and held effects swap
     /// ([`Registry::swaps`]), each by its prefab key to the item that takes its bar slot, with that
-    /// item's slot type ([`PlayerProfile::swaps`]): for a class in [`WorldHost::engine_classes`]
+    /// item's slot type ([`PlayerProfile::swaps`]): for a class in [`actions::ENGINE_CLASSES`]
     /// alone, every other keeping its bar (docs/abilities-plan.md step 11), and none whose item the
     /// engine cannot run, which stays off the bar until it can (Boomeranger step A9).
     fn swap_ins(&self, session: SessionId) -> BTreeMap<String, Equippable> {
@@ -3356,7 +3279,7 @@ impl WorldHost {
     /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`];
     /// chloromancer step C9), whose use is a 0x12A, or a 0x6C with one beside it, or a 0x9A the
     /// engine can run, each by its id and path, then the class's own f30 ([`CLASS_WORN`]; the
-    /// bard's step BD2), for a class in [`WorldHost::engine_classes`]; none otherwise
+    /// bard's step BD2), for a class in [`actions::ENGINE_CLASSES`]; none otherwise
     /// (docs/abilities-plan.md step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
@@ -3379,7 +3302,7 @@ impl WorldHost {
     }
 
     /// The paths of the items on `session`'s player's bar, for a class in
-    /// [`WorldHost::engine_classes`]; none otherwise ([`Registry::wear`]).
+    /// [`actions::ENGINE_CLASSES`]; none otherwise ([`Registry::wear`]).
     fn bar(&self, session: SessionId) -> Vec<String> {
         if !self.engine_class(session) {
             return Vec::new();
@@ -3715,10 +3638,10 @@ impl WorldHost {
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
         // docs/abilities-plan.md step 8: what was pending completes at every switch that changed
-        // the class, an engine class's slots start (`WorldHost::engine_classes`), and the worn
+        // the class, an engine class's slots start (`actions::ENGINE_CLASSES`), and the worn
         // items' effects follow the new bar.
         if changed {
-            let slots = if self.engine_classes.contains(&key.as_str()) {
+            let slots = if actions::ENGINE_CLASSES.contains(&key.as_str()) {
                 let (level, swaps) = (self.level(session), self.swap_ins(session));
                 // Tiers: the engine runs this class (`WorldHost::engine_class`).
                 self.entry.switch_slots(wire, level, &swaps, true)
@@ -6012,7 +5935,7 @@ impl WorldHost {
     /// `FUN_1406dd2c0`, mode 1; the ninja design's D4), and the picked use of what it played
     /// before ends as its end would, with no `CancelInteractionRPC` (D27; FACT, the exe releases
     /// that use), its client stopping at the event; a pick that does not swing outlives its use's
-    /// end here, and the engine drops a second end. For a class in [`WorldHost::engine_classes`]
+    /// end here, and the engine drops a second end. For a class in [`actions::ENGINE_CLASSES`]
     /// alone.
     fn follow_fuel_picks(&mut self, session: SessionId, at: Instant) {
         let engine = self.engine_class(session);

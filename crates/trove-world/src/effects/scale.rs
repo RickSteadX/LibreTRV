@@ -113,8 +113,7 @@ impl Sim {
     /// `entity`'s drawn size at the factor `factor` (module docs); `None` for one born of no
     /// prefab.
     fn scaled(&self, entity: EntityId, factor: f32) -> Option<WorldEvent> {
-        let spawned = self.ents.spawned.get(&entity)?;
-        let prefab = self.content.prefabs.get(&spawned.prefab)?;
+        let prefab = self.prefab_of(entity)?;
         let capsule = prefab.rigid_body.as_ref().and_then(|body| body.capsule);
         Some(WorldEvent::Scaled {
             entity,

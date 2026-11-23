@@ -1,30 +1,17 @@
 //! Loot: what falls for a player, and how it reaches the player (the gear plan's seam with the
 //! worlds work, docs/gear-plan.md steps 8b-2 and 13; docs/research/gear-inventory.md section 5).
 //!
-//! Worlds' drop tables (`trove_world::drops`) decide what a mob, a boss, a chest, an ore or a
-//! plant gives and to whom, as a [`LootDrop`] of [`ItemStack`]s, and hand it to
-//! [`Registry::drop_loot`]. Every stack falls as a loot cube (kind 46) at [`LootDrop::at`], owned
-//! by the drop's owner, the one player who may collect it (FACT, `FUN_14076af20`):
-//!
-//! - A stack that collects itself (everything but gear and gems) goes into the owner's inventory
-//!   at once ([`crate::Inventory::add`]) and its cube flies to the owner, the official form of a
-//!   mined ore (OBSERVED, section 5.5): every player present sees the cube appear and fly
-//!   ([`WorldEvent::LootCollected`]).
-//! - Gear and gems, and a stack the inventory has no room for, wait: the cube appears tossed up
-//!   ([`WorldEvent::LootSpawned`]) and stays until its owner loots it ([`Registry::loot`]: the
-//!   client's `Loot (id)` names one cube, `Loot (0)` every cube, within [`LOOT_REACH`], the
-//!   gear among them only from the owner's loot-all rarity up; FACT, `FUN_1408ce690`), then flies
-//!   to it ([`WorldEvent::LootPickedUp`]). Which official cubes waited is OBSERVED only in count
-//!   (57 of S1's 667, 11 of them the own player's, looted 1.75 to 11.75 s after their spawn);
-//!   that gear and gems wait is INFERRED, and so ours. A waiting cube goes after
-//!   `lifetime` (tuning.yaml's `loot`, ours) or when its owner leaves the world.
-//!
-//! A cube goes when its flight is over ([`WorldEvent::LootGone`]), and the owner gets a "+n"
-//! notice of what it gained ([`WorldEvent::LootNoticed`]).
-//!
-//! A broken block's item comes with no cube ([`Registry::credit_loot`]): it goes into the
-//! breaker's inventory with its notice, the client having drawn its own cube, and a stack without
-//! room is lost (FACT, docs/research/drops.md).
+//! Worlds' drop tables (`trove_world::drops`) decide what a mob, a boss, a chest, an ore or a plant
+//! gives and to whom, as a [`LootDrop`] of [`ItemStack`]s, and hand it to [`Registry::drop_loot`].
+//! Every stack falls as a loot cube (kind 46) at [`LootDrop::at`], owned by the drop's owner, the
+//! one player who may collect it (FACT, `FUN_14076af20`). A stack that collects itself goes into
+//! the inventory at once and its cube flies to the owner (OBSERVED, section 5.5;
+//! [`WorldEvent::LootCollected`]); gear, gems and a stack without room wait
+//! ([`WorldEvent::LootSpawned`]) until looted ([`Registry::loot`] within [`LOOT_REACH`]; FACT,
+//! `FUN_1408ce690`; OBSERVED only in count, 57 of S1's 667, 11 of them the own player's, looted
+//! 1.75 to 11.75 s after their spawn, INFERRED which wait) or for `lifetime`. A broken block's item
+//! comes with no cube ([`Registry::credit_loot`]), a stack without room lost (FACT,
+//! docs/research/drops.md).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -387,22 +374,9 @@ pub enum LootPick {
 }
 
 impl Registry {
-    /// Gives `drop` to its owner in `world`, at `now` (module docs): each stack that collects
-    /// itself goes into the owner's inventory in turn, all of it or nothing
-    /// ([`crate::Inventory::add`]: into the container its category names, onto a stack of the same
-    /// item first), its cube flying to the owner; gear, gems and a stack without room wait as
-    /// cubes for the owner's [`Registry::loot`]. The outcome says which went, which wait and what
-    /// the players present are told. The registry writes the change to the store at its next flush
-    /// ([`Registry::flush_due`]).
-    ///
-    /// Each cube that flies goes when its flight is over and the owner's notice follows, which
-    /// the world's tick sends ([`Registry::tick`]), `now` timing both; a waiting cube goes after
-    /// its lifetime (tuning.yaml's `loot`) or when its owner leaves the world.
-    ///
-    /// The contract for worlds' drop tables: call it when the source gives its loot (a mob or a
-    /// boss at its death, a chest or an ore when it breaks), with stacks of prefabs the item
-    /// catalog has; send [`LootOutcome::events`] like any other events; the call never fails for a
-    /// stack, which is reported in [`LootOutcome::left`] instead.
+    /// Gives `drop` to its owner in `world` at `now` (module docs): a stack that collects itself
+    /// goes into the inventory, the rest waits as cubes for [`Registry::loot`]; a stack never fails
+    /// the call but goes to [`LootOutcome::left`].
     ///
     /// # Errors
     ///
@@ -584,12 +558,8 @@ impl Registry {
     }
 
     /// The player of `session` loots at `now` the waiting cubes `pick` names that it owns within
-    /// [`LOOT_REACH`] (module docs; FACT, `FUN_1408ce690`, `FUN_14076af20`): each goes into its
-    /// inventory in turn, all of it or nothing, flies to it ([`WorldEvent::LootPickedUp`] to every
-    /// player present), goes when its flight is over and joins the owner's notice; the
-    /// inventory's change follows as a drop's does. A cube the inventory has no room for stays.
-    /// Nothing to loot is an empty outcome: the client asks only when something fits (FACT,
-    /// `FUN_140490f80`), so a refusal has no answer.
+    /// [`LOOT_REACH`] (FACT, `FUN_1408ce690`, `FUN_14076af20`); one without room
+    /// stays, and nothing to loot is an empty outcome (FACT, `FUN_140490f80`).
     ///
     /// # Errors
     ///

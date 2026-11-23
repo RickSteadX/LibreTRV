@@ -8,120 +8,68 @@ WORLD_CHANNEL_JOIN:
       name: channel_id
       kind: int
       int: u64
-      notes: "the number after '$Channel_World#' seen on the AS connection (the latest one)"
+      notes: the number after '$Channel_World#' seen on the AS connection (the latest one)
   examples:
-    - hex: "07 00 00 00 77 ae 99 0f 03 7b 0f"
-      note: "fake channel 123"
-    - hex: "06 00 00 00 77 ae 99 0f 00 0f"
-      note: "channel 0 as wire 0, what P1 sends when it never saw a channel number"
-  notes: >-
-    Sent right before WORLD_CHANNEL_JOIN2 once WORLD_POST_LOGIN_ACK_ACK arrives on mapdata; one flag-0
-    segment.
-  cite: "P1/src/world/world_messages.cpp:111-117, P1/src/world/world_handler.cpp:177-187"
-
+    - {hex: 07 00 00 00 77 ae 99 0f 03 7b 0f, note: fake channel 123}
+    - hex: 06 00 00 00 77 ae 99 0f 00 0f
+      note: channel 0 as wire 0, what P1 sends when it never saw a channel number
+  notes: Sent right before WORLD_CHANNEL_JOIN2 once WORLD_POST_LOGIN_ACK_ACK arrives on mapdata; one flag-0 segment.
+  cite: P1/src/world/world_messages.cpp:111-117, P1/src/world/world_handler.cpp:177-187
 WORLD_CHANNEL_JOIN2:
-  fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: u32
-      const: 210
-      notes: "constant 210; meaning unknown"
-  examples:
-    - hex: "08 00 00 00 ac 02 7f 0e 03 d2 01 0f"
-      note: "the constant 210"
-  notes: "One flag-0 segment, right after WORLD_CHANNEL_JOIN."
-  cite: "P1/src/world/world_messages.cpp:119-125"
-
+  fields: [{num: 0, name: unknown_0, kind: int, int: u32, const: 210, notes: constant 210; meaning unknown}]
+  examples: [{hex: 08 00 00 00 ac 02 7f 0e 03 d2 01 0f, note: the constant 210}]
+  notes: One flag-0 segment, right after WORLD_CHANNEL_JOIN.
+  cite: P1/src/world/world_messages.cpp:119-125
 WORLD_DATA:
   fields: []
-  notes: >-
-    Type only; content unknown. P1 logs LoadWorld; the first one starts a 1.5 s timer that sends WORLD_READY
-    unless it already went out.
-  cite: >-
-    P1/src/world/world_handler.cpp:73-80, P1/src/world/world_handler.cpp:140-153,
-    P1/src/api/api_handler.cpp:21-23
-
+  notes: Type only; content unknown. P1 logs LoadWorld; the first one starts a 1.5 s timer that sends WORLD_READY unless it
+    already went out.
+  cite: P1/src/world/world_handler.cpp:73-80, P1/src/world/world_handler.cpp:140-153, P1/src/api/api_handler.cpp:21-23
 WORLD_ENTITY_POSITION:
   fields: []
-  notes: "Named only. P1 comment: entity id + x/y/z; field numbers unknown."
-  cite: "P1/src/utils/proto/type_names.hpp:59"
-
+  notes: 'Named only. P1 comment: entity id + x/y/z; field numbers unknown.'
+  cite: P1/src/utils/proto/type_names.hpp:59
 WORLD_ENTITY_UPDATE:
   fields:
-    - num: 0
-      name: entity_or_container_id
-      kind: any
-      notes: "P1 comment only; wire and type unknown"
+    - {num: 0, name: entity_or_container_id, kind: any, notes: P1 comment only; wire and type unknown}
     - num: 1
       name: state
       kind: bytes
-      notes: "P1 comment: serialized state. INFERRED: may use the ReflectionBody serializer"
-  notes: "Named only in P1."
-  cite: "P1/src/utils/proto/type_names.hpp:54"
-
+      notes: 'P1 comment: serialized state. INFERRED: may use the ReflectionBody serializer'
+  notes: Named only in P1.
+  cite: P1/src/utils/proto/type_names.hpp:54
 WORLD_HANDSHAKE:
   fields:
-    - num: 0
-      name: version
-      kind: string
-      notes: "same version-check string as AUTH_HANDSHAKE field 0"
-    - num: 1
-      name: unknown_1
-      kind: string
-      const: "1"
-      notes: "always the string 1; meaning unknown"
-    - num: 2
-      name: account_id
-      kind: int
-      int: u64
-      sensitive: account_id
-      notes: "Glyph accountId"
-    - num: 3
-      name: email
-      kind: string
-      sensitive: personal
-      notes: "account email from the ticket's <email> element"
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      const: 1
-      notes: "always 1; meaning unknown"
-  notes: "First message on the world connection, one flag-0 segment."
-  cite: "P1/src/world/world_messages.cpp:49-58, P1/src/world/world_handler.cpp:115-117"
-
+    - {num: 0, name: version, kind: string, notes: same version-check string as AUTH_HANDSHAKE field 0}
+    - {num: 1, name: unknown_1, kind: string, const: '1', notes: always the string 1; meaning unknown}
+    - {num: 2, name: account_id, kind: int, int: u64, sensitive: account_id, notes: Glyph accountId}
+    - {num: 3, name: email, kind: string, sensitive: personal, notes: account email from the ticket's <email> element}
+    - {num: 4, name: unknown_4, kind: int, int: u32, const: 1, notes: always 1; meaning unknown}
+  notes: First message on the world connection, one flag-0 segment.
+  cite: P1/src/world/world_messages.cpp:49-58, P1/src/world/world_handler.cpp:115-117
 WORLD_HANDSHAKE_ACK:
   fields:
     - num: 0
       name: accept_marker
       kind: any
       optional: true
-      notes: >-
-        P1 only tests that a field 0 exists, as on the AS; optional here because its absence is the rejection
-  notes: "P1 answers with WORLD_HANDSHAKE_DONE; without field 0 it aborts the run."
-  cite: "P1/src/world/world_handler.cpp:21-30"
-
+      notes: P1 only tests that a field 0 exists, as on the AS; optional here because its absence is the rejection
+  notes: P1 answers with WORLD_HANDSHAKE_DONE; without field 0 it aborts the run.
+  cite: P1/src/world/world_handler.cpp:21-30
 WORLD_HANDSHAKE_DONE:
   fields: []
-  examples:
-    - hex: "05 00 00 00 1a 83 25 08 0f"
-      note: "empty body"
-  notes: "Empty body, one flag-0 segment."
-  cite: "P1/src/world/world_messages.cpp:60-64"
-
+  examples: [{hex: 05 00 00 00 1a 83 25 08 0f, note: empty body}]
+  notes: Empty body, one flag-0 segment.
+  cite: P1/src/world/world_messages.cpp:60-64
 WORLD_LEADERBOARD_ENTRIES:
   fields: []
-  notes: >-
-    P1 prints every field with its generic decoder, which may render a wire-6 value as LeaderboardRecords
-    (blobs.yaml). The field number is not pinned down.
-  cite: "P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:320-403"
-
+  notes: P1 prints every field with its generic decoder, which may render a wire-6 value as LeaderboardRecords (blobs.yaml).
+    The field number is not pinned down.
+  cite: P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:320-403
 WORLD_LOCALIZED_NOTICE:
   fields: []
-  notes: "Named only. P1 comment: locale + key + resolved text (UI toast); field numbers unknown."
-  cite: "P1/src/utils/proto/type_names.hpp:55"
-
+  notes: 'Named only. P1 comment: locale + key + resolved text (UI toast); field numbers unknown.'
+  cite: P1/src/utils/proto/type_names.hpp:55
 WORLD_LOCAL_PLAYER_LOADED:
   fields:
     - num: 0
@@ -129,212 +77,129 @@ WORLD_LOCAL_PLAYER_LOADED:
       kind: int
       int: u64
       force_wire: varint
-      notes: >-
-        the local player's own entity id; P1 accepts it only with wire 3, ignores 0 and keeps the last match
-  notes: "Sent once on world join (P1 comment). P1 drops it when it arrives before the first WORLD_DATA."
-  cite: >-
-    P1/src/api/api_handler.cpp:48-58, P1/src/utils/proto/type_names.hpp:50,
-    P1/src/world/world_handler.cpp:147-153
-
+      notes: the local player's own entity id; P1 accepts it only with wire 3, ignores 0 and keeps the last match
+  notes: Sent once on world join (P1 comment). P1 drops it when it arrives before the first WORLD_DATA.
+  cite: P1/src/api/api_handler.cpp:48-58, P1/src/utils/proto/type_names.hpp:50, P1/src/world/world_handler.cpp:147-153
 WORLD_LOGIN:
   fields:
-    - num: 0
-      name: account_id
-      kind: int
-      int: u64
-      sensitive: account_id
-      notes: "Glyph accountId"
-    - num: 1
-      name: resp1_token
-      kind: int
-      int: i64
-      sensitive: secret
-      notes: "echo of AUTH_RESP1 field 0"
-    - num: 2
-      name: unknown_2
-      kind: int
-      int: u32
-      const: 1
-      notes: "P1 comment: flag, always 1"
+    - {num: 0, name: account_id, kind: int, int: u64, sensitive: account_id, notes: Glyph accountId}
+    - {num: 1, name: resp1_token, kind: int, int: i64, sensitive: secret, notes: echo of AUTH_RESP1 field 0}
+    - {num: 2, name: unknown_2, kind: int, int: u32, const: 1, notes: 'P1 comment: flag, always 1'}
     - num: 5
       name: session_nonce
       kind: int
       int: i32
       sensitive: secret
-      notes: >-
-        random signed 32-bit value chosen by the client, reused in WORLD_POST_LOGIN_ACK; negative values
-        travel as zigzag
-    - num: 6
-      name: signature
-      kind: string
-      sensitive: secret
-      notes: "same text as AUTH_LOGIN field 1"
-    - num: 7
-      name: ticket_xml
-      kind: string
-      sensitive: secret
-      notes: "same XML as AUTH_LOGIN field 0"
-  notes: >-
-    Fields 3 and 4 are never present (P1 comment). Compressed and framed like AUTH_LOGIN; P1 sends it after
-    the first WORLD_PRE_CHALLENGE.
-  cite: >-
-    P1/src/world/world_messages.cpp:84-97, P1/src/world/world_messages.hpp:18-25,
-    P1/src/world/world_handler.cpp:108-113
-
+      notes: random signed 32-bit value chosen by the client, reused in WORLD_POST_LOGIN_ACK; negative values travel as zigzag
+    - {num: 6, name: signature, kind: string, sensitive: secret, notes: same text as AUTH_LOGIN field 1}
+    - {num: 7, name: ticket_xml, kind: string, sensitive: secret, notes: same XML as AUTH_LOGIN field 0}
+  notes: Fields 3 and 4 are never present (P1 comment). Compressed and framed like AUTH_LOGIN; P1 sends it after the first WORLD_PRE_CHALLENGE.
+  cite: P1/src/world/world_messages.cpp:84-97, P1/src/world/world_messages.hpp:18-25, P1/src/world/world_handler.cpp:108-113
 WORLD_LOGIN_FINISHED:
   fields:
     - num: 0
       name: status
       kind: bytes
       optional: true
-      notes: "exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success"
+      notes: exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success
     - num: 1
       name: login_finished_token
       kind: int
       int: i64
       sensitive: secret
-      notes: "returned in WORLD_POST_LOGIN_ACK field 2; P1 takes the last field 1 of any wire, 0 when missing"
-  notes: "On success P1 opens the mapdata connection to the world socket's numeric peer IP and the same port."
-  cite: "P1/src/world/world_handler.cpp:51-66"
-
+      notes: returned in WORLD_POST_LOGIN_ACK field 2; P1 takes the last field 1 of any wire, 0 when missing
+  notes: On success P1 opens the mapdata connection to the world socket's numeric peer IP and the same port.
+  cite: P1/src/world/world_handler.cpp:51-66
 WORLD_MARKET_LISTINGS:
   fields: []
-  notes: "Same treatment as WORLD_LEADERBOARD_ENTRIES, with MarketRecords (blobs.yaml)."
-  cite: "P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:405-463"
-
+  notes: Same treatment as WORLD_LEADERBOARD_ENTRIES, with MarketRecords (blobs.yaml).
+  cite: P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:405-463
 WORLD_NET_EVENT:
   fields:
-    - num: 0
-      name: entity_id
-      kind: int
-      int: u64
-      notes: "actor entity id; P1 reads it on receipt only with wire 3"
+    - {num: 0, name: entity_id, kind: int, int: u64, notes: actor entity id; P1 reads it on receipt only with wire 3}
     - num: 1
       name: params
       kind: blob
       codec: NetEventParams
-      notes: "typed parameter list without 0x0F; P1 always writes it, as 0e 00 when there are no params"
+      notes: typed parameter list without 0x0F; P1 always writes it, as 0e 00 when there are no params
     - num: 2
       name: event_name
       kind: string
-      notes: >-
-        e.g. SetClass, SetMode, InvitePlayer, JoinPlayer, GetLeaderboardInternal, RequestSpecificWorld,
-        BeginInteraction
+      notes: e.g. SetClass, SetMode, InvitePlayer, JoinPlayer, GetLeaderboardInternal, RequestSpecificWorld, BeginInteraction
     - num: 4
       name: event_constant
       kind: int
       int: u32
       optional: true
-      notes: >-
-        one value per event name, from P1's captures: SetClass 10, SetMode 47,
-        InvitePlayer/JoinPlayer/RequestSpecificWorld 376, GetLeaderboardInternal 362; omitted when 0
-  notes: >-
-    Both directions on the world connection; one flag-0 segment when P1 sends it. Field 3 never appears.
-    SetClass with params (int 11, uint 0) carries the params bytes 00 16 02 00.
-  cite: >-
-    P1/src/api/api_messages.cpp:106-123, P1/src/api/api_handler.cpp:60-66, P1/src/api/api_handler.hpp:27-30,
-    P1/src/api/api_handler.hpp:37-39, P1/src/api/hotkeys.cpp:30-54
-
+      notes: 'one value per event name, from P1''s captures: SetClass 10, SetMode 47, InvitePlayer/JoinPlayer/RequestSpecificWorld
+        376, GetLeaderboardInternal 362; omitted when 0'
+  notes: Both directions on the world connection; one flag-0 segment when P1 sends it. Field 3 never appears. SetClass with
+    params (int 11, uint 0) carries the params bytes 00 16 02 00.
+  cite: P1/src/api/api_messages.cpp:106-123, P1/src/api/api_handler.cpp:60-66, P1/src/api/api_handler.hpp:27-30, P1/src/api/api_handler.hpp:37-39,
+    P1/src/api/hotkeys.cpp:30-54
 WORLD_PACKET_DISPATCH:
   fields: []
-  notes: "Named only; absent from the 103-455 exe."
-  cite: "P1/src/utils/proto/type_names.hpp:48"
-
+  notes: Named only; absent from the 103-455 exe.
+  cite: P1/src/utils/proto/type_names.hpp:48
 WORLD_PLAYER_FULL_DATA:
   fields:
     - num: 1
       name: state
       kind: blob
       codec: ZlibReflectionBody
-      notes: "the joining player's full serialized state, zlib-compressed inside the message (P1 comments)"
-  notes: "Not dispatched by P1; other fields unknown. The main profile carrier for the one-time import."
-  cite: >-
-    P1/src/utils/proto/type_names.hpp:58, P1/src/utils/proto/proto.hpp:532-537,
-    P1/src/utils/proto/proto.hpp:602-627
-
+      notes: the joining player's full serialized state, zlib-compressed inside the message (P1 comments)
+  notes: Not dispatched by P1; other fields unknown. The main profile carrier for the one-time import.
+  cite: P1/src/utils/proto/type_names.hpp:58, P1/src/utils/proto/proto.hpp:532-537, P1/src/utils/proto/proto.hpp:602-627
 WORLD_POSITION_UPDATE:
   fields: []
-  notes: >-
-    Named only. P1 comment: high-frequency position tick, sent and received; layout unknown (UNVERIFIED that
-    the client sends it).
-  cite: "P1/src/utils/proto/type_names.hpp:56"
-
+  notes: 'Named only. P1 comment: high-frequency position tick, sent and received; layout unknown (UNVERIFIED that the client
+    sends it).'
+  cite: P1/src/utils/proto/type_names.hpp:56
 WORLD_PRE_CHALLENGE:
   fields: []
-  notes: >-
-    Type only. P1 answers every one with an empty frame (one 16-byte flag-0 segment of padding) and sends
-    WORLD_LOGIN after the first.
-  cite: "P1/src/world/world_handler.cpp:32-49, P1/src/utils/proto/type_names.hpp:37"
-
+  notes: Type only. P1 answers every one with an empty frame (one 16-byte flag-0 segment of padding) and sends WORLD_LOGIN after
+    the first.
+  cite: P1/src/world/world_handler.cpp:32-49, P1/src/utils/proto/type_names.hpp:37
 WORLD_READY:
   fields: []
-  examples:
-    - hex: "05 00 00 00 15 61 fd 01 0f"
-      note: "empty body"
-  notes: "Empty body, one flag-0 segment, sent at most once per world connection."
-  cite: "P1/src/world/world_messages.cpp:127-131, P1/src/world/world_handler.cpp:189-196"
-
+  examples: [{hex: 05 00 00 00 15 61 fd 01 0f, note: empty body}]
+  notes: Empty body, one flag-0 segment, sent at most once per world connection.
+  cite: P1/src/world/world_messages.cpp:127-131, P1/src/world/world_handler.cpp:189-196
 WORLD_ROTATION_UPDATE:
   fields: []
-  notes: >-
-    Named only. P1 comment: high-frequency rotation/velocity tick, sent and received; layout unknown
-    (UNVERIFIED that the client sends it).
-  cite: "P1/src/utils/proto/type_names.hpp:57"
-
+  notes: 'Named only. P1 comment: high-frequency rotation/velocity tick, sent and received; layout unknown (UNVERIFIED that
+    the client sends it).'
+  cite: P1/src/utils/proto/type_names.hpp:57
 WORLD_SPAWN_ENTITY:
   fields:
-    - num: 2
-      name: type_name
-      kind: string
-      notes: "P1 comment only; wire unverified"
-    - num: 3
-      name: x
-      kind: any
-      notes: "P1 comment only (fields 3..5 = x/y/z); wire and type unknown"
-    - num: 4
-      name: y
-      kind: any
-      notes: "P1 comment only"
-    - num: 5
-      name: z
-      kind: any
-      notes: "P1 comment only"
-  notes: "Spawn of an entity or effect. Dispatched to P1's API callback and ignored there."
-  cite: "P1/src/utils/proto/type_names.hpp:53, P1/src/world/world_handler.cpp:147-152"
-
+    - {num: 2, name: type_name, kind: string, notes: P1 comment only; wire unverified}
+    - {num: 3, name: x, kind: any, notes: P1 comment only (fields 3..5 = x/y/z); wire and type unknown}
+    - {num: 4, name: y, kind: any, notes: P1 comment only}
+    - {num: 5, name: z, kind: any, notes: P1 comment only}
+  notes: Spawn of an entity or effect. Dispatched to P1's API callback and ignored there.
+  cite: P1/src/utils/proto/type_names.hpp:53, P1/src/world/world_handler.cpp:147-152
 WORLD_XC_CHALLENGE:
   fields:
     - num: 0
       name: challenge_id
       kind: int
       int: u32
-      notes: "per-challenge counter, echoed in the response; P1 takes it from any wire"
+      notes: per-challenge counter, echoed in the response; P1 takes it from any wire
     - num: 1
       name: challenge
       kind: string
-      notes: >-
-        8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all,
-        INFERRED)
-  notes: >-
-    The official server's challenge on the world and mapdata connections; knowledge only, our server never
-    sends it. P1 ignores a challenge without a non-empty wire-6 field 1.
-  cite: >-
-    P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30,
-    P1/src/utils/xigncode/challenge.hpp:327-330, P1/src/utils/xigncode/challenge.hpp:550-551
-
+      notes: 8 hex characters, then a Z85 blob P1 decodes to at least 932 bytes (about 1,173 characters in all, INFERRED)
+  notes: The official server's challenge on the world and mapdata connections; knowledge only, our server never sends it. P1
+    ignores a challenge without a non-empty wire-6 field 1.
+  cite: P1/src/world/world_handler.cpp:82-98, P1/src/world/post_login_handler.cpp:15-30, P1/src/utils/xigncode/challenge.hpp:327-330,
+    P1/src/utils/xigncode/challenge.hpp:550-551
 WORLD_XC_RESPONSE:
   fields:
-    - num: 0
-      name: challenge_id
-      kind: int
-      int: u32
-      notes: "echo of the challenge's field 0"
+    - {num: 0, name: challenge_id, kind: int, int: u32, notes: echo of the challenge's field 0}
     - num: 3
       name: response
       kind: bytes
-      notes: >-
-        1175 bytes from P1: a 76-character ASCII answer, NUL, zeros; P1 says the real client sends a binary
-        tail instead of zeros
-  notes: >-
-    Framed as a 16-byte flag-1 lead segment plus a flag-0 segment. Which size the server checks is UNVERIFIED.
-  cite: "P1/src/world/world_messages.cpp:66-82, P1/src/utils/xigncode/challenge.hpp:371"
+      notes: '1175 bytes from P1: a 76-character ASCII answer, NUL, zeros; P1 says the real client sends a binary tail instead
+        of zeros'
+  notes: Framed as a 16-byte flag-1 lead segment plus a flag-0 segment. Which size the server checks is UNVERIFIED.
+  cite: P1/src/world/world_messages.cpp:66-82, P1/src/utils/xigncode/challenge.hpp:371

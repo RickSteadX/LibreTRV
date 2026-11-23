@@ -25,8 +25,7 @@ pub(crate) const BOOSTS_KEY: &str = "boosts";
 
 impl WorldHost {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
-    /// `container` with the box's rule of `kind`. A karma that did not read at the join counts
-    /// from nothing and is not stored, so the stored counts stay.
+    /// `container` with the box's rule of `kind`; a karma that did not read is not stored.
     ///
     /// # Errors
     ///
@@ -63,9 +62,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's use of its ring box or boost `item` with its interaction `counter`
-    /// ([`trove_world::Registry::use_ring_box`]); a use refused cancels the interaction, to the
-    /// player and the others, as an interaction troved does not serve. A boost's use
-    /// ([`trove_world::Registry::use_boost`]) keeps its boosts.
+    /// ([`trove_world::Registry::use_ring_box`]); a refused use cancels the interaction.
     pub(crate) fn use_box(
         &mut self,
         store: &mut Store,

@@ -102,9 +102,7 @@ pub fn confirm_event(mover: u64, time: f64) -> RawMessage {
 /// The server's answer to a class switch, to the switcher only, all on its own entity with field
 /// 4 = 10: `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int
 /// 0)` (OBSERVED: 90 to 160 ms after each `SetClass`, 34, 40 and 45 bytes; s1-gameplay-messages
-/// section 4.3). The official server also sends the switcher an update of its entity with the new
-/// class's abilities, which troved builds for the players it builds (`crate::world::game`); the
-/// other players get the entry content's view of the switch (`crate::world::host`).
+/// section 4.3).
 #[must_use]
 pub fn class_switch_reply(entity: u64, class: i64) -> Vec<RawMessage> {
     let constant = net_event::SET_CLASS_CONSTANT;
@@ -155,9 +153,7 @@ pub fn ping_answer(own: u64, client_time: f64, world_time: f64) -> RawMessage {
 }
 
 /// The actor of `ReceiveWorldTimeSynchronization`: entity 12, the world service the official
-/// `WORLD_SERVICE_STATE` names `worldhealthservice` (OBSERVED, s7-net-events section 5.2). A
-/// captured hub entry spawns it; an entry without it, such as troved's synthetic one, has no such
-/// entity.
+/// `WORLD_SERVICE_STATE` names `worldhealthservice` (OBSERVED, s7-net-events section 5.2).
 pub const WORLD_SERVICE_ENTITY: u64 = 12;
 
 /// How often the world clock is sent again: every 60.0 s (OBSERVED, p10 59.98 s, p90 61.51 s;
@@ -178,12 +174,9 @@ pub fn world_time_sync(world_time: f64) -> RawMessage {
 
 /// `CooldownComplete {0: own, 1: (string path, string vfx, string sound), 4: 137}`: the item's
 /// cooldown ended, the path being the one its `BeginOrQueueInteraction` named, to the owner
-/// alone. The client's handler plays the ready VFX and sound the two strings name and leaves its
-/// own cooldown entry alone (FACT, 0x112's slot `FUN_14065c810` → `FUN_14065c340`;
-/// docs/research/abilities-icemage.md sections 1.1 and 3.5). OBSERVED: 0.46 to 0.65 s after each
-/// mount, magrider and wings use with two empty strings (s7-net-events section 8); for the ice
-/// mage's items 40 on its hub-world connections, iceward's 2 with its ready VFX and sound, the
-/// other 38 with two empty strings (note section 3.5).
+/// alone; its handler plays the VFX and sound the strings name (FACT, `FUN_14065c810` →
+/// `FUN_14065c340`; OBSERVED, both empty but for iceward's, s7-net-events section 8 and
+/// abilities-icemage.md section 3.5).
 #[must_use]
 pub fn cooldown_complete(own: u64, path: Bytes, vfx: &str, sound: &str) -> RawMessage {
     action_event(
@@ -287,10 +280,8 @@ fn leap_rpc((actor, container): (u64, u32), item: u64, rpc: &str, params: &[Para
 }
 
 /// `CancelInteractionRPC {0: player, 1: (i64 counter)}`, no field 4, 46 B: the server ends the
-/// interaction the counter names, to the player and the others (OBSERVED 0.19 to 0.28 s after the
-/// begin, 3 times to the player and 8 times for other players; s7-net-events section 7.2). troved
-/// sends it at once for every subject it does not serve; that the client takes it as a refusal is
-/// INFERRED.
+/// interaction the counter names, to the player and the others (OBSERVED, s7-net-events section
+/// 7.2); troved sends it for every subject it does not serve (INFERRED a refusal).
 #[must_use]
 pub fn cancel_interaction(player: u64, counter: i64) -> RawMessage {
     action_event(
@@ -344,11 +335,9 @@ pub fn upgrade_finished(own: u64, container: u32, item: u64, result: i64) -> Raw
 }
 
 /// `ReceiveItemRPC (box, "OnUpgradeFinished", 241, (uint 0, "", 0, 0, 0, 0))` on the container
-/// holding the box ([`super::store::item_rpc_reply`]): a LOOT BOX window's open refused. The six
-/// parameters are ok, the reward's prefab, its count, the tier, its rarity and quality (FACT,
-/// `FUN_1406ef820`); ok false shows "There was a problem unlocking this lockbox." and stops the
-/// auto-open (FACT), its 0 INFERRED against the 2 of every open OBSERVED (lootbox design section
-/// 2).
+/// holding the box ([`super::store::item_rpc_reply`]): a LOOT BOX window's open refused (FACT,
+/// `FUN_1406ef820`; FACT the message it shows; its 0 INFERRED against the 2 of every open
+/// OBSERVED).
 #[must_use]
 pub fn lockbox_refused(own: u64, container: u32, item: u64) -> RawMessage {
     let zeros = [0; 4].map(Param::Int);
@@ -551,11 +540,8 @@ pub fn add_external_velocity(entity: u64, velocity: [f32; 3]) -> RawMessage {
 }
 
 /// A mob sets off from `position` facing `yaw` at `velocity`, or stops there (a zero velocity), in
-/// one frame: `SetRotationLocal`, `SetVelocity`, then an update of 0x58 with the locomotion state
-/// of where it looks, `look`, against that facing ([`mob_locomotion`]) and one of its transform.
-/// The official server sent the facing a tick before the velocity and the first transform about a
-/// second later (OBSERVED, s8-mob-motion section 4.1); troved sends all at once, with the position,
-/// so that every client starts the mob from the same place (ours).
+/// one frame: `SetRotationLocal`, `SetVelocity`, the locomotion state ([`mob_locomotion`]) and its
+/// transform, at once where the official server spread them (OBSERVED, s8-mob-motion section 4.1).
 #[must_use]
 pub fn mob_motion(
     entity: u64,
@@ -576,10 +562,8 @@ pub fn mob_motion(
 }
 
 /// An ally sets off from `position` facing `yaw` at `velocity`, turns, changes its pace from `was`
-/// to `pace` or stops there, in one frame: a mob's motion ([`mob_motion`]) with the pace's change
-/// of its modifiers ([`ally_pace`], `walk_slow` its walk's factor) after the net events, as every
-/// official frame that held an ally's `SetVelocity` and its 0x0E had them (OBSERVED, S1 and the
-/// hub-world golden, docs/research/gear-items.md section 6.3).
+/// to `pace` or stops there, in one frame: a mob's motion with the pace's change ([`ally_pace`])
+/// after the net events (OBSERVED, docs/research/gear-items.md section 6.3).
 #[must_use]
 pub fn ally_motion(
     ally: u64,
@@ -671,12 +655,9 @@ const PARTS_WIRE: u64 = 0x1B2;
 const RIG_WIRE: u64 = 0x50;
 
 /// Parts of `mob` came off (Shadow Titans step PG2): `parts` by their index in its 0x1B2 list of
-/// `entries`, its rig holding `pieces` once they are off. As they come off `now`, per part
-/// `DetachPart {0: mob, 1: (string attach point, string sound), 4: 217}` in list order, on which
-/// its client throws the piece's debris and plays the sound (FACT `FUN_1407046d0`,
-/// `FUN_140262000`); then one update that sets each entry's f1 to its piece's model and erases
-/// the piece from 0x50 f1, with the map's count (FACT `FUN_1407043a0`; OBSERVED on the shadow
-/// knight, 75 of 75). A player who comes later gets the update alone (ours).
+/// `entries`: per part `DetachPart` as it comes off (FACT `FUN_1407046d0`, `FUN_140262000`), then
+/// one update of the entries' f1 and 0x50 f1 (FACT `FUN_1407043a0`; OBSERVED on the shadow knight,
+/// 75 of 75).
 ///
 /// # Panics
 ///
@@ -822,10 +803,8 @@ pub fn apply_level_up_effects(player: u64, level: u32) -> RawMessage {
 pub const MASTERY_NO_SOURCE: i64 = -1;
 
 /// `GrantExperience {0: own, 1: (int points, int source, int detail, string name), 4: 226}`:
-/// Trove mastery experience the player gained, to its own client (the form OBSERVED in the
-/// goldens' mastery grants: a class level's with source 8, detail 0 and an empty name, a badge's
-/// with source 20, detail 14 and the badge's path; FACT the client's reading, `FUN_14013e2d0`).
-/// Docs/gear-plan.md step 9c.
+/// Trove mastery experience the player gained, to its own client (OBSERVED form, the goldens'
+/// mastery grants; FACT the client's reading, `FUN_14013e2d0`).
 #[must_use]
 pub fn mastery_experience(
     own: u64,

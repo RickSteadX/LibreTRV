@@ -1,54 +1,28 @@
 //! A player's minions: the creatures its abilities spawn, the chloromancer's plants among them. A
 //! spawn of a prefab that holds a brain (0xDE) and health (0x02) is a minion's, chosen by those
 //! components and never by name (`Sim::spawn_at`). A minion is an ability entity, cast by its
-//! spawn's caster and gone as one goes (its 0x142, the last 0x220, its owner's leave, its 0x210's
-//! class check, or dead of its drain, `crate::effects`; else never its owner's death or class
-//! switch, ours), with a creature's stores beside: vitals at its 0x02 f22 of the MaxHealth of the
-//! 0x0E its birth sends, which is its prefab's with its spawner's listed stats its caster's
-//! (OBSERVED: a plant starts at 1 of 100), whole for a −1, which its birth tells (OBSERVED:
-//! chickens, and the neon ninja's decoys at 1); those stats; its 0x0A's body, unscaled
-//! as a mob's; and the minion store's brain. It stands on the first block at or below where its
-//! spawn lands (a projectile's impact: where the projectile rests, off the face it met),
-//! [`GROUND_LIFT`] above the block's top (OBSERVED; the snap of one that lands in the air is ours,
-//! the owner's D1: the official one fell). Slot 0 of its 0x16 holds its brain's first sequence's
-//! ability under an id of its own, drawn after its own two (as a mob's), and a walker's further
-//! slots its brain's other abilities ([`Prefab::brain_abilities`]). Its 0x140 effects are
-//! cast by its owner from its spare id, its id + 1, as every ability entity's birth effects are
-//! (OBSERVED, the lava converter's), where the design had the minion itself as their source.
-//! Its hits take those stats under the mods its held stat effects put on its sheet since, as a
-//! mob's do, and a walker's speed its sheet's MovementSpeed (INFERRED from the hit's read of the
-//! hitter's stat 12, FACT `FUN_1408bfb90`; the Tomb Raiser's step TR7); its pools, one of a prefab
-//! with a 0x1CC alone filled by an absorb, are told as a player's (`crate::fuel`). Its 0x20E's
-//! upgrades follow its pool from its birth (`crate::fuel`), and a 0x156 on it is told as its drawn
-//! size (`crate::effects`).
-//!
-//! At its birth its 0x162 takes away the oldest of the others that match it while as many as its
-//! cap stand within its radius, so that it stays (FACT `FUN_1406f4960`, census exe section 7). A
-//! hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant, 0x02 f6 0),
-//! but one of the mob side on a minion the mobs fight ([`Sim::fought`]: a player's, of a prefab
-//! with 0x02 f6 or a lure's, holding neither [`NO_AGGRO`] nor [`NOT_TARGETABLE`], which the mobs
-//! take as a player; INFERRED, the Solarion's step SO8: 1 decoy of 99 killed by a mob, the lure
-//! the Pirate Captain's step PC5, though the exe's f6 is a hit's knockback, FACT `FUN_1408c1170`),
-//! and a hit cast by no one does, another's within its 0x02 clamp, one the clamp takes to 0 told
-//! to no one (FACT `FUN_1408c1350`, `FUN_1408bfb90`); at 0 it dies with a mob's death tail and goes
-//! [`DEATH_LINGER`] later (OBSERVED S1: the bloom's death effect, `crate::instance`'s hits). A
-//! 0x2BC grows it with its health ([`crate::effects`]). Its activation goes out at its first tick
-//! (OBSERVED 12 of 12 in the frame after its birth), and a turret's brain acts from the tick after
-//! (`turret`). A walking brain's minion is thrown and falls instead, under its spawn's 0x11A f14
-//! (`walker`). Left out: a player
-//! who comes later, who is neither shown the minions present nor told of them.
-//!
-//! A lure ([`trove_content::tables::Prefab::lures`]) holds [`REDIRECT_AGGRO`] and its owner's
-//! body, a player's group and mask, from its birth (OBSERVED: the neon ninja's decoys' 0x0A;
-//! INFERRED that its inline sets it). At its birth each mob within [`PULL_RADIUS`] of its owner
-//! that chases the owner chases it instead, told in that frame (FACT `FUN_140732310`); while it
-//! lives the mobs take it as `crate::mobs` says.
-//!
-//! A played animation (0x2BA) plays its state on it ([`trove_content::tables::CreatureKeys`]). At
-//! the first tick at or past each 0x122 key the state reaches, the key's effect goes on it from
-//! its owner and its spare id, as its 0x140's do, and as a hit's f16 puts one on (map f0, OBSERVED
-//! the lasher's aura in golden C): the first adds it, each later one refreshes it (INFERRED,
-//! map-exe section 6).
+//! spawn's caster and gone as one goes, with a creature's stores beside. The sources of the rules:
+//! - Its vitals start at its 0x02 f22 of its 0x0E's MaxHealth (OBSERVED: a plant starts at 1 of
+//!   100), whole for a −1 (OBSERVED: chickens, the neon ninja's decoys); it stands [`GROUND_LIFT`]
+//!   above the block under its spawn (OBSERVED; the snap in the air ours).
+//! - Its 0x140 effects are cast by its owner from its spare id, its id + 1 (OBSERVED, the lava
+//!   converter's); its hits take its sheet's stats (INFERRED from the hit's read of the hitter's
+//!   stat 12, FACT `FUN_1408bfb90`).
+//! - At its birth its 0x162 takes away the oldest of the others past its cap within its radius
+//!   (FACT `FUN_1406f4960`, census exe section 7).
+//! - A hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant), but the
+//!   mob side's on one the mobs fight does ([`Sim::fought`]; INFERRED, the Solarion's step SO8: 1
+//!   decoy of 99 killed by a mob; the
+//!   exe's f6 a hit's knockback, FACT `FUN_1408c1170`), within its 0x02 clamp (FACT
+//!   `FUN_1408c1350`, `FUN_1408bfb90`); dead, it goes [`DEATH_LINGER`] later (OBSERVED S1).
+//! - Its activation goes out at its first tick (OBSERVED 12 of 12 in the frame after its birth). A
+//!   player who comes later is not shown it (left out).
+//! - A lure ([`trove_content::tables::Prefab::lures`]) holds [`REDIRECT_AGGRO`] and its owner's
+//!   body (OBSERVED: the neon ninja's decoys' 0x0A; INFERRED that its inline sets it), and at its
+//!   birth turns the chasers within [`PULL_RADIUS`] to it (FACT `FUN_140732310`).
+//! - A played animation (0x2BA) plays its state on it ([`trove_content::tables::CreatureKeys`]),
+//!   each 0x122 key's effect going on as a hit's f16 (map f0, OBSERVED the lasher's aura in golden
+//!   C), refreshed by later ones (INFERRED, map-exe section 6).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -133,7 +107,7 @@ pub(crate) struct Minion {
     pub(crate) action_time: Option<f32>,
 }
 
-/// A state a minion plays (module docs): which, since when, and how many of its keys fired.
+/// A state a minion plays: which, since when, and how many of its keys fired.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Playing {
     state: String,
@@ -424,15 +398,13 @@ impl Sim {
             .collect()
     }
 
-    /// Whether the mobs fight the minion `id` (module docs): live, of a player's chain, its prefab
+    /// Whether the mobs fight the minion `id`: live, of a player's chain, its prefab
     /// holding 0x02 f6 or a lure's, and neither it, held or in its prefab (which counts without a
     /// 0x140, as the Boomeranger's chickens'), nor its effects hold [`NO_AGGRO`] or
     /// [`NOT_TARGETABLE`].
     pub(crate) fn fought(&self, id: EntityId) -> bool {
         let ents = &self.ents;
-        let spawned = ents.spawned.get(&id);
-        let Some(prefab) = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab))
-        else {
+        let Some(prefab) = self.prefab_of(id) else {
             return false;
         };
         // The cheap gates first: the tags take a pass over the effects.

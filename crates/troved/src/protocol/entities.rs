@@ -45,10 +45,8 @@ fn framed_delta(delta: &Delta) -> Vec<u8> {
 pub use trove_entity::wires::QUICK_SLOT as QUICK_SLOT_COMPONENT;
 
 /// The answer to `SetMode`: `WORLD_ENTITY_UPDATE {0: player, 1: 5e 03 10 <zigzag mode> 1e}`, field 1
-/// the mode the player switched to (OBSERVED in 12 of 12, s7-net-events section 10, with the 0x84
-/// hide mask that troved's `HideEquipmentSlot` answer already carries). The schema flags field 1
-/// owner-only (0x2), yet `crate::world::actions` sends the update to the other players too: R7 of
-/// docs/refactor.md, UNKNOWN, kept until owner check O3 shows a reason not to.
+/// the mode the player switched to (OBSERVED in 12 of 12, s7-net-events section 10), to the others
+/// too (R7 of docs/refactor.md, UNKNOWN).
 #[must_use]
 pub fn build_mode_update(player: u64, mode: i64) -> RawMessage {
     let mut quick_slots = Body::new(wires::QUICK_SLOT).expect(IN_SCHEMA);
@@ -88,9 +86,8 @@ pub(super) fn transform(position: [f32; 3], velocity: Option<[f32; 3]>, yaw: Opt
 }
 
 /// A transform component, `[uleb 0x2E][uleb body length][body]`, with the position and, when
-/// given, the velocity and the facing (field 6, the quaternion of [`yaw_quaternion`], after the
-/// velocity as in the mobs' 49-byte form). S1's position-only updates are 32 bytes, which this form
-/// gives for a three-byte entity id (OBSERVED sizes; the body layout is read from them).
+/// given, the velocity and the facing ([`yaw_quaternion`]): 32 bytes for a position alone (OBSERVED
+/// sizes).
 #[must_use]
 pub fn transform_component(
     position: [f32; 3],
@@ -101,10 +98,7 @@ pub fn transform_component(
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity id, 1: transform component}`: how a client sees another
-/// player move (OBSERVED, s1-gameplay-messages section 3.2). troved sends the position and
-/// velocity of the mover's `MovementUpdate`, and its facing when given: S1's updates also carry a
-/// rotation, which the real client's `MovementUpdate` does not (section 3.1), so troved takes it
-/// from `SetInput`.
+/// player move (OBSERVED, s1-gameplay-messages section 3.2), its facing taken from `SetInput`.
 #[must_use]
 pub fn transform_update(
     entity: u64,
@@ -158,15 +152,10 @@ pub fn zlib_unfinished(data: &[u8]) -> Vec<u8> {
 }
 
 /// `WORLD_PLAYER_FULL_DATA {0: entity id, 1: zlib of blob}`: another player is present. The
-/// entity is framed `[kind][zigzag id][uleb length of the rest][components]` (trove-entity's
-/// `EntityBuilder`; OBSERVED for `WORLD_LOCAL_PLAYER_LOADED` field 2 and the entities of
-/// `WORLD_PLAYER_FULL_DATA`, s1-gameplay-messages section 12.2): the entity the hub entry builds
-/// for the others ([`crate::HubEntry::others_entity`]), the player's projected own entity, with
-/// the 130 components the official entities had (the content INFERRED,
-/// docs/research/protocol-map/entities.md section 2). [`zlib_unfinished`] compresses it.
-///
-/// OBSERVED: players arrive this way, one per flag-0 frame, never as a `WORLD_SPAWN_ENTITY`
-/// (s1-gameplay-messages section 5).
+/// entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]; the content
+/// INFERRED, docs/research/protocol-map/entities.md section 2), framed as
+/// `WORLD_LOCAL_PLAYER_LOADED` field 2 (OBSERVED) and compressed by [`zlib_unfinished`]. Players
+/// arrive this way, never as a `WORLD_SPAWN_ENTITY` (OBSERVED, s1-gameplay-messages section 5).
 #[must_use]
 pub fn player_full_data_of(entity: u64, blob: &[u8]) -> RawMessage {
     RawMessage {
@@ -191,9 +180,8 @@ pub fn player_removed(entity: u64) -> RawMessage {
 }
 
 /// The origin of the 16-block cell holding `position`, `floor(v / 16) * 16` on each axis: what
-/// `WORLD_SPAWN_ENTITY` fields 3 to 5 and `WORLD_ENTITY_POSITION` fields 1 to 3 carry (OBSERVED
-/// in 97 of 97 mob births, docs/research/s7-spawn-and-chat.md section 3.1). Saturates at the `i32`
-/// range.
+/// `WORLD_SPAWN_ENTITY` fields 3 to 5 and `WORLD_ENTITY_POSITION` fields 1 to 3 carry (OBSERVED 97
+/// of 97).
 #[must_use]
 pub fn cell_origin(position: [f32; 3]) -> [i32; 3] {
     // `as` saturates (and takes NaN to 0); positions in a world are far inside the range.
@@ -216,9 +204,7 @@ pub const ACTIVATION_DELAY: Duration = Duration::from_millis(40);
 
 /// `WORLD_SPAWN_ENTITY {0: entity id, 1: override list, 2: asset path, 3/4/5: cell origin}`: a mob
 /// comes into being from the client's own prefab `prefabs/<asset path>.binfab` with `overrides`
-/// applied, the form-A spawn every new entity of S1 got (OBSERVED, docs/research/s7-spawn-and-chat.md
-/// sections 2.1, 3.1 and 5.2). Field 0 travels as a wire-3 varint, as in every official spawn;
-/// `position` gives the cell.
+/// applied (OBSERVED, docs/research/s7-spawn-and-chat.md sections 2.1, 3.1 and 5.2).
 #[must_use]
 pub fn object_spawn(
     entity: u64,
@@ -287,10 +273,8 @@ pub fn object_activation(entity: u64, activation: Vec<u8>) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_POSITION {0: entity id, 1/2/3: cell origin}`: a mob of [`object_spawn`] at
-/// `position` goes away (an admin's `!despawn`). OBSERVED: the last message about a mob, after its
-/// death or when it leaves view, with the spawn's cell for a mob that never moved, 14 to 22 bytes
-/// (docs/research/s7-spawn-and-chat.md section 4.3). INFERRED: the client drops the mob's ability
-/// entities with it.
+/// `position` goes away (OBSERVED: the last message about a mob, s7-spawn-and-chat.md section 4.3;
+/// INFERRED: its ability entities go with it).
 #[must_use]
 pub fn object_despawn(entity: u64, position: [f32; 3]) -> RawMessage {
     let mut fields = vec![RawField::new(0, RawValue::Varint(entity))];
@@ -309,15 +293,10 @@ pub const ALLY_TAG: &str = "playerally";
 const STAT_COUNT: u64 = 47;
 
 /// `WORLD_SPAWN_ENTITY {0: ally, 1: overrides, 2: npc prefab, 3/4/5: cell}`: a player's ally of the
-/// NPC prefab `npc` at `position` facing `yaw`, the form-A spawn S1's allies had in 94 of 263
-/// (OBSERVED, docs/research/gear-items.md section 6.3). The overrides over its prefab, in their
-/// order: the transform 0x2E {0: position, 6: rotation}; the team 0x0C {0: its player} (OBSERVED
-/// in 205 of 263: a player of the world); the tags 0xD4 {1: [[`ALLY_TAG`]]} (STUB); its stats 0x0E
-/// f0, a mob's `birth_stats` with stat 2 and its health 0x02 f22 at `health`, as a mob's birth
-/// gives them (OBSERVED, s7-spawn-and-chat section 3.2; every official ally spawn carried a mob's
-/// stats). An NPC whose prefab leaves its health at the constructor's is not alive to the client
-/// (FACT, the alive rule of docs/research/protocol-map/alive-and-stats.md section 4), and one whose
-/// MovementSpeed is its prefab's 0 cannot walk (FACT, gear-items.md section 6.3).
+/// NPC prefab `npc` at `position` facing `yaw` (OBSERVED, docs/research/gear-items.md section 6.3):
+/// its transform, its team (OBSERVED in 205 of 263), its tags (STUB), a mob's stats and its health
+/// (OBSERVED, s7-spawn-and-chat section 3.2), without which it is not alive to the client or cannot
+/// walk (FACT, alive-and-stats.md section 4; FACT, gear-items.md section 6.3).
 #[must_use]
 pub fn ally_spawn(
     ally: u64,
@@ -361,13 +340,9 @@ pub fn ally_spawn(
 }
 
 /// `WORLD_ENTITY_UPDATE {0: ally, 1: 0x58 standing, 0x26 {1: 0}, 0x0E the walking slow}`: the
-/// ally's activation, in its spawn's frame, as 78 of the 94 official form-A ally spawns had it
-/// (OBSERVED, docs/research/gear-items.md section 6.3): a mob's activation (`MobCatalog::activation`,
-/// `world/content/mobs.rs`'s `build_activation`, whose parts these are and must stay) without
-/// 0x76, which an ally NPC prefab does not hold (FACT, the install), and without the official
-/// 0x9E, as the client runs no behaviour on a replica (FACT, `FUN_14075a930`). Its pace is then
-/// [`trove_world::allies::SPAWN_PACE`], the walk: ×`slow` on MovementSpeed, the data's
-/// `walk_slow`.
+/// ally's activation, in its spawn's frame (OBSERVED, docs/research/gear-items.md section 6.3): a
+/// mob's (`MobCatalog::activation`) without 0x76, which an ally NPC prefab does not hold (FACT),
+/// and without 0x9E (FACT, `FUN_14075a930`).
 #[must_use]
 pub fn ally_activation(ally: u64, slow: f32) -> RawMessage {
     let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
@@ -387,13 +362,9 @@ pub fn ally_activation(ally: u64, slow: f32) -> RawMessage {
 const MATCH_KEY: u64 = 1;
 
 /// `WORLD_ENTITY_UPDATE {0: ally, 1: <0x0E>}`: what changes of the ally's MovementSpeed modifiers
-/// from the pace `was` to `pace`, `None` when nothing does. The official server kept the walking
-/// slow, key 0, at ×`walk_slow` or ×0 (f2 left out: a stop), and key 1, its player's speed set as
-/// `MatchOwnerSpeed` {f1 2 Set, f2 10 × the speed, f4 the ally}, there only while it matched it, and
-/// wrote only what changed, the map's size after it as its count (OBSERVED, every pace change of
-/// S1's and the hub-world golden's allies, docs/research/gear-items.md section 6.3). The client
-/// moves the ally no faster than a tenth of the Set, else of MovementSpeed times the slow (FACT,
-/// the same section).
+/// from the pace `was` to `pace`, `None` when nothing does: the walking slow, key 0, and
+/// `MatchOwnerSpeed`, key 1, only what changed (OBSERVED, docs/research/gear-items.md section 6.3);
+/// the client moves the ally no faster than they allow (FACT, the same section).
 #[must_use]
 pub fn ally_pace(
     ally: u64,
@@ -477,19 +448,10 @@ pub struct BulletSpawn<'a> {
 }
 
 /// `WORLD_SPAWN_ENTITY {0: bullet, 1: overrides, 2: prefab, 3/4/5: cell, 6: owner, 7: draw}`: the
-/// bullet `spawn` of its prefab, leaving its origin at its velocity (OBSERVED, every mob bullet of
-/// S1, docs/research/s8-mob-attacks.md section 8.2; every `iceshards_bullet` of the hub-world
-/// golden, 112 of 112, docs/research/abilities-icemage.md section 4.1). The overrides over its
-/// prefab, in their order: the transform 0x2E {0: origin, 1: velocity, 3: a throw's gravity, 6:
-/// rotation}; the projectile 0xAE {1: the world clock's seconds at the spawn, 2: the lifetime}; the
-/// team 0x0C {0: the owner, 1: its team}; and the predicted spawn 0x28 {0: true}. Field 6 names the
-/// owner, which re-keys the client's own prediction of id field 7 only when it is the client's
-/// player, and without such a prediction the client of that player drops the spawn (FACT,
-/// `FUN_1404ebb50`). Field 7 travels by the official encoder's value rule as the schema's int64: a
-/// draw above `i64::MAX` as its negative zigzag (wire 2), any other as a varint (wire 3). OBSERVED
-/// in the raw frames of the ice mage's hub-world connections: the 54 of the 112 `iceshards_bullet`
-/// draws above `i64::MAX` each wire 2, the other 58 each wire 3
-/// (`crates/trove-tools/tests/private_abilities.rs`).
+/// bullet `spawn` of its prefab, leaving its origin at its velocity (OBSERVED,
+/// docs/research/s8-mob-attacks.md section 8.2 and abilities-icemage.md section 4.1), with 0x2E,
+/// 0xAE, 0x0C and 0x28 over it. Without a prediction of field 6's owner its client drops the spawn
+/// (FACT, `FUN_1404ebb50`); field 7 goes by the value rule (OBSERVED: 54 of 112 draws wire 2).
 #[must_use]
 pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
     let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
@@ -556,9 +518,8 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
 }
 
 /// `WORLD_SPAWN_ENTITY {0: entity, 1: overrides, 2: prefab, 3/4/5: cell, 6: owner, 7: draw}` of a
-/// predicted entity that does not fly, a blast leap's explosion, as [`bullet_spawn_of`]'s with the
-/// overrides 0x2E {0: origin}, 0x0C {0: owner, 1: team}, 0x28 {0: true} (OBSERVED 1, the
-/// gunslinger design's section 3.4).
+/// predicted entity that does not fly, as [`bullet_spawn_of`]'s with 0x2E, 0x0C and 0x28 (OBSERVED
+/// 1).
 #[must_use]
 pub fn predicted_spawn_of(
     entity: u64,
@@ -643,9 +604,8 @@ pub fn placed_object_position(cell: [i32; 3]) -> [f32; 3] {
 }
 
 /// The yaw of a placed object turned `rotation` quarter turns: a quarter turn is −90° about the
-/// vertical axis, written as 270° (INFERRED from the one OBSERVED pair, S1: `SetPlacement`'s
-/// fourth parameter 1 and the spawn's quaternion (0, 0.707, 0, −0.707), which [`yaw_quaternion`]
-/// gives for 3π/2; docs/research/s9-map-columns.md section 14).
+/// vertical axis, written as 270° (INFERRED from one OBSERVED pair, docs/research/s9-map-columns.md
+/// section 14).
 #[must_use]
 pub fn placed_object_yaw(rotation: u8) -> f32 {
     let quarters = f32::from(rotation % 4);
@@ -653,13 +613,9 @@ pub fn placed_object_yaw(rotation: u8) -> f32 {
 }
 
 /// `WORLD_SPAWN_ENTITY {0: entity id, 1: transform, 2: path, 3/4/5: cell origin}`: a placed object
-/// (a decoration, a crafting station) spawned from the client's own prefab `prefabs/<path>.binfab`
-/// with a transform alone, the form-A spawn of S1's 273 placeables (OBSERVED: 271 carried only the
-/// transform; docs/research/s7-spawn-and-chat.md section 5.5 and docs/research/s9-map-columns.md
-/// section 14). With field 2 the client builds that prefab, whose own entity kind it keeps, and
-/// reads field 1 over it as a bare component list (FACT, docs/research/protocol-map/entities.md
-/// section 8), so no kind byte travels. It stands on `cell` ([`placed_object_position`]) turned
-/// `rotation` quarter turns ([`placed_object_yaw`]); an unturned object carries no facing.
+/// spawned from the client's own prefab with a transform alone (OBSERVED: 271 of S1's 273
+/// placeables), read over it as a bare component list (FACT, docs/research/protocol-map/entities.md
+/// section 8), on `cell` turned `rotation` quarter turns ([`placed_object_yaw`]).
 #[must_use]
 pub fn placed_object_spawn(entity: u64, path: &str, cell: [i32; 3], rotation: u8) -> RawMessage {
     placed_object_spawn_with(entity, path, cell, rotation, &[])
@@ -686,10 +642,8 @@ pub fn placed_object_spawn_with(
 pub const PLACED_OBJECT_COMPONENT: u64 = 0x134;
 
 /// A station's open portal's spawn ([`placed_object_spawn`]) with 0x134 over its prefab's, as the
-/// exe's fill writes it (FACT, `FUN_140563a80`): f15 the floor set, f16 0, f17 the difficulty, f1
-/// and f21 floor_sets' levels f1 and f4, f25 the opener's name (Shadow Tower step T12A2). The
-/// client then reads "Press `[HK:Loot]` to enter a {difficulty} {Titan} Shadow Tower." (FACT; the
-/// order INFERRED, U4).
+/// exe's fill writes it (FACT, `FUN_140563a80`): the floor set, difficulty, levels and opener's
+/// name, which the client reads into its prompt (FACT; the order INFERRED, U4).
 ///
 /// # Errors
 ///
@@ -942,8 +896,7 @@ pub fn ground_update(own: u64, kind: i64) -> RawMessage {
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: 0x26 {0: effect, 1: kind, 2: data}}` with the fields that
 /// went from `was` to `now`: the player's liquid state, to it and the others (OBSERVED, the ship
-/// capture of 2026-11-01: `{f0, f1 19}` into water, f2 16 or 0 alone a layer down or up, `{f0 0,
-/// f1 0}` out; trove-world's `liquids` module).
+/// capture of 2026-11-01).
 #[must_use]
 pub fn liquid_update(player: u64, was: Liquid, now: Liquid) -> RawMessage {
     let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
@@ -961,9 +914,8 @@ pub fn liquid_update(player: u64, was: Liquid, now: Liquid) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: <0x84 hide mask 0> <0x0A collision mask>}`: what the death
-/// update changed of the shared fields, put back at a respawn, to the player and the others
-/// (ours: the stub's respawn sends neither, and the client's resurrection does not reset them,
-/// FACT `FUN_1404912e0`).
+/// update changed, put back at a respawn (ours: the client's resurrection does not reset them, FACT
+/// `FUN_1404912e0`).
 #[must_use]
 pub fn alive_update(player: u64) -> RawMessage {
     entity_update(
@@ -1011,9 +963,8 @@ pub fn hide_mask_update(player: u64, hide_mask: i64) -> RawMessage {
 }
 
 /// The rotation about the vertical axis by `yaw` radians as the kind-9 quaternion
-/// `(0, sin(yaw/2), 0, cos(yaw/2))`. OBSERVED: x and z are 0 in all 7,629 player rotations checked,
-/// and `2·atan2(qy, qw)` follows the heading; INFERRED: this is how `SetInput`'s yaw becomes one
-/// (s7-net-events section 5.3).
+/// `(0, sin(yaw/2), 0, cos(yaw/2))` (OBSERVED: x and z 0 in all 7,629 player rotations; INFERRED
+/// for `SetInput`'s yaw).
 #[must_use]
 pub fn yaw_quaternion(yaw: f32) -> [f32; 4] {
     let half = yaw / 2.0;
@@ -1047,15 +998,10 @@ pub fn mob_motion_component(state: i64) -> Vec<u8> {
 /// the angle the client's `FUN_140778750` takes a state for: 2 ahead, 4 to the facing's +90°, 6
 /// behind and 0 to its −90°.
 ///
-/// For a creature (entity kind 0x2C) the client moves the mob straight ahead whatever its state,
-/// and shows the state (FACT, `FUN_140778750` and `FUN_140776ba0`): 6 plays `move_backward` with
-/// the model turned half round, every other moving state `move_forward` with the model on its
-/// facing, and 8 and 9 stand. While its `shootattack` state runs (`FUN_14061e2d0` sets the look
-/// flag at +0x2C8, `FUN_140613880` keeps its target's middle at +0x2D0), a moving mob's upper body
-/// (`Character|Upper AimAt IK`) and a standing mob's whole model turn to that target, by the angle
-/// the client works out when the state changes. The official firefly circled with 0 or 4, its
-/// target on that side (OBSERVED, S1, s8-mob-attacks section 8.2); a mob that looks ahead gets 2
-/// moving, as every official chase and wander did.
+/// The client moves a creature straight ahead whatever its state and shows the state (FACT,
+/// `FUN_140778750` and `FUN_140776ba0`), turned to a `shootattack` target (`FUN_14061e2d0`,
+/// `FUN_140613880`); the official firefly circled with 0 or 4 (OBSERVED, S1, s8-mob-attacks section
+/// 8.2).
 #[must_use]
 pub fn mob_locomotion(yaw: f32, look: f32, velocity: [f32; 3]) -> i64 {
     if velocity[0].hypot(velocity[2]) <= 1e-3 {
@@ -1069,12 +1015,9 @@ pub fn mob_locomotion(yaw: f32, look: f32, velocity: [f32; 3]) -> i64 {
 }
 
 /// The locomotion state ([`MOB_MOTION_COMPONENT`] section 0 field 0) the movement keys of a
-/// player's `SetInput` select: 8 standing, else the direction of the move against the facing, in
-/// eighths of a turn, `state × 45° − 90°`: 2 forward (bit 0), 6 back (bit 1), 4 for bit 2, 0 for
-/// bit 3, and their diagonals (OBSERVED, every pair of the official server's updates of another
-/// player's 0x24 and 0x58 in the hub capture of 2026-10-21, 4,105 updates over 50 players:
-/// docs/research/s7-net-events.md section 3.5; the formula is the client's, `FUN_140778750`).
-/// Bits above 3 do not move the player.
+/// player's `SetInput` select: 8 standing, else 2 forward (bit 0), 6 back (bit 1), 4 for bit 2, 0
+/// for bit 3 and their diagonals (OBSERVED, 4,105 updates of the hub capture of 2026-10-21,
+/// s7-net-events.md section 3.5; the formula is the client's, `FUN_140778750`).
 #[must_use]
 pub fn locomotion_state(keys: i64) -> i64 {
     let (forward, back) = (keys & 1 != 0, keys & 2 != 0);
@@ -1099,11 +1042,9 @@ pub fn locomotion_state(keys: i64) -> i64 {
 }
 
 /// What the others get when a player's movement keys change: `WORLD_ENTITY_UPDATE {0: player,
-/// 1: 24 03 00 <zigzag keys> 1e, 58 04 00 <zigzag state> 1e 1e}`, its input and the locomotion
-/// state the keys select ([`locomotion_state`]); the client animates the player's walk from the
-/// state (FACT, the locomotion component, `FUN_140775d70`). OBSERVED form and pairing: the
-/// official server sent the two in one update 2,962 times in the hub capture, 0x24 in the 3-byte
-/// form 3,737 of 4,905 times (s7-net-events section 3.5).
+/// 1: 24 03 00 <zigzag keys> 1e, 58 04 00 <zigzag state> 1e 1e}` ([`locomotion_state`]), from which
+/// the client animates the walk (FACT, `FUN_140775d70`; OBSERVED form and pairing, s7-net-events
+/// section 3.5).
 #[must_use]
 pub fn input_update(player: u64, keys: i64) -> RawMessage {
     let mut input = Delta::new(wires::INPUT).expect(IN_SCHEMA);
@@ -1152,9 +1093,7 @@ pub enum MobState {
 }
 
 /// The number of states in a mob's behaviour map (0x76 section 1 f0): idlewander, meleeattack,
-/// heal and return, the count of every AI state patch (OBSERVED, s8-mob-motion section 3.3; the
-/// four entries of the births, s7-spawn-and-chat section 3.2); a Titan's map holds three
-/// ([`mob_state_of`]).
+/// heal and return (OBSERVED, s8-mob-motion section 3.3); a Titan's holds three ([`mob_state_of`]).
 pub const MOB_STATES: u64 = 4;
 
 /// The mob AI (0x56) naming its aggro target in f8, an int64 (0 for none), and in f18 whether it
@@ -1174,9 +1113,8 @@ fn brain(target: u64, targeting: Option<bool>) -> Body {
 const MOVEMENT_SPEED: i64 = 8;
 
 /// The `npcmovement` slow (×`factor` on stat 8, `MovementSpeed`) as modifier
-/// [`WALK_SLOW_KEY`] of the stats map (0x0E f1), added, or removed for `None`: the activation adds
-/// it, a chase removes it so that the mob runs at its full speed, and a give-up adds it again
-/// (OBSERVED, s8-mob-motion section 3.3).
+/// [`WALK_SLOW_KEY`] of the stats map (0x0E f1), added, or removed for `None` (OBSERVED,
+/// s8-mob-motion section 3.3).
 pub(crate) fn walk_slow(factor: Option<f32>) -> Delta {
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
     if let Some(factor) = factor {
@@ -1315,9 +1253,8 @@ fn brain_state(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessa
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}`: a Pinnacle's Titan's first update, in its birth's frame
 /// (OBSERVED 103-463 capture 2026-11-14, 8 of 8 births): 0x56 {f6 its floor's `search` where the
-/// floor sets one, f8 the player it took, f18 whether it took one}; with one, the `npcmovement`
-/// slow at `slow` and 0x76 in its attack state, the slow taken off by its activation at the next
-/// tick (`MobCatalog::fighting_activation`).
+/// floor sets one, f8 the player it took, f18 whether it took one}, with one the slow and 0x76 in
+/// its attack state.
 #[must_use]
 pub fn mob_awoke(entity: u64, search: Option<f32>, target: Option<u64>, slow: f32) -> RawMessage {
     let mut ai = Body::new(wires::AI).expect(IN_SCHEMA);
@@ -1380,10 +1317,8 @@ pub fn facing_update(entity: u64, yaw: f32) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: <0x0E slow>}`: a shooting mob runs, its walking slow off (as at a
-/// chase), or walks, the slow on at `slow`; the sheet holds `size` modifiers after the change, its
-/// effects' entries and a shot's slow ([`mob_cast`]) counted. The client moves a creature at the speed its modifiers give
-/// (INFERRED, docs/research/s8-mob-attacks.md section 8.2); the official server changed the
-/// firefly's modifiers in its fight (OBSERVED, 0x0E updates of the S1 fireflies).
+/// chase), or walks, the slow on at `slow`, the sheet holding `size` modifiers after it (INFERRED
+/// that the client moves it so, s8-mob-attacks.md section 8.2; OBSERVED, the S1 fireflies).
 #[must_use]
 pub fn mob_pace(entity: u64, slow: Option<f32>, size: u64) -> RawMessage {
     let mut stats = walk_slow(slow);
@@ -1425,16 +1360,10 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
 }
 
 /// `WORLD_SPAWN_ENTITY` of a dungeon's prop of prefab `asset` (data/biomes.yaml) at `position`:
-/// its transform (0x2E f0), and for a chest its tags (0xD4 f1) naming its biome and its health
-/// (0x02 f22, `health` hits left), as S1's (OBSERVED: its completion portals carried their
-/// transform alone, its chest its transform, `highlands` among its tags, its health 3.0 and an
-/// effect troved leaves out). The chest's prefab holds a current health of -1, so a chest spawned
-/// without one is dead to the client, which does not draw it (FACT, its 0x02 field 22; OBSERVED
-/// on rig 2, 2026-10-27).
-/// A tower room's chests carry no tags. A Cursed Skulls totem names its `quest` in 0x166
-/// s1 f0, the entity the client looks up at the Loot key and a hit; the prefab's 0 names none,
-/// and the client refuses both (FACT, `FUN_14082d350`). The official totems came whole with their
-/// quest's id there (OBSERVED, 21 of 21); troved overrides the prefab's, as a chest's health.
+/// its transform, and for a chest its tags and its health, as S1's (OBSERVED), without which a
+/// chest is dead to the client (FACT, its 0x02 field 22; OBSERVED on rig 2, 2026-10-27). A Cursed
+/// Skulls totem names its `quest` in 0x166 s1 f0, which the client needs (FACT, `FUN_14082d350`;
+/// OBSERVED, 21 of 21).
 ///
 /// # Panics
 ///

@@ -3,18 +3,9 @@
 //! [`WorldHost::change_progress`] gives a class of an account's player experience
 //! ([`ProgressChange::Gain`], levels gained as a kill's are) or sets its level
 //! ([`ProgressChange::SetLevel`], up or down, no experience into it). A player in a world sees it
-//! as it sees a kill's (`WorldHost::progress_made`): its own client gets `GrantExperience` of the
-//! experience it took when the class is the active one and gained, then `ApplyLevelUpEffects`
-//! after a level up, then what the new level changes in place ([`HubEntry::changes`]): the class
-//! progression 0x14, the abilities it unlocks or locks again under fresh ids in their slots
-//! ([`HubEntry::renewed_roles`]), the skin of the level, every other item kept with its id
-//! (docs/research/client-crashes.md: a rebuild under fresh ids crashed the real client). The
-//! others of its world get `ApplyLevelUpEffects` after a level up and the same changes of their
-//! view. What it wears follows the bar (`WorldHost::follow_level`), and the new stats and power
-//! rank follow ([`Registry::set_class_progress`]). A change of a
-//! class that is not the active one shows only in 0x14. An account in no world has the progress
-//! stored, and its player joins with it. The forms are a kill's (OBSERVED, s8-combat section 4);
-//! a level going down is ours: the same in-place changes the other way.
+//! as it sees a kill's, in a kill's forms (OBSERVED, s8-combat section 4): `GrantExperience`, then
+//! `ApplyLevelUpEffects` after a level up, then what the new level changes in place
+//! ([`HubEntry::changes`]), every other item kept with its id; a level going down is ours.
 //!
 //! # Trove mastery
 //!
@@ -36,11 +27,12 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
-use trove_store::{AccountId, Actor, AuditRecord, Store, StoreError};
+use trove_store::{AccountId, Actor, Store, StoreError};
 use trove_world::progress::{Mastery, Progress, ProgressChange};
 use trove_world::{ClassId, SessionId, WorldError};
 
 use super::{Delivery, WorldHost, class_switch_update};
+use crate::admin::audit;
 use crate::protocol;
 use crate::world::content::{Claiming, MASTERY, MasteryShown};
 
@@ -389,10 +381,8 @@ impl WorldHost {
     }
 
     /// Pays `account` the rewards of the mastery levels above the highest paid
-    /// ([`MASTERY_PAID_KEY`]) up to `level` (shop design section 7.1): each reward id's claim, its
-    /// key the data's prefix and the id, gives its cubits and its products' credits, told at once
-    /// to a player in a world, and `level` is marked paid with them, each claim paid whole with its
-    /// receipt (rewards design section 2.2). Its callers call it for a level gained, and at join.
+    /// ([`MASTERY_PAID_KEY`]) up to `level` (shop design section 7.1), each claim paid whole, at a
+    /// level gained and at join.
     pub(super) fn pay_mastery(&mut self, store: &mut Store, account: AccountId, level: u32) {
         let Some(catalog) = self.catalog.clone() else {
             return;
@@ -419,11 +409,9 @@ impl WorldHost {
     }
 
     /// `account`'s privilege level set to `privilege` by `actor` (`account.privilege`; ours, for
-    /// tests that need staff, as a community chest's window does): kept in the store
-    /// ([`PRIVILEGE_KEY`]), audited, and for a player in a world told at once with
-    /// `SetEffectivePrivilegeLevel (int)` (FACT, the client's handler sets the effective level,
-    /// docs/research/protocol-map/player-build.md section 1); its next entry carries it in its own
-    /// entity (field 4) and the entry's event. Returns whether the player was in a world.
+    /// tests that need staff): kept in the store ([`PRIVILEGE_KEY`]), audited and told at once with
+    /// `SetEffectivePrivilegeLevel (int)` (FACT, docs/research/protocol-map/player-build.md section
+    /// 1). Returns whether the player was in a world.
     ///
     /// # Errors
     ///
@@ -534,16 +522,7 @@ pub(super) fn audit_progress(
     note: &str,
 ) {
     let target = format!("account:{}", account.0);
-    let recorded = store.audit().record(
-        actor,
-        &AuditRecord {
-            action,
-            target: Some(&target),
-            note: Some(note),
-            ..AuditRecord::default()
-        },
-    );
-    if let Err(error) = recorded {
+    if let Err(error) = audit(store, actor, action, &target, note) {
         error!(%error, action, "the audit row of a player's progress could not be written");
     }
 }

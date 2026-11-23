@@ -49,11 +49,8 @@ fn nearest_on(start: [f32; 3], way: [f32; 3], low: [f32; 3]) -> [f32; 3] {
 }
 
 /// Whether `shape`, its anchor at `anchor` facing `yaw`, overlaps the unit box at `low`: a sphere or
-/// a capsule as [`blast_cells`] takes it, a box about its anchor along the world's axes (INFERRED;
-/// the exe has no such test, module docs of `trove_content::tables::converter`), a wedge where it
-/// holds the cell's middle a block tall, as its hit meets a body of no radius (INFERRED: WIKI's
-/// 3 × 6 of the Spike Stamp's 6 × 3 wedge, which a box rule gives only on the grid's lines; the
-/// exe's walk of kind 5 is unread).
+/// capsule as [`blast_cells`], a box on the world's axes (INFERRED), a wedge at the cell's middle
+/// (INFERRED: WIKI's Spike Stamp).
 pub(crate) fn overlaps(shape: MeleeShape, anchor: [f32; 3], yaw: f32, low: [f32; 3]) -> bool {
     let (radius, way) = match shape {
         MeleeShape::Sphere { radius } => (radius, None),

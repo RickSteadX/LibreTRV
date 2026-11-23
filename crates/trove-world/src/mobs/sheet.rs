@@ -1,56 +1,27 @@
 //! A mob's modifier sheet: the entries of its stats component's 0x0E field 1 with their keys, as
-//! its players' clients hold them (docs/abilities-plan.md step 4; docs/research/abilities-icemage.md,
+//! its players' clients hold them (docs/abilities-plan.md step 4;
+//! docs/research/abilities-icemage.md,
 //! "the note" below, section 3.6).
 //!
-//! The sheet holds slows and mods under one count, the map's size:
+//! The sheet holds slows and mods under one count, the map's size: the walking slow
+//! ([`WALK_SLOW_KEY`]), a shot's slow ([`CAST_SLOW_KEY`]), a key's slow (from `FIRST_EFFECT_KEY`
+//! up, f3 `KEY_SLOW_LABEL`, at each `movespeed_N` but 100; OBSERVED 103-463 capture 2026-11-14,
+//! every Titan's uses), a following minion's speed (f1 2 Set, f2 10 × its owner's speed, f3
+//! `MATCH_LABEL`; OBSERVED, the phoenix's), and the mods of its effects and timed uses under fresh
+//! keys from `FIRST_EFFECT_KEY`. The slows are written as troved's `protocol::mob_pace`, `mob_cast`
+//! and `mob_state` write them (OBSERVED forms, docs/research/s8-mob-motion.md section 3.3 and
+//! s8-mob-attacks.md section 8.2) and followed from the events that tell them (`MobSheet::follow`);
+//! an effect's mods change it through `MobSheet::set_effect` ([`SheetChange`]; OBSERVED form: the
+//! ice mage's `icemagebasic` and `stuneffect` in the mobs' 0x0E, note section 3.6). Each event
+//! carries the map's size after it, which an encoder takes from the event, never from the sheet.
 //!
-//! | Entries | Keys | Form | Who changes them |
-//! |---|---|---|---|
-//! | the walking slow, `npcmovement` | [`WALK_SLOW_KEY`] | {f0 8 MovementSpeed, f1 4 Multiply, f2 the factor, f3 `npcmovement`, f4 −1, f5 51} | the mob's activation (×its AI's `walk_slow`, off for one born fighting), its chase (off), its give-up (×`walk_slow`), a shooter's pace (its own factor or off), a Titan's leash (its 0x56 f12), a provoking hit (off) |
-//! | a shot's slow | [`CAST_SLOW_KEY`] | {f0 8, f1 4, f2 the factor, f4 the mob's ability} | each shot of a shooting mob, and its end |
-//! | a key's slow | from `FIRST_EFFECT_KEY` up, fresh for each | {f0 8, f1 4, f2 N/100, left out at 0, f3 `KEY_SLOW_LABEL`, f4 the mob} | each `movespeed_N` key its played state fires, the one before removed; off once its pace is whole again, at `movespeed_100`, its use's end or the next use's begin (`crate::mobs`'s `played`; OBSERVED 103-463 capture 2026-11-14, every Titan's uses) |
-//! | a following minion's speed | the same | {f0 8, f1 2 Set, f2 10 × its owner's speed, f3 `MATCH_LABEL`, f4 the minion, f5 51} | its follow's start, a pace change and its end (`crate::ability_entities`'s `walker`; OBSERVED, the phoenix's) |
-//! | an effect's mods | from `FIRST_EFFECT_KEY` up, fresh for each | the effect's 0x110 or 0x106 mods as its prefab has them, f4 the effect, or the holder when the effect's s1.f9 says so | the effect's add and its end ([`crate::effects`]) |
-//! | a timed use's mods | the same | its 0x164 s2 f1 mods, f4 its ability (Shadow Titans step S2b) | its channel's start and end (`crate::mobs`'s `played`) |
-//!
-//! The slows are written exactly as troved's `protocol::mob_pace`, `mob_cast` and `mob_state` write
-//! them today (OBSERVED forms, docs/research/s8-mob-motion.md section 3.3 and
-//! docs/research/s8-mob-attacks.md section 8.2), and the sheet follows the events that tell them
-//! (`MobSheet::follow`), as each is made, so that it holds what the players were told; nothing new
-//! goes out for them. An effect's mods change the sheet through `MobSheet::set_effect`, whose
-//! change ([`SheetChange`]) the instance tells every player present
-//! ([`crate::WorldEvent::MobSheetChanged`]): its added entries, its removed keys and the map's size
-//! after it, the slows counted (OBSERVED form: the ice mage's `icemagebasic` and `stuneffect` in
-//! the mobs' 0x0E, note section 3.6). A key's slow changes it through `MobSheet::key_slow`, told
-//! the same way; the mind paces itself by its keys, so the speed's factor below leaves it out.
-//!
-//! Each event that changes the sheet carries the map's size after it, as it stood then: a
-//! [`SheetChange`]'s `size`, and the `size` the follow writes into the two slow events whose
-//! delta writes a count, [`crate::WorldEvent::MobPace`] and [`crate::WorldEvent::MobCast`]
-//! (troved's `mob_state` and its hit's frame write none). An encoder takes each count from its
-//! event, never from the sheet when it encodes: by then a later change of the same tick, a snare's
-//! add after a shooter's pace, has moved the sheet on. troved's encoder of a mob's 0x0E moves onto
-//! the sheet and these sizes with step 8 of the plan; until then it counts the slows alone, which
-//! is the same with no effect on the mob.
-//!
-//! # The mob's speed
-//!
-//! A mob's speed is its kind's, stat 8 (its AI's `speed`) × 0.1 = its chase speed, times
-//! the MovementSpeed multipliers of its sheet (INFERRED: the client moves a creature at the speed
-//! its stats and modifiers give it, docs/research/s8-mob-attacks.md section 8.2). The mob's mind
-//! already moves at its kind's speed times its own slows (its walking speed is 6.8 × 0.3, a
-//! shooter's walk 6.8 × its factor, a shot's slow on top), so it takes the effects' part alone,
-//! [`MobSheet::movement_factor`]: the client's recompute of stat 8 (FACT `FUN_1408f35b0`,
-//! [`crate::stats::StatSheet::value`]) over the effects' entries, over the kind's speed. For the
-//! mods of the slows' own stage, the first (flags without 0x40), whose adds, factors and sums
-//! multiply, that gives the same speed as the recompute over the whole sheet. A second stage's add,
-//! a floor, a ceiling or a set does not factor so; for one of those the factor would be the whole
-//! sheet's value over the slows' alone, recomputed at each slow's change too (ours: no effect the
-//! ice mage puts on a mob has one, so the factor here keeps to the first stage's form). With no
-//! effect it is 1 and the mob moves exactly as before. Of the other stats, the mob's hits take
-//! its PhysicalDamage, SpellDamage, IncomingDamageMod and OutgoingDamageMod and its most health
-//! its MaxHealth over its own, as [`MobSheet::value`] gives them (Shadow Titans steps S2b, S3a and
-//! WP1; knight step KN1).
+//! A mob's speed is stat 8 × 0.1 times the MovementSpeed multipliers of its sheet (INFERRED: the
+//! client moves a creature at the speed its stats and modifiers give it,
+//! docs/research/s8-mob-attacks.md section 8.2). Its mind already moves at its kind's speed times
+//! its own slows (its walking speed is 6.8 × 0.3), so it takes the effects' part alone,
+//! [`MobSheet::movement_factor`], the client's recompute of stat 8 (FACT `FUN_1408f35b0`) over the
+//! effects' entries, exact for the first stage's mods (ours for a second stage's). Its hits and
+//! most health read the sheet's [`MobSheet::value`].
 
 use std::collections::BTreeMap;
 

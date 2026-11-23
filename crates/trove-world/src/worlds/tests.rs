@@ -104,7 +104,7 @@ fn a_world_keeps_the_recipe_of_its_version() {
             .filter(|zone| zone.role == ZoneRole::Biome)
             .collect();
         assert!(biomes.iter().all(|zone| zone.rule.a == BIOME_WEIGHT));
-        assert!(biomes.iter().all(|zone| !zone.two_levels()));
+        assert!(biomes.iter().all(|zone| !zone.biome.row().two_levels));
         assert_eq!(biomes.len(), biomes_of_version_1(tier).len());
         // Version 2 makes the same zones but for the weights and, from Uber 9, the two-level
         // biome last.
@@ -133,7 +133,7 @@ fn a_world_keeps_the_recipe_of_its_version() {
         let two_levels: Vec<Biome> = new
             .zones
             .iter()
-            .filter(|zone| zone.two_levels())
+            .filter(|zone| zone.biome.row().two_levels)
             .map(|zone| zone.biome)
             .collect();
         assert_eq!(two_levels, vec![Biome::Giantlands; added], "{tier}");
@@ -152,11 +152,9 @@ fn a_world_keeps_the_recipe_of_its_version() {
         kept.retain(|&biome| biome != Biome::Radiant);
         assert_eq!(biomes(&newest), kept, "{tier}");
     }
-    assert_eq!(Biome::Giantlands.objective(), "$Objective_Giantlands");
-    assert_eq!(
-        Biome::Giantlands.lighting(),
-        "prefabs/zonelighting/dinosaur"
-    );
+    let giantlands = Biome::Giantlands.row();
+    assert_eq!(giantlands.look.objective, "$Objective_Giantlands");
+    assert_eq!(giantlands.look.lighting, "prefabs/zonelighting/dinosaur");
 }
 
 #[test]
@@ -171,32 +169,43 @@ fn a_zone_shows_its_biome() {
     assert_eq!((start.role, start.name), (ZoneRole::Start, START_OBJECTIVE));
     assert_eq!(start.tags, START_TAGS);
     assert_eq!(start.key(), "adventure/start");
-    assert_eq!(start.lighting(), "prefabs/zonelighting/peaceful");
+    assert_eq!(
+        start.biome.row().look.lighting,
+        "prefabs/zonelighting/peaceful"
+    );
     let tundra = recipe
         .zones
         .iter()
         .find(|zone| zone.biome == Biome::Tundra)
         .unwrap();
     assert_eq!(tundra.name, "$Objective_Permafrost");
-    assert_eq!(tundra.weather(), Some("prefabs/zonefx/snow"));
-    assert_eq!(tundra.colour(), Biome::Tundra.colour());
-    assert_eq!(tundra.sprite(), 24);
-    assert_eq!(tundra.music(), "Set_State_mus_biome_03");
+    let row = &tundra.biome.row().look;
+    assert_eq!(row.weather.as_deref(), Some("prefabs/zonefx/snow"));
+    assert_eq!(
+        (row.sprite, row.music.as_str()),
+        (24, "Set_State_mus_biome_03")
+    );
     // The map labels and marks every zone but the sea's.
     assert!(!edge.on_map());
     assert!(recipe.zones[1..].iter().all(ZoneRecipe::on_map));
     // Every biome its own name and colour; every land biome its own biome sprite (the exe's 18 to
     // 35), the sea the field's default.
-    let names: BTreeSet<&str> = Biome::ALL.iter().map(|biome| biome.objective()).collect();
-    let colours: BTreeSet<u32> = Biome::ALL.iter().map(|biome| biome.colour()).collect();
+    let names: BTreeSet<&str> = Biome::ALL
+        .iter()
+        .map(|biome| biome.row().look.objective.as_str())
+        .collect();
+    let colours: BTreeSet<u32> = Biome::ALL
+        .iter()
+        .map(|biome| biome.row().look.colour)
+        .collect();
     let land = &Biome::ALL[1..];
-    let sprites: BTreeSet<i32> = land.iter().map(|biome| biome.sprite()).collect();
+    let sprites: BTreeSet<i32> = land.iter().map(|biome| biome.row().look.sprite).collect();
     assert_eq!(
         (names.len(), colours.len(), sprites.len()),
         (Biome::ALL.len(), Biome::ALL.len(), land.len())
     );
     assert!(sprites.iter().all(|sprite| (18..=35).contains(sprite)));
-    assert_eq!(Biome::Sea.sprite(), 4);
+    assert_eq!(Biome::Sea.row().look.sprite, 4);
     assert!(!names.contains(START_OBJECTIVE));
 }
 

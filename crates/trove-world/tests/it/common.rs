@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::{BlockPalette, ClassInfo, PaletteEntry, Prefabs};
+use trove_content::tables::{BlockPalette, ClassInfo, DamageInfo, PaletteEntry, Prefabs};
 use trove_store::{AccountId, Actor, Store, WorldId};
 use trove_world::{
     Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, CornerstonePlacement, EditApplied,
@@ -134,6 +134,14 @@ pub fn plot_at(instance: &Instance, origin: [i32; 2]) -> EntityId {
         .find(|plot| plot.spec.origin == origin)
         .expect("a plot")
         .id
+}
+
+/// A hit of `flat`, every other field at its default.
+pub fn flat_hit(flat: i64) -> DamageInfo {
+    DamageInfo {
+        flat,
+        ..DamageInfo::DEFAULT
+    }
 }
 
 pub fn admin() -> Actor {

@@ -1,36 +1,11 @@
 //! The world host's pass-throughs: the admin socket's operations, troved's domain operations
 //! without a wire binding (`crate::world::ops`), and the admin chat commands (`crate::chat`).
 //!
-//! # Blueprint stamps
-//!
-//! An admin's `!stamp` ([`crate::chat`]) reaches [`WorldHost::stamp`] with a decoded blueprint:
-//! [`stamp::plan_stamp`] picks a block for each voxel and places the blueprint in front of the
-//! admin, and trove-world's [`Registry::admin_stamp`] writes the blocks through its guard as
-//! world edits, audited as the server with a note naming the account. The blueprint's entities
-//! become placed objects of the server ([`stamp::plan_stamp`], [`Registry::admin_place_objects`]),
-//! through the same guard. Every player of the world gets the changes as for an edit. The admin's
-//! last stamp is kept in memory for `!unstamp`
-//! ([`WorldHost::unstamp`], [`Registry::admin_unstamp`]), which puts back what each block held
-//! where nobody changed it since: the entry's own map cell where the terrain shows again, and
-//! removes the stamp's objects still there.
-//!
-//! # Spawned mobs
-//!
-//! An admin's `!spawn` ([`crate::chat`]) brings mobs into being beside its player
-//! ([`WorldHost::spawn_objects`]): trove-world decides where they stand, their ids (from its one
-//! counter of entity ids) and the bound per world ([`Registry::spawn_mobs`],
-//! [`trove_world::mobs`]), and the host builds each birth from the mob's prefab in the install as
-//! the mob catalog makes it ([`MobCatalog`], docs/refactor.md step 4.2; [`WorldHost::set_mobs`]),
-//! with the hub's biome tag in every world: troved's worlds have no biome of their own (the
-//! official adventure world's mobs carried theirs). The form-A [`protocol::object_spawn`] goes to
-//! every player of that world as a message that must not be missed, and the activation update
-//! ([`protocol::object_activation`]) follows [`protocol::ACTIVATION_DELAY`] later to the same
-//! players ([`WorldHost::activate_objects`], [`Registry::activate_mobs`]), as the official server
-//! sent them (docs/research/s7-spawn-and-chat.md sections 4 and 5). A player who enters later gets
-//! each birth and activation right after the players present, with where the mob is, its state
-//! and its health ([`Registry::show_mobs`]). `!despawn` ([`WorldHost::despawn_objects`]) takes
-//! them away and tells the players with [`protocol::object_despawn`]. The mobs live with their
-//! instance in memory and do not survive a restart.
+//! An admin's `!stamp` reaches [`WorldHost::stamp`] and `!unstamp` [`WorldHost::unstamp`], written
+//! through trove-world's guard as edits audited as the server ([`Registry::admin_stamp`]); `!spawn`
+//! reaches [`WorldHost::spawn_objects`], whose mobs trove-world places and the host builds from
+//! their prefabs ([`MobCatalog`]), activated [`protocol::ACTIVATION_DELAY`] later. The mobs live in
+//! memory and do not survive a restart.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,9 +13,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 use trove_content::blueprint::Blueprint;
 use trove_content::kiwi::Cell;
-use trove_store::{
-    Aabb, AccountId, Actor, AreaId, AuditRecord, ProtectedArea, Store, WorldId, WorldKind,
-};
+use trove_store::{Aabb, AccountId, Actor, AreaId, ProtectedArea, Store, WorldId, WorldKind};
 use trove_world::cornerstone_file::LotBuild;
 use trove_world::data::MobId;
 use trove_world::inventory::{ContainerKind, Inventory};
@@ -48,12 +21,13 @@ use trove_world::pads::{Pads, Station};
 use trove_world::tower::{Difficulty, Portal, Tower};
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 use trove_world::{
-    Block, BlockPos, CornerstonePlacement, CornerstoneRemoval, EditApplied, EntityId, FlushReport,
-    GrantError, HeldChange, ItemStack, MobSeed, ObjectId, ObjectView, PlayerView, Position,
-    Protection, SessionId, StampedCell, TransferDecision, WorldError, WorldTarget,
+    Block, BlockPos, CornerstonePlacement, EditApplied, EntityId, FlushReport, GrantError,
+    HeldChange, ItemStack, MobSeed, ObjectId, ObjectView, PlayerView, Position, Protection,
+    SessionId, StampedCell, WorldError,
 };
 
 use super::{Delivery, HostedWorld, WorldHost, away, block_of};
+use crate::admin::audit;
 use crate::world::build;
 use crate::world::content::MobCatalog;
 use crate::world::stamp::{self, PlanError, QuarterTurn};
@@ -82,6 +56,15 @@ pub(crate) enum ObjectRefusal {
     Unspawnable { mob: String },
     #[error("floor {floor}'s Titan cannot be born: the floor sets or its prefab are missing")]
     NoTitan { floor: usize },
+}
+
+/// A world's switch `!pvp` or `!protection` reports or sets ([`WorldHost::switch_command`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorldSwitch {
+    /// Whether every player can damage every other ([`WorldHost::pvp`]).
+    Pvp,
+    /// Whether the official protection holds ([`WorldHost::protection`]).
+    Protection,
 }
 
 /// Why `!pvp` or `!protection` did not answer or switch.
@@ -229,12 +212,14 @@ impl WorldHost {
         self.registry.set_pvp(store, actor, world, on, note)
     }
 
-    /// `!pvp`: the PvP switch of `account`'s player's world, set to `on` when given, audited as the
-    /// server with a note naming the account. Returns the world's name and its switch.
-    pub(crate) fn pvp_command(
+    /// `!pvp` or `!protection`: `switch` of `account`'s player's world, set to `on` when given,
+    /// audited as the server with a note naming the account. Returns the world's name and its
+    /// switch.
+    pub(crate) fn switch_command(
         &mut self,
         store: &mut Store,
         account: AccountId,
+        switch: WorldSwitch,
         on: Option<bool>,
     ) -> Result<(String, bool), SwitchRefusal> {
         let (world, _) = self.locate(account).ok_or(SwitchRefusal::NotInWorld)?;
@@ -246,37 +231,22 @@ impl WorldHost {
         if let Some(on) = on {
             // The store's form for an account in the audit log.
             let note = format!("asked in chat by account:{}", account.0);
-            self.set_pvp(store, Actor::server(), world, on, Some(&note))
-                .map_err(SwitchRefusal::Store)?;
+            let (actor, note) = (Actor::server(), Some(note.as_str()));
+            match switch {
+                WorldSwitch::Pvp => self.set_pvp(store, actor, world, on, note),
+                WorldSwitch::Protection => self.set_protection(store, actor, world, on, note),
+            }
+            .map_err(SwitchRefusal::Store)?;
         }
-        Ok((name, self.pvp(world)))
-    }
-
-    /// `!protection`: the protection switch of `account`'s player's world, set to `on` when
-    /// given, audited as the server with a note naming the account. Returns the world's name and
-    /// its switch.
-    pub(crate) fn protection_command(
-        &mut self,
-        store: &mut Store,
-        account: AccountId,
-        on: Option<bool>,
-    ) -> Result<(String, bool), SwitchRefusal> {
-        let (world, _) = self.locate(account).ok_or(SwitchRefusal::NotInWorld)?;
-        let name = self
-            .registry
-            .instance(world)
-            .map(|instance| instance.world().name.clone())
-            .ok_or(SwitchRefusal::NotInWorld)?;
-        if let Some(on) = on {
-            let note = format!("asked in chat by account:{}", account.0);
-            self.set_protection(store, Actor::server(), world, on, Some(&note))
-                .map_err(SwitchRefusal::Store)?;
-        }
-        Ok((name, self.protection(world)))
+        let state = match switch {
+            WorldSwitch::Pvp => self.pvp(world),
+            WorldSwitch::Protection => self.protection(world),
+        };
+        Ok((name, state))
     }
 
     /// The mob catalog that builds every birth the players are shown of `!spawn`'s mobs, at their
-    /// birth and when a player enters later (module docs; [`MobCatalog::birth`]). Without one, as
+    /// birth and when a player enters later ([`MobCatalog::birth`]). Without one, as
     /// on content without the install's prefabs, no mob can be spawned.
     pub(crate) fn set_mobs(&mut self, mobs: Arc<MobCatalog>) {
         self.mobs = Some(mobs);
@@ -314,13 +284,8 @@ impl WorldHost {
     }
 
     /// `!spawn`: `count` mobs `id` beside `account`'s player, as trove-world brings them into
-    /// being ([`Registry::spawn_mobs`]: at most one per offset of
-    /// tuning.yaml's `admin_spawn.offsets`, each with an entity id from the one counter and its
-    /// ability the next), born from its prefab as the mob catalog builds the birth
-    /// ([`WorldHost::set_mobs`], [`MobCatalog::birth`]), sent to every player of its world and
-    /// shown to those who enter later (module docs). The prefab is checked before the world's
-    /// bound, and a spawn refused draws no id. The activation follows with
-    /// [`WorldHost::activate_objects`].
+    /// being ([`Registry::spawn_mobs`]), born as the mob catalog builds the birth
+    /// ([`MobCatalog::birth`]), sent to every player of its world and to those who enter later.
     pub(crate) fn spawn_objects(
         &mut self,
         account: AccountId,
@@ -374,10 +339,8 @@ impl WorldHost {
     }
 
     /// `!titan`: the Titan of the Shadow Tower's floor `floor` at `difficulty` beside `account`'s
-    /// player, as trove-world seeds it ([`trove_world::WorldContent::titan_seed`]: a boss at its
-    /// floor set's level) at `health` percent of its most, and brings it into being
-    /// ([`Registry::spawn_mobs`], one), born as [`WorldHost::spawn_objects`]'s are, its spot
-    /// marked as shadow_tower.yaml's `titan_marker` says.
+    /// player, as trove-world seeds it ([`trove_world::WorldContent::titan_seed`]) at `health`
+    /// percent of its most, born as [`WorldHost::spawn_objects`]'s are.
     pub(crate) fn spawn_titan(
         &mut self,
         account: AccountId,
@@ -538,11 +501,8 @@ impl WorldHost {
     }
 
     /// An admin's `world.dungeon_place`: the kit `kit` (a kit's name, or `lair`, `recipe` or
-    /// `dungeon` for one of that class in the biome's draw) placed in the hex of the adventure
-    /// world `world` that holds the column `at`, or without one the first hex two to four rings
-    /// round the spawn where it fits (`trove_world::AdventureGround::with_placed`); stored, then
-    /// the world, with no player in it, loaded again at once. Returns it as it now is and the
-    /// dungeon placed with its ground.
+    /// `dungeon` for one of that class in the biome's draw) placed in the adventure world `world`,
+    /// which is loaded again at once. Returns it as it now is and the dungeon placed.
     ///
     /// # Errors
     ///
@@ -628,9 +588,8 @@ impl WorldHost {
     }
 
     /// An admin's `world.regen` (`trove_world::Registry::admin_regenerate`): the adventure world
-    /// `world`, with no player in it, made anew from `seed` (its block edits and placed objects
-    /// go), loaded again at once with its entry's columns encoded. Returns it as it now is and how
-    /// many edited chunks went.
+    /// `world`, with no player in it, made anew from `seed` and loaded again at once. Returns it as
+    /// it now is and how many edited chunks went.
     ///
     /// # Errors
     ///
@@ -682,9 +641,8 @@ impl WorldHost {
     }
 
     /// A world change's visit to `tier` when troved serves no live world of it: the newest the
-    /// store holds for the tier unless it has expired at the Unix second `now`, else one made now
-    /// from its recipe and `seed` ([`trove_world::Registry::tier_world`], audited with the
-    /// server), loaded with its entry's columns encoded.
+    /// store holds for the tier unless it has expired at `now`, else one made from its recipe and
+    /// `seed` ([`trove_world::Registry::tier_world`]).
     pub(crate) fn serve_tier_world(
         &mut self,
         store: &mut Store,
@@ -809,9 +767,7 @@ impl WorldHost {
     }
 
     /// How long a hub or an adventure world lives (`world.lifetime`;
-    /// [`trove_world::RegistryOptions::world_lifetime`]). At startup, after
-    /// [`WorldHost::start`], a hub that has expired is made anew ([`WorldHost::serve_new_hub`]) and
-    /// the expired worlds are ended ([`WorldHost::end_expired_worlds`]): no player is in them yet.
+    /// [`trove_world::RegistryOptions::world_lifetime`]); at startup the expired worlds are ended.
     pub(crate) fn set_world_lifetime(&mut self, lifetime: Option<std::time::Duration>) {
         self.registry.set_world_lifetime(lifetime);
     }
@@ -1042,7 +998,7 @@ impl WorldHost {
         Ok((outcome.removed_chunks, outcome.removed_objects))
     }
 
-    // ----- domain operations without a wire binding (S7b, S7c) -------------------------------
+    // ----- domain operations without a wire binding --------------------------------------------
 
     /// A block edit by the player of `session` (the host's module docs).
     pub(crate) fn edit_block(
@@ -1070,15 +1026,6 @@ impl WorldHost {
             .claim_plot(store, session, plot, Instant::now())?;
         self.route_joined(placement.events.clone());
         Ok(placement)
-    }
-
-    /// Saves the player's placed cornerstone; returns the revision.
-    pub(crate) fn save_cornerstone(
-        &mut self,
-        store: &mut Store,
-        session: SessionId,
-    ) -> Result<u32, WorldError> {
-        self.registry.save_cornerstone(store, session)
     }
 
     /// Saves an admin's build as a new revision of `account`'s slot
@@ -1114,25 +1061,17 @@ impl WorldHost {
     }
 
     /// Picks the player's cornerstone up (saving it first if it changed), its fixtures and upkeep
-    /// entities taken away joined ([`WorldHost::route_joined`]).
+    /// entities taken away joined ([`WorldHost::route_joined`]). Only the host's tests pick one
+    /// up this way; trove-world picks it up itself when its owner leaves.
+    #[cfg(test)]
     pub(crate) fn remove_cornerstone(
         &mut self,
         store: &mut Store,
         session: SessionId,
-    ) -> Result<CornerstoneRemoval, WorldError> {
+    ) -> Result<trove_world::CornerstoneRemoval, WorldError> {
         let removal = self.registry.remove_cornerstone(store, session)?;
         self.route_joined(removal.events.clone());
         Ok(removal)
-    }
-
-    /// Where a world change would send the player (loading the target); nothing moves.
-    pub(crate) fn request_world_change(
-        &mut self,
-        store: &mut Store,
-        session: SessionId,
-        target: &WorldTarget,
-    ) -> Result<TransferDecision, WorldError> {
-        self.registry.request_world_change(store, session, target)
     }
 
     /// The protected areas a loaded world enforces right now.
@@ -1581,24 +1520,13 @@ impl WorldHost {
     }
 }
 
-/// Writes the audit row of a change of `account`'s items, after the change: `action` by `actor`,
-/// the account as target, `note` saying what changed (prefabs and counts, never a player's name).
 /// How far ahead of a player `!drop` drops its loot, in blocks (ours: within [`trove_world::loot::LOOT_REACH`]).
 pub(crate) const DROP_AHEAD: f32 = 3.0;
 
+/// Writes the audit row of a change of `account`'s items, after the change ([`audit`]).
 fn audit_items(store: &mut Store, actor: Actor, action: &str, account: AccountId, note: &str) {
     let target = format!("account:{}", account.0);
-    let recorded = store.audit().record(
-        actor,
-        &AuditRecord {
-            action,
-            target: Some(&target),
-            before_hash: None,
-            after_hash: None,
-            note: Some(note),
-        },
-    );
-    if let Err(error) = recorded {
+    if let Err(error) = audit(store, actor, action, &target, note) {
         error!(%error, action, "the audit row of an item change could not be written");
     }
 }

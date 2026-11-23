@@ -368,98 +368,38 @@ async fn a_silent_server_times_out_in_every_stage() {
     }
 }
 
+/// `choices` promises that a challenge ends the session on any connection, and nothing answers
+/// it. Regression: on the AS connection it was taken for an ordinary message and the login
+/// waited for a world assignment until it timed out.
 #[tokio::test]
-async fn an_xc_challenge_on_the_world_connection_ends_the_login() {
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let script = tokio::spawn(async move {
-        let mut as_conn = server.accept_as().await;
-        as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &assign(&server)).await;
-        let mut world = server.accept_world().await;
-        world_handshake(&mut world).await;
-        world_login_request(&mut world).await;
-        world
-            .send(&raw(
+async fn an_xc_challenge_ends_the_login_on_any_connection() {
+    for (at, conn, stage) in [
+        (SilentAfter::Login, Conn::As, Stage::AsLogin),
+        (SilentAfter::WorldHandshake, Conn::World, Stage::WorldLogin),
+        (SilentAfter::PostLoginAck, Conn::MapData, Stage::MapData),
+    ] {
+        let server = FakeServer::bind().await;
+        let as_addr = server.as_addr();
+        let script = tokio::spawn(async move {
+            let mut held = serve_until(&server, at).await;
+            let last = held.last_mut().expect("a connection");
+            last.send(&raw(
                 msgs::WorldXcChallenge::TYPE_ID,
                 vec![RawField::uint(0, 1), RawField::text(1, "0000000Achallenge")],
             ))
             .await;
-        // The client must not answer it.
-        world.expect_nothing(Duration::from_millis(200)).await;
-        (server, as_conn, world)
-    });
-    let (error, _) = login_error(as_addr, config()).await;
-    assert!(
-        matches!(error, ClientError::XcChallenge { conn: Conn::World }),
-        "{error}"
-    );
-    assert!(error.to_string().contains("never challenges"));
-    drop(script.await.expect("script"));
-}
-
-/// `choices` promises that a challenge ends the session on any connection. Regression: on the
-/// AS connection it was taken for an ordinary message and the login waited for a world
-/// assignment until it timed out.
-#[tokio::test]
-async fn an_xc_challenge_on_the_as_connection_ends_the_login() {
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let script = tokio::spawn(async move {
-        let mut conn = server.accept_as().await;
-        as_handshake(&mut conn).await;
-        conn.expect(msgs::AuthLogin::TYPE_ID).await;
-        conn.send(&raw(
-            msgs::WorldXcChallenge::TYPE_ID,
-            vec![RawField::uint(0, 1), RawField::text(1, "0000000Achallenge")],
-        ))
-        .await;
-        // The client must not answer it.
-        conn.expect_nothing(Duration::from_millis(200)).await;
-        (server, conn)
-    });
-    let (error, session) = login_error(as_addr, quick_config(Duration::from_secs(2))).await;
-    assert!(
-        matches!(error, ClientError::XcChallenge { conn: Conn::As }),
-        "{error}"
-    );
-    assert_eq!(session.stage(), Stage::AsLogin);
-    drop(script.await.expect("script"));
-}
-
-#[tokio::test]
-async fn an_xc_challenge_on_the_mapdata_connection_ends_the_login() {
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let script = tokio::spawn(async move {
-        let mut as_conn = server.accept_as().await;
-        as_handshake(&mut as_conn).await;
-        as_login(&mut as_conn, &assign(&server)).await;
-        let mut world = server.accept_world().await;
-        world_handshake(&mut world).await;
-        world_login_request(&mut world).await;
-        world.send_deflated(&login_finished()).await;
-        let mut mapdata = server.accept_world().await;
-        mapdata.expect(msgs::WorldPostLoginAck::TYPE_ID).await;
-        mapdata
-            .send(&raw(
-                msgs::WorldXcChallenge::TYPE_ID,
-                vec![RawField::uint(0, 2)],
-            ))
-            .await;
-        (server, as_conn, world, mapdata)
-    });
-    let (error, _) = login_error(as_addr, config()).await;
-    assert!(
-        matches!(
-            error,
-            ClientError::XcChallenge {
-                conn: Conn::MapData
-            }
-        ),
-        "{error}"
-    );
-    drop(script.await.expect("script"));
+            last.expect_nothing(Duration::from_millis(200)).await;
+            (server, held)
+        });
+        let (error, session) = login_error(as_addr, quick_config(Duration::from_secs(2))).await;
+        assert!(
+            matches!(error, ClientError::XcChallenge { conn: c } if c == conn),
+            "{conn:?}: {error}"
+        );
+        assert!(error.to_string().contains("never challenges"));
+        assert_eq!(session.stage(), stage);
+        drop(script.await.expect("script"));
+    }
 }
 
 /// What the fake AS sends instead of a handshake ack.

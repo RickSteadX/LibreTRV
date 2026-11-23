@@ -14,13 +14,10 @@
 //! A blob does not say where such a Result stands, so only [`parse_params_as`] reads one, where a
 //! signature of a schema set's `net_events::SIGNATURES` puts it.
 //!
-//! Where this departs from P1's parser it says so: an empty blob is no parameters (P1's parser
-//! refuses it, its encoder writes it), and parsing stops at [`MAX_PARAMS`] parameters,
-//! [`MAX_PARAMS_IN_ALL`] counting those inside lists, and lists nested [`MAX_LIST_DEPTH`] deep.
-//!
-//! A text can hold a player's name, so [`Param::Text`] keeps it in a [`Secret`]: `Debug` shows a
-//! text's length only, and [`kind_names`] and [`describe_kinds`], made for log lines, name kinds
-//! and never a value.
+//! An empty blob is no parameters (P1's parser refuses it), and parsing stops at [`MAX_PARAMS`]
+//! parameters, [`MAX_PARAMS_IN_ALL`] in all and lists nested [`MAX_LIST_DEPTH`] deep. A text can
+//! hold a player's name, so [`Param::Text`] keeps it in a [`Secret`] whose `Debug` shows its length
+//! only, and [`kind_names`] and [`describe_kinds`] name kinds, never a value.
 
 use std::fmt;
 
@@ -320,13 +317,10 @@ pub fn parse_params(blob: &[u8]) -> Result<Vec<Param>, ParamsError> {
     parse_params_as(blob, &[])
 }
 
-/// Reads a `NetEventParams` blob laid out as `signature`, one parameter list of a schema set's
-/// `net_events::SIGNATURES` (a `handled` or a `sent` list): as [`parse_params`] does, except that a
-/// parameter where the signature has a [`ParamKind::Result`] is read as the kind-less Result
-/// ([`Param::Result`]). Every other parameter carries its kind and is read by it whatever the
-/// signature has there, and so are the parameters past the signature's end: the signatures
-/// describe events and are not for refusing one (some lists are partial). A signature without a
-/// Result reads as [`parse_params`] does.
+/// Reads a `NetEventParams` blob laid out as `signature`, a list of a schema set's
+/// `net_events::SIGNATURES`, as [`parse_params`] does, but a parameter where the signature has a
+/// [`ParamKind::Result`] is read as the kind-less Result ([`Param::Result`]). Every other parameter
+/// is read by its own kind: the signatures describe events, they do not refuse them.
 ///
 /// # Errors
 ///

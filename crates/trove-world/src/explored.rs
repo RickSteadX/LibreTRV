@@ -2,26 +2,13 @@
 //! step W11, the map's dungeon markers).
 //!
 //! FACT, the client's code: `WORLD_ZONE_STATE` (0x087837A2, handler `0x1404ec560` →
-//! `FUN_140527620`) fills a set the world keeps at +0x2B8: per region of 1,024 × 1,024 blocks
-//! (the key masks x and z with `!0x3FF`, `FUN_140935740`) 32 bytes, a bit per cell of 64 × 64
-//! blocks (`FUN_140935700` copies at most 32). A cell's bit is `(15 − dz / 64) × 16 + dx / 64` of
-//! the region, `dx` and `dz` the block's offsets from the region's corner, bit `i & 7` of byte
-//! `i >> 3` (`FUN_140935690`). The map draws its fog from the set (`FUN_1402a8d60`, the
-//! `FogOfWarSampleEffect`), and a dungeon of `worldmapdungeon` only where its position's bit is
-//! set (`FUN_14052cf50` → `FUN_1405275a0`), which is why troved's dungeons showed on the compass
-//! but not on the map until troved sent the set.
-//!
-//! OBSERVED, the capture of 2026-10-26 (forms and counts only): the hub's entry holds the message
-//! empty, once. An adventure world's entry holds every region the player has seen, each element
-//! `{0: MAPDATA_COLUMN_REF {0: x, 2: z} of the region's corner, each left out when 0, 1: the 32
-//! bytes}`, after `WORLD_DATA`; then, as the player goes, one message per change holding the whole
-//! mask of each region that changed, most of them one cell more (148 changes in 13 minutes).
-//! A cell was set when the player came within 100 to 200 blocks of its centre, most often 110
-//! to 150.
-//!
-//! Ours: a cell is seen when the player comes within [`EXPLORE_REACH`] of its centre; what a
-//! player has seen of a world is kept while the world is loaded, per account, so that it comes
-//! back with the player.
+//! `FUN_140527620`) fills a set at +0x2B8, per region of 1,024 × 1,024 blocks (`FUN_140935740`) 32
+//! bytes, a bit per cell of 64 × 64 blocks (`FUN_140935700`): bit `(15 − dz / 64) × 16 + dx / 64`,
+//! bit `i & 7` of byte `i >> 3` (`FUN_140935690`). The map draws its fog from it (`FUN_1402a8d60`)
+//! and a `worldmapdungeon` only where its bit is set (`FUN_14052cf50` → `FUN_1405275a0`). OBSERVED,
+//! the capture of 2026-10-26: an adventure entry holds every region seen, then one message per
+//! change; a cell was set within 100 to 200 blocks of its centre. Ours: [`EXPLORE_REACH`], kept per
+//! account while the world is loaded.
 
 use std::collections::BTreeMap;
 
@@ -35,7 +22,7 @@ pub const REGION: i32 = 1024;
 /// distances, module docs).
 pub const EXPLORE_REACH: f32 = 144.0;
 
-/// One region's cells: its corner's x and z, and the 256 bits of its cells (module docs).
+/// One region's cells: its corner's x and z, and the 256 bits of its cells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Region {
     /// The x and z of its corner, multiples of [`REGION`].

@@ -181,10 +181,7 @@ pub use melee::{
     BrainSwing, MELEE_BONE_FIELD, MELEE_SECOND_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape,
     MeleeVolume,
 };
-pub use palette::{
-    BLOCK_MAPPING_PATH, BlockPalette, GENERIC_COLOUR_DIRS, GENERIC_MATERIAL_DIR,
-    GENERIC_MATERIAL_PREFIXES, PaletteEntry, generic_blocks, load_block_palette,
-};
+pub use palette::{BLOCK_MAPPING_PATH, BlockPalette, PaletteEntry, load_block_palette};
 pub use parts::{PartEntry, RigPiece};
 pub use plants::{
     DAY_START, GARDENING_COMPONENT, GARDENING_PATH, GardenPlant, Gardening, INSTA_GROWER_COMPONENT,

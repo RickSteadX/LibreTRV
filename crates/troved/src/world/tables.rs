@@ -100,9 +100,7 @@ pub const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
 ];
 
 /// The placeholder items that place objects, and the prefabs their objects are spawned from, in
-/// the two forms of the install's object items (docs/research/s9-map-columns.md section 14): a
-/// crafting station spawned as its world entity `<item>_interactive`, and a decoration spawned
-/// from its own item prefab.
+/// the two forms of the install's object items (docs/research/s9-map-columns.md section 14).
 pub const PLACEHOLDER_OBJECTS: [(&str, &str); 3] = [
     (
         "placeable/crafting/placeholder_station",
@@ -176,10 +174,8 @@ pub fn placeholder() -> Arc<WorldContent> {
 }
 
 /// The placeholder's prefabs, stand-ins for what the install's hold (FACT, theirs): a creature
-/// for each mob of `data`'s roster, a shooting one with the firefly's `shooterBasic` and its
-/// ability with the firefly's shooter, and that shooter's bullet, so that each has its kind as on
-/// the install; the dungeon chest of MaxHealth 3; and the community chest of 16 slots, its
-/// FlatInventory.
+/// for each mob of `data`'s roster, a shooter and its bullet, the dungeon chest and the community
+/// chest.
 fn stand_ins(data: &Data) -> Prefabs {
     let firefly = ShooterBasic::FIREFLY;
     let shooter = Behaviour {

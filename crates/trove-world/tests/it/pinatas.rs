@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    AbilityUse, AbilityUses, BlockAttacks, CreatureKeys, CreatureShots, CreatureSwings, DamageInfo,
-    GemTiers, HitClamp, ItemCatalog, ItemDef, Param, Prefab, Prefabs, Projectile, Requirement,
-    Spawner, Thrower, UseKind,
+    AbilityUse, AbilityUses, BlockAttacks, CreatureKeys, CreatureShots, CreatureSwings, GemTiers,
+    HitClamp, ItemCatalog, ItemDef, Param, Prefab, Prefabs, Projectile, Requirement, Spawner,
+    Thrower, UseKind,
 };
 use trove_store::Store;
 use trove_world::abilities::AbilityInput;
@@ -177,10 +177,7 @@ fn a_broken_pinata_drops_for_its_thrower_and_those_near_and_none_for_one_far() {
             .move_player(SessionId(session), at, facing, [0.0; 3]);
         moved.unwrap();
     }
-    let blow = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(1_000_000);
     let mut cubes = BTreeSet::new();
     for hit in 1..=20 {
         let at = now + Duration::from_secs(2) + Duration::from_millis(500 * hit);

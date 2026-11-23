@@ -111,8 +111,7 @@ fn item_pointer(
 }
 
 /// The components of `data` the client reads over the prefab `def` (module docs): every item's
-/// lock, its player's choice `locked` or else its default, then a rolled piece's or a gem's own
-/// values.
+/// lock, its player's choice or its default, then a piece's or a gem's own values.
 ///
 /// # Errors
 ///
@@ -585,8 +584,7 @@ pub fn inventory_update(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` after a store purchase: the deltas of `update` as
-/// [`inventory_update`] gives them, then 0xA6 holding its `wallet` after it ([`wallet_body`]; shop
-/// design section 8), then any `claims` delta, its receipt's (rewards design section 3.6).
+/// [`inventory_update`] gives them, then 0xA6 ([`wallet_body`]) and any `claims` delta.
 ///
 /// # Errors
 ///
@@ -743,9 +741,7 @@ pub(super) fn inventory_update_then(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the player `entity` with its forge window's stored item, the own
-/// 0x126 sent whole as the client clears it whole (FACT; gear upgrade design section 3.6): f0
-/// `preview`'s item as an item pointer, or null, f1 the id of the item it previews (0 with a null
-/// f0), f2 0.
+/// 0x126 sent whole as the client clears it whole (FACT; gear upgrade design section 3.6).
 ///
 /// # Errors
 ///
@@ -793,8 +789,7 @@ fn push_inventory(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the community chest `chest` with the delta of its ServiceInventory's
-/// changed slots (0x822, as a player's container's delta; `trove_world::chests`); `None` when
-/// nothing goes on the wire.
+/// changed slots (0x822); `None` when nothing goes on the wire.
 ///
 /// # Errors
 ///
@@ -812,8 +807,7 @@ pub fn chest_update(
 }
 
 /// `WORLD_ENTITY_UPDATE` of the chest service `service` with `held`, a community chest's slots,
-/// as its whole `ServiceInventory` (0x822): what the client's chest window shows
-/// (`crate::world::host`'s chest service).
+/// as its whole `ServiceInventory` (0x822), what the client's chest window shows.
 ///
 /// # Errors
 ///
@@ -874,13 +868,9 @@ pub struct LookDelta {
 const FACE_SLOT: u64 = 5;
 
 /// The `WORLD_ENTITY_UPDATE` of the player `entity` that an equip or another change of its active
-/// class's gear makes (trove-world's `EquipmentChanged`): the changed containers' slots, with
-/// `extra` over the class inventory's items it names (a style's look), then the rig's delta of
-/// `look`, the equipment's bindings it set (each 0x84 field 0's element of its slot type) with the
-/// face's hide element, the quick slots that followed, the head's delta and the stats' delta
-/// ([`super::stats_delta`]), in that order, as the others' equips came (OBSERVED,
-/// docs/research/gear-items.md section 3.4: 0x196, 0x1C0, 0x50, 0x84, 0x5E, 0xDC, 0x0E). `None`
-/// when nothing changed.
+/// class's gear makes: the changed containers' slots, the rig, the bindings, the quick slots, the
+/// head and the stats, in the order the others' equips came (OBSERVED, docs/research/gear-items.md
+/// section 3.4); `None` when nothing changed.
 ///
 /// # Errors
 ///

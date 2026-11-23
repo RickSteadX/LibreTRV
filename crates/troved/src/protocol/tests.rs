@@ -1455,9 +1455,7 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
     );
 }
 
-/// Shadow Titans step PG2, made-up parts: each `DetachPart` names its attach point and its sound
-/// on 0x1B2 (217), then one update sets each entry's f1 to its piece's model and takes the piece
-/// off the rig with the rig's count; a player who comes later gets the update alone.
+/// A mob's lost parts each detach on 0x1B2, then one update sets its list and its rig.
 #[test]
 fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
     use trove_content::tables::{PartEntry, RigPiece};
@@ -1496,10 +1494,7 @@ fn a_mobs_lost_parts_detach_then_update_its_list_and_rig() {
     assert_eq!(round_trip(&later[0]), update);
 }
 
-/// Shadow Titans step DN5, made-up values: a mob's leap tells `SetLeapVelocity (velocity)` as an
-/// item RPC on its ability, on 0x78 in the ability slots' field 4, its payload in its event's sent
-/// kinds of the schema, then a zero. A player's dash (the neon ninja's step NN10) tells its
-/// `SetPositionTarget (target, position)` the same, field 4 the bar's 202.
+/// A mob's leap tells its velocity and a dash its aim as item RPCs, in the schema's kinds.
 #[test]
 fn a_mobs_leap_tells_its_velocity_and_a_dash_its_aim_in_the_schemas_kinds() {
     use trove_codec::generated::exe_103_457::net_events::SIGNATURES;
@@ -2003,9 +1998,9 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
         assert_eq!(made.two_levels, zone.biome == Biome::Giantlands);
         // The map's colour, sprite and label, and the music, are the biome's; the sea's zones
         // stay off the map's labels and sprites (step W7c).
-        assert_eq!(made.colour, zone.biome.colour());
-        assert_eq!(made.sprite, zone.biome.sprite());
-        assert_eq!(made.music, zone.biome.music());
+        assert_eq!(made.colour, zone.biome.row().look.colour);
+        assert_eq!(made.sprite, zone.biome.row().look.sprite);
+        assert_eq!(made.music, zone.biome.row().look.music);
         assert_eq!(made.on_map, zone.biome != Biome::Sea);
     }
     assert!(definition.scenario.zones.iter().any(|zone| zone.two_levels));
@@ -2137,9 +2132,7 @@ fn an_ally_spawns_from_its_npc_prefab_with_its_player_and_a_mobs_stats() {
     );
 }
 
-/// An ally's pace changes write only what changes of its MovementSpeed modifiers, in the official
-/// shapes (gear-items.md section 6.3): key 0 the walking slow (×0 with its amount left out), key 1
-/// its player's speed set, the map's size the count.
+/// An ally's pace changes only its MovementSpeed modifiers that change, in the official shapes.
 #[test]
 fn an_allys_pace_changes_its_modifiers_as_the_official_server_did() {
     use trove_world::allies::Pace;
@@ -2395,9 +2388,7 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     assert!(through.contains(&format!("be 0b 16 00 04 {id} 08")));
 }
 
-/// Shadow Tower step T5c: what the HUD's quest line reads (FACT), in boom's official forms with
-/// made-up ids: the quest's region around its cell, a wave's statuses, a death's set in place, and
-/// the end's `QuestRewardsGranted` before the quest's update.
+/// A totem's quest goes out in boom's official forms, which the HUD's quest line reads (FACT).
 #[test]
 fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_server_sent_them() {
     use trove_world::EntityId;

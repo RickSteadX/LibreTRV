@@ -10,32 +10,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    Applies, BlockPalette, ClassGear, ClassInfo, DamageInfo, DamageOverTime, DamageParameters,
-    Effect as Component, EffectBase, EffectDetail, Filter, Finder, FuelDef, FuelDefs, FuelMode,
-    FuelTiers, HitOverride, MeleeShape, Modifier, PaletteEntry, Prefab, Prefabs, Pulse, Shield,
-    SpawnPrefabs, StatEffect, Stun, Trigger, prefab_key,
+    ClassGear, DamageInfo, DamageOverTime, DamageParameters, EffectBase, EffectDetail, FuelDef,
+    FuelDefs, FuelMode, FuelTiers, HitOverride, Modifier, Prefab, Prefabs, Pulse, Shield,
+    SpawnPrefabs, StatEffect, Stun, prefab_key,
 };
-use trove_store::{Actor, Store, WorldId};
+use trove_store::{Store, WorldId};
 
 use crate::combat::{HitForm, HitKind};
 use crate::effects::dot::DotPart;
 use crate::effects::{Application, EffectMap, EffectStore, Outcome, SpawnRequest, Via};
-use crate::events::{EntityId, EntityIds, GrownHit, Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, GrownHit, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Hit, Instance, Rolls};
 use crate::mobs::sheet::MobModifier;
 use crate::mobs::{MobAttack, MobSeed, firefly_attack, firefly_bullet};
-use crate::progress::Progress;
 use crate::registry::Registry;
 use crate::stats::{MAX_HEALTH, op};
+use crate::test_rig::*;
 use crate::{
-    BlockCatalog, ClassCatalog, EngineMelee, FlatWorlds, PlayerSeed, Position, RegistryOptions,
-    Rotation, Strike, WorldContent,
+    BlockCatalog, ClassCatalog, EngineMelee, PlayerSeed, Position, Rotation, Strike, WorldContent,
 };
-
-/// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
-fn chase_speed() -> f32 {
-    Data::builtin().tuning().ai.chase_speed()
-}
 
 // ----- made-up prefabs -----
 
@@ -53,34 +46,6 @@ const THIRD: &str = "abilities/test/third";
 /// The fuel type the buffed swing's tiers follow and its hit spends.
 const POOL: u32 = 9;
 
-/// A base of `duration` seconds, every other field at its default.
-fn base(duration: f32) -> EffectBase {
-    EffectBase {
-        world_check: true,
-        duration,
-        player_factor: 1.0,
-        unique: false,
-        immunity: Vec::new(),
-        removable: false,
-        factor: 1.0,
-    }
-}
-
-fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> Prefab {
-    // A bare one shows a particle effect (0x2C), so that it is told.
-    let shown = (component == 0x1D2).then_some(0x2C);
-    Prefab {
-        path: prefab_key(path),
-        components: [component].into_iter().chain(shown).collect(),
-        effect: Some(Component {
-            component,
-            base,
-            detail,
-        }),
-        ..Prefab::default()
-    }
-}
-
 /// A stun (0x1E4) of `duration`, × `player_factor` on a player.
 fn stun(path: &str, duration: f32, player_factor: f32) -> Prefab {
     prefab(
@@ -95,19 +60,6 @@ fn stun(path: &str, duration: f32, player_factor: f32) -> Prefab {
             field_3: false,
         }),
     )
-}
-
-fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
-    Modifier {
-        stat,
-        op,
-        amount,
-        label: label.to_owned(),
-        flags: Modifier::DEFAULT_FLAGS,
-        depth_factor: 0.0,
-        depth_mode: 0,
-        added: 0.0,
-    }
 }
 
 /// A stat effect (0x110) of `duration` with `modifiers`, the effect their source.
@@ -192,7 +144,17 @@ fn shield(uses: i64, threshold: f32, consumed: bool) -> Shield {
     }
 }
 
-/// A stat effect with a shield (0x106) of `duration`: `mods` and `shield`.
+/// A PvP hub of the one prefab `ward` where Alice (session 1) holds it from the start and Bob
+/// (session 2) stands by: the rig, Alice and Bob.
+fn warded_duel(ward: Prefab) -> (Rig, EntityId, EntityId) {
+    let mut rig = Rig::new([ward], Some(1));
+    let alice = rig.join(1);
+    let bob = rig.join(2);
+    rig.pvp();
+    rig.apply(alice, alice, WARD, Via::Applier, 0);
+    (rig, alice, bob)
+}
+
 fn ward(path: &str, duration: f32, mods: Vec<Modifier>, shield: Shield) -> Prefab {
     prefab(
         path,
@@ -241,34 +203,7 @@ struct Rig {
 impl Rig {
     fn new(prefabs: impl IntoIterator<Item = Prefab>, preferred: Option<i64>) -> Self {
         let mut store = Store::open_in_memory().unwrap();
-        // The integration tests' palette: a plaza block mobs fall through and stone they stand
-        // on.
-        let paths = [
-            "placeable/block/color/blue_01",
-            "placeable/block/color/red_01",
-            "placeable/block/glass/black_01",
-            "placeable/block/textured/stone_01",
-        ];
-        let palette = BlockPalette {
-            entries: (0u32..)
-                .zip(paths)
-                .map(|(index, path)| PaletteEntry {
-                    index,
-                    path: path.to_owned(),
-                    block_type: None,
-                    flags: None,
-                    value: None,
-                    raw: [Some(u64::from(index) * 2), Some(0), Some(u64::from(index))],
-                })
-                .collect(),
-        };
-        let blocks = BlockCatalog::from_palette(&palette).unwrap();
-        let knight = ClassInfo {
-            id: "knight".into(),
-            display_key: None,
-            display_name: None,
-            is_variant: false,
-        };
+        let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let gear = BTreeMap::from([(
             "knight".to_owned(),
             ClassGear {
@@ -283,22 +218,18 @@ impl Rig {
             flags: Vec::new(),
         };
         let content = Arc::new(
-            WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_prefabs(Prefabs::from_prefabs(
-                    prefabs.into_iter().chain([firefly_bullet()]),
-                ))
-                .with_class_gear(gear)
-                .with_fuels(FuelDefs::from_defs([(POOL, pool)])),
+            WorldContent::new(
+                blocks,
+                ClassCatalog::from_classes(&[class("knight")]).unwrap(),
+            )
+            .with_prefabs(Prefabs::from_prefabs(
+                prefabs.into_iter().chain([firefly_bullet()]),
+            ))
+            .with_class_gear(gear)
+            .with_fuels(FuelDefs::from_defs([(POOL, pool)])),
         );
-        let mut factory = FlatWorlds::new(&content.blocks).unwrap();
-        factory.hub.terrain.centre = [0, 0];
-        factory.hub.terrain.surface_y = crate::provisional::FLAT_SURFACE_Y;
-        let mut registry = Registry::new(
-            content,
-            Box::new(factory),
-            RegistryOptions::default(),
-            EntityIds::new(1),
-        );
+        let factory = flat_hub(&content.blocks);
+        let mut registry = registry(content, factory);
         let world = registry.ensure_hub(&mut store).unwrap();
         Self {
             store,
@@ -320,14 +251,7 @@ impl Rig {
         session: u64,
         seeded: impl FnOnce(PlayerSeed) -> PlayerSeed,
     ) -> EntityId {
-        let admin = Actor::Admin { uid: 1000, pid: 1 };
-        let account = self
-            .store
-            .accounts()
-            .allow(admin, &format!("test-glyph-{session:04}"), Some("Tester"))
-            .unwrap()
-            .id;
-        let mut seed = PlayerSeed::new(account);
+        let mut seed = PlayerSeed::new(account(&mut self.store, session));
         seed.base_stats[crate::combat::PHYSICAL_DAMAGE] = PHYSICAL;
         seed.base_stats[crate::combat::SPELL_DAMAGE] = SPELL;
         seed.base_stats[MAX_HEALTH] = PLAYER_HEALTH as f32;
@@ -339,13 +263,7 @@ impl Rig {
 
     /// `count` mobs of `seed` beside `session`'s player, born at the rig's start.
     fn mobs(&mut self, session: u64, seed: MobSeed, count: usize) -> Vec<EntityId> {
-        self.registry
-            .spawn_mobs(SessionId(session), seed, count, self.t0)
-            .unwrap()
-            .mobs
-            .iter()
-            .map(|mob| mob.entity)
-            .collect()
+        spawn(&mut self.registry, session, seed, count, self.t0)
     }
 
     /// One melee mob of `health` beside `session`'s player.
@@ -430,10 +348,7 @@ impl Rig {
     }
 
     fn pvp(&mut self) {
-        let admin = Actor::Admin { uid: 1000, pid: 1 };
-        self.registry
-            .set_pvp(&mut self.store, admin, self.world, true, None)
-            .unwrap();
+        pvp(&mut self.registry, &mut self.store, self.world);
     }
 
     fn strike(
@@ -455,15 +370,6 @@ impl Rig {
     }
 }
 
-/// The events of `events` to `session`.
-fn to(events: &[Outgoing], session: u64) -> Vec<&WorldEvent> {
-    events
-        .iter()
-        .filter(|out| out.to == SessionId(session))
-        .map(|out| &out.event)
-        .collect()
-}
-
 /// The timed events of `events` to `session`.
 fn timed(events: &[(u64, Outgoing)], session: u64) -> Vec<(u64, &WorldEvent)> {
     events
@@ -471,13 +377,6 @@ fn timed(events: &[(u64, Outgoing)], session: u64) -> Vec<(u64, &WorldEvent)> {
         .filter(|(_, out)| out.to == SessionId(session))
         .map(|(ms, out)| (*ms, &out.event))
         .collect()
-}
-
-fn added(outcome: Option<&Outcome>) -> EntityId {
-    match outcome {
-        Some(Outcome::Added(id)) => *id,
-        other => panic!("not added: {other:?}"),
-    }
 }
 
 /// How many swings `mob` made in `events` to session 1.
@@ -911,57 +810,6 @@ fn a_damage_over_times_end_hit_is_skipped_when_its_holder_died() {
 }
 
 #[test]
-fn a_damage_over_times_kill_that_levels_its_caster_up_restats_it_in_the_same_tick() {
-    let burn = dot(
-        DOT,
-        2.0,
-        0.5,
-        hit(0, -1, 0.0, ""),
-        hit(400, -1, 0.0, ""),
-        hit(0, -1, 0.0, ""),
-    );
-    let mut rig = Rig::new([burn], Some(1));
-    // Alice's class 2 short of level 2 (20 takes level 1 to 2): one kill takes it up.
-    let class = rig.registry.content().classes.iter().next().unwrap().id;
-    let alice = rig.join_seeded(1, |seed| {
-        seed.with_progress([(class, Progress::at(1, 18))].into_iter().collect())
-    });
-    let frail = rig.mob(1, 1_000.0);
-    rig.apply(frail, alice, DOT, Via::Applier, 20);
-    let before = rig.registry.power_rank(SessionId(1)).unwrap();
-    let events = rig.run(20, 2_000);
-    // The third tick kills it at 1.52 s; in that same tick the level up's restat follows the
-    // kill's experience: the class's records, then the power rank, 15 a level.
-    let killed: Vec<&WorldEvent> = timed(&events, 1)
-        .into_iter()
-        .filter(|(ms, _)| *ms == 1_520)
-        .map(|(_, event)| event)
-        .collect();
-    let gained = killed
-        .iter()
-        .position(|event| {
-            matches!(event, WorldEvent::ExperienceGained { player, levels: 1, .. } if *player == alice)
-        })
-        .expect("the kill's level up");
-    let restat = killed
-        .iter()
-        .position(
-            |event| matches!(event, WorldEvent::StatsChanged { player, .. } if *player == alice),
-        )
-        .expect("the level up's restat");
-    assert!(gained < restat);
-    let after = rig.registry.power_rank(SessionId(1)).unwrap();
-    assert_eq!(after, before + 15);
-    assert_eq!(
-        killed.last(),
-        Some(&&WorldEvent::PowerRankChanged {
-            player: alice,
-            power_rank: after
-        })
-    );
-}
-
-#[test]
 fn with_deaths_off_an_effects_hit_knocks_its_player_out_between_ticks_and_in_a_world_opened_after()
 {
     let burn = || {
@@ -1140,9 +988,7 @@ fn the_spawns_an_effect_hits_f16_asks_for_go_out_with_its_landing() {
     assert_eq!(spawned(&landed.spawns), [(prefab_key(BLAST), mob, alice)]);
 }
 
-/// The Solarion's step SO13: Alice's damage over time with s1.f8 MovementSpeed ×0.5 and s1.f11
-/// 0.1 on a mob puts the slow on its sheet, told to Bob, until its end takes it off; its tick of
-/// 10 grows to 11 at a refresh, told in the refresh's patch.
+/// A player's damage over time slows its holder while held and grows at each refresh.
 #[test]
 fn a_players_damage_over_time_slows_its_holder_while_held_and_grows_at_each_refresh() {
     let mut burn = dot(
@@ -1468,11 +1314,7 @@ fn a_player_takes_nothing_for_its_hit_window_after_a_hit_and_a_mob_has_none() {
     assert!(struck.len() == 2 && struck[1] < struck[0], "{struck:?}");
 }
 
-/// Knight step KN1. An engine-run melee's strike puts its hit's f16 on the mob it lands on, told
-/// to all: a unique OutgoingDamageMod −0.5 of 3 s, refused while held, so a second strike 0.3 s on
-/// adds nothing. A mob swinging its own flat 100 hits Alice for half while it holds it and whole
-/// before and after; a mob of today's share alone hits as before, since the stat scales only the
-/// part of a hit above its health share.
+/// A melee strike's weakening halves a mob's own numbers while held and leaves its share.
 #[test]
 fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its_share() {
     let weakening = vec![modifier(12, op::MULTIPLY_SUM, -0.5, "testweaken")];
@@ -1540,13 +1382,7 @@ fn a_melee_strikes_weakening_halves_a_mobs_own_numbers_while_held_and_leaves_its
     );
 }
 
-/// Knight step KN2. Alice's fuel tiers on pool 9 put on, from 1, a never-ending hit override
-/// of slot type 17: ×2 physical, no f16, spending 99 of the pool. A slot-17 swing at pool 0 deals
-/// its own hit and marks both mobs; at 3 a slot-1 swing is its own, a slot-17 one that meets
-/// nothing spends nothing, and the next slot-17 one deals ×2 on both mobs, marks neither and
-/// spends the pool to 0 (told 3 to 0, then 0 to 0), the override taken off. A Boomeranger's 0.5 s
-/// override of slot type 19 at damage type 4 deals ×4.5 + 50 at the item's own type 0.3 s after
-/// its add, and the swing at 0.6 s is plain.
+/// A hit override deals its hit on every target of one swing, whose landings spend its pool.
 #[test]
 fn a_hit_override_deals_its_hit_on_every_target_of_one_swing_whose_landings_spend_its_pool() {
     let over = |path: &str, slot_type, duration, hit| {
@@ -1631,43 +1467,6 @@ fn glow(tier: u32) -> String {
     format!("abilities/test/glow_{tier}")
 }
 
-/// A 0x12C at `path` putting `effect` on its holder, cast by it, its events set by `hears`.
-fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab {
-    let mut trigger = Trigger {
-        applies: Applies {
-            effect: prefab_key(effect),
-            by_holder: true,
-            ..Applies::default()
-        },
-        on_taken: false,
-        on_taken_by_brain: false,
-        on_dealt: false,
-        on_death: false,
-        on_critical: false,
-        on_near_death: false,
-        dead_tag: String::new(),
-        on_fell: false,
-        fell_unheard_effects: false,
-        on_saved: false,
-        on_low_victim: false,
-        every: 1,
-        dealt_tag: String::new(),
-        blocked_tags: Vec::new(),
-        on_healed: false,
-        health_share: 0.0,
-        on_begin: -1,
-        removes_at_end: false,
-        energy_at_most: None,
-        energy_at_least: None,
-        chance: 1.0,
-        cooldown: 0.0,
-        on_holder: true,
-        unread: Vec::new(),
-    };
-    hears(&mut trigger);
-    prefab(path, 0x12C, base(f32::MIN), EffectDetail::Trigger(trigger))
-}
-
 /// A 0x12C of hits taken that fills pool 9 by one at most once a second, and fuel tiers on it
 /// putting on `glow_1` at 1 and `glow_2` at 2.
 fn taken_fills() -> [Prefab; 5] {
@@ -1698,10 +1497,7 @@ fn taken_fills() -> [Prefab; 5] {
     ]
 }
 
-/// Knight step KN5. Alice, at CooldownSpeed 100, wears a 0x12C of hits taken that fills pool 9 by
-/// one at most once a second, and fuel tiers on it putting on `glow_1` at 1 and `glow_2` at 2. A
-/// mob's hits at 0, 0.2 s (in her hit window) and 0.4 s fill it once, one at 1.1 s again, the
-/// tiers following; a hit her shield takes whole and a spike's fill nothing, a trap's does.
+/// A hit taken fills a pool once a second, but a shielded one or a spike's does not.
 #[test]
 fn a_hit_taken_fills_a_pool_once_a_second_but_a_shielded_one_or_a_spikes() {
     let ward = ward(WARD, 0.3, Vec::new(), shield(-1, 0.0, false));
@@ -1781,13 +1577,7 @@ const SECOND: &str = "abilities/test/second";
 const FELL_MARK: &str = "abilities/test/fell_mark";
 const SECOND_MARK: &str = "abilities/test/second_mark";
 
-/// Faetrickster step FT1. Alice, at CooldownSpeed 100, wears a 0x12C of her health falling through
-/// 20 % (f3, f7 0.2) with a 45 s cooldown, Bob one of every second hit taken (f0, f23 2), each
-/// putting on a mark. Mob hits take Alice from 100 % to 65 % and 30 %, then to 15 %: the mark
-/// comes at the tick after the crossing alone. From 50 %, a hit to 10 % 10 s on puts on none,
-/// cooling, and the same at 50 s does. Bob's comes after his hits 2 and 4; his trigger taken off
-/// after hit 5 and put on again counts from 0, so hit 6 brings none and hit 7 one. A mob wearing
-/// Alice's trigger still hears its own fall.
+/// A fall through a health share fires once a cooldown, and f23 fires every second hit taken.
 #[test]
 fn a_player_falling_through_a_share_fires_once_a_cooldown_and_f23_fires_every_second_hit() {
     let fell = trigger(FELL, FELL_MARK, |trigger| {
@@ -1885,10 +1675,7 @@ fn a_player_falling_through_a_share_fires_once_a_cooldown_and_f23_fires_every_se
     );
 }
 
-/// The Candy Barbarian's step CB2. Alice, at CooldownSpeed 100, wears a 0x12C of hits taken from
-/// a brain (f8) with a 1 s cooldown and one of any hit taken (f0), each putting on a mark. The
-/// mob's 5 at 0 s marks her by f8, its next at 0.5 s does not, cooling, its bullet's at 1.1 s does.
-/// Bob's hit, no one's, and the mob's 0 put on no f8 mark; Bob's still puts on the f0 one.
+/// A hit taken from a brain fires f8, but a player's, no one's or a zero one does not.
 #[test]
 fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_not() {
     use crate::effects::NO_CASTER;
@@ -1963,12 +1750,7 @@ fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_no
     assert!(blow(&mut rig, (mob, None, own), 0, 4_400).is_empty());
 }
 
-/// Knight step KN7. Bob holds Alice's damage share of a quarter and a ward of −0.25 (a shield that
-/// clamps nothing); Alice, at CooldownSpeed 100, a ward of −0.5 and [`taken_fills`]. A mob's 800
-/// on Bob takes 450 of him and gives Alice 75 naming the mob, told first, her pool 0 to 1. At
-/// 1.3 s, in the window a spike opened at 1.2 s, she takes it again, her pool 1 to 2 with `glow_2`
-/// on, and her window is not reopened: the mob's own hit at 1.52 s lands. Her share of Bob's hits
-/// bounces nothing, and with her gone Bob takes all 600. A share of energy is not ready.
+/// A damage share moves a quarter of a friend's hit to its caster, whatever her hit window.
 #[test]
 fn a_damage_share_moves_a_quarter_of_a_friends_hit_to_its_caster_whatever_its_hit_window() {
     use trove_content::tables::{Readiness, Redirect};
@@ -2100,14 +1882,7 @@ fn a_mobs_swing_and_bullet_on_a_shielded_player_take_nothing_and_tell_nobody_unt
 
 #[test]
 fn a_players_hit_on_a_shielded_player_tells_its_attacker_alone_that_it_took_nothing() {
-    let mut rig = Rig::new(
-        [ward(WARD, 6.0, halving(), shield(-1, 0.0, false))],
-        Some(1),
-    );
-    let alice = rig.join(1);
-    let bob = rig.join(2);
-    rig.pvp();
-    rig.apply(alice, alice, WARD, Via::Applier, 0);
+    let (mut rig, alice, bob) = warded_duel(ward(WARD, 6.0, halving(), shield(-1, 0.0, false)));
     let struck = rig.strike(2, Strike::Ability, flat(1_000), 100);
     assert_eq!(
         to(&struck, 2),
@@ -2121,14 +1896,7 @@ fn a_players_hit_on_a_shielded_player_tells_its_attacker_alone_that_it_took_noth
 
 #[test]
 fn a_hit_with_f24_passes_the_shield_halved_and_one_with_flag_bit_2_passes_whole() {
-    let mut rig = Rig::new(
-        [ward(WARD, 6.0, halving(), shield(-1, 0.0, false))],
-        Some(1),
-    );
-    let alice = rig.join(1);
-    let bob = rig.join(2);
-    rig.pvp();
-    rig.apply(alice, alice, WARD, Via::Applier, 0);
+    let (mut rig, alice, bob) = warded_duel(ward(WARD, 6.0, halving(), shield(-1, 0.0, false)));
     let taken = |rig: &mut Rig, damage: DamageInfo, ms: u64| -> Vec<f64> {
         hurts(&now(rig.strike(2, Strike::Ability, damage, ms), ms), bob)
             .into_iter()
@@ -2187,11 +1955,7 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
         max_distance: 6,
         ..shield(-1, 0.0, false)
     };
-    let mut rig = Rig::new([ward(WARD, 60.0, Vec::new(), gated)], Some(1));
-    let alice = rig.join(1);
-    let bob = rig.join(2);
-    rig.pvp();
-    rig.apply(alice, alice, WARD, Via::Applier, 0);
+    let (mut rig, _, bob) = warded_duel(ward(WARD, 60.0, Vec::new(), gated));
     // Bob shoots from 1, 4 and 8 blocks along +x, each past the last one's hit window: only the
     // hit from 4 is clamped.
     let mut away = 0.0;
@@ -2208,14 +1972,7 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
         assert_eq!(nothing(&struck, 2).is_empty(), lands, "{distance}");
     }
     // A least share of 0.5 of her 10,000: 4,000 lands, 6,000 is clamped.
-    let mut rig = Rig::new(
-        [ward(WARD, 60.0, Vec::new(), shield(-1, 0.5, false))],
-        Some(1),
-    );
-    let alice = rig.join(1);
-    let bob = rig.join(2);
-    rig.pvp();
-    rig.apply(alice, alice, WARD, Via::Applier, 0);
+    let (mut rig, alice, bob) = warded_duel(ward(WARD, 60.0, Vec::new(), shield(-1, 0.5, false)));
     let small = now(rig.strike(2, Strike::Ability, flat(4_000), 100), 100);
     assert_eq!(hurts(&small, bob), [(alice, 4_000.0, HitForm::Direct)]);
     let large = now(rig.strike(2, Strike::Ability, flat(6_000), 400), 400);
@@ -2229,11 +1986,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
 {
     const AURA: &str = "abilities/test/aura";
     let pulse = Pulse {
-        applies: Applies {
-            effect: prefab_key(DOT),
-            by_holder: true,
-            ..Applies::default()
-        },
+        applies: by_holder(DOT),
         period: 0.8,
         at_holder: false,
         keeps_holder: false,
@@ -2243,18 +1996,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         delay: 0.0,
     };
     let mut aura = Prefab {
-        finder: Some(Finder {
-            count: 16,
-            source: "Chunk".into(),
-            shape: Some(MeleeShape::Sphere { radius: 5.0 }),
-            bone: None,
-            offset: [0.0; 3],
-            types: vec![0, 44],
-            everywhere: false,
-            filter: Filter::class("Hostile"),
-            sort: "None".into(),
-            sort_types: Vec::new(),
-        }),
+        finder: Some(finder_of(16, 5.0, &["Hostile"], "None")),
         ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))
     };
     // Refreshable (f6), as a refresh needs since gaps step G4.

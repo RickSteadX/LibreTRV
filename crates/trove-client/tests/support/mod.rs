@@ -668,15 +668,6 @@ pub fn player_full_data(entity: u64, position: Vec3) -> RawMessage {
     .to_raw()
 }
 
-/// `WORLD_PLAYER_REMOVED {0: entity}`.
-pub fn player_removed(entity: u64) -> RawMessage {
-    msgs::WorldPlayerRemoved {
-        entity_id: Some(entity),
-        unknown_fields: Vec::new(),
-    }
-    .to_raw()
-}
-
 /// The server's three replies to a `SetClass` on `entity` (game §4.3).
 pub fn class_replies(entity: u64, class: i64) -> Vec<RawMessage> {
     let reply = |name: &str, params| {

@@ -126,15 +126,10 @@ pub struct Timeouts {
     /// From connect until the handshake and login are done.
     pub login: Duration,
     /// Client silence after which a connection counts as lost; `None`, the default, disables
-    /// the check. The real client is never silent for long (S1: at most 6.3 s on the AS, 2.2 s on
-    /// world; docs/research/s1-capture-results.md section 4.4), but a limit would only add a way to
-    /// lose it. It is also the send timeout: a send the client takes none of for this long (it
-    /// stopped reading) closes the connection; with `None`, 60 s.
+    /// the check. It is also the send timeout; with `None`, 60 s.
     pub idle: Option<Duration>,
     /// How dead peers are found instead (crate::net, `tune_socket`): data troved sent that the
-    /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`),
-    /// and `SO_KEEPALIVE` probes start after half of it without traffic. troved's keepalives and
-    /// map-data pings keep data in flight on the AS and map-data connections.
+    /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`).
     pub dead_peer: Duration,
     /// Interval of troved's `NET_KEEPALIVE` messages on the AS connection, the only one the
     /// official server sends them on: 2 s (OBSERVED, s1-capture-results section 4.2).
@@ -249,13 +244,7 @@ struct AdminSocket {
 }
 
 /// Builds a server from already-loaded components.
-///
-/// Defaults suit tests: listeners on `127.0.0.1` with OS-assigned ports (world `port_base` 0),
-/// the world assignment pointing at `127.0.0.1`, loopback-only access, no admin socket,
-/// [`NoopNotifier`], the placeholder world content ([`crate::world::tables::placeholder`]), the
-/// class numbers of the client's exe ([`ClassNumbering::observed`]), no chat commands, no mobs to
-/// spawn and no spawn templates. A store and the hub entry ([`ServerBuilder::hub_entry`]; for
-/// tests, [`HubEntry::synthetic`]) are required.
+/// Defaults suit tests; a store and the hub entry ([`ServerBuilder::hub_entry`]) are required.
 pub struct ServerBuilder {
     keys: FramingKeys,
     version_check: String,
@@ -267,7 +256,6 @@ pub struct ServerBuilder {
     public_world_address: String,
     allowed_cidrs: Vec<IpNet>,
     admin: Option<AdminSocket>,
-    admin_policy: Option<AccessPolicy>,
     limits: Limits,
     timeouts: Timeouts,
     hub_entry: Option<Arc<HubEntry>>,
@@ -306,7 +294,6 @@ impl std::fmt::Debug for ServerBuilder {
             .field("public_world_address", &self.public_world_address)
             .field("allowed_cidrs", &self.allowed_cidrs)
             .field("admin", &self.admin)
-            .field("admin_policy", &self.admin_policy)
             .field("limits", &self.limits)
             .field("timeouts", &self.timeouts)
             .field("chat_accounts", &self.chat_accounts)
@@ -339,7 +326,6 @@ impl ServerBuilder {
                 IpNet::V6(Ipv6Net::new_assert(Ipv6Addr::LOCALHOST, 128)),
             ],
             admin: None,
-            admin_policy: None,
             limits: Limits::default(),
             timeouts: Timeouts::default(),
             hub_entry: None,
@@ -368,8 +354,7 @@ impl ServerBuilder {
     }
 
     /// A builder for `config`: listeners, world ports, access, admin socket (its group resolved
-    /// in `/etc/group`), the accounts that may give chat commands, store path, limits and
-    /// timeouts.
+    /// in `/etc/group`), the chat command accounts, store path, limits and timeouts.
     ///
     /// # Errors
     ///
@@ -495,14 +480,6 @@ impl ServerBuilder {
         self
     }
 
-    /// Who may use the admin endpoint; by default root, this process's uid and the admin
-    /// socket's group.
-    #[must_use]
-    pub fn admin_policy(mut self, policy: AccessPolicy) -> Self {
-        self.admin_policy = Some(policy);
-        self
-    }
-
     /// The local accounts whose chat lines starting with `!` are admin commands
     /// (`admin.chat_accounts`: `!help`, `!where`, `!spawn`, `!despawn`); empty, the default,
     /// turns chat commands off.
@@ -513,9 +490,7 @@ impl ServerBuilder {
     }
 
     /// The mobs an admin's `!spawn` brings into being, born from the install's prefabs
-    /// ([`MobCatalog`], docs/refactor.md step 4.2; the binary reads them from the install when
-    /// `world.content` is the install). Without them `!spawn` answers that it needs the game's
-    /// files.
+    /// ([`MobCatalog`]). Without them `!spawn` answers that it needs the game's files.
     #[must_use]
     pub fn mobs(mut self, mobs: Arc<MobCatalog>) -> Self {
         self.mobs = Some(mobs);
@@ -523,9 +498,7 @@ impl ServerBuilder {
     }
 
     /// The mob births `trovecap spawn-templates` cut from a capture (the binary reads them from
-    /// `world.spawn_templates`). `!spawn` no longer copies them: it builds its mobs from the
-    /// install's prefabs ([`ServerBuilder::mobs`]), with or without them, and `start` says so
-    /// once. They go once those births have shown themselves on the real client.
+    /// `world.spawn_templates`); `!spawn` no longer copies them.
     #[must_use]
     pub fn spawn_templates(mut self, templates: Arc<SpawnTemplates>) -> Self {
         self.spawn_templates = Some(templates);
@@ -533,10 +506,7 @@ impl ServerBuilder {
     }
 
     /// The store's product books (the binary reads them from `world.product_books`;
-    /// docs/showcase.md P6). The store no longer answers from them: its class page is the one
-    /// troved builds from its class table ([`ClassPage`], docs/refactor.md step 4.1), with or
-    /// without books, and `start` says so once. They go once the built page has shown itself on
-    /// the real client.
+    /// docs/showcase.md P6); the store no longer answers from them ([`ClassPage`]).
     #[must_use]
     pub fn product_books(mut self, books: Arc<ProductBooks>) -> Self {
         self.product_books = Some(books);
@@ -602,9 +572,7 @@ impl ServerBuilder {
     }
 
     /// Streams the hub's map columns past the entry's as players walk (`world.map_stream`): the
-    /// entry content must send map columns, and the hub's bounds widen
-    /// ([`crate::world::columns`]). Off by default. Without it, the hub's terrain is still the
-    /// entry's columns and a flat floor beyond whenever they decode.
+    /// entry content must send map columns ([`crate::world::columns`]). Off by default.
     #[must_use]
     pub fn map_stream(mut self, settings: MapStreamSettings) -> Self {
         self.map_stream = Some(settings);
@@ -612,10 +580,7 @@ impl ServerBuilder {
     }
 
     /// The captured map columns past the entry's (`world.map_columns`): with generated ground they
-    /// bring the plaza's columns past the entry's, and the others are left out; with
-    /// [`MapBeyond::Captured`] streaming sends them instead of the flat column where they have
-    /// one; the hub's terrain takes the cells of those it keeps ([`crate::world::columns`]).
-    /// Needs [`ServerBuilder::map_stream`].
+    /// bring the plaza's columns past the entry's. Needs [`ServerBuilder::map_stream`].
     #[must_use]
     pub fn map_columns(mut self, columns: Arc<CapturedColumns>) -> Self {
         self.map_columns = Some(columns);
@@ -623,9 +588,8 @@ impl ServerBuilder {
     }
 
     /// What lies past the hub's plaza (`world.map_beyond`, `world.map_seed`;
-    /// [`crate::world::columns`]): by default the ground generated with seed 0 behind the plaza's
-    /// captured columns; [`MapBeyond::Captured`] for the entry's columns, the captured ones past
-    /// them and the flat column beyond, as before world generation.
+    /// [`crate::world::columns`]): by default generated ground, [`MapBeyond::Captured`] the
+    /// captured.
     #[must_use]
     pub fn map_beyond(mut self, beyond: MapBeyond) -> Self {
         self.map_beyond = beyond;
@@ -664,9 +628,7 @@ impl ServerBuilder {
     }
 
     /// What the server sends while a player enters a world, and the players it builds into it
-    /// ([`HubEntry`]; the binary's is the `troveps-world-entry/2` file of `world.entry_content`,
-    /// its players built from the install's class files). Player entity ids start above its
-    /// [`HubEntry::highest_entity_id`]. Required.
+    /// ([`HubEntry`]); player entity ids start above its [`HubEntry::highest_entity_id`]. Required.
     #[must_use]
     pub fn hub_entry(mut self, entry: Arc<HubEntry>) -> Self {
         self.hub_entry = Some(entry);
@@ -744,8 +706,7 @@ impl ServerBuilder {
     }
 
     /// Opens the store, sets the worlds up (trove-world creates the hub on first start, with its
-    /// protected centre), binds the admin socket, the AS listeners and every world instance, and
-    /// only then reports ready.
+    /// protected centre), binds every listener and the admin socket, and only then reports ready.
     ///
     /// # Errors
     ///
@@ -1216,9 +1177,7 @@ impl ServerBuilder {
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {
             (Some(admin), Some(listener)) => {
-                let policy = self
-                    .admin_policy
-                    .unwrap_or_else(|| AccessPolicy::new(daemon_uid, admin.group));
+                let policy = AccessPolicy::new(daemon_uid, admin.group);
                 let backend = Arc::new(Backend::new(Arc::clone(&shared)));
                 let stop = shared.shutdown.clone();
                 let serve = trove_admin::serve(listener, backend, policy, async move {
@@ -1287,12 +1246,7 @@ fn ground_pool() -> Result<Arc<trove_world::ground_pool::GroundPool>, StartError
 }
 
 /// Startup work in the store: apply first imports left staged by an interrupted run
-/// (trove-store: `staged(first)` is applied at the next start) for accounts that are allowed.
-/// The worlds, the hub among them, are set up next by the world host.
-///
-/// The store applies imports without looking at the allow-list, so troved checks it: a
-/// first import staged for an account denied since stays staged, and the account's first
-/// login after it is allowed again applies it (`auth::check_account`).
+/// for accounts that are allowed, which the store does not check.
 fn prepare_store(store: &mut Store) -> Result<(), StoreError> {
     for account in store.accounts().list()? {
         if account.import_state == ImportState::Staged(ImportKind::First) {

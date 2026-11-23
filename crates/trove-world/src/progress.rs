@@ -7,22 +7,13 @@
 //! `l + 1` is [`XP_TO_NEXT`]`[l]`, and the table ends at level [`MAX_LEVEL`] with 0xFFFFFFFF. A
 //! class's experience counts up from 0 in each level (0x14 field 1, "experience per class below
 //! the level cap", FACT; the stub's capture: level 6, 101 into it, 1,031 in all).
-//!
-//! A kill of a mob grants the killer's active class tuning.yaml's xp `kill` (OBSERVED:
-//! `GrantExperience (6)` on the killer in 6 of 34 of S1's kills, docs/research/s8-combat.md section
-//! 4; troved grants it for every kill), × its ExperienceBoost factor, a Patron's +50 and a
-//! potion's double ([`crate::stats::StatSheet::experience_factor`]).
-//!
-//! At the cap a class gathers Paragon levels (0x14 field 9; the client's own words,
-//! `$PlayerCommand_GetXP_Prestige_Display`: "Level: {0} - Paragon: {1} -- {2} / {3}"): the
-//! experience it gains there counts up in field 10 (FACT, `FUN_140645500`), and each
-//! [`PARAGON_XP`] of it is one Paragon level (FACT: the authority's grant of Paragon levels,
-//! `FUN_140647240`, gives that much experience for each; that the server's kills fill them at the
-//! same rate is INFERRED). At the cap the HUD shows the Paragon level, modulo 1,000, in place of
-//! the level (FACT, `FUN_14035e840`).
-//!
-//! A player's Trove mastery ([`Mastery`]) follows the install's mastery track
-//! ([`trove_content::tables::MasteryTable`]).
+//! A kill grants tuning.yaml's xp `kill` (OBSERVED: `GrantExperience (6)` in 6 of 34 of S1's kills,
+//! docs/research/s8-combat.md section 4) × [`crate::stats::StatSheet::experience_factor`]. At the
+//! cap Paragon levels count up in field 10 (the client's own words,
+//! `$PlayerCommand_GetXP_Prestige_Display`: "Level: {0} - Paragon: {1} -- {2} / {3}"; FACT,
+//! `FUN_140645500`), one each [`PARAGON_XP`] (FACT, `FUN_140647240`; INFERRED that kills
+//! fill them at that rate), shown modulo 1,000 (FACT, `FUN_14035e840`). Trove mastery ([`Mastery`])
+//! follows [`trove_content::tables::MasteryTable`].
 
 use trove_content::tables::MasteryTable;
 

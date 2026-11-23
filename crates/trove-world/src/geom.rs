@@ -115,8 +115,8 @@ pub struct InvalidChunkGeometry {
     pub size: [u32; 3],
 }
 
-/// The size of a chunk in blocks, per axis. Trove's real chunk geometry is unknown until S7b, so
-/// it is a parameter ([`crate::provisional::DEFAULT_CHUNK_EDGE`]).
+/// The size of a chunk in blocks, per axis: a parameter of the instance
+/// ([`crate::provisional::DEFAULT_CHUNK_EDGE`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ChunkGeometry {
     size: [u32; 3],
@@ -137,11 +137,6 @@ impl ChunkGeometry {
         } else {
             Err(InvalidChunkGeometry { size })
         }
-    }
-
-    /// A cubic geometry of `edge` blocks per axis.
-    pub fn cubic(edge: u32) -> Result<Self, InvalidChunkGeometry> {
-        Self::new([edge; 3])
     }
 
     /// Blocks per axis.
@@ -353,7 +348,7 @@ mod tests {
 
     #[test]
     fn locate_rounds_towards_negative_infinity() {
-        let geometry = ChunkGeometry::cubic(16).unwrap();
+        let geometry = ChunkGeometry::new([16; 3]).unwrap();
         assert_eq!(
             geometry.locate(BlockPos::new(0, 0, 0)),
             (ChunkPos::new(0, 0, 0), 0)
@@ -405,7 +400,7 @@ mod tests {
 
     #[test]
     fn position_reports_out_of_range_instead_of_overflowing() {
-        let geometry = ChunkGeometry::cubic(10).unwrap();
+        let geometry = ChunkGeometry::new([10; 3]).unwrap();
         // The chunk holding i32::MAX runs past it when the size does not divide 2^31.
         let (chunk, _) = geometry.locate(BlockPos::new(i32::MAX, 0, 0));
         assert_eq!(geometry.position(chunk, 9), None);

@@ -3,43 +3,19 @@
 //! the world is loaded. The owner's rule of 2026-10-27, which replaced W12's density around each
 //! player.
 //!
-//! - **Population.** A map column ([`crate::columns::COLUMN_EDGE`] blocks square) is populated the
-//!   first time it lies in a living player's stream circle ([`crate::stream::within_reach`], the
-//!   world's stream radius or [`crate::stream::STREAM_RADIUS`]): the moment troved streams it, or
-//!   would. Its residents ([`populate`]) are drawn from the world's seed and the column alone, so
-//!   the same world holds the same mobs in the same places whatever the order players come: a
-//!   [`GROUP_SHARE`] of its land columns hold a group of one to [`GROUP_MAX`] of the biome's mobs
-//!   (data/biomes.yaml) on the ground's top, never on water, in a cave's mouth, in a dungeon or
-//!   within [`SPAWN_CLEAR`] of the world's spawn. The caves hold none (the owner's rule of
-//!   2026-10-27).
-//! - **No repopulation.** A populated column stays populated; a mob killed is gone for good,
-//!   across troved's restarts too: the store keeps the killed residents' homes (trove-store's
-//!   `dead_residents`, written with the block edits and at shutdown), and a column populated
-//!   again after a restart, the same residents by the rule above, has them dead. Which columns
-//!   are populated is not stored: it follows from the seed. A `world reset` brings the dead back
-//!   (the world's fresh state, the owner's rule of 2026-10-27), and a `world regen` makes a new
-//!   world and discards the dead, so its columns populate anew. A wounded resident's health is not kept: a
-//!   resident wakes whole (ours, the owner's choice of 2026-10-27).
-//! - **Awake and asleep.** A resident is a mob of the world ([`crate::mobs`]) only while a living
-//!   player is within `wake_radius` of its home: it is born then, and goes back to sleep at its
-//!   home ([`crate::WorldEvent::MobRemoved`], not a death) once no living player has been within
-//!   `sleep_radius` for `sleep_after`. A sleeping resident wakes again as itself, so the
-//!   world's far mobs cost nothing and the rule holds: what leaves is what comes back. At most
-//!   `awake_cap` are awake, within the world's `max_mobs` (data/tuning.yaml's `spawner` and
-//!   `world`).
+//! A column's residents ([`populate`]) are drawn from the world's seed and the column alone, when
+//! it first lies in a living player's stream circle; a killed one is gone for good, across restarts
+//! too (trove-store's `dead_residents`), until a `world reset`. A resident is a mob only while a
+//! living player is within `wake_radius` of its home, and sleeps again after `sleep_after`
+//! (data/tuning.yaml's `spawner`).
 //!
-//! The official worlds (counts of six adventure connections of three goldens, OBSERVED): spawner
-//! entities (kind 0x50 with the server's component 0x8C naming the mob, docs/research/
-//! s7-spawn-and-chat.md section 2.3) stood one cell above the ground's top in 2 to 6 % of the
-//! columns (14 % in a candy world), one or two to a column, with about one mob each, and as many
-//! mobs again lived away from any spawner (their source UNKNOWN). Mobs lived on the server out of
-//! view: the client was shown them at 76 to 100 blocks and they left its view at about 90, the
-//! same mob coming back later; new ones were born 48 to 64 blocks from the player; no spawner
-//! bore a second mob within the sessions, so no respawn time shows. The client holds none of the
-//! spawner's rules: the exe's metadata of "a component that spawns prefabs" names the prefab, the
-//! spawn type, the rank and what the spawn inherits, and no count or respawn time (FACT, the help
-//! texts at `0x14113a650` on). troved's columns keep residents in place of spawners, at the
-//! official density; the kinds per biome are ours.
+//! The official worlds (OBSERVED, six adventure connections of three goldens): spawner entities
+//! (kind 0x50 with component 0x8C, docs/research/s7-spawn-and-chat.md section 2.3) stood in 2 to
+//! 6 % of the columns (14 % in a candy world) with about one mob each, and as many mobs again lived
+//! away from any spawner (their source UNKNOWN); mobs were shown at 76 to 100 blocks and born 48
+//! to 64 blocks from the player. The client holds none of the spawner's rules: the exe's metadata
+//! of "a component that spawns prefabs" holds no count or respawn time (FACT, the help texts at
+//! `0x14113a650` on); troved's residents keep the official density.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;

@@ -10,18 +10,15 @@
 //! holds ([`Registry::show_objects`]) and the world's mobs ([`Registry::show_mobs`]); trove-world
 //! addresses those, and what a later arrival is shown of the effects present, to it alone.
 //!
-//! A delta whose map carries its size takes it from its event (a mob's sheet) or from what the
-//! recipient's client was told ([`Told`]: the owner's cooldowns, each holder's effect maps), never
-//! from trove-world's state when it is encoded.
-//!
 //! The events about a player (its presence, moves, class, hits, health, inventory, stats,
 //! interactions, energy, cooldowns, effects and bullets) reach only the players it is shown to
 //! ([`WorldHost::shown_to`]): a hidden puppet, its hits and its health stay among the puppets. A
 //! puppet has no map-data connection: what the table sends there does not reach it.
 //!
 //! A cornerstone's claim and what it shows are on the wire (the `plots` module); saving it and
-//! picking it up are domain operations without a message ([`WorldHost::save_cornerstone`] and the
-//! methods next to it, exposed through [`crate::world::ops::WorldOps`]; docs/flows.md section 8).
+//! picking it up are trove-world's domain operations without a message
+//! ([`trove_world::Registry::save_cornerstone`] and [`trove_world::Registry::remove_cornerstone`];
+//! docs/flows.md section 8).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -131,12 +128,9 @@ fn opens_hit_window(form: HitForm) -> bool {
 }
 
 /// The frame of a player's hit on the mob `mob` ([`WorldEvent::MobHit`]; [`WorldHost::encode`]):
-/// to every player `SetHealthLocal` and `DamageReceived` on the mob (an effect's with
-/// `SetHitInvincibility`, [`opens_hit_window`]), at its death `PlayDyingEffects` and, for a mob
-/// that was moving, its stop; then its updates (its state, or its health bar). The attacker's own
-/// client, or its owner's for a minion's, gets the numbers between the two, `QueueCombatText` of
-/// `text` and `OnDamageDealt` (OBSERVED forms and receivers, s8-combat sections 4, 5 and 8; a
-/// minion's, the chloromancer golden of 2026-10-31).
+/// to every player `SetHealthLocal` and `DamageReceived` on the mob, at its death
+/// `PlayDyingEffects`, then its updates; the attacker's own client gets the numbers between
+/// (OBSERVED forms and receivers, s8-combat sections 4, 5 and 8).
 #[allow(clippy::too_many_arguments)]
 fn mob_hit_frame(
     mob: u64,
@@ -196,8 +190,7 @@ fn mob_hit_frame(
 
 /// The frame of a player's hit on a dungeon's chest ([`WorldEvent::PropHit`]): to every player
 /// `SetHealthLocal` and `DamageReceived` on the chest, then its health bar, or at 0
-/// `PlayDyingEffects` (OBSERVED, S1's chest: these forms at each of its three hits, its health
-/// bar 0.24 s after the second; no combat text).
+/// `PlayDyingEffects` (OBSERVED, S1's chest; no combat text).
 fn prop_hit_frame(
     chest: u64,
     attacker: u64,
@@ -217,14 +210,9 @@ fn prop_hit_frame(
 }
 
 /// The frame of a hit on the player `victim` ([`WorldEvent::PlayerHurt`]; [`WorldHost::encode`]):
-/// `SetHealthLocal`, `DamageReceived` and `CancelFishing` on the player to every player who sees
-/// it, an effect's `SetHitInvincibility` to the victim's own client (`own_victim`) alone
-/// ([`opens_hit_window`]); a mob's hit adds the mob's `OnDamageDealt` for that client, a player's
-/// hit in a PvP world the attacker's combat text for the attacker's (`own_attacker`), as after
-/// hitting a mob (OBSERVED forms and receivers for a mob's hit, s8-mob-attacks section 4). A death
-/// save (`saved`) leads with `SetHealthLocal (0)` to all and adds `OnDeathSave` for the victim's
-/// own client after `CancelFishing` (OBSERVED: own 7 of 7, a seen player's 3 of 3 without it). A
-/// `push` is `AddExternalVelocityLocal` after `CancelFishing`, to all (OBSERVED order).
+/// `SetHealthLocal`, `DamageReceived` and `CancelFishing` to every player who sees it, and the rest
+/// as the encode table's `PlayerHurt` rows say (OBSERVED for a mob's hit, s8-mob-attacks section 4;
+/// OBSERVED: a death save's own 7 of 7, a seen player's 3 of 3; OBSERVED, a push's order).
 #[allow(clippy::too_many_arguments)]
 fn player_hurt_frame(
     victim: u64,
@@ -288,9 +276,7 @@ fn in_class_change_order(mut components: Vec<(u64, Vec<u8>)>) -> Vec<(u64, Vec<u
 }
 
 /// `WORLD_ENTITY_UPDATE` of `entity` with the `(wire, body)` pairs of a class switch, framed in
-/// the order of the official update ([`CLASS_CHANGE_ORDER`]): what the others get of a switch
-/// ([`WorldHost::class_change`]), the update a built player's own entity gets with it
-/// (`crate::world::game`), and a ride's change of the bar ([`WorldHost::ride`]).
+/// the order of the official update ([`CLASS_CHANGE_ORDER`]).
 pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) -> RawMessage {
     let mut run = UpdateBuilder::new();
     for (component, body) in in_class_change_order(components) {
@@ -300,11 +286,8 @@ pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) 
 }
 
 /// The form-A spawn of the placed object `object` ([`protocol::placed_object_spawn`]), with the
-/// entity id trove-world gave it when it first showed it ([`ObjectView::entity`]); a key mold of
-/// shadow_tower.yaml's `molds` lists the recipes of the tower's keys ([`TowerData::key_recipes`])
-/// after the categories its station gives it (Shadow Tower step T10, [`protocol::station_spawn`]);
-/// a station's open portal `portal` carries its floor, difficulty, levels and opener (step T12A2,
-/// [`protocol::open_portal_spawn`]). `None` for one without an id, which trove-world never shows.
+/// entity id trove-world gave it when it first showed it ([`ObjectView::entity`]), a key mold's and
+/// an open portal's with their own; `None` for one without an id.
 fn object_spawn(
     object: &ObjectView,
     content: &WorldContent,
@@ -1396,9 +1379,8 @@ impl WorldHost {
     }
 
     /// The form-A `WORLD_SPAWN_ENTITY` of the mob `view` ([`protocol::object_spawn`]), its
-    /// override list as the mob catalog builds the birth over the mob's prefab
-    /// ([`MobCatalog::birth`]), with the hub's biome tag in every world (the `admin` module's
-    /// docs). `None`, logged, when the host has no catalog or the catalog cannot build it.
+    /// override list as the mob catalog builds it ([`MobCatalog::birth`]); `None`, logged, when it
+    /// cannot.
     fn mob_birth(&self, view: &MobView) -> Option<RawMessage> {
         let data = &self.registry.content().data;
         let Some(id) = data.find(&view.kind) else {
@@ -1428,10 +1410,8 @@ impl WorldHost {
     }
 
     /// The world map's dungeons of `to`'s world with its cleared ones marked
-    /// ([`WorldEvent::DungeonsCleared`]): `WORLD_ENTITY_UPDATE {0: the service entity that holds
-    /// worldmapdungeon, 1: its whole body}`, as S1's update of that service when its lair was
-    /// cleared (OBSERVED; troved sends the whole map where S1 patched one record). `None` outside
-    /// an adventure world or without that service.
+    /// ([`WorldEvent::DungeonsCleared`]): the service's whole body, as S1's update when its lair
+    /// was cleared (OBSERVED); `None` without that service.
     fn dungeon_marks(&self, to: SessionId) -> Option<RawMessage> {
         let world = self.registry.world_of(to)?;
         let instance = self.registry.instance(world)?;
@@ -1501,14 +1481,9 @@ impl WorldHost {
     }
 
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
-    /// they are shown ([`Join::shown_name`], else the one trove-world gave it), where it stands
-    /// and faces, its current health, trove-world's ([`Registry::player_health`]), its classes'
-    /// progress, the collectables it chose, what it holds ([`Registry::inventory`], of which the
-    /// others' view keeps the slots of the containers they are shown), its stats sheet
-    /// ([`Registry::stats`], as its own entity's; OBSERVED, S1), its gems' swaps
-    /// ([`WorldHost::swap_ins`]) and the cornerstones it placed in its world. Of the classes it
-    /// owns the profile names the active one, and of its cornerstones' slots none: the host does
-    /// not read them here, and only their owner gets them.
+    /// they are shown ([`Join::shown_name`]), where it stands and faces, its health, progress,
+    /// choices, what it holds and its stats sheet ([`Registry::stats`]; OBSERVED, S1), none of its
+    /// slots.
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
@@ -1614,11 +1589,8 @@ impl WorldHost {
 
     /// `WORLD_PLAYER_FULL_DATA` of the player `view`: the entity the hub entry builds for the
     /// others ([`HubEntry::others_entity`]) of the player as they see it
-    /// ([`WorldHost::shown_profile`]), with the ids its own entity got and, as the social id, the
-    /// local account id its own entity carries (trove-world's [`PlayerView::account`], the
-    /// account it joined with: a client's `EntryContext::account_id`). `None`, and the others are
-    /// not shown the player, for a class without a wire number and when the builder fails (a bug,
-    /// logged).
+    /// ([`WorldHost::shown_profile`]); `None` for a class without a wire number and when the
+    /// builder fails (logged).
     fn arrival(&self, view: &PlayerView) -> Option<RawMessage> {
         let built = self.arrival_of(view)?.build();
         if built.is_none() {
@@ -1647,10 +1619,8 @@ impl WorldHost {
     }
 
     /// What the other players get of a level up of `entity`'s player, whose class `wire` is at
-    /// `progress` now, `levels` higher: an update of its entity with what the level changes of the
-    /// others' view in place ([`HubEntry::changes`]: the abilities it unlocks, the skin of the
-    /// level), every item kept with its id. `None` when nothing of the view changes or the
-    /// builder fails (a bug, logged).
+    /// `progress` now, `levels` higher: its view's changes in place ([`HubEntry::changes`]); `None`
+    /// when nothing changes or the builder fails.
     fn level_up_seen(
         &self,
         entity: EntityId,
@@ -1673,9 +1643,7 @@ impl WorldHost {
 // ----- the ability engine's events (docs/abilities-plan.md step 8) -------------------------------
 
 /// What a player's client was told of the maps whose deltas carry their size: its own 0x112
-/// cooldowns by path, and each holder's 0x102 maps by (holder, map field), each map's effect ids.
-/// A delta's count is the size that client holds after it, so a player who comes later counts
-/// only what its show and the changes since told it.
+/// cooldowns and each holder's 0x102 maps, so that a delta's count is the size that client holds.
 #[derive(Debug, Default)]
 pub(super) struct Told {
     cooldowns: BTreeSet<String>,
@@ -1712,9 +1680,7 @@ fn sheet_entry(key: u64, entry: &MobModifier) -> protocol::ModifierEntry<'_> {
 
 impl WorldHost {
     /// Notes what `event` tells `to`'s client of a counted map ([`Told`]) and gives the map's
-    /// size after it: for a cooldown's start, change or completion, and an effect's add, refresh or
-    /// removal; `None` for any other event, and for a completion, refresh or removal `to` was never
-    /// told of, which then goes to it without its delta. A holder's removal forgets its effects.
+    /// size after it; `None` for any other event and for one `to` was never told of.
     pub(super) fn note_told(&mut self, to: SessionId, event: &WorldEvent) -> Option<u64> {
         let told = &mut self.members.get_mut(&to)?.told;
         let size = |set: &BTreeSet<u64>| set.len() as u64;
@@ -1782,9 +1748,7 @@ impl WorldHost {
     }
 
     /// The encode table's rows of the ability engine's events ([`WorldHost::encode`]),
-    /// `told_size` the size of the counted map they change as `to`'s client holds it after them
-    /// ([`WorldHost::note_told`]); `None` for any other event. The owner alone gets its energy,
-    /// cooldowns and what a hit of its took nothing of; whoever trove-world names gets the rest.
+    /// `told_size` as in [`WorldHost::encode`]; the owner alone gets its energy and cooldowns.
     fn encode_engine(
         &self,
         event: &WorldEvent,
@@ -1935,8 +1899,8 @@ impl WorldHost {
                     .map_or_else(Vec::new, one)
             }
             // The patch to everyone, and its `ResetActivationTime` on a player holder to that
-            // player alone (INFERRED, trove-world's events table); without the patch, the RPC
-            // alone (OBSERVED, gaps step G3).
+            // player alone (INFERRED, trove-world's events.rs module docs); without the patch,
+            // the RPC alone (OBSERVED, gaps step G3).
             WorldEvent::EffectRefreshed {
                 holder,
                 effect,
@@ -2159,10 +2123,8 @@ impl WorldHost {
     }
 
     /// The birth of the ability entity `view`, as `to` is told it, in one frame
-    /// ([`protocol::ability_entity_spawn`]): its stats as their sheet when its prefab holds no
-    /// 0x0E, else the listed ones, and the effects it holds from its birth. No model of its own:
-    /// the prefab's shows, and the icicle's override from its caster's look waits for step 10's
-    /// rig (docs/abilities-plan.md). `None`, logged, when it cannot be built.
+    /// ([`protocol::ability_entity_spawn`]) with its stats and the effects it holds from its birth;
+    /// `None`, logged, when it cannot be built.
     fn ability_entity_birth(
         &self,
         view: &AbilityEntityView,
@@ -2318,10 +2280,8 @@ impl WorldHost {
     }
 
     /// The 0x102 add of `effect` on `holder` ([`protocol::effects_update`]), its times in `to`'s
-    /// world clock: an `EffectAdded`'s, or one an ability entity holds from its birth. A grapple's
-    /// attach is told as the official told it: as `GRAPPLE_CARRIER` with its 0x27E over it, its
-    /// source its holder, its s1.f1 its slot types, no 0xD4 nor 0x0C (OBSERVED 4 of 4; lunarlancer
-    /// step LL8).
+    /// world clock; a grapple's attach as the official told it (OBSERVED 4 of 4; lunarlancer step
+    /// LL8).
     fn effect_add<'a>(
         &'a self,
         to: SessionId,

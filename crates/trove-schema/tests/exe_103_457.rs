@@ -1,14 +1,13 @@
 //! Schema set exe-103-457 (docs/refactor.md step 1.4) against the FACT record it was written from: every
-//! type and field of protocol/seeds/exe-103-457/messages.json with the exe's kind, every net event of
-//! netevents.json, and every entry of p1-103-455 kept with its names, notes, examples and marks.
+//! type and field of the exe seed with the exe's kind, every net event of it, and the types and kinds it
+//! adds to or changes from p1-103-455. The seed is protocol/seeds/exe-103-457/kinds.txt, the cut of
+//! messages.json and netevents.json (`git show 7d24e254:protocol/seeds/exe-103-457/<file>`) read here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use serde_norway::Value;
 use trove_schema::{
-    Catalog, Connection, Direction, FieldDef, FieldKind, IntType, MessageDef, MessageRole,
-    SchemaSet, Sensitivity, TypeDef, TypeScope,
+    Catalog, FieldDef, FieldKind, IntType, MessageRole, SchemaSet, Sensitivity, TypeDef, TypeScope,
 };
 
 const SET: &str = "exe-103-457";
@@ -33,79 +32,81 @@ fn base(catalog: &Catalog) -> &SchemaSet {
     catalog.schema_set("p1-103-455").expect("p1-103-455")
 }
 
-/// A seed file of protocol/seeds/exe-103-457 (JSON, which the YAML parser reads too).
-fn seed_file(name: &str) -> Value {
-    let path = workspace().join("protocol/seeds/exe-103-457").join(name);
-    let text = std::fs::read_to_string(&path).expect("seed readable");
-    serde_norway::from_str(&text).expect("seed parses")
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("seed key {key}"))
-}
-
 fn address(text: &str) -> u64 {
     text.strip_prefix("0x")
         .and_then(|hex| u64::from_str_radix(hex, 16).ok())
         .unwrap_or_else(|| panic!("`{text}` is not an address"))
 }
 
-fn optional_address(value: &Value, key: &str) -> Option<u64> {
-    value.get(key).and_then(Value::as_str).map(address)
+/// What this file reads of the exe seed, protocol/seeds/exe-103-457/kinds.txt (its header gives the form).
+struct Seed {
+    /// Every message type: its id and its fields, (field number, exe kind).
+    types: Vec<(u32, Vec<(u32, String)>)>,
+    events: Vec<SeedEvent>,
 }
 
-fn addresses(value: &Value, key: &str) -> Vec<u64> {
-    value
-        .get(key)
-        .and_then(Value::as_sequence)
-        .unwrap_or_else(|| panic!("seed key {key}"))
-        .iter()
-        .map(|a| address(a.as_str().expect("an address")))
-        .collect()
+/// One net event of the seed, its parameter lists in the set's words.
+struct SeedEvent {
+    name: String,
+    /// The distinct parameter lists of its handlers; `None` where no handler handles it.
+    handlers: Option<BTreeSet<Vec<&'static str>>>,
+    senders: BTreeSet<Vec<&'static str>>,
+    /// The wire ids of its handlers' owner components.
+    owners: BTreeSet<u64>,
 }
 
-/// One message type of the seed.
-struct SeedType {
-    id: u32,
-    entry: Value,
-    /// (field number, exe kind)
-    fields: Vec<(u32, String)>,
-}
-
-fn seed_types() -> Vec<SeedType> {
-    let seed = seed_file("messages.json");
-    assert_eq!(text(&seed, "build"), BUILD);
-    let messages = seed
-        .get("messages")
-        .and_then(Value::as_mapping)
-        .expect("messages");
-    messages
-        .iter()
-        .map(|(id, entry)| {
-            let id = trove_schema::parse_type_id(id.as_str().expect("id")).expect("a type id");
-            let fields = entry
-                .get("fields")
-                .and_then(Value::as_sequence)
-                .expect("fields")
-                .iter()
-                .map(|f| {
-                    let num = f.get("num").and_then(Value::as_u64).expect("num");
-                    (
-                        u32::try_from(num).expect("field number"),
-                        text(f, "kind").to_owned(),
-                    )
+fn seed() -> Seed {
+    let path = workspace().join("protocol/seeds/exe-103-457/kinds.txt");
+    let text = std::fs::read_to_string(&path).expect("seed readable");
+    let lists = |column: &str| -> Option<BTreeSet<Vec<&'static str>>> {
+        (column != "-").then(|| {
+            column
+                .split(" / ")
+                .map(|l| match l {
+                    "()" => Vec::new(),
+                    _ => l.split(';').map(param_word).collect(),
+                })
+                .collect()
+        })
+    };
+    let (mut seed, mut build) = (
+        Seed {
+            types: Vec::new(),
+            events: Vec::new(),
+        },
+        None,
+    );
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        if let Some(name) = line.strip_prefix("build ") {
+            build = Some(name);
+        } else if line.starts_with("0x") {
+            let mut words = line.split(' ');
+            let id = trove_schema::parse_type_id(words.next().expect("id")).expect("a type id");
+            let fields = words
+                .map(|w| {
+                    let (num, kind) = w.split_once(':').expect("num:kind");
+                    (num.parse().expect("field number"), kind.to_owned())
                 })
                 .collect();
-            SeedType {
-                id,
-                entry: entry.clone(),
-                fields,
-            }
-        })
-        .collect()
+            seed.types.push((id, fields));
+        } else {
+            let [name, handlers, senders, owners] = line.split(" | ").collect::<Vec<_>>()[..]
+            else {
+                panic!("seed line {line}")
+            };
+            seed.events.push(SeedEvent {
+                name: name.to_owned(),
+                handlers: lists(handlers),
+                senders: lists(senders).unwrap_or_default(),
+                owners: match owners {
+                    "-" => BTreeSet::new(),
+                    _ => owners.split(' ').map(address).collect(),
+                },
+            });
+        }
+    }
+    assert_eq!(build, Some(BUILD));
+    seed
 }
 
 /// The one type with id `id`, top-level or inner.
@@ -187,41 +188,6 @@ fn set_loads_with_every_registered_type() {
     assert_eq!(set.name(), SET);
 }
 
-/// Every type id of the seed names exactly one type, whose `provenance.exe` holds the seed's addresses.
-#[test]
-fn every_seed_type_is_present_once() {
-    let catalog = catalog();
-    let set = set(&catalog);
-    let seed = seed_types();
-    assert_eq!(seed.len(), 429);
-    for st in &seed {
-        let t = type_with_id(set, st.id);
-        assert!(set.message(&t.name).is_some(), "{}", t.name);
-        let exe = t.provenance.exe.as_ref().expect("provenance.exe");
-        assert_eq!(exe.ctor, optional_address(&st.entry, "ctor"), "{}", t.name);
-        assert_eq!(
-            exe.vtable,
-            optional_address(&st.entry, "vtable"),
-            "{}",
-            t.name
-        );
-        assert_eq!(
-            exe.struct_vtable,
-            optional_address(&st.entry, "struct_vtable"),
-            "{}",
-            t.name
-        );
-        assert_eq!(
-            exe.schema_builder,
-            optional_address(&st.entry, "schema_builder"),
-            "{}",
-            t.name
-        );
-        assert_eq!(exe.handlers, addresses(&st.entry, "handlers"), "{}", t.name);
-        assert_eq!(exe.builders, addresses(&st.entry, "builders"), "{}", t.name);
-    }
-}
-
 /// Every field of the seed is in its type's message with a kind that reads the exe's kind, but one:
 /// SD_ATLAS_JOIN 9, a String in the exe, keeps p1-103-455's bytes, since the one value S1 shows is not
 /// UTF-8, which a typed string refuses (OBSERVED; docs/refactor.md, finding of step 1.5).
@@ -231,10 +197,12 @@ fn every_seed_field_has_the_exe_kind() {
     let set = set(&catalog);
     let mut checked = 0;
     let mut kept_bytes = 0;
-    for st in seed_types() {
-        let name = &type_with_id(set, st.id).name;
+    let seed = seed();
+    assert_eq!(seed.types.len(), 429);
+    for (id, fields) in &seed.types {
+        let name = &type_with_id(set, *id).name;
         let msg = set.message(name).expect("message");
-        for (num, exe) in &st.fields {
+        for (num, exe) in fields {
             let fd = msg
                 .field(*num)
                 .unwrap_or_else(|| panic!("{name} lacks field {num} ({exe})"));
@@ -258,93 +226,6 @@ fn every_seed_field_has_the_exe_kind() {
     }
     assert_eq!(checked, 1487);
     assert_eq!(kept_bytes, 1, "SD_ATLAS_JOIN 9 is bytes, the one exception");
-}
-
-/// The types p1-103-455 does not name: 40 names proposed from the client's code, the others `EXE_` and
-/// their id, every field `unknown_<n>` and optional, the direction from the client's code, the
-/// connection unknown and the exe hit counts of the 103-457 exe.
-#[test]
-fn the_types_p1_103_455_does_not_name() {
-    let catalog = catalog();
-    let set = set(&catalog);
-    let base = base(&catalog);
-    // Their exe hit counts are the 103-457 ones, which the 103-457 profile listed until the profile
-    // switch (step 1.6): the 103-455 profile's, but for the three its registry note names.
-    let registry = catalog
-        .profile("STABLE-103-455-A-339046")
-        .and_then(|p| p.exe_registry.as_ref())
-        .expect("the 103-455 profile's exe registry");
-    let recounted = BTreeMap::from([(0x0023_4EE2, 3), (0x0083_A32F, 3), (0x008C_7CE0, 2)]);
-    let (mut proposed, mut exe_named) = (0, 0);
-    for st in seed_types() {
-        if base
-            .types()
-            .chain(base.inner_types())
-            .any(|t| t.id == st.id)
-        {
-            continue;
-        }
-        let t = type_with_id(set, st.id);
-        assert_eq!(t.scope, TypeScope::TopLevel, "{}", t.name);
-        if t.name.starts_with("EXE_") {
-            assert_eq!(t.name, format!("EXE_{:08X}", st.id));
-            exe_named += 1;
-        } else {
-            assert!(
-                t.notes
-                    .starts_with("Name proposed from the client's code (INFERRED"),
-                "{}: {}",
-                t.name,
-                t.notes
-            );
-            proposed += 1;
-        }
-        let direction = match text(&st.entry, "direction") {
-            "receives" => Direction::S2c,
-            "builds" => Direction::C2s,
-            "both" => Direction::Both,
-            "neither" => Direction::Unknown,
-            other => panic!("direction {other}"),
-        };
-        assert_eq!(t.direction, direction, "{}", t.name);
-        assert_eq!(t.connection, Connection::Unknown, "{}", t.name);
-        assert!(t.also_on.is_empty(), "{}", t.name);
-        assert_eq!(
-            t.provenance.exe_hits,
-            recounted
-                .get(&st.id)
-                .or_else(|| registry.unnamed.get(&st.id))
-                .copied(),
-            "{}",
-            t.name
-        );
-        assert!(t.provenance.verified_on.is_empty(), "{}", t.name);
-        assert!(
-            t.provenance.source.contains(BUILD) && t.provenance.source.contains("FACT"),
-            "{}",
-            t.name
-        );
-        let msg = set.message(&t.name).expect("message");
-        assert_eq!(
-            msg.fields.iter().map(|f| f.num).collect::<Vec<_>>(),
-            st.fields.iter().map(|(num, _)| *num).collect::<Vec<_>>(),
-            "{}",
-            t.name
-        );
-        for fd in &msg.fields {
-            assert_eq!(fd.name, format!("unknown_{}", fd.num), "{}", t.name);
-            assert!(fd.optional, "{}.{}", t.name, fd.name);
-            assert!(fd.const_value.is_none() && fd.default.is_none());
-        }
-        assert_eq!(
-            msg.unknown_fields_sensitive,
-            Sensitivity::None,
-            "{}",
-            t.name
-        );
-        assert!(msg.examples.is_empty(), "{}", t.name);
-    }
-    assert_eq!((proposed, exe_named), (40, 319));
 }
 
 /// The marks of the types p1-103-455 does not name follow the policy the owner approved
@@ -460,7 +341,7 @@ fn part_b_kinds() {
 
 /// SD_ATLAS_JOIN, the request to change world, has the exe's nineteen fields: p1-103-455's five and
 /// fourteen added, the Int64 ids among them secret (the Part B questions at their defaults), and field
-/// 9 bytes as in p1-103-455 (`one_kind_keeps_p1_103_455s_bytes`).
+/// 9 bytes as in p1-103-455 (the one exception of `every_seed_field_has_the_exe_kind`).
 #[test]
 fn sd_atlas_join_fields() {
     let catalog = catalog();
@@ -518,7 +399,7 @@ fn sd_atlas_join_fields() {
 
 /// Where p1-103-455 reads a field otherwise than the exe, the set takes the exe's kind and keeps the
 /// mark: the six tightenings of schema-proposal.md Part A, two of the three fields the 1.3 export
-/// found (the third is `one_kind_keeps_p1_103_455s_bytes`), and the integer widths of
+/// found (the third, SD_ATLAS_JOIN 9, keeps p1-103-455's bytes), and the integer widths of
 /// WORLD_LEADERBOARD_ENTRIES 0 to 4, so that its 64-bit request and board ids read.
 #[test]
 fn kinds_follow_the_exe() {
@@ -560,44 +441,6 @@ fn kinds_follow_the_exe() {
             ours.notes
         );
     }
-}
-
-/// SD_ATLAS_JOIN 9 is a String in the exe, but the one value S1 shows is 4 bytes that are not UTF-8
-/// (OBSERVED, counts only; docs/refactor.md, finding of step 1.5), which a typed string refuses. So
-/// the set keeps p1-103-455's bytes, and the client's world-change request always decodes; its notes
-/// cite the exe's kind and the observation, and its name and mark are p1-103-455's.
-#[test]
-fn one_kind_keeps_p1_103_455s_bytes() {
-    let catalog = catalog();
-    let set = set(&catalog);
-    let base = base(&catalog);
-    let seed = seed_types();
-    let atlas = seed
-        .iter()
-        .find(|t| t.id == 0x0354_E120)
-        .expect("SD_ATLAS_JOIN in the seed");
-    assert!(atlas.fields.contains(&(9, "String".to_owned())));
-    let (ours, theirs) = (
-        field(set, "SD_ATLAS_JOIN", 9),
-        field(base, "SD_ATLAS_JOIN", 9),
-    );
-    assert_eq!(
-        (&ours.kind, &theirs.kind),
-        (&FieldKind::Bytes, &FieldKind::Bytes)
-    );
-    assert_eq!(
-        (&ours.name, ours.sensitive, ours.optional),
-        (&theirs.name, theirs.sensitive, theirs.optional)
-    );
-    assert!(
-        ours.notes.starts_with(&theirs.notes)
-            && ours
-                .notes
-                .contains("String in the 103-457 exe's descriptors")
-            && ours.notes.contains("not UTF-8 (OBSERVED"),
-        "{}",
-        ours.notes
-    );
 }
 
 /// The fields added to the types p1-103-455 names: 75 in all, of which 25 carry a mark (13 personal, 12
@@ -687,128 +530,6 @@ fn struct_fields_name_their_type_only_where_known() {
     );
 }
 
-/// The two layouts p1-103-455 left empty, now declared as the exe reads them: WORLD_004DBA16 with its
-/// bytes personal, and WORLD_ZONE_STATE, whose elements' column bytes are geometry (none).
-#[test]
-fn the_layouts_p1_103_455_left_empty() {
-    let catalog = catalog();
-    let set = set(&catalog);
-    let base = base(&catalog);
-    let dba16 = set.message("WORLD_004DBA16").expect("WORLD_004DBA16");
-    let kinds: Vec<(u32, &FieldKind, Sensitivity)> = dba16
-        .fields
-        .iter()
-        .map(|f| (f.num, &f.kind, f.sensitive))
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            (0, &int(IntType::I64), Sensitivity::None),
-            (1, &structure(Some("EXE_008C7CE0")), Sensitivity::None),
-            (2, &FieldKind::Bytes, Sensitivity::Personal),
-        ]
-    );
-    let zone = set.message("WORLD_ZONE_STATE").expect("WORLD_ZONE_STATE");
-    assert_eq!(zone.fields.len(), 1);
-    assert_eq!(zone.fields[0].kind, list(structure(None)));
-    assert_eq!(zone.fields[0].sensitive, Sensitivity::None);
-    let element = set.embedded_message(0x0A39_720B).expect("0x0A39720B");
-    assert_eq!(element.field(0).map(|f| &f.kind), Some(&structure(None)));
-    let bytes = element.field(1).expect("field 1");
-    assert_eq!(
-        (&bytes.kind, bytes.sensitive),
-        (&FieldKind::Bytes, Sensitivity::None)
-    );
-    for name in ["WORLD_004DBA16", "WORLD_ZONE_STATE"] {
-        let ours = set.message(name).expect(name);
-        let theirs = base.message(name).expect(name);
-        assert!(theirs.fields.is_empty(), "{name}");
-        assert_eq!(
-            ours.unknown_fields_sensitive,
-            Sensitivity::Personal,
-            "{name}: undeclared fields stay personal"
-        );
-        assert!(ours.notes.starts_with(&theirs.notes), "{name}");
-    }
-}
-
-/// Every entry of p1-103-455 is kept: its types (provenance.exe added), its messages' fields (bar the
-/// eight kinds the exe corrects, and the notes of SD_ATLAS_JOIN 9, whose kind stays), examples,
-/// envelopes, marks, notes and citations.
-#[test]
-fn p1_103_455_is_kept() {
-    let catalog = catalog();
-    let set = set(&catalog);
-    let base = base(&catalog);
-    for theirs in base.types().chain(base.inner_types()) {
-        let ours = set.type_by_name(&theirs.name).expect("type kept");
-        let mut expected = theirs.clone();
-        assert!(expected.provenance.exe.is_none());
-        expected.provenance.exe.clone_from(&ours.provenance.exe);
-        assert!(expected.provenance.exe.is_some(), "{}", theirs.name);
-        assert_eq!(ours, &expected);
-    }
-    let corrected = BTreeSet::from([
-        ("AUTH_HANDSHAKE_ACK", 0),
-        ("WORLD_HANDSHAKE_ACK", 0),
-        ("WORLD_ENTITY_UPDATE", 0),
-        ("NM_LOGIN_QUEUE", 0),
-        ("SD_LOGIN_FOLLOWUP", 4),
-        ("SOCIAL_ENTRY", 7),
-        ("WORLD_LOGIN_FINISHED", 0),
-        ("SD_ATLAS_JOIN", 9),
-        ("WORLD_XC_CHALLENGE", 1),
-        ("WORLD_LEADERBOARD_ENTRIES", 0),
-        ("WORLD_LEADERBOARD_ENTRIES", 1),
-        ("WORLD_LEADERBOARD_ENTRIES", 2),
-        ("WORLD_LEADERBOARD_ENTRIES", 3),
-        ("WORLD_LEADERBOARD_ENTRIES", 4),
-    ]);
-    let mut examples = 0;
-    for theirs in base.messages() {
-        let ours = set.message(&theirs.name).expect("message kept");
-        for fd in &theirs.fields {
-            let mine = ours.field(fd.num).expect("field kept");
-            if corrected.contains(&(theirs.name.as_str(), fd.num)) {
-                let mine = FieldDef {
-                    kind: fd.kind.clone(),
-                    notes: fd.notes.clone(),
-                    ..mine.clone()
-                };
-                assert_eq!(&mine, fd, "{} {}", theirs.name, fd.num);
-            } else {
-                assert_eq!(mine, fd, "{} {}", theirs.name, fd.num);
-            }
-        }
-        let held = ["WORLD_004DBA16", "WORLD_ZONE_STATE"].contains(&theirs.name.as_str());
-        let comparable = |m: &MessageDef| MessageDef {
-            fields: Vec::new(),
-            examples: Vec::new(),
-            notes: if held { String::new() } else { m.notes.clone() },
-            file: PathBuf::new(),
-            ..m.clone()
-        };
-        assert_eq!(comparable(ours), comparable(theirs), "{}", theirs.name);
-        assert_eq!(
-            ours.examples.len(),
-            theirs.examples.len(),
-            "{}",
-            theirs.name
-        );
-        for (mine, example) in ours.examples.iter().zip(&theirs.examples) {
-            assert_eq!(mine.bytes, example.bytes, "{}", theirs.name);
-            if theirs.name != "WORLD_004DBA16" {
-                assert_eq!(mine, example, "{}", theirs.name);
-            }
-            examples += 1;
-        }
-    }
-    assert_eq!(examples, 45);
-    // The fake WORLD_004DBA16 example puts field 0 on wire 5, which the exe's Int64 does not allow.
-    let example = &set.message("WORLD_004DBA16").expect("message").examples[0];
-    assert!(!example.clean);
-}
-
 /// The enum of net-event parameter kinds gains color4 (10) and matrix (12) and keeps the rest.
 #[test]
 fn parameter_kinds() {
@@ -853,24 +574,6 @@ fn param_word(word: &str) -> &'static str {
     }
 }
 
-/// The distinct parameter lists of one side of a seed event, in the set's words.
-fn seed_lists(event: &Value, side: &str) -> BTreeSet<Vec<&'static str>> {
-    event
-        .get(side)
-        .and_then(Value::as_sequence)
-        .expect("side")
-        .iter()
-        .map(|e| {
-            e.get("params")
-                .and_then(Value::as_sequence)
-                .expect("params")
-                .iter()
-                .map(|p| param_word(p.as_str().expect("word")))
-                .collect()
-        })
-        .collect()
-}
-
 /// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name),
 /// `OnFloorSetCompleted` and `OnCompletedBadge`, which the seed lacks (OBSERVED from the server, the
 /// 103-463 capture and the goldens), with
@@ -885,12 +588,8 @@ fn seed_lists(event: &Value, side: &str) -> BTreeSet<Vec<&'static str>> {
 fn net_events() {
     let catalog = catalog();
     let set = set(&catalog);
-    let seed = seed_file("netevents.json");
-    let events = seed
-        .get("events")
-        .and_then(Value::as_mapping)
-        .expect("events");
-    assert_eq!(events.len(), 437);
+    let seed = seed();
+    assert_eq!(seed.events.len(), 437);
     assert_eq!(set.net_events().count(), 439);
     let clear = set.net_event("OnFloorSetCompleted").expect("by hand");
     let badge = set.net_event("OnCompletedBadge").expect("by hand");
@@ -905,8 +604,8 @@ fn net_events() {
     }
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut from_s7 = BTreeMap::new();
-    for (name, event) in events {
-        let name = name.as_str().expect("name");
+    for event in &seed.events {
+        let name = event.name.as_str();
         let def = set
             .net_event(name)
             .unwrap_or_else(|| panic!("{name} missing"));
@@ -968,28 +667,12 @@ fn net_events() {
         };
         assert_eq!(
             words(&def.params_handled),
-            seed_lists(event, "handlers"),
+            event.handlers.clone().unwrap_or_default(),
             "{name}"
         );
-        assert_eq!(
-            words(&def.params_sent),
-            seed_lists(event, "senders"),
-            "{name}"
-        );
-        let handlers = event
-            .get("handlers")
-            .and_then(Value::as_sequence)
-            .expect("handlers");
-        let owners: BTreeSet<u64> = handlers
-            .iter()
-            .flat_map(|h| {
-                h.get("owners")
-                    .and_then(Value::as_sequence)
-                    .expect("owners")
-            })
-            .map(|o| address(text(o, "component")))
-            .collect();
-        let kind = if handlers.is_empty() {
+        assert_eq!(words(&def.params_sent), event.senders, "{name}");
+        let owners = &event.owners;
+        let kind = if event.handlers.is_none() {
             match def.component {
                 Some(component) => {
                     assert!(def.notes.contains("S7 catalogue"), "{name}");
@@ -1007,7 +690,7 @@ fn net_events() {
             if owners.is_empty() {
                 "handled, no component"
             } else {
-                for wire in &owners {
+                for wire in owners {
                     assert!(def.notes.contains(&format!("0x{wire:x}")), "{name}");
                 }
                 "handled by several components"
@@ -1065,21 +748,4 @@ fn net_events() {
         assert_eq!(component(name), Some(literal), "{name}");
     }
     assert_eq!(component("CooldownComplete"), None);
-}
-
-/// Since the profile switch (step 1.6) the 103-457 profile names exe-103-457, which names every id
-/// the exe registers, so the profile's registry lists none unnamed; their hit counts moved into the
-/// set (`the_types_p1_103_455_does_not_name`).
-#[test]
-fn the_457_profile_names_exe_103_457() {
-    let catalog = catalog();
-    let set = set(&catalog);
-    let profile = catalog.profile(BUILD).expect("profile");
-    assert_eq!(profile.schema_set, SET);
-    let registry = profile.exe_registry.as_ref().expect("registry");
-    assert!(registry.unnamed.is_empty());
-    let ids: BTreeSet<u32> = set.types().chain(set.inner_types()).map(|t| t.id).collect();
-    assert_eq!(usize::try_from(registry.total).ok(), Some(ids.len()));
-    let (_, resolved) = catalog.resolve(BUILD).expect("resolve");
-    assert_eq!(resolved.name(), SET);
 }

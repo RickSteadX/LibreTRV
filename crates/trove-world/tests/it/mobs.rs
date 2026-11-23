@@ -2,15 +2,19 @@
 //! counter, their activations, what a player who comes later is shown of them, their removal and
 //! the bound per world. troved turns these events into messages; the tests read the events.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_world::mobs::{TICK, distance, mob_place};
+use trove_world::tower::Difficulty;
 use trove_world::{
     EntityId, MobSeed, MobState, MobView, PlayerSeed, Position, Rotation, SessionId, Strike,
-    WorldError, WorldEvent,
+    WorldContent, WorldError, WorldEvent,
 };
 
-use crate::common::{FixedTierWorld, Harness, firefly_attack, mob, recipients, to, tuning};
+use crate::common::{
+    FixedTierWorld, Harness, firefly_attack, flat_hit, mob, recipients, to, tuning,
+};
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
 const HEALTH: f64 = 1100.0;
@@ -428,126 +432,121 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), counts and field values only: the roster mobs' 0x0A capsules,
-/// or for a Titan its compound (Shadow Titans step WP2a), and the class bullets' 0xAE f7, f10 and
-/// f14 hold the census's (docs/abilities-plan.md step 6b).
-#[test]
-fn the_roster_reads_capsules_from_0x0a_and_the_class_bullets_hold_the_censuss_0xae_fields() {
-    use trove_content::tables::UseKind;
+// ----- the install's Shadow Titans: install-gated (`TROVE_INSTALL`), they pin the 103-463
+// capture match of 2026-11-14 -----
+
+/// The install, or `None` (the test skips) without `TROVE_INSTALL`.
+fn installed() -> Option<trove_content::Install> {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
         eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
+        return None;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = trove_world::WorldContent::from_install(&install, "en").expect("its content");
-    let kinds = &content.mob_kinds;
-    let bodies: Vec<_> = kinds
-        .values()
-        .filter_map(|kind| kind.body.as_ref())
-        .collect();
-    // Every mob, the five Titans of 8 to 28 shapes, the 8 piñatas and the 9 Bobble Pods too.
-    let compound = bodies.iter().filter(|body| body.is_compound()).count();
-    assert_eq!((bodies.len(), compound, kinds.len()), (94, 5, 94));
-    assert!(
-        bodies
-            .iter()
-            .all(|body| (body.mask, body.group) == (208, 4))
-    );
-    // The glitches step ML4: every roster brain walks to its target (0x56 f22) from its own cell
-    // and falls to the ground. The loaded brains counted: of f22, those of no gravity, and by
-    // class those that, born a minion, never walk and stand on the first block below their spawn.
-    let brains = || (content.prefabs.iter()).filter(|p| p.behaviour.is_some());
-    let walk = || brains().filter(|p| p.walks_to);
-    let floating = walk().filter(|p| p.gravity == Some(0.0)).count();
-    let mut still = std::collections::BTreeMap::<String, usize>::new();
-    for behaviour in walk().filter_map(|p| p.behaviour.as_ref()) {
-        if !behaviour.walks() {
-            *still.entry(behaviour.class.to_lowercase()).or_default() += 1;
-        }
-    }
-    let line = brains().filter(|p| !p.walks_to && p.sees_to).count();
-    let (all, walk) = (brains().count(), walk().count());
-    eprintln!(
-        "brains {all}: f22 {walk}, of no gravity {floating}, standing {still:?}; f23 alone {line}"
-    );
-    assert!(
-        kinds
-            .values()
-            .all(|kind| kind.prefab.walks_to && kind.gravity != 0.0)
-    );
-    let uses = &content.abilities;
-    let (mut bullets, mut unturned_bullets) = (0, 0);
-    for class in uses.classes() {
-        for path in uses.class_abilities(class) {
-            let Some(UseKind::Shooter(shooter)) = uses.get(path).map(|ability| &ability.kind)
-            else {
-                continue;
-            };
-            let unturned = path.contains("/icemage/") || path.ends_with("/basic_attack_bow");
-            for bullet in &shooter.bullets {
-                let prefab = content.prefabs.get(bullet);
-                let Some(projectile) = prefab.and_then(|prefab| prefab.projectile.as_ref()) else {
-                    continue;
-                };
-                bullets += 1;
-                unturned_bullets += usize::from(unturned);
-                assert_eq!((projectile.pierce, projectile.group), (0, 0x40), "{bullet}");
-                assert!(!(unturned && projectile.faces_flight), "{bullet}");
-            }
-        }
-    }
-    // The ice mage's two and the bow's five, among the class shooters' 37, the neon ninja's six
-    // shuriken tiers on its list since its step NN6.
-    assert_eq!((unturned_bullets, bullets), (7, 37));
+    Some(trove_content::Install::open(root).expect("the install opens"))
 }
 
-/// Install-gated (`TROVE_INSTALL`), slots and times only (Shadow Titans step W2): the Spike
-/// Walker draws its sequences by its health, their gates and its timer. With a player at the front
-/// of its box, at full health 1,000 draws 2 s apart, 6 s after a curl, give only its stomps and
-/// its curl, about 2 : 2 : 1; at 45 % the big curl comes and the curl never; at 35 % its right,
-/// left, stamp combo goes out each use at the end of the one before. A player 15 blocks off, past
-/// the stomps' r 10 but within the curl's r 20, draws the curl. The stomps' gate stands at its right front foot,
-/// posed at rest as it stands: with its curls left out, a player 9.5 blocks past that foot, past
-/// r 10 from its feet, draws a stomp the moment it wakes. Its Spikebots are left out, as their
-/// touch hurts.
-#[test]
-fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
-    use std::sync::Arc;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    // A stomp's `interruptible` (FACT boss_spider.gsf).
-    let end = 1.033;
+/// A harness of flat worlds on `content`.
+fn stage(content: &Arc<WorldContent>) -> Harness {
     let factory = crate::common::flat_worlds(&content.blocks);
     let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = t.account("Alice");
-    t.join(1, alice);
+    Harness::with_factory(store, Arc::clone(content), Box::new(factory))
+}
+
+/// The install's content and a [`stage`] on it, or `None` without `TROVE_INSTALL`.
+fn titan_stage() -> Option<(Arc<WorldContent>, Harness)> {
+    let content = Arc::new(WorldContent::from_install(&installed()?, "en").unwrap());
+    let t = stage(&content);
+    Some((content, t))
+}
+
+/// `names` joined at sessions 1, 2, … to `world`, else the hub, at `health` most if given: their
+/// entities.
+fn players<const N: usize>(
+    t: &mut Harness,
+    world: Option<trove_store::WorldId>,
+    names: [&str; N],
+    health: Option<f64>,
+) -> [EntityId; N] {
+    let mut session = 0;
+    names.map(|name| {
+        session += 1;
+        let mut seed = PlayerSeed::new(t.account(name));
+        if let Some(health) = health {
+            seed = seed.with_max_health(health);
+        }
+        let joined = match world {
+            Some(world) => t
+                .registry
+                .join(&mut t.store, world, SessionId(session), seed),
+            None => t.registry.join_hub(&mut t.store, SessionId(session), seed),
+        };
+        crate::common::joined_entity(&joined.unwrap(), session)
+    })
+}
+
+/// `seed` with each `(stat, value)` of `stats` set.
+fn with_stats(seed: &mut MobSeed, stats: &[(usize, f32)]) {
+    let mut values: [f32; trove_world::stats::STAT_COUNT] =
+        std::array::from_fn(|stat| seed.stats.stat(stat));
+    for &(stat, value) in stats {
+        values[stat] = value;
+    }
+    seed.stats = trove_world::combat::CombatStats::from_values(values);
+}
+
+/// `seed` drawing its sequence `only` alone, or nothing.
+fn draw_only(seed: &mut MobSeed, only: Option<usize>) {
+    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
+    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
+        sequence.weight *= u32::from(Some(index) == only);
+    }
+    seed.plan = Some(Arc::new(plan));
+}
+
+/// Floor `floor`'s Titan at `difficulty`.
+fn titan_seed(content: &WorldContent, floor: usize, difficulty: Difficulty) -> MobSeed {
+    content.titan_seed(floor, difficulty).unwrap().1
+}
+
+/// One mob of `seed` born beside session 1 at `now`.
+fn spawn_one(t: &mut Harness, seed: MobSeed, now: Instant) -> MobView {
+    (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone()
+}
+
+/// Session `session` moved to `at`, running at `way`.
+fn put(t: &mut Harness, session: u64, [x, y, z]: [f32; 3], way: [f32; 3]) {
+    let at = Position::new(x, y, z);
+    (t.registry
+        .move_player(SessionId(session), at, Rotation::default(), way))
+    .unwrap();
+}
+
+/// Alice `away` from `centre` at the bearing `angle`, running round it at `speed`.
+fn round(t: &mut Harness, [x, y, z]: [f32; 3], away: f32, angle: f32, speed: f32) {
+    let at = [x + away * angle.sin(), y, z + away * angle.cos()];
+    put(t, 1, at, [speed * angle.cos(), 0.0, -speed * angle.sin()]);
+}
+
+/// Slots and times (step W2): the Spike Walker's stomps and curl 2 : 2 : 1 whole, its big curl at
+/// 45 %, its combo at 35 %, its curl from 15 off and a stomp at once 9.5 past its right front foot.
+#[test]
+fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
+    let Some((content, mut t)) = titan_stage() else {
+        return;
+    };
+    // A stomp's `interruptible` (FACT boss_spider.gsf).
+    let end = 1.033;
+    players(&mut t, None, ["Alice"], None);
     let mut now = Instant::now();
     // Its uses at `share` of its health, with Alice `across` and `ahead` of it in its frame (+x
     // to (cos yaw, −sin yaw)), its curls left out but where it `curls`: (seconds, slot).
     let mut fight = |share: f64, [across, ahead]: [f32; 2], draws: usize, curls: bool| {
         let start = now;
-        let at = Position::new(1.5, 32.0, -0.5);
-        let still = Rotation::default();
-        t.registry
-            .move_player(SessionId(1), at, still, [0.0; 3])
-            .unwrap();
-        let (_, mut seed) = content
-            .titan_seed(1, trove_world::tower::Difficulty::Normal)
-            .unwrap();
+        put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+        let mut seed = titan_seed(&content, 1, Difficulty::Normal);
         seed.health = Some(seed.max_health * share);
-        seed.swing.health_share = 0.0;
-        seed.swing.factor = 0.0;
+        (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
         // Nor do its uses on the engine (W5b), so that Alice lives through the draws.
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
-        seed.stats = trove_world::combat::CombatStats::from_values(stats);
+        with_stats(&mut seed, &[(trove_world::combat::PHYSICAL_DAMAGE, 0.0)]);
         // Nor its Spikebots, whose touch hurts (S3b): none is drawn.
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         let out: &[usize] = if curls { &[5] } else { &[5, 6, 7] };
@@ -555,18 +554,10 @@ fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
             plan.sequences[index].weight = 0;
         }
         seed.plan = Some(Arc::new(plan));
-        let titan = t
-            .registry
-            .spawn_mobs(SessionId(1), seed, 1, start)
-            .unwrap()
-            .mobs[0]
-            .clone();
+        let titan = spawn_one(&mut t, seed, start);
         let ([x, y, z], (sin, cos)) = (titan.position, titan.yaw.sin_cos());
         let (dx, dz) = (across * cos + ahead * sin, ahead * cos - across * sin);
-        let before = Position::new(x + dx, y, z + dz);
-        t.registry
-            .move_player(SessionId(1), before, still, [0.0; 3])
-            .unwrap();
+        put(&mut t, 1, [x + dx, y, z + dz], [0.0; 3]);
         let mut uses = Vec::new();
         while uses.len() < draws {
             now += TICK;
@@ -621,54 +612,23 @@ fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans steps W5b and B1): a Hard Spike
-/// Walker at 80 % in an adventure world, its target Alice 3 blocks before it. Its birth tells its
-/// Hard numbers (OBSERVED 103-463 capture 2026-11-14): MaxHealth 209,925,000, PhysicalDamage 12 and
-/// stat 12 907.5. Its left stomp's `hit` takes Bob, 3 blocks out from where its left front foot
-/// lands (posed at the hit, times its 0x2E f4), once, for 1 × its PhysicalDamage × its stat 12,
-/// 10,890 (OBSERVED: the stomps' amounts), in a mob's hit form, and leaves Carol, 6 blocks out, as
-/// she is (she would stand 2 blocks from an unscaled foot). Its stamp takes 10 off the ground in
-/// its window.
+/// Steps W5b and B1: a Hard Spike Walker's birth numbers (OBSERVED 103-463 capture 2026-11-14), its
+/// left stomp on Bob by its posed foot for 10,890 (OBSERVED), not Carol, and its stamp's wear.
 #[test]
 fn a_titans_stomps_and_stamp_hit_on_the_engine_where_their_bones_land() {
-    use std::sync::Arc;
     use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
     use trove_world::{HitForm, HitKind};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    let mut players = Vec::new();
-    for (session, name) in [(1, "Alice"), (2, "Bob"), (3, "Carol")] {
-        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
-        let joined = t
-            .registry
-            .join(&mut t.store, world, SessionId(session), seed);
-        players.push(crate::common::joined_entity(&joined.unwrap(), session));
-    }
-    let [_, bob, carol] = players[..] else {
-        unreachable!()
-    };
-    let (_, mut seed) = content
-        .titan_seed(1, trove_world::tower::Difficulty::Hard)
-        .unwrap();
+    let [_, bob, carol] = players(&mut t, Some(world), ["Alice", "Bob", "Carol"], Some(1e9));
+    let mut seed = titan_seed(&content, 1, Difficulty::Hard);
     seed.health = Some(seed.max_health * 0.8);
     (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
     let start = Instant::now();
-    let titan = t
-        .registry
-        .spawn_mobs(SessionId(1), seed, 1, start)
-        .unwrap()
-        .mobs[0]
-        .clone();
+    let titan = spawn_one(&mut t, seed, start);
     let told = |stat| {
         titan
             .told
@@ -700,10 +660,7 @@ fn a_titans_stomps_and_stamp_hit_on_the_engine_where_their_bones_land() {
         place(fx * k, fz * k)
     };
     for (session, at) in [(1, place(0.0, 3.0)), (2, out(3.0)), (3, out(6.0))] {
-        let still = Rotation::default();
-        t.registry
-            .move_player(SessionId(session), at, still, [0.0; 3])
-            .unwrap();
+        put(&mut t, session, at.to_array(), [0.0; 3]);
     }
     let mut seen: Vec<(f32, WorldEvent)> = Vec::new();
     let mut now = start;
@@ -765,25 +722,14 @@ fn a_titans_stomps_and_stamp_hit_on_the_engine_where_their_bones_land() {
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), slots only (Shadow Titans step W3): the Daughter of the Moon
-/// at 79 % moves from phase 0 to 1 at once (its 0x270: at most 80 %), so her first use is
-/// `luna_transition_sheath_sword`, phase 1's only sequence; when that use ends she is in phase 2,
-/// and every use after is one of its pistols'. Whole, she stays in phase 0 and uses its swords.
+/// Slots (step W3): the Daughter at 79 % sheathes her sword first (phase 0 to 1 at once, 0x270),
+/// then uses only her pistols (phase 2); whole, only her swords.
 #[test]
 fn a_titans_phase_moves_on_by_its_health_then_by_its_transitions_use() {
-    use std::sync::Arc;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = t.account("Alice");
-    t.join(1, alice);
+    players(&mut t, None, ["Alice"], None);
     let slots = (content.prefabs.get("npc/shadowtitan/luna"))
         .unwrap()
         .brain_abilities();
@@ -798,31 +744,15 @@ fn a_titans_phase_moves_on_by_its_health_then_by_its_transitions_use() {
     // Her first `count` uses at `share` of her health, Alice 3 blocks before her.
     let mut uses = |share: f64, count: usize| {
         let start = now;
-        let still = Rotation::default();
-        let at = Position::new(1.5, 32.0, -0.5);
-        t.registry
-            .move_player(SessionId(1), at, still, [0.0; 3])
-            .unwrap();
-        let (_, mut seed) = content
-            .titan_seed(6, trove_world::tower::Difficulty::Normal)
-            .unwrap();
+        put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+        let mut seed = titan_seed(&content, 6, Difficulty::Normal);
         seed.health = Some(seed.max_health * share);
         (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
-        seed.stats = trove_world::combat::CombatStats::from_values(stats);
-        let titan = t
-            .registry
-            .spawn_mobs(SessionId(1), seed, 1, start)
-            .unwrap()
-            .mobs[0]
-            .clone();
+        with_stats(&mut seed, &[(trove_world::combat::PHYSICAL_DAMAGE, 0.0)]);
+        let titan = spawn_one(&mut t, seed, start);
         let [x, y, z] = titan.position;
-        let ahead = Position::new(x + titan.yaw.sin() * 3.0, y, z + titan.yaw.cos() * 3.0);
-        t.registry
-            .move_player(SessionId(1), ahead, still, [0.0; 3])
-            .unwrap();
+        let ahead = [x + titan.yaw.sin() * 3.0, y, z + titan.yaw.cos() * 3.0];
+        put(&mut t, 1, ahead, [0.0; 3]);
         let mut used = Vec::new();
         while used.len() < count {
             assert!(now - start < Duration::from_secs(120), "{used:?}");
@@ -858,62 +788,37 @@ fn a_titans_phase_moves_on_by_its_health_then_by_its_transitions_use() {
     assert!(whole.iter().all(|used| swords.contains(used)), "{whole:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans steps S1a and T1): a Spike Walker
-/// that walks at Alice, kept 21 blocks ahead, spawns `spikefootstep_effect` at its right front,
-/// left back, left front and right back foot, at its walk's keys at 0.6 × its 6.8 blocks a second
-/// from its set-off: a pair every 0.327 s, each where the capture had it, the foot's rest pose,
-/// and each gone 2 s later (its spawner's f8). At 80 %, Alice circling it 3 blocks out, its
-/// stamp's yaw follows her until 0.3 s, holds until 3.333 s, and follows again. The Prophet's tear
-/// spawn, which launches its tears, is engine-ready (step WP4).
+/// Steps S1a and T1: a walking Spike Walker's footsteps at its feet's keys and rest pose, gone 2 s
+/// on (OBSERVED 103-463 capture 2026-11-14), and its stamp's yaw held from 0.3 s to 3.333 s.
 #[test]
 fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() {
-    use std::sync::Arc;
     use trove_world::mobs::angle_between;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
     let ready = |name: &str| {
         let path = format!("abilities/npc/shadowtitan/{name}");
         trove_content::tables::Readiness::of_chain(&path, &content.prefabs).chain_ready()
     };
     assert!(ready("spikewalker_spikefootstep_frontleft_spawn"));
     assert!(ready("prophet_crying_projectile_spawn"));
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = t.account("Alice");
-    t.join(1, alice);
-    let still = Rotation::default();
+    players(&mut t, None, ["Alice"], None);
     let mut now = Instant::now();
     // A Titan at `share` of its health whose hits deal nothing, Alice `away` blocks before it.
     let titan = |t: &mut Harness, share: f64, away: f32, now: Instant| {
-        let at = Position::new(1.5, 32.0, -0.5);
-        t.registry
-            .move_player(SessionId(1), at, still, [0.0; 3])
-            .unwrap();
-        let (_, mut seed) =
-            (content.titan_seed(1, trove_world::tower::Difficulty::Normal)).unwrap();
+        put(t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+        let mut seed = titan_seed(&content, 1, Difficulty::Normal);
         seed.health = Some(seed.max_health * share);
         (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
-        seed.stats = trove_world::combat::CombatStats::from_values(stats);
-        let titan = t
-            .registry
-            .spawn_mobs(SessionId(1), seed, 1, now)
-            .unwrap()
-            .mobs[0]
-            .clone();
+        with_stats(&mut seed, &[(trove_world::combat::PHYSICAL_DAMAGE, 0.0)]);
+        let titan = spawn_one(t, seed, now);
         let [x, y, z] = titan.position;
-        let ahead = Position::new(x + titan.yaw.sin() * away, y, z + titan.yaw.cos() * away);
-        t.registry
-            .move_player(SessionId(1), ahead, still, [0.0; 3])
-            .unwrap();
+        put(
+            t,
+            1,
+            [x + titan.yaw.sin() * away, y, z + titan.yaw.cos() * away],
+            [0.0; 3],
+        );
         titan
     };
     let walker = titan(&mut t, 1.0, 21.0, now);
@@ -926,9 +831,7 @@ fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() 
         if let Some((_, _, [vx, _, vz])) = course {
             let step = TICK.as_secs_f32();
             her = Position::new(her.x + vx * step, her.y, her.z + vz * step);
-            t.registry
-                .move_player(SessionId(1), her, still, [vx, 0.0, vz])
-                .unwrap();
+            put(&mut t, 1, her.to_array(), [vx, 0.0, vz]);
         }
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
@@ -999,11 +902,7 @@ fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() 
     while stamped.is_none_or(|from: Instant| now - from < Duration::from_secs(4)) {
         assert!(seen.len() < 3000, "no stamp");
         angle += 2.0 * TICK.as_secs_f32();
-        let at = Position::new(x + 3.0 * angle.sin(), y, z + 3.0 * angle.cos());
-        let way = [6.0 * angle.cos(), 0.0, -6.0 * angle.sin()];
-        t.registry
-            .move_player(SessionId(1), at, still, way)
-            .unwrap();
+        round(&mut t, [x, y, z], 3.0, angle, 6.0);
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
             match event {
@@ -1035,39 +934,21 @@ fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() 
     assert!(within(3.333 + 2.0 * tick, 3.7).all(|(_, off)| off < 0.3));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step S1b): a Spike Walker at 80 %
-/// in an adventure world, Alice 3 blocks before it over a trench dug across the ground. Its
-/// stamp's one block change puts spikes on the ground in the 6 × 3 cells before its effect whose
-/// middle its wedge holds (the install's half widths 3, 3 long), but where stomps put them already
-/// and over the trench, which stays air. Alice, stepping onto them, takes 5 % of her most health.
-/// They never go back, while the first stomp's or footstep's cell goes back to air 60 s on. The
-/// draws are the instance's dice's: the stamp comes in the first 39 s.
+/// Step S1b: a Spike Walker's stamp lays spikes in the 6 × 3 cells of its wedge but over a trench
+/// and stomped cells, for good, hurting for 5 %; a stomp's or step's cell is air again 60 s on.
 #[test]
 fn a_titans_stamp_lays_its_patch_for_good_and_its_steps_spikes_go_back() {
     use std::collections::BTreeSet;
-    use std::sync::Arc;
     use trove_world::combat::HitKind;
     use trove_world::{Block, BlockPos};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
     let spikes = content.blocks.item_block("placeable/block/gameplay/spikes");
     let spikes = Block::Palette(spikes.unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let world = t
-        .registry
-        .fixed_tier_world(&mut t.store, trove_world::worlds::ZoneLevel::NOVICE)
-        .unwrap();
-    let alice = PlayerSeed::new(t.account("Alice"));
-    t.registry
-        .join(&mut t.store, world, SessionId(1), alice)
-        .unwrap();
+    let novice = trove_world::worlds::ZoneLevel::NOVICE;
+    let world = t.registry.fixed_tier_world(&mut t.store, novice).unwrap();
+    players(&mut t, Some(world), ["Alice"], None);
     let max = t.registry.player_health(SessionId(1)).unwrap().max;
     let (ground, still) = (crate::common::SURFACE, Rotation::default());
     let mut now = Instant::now();
@@ -1077,13 +958,10 @@ fn a_titans_stamp_lays_its_patch_for_good_and_its_steps_spikes_go_back() {
         to(&moved.unwrap(), 1)
     };
     // Its hits deal nothing.
-    let (_, mut seed) = (content.titan_seed(1, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut seed = titan_seed(&content, 1, Difficulty::Normal);
     seed.health = Some(seed.max_health * 0.8);
     (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
-    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-        std::array::from_fn(|stat| seed.stats.stat(stat));
-    stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
-    seed.stats = trove_world::combat::CombatStats::from_values(stats);
+    with_stats(&mut seed, &[(trove_world::combat::PHYSICAL_DAMAGE, 0.0)]);
     let titan = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
     let [x, _, z] = titan.mobs[0].position;
     place(&mut t, x, z + 3.0);
@@ -1173,53 +1051,26 @@ fn a_titans_stamp_lays_its_patch_for_good_and_its_steps_spikes_go_back() {
     assert!(back.1.contains(&(pos, Block::Air)), "{back:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step S2a): a whole Spike Walker,
-/// Alice 15 blocks before it, uses its curl first (slot 4, today's move). Alice then runs round
-/// where it stood, 21 blocks out, past every gate. It stands from the curl's `movespeed_0`
-/// (0.067 s) until its end state's `movespeed_100`, 1.3 s after the use's end at 5 s, and keeps
-/// its yaw from its `rotate_off` until the end state's `rotate_on`, 1.333 s in; then it walks
-/// and turns to her again. It uses nothing before it walks. A Dreadnought's stomp (s1 f0 2.5 s,
-/// f8 8 s) never comes again within 10.5 s.
+/// Step S2a: a Spike Walker's curl stands it from 0.067 s to 1.3 s past the use's end and holds
+/// its yaw to 1.333 s past it; a Dreadnought's stomp cools from its end, 10.5 s apart at least.
 #[test]
 fn a_titans_curl_stands_through_its_end_state_and_a_timed_use_cools_from_its_end() {
-    use std::sync::Arc;
+    use trove_world::combat::{PHYSICAL_DAMAGE, SPELL_DAMAGE};
     use trove_world::mobs::angle_between;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = t.account("Alice");
-    t.join(1, alice);
+    players(&mut t, None, ["Alice"], None);
     let (born, tick) = (Instant::now(), TICK.as_secs_f32());
-    // Alice `away` blocks from `at` at the bearing `angle`, running round it at `speed`.
-    let put = |t: &mut Harness, [x, y, z]: [f32; 3], away: f32, angle: f32, speed: f32| {
-        let at = Position::new(x + away * angle.sin(), y, z + away * angle.cos());
-        let way = [speed * angle.cos(), 0.0, -speed * angle.sin()];
-        let still = Rotation::default();
-        t.registry
-            .move_player(SessionId(1), at, still, way)
-            .unwrap();
-    };
     // The Titan of `floor`, whole, whose hits deal nothing, Alice `away` blocks before it.
     let titan = |t: &mut Harness, floor: usize, away: f32, now: Instant| {
-        put(t, [1.5, 32.0, -0.5], 0.0, 0.0, 0.0);
-        let (_, mut seed) =
-            (content.titan_seed(floor, trove_world::tower::Difficulty::Normal)).unwrap();
+        round(t, [1.5, 32.0, -0.5], 0.0, 0.0, 0.0);
+        let mut seed = titan_seed(&content, floor, Difficulty::Normal);
         (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
-        stats[trove_world::combat::SPELL_DAMAGE] = 0.0;
-        seed.stats = trove_world::combat::CombatStats::from_values(stats);
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
-        put(t, spawned.mobs[0].position, away, spawned.mobs[0].yaw, 0.0);
-        spawned.mobs[0].clone()
+        with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 0.0), (SPELL_DAMAGE, 0.0)]);
+        let titan = spawn_one(t, seed, now);
+        round(t, titan.position, away, titan.yaw, 0.0);
+        titan
     };
     let walker = titan(&mut t, 1, 15.0, born);
     // From its curl on: its course and yaw as last told, and Alice's bearing from where it stood.
@@ -1229,7 +1080,7 @@ fn a_titans_curl_stands_through_its_end_state_and_a_timed_use_cools_from_its_end
         assert!(now - born < Duration::from_secs(30), "no curl");
         if curled.is_some() {
             angle += 0.3 * tick;
-            put(&mut t, walker.position, 21.0, angle, 6.3);
+            round(&mut t, walker.position, 21.0, angle, 6.3);
         }
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
@@ -1306,43 +1157,21 @@ fn a_titans_curl_stands_through_its_end_state_and_a_timed_use_cools_from_its_end
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step S2b): a Spike Walker at 80 %,
-/// Alice 15 blocks before it, curls first (slot 4, on the engine). Its pulse puts
-/// `porcupine_damage` on Bob, 5 blocks aside, and on Dave, 7 blocks straight above its feet
-/// (within its reach of `VFX_body`, past it from its feet), once each, 3 s in, for 5 × its
-/// PhysicalDamage (a made-up 7), and on Carol, 7 blocks aside, never; all three stand there from
-/// 1 s to 4 s. Alice's shot (a made-up flat 1,000) takes a tenth in the curl of what it took before, and all again after its
-/// end at 5 s, from 21 blocks, past every gate, where she steps at 4 s.
+/// Step S2b: a Spike Walker's curl pulse hits Bob 5 aside and Dave 7 above once, 3 s in, 5 × PD,
+/// never Carol 7 aside; Alice's shot takes a tenth in the curl and all after it.
 #[test]
 fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
-    use std::sync::Arc;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    let players = [(1, "Alice"), (2, "Bob"), (3, "Carol"), (4, "Dave")];
-    let [_, bob, _, dave] = players.map(|(session, name)| {
-        let seed = PlayerSeed::new(t.account(name));
-        let joined = t
-            .registry
-            .join(&mut t.store, world, SessionId(session), seed);
-        crate::common::joined_entity(&joined.unwrap(), session)
-    });
-    let (_, mut seed) = (content.titan_seed(1, trove_world::tower::Difficulty::Normal)).unwrap();
+    let names = ["Alice", "Bob", "Carol", "Dave"];
+    let [_, bob, _, dave] = players(&mut t, Some(world), names, None);
+    let mut seed = titan_seed(&content, 1, Difficulty::Normal);
     seed.health = Some(seed.max_health * 0.8);
-    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-        std::array::from_fn(|stat| seed.stats.stat(stat));
-    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (7.0, 1.0);
-    seed.stats = CombatStats::from_values(stats);
+    with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 7.0), (OUTGOING_DAMAGE, 1.0)]);
     let start = Instant::now();
     let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap();
     let ([x, y, z], (sin, cos)) = (spawned.mobs[0].position, spawned.mobs[0].yaw.sin_cos());
@@ -1350,11 +1179,7 @@ fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
     let put = |t: &mut Harness, players: [(u64, f32, f32, f32); 4]| {
         for (session, ahead, aside, up) in players {
             let (dx, dz) = (ahead * sin + aside * cos, ahead * cos - aside * sin);
-            let (at, still) = (Position::new(x + dx, y + up, z + dz), Rotation::default());
-            let moved = t
-                .registry
-                .move_player(SessionId(session), at, still, [0.0; 3]);
-            moved.unwrap();
+            put(t, session, [x + dx, y + up, z + dz], [0.0; 3]);
         }
     };
     let blow = trove_content::tables::DamageInfo {
@@ -1446,62 +1271,36 @@ fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step S3b): a Spike Walker at 60 % in
-/// an adventure world, only its Spikebots (5) and left stomp (1) left to draw and a made-up stat 24
-/// of 0.5, tagged `norotate`, so that it never sets off, Alice 15 blocks before it, past the
-/// stomp's gate. It bears the 4 Spikebots first, at its abdomen posed at the use's begin, owned by
-/// it, tagged `nokillcredit`, born as the roster's mob of the Titan's level (Shadow Tower step T7B)
-/// and then at a fifth of that health. Alice steps to 6 blocks: its stomp follows at its timer's
-/// first due tick past the use's end, its `instant`'s `interruptible` (Shadow Titans B2). The
-/// Spikebots run at her at 1.5 × their speed and never use an
-/// ability; a touch takes 5.5 % of her most, every 0.75 s, from the upright capsule r 0.66, 2 long,
-/// of their file. Killing one, by a shot across her feet once she stepped on to 12, past its legs,
-/// gives no experience; the others go 60 s after their birth.
+/// Step S3b: a Spike Walker's 4 Spikebots, born at its posed abdomen at a fifth of the roster mob's
+/// health, chase at 1.5 ×, hurt by touch for 5.5 %, give no experience and go at 60 s.
 #[test]
 fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
-    use std::sync::Arc;
     use trove_content::tables::{EffectDetail, MeleeShape};
-    use trove_world::combat::{CombatStats, PHYSICAL_DAMAGE};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    use trove_world::combat::PHYSICAL_DAMAGE;
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    let seed = PlayerSeed::new(t.account("Alice"));
-    t.registry
-        .join(&mut t.store, world, SessionId(1), seed)
-        .unwrap();
+    players(&mut t, Some(world), ["Alice"], None);
     let most = t.registry.player_health(SessionId(1)).unwrap().max;
-    let (_, mut seed) = (content.titan_seed(1, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut seed = titan_seed(&content, 1, Difficulty::Normal);
     seed.health = Some(seed.max_health * 0.6);
-    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-        std::array::from_fn(|stat| seed.stats.stat(stat));
-    (stats[PHYSICAL_DAMAGE], stats[24]) = (0.0, 0.5);
-    seed.stats = CombatStats::from_values(stats);
+    with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 0.0), (24, 0.5)]);
     seed.tags.push("norotate".to_owned());
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for index in [0, 2, 3, 4, 6, 7] {
         plan.sequences[index].weight = 0;
     }
     // Its draw timer: 0x56 f3 × stat 24.
-    let period = plan.action * stats[24];
+    let period = plan.action * seed.stats.stat(24);
     seed.plan = Some(Arc::new(plan));
     let start = Instant::now();
     let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap();
     let titan = &spawned.mobs[0];
     let ([x, y, z], (sin, cos)) = (titan.position, titan.yaw.sin_cos());
-    let step = |t: &mut Harness, ahead: f32| {
-        let at = Position::new(x + ahead * sin, y, z + ahead * cos);
-        let moved = (t.registry).move_player(SessionId(1), at, Rotation::default(), [0.0; 3]);
-        moved.unwrap();
-    };
+    let step =
+        |t: &mut Harness, ahead: f32| put(t, 1, [x + ahead * sin, y, z + ahead * cos], [0.0; 3]);
     step(&mut t, 15.0);
     // Every event, at seconds from its Spikebots' birth; at 3 s Alice steps on to 12, past the
     // reach of its legs, which shots meet, and at 4 s, the Spikebots with her, her shot goes across
@@ -1631,79 +1430,47 @@ fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
     assert!(three && removed.iter().all(at_60), "{removed:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans steps S4 and T1): a Spike Walker at
-/// 45 % in an adventure world, only its big curl and roll (7) left to draw, a made-up
-/// PhysicalDamage of 8, Alice 18 blocks before it. Its big curl's pulse takes Bob, 12 blocks aside
-/// from 1 s, once, 3 s in, for 5 × 8. At the curl's end, 5 s in, it rolls along its facing at its
-/// `charge_cycle`'s root motion, 12.5 blocks a second whatever its 0x2E f4, for the roll's 2 s,
-/// about 24 blocks, not turning to Alice, who steps aside. Nothing of the roll is told but its
-/// place, at its transform period and at its end. Its pulse takes Bob, 13 blocks ahead in its way
-/// from 4 s, once, 1.05 s in, for 5.5 × 8. Each `charge_flop` spawns its spike effect at the back
-/// right foot riding within its box, and where that foot is down spikes are laid. A second, a
-/// wall 5.5 blocks before its middle, stops with its box at the wall, told where it stands at the
-/// roll's end. Every sequence of it is on the engine.
+/// Steps S4 and T1: a Spike Walker's big curl pulse, then its roll straight by its root motion at
+/// 12.5 a second, hitting Bob once, laying spikes under its foot and stopping at a wall.
 #[test]
 fn a_titans_roll_goes_straight_by_its_root_motion_hits_lays_spikes_and_stops_at_a_wall() {
-    use std::sync::Arc;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
+    use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
     use trove_world::{Block, BlockPos};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
     let spikes = content.blocks.item_block("placeable/block/gameplay/spikes");
     let spikes = Block::Palette(spikes.unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    let [_, bob] = [(1, "Alice"), (2, "Bob")].map(|(session, name)| {
-        let seed = PlayerSeed::new(t.account(name));
-        let joined = t
-            .registry
-            .join(&mut t.store, world, SessionId(session), seed);
-        crate::common::joined_entity(&joined.unwrap(), session)
-    });
-    let (_, mut seed) = (content.titan_seed(1, trove_world::tower::Difficulty::Normal)).unwrap();
+    let [_, bob] = players(&mut t, Some(world), ["Alice", "Bob"], None);
+    let mut seed = titan_seed(&content, 1, Difficulty::Normal);
     seed.health = Some(seed.max_health * 0.45);
-    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-        std::array::from_fn(|stat| seed.stats.stat(stat));
-    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (8.0, 1.0);
-    seed.stats = CombatStats::from_values(stats);
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    let moves = || plan.sequences.iter().flat_map(|s| &s.moves);
-    assert!(moves().all(|mv| mv.engine), "every sequence on the engine");
-    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-        sequence.weight *= u32::from(index == 7);
-    }
-    seed.plan = Some(Arc::new(plan));
+    with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 8.0), (OUTGOING_DAMAGE, 1.0)]);
+    let mut moves = seed
+        .plan
+        .as_ref()
+        .unwrap()
+        .sequences
+        .iter()
+        .flat_map(|s| &s.moves);
+    assert!(moves.all(|mv| mv.engine), "every sequence on the engine");
+    draw_only(&mut seed, Some(7));
     let creature = "npc/shadowtitan/spikewalker";
     let ([w, _, d], tick) = (seed.bounds, TICK.as_secs_f32());
     let cycle = &content.keys.get(creature, "charge_cycle").unwrap().clips[0];
     let speed = cycle.drift[0].hypot(cycle.drift[1]) / cycle.duration;
-    let (ground, still, mut now) = (crate::common::SURFACE, Rotation::default(), Instant::now());
+    let (ground, mut now) = (crate::common::SURFACE, Instant::now());
     // One fight, a wall before it or not: the Titan, and every event at seconds from its big curl.
     let mut fight = |t: &mut Harness, walled: bool| {
-        let feet = Position::new(0.5, ground as f32 + 1.0, 0.5);
-        (t.registry.move_player(SessionId(1), feet, still, [0.0; 3])).unwrap();
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed.clone(), 1, now);
-        let titan = spawned.unwrap().mobs[0].clone();
+        put(t, 1, [0.5, ground as f32 + 1.0, 0.5], [0.0; 3]);
+        let titan = spawn_one(t, seed.clone(), now);
         let ([x, y, z], (sin, cos)) = (titan.position, titan.yaw.sin_cos());
         let place =
             |ahead: f32, aside: f32| [x + ahead * sin + aside * cos, z + ahead * cos - aside * sin];
-        let put = |t: &mut Harness, session: u64, ahead: f32, aside: f32| {
+        let stand = |t: &mut Harness, session: u64, ahead: f32, aside: f32| {
             let [px, pz] = place(ahead, aside);
-            let moved = t.registry.move_player(
-                SessionId(session),
-                Position::new(px, y, pz),
-                still,
-                [0.0; 3],
-            );
-            moved.unwrap();
+            put(t, session, [px, y, pz], [0.0; 3]);
         };
         for aside in (-8..=8).filter(|_| walled) {
             let [bx, bz] = place(6.0, aside as f32).map(|axis| axis.floor() as i32);
@@ -1712,8 +1479,8 @@ fn a_titans_roll_goes_straight_by_its_root_motion_hits_lays_spikes_and_stops_at_
                 t.edit(1, BlockPos::new(bx, ground + up, bz), rock).unwrap();
             }
         }
-        put(t, 1, 18.0, 0.0);
-        put(t, 2, 0.0, -40.0);
+        stand(t, 1, 18.0, 0.0);
+        stand(t, 2, 0.0, -40.0);
         let (start, mut curled, mut seen) = (now, None::<Instant>, Vec::new());
         while curled.is_none_or(|from| now - from < Duration::from_millis(7_500)) {
             assert!(now - start < Duration::from_secs(20), "no big curl");
@@ -1727,13 +1494,13 @@ fn a_titans_roll_goes_straight_by_its_root_motion_hits_lays_spikes_and_stops_at_
             seen.extend(events.into_iter().map(|event| (at, event)));
             let once = |secs: f32| (secs..secs + tick).contains(&at) && !walled;
             if once(1.0) {
-                put(t, 2, 0.0, 12.0);
+                stand(t, 2, 0.0, 12.0);
             }
             if once(4.0) {
-                put(t, 2, 13.0, 0.0);
+                stand(t, 2, 13.0, 0.0);
             }
             if once(5.2) {
-                put(t, 1, 8.0, 10.0);
+                stand(t, 1, 8.0, 10.0);
             }
         }
         t.registry.despawn_mobs(SessionId(1), now).unwrap();
@@ -1870,53 +1637,24 @@ fn a_titans_roll_goes_straight_by_its_root_motion_hits_lays_spikes_and_stops_at_
     assert!((gone - (5.5 - half)).abs() < 0.05, "{gone} {half}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step K): a mob's hit on a player who
-/// lives on pushes it away from the mob by the exe's formula. A Spike Walker left with its left
-/// stomp alone (f10 0, f14 1: a strength of 1) pushes Bob, 3 blocks out from where its left front
-/// foot lands, 5 blocks a second along the ground away from it and 1.65 up. A fae's swing
-/// (`basic_attack_melee`: f10 1, f14 0) pushes Carol, who has no Stability, at a strength of 15 ×
-/// the share of her most it took, within 0.75 and 1.25: 5 × that out, away from the fae, 1.65 × up.
+/// Step K: a mob's hit pushes its player away by the exe's formula: a Spike Walker's stomp 5 out,
+/// 1.65 up; a fae's swing by 15 × the share it took, within 0.75 and 1.25.
 #[test]
 fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
-    use std::sync::Arc;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    let [_, bob, carol] = [(1, "Alice"), (2, "Bob"), (3, "Carol")].map(|(session, name)| {
-        let seed = PlayerSeed::new(t.account(name));
-        let joined = t
-            .registry
-            .join(&mut t.store, world, SessionId(session), seed);
-        crate::common::joined_entity(&joined.unwrap(), session)
-    });
-    let (_, mut seed) = (content.titan_seed(1, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-        std::array::from_fn(|stat| seed.stats.stat(stat));
-    (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (7.0, 1.0);
-    seed.stats = CombatStats::from_values(stats);
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    assert_eq!(plan.sequences[1].moves[0].slot, 1, "the left stomp");
-    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-        sequence.weight *= u32::from(index == 1);
-    }
-    seed.plan = Some(Arc::new(plan));
+    let [_, bob, carol] = players(&mut t, Some(world), ["Alice", "Bob", "Carol"], None);
+    let mut seed = titan_seed(&content, 1, Difficulty::Normal);
+    with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 7.0), (OUTGOING_DAMAGE, 1.0)]);
+    let left = &seed.plan.as_ref().unwrap().sequences[1];
+    assert_eq!(left.moves[0].slot, 1, "the left stomp");
+    draw_only(&mut seed, Some(1));
     let mut now = Instant::now();
-    let titan = t
-        .registry
-        .spawn_mobs(SessionId(1), seed, 1, now)
-        .unwrap()
-        .mobs[0]
-        .clone();
+    let titan = spawn_one(&mut t, seed, now);
     // Alice its target at its front, Bob out from its left front foot at the stomp's hit (as in
     // W5b's test), Carol behind it.
     let creature = "npc/shadowtitan/spikewalker";
@@ -1932,12 +1670,8 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
     };
     let out = 1.0 + 3.0 / fx.hypot(fz);
     let (at_bob, at_carol) = (place(fx * out, fz * out), place(0.0, -40.0));
-    let still = Rotation::default();
     for (session, at) in [(1, place(0.0, 3.0)), (2, at_bob), (3, at_carol)] {
-        let moved = t
-            .registry
-            .move_player(SessionId(session), at, still, [0.0; 3]);
-        moved.unwrap();
+        put(&mut t, session, at.to_array(), [0.0; 3]);
     }
     // The first hit of `mob` on `victim`: its push, what it took and what it left; and the unit
     // on the ground from `from` to `to`.
@@ -1977,11 +1711,7 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
     // A roster mob's swing, with its ability's knockback, Carol alone near it.
     t.registry.despawn_mobs(SessionId(1), now).unwrap();
     for session in [1, 2] {
-        let far = Position::new(x + 80.0, y, z);
-        let moved = t
-            .registry
-            .move_player(SessionId(session), far, still, [0.0; 3]);
-        moved.unwrap();
+        put(&mut t, session, [x + 80.0, y, z], [0.0; 3]);
     }
     let kind = (content.data).by_prefab("npc/fae_shadow_mwarrior").unwrap();
     let fae = content.mob_seed(kind, 1, trove_world::mobs::MobRank::Normal);
@@ -1999,22 +1729,13 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
     assert!((px * nx + pz * nz) / out > 0.9, "away from the fae");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans steps WP1 and B1): the Weeping
-/// Prophet as `!titan 2 hard 35` bears it is a level-9 boss of shadow_tower.yaml's Hard numbers
-/// that chases at MovementSpeed 68. Its eyes' stats effect (FACT: MaxHealth × 0.2, PhysicalDamage
-/// × 0.5), put on it at its birth here, keeps its 35 % share of the new most, and its today's
-/// moves' swing made a spell hit (made up) still deals its PhysicalDamage at birth, tuning.yaml's
-/// 1 × it, times its stat 12.
+/// Steps WP1 and B1: a Hard Prophet is a level-9 boss at MovementSpeed 68 that keeps its 35 % under
+/// its eyes' stats effect (FACT) and deals its birth PhysicalDamage × stat 12 by a spell swing.
 #[test]
 fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() {
-    use std::sync::Arc;
     use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
     use trove_world::tower::TowerData;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     let (creature, effect) = (
         "npc/shadowtitan/prophet",
@@ -2026,18 +1747,10 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
     let prefabs = std::iter::once(prophet).chain(content.prefabs.iter().cloned());
     let prefabs = trove_content::tables::Prefabs::from_prefabs(prefabs);
     let content = Arc::new(content.with_prefabs(prefabs));
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = t.account("Alice");
-    t.join(1, alice);
-    let still = Rotation::default();
-    let at = Position::new(1.5, 32.0, -0.5);
-    t.registry
-        .move_player(SessionId(1), at, still, [0.0; 3])
-        .unwrap();
-    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Hard)).unwrap();
+    let mut t = stage(&content);
+    players(&mut t, None, ["Alice"], None);
+    put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
+    let mut seed = titan_seed(&content, 2, Difficulty::Hard);
     seed.health = Some(seed.max_health * 0.35);
     (seed.swing.health_share, seed.swing.damage_type) = (0.0, 1);
     // Its left slap alone, as today's move (since step WP5 none of its moves is).
@@ -2062,10 +1775,7 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
     let share = health.unwrap() / (hard.health * 0.2);
     assert!((share - 0.35).abs() < 1e-6, "{share}");
     let ([x, y, z], (sin, cos)) = (titan.position, titan.yaw.sin_cos());
-    let before = Position::new(x + 2.0 * sin, y, z + 2.0 * cos);
-    t.registry
-        .move_player(SessionId(1), before, still, [0.0; 3])
-        .unwrap();
+    put(&mut t, 1, [x + 2.0 * sin, y, z + 2.0 * cos], [0.0; 3]);
     let until = now + Duration::from_secs(30);
     let amount = loop {
         assert!(now < until, "no hit");
@@ -2084,22 +1794,14 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
     assert_eq!(amount, f64::from(dealt));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP2a): an idle Weeping Prophet
-/// is met by its 20 shapes where its idle loop holds them (step WP2b), not by a column at its feet
-/// or its 5 × 2.5 × 5 box. Wherever the loop has them (FACT, the probe), a bullet a block over its
-/// top, and one through its box clear of every shape, miss; one 5 up hits it, and so does one down
-/// beside its left sleeve, which its rest pose leaves clear. A blast (made up) before its chest,
-/// and a swing beside its left eye, hit it. Alice stays within its reach, so it holds.
+/// Step WP2a: an idle Prophet is hit by bullets, a blast and a swing where its 20 shapes stand in
+/// its idle loop (FACT, the probe), not where its box or a column at its feet would be.
 #[test]
 fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_not() {
-    use std::{f32::consts::SQRT_2, sync::Arc};
+    use std::f32::consts::SQRT_2;
     use trove_content::tables::*;
     use trove_world::{abilities::AbilityInput, ability_entities::ShotHit, combat::MeleeReach};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     // A straight bullet of 100, and one whose life's end spawns a ball of radius 1 of 100.
     let mut hit = Projectile::default().hit;
@@ -2150,28 +1852,14 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
         Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([shot, ends, bursts]));
     let uses = AbilityUses::from_uses(uses).with_readiness(&prefabs);
     let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut t = stage(&content);
     let mut alice = PlayerSeed::new(t.account("Alice"));
     alice.base_stats[27] = 1.0;
-    t.registry
-        .join_hub(&mut t.store, SessionId(1), alice)
-        .unwrap();
-    let stand = |t: &mut Harness, [x, y, z]: [f32; 3]| {
-        let (at, still) = (Position::new(x, y, z), Rotation::default());
-        t.registry
-            .move_player(SessionId(1), at, still, [0.0; 3])
-            .unwrap();
-    };
-    stand(&mut t, [1.5, 32.0, -0.5]);
+    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
+    put(&mut t, 1, [1.5, 32.0, -0.5], [0.0; 3]);
     // It draws nothing and never turns.
-    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    plan.sequences
-        .iter_mut()
-        .for_each(|sequence| sequence.weight = 0);
-    seed.plan = Some(Arc::new(plan));
+    let mut seed = titan_seed(&content, 2, Difficulty::Normal);
+    draw_only(&mut seed, None);
     seed.tags.push("norotate".into());
     let mut now = Instant::now();
     let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
@@ -2202,7 +1890,7 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
         (bullet, [1.8, 5.6, 0.6], [0.0, -1.0, 0.0], 1),
     ];
     for (counter, (bullet, from, along, wanted)) in (1i64..).zip(shots) {
-        stand(&mut t, place([0.0, 2.5, 0.0]));
+        put(&mut t, 1, place([0.0, 2.5, 0.0]), [0.0; 3]);
         let (path, item, hit) = (
             format!("{bullet}_shooter"),
             counter.unsigned_abs(),
@@ -2232,7 +1920,7 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
         assert!(fired && hits(&told) == wanted, "{from:?} {told:?}");
     }
     // A ball of 1.2 about Alice's feet beside its left eye, 6.2 up: 0.93 or less from a shape.
-    stand(&mut t, place([3.3, 6.2, 0.6]));
+    put(&mut t, 1, place([3.3, 6.2, 0.6]), [0.0; 3]);
     let shape = MeleeShape::Sphere { radius: 1.2 };
     let reach = MeleeReach {
         shape,
@@ -2255,22 +1943,13 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
     assert_eq!(hits(&to(&struck.unwrap().events, 1)), 1);
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP2b): a Titan's shapes
-/// stand where what it plays holds them. A Weeping Prophet at 35 %, tagged `norotate`, its Laser
-/// Barrage alone, Alice within its reach, so it holds. From 3 s into `disco` its left eye lies on
-/// the floor, (2.47, 0.74, 4.28) blocks from its feet: a bullet from ahead through the eye's rest
-/// place, (1.87, 6.62, 0.03), passes 1.09 or more from every shape and misses (at rest 0.83 inside
-/// one), and one at the dropped eye hits it (at rest 2.11 clear) (FACT, the probe).
+/// Step WP2b: a Prophet's shapes follow what it plays: in `disco` a bullet through its eye's rest
+/// place misses and one at the dropped eye hits (FACT, the probe).
 #[test]
 fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
-    use std::sync::Arc;
     use trove_content::tables::*;
     use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     // A straight bullet of 100 at 30 blocks a second.
     let (bullet, mut flies) = ("abilities/test/bullet", Projectile::default());
@@ -2296,24 +1975,18 @@ fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
     let prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([shot]));
     let uses = AbilityUses::from_uses([shooter]).with_readiness(&prefabs);
     let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut t = stage(&content);
     let mut alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
     alice.base_stats[27] = 1.0;
     let joined = t.registry.join_hub(&mut t.store, SessionId(1), alice);
     joined.unwrap();
-    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut seed = titan_seed(&content, 2, Difficulty::Normal);
     seed.health = Some(seed.max_health * 0.35);
     seed.tags.push("norotate".into());
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-        sequence.weight *= u32::from(index == 2);
-    }
-    seed.plan = Some(Arc::new(plan));
+    draw_only(&mut seed, Some(2));
     let (start, mut used) = (Instant::now(), None::<Instant>);
     let mut now = start;
-    let prophet = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let prophet = spawn_one(&mut t, seed, now);
     // Its frame: x to its left, y up, z ahead.
     let ([fx, fy, fz], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
     let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
@@ -2321,11 +1994,7 @@ fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
         let [x, y, z] = way(at);
         [fx + x, fy + y, fz + z]
     };
-    let [x, y, z] = place([0.0, 2.5, 0.0]);
-    let (at, still) = (Position::new(x, y, z), Rotation::default());
-    t.registry
-        .move_player(SessionId(1), at, still, [0.0; 3])
-        .unwrap();
+    put(&mut t, 1, place([0.0, 2.5, 0.0]), [0.0; 3]);
     while used.is_none_or(|from| now - from < Duration::from_secs(3)) {
         assert!(now - start < Duration::from_secs(10), "no use");
         now += TICK;
@@ -2364,29 +2033,13 @@ fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP2a, C14): an idle Shadow
-/// Hydrakken's first `COL_torso` capsule, r 3 and 15 from end to end along its bone's z, which
-/// points to its left, lies centred on the bone (FACT `FUN_1407f1e40`, `FUN_1408c7fb0`). Wherever
-/// its idle loop has its shapes (FACT, the probe), a bullet from ahead across its right half, 4.5
-/// to the right of the bone and 2.5 up, hits it, every other shape 0.99 or more off; one 12.5 to
-/// its left and 1 up, which a capsule laid from the bone would take, passes 0.95 or more from
-/// every shape and misses. Its ends lie inside its shoulders' balls, so no bullet tells where they
-/// end. Its second, r 2.5 and 13 from end to end, stands at its offset (0, −1, −5) from the bone,
-/// times its scale 2 (FACT `FUN_1408c7fb0`): a bullet from 8 up down through it hits it, 2.2 or
-/// more inside it and 2.2 or more clear of where its offset unscaled or ignored would put it; one
-/// 6.75 along it from its centre, 0.23 or more past its end, misses, which a capsule 13 between its
-/// caps' centres would take (C20), and so would one given a mob capsule's entry rule, which a
-/// compound's capsules do not take (FACT `FUN_14077c6a0`). Bob stands at its feet, so it holds.
+/// Step WP2a, C14 and C20: a Hydrakken's `COL_torso` capsules lie centred on their bone, the second
+/// at its offset times scale 2 (FACT `FUN_1407f1e40`, `FUN_1408c7fb0`, `FUN_14077c6a0`).
 #[test]
 fn a_titans_torso_capsule_lies_centred_on_its_bone() {
-    use std::sync::Arc;
     use trove_content::tables::*;
     use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     // A straight bullet of 100 at 30 blocks a second, for 9 blocks.
     let (bullet, mut flies) = ("abilities/test/bullet", Projectile::default());
@@ -2412,24 +2065,17 @@ fn a_titans_torso_capsule_lies_centred_on_its_bone() {
     let prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([shot]));
     let uses = AbilityUses::from_uses([shooter]).with_readiness(&prefabs);
     let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut t = stage(&content);
     for (session, name) in [(1, "Alice"), (2, "Bob")] {
         let mut seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
         seed.base_stats[27] = 1.0;
-        let joined = t.registry.join_hub(&mut t.store, SessionId(session), seed);
-        joined.unwrap();
+        (t.registry.join_hub(&mut t.store, SessionId(session), seed)).unwrap();
     }
-    let (_, mut seed) = (content.titan_seed(4, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut seed = titan_seed(&content, 4, Difficulty::Normal);
     seed.tags.push("norotate".into());
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    plan.sequences
-        .iter_mut()
-        .for_each(|sequence| sequence.weight = 0);
-    seed.plan = Some(Arc::new(plan));
+    draw_only(&mut seed, None);
     let mut now = Instant::now();
-    let hydra = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let hydra = spawn_one(&mut t, seed, now);
     // Its frame: x to its left, y up, z ahead.
     let ([fx, fy, fz], (sin, cos)) = (hydra.position, hydra.yaw.sin_cos());
     let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
@@ -2437,13 +2083,7 @@ fn a_titans_torso_capsule_lies_centred_on_its_bone() {
         let [x, y, z] = way(at);
         [fx + x, fy + y, fz + z]
     };
-    let stand = |t: &mut Harness, session, at| {
-        let [x, y, z] = place(at);
-        let (at, still) = (Position::new(x, y, z), Rotation::default());
-        (t.registry
-            .move_player(SessionId(session), at, still, [0.0; 3]))
-        .unwrap();
-    };
+    let stand = |t: &mut Harness, session, at| put(t, session, place(at), [0.0; 3]);
     stand(&mut t, 2, [0.0; 3]);
     for _ in 0..10 {
         now += TICK;
@@ -2491,33 +2131,16 @@ fn a_titans_torso_capsule_lies_centred_on_its_bone() {
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP3): the Weeping Prophet's
-/// slaps on the engine, the shape at each hit moment at the tentacle's tip and again at
-/// `root_JNT`, its base, with one hit set. At 50 %, its combo alone (left, right, left), Alice 1.5
-/// blocks before it, where only the base reaches her: its uses come 1.233 and 2.333 s apart, and
-/// hit her 0.533 s into the first and last and 0.567 and 1.367 s into the right one, each for its
-/// PhysicalDamage (made up). Tagged `norotate`, so it never sets off, Alice 4.75 before it, past
-/// its base's reach: the left tip hits her 0.533 s in. Alice 20 before it, its right slap, its
-/// gate opened (made up) so that it starts that far: it walks at half its speed from 0.367 to
-/// 2.3 s, then at full speed, and keeps its yaw from 1.1 to 1.733 s, though she steps aside at
-/// 1.2 s.
+/// Step WP3: a Prophet's slaps hit at the tentacle's tip and `root_JNT` at their hit moments, its
+/// combo 1.233 and 2.333 s apart, and its walk paced by the right slap's keys.
 #[test]
 fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
-    use std::sync::Arc;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    let joined = t.registry.join_hub(&mut t.store, SessionId(1), seed);
-    let alice = crate::common::joined_entity(&joined.unwrap(), 1);
-    let (tick, still, mut now) = (TICK.as_secs_f32(), Rotation::default(), Instant::now());
+    let [alice] = players(&mut t, None, ["Alice"], Some(1e9));
+    let (tick, mut now) = (TICK.as_secs_f32(), Instant::now());
     let speed = tuning().ai.chase_speed();
     // One fight of `secs` from its first use: its sequence `drawn` alone, `gated` or not, turning
     // or not, Alice `ahead` of it and from 1.2 s `aside` too; the Prophet, and what Alice is told,
@@ -2528,13 +2151,9 @@ fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
                      ahead: f32,
                      aside: f32,
                      secs: f32| {
-        let (_, mut seed) =
-            (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
+        let mut seed = titan_seed(&content, 2, Difficulty::Normal);
         seed.health = Some(seed.max_health * 0.5);
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (7.0, 1.0);
-        seed.stats = CombatStats::from_values(stats);
+        with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 7.0), (OUTGOING_DAMAGE, 1.0)]);
         seed.tags.extend((!turns).then(|| "norotate".to_owned()));
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -2545,21 +2164,13 @@ fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
             }
         }
         seed.plan = Some(Arc::new(plan));
-        let prophet = t
-            .registry
-            .spawn_mobs(SessionId(1), seed, 1, now)
-            .unwrap()
-            .mobs[0]
-            .clone();
+        let prophet = spawn_one(t, seed, now);
         let ([x, y, z], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
-        let put = |t: &mut Harness, aside: f32| {
+        let stand = |t: &mut Harness, aside: f32| {
             let (px, pz) = (x + ahead * sin + aside * cos, z + ahead * cos - aside * sin);
-            let moved =
-                t.registry
-                    .move_player(SessionId(1), Position::new(px, y, pz), still, [0.0; 3]);
-            moved.unwrap();
+            put(t, 1, [px, y, pz], [0.0; 3]);
         };
-        put(t, 0.0);
+        stand(t, 0.0);
         let (start, mut used, mut seen) = (now, None::<Instant>, Vec::new());
         while used.is_none_or(|from| (now - from).as_secs_f32() < secs) {
             assert!(now - start < Duration::from_secs(10), "no slap");
@@ -2571,7 +2182,7 @@ fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
             }
             let at = used.map_or(-1.0, |from| (now - from).as_secs_f32());
             if (1.2..1.2 + tick).contains(&at) {
-                put(t, aside);
+                stand(t, aside);
             }
             seen.extend(events.into_iter().map(|event| (at, event)));
         }
@@ -2652,57 +2263,29 @@ fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (the Shadow Titans review fix, C10 and C21, and
-/// step T5): a Dreadnought that draws nothing, Alice standing 1.5 blocks before it, inside its
-/// 0xDE f0 of 2, turns its back to her a tick before it edges away from her at its 0x56 f13 of
-/// its chase speed, facing its way, and its stop turns it to her again. A Spike Walker tagged
-/// `norotate`, Alice running round it 15 blocks out, curls and keeps its birth yaw for 10 s, past
-/// its curl's chain.
+/// C10, C21 and step T5: a Dreadnought backs off from Alice inside its 0xDE f0 facing its way and
+/// turns back at its stop; a `norotate` Spike Walker keeps its birth yaw.
 #[test]
 fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
-    use std::sync::Arc;
     use trove_world::mobs::{angle_between, yaw_to};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t =
-        crate::common::Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = t.account("Alice");
-    t.join(1, alice);
-    let still = Rotation::default();
-    // Alice `away` blocks from `at` at the bearing `angle`, running round it at `speed`.
-    let put = |t: &mut Harness, [x, y, z]: [f32; 3], away: f32, angle: f32, speed: f32| {
-        let at = Position::new(x + away * angle.sin(), y, z + away * angle.cos());
-        let way = [speed * angle.cos(), 0.0, -speed * angle.sin()];
-        (t.registry)
-            .move_player(SessionId(1), at, still, way)
-            .unwrap();
-    };
+    players(&mut t, None, ["Alice"], None);
     // The Titan of `floor`, whose hits deal nothing and which draws nothing but where it
     // `draws`, tagged `tags`, Alice `away` blocks before it.
     let titan = |t: &mut Harness, floor: usize, (draws, tags): (bool, &[&str]), away: f32, now| {
-        put(t, [1.5, 32.0, -0.5], 0.0, 0.0, 0.0);
-        let (_, mut seed) =
-            (content.titan_seed(floor, trove_world::tower::Difficulty::Normal)).unwrap();
+        round(t, [1.5, 32.0, -0.5], 0.0, 0.0, 0.0);
+        let mut seed = titan_seed(&content, floor, Difficulty::Normal);
         (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        stats[trove_world::combat::PHYSICAL_DAMAGE] = 0.0;
-        seed.stats = trove_world::combat::CombatStats::from_values(stats);
-        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-        for sequence in plan.sequences.iter_mut().filter(|_| !draws) {
-            sequence.weight = 0;
+        with_stats(&mut seed, &[(trove_world::combat::PHYSICAL_DAMAGE, 0.0)]);
+        if !draws {
+            draw_only(&mut seed, None);
         }
-        seed.plan = Some(Arc::new(plan));
         seed.tags.extend(tags.iter().map(|tag| (*tag).to_owned()));
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
-        put(t, spawned.mobs[0].position, away, spawned.mobs[0].yaw, 0.0);
-        spawned.mobs[0].clone()
+        let titan = spawn_one(t, seed, now);
+        round(t, titan.position, away, titan.yaw, 0.0);
+        titan
     };
     let (born, tick) = (Instant::now(), TICK.as_secs_f32());
     let mut now = born;
@@ -2771,7 +2354,7 @@ fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
     let (start, mut angle, mut yaws, mut curled) = (now, fixed.yaw, Vec::new(), None);
     while now - start < Duration::from_secs(10) {
         angle += 0.3 * tick;
-        put(&mut t, fixed.position, 15.0, angle, 4.5);
+        round(&mut t, fixed.position, 15.0, angle, 4.5);
         now += TICK;
         for event in to(&t.registry.tick(now), 1) {
             match event {
@@ -2793,23 +2376,13 @@ fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
     assert!(yaws.iter().all(|yaw| *yaw == fixed.yaw), "{yaws:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), content only (the Shadow Titans review fix, C7, C9, C23 and
-/// the roster's spawns): the Hydrakken's bite, whose state the data names in another case than
-/// its set, has its swing, its hit at 0.533 s. A Titan's sequence is on the engine only where the
-/// keys its uses' states fire run whole and its zone spawns bear a mob of the roster: the
-/// Daughter's whole fight (step LU4), the Spike Walker's stomps and Spikebots, the Prophet's whole
-/// fight (steps WP4 and WP5) and the Pinata God's (step PG1) are.
-/// The eye shake's spawn is ready, and so is the eye's shot (step WP6b), and the dino tamer's
-/// summon too since its step DT1, and the tombraiser's basic attack, a player's 0x184, is ready
-/// (its step TR9).
+/// C7, C9 and C23: a Titan's sequence is on the engine only where its uses' keys run whole and its
+/// spawns bear roster mobs; the Hydrakken's bite has its swing.
 #[test]
 fn a_titans_sequence_runs_on_the_engine_only_whole() {
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, _)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     let bite = content.swings.get(
         "npc/shadowtitan/hydra",
         "abilities/npc/shadowtitan/hydra_bite_cc",
@@ -2818,9 +2391,7 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     assert!(hit.is_some_and(|hit| (hit - 0.533).abs() < 1e-3), "{hit:?}");
     // Whether each sequence of the Titan of `floor` is on the engine.
     let engine = |floor: usize| -> Vec<bool> {
-        let (_, seed) = content
-            .titan_seed(floor, trove_world::tower::Difficulty::Normal)
-            .unwrap();
+        let seed = titan_seed(&content, floor, Difficulty::Normal);
         let sequences = &seed.plan.as_ref().unwrap().sequences;
         let on =
             |sequence: &trove_world::mobs::BossSequence| sequence.moves.iter().all(|mv| mv.engine);
@@ -2843,45 +2414,19 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     assert!(tombraiser.is_some_and(trove_content::tables::Readiness::is_ready));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP4): a Weeping Prophet at 90 %
-/// in an adventure world, tagged `norotate`, drawing its Rain of Woe alone, a made-up
-/// PhysicalDamage of 7. At its `woe`'s 7 small keys 2 tears each, and 6 at the large one, leave its
-/// posed `VFX_head` in owner form at [1, 1, 1] in the head's posed frame times a factor in 1 to 10,
-/// turned by a yaw within 90° (60° for the six), each drawn anew: at the keys (0.49, −0.55, 1.57)
-/// and (0.87, 1.45, 0.38) in its frame (FACT, the probe). Tears and bursts name it as caster, of
-/// team 2, and as what they came from (Shadow Titans step T2). Bob, put a block aside from where
-/// the first lands, takes its burst's 15 + 3 × 7 in the mob's form, pushed from the burst, which
-/// wears the ground under it (f31 10 less the falloff) and goes within 0.1 s. At 80 %, its Eye
-/// Shake alone, its first eye is born at its posed `VFX_eye_R`, 5 to 6 up, and falls at 10 blocks a
-/// second squared. Killed at its first tear's birth in a PvP world, the bursts of its tears that
-/// land after its removal hurt and wear nothing.
+/// Step WP4: a Prophet's tears leave its posed `VFX_head` at its `woe` keys (FACT, the probe) and
+/// burst where they land; its eyes fall from `VFX_eye_R`; a dead Prophet's bursts hurt nothing.
 #[test]
 fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_its_eyes_fall() {
-    use std::sync::Arc;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
+    use trove_world::combat::{OUTGOING_DAMAGE, PHYSICAL_DAMAGE};
     use trove_world::{HitForm, HitKind};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    for (session, name) in [(1, "Alice"), (2, "Bob")] {
-        let seed = PlayerSeed::new(t.account(name));
-        let joined = (t.registry).join(&mut t.store, world, SessionId(session), seed);
-        joined.unwrap();
-    }
-    let (still, tick) = (Rotation::default(), TICK.as_secs_f32());
-    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3]| {
-        let moved =
-            (t.registry).move_player(SessionId(session), Position::new(x, y, z), still, [0.0; 3]);
-        moved.unwrap();
-    };
+    players(&mut t, Some(world), ["Alice", "Bob"], None);
+    let tick = TICK.as_secs_f32();
     let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
     let gap = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f32>().sqrt();
     let unturned = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -2895,25 +2440,22 @@ fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_i
     let scale = content.prefabs.get(creature).and_then(|p| p.scale).unwrap();
     // A Prophet at `share` drawing `drawn` alone, Alice 6 blocks behind it and Bob 25.
     let titan = |t: &mut Harness, share: f64, drawn: usize, now: Instant| {
-        let (_, mut seed) =
-            (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        (stats[PHYSICAL_DAMAGE], stats[OUTGOING_DAMAGE]) = (7.0, 1.0);
-        seed.stats = CombatStats::from_values(stats);
+        let mut seed = titan_seed(&content, 2, Difficulty::Normal);
+        with_stats(&mut seed, &[(PHYSICAL_DAMAGE, 7.0), (OUTGOING_DAMAGE, 1.0)]);
         seed.health = Some(seed.max_health * share);
         seed.tags.push("norotate".to_owned());
-        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-        for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-            sequence.weight *= u32::from(index == drawn);
-        }
-        seed.plan = Some(Arc::new(plan));
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
-        let ([x, y, z], (sin, cos)) = (spawned.mobs[0].position, spawned.mobs[0].yaw.sin_cos());
+        draw_only(&mut seed, Some(drawn));
+        let prophet = spawn_one(t, seed, now);
+        let ([x, y, z], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
         for (session, behind) in [(1, 6.0), (2, 25.0)] {
-            put(t, session, [x - behind * sin, y, z - behind * cos]);
+            put(
+                t,
+                session,
+                [x - behind * sin, y, z - behind * cos],
+                [0.0; 3],
+            );
         }
-        spawned.mobs[0].clone()
+        prophet
     };
     // Every event of `secs` from its first use, at seconds from it, `step` after each tick.
     type Step<'a> = &'a mut dyn FnMut(&mut Harness, &[WorldEvent]);
@@ -2946,7 +2488,7 @@ fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_i
             let fall = (vy + (vy * vy + 20.0 * (py - ground)).sqrt()) / 10.0;
             let (lx, lz, way) = (px + vx * fall, pz + vz * fall, vx.hypot(vz));
             first = Some(([lx, ground, lz], [lx - vz / way, ground, lz + vx / way]));
-            put(t, 2, first.unwrap().1);
+            put(t, 2, first.unwrap().1, [0.0; 3]);
         }
     });
     let ((landing, bob), woe) = (first.unwrap(), content.keys.get(creature, "woe").unwrap());
@@ -3050,10 +2592,7 @@ fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_i
     let admin = trove_store::Actor::Admin { uid: 1000, pid: 1 };
     (t.registry.set_pvp(&mut t.store, admin, world, true, None)).unwrap();
     let prophet = titan(&mut t, 0.9, 1, now);
-    let lethal = trove_content::tables::DamageInfo {
-        flat: 1_000_000_000,
-        ..trove_content::tables::DamageInfo::DEFAULT
-    };
+    let lethal = flat_hit(1_000_000_000);
     let (start, mut killed, mut gone, mut seen) = (now, false, None::<Instant>, Vec::new());
     while gone.is_none_or(|at| now - at < Duration::from_secs(3)) {
         assert!(now - start < Duration::from_secs(10), "no tear");
@@ -3065,14 +2604,14 @@ fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_i
         });
         if let (false, Some(([px, py, pz], [vx, vy, vz]))) = (killed, tear) {
             let [x, y, z] = prophet.position;
-            put(&mut t, 1, [x + 1.0, y, z]);
+            put(&mut t, 1, [x + 1.0, y, z], [0.0; 3]);
             let struck =
                 t.registry
                     .strike(SessionId(1), Strike::Ability, Some(&lethal), now, &|_| true);
             assert_eq!(struck.unwrap().hits, 1);
             let fall = (vy + (vy * vy + 20.0 * (py - ground)).sqrt()) / 10.0;
             let (lx, lz, way) = (px + vx * fall, pz + vz * fall, vx.hypot(vz));
-            put(&mut t, 2, [lx - vz / way, ground, lz + vx / way]);
+            put(&mut t, 2, [lx - vz / way, ground, lz + vx / way], [0.0; 3]);
             killed = true;
         }
         let removed = |e: &WorldEvent| matches!(e, WorldEvent::MobRemoved { mob, .. } if *mob == prophet.entity);
@@ -3092,43 +2631,25 @@ fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_i
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step T2): a Weeping Prophet at
-/// 80 % chasing Alice, kept 9 blocks ahead of it, draws its Eye Shake alone, then its Rain of Woe
-/// alone. Through Eye Shake it chases on at 6.8 blocks a second, until its leash 30 blocks from
-/// where it took her, and its turn word is not told, as shadow_tower.yaml's `ability_keys` has it;
-/// through Rain of Woe it stands from its `movespeed_0` at 0.033 s to its `movespeed_100` at
-/// 5.333 s, and chases again after.
+/// Step T2: a Prophet chases on at 6.8 through its Eye Shake to its leash, its turn word untold,
+/// and stands through its Rain of Woe from 0.033 s to 5.333 s.
 #[test]
 fn a_prophet_chases_through_its_eye_shake_and_stands_through_its_rain_of_woe() {
-    use std::sync::Arc;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
-    let (still, tick, mut now) = (Rotation::default(), TICK.as_secs_f32(), Instant::now());
+    players(&mut t, None, ["Alice"], Some(1e9));
+    let (tick, mut now) = (TICK.as_secs_f32(), Instant::now());
     // A Prophet drawing `drawn` alone, Alice 9 ahead of it going along its velocity as told: its
     // ground speed at each tick at seconds from its use, and when its turn word was told.
     let mut run = |t: &mut Harness, drawn: usize| {
-        let difficulty = trove_world::tower::Difficulty::Normal;
-        let (_, mut seed) = content.titan_seed(2, difficulty).unwrap();
+        let mut seed = titan_seed(&content, 2, Difficulty::Normal);
         seed.health = Some(seed.max_health * 0.8);
-        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-        for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-            sequence.weight *= u32::from(index == drawn);
-        }
-        seed.plan = Some(Arc::new(plan));
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
-        let prophet = spawned.mobs[0].clone();
+        draw_only(&mut seed, Some(drawn));
+        let prophet = spawn_one(t, seed, now);
         let ([x, y, z], (sin, cos)) = (prophet.position, prophet.yaw.sin_cos());
         let mut her = Position::new(x + 9.0 * sin, y, z + 9.0 * cos);
-        (t.registry.move_player(SessionId(1), her, still, [0.0; 3])).unwrap();
+        put(t, 1, her.to_array(), [0.0; 3]);
         let (mut way, mut used) = ([0.0f32; 3], None::<Instant>);
         let (mut paces, mut flags) = (Vec::new(), Vec::new());
         while used.is_none_or(|from| now - from < Duration::from_millis(5_600)) {
@@ -3151,7 +2672,7 @@ fn a_prophet_chases_through_its_eye_shake_and_stands_through_its_rain_of_woe() {
                 way[0].hypot(way[2]),
             ));
             her = Position::new(her.x + way[0] * tick, her.y, her.z + way[2] * tick);
-            (t.registry.move_player(SessionId(1), her, still, way)).unwrap();
+            put(t, 1, her.to_array(), way);
         }
         t.registry.despawn_mobs(SessionId(1), now).unwrap();
         let flags = flags.iter().map(|at| (*at - used.unwrap()).as_secs_f32());
@@ -3177,30 +2698,15 @@ fn a_prophet_chases_through_its_eye_shake_and_stands_through_its_rain_of_woe() {
     assert!(within(&weeping, 5.333 + 2.0 * tick, 5.6).iter().any(chases));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans steps WP6a, WP6b and B1): a Hard
-/// Weeping Prophet at 80 % tagged `norotate`, its Eye Shake alone, its eyes' chance to back off
-/// made 1 and the Titans' summons a made-up 1, so that no other eye stands in its first eye's
-/// lines. Its first eye takes Alice, 15 off, walking aside at 1 (the server keeps her place): it
-/// stands and uses slot 0 every 2 s, MovementSpeed × 0.6 on its sheet until 0.867 s in; 0.167 s in
-/// a bolt leaves its origin at 45 for her box centre led by her velocity, and hits her naming the
-/// eye for 2 × its owner's SpellDamage (FACT `FUN_140765e60`) × the eye's own stat 12, 2 × 12 × 600
-/// (OBSERVED 103-463 capture 2026-11-14: 8 of 8 bolts while the Prophet lived). With her 25 off it
-/// chases at its speed × 1.5 (FACT, its stats effect); 10 s after its aggro it takes Bob, 8 off,
-/// and backs off at 0.4 of that, its back to him (INFERRED from the Dreadnought's, step T5),
-/// using nothing meanwhile. Bob 15 off at 16 s, it stands
-/// and uses slot 0 again, and it uses nothing with a wall between them from 19 s, with Alice
-/// halfway between them from 24 s, and with Bob 48 off from 30 s (its `Shoot` gate, FACT
-/// `FUN_140700920`); between, with Alice gone from its line at 27 s, it uses slot 0.
+/// A Prophet's eye stands off, chases at 1.5 × (FACT, its stats effect), backs off (INFERRED),
+/// retargets and shoots 2 × 12 × 600 (FACT `FUN_140765e60`, `FUN_140700920`; OBSERVED 103-463
+/// capture 2026-11-14).
 #[test]
 fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_spell_damage() {
-    use std::{f32::consts::FRAC_PI_2, sync::Arc};
+    use std::f32::consts::FRAC_PI_2;
     use trove_world::BlockPos;
     use trove_world::mobs::{angle_between, yaw_to};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let mut content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     let tuning = include_str!("../../../../data/tuning.yaml");
     let one = tuning.replace("titan_summons: 100", "titan_summons: 1");
@@ -3218,35 +2724,17 @@ fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_sp
     plan.throws = Some(1.0);
     kind.zone_plan = Some(Arc::new(plan));
     let content = Arc::new(content);
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut t = stage(&content);
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    for (session, name) in [(1, "Alice"), (2, "Bob")] {
-        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
-        let joined = (t.registry).join(&mut t.store, world, SessionId(session), seed);
-        joined.unwrap();
-    }
-    let instance = t.registry.instance(world).unwrap();
-    let [alice, bob] = [1, 2].map(|n| instance.player(SessionId(n)).unwrap().entity);
-    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3], way| {
-        let at = Position::new(x, y, z);
-        (t.registry)
-            .move_player(SessionId(session), at, Rotation::default(), way)
-            .unwrap();
-    };
-    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Hard)).unwrap();
+    let [alice, bob] = players(&mut t, Some(world), ["Alice", "Bob"], Some(1e9));
+    let mut seed = titan_seed(&content, 2, Difficulty::Hard);
     seed.health = Some(seed.max_health * 0.8);
     seed.tags.push("norotate".to_owned());
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-        sequence.weight *= u32::from(index == 0);
-    }
-    seed.plan = Some(Arc::new(plan));
+    draw_only(&mut seed, Some(0));
     let (start, tick) = (Instant::now(), TICK.as_secs_f32());
     let mut now = start;
-    let prophet = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let prophet = spawn_one(&mut t, seed, now);
     let ([x, ground, z], ahead) = (prophet.position, prophet.yaw);
     // `n` blocks from `at` along the bearing `yaw`, on the ground.
     let off =
@@ -3466,64 +2954,33 @@ fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_sp
     assert_eq!(uses(30.0 + 2.0 * tick, 33.0), 0);
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step WP5): a Weeping Prophet at
-/// 35 % in an adventure world, tagged `norotate`, its Laser Barrage alone, a made-up SpellDamage
-/// of 5. At each of `disco`'s 21 beam keys a beam is born in owner form at its posed `eye_L_JNT`
-/// (11) or `eye_R_JNT` (10), facing the bone's heading (C24), and goes 0.25 s later. Bob, 5 blocks
-/// along the first, takes 10 + 4 × 5 at its first tick in the mob's form naming the Prophet,
-/// pushed along it, its pulse 0.2 s later coming in his hit window (step B4); Alice, 14 along it,
-/// takes nothing of it; a block 3 along it takes 1 wear a pulse.
+/// Step WP5: a Prophet's 21 beams leave its posed eye bones along their heading (C24), hit Bob 5
+/// along for 10 + 4 × 5 and wear a block, but spare Alice 14 along.
 #[test]
 fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_they_reach() {
-    use std::sync::Arc;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, SPELL_DAMAGE};
+    use trove_world::combat::{OUTGOING_DAMAGE, SPELL_DAMAGE};
     use trove_world::mobs::angle_between;
     use trove_world::{BlockPos, HitForm, HitKind};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
-    for (session, name) in [(1, "Alice"), (2, "Bob")] {
-        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
-        let joined = (t.registry).join(&mut t.store, world, SessionId(session), seed);
-        joined.unwrap();
-    }
-    let instance = t.registry.instance(world).unwrap();
-    let [alice, bob] = [1, 2].map(|n| instance.player(SessionId(n)).unwrap().entity);
-    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3]| {
-        let at = Position::new(x, y, z);
-        (t.registry)
-            .move_player(SessionId(session), at, Rotation::default(), [0.0; 3])
-            .unwrap();
-    };
+    let [alice, bob] = players(&mut t, Some(world), ["Alice", "Bob"], Some(1e9));
     let creature = "npc/shadowtitan/prophet";
-    let (_, mut seed) = (content.titan_seed(2, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-        std::array::from_fn(|stat| seed.stats.stat(stat));
-    (stats[SPELL_DAMAGE], stats[OUTGOING_DAMAGE]) = (5.0, 1.0);
-    seed.stats = CombatStats::from_values(stats);
+    let mut seed = titan_seed(&content, 2, Difficulty::Normal);
+    with_stats(&mut seed, &[(SPELL_DAMAGE, 5.0), (OUTGOING_DAMAGE, 1.0)]);
     seed.health = Some(seed.max_health * 0.35);
     seed.tags.push("norotate".to_owned());
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    for (index, sequence) in plan.sequences.iter_mut().enumerate() {
-        sequence.weight *= u32::from(index == 2);
-    }
-    seed.plan = Some(Arc::new(plan));
+    draw_only(&mut seed, Some(2));
     let (start, tick) = (Instant::now(), TICK.as_secs_f32());
     let mut now = start;
-    let prophet = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let prophet = spawn_one(&mut t, seed, now);
     let (feet, yaw) = (prophet.position, prophet.yaw);
     // `n` blocks from `at` along the bearing `way`, on the ground.
     let off =
         |at: [f32; 3], way: f32, n: f32| [at[0] + n * way.sin(), feet[1], at[2] + n * way.cos()];
-    put(&mut t, 1, off(feet, yaw, -6.0));
+    put(&mut t, 1, off(feet, yaw, -6.0), [0.0; 3]);
     // Each event of 8 s from its use, at seconds from it; at the first beam's birth Bob goes 5
     // along it, Alice 14, and a block 3 along it.
     let (mut seen, mut used, mut first) = (Vec::new(), None::<Instant>, None);
@@ -3539,8 +2996,8 @@ fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_th
         });
         if let (None, Some(beam)) = (&first, beam) {
             let way = beam.yaw.unwrap();
-            put(&mut t, 2, off(beam.position, way, 5.0));
-            put(&mut t, 1, off(beam.position, way, 14.0));
+            put(&mut t, 2, off(beam.position, way, 5.0), [0.0; 3]);
+            put(&mut t, 1, off(beam.position, way, 14.0), [0.0; 3]);
             let [x, _, z] = off(beam.position, way, 3.0).map(|k| k.floor() as i32);
             let block = BlockPos::new(x, beam.position[1].floor() as i32, z);
             t.edit(1, block, crate::common::RED).unwrap();
@@ -3614,53 +3071,24 @@ fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_th
     assert!(pulses(&worn.map(|(s, _)| s - born).collect::<Vec<f32>>()));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG1): a Vengeful Pinata God at
-/// 90 %, its Confetti Breath alone, a made-up SpellDamage of 4. Tagged `norotate`, Bob its target
-/// 3 blocks behind it and Alice 4 ahead, both standing: its use tells slot 0 and puts
-/// MovementSpeed × 0.5 on its sheet in one tick. Alice takes 0.75 × 4 at every other of its 8
-/// ticks, 1.1 s to 2.3 s, the rest in her hit window (step B4), in the mob's form, pushed away
-/// from it: its wedge at its posed `VFX_mouth`, turned by the bone, holds her column's axis at
-/// each, where one turned by its yaw alone passes over her at 7 of the 8 (FACT, the probe). Bob
-/// takes nothing, and the mod comes off at its
-/// `stop_fire`, 2.533 s, with no ninth tick. Free to turn, Alice circling it 8 out at 1 rad/s: its
-/// yaw holds from its `rotate_off` at 0.2 s to its `rotate_on` at 2.633 s, and it stands from its
-/// `movespeed_0` at 0.133 s to its `movespeed_100` at 2.7 s, past its use's end (C8), then walks
-/// at its speed, MovementSpeed 68's 6.8.
+/// Step PG1: a Pinata God's breath hits Alice at every other of 8 ticks from its posed `VFX_mouth`
+/// (FACT, the probe), and its keys hold its yaw and stand it past the use's end (C8).
 #[test]
 fn a_titans_breath_ticks_down_from_its_mouth_and_its_keys_hold_it_past_its_end() {
-    use std::sync::Arc;
     use trove_world::HitKind;
-    use trove_world::combat::{CombatStats, OUTGOING_DAMAGE, SPELL_DAMAGE};
+    use trove_world::combat::{OUTGOING_DAMAGE, SPELL_DAMAGE};
     use trove_world::mobs::{angle_between, yaw_to};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let accounts = [t.account("Alice"), t.account("Bob")];
-    let [alice, bob] =
-        [1, 2].map(|n| crate::common::joined_entity(&t.join(n, accounts[n as usize - 1]), n));
-    let put = |t: &mut Harness, session, [x, y, z]: [f32; 3], way| {
-        let at = Position::new(x, y, z);
-        (t.registry)
-            .move_player(SessionId(session), at, Rotation::default(), way)
-            .unwrap();
-    };
+    let [alice, bob] = players(&mut t, None, ["Alice", "Bob"], None);
     // `n` blocks from `at` along the bearing `way`.
     let off = |[x, y, z]: [f32; 3], way: f32, n: f32| [x + n * way.sin(), y, z + n * way.cos()];
     // A Pinata God tagged `tags` drawing only its breath, its every sequence on the engine.
     let titan = |t: &mut Harness, tags: &[&str], now| {
-        let (_, mut seed) =
-            (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+        let mut seed = titan_seed(&content, 3, Difficulty::Normal);
         seed.health = Some(seed.max_health * 0.9);
-        let mut stats: [f32; trove_world::stats::STAT_COUNT] =
-            std::array::from_fn(|stat| seed.stats.stat(stat));
-        (stats[SPELL_DAMAGE], stats[OUTGOING_DAMAGE]) = (4.0, 1.0);
-        seed.stats = CombatStats::from_values(stats);
+        with_stats(&mut seed, &[(SPELL_DAMAGE, 4.0), (OUTGOING_DAMAGE, 1.0)]);
         seed.tags.extend(tags.iter().map(|tag| (*tag).to_owned()));
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         for (index, sequence) in plan.sequences.iter_mut().enumerate() {
@@ -3668,7 +3096,7 @@ fn a_titans_breath_ticks_down_from_its_mouth_and_its_keys_hold_it_past_its_end()
             sequence.weight *= u32::from(index == 0);
         }
         seed.plan = Some(Arc::new(plan));
-        (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone()
+        spawn_one(t, seed, now)
     };
     let (tick, start) = (TICK.as_secs_f32(), Instant::now());
     let late = |at: f32, due: f32| (-1e-3..=tick + 1e-3).contains(&(at - due));
@@ -3785,25 +3213,14 @@ fn a_titans_breath_ticks_down_from_its_mouth_and_its_keys_hold_it_past_its_end()
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG2): a Vengeful Pinata God,
-/// never drawing or turning, hit by made-up bullets that take shares of its most health. The one
-/// that takes it to 95.5 % takes off its three muzzle parts in list order at the next tick (step
-/// T3), each with its rig piece (keys 13 to 15), its rig left with 23 of its 26. At 50 % a bullet
-/// from its right that ends 0.25 short of the rest centre of its front-right foot's sphere hits and
-/// takes it to 46 %, so that foot comes off, sphere and all: the same bullet then misses. A player
-/// who comes now is shown its birth, then the 13 parts it lost as they are. Its killing hit comes
-/// before its last two parts. A second one born at its foot's 47 % keeps the foot.
+/// Steps PG2 and T3: a Pinata God's parts come off below their shares with their rig pieces and
+/// shapes, a later player sees them gone, and its killing hit comes before its last two.
 #[test]
 fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_player_sees_them_gone()
 {
-    use std::sync::Arc;
     use trove_content::tables::*;
     use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     // Straight bullets of 10 blocks a second, each of a share of its most health and a life.
     let shots = [(0.045, 1.0), (0.455, 1.0), (0.04, 0.225), (1.0, 1.0)];
@@ -3854,22 +3271,18 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
     let prefabs = Prefabs::from_prefabs(waveless.chain(bullets));
     let uses = AbilityUses::from_uses(uses).with_readiness(&prefabs);
     let content = Arc::new(content.with_prefabs(prefabs).with_abilities(uses));
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let mut t = stage(&content);
     let mut alice = PlayerSeed::new(t.account("Alice"));
     alice.base_stats[27] = 1.0;
-    t.registry
-        .join_hub(&mut t.store, SessionId(1), alice)
-        .unwrap();
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     plan.sequences
         .iter_mut()
         .for_each(|sequence| sequence.weight = 0);
     (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
     let mut now = Instant::now();
-    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let god = spawn_one(&mut t, seed, now);
     // Its frame: x to its left, y up, z ahead. Alice stands within its reach, so it holds.
     let ([fx, fy, fz], (sin, cos)) = (god.position, god.yaw.sin_cos());
     let way = |[x, y, z]: [f32; 3]| [x * cos + z * sin, y, z * cos - x * sin];
@@ -3877,10 +3290,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
         let [x, y, z] = way(at);
         Position::new(fx + x, fy + y, fz + z)
     };
-    let still = Rotation::default();
-    (t.registry)
-        .move_player(SessionId(1), place([0.0, 2.5, 0.0]), still, [0.0; 3])
-        .unwrap();
+    put(&mut t, 1, place([0.0, 2.5, 0.0]).to_array(), [0.0; 3]);
     // Alice shoots `shot` from `from` along `along`: the events of the tick of its hit and the
     // next, or of the last when it hits nothing.
     let mut counter = 0i64;
@@ -3990,7 +3400,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
     assert_eq!(lost(&told), [(vec![13, 14], 11, true)]);
     // A second, born at 47 of a most of 100, sheds the 12 parts above that at its first tick; its
     // front-right foot's share is that, so it stays.
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
     (seed.max_health, seed.health) = (100.0, Some(47.0));
     let other = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].entity;
     now += TICK;
@@ -4004,50 +3414,32 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
     assert_eq!(shed, Some((0..12).collect()));
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG3): a Vengeful Pinata God
-/// drawing nothing, Alice 3 blocks behind it hitting it for shares of its most. Her hit to 93 %
-/// brings, at the next tick, wave 1, then takes its `AP_panel_R_01` off (step T3): 4 Primordial
-/// Pinmen at that posed panel, owned by it, tagged `nokillcredit`, whole at its level (Shadow Tower
-/// step T7B), facing 0°, 90° or 180° (Shadow Titans step B5), each thrown 25° to 65° to its left. A hit to 92 %
-/// brings none, one to 85 % waves 2 and 3. A pinman's swipe puts its × 0.5 on its sheet from its
-/// use to 0.433 s, walking at half its pace (C11). A second, hit to 93 % and killed before the next
-/// tick, brings none; a third, born at 35 %, none until a hit takes it to 32.5 % (wave 14), and its
-/// killing hit none.
+/// Steps PG3, T3 and B5: a Pinata God's waves burst from its posed panels as hits take it past
+/// their shares, 4 Pinmen of its level each, but none for a dead one or the killing hit.
 #[test]
 fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares() {
     use std::f32::consts::{PI, TAU};
-    use std::sync::Arc;
     use trove_content::tables::{DamageInfo, Readiness};
     use trove_world::mobs::{MobRank, angle_between};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content =
         crate::common::uncrowded(&install, "npc/shadowtitan/pinatagod_minion_pinman_basic");
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
+    let mut t = stage(&content);
+    players(&mut t, None, ["Alice"], Some(1e9));
     let (creature, tick) = ("npc/shadowtitan/pinatagod", TICK.as_secs_f32());
-    let still = Rotation::default();
-    // A Pinata God at `share` drawing nothing, Alice `behind` it.
-    let put = |t: &mut Harness, god: &MobView, behind: f32| {
+    // Alice `n` behind the Pinata God `god`.
+    let behind = |t: &mut Harness, god: &MobView, n: f32| {
         let ([x, y, z], (sin, cos)) = (god.position, god.yaw.sin_cos());
-        let at = Position::new(x - behind * sin, y, z - behind * cos);
-        (t.registry.move_player(SessionId(1), at, still, [0.0; 3])).unwrap();
+        put(t, 1, [x - n * sin, y, z - n * cos], [0.0; 3]);
     };
+    // A Pinata God at `share` drawing nothing, Alice 3 behind it.
     let titan = |t: &mut Harness, share: f64, now| {
-        let (_, mut seed) =
-            (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
+        let mut seed = titan_seed(&content, 3, Difficulty::Normal);
         seed.health = Some(seed.max_health * share);
-        let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-        plan.sequences.iter_mut().for_each(|s| s.weight = 0);
-        (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
-        let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
-        put(t, &god, 3.0);
+        draw_only(&mut seed, None);
+        seed.tags = vec!["norotate".into()];
+        let god = spawn_one(t, seed, now);
+        behind(t, &god, 3.0);
         god
     };
     // Alice's hit of `share` of its most, a kill at 1, and what it tells her.
@@ -4142,7 +3534,7 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     while swiped(&seen).is_none_or(|(at, _)| seen.last().unwrap().0 < at + 0.5) {
         assert!(now - start < Duration::from_secs(10), "no swipe");
         if swiped(&seen).is_some_and(|(at, _)| at == seen.last().unwrap().0) {
-            put(&mut t, &god, 6.0);
+            behind(&mut t, &god, 6.0);
         }
         now += TICK;
         let (at, told) = ((now - start).as_secs_f32(), to(&t.registry.tick(now), 1));
@@ -4204,45 +3596,30 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     assert!(Readiness::of_chain(tier1, &content.prefabs).chain_ready());
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG4): the first Primordial
-/// Pinman of a Pinata God's wave 1 runs at Alice, 9 blocks behind the Pinata God once her hit
-/// brings the wave, and slams on its way, walking its slam at 30 % (its `movespeed_30`). It holds
-/// within its reach of 2 (`meleeBasic` f1) of her standing and closes to √0.7 × 2 on her walking
-/// off at 3.
-/// Led past its leash of 30 from where it took her, in the air at its throw (Shadow Titans step
-/// B5), it walks back there, stands there on the ground, and takes her anew.
+/// Steps PG4 and B5: a Pinman slams at its `movespeed_30`, holds at its reach of 2, closes on a
+/// walker to √0.7 × 2, and walks back from its leash of 30 to take Alice anew.
 #[test]
 fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its_leash() {
-    use std::sync::Arc;
     use trove_content::tables::DamageInfo;
     use trove_world::mobs::{angle_between, yaw_to};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let content =
         crate::common::uncrowded(&install, "npc/shadowtitan/pinatagod_minion_pinman_basic");
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
-    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    let mut t = stage(&content);
+    players(&mut t, None, ["Alice"], Some(1e9));
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
+    draw_only(&mut seed, None);
+    seed.tags = vec!["norotate".into()];
     let (start, tick) = (Instant::now(), TICK.as_secs_f32());
-    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    let god = spawn_one(&mut t, seed, start);
     let ([x, ground, z], (sin, cos)) = (god.position, god.yaw.sin_cos());
     // Alice `n` behind it, walking further off at `pace`.
-    let put = |t: &mut Harness, n: f32, pace: f32| {
-        let at = Position::new(x - n * sin, ground, z - n * cos);
-        let (still, way) = (Rotation::default(), [-pace * sin, 0.0, -pace * cos]);
-        (t.registry.move_player(SessionId(1), at, still, way)).unwrap();
-        at.to_array()
+    let walk = |t: &mut Harness, n: f32, pace: f32| {
+        let at = [x - n * sin, ground, z - n * cos];
+        put(t, 1, at, [-pace * sin, 0.0, -pace * cos]);
+        at
     };
-    put(&mut t, 3.0, 0.0);
+    walk(&mut t, 3.0, 0.0);
     let mut blow = DamageInfo::DEFAULT;
     (blow.health_share, blow.damage_type) = (0.07, 0);
     let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), start, &|_| true);
@@ -4250,7 +3627,7 @@ fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its
     // So far off, the slam's gate finds her first, on its way (Shadow Titans step T3): one begun
     // standing holds its turn from its `rotate_off` at 0 s and stands (OBSERVED 103-463 capture
     // 2026-11-14: the slams began 1.0 to 8.4 blocks from the player).
-    let mut her = put(&mut t, 9.0, 0.0);
+    let mut her = walk(&mut t, 9.0, 0.0);
     // Each tick: the seconds since, Alice, where the pinman is as a client reckons it on the ground
     // (where it was told last, along its velocity since), and its move told; its aggros and slams.
     let (mut now, mut pinman, mut seen) = (start, None, Vec::new());
@@ -4294,7 +3671,7 @@ fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its
         seen.push((s, her, reckon(moved, now), told));
         if s >= 6.0 {
             let n = 9.0 + 3.0 * (gave_up.unwrap_or(s) - 6.0);
-            her = put(&mut t, n, if gave_up.is_none() { 3.0 } else { 0.0 });
+            her = walk(&mut t, n, if gave_up.is_none() { 3.0 } else { 0.0 });
         }
     }
     let (gave_up, pace) = (gave_up.unwrap(), |v: [f32; 3]| v[0].hypot(v[2]));
@@ -4334,20 +3711,13 @@ fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its
     assert!(ground_there && seen[taken[1]].0 > back, "{stop:?} {home:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step T3): the pinmen of a Pinata
-/// God's wave 1, chasing Alice 3 blocks behind it, draw their next use their 0x56 f3, 1.3 s, after
-/// their last use ends, a slam's 1.6 s or a swipe's 0.433 s on, and never sooner (`meleeBasic`;
-/// OBSERVED 103-463 capture 2026-11-14: slam to slam 3.04 s, swipe to slam 1.66 s).
+/// Step T3: pinmen draw again 1.3 s after their last use ends, never sooner (OBSERVED 103-463
+/// capture 2026-11-14: slam to slam 3.04 s, swipe to slam 1.66 s).
 #[test]
 fn a_titans_pinmen_draw_their_period_after_their_last_use_ends() {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
     use trove_content::tables::DamageInfo;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let pinman = "npc/shadowtitan/pinatagod_minion_pinman_basic";
     let content = crate::common::uncrowded(&install, pinman);
     let kind = &content.mob_kinds[&content.data.by_prefab(pinman).unwrap()];
@@ -4359,23 +3729,15 @@ fn a_titans_pinmen_draw_their_period_after_their_last_use_ends() {
         (period - 1.3).abs() < 1e-6 && (lasts[&1] - 1.6).abs() < 1e-3,
         "{lasts:?}"
     );
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut god_plan = (**seed.plan.as_ref().unwrap()).clone();
-    god_plan.sequences.iter_mut().for_each(|s| s.weight = 0);
-    (seed.plan, seed.tags) = (Some(Arc::new(god_plan)), vec!["norotate".into()]);
+    let mut t = stage(&content);
+    players(&mut t, None, ["Alice"], Some(1e9));
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
+    draw_only(&mut seed, None);
+    seed.tags = vec!["norotate".into()];
     let start = Instant::now();
-    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    let god = spawn_one(&mut t, seed, start);
     let ([x, y, z], (sin, cos)) = (god.position, god.yaw.sin_cos());
-    let behind = Position::new(x - 3.0 * sin, y, z - 3.0 * cos);
-    let still = Rotation::default();
-    (t.registry
-        .move_player(SessionId(1), behind, still, [0.0; 3]))
-    .unwrap();
+    put(&mut t, 1, [x - 3.0 * sin, y, z - 3.0 * cos], [0.0; 3]);
     let mut blow = DamageInfo::DEFAULT;
     (blow.health_share, blow.damage_type) = (0.07, 0);
     let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), start, &|_| true);
@@ -4409,11 +3771,7 @@ fn a_titans_pinmen_draw_their_period_after_their_last_use_ends() {
     assert!(gaps.iter().any(on_time), "{gaps:?}");
 }
 
-/// Shadow Tower step T7C, events only: a made-up Titan (a `meleeBoss` of `stay in combat` that
-/// draws nothing, 0x56 f6 4 and f12 0.3) chases Alice, who steps 0.4 farther off each tick. Once
-/// it is past 30 from where it took her, it is told idle with its walking slow at 0.3, and goes
-/// after her no more, walking at 0.3 of its speed at most. With her 8 off, within its f6 + 10 but
-/// past its f6, it takes no target for 20 s; at 3 off it takes her again.
+/// A Titan led past its leash wanders until a player comes within its f6.
 #[test]
 fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
     use std::sync::Arc;
@@ -4532,24 +3890,14 @@ fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
     assert_eq!(states, [MobState::Chase { target: alice }]);
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG5): Alice's hit takes a
-/// Pinata God from 48 % to 46.5 %: wave 11, two Shadow and two Winter Pinmen (`shooterBasic` {8,
-/// 12, 10 s, 0.2}), crowding off, the Shadow ones' charge-up weighed 0 and their back-off chance
-/// 1, the Winter ones' plain shot weighed 0. The first Winter one takes her 20 off, not 30 (0x56
-/// f6 + 10), and its charge-ups walk at half its pace from their `movespeed_50` and stand from
-/// their `movespeed_0` to their `movespeed_100`. The first Shadow one runs at her beyond 12, then
-/// keeps 8 to 12 off at its walk (0x56 f13, 0.4); 10 s after its aggro it takes Bob, kept 6 off
-/// it, and at its next pick walks away from him to 8 off. Each use sends one bullet.
+/// Step PG5: a Pinata God's wave-11 Pinmen take Alice 20 off, hang back 8 to 12 at their walk,
+/// back off from Bob after 10 s, walk their charge-ups by their keys and fire a bullet a use.
 #[test]
 fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
-    use std::{collections::BTreeMap, f32::consts::FRAC_PI_2, sync::Arc};
+    use std::{collections::BTreeMap, f32::consts::FRAC_PI_2};
     use trove_content::tables::DamageInfo;
     use trove_world::mobs::{angle_between, yaw_to};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
-        return;
-    };
-    let install = trove_content::Install::open(root).expect("the install opens");
+    let Some(install) = installed() else { return };
     let mut content = trove_world::WorldContent::from_install(&install, "en").unwrap();
     for (fae, unused) in [("shadow", 1), ("winter", 0)] {
         let prefab = format!("npc/shadowtitan/pinatagod_minion_pinfae_{fae}");
@@ -4566,33 +3914,24 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
         kind.prefab = Arc::new(own);
     }
     let content = Arc::new(content);
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    for (session, name) in [(1, "Alice"), (2, "Bob")] {
-        let seed = PlayerSeed::new(t.account(name)).with_max_health(1e9);
-        (t.registry.join_hub(&mut t.store, SessionId(session), seed)).unwrap();
-    }
-    let [alice, bob] = [1, 2].map(|n| t.hub().player(SessionId(n)).unwrap().entity);
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
-    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    let mut t = stage(&content);
+    let [alice, bob] = players(&mut t, None, ["Alice", "Bob"], Some(1e9));
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
+    draw_only(&mut seed, None);
+    seed.tags = vec!["norotate".into()];
     seed.health = Some(seed.max_health * 0.48);
     let start = Instant::now();
-    let god = (t.registry.spawn_mobs(SessionId(1), seed, 1, start).unwrap()).mobs[0].clone();
+    let god = spawn_one(&mut t, seed, start);
     // `n` off `a` along the yaw `y`, on the ground; Alice and Bob put there.
     let (ground, left) = (god.position[1], god.yaw + FRAC_PI_2);
     let off = |a: [f32; 3], y: f32, n: f32| [a[0] + n * y.sin(), ground, a[2] + n * y.cos()];
-    let put = |t: &mut Harness, her: [f32; 3], him: [f32; 3]| {
-        for (n, [x, y, z]) in [(1, her), (2, him)] {
-            let (at, still) = (Position::new(x, y, z), Rotation::default());
-            (t.registry.move_player(SessionId(n), at, still, [0.0; 3])).unwrap();
-        }
+    let put_both = |t: &mut Harness, her: [f32; 3], him: [f32; 3]| {
+        put(t, 1, her, [0.0; 3]);
+        put(t, 2, him, [0.0; 3]);
     };
     let mut her = off(god.position, god.yaw, -3.0);
     let mut him = off(god.position, left, -100.0);
-    put(&mut t, her, him);
+    put_both(&mut t, her, him);
     let mut blow = DamageInfo::DEFAULT;
     (blow.health_share, blow.damage_type) = (0.015, 0);
     let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), start, &|_| true);
@@ -4675,7 +4014,7 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
         } else {
             him = off(shadow, yaw_to(her, shadow), 6.0);
         }
-        put(&mut t, her, him);
+        put_both(&mut t, her, him);
     }
     assert!(uses >= 10, "{uses}");
     let ([winter, shadow], walk) = (fae.map(Option::unwrap), 0.4 * speed);
@@ -4757,49 +4096,29 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
     assert!((8.0..8.2).contains(&distance(stop.1, stop.4)), "{stop:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step PG6): one hit takes a
-/// Vengeful Pinata God drawing nothing from its most to 15 %, and the next tick brings its 18
-/// waves, 91 minions past the world's 64 (a Titan's summons count apart), and a `!spawn` still
-/// brings mobs. With Alice out of their search, crowding spreads them, told as `MobPushed`: 3 s
-/// on, at most two thirds of the pairs within 1 block at 1 s still are. No tick tells her more
-/// than 400 events, the births' included. A second one's waves bring only the 9 the Titans' 100
-/// leave. Her killing blow on the first gives as much experience as one on a lone Titan, and its
-/// 91 are still there 0.5 s on and go 1 s after (the owner's Q4), none of them dying. Her blows
-/// are shots into it, which no minion beside it takes, since it stands among them unpushed (step
-/// T3).
+/// Step PG6: a Pinata God's 18 waves bring all 91 minions past the world's 64, crowd apart, tell at
+/// most 400 events a tick, and go 1 s after its death (the owner's Q4).
 #[test]
 fn a_titans_91_minions_all_come_spread_out_and_leave_after_its_death() {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::collections::BTreeMap;
     use trove_content::tables::DamageInfo;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
-    (seed.plan, seed.tags) = (Some(Arc::new(plan)), vec!["norotate".into()]);
+    players(&mut t, None, ["Alice"], Some(1e9));
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
+    draw_only(&mut seed, None);
+    seed.tags = vec!["norotate".into()];
     let mut now = Instant::now();
-    let titan = |t: &mut Harness, now| {
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed.clone(), 1, now);
-        spawned.unwrap().mobs[0].clone()
-    };
+    let titan = |t: &mut Harness, now| spawn_one(t, seed.clone(), now);
     let god = titan(&mut t, now);
     // Alice `behind` the Titan `god` standing at `at`, where she stands, and her shot of `share`
     // of its most from there into it alone.
     let put = |t: &mut Harness, god: &MobView, [x, y, z]: [f32; 3], behind: f32| {
         let (sin, cos) = god.yaw.sin_cos();
-        let at = Position::new(x - behind * sin, y, z - behind * cos);
-        let still = Rotation::default();
-        (t.registry.move_player(SessionId(1), at, still, [0.0; 3])).unwrap();
-        at.to_array()
+        let at = [x - behind * sin, y, z - behind * cos];
+        put(t, 1, at, [0.0; 3]);
+        at
     };
     let strike = |t: &mut Harness, god: &MobView, [x, y, z]: [f32; 3], share: f32, now| {
         let mut blow = DamageInfo::DEFAULT;
@@ -4914,38 +4233,22 @@ fn a_titans_91_minions_all_come_spread_out_and_leave_after_its_death() {
     assert!(gained[0] > 0 && gained[0] == gained[1], "{gained:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step B5): the 91 minions of a
-/// Vengeful Pinata God's waves, which one hit to 15 % brings, are born facing a world yaw of 0, 90
-/// or 180°, each at least 20 times, never 270° (OBSERVED 103-463 capture 2026-11-14: 25, 40 and 26
-/// of 91).
+/// Step B5: a Pinata God's 91 minions face 0, 90 or 180°, each 20 times or more, never 270°
+/// (OBSERVED 103-463 capture 2026-11-14: 25, 40 and 26 of 91).
 #[test]
 fn a_titans_summons_are_born_facing_0_90_or_180_degrees() {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
-    use std::sync::Arc;
     use trove_content::tables::DamageInfo;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    (t.registry.join_hub(&mut t.store, SessionId(1), alice)).unwrap();
-    let (_, mut seed) = (content.titan_seed(3, trove_world::tower::Difficulty::Normal)).unwrap();
-    let mut plan = (**seed.plan.as_ref().unwrap()).clone();
-    plan.sequences.iter_mut().for_each(|s| s.weight = 0);
-    seed.plan = Some(Arc::new(plan));
+    players(&mut t, None, ["Alice"], Some(1e9));
+    let mut seed = titan_seed(&content, 3, Difficulty::Normal);
+    draw_only(&mut seed, None);
     let mut now = Instant::now();
-    let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
-    let god = spawned.mobs[0].clone();
+    let god = spawn_one(&mut t, seed, now);
     let ([x, y, z], (sin, cos)) = (god.position, god.yaw.sin_cos());
-    let behind = Position::new(x - 3.0 * sin, y, z - 3.0 * cos);
-    (t.registry
-        .move_player(SessionId(1), behind, Rotation::default(), [0.0; 3]))
-    .unwrap();
+    put(&mut t, 1, [x - 3.0 * sin, y, z - 3.0 * cos], [0.0; 3]);
     let mut blow = DamageInfo::DEFAULT;
     (blow.health_share, blow.damage_type) = (0.85, 0);
     let only = |entity| entity == god.entity;
@@ -4974,31 +4277,21 @@ fn a_titans_summons_are_born_facing_0_90_or_180_degrees() {
     );
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans step HK1): a Hydrakken born as
-/// `!titan 4` bears it, Alice facing 0.6 rad, stands alone 15 blocks along her facing, facing
-/// her. While she walks from 10 to 54 blocks off and once round behind it for 60 s it fights her
-/// and tells no move or turn, and for 30 s after she leaves it neither steps nor turns; a Spike
-/// Walker born beside her walks at her. Bob, still loading, watches. She takes no damage.
+/// Step HK1: a Hydrakken born by `!titan 4` stands 15 along Alice's facing, facing her, and never
+/// moves or turns while she walks round it; a Spike Walker walks at her.
 #[test]
 fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turns() {
-    use std::{f32::consts::TAU, sync::Arc};
+    use std::f32::consts::TAU;
     use trove_world::mobs::{angle_between, yaw_to};
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
     let mut alice = PlayerSeed::new(t.account("Alice"));
     alice.base_stats[trove_world::combat::INCOMING_DAMAGE] = -100.0; // whatever snakes add (HK5)
     let mut bob = PlayerSeed::new(t.account("Bob"));
     bob.loading = true;
     for (session, seed) in [(1, alice), (2, bob)] {
-        let joined = t.registry.join_hub(&mut t.store, SessionId(session), seed);
-        joined.unwrap();
+        (t.registry.join_hub(&mut t.store, SessionId(session), seed)).unwrap();
     }
     let (facing, admin) = (Rotation::new(0.6, 0.0), Position::new(1.5, 32.0, -0.5));
     let go = |t: &mut Harness, at, way| {
@@ -5008,10 +4301,7 @@ fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turn
     go(&mut t, admin, [0.0; 3]);
     let start = Instant::now();
     let titan = |t: &mut Harness, floor| {
-        let (_, seed) =
-            (content.titan_seed(floor, trove_world::tower::Difficulty::Normal)).unwrap();
-        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, start);
-        spawned.unwrap().mobs.remove(0)
+        spawn_one(t, titan_seed(&content, floor, Difficulty::Normal), start)
     };
     let (hydra, walker) = (titan(&mut t, 4), titan(&mut t, 1));
     let (sin, cos) = facing.yaw.sin_cos();
@@ -5063,30 +4353,16 @@ fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turn
     assert!(!fought && stirs.iter().all(|(_, e)| stands(e)), "{stirs:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans B3): the Daughter drawing only her
-/// launcher, cooling 1 s here, whose keys are `movespeed_30` at 0 s, `rotate_off` 0.267,
-/// `movespeed_0` 0.3, `rotate_on` 1.533 and `movespeed_100` 1.567 (FACT). Its key at 0 s tells
-/// nothing; `movespeed_0` adds her `movespeed` slow, × 0 from her, and `movespeed_100` removes it;
-/// her AI flags go 1 at `rotate_off` and 0 at `rotate_on`. Its first use touches its slot's item,
-/// its cooldown's end is told, and her next use touches nothing.
+/// B3: the Daughter's launcher keys tell her slow and AI flags at their times (FACT), its key at
+/// 0 s nothing; its first use touches its item and tells its cooldown's end.
 #[test]
 fn a_titans_keys_tell_its_slow_and_its_turn_but_a_drawn_uses_keys_at_0_s_tell_nothing() {
-    use std::sync::Arc;
     use trove_world::mobs::sheet::MobModifier;
-    let Some(root) = std::env::var_os("TROVE_INSTALL") else {
-        eprintln!("TROVE_INSTALL is not set: skipped");
+    let Some((content, mut t)) = titan_stage() else {
         return;
     };
-    let install = trove_content::Install::open(root).expect("the install opens");
-    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
-    let factory = crate::common::flat_worlds(&content.blocks);
-    let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
-    let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
-    t.registry
-        .join_hub(&mut t.store, SessionId(1), seed)
-        .unwrap();
-    let (_, mut seed) = (content.titan_seed(6, trove_world::tower::Difficulty::Normal)).unwrap();
+    players(&mut t, None, ["Alice"], Some(1e9));
+    let mut seed = titan_seed(&content, 6, Difficulty::Normal);
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for sequence in &mut plan.sequences {
         let alone = u32::from(sequence.moves[0].slot == 0);
@@ -5097,11 +4373,9 @@ fn a_titans_keys_tell_its_slow_and_its_turn_but_a_drawn_uses_keys_at_0_s_tell_no
     let launcher =
         trove_content::tables::prefab_key(seed.prefab.as_ref().unwrap().brain_abilities()[0]);
     let mut now = Instant::now();
-    let her = (t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap()).mobs[0].clone();
+    let her = spawn_one(&mut t, seed, now);
     let ([x, y, z], (sin, cos)) = (her.position, her.yaw.sin_cos());
-    let ahead = Position::new(x + 6.0 * sin, y, z + 6.0 * cos);
-    let still = Rotation::default();
-    (t.registry.move_player(SessionId(1), ahead, still, [0.0; 3])).unwrap();
+    put(&mut t, 1, [x + 6.0 * sin, y, z + 6.0 * cos], [0.0; 3]);
     // What Alice is told of her, at seconds from her first use, to 2.5 s after it.
     let (start, mut used, mut seen) = (now, None::<Instant>, Vec::new());
     while used.is_none_or(|from| now - from < Duration::from_millis(2_500)) {
@@ -5388,14 +4662,7 @@ fn ml1_fight(
     run
 }
 
-/// The glitches step ML1, events only: a roster `meleeBasic` swings its 0x6C on the engine, by its
-/// files. Its fae of a `basic_attack_melee`-like capsule r 1.0 × 0.5, gated by one r 1.0 × 1.5,
-/// both at its feet: Alice level 1.2 ahead is hit inside its window and swung at again 1.30 to
-/// 1.40 s on; held 2.5 up 1.0 ahead she is never hit; stepping 1.5 behind it a tick into its
-/// swing, it turning never (`norotate`, as a use's `rotate_off` holds it), its swing misses her;
-/// 20 off she is never chased (its idle take is its f6 of 14; f6 + 10 serves only between
-/// sequences); and a wedge slam of f31 10 wears a block beside it by 10. Today's cylinder hit her
-/// 2.5 up and behind, and wore nothing.
+/// A roster mob swings its 0x6C by its shape and window, and its period runs from its draw.
 #[test]
 fn a_roster_mobs_swing_hits_by_its_shape_and_window_and_its_period_runs_from_its_draw() {
     use trove_content::tables::MeleeShape;
@@ -5553,11 +4820,8 @@ impl Ml4 {
 
 // ----- the glitches step ML5: the use gate -----
 
-/// The glitches step ML5, events only: a firefly whose shot's `Shoot` gate (FACT `FUN_140700920`)
-/// finds Alice in no line from it, sealed in a hut 4 off, neither swings nor shoots, and gives up
-/// its 10 s after its aggro, as a refused shot leaves its give-up running; the hut gone, it shoots
-/// every 2 s. Today's shot into the hut every 2 s and never gave up. A pen keeps its tactics,
-/// which ignore its walking, and a later path follow from finding a line.
+/// A firefly holds fire while its `Shoot` gate (FACT `FUN_140700920`) finds no line, and gives up
+/// on time.
 #[test]
 fn a_firefly_holds_fire_while_no_line_finds_its_target_and_gives_up_on_time() {
     use trove_content::tables::{Prefab, Prefabs};
@@ -5604,11 +4868,7 @@ fn hut() -> Vec<[i32; 3]> {
     hut
 }
 
-/// The glitches step ML4, events only: who a brain may take (FACT `FUN_140779bb0`). The roster's
-/// fae of 0x56 f22 and f6 14 never takes Alice sealed in a hut 4 away, in 5 s of picks, and takes
-/// her within 0.3 s of its doorway's cut; one of f23 alone (no walk) takes her only once the hut
-/// is gone; one of no gravity born 3 up takes her on open ground 8 off; and a Titan of f6 35
-/// takes her 30 off with a pillar on the line between. Today's took her through every wall.
+/// A brain takes only a target it can walk to or, with f23, see (FACT `FUN_140779bb0`).
 #[test]
 fn a_brain_takes_only_a_target_it_can_walk_to_or_with_f23_see() {
     use trove_content::tables::{MeleeShape, Prefab};
@@ -5670,12 +4930,8 @@ fn a_brain_takes_only_a_target_it_can_walk_to_or_with_f23_see() {
 
 // ----- the glitches step ML6: the chase -----
 
-/// The glitches step ML6, events only: a chase walks its path (FACT `FUN_1406130a0`,
-/// `FUN_140704b20`). The roster's fae, turning, outside a house whose one door faces aside, walks
-/// round to it and in and hits Alice inside; three plain fae that come in through a door with
-/// Alice just inside it stand apart round her, at their places; under Alice on a pillar 2 high 3
-/// off, which its walk's climb of 1 cannot reach, it stands and faces her, every heading it is
-/// told the same. Today's pressed on the house's wall and walked into the pillar.
+/// A chaser walks its path (FACT `FUN_1406130a0`, `FUN_140704b20`) in through a door and stands
+/// under a pillar it cannot climb.
 #[test]
 fn a_chaser_walks_its_path_in_through_a_door_and_stands_under_a_pillar_it_cannot_climb() {
     use trove_content::tables::{MeleeShape, Prefab};

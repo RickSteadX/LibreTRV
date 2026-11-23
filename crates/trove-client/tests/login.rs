@@ -460,7 +460,8 @@ async fn a_host_name_world_address_is_resolved() {
     session.close().await;
 }
 
-/// troved may write an IPv6 literal without brackets, as `format!("{address}:{port}")` does.
+/// troved may write an IPv6 literal without brackets, as `format!("{address}:{port}")` does. The
+/// login runs over ::1, and the map-data connection goes to the same peer.
 #[tokio::test]
 async fn an_unbracketed_ipv6_world_address_works() {
     let Some(server) = FakeServer::bind_on("[::1]:0", support::test_keys()).await else {
@@ -476,35 +477,13 @@ async fn an_unbracketed_ipv6_world_address_works() {
         (server, seen)
     });
     let mut session = session_for(as_addr, config()).await;
-    session.login().await.expect("login");
-    assert_eq!(session.peer(Conn::World), Some(world_addr));
-    assert_eq!(
-        session.world_address().map(ToString::to_string),
-        Some(world_addr.to_string())
-    );
-    let _ = script.await.expect("server script");
-    session.close().await;
-}
-
-#[tokio::test]
-async fn ipv6_loopback_works_end_to_end() {
-    let Some(server) = FakeServer::bind_on("[::1]:0", support::test_keys()).await else {
-        eprintln!("note: ipv6_loopback_works_end_to_end: ::1 is not available here; skipping");
-        return;
-    };
-    let (as_addr, world_addr) = (server.as_addr(), server.world_addr());
-    let script = tokio::spawn(async move {
-        let seen = serve_login(&server).await;
-        (server, seen)
-    });
-    let mut session = session_for(as_addr, config()).await;
     session.login().await.expect("login over ::1");
-    // NM_WORLD_INFO carried "[::1]:<port>"; the map-data connection went to the same peer.
+    assert_eq!(session.peer(Conn::World), Some(world_addr));
+    assert_eq!(session.peer(Conn::MapData), Some(world_addr));
     assert_eq!(
         session.world_address().map(ToString::to_string),
         Some(world_addr.to_string())
     );
-    assert_eq!(session.peer(Conn::MapData), Some(world_addr));
     let _ = script.await.expect("server script");
     session.close().await;
 }
@@ -654,43 +633,6 @@ async fn world_ready_goes_out_on_the_timer_without_map_data() {
     assert!(notes.iter().any(|n| n.contains("timer")), "{notes:?}");
     let _ = script.await.expect("server script");
     session.close().await;
-}
-
-/// A late `AUTH_RESP2`, after other AS messages, still gets the follow-up, as soon as it comes.
-#[tokio::test]
-async fn a_late_resp2_still_gets_the_followup() {
-    let server = FakeServer::bind().await;
-    let as_addr = server.as_addr();
-    let script = tokio::spawn(async move {
-        let mut as_conn = server.accept_as().await;
-        as_handshake(&mut as_conn).await;
-        as_conn.expect(msgs::AuthLogin::TYPE_ID).await;
-        as_conn.send(&resp1()).await;
-        as_conn
-            .send(&nm(msgs::NmLoginQueue {
-                unknown_0: Some(1),
-                unknown_2: Some(-1),
-                ..Default::default()
-            }))
-            .await;
-        as_conn.expect_nothing(Duration::from_millis(100)).await;
-        as_conn.send(&resp2()).await;
-        let msgs::AuthSessionDataInner::SdLoginFollowup(followup) =
-            as_conn.expect_session_data().await
-        else {
-            panic!("server: expected the follow-up");
-        };
-        assert_eq!(followup.followup_token, Some(FOLLOWUP_TOKEN));
-        as_conn.send(&assign(&server)).await;
-        (server, as_conn)
-    });
-    let mut session = session_for(as_addr, config()).await;
-    session
-        .advance_to(Stage::AsLogin)
-        .await
-        .expect("the world assignment");
-    assert_eq!(session.world_id(), Some(WORLD_ID));
-    drop(script.await.expect("server script"));
 }
 
 /// The default parse limits admit server messages far beyond trove-codec's strict

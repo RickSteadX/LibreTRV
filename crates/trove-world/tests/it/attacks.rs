@@ -221,10 +221,7 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
     }));
 }
 
-/// With the install's blocks and items: highlands dirt, grass and stone give their primals, which
-/// the build bag takes; voxels of hue 80° and 20° give green and red by the primals' own colours;
-/// every palette entry, as the client holds its cell, gives itself, so the palette holds them all
-/// (the binfab reader loses the last entry of some other tables).
+/// The install's terrain gives its primals, and every palette entry gives itself.
 #[test]
 fn the_installs_terrain_gives_primals_and_its_palette_blocks_themselves() {
     let Some(root) = install_root() else {

@@ -4,98 +4,49 @@
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 SD_ATLAS_JOIN:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: u64
-      const: 72057594037927935
-      notes: "constant 0x00FFFFFFFFFFFFFF"
-    - num: 1
-      name: unknown_1
-      kind: int
-      int: u32
-      const: 0
+    - {num: 0, name: unknown_0, kind: int, int: u64, const: 72057594037927935, notes: constant 0x00FFFFFFFFFFFFFF}
+    - {num: 1, name: unknown_1, kind: int, int: u32, const: 0}
     - num: 3
       name: unknown_3
       kind: int
       int: u32
       const: 15
-      notes: "P1's comment mentions difficulty 15 without naming the field; fields 3 and 4 both hold 15"
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      const: 15
-      notes: "see field 3"
+      notes: P1's comment mentions difficulty 15 without naming the field; fields 3 and 4 both hold 15
+    - {num: 4, name: unknown_4, kind: int, int: u32, const: 15, notes: see field 3}
     - num: 5
       name: zone_key
       kind: string
-      const: "geode_vug"
-      notes: "P1 comment: join geode_vug (geode); P1's example value"
-    - num: 10
-      name: unknown_10
-      kind: int
-      int: u32
-      const: 1
-    - num: 17
-      name: unknown_17
-      kind: int
-      int: u32
-      const: 1
-  notes: >-
-    P1 calls it an atlas example (a Windows-only hotkey); field meanings beyond P1's comment are unknown.
-  cite: "P1/src/api/hotkeys.cpp:56-60"
-
+      const: geode_vug
+      notes: 'P1 comment: join geode_vug (geode); P1''s example value'
+    - {num: 10, name: unknown_10, kind: int, int: u32, const: 1}
+    - {num: 17, name: unknown_17, kind: int, int: u32, const: 1}
+  notes: P1 calls it an atlas example (a Windows-only hotkey); field meanings beyond P1's comment are unknown.
+  cite: P1/src/api/hotkeys.cpp:56-60
 SD_JOIN_WORLD:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: u32
-      const: 4
-      notes: "constant 4; meaning unknown"
-    - num: 2
-      name: world_id
-      kind: int
-      int: u64
-      notes: "64-bit world id"
-  notes: "P1 comment: join world id via the auth server, not the world server."
-  cite: "P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126"
-
+    - {num: 0, name: unknown_0, kind: int, int: u32, const: 4, notes: constant 4; meaning unknown}
+    - {num: 2, name: world_id, kind: int, int: u64, notes: 64-bit world id}
+  notes: 'P1 comment: join world id via the auth server, not the world server.'
+  cite: P1/src/api/hotkeys.cpp:62-65, P1/src/auth/auth_handler.cpp:118-126
 SD_LOGIN_FOLLOWUP:
   fields:
-    - num: 0
-      name: account_id
-      kind: int
-      int: u64
-      force_wire: varint
-      sensitive: account_id
-      notes: "tag byte 0x03"
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      const: 1
-      notes: "tag byte 0x21"
+    - {num: 0, name: account_id, kind: int, int: u64, force_wire: varint, sensitive: account_id, notes: tag byte 0x03}
+    - {num: 4, name: unknown_4, kind: int, int: u32, const: 1, notes: tag byte 0x21}
   unnumbered_fields:
     - name: resp2_echo
       kind: bytes
-      notes: >-
-        10 raw bytes copied from AUTH_RESP2, between field 0 and field 4; INFERRED to be encoded fields 1..3,
-        which then parse as unknown fields (treated as secret)
+      notes: 10 raw bytes copied from AUTH_RESP2, between field 0 and field 4; INFERRED to be encoded fields 1..3, which then
+        parse as unknown fields (treated as secret)
   unknown_fields_sensitive: secret
-  notes: >-
-    P1 hard-codes the body length as 17, so its output is only well formed when the account id varint is 4
-    bytes. P1 sends it right after the second server message following its login, if RESP2 has arrived by
-    then, else never on that connection.
-  cite: "P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:129-139"
-
+  notes: P1 hard-codes the body length as 17, so its output is only well formed when the account id varint is 4 bytes. P1 sends
+    it right after the second server message following its login, if RESP2 has arrived by then, else never on that connection.
+  cite: P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:129-139
 SD_SET_USERNAME:
   fields:
     - num: 0
       name: name
       kind: string
       sensitive: personal
-      notes: "P1's disabled auto-name code sends 'pd<account id>'"
-  notes: "Sent when NM_REQUEST_NAME arrives and no NM_USERNAME was seen (disabled code in P1)."
-  cite: "P1/src/auth/auth_handler.cpp:99-116"
+      notes: P1's disabled auto-name code sends 'pd<account id>'
+  notes: Sent when NM_REQUEST_NAME arrives and no NM_USERNAME was seen (disabled code in P1).
+  cite: P1/src/auth/auth_handler.cpp:99-116

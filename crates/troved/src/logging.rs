@@ -114,9 +114,7 @@ impl Exemptions {
 
 /// Redacts ticket XML, `Signature:` values, long base64 runs and email addresses in `text`.
 ///
-/// A base64 run counts only when it is at least 40 characters long and mixes upper case, lower
-/// case and digits, so hex digests (one case only) and file paths (no digits, as a rule) stay
-/// readable.
+/// A base64 run counts only from 40 characters mixing upper case, lower case and digits.
 #[must_use]
 pub fn redact(text: &str) -> Cow<'_, str> {
     redact_with(text, &Exemptions::default())

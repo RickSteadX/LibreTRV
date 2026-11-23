@@ -4,8 +4,8 @@
 //! Every form here is the official server's, read off the ice mage's world connections of the
 //! hub-world golden (`20261026T041406Z_hub-world`, from its class switch at 04:21:35 UTC): its
 //! field sets, kinds and counts are in docs/research/abilities-icemage.md sections 3.4 to 3.8, and
-//! `crates/trove-tools/tests/private_abilities.rs` checks each encoder's shape against the golden
-//! when one is at hand; the counts below are that check's, over the ice mage's window from its
+//! `git show 7d24e254:crates/trove-tools/tests/private_abilities.rs` checked each encoder's shape
+//! against the golden; the counts below are that check's, over the ice mage's window from its
 //! class switch on. The encoders take plain values (ids as `u64`, positions as `[f32; 3]`, paths
 //! as `&str`) and the small structs below; trove-world decides what happens, and the world host's
 //! encode table (`WorldHost::encode`) turns its events into these forms and picks the recipients
@@ -170,10 +170,8 @@ pub fn fuel_body(entries: &[FuelEntry]) -> Result<Body, BuildError> {
 }
 
 /// `SetCombatEnergyLocal {0: own, 1: (int energy), 4: 1}`: the owner's current energy, the
-/// integer the authority holds after a spend, a refill, a restore or a rescale (FACT, the sender
-/// `FUN_1408c2030` acts on role 0 alone and sends only when the integer changes; regeneration
-/// sends nothing; the client sets health +0x108 from it, `FUN_1408c1760`). OBSERVED: one in the
-/// start frame of each use that costs energy, 32 of 32, field 4 1 (note section 3.4).
+/// integer the authority holds after each change (FACT, `FUN_1408c2030` sends only when it changes,
+/// read by `FUN_1408c1760`; OBSERVED 32 of 32, note section 3.4).
 #[must_use]
 pub fn set_combat_energy_local(own: u64, energy: i64) -> RawMessage {
     action_event(
@@ -227,9 +225,7 @@ pub enum CooldownChange<'a> {
 }
 
 /// The entry of a started cooldown: f0, f2 and f5 to f7 always, f3 and f4 when not empty, f8 when
-/// set (OBSERVED for the ice mage's items after a use: 14 op-1 entries {f0 f2 f5 f6 f7}, iceward's
-/// 2 {f0 f2 f3 f4 f5 f6 f7}; f8 in none). The class switch's entries also carried an empty f4 (3
-/// of 3), which an op 1's fresh entry holds anyway (module docs), so an empty string is left out.
+/// set (OBSERVED for the ice mage's items, note section 3.5); an empty f4 is left out.
 fn cooldown_entry(entry: &CooldownEntry<'_>) -> Val {
     let mut obj = Obj::new()
         .with(0, Val::Str(entry.path.to_owned()))
@@ -316,11 +312,8 @@ impl EffectMap {
 }
 
 /// Whose an effect is, as the 0x0C over its prefab holds it: {f0 the caster, f1 the team, f2 the
-/// entity it came from} (`FUN_1406c20d0` sets 0x0C when it adds the effect with one of them
-/// non-zero, FACT; note section 3.6). OBSERVED: in the adds of the ice mage's effects to mobs and
-/// to the own player f0 the ice mage, f1 1 and f2 = f0 (78 of 78 with a 0x0C; the passive's bare
-/// effect has none); in the lava converter an impact entity holds from its birth f0 the ice mage,
-/// f1 1 and f2 the holder (27 of 27).
+/// entity it came from}, set when one of them is non-zero (FACT, `FUN_1406c20d0`; OBSERVED 78 of 78
+/// and 27 of 27, note section 3.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allegiance {
     /// The caster, f0.
@@ -497,8 +490,7 @@ fn refresh_entry(refresh: &EffectRefresh<'_>) -> Result<Val, BuildError> {
 }
 
 /// The delta of 0x102 that `maps` make: each map's entries by effect id in the op-byte form of a
-/// big map, and its size (module docs). An effect takes one change in its map: a later change of
-/// the same id replaces an earlier one.
+/// big map, and its size (module docs).
 ///
 /// # Errors
 ///
@@ -523,8 +515,7 @@ pub fn effects_delta(maps: &[EffectMapChange<'_>]) -> Result<Delta, BuildError> 
 }
 
 /// `WORLD_ENTITY_UPDATE {0: holder, 1: <0x102>}` of [`effects_delta`], to everyone who sees the
-/// holder (OBSERVED on mobs and on the own player; note section 3.6). A refresh also sends
-/// [`effect_refresh_rpc`] in the same frame.
+/// holder (OBSERVED on mobs and on the own player; note section 3.6).
 ///
 /// # Errors
 ///
@@ -538,8 +529,7 @@ pub fn effects_update(holder: u64, maps: &[EffectMapChange<'_>]) -> Result<RawMe
 /// `ReceiveEffectRPC {0: holder, 1: (i64 effect, "ResetActivationTime", int index, "\0"), 4: 129}`:
 /// the refresh of the effect `effect`, whose effect component is `component` (its index is half
 /// its wire id, FACT: 136 for 0x110). OBSERVED: 729 of 729 on the ice mage's connection in this
-/// form, 633 in the frame of the effect's 0x102 patch; 48 for the ice mage's own effects, each its
-/// snare's 136 (note section 3.6).
+/// form (note section 3.6).
 #[must_use]
 pub fn effect_refresh_rpc(holder: u64, effect: u64, component: u64) -> RawMessage {
     effect_rpc(holder, effect, RESET_ACTIVATION_TIME, component)
@@ -592,10 +582,8 @@ pub struct ModifierEntry<'a> {
 pub const DEFAULT_MODIFIER_FLAGS: i64 = 3;
 
 /// A modifier as the map's entry: f0 to f3 and f5 each left out at the class's default (0, 0,
-/// 0.0, empty and 3) and f4 the source, as the official server wrote them (OBSERVED: `stuneffect`
-/// {f0 f1 f3 f4}, the cast slow {f0 f1 f2 f4}, a snare and iceward's {f0 f1 f2 f3 f4}, the
-/// `npcmovement` slow {f0 to f5}). f6 to f8 stay at the class's defaults, unlike the equipping
-/// form (`stats::map_entry`).
+/// 0.0, empty and 3) and f4 the source, as the official server wrote them (OBSERVED); f6 to f8 stay
+/// at the class's defaults.
 #[must_use]
 pub fn modifier_entry(entry: &ModifierEntry<'_>) -> Val {
     let mut obj = Obj::new();
@@ -619,11 +607,8 @@ pub fn modifier_entry(entry: &ModifierEntry<'_>) -> Val {
 }
 
 /// The delta of 0x0E that removes the entries `removed` and adds `added`, the map holding `size`
-/// modifiers after it (the map delta's form of `stats::stats_delta`, the entries in the form of
-/// [`modifier_entry`]). The same form serves a mob's whole sheet, its walking and cast slows next
-/// to its effects' mods with one count, and a player's effect mods (OBSERVED), while a player's
-/// class, gear and bonus modifiers keep the equipping form of [`super::stats_delta`]; a change of
-/// the player's sheet that holds both goes as [`super::stats_delta_sourced`].
+/// modifiers after it, for a mob's whole sheet and a player's effect mods (OBSERVED); a change of
+/// the player's sheet with its other modifiers goes as [`super::stats_delta_sourced`].
 #[must_use]
 pub fn modifiers_delta(added: &[ModifierEntry<'_>], removed: &[u64], size: u64) -> Delta {
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
@@ -692,11 +677,9 @@ pub fn slot_touch(
 }
 
 /// `DamageReceived {0: target, 1: (int 0, i64 attacker, i64 named, int flags), 4: 1}`: a hit of
-/// an effect, a damage over time's start hit or tick, `named` the target when `names_holder` (the
-/// effect's caster holds it itself, or no one cast it), else 0. FACT: the 0x138 path
-/// (`FUN_1406699a0`) sets flags bit 0 and rec+0x38; while rec+0x38 is 0 the target also gets
-/// [`set_hit_invincibility`] in the frame. OBSERVED 61 of 61 such hits (0, P, 0, 1), each with
-/// that window (note 3.8), and (0, 0, H, 1) without it on the Mini Bloom its death killed (S1).
+/// an effect, `named` the target when `names_holder`, else 0 (FACT: the 0x138 path `FUN_1406699a0`
+/// sets flags bit 0 and rec+0x38, and while it is 0 the target gets [`set_hit_invincibility`];
+/// OBSERVED 61 of 61, note 3.8).
 #[must_use]
 pub fn effect_damage_received(
     target: u64,
@@ -718,10 +701,8 @@ pub fn effect_damage_received(
 }
 
 /// `SetHitInvincibility {0: target, 1: (uint 2), 4: 1}`: the target's hit window after an
-/// effect's hit, which the authority opens when rec+0x38 is 0 and the client mirrors (FACT
-/// `FUN_1408c2380`; how long it lasts on a mob is UNKNOWN, note open question 9). OBSERVED in
-/// this form, field 4 1: every one of the ice mage's window, 66, of which 61 in the frame of the
-/// ice mage's effect hit on the same target.
+/// effect's hit, which the authority opens when rec+0x38 is 0 (FACT `FUN_1408c2380`; how long on a
+/// mob is UNKNOWN; OBSERVED 66 in this form).
 #[must_use]
 pub fn set_hit_invincibility(target: u64) -> RawMessage {
     action_event(
@@ -743,11 +724,8 @@ pub fn nothing_dealt(dealer: u64, target: u64) -> RawMessage {
 }
 
 /// `ReceiveEffectRPC {0: holder, 1: (i64 modifier, "OnDamageModified", int 261, "\0"), 4: 129}`,
-/// to every client: the damage modifier (0x20A) `modifier`, an effect `holder` holds, scaled a hit
-/// on it, and the client plays its particles and sound (FACT `FUN_1406f89d0`, mode 3, and its
-/// handler `FUN_1406f85c0`). OBSERVED 103-463 capture 2026-11-14: one per hit the Dreadnought's
-/// shields cut, 252 of 252, in [`effect_refresh_rpc`]'s form; the name INFERRED by its length and
-/// the index.
+/// to every client: the damage modifier `modifier` of `holder` scaled a hit (FACT `FUN_1406f89d0`,
+/// `FUN_1406f85c0`; OBSERVED 103-463 capture 2026-11-14, 252 of 252; the name INFERRED).
 #[must_use]
 pub fn on_damage_modified(holder: u64, modifier: u64) -> RawMessage {
     effect_rpc(

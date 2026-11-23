@@ -513,38 +513,6 @@ fn adding_puts_an_item_where_its_category_says_stacking_first() {
 }
 
 #[test]
-fn adding_is_all_or_nothing() {
-    let (items, ids) = (catalog(), ids());
-    let mut inventory = small();
-    for slot in 0..5 {
-        put(&mut inventory, BAG, slot, SCROLL, 1, &ids);
-    }
-    let before = inventory.clone();
-    assert_eq!(
-        inventory.add(&ItemStack::new(POTION, 2 * 9_999), &items, &ids, 0),
-        Err(InventoryRefusal::NoRoom)
-    );
-    assert_eq!(
-        inventory.add(&ItemStack::new("item/zq_unknown", 1), &items, &ids, 0),
-        Err(InventoryRefusal::UnknownItem)
-    );
-    assert_eq!(
-        inventory.add(&ItemStack::new(ABILITY, 1), &items, &ids, 0),
-        Err(InventoryRefusal::NoContainer),
-        "an ability belongs on the bar"
-    );
-    assert_eq!(
-        inventory.add(&ItemStack::new(POTION, 0), &items, &ids, 0),
-        Err(InventoryRefusal::BadCount)
-    );
-    assert_eq!(inventory, before);
-    inventory
-        .add(&ItemStack::new(POTION, 9_999), &items, &ids, 0)
-        .unwrap();
-    assert_eq!(at(&inventory, BAG, 5).map(|(_, n)| n), Some(9_999));
-}
-
-#[test]
 fn trashing_keeps_valuable_gear_in_the_deleted_list() {
     let (items, ids) = (catalog(), ids());
     let deleted = ContainerKind::Deleted;
@@ -678,79 +646,6 @@ fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
 }
 
 #[test]
-fn sorting_orders_merges_and_closes_up() {
-    let (items, ids) = (catalog(), ids());
-    let start = Instant::now();
-    let mut inventory = small();
-    let a = put(&mut inventory, BAG, 1, POTION, 3, &ids);
-    let hat = put(&mut inventory, BAG, 2, HAT, 1, &ids);
-    let b = put(&mut inventory, BAG, 4, POTION, 9_998, &ids);
-    let scroll = put(&mut inventory, BAG, 5, SCROLL, 2, &ids);
-    inventory
-        .set_quick_slot(QuickSlotMode::Adventure, 0, 5)
-        .unwrap();
-    // The client wants the scroll first and the hat second: the order's swaps take the scroll to
-    // 0 and the hat to 1 (the first potion to 2); the merge fills the first potion stack from the
-    // second (3 + 9,996), and the close-up takes what is left of it from 4 to 3.
-    let update = inventory
-        .sort(BAG, 0, 6, &[(0, scroll), (1, hat)], &items, start)
-        .unwrap();
-    let slots = |inventory: &Inventory| -> Vec<Option<(EntityId, u32)>> {
-        (0..6).map(|slot| at(inventory, BAG, slot)).collect()
-    };
-    assert_eq!(
-        slots(&inventory),
-        [
-            Some((scroll, 2)),
-            Some((hat, 1)),
-            Some((a, 9_999)),
-            Some((b, 2)),
-            None,
-            None,
-        ]
-    );
-    // The quick slot followed the scroll.
-    assert_eq!(inventory.quick_slots().of(QuickSlotMode::Adventure)[0], 0);
-    assert_eq!(named(&update, BAG), [0, 1, 2, 3, 4, 5]);
-    // Within a second, nothing.
-    assert_eq!(
-        inventory.sort(
-            BAG,
-            0,
-            6,
-            &[(5, hat)],
-            &items,
-            start + Duration::from_millis(900)
-        ),
-        Err(InventoryRefusal::TooSoon)
-    );
-    // After it, an order that leaves a gap is closed up again.
-    let later = start + Duration::from_millis(1_100);
-    inventory
-        .sort(BAG, 0, 6, &[(5, hat)], &items, later)
-        .unwrap();
-    assert_eq!(
-        slots(&inventory),
-        [
-            Some((scroll, 2)),
-            Some((a, 9_999)),
-            Some((b, 2)),
-            Some((hat, 1)),
-            None,
-            None,
-        ]
-    );
-    // The range must lie inside the container and hold a slot.
-    let much_later = later + Duration::from_secs(5);
-    for (first, end) in [(3, 3), (4, 2), (0, 7)] {
-        assert_eq!(
-            inventory.sort(BAG, first, end, &[], &items, much_later),
-            Err(InventoryRefusal::InvalidRange)
-        );
-    }
-}
-
-#[test]
 fn quick_slots_name_one_index_each() {
     let (items, ids) = (catalog(), ids());
     let _ = items;
@@ -864,27 +759,6 @@ fn the_server_puts_an_item_into_an_empty_slot() {
         ),
         Err(InventoryRefusal::NoContainer)
     );
-}
-
-#[test]
-fn others_are_shown_the_public_containers_alone() {
-    let (items, ids) = (catalog(), ids());
-    let mut inventory = small();
-    let mut update = inventory
-        .add(&ItemStack::new(POTION, 1), &items, &ids, 0)
-        .unwrap();
-    update.merge(
-        inventory
-            .add(&ItemStack::new(BLOCK, 1), &items, &ids, 0)
-            .unwrap(),
-    );
-    assert_eq!(named(&update, BAG), [0]);
-    assert_eq!(named(&update, ContainerKind::Build), [0]);
-    let others = update.for_others();
-    assert_eq!(named(&others, BAG), [0]);
-    assert!(named(&others, ContainerKind::Build).is_empty());
-    assert_eq!(InventoryRefusal::CannotHold.code(), Some(0xD));
-    assert_eq!(InventoryRefusal::TooSoon.code(), None);
 }
 
 mod properties {

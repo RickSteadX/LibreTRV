@@ -279,12 +279,6 @@ impl Session {
         self.machine.chat_channels()
     }
 
-    /// The checked auth-server destination.
-    #[must_use]
-    pub fn as_target(&self) -> &CheckedTarget {
-        &self.as_target
-    }
-
     /// The peer address of a connection, while it is open.
     #[must_use]
     pub fn peer(&self, conn: Conn) -> Option<SocketAddr> {

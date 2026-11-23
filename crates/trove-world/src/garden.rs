@@ -2,28 +2,12 @@
 //! gardens on its own cornerstone, in a hub or adventure plot, nowhere else (its section 2, D1). A
 //! seed is a block item ([`crate::BlockCatalog::with_plants`]); planted, it stands as a sprout
 //! (kind 62) whose cell carries the seed's body ([`crate::Instance::body_at`]). The cornerstone
-//! keeps a [`GardenEntry`] per planted cell and saves it as an extra element `{"garden": {...}}` of
-//! its fixtures column, which a troved from before gardening cannot read as a fixture, so it drops
-//! and counts it and keeps the rest (D14). The owner's own break of a sprout gives its seed back
-//! (D4).
-//!
-//! A sprout grows on the wall clock (`grow`, section 3), swept every tuning.yaml's
-//! `gardening.sweep_ms` while its cornerstone stands and caught up at its claim. What it grows
-//! into stays planted, marked grown: a resource plant, its cell carrying its item's body, or a
-//! small plant or decoration, a model cell, which the client draws only from a block entity on it
-//! (FACT, the chunk reader `FUN_14094f170`; [`crate::adventure`]'s plants), so it carries the empty
-//! body [`PLANT_BODY`] as every model cell of the official columns does (OBSERVED). Only the block
-//! tool takes a planted cell (crate::guard).
-//!
-//! A garden plant (kind 64, section 4) keeps its [`Tending`]: the sweep rolls its harvest once a
-//! period has passed since its stamp and it is watered (R14) and withers it past its lifetime
-//! (R11). Its cell's data word carries its state ([`Tending::word`], R9) wherever the cell goes,
-//! its body names its upkeep entity (`plant_body`, R8), which the world shows as a placed
-//! object it does not hold (`upkeep_view`, the interactive its item's body names worked out once,
-//! [`crate::BlockCatalog::upkeep`]), and the client works every timer out itself. A
-//! watering (`Tending::water`, section 5) reaches the plants whose cells its [`Reach`] meets: a
-//! can's box about its user or a waterer mount's swept along its way. A harvest
-//! (`Tending::harvest`, section 6) takes a ready plant's tag, whose loot its owner gets.
+//! keeps a [`GardenEntry`] per planted cell and saves it
+//! in its fixtures column (D14). A sprout grows on the wall clock (`grow`), swept every tuning.yaml
+//! `gardening.sweep_ms`; a model cell carries the empty body [`PLANT_BODY`] (FACT, the chunk reader
+//! `FUN_14094f170`; OBSERVED, every model cell of the official columns). A garden plant (kind 64)
+//! keeps its [`Tending`], its state in its cell's data word ([`Tending::word`]); a watering reaches
+//! the plants its [`Reach`] meets, and the client works every timer out itself.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -481,13 +465,9 @@ pub fn plantable(refusals: i64, own_lot: bool) -> bool {
     own_lot && refusals & REFUSED_IN_PUBLIC_WORLDS == 0
 }
 
-/// The catalog key of the block `outcome` of `sprout` grows into and the body its cell carries,
-/// when troved grows it (section 3's table): a resource plant (kind 63) or a garden plant with a
-/// period (kind 64, its body the template of [`plant_body`]) its item, keyed by its path, with
-/// the item's body; a small plant's cell `[kind, 0, value]` or a decoration
-/// (`placeable/block/smalldeco/*`, its material in `items`) a model cell (kinds 8, 34 and 106 on
-/// 103-457), keyed by the seed's path with that material, since no palette entry holds it and a
-/// held decoration stays an object, with [`PLANT_BODY`]. `None` for an outcome without a block.
+/// The catalog key of the block `outcome` of `sprout` grows into and the body its cell carries
+/// (section 3's table): a resource or garden plant its item's ([`plant_body`]), a small plant or
+/// decoration a model cell with [`PLANT_BODY`]; `None` for none.
 pub(crate) fn grown_block(
     sprout: &Sprout,
     outcome: &Outcome,
@@ -626,11 +606,7 @@ impl Tended {
 }
 
 /// Grows `owner`'s garden, its build `voxels` and their `garden` by index in the lot's frame, to
-/// `now`, Unix ms. Each sprout due becomes an outcome drawn by weight, with dice of the owner, the
-/// cell and its planting, among those whose sunlight bound holds the cell's ([`sun`]), and stays
-/// planted, marked grown: a garden plant sprouts at its planting plus its grow time
-/// ([`Tending::sprouted`], facing tuning.yaml's `gardening.facing`). Then each garden plant is
-/// tended ([`Tending::tend`]), its dice the owner's, the cell's and its stamp's.
+/// `now`, Unix ms.
 pub(crate) fn grow(
     voxels: &mut BTreeMap<u32, Block>,
     garden: &mut BTreeMap<u32, GardenEntry>,

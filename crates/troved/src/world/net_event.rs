@@ -17,11 +17,6 @@
 //! names have none: `Ping` (only S7 shows the name) and `CooldownComplete` (which 0x112's slot 21
 //! handles, docs/research/abilities-icemage.md section 1.1) keep the value S7 showed, and
 //! `ReceiveEffectRPC` the value the hub-world golden showed.
-//!
-//! What troved does with an event is decided in `crate::world::game`, `crate::world::actions` and
-//! `crate::protocol`: `SetClass` switches the player's class, `MovementUpdate` moves it, the game
-//! actions of [`ACTION_EVENTS`] are answered or relayed, every other name is logged with its
-//! parameter kinds ([`describe_kinds`]) and ignored.
 
 use trove_codec::generated::exe_103_457::net_events;
 use trove_content::tables::{COIN_COMPONENT, LOCKBOX_COMPONENT, UNLOCKER_COMPONENT};
@@ -98,9 +93,7 @@ pub const CONFIRM: &str = "Confirm";
 pub const MOVEMENT_CONSTANT: u32 = component(MOVEMENT_UPDATE);
 
 /// The class number of a `SetClass` event: its first parameter, an integer (P1 writes
-/// `int class, uint 0`; msg §3.2). INFERRED: any integer kind is taken, and the second parameter,
-/// whose meaning is unknown (P1 always sends 0), is ignored. `None` when the first parameter is
-/// missing or not an integer.
+/// `int class, uint 0`; msg §3.2); INFERRED: any integer kind is taken and the second ignored.
 #[must_use]
 pub fn set_class_number(params: &[Param]) -> Option<i64> {
     params.first()?.as_i64()
@@ -334,11 +327,7 @@ pub const USER_REQUEST_REMOVE_EFFECT: &str = "UserRequestRemoveEffect";
 /// An item RPC from the client, `(i64 item, string rpc, int component, i64 counter, string
 /// payload)`, field 4 the container of the item (OBSERVED, s7-net-events section 9.1).
 ///
-/// The `component` parameter is the handling component: 50 for `SetPlacement` and 69 (component
-/// 0x8A) for the block tool's RPCs, as exe-103-457 gives `SetPlacement` and `DamageBlocks`. Field
-/// 4 is the container's (201 to 203, 436), which S7's catalogue lists under the RPC's name, so for
-/// `DamageBlocks`, `SetPlacement`, `GetBlockSuccessor`, `SetDeconstructLocked` and `SetDirection`
-/// it differs from the set's component. troved checks neither and sends field 4 as S7 showed it.
+/// troved checks neither the component nor field 4, and sends field 4 as S7 showed it.
 pub const RECEIVE_ITEM_RPC_FROM_CLIENT: &str = "ReceiveItemRPCFromClient";
 /// The item RPC of a shot: `(vec3f origin, vec3f direction[, int])` in its payload (OBSERVED,
 /// s8-combat section 3.4).
@@ -577,8 +566,7 @@ pub const CRAFTING_EVENTS: [&str; 3] = [BEGIN_CRAFTING, INTERRUPT, PURCHASE_FEAT
 
 /// The forge windows' request, `(int slot, int container, int type, i64 station, string booster,
 /// int arg)` on the own 0x126 (FACT, its sender `FUN_140252c80`; OBSERVED in S1 with field 4 147;
-/// gear upgrade design section 3.1). The set's other form, `(int, int, string, i64)`, is the Ring
-/// Polisher's on 0x372 and stays unhandled.
+/// gear upgrade design section 3.1); the Ring Polisher's other form stays unhandled.
 pub const UPGRADE_ITEM: &str = "UpgradeItem";
 /// The gear window's request for a preview, `(int slot, int container, int type, string
 /// booster)` on the own 0x126 (FACT, its sender `FUN_140252bb0` in the same vtable).

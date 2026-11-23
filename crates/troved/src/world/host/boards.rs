@@ -601,9 +601,8 @@ impl WorldHost {
     }
 
     /// The period of tracked board `board` an admin names (`boards.show`, `boards.clear`): the
-    /// current one, or with `last` the one before; its end, 0 for a board that never resets, and a
-    /// time inside it. With `kept`, a board whose scores are a counter, a sum or a value the store
-    /// keeps (they would come back) is refused.
+    /// current one, or with `last` the one before; with `kept`, one whose scores the store keeps is
+    /// refused.
     pub(crate) fn board_period(
         &self,
         board: i64,

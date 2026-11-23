@@ -153,12 +153,8 @@ pub struct WorldContent {
 }
 
 impl WorldContent {
-    /// Content from catalogs built elsewhere (fixtures, or a class numbering learned from S7c),
-    /// with no object items ([`WorldContent::with_objects`]), no item catalog
-    /// ([`WorldContent::with_items`]), no gem tiers ([`WorldContent::with_gem_tiers`]), no class
-    /// gear tables ([`WorldContent::with_class_gear`]), no power rank table
-    /// ([`WorldContent::with_power_ranks`]) and no ability tables
-    /// ([`WorldContent::with_abilities`], [`WorldContent::with_prefabs`]).
+    /// Content from catalogs built elsewhere (fixtures), with none of the tables the `with_`
+    /// builders add ([`WorldContent::with_items`] and the rest).
     pub fn new(blocks: BlockCatalog, classes: ClassCatalog) -> Self {
         Self {
             blocks,
@@ -264,14 +260,9 @@ impl WorldContent {
     }
 
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
-    /// it: the roster's mob of shadow_tower.yaml's `titan`, a boss at its floor set's level, which
-    /// its birth tells ([`crate::mobs::MobSeed::level`]) and its numbers are at
-    /// ([`WorldContent::mob_seed`]), with the floor's `search` where it has one
-    /// ([`crate::mobs::MobSeed::searching`]), the set's world tags, no name of its own (OBSERVED
-    /// 103-463 capture 2026-11-14: no 0x56 f4 in 8 of 8 births, the Hydrakken's too, whose prefab
-    /// holds none), and crowding where shadow_tower.yaml's `crowding` lists it
-    /// ([`crate::mobs::MobSeed::crowds`]); `None` for a floor whose Titan the roster or whose set
-    /// the floor sets lack.
+    /// it ([`WorldContent::mob_seed`]), with no name of its own (OBSERVED 103-463 capture
+    /// 2026-11-14: no 0x56 f4 in 8 of 8 births); `None` for a floor the roster or the floor sets
+    /// lack.
     #[must_use]
     pub fn titan_seed(
         &self,
@@ -383,29 +374,10 @@ impl WorldContent {
         self
     }
 
-    /// Reads the palette (`prefabs/blocks/mapping/mapping.binfab`), the placeable items
-    /// (`prefabs/placeable/**`, [`BlockCatalog::with_items`] and [`ObjectCatalog::from_items`],
-    /// which keeps an object item only when its object's prefab is in the install), the class
-    /// table (`prefabs/class/*.binfab`, display names from `languages/<locale>/`) and the item
-    /// catalog (every item prefab, [`ItemCatalog::load`]), the gem tiers
-    /// (`prefabs/gems/meta/gem_upgradedata.binfab`, [`GemTiers::load`]) with the gem dusts and the
-    /// Gems tab's boosters ([`GemDusts::load`], [`GemInsurance::load`]), the gem slots
-    /// (`prefabs/gems/meta/gem_gemuserinfo.binfab`, [`GemSlots::load`]), the classes' gear tables
-    /// ([`tables::load_class_gear`]) and the power rank table
-    /// (`prefabs/meta/powerrank.binfab`, [`PowerRankTable::load`]) and the Trove mastery track
-    /// (`prefabs/meta/meta.binfab`, [`MasteryTable::load`]), the class abilities' uses with the
-    /// one table of prefabs (`prefabs/class/*.binfab`, `prefabs/abilities/**` and the world's
-    /// mobs and props, [`AbilityUses::load`]), and from that table the attacks and the mobs'
-    /// kinds, the classes' throw points ([`ThrowPoints::load`]), the creatures' shots and text keys
-    /// ([`CreatureShots::load`], [`CreatureKeys::load`]) with the swings and keys of
-    /// shadow_tower.yaml's Titans, and the recipes, stations, professions, claims, the Star Bar's
-    /// tiers and floor sets ([`RecipeBook::load`], [`StationBook::load`], [`Professions::load`],
-    /// [`Claims::load`], [`StarBarTiers::load`], [`FloorSets::load`]), the gear upgrade costs
-    /// ([`ItemUpgrades::load`]), the Loot Collector's yields ([`DeconstructBook::load`]), the
-    /// lockboxes' tables ([`LootboxBook::load`]), what a store product may show
-    /// ([`Shown::load`]), the fuel definitions ([`FuelDefs::load`]) and gardening's tables
-    /// ([`Plants::load`], whose seeds join the block catalog), from the user's install. Only
-    /// archive files are read, through trove-content.
+    /// Reads the block palette, the placeable items ([`BlockCatalog::with_items`],
+    /// [`ObjectCatalog::from_items`]), the classes, the item catalog ([`ItemCatalog::load`]) and
+    /// every other table the world needs from the user's install; only archive files are read,
+    /// through trove-content.
     pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
         let language = LanguageTable::load(install, locale)?;
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;

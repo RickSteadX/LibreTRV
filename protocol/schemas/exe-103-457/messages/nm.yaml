@@ -14,10 +14,9 @@ NM_ACCOUNT_ID:
       int: u64
       optional: true
       sensitive: account_id
-      notes: "the account id (OBSERVED: equal to AUTH_LOGIN field 2)"
-  notes: "Sent once per login, between NM_ACK and the channel joins (OBSERVED)."
-  cite: "S1: docs/research/s2b-s7a-login-anatomy.md sections 1.1 and 2.5"
-
+      notes: 'the account id (OBSERVED: equal to AUTH_LOGIN field 2)'
+  notes: Sent once per login, between NM_ACK and the channel joins (OBSERVED).
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md sections 1.1 and 2.5'
 NM_ACK:
   fields:
     - num: 0
@@ -25,56 +24,34 @@ NM_ACK:
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-  notes: "Empty in both logins (OBSERVED)."
-  cite: "S1: docs/research/s2b-s7a-login-anatomy.md section 2.5"
-
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+  notes: Empty in both logins (OBSERVED).
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_CHANNEL_LEFT:
   fields:
     - num: 0
       name: channel_name
       kind: string
-      notes: "the channel instance name, such as $Channel_World#<world id>"
-  cite: "S1: docs/research/s2b-s7a-login-anatomy.md sections 2.5 and 6"
-
+      notes: the channel instance name, such as $Channel_World#<world id>
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md sections 2.5 and 6'
 NM_LOGIN_QUEUE:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: int
-      int: i32
-      optional: true
-      notes: "1 (wire 1) in both logins (OBSERVED)"
+    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true, notes: 1 (wire 1) in both logins (OBSERVED)}
     - num: 1
       name: unknown_1
       kind: bool
       optional: true
-      notes: >-
-        Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-    - num: 2
-      name: unknown_2
-      kind: int
-      int: i32
-      optional: true
-      notes: "-1 (zigzag) in both logins (OBSERVED)"
+      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+    - {num: 2, name: unknown_2, kind: int, int: i32, optional: true, notes: -1 (zigzag) in both logins (OBSERVED)}
     - num: 3
       name: unknown_3
       kind: bool
       optional: true
-      notes: >-
-        Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-  examples:
-    - hex: "08 00 00 00 61 00 2f 0a 01 12 09 0f"
-      note: "fake: true, -5"
-  notes: >-
-    P1's AUTH_QUEUE, on which P1 logs LS_LoginQueue. S1 shows it only inside NET_NM, in the same frame as
-    NM_REQUEST_NAME and NM_RECV_LOGIN. INFERRED: login-queue status with no queue (low).
-  cite: "P1/src/auth/auth_handler.cpp:209; S1: docs/research/s2b-s7a-login-anatomy.md section 2.5"
-
+      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+  examples: [{hex: 08 00 00 00 61 00 2f 0a 01 12 09 0f, note: 'fake: true, -5'}]
+  notes: 'P1''s AUTH_QUEUE, on which P1 logs LS_LoginQueue. S1 shows it only inside NET_NM, in the same frame as NM_REQUEST_NAME
+    and NM_RECV_LOGIN. INFERRED: login-queue status with no queue (low).'
+  cite: 'P1/src/auth/auth_handler.cpp:209; S1: docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_LOOT_ANNOUNCEMENT:
   fields:
     - num: 0
@@ -83,52 +60,22 @@ NM_LOOT_ANNOUNCEMENT:
       int: u32
       optional: true
       sensitive: secret
-      notes: >-
-        INFERRED: the looting player's id (8 digits in all 3, 2 distinct, like the social-list ids; no entity id
-        of S1 matches it)
-    - num: 1
-      name: player_name
-      kind: string
-      sensitive: personal
-      notes: "another player's name"
-    - num: 2
-      name: item_path
-      kind: string
-      notes: "the item's asset path"
-    - num: 3
-      name: unknown_3
-      kind: int
-      int: i32
-      optional: true
-      notes: "-16777216 in all 3 (OBSERVED)"
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: i32
-      optional: true
-      notes: "-1 in all 3 (OBSERVED)"
-    - num: 5
-      name: unknown_5
-      kind: bool
-      optional: true
+      notes: 'INFERRED: the looting player''s id (8 digits in all 3, 2 distinct, like the social-list ids; no entity id of S1
+        matches it)'
+    - {num: 1, name: player_name, kind: string, sensitive: personal, notes: another player's name}
+    - {num: 2, name: item_path, kind: string, notes: the item's asset path}
+    - {num: 3, name: unknown_3, kind: int, int: i32, optional: true, notes: -16777216 in all 3 (OBSERVED)}
+    - {num: 4, name: unknown_4, kind: int, int: i32, optional: true, notes: -1 in all 3 (OBSERVED)}
+    - {num: 5, name: unknown_5, kind: bool, optional: true}
     - num: 6
       name: unknown_6
       kind: bool
       optional: true
-      notes: >-
-        Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-    - num: 7
-      name: channel_name
-      kind: string
-      notes: "the global chat channel's name"
-    - num: 8
-      name: source_path
-      kind: string
-      notes: "the asset path of the loot's source"
-  notes: "Unsolicited, 3 times in S1 (OBSERVED). INFERRED: a server-wide loot announcement (medium)."
-  cite: "S1: docs/research/s2b-s7a-login-anatomy.md section 2.5"
-
+      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+    - {num: 7, name: channel_name, kind: string, notes: the global chat channel's name}
+    - {num: 8, name: source_path, kind: string, notes: the asset path of the loot's source}
+  notes: 'Unsolicited, 3 times in S1 (OBSERVED). INFERRED: a server-wide loot announcement (medium).'
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_RECV_LOGIN:
   fields:
     - num: 0
@@ -136,29 +83,21 @@ NM_RECV_LOGIN:
       kind: int
       int: i32
       optional: true
-      notes: >-
-        Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 1
       name: unknown_1
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 2
       name: cluster_name
       kind: string
-      notes: "the same string in both logins; INFERRED: a cluster or realm name (low), not the world address"
-  examples:
-    - hex: "10 00 00 00 08 e0 5b 00 16 09 63 6c 75 73 74 65 72 2d 61 0f"
-      note: "fake cluster-a"
-  notes: >-
-    P1's NM_RECV_LOGIN and AUTH_RECV_LOGIN. P1 only checks that the body has at least one field, then treats
-    the world server as logged in (disabled code). S1 shows it only inside NET_NM.
-  cite: "P1/src/auth/auth_handler.cpp:101-102; S1: docs/research/s2b-s7a-login-anatomy.md section 2.5"
-
+      notes: 'the same string in both logins; INFERRED: a cluster or realm name (low), not the world address'
+  examples: [{hex: 10 00 00 00 08 e0 5b 00 16 09 63 6c 75 73 74 65 72 2d 61 0f, note: fake cluster-a}]
+  notes: P1's NM_RECV_LOGIN and AUTH_RECV_LOGIN. P1 only checks that the body has at least one field, then treats the world
+    server as logged in (disabled code). S1 shows it only inside NET_NM.
+  cite: 'P1/src/auth/auth_handler.cpp:101-102; S1: docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_REQUEST_NAME:
   fields:
     - num: 0
@@ -166,106 +105,80 @@ NM_REQUEST_NAME:
       kind: int
       int: u32
       optional: true
-      notes: "3 in both logins (OBSERVED); meaning UNKNOWN"
-  notes: >-
-    Presence only for P1; triggers the username message in P1's disabled code. In S1 the account already had a
-    name, so P1's reading is doubtful.
-  cite: "P1/src/auth/auth_handler.cpp:109-114; S1: docs/research/s2b-s7a-login-anatomy.md section 2.5"
-
+      notes: 3 in both logins (OBSERVED); meaning UNKNOWN
+  notes: Presence only for P1; triggers the username message in P1's disabled code. In S1 the account already had a name, so
+    P1's reading is doubtful.
+  cite: 'P1/src/auth/auth_handler.cpp:109-114; S1: docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_SOCIAL_LIST:
   fields:
     - num: 0
       name: entries
       kind: list
-      items:
-        kind: struct
-        message: SOCIAL_ENTRY
-      notes: "a wire-31 list of wire-23 SOCIAL_ENTRY structs; the whole body is consumed exactly (OBSERVED)"
-  notes: >-
-    INFERRED: a friends list, block list or club roster (low-medium). It holds other players' names, which
-    SOCIAL_ENTRY marks personal.
-  cite: >-
-    S1: docs/research/s1-gameplay-messages.md section 8.2, docs/research/s2b-s7a-login-anatomy.md section 2.5
-
+      items: {kind: struct, message: SOCIAL_ENTRY}
+      notes: a wire-31 list of wire-23 SOCIAL_ENTRY structs; the whole body is consumed exactly (OBSERVED)
+  notes: 'INFERRED: a friends list, block list or club roster (low-medium). It holds other players'' names, which SOCIAL_ENTRY
+    marks personal.'
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 8.2, docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_USERNAME:
   fields:
     - num: 0
       name: name
       kind: string
       sensitive: personal
-      notes: "the account's name (OBSERVED); P1's disabled auto-name code sends 'pd<account id>'"
+      notes: the account's name (OBSERVED); P1's disabled auto-name code sends 'pd<account id>'
     - num: 1
       name: unknown_1
       kind: int
       int: u64
       optional: true
       sensitive: secret
-      notes: >-
-        OBSERVED: an integer next to the name. Personal data, but the schema has no personal mark for
-        integers, so it is marked secret
+      notes: 'OBSERVED: an integer next to the name. Personal data, but the schema has no personal mark for integers, so it
+        is marked secret'
     - num: 2
       name: unknown_2
       kind: int
       int: i64
       optional: true
       sensitive: secret
-      notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN. Int64: could be account or character ids, so the mark is the owner's decision (step
-        1.4, docs/research/protocol-map/schema-proposal.md Part B; export_schema.py --nm-username-ids)
+      notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
+        Int64: could be account or character ids, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --nm-username-ids)'
     - num: 3
       name: unknown_3
       kind: int
       int: i64
       optional: true
       sensitive: secret
-      notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN. Int64: could be account or character ids, so the mark is the owner's decision (step
-        1.4, docs/research/protocol-map/schema-proposal.md Part B; export_schema.py --nm-username-ids)
+      notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
+        Int64: could be account or character ids, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --nm-username-ids)'
     - num: 4
       name: unknown_4
       kind: int
       int: i64
       optional: true
       sensitive: secret
-      notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN. Int64: could be account or character ids, so the mark is the owner's decision (step
-        1.4, docs/research/protocol-map/schema-proposal.md Part B; export_schema.py --nm-username-ids)
+      notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
+        Int64: could be account or character ids, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --nm-username-ids)'
     - num: 5
       name: unknown_5
       kind: bool
       optional: true
-      notes: >-
-        Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
   unknown_fields_sensitive: personal
-  examples:
-    - hex: "10 00 00 00 54 d2 7e 08 06 07 70 6c 61 79 65 72 31 0b 4d 0f"
-      note: "fake: player1, 77"
-  notes: >-
-    One entry for P1's AUTH_USER_ACK_REQ, NM_USERNAME and SD_SET_USERNAME. In NET_NM it means the account
-    already has a name (OBSERVED in S1, always followed by NM_ACK). P1's disabled code sends it in
-    AUTH_SESSION_DATA with field 0 only, when NM_REQUEST_NAME arrives and no name was seen (UNVERIFIED).
-  cite: >-
-    P1/src/auth/auth_handler.cpp:99-116, P1/src/auth/auth_handler.cpp:208; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 2.5
-
+  examples: [{hex: 10 00 00 00 54 d2 7e 08 06 07 70 6c 61 79 65 72 31 0b 4d 0f, note: 'fake: player1, 77'}]
+  notes: One entry for P1's AUTH_USER_ACK_REQ, NM_USERNAME and SD_SET_USERNAME. In NET_NM it means the account already has a
+    name (OBSERVED in S1, always followed by NM_ACK). P1's disabled code sends it in AUTH_SESSION_DATA with field 0 only,
+    when NM_REQUEST_NAME arrives and no name was seen (UNVERIFIED).
+  cite: 'P1/src/auth/auth_handler.cpp:99-116, P1/src/auth/auth_handler.cpp:208; S1: docs/research/s2b-s7a-login-anatomy.md
+    section 2.5'
 NM_WORD_LIST:
   fields:
-    - num: 0
-      name: word_list
-      kind: bytes
-      notes: "a 1180-byte serialised struct of five string vectors (OBSERVED)"
-    - num: 1
-      name: language
-      kind: string
-      notes: "a two-letter language code"
-  notes: "Byte-identical in both logins (OBSERVED). INFERRED: a chat word list or name filter (low-medium)."
-  cite: >-
-    S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 2.5
-
+    - {num: 0, name: word_list, kind: bytes, notes: a 1180-byte serialised struct of five string vectors (OBSERVED)}
+    - {num: 1, name: language, kind: string, notes: a two-letter language code}
+  notes: 'Byte-identical in both logins (OBSERVED). INFERRED: a chat word list or name filter (low-medium).'
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 9, docs/research/s2b-s7a-login-anatomy.md section 2.5'
 NM_WORLD_INFO:
   fields:
     - num: 0
@@ -273,127 +186,91 @@ NM_WORLD_INFO:
       kind: int
       int: i32
       optional: true
-      notes: >-
-        Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 1
       name: address
       kind: string
-      notes: >-
-        "<host name>:<port>" in one string, a trovegame.com host name in S1; no IP literal and no brackets
-        were seen
+      notes: '"<host name>:<port>" in one string, a trovegame.com host name in S1; no IP literal and no brackets were seen'
     - num: 2
       name: world_id
       kind: int
       int: i64
       optional: true
-      notes: >-
-        the world id, negative (zigzag); also WORLD_DATA field 0, the WORLD_CHANNEL_JOIN value and the suffix
-        of the world's chat channels (OBSERVED)
-    - num: 3
-      name: unknown_3
-      kind: string
-      notes: "\"*\" in all 3 (OBSERVED); meaning UNKNOWN"
+      notes: the world id, negative (zigzag); also WORLD_DATA field 0, the WORLD_CHANNEL_JOIN value and the suffix of the world's
+        chat channels (OBSERVED)
+    - {num: 3, name: unknown_3, kind: string, notes: '"*" in all 3 (OBSERVED); meaning UNKNOWN'}
     - num: 4
       name: world_kind
       kind: int
       int: u32
       optional: true
-      notes: "10 for the hub, 12 for the adventure world (INFERRED from the pair and from WORLD_TRANSFER)"
+      notes: 10 for the hub, 12 for the adventure world (INFERRED from the pair and from WORLD_TRANSFER)
     - num: 5
       name: unknown_5
       kind: int
       int: i32
       optional: true
-      notes: >-
-        Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 6
       name: unknown_6
       kind: int
       int: i32
       optional: true
-      notes: "-1 in the hub, absent in the adventure world (OBSERVED); meaning UNKNOWN"
+      notes: -1 in the hub, absent in the adventure world (OBSERVED); meaning UNKNOWN
     - num: 7
       name: unknown_7
       kind: int
       int: u32
       optional: true
-      notes: "32 in all 3 (OBSERVED); perhaps a capacity"
-  notes: >-
-    The world assignment (OBSERVED in S1): the client resolves the host name and opens the world connection
-    50 to 250 ms later. There is no field 0, no field 5 and no token. P1 read the third parsed field as the
-    current world id, which this layout does not support.
-  cite: >-
-    P1/src/auth/auth_handler.cpp:118-126; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.1 and 3.2
-
+      notes: 32 in all 3 (OBSERVED); perhaps a capacity
+  notes: 'The world assignment (OBSERVED in S1): the client resolves the host name and opens the world connection 50 to 250
+    ms later. There is no field 0, no field 5 and no token. P1 read the third parsed field as the current world id, which
+    this layout does not support.'
+  cite: 'P1/src/auth/auth_handler.cpp:118-126; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.1 and 3.2'
 SOCIAL_ENTRY:
   fields:
-    - num: 0
-      name: name
-      kind: string
-      sensitive: personal
-      notes: "another player's name"
+    - {num: 0, name: name, kind: string, sensitive: personal, notes: another player's name}
     - num: 1
       name: id
       kind: int
       int: u64
       optional: true
       sensitive: secret
-      notes: "an id of that player; meaning UNKNOWN"
+      notes: an id of that player; meaning UNKNOWN
     - num: 2
       name: unknown_2
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 3
       name: unknown_3
       kind: int
       int: i64
       optional: true
       sensitive: secret
-      notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN. Int64: could be an account or character id, so the mark is the owner's decision (step
-        1.4, docs/research/protocol-map/schema-proposal.md Part B; export_schema.py --social-entry-id)
+      notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
+        Int64: could be an account or character id, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --social-entry-id)'
     - num: 4
       name: unknown_4
       kind: int
       int: i32
       optional: true
-      notes: >-
-        Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 5
       name: unknown_5
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 6
       name: unknown_6
       kind: int
       int: i32
       optional: true
-      notes: >-
-        Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-    - num: 7
-      name: unknown_7
-      kind: int
-      int: i32
-      optional: true
-      notes: "1 in every entry (OBSERVED)"
-    - num: 8
-      name: unknown_8
-      kind: int
-      int: u32
-      optional: true
-      notes: "6 in every entry (OBSERVED)"
-  notes: "An entry of NM_SOCIAL_LIST, embedded as a wire-23 struct of type 0x0C4FBF93."
-  cite: "S1: docs/research/s1-gameplay-messages.md section 8.2"
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+    - {num: 7, name: unknown_7, kind: int, int: i32, optional: true, notes: 1 in every entry (OBSERVED)}
+    - {num: 8, name: unknown_8, kind: int, int: u32, optional: true, notes: 6 in every entry (OBSERVED)}
+  notes: An entry of NM_SOCIAL_LIST, embedded as a wire-23 struct of type 0x0C4FBF93.
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 8.2'

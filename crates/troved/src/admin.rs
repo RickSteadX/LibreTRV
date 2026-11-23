@@ -11,38 +11,9 @@
 //! ([`crate::sessions::Registry::deny`]). `account.reset_profile` is refused while the account has
 //! a session or a player in a world, so that nothing in memory is saved over the wipe.
 //!
-//! The world methods (`world.create`, `world.reset`, `world.protect`, `world.unprotect`,
-//! `world.areas`, `world.list`) go through trove-world's registry in the world host, never to the
-//! store alone: a protected area is then enforced, and a removed one lifted, on the live world at
-//! once, and a reset also drops the edits a live world holds in memory, which the next flush would
-//! otherwise write back.
-//!
-//! The item methods (`inventory.grant`, `inventory.remove`, `inventory.list`, `gear.grant`,
-//! `gem.grant`) go through trove-world's registry in the world host too
-//! ([`WorldHost::grant_items`], [`WorldHost::take_items`], [`WorldHost::held_items`]): the
-//! inventory's rules decide where items go and what is refused, a player in a world sees the
-//! change at once, and an account in no world has it stored for its next login. Each change is
-//! audited after it, naming the account. A granted piece of gear or gem gets what the request
-//! gives and the rest rolled by the game's rules (`grants`, `trove_world::gear::make` and
-//! `trove_world::gems::make`), and the report says what it got.
-//!
-//! The progress methods (`xp.grant`, `level.set`, `mastery.grant`, `mastery.set`) go to the world
-//! host too ([`WorldHost::change_progress`], [`WorldHost::change_mastery`]): a player in a world
-//! sees its class's experience and level, or its Trove mastery, change as the official server
-//! shows them, an account in no world has them stored; each is audited after it. `wallet.grant`
-//! changes the balance with its ledger and audit rows in one store transaction, and a player in a
-//! world sees its 0xA6 change at once ([`WorldHost::show_wallet`]); `store.grant` gives a store
-//! product or a named list as a purchase does ([`WorldHost::grant_product`]), audited in its
-//! transaction.
-//!
-//! `cornerstone.import` reads the text of a `troveps-cornerstone/1` file the caller sends and
-//! saves it as a new revision of an account's slot through trove-world's registry, which refuses
-//! while that slot's cornerstone stands in a world ([`trove_world::Registry::import_cornerstone`]).
-//!
-//! The puppet methods (`puppet.add`, `puppet.list`, `puppet.status`, `puppet.act`,
-//! `puppet.remove`) go to [`crate::world::puppets::Puppets`]. Puppets live in memory, so the audit
-//! row of a change to one is written after the change, not in its transaction; they are logged by
-//! puppet id and action name only.
+//! The world, item, progress, cornerstone and puppet methods go through the world host, so a live
+//! world or a player in one sees the change at once, and an account in no world has it stored for
+//! its next login; each change is audited, naming the account.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -55,9 +26,8 @@ use trove_admin::results::{
     ClassProgressReport, CollectionKindHeld, CollectionListReport, CollectionReport,
     CornerstoneImported, GardenAged, GardenCount, GardenReport, HeldItem, ImportStatus,
     InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport,
-    MessageCount, ProfileResetReport, ProtectedArea, PuppetStatus, SeenMob, ServerStatus,
-    SessionInfo, SkillSet, TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport,
-    WorldSummary,
+    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, SessionInfo, SkillSet,
+    TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
@@ -83,7 +53,7 @@ use crate::world::host::{
     AdHoc, DRAGONS, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade, ProgressRefusal,
     SOULS_ROW, TomeSet, WorldHost, row_name,
 };
-use crate::world::puppets::{FollowTarget, PuppetAction, PuppetError, PuppetReport, PuppetSpec};
+use crate::world::puppets::{PuppetError, PuppetSpec};
 use crate::world_threads::SEAT_WAIT;
 
 mod grants;
@@ -91,6 +61,21 @@ mod grants;
 /// How many matches `item.search` returns when it is not told (`trove_admin::ITEM_SEARCH_MAX`
 /// at most).
 const ITEM_SEARCH_LIMIT: u32 = 50;
+
+/// An account-scoped arm's result: the report `body` makes about account `id` (with `account` its
+/// label), run where [`Backend::for_account`] runs it. A macro, so that the job's closure stays
+/// in its arm and keeps its job label in `server.metrics` (`crate::store_actor`).
+macro_rules! account_report {
+    ($backend:expr, $id:ident, |$store:ident, $host:tt, $account:ident| $body:block) => {{
+        let report = $backend
+            .for_account($id, move |$store, $host| {
+                let $account = label(&existing($store, $id)?);
+                $body
+            })
+            .await?;
+        to_result(&report)
+    }};
+}
 
 /// troved's [`AdminBackend`].
 pub(crate) struct Backend {
@@ -714,7 +699,7 @@ fn local_account(id: trove_admin::AccountId) -> AccountId {
     AccountId(i64::try_from(id.0).unwrap_or(i64::MAX))
 }
 
-fn admin_account(id: AccountId) -> trove_admin::AccountId {
+pub(crate) fn admin_account(id: AccountId) -> trove_admin::AccountId {
     trove_admin::AccountId(u64::try_from(id.0).unwrap_or(0))
 }
 
@@ -896,7 +881,7 @@ fn object_refusal(id: AccountId, refusal: crate::world::host::ObjectRefusal) -> 
 }
 
 /// troved's world id as the admin protocol's.
-fn admin_world(id: WorldId) -> trove_admin::WorldId {
+pub(crate) fn admin_world(id: WorldId) -> trove_admin::WorldId {
     trove_admin::WorldId(u64::try_from(id.0).unwrap_or(0))
 }
 
@@ -908,124 +893,27 @@ fn puppet_error(error: PuppetError) -> AdminError {
     }
 }
 
-/// The puppet's own form of an admin's action; for a move to another world, the world, which the
-/// board moves it to ([`crate::world::puppets::Puppets::relocate`]).
-fn puppet_action(action: trove_admin::PuppetAction) -> Result<PuppetAction, WorldRef> {
-    use trove_admin::PuppetAction as Admin;
-    Ok(match action {
-        Admin::Goto { x, y, z } => PuppetAction::Goto { to: [x, y, z] },
-        Admin::Teleport { x, y, z } => PuppetAction::Teleport { to: [x, y, z] },
-        Admin::Face { yaw_degrees } => PuppetAction::Face { yaw_degrees },
-        Admin::Stop => PuppetAction::Stop,
-        Admin::Attack { seconds } => PuppetAction::Attack { seconds },
-        Admin::Ability { path, aim } => PuppetAction::Ability {
-            path: path.map(String::from),
-            aim,
-        },
-        Admin::Shoot => PuppetAction::Shoot,
-        Admin::Fight => PuppetAction::Fight,
-        Admin::Follow { entity } => PuppetAction::Follow {
-            target: match entity {
-                trove_admin::EntityRef::Id(id) => FollowTarget::Entity(id),
-                trove_admin::EntityRef::Name(name) => FollowTarget::Player(String::from(name)),
-            },
-        },
-        Admin::Spawn { mob, count } => PuppetAction::Spawn {
-            mob: String::from(mob),
-            count: usize::try_from(count).unwrap_or(usize::MAX),
-        },
-        Admin::Despawn => PuppetAction::Despawn,
-        Admin::Titan { floor, difficulty } => PuppetAction::Titan { floor, difficulty },
-        Admin::Say { text, channel } => PuppetAction::Say {
-            text: String::from(text),
-            world: channel == trove_admin::ChatChannel::World,
-        },
-        Admin::Jump => PuppetAction::Jump,
-        Admin::Emote { emote } => PuppetAction::Emote {
-            emote: crate::protocol::EMOTES
-                .iter()
-                .find(|(_, name)| *name == emote.name())
-                .map_or(0, |(number, _)| *number),
-        },
-        Admin::Class { class } => PuppetAction::Class {
-            class: String::from(class),
-        },
-        Admin::Wander { radius } => PuppetAction::Wander { radius },
-        Admin::Equip { prefab } => PuppetAction::Equip {
-            prefab: prefab.as_str().to_owned(),
-        },
-        Admin::Style { style } => PuppetAction::Style {
-            style: style.as_str().to_owned(),
-            on: true,
-        },
-        Admin::Unstyle { style } => PuppetAction::Style {
-            style: style.as_str().to_owned(),
-            on: false,
-        },
-        Admin::Costume { costume } => PuppetAction::Costume {
-            skin: costume.as_str().to_owned(),
-            on: true,
-        },
-        Admin::Uncostume { costume } => PuppetAction::Costume {
-            skin: costume.as_str().to_owned(),
-            on: false,
-        },
-        Admin::Choose { collection, prefab } => PuppetAction::Choose {
-            kind: collection.kind(),
-            key: prefab.as_str().to_owned(),
-            on: true,
-        },
-        Admin::Unchoose { collection, prefab } => PuppetAction::Choose {
-            kind: collection.kind(),
-            key: prefab.as_str().to_owned(),
-            on: false,
-        },
-        Admin::World { world } => return Err(world),
-    })
-}
-
-fn puppet_status(report: &PuppetReport) -> PuppetStatus {
-    PuppetStatus {
-        id: report.id,
-        account: admin_account(report.account),
-        entity: report.entity,
-        world: trove_admin::WorldId(u64::try_from(report.world.0).unwrap_or(0)),
-        visible: report.visible,
-        position: report.position,
-        yaw_degrees: report.yaw_degrees,
-        mode: report.mode.to_owned(),
-        health_percent: report.health_percent,
-        hits_dealt: report.hits_dealt,
-        damage_dealt: report.damage_dealt,
-        kills: report.kills,
-        hits_taken: report.hits_taken,
-        energy: report.energy,
-        mobs: report
-            .mobs
-            .iter()
-            .map(|mob| SeenMob {
-                entity: mob.entity,
-                asset_path: mob.asset_path.clone(),
-                position: mob.position,
-                distance: mob.distance,
-                health: mob.health,
-                dying: mob.dying,
-            })
-            .collect(),
-        received: report
-            .received
-            .iter()
-            .map(|(name, count)| MessageCount {
-                name: name.clone(),
-                count: *count,
-            })
-            .collect(),
-        note: report.note.clone(),
-    }
+/// Writes the audit row of `action` by `actor` on `target` (`account:<id>`, `puppet:<id>`), with
+/// `note` saying what changed (local ids, prefabs and counts, never a player's name).
+pub(crate) fn audit(
+    store: &mut Store,
+    actor: Actor,
+    action: &str,
+    target: &str,
+    note: &str,
+) -> Result<(), StoreError> {
+    let record = AuditRecord {
+        action,
+        target: Some(target),
+        note: Some(note),
+        ..AuditRecord::default()
+    };
+    store.audit().record(actor, &record)?;
+    Ok(())
 }
 
 /// Where a puppet plays, for its audit rows: local ids only, never its name.
-fn puppet_audit_note(report: &PuppetReport) -> String {
+fn puppet_audit_note(report: &PuppetStatus) -> String {
     format!(
         "account:{} world:{}{}",
         report.account.0,
@@ -1530,7 +1418,7 @@ impl Backend {
             Request::PuppetAdd(params) => self.add_puppet(actor, params).await,
             Request::PuppetList => {
                 let reports = self.shared.puppets.list().await;
-                to_result(&reports.iter().map(puppet_status).collect::<Vec<_>>())
+                to_result(&reports)
             }
             Request::PuppetStatus(params) => {
                 let report = self
@@ -1539,13 +1427,12 @@ impl Backend {
                     .report(params.puppet)
                     .await
                     .map_err(puppet_error)?;
-                to_result(&puppet_status(&report))
+                to_result(&report)
             }
             Request::PuppetAct(params) => {
                 let name = params.action.name();
-                let report = match puppet_action(params.action) {
-                    Ok(action) => self.shared.puppets.act(params.puppet, action).await,
-                    Err(world) => {
+                let report = match params.action {
+                    trove_admin::PuppetAction::World { world } => {
                         let world = self
                             .store(move |store| resolve_world(store, &world))
                             .await?;
@@ -1554,6 +1441,7 @@ impl Backend {
                             .relocate(&self.shared, params.puppet, world.id)
                             .await
                     }
+                    action => self.shared.puppets.act(params.puppet, action).await,
                 }
                 .map_err(puppet_error)?;
                 info!(
@@ -1563,7 +1451,7 @@ impl Backend {
                 );
                 self.audit_puppet(actor, "puppet.act", report.id, name.to_owned())
                     .await;
-                to_result(&puppet_status(&report))
+                to_result(&report)
             }
             Request::PuppetRemove(params) => {
                 let report = self
@@ -1580,7 +1468,7 @@ impl Backend {
                     puppet_audit_note(&report),
                 )
                 .await;
-                to_result(&puppet_status(&report))
+                to_result(&report)
             }
             Request::InventoryGrant(params) => {
                 let id = self.account_id(params.account).await?;
@@ -1728,73 +1616,57 @@ impl Backend {
             }
             Request::ClaimsList(params) => {
                 let id = self.account_id(params.account).await?;
-                let report = self
-                    .for_account(id, move |store, _| {
-                        let account = label(&existing(store, id)?);
-                        let claims = store.claims().list(id)?.into_iter().map(|row| ClaimListed {
-                            key: row.template.unwrap_or_else(|| "ad-hoc".into()),
-                            state: match row.state {
-                                trove_store::claims::UNCLAIMED => "unclaimed",
-                                trove_store::claims::CLAIMED => "claimed",
-                                _ => "expired",
-                            }
-                            .to_owned(),
-                            seen: row.seen,
-                            shown: row.shown,
-                            given_at: row.given_at,
-                            expires_at: row.expires_at,
-                        });
-                        let claims = claims.collect();
-                        Ok(trove_admin::results::ClaimsReport { account, claims })
-                    })
-                    .await?;
-                to_result(&report)
+                account_report!(self, id, |store, _, account| {
+                    let claims = store.claims().list(id)?.into_iter().map(|row| ClaimListed {
+                        key: row.template.unwrap_or_else(|| "ad-hoc".into()),
+                        state: match row.state {
+                            trove_store::claims::UNCLAIMED => "unclaimed",
+                            trove_store::claims::CLAIMED => "claimed",
+                            _ => "expired",
+                        }
+                        .to_owned(),
+                        seen: row.seen,
+                        shown: row.shown,
+                        given_at: row.given_at,
+                        expires_at: row.expires_at,
+                    });
+                    let claims = claims.collect();
+                    Ok(trove_admin::results::ClaimsReport { account, claims })
+                })
             }
             Request::MetricsShow(params) => {
                 let id = self.account_id(params.account).await?;
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        host.write_tallies(store, Some(id));
-                        let metrics = store.metrics().load(id)?;
-                        Ok(trove_admin::results::MetricsReport {
-                            account,
-                            metrics: metrics_named(metrics),
-                        })
+                account_report!(self, id, |store, host, account| {
+                    host.write_tallies(store, Some(id));
+                    let metrics = store.metrics().load(id)?;
+                    Ok(trove_admin::results::MetricsReport {
+                        account,
+                        metrics: metrics_named(metrics),
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
             Request::BadgesList(params) => {
                 let id = self.account_id(params.account).await?;
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        Ok(trove_admin::results::BadgesReport {
-                            account,
-                            earned: host.badges_earned(),
-                            groups: host.badges_of(store, id)?,
-                        })
+                account_report!(self, id, |store, host, account| {
+                    Ok(trove_admin::results::BadgesReport {
+                        account,
+                        earned: host.badges_earned(),
+                        groups: host.badges_of(store, id)?,
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
             Request::BadgesGrant(params) => {
                 let id = self.account_id(params.account).await?;
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        let tier = (params.group.as_str(), params.rank);
-                        host.grant_badge(store, actor, id, tier)
-                            .map_err(JobError::Refused)?;
-                        Ok(trove_admin::results::BadgesReport {
-                            account,
-                            earned: host.badges_earned(),
-                            groups: host.badges_of(store, id)?,
-                        })
+                account_report!(self, id, |store, host, account| {
+                    let tier = (params.group.as_str(), params.rank);
+                    host.grant_badge(store, actor, id, tier)
+                        .map_err(JobError::Refused)?;
+                    Ok(trove_admin::results::BadgesReport {
+                        account,
+                        earned: host.badges_earned(),
+                        groups: host.badges_of(store, id)?,
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
             Request::MetricsSet(params) => {
                 let id = self.account_id(params.account).await?;
@@ -1821,17 +1693,13 @@ impl Backend {
                 if souls.contains(&metric) && value < 0 {
                     return Err(AdminError::invalid_params("a dragon's souls are 0 or more"));
                 }
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        let metrics = host.set_metric(store, actor, id, (metric, value))?;
-                        Ok(trove_admin::results::MetricsReport {
-                            account,
-                            metrics: metrics_named(metrics),
-                        })
+                account_report!(self, id, |store, host, account| {
+                    let metrics = host.set_metric(store, actor, id, (metric, value))?;
+                    Ok(trove_admin::results::MetricsReport {
+                        account,
+                        metrics: metrics_named(metrics),
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
             Request::BoardsShow(params) => {
                 self.on_world_threads(|store, host| host.write_tallies(store, None))
@@ -1917,21 +1785,17 @@ impl Backend {
                     new_day: params.new_day,
                     login_day: params.login_day,
                 };
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        let (bar, days, online) = host.set_daily(store, actor, id, set)?;
-                        Ok(trove_admin::results::DailyReport {
-                            account,
-                            online,
-                            stars: bar.stars,
-                            fills: bar.fills,
-                            day_ends: bar.day_ends,
-                            login_days: (days.unlocked + 1, days.claimed + 1),
-                        })
+                account_report!(self, id, |store, host, account| {
+                    let (bar, days, online) = host.set_daily(store, actor, id, set)?;
+                    Ok(trove_admin::results::DailyReport {
+                        account,
+                        online,
+                        stars: bar.stars,
+                        fills: bar.fills,
+                        day_ends: bar.day_ends,
+                        login_days: (days.unlocked + 1, days.claimed + 1),
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
             Request::TomeSet(params) => {
                 let id = self.account_id(params.account).await?;
@@ -1940,20 +1804,16 @@ impl Backend {
                     auto: params.auto,
                     clear: params.clear,
                 };
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        let (tomes, online) = host.set_tome(store, actor, id, set)?;
-                        Ok(trove_admin::results::TomeReport {
-                            account,
-                            online,
-                            charge: tomes.charge,
-                            auto: tomes.auto,
-                            cooling: tomes.cooling,
-                        })
+                account_report!(self, id, |store, host, account| {
+                    let (tomes, online) = host.set_tome(store, actor, id, set)?;
+                    Ok(trove_admin::results::TomeReport {
+                        account,
+                        online,
+                        charge: tomes.charge,
+                        auto: tomes.auto,
+                        cooling: tomes.cooling,
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
             Request::CollectionGrant(params) => self.change_collections(actor, params, true).await,
             Request::CollectionRemove(params) => {
@@ -2180,15 +2040,11 @@ impl Backend {
             }
             Request::GardenAge(params) => {
                 let id = self.account_id(params.account).await?;
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        let plants = host.age_garden(store, actor, id, params.hours)?;
-                        let plants = u32::try_from(plants).unwrap_or(u32::MAX);
-                        Ok(GardenAged { account, plants })
-                    })
-                    .await?;
-                to_result(&report)
+                account_report!(self, id, |store, host, account| {
+                    let plants = host.age_garden(store, actor, id, params.hours)?;
+                    let plants = u32::try_from(plants).unwrap_or(u32::MAX);
+                    Ok(GardenAged { account, plants })
+                })
             }
             Request::CraftingSkill(params) => {
                 let id = self.account_id(params.account).await?;
@@ -2197,19 +2053,15 @@ impl Backend {
                     AdminError::invalid_params(format!("no profession is called {named:?}"))
                 })?;
                 let skill = params.skill;
-                let report = self
-                    .for_account(id, move |store, host| {
-                        let account = label(&existing(store, id)?);
-                        let online = host.set_crafting_skill(store, actor, id, (value, skill))?;
-                        Ok(SkillSet {
-                            account,
-                            online,
-                            profession: name.to_owned(),
-                            skill,
-                        })
+                account_report!(self, id, |store, host, account| {
+                    let online = host.set_crafting_skill(store, actor, id, (value, skill))?;
+                    Ok(SkillSet {
+                        account,
+                        online,
+                        profession: name.to_owned(),
+                        skill,
                     })
-                    .await?;
-                to_result(&report)
+                })
             }
         }
     }
@@ -2348,20 +2200,9 @@ impl Backend {
     /// Writes the audit row of a change to account `id`'s world, logging a failure (as
     /// `world.tp` does).
     async fn audit_account(&self, actor: Actor, action: &'static str, id: AccountId, note: String) {
+        let target = format!("account:{}", id.0);
         let written = self
-            .store(move |store| {
-                let target = format!("account:{}", id.0);
-                store.audit().record(
-                    actor,
-                    &AuditRecord {
-                        action,
-                        target: Some(&target),
-                        note: Some(&note),
-                        ..AuditRecord::default()
-                    },
-                )?;
-                Ok(())
-            })
+            .store(move |store| Ok(audit(store, actor, action, &target, &note)?))
             .await;
         if let Err(error) = written {
             error!(
@@ -2460,27 +2301,16 @@ impl Backend {
         info!(puppet = report.id, "puppet added by an admin");
         self.audit_puppet(actor, "puppet.add", report.id, puppet_audit_note(&report))
             .await;
-        to_result(&puppet_status(&report))
+        to_result(&report)
     }
 
     /// Writes the audit row of a change to puppet `puppet`, after the change: a puppet lives in
     /// memory, so the two cannot share a transaction. A failure is logged and leaves the change in
     /// place, so the admin is still told what troved now runs.
     async fn audit_puppet(&self, actor: Actor, action: &'static str, puppet: u32, note: String) {
+        let target = format!("puppet:{puppet}");
         let written = self
-            .store(move |store| {
-                let target = format!("puppet:{puppet}");
-                store.audit().record(
-                    actor,
-                    &AuditRecord {
-                        action,
-                        target: Some(&target),
-                        note: Some(&note),
-                        ..AuditRecord::default()
-                    },
-                )?;
-                Ok(())
-            })
+            .store(move |store| Ok(audit(store, actor, action, &target, &note)?))
             .await;
         if let Err(error) = written {
             error!(
@@ -2647,20 +2477,9 @@ impl Backend {
             Some(world) => format!("world:{}", world.id.0),
             None => "hub".to_owned(),
         };
+        let target = format!("account:{}", account.0);
         let written = self
-            .store(move |store| {
-                let target = format!("account:{}", account.0);
-                store.audit().record(
-                    actor,
-                    &AuditRecord {
-                        action: "world.assign",
-                        target: Some(&target),
-                        note: Some(&note),
-                        ..AuditRecord::default()
-                    },
-                )?;
-                Ok(())
-            })
+            .store(move |store| Ok(audit(store, actor, "world.assign", &target, &note)?))
             .await;
         if let Err(error) = written {
             error!(
@@ -2719,9 +2538,7 @@ impl Backend {
 
 impl Backend {
     /// `world.regen`: an adventure world with no player in it made anew from the seed given, or
-    /// one drawn ([`WorldHost::regen_world`]); the world's served instance gets the new entry and
-    /// spawn, so the players who enter next load the new ground. Audited by the store as
-    /// `world.regenerate`.
+    /// one drawn ([`WorldHost::regen_world`]); audited by the store as `world.regenerate`.
     async fn world_regen(
         &self,
         actor: Actor,
@@ -2760,9 +2577,8 @@ impl Backend {
 
 impl Backend {
     /// `world.tp`: `account`'s player, in a world, goes to the world named: within its own world
-    /// a `TeleportTo` the point (its spawn without one), to another a world change
-    /// ([`crate::travel`]) after which it stands at the point. Audited as `world.tp` naming the
-    /// account and the world by their local ids.
+    /// a `TeleportTo` the point, to another a world change ([`crate::travel`]); audited as
+    /// `world.tp`.
     async fn world_tp(
         &self,
         actor: Actor,
@@ -2828,20 +2644,9 @@ impl Backend {
             }
         }
         let note = format!("world:{}", world.id.0);
+        let target = format!("account:{}", account.0);
         let written = self
-            .store(move |store| {
-                let target = format!("account:{}", account.0);
-                store.audit().record(
-                    actor,
-                    &AuditRecord {
-                        action: "world.tp",
-                        target: Some(&target),
-                        note: Some(&note),
-                        ..AuditRecord::default()
-                    },
-                )?;
-                Ok(())
-            })
+            .store(move |store| Ok(audit(store, actor, "world.tp", &target, &note)?))
             .await;
         if let Err(error) = written {
             error!(
@@ -2876,11 +2681,7 @@ impl AdminBackend for Backend {
 
 #[cfg(test)]
 mod tests {
-    use trove_admin::MobName;
-    use trove_admin::PuppetAction as Admin;
-
     use super::*;
-    use crate::world::puppets::SeenMob as Seen;
 
     #[test]
     fn puppet_errors_map_to_admin_codes() {
@@ -2942,203 +2743,30 @@ mod tests {
     }
 
     #[test]
-    fn puppet_actions_carry_over_with_the_same_names() {
-        for (admin, ours) in [
-            (
-                Admin::Goto {
-                    x: 1.0,
-                    y: 2.0,
-                    z: -3.0,
-                },
-                PuppetAction::Goto {
-                    to: [1.0, 2.0, -3.0],
-                },
-            ),
-            (
-                Admin::Teleport {
-                    x: -1.5,
-                    y: 64.0,
-                    z: 0.0,
-                },
-                PuppetAction::Teleport {
-                    to: [-1.5, 64.0, 0.0],
-                },
-            ),
-            (
-                Admin::Face { yaw_degrees: 90.0 },
-                PuppetAction::Face { yaw_degrees: 90.0 },
-            ),
-            (Admin::Stop, PuppetAction::Stop),
-            (
-                Admin::Attack { seconds: 3.0 },
-                PuppetAction::Attack { seconds: 3.0 },
-            ),
-            (
-                Admin::Ability {
-                    path: None,
-                    aim: None,
-                },
-                PuppetAction::Ability {
-                    path: None,
-                    aim: None,
-                },
-            ),
-            (Admin::Shoot, PuppetAction::Shoot),
-            (Admin::Fight, PuppetAction::Fight),
-            (
-                Admin::Follow {
-                    entity: trove_admin::EntityRef::Id(70_001),
-                },
-                PuppetAction::Follow {
-                    target: FollowTarget::Entity(70_001),
-                },
-            ),
-            (
-                Admin::Follow {
-                    entity: trove_admin::EntityRef::Name(
-                        trove_admin::DisplayName::new("Rick").unwrap(),
-                    ),
-                },
-                PuppetAction::Follow {
-                    target: FollowTarget::Player("Rick".to_owned()),
-                },
-            ),
-            (
-                Admin::Spawn {
-                    mob: MobName::new("tortoise_small").unwrap(),
-                    count: 5,
-                },
-                PuppetAction::Spawn {
-                    mob: "tortoise_small".to_owned(),
-                    count: 5,
-                },
-            ),
-            (Admin::Despawn, PuppetAction::Despawn),
-            (
-                Admin::Say {
-                    text: trove_admin::ChatText::new("hi").unwrap(),
-                    channel: trove_admin::ChatChannel::World,
-                },
-                PuppetAction::Say {
-                    text: "hi".to_owned(),
-                    world: true,
-                },
-            ),
-            (Admin::Jump, PuppetAction::Jump),
-            (
-                Admin::Emote {
-                    emote: trove_admin::Emote::Bow,
-                },
-                PuppetAction::Emote { emote: 10 },
-            ),
-            (
-                Admin::Class {
-                    class: trove_admin::ClassName::new("knight").unwrap(),
-                },
-                PuppetAction::Class {
-                    class: "knight".to_owned(),
-                },
-            ),
-            (
-                Admin::Wander { radius: 4.0 },
-                PuppetAction::Wander { radius: 4.0 },
-            ),
-        ] {
-            let name = admin.name();
-            assert_eq!(ours.to_string(), name);
-            assert_eq!(puppet_action(admin), Ok(ours), "{name}");
-        }
-        // A move to another world is the board's: the world comes back.
-        let world = WorldRef::Name("novice".parse().unwrap());
-        assert_eq!(
-            puppet_action(Admin::World {
-                world: world.clone()
-            }),
-            Err(world)
-        );
-        // Every emote the API names has the client's number.
-        for emote in trove_admin::Emote::ALL {
-            assert_ne!(
-                puppet_action(Admin::Emote { emote }),
-                Ok(PuppetAction::Emote { emote: 0 }),
-                "{emote}"
-            );
-        }
-    }
-
-    #[test]
-    fn puppet_reports_become_statuses() {
-        let report = PuppetReport {
+    fn a_puppets_audit_note_names_its_local_ids_and_never_its_name() {
+        let status = PuppetStatus {
             id: 2,
-            account: AccountId(3),
+            account: trove_admin::AccountId(3),
             entity: 70_001,
-            world: WorldId(1),
+            world: trove_admin::WorldId(1),
             visible: false,
             position: [10.5, 64.0, -3.25],
             yaw_degrees: 90.0,
-            mode: "fighting",
+            mode: "fighting".to_owned(),
             health_percent: Some(87.5),
             hits_dealt: 12,
             damage_dealt: 340,
             kills: 2,
             hits_taken: 5,
             energy: None,
-            mobs: vec![Seen {
-                entity: 4_242,
-                asset_path: None,
-                position: [12.0, 64.0, -3.0],
-                distance: 1.5,
-                health: Some(120),
-                dying: true,
-            }],
-            received: vec![
-                ("EntityUpdate".to_owned(), 420),
-                ("SetHealthLocal".to_owned(), 7),
-            ],
+            mobs: Vec::new(),
+            received: Vec::new(),
             note: Some("hit #4242".to_owned()),
         };
-        let status = puppet_status(&report);
-        assert_eq!(
-            (status.id, status.account, status.world, status.entity),
-            (
-                2,
-                trove_admin::AccountId(3),
-                trove_admin::WorldId(1),
-                70_001
-            )
-        );
-        assert_eq!(status.mode, "fighting");
-        assert_eq!(status.position, [10.5, 64.0, -3.25]);
-        assert_eq!(
-            (
-                status.hits_dealt,
-                status.damage_dealt,
-                status.kills,
-                status.hits_taken
-            ),
-            (12, 340, 2, 5)
-        );
-        assert_eq!(status.mobs.len(), 1);
-        assert_eq!(status.mobs[0].health, Some(120));
-        assert!(status.mobs[0].dying);
-        assert_eq!(
-            status.received,
-            [
-                MessageCount {
-                    name: "EntityUpdate".to_owned(),
-                    count: 420
-                },
-                MessageCount {
-                    name: "SetHealthLocal".to_owned(),
-                    count: 7
-                },
-            ]
-        );
-        assert_eq!(status.note.as_deref(), Some("hit #4242"));
-        assert_eq!(puppet_audit_note(&report), "account:3 world:1");
-        let visible = PuppetReport {
+        assert_eq!(puppet_audit_note(&status), "account:3 world:1");
+        let visible = PuppetStatus {
             visible: true,
-            ..report
+            ..status
         };
         assert_eq!(puppet_audit_note(&visible), "account:3 world:1 visible");
     }

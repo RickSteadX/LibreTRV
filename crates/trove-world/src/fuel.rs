@@ -1,32 +1,23 @@
 //! Fuel pools, the counters some abilities fill and spend, the neon ninja's shurikens first (the
 //! ninja design's section 2). Only the authority writes a pool (FACT), so `Fuel` is troved's
 //! copy, one per instance, by holder and fuel type, with the exe's rules over the install's
-//! definitions ([`trove_content::tables::FuelDefs`]):
-//!
-//! | Call | Rule | FACT |
-//! |---|---|---|
-//! | add | min(old + n, max), its time always written | `FUN_1406db9a0` |
-//! | spend | −1 resets to 0; any other n max(old − n, 0); its time written when the amount changed | `FUN_1406dbbc0`, `FUN_1406dbb10` |
-//! | a 0x20C's start | an amount below 0 spends its negation, any other adds | `FUN_1406de0e0` |
-//! | a 0x260's start | its receiver's, a player or a minion of a prefab with a 0x1CC, adds | `FUN_1405f2f70` |
-//! | a hit's landing on a mob or a player | its dealer's pool adds f17's type by f15, or spends by one below 0 ([`trove_content::tables::DamageInfo::fuel_gain`]) | OBSERVED, the meaning INFERRED; the spend `FUN_1406dc000` |
-//! | a shot | its shooter's spends f15's type by f16 after its bullet ([`trove_content::tables::Shooter::fuel_spend`]) | `FUN_14078d6f0` |
-//! | the tick | above 0: mode 1 spends rate × dt, mode 2 resets once rate seconds passed since the last change | `FUN_1406dc2f0` |
-//! | a class switch | resets each type whose definition's f4 holds 1 | `FUN_1406469c0` |
-//! | a class switch | drops each pool of the 0x1CC f1 map without that 1, told by no event ([`WorldEvent::FuelDropped`]) | OBSERVED 3 of 3 for type 4, the other types INFERRED (the knight design's D5) |
-//!
-//! A minion's pools are its own (the golem's fuel 4 is not its owner's, the Tomb Raiser's D25).
-//! A minion's 0x20E follows its pool of its type from its birth, level 0 then (FACT
-//! `FUN_1406e0480`, `FUN_1406e01a0`; OBSERVED the golem's birth holding its first upgrade's mod;
-//! the Tomb Raiser's step TR8): each upgrade the pool reaches applies once and stays, its mods on
-//! the minion's sheet, their source the minion, a MaxHealth rise raising its health by as much
-//! (INFERRED, the Tomb Raiser's D17), its effects cast by the minion as a hit's, and its action
-//! time its brain's (× stat 24).
-//! Every other call tells every player present ([`WorldEvent::FuelChanged`]), one that changed
-//! nothing too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), and
-//! then its holder's fuel tiers follow it ([`crate::effects`]), as they follow a drop, their spawns
-//! made at the next tick (ours: a pool changes where no blocks are at hand). A death keeps the
-//! pools, nothing saves them, and they go with their holder (ours, the design's D2 and D3).
+//! definitions ([`trove_content::tables::FuelDefs`]). The rules (FACT but where marked):
+//! - add, min(old + n, max), `FUN_1406db9a0`; spend, −1 to 0, else max(old − n, 0),
+//!   `FUN_1406dbbc0`, `FUN_1406dbb10`; a 0x20C's start `FUN_1406de0e0`; a 0x260's start
+//!   `FUN_1405f2f70`.
+//! - A hit's landing adds f17's type by f15 to its dealer's pool
+//!   ([`trove_content::tables::DamageInfo::fuel_gain`]; OBSERVED, the meaning INFERRED; the spend
+//!   `FUN_1406dc000`); a shot spends f15's type by f16
+//!   ([`trove_content::tables::Shooter::fuel_spend`], `FUN_14078d6f0`).
+//! - The tick: mode 1 spends rate × dt, mode 2 resets after rate seconds, `FUN_1406dc2f0`; a class
+//!   switch resets the types of f4 1, `FUN_1406469c0`, and drops the 0x1CC f1 pools without it
+//!   ([`WorldEvent::FuelDropped`]; OBSERVED 3 of 3 for type 4, the others INFERRED).
+//! - A minion's 0x20E follows its own pool from its birth (FACT `FUN_1406e0480`, `FUN_1406e01a0`;
+//!   OBSERVED the golem's birth holding its first upgrade's mod), a MaxHealth rise raising its
+//!   health (INFERRED).
+//! - Every other call tells every player present ([`WorldEvent::FuelChanged`]), one that changed
+//!   nothing too (FACT `FUN_1406dc030`, mode 3; OBSERVED 3 to 3, and 0 to 0 at every switch), then
+//!   its holder's fuel tiers follow it ([`crate::effects`]). Nothing saves the pools (ours).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -167,7 +158,7 @@ impl Sim {
                 }
             }
             let key = self.ids.next();
-            self.put_mods(key, id, id, &upgrade.mods, &mut events);
+            self.put_mods(key, id, id, &upgrade.mods, true, &mut events);
             for path in &upgrade.effects {
                 let applied = self.apply((id, id, None), path, Via::Hit, now);
                 events.extend(applied.events);

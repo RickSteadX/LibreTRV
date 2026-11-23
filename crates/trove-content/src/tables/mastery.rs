@@ -33,10 +33,9 @@ use crate::{Error, Install};
 /// Where the Trove mastery track lives.
 pub const MASTERY_PATH: &str = "prefabs/meta/meta.binfab";
 
-/// A reward's kind, field 3 (FACT, `FUN_1406f68e0`).
+/// A reward's kind, field 3 (FACT, `FUN_1406f68e0`). Kind 0 is an unlock (an item, a title, a
+/// slot), which troved grants none of.
 pub mod reward_kind {
-    /// An unlock (an item, a title, a slot): troved grants none.
-    pub const UNLOCK: i64 = 0;
     /// Stat records.
     pub const STATS: i64 = 1;
     /// A power rank, by key.
@@ -266,27 +265,8 @@ impl MasteryTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binfab::testing::{int, list, obj};
     use crate::binfab::{Element, Field, encode_sections};
-    use crate::varint::zigzag;
-
-    fn int(number: u64, value: i64) -> Field<'static> {
-        Field {
-            number,
-            value: Value::Varint(zigzag(value)),
-        }
-    }
-
-    fn obj(fields: Vec<Field<'static>>) -> Value<'static> {
-        Value::Object(Object { fields })
-    }
-
-    fn vector(items: Vec<Value<'static>>, element: Element) -> Value<'static> {
-        Value::Vector {
-            items,
-            element,
-            header_extra: 0,
-        }
-    }
 
     fn reward_value(id: u64, kind: i64, key: i64) -> Value<'static> {
         obj(vec![
@@ -307,7 +287,7 @@ mod tests {
                 int(0, delta),
                 Field {
                     number: 1,
-                    value: vector(
+                    value: list(
                         ids.iter().map(|id| Value::Fixed64(*id)).collect(),
                         Element::Scalar(6),
                     ),
@@ -331,11 +311,11 @@ mod tests {
                 },
                 Field {
                     number: 2,
-                    value: vector(vec![reward_value(0, 2, 200)], Element::Composite(2)),
+                    value: list(vec![reward_value(0, 2, 200)], Element::Composite(2)),
                 },
                 Field {
                     number: 3,
-                    value: vector(
+                    value: list(
                         vec![reward_value(7, 2, 200), reward_value(8, 0, 0)],
                         Element::Composite(2),
                     ),
@@ -343,7 +323,7 @@ mod tests {
                 int(5, 2),
                 Field {
                     number: 6,
-                    value: vector(vec![reward_value(0, 2, 202)], Element::Composite(2)),
+                    value: list(vec![reward_value(0, 2, 202)], Element::Composite(2)),
                 },
             ],
         }])

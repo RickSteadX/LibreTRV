@@ -1,95 +1,46 @@
 //! The combat-event trigger (0x12C; FACT `FUN_140656ae0`, `FUN_140655ec0`, `FUN_140654cb0`,
-//! census exe section 1). Its holder's events queue a fire ([`Heard`]): a hit it deals that takes
-//! health, with f16's tag and none of f30's among its entity's prefab tags or an effect's hit's
-//! prefab's (INFERRED: a hit carries its bullet's tags or its effect's; a strike, of neither,
-//! none, but an engine-run swing its item's, the Lunar Lancer's step LL3), with f13 a critical one
-//! (FACT census exe section 1; the Tomb Raiser's step TR9), and with f28 one that leaves its victim
-//! at or below f7 × its most, both truncated as f3's, but above 0 (FACT `FUN_140655720`, after the
-//! hit's health write), a heal that takes it from below f7 × its most to at least that, a hit it
-//! lives through, a death save's too (INFERRED), of at least 1 that takes its health from above f7
-//! × its most, as an int64, to at or below it, with f25 not an effect's (f3, FACT `FUN_1406554e0`;
-//! Shadow Titans step PG3, on a player since faetrickster step FT1), a hit of at least 1 it lives
-//! through, but a fall's, a spike's, one of flag 2 or with f25 an effect's, f16 and f30 read as
-//! f1's (f0, FACT the same; knight step KN5), and with f8 such a hit whose attacker has a brain,
-//! a mob's bullet's its mob (FACT the same and `FUN_1408d9450`; one fire for f0 and f8 both,
-//! ours; the Candy Barbarian's step CB2), its begin of an item at the slot type f14 above 0, an
-//! engine-run item's own or an Other's where its bar binds it (FACT `FUN_140654f20`; the gunslinger
-//! design's D24), none at f14's −1 (FACT: no listener on the combat input then), its death by
-//! a hit or a drain (f2; FACT `FUN_14066c0c0`), which outlives the trigger gone with it, its death
-//! save (f10), a mob's death, whoever killed it, within [`NEAR_DEATH_REACH`] of it, 3D, a
-//! mob hostile to it (f9, FACT `FUN_140655a20`; the Tomb Raiser's step TR6) holding none of f30's
-//! tags among its own (INFERRED, as f1's hit tags) and f22's among its own or its effects' as it
-//! dies (FACT `FUN_1407a2350`; the Dino Tamer's step DT2), and a set of its player holder's whole
-//! energy, a spend's, a heal's or a drain's but not regeneration's, to a share of the integer
-//! maximum at or below f33 or at or above f34 (FACT `FUN_140655980`, `FUN_1408c2030`; the
-//! Solarion's step SO4). On its dead holder an f2's effect runs at the next tick, a dead player's
-//! before that tick ends its effects, a spawn where it fell, and anything else by a carve-out
-//! (ours, the Tomb Raiser's design section 2.6): while it still lingers
-//! ([`crate::ability_entities::DEATH_LINGER`] for a minion) the holder counts as live for that one
-//! apply and what it applies to it, so a 0x108 put on it fires at once with the place it fell, and
-//! goes with it; on a dead player the fires its triggers hear from that apply run so too, in that
-//! tick or the next (ours, the Lunar Lancer's D32: a death's energy set ends the Lancer's form and
-//! its fuel; a listed class's other player death triggers, the Boomeranger chicken pack's, only
-//! spawn); nothing else adds to a dead holder.
+//! census exe section 1). Its holder's events queue a fire ([`Heard`]), and the fires go at the
+//! next tick (FACT: the trigger's own tick fires what its listeners queued; OBSERVED: a bloom's
+//! burst came one frame after the heal that filled it, S1). A fire whose holder's cooldown for its
+//! effect's path runs, whose effect CanApply refuses on its target, or whose draw from the
+//! instance's dice passes f5 does nothing (FACT). Its effect goes on its holder, or with s2.f6
+//! false on the event's other side ([`trove_content::tables::Applies`]). The sources of the events:
+//! - A hit it deals with f16's tag and none of f30's among the hit's prefab tags (INFERRED: a hit
+//!   carries its bullet's tags or its effect's), with f13 a critical one (FACT census exe section
+//!   1), with f28 one that leaves its victim at or below f7 × its most (FACT `FUN_140655720`).
+//! - A hit it lives through crossing f7 × its most (f3, FACT `FUN_1406554e0`; a death save's too,
+//!   INFERRED), any hit of at least 1 it lives through (f0, FACT the same), with f8 one whose
+//!   attacker has a brain (FACT the same and `FUN_1408d9450`).
+//! - Its begin of an item at the slot type f14 (FACT `FUN_140654f20`), none at f14's −1 (FACT: no
+//!   listener on the combat input then); its death (f2; FACT `FUN_14066c0c0`); a hostile mob's
+//!   death within [`NEAR_DEATH_REACH`] (f9, FACT `FUN_140655a20`), its f30 tags INFERRED, its f22
+//!   tags as it dies (FACT `FUN_1407a2350`); a set of its player holder's energy across f33 or f34
+//!   (FACT `FUN_140655980`, `FUN_1408c2030`).
+//! - With f23 above 1 only every f23rd event queues a fire (FACT `FUN_1406561e0`; INFERRED that a
+//!   refresh keeps the count).
+//! - A fire on a target dead but still placed takes its drops alone (`Sim::takes_dead`; INFERRED,
+//!   the Shadow Hunter's step SH2); a `RandomVelocity` throw starts from its holder, a `Basic`
+//!   spawn at the effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim
+//!   by s2.f6 false, born at its player and naming it as its parent; the counter-case for the next
+//!   exe read is `npcdeath_explosion_spawner`); a player holder's cooldown of f4 seconds starts
+//!   once it lands (INFERRED: the exe asks whether its target holds it; Final Fairy's 200 s is on
+//!   such a 0x5C).
+//! - On its dead holder an f2's effect runs at the next tick, the holder counting as live for that
+//!   one apply while it lingers ([`crate::ability_entities::DEATH_LINGER`] for a minion; ours).
 //!
-//! With f23 above 1 only every f23rd of the events it hears queues a fire, the count kept on the
-//! held trigger, from 0 at its add, through its refreshes (FACT `FUN_1406561e0`, after the event's
-//! own tests and before the queue; INFERRED that a refresh keeps it; faetrickster step FT1).
-//!
-//! The fires go at the next tick (FACT: the trigger's own tick fires what its listeners queued;
-//! OBSERVED: a bloom's burst came one frame after the heal that filled it, S1). A fire whose
-//! holder's cooldown for its effect's path runs, whose effect CanApply refuses on its target, or
-//! whose draw from the instance's dice passes f5 does nothing (FACT; ours: no draw at f5 1 or
-//! more). A fire on a target dead but still placed, not its own dead holder, takes its drops
-//! alone, as a kill's f16 does, and one of another effect draws nothing (`Sim::takes_dead`;
-//! INFERRED, the Shadow Hunter's step SH2: an orb off a mob its blast killed). A player's chain's whose effect carries f16's tag refreshes its
-//! caster's copy on the target where one is held, which starts its base f9 as a landed apply
-//! does, and starts its cooldown, as before gaps step G4 (ours: its own hit would set it off at
-//! every tick once a re-apply adds a copy; the Gunslinger's execute keeps one per hit, its
-//! design's D10).
-//! Its effect goes on its holder, or with s2.f6 false on the event's other side, cast and
-//! mapped as its s1 says ([`trove_content::tables::Applies`]); what it throws from a
-//! `RandomVelocity` place starts from its holder all the same, while a `Basic` spawn starts at the
-//! effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim by s2.f6
-//! false, born at its player and naming it as its parent; the counter-case for the next exe read
-//! is `npcdeath_explosion_spawner`, a `Basic` one whose gem has killed enemies explode). Once it
-//! is added, refreshed, run as a 0x5C not held or asks for a spawn (INFERRED: the exe asks whether
-//! its target holds it; Final Fairy's 200 s is on such a 0x5C), a player holder's cooldown of f4
-//! seconds starts, keyed by the effect's path, its owner told. With s2.f20 or f21, what it applied
-//! is its own, and any end of its holder's use of an item it heard begin ends it, told, and drops
-//! its fires still queued, as a begin and its end may come in one tick (the Dracolyte's design,
-//! D16; `Sim::hear_end`); its own end takes it with it too (ours: an effect that never ends stays
-//! nowhere without its trigger).
-//!
-//! The jump trigger (0x388) fires at its holder's jump, in the listener's own call, so in the
-//! jump's tick: one of phase `Started` applies its effect to its holder, through CanApply, a held
-//! copy from the same caster refreshed; any other phase never fires, nor does a landing end what
-//! it applied (FACT `FUN_140687030`, `FUN_1406c16c0`; faetrickster step FT3).
-//!
-//! The ride trigger (0x5A) hears its player holder's ride as the authority's 0xA2 stands
-//! ([`crate::abilities::Ride`]): it fires at its add when the player rides a conveyance of s2's
-//! slot type or kind, and at a ride change to a slot type of s2 f0 or a kind of s2 f1; it unfires
-//! at the ride's end, at a change of kind away from s2 f1 and at its own end. A fire applies s1 to
-//! its holder through CanApply, the trigger its parent, unless the holder holds that effect under
-//! it already; an unfire ends what it applied, told (FACT `FUN_1406fa050`, `FUN_1406f9f20`,
-//! `FUN_1406f9e70`, `FUN_1406c16c0`, `FUN_1406c1650`; the Vanguardian's step CF3). An unfire heard
-//! while its holder's feet read no block and a 0x310 its applies laid is held waits for the
-//! landing: it runs right after the block triggers of the first move whose feet find a block, or
-//! at once at a jump, a fire of that 0x5A, the holder's death, or [`LANDING_WAIT`] on (the client
-//! dismounts before its landing move, OBSERVED 5 of 8 landings at 0.03 to 0.46 s, while the exe's
-//! 0x310 reads the ground each tick, FACT `FUN_14062c710`; ours the wait; glitches step GL4).
+//! The jump trigger (0x388) applies its effect at its holder's jump of phase `Started`, in the
+//! jump's tick (FACT `FUN_140687030`, `FUN_1406c16c0`). The ride trigger (0x5A) fires and unfires
+//! with its player holder's ride ([`crate::abilities::Ride`]; FACT `FUN_1406fa050`,
+//! `FUN_1406f9f20`, `FUN_1406f9e70`, `FUN_1406c16c0`, `FUN_1406c1650`); an unfire in the air waits
+//! for the landing, up to [`LANDING_WAIT`] (OBSERVED 5 of 8 landings at 0.03 to 0.46 s; the exe's
+//! 0x310 reads the ground each tick, FACT `FUN_14062c710`).
 //!
 //! The block trigger (0x310) hears the block ids its player holder's last move read
-//! ([`Instance::follow_blocks`]): under the feet, the kind of the cell 0.01 below its position when
-//! that cell stops a player (ours: troved has no grounded flag; FACT the exe's 0.01 query of mask
-//! 0x40E, `FUN_1408f7980`; INFERRED the same bits as `block_kinds::COLLIDING`), and at the body the
-//! liquid its 0x26 names ([`crate::liquids`]), else [`NO_BLOCK`]. At its add and at each move a
-//! list whose id changed from its last, both [`NO_BLOCK`] at the add, first ends what each tracked
-//! entry no longer matching applied, told, then applies each matching entry not held from it,
-//! through CanApply, cast by its caster with f4, else by its holder, the trigger its parent (FACT
-//! `FUN_14062c710`, `FUN_14062c830`, `FUN_14062c590`). The applies come after the walk, as one may
-//! end the trigger (ours: the Vanguardian's Touchdown removes its own 0x310); those after it have
-//! no parent. A mob's never fires (ours: troved reads no mob's block).
+//! ([`Instance::follow_blocks`]): the cell 0.01 below its feet (FACT the exe's 0.01 query of mask
+//! 0x40E, `FUN_1408f7980`; INFERRED the same bits as `block_kinds::COLLIDING`) and the liquid at
+//! its body ([`crate::liquids`]), else [`NO_BLOCK`]; a changed list ends what no longer matches,
+//! then applies each matching entry (FACT `FUN_14062c710`, `FUN_14062c830`, `FUN_14062c590`). A
+//! mob's never fires (ours).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -363,7 +314,7 @@ impl Sim {
     }
 
     /// The triggers' part of the tick at `now`, before the periodic kinds: the fires queued since
-    /// the last, in order (module docs); what the players are told and the spawns asked for. The
+    /// the last, in order; what the players are told and the spawns asked for. The
     /// damage over time's hits they queue land with the tick's own ([`Sim::tick_damage`]).
     pub(crate) fn tick_triggers(&mut self, now: Instant) -> Landed {
         let fires = std::mem::take(&mut self.effects.fires);
@@ -766,7 +717,7 @@ impl Sim {
 
 impl Instance {
     /// The block ids under `session`'s live player's feet and at its body where it stands, kept,
-    /// and what its block triggers then tell, with their spawns' (module docs); nothing when they
+    /// and what its block triggers then tell, with their spawns'; nothing when they
     /// are the ones kept.
     pub(crate) fn follow_blocks(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let player = self.sim.players.get(&session);

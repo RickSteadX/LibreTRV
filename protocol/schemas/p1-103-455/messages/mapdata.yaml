@@ -12,168 +12,119 @@ MAPDATA_BLOCK_CHANGE:
       kind: int
       int: i32
       optional: true
-      notes: "the chunk's minimum x in blocks, a multiple of 16; left out when 0 (OBSERVED)"
+      notes: the chunk's minimum x in blocks, a multiple of 16; left out when 0 (OBSERVED)
     - num: 1
       name: chunk_y
       kind: int
       int: i32
       optional: true
-      notes: "the chunk's minimum y, a multiple of 16; left out when 0 (OBSERVED)"
+      notes: the chunk's minimum y, a multiple of 16; left out when 0 (OBSERVED)
     - num: 2
       name: chunk_z
       kind: int
       int: i32
       optional: true
-      notes: "the chunk's minimum z, a multiple of 16; left out when 0 (OBSERVED)"
+      notes: the chunk's minimum z, a multiple of 16; left out when 0 (OBSERVED)
     - num: 3
       name: overrides
       kind: struct
       message: MAPDATA_CHUNK_OVERRIDES
-      notes: "the chunk's changed cells (OBSERVED: one cell in 222 of 223 kept copies)"
+      notes: 'the chunk''s changed cells (OBSERVED: one cell in 222 of 223 kept copies)'
   examples:
-    - hex: >-
-        25 00 00 00 fa 50 1c 0f 03 10 0b 50 13 70 d7 01 df ba 94 2a 1f 01 03 d6 0e 5f 01 01 9f 01 01 01 df 01 01
-        00 9f 02 00 0f 0f
-      note: "fake, in the observed shape: chunk (16, 80, 112), cell 1878 set to (1, 1, 0), list 4 empty"
-  notes: >-
-    The block change: sent to the editor too, 85 to 125 ms after its SetPlacement or ConfirmBlockDestruction
-    (OBSERVED). A column re-sent after a change carries the same values in its WORLD_MAP_DATA field 3
-    (OBSERVED), so this is the incremental form of that override list.
-  cite: "S1: docs/research/s1-gameplay-messages.md sections 6.2, 6.3 and 9; docs/showcase.md"
-
+    - hex: 25 00 00 00 fa 50 1c 0f 03 10 0b 50 13 70 d7 01 df ba 94 2a 1f 01 03 d6 0e 5f 01 01 9f 01 01 01 df 01 01 00 9f
+        02 00 0f 0f
+      note: 'fake, in the observed shape: chunk (16, 80, 112), cell 1878 set to (1, 1, 0), list 4 empty'
+  notes: 'The block change: sent to the editor too, 85 to 125 ms after its SetPlacement or ConfirmBlockDestruction (OBSERVED).
+    A column re-sent after a change carries the same values in its WORLD_MAP_DATA field 3 (OBSERVED), so this is the incremental
+    form of that override list.'
+  cite: 'S1: docs/research/s1-gameplay-messages.md sections 6.2, 6.3 and 9; docs/showcase.md'
 MAPDATA_BLOCK_DAMAGE:
   fields:
-    - num: 0
-      name: x
-      kind: int
-      int: i32
-      optional: true
-    - num: 1
-      name: y
-      kind: int
-      int: i32
-      optional: true
-    - num: 2
-      name: z
-      kind: int
-      int: i32
-      optional: true
+    - {num: 0, name: x, kind: int, int: i32, optional: true}
+    - {num: 1, name: y, kind: int, int: i32, optional: true}
+    - {num: 2, name: z, kind: int, int: i32, optional: true}
     - num: 3
       name: amount
       kind: int
       int: i32
       optional: true
-      notes: "positive for a hit, negative for regeneration about 5 s after the last hit (OBSERVED)"
+      notes: positive for a hit, negative for regeneration about 5 s after the last hit (OBSERVED)
     - num: 4
       name: max_health
       kind: int
       int: u32
       optional: true
-      notes: "the block's maximum health, 100 to 1000; only with a hit (OBSERVED)"
-    - num: 5
-      name: unknown_5
-      kind: bool
-      optional: true
-      notes: "1 in all 4,485 (OBSERVED)"
+      notes: the block's maximum health, 100 to 1000; only with a hit (OBSERVED)
+    - {num: 5, name: unknown_5, kind: bool, optional: true, notes: '1 in all 4,485 (OBSERVED)'}
     - num: 7
       name: actor_entity_id
       kind: int
       int: u64
       optional: true
-      notes: "the acting entity; only with a hit (OBSERVED)"
+      notes: the acting entity; only with a hit (OBSERVED)
   examples:
-    - hex: "13 00 00 00 4c 4d fc 04 03 0c 0b 55 12 05 1b 28 23 64 29 3b 92 21 0f"
-      note: "fake: a hit of 40 on the block (12, 85, -3), max health 100, actor 4242"
-  notes: >-
-    4,485 messages over 1,666 blocks in S1 (OBSERVED). INFERRED: block damage and regeneration (medium); 38
-    blocks ended with damage at or above their maximum health.
-  cite: "S1: docs/research/s1-gameplay-messages.md sections 6.2 and 9"
-
+    - hex: 13 00 00 00 4c 4d fc 04 03 0c 0b 55 12 05 1b 28 23 64 29 3b 92 21 0f
+      note: 'fake: a hit of 40 on the block (12, 85, -3), max health 100, actor 4242'
+  notes: '4,485 messages over 1,666 blocks in S1 (OBSERVED). INFERRED: block damage and regeneration (medium); 38 blocks ended
+    with damage at or above their maximum health.'
+  cite: 'S1: docs/research/s1-gameplay-messages.md sections 6.2 and 9'
 MAPDATA_CHUNK_OVERRIDES:
   fields:
     - num: 0
       name: cells
       kind: list
-      items:
-        kind: int
-        int: u32
+      items: {kind: int, int: u32}
       optional: true
-      notes: "cell indices inside the 16-cube chunk, y * 256 + z * 16 + x (OBSERVED order)"
+      notes: cell indices inside the 16-cube chunk, y * 256 + z * 16 + x (OBSERVED order)
     - num: 1
       name: kinds
       kind: list
-      items:
-        kind: int
-        int: u32
+      items: {kind: int, int: u32}
       optional: true
-      notes: "per cell; INFERRED: the cell's block kind, as the column's kind array (H-A)"
+      notes: 'per cell; INFERRED: the cell''s block kind, as the column''s kind array (H-A)'
     - num: 2
       name: data_high
       kind: list
-      items:
-        kind: int
-        int: u32
+      items: {kind: int, int: u32}
       optional: true
-      notes: "per cell; INFERRED: the high 16 bits of the cell's data word (H-A)"
+      notes: 'per cell; INFERRED: the high 16 bits of the cell''s data word (H-A)'
     - num: 3
       name: light
       kind: list
-      items:
-        kind: int
-        int: u32
+      items: {kind: int, int: u32}
       optional: true
-      notes: >-
-        per cell; INFERRED: its light, as the column's light array: 0 on every solid entry, 8 to 15 on 273 of
-        275 air entries (docs/research/s9-map-columns.md)
+      notes: 'per cell; INFERRED: its light, as the column''s light array: 0 on every solid entry, 8 to 15 on 273 of 275 air
+        entries (docs/research/s9-map-columns.md)'
     - num: 4
       name: unknown_4
       kind: list
-      items:
-        kind: any
+      items: {kind: any}
       optional: true
-      notes: "empty in every block change; the only list present in 984 of 1,024 column overrides (OBSERVED)"
-  notes: >-
-    One chunk's cells that differ from the column's base, embedded as a wire-23 struct of type 0x05451D5F.
-    Lists 0 to 3 run in parallel. Lists 1 and 2 fit the base cells' kind and data >> 16, and list 3 their light
-    (docs/research/s9-map-columns.md); `!probe` and capture shot D4 of docs/showcase.md settle it.
-  cite: "docs/showcase.md, section Settled without a capture"
-
+      notes: empty in every block change; the only list present in 984 of 1,024 column overrides (OBSERVED)
+  notes: One chunk's cells that differ from the column's base, embedded as a wire-23 struct of type 0x05451D5F. Lists 0 to 3
+    run in parallel. Lists 1 and 2 fit the base cells' kind and data >> 16, and list 3 their light (docs/research/s9-map-columns.md);
+    `!probe` and capture shot D4 of docs/showcase.md settle it.
+  cite: docs/showcase.md, section Settled without a capture
 MAPDATA_COLUMN_MANIFEST:
   fields:
     - num: 0
       name: columns
       kind: list
-      items:
-        kind: struct
-        message: MAPDATA_COLUMN_REF
-      notes: "one per column of the connection's first batch, in the order they follow (OBSERVED)"
+      items: {kind: struct, message: MAPDATA_COLUMN_REF}
+      notes: one per column of the connection's first batch, in the order they follow (OBSERVED)
   examples:
-    - hex: "17 00 00 00 f2 c5 88 06 1f 02 17 d8 eb be 3f 03 10 0f 17 d8 eb be 3f 13 10 0f 0f"
-      note: "fake: two columns, (16, 0) and (0, 16)"
-  notes: "Once per map-data connection, before the first WORLD_MAP_DATA (OBSERVED)."
-  cite: "S1: docs/research/s1-gameplay-messages.md section 9; docs/showcase.md"
-
+    - hex: 17 00 00 00 f2 c5 88 06 1f 02 17 d8 eb be 3f 03 10 0f 17 d8 eb be 3f 13 10 0f 0f
+      note: 'fake: two columns, (16, 0) and (0, 16)'
+  notes: Once per map-data connection, before the first WORLD_MAP_DATA (OBSERVED).
+  cite: 'S1: docs/research/s1-gameplay-messages.md section 9; docs/showcase.md'
 MAPDATA_COLUMN_NOTICE:
   fields:
-    - num: 0
-      name: x
-      kind: int
-      int: i32
-      optional: true
-    - num: 1
-      name: z
-      kind: int
-      int: i32
-      optional: true
-  examples:
-    - hex: "0a 00 00 00 4a 2a 29 00 03 a0 01 0a 3f 0f"
-      note: "fake: column (160, -32)"
-  notes: >-
-    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the
-    client holds, as WORLD_MAP_DATA fields 4 and 5 do (FACT, the 103-457 exe's handler FUN_1404ec1d0, see
-    types.yaml); it unloads nothing.
-  cite: "S1: docs/research/s1-gameplay-messages.md sections 7 and 9"
-
+    - {num: 0, name: x, kind: int, int: i32, optional: true}
+    - {num: 1, name: z, kind: int, int: i32, optional: true}
+  examples: [{hex: 0a 00 00 00 4a 2a 29 00 03 a0 01 0a 3f 0f, note: 'fake: column (160, -32)'}]
+  notes: A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the client holds,
+    as WORLD_MAP_DATA fields 4 and 5 do (FACT, the 103-457 exe's handler FUN_1404ec1d0, see types.yaml); it unloads nothing.
+  cite: 'S1: docs/research/s1-gameplay-messages.md sections 7 and 9'
 MAPDATA_COLUMN_REF:
   fields:
     - num: 0
@@ -181,171 +132,103 @@ MAPDATA_COLUMN_REF:
       kind: int
       int: i32
       optional: true
-      notes: "the column's x, a multiple of 16; left out when 0 (OBSERVED)"
+      notes: the column's x, a multiple of 16; left out when 0 (OBSERVED)
     - num: 1
       name: unknown_1
       kind: int
       int: i32
       optional: true
-      notes: "never seen; INFERRED: a y that is always 0 and so left out"
+      notes: 'never seen; INFERRED: a y that is always 0 and so left out'
     - num: 2
       name: z
       kind: int
       int: i32
       optional: true
-      notes: "the column's z, a multiple of 16; left out when 0 (OBSERVED)"
-  notes: "An entry of MAPDATA_COLUMN_MANIFEST, embedded as a wire-23 struct of type 0x07EFB5D8."
-  cite: "docs/showcase.md"
-
+      notes: the column's z, a multiple of 16; left out when 0 (OBSERVED)
+  notes: An entry of MAPDATA_COLUMN_MANIFEST, embedded as a wire-23 struct of type 0x07EFB5D8.
+  cite: docs/showcase.md
 MAPDATA_PING:
   fields:
     - num: 0
       name: seconds
       kind: f64
       optional: true
-      notes: >-
-        0.056 to 1.026 s, each exactly representable as an f32; absent in the first, 9-byte ping of a
-        connection (OBSERVED); meaning UNKNOWN
+      notes: 0.056 to 1.026 s, each exactly representable as an f32; absent in the first, 9-byte ping of a connection (OBSERVED);
+        meaning UNKNOWN
   examples:
-    - hex: "05 00 00 00 71 66 5e 0d 0f"
-      note: "the empty first ping"
-    - hex: "0e 00 00 00 71 66 5e 0d 05 00 00 00 00 00 00 d0 3f 0f"
-      note: "0.25 s"
-  notes: >-
-    The map-data ping, P1's WORLD_POSITION_UPDATE (OBSERVED in S1): the server sends one every 0.527 s and the
-    client echoes it byte for byte. It is not a position update and never travels on a world connection.
-  cite: "P1/src/utils/proto/type_names.hpp:56; S1: docs/research/s1-gameplay-messages.md sections 8.1 and 8.4"
-
+    - {hex: 05 00 00 00 71 66 5e 0d 0f, note: the empty first ping}
+    - {hex: 0e 00 00 00 71 66 5e 0d 05 00 00 00 00 00 00 d0 3f 0f, note: 0.25 s}
+  notes: 'The map-data ping, P1''s WORLD_POSITION_UPDATE (OBSERVED in S1): the server sends one every 0.527 s and the client
+    echoes it byte for byte. It is not a position update and never travels on a world connection.'
+  cite: 'P1/src/utils/proto/type_names.hpp:56; S1: docs/research/s1-gameplay-messages.md sections 8.1 and 8.4'
 MAPDATA_PLANT_STAGE:
   fields:
-    - num: 0
-      name: x
-      kind: int
-      int: i32
-      optional: true
-    - num: 1
-      name: y
-      kind: int
-      int: i32
-      optional: true
-    - num: 2
-      name: z
-      kind: int
-      int: i32
-      optional: true
-    - num: 3
-      name: state
-      kind: int
-      int: u32
-      optional: true
-      notes: "1, 2, 3 or 5, omitted when 0 (OBSERVED)"
-  examples:
-    - hex: "0d 00 00 00 46 2a 04 08 03 46 0b 5f 12 4f 1b 02 0f"
-      note: "fake: cell (70, 95, -40) in state 2"
-  notes: >-
-    Cells of a hub tile grid (OBSERVED): single cells clear every 0.2 to 1 s, whole tiles are set to 1 about
-    every 5 s. INFERRED: garden plots, so a plant stage (low).
-  cite: "S1: docs/research/s1-gameplay-messages.md sections 6.4 and 9"
-
+    - {num: 0, name: x, kind: int, int: i32, optional: true}
+    - {num: 1, name: y, kind: int, int: i32, optional: true}
+    - {num: 2, name: z, kind: int, int: i32, optional: true}
+    - {num: 3, name: state, kind: int, int: u32, optional: true, notes: '1, 2, 3 or 5, omitted when 0 (OBSERVED)'}
+  examples: [{hex: 0d 00 00 00 46 2a 04 08 03 46 0b 5f 12 4f 1b 02 0f, note: 'fake: cell (70, 95, -40) in state 2'}]
+  notes: 'Cells of a hub tile grid (OBSERVED): single cells clear every 0.2 to 1 s, whole tiles are set to 1 about every 5 s.
+    INFERRED: garden plots, so a plant stage (low).'
+  cite: 'S1: docs/research/s1-gameplay-messages.md sections 6.4 and 9'
 WORLD_MAP_DATA:
   fields:
-    - num: 0
-      name: x
-      kind: int
-      int: i32
-      optional: true
-      notes: "a multiple of 16 (OBSERVED)"
-    - num: 1
-      name: z
-      kind: int
-      int: i32
-      optional: true
-      notes: "a multiple of 16 (OBSERVED)"
+    - {num: 0, name: x, kind: int, int: i32, optional: true, notes: a multiple of 16 (OBSERVED)}
+    - {num: 1, name: z, kind: int, int: i32, optional: true, notes: a multiple of 16 (OBSERVED)}
     - num: 2
       name: column
       kind: bytes
-      notes: >-
-        a zlib column (78 5e or 78 9c) inflating to a `kiwid` container of 16 `kiwic` chunks, 198 to 330 KB:
-        the column's base (docs/showcase.md, OBSERVED)
+      notes: 'a zlib column (78 5e or 78 9c) inflating to a `kiwid` container of 16 `kiwic` chunks, 198 to 330 KB: the column''s
+        base (docs/showcase.md, OBSERVED)'
     - num: 3
       name: overrides
       kind: list
-      items:
-        kind: struct
-        message: MAPDATA_CHUNK_OVERRIDES
+      items: {kind: struct, message: MAPDATA_CHUNK_OVERRIDES}
       optional: true
-      notes: "16 structs, one per chunk bottom first, when some cell differs from the base (OBSERVED)"
+      notes: 16 structs, one per chunk bottom first, when some cell differs from the base (OBSERVED)
     - num: 4
       name: entry_column
       kind: int
       int: u32
       optional: true
-      notes: "1 on the columns of a connection's first batch, absent on streamed ones (OBSERVED)"
-    - num: 5
-      name: unknown_5
-      kind: bool
-      optional: true
-      notes: "1 when present (OBSERVED); meaning UNKNOWN"
+      notes: 1 on the columns of a connection's first batch, absent on streamed ones (OBSERVED)
+    - {num: 5, name: unknown_5, kind: bool, optional: true, notes: 1 when present (OBSERVED); meaning UNKNOWN}
   examples:
-    - hex: "13 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 0f"
-      note: "fake: column (16, -32) with an empty zlib stream"
-    - hex: >-
-        21 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 df 01 01 17 df ba 94 2a 9f 02 00 0f 21
-        29 0f
-      note: "fake: the same column with one override struct (list 4 empty), an entry column, field 5 set"
-  notes: >-
-    When it arrives P1 sends WORLD_READY on the world connection. S1: batches of 64 in one flag-0 frame
-    (OBSERVED). A third of S1's copies were dropped by redaction because they carried field 3, a wire-31 list
-    the codec could not read then.
-  cite: >-
-    P1/src/world/post_login_handler.cpp:62-63, P1/src/network/log.cpp:16-17; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 5, docs/research/s1-gameplay-messages.md section 7
-
+    - hex: 13 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 0f
+      note: 'fake: column (16, -32) with an empty zlib stream'
+    - hex: 21 00 00 00 98 d0 44 07 03 10 0a 3f 16 08 78 01 03 00 00 00 00 01 df 01 01 17 df ba 94 2a 9f 02 00 0f 21 29 0f
+      note: 'fake: the same column with one override struct (list 4 empty), an entry column, field 5 set'
+  notes: 'When it arrives P1 sends WORLD_READY on the world connection. S1: batches of 64 in one flag-0 frame (OBSERVED). A
+    third of S1''s copies were dropped by redaction because they carried field 3, a wire-31 list the codec could not read
+    then.'
+  cite: 'P1/src/world/post_login_handler.cpp:62-63, P1/src/network/log.cpp:16-17; S1: docs/research/s2b-s7a-login-anatomy.md
+    section 5, docs/research/s1-gameplay-messages.md section 7'
 WORLD_POST_LOGIN_ACK:
   fields:
-    - num: 0
-      name: account_id
-      kind: int
-      int: u64
-      sensitive: account_id
-      notes: "Glyph accountId"
+    - {num: 0, name: account_id, kind: int, int: u64, sensitive: account_id, notes: Glyph accountId}
     - num: 1
       name: session_nonce
       kind: int
       int: i64
       sensitive: secret
-      notes: "same value as WORLD_LOGIN field 5, read as i64 like it"
+      notes: same value as WORLD_LOGIN field 5, read as i64 like it
     - num: 2
       name: login_finished_token
       kind: int
       int: i64
       sensitive: secret
-      notes: "WORLD_LOGIN_FINISHED field 1"
+      notes: WORLD_LOGIN_FINISHED field 1
   examples:
-    - hex: "0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f"
-      note: "fake: account 12345678, nonce -5, token 77"
-  notes: >-
-    First client message on the mapdata connection, with no handshake before it; one flag-0 segment. INFERRED:
-    a world listener tells mapdata from world connections by this first message. S1: as P1 builds it
-    (OBSERVED).
-  cite: >-
-    P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 5
-
+    - {hex: 0e 00 00 00 bf 5c dc 05 03 ce c2 f1 05 0a 09 13 4d 0f, note: 'fake: account 12345678, nonce -5, token 77'}
+  notes: 'First client message on the mapdata connection, with no handshake before it; one flag-0 segment. INFERRED: a world
+    listener tells mapdata from world connections by this first message. S1: as P1 builds it (OBSERVED).'
+  cite: 'P1/src/world/world_messages.cpp:99-109, P1/src/world/post_login_handler.cpp:32-39; S1: docs/research/s2b-s7a-login-anatomy.md
+    section 5'
 WORLD_POST_LOGIN_ACK_ACK:
   fields:
-    - num: 0
-      name: unknown_0
-      kind: bool
-      const: true
-      notes: "1 (wire 1) in all three map-data logins (OBSERVED)"
-  examples:
-    - hex: "06 00 00 00 c3 c0 4a 05 01 0f"
-      note: "{0: true}"
-  notes: >-
-    P1 acts on the first one and then sends the channel joins on the world connection. If mapdata closes or
-    stays silent for 60 s before it arrives, P1 exits. S1: in a flag-1 frame, in the same millisecond as the
-    client's WORLD_POST_LOGIN_ACK.
-  cite: >-
-    P1/src/world/post_login_handler.cpp:59-60, P1/src/world/post_login_handler.cpp:76,
-    P1/src/world/world_handler.cpp:68-71; S1: docs/research/s2b-s7a-login-anatomy.md section 5
+    - {num: 0, name: unknown_0, kind: bool, const: true, notes: 1 (wire 1) in all three map-data logins (OBSERVED)}
+  examples: [{hex: 06 00 00 00 c3 c0 4a 05 01 0f, note: '{0: true}'}]
+  notes: 'P1 acts on the first one and then sends the channel joins on the world connection. If mapdata closes or stays silent
+    for 60 s before it arrives, P1 exits. S1: in a flag-1 frame, in the same millisecond as the client''s WORLD_POST_LOGIN_ACK.'
+  cite: 'P1/src/world/post_login_handler.cpp:59-60, P1/src/world/post_login_handler.cpp:76, P1/src/world/world_handler.cpp:68-71;
+    S1: docs/research/s2b-s7a-login-anatomy.md section 5'

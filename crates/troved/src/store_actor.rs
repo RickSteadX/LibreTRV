@@ -20,10 +20,6 @@
 //! (`WorldHost::think`, which calls `Registry::tick`: the mobs think, players heal, worn blocks
 //! regrow). [`StoreActor::shutdown`] runs everything already queued, writes every unsaved world
 //! change (`Registry::flush_all`), then closes the database (SQLite checkpoints the WAL on close).
-//!
-//! The thread times every item, by kind and each job by its label, and copies its numbers at
-//! most every [`COPY_PERIOD`], with each world's ([`WorldHost::metrics`]), for `server.metrics`
-//! ([`StoreHandle::metrics`]), which reads them without queueing anything.
 
 use std::any::type_name;
 use std::fmt;
@@ -204,8 +200,7 @@ impl StoreHandle {
     }
 
     /// Runs `job` on the thread's host (with the store it writes) and returns its result: on the
-    /// store thread, the host of what concerns no served world (an account in none, the worlds'
-    /// rows), every world's when the store is in memory. [`StoreGone`] as well before
+    /// store thread, the host of what concerns no served world; [`StoreGone`] before
     /// [`StoreHandle::start_worlds`].
     pub(crate) fn call_host<T, F>(
         &self,

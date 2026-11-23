@@ -26,11 +26,8 @@ fn time(ms: i64) -> Val {
 }
 
 /// The 0x2E8 element of `row`, a claim of `template`: the template's object with f1 its id, f2
-/// its state, f8 its expiry, f9 when it was given, f10 the template's key, f11 the template's for
-/// a Claimed one and false for a waiting one (so the client's toast shows), f13 whether it was
-/// seen and f4 the row's own text when its `adhoc` holds `{"text": [...]}`, with its class. `None`
-/// when the template has no object, or its object does not read against its class without a note
-/// or fit the 0x2E8 body (the design's guard).
+/// its state and its times, the template's key and its text, with its class; `None` when the
+/// template has no object or it does not fit (the design's guard).
 #[must_use]
 pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'static str, Val)> {
     if template.object.is_empty() {
@@ -148,8 +145,7 @@ pub fn delta_update(own: u64, delta: &Delta) -> RawMessage {
 }
 
 /// The delta of a 0x2E8 map of `count`: each `(seq, element)` of `added` added, then each
-/// `(seq, class, fields)` of `changed` with its base `fields` set, in f1's first section (design
-/// section 2.6).
+/// `(seq, class, fields)` of `changed` with its base `fields` set (design section 2.6).
 ///
 /// # Errors
 ///

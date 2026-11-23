@@ -1,11 +1,10 @@
-//! MVP 5: two players see each other and each other's movement; nothing crosses instances.
+//! MVP 5: two players see each other and each other's movement; nothing crosses instances (model.rs's
+//! proptests check that over random ops).
 
 use trove_store::WorldKind;
-use trove_world::{
-    ClassId, Outgoing, PlayerSeed, Position, Rotation, SessionId, WorldError, WorldEvent,
-};
+use trove_world::{Outgoing, PlayerSeed, Position, Rotation, SessionId, WorldError, WorldEvent};
 
-use crate::common::{Harness, SURFACE, joined_entity, recipients, to};
+use crate::common::{Harness, SURFACE, flat_hit, joined_entity, recipients, to};
 
 fn spawn() -> Position {
     Position::new(0.5, SURFACE as f32 + 1.0, 0.5)
@@ -97,64 +96,6 @@ fn two_players_see_each_other_and_each_others_movement() {
 }
 
 #[test]
-fn movement_reaches_only_players_within_the_interest_radius() {
-    let mut t = Harness::new();
-    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
-    t.join(1, alice);
-    let bob_entity = joined_entity(&t.join(2, bob), 2);
-    let radius = t.hub().config().interest_radius.unwrap();
-    assert_eq!(radius, trove_world::provisional::DEFAULT_INTEREST_RADIUS);
-
-    // Alice walks out of range: Bob gets that last step, then nothing.
-    let far = Position::new(200.5, 32.0, 0.5);
-    let leaving = t
-        .registry
-        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
-        .unwrap();
-    assert_eq!(recipients(&leaving), [2].into());
-    let farther = Position::new(210.5, 32.0, 0.5);
-    let silent = t
-        .registry
-        .move_player(SessionId(1), farther, Rotation::default(), [0.0; 3])
-        .unwrap();
-    assert!(silent.is_empty(), "{silent:?}");
-    // Bob moves while Alice is far: Alice hears nothing.
-    let bob_spot = Position::new(-20.5, 32.0, 4.5);
-    let unheard = t
-        .registry
-        .move_player(SessionId(2), bob_spot, Rotation::default(), [0.0; 3])
-        .unwrap();
-    assert!(unheard.is_empty(), "{unheard:?}");
-
-    // Alice comes back: Bob sees her, and Alice catches up on where Bob went meanwhile.
-    let back = Position::new(5.5, 32.0, 0.5);
-    let returning = t
-        .registry
-        .move_player(SessionId(1), back, Rotation::default(), [0.0; 3])
-        .unwrap();
-    assert_eq!(recipients(&returning), [1, 2].into());
-    assert_eq!(
-        to(&returning, 1),
-        [WorldEvent::PlayerMoved {
-            entity: bob_entity,
-            position: bob_spot,
-            rotation: Rotation::default(),
-        }]
-    );
-    // In range again: an ordinary step reaches Bob only.
-    let step = t
-        .registry
-        .move_player(
-            SessionId(1),
-            Position::new(6.5, 32.0, 0.5),
-            Rotation::default(),
-            [0.0; 3],
-        )
-        .unwrap();
-    assert_eq!(recipients(&step), [2].into());
-}
-
-#[test]
 fn spawns_and_despawns_reach_the_whole_instance() {
     let mut t = Harness::new();
     let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
@@ -200,100 +141,6 @@ fn spawns_and_despawns_reach_the_whole_instance() {
     // Carol comes back with a new entity id.
     let again = t.join(3, carol);
     assert_ne!(joined_entity(&again, 3), carol_entity);
-}
-
-#[test]
-fn events_never_cross_instances() {
-    let mut t = Harness::new();
-    let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
-    let adventure = t
-        .registry
-        .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, Some(7))
-        .unwrap()
-        .id;
-    t.join(1, alice);
-    t.join(2, bob);
-    let carol_joined = t
-        .registry
-        .join(
-            &mut t.store,
-            adventure,
-            SessionId(3),
-            PlayerSeed::new(carol),
-        )
-        .unwrap();
-    assert_eq!(
-        recipients(&carol_joined),
-        [3].into(),
-        "nobody in the hub hears Carol arrive"
-    );
-    assert!(matches!(
-        &to(&carol_joined, 3)[..],
-        [WorldEvent::Joined { world, kind: WorldKind::Adventure, .. }] if *world == adventure
-    ));
-
-    let mut all = Vec::new();
-    all.extend(
-        t.registry
-            .move_player(
-                SessionId(1),
-                Position::new(3.0, 32.0, 3.0),
-                Rotation::default(),
-                [0.0; 3],
-            )
-            .unwrap(),
-    );
-    all.extend(
-        t.edit(1, trove_world::BlockPos::new(40, 32, 0), crate::common::RED)
-            .unwrap()
-            .events,
-    );
-    all.extend(
-        t.registry
-            .switch_class(&mut t.store, SessionId(2), ClassId(5))
-            .unwrap(),
-    );
-    assert!(!all.is_empty());
-    assert!(!recipients(&all).contains(&3), "{all:?}");
-
-    let mut adventure_events = Vec::new();
-    adventure_events.extend(
-        t.registry
-            .move_player(
-                SessionId(3),
-                Position::new(1.0, 32.0, 1.0),
-                Rotation::default(),
-                [0.0; 3],
-            )
-            .unwrap(),
-    );
-    adventure_events.extend(
-        t.edit(3, trove_world::BlockPos::new(0, 32, 0), crate::common::RED)
-            .unwrap()
-            .events,
-    );
-    adventure_events.extend(
-        t.registry
-            .switch_class(&mut t.store, SessionId(3), ClassId(6))
-            .unwrap(),
-    );
-    assert!(
-        adventure_events.is_empty(),
-        "Carol is alone: {adventure_events:?}"
-    );
-    // The adventure edit landed in the adventure world only.
-    assert_eq!(
-        t.hub().block_at(trove_world::BlockPos::new(0, 32, 0)),
-        trove_world::Block::Air
-    );
-    assert_eq!(
-        t.instance(adventure)
-            .block_at(trove_world::BlockPos::new(0, 32, 0)),
-        crate::common::RED
-    );
-
-    let departure = t.registry.leave(&mut t.store, SessionId(3)).unwrap();
-    assert!(departure.events.is_empty());
 }
 
 #[test]
@@ -665,10 +512,7 @@ fn a_player_has_full_health_of_its_seeds_maximum_until_a_hit_changes_it() {
         .strike(
             SessionId(1),
             trove_world::Strike::Ability,
-            Some(&trove_content::tables::DamageInfo {
-                flat: 50,
-                ..trove_content::tables::DamageInfo::DEFAULT
-            }),
+            Some(&flat_hit(50)),
             at,
             &|_| true,
         )

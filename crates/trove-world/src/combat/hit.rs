@@ -3,29 +3,20 @@
 //!
 //! FACT, the 103-457 exe. The authority's hit (`FUN_140765e60`) applies an attack's
 //! [`DamageInfo`] to a target in two halves, which [`damage_dealt`] and [`damage_taken`] follow:
-//!
-//! 1. The attacker's side ([`damage_dealt`]): the target's maximum health times the share (field
-//!    5) plus the flat amount (field 32); then, when the attacker has stats, its stat of the
-//!    damage type times field 12: field 26 names the stat, or with field 26 at −1 the damage type
-//!    (field 11) does, 0 physical damage (stat 0), 1 spell damage (stat 1), any other none. Types
-//!    5 and 6 take the class's default type (the class definition's `+0x1390`); no ability of
-//!    103-457 has either (FACT, the install: 313 of type 0, 111 of 1, 322 of −1, 30 of 4 and 1 of
-//!    3, field 26 −1 in all), so troved gives them none. Type 4 adds no stat here: on the
-//!    engine's hits and an engine-run melee's strike (Bard step BD7) it takes the attacker's
-//!    class's preferred type before both halves ([`class_preferred`]; docs/abilities-plan.md
-//!    step 5), which every class of 103-457 writes in its f18, 0 or 1 (FACT, the install, 20 of
-//!    20 class prefabs). A critical hit, when field
-//!    25 is above 0 and a roll in `[0, 1)` is at most stat 7 × 0.001 plus field 28: the amount
-//!    gains itself times stat 22 × 0.01 × field 25. The attacker is the owner of the hitting
-//!    entity (component 0x0C), so an ally hits with its player's stats.
+//! 1. The attacker's side ([`damage_dealt`]): the target's maximum health × field 5 plus field 32,
+//!    then its stat of the damage type × field 12, field 26 naming the stat, or at −1 field 11 (0
+//!    stat 0, 1 stat 1, any other none); type 4 takes the class's preferred type on the engine's
+//!    hits ([`class_preferred`]; FACT, the install, 20 of 20 class prefabs), types 5 and 6 none
+//!    (FACT, the install: 313 of type 0, 111 of 1, 322 of −1, 30 of 4 and 1 of 3, field 26 −1 in
+//!    all); a critical hit at most stat 7 × 0.001 plus
+//!    field 28 gains stat 22 × 0.01 × field 25. The attacker is the owner of the hitting entity
+//!    (0x0C).
 //! 2. The target's side ([`damage_taken`], `FUN_1408bfb90` and `FUN_1408c1350`): unless field 18
-//!    has bit 2, the part above the health share is multiplied by the attacker's stat 12
-//!    (`OutgoingDamageMod`), and the whole by the target's stat 11 (`IncomingDamageMod`) and by
-//!    the light factor of the two ([`light_factor`], `FUN_140931e50`); then the target's health
-//!    component's fixed share, floor and ceiling per hit, which a troved player and mob leave at
-//!    the constructor's (field 15 −1, field 25 0, field 24 −1, FACT the schema's defaults): no
-//!    fixed share, at least 0, no ceiling.
-//! 3. A second roll at most stat 31 (`DoubleHitChance`) × 0.001 applies the same amount once more.
+//!    has bit 2, the part above the health share × the attacker's stat 12, the whole × the target's
+//!    stat 11 and the light factor ([`light_factor`], `FUN_140931e50`), then the health
+//!    component's fixed share, floor and ceiling left at the constructor's (field 15 −1, field 25
+//!    0, field 24 −1, FACT the schema's defaults): no fixed share, at least 0, no ceiling.
+//! 3. A second roll at most stat 31 × 0.001 applies the same amount once more.
 //!
 //! Every step truncates to a whole number, as the exe's casts to int64 do. The rolls are the
 //! registry's dice ([`super::Dice::unit`]), the critical hit's first, then the double hit's.

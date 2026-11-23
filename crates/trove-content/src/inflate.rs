@@ -61,10 +61,8 @@ pub struct Inflated {
 
 /// Inflates a zlib stream that may or may not be finished.
 ///
-/// `size_hint` is the expected output size, used for the first allocation as far as `input` could
-/// possibly inflate (so a hint taken from untrusted data, such as an index record, cannot reserve
-/// more than the stream can produce); `limit` bounds the output, so a corrupt or hostile stream
-/// cannot exhaust memory.
+/// `size_hint` sizes the first allocation, never past what `input` could inflate to; `limit` bounds
+/// the output.
 pub fn inflate_zlib(
     input: &[u8],
     size_hint: usize,

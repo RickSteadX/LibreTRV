@@ -7,86 +7,57 @@ AUTH_HANDSHAKE:
     - num: 0
       name: version
       kind: string
-      notes: >-
-        version-check string; P1 sends STABLE-103-453, build 103-455 is expected to send STABLE-103-455 (H11,
-        INFERRED)
-    - num: 1
-      name: unknown_1
-      kind: string
-      const: "1"
-      notes: "always the one-character string 1; meaning unknown"
-    - num: 2
-      name: unknown_2
-      kind: int
-      int: u32
-      const: 1
-      notes: "always 1 (tag 0x11); meaning unknown"
+      notes: version-check string; P1 sends STABLE-103-453, build 103-455 is expected to send STABLE-103-455 (H11, INFERRED)
+    - {num: 1, name: unknown_1, kind: string, const: '1', notes: always the one-character string 1; meaning unknown}
+    - {num: 2, name: unknown_2, kind: int, int: u32, const: 1, notes: always 1 (tag 0x11); meaning unknown}
   examples:
-    - hex: "19 00 00 00 e0 c1 09 06 06 0e 53 54 41 42 4c 45 2d 31 30 33 2d 34 35 35 0e 01 31 11 0f"
-      note: "version STABLE-103-455 with P1's fixed tail 0e 01 31 11 0f"
-  notes: >-
-    First message on the AS connection, one flag-0 segment. P1 appends fields 1 and 2 and the terminator as
-    the fixed bytes 0e 01 31 11 0f.
-  cite: "P1/src/auth/auth_messages.cpp:30-39, P1/src/auth/auth_handler.cpp:182-184"
-
+    - hex: 19 00 00 00 e0 c1 09 06 06 0e 53 54 41 42 4c 45 2d 31 30 33 2d 34 35 35 0e 01 31 11 0f
+      note: version STABLE-103-455 with P1's fixed tail 0e 01 31 11 0f
+  notes: First message on the AS connection, one flag-0 segment. P1 appends fields 1 and 2 and the terminator as the fixed bytes
+    0e 01 31 11 0f.
+  cite: P1/src/auth/auth_messages.cpp:30-39, P1/src/auth/auth_handler.cpp:182-184
 AUTH_HANDSHAKE_ACK:
   fields:
     - num: 0
       name: accept_marker
       kind: any
       optional: true
-      notes: >-
-        P1 only tests that a field 0 exists, whatever its wire; optional here because its absence is the
-        rejection
-  notes: >-
-    On receipt P1 sends AUTH_LOGIN. Without field 0 P1 logs VersionRejected and exits without trying the other
-    AS hosts. Full field list unknown (S2b).
-  cite: >-
-    P1/src/auth/auth_handler.cpp:57-72, P1/src/auth/auth_handler.cpp:224, P1/src/auth/auth_handler.cpp:230-231
-
+      notes: P1 only tests that a field 0 exists, whatever its wire; optional here because its absence is the rejection
+  notes: On receipt P1 sends AUTH_LOGIN. Without field 0 P1 logs VersionRejected and exits without trying the other AS hosts.
+    Full field list unknown (S2b).
+  cite: P1/src/auth/auth_handler.cpp:57-72, P1/src/auth/auth_handler.cpp:224, P1/src/auth/auth_handler.cpp:230-231
 AUTH_LOGIN:
   fields:
     - num: 0
       name: ticket_xml
       kind: string
       sensitive: secret
-      notes: "Glyph authTicket XML from '<?xml' (or '<authTicket') through '</authTicket>', verbatim"
+      notes: Glyph authTicket XML from '<?xml' (or '<authTicket') through '</authTicket>', verbatim
     - num: 1
       name: signature
       kind: string
       sensitive: secret
-      notes: "base64 value of the ticket's 'Signature:' line, as text; P1 insists on 64 characters"
+      notes: base64 value of the ticket's 'Signature:' line, as text; P1 insists on 64 characters
     - num: 2
       name: account_id
       kind: int
       int: u64
       force_wire: varint
       sensitive: account_id
-      notes: "Glyph accountId; P1 always writes tag 0x13 (wire 3)"
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      const: 1
-      notes: "always 1 (tag 0x21); meaning unknown"
-  notes: >-
-    Field 3 is never sent. The whole message, header included, is zlib-compressed (sync flush) and goes out as
-    a 16-byte flag-0 lead segment plus a flag-1 segment, once AUTH_HANDSHAKE_ACK is accepted.
-  cite: >-
-    P1/src/auth/auth_messages.cpp:41-61, P1/src/utils/frame/frame.cpp:51-62,
-    P1/src/utils/zlib/zlib.cpp:291-324, P1/src/login/login.cpp:208-225, P1/src/login/login.cpp:343,
-    P1/src/app/session.cpp:43
-
+      notes: Glyph accountId; P1 always writes tag 0x13 (wire 3)
+    - {num: 4, name: unknown_4, kind: int, int: u32, const: 1, notes: always 1 (tag 0x21); meaning unknown}
+  notes: Field 3 is never sent. The whole message, header included, is zlib-compressed (sync flush) and goes out as a 16-byte
+    flag-0 lead segment plus a flag-1 segment, once AUTH_HANDSHAKE_ACK is accepted.
+  cite: P1/src/auth/auth_messages.cpp:41-61, P1/src/utils/frame/frame.cpp:51-62, P1/src/utils/zlib/zlib.cpp:291-324, P1/src/login/login.cpp:208-225,
+    P1/src/login/login.cpp:343, P1/src/app/session.cpp:43
 AUTH_QUEUE:
   fields: []
-  notes: "Type only (login queue); P1 logs LS_LoginQueue."
-  cite: "P1/src/auth/auth_handler.cpp:209"
-
+  notes: Type only (login queue); P1 logs LS_LoginQueue.
+  cite: P1/src/auth/auth_handler.cpp:209
 AUTH_RECV_LOGIN:
   fields: []
-  notes: "Named only; never dispatched by P1 at top level. INFERRED: an inner message (NM_RECV_LOGIN)."
-  cite: "P1/src/utils/proto/type_names.hpp:29"
-
+  notes: 'Named only; never dispatched by P1 at top level. INFERRED: an inner message (NM_RECV_LOGIN).'
+  cite: P1/src/utils/proto/type_names.hpp:29
 AUTH_RESP1:
   fields:
     - num: 0
@@ -94,25 +65,18 @@ AUTH_RESP1:
       kind: int
       int: i64
       sensitive: secret
-      notes: >-
-        session token echoed as WORLD_LOGIN field 1; P1 takes the first field 0 whatever its wire. INFERRED:
-        issue values below 2^63 (P1 stores an i64)
-  notes: >-
-    P1 logs LS_RecvLogin. P1 copies the token into the world connection when it finds the world address, so
-    RESP1 must be parsed before the segment that carries the address.
-  cite: >-
-    P1/src/auth/auth_handler.cpp:74-77, P1/src/auth/auth_handler.cpp:141-160,
-    P1/src/utils/proto/type_names.hpp:23, P1/src/world/world_messages.cpp:87
-
+      notes: 'session token echoed as WORLD_LOGIN field 1; P1 takes the first field 0 whatever its wire. INFERRED: issue values
+        below 2^63 (P1 stores an i64)'
+  notes: P1 logs LS_RecvLogin. P1 copies the token into the world connection when it finds the world address, so RESP1 must
+    be parsed before the segment that carries the address.
+  cite: P1/src/auth/auth_handler.cpp:74-77, P1/src/auth/auth_handler.cpp:141-160, P1/src/utils/proto/type_names.hpp:23, P1/src/world/world_messages.cpp:87
 AUTH_RESP2:
   fields: []
   unknown_fields_sensitive: secret
-  notes: >-
-    Field layout unknown. P1 copies the 10 bytes after the header (segment bytes 8..17, so only when RESP2
-    opens its segment) as token2 and echoes them inside SD_LOGIN_FOLLOWUP. INFERRED: RESP2's leading encoded
-    fields. All its fields are treated as a session secret.
-  cite: "P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24"
-
+  notes: 'Field layout unknown. P1 copies the 10 bytes after the header (segment bytes 8..17, so only when RESP2 opens its segment)
+    as token2 and echoes them inside SD_LOGIN_FOLLOWUP. INFERRED: RESP2''s leading encoded fields. All its fields are treated
+    as a session secret.'
+  cite: P1/src/auth/auth_handler.cpp:79-86, P1/src/utils/proto/type_names.hpp:24
 AUTH_SESSION_DATA:
   envelope:
     payload_field: 1
@@ -125,41 +89,29 @@ AUTH_SESSION_DATA:
       int: u32
       optional: true
       const: 0
-      notes: "only written when P1's API caller sets emit_field0, which P1's own flows never do"
+      notes: only written when P1's API caller sets emit_field0, which P1's own flows never do
     - num: 1
       name: body
       kind: envelope_payload
-      notes: "inner field sequence ending in 0x0F; field 2 selects its layout"
-    - num: 2
-      name: inner_type
-      kind: int
-      int: u32
-      optional: true
-      notes: "inner type id; P1 omits it when 0"
+      notes: inner field sequence ending in 0x0F; field 2 selects its layout
+    - {num: 2, name: inner_type, kind: int, int: u32, optional: true, notes: inner type id; P1 omits it when 0}
   examples:
-    - hex: "1d 00 00 00 cc 6b fd 01 0e 11 03 ce c2 f1 05 aa aa aa aa aa aa aa aa aa aa 21 0f 13 cc fe af 59 0f"
-      note: >-
-        SD_LOGIN_FOLLOWUP as P1 builds it (fake: account 12345678, echo bytes aa); the fake echo bytes do not
-        parse as fields
+    - hex: 1d 00 00 00 cc 6b fd 01 0e 11 03 ce c2 f1 05 aa aa aa aa aa aa aa aa aa aa 21 0f 13 cc fe af 59 0f
+      note: 'SD_LOGIN_FOLLOWUP as P1 builds it (fake: account 12345678, echo bytes aa); the fake echo bytes do not parse as
+        fields'
       clean: false
-  notes: >-
-    Client-to-server envelope on the AS connection, which stays open for the whole session. P1 sends the login
-    followup as a 16-byte flag-1 lead segment plus a flag-0 segment, later SessionData as one flag-0 segment.
-  cite: >-
-    P1/src/api/api_messages.cpp:125-141, P1/src/auth/auth_messages.cpp:63-85,
-    P1/src/auth/auth_handler.cpp:163-167
-
+  notes: Client-to-server envelope on the AS connection, which stays open for the whole session. P1 sends the login followup
+    as a 16-byte flag-1 lead segment plus a flag-0 segment, later SessionData as one flag-0 segment.
+  cite: P1/src/api/api_messages.cpp:125-141, P1/src/auth/auth_messages.cpp:63-85, P1/src/auth/auth_handler.cpp:163-167
 AUTH_USER_ACK_REQ:
   fields: []
-  notes: "Type only at top level; P1 logs LS_UserAck."
-  cite: "P1/src/auth/auth_handler.cpp:208"
-
+  notes: Type only at top level; P1 logs LS_UserAck.
+  cite: P1/src/auth/auth_handler.cpp:208
 AUTH_VERSION_ERROR:
   fields: []
-  notes: "Named only. P1 marks it unused; what a version rejection looks like is open (S2b)."
-  cite: "P1/src/utils/proto/type_names.hpp:28"
-
+  notes: Named only. P1 marks it unused; what a version rejection looks like is open (S2b).
+  cite: P1/src/utils/proto/type_names.hpp:28
 AUTH_VERSION_REJECTED:
   fields: []
-  notes: "Named only; absent from the 103-455 exe."
-  cite: "P1/src/utils/proto/type_names.hpp:30"
+  notes: Named only; absent from the 103-455 exe.
+  cite: P1/src/utils/proto/type_names.hpp:30

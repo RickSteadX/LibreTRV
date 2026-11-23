@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use trove_content::tables::DamageInfo;
 use trove_store::{Actor, Store};
 use trove_world::abilities::{AbilityInput, PickedBy};
 use trove_world::ability_entities::ShotHit;
@@ -14,7 +13,7 @@ use trove_world::combat::Strike;
 use trove_world::data::Data;
 use trove_world::{Outgoing, PlayerSeed, Position, Rotation, SessionId, WorldContent, WorldEvent};
 
-use crate::common::{Harness, flat_worlds, to, tuning};
+use crate::common::{Harness, flat_hit, flat_worlds, to, tuning};
 
 /// The ally events among `events`.
 fn ally_events(events: Vec<Outgoing>) -> Vec<Outgoing> {
@@ -246,9 +245,7 @@ fn a_players_leave_takes_its_ally_away_where_it_stood_at_the_last_tick() {
     }
 }
 
-/// Install-gated (`TROVE_INSTALL`): on the Boomeranger's own prefabs, wearing its bar tells the
-/// six a class switch was seen to tell and not the other four (OBSERVED S1, 2 of 2), a familiar
-/// comes, and a save brings the shield, the heal and the hide that takes the familiar away.
+/// Final Fairy on the install's prefabs: its bar tells the six a switch told (OBSERVED S1, 2 of 2).
 #[test]
 fn final_fairy_runs_on_the_installs_prefabs() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -298,10 +295,7 @@ fn final_fairy_runs_on_the_installs_prefabs() {
     t.registry
         .set_pvp(&mut t.store, admin, hub, true, None)
         .unwrap();
-    let lethal = DamageInfo {
-        flat: 1_000_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let lethal = flat_hit(1_000_000_000);
     let blow = t0 + Duration::from_millis(50);
     t.registry
         .strike(SessionId(2), Strike::Ability, Some(&lethal), blow, &|_| {
@@ -321,10 +315,7 @@ fn final_fairy_runs_on_the_installs_prefabs() {
     assert!(to(&events, 2).iter().any(gone), "the familiar goes");
 }
 
-/// Install-gated (`TROVE_INSTALL`): on the Boomeranger's own prefabs, what its keys and catches
-/// run. A fan's three boomerangs turn, come back, explode and buff; the fifth shot of a bow's hold
-/// alone cuts what cools; the third swing's key throws a cyclone, its first the buff; and a caught
-/// melee boomerang cuts too.
+/// The Boomeranger's keys and catches run on the install's own prefabs.
 #[test]
 fn the_boomerangers_keys_and_catches_run_on_the_installs_prefabs() {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {

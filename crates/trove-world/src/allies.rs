@@ -5,40 +5,20 @@
 //! its NPC prefab, `collections/pet/<name>_npc` (FACT, the ally collectable's 0x9A field 0);
 //! [`crate::Registry::set_ally`] brings it into being beside its player, under a new id, and every
 //! player of the world is told ([`WorldEvent::AllySpawned`]). A new choice, or none, takes the old
-//! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world, the ally
-//! taken where it stood at the world's last tick.
-//!
-//! A client moves an ally no faster than its MovementSpeed, stat 8, over 10, and every ally NPC
-//! prefab holds 0 there (FACT, `FUN_140775c10`, the install). OBSERVED in S1 and the hub-world
-//! golden: the official server gave its allies a mob's stats and moved them as mobs, their speed
-//! set by their modifiers, their [`Pace`]: their player's speed while it moved, a mob's walk while
-//! it stood, none at a stop. At each tick ([`crate::Registry::tick`]) an ally farther than
-//! `start_after` from its player (data/tuning.yaml's `allies`) sets off towards it at that pace on
-//! the ground under it (`ground`), turns when its player moved off its line, re-paces when its
-//! player's speed changed by more than `speed_step`, stops within `keep_near`, and is put back
-//! beside its player at once when that player stands on the ground (within `grounded_within`) and
-//! is farther than `catch_up` (a teleport, a fast mount) or above or below it out of a step's
-//! reach; a player in the air is followed on the ground (the owner, 2026-10-30). Each is a
-//! [`WorldEvent::AllyMoved`] to every player present. Allies never fight or get hit: they follow
-//! and give their stats (the owner, 2026-10-30).
-//!
-//! A familiar is a follower of the same kind beside any ally (design D9), from a 0x9A on its
-//! player's bar (FACT `FUN_140753be0`), which [`crate::Registry::wear`] names: it comes at the tick
-//! after that, its 0.04 s fitting the official 0.1 s (OBSERVED 4 of 4), and goes at the tick after
-//! its slot type is hidden by a held 0x298, back at the tick after that ends (INFERRED: the exe's
-//! hide flags remove no NPC in what was read, xreads X5; the 200 s fit). A familiar whose NPC
-//! prefab rides its player's bone ([`FamiliarForm::Attached`], the Dracolyte's dragon and the
-//! pirate's parrot) is born `behind` its player's facing at its height, never moves and is told
-//! nothing after its birth, its place following its player's for newcomers; a class switch brings
-//! it or takes it in its own frame ([`crate::Registry::switch_familiar`]), and it stays through its
-//! player's death (OBSERVED, 9 lives; the death INFERRED, the Dracolyte's step DR4).
-//!
-//! An ally lives on its instance's component stores (`entities.rs`, the ally birth): its place,
-//! where its leg began and its facing; its team, its NPC prefab's, else the players' 1; and its
-//! follow state (`Follow`), its NPC prefab and its leg's velocity, start and pace, from which it is
-//! dead-reckoned. Its player's entry names it, so allies follow in their players' session order.
-//! It holds no owner entry, birth record, vitals, holder or body: it is never flown, capped, hit
-//! or given effects.
+//! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world. Allies never
+//! fight or get hit: they follow and give their stats (the owner, 2026-10-30). The sources of the
+//! rules:
+//! - A client moves an ally no faster than stat 8 over 10, which every ally NPC prefab holds at 0
+//!   (FACT, `FUN_140775c10`, the install); the official server moved them as mobs at their [`Pace`]
+//!   (OBSERVED in S1 and the hub-world golden), and troved's follow by data/tuning.yaml's `allies`
+//!   ([`WorldEvent::AllyMoved`]).
+//! - A familiar follows from a 0x9A on its player's bar (FACT `FUN_140753be0`), comes at the tick
+//!   after, its 0.04 s fitting the official 0.1 s (OBSERVED 4 of 4), and hides under a held 0x298
+//!   (INFERRED: the exe's hide flags remove no NPC in what was read, xreads X5; the 200 s fit); an
+//!   attached one ([`FamiliarForm::Attached`]) never moves and stays through its player's death
+//!   (OBSERVED, 9 lives; the death INFERRED).
+//! - An ally lives on its instance's component stores (`entities.rs`), in its players' session
+//!   order, never flown, capped, hit or given effects.
 
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
@@ -93,7 +73,7 @@ pub struct AllyView {
     pub form: FamiliarForm,
 }
 
-/// An ally's follow state, its ally store entry (module docs): its leg began at its place.
+/// An ally's follow state, its ally store entry: its leg began at its place.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Follow {
     /// Its NPC prefab, below `prefabs/` without the extension.
@@ -296,9 +276,7 @@ impl Sim {
     }
 
     /// Takes the ally `id` away at `now` (rule 4 of `entities.rs`), telling nobody: its
-    /// [`WorldEvent::AllyGone`] where it is then, `None` for no ally. A `now` of `None`, before
-    /// the instance's first tick, gives where its leg began, which is where it stands then: an
-    /// ally moves only at a tick. Its player's entry is the caller's to clear.
+    /// [`WorldEvent::AllyGone`] where it is then, `None` for no ally.
     pub(crate) fn ally_gone(&mut self, id: EntityId, now: Option<Instant>) -> Option<WorldEvent> {
         if !self.ents.ally.contains_key(&id) {
             return None;
@@ -312,7 +290,7 @@ impl Sim {
         Some(WorldEvent::AllyGone { ally: id, position })
     }
 
-    /// Each follower follows its player at `now` over `terrain` (module docs), in its player's
+    /// Each follower follows its player at `now` over `terrain`, in its player's
     /// session order, its familiar brought in line first; what changed goes to every player present.
     pub(crate) fn follow_allies(&mut self, terrain: &impl Terrain, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
@@ -491,7 +469,7 @@ impl crate::Registry {
     /// At a class switch of `session`'s player, before its update (troved: in the switch's own
     /// frame, OBSERVED): what its new bar `worn` asks of a familiar ([`crate::Registry::wear`]'s
     /// rule), and, when the one that stands or the asked one rides its player, the old one gone
-    /// and the new one born at `now`, told to every player of its world (module docs). A follower
+    /// and the new one born at `now`, told to every player of its world. A follower
     /// alone waits for the next tick, its OBSERVED delay.
     pub fn switch_familiar(
         &mut self,

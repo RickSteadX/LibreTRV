@@ -5,36 +5,17 @@
 //! column the client lets only the owner of the cornerstone standing on it build or mine, only in
 //! the band from [`BAND_BELOW`] under the plot's floor to [`BAND_ABOVE`] over it, and only once the
 //! plot is ready ([`crate::guard`]; FACT, `FUN_140754bb0`). The owner's edits are kept with the
-//! cornerstone, not with the world, in the lot's own frame ([`LOT_DIMS`]: facing 0, the floor at
-//! y 50), and a plot facing another way turns them with it ([`crate::dungeons::turn`] and an
-//! offset; OBSERVED, 217 of 219 cells: a facing-1 lot holds the facing-0 cell `(x, z)` at
-//! `(z, 15 - x)`). So are the objects the owner places in the lot, its fixtures (shown as placed
-//! objects while it stands, [`crate::ObjectView::is_fixture`]; their rotation loses the facing,
-//! as a station's yaw gains 90° a facing, OBSERVED on the goldens' 19 lots with stations, and a
-//! rotation's quarter turn is −90°). They are saved in the owner's selected slot
-//! ([`CornerstoneSettings`]) as a trove-store cornerstone revision: a claim's first save makes a
-//! new revision and its later saves write over it (ours; the store keeps a slot's newest 20). A changed cornerstone saves once
-//! [`crate::FlushPolicy::delay`] has passed, when the owner leaves the world or claims another
-//! plot, and on shutdown; the slot's latest revision comes back on whichever plot the owner claims
-//! next, after a restart too. While it stands it owns its lot's column from the base up: a cell
-//! the owner never edited shows the lot's [`LOT_DEPTH`] cells of [`LOT_BASE`] under the floor and
-//! air over it, to the column's top (the owner's rule, 2026-11-01; OBSERVED: the goldens' lots are
-//! such pits on the ground's terrain, which no claim wrote under, and a claim writes air over
-//! terrain and trees and the base into gaps). Only the owner's own cells are saved.
+//! cornerstone in the lot's own frame ([`LOT_DIMS`]), turned with the plot's facing (OBSERVED, 217
+//! of 219 cells), with its fixtures (OBSERVED on the goldens' 19 lots with stations), and saved in
+//! the owner's selected slot ([`CornerstoneSettings`]) as a trove-store revision. While it stands,
+//! a cell the owner never edited shows [`LOT_DEPTH`] cells of [`LOT_BASE`] under the floor and air
+//! over it (the owner's rule, 2026-11-01; OBSERVED, the goldens' lots).
 //!
 //! A claim raises the build layer by layer, paced by tuning.yaml's `cornerstones` (OBSERVED, every
-//! own claim of the goldens; the owner kept it on 2026-11-01): step k shows the layers k over the
-//! floor and k + 1 under it, a step with nothing to change keeps its time, and the steps end at the
-//! outermost layer with a cell that differs from the world's ([`differs`]). Its
-//! cells over a cell the client protects (wire bit 30 or the plaza's kind 23) are not shown on
-//! that lot, a stored one staying stored (INFERRED, the claims' one write rule), nor those in a
-//! protected area (ours). The plot turns ready one step later, but no sooner than `ready_after`
-//! after the claim (INFERRED, 8 short builds and 1 tall one); then the lot's [`LIT_CHUNKS`] chunks
-//! are relit one by one.
-//!
-//! troved's blocks carry no quarter-turn bits, so the turn moves cells only. The voxel blob uses
-//! [`crate::voxels`] with [`LOT_DIMS`] as its box, and the fixtures go in the fixtures column as
-//! `[{path, cell, turn, item}]`, followed by the garden's planted cells (crate::garden).
+//! own claim of the goldens), skipping the cells the client protects, wire bit 30 or the plaza's
+//! kind 23 (INFERRED, the claims' one write rule); the plot turns ready one step later, no sooner
+//! than `ready_after` (INFERRED, 8 short builds and 1 tall one), then its [`LIT_CHUNKS`] chunks are
+//! relit. The voxel blob uses [`crate::voxels`] with [`LOT_DIMS`] as its box.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;

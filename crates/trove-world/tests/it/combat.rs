@@ -18,8 +18,8 @@ use trove_world::{
 };
 
 use crate::common::{
-    Harness, SURFACE, firefly_attack, install_root, joined_entity, mob, recipients, server, to,
-    tuning,
+    Harness, SURFACE, firefly_attack, flat_hit, install_root, joined_entity, mob, recipients,
+    server, to, tuning,
 };
 
 /// A mob's health at birth in these tests, the hub fae's (OBSERVED in S1's births).
@@ -209,10 +209,7 @@ fn a_strike_hits_and_removes_its_mobs_in_id_order_told_in_session_order() {
     let mobs: Vec<EntityId> = spawned.mobs.iter().map(|view| view.entity).collect();
     assert!(mobs.is_sorted());
     // One blow kills the three within her ability's reach, so they go in one tick.
-    let blow = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(1_000_000);
     let struck = t
         .registry
         .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
@@ -650,10 +647,7 @@ fn a_lethal_hit_is_saved_from_half_health_or_after_10_s_and_else_kills() {
     let at = |ms| start + Duration::from_millis(ms);
     // Its health after, what is told, whether it died and when it was saved, of a blow at `ms`.
     let blow = |t: &mut Harness, flat, ms| {
-        let info = DamageInfo {
-            flat,
-            ..DamageInfo::DEFAULT
-        };
+        let info = flat_hit(flat);
         let hit = t
             .registry
             .strike(
@@ -715,10 +709,7 @@ fn a_hit_that_leaves_a_player_less_than_1_is_saved_or_kills_it() {
         .set_pvp(&mut t.store, server(), hub, true, None)
         .unwrap();
     // A blow of 1,000 leaves him half a point: below 1, so it is saved, and the next kills him.
-    let blow = DamageInfo {
-        flat: 1_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(1_000);
     let now = Instant::now();
     t.registry
         .strike(SessionId(1), Strike::Ability, Some(&blow), now, &everyone)
@@ -761,10 +752,7 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
     // Alice's second lethal hit, past the first's hit window, kills Bob, her first being saved.
     let saved = Instant::now();
     let died = saved + combat.hit_window;
-    let lethal = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let lethal = flat_hit(1_000_000);
     for at in [saved, died] {
         t.registry
             .strike(SessionId(1), Strike::Ability, Some(&lethal), at, &everyone)
@@ -1051,10 +1039,7 @@ fn no_mob_fights_a_player_whose_client_still_loads_the_world() {
     assert!(hits >= 1, "{hits}");
 }
 
-/// With the install, every class ability whose melee shape hangs on a bone and whose swing the
-/// animations give sweeps where its bone goes (`trove_world::combat::Sweep`): within a few
-/// blocks of the attacker, hitting what stands 1.5 blocks ahead and nothing beyond its reach.
-/// Prints counts and reaches only.
+/// Each install class swing on a bone sweeps its bone's path within its reach; prints counts only.
 #[test]
 fn the_installs_class_swings_sweep_their_bones_paths() {
     use trove_content::tables::{BlockAttacks, Swings};
@@ -1122,10 +1107,7 @@ fn the_installs_class_swings_sweep_their_bones_paths() {
     }
 }
 
-/// The neon ninja's step NN2 (the design's section 2.3): each mob a swing's hit lands on fills the
-/// swinger's pool by the hit's f17 type and f15 amount, told to everyone after that mob's hit, and
-/// no mob gets a pool; a shot spends its shooter's f15 type by f16 after its bullet, −1 emptying
-/// the pool.
+/// A swing fills its swinger's fuel by each mob it hits, and a shot empties it after its bullet.
 #[test]
 fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet() {
     use trove_content::tables::{
@@ -1260,11 +1242,7 @@ fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet
     assert_eq!((holder, emptied), (alice, (2, 2.0, 0.0)));
 }
 
-/// Glitches step GL10 (items 4 and 8): a player's swing on a bone is placed at the scale the
-/// player is drawn at (0.5) and meets each mob by its 0x0A capsule, not a column. A capsule of
-/// radius 0.2 and length 0.5 at model (0, 1, 2), facing +z: mob A (r 0.5, h 2) 0.6 ahead and
-/// mob B (r 1, h 2) 1 to the left and 1.2 ahead are both hit; at scale 1 neither is, and B is
-/// missed by the scale or the capsule alone.
+/// A player's swing is placed at its drawn scale and meets each mob by its 0x0A capsule.
 #[test]
 fn a_players_swing_is_placed_at_its_drawn_scale_and_meets_each_mobs_capsule() {
     use trove_content::tables::MeleeShape;

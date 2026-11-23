@@ -9,15 +9,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use trove_codec::wire::{Reader, put_varint, zigzag_decode, zigzag_encode};
 
-use super::captured::{decode_base64, json_problem, parse_line};
+use super::captured::{decode_base64, parse_line};
+use super::lines::{FileError, JsonLines, open};
 
 /// The format name in the file's `meta` record.
 pub const FORMAT: &str = "troveps-spawn-templates/1";
@@ -47,28 +46,8 @@ const POSITION_TAG: [u8; 2] = [0x0c, 0x34];
 const HOME_TAG: [u8; 3] = [0xfc, 0x01, 0x30];
 const YAW_TAG: [u8; 2] = [0xa4, 0x03];
 
-/// Why a template file cannot be used. Descriptions hold the path, line numbers and component
-/// types only, never bytes.
-#[derive(Debug, thiserror::Error)]
-pub enum SpawnTemplatesError {
-    /// The file cannot be read.
-    #[error("{}: {source}", path.display())]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// The error.
-        #[source]
-        source: std::io::Error,
-    },
-    /// The file is not a usable `troveps-spawn-templates/1` file.
-    #[error("{}: {reason}", path.display())]
-    Format {
-        /// The file.
-        path: PathBuf,
-        /// What is wrong (fixed text and numbers).
-        reason: String,
-    },
-}
+/// Why a template file cannot be used ([`FileError`]).
+pub type SpawnTemplatesError = FileError;
 
 /// What a loaded template file holds, by counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -151,9 +130,8 @@ impl SpawnTemplate {
     }
 
     /// The override list of a new mob: the template's, with `position` in the transform, `home`
-    /// and `yaw` in the npc behaviour component, and `abilities` (in the template's order) as the
-    /// ability entities' ids; a missing id leaves the template's. Lengths that change with the
-    /// varints are written anew (docs/research/s7-spawn-and-chat.md section 5.2).
+    /// and `yaw` in the npc behaviour component, and `abilities` as the ability entities' ids
+    /// (docs/research/s7-spawn-and-chat.md section 5.2).
     pub(crate) fn render(
         &self,
         abilities: &[u64],
@@ -220,21 +198,9 @@ impl SpawnTemplate {
     }
 }
 
-/// Mob births as the official server sent them, one per asset path, from a file `trovecap
-/// spawn-templates` wrote out of a redacted capture (format `troveps-spawn-templates/1`, documented
-/// in crates/trove-tools/src/spawntemplates.rs).
-///
-/// A template is the override list of a form-A `WORLD_SPAWN_ENTITY` (the components that apply on
-/// top of the client's own prefab file) and the activation update that followed it. A copy is
-/// rendered with the mob's position, home block, yaw and ability entity ids; the rest stays as
-/// the official server sent it (docs/research/s7-spawn-and-chat.md section 5.2). An admin's
-/// `!spawn` sent such copies until docs/refactor.md step 4.2 (module docs).
-/// [`SpawnTemplates::load`] finds those places by structure, never by offset, and refuses a
-/// template where they are not as expected.
-///
-/// The file holds bytes of a private capture: troved only reads it, and `Debug`,
-/// [`SpawnTemplatesSummary`] and every error describe it by counts, line numbers and component
-/// types.
+/// Mob births as the official server sent them, one per asset path, from a file
+/// `trovecap spawn-templates` wrote out of a redacted capture, which troved only reads
+/// ([`SpawnTemplates::load`]) and describes by counts.
 pub struct SpawnTemplates {
     templates: BTreeMap<String, Arc<SpawnTemplate>>,
     summary: SpawnTemplatesSummary,
@@ -246,12 +212,6 @@ impl fmt::Debug for SpawnTemplates {
             .field("summary", &self.summary)
             .finish_non_exhaustive()
     }
-}
-
-#[derive(Deserialize)]
-struct TypeOnly {
-    #[serde(rename = "type")]
-    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -290,26 +250,12 @@ impl SpawnTemplates {
     /// (or the record lists one no pointer holds), or its activation does not frame as components
     /// in 4 KiB.
     pub fn load(path: &Path) -> Result<Self, SpawnTemplatesError> {
-        let io = |source| SpawnTemplatesError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
         let bad = |reason: String| SpawnTemplatesError::Format {
             path: path.to_path_buf(),
             reason,
         };
-        let file = File::open(path).map_err(io)?;
-        if file.metadata().map_err(io)?.len() > MAX_FILE {
-            return Err(bad(format!("larger than {} MiB", MAX_FILE >> 20)));
-        }
-        let mut lines = BufReader::new(file.take(MAX_FILE)).lines().enumerate();
-        let mut next = || -> Result<Option<(usize, String)>, SpawnTemplatesError> {
-            match lines.next() {
-                None => Ok(None),
-                Some((n, line)) => line.map(|line| Some((n + 1, line))).map_err(io),
-            }
-        };
-        let (_, first) = next()?.ok_or_else(|| bad("empty file".to_owned()))?;
+        let mut lines = JsonLines::new(open(path, MAX_FILE)?, path);
+        let first = lines.first()?;
         let meta: MetaLine = parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
         if meta.format != FORMAT {
             return Err(bad(format!("not a {FORMAT} file")));
@@ -318,17 +264,8 @@ impl SpawnTemplates {
             templates: BTreeMap::new(),
             summary: SpawnTemplatesSummary::default(),
         };
-        let mut ended = false;
-        while let Some((n, line)) = next()? {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if ended {
-                return Err(bad(format!("line {n}: a record after the end record")));
-            }
-            let kind: TypeOnly = serde_json::from_str(&line)
-                .map_err(|e| bad(format!("line {n}: {}", json_problem(&e))))?;
-            match kind.kind.as_str() {
+        while let Some((n, kind, line)) = lines.record()? {
+            match kind.as_str() {
                 "template" => {
                     if templates.templates.len() == MAX_TEMPLATES {
                         return Err(bad(format!("more than {MAX_TEMPLATES} templates")));
@@ -349,13 +286,9 @@ impl SpawnTemplates {
                             templates.templates.len()
                         )));
                     }
-                    ended = true;
                 }
                 _ => return Err(bad(format!("line {n}: unknown record type"))),
             }
-        }
-        if !ended {
-            return Err(bad("no end record: the file is incomplete".to_owned()));
         }
         Ok(templates)
     }
@@ -587,8 +520,7 @@ fn ability_pointers(body: &[u8]) -> Vec<Pointer> {
 /// captured bytes.
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::io::Write;
-
+    use super::super::lines::write_lines;
     use super::*;
 
     pub(crate) fn base64(bytes: &[u8]) -> String {
@@ -688,19 +620,9 @@ pub(crate) mod testing {
         lines
     }
 
-    pub(crate) fn write(lines: &[String]) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("mobs.jsonl");
-        let mut out = File::create(&path).unwrap();
-        for line in lines {
-            writeln!(out, "{line}").unwrap();
-        }
-        (dir, path)
-    }
-
     /// Templates for the two mobs of S1 the roster borrows from, both with an activation.
     pub(crate) fn templates() -> SpawnTemplates {
-        let (_dir, path) = write(&file(&[
+        let (_dir, path) = write_lines(&file(&[
             line("npc/fae_shadow_mwarrior", true),
             line("npc/spider_brown", true),
         ]));
@@ -710,11 +632,12 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use super::super::lines::write_lines;
     use super::testing::*;
     use super::*;
 
     fn load(lines: &[String]) -> Result<SpawnTemplates, SpawnTemplatesError> {
-        let (_dir, path) = write(lines);
+        let (_dir, path) = write_lines(lines);
         SpawnTemplates::load(&path)
     }
 

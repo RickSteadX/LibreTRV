@@ -28,9 +28,8 @@ pub const STORE_COMPONENT_ID: u32 = 83;
 pub const STORE_COMPONENT: u64 = 0xa6;
 
 /// 0xA6 holding `wallet`: field 1 its cubits, field 2 its credits, both owner only, which the
-/// store window reads for its balance and Buy buttons (FACT, `FUN_140382fe0`;
-/// docs/research/protocol-map/entities.md for the credits); and field 8 the store entitlements
-/// `held` when there are any ([`entitlements_body`]).
+/// store window reads (FACT, `FUN_140382fe0`); field 8 the entitlements `held`
+/// ([`entitlements_body`]).
 ///
 /// # Errors
 ///

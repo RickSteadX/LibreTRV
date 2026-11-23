@@ -2,29 +2,14 @@
 //! f0 entities of the 0x146's prefab, each at a point that is climbed and raised (FACT
 //! `FUN_14079f270`, the note's section 4.2), as `Sim::summon` does at the hand-off.
 //!
-//! The point: with f17 and a target that is not exactly 0, the target clamped about the caster's
-//! feet on the ground plane (`FUN_14079e690`), kept with its own y from [`NEAREST`] to f1 blocks
-//! out, else moved to [`NEAREST`] or f1 blocks out at the caster's y. With f17 and a zero target,
-//! the spread's left end, carried from one entity to the next as the exe climbs it in place.
-//! Without f17, the spread: its centre the caster + f1 × the aim's direction, its ends f3/2 to
-//! either side, their y floored, the points evenly from end to end, the centre for one. Ours,
-//! where the exe divides by 0: a direction of no length spreads nothing and leaves the caster's x
-//! and z, and a target on the caster's feet moves along the direction, else the caster's facing;
-//! a non-finite aim counts as none. No aim at all is a zero target and direction (INFERRED).
-//!
-//! The climb (`FUN_14079e7c0`): a block up while the point's cell holds a block, at most
-//! [`CLIMB_STEPS`], then f15 up, or [`CEILING_GAP`] below the first ceiling on the way; for an f15
-//! of 0 or less, onto the first floor from [`DROP_FROM`] above down to [`DROP_TO`] below. What the
-//! exe's ray meets is UNKNOWN; ours: the cells a body collides with, the point's own not counted.
-//!
-//! Each entity is born there with the collision mask [`TERRAIN_MASK`] whatever its prefab says
-//! (FACT), its caster's team, with f19 its caster's scale (`Sim::scale_of`), the stats its 0x146
-//! f7 lists ([`super::InheritedStats`]), and facing its caster's yaw (INFERRED from the icicle:
-//! of 33 official ones none faced 0 and 24 were within 5° of the caster's latest SetInput yaw),
-//! with no parent and no velocity, and with f8 armed with its caster's shown weapon
-//! ([`super::MinionView::armed`], dressed by the host). Not built: the model from the caster's
-//! costume (step 10's rig), and the copy of the owner's collision group, for which the ice mage's
-//! icicle has no 0x0A.
+//! The point is the target clamped about the caster's feet (`FUN_14079e690`) from [`NEAREST`] to f1
+//! blocks out, or without f17 evenly along the spread; no aim at all is a zero target (INFERRED).
+//! The climb (`FUN_14079e7c0`) goes up out of blocks, at most [`CLIMB_STEPS`], then f15 up or
+//! [`CEILING_GAP`] below a ceiling, or for an f15 of 0 or less onto the first floor from
+//! [`DROP_FROM`] to [`DROP_TO`] (what the exe's ray meets is UNKNOWN). Each entity is born there
+//! with the mask [`TERRAIN_MASK`] (FACT), its caster's team and stats ([`super::InheritedStats`]),
+//! facing its caster's yaw (INFERRED from the icicle: 24 of 33 within 5°), with f8 armed
+//! ([`super::MinionView::armed`]).
 
 use std::sync::Arc;
 use std::time::Instant;

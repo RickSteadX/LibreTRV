@@ -1258,9 +1258,7 @@ fn a_grant_to_an_account_in_no_world_is_stored_beside_its_starter_items() {
     assert_eq!((held.count_of(POTION), held.count_of(BLOCK)), (3, 100));
 }
 
-/// A community chest (docs/gear-plan.md step 16): one player puts potions in, another takes some
-/// out, both told the chest's slots; out of reach or no chest is refused; it is stored at the
-/// flush, and a chest that holds items is not taken away.
+/// A community chest is shared, stored at the flush, and kept while it holds items.
 #[test]
 fn a_community_chest_is_shared_stored_and_kept_while_it_holds_items() {
     use trove_world::chests::{COMMUNITY_CHESTS, ChestError, ChestMove};

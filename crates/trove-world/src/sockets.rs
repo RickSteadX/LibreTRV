@@ -1,31 +1,24 @@
 //! Socketing gems (docs/gear-plan.md step 11; docs/research/gear-items.md sections 5.1 to 5.4).
 //!
 //! The gem inventory holds each class's twelve gem slots ([`crate::inventory::gem_slot`]); the
-//! slots' definitions are `prefabs/gems/meta/gem_gemuserinfo`'s (`trove_content::tables::GemSlots`).
+//! slots' definitions are `prefabs/gems/meta/gem_gemuserinfo`'s
+//! (`trove_content::tables::GemSlots`).
 //! The gem window asks with two events on the gems component 0x2D6 (FACT, `FUN_140691dc0`,
-//! `FUN_140692aa0`):
-//!
-//! - `Equip (gem slot, source slot, source container)`: the authority checks the gem as the client
-//!   does ([`check`], `FUN_140691180`), moves it from the source into the active class's gem slot,
-//!   what the slot held going back to the source (`FUN_14074b710`, the inventory's move), and
-//!   recomputes the gem stats (`FUN_140690ef0`) ([`crate::Registry::socket_gem`]).
-//! - `Unequip (gem slot, gem entity, keep, target slot)`: with `keep` the authority charges the
-//!   gem's removal cost and moves it to the bag's target slot; without it the gem is destroyed
-//!   (FACT, `FUN_140692aa0`: the gem inventory's remove of the slot). troved charges nothing, the
-//!   owner's decision 5 ([`crate::Registry::unsocket_gem`]).
-//!
-//! The gem stats are [`crate::stats::Source::Gems`]: each socketed gem's 0x82 field 1 and one power
-//! rank modifier of the sum of their gem power ranks ([`gem_power_rank`]); their augments' ability
-//! swaps are [`crate::Registry::swaps`], and a class gem's augments go on as a worn item's
-//! effects ([`crate::Registry::class_gems`]). The slot swaps a player holds are
-//! [`crate::Registry::slot_swaps`].
+//! `FUN_140692aa0`): `Equip`, checked as the client does ([`check`], `FUN_140691180`), moved
+//! (`FUN_14074b710`) and the gem stats recomputed (`FUN_140690ef0`)
+//! ([`crate::Registry::socket_gem`]); and `Unequip`, which with `keep` moves the gem to the bag and
+//! without it destroys it (FACT, `FUN_140692aa0`), charging nothing (the owner's decision 5,
+//! [`crate::Registry::unsocket_gem`]). The gem stats are [`crate::stats::Source::Gems`]
+//! ([`gem_power_rank`]); their augments' swaps are [`crate::Registry::swaps`] and
+//! [`crate::Registry::class_gems`], the slot swaps [`crate::Registry::slot_swaps`].
 
 use trove_content::tables::{
     EffectDetail, Gem, GemSlot, GemTier, Modifier, Polymorph, PowerRankTable, Swap,
 };
 
 use crate::WorldContent;
-use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, Outgoing, SessionId};
+use crate::gear::equipment_events;
 use crate::inventory::{
     ContainerKind, GEM_SLOTS, Inventory, InventoryRefusal, InventoryUpdate, Item, ItemData,
     gem_slot,
@@ -203,11 +196,9 @@ fn augments<'a>(item: &Item, content: &'a WorldContent) -> &'a [String] {
 }
 
 impl Registry {
-    /// `Equip (gem slot, source slot, source container)` on the gems component (module docs): the
-    /// gem in `source_slot` of the container of registry index `source` goes, checked as the
-    /// client checks it ([`check`]), into the active class's gem slot `index`, what that held
-    /// going back to the source; every player present is told the change and the stats it made
-    /// ([`WorldEvent::EquipmentChanged`]), the player its power rank when it changed.
+    /// `Equip (gem slot, source slot, source container)` (module docs): the gem in `source_slot` of
+    /// registry index `source` goes, checked ([`check`]), into the active class's gem slot `index`
+    /// ([`crate::WorldEvent::EquipmentChanged`]).
     ///
     /// # Errors
     ///
@@ -274,11 +265,9 @@ impl Registry {
         Ok(self.gem_outcome(session, update, false))
     }
 
-    /// `Unequip (gem slot, gem entity, keep, target slot)` on the gems component (module docs):
-    /// the gem `gem` in the active class's gem slot `index` goes to the bag, into `target` when
-    /// that slot is free, else anywhere the bag has room, free of cost (the owner's decision 5),
-    /// or, without `keep`, is destroyed, as officially. Every player present is told, as for
-    /// [`Registry::socket_gem`].
+    /// `Unequip (gem slot, gem entity, keep, target slot)`: the gem `gem` in gem slot
+    /// `index` goes to the bag, `target` when free, at no cost (the owner's decision 5), or without
+    /// `keep` is destroyed.
     ///
     /// # Errors
     ///
@@ -430,7 +419,7 @@ impl Registry {
     }
 
     /// What a change of `session`'s player's gems, `update`, tells the players present: one
-    /// [`WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
+    /// [`crate::WorldEvent::EquipmentChanged`] each, without bindings, with the gems' stats
     /// ([`crate::stats::Source::Gems`]), then the player's power rank when it changed; a change
     /// of nothing tells nothing. An upgrade's change of a piece tells the same (`crate::forge`),
     /// as an equip whenever the piece is `worn`, whose look may have changed.
@@ -457,37 +446,15 @@ impl Registry {
         if stats.is_empty() && !worn {
             return inventory_events(session, entity, update, others);
         }
-        let shown = update.for_others();
-        let mut events = vec![Outgoing::new(
+        equipment_events(
             session,
-            WorldEvent::EquipmentChanged {
-                player: entity,
-                update,
-                bindings: Vec::new(),
-                stats: stats.clone(),
-            },
-        )];
-        events.extend(others.into_iter().map(|to| {
-            Outgoing::new(
-                to,
-                WorldEvent::EquipmentChanged {
-                    player: entity,
-                    update: shown.clone(),
-                    bindings: Vec::new(),
-                    stats: stats.clone(),
-                },
-            )
-        }));
-        if let Some(power_rank) = power_rank {
-            events.push(Outgoing::new(
-                session,
-                WorldEvent::PowerRankChanged {
-                    player: entity,
-                    power_rank,
-                },
-            ));
-        }
-        events
+            entity,
+            update,
+            Vec::new(),
+            stats,
+            others,
+            power_rank,
+        )
     }
 }
 

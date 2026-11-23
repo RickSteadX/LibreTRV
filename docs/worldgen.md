@@ -1,41 +1,10 @@
-# World generation behind the plaza: a design
+# World generation
 
-A read-only design study (2026-10-23) for [refactor.md](refactor.md), "After the refactor". A scratch probe
-(kept outside the repository) read the live install's materials (103-457) and timed a prototype generator
-on synthetic columns. Markers as in the docs. The choices D1 to D5 at the end have defaults, chosen in
-refactor.md; the owner can change them.
-
-Status, 2026-10-23: built as written, with the defaults of refactor.md (D1 column edges, D3 the relief
-below, D4 no water and the hub's own look, D5 old edits stay). trove-world has the `worldgen` module and
-`ColumnSet::with_plaza`; troved builds the hub's model with it when `world.map_beyond` is `generated`, the
-default. `captured` keeps the path from before (D2), byte for byte: a unit test pins its output against
-the tree before this work. Tested on synthetic columns only. M1 to M10 have not run on the owner's capture
-yet (the env-gated test `private_plaza_measurements` in `crates/troved/src/world/columns.rs`), and the
-owner's check of section 4 is pending. Where the build differs from the text:
-
-- The recipe counts only solid cells without protection at the depths, the deep cell and the bottom
-  layers, so an air pocket or a plaza cell under the edge's ground never becomes a layer. A depth without
-  such cells takes the default recipe's cell, a bottom layer the deep cell.
-- `ColumnSet::with_plaza` takes the entry's origins without a column (the manifest's stubs) beside the
-  entry's and the file's columns.
-- `H0` is the lower median of the edge's ground heights. A mode's tie goes to the smallest (kind, data,
-  light).
-- Above the chunk that holds a column's highest ground, a generated column has no cells, as the flat
-  column has none there: those cells read as `AIR_CELL` (sky light 15), not as the copied air cell.
-- The summary's missing origins are the origins no captured column holds among the 8-neighbours of the
-  plaza's columns, and the holes no captured column holds.
-- When the entry's map data goes out as captured (the 1 s fallback of flows.md section 3, step 3), its
-  columns outside the plaza go out as captured too. An unfilled stub is left out then, so the client waits
-  for that column as before. The spawn-burst filter of section 1 is not built: M9 counts the entities first.
-
-## In short
-
-- The plaza is the connected block of protected captured columns around the spawn, holes included;
-  every other origin is generated.
-- The generator is a pure function of seed, plaza and position: a noise heightmap that meets the plaza's
-  outer ground at the seam, layers and light copied from the plaza's edge, the flat column's shells.
-- It takes the flat column's place in `ColumnSet`; a column is made on a memo miss.
-- New keys: `world.map_beyond` (`generated` by default) and `world.map_seed` (0 by default).
+The ground behind the hub's plaza (sections 1 to 5) and the adventure worlds' ground, decorations, caves, ore,
+dungeons and lots (sections 6 to 10): the facts troved's generators rest on and what the official worlds hold, per
+biome. The generators' design is in their module docs (`trove_world::worldgen`, `trove_world::adventure` and its
+modules; fuller text: `git show 7d24e254:crates/trove-world/src/worldgen.rs` and `adventure.rs`). The design study
+of 2026-10-23 and the cost and test notes are whole in `git show 7d24e254:docs/worldgen.md`. Markers as in the docs.
 
 ## 1. The boundary
 
@@ -46,7 +15,8 @@ and 79,919 more, so the protected area reaches past the entry (INFERRED); that f
 (mining.md 2.2, 2.3): the client damages no cell with bit 30, no block harder than 300 (kind 23 has
 500), nothing in a column another id owns.
 
-troved's rule, at startup, over the entry's columns and those of `world.map_columns`:
+troved's rule (`trove_world::worldgen::plaza`), at startup, over the entry's columns and those of
+`world.map_columns`:
 
 1. A column is protected when it applies an owner other than 0 or holds a cell with bit 30 or of kind
    23. The cells decide where a file lacks field 4.
@@ -56,164 +26,52 @@ troved's rule, at startup, over the entry's columns and those of `world.map_colu
    columns, as today, with a warning.
 4. Protected components away from the spawn's are generated over, and counted.
 
-The seam runs along column edges. Heights meet block by block (section 2). The plaza's records
-(placeables, block entities) stop with its columns. The entry's captured block changes (5 in the hub
-capture's entry) and block-entity updates (field 3, list 4) at generated origins are dropped, since they
-would write captured cells into generated ground. Spawn-burst entities standing in a generated column
-would float or sink; M9 counts them, and any there are left out. A manifest origin that no source holds
-gets a generated column, so the client no longer waits for it at "Entering World". Where the plaza runs
-into an origin the capture lacks, generated ground cuts it; the summary counts such origins and
-check-config warns.
-
-A boundary column keeps up to 15 blocks of the captured surroundings outside the wall. A cut at the
-wall's foot can come later (D1): flood from the generated side through the outer columns' cell columns
-without a protected cell, generate what it reaches, filter those records by position. M8 sizes it.
+The seam runs along column edges. The plaza's records stop with its columns; the entry's captured block changes,
+block-entity updates and spawn-burst entities in generated columns are left out (M9 counts them), and a manifest
+origin that no source holds gets a generated column; an origin next to the plaza that the capture lacks is
+generated, counted, and check-config warns of it.
 
 ## 2. The generator
 
-Deterministic on every run and machine: integer hashing (splitmix64), `f64` with add, subtract,
-multiply, divide, floor and round only (exact under IEEE 754; no `sin`, `exp`, `powf`, `mul_add`), loops
-over sorted coordinates. A change to the algorithm bumps the version in the profile id.
+A pure function of seed, plaza and position (`trove_world::worldgen::Generator`), deterministic on every run and
+machine: a heightmap of value noise that meets the plaza's outer ground at the seam, its layers and light copied
+from the plaza's edge (M5, M6). A change to the algorithm bumps the version in the profile id.
 
-The height at block column (x, z):
-
-    h = round(Hs + s * (H0 + A * n(x, z) - Hs)),   s = smoothstep(min(d, R) / R)
-
-- n: value noise with a quintic fade, 3 octaves (wavelengths λ, λ/2, λ/4; weights 1, 1/2, 1/4), in -1
-  to 1. Ours: λ 96 blocks, amplitude A 16 blocks, ramp R 48 blocks, h kept between the bottom layers + 4
-  and 240.
-- H0: the median ground height of the plaza's edge cells (M5); today's flat top when fewer than 32 have
-  ground.
-- d and Hs: the distance to the plaza and the seam height there, from the seam field.
-
-In the probe (synthetic, release; OBSERVED) far heights run 75 to 101 around H0 = 88, neighbours differ
-by 1 block at most, and a height costs about 90 ns.
-
-The seam field, made once at startup:
-
-1. Edge cells: the plaza's block columns with a 4-neighbour in a generated column.
-2. Their ground: the top solid cell after skipping air and the small deco kinds 8, 9, 34 and 106, when
-   it is unprotected and of a ground kind (1 dirt, 2 grass, 3 stone, 20 sand, 100 snow, 104 glowing
-   grass); otherwise none (the wall, a building).
-3. g: that ground clamped to H0 ± 16, or H0 without one, then averaged over the edge cells within 4
-   blocks, which smooths steps along the seam.
-4. A raster over the plaza's box widened by R holds per block column d (breadth-first from all edge
-   cells, 8 neighbours, so Chebyshev) and the g of the edge cell that reached it first (ties to the
-   lowest x, then z). Outside it s is 1. About 100,000 cells of 4 bytes.
-
-Layers are copied from the plaza's edge, as the flat column copies its layers; nothing from the capture
-goes into the code. Over the edge cells with ground the generator takes the most common cell (kind,
-data, light) at depth 0, at each depth 1 to 8, over depths 9 to 30 (the deep cell) and at each y from 0
-to 3, and the most common air cell 1 to 8 above the ground. A generated cell column is air above h, the
-depth cells down to the first depth whose mode is the deep cell, the deep cell, and at y 0 to 3 the bottom
-cells where they differ from it (bedrock if the hub has it; kind 15 is the third most common kind of the
-captures, OBSERVED s9 section 3). Data words keep bits 0 to 23 only, so no bit 30 and no rotation (FACT
-for the bit order, world.md 2.1). Without edge ground (synthetic tests): grass, three dirt, stone, all
-value 0 (the highlands variants), and air with light 0x0F.
-
-Light: open air takes the copied air cell, solids 0 (OBSERVED: low nibble 15 in 29.9 of 35.5 million air
-cells, 0 in all but 60,798 of 141 million solid ones, s9 section 3). A heightmap has no overhang; caves
-or trees later take what M7 shows for covered air.
-
-Shells come from `ColumnData::generated`, as for the flat column: version 29, stamp 0, no anchors, no
-records; each chunk gets the 78-byte fixed part of a captured chunk of its height and sort
-(`ShellTemplate::from_shells`, no records first, the plaza column with the most edge ground first) with
-its cell count set to its blocks (FACT: the client reads cells when that count is not 0).
-
-The tint (since 2026-10-23): a fixed part's first sixteen floats are two fields at the chunk's 8
-corners, first one field, then the other, corner `4 bx + 2 by + bz` (OBSERVED: neighbouring captured
-chunks hold the same values where they meet, M12), which the client takes into the chunk's look (FACT,
-research/protocol-map/world.md section 2.4). Copied, they broke the tint into squares at chunk edges
-(owner check O7 again, 2026-10-23, OBSERVED on a screenshot). A generated chunk takes them from
-`TintField`: per corner height, the plaza's value where the plaza has the corner, else the mean of the
-plaza's values at that height weighted by `1/d^4`, `d` the distance in corners. So the tint meets the
-plaza exactly and runs on smoothly, its neighbours agreeing at every shared corner. Not for the flat
-column of `map_beyond: captured`, which is one blob for every origin.
-
-Optional, both cheap:
-
-- Water at H0 - 6 in valleys, sand (kind 20, value 1: `natural/piratesand`, the install's only sand)
-  within 1 above it. Still water's data word and light are UNKNOWN (install: `gameplay/water` type 19
-  value 0, `deepwater` 0x10), so it waits for M11.
-- A biome look (D4). A terrain kind's data word is a variant the client indexes (FACT, mining.md 2.1,
-  health per variant), and the install's `placeable/block/natural/` items name one per biome (FACT,
-  read 2026-10-23), grass/dirt/stone: highlands 0/0/0, undead 1/1/1, peaceful 2/2/2, fae 4/3/3, dragon
-  5/4/4, frontier 6/5/5, candy 7/6/7, radiant 9/8/9, dino 12/10/15; tundra has stone 6 and snow (kind
-  100). The names match the exe's 18 `biome_*` world types and, as a cross-check only, the third-party
-  project's challenge biomes. The default copies the hub's own words.
+- Ground, for the seam: the top solid cell after skipping air and the small deco kinds 8, 9, 34 and 106, when it
+  is unprotected and of a ground kind (1 dirt, 2 grass, 3 stone, 20 sand, 100 snow, 104 glowing grass). Without
+  edge ground (synthetic tests): grass, three dirt, stone, all value 0 (the highlands variants), and air with
+  light 0x0F. Data words keep bits 0 to 23 only, so no bit 30 and no rotation (FACT for the bit order, world.md
+  2.1).
+- Light: open air takes the copied air cell, solids 0 (OBSERVED: low nibble 15 in 29.9 of 35.5 million air
+  cells, 0 in all but 60,798 of 141 million solid ones, s9 section 3).
+- The tint: a fixed part's first sixteen floats are two fields at the chunk's 8 corners, first one field, then
+  the other, corner `4 bx + 2 by + bz` (OBSERVED: neighbouring captured chunks hold the same values where they
+  meet, M12), which the client takes into the chunk's look (FACT, research/protocol-map/world.md section 2.4).
+  Copied, they broke the tint into squares at chunk edges (owner check O7 again, 2026-10-23, OBSERVED on a
+  screenshot); a generated chunk takes them from `TintField`, which meets the plaza's corners.
+- The biome look: a terrain kind's data word is a variant the client indexes (FACT, mining.md 2.1, health per
+  variant), and the install's `placeable/block/natural/` items name one per biome (FACT, read 2026-10-23),
+  grass/dirt/stone: highlands 0/0/0, undead 1/1/1, peaceful 2/2/2, fae 4/3/3, dragon 5/4/4, frontier 6/5/5,
+  candy 7/6/7, radiant 9/8/9, dino 12/10/15; tundra has stone 6 and snow (kind 100). The names match the exe's
+  18 `biome_*` world types. The hub's generated ground copies the hub's own words.
 
 ## 3. Integration
 
-trove-world:
-
-- A module `worldgen`: `GenSettings {seed}` with the constants above as consts, `Recipe`, `SeamField`,
-  and `Generator {settings, recipe, ground, seam, template}` with `height(x, z)`, `cell(x, y, z)`,
-  `column(origin) -> ColumnData` (its 16 × 16 heights, then `ColumnData::generated`) and `profile()`;
-  beside it a pure `plaza(columns, spawn) -> PlazaCut {kept, components, holes, missing}`.
-- `ColumnSet`: `beyond` becomes `enum Beyond {Flat(Arc<ColumnData>), Generated(Arc<Generator>)}`.
-  `ColumnSet::with_plaza(entry, captured, spawn, settings)` keeps the plaza's columns only, keeps every
-  entry origin in `entry_origins` (all go out at the entry) and returns a `PlazaSummary` of counts and
-  heights. `column()` and `columns()` stay the plaza's, so `tool_max_health` finds owner 0 behind it.
-- `ColumnTerrain`: `cell_at` asks the generator at an origin the set lacks, `top_solid_y` its `height`;
-  the spawn stays on the plaza. `encode_column` looks in the memo first and makes the column only on a
-  miss. A generated column has one memo key for both variants (`open_cell` changes none of its cells and
-  baked cells ignore the variant) and no owner (field 4 out, field 5 false). The profile id becomes
-  `columns/2 ... beyond=gen/1 seed=... h0=... recipe=<hash> seam=<hash>`.
-- Memory: the seam raster, recipe and template; columns live as blobs in the 64 MiB memo, about 1 KB
-  each in the probe. A column takes about 0.55 ms to make and 0.42 ms to encode (probe, release;
-  OBSERVED): a tick's 16 cost some 16 ms of the store thread on misses.
-- Optional: `ColumnViews::queue_resend` skips generated origins, whose bytes no switch changes.
-
-troved:
-
-- `HubModel` decodes the entry's and the file's columns as now and builds the set with `with_plaza`;
-  the block-entity updates of generated origins go.
-- `columns::entry_map_data` encodes every entry `WORLD_MAP_DATA` from the model (today an origin the
-  model lacks goes out as captured) and drops captured block changes at generated origins;
-  `fill_manifest` adds an empty `WORLD_MAP_DATA {x, z}` for a manifest origin no source holds, which the
-  model then fills.
-- `warm` also encodes the generated origins within the streaming radius of the spawn column, about 525
-  at 192, on up to 8 threads; tests use small radii.
-- Configuration: `world.map_beyond` (`generated` by default; `captured` keeps today's captured columns
-  and flat ground) and `world.map_seed` (an integer, 0 by default). `world.map_columns` stays: it brings
-  the plaza's columns past the entry; its other columns are counted and dropped. Startup and
-  check-config print the `PlazaSummary`.
-- Unchanged: streaming and unloading (origins only; a column sent again is the same bytes); the
-  protection switch (generated ground is open in both variants); edits and placed objects (baked in as
-  for the flat column); the spawn. Old edits behind the plaza keep their positions on the new ground;
-  the profile id changes and the world logs its warning (D5).
-
-Order: after O7 and the column deletion, M1 to M10, then trove-world, troved and the owner check;
-`captured` and the flat column go afterwards if the owner agrees (D2).
+trove-world's `worldgen` module and `ColumnSet::with_plaza`, and troved's `HubModel::with_plaza`
+(`crates/troved/src/world/columns.rs`), whose module docs say how. Configuration: `world.map_beyond`
+(`generated` by default; `captured` keeps the captured columns and the flat column past them) and
+`world.map_seed` (an integer, 0 by default).
 
 ## 4. Tests
 
-Synthetic only. trove-world:
-
-- `the_plaza_is_the_protected_columns_around_the_spawn`: a protected 3 × 3 (bit 30, kind 23, or an owner
-  alone), a hole, a ring outside, an island away; the 3 × 3 and the hole are kept; an unprotected spawn
-  falls back to the entry.
-- `generated_ground_is_deterministic`: same heights and blob twice, at negative and ±4096 origins;
-  another seed changes heights and the profile id.
-- `the_ground_meets_the_plaza_at_the_seam`: edge ground at 70 and 90; next to the plaza the height is
-  within 1 of the smoothed g, past R it varies within H0 ± A.
-- `generated_columns_follow_the_recipe`: cells by depth, light, no bit 30 or kind 23, cell counts, no
-  anchors or records, the template's fixed parts; the blob decodes to `to_kiwi`.
-- `cell_at_and_the_encoded_column_agree`, `one_blob_in_both_variants_without_an_owner`,
-  `the_memo_stays_within_its_budget`, `edits_in_generated_ground_are_baked_in`.
-
-troved: `map_stream.rs` walks a trove-client 400 blocks east from a synthetic plaza: the plaza's columns
-as the model encodes them, the rest generated, heights varying, the same bytes on a second connection;
-host tests for a refusal in generated ground and a protection switch; an `entry_map_data` test for the
-dropped block change and the manifest stub; config tests for both keys.
-
-Owner check: "Walk from the spawn out past the plaza's wall and keep going for a minute: is there grassy,
-rolling land behind the wall that meets it without a gap or a cliff, while the plaza looks as before?"
+Synthetic: trove-world's `worldgen` and `columns` tests (the plaza, determinism, the seam, the recipe, one blob in
+both variants) and troved's `tests/map_stream.rs`. The owner's walk past the plaza's wall is check O7 in
+[backlog.md](backlog.md).
 
 ## 5. Unknowns and measurements
 
-Results, run by hand on 2026-10-23 on the owner's hub capture (`private_plaza_measurements`; counts,
-heights and kinds only, OBSERVED):
+Results, run by hand on 2026-10-23 on the owner's hub capture (`private_plaza_measurements`, now in
+`git show 7d24e254:crates/troved/src/world/columns.rs`; counts, heights and kinds only, OBSERVED):
 
 - M1: the entry's 64 columns are 51 owned with protected cells and 13 neither; of the map-column file's
   931, 64 lie at the entry's origins, 64 more are owned with protected cells, 22 owned without, 292
@@ -240,7 +98,6 @@ heights and kinds only, OBSERVED):
   to 0.24 between two heights.
 - Cost (release): the model in 0.07 s, the 693 columns within 192 blocks of the spawn encoded in 0.09 s.
 
-
 - U1, answered by the client's code (2026-10-23, research/protocol-map/world.md section 2.4): a chunk's
   fixed part is two groups of eight floats and a colour copied into the chunk's look, a byte that picks
   the default cells of a chunk without cells, a word and the cell count, which is only tested for zero;
@@ -257,39 +114,17 @@ heights and kinds only, OBSERVED):
 - U8, INFERRED: the variant word sets a terrain kind's look (FACT for its health).
 - U9, UNKNOWN: the cost in a debug build with several walkers.
 
-Private measurements on the owner's hub capture (entry file and map-column file, read in place by an
-extension of the env-gated `private_entry_columns` and `private_map_columns`, run by hand): counts,
-heights and kinds only, no positions or data words, output to the terminal or `/dev/shm`.
+- M11, not run yet (U4), water only: in S1's adventure-world columns (conn 255), kind-19 cells, their data words by
+  count, light nibbles and the kinds below; kind 20's data words.
 
-- M1: columns by source (entry, file) × owner (applied and not 0, not, unknown) × protected cells.
-- M2: protected components: count, sizes, Chebyshev distance in columns from the spawn's column; plaza
-  columns with a neighbour origin the capture lacks.
-- M3: holes filled; the plaza's box in columns; plaza columns; entry and file columns replaced.
-- M4: manifest origins no source holds.
-- M5: edge cells and how many have ground; ground heights (minimum, p10, median, p90, maximum) against
-  today's flat top; the tops of edge cells without ground.
-- M6: the recipe: kind of the most common cell at depths 0 to 8, 9 to 30 and at y 0 to 3, with counts and
-  whether each data word equals its depth's mode; the air light's low nibble and high bits.
-- M7: covered air (a solid above it): its low nibble and high bits.
-- M8: per plaza edge column, the cell columns the outside reaches without crossing a protected one.
-- M9: in generated columns: the entry's block changes, block-entity updates, spawn-burst entities.
-- M10: per height, plaza chunks with and without cells and with records; distinct colours and words of
-  their fixed parts.
-- M12: plaza chunks side by side and stacked that agree at their shared corners, and plaza faces
-  against generated ground whose generated side agrees.
-- M11 (water only): in S1's adventure-world columns (conn 255), kind-19 cells, their data words by count,
-  light nibbles and the kinds below; kind 20's data words.
-
-M5 checks H0 and sets A, M1 to M3 and M8 confirm the rule, M9 decides the entity filter.
-
-Decisions the owner may want a say in: D1, the cut at column edges or at the wall's foot; D2, whether the
-captured surroundings stay as an option once the check passes; D3, the relief (16 blocks up and down,
-hills about 100 blocks apart, 48 blocks of gentle ground next to the wall); D4, water and a biome look;
-D5, what happens to old edits behind the plaza.
+Decisions, built with their defaults (2026-10-23; the owner can change them): D1, the cut at column edges, not
+at the wall's foot; D2, the captured surroundings stay as `map_beyond: captured`; D3, the relief (16 blocks up
+and down, hills about 100 blocks apart, 48 blocks of gentle ground next to the wall); D4, no water and the hub's
+own look; D5, old edits behind the plaza stay.
 
 ## 6. The adventure ground
 
-Built on 2026-10-26 for adventure worlds (step W4 of [worlds-plan.md](worlds-plan.md)): `trove_world::adventure`,
+Built on 2026-10-26 for adventure worlds (step W4 of `docs/worlds-plan.md`): `trove_world::adventure`,
 whose `AdventureGround` makes every map column of a world of a tier, and `ColumnSet::adventure`, which puts it
 behind a `ColumnTerrain` as the hub's generated ground is (section 3). The ground is a pure function of the world's
 tier, seed and recipe version and the position; its profile id is `adventure/1 tier=... seed=... recipe=...`.
@@ -406,31 +241,15 @@ No overhangs but a cave's mouth. Trees and decorations came with W5 (section 7),
 hills' shapes are ours: the official generator's are the server's, and troved matches what the goldens count, not
 their shapes. The client's alternate biomes (zone f20) stay unused, as in the official worlds.
 
-### Cost
-
-In a release build: an adventure world's ground made in 0.09 ms; a column in 0.84 ms and encoded in 0.50 ms,
-about 1.1 KB; a height in 1.2 µs (a scratch probe on 256 columns of an Uber 12 world). With step W7d's hills a
-height takes 1.7 µs. Columns go through the memo of `ColumnTerrain::encode_column` as the hub's do.
-
-### Tests
-
-trove-world, synthetic only: every biome's cells are the install's; the ground is deterministic and another seed
-changes it; on lines across tiers 3 and 15 every column shows its own zone's ground and the surface switches at
-every border between two biomes and nowhere else; heights step one block or none at 95 %, nine or more at 2 % at
-most, and steeper than two at one border step in twenty at most; each land biome of a Novice and a Master world
-spreads 7 blocks or more from its tenth percentile to its ninetieth and peaks 25 or more above its median, with
-cliffs in the biomes the goldens hold; a
-column's cells are those `cell` gives one by one; the floor's two forms; the sea's water and sand; the spawn's
-plateau; the two-level biome's lower level in 15 to 35 % of its columns, below its upper one and never outside its
-zones; an adventure set's columns, spawn, profile id and memo. trove-tools: the private measurements, whose
-synthetic twin measures troved's own ground and gets back its plateau, soil depth, sea level, water light and
-floor.
-
 ## 7. Trees, plants and decorations
 
-Built on 2026-10-26 (step W5 of [worlds-plan.md](worlds-plan.md)): `trove_world::adventure::decorations`. What grows
+Built on 2026-10-26 (step W5 of `docs/worlds-plan.md`): `trove_world::adventure::decorations`. What grows
 on an adventure world's ground is the install's environment blueprints (`blueprints/e_*.blueprint`), written into
 the map columns as their voxels' cells, as the official worlds write their trees.
+
+A blueprint voxel of type 18, 21, 54, 55 or 56 writes a cell of that kind, data `0xRRGGBB`, light 0; glass and
+glow carry wire bit 29, which gives no item, as every official one has it ([research/drops.md](research/drops.md)
+section 1).
 
 ### What the official worlds hold
 
@@ -454,30 +273,6 @@ OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/t
   and no blueprint matched the two-level biome's.
 - A blueprint's origin is its attachment point: the `e_f_` trees reach 6 to 9 blocks below it, their roots.
 
-### What troved grows
-
-- **The cells**: a blueprint voxel of type 18, 21, 54, 55 or 56 writes a cell of that kind, data `0xRRGGBB`, light 0
-  (`voxel_cell`), glass and glow with wire bit 29, which gives no item, as every official one has it
-  ([research/drops.md](research/drops.md) section 1); a broken kind-21 voxel gives the primal of its colour.
-  Anchors, markers, water and lava stay out.
-- **What grows where** (`Biome::growth`): the highlands, peaceful hills, candy biomes and frontier grow the
-  blueprints the official worlds do, weighted by their counts, at their densities; the cursed vale the install's
-  undead trees, weighted as around the hub of Shadows Eve; the fae forest, permafrost, dragonfire peaks, radiant
-  ruins and saurian swamp grow blueprints of their families, ours. The sea and the two-level biome grow nothing.
-- **Where**: a grid of 24-block squares, each holding at most one decoration at a spot of its own at least 4 blocks
-  from its sides, so two spots lie 9 blocks apart or more. A square's spot grows when a draw falls under the
-  biome's density times the square's area, its blueprint drawn by weight and turned by a quarter turn drawn too.
-  It does not grow on the shore or the sea, within the spawn's plateau and ramp and the decoration's reach, or
-  where any corner of its footprint lies in another cell of the layout. A cell is convex, so the footprint lies
-  in the spot's cell, inside its zone, and the map's borders stay the ground's.
-- **How**: the origin stands in the cell above the surface; the decoration's cells fill only the air, never the
-  ground or the water, so roots stay under the ground; where two meet, the earlier square in grid order holds the
-  cell. A decoration's cells are blocks for the instance (`AdventureGround::solid`, `top_solid`), as the client
-  shows them.
-
-The ground's version names what it holds (version 2 the decorations, 3 the plants, 4 the caves and ore of section
-8, 5 their narrower mouths), and its profile id names a digest of the decorations it was given.
-
 ### Plants
 
 A plant is a model cell: grass (kind 8), bushes (9), flowers, stones and pebbles (34) and reeds (106), each
@@ -498,7 +293,7 @@ and so on).
   1.39 % and a grass of value 19 0.44 to 0.55 %; candy stones 0.26 to 0.32 % each and gumdrops 0.02 to 0.04 %;
   the two-level biome's radiant grass and flowers 0.40 % each and its own grasses 0.21 to 0.27 %; the hub of
   Shadows Eve's undead grass 1.3 to 2.1 %. The tundra grows none.
-- **troved** (`Biome::plants`): those plants at those shares where a capture holds the biome, the `smalldeco`
+- **troved** (biomes.yaml `plants`): those plants at those shares where a capture holds the biome, the `smalldeco`
   items of the biome elsewhere (ours). A column's own draw picks at most one; it stands above the surface but on
   the shore, under the sea or within the spawn's plateau, a turn drawn too, light 15, and its chunk gets a block
   entity on it with the body `1E` (`ChunkRecords::encode`, `ColumnData::set_records`). A decoration's cell takes a
@@ -509,31 +304,14 @@ s9 section 5 had left the tail's form UNKNOWN because it read the columns two by
 (research/protocol-map/world.md section 2.2, fixed since). The old goldens' columns that the earlier redaction
 kept are whole: their model cells carry their block entities as the new capture's do.
 
-### Cost
-
-In a release build with the install's 86 decorations: a column made in 1.31 ms (0.84 bare) and encoded in 0.46 ms,
-about 1.25 KB; the decorations read from the install in about 0.1 s. The plants add a draw per block column.
-
-### Tests
-
-trove-world, synthetic: a voxel's cell and the kinds kept; placement the same every time, every footprint inside
-its zone, on the ground above the shore and away from the spawn, spots 9 blocks apart, each biome within 0.5 to 1.2
-times its density; the decorations' cells only in the air, the ground and water as without them, a column's cells
-and the cells read one by one alike, a trunk solid and the top over it; only the decorations given grow; the column
-model's block, top and encoded cell of a tree. Install-backed: every name of every biome's growth is a blueprint of
-the install that keeps cells, all of the kept kinds, within 25 blocks of its origin, and a Novice world grows them.
-Plants: each one of its biome's, above a surface not of sand, turned, in the sky's light, with its block entity
-and the empty body, and no other block entity in the column; each biome within 0.6 to 1.2 times its share; none
-on the plateau. trove-content: the records encode as the chunk reader reads them. trove-tools: the private
-measurement, which also counts the plants and the model cells' block entities, and its synthetic twin, which finds
-every decoration the ground placed in its columns, by name, and every plant with its empty block entity.
-
 ## 8. Caves and ore
 
-Built on 2026-10-26 (step W6 of [worlds-plan.md](worlds-plan.md)), reworked the same day after the owner's
+Built on 2026-10-26 (step W6 of `docs/worlds-plan.md`), reworked the same day after the owner's
 playtests (steps W7b and W7d): `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`.
 Under an adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves'
 walls and on the ground, some with souls mixed in.
+
+In a release build a column takes 1.3 to 1.9 ms to make and about 0.5 ms to encode.
 
 ### What the official worlds hold
 
@@ -593,118 +371,11 @@ biome, a depth counted from the column's highest ground cell:
 - **Surfaces** (`private_ground_of_the_official_worlds`, the same goldens): the biome's grass tops 63 to 94 % of
   the land biomes' columns, stone 1 to 29 % and soil up to 14 %.
 
-### What troved carves and places
-
-- **Caves** (ours): two fields of 3D value noise, two octaves each, the longest wavelengths 36 blocks across and
-  24 up; a cell under the surface is carved where the sum of their squares lies under the square of its column's
-  radius. The fields are sampled every 4 blocks and read between the samples trilinearly, so that a column and a
-  cell read alone agree. Since step W7b the caves come a quarter as often and bigger: they run only in cave
-  regions, where a noise of 224 blocks' wavelength passes a level (12 to 17 % of the land, fading at the
-  edges), 1.9 times as wide as their biome's radius (`Biome::caves`, 0.13 to 0.20; none in the sea and the
-  two-level biome), and only under ground at least 12 blocks above the sea. A cave stays at `y` 6 and above, ends
-  44 blocks down, narrowing over the last 12, and runs neither within 52 blocks of the spawn (the plateau, its
-  ramp and 16 more) nor under the shore. A sheet of ground three blocks thick or less between a cave's cells
-  above and below is carved too, as it would float.
-- **Mouths** (ours, step W7d, after the owner's playtest: the passages of step W7b looked like staircases, hung in
-  the air and ended in a bowl): a cave keeps a roof of 6 blocks under flat ground, which thins as the ground's
-  slope, the steeper rise across 2 blocks either side along x or z, grows from 0.45 to 0.9 blocks a block, and is
-  gone once thinner than 3. There a tunnel that meets the hillside opens it: the mouth is the tunnel's own end,
-  cut by the slope, with the cave's floor under it, so there is no seam, no passage and no bowl. A column whose
-  opening would drop more than 6 blocks keeps a lintel over the rest, as thick as the excess, 3 to 6 blocks, so
-  that a mouth is walked into, never fallen into; one that would open less than 3 keeps its cells, so that a
-  tunnel that only grazes the hillside leaves no dent. An opening is a mouth only if, with the openings it joins
-  (neighbours whose floors lie at most a block apart, 400 columns at most), it leads out to ground no higher than
-  a floor beside it and in to a cave under cover, two blocks high from a floor beside it; else its cells stay, a
-  hole or a dent with no cave behind it. A column that a cave does not open keeps 3 blocks of ground over it at
-  least, so that its neighbours' on a slope meet it; and a roof or lintel beside an opening that no neighbour as
-  high or higher holds, its ground's top meeting this one's and higher or thicker, stands on the cave's floor as a
-  pillar, so that nothing floats. The caves' cells are air of light 0; a mouth's open to the sky take the sky's
-  light 15 (INFERRED, as the air above the ground does), and no plant, decoration or surface ore grows on them.
-- **Ore** (ours, shaped on the observed): three kinds of cluster, each cell of one ore by a draw of its own at 60 %
-  within its radius:
-  - buried: a spot in each square of 12 blocks holds one at a chance of 0.18 (none in the sea), its centre 1 to
-    48 blocks under the surface there, its radius 0.8 to 2 blocks; never the surface, the floor, `y` below 4 or a
-    cave's air;
-  - on the caves' walls: a spot in each square of 12 blocks in a cave region holds one at a chance of 0.6, as deep
-    as the caves run, 2.5 to 4.5 blocks wide, its cells ore only on a tunnel's wall (within 1.2 times its radius);
-  - on the ground: a spot in each square of 28 blocks holds one at a chance of 0.45 (none in the sea, on the
-    shore, on a mouth or within the spawn's plateau and ramp), its centre half a block to a block above the
-    surface, its radius 0.9 to 2.4 blocks: whole above the ground and resting on it, so that no cell floats, and
-    sinking into it, the surface cell included. A decoration's cell keeps its place; the ore takes a plant's.
-- **Values**: drawn per cluster by the world's tier and the biome (`ore_values`). The install has no table by
-  tier (its texts name biomes only), so the mixes are the goldens': Novice 97 Shapestone to 3 cinnabar in the
-  highlands; from Master up 70 % common, 22 % uncommon and 8 % rare, ice in the tundra, values 29 and 30 in the
-  two-level biome, 3 % cinnabar in the highlands; the star comes as a soul since step W7d. Adept (85 common, 15 uncommon) and Expert (75, 20 and 5
-  rare), which no golden holds, step between (ours). Above Novice, fire ore comes inside the clusters, as the
-  install says: 5 % of their cells, 25 % in the dragon biome (`Biome::fire_vein`). The cell is kind 27, the value
-  its data, light 0.
-- **Souls** (step W7d, the owner's rule): above Novice, a cluster of any of the three kinds holds a soul at a
-  chance of 2 %, and each further one at 50 %, a chain, six at most; the first takes the cluster's own ore cell
-  nearest its centre, each next a neighbour of the last that is the cluster's own too (on a cave's wall for a wall
-  patch, as the caves under its spot run). The soul is the somber soul (value 7) in the cursed vale and the
-  golden soul (value 4) elsewhere, none in the sea (`Biome::soul`). The goldens hold no soul in Novice worlds and
-  a second in 3 of 46 clusters, where the owner's chain gives one in two (OBSERVED, above).
-- **What troved's own ground measures** (the same measurements' synthetic twins, troved's columns written as a
-  session, scratch probes over eight worlds' 1,048,576 block columns each, tiers 0 to 15, and the unit tests):
-  around a mouth of a Novice world (36,864 block columns) covered air 4.5 % of the ground, at a median 22 blocks
-  down, 2.2 caves per 10,000 block columns, 62 % of them open, and ore 0.040 per block column, 26 % on the
-  ground, 22 % in the caves' walls, the rest buried. Since step W7d 0.01 to 0.14 % of the land's block columns
-  open, in 6 to 107 mouths per 1,048,576 block columns, a mouth's opening a median 3 to 11 block columns (the
-  hillside cuts the tunnel, so most of a mouth is its face), the largest 88 to 144; before, 0.18 to 0.87 % in 35
-  to 157 passages. Nothing floats over the caves: over 4,800 map columns of five worlds no solid cell within 12
-  blocks of the surface is cut off from the ground; deeper, inside a hall, a piece thicker than 3 blocks still
-  can, 1 or 2 per 262,144 block columns.
-- **The mouths before step W7b**: kept wide up to the surface (step W6), the caves opened 10 to 13 % of the land's
-  block columns, and on the owner's rig the real client's player walked into a pit 18 blocks deep 60 blocks from
-  the spawn; narrowed to 0.6 of their width at the surface they opened 1.3 to 2.8 %, and the owner's playtest
-  found them still too many, often only a dent in the grass, and dropping straight like a ravine. A first try of
-  step W7b sloped a funnel 6 blocks deep over the tunnel at sparse places; on the rig the player walked down its
-  rim and fell 30 blocks into the hall under it, so the mouth became a passage down to the cave's floor. On the
-  rig (2026-10-26) the real client's player walked into a mouth and down its passage, 6 blocks down over 6 along.
-- **The drop**: breaking an ore gives its breaker one of the item of its model's name (`drops::of_ore`, called
-  by `Registry::break_blocks` once the block goes, through gear's `Registry::drop_loot`). That the model names the
-  item is INFERRED, and the count is ours until a capture shows a mined ore (worlds-plan.md section 4, step 7):
-  one a block. The souls (values 4 and 7) give `crafting/goldensoul` and `crafting/darksoul`, and the other
-  models without an item give nothing.
-- A cave's cells are air for the instance as for the client (`AdventureGround::solid`); under an opening a
-  column's top is its shaft's bottom, over surface ore its top cell (`AdventureGround::top_solid`).
-
-The ground's version is 14 (`adventure/14`).
-
 ### What stays ours
 
 The carving, the mouths and every rate and shape. The official caves' generator is the server's; troved matches
 what the goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting layer the official zones
 name (research/w3-world-data-and-content.md section 5), stay out.
-
-### Cost
-
-In a release build with the install's 86 decorations: a column made in 1.3 to 1.5 ms and encoded in 0.49 ms,
-about 1.4 KB; since step W7d, without decorations, 1.4 to 1.9 ms. The caves' samples are kept per column, and a
-cell read alone costs one column's profile and its lattice cell's samples. A column's heights, its caves before
-their opening is judged and its openings' judgements are kept while it is made: a column in a cave region reads
-its neighbours' heights for its slope, and an opening the openings it joins. A cell read alone takes 4 µs on
-plain ground and 8 to 11 µs around a mouth; the ground keeps the caves of the last 65,536 columns read alone, as a
-body moving reads the same few columns again and again.
-
-### Tests
-
-trove-world, synthetic: over 144 map columns of a Master and a Novice world, caves only in the biomes that have
-them, above the floor, away from the spawn and the shore, on ground high enough, within their depth, under 3
-blocks of ground at least or open to the sky up from a drop of under 6, covered air of light 0; ore of a model
-the client knows, of the tier's values, fire in the higher tier's veins, a tenth or more of it on the ground,
-resting on it, and a twentieth or more on the caves' walls; covered air 0.5 to 10 % of the land ground, ore 0.006
-to 0.05 per block column, openings under a fiftieth of the land, and nothing grown on them; at a dozen openings
-of a Novice and a Master world, a drop of 3 to 6 onto ground, a slope of 0.45 or more, a neighbour's floor at
-most a block above, a way in through the openings joined to a covered cave two blocks high, and the cells read
-alone as the column holds them; nothing within 12 blocks of the surface cut off from the ground around two
-worlds' openings; souls in 1.2 to 3 % of the clusters of three worlds above Novice and none in a Novice world's,
-a second in 30 to 65 % of them, each next to the last, of the biome's soul, taking their cell whatever the draw;
-the tier's and biome's ore values and the models' table; a cell read alone as its column holds it, down to the
-floor, through caves and ore; the spawn's ground uncarved; the column model's cave air, ore block and opening.
-trove-world, the registry: an ore broken goes to its breaker's inventory as its item, stone gives Primal Grey.
-trove-tools: the private measurement and its synthetic twin, centred on a cave's mouth, which finds the ore the
-columns hold, on the ground and in the caves' walls too, dark covered air at a few per cent and open caves.
 
 ## 9. Dungeons
 

@@ -336,9 +336,7 @@ impl StoreData {
     }
 
     /// Every product the rows make, in file order, boxes first, a later product of an id in the
-    /// place of the earlier. A row with neither an id nor one item under `item/` to name a stack
-    /// by, with neither a tab nor a home, or with a time that does not read, is left out with a
-    /// warning.
+    /// place of the earlier; a row that does not read is left out with a warning.
     #[must_use]
     pub(crate) fn products(&self) -> Vec<Product> {
         let mut products = Vec::new();
@@ -434,9 +432,7 @@ impl StoreData {
     }
 
     /// The products the collectables row makes from `content`'s collection tables, recipes and
-    /// items (the file's comments say how), each priced in credits alone. A member with no item
-    /// to name it by is left out with a warning, and so is a price of `observed` that names no
-    /// member.
+    /// items, each priced in credits alone; a member with no item is left out with a warning.
     #[must_use]
     pub(crate) fn families(&self, content: &WorldContent) -> Vec<Product> {
         let mut products = Vec::new();
@@ -620,9 +616,8 @@ impl Product {
 
     /// The product, an `MTXProduct`, and for one of items only its entitlement, an
     /// `MTXEntitlement` (module docs); with months, a Patron tile's (OBSERVED, every Patron
-    /// product: f12 and f17 true, f23 its months; its f19 `PATRON` never travels by the schema
-    /// and has no reader, FACT); with a value, its sticker's in f24 (FACT). A `boost` among its
-    /// items puts them in f11.
+    /// product; its f19 `PATRON` never travels by the schema and has no reader, FACT), with a value
+    /// its sticker's in f24 (FACT).
     fn objects(&self, boost: bool) -> Result<(Val, Option<Val>), BuildError> {
         let [name, description] = &self.keys;
         let prices = [CREDITS, CUBITS].into_iter().zip(self.prices);
@@ -730,9 +725,7 @@ impl<'a> Uses<'a> {
     }
 
     /// The target of the grant of `KGrantType` `kind` naming `target` as troved serves it: an
-    /// item's path, a collectable's or a recipe's key as its players own it, an exe class's enum
-    /// name, nothing for an inventory expansion (the bag is at the client's cap); or why troved
-    /// cannot sell it.
+    /// item's path, a collectable's or a recipe's key, an exe class's enum name; or why not.
     fn served(&self, kind: i64, target: &str) -> Result<String, &'static str> {
         let recipes = &self.content.recipes;
         let owned = match kind {
@@ -886,8 +879,7 @@ pub struct Catalog {
 
 impl Catalog {
     /// The catalogue of the class page `classes` and the products of `data` that pass the load
-    /// check against `content` and the collectables and recipes of `players` (module docs).
-    /// Content with no items, the placeholder's, sells the class page alone.
+    /// check (module docs); the placeholder's content sells the class page alone.
     ///
     /// # Errors
     ///
@@ -1007,9 +999,7 @@ impl Catalog {
 
     /// The book that answers `RequestProductList(tab)` for `player` at `now_ms`, Unix
     /// milliseconds: the class page for its category, the tab's products listed then at their
-    /// prices then, built again only once a sale or a listed product's window began or ended, an
-    /// empty book for any other tab; for the Deals tab, which the world host answers from each
-    /// player's deals (`crate::world::host::WorldHost::deals`), a new player's.
+    /// prices then, an empty book for any other tab.
     #[must_use]
     pub fn book(&self, tab: &[u8], _player: AccountId, now_ms: i64) -> Vec<u8> {
         if tab == DEALS.as_bytes() {
@@ -1064,10 +1054,7 @@ impl Catalog {
     }
 
     /// The product a purchase of `id` buys, `_DEAL_CONVEYANCE` stripped: one of the book of its tab
-    /// that the player is served then (design M1), within its window, a deal only while the
-    /// player's list `deals` holds it; or why it is refused,
-    /// [`PurchaseRefusal::ProductNotPurchasable`] for a `_TRADABLE` id (troved has no trading),
-    /// [`PurchaseRefusal::ProductNotFound`] for any other.
+    /// that the player is served then (design M1), or why it is refused ([`PurchaseRefusal`]).
     ///
     /// # Errors
     ///
@@ -1136,9 +1123,7 @@ impl Catalog {
     }
 
     /// What the claims `keys` of `claims` give (design section 7): one product of no tab, named by
-    /// the claims that give something, of each one's points in cubits, the products it conveys as
-    /// an unlocker's ([`Catalog::unlock`]), their Patron days among them, and its items as
-    /// `claiming` says.
+    /// the claims that give something ([`Catalog::unlock`]).
     #[must_use]
     pub(crate) fn claimed(&self, claims: &Claims, keys: &[String], claiming: Claiming) -> Product {
         let (mut named, mut grants, mut badges) = (Vec::new(), Vec::new(), Vec::new());
@@ -1296,10 +1281,7 @@ mod tests {
         object.get(field).and_then(Value::as_zigzag).unwrap()
     }
 
-    /// Shop step SH1, install-gated (`TROVE_INSTALL`, a 103-457 install), on the install's content
-    /// and data/store.yaml: the Gems tab sells the gem booster box at 50 credits or 500 cubits,
-    /// eleven at 500 credits and thirty-three with a gem key at 1,500, each naming its own
-    /// entitlement, which the book holds with its items; and the class page is unchanged.
+    /// The install's Gems tab sells the gem booster box as the official store does.
     #[test]
     fn the_gems_book_sells_the_gem_booster_box_as_officially() {
         let Some((_, _, classes, catalog)) = install_catalog() else {
@@ -1350,18 +1332,7 @@ mod tests {
         );
     }
 
-    /// Shop step SH2, install-gated as SH1's: every collectable, costume and recipe the Style tab
-    /// lists is one the player's collections (0x1BC) name, so that the client draws it Owned, but
-    /// the Store Framework recipes a new player has not unlocked, each listed at a price in
-    /// credits, each tile with a picture of its own, and the book lists no more products than the
-    /// client draws in time, the rest no longer sold; the New tab lists a costume beside its tab,
-    /// and the bag's expansion is sold.
-    /// And (SH5, SH10) a new player's Deals tab
-    /// lists every pack and free deal of the data, every deal sold but the weekly ones of items
-    /// troved serves no use of, and the products of no tab are kept for an admin's grant, (SH6)
-    /// the Credit Pouch's product among them, which the pouch's unlocker shows, (SH7) the mastery
-    /// rewards' credits and (SH8) the Patron coins' days; the Patron tab lists the four passes and
-    /// the coin.
+    /// The Style, New, Deals and Patron tabs list what players own and the frameworks they lack.
     #[test]
     fn the_style_book_lists_what_players_own_and_the_frameworks_they_lack() {
         let Some((content, players, _, catalog)) = install_catalog() else {

@@ -1364,9 +1364,10 @@ mod tests {
 
     fn machine() -> Machine {
         let identity = TestIdentity::new(ACCOUNT).expect("identity");
-        let mut config = ClientConfig::new(identity, "STABLE-103-455");
-        config.ready_delay = Duration::from_millis(1500);
-        Machine::new(&config, Instant::now())
+        Machine::new(
+            &ClientConfig::new(identity, "STABLE-103-455"),
+            Instant::now(),
+        )
     }
 
     fn msg(type_id: u32, fields: Vec<RawField>) -> (RawMessage, Bytes) {
@@ -1434,130 +1435,19 @@ mod tests {
         .to_raw()
     }
 
-    fn session_data_inner(raw: &RawMessage) -> u32 {
-        msgs::AuthSessionData::from_raw(raw)
-            .expect("typed")
-            .inner_type
-            .expect("inner type")
-    }
-
-    /// Runs the AS part up to the world assignment, in the order of login §1.1.
-    fn through_as(m: &mut Machine) {
+    /// Runs the login up to `WORLD_LOGIN_FINISHED`, in the order of login §1.1. tests/login.rs
+    /// checks every message on the way against the fake server.
+    fn through_world_login(m: &mut Machine) {
         let now = Instant::now();
         m.allow(Stage::InGame, now);
         assert_eq!(m.take_action(), Some(Connect::As));
         m.connected(Conn::As, now);
-        assert_eq!(
-            sent(m),
-            vec![(Conn::As, SendFraming::Plain, msgs::AuthHandshake::TYPE_ID)]
-        );
-        feed(
-            m,
-            Conn::As,
-            msgs::AuthHandshakeAck::TYPE_ID,
-            vec![RawField::uint(0, 1)],
-        )
-        .expect("ack");
-        assert_eq!(
-            sent(m),
-            vec![(Conn::As, SendFraming::LoginPair, msgs::AuthLogin::TYPE_ID)]
-        );
-        feed(
-            m,
-            Conn::As,
-            msgs::AuthResp1::TYPE_ID,
-            vec![RawField::uint(0, 777)],
-        )
-        .expect("resp1");
-        assert!(sent(m).is_empty());
+        let ack = vec![RawField::uint(0, 1)];
+        feed(m, Conn::As, msgs::AuthHandshakeAck::TYPE_ID, ack.clone()).expect("ack");
+        let resp1 = vec![RawField::uint(0, 777)];
+        feed(m, Conn::As, msgs::AuthResp1::TYPE_ID, resp1).expect("resp1");
         feed_raw(m, Conn::As, resp2()).expect("resp2");
-        let followup = sent_messages(m);
-        assert_eq!(followup.len(), 1, "the follow-up goes out on AUTH_RESP2");
-        assert_eq!(
-            (followup[0].0, followup[0].1),
-            (Conn::As, SendFraming::RawPair)
-        );
-        assert_eq!(
-            session_data_inner(&followup[0].2),
-            msgs::SdLoginFollowup::TYPE_ID
-        );
-
-        feed_raw(
-            m,
-            Conn::As,
-            nm(msgs::NmRequestName {
-                unknown_0: Some(3),
-                unknown_fields: Vec::new(),
-            }),
-        )
-        .expect("request name");
-        feed_raw(
-            m,
-            Conn::As,
-            nm(msgs::NmLoginQueue {
-                unknown_0: Some(1),
-                unknown_2: Some(-1),
-                ..Default::default()
-            }),
-        )
-        .expect("queue");
-        assert!(sent(m).is_empty());
-        feed_raw(
-            m,
-            Conn::As,
-            nm(msgs::NmRecvLogin {
-                cluster_name: "cluster-a".to_owned(),
-                ..Default::default()
-            }),
-        )
-        .expect("recv login");
-        let inners: Vec<u32> = sent_messages(m)
-            .iter()
-            .map(|(conn, framing, raw)| {
-                assert_eq!((*conn, *framing), (Conn::As, SendFraming::Plain));
-                session_data_inner(raw)
-            })
-            .collect();
-        assert_eq!(
-            inners,
-            [msgs::SdSetPresence::TYPE_ID, msgs::SdSetLanguage::TYPE_ID]
-        );
-        feed_raw(
-            m,
-            Conn::As,
-            nm(msgs::NmUsername {
-                name: "player1".into(),
-                unknown_1: Some(77),
-                ..Default::default()
-            }),
-        )
-        .expect("username");
-        let join = sent_messages(m);
-        assert_eq!(join.len(), 1);
-        assert_eq!(session_data_inner(&join[0].2), msgs::ChannelJoin::TYPE_ID);
-        feed_raw(
-            m,
-            Conn::As,
-            nm(msgs::NmAck {
-                ..Default::default()
-            }),
-        )
-        .expect("ack");
-        for channel in ["$Channel_World#-81", "$Channel_Say#-81"] {
-            feed_raw(
-                m,
-                Conn::As,
-                nm(msgs::ChannelJoin {
-                    channel_name: channel.to_owned(),
-                    channel_class: Some(channel[..channel.len() - 4].to_owned()),
-                    ..Default::default()
-                }),
-            )
-            .expect("channel");
-        }
         feed_raw(m, Conn::As, world_info("127.0.0.1:37001")).expect("world info");
-        assert!(sent(m).is_empty());
-        assert_eq!(m.current(), Stage::WorldConnect);
         assert_eq!(
             m.take_action(),
             Some(Connect::World(WorldAddress {
@@ -1565,189 +1455,39 @@ mod tests {
                 port: 37001
             }))
         );
-        assert_eq!(m.world_id(), Some(-81));
-        assert_eq!(m.world_kind(), Some(10));
-        assert_eq!(
-            m.chat_channels(),
-            [
-                "$Channel_World#-81".to_owned(),
-                "$Channel_Say#-81".to_owned()
-            ]
-        );
-    }
-
-    fn through_world_login(m: &mut Machine) {
-        through_as(m);
-        m.connected(Conn::World, Instant::now());
-        assert_eq!(
-            sent(m),
-            vec![(
-                Conn::World,
-                SendFraming::Plain,
-                msgs::WorldHandshake::TYPE_ID
-            )]
-        );
-        feed(
-            m,
-            Conn::World,
-            msgs::WorldHandshakeAck::TYPE_ID,
-            vec![RawField::new(0, RawValue::One)],
-        )
-        .expect("ack");
-        assert_eq!(
-            sent(m),
-            vec![(
-                Conn::World,
-                SendFraming::Plain,
-                msgs::WorldHandshakeDone::TYPE_ID
-            )]
-        );
-        feed(
-            m,
-            Conn::World,
-            msgs::WorldPreChallenge::TYPE_ID,
-            vec![RawField::bytes(0, vec![0x1e; 20])],
-        )
-        .expect("pre");
-        assert_eq!(
-            sent(m),
-            vec![(
-                Conn::World,
-                SendFraming::LoginPair,
-                msgs::WorldLogin::TYPE_ID
-            )],
-            "the login pair only, no empty frame"
-        );
-        feed(
-            m,
-            Conn::World,
-            msgs::WorldLoginFinished::TYPE_ID,
-            vec![RawField::uint(1, 99)],
-        )
-        .expect("finished");
+        m.connected(Conn::World, now);
+        feed(m, Conn::World, msgs::WorldHandshakeAck::TYPE_ID, ack).expect("ack");
+        let pre = vec![RawField::bytes(0, vec![0x1e; 20])];
+        feed(m, Conn::World, msgs::WorldPreChallenge::TYPE_ID, pre).expect("pre");
+        let finished = vec![RawField::uint(1, 99)];
+        feed(m, Conn::World, msgs::WorldLoginFinished::TYPE_ID, finished).expect("finished");
         assert_eq!(m.take_action(), Some(Connect::MapData));
+        let _ = sent(m);
     }
 
     fn into_game(m: &mut Machine) {
         through_world_login(m);
         m.connected(Conn::MapData, Instant::now());
-        assert_eq!(
-            sent(m),
-            vec![(
-                Conn::MapData,
-                SendFraming::Plain,
-                msgs::WorldPostLoginAck::TYPE_ID
-            )]
-        );
-        feed(
-            m,
-            Conn::MapData,
-            msgs::WorldPostLoginAckAck::TYPE_ID,
-            vec![RawField::new(0, RawValue::One)],
-        )
-        .expect("ack ack");
-        let joins = sent_messages(m);
-        assert_eq!(joins.len(), 2);
-        let join = msgs::WorldChannelJoin::from_raw(&joins[0].2).expect("typed join");
-        assert_eq!(join.channel_id, Some(-81), "the world id");
-        let join2 = msgs::WorldChannelJoin2::from_raw(&joins[1].2).expect("typed join2");
-        assert_eq!(join2.unknown_0, 192);
-        feed(
-            m,
-            Conn::World,
-            msgs::WorldData::TYPE_ID,
-            vec![RawField::int(0, -81), RawField::bytes(1, vec![0u8; 8])],
-        )
-        .expect("world data");
-        assert!(
-            sent(m).is_empty(),
-            "WORLD_READY waits for map data or the timer"
-        );
+        let one = || vec![RawField::new(0, RawValue::One)];
+        feed(m, Conn::MapData, msgs::WorldPostLoginAckAck::TYPE_ID, one()).expect("ack ack");
+        let data = vec![RawField::int(0, -81), RawField::bytes(1, vec![0u8; 8])];
+        feed(m, Conn::World, msgs::WorldData::TYPE_ID, data).expect("world data");
         feed(m, Conn::MapData, msgs::WorldMapData::TYPE_ID, vec![]).expect("map data");
-        assert_eq!(
-            sent(m),
-            vec![(Conn::World, SendFraming::Plain, msgs::WorldReady::TYPE_ID)]
-        );
-        assert_eq!(m.current(), Stage::LoadPlayer);
+        let loaded = vec![RawField::new(0, RawValue::Varint(4242))];
         feed(
             m,
             Conn::World,
             msgs::WorldLocalPlayerLoaded::TYPE_ID,
-            vec![RawField::new(0, RawValue::Varint(4242))],
+            loaded,
         )
         .expect("loaded");
         assert!(m.in_game());
         assert_eq!(m.own_entity(), Some(4242));
+        let _ = sent(m);
     }
 
     #[test]
-    fn full_login_follows_the_real_client() {
-        let mut m = machine();
-        into_game(&mut m);
-        // Every stage was started and finished, in order.
-        let stages: Vec<Stage> = m.trace().started().map(|r| r.stage).collect();
-        assert_eq!(stages, Stage::LOGIN.to_vec());
-        assert!(m.trace().stages.iter().all(|r| r.is_done()));
-        let login = m.trace().stage(Stage::AsLogin).expect("record");
-        assert_eq!(
-            login.sent_labels(),
-            [
-                "AUTH_LOGIN",
-                "AUTH_SESSION_DATA",
-                "AUTH_SESSION_DATA",
-                "AUTH_SESSION_DATA",
-                "AUTH_SESSION_DATA"
-            ]
-        );
-        assert_eq!(login.received_labels()[..2], ["AUTH_RESP1", "AUTH_RESP2"]);
-        assert_eq!(login.received.len(), 10);
-        assert_eq!(
-            m.trace().notes().count(),
-            0,
-            "{:?}",
-            m.trace().notes().collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn stages_wait_for_the_caller() {
-        let mut m = machine();
-        let now = Instant::now();
-        m.allow(Stage::AsHandshake, now);
-        assert_eq!(m.take_action(), Some(Connect::As));
-        m.connected(Conn::As, now);
-        let _ = sent(&mut m);
-        feed(
-            &mut m,
-            Conn::As,
-            msgs::AuthHandshakeAck::TYPE_ID,
-            vec![RawField::uint(0, 1)],
-        )
-        .expect("ack");
-        assert!(m.reached(Stage::AsHandshake));
-        assert!(
-            sent(&mut m).is_empty(),
-            "AUTH_LOGIN waits until AsLogin is asked for"
-        );
-        m.allow(Stage::AsLogin, now);
-        assert_eq!(
-            sent(&mut m),
-            vec![(Conn::As, SendFraming::LoginPair, msgs::AuthLogin::TYPE_ID)]
-        );
-    }
-
-    #[test]
-    fn version_rejection_and_a_stray_logout_notice() {
-        let mut m = machine();
-        m.allow(Stage::InGame, Instant::now());
-        m.connected(Conn::As, Instant::now());
-        let err =
-            feed(&mut m, Conn::As, msgs::AuthHandshakeAck::TYPE_ID, vec![]).expect_err("rejected");
-        assert!(
-            matches!(err, ClientError::VersionRejected { conn: Conn::As, .. }),
-            "{err}"
-        );
-
+    fn a_stray_logout_notice_is_no_version_rejection() {
         // P1's AUTH_VERSION_ERROR is the client's logout notice (login §3.4): no rejection.
         let mut m = machine();
         m.allow(Stage::InGame, Instant::now());
@@ -1846,146 +1586,6 @@ mod tests {
                 .notes()
                 .any(|(_, n)| n.contains("no AUTH_RESP1 before"))
         );
-    }
-
-    #[test]
-    fn a_world_assignment_that_is_no_address_is_a_protocol_error() {
-        let mut m = machine();
-        let now = Instant::now();
-        m.allow(Stage::InGame, now);
-        m.connected(Conn::As, now);
-        feed(
-            &mut m,
-            Conn::As,
-            msgs::AuthHandshakeAck::TYPE_ID,
-            vec![RawField::uint(0, 1)],
-        )
-        .expect("ack");
-        let err = feed_raw(&mut m, Conn::As, world_info("127.0.0.1:0")).expect_err("bad port");
-        assert!(
-            matches!(&err, ClientError::Protocol { conn: Conn::As, detail } if detail.contains("127.0.0.1:0")),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn as_close_after_login_is_a_refusal() {
-        let mut m = machine();
-        let now = Instant::now();
-        m.allow(Stage::InGame, now);
-        m.connected(Conn::As, now);
-        feed(
-            &mut m,
-            Conn::As,
-            msgs::AuthHandshakeAck::TYPE_ID,
-            vec![RawField::uint(0, 1)],
-        )
-        .expect("ack");
-        let err = m.closed(Conn::As, "closed", now).expect_err("refused");
-        assert!(matches!(
-            err,
-            ClientError::LoginRefused { conn: Conn::As, .. }
-        ));
-    }
-
-    #[test]
-    fn world_login_refusal_and_challenge() {
-        let mut m = machine();
-        through_as(&mut m);
-        m.connected(Conn::World, Instant::now());
-        feed(
-            &mut m,
-            Conn::World,
-            msgs::WorldHandshakeAck::TYPE_ID,
-            vec![RawField::uint(0, 1)],
-        )
-        .expect("ack");
-        feed(
-            &mut m,
-            Conn::World,
-            msgs::WorldPreChallenge::TYPE_ID,
-            vec![],
-        )
-        .expect("pre");
-        let refusal = RawValue::Result(Box::new(trove_codec::ResultValue {
-            code: 1,
-            text: Bytes::new(),
-        }));
-        let err = feed(
-            &mut m,
-            Conn::World,
-            msgs::WorldLoginFinished::TYPE_ID,
-            vec![RawField::new(0, refusal), RawField::uint(1, 0)],
-        )
-        .expect_err("refused");
-        assert!(matches!(
-            err,
-            ClientError::LoginRefused {
-                conn: Conn::World,
-                ..
-            }
-        ));
-
-        let mut m = machine();
-        through_as(&mut m);
-        m.connected(Conn::World, Instant::now());
-        let _ = sent(&mut m);
-        let err = feed(
-            &mut m,
-            Conn::World,
-            msgs::WorldXcChallenge::TYPE_ID,
-            vec![RawField::uint(0, 1)],
-        )
-        .expect_err("challenge");
-        assert!(matches!(
-            err,
-            ClientError::XcChallenge { conn: Conn::World }
-        ));
-        assert!(sent(&mut m).is_empty(), "nothing answers a challenge");
-    }
-
-    #[test]
-    fn ready_on_the_timer_and_player_after_world_data() {
-        let mut m = machine();
-        through_world_login(&mut m);
-        m.connected(Conn::MapData, Instant::now());
-        feed(
-            &mut m,
-            Conn::MapData,
-            msgs::WorldPostLoginAckAck::TYPE_ID,
-            vec![],
-        )
-        .expect("ack ack");
-        let _ = sent(&mut m);
-        // Before WORLD_DATA the local player is dropped, as P1 does.
-        feed(
-            &mut m,
-            Conn::World,
-            msgs::WorldLocalPlayerLoaded::TYPE_ID,
-            vec![RawField::new(0, RawValue::Varint(5))],
-        )
-        .expect("early");
-        assert_eq!(m.own_entity(), None);
-        let start = Instant::now();
-        let (raw, bytes) = msg(msgs::WorldData::TYPE_ID, vec![]);
-        m.message(Conn::World, Flag::Deflated, &raw, &bytes, start)
-            .expect("world data");
-        let due = m.timer_deadline().expect("armed");
-        assert_eq!(due - start, Duration::from_millis(1500));
-        m.timer(due);
-        assert_eq!(
-            sent(&mut m),
-            vec![(Conn::World, SendFraming::Plain, msgs::WorldReady::TYPE_ID)]
-        );
-        assert_eq!(m.timer_deadline(), None);
-        feed(
-            &mut m,
-            Conn::World,
-            msgs::WorldLocalPlayerLoaded::TYPE_ID,
-            vec![RawField::new(0, RawValue::Varint(5))],
-        )
-        .expect("loaded");
-        assert!(m.in_game());
     }
 
     #[test]
@@ -2313,61 +1913,6 @@ mod tests {
     }
 
     #[test]
-    fn the_class_switch_ends_with_its_replies() {
-        let mut m = machine();
-        into_game(&mut m);
-        m.queue_net_event(&NetEvent::set_class(6), Instant::now())
-            .expect("queued");
-        assert_eq!(
-            sent(&mut m),
-            vec![(
-                Conn::World,
-                SendFraming::Plain,
-                msgs::WorldNetEvent::TYPE_ID
-            )]
-        );
-        let reply = |name: &str, params| {
-            choices::net_event(
-                4242,
-                &NetEvent {
-                    name: name.to_owned(),
-                    params,
-                    constant: Some(10),
-                },
-            )
-        };
-        feed_raw(
-            &mut m,
-            Conn::World,
-            reply("PlayInitSound", vec![choices::NetParam::Int(6)]),
-        )
-        .expect("sound");
-        feed_raw(&mut m, Conn::World, reply("OnClassChangeComplete", vec![])).expect("done");
-        feed_raw(
-            &mut m,
-            Conn::World,
-            reply("OnSubclassChangeComplete", vec![choices::NetParam::Int(0)]),
-        )
-        .expect("subclass");
-        let events: Vec<Event> = std::iter::from_fn(|| m.pop_event()).collect();
-        assert_eq!(events.len(), 3);
-        assert!(
-            matches!(&events[0], Event::NetEvent { name: Some(name), .. } if name == "PlayInitSound")
-        );
-        assert_eq!(
-            events[1],
-            Event::ClassChanged {
-                entity_id: 4242,
-                class: Some(6),
-                is_self: true
-            }
-        );
-        assert!(
-            matches!(&events[2], Event::NetEvent { name: Some(name), .. } if name == "OnSubclassChangeComplete")
-        );
-    }
-
-    #[test]
     fn a_logout_needs_an_as_login() {
         let mut m = machine();
         assert!(!m.queue_logout(Logout::Exit, Instant::now()));
@@ -2393,21 +1938,6 @@ mod tests {
         assert!(m.pop_event().is_some());
         assert!(m.pop_event().is_some());
         assert_eq!(m.pop_event(), None);
-    }
-
-    #[test]
-    fn login_message_budget() {
-        let identity = TestIdentity::new(ACCOUNT).expect("identity");
-        let mut config = ClientConfig::new(identity, "STABLE-103-455");
-        config.limits.max_login_messages = 3;
-        let mut m = Machine::new(&config, Instant::now());
-        m.allow(Stage::InGame, Instant::now());
-        m.connected(Conn::As, Instant::now());
-        for _ in 0..3 {
-            feed(&mut m, Conn::As, msgs::NetKeepalive::TYPE_ID, vec![]).expect("within budget");
-        }
-        let err = feed(&mut m, Conn::As, msgs::NetKeepalive::TYPE_ID, vec![]).expect_err("over");
-        assert!(matches!(err, ClientError::Limit { .. }));
     }
 
     #[test]

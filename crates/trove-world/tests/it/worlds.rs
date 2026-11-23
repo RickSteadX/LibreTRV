@@ -307,13 +307,10 @@ fn the_recipes_take_names_and_assets_the_install_has() {
     let has_prefab = |path: &str| install.entry(&format!("{path}.binfab")).is_some();
     assert!(has_key(START_OBJECTIVE), "{START_OBJECTIVE}");
     for biome in Biome::ALL {
-        assert!(has_key(biome.objective()), "{biome}: {}", biome.objective());
-        assert!(
-            has_prefab(biome.lighting()),
-            "{biome}: {}",
-            biome.lighting()
-        );
-        if let Some(weather) = biome.weather() {
+        let row = &biome.row().look;
+        assert!(has_key(&row.objective), "{biome}: {}", row.objective);
+        assert!(has_prefab(&row.lighting), "{biome}: {}", row.lighting);
+        if let Some(weather) = &row.weather {
             assert!(has_prefab(weather), "{biome}: {weather}");
         }
     }
@@ -321,7 +318,8 @@ fn the_recipes_take_names_and_assets_the_install_has() {
     for tier in ZoneLevel::all() {
         for zone in Recipe::newest(tier).zones {
             assert!(has_key(zone.name), "{tier}: {}", zone.name);
-            assert!(has_prefab(zone.lighting()), "{tier}: {}", zone.lighting());
+            let lighting = &zone.biome.row().look.lighting;
+            assert!(has_prefab(lighting), "{tier}: {lighting}");
         }
     }
 }
@@ -342,7 +340,7 @@ fn the_ground_takes_the_installs_natural_blocks() {
         natural.contains(&(i64::from(cell.kind), i64::from(cell.data)))
     };
     for biome in Biome::ALL {
-        let ground = biome.ground();
+        let ground = biome.row().ground;
         for cell in [ground.surface, ground.soil, ground.stone]
             .into_iter()
             .chain(ground.sub.map(|sub| sub.surface))
@@ -361,8 +359,8 @@ fn every_biome_grows_the_installs_blueprints() {
     let install = Install::open(root).expect("the install opens");
     let decorations = Decorations::load(&install).expect("the blueprints read");
     for biome in Biome::ALL {
-        for &(name, weight) in biome.growth().kinds {
-            assert!(weight > 0, "{biome}: {name}");
+        for (name, weight) in &biome.row().growth.kinds {
+            assert!(*weight > 0, "{biome}: {name}");
             let decoration = decorations
                 .get(name)
                 .unwrap_or_else(|| panic!("{biome}: no blueprint {name} keeps a cell"));

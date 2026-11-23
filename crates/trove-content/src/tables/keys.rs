@@ -237,17 +237,10 @@ impl CreatureKeys {
     }
 
     /// Reads, for each prefab of `prefabs` with text keys or among the `creatures` and with an
-    /// animation set ([`super::Prefab::rig`]) and each state a 0x2BA of `prefabs` asks its graph
-    /// for ([`GRAPH_MODE`]), and for the `creatures`, its own, each state their brains' uses play
-    /// ([`Prefab::use_states`]) and [`MOVE_STATE`], what the state plays when an animation of it
-    /// holds one of the keys (for its own, or its turning, pace, [`CHANNEL`], [`INTERRUPTIBLE`],
-    /// [`LEAP_EVENTS`], [`THROW_EVENTS`] or a bone it follows: where its chain's `Bone` spawns,
-    /// pulses and shaped hits stand, and its brain uses' shapes, [`super::BrainShape`]), and the
-    /// rest pose of its own's followed bones and its body's ([`super::BodyPart`]). Each class
-    /// prefab of `uses` is one of its own too, its rig its f4 and f5: the bones its class chains'
-    /// `Bone` spawns stand at, at rest in its idle's first frame, as its throw bone is (the
-    /// Revenant's step RV6; a class's bind pose may be in other units). A set or an animation that
-    /// cannot be read leaves its creature's state out.
+    /// animation set ([`super::Prefab::rig`]), what each state it plays does when an animation of
+    /// it holds one of the keys, with the bones it follows ([`super::BodyPart`]); each class prefab
+    /// of `uses` too, on its rig. A set or an animation that cannot be read leaves its creature's
+    /// state out.
     #[must_use]
     pub fn load(
         install: &Install,
@@ -390,10 +383,7 @@ impl FromIterator<((String, String), KeyTimes)> for CreatureKeys {
 }
 
 /// The bones of `skeleton` that `creature`, a creature of its own, follows, by name, with their
-/// index: where the `Bone` and `ThrowTarget` spawns, the pulses and the shaped hits of its chain
-/// (to the creatures it bears, [`Prefabs::reach_mob`]) stand, its brain uses' shapes
-/// ([`super::BrainShape`]), `Throw` gates' and throws' throw bone, and its body's shapes
-/// ([`super::BodyPart`]).
+/// index: where its chain's spawns, pulses, hits, brain shapes and throws stand, and its body's.
 fn followed<'a>(
     creature: &'a Prefab,
     prefabs: &'a Prefabs,

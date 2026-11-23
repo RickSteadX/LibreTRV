@@ -108,11 +108,7 @@ impl ItemData {
     }
 
     /// Puts values stored in an older form into the current one, keeping every amount: the
-    /// store's loads run it on each item they read. A piece's secondaries are its rolls after the
-    /// leading ones, which rows stored before they were kept count as 0. A piece stored before
-    /// the official form held as each roll's value its amount at the piece's level L: its 0-star
-    /// value is value × 10/(10 + L) and its 5-star value value × 15/(10 + L), its stats staying
-    /// as stored. A gem stored before its rolls were kept gets them from `tiers` ([`GemData`]).
+    /// store's loads run it on each item they read.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // levels 0 to 5, f32s
     pub fn settle(&mut self, tiers: &GemTiers) {
         let gear = match self {

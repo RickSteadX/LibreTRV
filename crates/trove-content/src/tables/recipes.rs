@@ -442,25 +442,9 @@ impl RecipeBook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binfab::testing::{field, int, obj, string};
     use crate::binfab::{Element, encode_sections};
     use crate::tables::{collection_type, recipe_item_type};
-    use crate::varint::zigzag;
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
-
-    fn int(number: u64, value: i64) -> Field<'static> {
-        field(number, Value::Varint(zigzag(value)))
-    }
-
-    fn string(number: u64, value: &'static str) -> Field<'static> {
-        field(number, Value::Bytes(value.as_bytes()))
-    }
-
-    fn obj(fields: Vec<Field<'static>>) -> Value<'static> {
-        Value::Object(Object { fields })
-    }
 
     fn list(number: u64, items: Vec<Value<'static>>) -> Field<'static> {
         let element = items.first().map_or(Element::Composite(2), Value::element);

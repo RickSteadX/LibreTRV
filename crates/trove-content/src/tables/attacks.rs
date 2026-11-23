@@ -17,11 +17,9 @@
 //! stat of the damage type (field 26, or field 11 when field 26 is −1) times field 12, and a
 //! critical hit's multiplier (field 25) and chance bonus (field 28). The knight's basic attack has
 //! field 32 150, field 12 4.55 and field 11 0 (physical); the ice mage's shards field 32 350,
-//! field 12 2.25 and field 11 1 (spell) (FACT, the install). For the ability engine
-//! (docs/abilities-plan.md step 1) it also reads the power, the knockback's fields (a mob's hits
-//! use them), the hit form's f21, the shield pass f24, the block damage, the stability share and
-//! the fuel its landing fills (f17, f15); [`DamageParameters`] holds it with the object's two
-//! effect prefabs, f16 and f20. A heal's object is [`HealingParameters`].
+//! field 12 2.25 and field 11 1 (spell) (FACT, the install). [`DamageParameters`] also holds what
+//! the ability engine reads, with the object's two effect prefabs, f16 and f20; a heal's object is
+//! [`HealingParameters`].
 //!
 //! An ability that shoots (component 0xBA) names its projectile's prefab inside that component
 //! (OBSERVED: `abilities/icemage/iceshards` names `abilities/icemage/iceshards_bullet`); its
@@ -742,12 +740,9 @@ fn block_attack(hit: DamageInfo) -> Option<BlockAttack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binfab::testing::field;
     use crate::binfab::{Entity, Field, assemble_entity, encode_sections};
     use crate::varint::zigzag;
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
 
     fn parameters(power: i64, damage: i64, kind: i64, factor: f32) -> Value<'static> {
         Value::Object(Object {

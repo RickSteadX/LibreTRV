@@ -15,36 +15,12 @@
 //! | the spawn burst | `WORLD_SPAWN_ENTITY`: an entity id, its entity, its cell, its owner | entity ids, in fields 0 and 6 and in the entity's header |
 //! | the own line | `WORLD_LOCAL_PLAYER_LOADED` | the player's entity id, in field 0, and its own entity, in field 2 |
 //!
-//! The file names each place troved fills in, its substitutions. An id in a field of a part goes
-//! into the struct's field; inside a blob (an entity's header, an id or the world id as eight
-//! bytes) it stays a byte-level substitution until a service builder makes those blobs itself. A
-//! message of one of these kinds is held typed when it decodes as its struct, the struct encodes
-//! back to the captured bytes, and the struct has a field for every substitution the file names on
-//! it. Anything else stays as captured with its substitutions, and so does every message of the
-//! other kinds: the map data (the columns of the hub's model, `crate::world::columns`), the events
-//! and updates about other entities, and the messages the schema set does not describe. Each part
-//! goes out in the phase and at the place the file puts it, so a player gets the entry as the file
-//! holds it with troved's values in: the entity ids, the world id and the account id.
-//!
-//! One service is troved's own: the atlas. The service whose entity holds `AtlasPortalService`
-//! gets troved's in place of the captured one ([`super::atlas_body`], docs/worlds-plan.md step
-//! W9), which lists the worlds troved serves and locks them by power rank; the entity's other
-//! components and its header stay as captured ([`HubEntrySummary::atlas`]). The Daily Bonus
-//! service's weekday is the player's day ([`EntryContext::weekday`]), the rest as captured.
-//!
 //! A typed part writes an integer by the value rule, as the official encoders do (OBSERVED: 0 and
 //! 1 on wires 0 and 1, larger values on wire 3, negative ones on wire 2), where a message kept as
 //! captured keeps the wire its field had. A part is held typed only when it encodes back to its
 //! captured bytes, so the two differ only where troved puts 0 or 1 in place of a larger id; troved
 //! hands its players ids above every id the file names ([`HubEntry::highest_entity_id`]), so that
 //! does not happen with a real entry (INFERRED).
-//!
-//! Every player's own entity is built into the own line by [`PlayerBuilder::own`], from the
-//! profile troved gives it at `WORLD_READY`. The other players get it as
-//! [`HubEntry::others_entity`] builds it, and its class switches as
-//! [`HubEntry::class_change_components`] does. With a starter class ([`HubEntry::starter_class`])
-//! classes are owned, a new player owning only that one, as the binary serves its players
-//! (`world.starter_class`).
 //!
 //! # An adventure world's entry
 //!
@@ -154,9 +130,8 @@ fn privilege_level(message: &RawMessage, own: u64, privilege: i64) -> Option<Raw
 }
 
 /// A world service of the entry: one `WORLD_SERVICE_STATE`. The services are game-generic (27 of
-/// 28 bodies were byte-identical in both S1 hub logins, OBSERVED), but they come from a capture:
-/// troved keeps their entities as captured until a service builder makes them from the component
-/// schema. `Debug` leaves the name and the entity out.
+/// 28 bodies were byte-identical in both S1 hub logins, OBSERVED). `Debug` leaves the name and the
+/// entity out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ServiceEntity {
     /// Its entity id (field 0): a small id, 1 to 42 in S1 (OBSERVED).
@@ -438,10 +413,7 @@ fn contests_service(services: &[Part<ServiceEntity>]) -> Option<usize> {
 }
 
 /// `service` with `body` in place of the component `wire` its entity holds, every other
-/// component and the entity's header as captured, so the file's substitutions of the entity's id
-/// still apply; `None` when it holds no such component. An entity troved cannot take apart and
-/// put together again byte for byte, or one whose substitutions lie at an offset inside it, keeps
-/// its captured component (logged).
+/// component and the entity's header as captured; `None` when it holds no such component.
 fn with_component(
     service: &Part<ServiceEntity>,
     wire: u64,
@@ -501,8 +473,6 @@ pub struct CapturedPlot {
 
 /// The plot `spawn` brings: `None` for a spawn of anything else, an error for a plot whose 0x92
 /// does not read or whose transform does not stand where its 0x92 puts it ([`PlotSpec::stand`]).
-/// A plot comes as the entity of a form-B spawn, or over [`crate::protocol::PLOT_PREFAB`] in
-/// form A.
 pub(crate) fn captured_plot(
     spawn: &wire::WorldSpawnEntity,
 ) -> Option<Result<CapturedPlot, &'static str>> {
@@ -734,11 +704,8 @@ impl Parts {
 
 impl HubEntry {
     /// The hub entry of the shared entry file `file` (`troveps-world-entry/2`, read by
-    /// [`CapturedEntryContent`], its map data filled in from the captured columns where the
-    /// startup does that), with players built by `players`. With `starter` (a wire number)
-    /// classes are owned: a new player starts in that class and owns it alone, as the binary
-    /// serves its players (`world.starter_class`). With `None` every class is available, as in
-    /// troved's tests ([`trove_world::RegistryOptions::starter_class`]).
+    /// [`CapturedEntryContent`]), with players built by `players`; with `starter` (a wire number) a
+    /// new player starts in that class and owns it alone (`world.starter_class`).
     ///
     /// # Errors
     ///
@@ -846,13 +813,8 @@ impl HubEntry {
     }
 
     /// The entry troved's tests serve: a synthetic shared entry whose players the synthetic
-    /// builder builds ([`PlayerBuilder::synthetic`]), new ones starting in `starter_class` as for
-    /// [`HubEntry::new`]. The entry is a `troveps-world-entry/2` file of a made-up capture, written
-    /// in memory in the form `trovecap world-entry --without-own-entity` writes and read as
-    /// troved reads one: `WORLD_DATA` naming the world, then the own `WORLD_LOCAL_PLAYER_LOADED`
-    /// without its entity, marked for the builder. Its `WORLD_DATA` has no world object, so it
-    /// goes out as captured; the entry sends no map columns, so its map data is the empty
-    /// `WORLD_MAP_DATA`; and nothing of an install or a capture is in it.
+    /// builder builds ([`PlayerBuilder::synthetic`]), with nothing of an install or a capture in
+    /// it.
     ///
     /// # Errors
     ///
@@ -923,7 +885,8 @@ impl HubEntry {
     /// not keep (it takes the column's origin), and how many it left out. The hub's generated
     /// ground replaces the captured ground behind the plaza, so the captured entities standing
     /// there would float or sink: troved leaves them out (docs/worldgen.md section 1; 107 of the
-    /// hub capture's 385, OBSERVED with `private_plaza_measurements`). An entity's column is that
+    /// hub capture's 385, OBSERVED with `private_plaza_measurements`, now in
+    /// `git show 7d24e254:crates/troved/src/world/columns.rs`). An entity's column is that
     /// of its cell, `WORLD_SPAWN_ENTITY` fields 3 and 5, each 0 when left out (OBSERVED: the cell
     /// is the 16-block cell of the entity's position, docs/research/s7-spawn-and-chat.md section
     /// 3.1). Every other message stays where it is; so do the plots in kept columns.

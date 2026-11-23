@@ -1,14 +1,10 @@
 //! Headless protocol-level test client for our own server (troved).
 //!
 //! The client logs in the way the real client of build 103-455 did in the S1 capture
-//! (docs/research/s2b-s7a-login-anatomy.md): the auth server (AS) handshake and login, the
-//! session-data follow-ups, the world assignment in `NM_WORLD_INFO`, the world handshake, login
-//! and channel join, and the post-login map-data connection, all over the frame layer of
-//! `trove-frame` (AES-128-CFB128, X9.23 padding, per-direction zlib). In game it answers the AS
-//! keepalives with its clock ping and echoes the map-data pings, moves with `MovementUpdate`
-//! events, switches class, hands out typed events, and says goodbye with the logout notice.
-//! Because it mirrors the real client, a server that serves it is exercised the way the real
-//! client exercises it.
+//! (docs/research/s2b-s7a-login-anatomy.md), over the frame layer of `trove-frame`, and in game
+//! answers the liveness messages, moves, switches class, hands out typed events and says goodbye
+//! with the logout notice, so that a server that serves it is exercised the way the real client
+//! exercises it.
 //!
 //! # Safety promises
 //!
@@ -24,48 +20,28 @@
 //!   traces and events carry type ids, names, lengths and timings only; `Debug` output of the
 //!   identity and the configuration is redacted. Frame-layer internals (the deflater's window,
 //!   socket buffers) are outside this crate's reach.
-//! - **Bounded work.** Frame size, inflated size, messages per frame, fields per message (nested
-//!   sequences included, counted before anything is allocated), nesting depth, messages before the
-//!   client is in game, trace records and queued events are all limited ([`Limits`]), and every
-//!   wait has a timeout ([`Timeouts`]). The parse limits are sized for the server traffic S1
-//!   showed (INFERRED, see [`choices::MAX_FIELDS_PER_MESSAGE`]). Entities and update runs are read
-//!   by trove-entity, whose grammar (trove-content's binfab reader) follows at most 64 levels of
-//!   nesting and reserves room for at most 1,024 elements of a count a body declares before it
-//!   reads them.
+//! - **Bounded work.** Frames, messages, fields (counted before anything is allocated), nesting,
+//!   trace records and queued events are all limited ([`Limits`]), and every wait has a timeout
+//!   ([`Timeouts`]). The parse limits are sized for the server traffic S1 showed (INFERRED, see
+//!   [`choices::MAX_FIELDS_PER_MESSAGE`]). Entities are read by trove-entity, whose grammar follows
+//!   at most 64 levels of nesting and reserves room for at most 1,024 elements of a declared count.
 //!
 //! # What is verified and what is not
 //!
-//! The frame layer, the message codec with its net-event parameter codec, and the entity reader
-//! (trove-entity, against the component schema read from the 103-457 client) are tested in their
-//! own crates, and troved encodes with the same ones: a fault in a shared encoding shows in the
-//! byte forms the tests pin, not here. What the client does with what it reads is its own, in
-//! [`choices`] and the state machine, so that it stays an independent check of the server's
-//! behaviour. The conversation follows
-//! one official session, S1 (docs/research/s1-capture-results.md), read through the `p1-103-455`
-//! schema set; where S1 is silent it follows prior-art client P1 (NepoOwen/trove-network-client,
-//! MIT; through `docs/research/p1-message-layer.md` and `docs/research/p1-frame-layer.md`). That
-//! the real client accepts a server answering this way is spike S4's question. Choices the
-//! sources do not settle are INFERRED. All of them, with their sources, live in one module,
-//! [`choices`], so that the next capture changes one file:
-//!
-//! - frame use per message: the lead frames and which logins go compressed;
-//! - the world assignment: the address form of `NM_WORLD_INFO` and the world id as the channel;
-//! - what counts as a refused login, a rejected version, and the in-game condition;
-//! - liveness: the clock ping answering the AS keepalives, the map-data ping echo;
-//! - movement and entity layouts: `MovementUpdate`, and what the client takes from the transform
-//!   and class components of entities and updates, which it reads through trove-entity;
-//! - net events: `SetClass` and its three replies, interactions and item RPCs.
+//! The frame layer, the message codec and the entity reader are tested in their own crates, and
+//! troved encodes with the same ones. What the client does with what it reads is its own, so that
+//! it stays an independent check of the server's behaviour. The conversation follows one official
+//! session, S1 (docs/research/s1-capture-results.md), and where S1 is silent prior-art client P1
+//! (NepoOwen/trove-network-client, MIT; through `docs/research/p1-message-layer.md` and
+//! `docs/research/p1-frame-layer.md`). Choices the sources do not settle are INFERRED; all of them,
+//! with their sources, live in [`choices`], so that the next capture changes one file.
 //!
 //! # Using it
 //!
-//! [`Session`] drives the login step by step ([`Session::advance_to`], [`Session::step`]) or as
-//! a whole ([`Session::login`]), keeping a [`Trace`] of every stage: messages sent and received
-//! per connection, with timings. In game, [`Session::poll_event`] answers the server's liveness
-//! messages and returns [`Event`]s, [`Session::send_movement`] sends a `MovementUpdate`, and
-//! [`Session::send_net_event`] sends a named game event, such as [`Session::switch_class`]'s
-//! `SetClass`. [`Session::close`] sends the logout notice and closes. The library takes the
-//! frame layer's [`FramingKeys`] from the caller; `trove-hc` loads them from the install or a
-//! secrets directory.
+//! [`Session`] drives the login step by step ([`Session::advance_to`], [`Session::step`]) or whole
+//! ([`Session::login`]), keeping a [`Trace`] of every stage. In game, [`Session::poll_event`]
+//! answers the server's liveness messages and returns [`Event`]s, and [`Session::send_movement`]
+//! and [`Session::send_net_event`] send. The caller gives the frame layer's [`FramingKeys`].
 //!
 //! The protocol state machine is sans-I/O (`machine.rs`); the session only moves bytes and
 //! timers, so tests can drive the machine without sockets.

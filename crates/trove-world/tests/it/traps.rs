@@ -107,15 +107,7 @@ fn a_player_crossing_spikes_is_hurt_once_then_once_a_second_while_it_stands_on_t
     assert_eq!(hits, 0);
 }
 
-/// Shadow Titans step HK4, on the install's acid and effects: acid hurts a player in an adventure
-/// world by no one, a copy of its effect at a time. Alice steps in 20 ms off the tick's grid and
-/// stands: her 0x26 and plasma's look at once, hits of 5 % then and each 0.5 s, the copy gone in
-/// the first tick past 2 s, and the next at the first tick past the 3 s touch, not at the 2 s one
-/// it lasted to. Bob steps onto a fresh cell at 1 s, which gives nothing while he holds his copy,
-/// and onto another at 2.5 s, and his next copy starts then. Dave on a toxic cell (value 32) gets
-/// `acid_toxic_damage` as Alice gets hers. No health comes back while a copy is held (Shadow
-/// Titans step LU3). Carol in the hub's acid gets the look alone, and a Hydrasnek in acid takes
-/// nothing.
+/// The install's acid hurts a player a copy at a time outside the hub.
 #[test]
 fn the_installs_acid_hurts_a_player_a_copy_at_a_time_outside_the_hub() {
     let Some(root) = install_root() else {

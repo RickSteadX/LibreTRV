@@ -4,21 +4,13 @@
 //! collect ([`Registry::deconstruct`]). They read the item as the client sees it: troved's own
 //! values over its prefab's.
 //!
-//! The window computes its preview itself and sends its whole queue in one `Deconstruct (list<int>
-//! global slot, list<int> count, i64 station)` (FACT, `FUN_140326870`). Each item is checked and
-//! collected on its own, all of it or nothing, as a craft's item (section 2.2): the station is a
-//! Loot Collector, compost bin or Forever Home Finder within reach whose requirement the player
-//! meets (the host's), the slot one of the bags the window lists holding the count, the prefab
-//! neither blacklisted nor a fish (ours: their rules match values set per catch, which troved never
-//! sets), its yield not empty, and the yield × count fits where each material goes. The item goes
-//! as a trash's does, a copy kept in the Deleted list noted [`DECONSTRUCT_REASON`]. The items
-//! collected change the inventory in one update, and any that failed are answered with the flags
-//! the client picks its text by ([`WorldEvent::DeconstructFailed`]). A locked item, by its player
-//! ([`Registry::set_lock`]) or by default, fails as a blacklisted one.
-//!
-//! Each item collected leaves a record in its player's 0x214 (section 7), which `BuyBack` at a
-//! station of the same kind turns back into the item for its yield again ([`Registry::buy_back`]).
-//! An account keeps them in memory while troved runs, within data/forge.yaml's limits.
+//! The window sends its whole queue in one
+//! `Deconstruct (list<int> global slot, list<int> count, i64 station)` (FACT, `FUN_140326870`).
+//! Each item is checked and collected on its own, all or nothing, as a trash keeping a copy noted
+//! [`DECONSTRUCT_REASON`]; failures are answered with [`WorldEvent::DeconstructFailed`], and a
+//! locked item ([`Registry::set_lock`]) fails as a blacklisted one. Each collect leaves a 0x214
+//! record that `BuyBack` turns back into the item ([`Registry::buy_back`]), kept in memory within
+//! data/forge.yaml's limits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -217,11 +209,8 @@ pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
 
 impl Registry {
     /// `Deconstruct` of `session`'s player (module docs): each of `items`, a global slot and a
-    /// count, collected at the station of the kind the host found standing at its position, or
-    /// failed with the unknown flag for `None`; `now` the wall clock's Unix milliseconds, which
-    /// the Deleted list and the records note. The player is told of the items collected and their
-    /// records, the others present as of any inventory change, then the player of those that
-    /// failed.
+    /// count, collected at the station the host found, or failed for `None`; `now` the wall clock's
+    /// Unix milliseconds.
     ///
     /// # Errors
     ///
@@ -272,12 +261,9 @@ impl Registry {
         Ok(events)
     }
 
-    /// `BuyBack` of `session`'s player (module docs): each of `picks`, a record's key and its
-    /// count, bought back at the station of the kind the host found standing at its position, of
-    /// the record's kind, its count the record's (ours: the window sends it), all of it or
-    /// nothing: the yield × the count goes and the item comes back under a new id, at its default
-    /// lock. `now` is the wall clock's Unix milliseconds. Told as a collect is, then the player of
-    /// the records that failed.
+    /// `BuyBack` of `session`'s player (module docs): each of `picks`, a record's key and count,
+    /// bought back whole or not at all at the station the host found; `now` the wall clock's Unix
+    /// milliseconds.
     ///
     /// # Errors
     ///

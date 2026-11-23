@@ -22,11 +22,6 @@
 //! buys nothing, its price and the official answer being UNKNOWN (U18), and is answered with
 //! 0x7A's field 17 cleared, which the client set itself and would otherwise wait on (FACT
 //! `FUN_1407576e0`).
-//!
-//! The skills and the histories of the limited crafts are the store's (`profile_meta`'s `extra`,
-//! [`CRAFTING_KEY`]): read at the join into the player's seed, written when a craft ends or its
-//! player leaves during one, never per item; its entry's 0x7A shows them (fields 13 and 18), and
-//! a history's reset goes to its player in 0x7A at the tick.
 
 use std::sync::Arc;
 
@@ -206,9 +201,8 @@ impl WorldHost {
     }
 
     /// `account`'s skill in `profession` set to `skill` by `actor` (`crafting.skill`, the
-    /// progression design's lp2 form): stored with its crafting, audited, and for a player in a
-    /// world then set and told at once in 0x7A field 13. Returns whether it was in a world; a store
-    /// failure refuses it ([`ProgressRefusal::Store`]), changing nothing.
+    /// progression design's lp2 form): stored, audited and told at once in 0x7A field 13; returns
+    /// whether it was in a world.
     pub(crate) fn set_crafting_skill(
         &mut self,
         store: &mut Store,

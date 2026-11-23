@@ -72,9 +72,7 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct LeaderboardsConfig {
     /// Whether the weekly contests of data/leaderboards.yaml are listed and pay their rewards:
-    /// on by default (the owner, 2026-11-21), from the first start with them on, no period that
-    /// ended before it paid; off, the contests' window is empty (badges and leaderboards design
-    /// section 4.6).
+    /// on by default (the owner, 2026-11-21); off, the contests' window is empty.
     #[serde(default = "default_contests")]
     pub contests: bool,
 }
@@ -86,9 +84,7 @@ impl Default for LeaderboardsConfig {
 }
 
 /// The `world` keys of the player sources that went when troved came to build every player
-/// itself (docs/refactor.md step 3.2): `player` chose between the generic profile and the
-/// builder, `profile_template`, `component_stubs` and `class_templates` named the generic
-/// profile's files. [`Config::parse`] names each one a file still has.
+/// itself (docs/refactor.md step 3.2); [`Config::parse`] names each one a file still has.
 pub const REMOVED_WORLD_KEYS: [&str; 4] = [
     "player",
     "profile_template",
@@ -98,9 +94,7 @@ pub const REMOVED_WORLD_KEYS: [&str; 4] = [
 
 /// The `world` key of map streaming that went when streaming came to forget a column that leaves
 /// its circle and send it again when it comes back, as the official server does (OBSERVED,
-/// docs/research/protocol-map/world.md section 2.4): `map_unload` sent `MAPDATA_COLUMN_NOTICE`
-/// past the radius plus 128 blocks, a notice that sets a column's owner and unloads nothing (FACT).
-/// [`Config::parse`] names it when a file still has it.
+/// docs/research/protocol-map/world.md section 2.4); a notice that unloads nothing (FACT).
 pub const REMOVED_STREAM_KEYS: [&str; 1] = ["map_unload"];
 
 /// `install`.
@@ -136,9 +130,7 @@ pub struct WorldConfig {
     #[serde(default)]
     pub port_count: Option<u16>,
     /// Minutes a hub or an adventure world lives from its making: past it newcomers get a fresh
-    /// world (a new seed for a tier's) and it goes once its last player has left
-    /// (troved's `travel` module). The Shadow Tower's lobby and runs do not expire. 0 keeps every world.
-    /// 120 by default (the owner, 2026-11-03).
+    /// world and it goes once its last player has left; 0 keeps every world, 120 by default.
     #[serde(default = "default_world_lifetime")]
     pub lifetime: u64,
     /// Address (IP literal or host name) put in the world assignment sent to clients.
@@ -148,40 +140,29 @@ pub struct WorldConfig {
     /// runs on an install without archives ([`crate::startup::load_hub_entry`]).
     #[serde(default)]
     pub content: ContentSource,
-    /// The hub entry: a `troveps-world-entry/2` file that `trovecap world-entry
-    /// --without-own-entity` cut from a redacted capture
-    /// ([`crate::world::content::CapturedEntryContent`]), replayed to every player entering a
-    /// world with troved's values put in and the player's own entity built by troved
-    /// ([`crate::world::content::HubEntry`], PLAN.md milestone A), with nothing of a captured
-    /// profile in it. Required.
+    /// The hub entry: a `troveps-world-entry/2` file cut from a redacted capture
+    /// ([`crate::world::content::CapturedEntryContent`]). Required.
     pub entry_content: PathBuf,
     /// The class a new player owns and starts in: a class file stem (`knight`, `gunslinger`,
     /// ...). `knight` by default.
     #[serde(default = "default_starter_class")]
     pub starter_class: String,
     /// The base stats every player gets (0x0E field 0): a `troveps-base-stats/1` file that
-    /// `trovecap base-stats` cut from a redacted capture, the one base array the official server
-    /// gave every player ([`crate::world::content::BaseStats::load`], docs/gear-plan.md step 8a).
-    /// Without it, troved's own ([`crate::world::content::BaseStats::of`]).
+    /// `trovecap base-stats` cut from a redacted capture; without it, troved's own
+    /// ([`crate::world::content::BaseStats::of`]).
     #[serde(default)]
     pub base_stats: Option<PathBuf>,
     /// A spawn template file written by `trovecap spawn-templates` ([`crate::SpawnTemplates`]):
-    /// read and checked, but no longer used. `!spawn` builds its mobs from the install's prefabs,
-    /// with or without the file (docs/refactor.md step 4.2); the key goes once those births have
-    /// shown themselves on the real client.
+    /// read and checked, but no longer used (docs/refactor.md step 4.2).
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
     /// A folder of dungeon kits (docs/research/w11-dungeons.md): its subfolders, each a
-    /// `.dungeon` file with its piece blueprints. The adventure worlds place the kits of their
-    /// biomes. The folder is read as untrusted data, within limits, and nothing in it runs.
-    /// Absent (the default), the worlds hold troved's own lairs, made from the install's
-    /// blueprints.
+    /// `.dungeon` file with its piece blueprints, read as untrusted data within limits. Absent (the
+    /// default), troved's own lairs.
     #[serde(default)]
     pub dungeons: Option<PathBuf>,
     /// The dungeon archive's `v2.06/blueprints/poi` folder, laid out as the game's: troved reads
-    /// the kits of its `lair` and `shrine` folders (`trove_content::dungeon::load_archive`), each
-    /// named by its path (`lair/candy/cookie`), as untrusted data, within limits, into their
-    /// biomes' draws, and an admin may place them by name. Absent (the default), none.
+    /// the kits of its `lair` and `shrine` folders as untrusted data, within limits. Absent, none.
     #[serde(default)]
     pub dungeon_archive: Option<PathBuf>,
     /// A folder of lairs `trovecap lairs` cut from captures, `{biome}_{number}_{letter}.blueprint`
@@ -194,16 +175,11 @@ pub struct WorldConfig {
     #[serde(default)]
     pub live_events: Vec<String>,
     /// A product-book file written by `trovecap product-books`
-    /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used for
-    /// answers. The store sells the class page troved builds from its class table, with or without
-    /// the file (docs/refactor.md step 4.1); the key goes once that page has shown itself on the
-    /// real client.
+    /// ([`crate::world::content::ProductBooks`]): read and checked, but no longer used.
     #[serde(default)]
     pub product_books: Option<PathBuf>,
     /// A store file of data/store.yaml's form (`crate::world::content::StoreData::with_file`),
-    /// read at start: its boxes and products replace those of their ids or are added, and its sales
-    /// and New products are added, so that a sale changes with a restart. Absent (the default), the
-    /// store sells data/store.yaml's rows.
+    /// read at start over its rows. Absent (the default), the store sells data/store.yaml's rows.
     #[serde(default)]
     pub store: Option<PathBuf>,
     /// Streams the hub's map columns past the entry's as players walk, flat ground beyond them
@@ -216,18 +192,12 @@ pub struct WorldConfig {
     #[serde(default = "default_map_stream_radius")]
     pub map_stream_radius: u32,
     /// A map-column file written by `trovecap map-columns`: the official columns a capture's walk
-    /// around the hub received, and the plots on them ([`crate::world::columns::CapturedColumns`]).
-    /// With generated ground it brings the plaza's columns past the entry's, and its other columns
-    /// are left out; with `map_beyond: captured`, streaming sends them where the file has a column,
-    /// the flat column only where it has none, and the hub's terrain takes their cells. Needs
-    /// `map_stream: true`. Absent (the default), every column past the entry's plaza is generated
-    /// (or flat).
+    /// around the hub received ([`crate::world::columns::CapturedColumns`]). Needs
+    /// `map_stream: true`. Absent (the default), every column past the entry's plaza is generated.
     #[serde(default)]
     pub map_columns: Option<PathBuf>,
     /// What lies past the hub's plaza ([`crate::world::columns::MapBeyond`]): `generated`, the
-    /// default, keeps the plaza's captured columns and generates the ground behind them
-    /// (docs/worldgen.md); `captured` sends the entry's columns, those of `map_columns` past them
-    /// and flat ground beyond, as before world generation.
+    /// default, generates the ground behind the plaza's captured columns; `captured` the captured.
     #[serde(default)]
     pub map_beyond: MapBeyondKind,
     /// The seed of the generated ground; 0 by default. Another seed gives other hills, so the
@@ -235,9 +205,7 @@ pub struct WorldConfig {
     #[serde(default)]
     pub map_seed: u64,
     /// What a hit that takes a player to 0 does ([`trove_world::combat`]): `experimental`, the
-    /// default, kills it, and its client respawns it at the world's spawn (forms from the PS4
-    /// server stub and the client's code, untried on the real client; docs/research/ps4-stub.md
-    /// section 4); `off` knocks it out instead, whole again at the spawn, as before deaths.
+    /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]
     pub player_death: PlayerDeath,
     /// How players get badges: `earned`, the default (the owner, 2026-11-21), by play, each tier
@@ -904,56 +872,33 @@ impl Config {
                  --without-own-entity wrote",
             );
         }
-        if world
-            .base_stats
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+        issues.empty_paths(&[
+            (
                 "world.base_stats",
-                "must name a file written by trovecap base-stats, or be left out",
-            );
-        }
-        if world
-            .spawn_templates
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+                &world.base_stats,
+                "a file written by trovecap base-stats",
+            ),
+            (
                 "world.spawn_templates",
-                "must name a file written by trovecap spawn-templates, or be left out",
-            );
-        }
-        if world
-            .dungeons
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+                &world.spawn_templates,
+                "a file written by trovecap spawn-templates",
+            ),
+            (
                 "world.dungeons",
-                "must name a folder of dungeon kits, or be left out",
-            );
-        }
-        if world
-            .dungeon_archive
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+                &world.dungeons,
+                "a folder of dungeon kits",
+            ),
+            (
                 "world.dungeon_archive",
-                "must name the dungeon archive's v2.06/blueprints/poi folder, or be left out",
-            );
-        }
-        if world
-            .lairs
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+                &world.dungeon_archive,
+                "the dungeon archive's v2.06/blueprints/poi folder",
+            ),
+            (
                 "world.lairs",
-                "must name a folder written by trovecap lairs, or be left out",
-            );
-        }
+                &world.lairs,
+                "a folder written by trovecap lairs",
+            ),
+        ]);
         let events = &trove_world::data::KitData::builtin().events;
         for event in &world.live_events {
             if !events.contains_key(event) {
@@ -965,26 +910,18 @@ impl Config {
                 );
             }
         }
-        if world
-            .product_books
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+        issues.empty_paths(&[
+            (
                 "world.product_books",
-                "must name a file written by trovecap product-books, or be left out",
-            );
-        }
-        if world
-            .store
-            .as_ref()
-            .is_some_and(|path| path.as_os_str().is_empty())
-        {
-            issues.push(
+                &world.product_books,
+                "a file written by trovecap product-books",
+            ),
+            (
                 "world.store",
-                "must name a file of data/store.yaml's form, or be left out",
-            );
-        }
+                &world.store,
+                "a file of data/store.yaml's form",
+            ),
+        ]);
         let stem = &world.starter_class;
         if !crate::world::classes::CLASS_NUMBERS
             .iter()
@@ -1241,6 +1178,19 @@ impl Issues {
             message: message.into(),
         });
     }
+
+    /// For each `(key, path, what)` of `paths` given but empty: it must name `what`, or be left
+    /// out.
+    fn empty_paths(&mut self, paths: &[(&str, &Option<PathBuf>, &str)]) {
+        for (key, path, what) in paths {
+            if path
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+            {
+                self.push(*key, format!("must name {what}, or be left out"));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1357,9 +1307,14 @@ world:
         assert!(error.to_string().contains("world"), "{error}");
     }
 
+    /// Every value the checks refuse, each row with the keys `troved check-config` names, in its
+    /// order.
     #[test]
-    fn semantic_problems_name_their_keys() {
-        let text = "\
+    fn each_refused_value_names_its_keys_in_order() {
+        let world = |keys: &str| MINIMAL.replace("world:\n", &format!("world:\n  {keys}\n"));
+        let section = |name: &str, keys: &str| format!("{MINIMAL}{name}:\n  {keys}\n");
+        let streaming = |keys: &str| world(&format!("map_stream: true\n  {keys}"));
+        let semantic = "\
 install:
   path: ''
 listen:
@@ -1385,42 +1340,91 @@ timeouts:
 admin:
   group: ''
 ";
-        let keys = issue_keys(text);
-        for key in [
-            "install.path",
-            "listen.as[1]",
-            "listen.as[2]",
-            "listen.world",
-            "listen.as[0]",
-            "world.public_world_address",
-            "access.allowed_cidrs",
-            "logging.level",
-            "limits.connections_per_ip",
-            "limits.max_client_frame",
-            "limits.max_anomalies",
-            "limits.pending_logins",
-            "timeouts.login",
-            "timeouts.keepalive",
-            "timeouts.world_login",
-            "admin.group",
-        ] {
-            assert!(
-                keys.iter().any(|k| k == key),
-                "{key} not reported: {keys:?}"
-            );
+        let rows: Vec<(String, &[&str])> = vec![
+            (
+                semantic.to_owned(),
+                &[
+                    "install.path",
+                    "listen.as[1]",
+                    "listen.as[2]",
+                    "listen.world",
+                    "listen.as[0]",
+                    "listen.as[1]",
+                    "world.public_world_address",
+                    "admin.group",
+                    "access.allowed_cidrs",
+                    "logging.level",
+                    "limits.connections_per_ip",
+                    "limits.max_client_frame",
+                    "limits.max_login_frame",
+                    "limits.max_anomalies",
+                    "limits.pending_logins",
+                    "timeouts.login",
+                    "timeouts.keepalive",
+                    "timeouts.world_login",
+                ],
+            ),
+            // The world ports start above the AS.
+            (world("port_base: 6000"), &["listen.as[0]"]),
+            (world("port_base: 0"), &["world.port_base"]),
+            // The login frame limit stays within the client frame limit.
+            (
+                section("limits", "max_login_frame: 8"),
+                &["limits.max_login_frame"],
+            ),
+            (
+                section("limits", "max_login_frame: 2097152"),
+                &["limits.max_login_frame"],
+            ),
+            // The dead peer time must be set.
+            (section("timeouts", "dead_peer: 0"), &["timeouts.dead_peer"]),
+            (
+                section("timeouts", "dead_peer: 86401"),
+                &["timeouts.dead_peer"],
+            ),
+            (
+                section("admin", "chat_accounts: [2, 0, -4, 2]"),
+                &[
+                    "admin.chat_accounts[1]",
+                    "admin.chat_accounts[2]",
+                    "admin.chat_accounts[3]",
+                ],
+            ),
+            (world("base_stats: ''"), &["world.base_stats"]),
+            (world("spawn_templates: ''"), &["world.spawn_templates"]),
+            (world("dungeons: ''"), &["world.dungeons"]),
+            (world("dungeon_archive: ''"), &["world.dungeon_archive"]),
+            (world("live_events: [christmas]"), &["world.live_events"]),
+            (world("product_books: ''"), &["world.product_books"]),
+            (
+                MINIMAL.replace("/srv/troveps/content/hub.world-shared.jsonl", "''"),
+                &["world.entry_content"],
+            ),
+            (world("starter_class: wizard"), &["world.starter_class"]),
+            (world("starter_class: Knight"), &["world.starter_class"]),
+            (world("starter_class: ''"), &["world.starter_class"]),
+            (
+                streaming("map_stream_radius: 0"),
+                &["world.map_stream_radius"],
+            ),
+            (
+                streaming("map_stream_radius: 15"),
+                &["world.map_stream_radius"],
+            ),
+            (
+                streaming("map_stream_radius: 513"),
+                &["world.map_stream_radius"],
+            ),
+            // Captured map columns need streaming, and a path.
+            (
+                world("map_columns: /srv/troveps/content/s2-conn5.map-columns.jsonl"),
+                &["world.map_columns"],
+            ),
+            (streaming("map_columns: ''"), &["world.map_columns"]),
+        ];
+        for (text, keys) in rows {
+            assert_eq!(issue_keys(&text), keys, "{text}");
         }
-    }
-
-    #[test]
-    fn world_ports_start_above_the_as() {
-        let text = MINIMAL.replace("world:\n", "world:\n  port_base: 6000\n");
-        assert!(
-            issue_keys(&text)
-                .iter()
-                .any(|key| key.starts_with("listen.as"))
-        );
-        let text = MINIMAL.replace("world:\n", "world:\n  port_base: 0\n");
-        assert!(issue_keys(&text).contains(&"world.port_base".to_owned()));
     }
 
     #[test]
@@ -1476,13 +1480,6 @@ admin:
         let config = parse(MINIMAL).unwrap();
         assert_eq!(config.limits.max_login_frame, 256 * 1024);
         assert_eq!(config.runtime_limits().0.max_login_frame, 256 * 1024);
-        for bad in ["max_login_frame: 8", "max_login_frame: 2097152"] {
-            let text = format!("{MINIMAL}limits:\n  {bad}\n");
-            assert!(
-                issue_keys(&text).contains(&"limits.max_login_frame".to_owned()),
-                "{bad}"
-            );
-        }
         let text =
             format!("{MINIMAL}limits:\n  max_client_frame: 65536\n  max_login_frame: 65536\n");
         assert!(parse(&text).is_ok());
@@ -1500,30 +1497,10 @@ admin:
     }
 
     #[test]
-    fn the_dead_peer_time_must_be_set() {
-        for bad in ["dead_peer: 0", "dead_peer: 86401"] {
-            let text = format!("{MINIMAL}timeouts:\n  {bad}\n");
-            assert!(
-                issue_keys(&text).contains(&"timeouts.dead_peer".to_owned()),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
     fn chat_accounts_are_local_account_ids() {
         assert!(parse(MINIMAL).unwrap().admin.chat_accounts.is_empty());
         let text = format!("{MINIMAL}admin:\n  chat_accounts: [1, 3]\n");
         assert_eq!(parse(&text).unwrap().admin.chat_accounts, [1, 3]);
-        let text = format!("{MINIMAL}admin:\n  chat_accounts: [2, 0, -4, 2]\n");
-        assert_eq!(
-            issue_keys(&text),
-            [
-                "admin.chat_accounts[1]",
-                "admin.chat_accounts[2]",
-                "admin.chat_accounts[3]"
-            ]
-        );
         // A label is not a local id.
         let text = format!("{MINIMAL}admin:\n  chat_accounts: [Admin]\n");
         assert!(matches!(parse(&text), Err(ConfigError::Parse { .. })));
@@ -1539,8 +1516,6 @@ admin:
             parse(&text).unwrap().world.base_stats,
             Some(PathBuf::from("/srv/troveps/content/s1.base-stats.jsonl"))
         );
-        let text = MINIMAL.replace("world:\n", "world:\n  base_stats: ''\n");
-        assert_eq!(issue_keys(&text), ["world.base_stats"]);
     }
 
     #[test]
@@ -1558,8 +1533,6 @@ admin:
         // Not tied to loopback: the file holds mob births, no player's data.
         let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
         assert!(parse(&lan).is_ok());
-        let text = MINIMAL.replace("world:\n", "world:\n  spawn_templates: ''\n");
-        assert_eq!(issue_keys(&text), ["world.spawn_templates"]);
     }
 
     #[test]
@@ -1570,14 +1543,8 @@ admin:
             parse(&text).unwrap().world.dungeons,
             Some(PathBuf::from("/srv/troveps/dungeons"))
         );
-        let text = MINIMAL.replace("world:\n", "world:\n  dungeons: ''\n");
-        assert_eq!(issue_keys(&text), ["world.dungeons"]);
-        let text = MINIMAL.replace("world:\n", "world:\n  dungeon_archive: ''\n");
-        assert_eq!(issue_keys(&text), ["world.dungeon_archive"]);
         let text = MINIMAL.replace("world:\n", "world:\n  live_events: [snowfest]\n");
         assert_eq!(parse(&text).unwrap().world.live_events, ["snowfest"]);
-        let text = MINIMAL.replace("world:\n", "world:\n  live_events: [christmas]\n");
-        assert_eq!(issue_keys(&text), ["world.live_events"]);
     }
 
     #[test]
@@ -1594,8 +1561,6 @@ admin:
         // Not tied to loopback: the books are the store's catalogue.
         let lan = text.replace("as: [127.0.0.1:6560]", "as: [10.0.1.12:6560]");
         assert!(parse(&lan).is_ok());
-        let text = MINIMAL.replace("world:\n", "world:\n  product_books: ''\n");
-        assert_eq!(issue_keys(&text), ["world.product_books"]);
     }
 
     #[test]
@@ -1617,8 +1582,6 @@ admin:
             parse(MINIMAL).unwrap().world.entry_content,
             PathBuf::from(ENTRY)
         );
-        let empty = MINIMAL.replace(ENTRY, "''");
-        assert_eq!(issue_keys(&empty), ["world.entry_content"]);
         let error =
             parse(&MINIMAL.replace(&format!("  entry_content: {ENTRY}\n"), "")).unwrap_err();
         assert!(matches!(error, ConfigError::Parse { .. }), "{error}");
@@ -1643,10 +1606,6 @@ admin:
         assert_eq!(parse(MINIMAL).unwrap().world.starter_class, "knight");
         let bard = format!("{MINIMAL}  starter_class: bard\n");
         assert_eq!(parse(&bard).unwrap().world.starter_class, "bard");
-        for stem in ["wizard", "Knight", "''"] {
-            let text = format!("{MINIMAL}  starter_class: {stem}\n");
-            assert_eq!(issue_keys(&text), ["world.starter_class"], "{stem}");
-        }
     }
 
     #[test]
@@ -1692,14 +1651,6 @@ admin:
         assert!(config.world.map_stream);
         assert_eq!(config.world.map_stream_radius, 192);
         assert!(config.warnings().is_empty());
-
-        for radius in [0, 15, 513] {
-            let text = on.replace(
-                "map_stream: true\n",
-                &format!("map_stream: true\n  map_stream_radius: {radius}\n"),
-            );
-            assert_eq!(issue_keys(&text), ["world.map_stream_radius"], "{radius}");
-        }
         // The unloading of before the official circle is refused by name, with what replaced it.
         let text = on.replace(
             "map_stream: true\n",
@@ -1726,12 +1677,6 @@ admin:
             Some(Path::new("/srv/troveps/content/s2-conn5.map-columns.jsonl"))
         );
         assert!(config.warnings().is_empty());
-
-        // Without streaming, or with an empty path: refused.
-        let no_stream = MINIMAL.replace("world:\n", &format!("world:\n{columns}"));
-        assert_eq!(issue_keys(&no_stream), ["world.map_columns"]);
-        let empty = on.replace(columns, "  map_columns: ''\n");
-        assert_eq!(issue_keys(&empty), ["world.map_columns"]);
     }
 
     #[test]

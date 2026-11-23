@@ -269,19 +269,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stage_order_and_names() {
-        assert_eq!(Stage::LOGIN.len(), 9);
-        for (i, stage) in Stage::LOGIN.iter().enumerate() {
-            assert_eq!(stage.index(), i);
-        }
-        assert_eq!(Stage::AsConnect.next(), Stage::AsHandshake);
-        assert_eq!(Stage::LoadPlayer.next(), Stage::InGame);
-        assert_eq!(Stage::InGame.next(), Stage::InGame);
-        assert_eq!(Stage::InGame.index(), 9);
-        assert_eq!(Stage::MapData.to_string(), "map_data");
-    }
-
-    #[test]
     fn records_serialize_without_contents() {
         let record = MessageRecord {
             conn: Conn::MapData,

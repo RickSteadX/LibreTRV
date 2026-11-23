@@ -23,16 +23,8 @@
 //! ```
 //!
 //! Refusing a login closes the connection without a reply (PROVISIONAL: S1 shows no refusal).
-//! Until the world assignment went out, messages are parsed within the strict pre-authentication
-//! limits ([`crate::protocol::PRE_AUTH_LIMITS`]), afterwards within
-//! [`crate::protocol::IN_GAME_LIMITS`], and a message that does not parse no longer counts against
-//! the connection. The connection stays open for the life of its session: the client keeps it
-//! from the login to its logout notice, across world changes, and the official AS never closed one
-//! (s2b-s7a section 3.4). By default troved never drops it for client silence (`timeouts.idle`
-//! 0). The ticket and the signature are read once, for the account id, and never stored, compared
-//! or logged; the signature is not verified (nothing on this side can,
-//! docs/research/glyph-ticket-and-handoff.md section 3). Neither is the client's echo in the
-//! follow-up. Accounts are logged by local id or with their Glyph id masked.
+//! The connection stays open for the life of its session (s2b-s7a section 3.4). The ticket and the
+//! signature are read once, for the account id, and never stored, compared or logged.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -276,9 +268,7 @@ async fn login(
 }
 
 /// Waits for the client's `SD_LOGIN_FOLLOWUP`, within the login deadline. Anything else that
-/// comes first is logged by type and skipped. The `AUTH_RESP2` echo the follow-up carries is not
-/// checked (the local acceptance policy does not ask for it, s2b-s7a section 11), and its frame is
-/// wiped like a login's.
+/// comes first is logged by type and skipped; the `AUTH_RESP2` echo is not checked.
 async fn await_followup(conn: &mut Conn) -> Result<(), Refusal> {
     loop {
         let message = conn.recv().await?;
@@ -461,9 +451,7 @@ async fn on_message(
 }
 
 /// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
-/// the official AS did (s2b-s7a section 2.6) and kept for the relay, a chat line holding an admin
-/// command is answered and any other is relayed ([`crate::chat`]), everything else is logged by
-/// inner type.
+/// the official AS did (s2b-s7a section 2.6), a chat line answered or relayed ([`crate::chat`]).
 async fn session_data(
     shared: &Arc<Shared>,
     conn: &mut Conn,

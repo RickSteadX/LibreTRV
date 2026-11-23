@@ -57,18 +57,11 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
 }
 
 /// `WORLD_SPAWN_ENTITY {0: cube, 1: entity, 3/4/5: cell}`: a loot cube, the form-B spawn of every
-/// official cube (OBSERVED, the cubes of a mined ore in the capture of 2026-10-26; gear-inventory.md
-/// sections 5.2 and 5.5). The entity is of kind 46 with its own section (0x00) and its transform
-/// (0x2E) at the cube's place with its toss; the client's constructor adds the cube's other
-/// components itself (FACT, `0x14076a570`: 0x7E, 0x60, 0x12, 0x2A, 0x0A, which the official spawn
-/// also carried). The own section: section 0 field 0 "" and field 2 2; section 1 field 0 the
-/// collector, 0 for none yet, field 1 1.1, field 2 the owner, field 4 the count, field 5 the
-/// item's prefab path, field 6 the item, built by the client from that prefab under the cube's
-/// item id with the item's own values over it (a rolled piece's rarity and rolls, a gem's tier:
-/// the client reads its rarity off it, FACT section 5.1), field 7 whether it collects itself,
-/// field 8 its flight time, 0 until collected, field 10 a drop's sound (OBSERVED), and fields 9 to
-/// 13 otherwise at the client's defaults, every field the official cube carried (OBSERVED; the
-/// official item rode whole, an embedded entity of the item's prefab).
+/// official cube (OBSERVED, gear-inventory.md sections 5.2 and 5.5): kind 46, its own section and
+/// its transform with its toss, the constructor adding the rest (FACT, `0x14076a570`). The own
+/// section carries the collector, the owner, the count, the item's prefab and its own values (FACT
+/// section 5.1), whether it collects itself, its flight time and a drop's sound (OBSERVED), every
+/// field the official cube carried (OBSERVED).
 ///
 /// # Errors
 ///
@@ -139,9 +132,7 @@ fn embedded(entity: &trove_entity::EmbeddedEntity) -> trove_content::binfab::Ent
 }
 
 /// `WORLD_ENTITY_UPDATE {0: cube, 1: 0x00 delta}`: the cube flies to `collector` over `flight`
-/// seconds, section 1 field 0 the collector and field 8 the flight time (OBSERVED: the update of
-/// every official cube that collected itself, in the spawn's frame or 40 ms after it;
-/// gear-inventory.md section 5.3). The client moves it to the collector and hides it (FACT,
+/// seconds (OBSERVED, gear-inventory.md section 5.3), which the client flies and hides (FACT,
 /// `FUN_140280b00`).
 #[must_use]
 pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage {
@@ -160,12 +151,8 @@ pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage
 }
 
 /// `OnQueuedText {0: own, 1: (string text), 4: 84}`: the client's "+n" notice of `items`, each
-/// an item's name key, how many and whether it went to the build bag. The text is an object whose
-/// field 0 is a vector of entries `{0: 1 for the build bag, else 0, 1: name key, 2: count, 3: 0.0,
-/// 4: 0, 5: "", 6: 0}` (OBSERVED, every notice of the first adventure world of 2026-10-26: field 1
-/// the item's name key, which the item prefab's 0x62 field 1 holds, FACT; field 2 the count,
-/// summed over the item's cubes of the notice; field 0 1 for each primal block credited in four
-/// goldens, docs/research/drops.md).
+/// an item's name key, how many and whether it went to the build bag (OBSERVED, every notice of the
+/// first adventure world of 2026-10-26; FACT, the name key is the prefab's 0x62 field 1).
 #[must_use]
 pub fn queued_text(own: u64, items: &[(String, u32, bool)]) -> RawMessage {
     let entries = items

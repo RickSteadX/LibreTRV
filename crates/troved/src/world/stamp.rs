@@ -2,13 +2,6 @@
 //! game's blueprints into the world as blocks, and `!unstamp` takes the last one back
 //! ([`crate::chat`]).
 //!
-//! # Where the blueprints come from
-//!
-//! [`Blueprints`] reads them from the install (`blueprints/**/*.blueprint`, 73,988 entries on
-//! 103-455, about 30 ms to index), opened on first use, or holds a fixed set for tests. A
-//! blueprint is named by its file stem without regard to case; 1,032 of the 72,328 stems occur
-//! more than once, and the first in path order wins ([`BlueprintIndex`]).
-//!
 //! # From voxels to blocks
 //!
 //! [`plan_stamp`] turns a decoded blueprint (`trove_content::blueprint`) into the blocks of a
@@ -381,7 +374,7 @@ enum Source {
     Fixed(BTreeMap<String, (String, Arc<Blueprint>)>),
 }
 
-/// Where `!stamp` finds blueprints (module docs): the install's, or a fixed set for tests.
+/// Where `!stamp` finds blueprints: the install's, or a fixed set for tests.
 pub struct Blueprints {
     source: Source,
 }

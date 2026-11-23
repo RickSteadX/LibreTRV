@@ -1534,6 +1534,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tracing",
+ "trove-proto-gen",
  "trove-schema",
  "zeroize",
 ]
@@ -1713,7 +1714,6 @@ dependencies = [
 name = "troved"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "bytes",
  "clap",
  "flate2",
@@ -1870,16 +1870,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "xtask"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "trove-proto-gen",
- "trove-schema",
 ]
 
 [[package]]

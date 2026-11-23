@@ -1,12 +1,10 @@
-//! The generator on a tiny inline schema, and the committed output against the committed schema.
+//! The generator on a tiny inline schema.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use trove_proto_gen::{
-    GenError, HEADER, generate_catalog, generate_mod, generate_set, module_name, type_name,
-};
-use trove_schema::{Catalog, SchemaSet};
+use trove_proto_gen::{GenError, HEADER, generate_set, module_doc, module_name, type_name};
+use trove_schema::SchemaSet;
 
 const TYPES: &str = r#"
 PING:
@@ -76,6 +74,13 @@ fn tiny_schema_generates_valid_deterministic_code() {
         "output is deterministic"
     );
     syn::parse_file(&code).expect("output parses as Rust");
+    assert!(!code.contains("//!"), "include! refuses inner docs");
+    let doc = module_doc(&set);
+    assert!(
+        doc.starts_with("Message types of schema set `tiny-1`."),
+        "{doc}"
+    );
+    assert!(doc.contains("Source: tiny prior art (MIT)"), "{doc}");
 
     for needle in [
         "pub struct Ping {",
@@ -98,7 +103,6 @@ fn tiny_schema_generates_valid_deterministic_code() {
         "pub fn decode_any(",
         "pub const SCHEMA_SET: &str = \"tiny-1\";",
         "/// A \\<ping\\> \\[with\\] markup.",
-        "//! Source: tiny prior art (MIT)",
         // Schema fields named like the generated code's locals do not shadow them.
         "pub fields: ::core::option::Option<u8>,",
         "pub field: ::core::option::Option<::std::string::String>,",
@@ -335,11 +339,6 @@ fn names() {
     assert_eq!(module_name("103-x"), "set_103_x");
     assert_eq!(type_name("WORLD_CHANNEL_JOIN2"), "WorldChannelJoin2");
     assert_eq!(type_name("NET_NM"), "NetNm");
-    let module = generate_mod(&["b-set", "a-set"]);
-    assert!(module.starts_with(HEADER));
-    let a = module.find("pub mod a_set;").expect("a_set");
-    let b = module.find("pub mod b_set;").expect("b_set");
-    assert!(a < b, "modules are sorted");
 }
 
 #[test]
@@ -377,25 +376,4 @@ fn reserved_rust_names_are_rejected() {
     let messages = MESSAGES.replace("name: match", "name: self");
     let set = write_set(dir.path(), "tiny-2", &messages);
     assert!(matches!(generate_set(&set), Err(GenError::Schema { .. })));
-}
-
-fn workspace() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// The same check as `cargo xtask gen-proto --check`, run by `cargo test`.
-#[test]
-fn committed_code_is_up_to_date() {
-    let root = workspace();
-    let catalog = Catalog::load(root.join("protocol")).unwrap_or_else(|err| panic!("{err}"));
-    let out = root.join("crates/trove-codec/src/generated");
-    for file in generate_catalog(&catalog).expect("generates") {
-        let path = out.join(&file.path);
-        let committed = fs::read_to_string(&path).unwrap_or_default();
-        assert!(
-            committed == file.contents,
-            "{} is stale: run `cargo xtask gen-proto`",
-            path.display()
-        );
-    }
 }

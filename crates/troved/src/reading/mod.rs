@@ -108,9 +108,7 @@ pub fn parse_world_assignment(message: &RawMessage) -> Option<WorldAssignment> {
 // ===== The world login ===========================================================================
 
 /// The entity a `WORLD_LOCAL_PLAYER_LOADED` names, for test clients and tools (troved's tests,
-/// trovecap's): field 0, a non-zero wire-3 varint, the only form P1 accepts (section 3.2). The
-/// hub entry sends the message with the player's own entity in field 2, as the official server
-/// did (about 500 KB, the player's profile; s1-gameplay-messages section 12).
+/// trovecap's): field 0, a non-zero wire-3 varint.
 #[must_use]
 pub fn parse_local_player_loaded(message: &RawMessage) -> Option<u64> {
     wire::WorldLocalPlayerLoaded::from_raw(message)
@@ -121,10 +119,8 @@ pub fn parse_local_player_loaded(message: &RawMessage) -> Option<u64> {
 // ===== The world data ============================================================================
 
 /// Reads a `WORLD_DATA` back as [`world_data`](crate::protocol::world_data) writes it, or as the
-/// official server did, for test clients and tools: the world definition's fields troved models,
-/// each one the object leaves out at the client's constructor default (the component schema's
-/// defaults, [`FieldDef::default_val`](trove_entity::FieldDef::default_val)). `None` for another
-/// message, a world object that does not parse, and a field that does not read as its type.
+/// official server did, for test clients and tools; `None` for another message or one that does not
+/// read.
 #[must_use]
 pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
     let data = wire::WorldData::from_raw(message).ok()?;
@@ -379,11 +375,8 @@ fn int_of(value: Val) -> Option<i64> {
 }
 
 /// The yaw of the facing of the transform that leads `run`, a component run such as a
-/// [`transform_component`](crate::protocol::transform_component) or `WORLD_ENTITY_UPDATE` field 1:
-/// `2·atan2(qy, qw)` of field 6 (for test clients); `None` when it carries none or the run does not
-/// lead with a transform that reads. Kept for the facing tests of `world::host` and
-/// `tests/actions.rs`: step 2.2 of docs/refactor.md drops it, which waits for a commit that may
-/// touch host.rs.
+/// [`transform_component`](crate::protocol::transform_component) (for test clients); `None` when it
+/// carries none.
 #[must_use]
 pub fn parse_transform_yaw(run: &[u8]) -> Option<f32> {
     let update = UpdateView::parse_lenient(run).ok()?;
@@ -469,11 +462,8 @@ pub struct ShownPlayer {
 }
 
 /// Reads a [`player_full_data_of`](crate::protocol::player_full_data_of) message (for test
-/// clients): the entity is read through trove-entity, its bodies whole
-/// ([`EntityView::parse_lenient`]), so a built player's others' entity reads, and so does a smaller
-/// one. The position and facing are fields 0 and 6 of the transform, the class field 2 of 0x14;
-/// each is `None` when the entity lacks it or its body does not read, and all are when the stream
-/// or the entity's framing does not.
+/// clients), its bodies whole ([`EntityView::parse_lenient`]), so a built player's others' entity
+/// reads.
 #[must_use]
 pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
     if message.type_id != wire::WorldPlayerFullData::TYPE_ID {
@@ -510,12 +500,8 @@ pub fn parse_player_full_data(message: &RawMessage) -> Option<ShownPlayer> {
 }
 
 /// Reads an update of another player's class (for test clients): the entity and its class, field
-/// 2 of the class component among the update's components (a class switch's update carries the
-/// ability bar before it, `crate::world::host::class_switch_update`). OBSERVED: the official
-/// server tells the others of a switch only through an update of the player's entity whose
-/// component 0x14 sets the active class (s1-gameplay-messages sections 4.3 and 12.3). Field 2
-/// reads in the official form, `20 <zigzag>`, and in the one troved wrote before it followed the
-/// official form, `22 <zigzag>`.
+/// 2 of the class component (OBSERVED: the official server tells the others of a switch only
+/// through such an update, s1-gameplay-messages sections 4.3 and 12.3).
 #[must_use]
 pub fn parse_class_update(message: &RawMessage) -> Option<(u64, i64)> {
     let (entity, update) = read_entity_update(message)?;
@@ -551,9 +537,7 @@ pub struct ShownObject {
 }
 
 /// Reads an [`object_spawn`](crate::protocol::object_spawn) message (for test clients): the typed
-/// `WORLD_SPAWN_ENTITY`, and its override list read as deltas through trove-entity
-/// ([`UpdateView::parse_lenient`]); the position and yaw are `None` when the list does not frame or
-/// its transform does not read.
+/// `WORLD_SPAWN_ENTITY`, its override list read as deltas ([`UpdateView::parse_lenient`]).
 #[must_use]
 pub fn parse_object_spawn(message: &RawMessage) -> Option<ShownObject> {
     if message.type_id != wire::WorldSpawnEntity::TYPE_ID {
@@ -575,9 +559,7 @@ pub fn parse_object_spawn(message: &RawMessage) -> Option<ShownObject> {
 }
 
 /// Reads an [`object_activation`](crate::protocol::object_activation) message (for test clients):
-/// the entity and the activation's length; `None` for an update whose field 1 does not frame as
-/// exactly the components 0x58, 0x26, 0x0E and 0x76, in that order. Only the kinds count: a body
-/// need not read.
+/// the entity and the activation's length; `None` for an update of other components.
 #[must_use]
 pub fn parse_object_activation(message: &RawMessage) -> Option<(u64, usize)> {
     const ACTIVATION: [u64; 4] = [
@@ -614,10 +596,8 @@ pub struct ActionUpdate {
 }
 
 /// Reads a [`conveyance_update`](crate::protocol::conveyance_update) or
-/// [`hide_mask_update`](crate::protocol::hide_mask_update) (for test clients): the conveyance's
-/// kind (0xA2 f2) and slot (f1, when given), and the hide mask, element 0 of the vector delta of
-/// 0x84 f2. `None` for any other message, for an update holding any other component, and for a
-/// conveyance without its kind or an equipment delta that does not set element 0 of f2.
+/// [`hide_mask_update`](crate::protocol::hide_mask_update) (for test clients); `None` for any other
+/// message.
 #[must_use]
 pub fn parse_action_update(message: &RawMessage) -> Option<ActionUpdate> {
     let (entity, update) = read_entity_update(message)?;
@@ -675,9 +655,7 @@ pub fn parse_health_update(message: &RawMessage) -> Option<(u64, f64)> {
 }
 
 /// Reads whether a respawn is allowed in an update of the respawn gate 0x36
-/// ([`respawn_gate_open`](crate::protocol::respawn_gate_open),
-/// [`respawn_gate_closed`](crate::protocol::respawn_gate_closed)) that leads it, for test clients:
-/// its field 1; `None` for another update, or one that leaves field 1 alone.
+/// ([`respawn_gate_open`](crate::protocol::respawn_gate_open)), for test clients: its field 1.
 #[must_use]
 pub fn parse_respawn_gate(message: &RawMessage) -> Option<bool> {
     let (_, update) = read_entity_update(message)?;
@@ -690,11 +668,8 @@ pub fn parse_respawn_gate(message: &RawMessage) -> Option<bool> {
 // ===== The store =================================================================================
 
 /// Reads an update of a player's class (for test clients): a built player's own update after a
-/// class switch or purchase (`crate::world::host::class_switch_update`), or the others' update of
-/// a switch. Gives the entity, the active class (field 2 of the class
-/// component, read as [`parse_class_update`] reads it) and the ability
-/// bar's body as it came, if the update carries one; `None` for an update with no class component
-/// or one whose class component does not hold field 2.
+/// class switch or purchase, or the others' update of a switch: the entity, the active class and
+/// the ability bar's body if the update carries one.
 #[must_use]
 pub fn parse_own_class_update(message: &RawMessage) -> Option<(u64, i64, Option<Vec<u8>>)> {
     let (entity, update) = read_entity_update(message)?;

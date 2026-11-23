@@ -227,9 +227,8 @@ impl WorldHost {
     }
 
     /// An admin's `tome.set` of `account`'s tome bars (design section 2.7): `set` applied to them
-    /// in this week, stored and told to its player in a world; with nothing to set, only read.
-    /// A player in a world whose stored ones did not read starts from empty ones, which a set
-    /// writes over them, as `daily.set` does. Returns them, and whether its player is in a world.
+    /// in this week, stored and told to its player in a world. Returns them, and whether it is in
+    /// one.
     pub(crate) fn set_tome(
         &mut self,
         store: &mut Store,

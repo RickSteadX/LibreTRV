@@ -3,29 +3,18 @@
 //! puts its block in each cell its shape meets about its holder (`cells::overlaps`) that its
 //! `Supported` filter takes, when it holds one ([`block_kinds::supported`]), its kinds let in (FACT
 //! `FUN_140624200`) and whose stored flags hold none its `Flags` refuses, while its holder lives
-//! and its end has not come (ours: the holder's removal comes first in the tick of its end, so that
-//! it puts nothing after; Shadow Titans step HK3): the block's kind, the cell's flags with its own
-//! set and cleared, value 0, the quarter turn of its caster's facing (FACT, exe 103-457
-//! `FUN_1406279d0`, `FUN_1408f9540`; INFERRED that the caster is its holder, the effect entity
-//! whose 0x140 applies it, born facing its bone's heading), lit as a placed block's (ours), in a
-//! world type it does not refuse ([`world_type`]), in one block change to every player present, who
-//! then touch what they stand on ([`crate::traps`]). The cells go in the world's transient layer,
-//! never saved, and with `lasts` go back that much later unless they changed (FACT: a change of
-//! kind cancels it, `FUN_1409268a0`), in one block change per tick. A cell an edit, a cornerstone
-//! or a placed object holds, or a protected area, is not taken (ours: the transient layer lies
-//! under them, and a block is never placed in an object's cell; the exe skips protected cells).
+//! (ours), turned to its caster's facing (FACT, exe 103-457 `FUN_1406279d0`, `FUN_1408f9540`;
+//! INFERRED that the caster is its holder), in a world type it allows ([`world_type`]). The cells
+//! go in the world's transient layer, never saved, and with `lasts` go back unless they changed
+//! (FACT: a change of kind cancels it, `FUN_1409268a0`); a cell an edit, a cornerstone, an object
+//! or a protected area holds is not taken (ours).
 //!
-//! What a converter with `lasts` lays of a liquid that flows ([`FLOWS`]: acid) is a patch
-//! ([`Flow`]) that spreads while its holder lives, every tuning.yaml `liquids.flow_ms` from its
-//! first act: each flowing cell of it with two sources of any patch beside it, along
-//! x or z at its level, becomes a source, then each source puts the flowing liquid, data 0, in each
-//! air cell beside it that a converter could take (OBSERVED 103-463 capture 2026-11-14: an
-//! isolated Hydrakken pool's 12 cells grew to 26, the ring along their sides, in 1.5 s; two pools
-//! side by side to about 48 over 5 s; flowing acid's bits 27 to 31 zero; INFERRED the rule, ours
-//! the period, the four sides and data 0). Only patches count as sources, so the patches grow no
-//! further than one cell past their sources' box, and none past `liquids.flow_most` cells (ours).
-//! The cells it spread go back with its first act's, `lasts` after it (OBSERVED: every cell of a
-//! patch, the flowed ones too, 155, in one batch 12 s and a tick on).
+//! A flowing liquid's patch ([`FLOWS`], [`Flow`]) spreads every tuning.yaml `liquids.flow_ms` while
+//! its holder lives, up to `liquids.flow_most` cells (OBSERVED 103-463 capture 2026-11-14: an
+//! isolated Hydrakken pool's 12 cells grew to 26 in 1.5 s; two pools side by side to about 48 over
+//! 5 s; flowing acid's bits 27 to 31 zero; INFERRED the rule, ours the period), and goes back with
+//! its first act's cells (OBSERVED: every cell of a patch, the flowed ones too, 155, in one batch
+//! 12 s and a tick on).
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};

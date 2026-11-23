@@ -860,7 +860,6 @@ async fn hostile_net_events_are_ignored_and_a_valid_switch_is_answered() {
         .unwrap();
     assert_eq!((class.key.as_str(), class.wire), ("icemage", Some(6)));
     b.world.stays_open(Duration::from_millis(200)).await;
-    // And A is still connected and in its world.
     a.world.stays_open(Duration::from_millis(10)).await;
     harness.wait_for_players(2).await;
 }

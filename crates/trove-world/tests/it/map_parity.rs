@@ -37,9 +37,16 @@ fn read(path: &Path) -> Fixture {
             };
             world = Some((made, usize::try_from(value("zones")).unwrap()));
         } else {
-            let n: Vec<i64> = words.iter().map(|word| word.parse().unwrap()).collect();
-            let hex = Hex::new(i32::try_from(n[0]).unwrap(), i32::try_from(n[1]).unwrap());
-            cells.push((hex, usize::try_from(n[2]).unwrap()));
+            // One q row: q, its first r, then a base-36 zone digit per cell, `.` for one not asked.
+            assert_eq!(words.len(), 3, "{line}");
+            let q: i32 = words[0].parse().unwrap();
+            let first: i32 = words[1].parse().unwrap();
+            for (r, digit) in (first..).zip(words[2].chars()) {
+                if digit != '.' {
+                    let zone = digit.to_digit(36).unwrap();
+                    cells.push((Hex::new(q, r), usize::try_from(zone).unwrap()));
+                }
+            }
         }
     }
     let (world, zones) = world.unwrap();

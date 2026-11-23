@@ -3,30 +3,13 @@
 //! effect as it came, and the one who enters after it came is told it now, alone, before anything
 //! that counts the entries it put on its holder's 0x0E.
 //!
-//! | Holder | Where the instance shows it | What the newcomer is told |
-//! |---|---|---|
-//! | a player present | its join (`Instance::join`), after the players present and the cornerstones | per effect it holds, in id order, its [`WorldEvent::EffectAdded`], then its mods' [`WorldEvent::EffectStatsChanged`] in the effect form (the keys the player's sheet holds them under, the whole sheet's size, below) |
-//! | a live mob | `Instance::show_mobs`, after the mob's birth and activation, before its moves, its state, its slows and its health | per effect it holds, in id order, its [`WorldEvent::EffectAdded`], then one [`WorldEvent::MobSheetChanged`] whose added entries are every effect or timed use entry of the mob's sheet with its key but those its spawn carries (its own effects', `Sim::own_born`), and whose size counts them with the activation's walking slow (`MobSheet::size_with`), the one entry the newcomer's client holds then |
-//!
-//! Each add is the one the players present were told, with the effect's start (its last
-//! refresh's, which the refresh's 0x102 patch gave them), its map, caster, source, `transient` and
-//! next tick where set as they stand now (ours: the effect store keeps no other copy of them). The
-//! caster's team is the caster's now, so a caster gone counts as a player's (ours; the add of its
-//! time gave a mob's). An effect the players were not told of (`SERVER_ONLY`) is shown nothing
-//! but a player's mods, which they were told. An ability entity's effects go with its spawn, which
-//! is step 6's (plan step 7: its 0x102 f1, the effects it holds from its birth). How troved's host
-//! sends these to the newcomer is plan step 8's.
-//!
-//! A player's [`WorldEvent::EffectStatsChanged`] carries the size of the player's whole sheet
-//! (`StatSheet::modifiers`' count: the class's, the gear's, the gems', the armour's, the casts'
-//! and the effects' entries), as every stats change to the players present does
-//! (`StatSheet::set`): trove-world does not know what a viewer's client holds of another player's
-//! sheet. That is not the count the newcomer's client holds after it: the others' entity troved
-//! builds today carries the base stats alone and no modifiers (`WorldHost::shown_profile`), so
-//! that client holds only what the changes after its arrival add, a gap the viewers'
-//! [`WorldEvent::StatsChanged`] has too. Plan step 8 settles the count: either the size shown to
-//! a viewer becomes the count that viewer holds, or the others' entity carries the stats sheet
-//! and the whole sheet's count stays.
+//! A player present's effects are shown at its join (`Instance::join`), a live mob's in
+//! `Instance::show_mobs`: each held effect's [`WorldEvent::EffectAdded`] in id order, then its mods
+//! ([`WorldEvent::EffectStatsChanged`], or one [`WorldEvent::MobSheetChanged`] sized by
+//! `MobSheet::size_with`). Each add is as the players present were told it, as it stands now
+//! (ours), and a `SERVER_ONLY` one shows a player's mods alone. A player's
+//! [`WorldEvent::EffectStatsChanged`] carries its whole sheet's size, which is not what a viewer's
+//! client holds of it (plan step 8 settles the count).
 
 use trove_content::tables::Modifier;
 
@@ -42,7 +25,7 @@ use super::{Effect, EffectStore, mods_source, stat_effect};
 /// The add of the held `effect` as a newcomer is told it (module docs).
 fn added(ents: &Entities, effect: &Effect) -> WorldEvent {
     // A player's or a mob's effect came from its caster, as its own add said; an ability
-    // entity's go with its spawn (module docs).
+    // entity's go with its spawn.
     WorldEvent::EffectAdded {
         holder: effect.holder,
         effect: effect.id,
@@ -84,7 +67,7 @@ impl Instance {
                 change: SheetChange {
                     added: entries,
                     removed: Vec::new(),
-                    // The activation's walking slow and the effects' entries (module docs).
+                    // The activation's walking slow and the effects' entries.
                     size: mind.sheet.size_with(true, false),
                 },
             });

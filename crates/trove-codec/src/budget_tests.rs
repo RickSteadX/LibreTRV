@@ -8,8 +8,9 @@
 // The generated fixture, as `tests/gen_fixture.rs` includes it; `::trove_codec` paths resolve to this crate.
 #[allow(dead_code)]
 #[rustfmt::skip]
-#[path = "../tests/generated/gen_fixture.rs"]
-mod gen_fixture;
+mod gen_fixture {
+    include!(concat!(env!("OUT_DIR"), "/gen_fixture.rs"));
+}
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

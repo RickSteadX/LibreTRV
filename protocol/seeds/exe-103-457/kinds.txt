@@ -1,0 +1,873 @@
+# Cut of the exe-103-457 seeds (FACT, read from the exe with spikes/protomap) to what
+# crates/trove-schema/tests/exe_103_457.rs checks. Full seeds, with addresses and directions:
+# git show 7d24e254:protocol/seeds/exe-103-457/messages.json (and netevents.json).
+# A type line: its id, then num:kind for each field, the exe's kind.
+# An event line: name | its handlers' parameter lists | its senders' | its handlers' owner
+# component wire ids. Lists split by " / ", words by ";"; () is an empty list, - none.
+build STABLE-103-457-A-339204
+0x00234EE2 0:Int64 1:Int64 2:Int32 3:String 4:String 5:Int64 6:Float 7:Float 8:Int64 9:Float
+0x00292A4A 0:Int32 1:Int32 2:Int64
+0x002AD578
+0x002DA2CF 0:Int64 1:Int64 2:Bool 3:String 4:Int32
+0x00427D2E 0:Vector<String> 1:Vector<Class>
+0x00490D04 0:Int64 1:Int64 2:Int32
+0x004DBA16 0:Int64 1:Class 2:Vector<Byte>
+0x00512E28 0:Int64 1:Int32 2:Int64 3:Bool
+0x005133EB 0:Int64 1:String 2:String 3:Int64
+0x0054A655 0:Int64 1:Int64 2:String
+0x005BE008 0:Int32 1:String 2:String
+0x006097DE 0:Int64 1:Int64 2:Int32
+0x006C503E 0:Int64 1:Int64 2:Int64 3:String
+0x006E399E 0:Class 1:Int32
+0x0071F7AC 0:Int64 1:Int64 2:String 3:String 4:Double 5:Double 6:Double 7:Bool 8:Int32
+0x007C1B20 0:String
+0x0083A32F 0:String 1:String
+0x008C7CE0 0:Double 1:Float 2:Int32 3:Double 4:Float
+0x0096373A
+0x009D7CD9 0:Int64 1:Int64 2:Int32 3:String
+0x00A8F0A2 0:Int64 1:Int64 2:Int32
+0x00AB9DFD 0:Int64
+0x00B1D821 0:Int64
+0x00E30E3E 0:Int64 1:Int64 2:String 3:String 4:Int32
+0x00EDABB2 0:String
+0x00F62EA1 0:Int32 1:Int64 2:Int64 3:Int64 4:Int32 5:Int32 6:Vector<Int64> 7:Int64
+0x00F93B76 0:Int64 1:Int64 2:String
+0x0100174E 0:Int64 1:Int64 2:Int64 3:Int64 4:Float 5:Bool
+0x01074EE2
+0x010BD186 0:Int32
+0x010C177B 0:Int64 1:Int64 2:Int32 3:String 4:Int64 5:Int32 6:String 7:String
+0x010C8677 0:Int64 1:Int64 2:Bool
+0x010D650D 0:Int64 1:Int64 2:Int64 3:Bool
+0x0111EEDF 0:Int32 1:Int64 2:Int32 3:String 4:String 5:String 6:String 7:String 8:String 9:Vector<Class>
+0x0120F8BB 0:Int64 1:String
+0x0151D11A 0:Result 1:String 2:String
+0x018A4358 0:Int64 1:Int64 2:Int32
+0x019F2382 0:Int64 1:Vector<Byte> 2:Result
+0x01AAF303 0:Int64 1:Int32 2:Int32 3:Vector<Byte>
+0x01AB148A 0:Int64 1:Int32 2:String 3:Bool 4:String 5:Int32
+0x01AE72B3
+0x01B4B185 0:Int64 1:Bool 2:Int64
+0x01BB8947 0:Int32 1:Int64 2:Int64 3:Int64 4:Double 5:Double
+0x01BD0039 0:Int64 1:Bool
+0x01C139D8 0:Int64
+0x01CB7570 0:String 1:Int32 2:Int32
+0x01FD6115
+0x01FD6BCC 0:Int64 1:Vector<Byte> 2:Int32
+0x01FF4F67 0:Result 1:String
+0x02023E3E 0:Int64 1:Bool
+0x0209A06A 0:Int64 1:Int32 2:Int32
+0x021506AB 0:Int64
+0x02174C7C 0:Int64 1:Int64
+0x021DAB34 0:Int64 1:Int64 2:Bool 3:Int32 4:String 5:String 6:Bool 7:Bool 8:Bool
+0x0224108F 0:String
+0x02410F9B 0:Result 1:String
+0x0245C779 0:Int64 1:Int64 2:String
+0x0248025B 0:Int64
+0x024B7036 0:Int64 1:Int64 2:String 3:String 4:Int32 5:Int32
+0x024ECA24 0:Int64 1:Vector<Byte>
+0x02595B16 0:Int64 1:Int64 2:String 3:String
+0x025BBA7E 0:Int32 1:String 2:Int64 3:Int64 4:String 5:Int64
+0x0284D868 0:Int64
+0x029A4682 0:Int64 1:String 2:String 3:Int32 4:String 5:String 6:Bool
+0x029F27A1 0:Int64 1:Int32
+0x029FA5CB 0:String 1:String
+0x02A051AD 0:Int64 1:Int64 2:Int32 3:Int64 4:String
+0x02A1978C 0:String 1:Vector<Class> 2:Bool
+0x02A2CA22 0:Int64 1:Vector<Byte>
+0x02A3B474 0:Int64 1:String 2:Int64 3:Int32
+0x02A71F46 0:Int64
+0x02BA1AAF 0:Int64 1:Bool 2:String 3:String 4:String 5:String 6:String 7:String 8:Float 9:Float 10:Vector<Class>
+0x02C19F9C 0:Int64 1:Int64 2:Bool 3:String 4:Int32
+0x02C2CFE1 0:Vector<Byte> 1:Vector<Byte>
+0x02EE122F 0:Int32 1:Int32 2:String 3:String 4:String 5:Float 6:Float 7:Float
+0x02FC80E0 0:Class 1:Int32
+0x02FE1685 0:String 1:String 2:Int32 3:Bool
+0x03013E36 0:Int64 1:Int64 2:String 3:String
+0x0302FBC6 0:Int32 1:String 2:String 3:String 4:String
+0x03042353 0:String 1:Vector<String>
+0x030801D8 0:Int64 1:String 2:Int32 3:String 4:Int32 5:String
+0x030EDBC2 0:Int32 1:Float 2:Float
+0x0313E490 0:Int64 1:Int64
+0x03142708 0:Int64 1:Bool
+0x03201E9C 0:Int64 1:Int64 2:Int64
+0x03231DA1 0:Int64 1:Bool
+0x0337F960 0:Int32 1:Int32 2:Int32
+0x033B1283 0:Int64 1:Int64 2:Int32
+0x034368F4 0:Int64 1:String
+0x0354E120 0:Int64 1:Int64 2:Int64 3:Int32 4:Int32 5:String 6:Float 7:Int64 8:Int32 9:String 10:Bool 11:Int32 12:Int32 13:Int32 14:Int32 15:Bool 16:Bool 17:Int32 18:Int32
+0x03596F29 0:Result 1:Int32
+0x035C79B1 0:String
+0x036343F2 0:Int64 1:Vector<Int64>
+0x037A5770 0:Int64 1:Int32
+0x037FE438
+0x0384C0FE 0:Int64
+0x0385E759
+0x03918F8D 0:Int64 1:String 2:Bool
+0x0396F19F 0:String 1:String
+0x03A01A55 0:Int64 1:Int64 2:String 3:Int32
+0x03A2A0F7 0:Int32 1:String 2:String
+0x03A4D1A4 0:Int64 1:Int64 2:String 3:String
+0x03A61C89 0:Int32 1:String 2:Int64
+0x03B3DC03 0:Int64 1:Bool 2:Bool
+0x03B6A1E3 0:String 1:String
+0x03BC9EB7 0:Int64 1:Int64
+0x03BD4A2F 0:String 1:String 2:String 3:Float 4:Float 5:Float
+0x03E81BF3 0:Vector<String> 1:Int64
+0x040AB6F7 0:String
+0x04146E59 0:Int32 1:String 2:Int64 3:Int64
+0x043C3552 0:Int64 1:Int64
+0x04481E40
+0x0448F780 0:Int32
+0x044F931D 0:Int64 1:Int64 2:Int64
+0x0454C3CD 0:Int64 1:Bool
+0x0456FE39 0:Int64 1:Int64
+0x0460DFBC 0:Int64 1:Int32 2:Int32 3:Int32
+0x046464D1 0:String 1:Int64
+0x04716501 0:Vector<Class>
+0x0488E9D8
+0x048FD9DC 0:Int64 1:Int32
+0x049AEAAF 0:Int64
+0x04A1EFB9 0:Int64 1:Int64 2:String 3:Int64 4:Int32
+0x04A3D936 0:String 1:String
+0x04ADF643 0:Int64 1:String 2:Int32 3:Int32 4:String 5:String 6:Int32 7:Int32 8:Int32 9:Int32
+0x04D9CAC2 0:String 1:String 2:String 3:String 4:String 5:String 6:Float 7:Float 8:Float 9:Float
+0x04D9D25C 0:Int64 1:Int64 2:Int32
+0x04F22F49 0:Int64
+0x04FC4D4C 0:Int32 1:Int32 2:Int32 3:Int32 4:Int32 5:Bool 6:Int32 7:Int64
+0x04FD14B3 0:Bool 1:String 2:String 3:Int32 4:Vector<String>
+0x04FD5CE6
+0x0504F8C4 0:Int64 1:Int64 2:Result
+0x0510BD4E 0:Int64 1:Int64 2:String
+0x051B3535 0:String
+0x051F248D 0:Int64 1:Int32 2:Vector<Int32>
+0x05296CC4 0:Int64 1:Bool
+0x052D4C60 0:String 1:Int32
+0x052DF695 0:String 1:String
+0x053399FB 0:Int64 1:Vector<Int64>
+0x053F56DB 0:Vector<Int32> 1:Vector<Int32>
+0x05451D5F 0:Vector<Int32> 1:Vector<Int32> 2:Vector<Int32> 3:Vector<Int32> 4:Vector<Class>
+0x054AC0C3 0:Bool
+0x0551C9E4 0:Int64 1:Int64 2:String 3:Bool
+0x0553F862 0:Int64 1:Int64 2:Int32 3:String
+0x055E704B 0:Int64
+0x058D6E34 0:Int64 1:Int64 2:String
+0x059DBB6A 0:Int64 1:String 2:String 3:Int32 4:Int32 5:Bool 6:Bool 7:String 8:String
+0x05A23C01 0:Bool 1:String
+0x05B7E25A 0:Bool
+0x05BDDC38 0:Int64 1:Int32 2:Bool
+0x05D03908 0:Int64 1:Int64 2:Int32 3:Int32
+0x05DC5CBF 0:Int64 1:Int32 2:Int32
+0x05E470B1 0:Int64 1:Int64 2:String 3:String 4:Int32 5:Int32 6:Int32 7:Int64 8:Int32
+0x05E9CB23 0:Bool 1:Int64 2:Int64 3:Int32
+0x0609C1E0 0:String 1:String 2:Int32
+0x06136133 0:Int64 1:Int64 2:String 3:String 4:Int32 5:String 6:Int32
+0x061696A5 0:String 1:Int64 2:Bool
+0x0626FF59 0:Vector<Class> 1:Vector<Class> 2:Vector<Class>
+0x0628E3BB 0:Int64 1:Int64 2:Int32 3:Int32 4:String
+0x0630E40D 0:Int32 1:Int64 2:Int64 3:Bool 4:Int32 5:Int32
+0x06378B28 0:Int64 1:Vector<Class>
+0x0644CC1E 0:String 1:String 2:Int64 3:String 4:Int32
+0x065073FF 0:String 1:String 2:String 3:Int32 4:Float 5:Float
+0x06568E4C 0:Int64 1:Int64 2:Int32
+0x06595C5E 0:Int64
+0x066DD714 0:Int64
+0x06722E4A 0:Int64 1:String 2:String 3:String 4:Int64 5:Int32 6:Int32
+0x067D5D77 0:Int32 1:Int64 2:Bool
+0x067EDE99 0:Int64 1:Int64 2:Int64
+0x067F7779 0:Float 1:Float 2:Float 3:Vector<Class>
+0x0688C5F2 0:Vector<Class>
+0x069C7371 0:Bool 1:Int64 2:Int64 3:Int64
+0x06A9613B 0:Int64 1:Vector<Byte> 2:String 3:Int32 4:Int32
+0x06B398A3 0:Int64 1:String
+0x06BA6BF6 0:Int64 1:String 2:Int32
+0x06BC3345 0:String 1:String 2:Int64 3:Int64 4:Int32
+0x06CA3772 0:Int64 1:Int64 2:String
+0x06DA29F6
+0x06E39954 0:Int64
+0x06EB8464 0:Int64 1:Vector<Byte>
+0x06F42394 0:Int32 1:Int32
+0x06F46616 0:String 1:Int64 2:Class
+0x06F7E09C 0:Int64 1:Int32 2:Int32 3:Int32 4:String
+0x06FC5C17 0:Int64 1:Int64 2:String
+0x07053C48 0:Int64
+0x070EFABF 0:Result 1:String
+0x07132584 0:Int64 1:Int64 2:Int64 3:String 4:String 5:Int64 6:Bool 7:String 8:Int64 9:Bool 10:Int32 11:String 12:Bool 13:Bool
+0x0723446A 0:Int64 1:String
+0x0726950E 0:Int64 1:Result
+0x0728ACC0 0:Float 1:Float 2:Float 3:Class 4:Vector<Class> 5:Vector<Class> 6:Vector<Class> 7:Vector<Class> 8:Vector<Class> 9:Vector<Class>
+0x072A84DC 0:Int64 1:Int64 2:Vector<Class> 3:Vector<Byte> 4:Int32
+0x073079F2 0:Int64 1:Int64 2:String 3:String 4:Int32 5:String 6:Int32 7:String 8:Int32 9:Int32
+0x0744D098 0:Int32 1:Int32 2:Vector<Byte> 3:Vector<Class> 4:Int64 5:Bool
+0x07543E02 0:Result 1:String
+0x07549AF2 0:Int32 1:String 2:String 3:Int64 4:Int64
+0x0754B7C1 0:Int64 1:Bool 2:Int64 3:Int64 4:String 5:Bool
+0x0758718E 0:Int64 1:Vector<Class>
+0x07592CA0 0:Int64 1:Bool 2:Int64 3:Int32
+0x07660FFE 0:Int64 1:Vector<Class> 2:Int32
+0x0771CF27 0:Int64 1:Int64 2:String 3:String 4:Int32 5:Int32 6:Int64 7:Vector<String>
+0x07777B33 0:Int64 1:Int32
+0x077F15CB 0:Int64 1:Int32 2:Int64
+0x078514E3 0:Int64 1:Int64 2:String 3:String 4:Int32 5:String 6:Int32
+0x0798C554 0:Class
+0x079ECF9B 0:Int64 1:String 2:Int32 3:Bool 4:Vector<String>
+0x07A87359 0:Int64 1:Int64 2:Int64
+0x07BADD32 0:String
+0x07C670F6 0:Result 1:Int64 2:Int64
+0x07CDF23A 0:Int64 1:Bool
+0x07DAAF73 0:Int64 1:Bool
+0x07E0E2BF 0:Bool
+0x07EF7D0C 0:Int64 1:Int64 2:Int64 3:String
+0x07EFB5D8 0:Int32 1:Int32 2:Int32
+0x07F1474F 0:Int64 1:Int64 2:Int64 3:Bool
+0x07F50142 0:Int64 1:Int64 2:Bool
+0x08042A46 0:Int32 1:Int32 2:Int32 3:Int32
+0x0808B746 0:Int64 1:Int32
+0x08171181 0:Int64 1:Int64 2:Int64
+0x081A09D8 0:String 1:Bool 2:Bool
+0x081A7B3F 0:String 1:Vector<Byte> 2:Int32
+0x082203E9 0:Bool 1:Int64
+0x0825831A 0:Int64
+0x083158C2 0:String 1:String
+0x0833EF95 0:Class 1:Int32
+0x0836B4C2 0:Vector<Byte> 1:String
+0x08380FE1 0:Int32 1:String 2:Int64 3:String 4:Int32 5:String 6:Int64 7:String 8:String 9:String 10:Bool 11:Vector<String>
+0x08381B00 0:Int64 1:Int64 2:String
+0x083988FD 0:Int64
+0x083BF809 0:Int64 1:Int64 2:String 3:Int32
+0x0840F2E7 0:Int64
+0x084C3179 0:Int64 1:Int64
+0x085CAC36 0:Class 1:Int32
+0x086487B3 0:Int32 1:String
+0x08658973 0:Int64
+0x0872065D 0:String
+0x0875207A 0:Int64 1:Int64
+0x087837A2 0:Vector<Class>
+0x087ED254 0:String 1:Int64 2:Int64 3:Int64 4:Int64 5:Bool
+0x08887D78 0:String 1:Int64 2:String 3:Int32 4:Int64 5:Int64
+0x0892C239 0:Int32 1:Float 2:Float 3:Float 4:Float 5:Float 6:Float 7:Float 8:Int32 9:Float 10:Float 11:Float 12:Float
+0x08967ACE 0:Vector<Class>
+0x08A6C239 0:Int64 1:Vector<Byte> 2:String
+0x08A78D2B 0:Int64 1:Int64 2:Int32
+0x08B992AC 0:Int64 1:Vector<Class>
+0x08CB1808 0:Int64 1:String 2:Vector<Byte> 3:Result
+0x08DB5465 0:Int64 1:Bool 2:Bool 3:Vector<Class>
+0x08E2C055 0:Int32 1:Int64 2:Int64 3:Int32
+0x08EA7306
+0x08EA9F7C 0:Int64 1:Vector<Int64>
+0x08EC16F1 0:Result?
+0x08FB6893 0:Int64 1:Int64
+0x08FBB33F 0:String
+0x090ABA01 0:Int64 1:Int32
+0x091C2F72 0:Int64 1:Int64 2:String
+0x093B4E86 0:Int64 1:Int64 2:Int64 3:Bool
+0x093D454D 0:Int64 1:Int64 2:Int32 3:Int32 4:Int32
+0x095D766F 0:Int64 1:Bool
+0x09607C4D 0:Int64 1:Int64 2:Int32 3:String
+0x0964710C 0:Int64 1:String 2:Int32 3:String 4:Int32 5:String 6:Int64
+0x096A13A9 0:Int64 1:Int32 2:Int32 3:Int32
+0x096A7293 0:Vector<Byte>
+0x09782BCB
+0x097E8013 0:Bool 1:Int64
+0x098CC47B 0:Int64 1:Int64 2:Int64 3:Int32
+0x099A44F8 0:Result 1:String
+0x09A490F1 0:String
+0x09B9B31B 0:Int64 1:Int64 2:Int64 3:Int64 4:String 5:Int32 6:Float
+0x09BC5B25 0:Int32 1:Int64 2:Int64 3:Int64 4:String 5:Double 6:Int32 7:Int32 8:Int64 9:String
+0x09CD1223 0:Int64 1:Int64 2:Int32
+0x09CE8109 0:Vector<Class>
+0x09D0F6C6 0:Int32 1:Int32 2:Int32 3:Int64 4:Int32
+0x09D7401F 0:Int32 1:String 2:String 3:Int64 4:Int64
+0x09E5C17B 0:Vector<String> 1:Vector<String> 2:Vector<String> 3:Vector<String> 4:Vector<String> 5:Vector<String> 6:Vector<String> 7:Vector<String>
+0x09E7F681 0:Result 1:String 2:String
+0x09EBDCD6 0:String 1:Vector<Byte> 2:Int32
+0x09FB9C0D 0:Int64 1:Int64 2:Int64 3:Int32
+0x09FCF889 0:Int64 1:String 2:String
+0x0A0268F2 0:Int64 1:Int64 2:Int32 3:Int64 4:Int32 5:Int32 6:Int32 7:Int32 8:String
+0x0A061A4A 0:Int64 1:Int64 2:Float 3:Float 4:Vector<Class> 5:Int32 6:Int32
+0x0A09C785 0:Int64
+0x0A0BE1D6 0:Int64 1:Bool
+0x0A1E0BAC 0:Int64 1:Int64 2:Bool
+0x0A2F0061 0:Int32 1:Bool 2:Int32 3:Bool
+0x0A39720B 0:Class 1:Vector<Byte>
+0x0A55C26E 0:Int64 1:Int64 2:String
+0x0A7898AE 0:Int32 1:Int32 2:Int32 3:Int64
+0x0A7CD2E9 0:Int64 1:Int64 2:Int64 3:Int64 4:Int32 5:Int32 6:Int32 7:Int32 8:Int32 9:Int32 10:Float 11:Float 12:Int64 13:Bool 14:Vector<Class>
+0x0A8CC3A2 0:Int64 1:Vector<Class>
+0x0AA0445D 0:String 1:String 2:String 3:String 4:String 5:String 6:Bool 7:String
+0x0AA401B5 0:Int64
+0x0AAFCF80 0:Int32 1:Int64 2:Int64 3:Int64 4:Int32 5:Vector<Int64> 6:Int64
+0x0AB74F24 0:Int64 1:Bool
+0x0AB84215 0:Int64 1:Int64 2:Int32 3:String 4:String 5:Int32 6:Int64
+0x0AB913FB 0:Int32 1:String 2:Int64 3:String 4:Int32 5:Int32 6:Int32 7:Int32
+0x0ABB0B7B 0:Int64 1:Int32 2:Int32 3:Int32 4:Int32 5:Int32
+0x0AD8C8B9 0:Int64 1:Int32
+0x0ADD4D4E 0:Int64 1:Vector<Byte> 2:Int32
+0x0AE757DD 0:Int64 1:Int64
+0x0AEDCEA5 0:Vector<String> 1:Vector<Class>
+0x0B2BFF4C 0:Int64 1:Int64 2:Int64 3:Class 4:Int32 5:String 6:String
+0x0B3D21D4 0:Class 1:Vector<Class> 2:Int32
+0x0B3E6C85 0:Int32
+0x0B4901F2 0:Int64 1:String 2:Bool
+0x0B498C96 0:Int64 1:Int64 2:Vector<Class> 3:Result
+0x0B4EF8B3 0:Int64 1:Int64 2:Bool
+0x0B5DB7A9 0:Int32 1:Int64 2:Int64 3:Int64 4:Int64 5:Vector<Class>
+0x0B5EA0A2 0:Int64 1:Int64 2:String 3:String 4:Int32
+0x0B7D2FA4 0:Result 1:String
+0x0B803CD1 0:String 1:Int64 2:Int64 3:Int32
+0x0B84EA90 0:Int64 1:Int64
+0x0B8A2826 0:Int64 1:Int64 2:String
+0x0B91080B 0:Int64 1:Int64
+0x0B915893 0:Bool
+0x0B9789D5 0:Int64
+0x0BAFD941 0:Int64 1:Int64 2:Int64 3:Int32 4:String 5:Int32 6:Int32 7:String 8:Int32 9:Bool 10:Int32 11:Int32 12:Int32 13:Int32 14:Int32 15:Int32 16:Int32 17:Int32 18:Int32 19:Int64 20:Class 21:String 22:Int32 23:String 24:String 25:String 26:Class
+0x0BB8A5AC 0:Int64 1:Int64
+0x0BCDAC2C 0:Int32 1:Int64 2:Int64 3:Int64 4:Int32 5:Vector<Byte> 6:Double 7:Int32 8:Int32 9:Int32 10:Bool
+0x0BD21702 0:Int64 1:Vector<Int64> 2:Vector<Int64>
+0x0BD3A8EF 0:Int64 1:Int64 2:Vector<String>
+0x0BD9D181 0:Int32 1:Int64 2:Int64 3:Int64 4:Int32
+0x0BE41D39 0:Int64 1:Int64 2:Int32 3:String 4:String 5:Int32 6:String
+0x0BFABBA0 0:String
+0x0BFF74AB 0:Int64 1:Int64 2:Result
+0x0C021787 0:String
+0x0C04089B 0:Int64 1:Int64 2:Int64 3:Int32 4:Bool 5:Int64 6:String
+0x0C0534D2 0:String 1:Int64 2:Int64 3:Double 4:Int32 5:Int32
+0x0C0F1766 0:String 1:String 2:String
+0x0C1A10A7 0:Double
+0x0C31A170 0:Int64 1:Vector<Byte> 2:String 3:Int32 4:Int32 5:Int32 6:Int64 7:Int64
+0x0C3CB30A 0:Int64 1:Int64 2:Int64 3:Float 4:Vector<Class>
+0x0C441005 0:Int64 1:String 2:Int32
+0x0C4FBF93 0:String 1:Int64 2:String 3:Int64 4:Int32 5:String 6:Int32 7:Int32 8:Int32
+0x0C66AF4F 0:Bool
+0x0C6967D1 0:Int64 1:String
+0x0C6C0FBA 0:String 1:String 2:String 3:Float 4:Float 5:Float
+0x0C814638 0:Int64 1:Vector<Byte>
+0x0C85D8D4 0:Int64 1:Int64 2:String
+0x0C8B3456
+0x0C8C8999 0:Int32 1:Int64 2:String 3:Int64
+0x0C8E88A7 0:Int64 1:Int64 2:Int64 3:Int64 4:Int32 5:Int32 6:Int32 7:Int32 8:Int32 9:Float 10:Float 11:Int64
+0x0C8E899C 0:Vector<Class>
+0x0CA645F4
+0x0CB8BC24 0:Int64 1:Int64
+0x0CC4557C 0:Bool 1:Int64 2:Int32
+0x0CE193EC 0:Int64 1:Int64 2:String 3:String
+0x0CE4D3CA 0:Int64
+0x0CE671C9 0:Int64
+0x0CE76759 0:Float 1:Float 2:Int32 3:Vector<Class> 4:Vector<Class> 5:Int64 6:Int32 7:Int64 8:Int64
+0x0CF4FDDE 0:String
+0x0D001259 0:Int64 1:Int64 2:Vector<Byte> 3:Int32 4:Int32
+0x0D132CFC 0:Int64 1:String
+0x0D1CA89F 0:Int32 1:Int32 2:Int32 3:Int32 4:Int32 5:Bool 6:String
+0x0D2663B5 0:Int32 1:Int64 2:Int64 3:Int64 4:Int32
+0x0D2E84FB 0:Int64 1:Int64 2:Int32
+0x0D2ED39B 0:Int64 1:Int32
+0x0D334DFB 0:String 1:String 2:String
+0x0D354862 0:Class
+0x0D51B327 0:Int64 1:Bool 2:Int32
+0x0D551458 0:Int64 1:Int64 2:Int32 3:Int64 4:Int32
+0x0D5E6671 0:Double
+0x0D6558EF 0:Int64 1:Bool 2:Int32 3:String
+0x0D67CF75 0:Int64 1:Int64 2:Int32
+0x0D681D1D 0:Int64 1:Bool 2:Bool 3:Bool
+0x0D79C247 0:String 1:String 2:Int64 3:Int32 4:String
+0x0D8840AF 0:Int64 1:String
+0x0D9026E2 0:Int64 1:Int64 2:String 3:String 4:Int32 5:Int32 6:Int32 7:Class 8:String
+0x0D90E358 0:Int64 1:Int64 2:Int32 3:Bool
+0x0D949377 0:Int32 1:String
+0x0D965B23 0:Int64
+0x0D9C8B41
+0x0DD095BF 0:Int64 1:Int64 2:Bool
+0x0DDAC285 0:Int64 1:Int64 2:String 3:String 4:Int32 5:Int64 6:Int32 7:Int32 8:Class 9:Float
+0x0DEA6651 0:String 1:Int64 2:String 3:Int32
+0x0DFA778D 0:Int32
+0x0E0491AF 0:Int32
+0x0E0B49B1 0:String 1:String 2:String 3:Float 4:Float 5:Float
+0x0E0CB65E 0:Double
+0x0E100F80 0:Result 1:Bool
+0x0E11D862 0:String 1:String 2:String 3:String 4:Bool 5:String 6:Bool
+0x0E140051 0:Int64 1:String 2:Int32 3:Int32 4:String 5:String 6:Int32 7:Int32 8:Int32 9:Int64 10:Int32
+0x0E1471E7 0:Int64 1:Int64 2:Int32 3:Int64 4:String 5:Bool 6:Int32 7:Bool
+0x0E17A15D 0:String
+0x0E1B4265 0:Int32 1:Int32
+0x0E207D9A 0:Int64 1:Int64
+0x0E32612E
+0x0E34C0E0 0:Int64 1:String
+0x0E356D17 0:Int32 1:Vector<Byte>
+0x0E3C87FC 0:Int32 1:String 2:Vector<Class> 3:Int64
+0x0E3E4612 0:Int64 1:Vector<Byte>
+0x0E417279 0:Class 1:Float 2:Float
+0x0E4177E4 0:Int32 1:Int64
+0x0E4A40E9 0:Int64 1:Int64 2:Int32 3:String
+0x0E58DBC1 0:Int64 1:Int64 2:String 3:Int32
+0x0E5ED082 0:Int32 1:String 2:Int32
+0x0E655325
+0x0E726801 0:Int64
+0x0E7F02AC 0:Int32
+0x0E874785
+0x0EC6CFE5 0:String 1:Vector<String>
+0x0EC85F8C 0:String 1:String 2:Bool 3:Bool
+0x0EDBF7EB 0:Vector<Int64> 1:Bool
+0x0EDC4622 0:String 1:String 2:Int64
+0x0EFD582C 0:Byte
+0x0F0C3ED4 0:Int64 1:Int64 2:Int64 3:Int32 4:Int32 5:String 6:Bool
+0x0F10B6B5 0:String
+0x0F1C50FA 0:Int32 1:Int32 2:Int32 3:Class
+0x0F1C9C9E 0:Int32 1:Int64 2:Bool 3:Int32
+0x0F33F03B 0:Int64 1:Int64
+0x0F4E5584 0:String 1:String
+0x0F6262B3 0:Int64 1:Int64 2:Int64 3:Int32 4:String 5:Bool 6:Int64 7:Class 8:String 9:String
+0x0F643EC9 0:Int64 1:Int64
+0x0F712D80 0:Int64
+0x0F92DC31 0:Int64 1:Int64 2:Bool 3:Int64
+0x0F99AE77 0:Int64
+0x0FAB9F4C 0:String 1:String
+0x0FAF73DC 0:Int64 1:Float 2:Float
+0x0FB93D05 0:Int64 1:Int64 2:Int64 3:Int64
+0x0FBCF982 0:Int64 1:Int32 2:Class 3:String
+0x0FBE9DBA 0:Int64 1:Int64 2:Int32
+0x0FBF6AEB 0:Int64 1:Int64 2:String
+0x0FCCE279 0:Int64 1:Vector<Byte> 2:Bool
+0x0FD79F47 0:Vector<Class> 1:Int64
+0x0FE7242C 0:Int32 1:Int32
+0x0FE904B8 0:Int64 1:Int64 2:Int32 3:String
+0x0FF0B4C3 0:Int32 1:String 2:Int64 3:Int64
+0x0FF1D710 0:Int64 1:Int64
+0x0FF5DFC0 0:Int64 1:Int32
+0x0FFC5D43 0:Int64
+0x0FFE76A6 0:Int64 1:Int64
+AcceptOffer | () | () | 0xe2
+AddExternalVelocityLocal | vec3f | vec3f | 0x2e
+AddFavorite | int64 | int64 | 0x2d4
+AddListingInternal | - | int64;int;int;int;int;string;int | -
+AddToDelveUsable | () | () | 0x806
+AddToDisplayPriorityList | - | int64 | -
+AddToFavorites | () | () | 0x114
+Announce | string | string | 0x2b2
+AnnouncePrepare | () | () | 0x2b2
+ApplyInfluencer | int | int | 0x366 0x38c
+ApplyLevelUpEffects | () | - | 0x14
+ApplyLootEffects | () / uint? | () | 0x2c0 0x66
+ApplyPreview | () | () | 0xdc
+AssignToHubWorld | () | () | -
+AttachPart | - | string | -
+BanishNpc | () | int;string | 0x346
+BeginCrafting | () | string;int;int64 | 0x7a
+BeginGame | () | () | 0x2b2
+BeginInteraction | int64 | - | -
+BeginJumpWithId | int64 | int64 | -
+BeginOrQueueInteraction | () | - | -
+BeginOvertime | () | () | 0x2b2
+BossDefeated | int64 | int64 | 0x2b2
+BossEngaged | int64 | int64 | 0x2b2
+BroadcastForClub | () | () | 0x1f0
+BroadcastForFriend | int64 | int64 | 0x1f0
+BroadcastMessage | string | string | 0x1f0
+BroadcastPVPPortal | () | () | 0x1f0
+BuyBack | - | list<int>;list<int>;int64 | -
+Cancel | () | () | 0x806 0x132 0x15c 0x164 0x170 0x182 0x1c6 0x1dc 0x3ae 0x3b2 0x830 0x31c 0x152
+CancelFishing | () | () | 0x202
+CancelInteractionRPC | int64 | int64 | -
+CancelListingInternal | - | int64;int | -
+CancelQuest | - | int64 | -
+CancelTrade | () | () | 0xe2
+Challenge | - | string;int | -
+CheckChestDepositInternal | - | int64;string | -
+ClaimAllCompleted | () | - | 0x2e8
+ClaimExpiredListingInternal | - | int64;int | -
+ClaimFailed | () | - | 0x2e8
+ClaimListingInternal | - | int64;int | -
+ClaimQuestRewards | int64 | int64 | 0x83e
+ClaimRewards | int | int | 0x3a8
+ClaimSucceeded | string | - | 0x2e8
+ClaimsSeenCompleted | () | - | 0x2e8
+ClearCornerstone | - | int | -
+ClearStoredItem | - | () | -
+ClearTarget | () | () | 0x36a 0x8a
+ClientClaimed | - | string | -
+ClientClaimedAll | - | () | -
+ClientDetectionTouch | - | int64 | -
+ClientRefreshProgressionUI | () | () | 0x7e8
+ClientSeenAll | - | () | -
+ClientVirtualKeypress | - | int64 | -
+CommitCircuitAt | - | vec3i;string | -
+CommunityLeaderboard | - | int64;string | -
+CompleteInteraction | () | () | 0xba 0x2fc 0x7e0
+Confirm | double | - | 0x38
+ConfirmBlockDestruction | () / vec3i | uint;vec3i / vec3i | 0x36a 0x8a
+Consume | () | () / string;int64 / int64 | 0x3c0
+ConsumeQuestOffer | - | string | -
+ConsumeRequiredItems | - | string | -
+ConsumeTimeReductionItem | () | int;int64 | 0x366 0x38c
+CooldownComplete | - | string | -
+Correct | () | double;vec3f | 0x38
+DamageBlocks | () | uint;vec3i | 0x8a
+DamageReceived | () | int;int64;int64;int | 0x2
+Deactivate | () | () | 0x1ec 0x1ea
+DebugWings | () | () | 0xa2
+Deconstruct | - | list<int>;list<int>;int64 | -
+DemoteMember | - | int64;int64;int | -
+DetachPart | - | string | -
+DisableAllLighting | () | () | 0x36c
+DisableWingsMovement | () | () | 0x24c
+Disband | - | int64 | -
+DiscardPreview | () | () | 0xdc
+DisplayPublicMMRResetFailure | int | - | 0x3c0
+Downgrade | () | string;string;bool | 0x7e8
+DowngradeItem | () | int;int;int64 | 0x372
+DropItem | - | int;int;int64 | -
+EnableWingsMovement | () | () | 0x24c
+EndGame | () | () | 0x2b2
+EndInteraction | () | () | -
+EndJumpWithId | int64 | int64 | -
+EndOrQueueInteraction | () | int64;string | -
+EquipAppearanceServer | string | string | 0x1b6
+EquipGeodeCompanionAppearance | string | string | 0x1b6
+EquipItem | int | int | 0x84
+EquipPetAppearance | string | string | 0x1b6
+EquipSkin | string | string | 0x1ac
+EquipTitle | - | string;int | -
+Expand | int | int | 0x10
+FinishPing | () | double | 0xa8
+FinishTeleport | vec3f | vec3f | -
+FlagCaptured | int64 | int64 | 0x2b2
+FlagDropped | int64 | int64 | 0x2b2
+FlagPickedUp | int64 | int64 | 0x2b2
+FlagReturned | int64 | int64 | 0x2b2
+FlagSpawned | int64 | int64 | 0x2b2
+ForceCancelQuest | - | int64 | -
+GenerateLoot | int | int | 0x366 0x38c
+GetBlockSuccessor | () | () | 0x64
+GetLeaderboardFriendsInternal | - | uint;int64;int64 | -
+GetLeaderboardInternal | - | int64;int;int;int64 | -
+GetLeaderboardRadiusFriendsInternal | - | int64;int;list<int64>;int64 | -
+GetLeaderboardRadiusInternal | - | int;int64 | -
+GetListingsInternal | - | int64;string | -
+GetPublicMMRResetConfirmation | () | - | 0x3c0
+GetSpecificListingDetailsInternal | - | int64;string | -
+GiveTo | - | int64;int;int;int;int;int | -
+Grant | string / () | string / () | 0x1fc 0x26c
+GrantExperience | int | - | 0x14
+GrantStarBarRewards | () | - | 0x148
+HandleDealsExpirations | string | - | 0xa6
+HandleMTXScheduledEvent | () | - | 0xa6
+HandlePatronLevelChange | int | - | 0xda
+HandlePaymentMethods | () | - | 0xa6
+HandleProductBookResponse | string | - | 0xa6
+HandlePurchaseUpdate | string | - | 0xa6
+HandleStoreURL | string | - | 0xa6
+HideEquipmentSlot | () | bool;int | 0x84
+IncreaseClubDisplayPriority | - | int64 | -
+IncrementMarketplaceTimeCount | - | int64 | -
+IndividualVictory | int64 | int64 | 0x2b2
+InitiateTrade | () | int64 | 0xe2
+InteractWithBlock | vec3i | - | -
+InteractWithBlockText | () | - | -
+Interrupt | () | () | 0x7a
+InterruptInteraction | () | () | 0x2ec 0xfa
+Invite | int64 | int64 / int64;string | 0x33a
+InvitePlayer | () | string;int | 0x2f0
+InvitePlayerToPVPTeam | string | string | 0x2f0
+JoinPlayer | string | string | 0x2f0
+KickMember | - | int64 | -
+LandedJumpWithId | int64 | int64 | -
+Leave | int64 | () / int64 | 0x33a
+LevelUp | int | int | 0x346
+LikeStatusChanged | - | int64;bool | -
+LockInventory | () | () | 0xe2
+LogAnswer | - | string | -
+LogBandwidth | () | int | 0xa8
+LogMemory | string | string | 0xa8
+MakePrimaryById | - | int64;string | -
+MoveEntityToSpectatedPosition | int64 | int64 | 0x248
+MovementUpdate | - | vec3f;vec3f;double;float | -
+NotifyCancelQuest | int64 | - | 0x83e
+NotifyClaimQuestRewards | int64 | - | 0x83e
+NotifyClientLootReady | int | int | 0x366 0x38c
+NotifyConsumeQuestOffer | string | - | 0x83e
+NotifyConsumeRequiredItems | string | - | 0x83e
+NotifyFinished | () | () | 0x21c
+NotifyIniviteSent | - | string;bool | -
+NotifyInstantCancelQuest | int64 | - | 0x83e
+NotifyInstantCompleteQuest | int64 | - | 0x83e
+NotifyOpenedUI | () | () | 0x350
+NotifyPowerupChange | string | string | 0x36e
+NotifyReduceQuestDuration | () | - | 0x83e
+NotifyStartQuest | () | string;float;list<string>;list<string>;list<(int, string)>;string;float;bool;string;string;int | 0x83e
+OnAcceptInvitation | () | () | 0x33a
+OnActiveChanged | uint? | bool | 0x1dc
+OnAddListingFailure | () | - | 0x290
+OnAddListingSuccess | () | - | 0x290
+OnBlocked | uint? / () | bool / bool;string | 0x806 0x31c
+OnBuyBackFailed | int | - | 0x214
+OnCancelListingFailure | () | - | 0x290
+OnCancelListingSuccess | () | - | 0x290
+OnChestDepositResponse | - | int64;bool | -
+OnClaimExpiredListingFailure | () | - | 0x290
+OnClaimExpiredListingSuccess | () | - | 0x290
+OnClaimListingFailure | () | - | 0x290
+OnClaimListingSuccess | () | - | 0x290
+OnClassChangeComplete | () | () | 0x14
+OnCompletedObjective | string | - | 0x23a
+OnConsumeFailed | () | - | 0x2e0
+OnConsumed | int64 / () / int | () | 0x25a 0x806 0x212 0x31c 0x2e0
+OnConsumedItem | () | - | 0xfa
+OnDailyBonusGranted | () | () | 0x250
+OnDailyReset | () | () | 0x218
+OnDamageDealt | () | int64 | 0x2
+OnDamageModified | () | () | 0x20a
+OnDeathMessage | () | int64;int64;int;int | -
+OnDeathSave | () | () | 0x2
+OnDeclineInvitation | () | () | 0x33a
+OnDeconstructFailed | () | - | 0x214
+OnEntityDied | () | int64 | 0x242
+OnError | int | int | 0x33a
+OnEventEnded | () | string | 0x218
+OnEventStarted | () | string | 0x218
+OnFailure | - | int64;string | -
+OnFuelChanged | - | uint;float | -
+OnGetListingsFailure | () | - | 0x290
+OnGetSpecificListingDetailsSuccess | () | - | 0x290
+OnGrantComplete | uint? | - | 0x1fc 0x26c
+OnHealModified | () | () | 0x3ca
+OnInvited | () | int;int64 | 0x33a
+OnItemLocked | - | int | -
+OnJoinPVPResponse | () | int64;int64;string;bool | 0x2f0
+OnLevelCompleted | () | - | 0x250
+OnListingPurchased | string | - | 0x290
+OnLoginBonus | () | - | 0xda
+OnLootOpened | () | - | 0x366 0x38c
+OnNameChangeReponse | int / string | - | 0x2ec 0xfa
+OnNoTargetsFound | () | () | 0x1dc
+OnPlayerDeath | () | - | -
+OnPlayerLeftGame | int64 | int64 | 0x242
+OnPlayerResurrect | () | - | -
+OnProductLoaded | string | - | 0x26c
+OnPulseDamage | () | uint;vec3f;int64 | 0x36a
+OnPurchaseCompleted | - | uint;bool | -
+OnPurchaseListingFailure | () | - | 0x290
+OnPurchaseListingSuccess | () | - | 0x290
+OnReady | - | int64;int | -
+OnRush | - | int64 | -
+OnSubclassChangeComplete | int | int | 0x14
+OnSuccess | - | int64;list<string>;string / int64;string | -
+OnSwapFavoriteFail | int | int | 0x1bc
+OnTransferItemResponse | - | int64;result (no kind) | -
+OnTrophyDropped | string | string | 0x248
+OnUpgradeFinished | int | - | 0x2d2
+OnVote | - | string;int64;string;bool;int64 | -
+OpenCrate | () | () | 0x3a8
+OpenPortal | () | - | 0x27a
+PayUpkeep | () | int | 0x346
+PendingPlayerAdded | int64 | int64 | 0x3c
+PendingPlayerRemoved | int64 | int64 | 0x3c
+PlayClaimEffect | () | - | 0x92
+PlayDyingEffects | - | bool;vec3f;float;float | -
+PlayInitSound | int | int | 0x14
+Play_fishing_cast | - | vec3f | -
+Play_sfx_block_place | - | vec3i;int | -
+Play_ui_flag_drop | - | () | -
+PlayerSpawned | () | () | 0x2b2
+PreviewUpgradeItem | - | int;int;int;string | -
+ProgressionUnlockRewards | - | string | -
+PromoteMember | - | int64;int64;int | -
+Purchase | () | uint | 0x21c
+PurchaseFeaturedCraftable | string | string | 0x7a
+PurchaseListingInternal | - | int64;string;string;int;string;int | -
+QuestCancelled | () | () | 0x83e
+QuestClaimed | () | - | 0x83e
+QuestCompleted | () | () | 0x83e
+QuestRewardsGranted | vec3f | - | -
+QueueCombatText | () | - | 0x268
+ReapplyVotes | int64 | int64 | 0x802
+ReceiveBehaviorRPCFromClient | - | int;string;string | -
+ReceiveEffectRPC | - | int64;string;int;string | -
+ReceiveEffectRPCFromClient | () | int64;string;int;string | 0x102
+ReceiveItemRPC | - | int64;string;int;string | -
+ReceiveItemRPCFromClient | - | int64;string;int;int64;string | -
+ReceiveWorldTimeSynchronization | double | double | 0x2ce
+ReduceQuestDuration | - | int64;string | -
+RefreshDailyRewards | () | () | 0x350
+RefundSystem | () | string;bool | 0x7e8
+Remove | int | int;int;string | 0x346
+RemoveElegibilityFrom | int64 | int64 | 0x83e
+RemoveFavorite | int64 | int64 | 0x2d4
+RemoveFromFavorites | int64 | int64 | 0x114
+RemoveObjective | () | string | 0x23a
+RemoveUnequippedDecayableStack | - | int | -
+RemoveVote | () | int64;string | 0x802
+Rename | - | int64;string | -
+RenewActivationTime | () | () | 0x12e
+ReorderAndCleanUp | - | int;int;list<(int, int64)> | -
+RequestAdventure | () | string;int64 | 0x23a
+RequestBalanceUpdate | () | () | 0xa6
+RequestBomberRoyaleSession | - | () | -
+RequestClubHQOptOutStatus | - | int64 | -
+RequestEntitlementRefresh | () | int64;string | 0xa6
+RequestExternalPurchaseURL | string | string | 0xa6
+RequestImmediateRespawn | - | () | -
+RequestPVPSession | - | () | -
+RequestPaymentMethods | () | () | 0xa6
+RequestProductList | string | string | 0xa6
+RequestPurchase | () | string;string;int | 0xa6
+RequestSpecificWorld | int64 | int64 | 0x2f0
+RequestSteamPurchase | () | string;string;int64;uint | 0xa6
+RequestSteamPurchaseCancel | () | int64;int64;uint | 0xa6
+RequestSteamPurchaseFinalize | () | int64;int64;uint | 0xa6
+RequestStoreURL | string | string | 0xa6
+ResetActivationTime | () | () | 0x5a 0x5c 0x80 0x106 0x108 0x110 0x11a 0x11c 0x12c 0x136 0x138 0x13a 0x13c 0x14a 0x156 0x17a 0x1aa 0x1b4 0x1c8 0x1ce 0x1d2 0x1d4 0x1d6 0x1e0 0x1e4 0x1e6 0x1f4 0x1f8 0x208 0x20c 0x220 0x224 0x226 0x22c 0x230 0x232 0x234 0x236 0x238 0x23e 0x240 0x25e 0x260 0x26a 0x276 0x278 0x27e 0x282 0x288 0x294 0x296 0x298 0x2a0 0x2a2 0x2a6 0x2b0 0x2ba 0x2bc 0x2c4 0x2da 0x2ea 0x2f6 0x2fe 0x300 0x30a 0x310 0x318 0x31a 0x322 0x32c 0x362 0x37e 0x384 0x388 0x38a 0x394 0x3a4 0x3b2 0x3b6 0x3c6 0x3d0 0x3d8 0x3e6 0x7d8 0x7da 0x7ea 0x7fa 0x80e 0x810 0x814 0x81a 0x81c 0x834 0x836
+ResetName | () / string | int64;string / string | 0x2ec 0xfa
+ResetParticles | () | () | 0x248
+ResetRankPermission | - | int64;int | -
+ResetSystem | string | string | 0x7e8
+ResetTemporaryClass | () | () | 0x14
+ResetUpgradeSlot | () | () | 0x372
+RespondToPVPInvite | () | int64;int | 0x2f0
+RestrictZone | - | int64;uint;int;string | -
+ResyncRNG | int64 | int64 | 0x6a
+SelectModuleForSlot | () | int | 0x35c
+SendBlockedMessage | () | - | 0x7fe
+SendEventActiveUI | string | string | 0x23a
+SendInfo | - | string | -
+SendRequest | - | int64 | -
+SendTutorialBomberRoyaleShown | () | () | 0x23a
+SendTutorialStoryPopupShown | () | () | 0x23a
+ServerCorrect | - | double | -
+SetActiveInteractable | - | string | -
+SetAdvanceAnim | uint? | bool | 0x52
+SetAimDirection | vec3f | vec3f | 0x222 0x200 0x6a
+SetAimDirectionAndFire | vec3f | vec3f | 0x72 0x2f8 0x7f8
+SetAllowInClubHQ | - | int64;bool | -
+SetArmorLocal | int64 | int64 | 0x2
+SetCanDamage | - | bool | -
+SetClass | () | int;bool | 0x14
+SetClassSortOption | int | int | 0x14
+SetClientCasting | uint? | bool | 0x200
+SetClientMounted | () | bool;int | 0xa2
+SetCombatEnergyLocal | int | int | 0x2
+SetCornerstoneName | - | int;string | -
+SetCurrentSlot | - | uint | -
+SetDeconstructLocked | uint? | bool | 0x62
+SetDefaultSearchFilters | - | string | -
+SetDefaultSellFilters | - | string | -
+SetDialogResponse | int | int | -
+SetDirection | vec3f | vec3f | 0xe6
+SetDirty | () | () | 0xdc
+SetDrawInteractorDebug | uint? | bool | 0x6a
+SetDyingVFX | uint? | bool | 0x40
+SetEffectivePrivilegeLevel | int | - | -
+SetEnabled | - | bool | -
+SetEyeColor | color4 | color4 | 0xdc
+SetEyeModel | string | string | 0xdc
+SetFavorite | () | string;bool / int;string;bool | 0x1bc
+SetFixtureAutoPayEnabled | - | int64;bool | -
+SetFixtureQuickSlotAndMode | int | int | 0x5e
+SetFlaggedAchievement | int | int | -
+SetHairColor | color4 | color4 | 0xdc
+SetHairModel | string | string | 0xdc
+SetHasSeenChallengeAlert | () | () | 0x250
+SetHead | int | int | 0xdc
+SetHeadModel | string | string | 0xdc
+SetHealthLocal | int64 | int64 | 0x2
+SetHidden | () | string;bool | 0x23a
+SetHitInvincibility | uint? | bool | 0x2
+SetInput | - | float;float;int;float;float | -
+SetIsGod | uint? | - | -
+SetIsTrophyDropDisabled | uint? | - | -
+SetJoinChat | - | int64;bool | -
+SetLeapVelocity | vec3f | vec3f | 0x78
+SetLightingEnabled | uint? | bool | 0x92
+SetMOTD | - | int64;string | -
+SetMinLootAllRarity | int | int | -
+SetMode | int | int | 0x5e
+SetNChargeLocal | int | int | 0x2
+SetPlacement | () | vec3i;int / vec3i;vec3i;int;int | 0x64
+SetPlatformSubscriptionBonus | uint? | - | -
+SetPositionTarget | () | vec3f | 0x78
+SetPreferredNameColorType | int | int | -
+SetPreviewMode | () | () | 0xdc
+SetProjectileOrigin | () | vec3f / vec3f;vec3f;int | 0x222
+SetProjectileOriginAndFire | - | vec3f | -
+SetQuantityGained | float | float | 0x39a 0x7f0 0x7f2
+SetQuickSlot | () | int | 0x5e
+SetRace | string | string | 0xdc
+SetRankPermission | - | int64;int;int;bool | -
+SetRotationLocal | quaternion | quaternion | 0x2e
+SetSector | vec3i | vec3i | 0x2ae
+SetSeen | - | string | -
+SetShowFlagScores | uint? | bool | -
+SetSlot | () | int;int;int64 | 0x366 0x38c
+SetStarterClassSelected | () | () | 0x14
+SetStatRescaler | int | int | 0x248
+SetSubclass | () | int;int;bool | 0x14
+SetTarget | () / int64 / vec3i | vec3i;int64 / int64 / vec3i | 0x36a 0x182 0x8a
+SetTemporaryClass | int | int | 0x14
+SetTriggeredByIndex | - | int;bool | -
+SetUIShownSlots | - | int | -
+SetVelocity | vec3f | vec3f | 0x2e
+SetWasCanceled | uint? | bool | -
+SetWeaponsVisible | uint? | bool | 0xa2
+SetWorldTextId | - | int64;string | -
+SetZoneDamageable | - | int64;uint;bool | -
+SetZoneId | uint | uint | 0x2e4 0x152
+SetZoneRestrictPlayer | - | int64;uint;int64;int | -
+SetZoneRestrictType | - | int64;uint;int | -
+Set_state_gliding_off | - | () | -
+ShadowTower | - | vec3i;int;int | -
+ShowDeathUI | uint? | bool | 0x2b4
+SlotCrate | int | int | 0x3a8
+SpawnEffects | () | () | 0x31c
+SpawnVFX | int64 | int64 | 0x81e
+SpawnedLoot | int | int | 0x202
+SpawnedLure | int64 | - | 0x202
+StartClientEmote | int | int | 0x58
+StartClientSpecial | () | string;bool | 0x58
+StartEmote | int | int | 0x58
+StartPlacement | () | int | 0x346
+StartQuest | () | - | 0x83e
+StartSpecial | () | string;bool | 0x58
+StartZoneChange | - | () | -
+StartedPlacement | uint? | bool | 0x346
+SwapFavoritePositions | () | int;string | 0x1bc
+SwapItemsWithinInventory | int64 | int64;int;int;int;int | -
+SwapSlots | - | int | -
+SyncTimer | () | int;double | -
+TakeFrom | - | int64;int;int;int;int;int | -
+TeamVictory | int64 | int64 | 0x2b2
+TeleportTo | () | - | -
+TerraformZone | - | int64 | -
+TimeWarning | () | () | 0x2b2
+TomeXPNag | () | - | 0x66
+TouchGardening | int64 | int64 | 0x3a0
+TouchProgressionSystem | string | string | 0x7e8
+TrackObjective | string | string | 0x23a
+TradeLimitChanged | () | - | 0x7fe
+TradeTerminated | () | int | 0x3c
+Transfer | - | string | -
+TransferItemInternal | - | int64;string;string;int;int;int | -
+TrashItem | - | int | -
+TryActivateInternal | - | int64;uint;string;int | -
+Unequip | () / int | int;string / int;int64;bool;int / int | 0x1bc 0x22e
+UnequipAndRemove | int | - | 0x84
+UnequipAppearanceServer | string | string | 0x1b6
+UnequipGeodeCompanionAppearance | () | () | 0x1b6
+UnequipItem | int | int | 0x84
+UnequipPetAppearance | () | () | 0x1b6
+UnequipSkin | string | string | 0x1ac
+UnequipTitle | - | string;int | -
+UnlockNextSlot | int | int | 0x35c 0x366 0x38c
+UnlockNode | () | - | 0x7e8
+UnlockStarterClass | string | string | 0x14
+UpdateCountdown | int | int | 0x2b2
+UpdateDealExpiration | float | - | 0xda
+UpdateDepth | - | int64;int | -
+UpdateFeaturedProduct | () | () | 0xda
+UpdateLighting | () | bool;int | 0x92
+UpdateRigidBody | - | kind12;vec3f | -
+Upgrade | - | string / int | -
+UpgradeItem | () | int;int;int;int64;string;int / int;int;string;int64 | 0x372
+UseItemInSlot | uint | uint | -
+UserRequestRemoveEffect | int64 | int64 | 0x102
+VerifySlot | int | int | 0x144
+Vote | - | int64;string | -
+Waiting | () | int;double;bool | 0x2b2
+WillSpawnInvader | vec3f | - | -
+WillSpawnRampage | vec3f | - | 0x352

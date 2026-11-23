@@ -7,139 +7,51 @@
 //! `turret`; a walking minion's, `walker`, whose uses `uses` runs, as it runs a mob's.
 //!
 //! An entity is born from a prefab of [`trove_content::tables::Prefabs`], and its components say
-//! what it does. A 0xAE projectile flies under its gravity, swept in 1/30 s steps up to a tick
-//! ahead as the client sweeps it ([`sweep`]): a ray and a point probe against the bodies of
-//! hostile live entities, and of its friends when its 0xAE f17 heals, and a walk of the blocks it
-//! crosses, their contacts handled in order until one stops it (`contact`). It rests there, an
-//! impact at its contact born there too (FACT `FUN_140784670`), and is gone at the next tick; one
-//! that flies its life out goes, its impact spawned only with 0xAE f20; one that falls below
-//! y −10 goes with none. A 0xB2 explosion hits once at the next tick, nearest first, at most f5,
-//! then wears the blocks of its shape by the exe's falloff (`Sim::blast_blocks`, `cells`), and
-//! goes a tick later, but a mob's chain's of f4 0 stays (FACT; Shadow Titans L9). A 0x142 removes
-//! its entity after f0 seconds, but one that neither flies nor blasts goes at its spawner's f8
-//! where that is set, else a mob's chain's at the end of the last finite timed thing its 0x140
-//! puts on it (`held_end`; Shadow Titans T5). A 0x140 makes the entity an effect holder that
-//! applies its lists to itself, an inline `spawneffectseffect` as the 0x5C it is, flags and all
-//! (bard step BD6), an ability entity in f1 born at it (FACT `FUN_1406be050`; Shadow Titans step
-//! DN1), in a mob's chain told to no one, its hits kept (OBSERVED 103-463 capture 2026-11-14:
-//! none of the Dreadnought's 24 salvo bursts was told; its hit FACT data, none seen in 2 chances;
-//! step T5). A fuse ([`Prefab::is_fuse`]) stands where its projectile
-//! rests with its prefab's health and stats, its 0x13C's effect ends it, cast by no one, nothing
-//! else hits it (ours), its 0x12C spawns what follows at the next tick, and it goes a tick after
-//! that, as a dead minion does (OBSERVED, docs/research/strikes.md section 8). So does any body
-//! ([`Prefab::is_body`]), one with no 0x13C killed by a drain or a hit dealt by no one alone, its
-//! 0x142 no death (ours; the bard's step BD4). One on the mob side
-//! ([`Prefab::on_mob_side`]) that a player's chain casts shows its prefab's team and is a side of
-//! its own: every player's chain takes it, its thrower's and their minions' too, no mob's or
-//! trap's, each hit within its 0x02 clamp, and its death is no kill (ours, INFERRED from the
-//! Dracolyte's idols' team 2; dracolyte step DR8). A minion is activated at its first tick, and a
-//! turret or a walker acts from the next; a state a minion plays fires its text keys. Any other
-//! entity stands until it is removed, or falls first when a spawn threw it.
+//! what it does; the entities' part of the tick comes after the mobs', each entity in id order. A
+//! hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`]) on
+//! the live entities hostile to its chain's root (`Sim::hostile`). Spawn chains stop at
+//! `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`. The sources of the rules:
+//! - A 0xAE projectile is swept in 1/30 s steps ([`sweep`]) and rests at its stopping contact, an
+//!   impact born there (FACT `FUN_140784670`); a 0xB2 explosion hits once, nearest first, then
+//!   wears blocks by the exe's falloff, a mob's chain's of f4 0 staying (FACT; Shadow Titans L9).
+//! - A 0x140 makes the entity an effect holder, an ability entity in f1 born at it (FACT
+//!   `FUN_1406be050`); in a mob's chain it is told to no one, its hits kept (OBSERVED 103-463
+//!   capture 2026-11-14: none of the Dreadnought's 24 salvo bursts was told; its hit FACT data,
+//!   none seen in 2 chances).
+//! - A fuse stands where its projectile rests and goes a tick after its 0x12C's spawn, as a dead
+//!   minion (OBSERVED, docs/research/strikes.md section 8); a mob-side one a player's chain casts
+//!   is a side of its own (ours, INFERRED from the Dracolyte's idols' team 2).
+//! - A shot's bullet: the 0xBA f8 prefabs in turn by the shot's number (FACT `FUN_14078d6f0`),
+//!   facing the yaw or with 0xAE f14 its flight (FACT `FUN_14078e3e0`); a charged shooter's (0xBE)
+//!   its tier's bullet (FACT `FUN_140642460`); a throw's (0x72) from the class's throw bone (FACT
+//!   `FUN_1407a9b70`, `FUN_1407aa350`); a launcher's (0x222) along the aim lifted by f11 (FACT
+//!   `FUN_140659d10`, `FUN_14065a440`); a breath's (0x198) its tier's f3, from the client's origin
+//!   within √10 of the owner (FACT `FUN_140658390`). `FIRE_SPACING` caps a player at three shots
+//!   per 0.1 s.
+//! - A trap's bullet stopping on a block is told as a mob's (OBSERVED: a removal alone on a
+//!   player).
+//! - A 0x11A spawns at its holder, a `Basic` place at its offset (FACT `FUN_14086bfc0`), its flags
+//!   handing on the caster, team and stats (INFERRED); a player's chain's minion of f9 false is
+//!   born with `noloot` (FACT f9's help text); `RandomVelocity` draws with the instance's dice
+//!   (INFERRED); a `Ring` sets them evenly round the heading (FACT `FUN_14086c630`; OBSERVED, every
+//!   group of the new capture).
+//! - A zone spawn's creature ([`NPC_ZONE`]) is a mob of Normal rank (INFERRED), its caster its
+//!   owner (f3), unhurt for f11 and `UNHURT_HOLD` more, gone at f8 or its 0x142, within the
+//!   world's `max_mobs`, naming the spawner's holder as where it came from ([`MobView::from`]); a
+//!   Titan's wakes after tuning.yaml's `ai.summon_wake_ms`; a player's 0x210 holder goes at
+//!   the first tick its owner fails the check (`Sim::owner_fails`; INFERRED the moments of the
+//!   exe's further listener).
+//! - Places: a `Bone` launch (FACT `FUN_14086d570`), a `ThrowTarget` lob (FACT `FUN_14086cc20`), an
+//!   `Arc` fan (FACT `FUN_14086bbc0`) and a `Target` stand at the finder's i-th find (FACT
+//!   `FUN_14086ca40`).
+//! - A hit's f16 goes on the target with a projectile's id + 1 as source (OBSERVED); what a mob's
+//!   chain casts hits in the mob's form, a blast pushing from where it stands (FACT
+//!   `FUN_1407d9ac0`) and a beam along its forward (FACT `FUN_140610a90`), is told its last
+//!   velocity where it stops (OBSERVED, the thrown bombs), and deals nothing once the mob is gone
+//!   (FACT for a 0x244; INFERRED for the rest).
 //!
-//! A 0x22A flies as a 0xAE and turns back once (`Flight::turn`): past its s1.f0 blocks from its
-//! start, or at what its f11 turns on (`contact`), then flies straight at where its owner's body
-//! was at that moment, and its owner's body stops it. A shot writes its f11, 0x40F.
-//! Its 0x140 may hold an aura, a 0x108 of its own shape, and its impact 0x108s whose `IsOwner`
-//! finder puts buffs on its owner within reach ([`crate::effects`], [`finder`]): a catch.
-//!
-//! What a spawn threw with no flight of its own falls and rests, and a 0x244 and a 0x158 pulse
-//! about it (`beam`). A 0x162 goes at any entity's birth (`minion`'s module docs).
-//!
-//! `Instance::fire` fires a shot's bullet: the shooter's 0xBA f8 prefabs in turn by the shot's
-//! number in its hold (FACT `FUN_14078d6f0`; each Begin starts again, ours), at the direction × f0
-//! × stat 27 for f1 seconds, its mask 0x40F and its pierce from f17 and f18, facing the shooter's
-//! yaw or, with 0xAE f14, its flight (FACT `FUN_14078e3e0`), from the client's origin unless that
-//! is far from the owner (`ORIGIN_REACH`). A charged shooter's (0xBE) is its tier's bullet at the
-//! tier's f2 × stat 27 for that bullet's own life, its mask 0x40F with f13 else 1 and its pierce
-//! from f11 and f12, as a shot's (FACT `FUN_140642460`). A throw's (0x72) is f0 from the class's
-//! throw bone as its client throws it (`Sim::throw_origin`) at f1 along the aim lifted by
-//! `THROW_LIFT`, under f2's gravity, with its projectile's own life and pierce and f24's mask or
-//! its own (FACT `FUN_1407a9b70`, `FUN_1407aa350`). A launcher's (0x222) is f1 from the client's
-//! origin unless that is far from the stand-in (`LAUNCH_REACH`), at f3 along the aim lifted by f11,
-//! under f4's gravity, for f16 when above 0, its mask 0x40F (FACT `FUN_140659d10`, `FUN_14065a440`;
-//! no stat 27). `FIRE_SPACING` caps a player at three shots per 0.1 s of arrivals, a fan's or a
-//! multishot's volley one (`Sim::fire_volley`). A
-//! `ShotHit::DamageOnly` shot deals its damage alone (abilities plan step 8), a mob's its swing
-//! (`Sim::mob_shot`); a trap's ([`crate::traps`]) hits as a trap, rolling nothing, in the effect
-//! form of no source, a blast of it in the direct form in its own name, and its stop on a block is
-//! told as a mob's bullet's (OBSERVED: a removal alone on a player); its impact is a trap's, of its
-//! team. `Instance::run_spawns` spawns a 0x11A's prefabs but an effect prefab (`EFFECT_KIND`) at
-//! its holder, a `Basic` place's offset from there (FACT `FUN_14086bfc0`), its flags handing on
-//! the caster, the team and the stats (INFERRED), a player's chain's minion of f9 false born with
-//! `noloot` (FACT f9's help text; the Solarion's step SO9), or from a `RandomVelocity` place
-//! throws them from its offset at its velocity turned by a yaw and times a factor, each drawn in
-//! its range with the instance's dice (INFERRED, one seed of S1's Mini Bloom), or from a `Ring` place sets
-//! them evenly round its holder's heading (FACT `FUN_14086c630`), each at f0 from the holder, f2
-//! from there, at f1 turned as its way out (OBSERVED, every group of the new capture); an item's
-//! cast is its player's (ours). A zone spawn's creature ([`NPC_ZONE`]) is a mob instead: the
-//! roster's of its prefab at the world's level, a Titan's at the level the Titan tells, as it tells
-//! it too (Shadow Tower step T7B), of Normal rank (INFERRED), its spawn's f18 tags added, its
-//! caster its owner (f3), unhurt for f11 and `UNHURT_HOLD` more, gone at f8 or its 0x142, the f14
-//! on it cast by the caster, within the world's `max_mobs` (Shadow Titans step S3b), naming the
-//! spawner's holder as where it came from ([`MobView::from`]); a Titan's wakes after tuning.yaml's
-//! `ai.summon_wake_ms`, faces one of `SUMMON_TURNS`, not its place's heading (B5), and carries
-//! the Titan's world tags (T4); so is a
-//! zone impact's (0x146 f1 2), born where its projectile rests, its caster's (HK5), from its
-//! caster, and a mob's
-//! chain's ranked one's (f1 1), of its own 0x0E's MaxHealth and MovementSpeed (one of
-//! 0 never walking, home neither: [`MobSeed::ranked`]) and its caster's f7 stats (LU1), its
-//! 0x140's inline 0x11A applied at its birth (LU2,
-//! [`RANKED_INLINE_CLASS`]), with no world tags. A mob's or a player's 0x210 holder is not born
-//! out of its owner's check (`Sim::owner_keeps`), but a mob whose owner is in the world, which is
-//! born and goes at the next tick (T4), nor is a dead Titan's summon (LU1; B5: its live ones
-//! leave after it, `Sim::summons_leave`); a player's holder with a class goes, as at the end of
-//! its life, at the first tick its owner fails the check, of another class the client numbers or
-//! with f3 dead (`Sim::owner_fails`; INFERRED the moments of the exe's further listener, the
-//! Dracolyte's step DR9).
-//! Spawn chains stop at `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`, the traps' entities
-//! counted apart. A `Bone` place's launch throws its spawns at f0 times a factor, turned by the
-//! bone's world turn, or with its f2 by the heading alone, then by a yaw about the up axis, each
-//! drawn anew (FACT `FUN_14086d570`), and a zone spawn's mob is born where its place stands, out of
-//! the blocks, falling at that velocity as a walker is thrown (Shadow Titans step WP4). A
-//! `ThrowTarget` place throws from its bone, else its holder's throw bone, at its caster's brain
-//! target: the lob at f0 under f1 to the target's box centre, led by its velocity, that its f6
-//! takes (`traps::lob`), else any lob, else a line between straight up and the target; each entry,
-//! one a listed prefab at most, leaves at it as a `Bone` launch does, heading along it, and flies
-//! at its own gravity (FACT `FUN_14086cc20`; Shadow Titans step HK2). An `Arc` place fans its
-//! list before its holder, entry i of n at f0 and heading X, its holder's heading plus f4 plus
-//! i × f3 ÷ max(n − 1, 1) degrees, f2 from there, facing X and leaving at f1 turned by X (FACT
-//! `FUN_14086bbc0`; step DN3), a player's chain's too (the Shadow Hunter's step SH3); a `Target`
-//! place stands entry i at what its finder found i-th about its holder plus f2, at rest, heading 0
-//! (FACT `FUN_14086ca40`; step DN4), and a `RandomInRadius` place each entry on a cell's floor
-//! about its holder (`Sim::scattered`; step LU4), a player's chain's too (the Lunar Lancer's step
-//! LL5). An entity's 0x216 that hides, a minion's too (piratelord step PC2), sets its bits in the
-//! hide flags of its owner (f2) or itself from its birth to its removal (`Sim::hide_mask`, step
-//! LL5). A Titan's zone spawns' mobs count apart, within the world's `titan_summons` (PG6). A
-//! player's throw's creature whose tags name a piñata's rolls is born so too, of no owner
-//! ([`crate::lootbox`]), as is such a creature of a 0x11A of a player's chain (a Bobble Pod's).
-//! A 0x1A0, a thrown sponge's, asks its thrower's world at its first tick to take the liquid about
-//! it (`crate::instance::Soak`) and goes a tick later, as an explosion does. A breath's
-//! (0x198) is the f3 of the tier its owner's pool met at its RPC ([`crate::abilities`]) at f6 for
-//! that bullet's own life, its mask 0x40F, from the client's origin unless that is past √10 from
-//! the owner's place (FACT `FUN_140658390`).
-//!
-//! A hit is the entity's `DamageParameters` landed through the target's side ([`crate::combat`])
-//! on the live entities hostile to its chain's root (`Sim::hostile`, by the target's own root),
-//! dealt by the caster or the stats the entity inherited ([`InheritedStats`]). Its f16 goes on the
-//! target with a projectile's id + 1 as source (OBSERVED), even for type −1, which lands nothing
-//! (`NEVER_APPLIED`), on a target it killed only as its drops (the Candy Barbarian's step CB1),
-//! and its f20 on the chain's root with that source, once however many it lands on (ours;
-//! `Sim::second_holder`). A kill gives the caster's player a strike's experience. Not run: a
-//! player's knockback, the f14 bullets' pitch, lag compensation. Explosions and the finder meet a
-//! target's capsules as a swing does (`Target::reached`), a player's `Body::PLAYER` too. What a
-//! mob's chain casts, but its bullet, hits in the mob's form, a blast pushing from where it stands
-//! (FACT `FUN_1407d9ac0`) and a beam along its forward (FACT `FUN_140610a90`), wears blocks as the
-//! mob's use does, is told its last velocity where it stops, as a mob's bullet (OBSERVED, the
-//! thrown bombs), and once the mob is gone deals nothing (FACT for a 0x244; INFERRED for the rest;
-//! WP4 and WP5). A player's minion and what its chain casts wear no block (`Sim::wear_from`;
-//! ours, the owner's rule).
-//!
-//! The entities' part of the tick comes after the mobs'. Each entity, in id order, is gone when it
-//! stopped, ran out its time, or would never go and its caster has; else it flies or explodes. A
-//! projectile is also swept at its birth, so its first hits go in its spawn's frame. A leave takes
-//! the player's entities with it; a death leaves them flying. Research, "the note" below:
-//! docs/research/abilities-icemage.md, sections 2.1, 3.7, 3.8 and 4.1 to 4.3. No position, stat
-//! or health value goes to a log.
+//! Research, "the note" below: docs/research/abilities-icemage.md, sections 2.1, 3.7, 3.8 and 4.1
+//! to 4.3. No position, stat or health value goes to a log.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::TAU;
@@ -845,7 +757,7 @@ pub(crate) fn root_of(ents: &Entities, entity: EntityId) -> EntityId {
 }
 
 impl Sim {
-    /// The live entities `caster` may take at `now` (module docs): the live mobs in id order, then
+    /// The live entities `caster` may take at `now`: the live mobs in id order, then
     /// the players alive and done loading in session order (rule 2 of `entities.rs`), then the
     /// live minions by id, then for a player's chain the live fuses on the mob side and the props
     /// its hits take by id ([`Sim::takes_hits`]), never the caster or the root of its chain, each
@@ -990,12 +902,8 @@ impl Sim {
     }
 
     /// Whether what the chain rooted at `root`, a mob's when `mob`, casts hurts `target` (the
-    /// owner's rule, 2026-10-29): by the sides of the two chains' roots, never by team, since every
-    /// player is team 1. A dungeon prop is hurt by a player's chain alone, a mob's by no mob's, a
-    /// player's by a player's only in a PvP world, a chain cast by no one, a trap's, hurts players'
-    /// alone (ours); any other pair is hostile, but for one chain's own entities, a player's
-    /// minions among them (FACT `FUN_140784200`: the caster's own entity is a friend). A fuse on
-    /// the mob side is hurt by every player's chain alone, its own thrower's too (module docs).
+    /// owner's rule, 2026-10-29): by the sides of the chains' roots, never by team (ours), one
+    /// chain's own entities friends (FACT `FUN_140784200`).
     pub(crate) fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
             return self.ents.session.contains_key(&root);
@@ -1027,7 +935,7 @@ impl Sim {
     }
 
     /// Fires at `now` over `blocks` the bullets of `volley`, one shot's, in order, each as
-    /// [`Sim::fire`] does, the rate cap counting them as one shot (module docs).
+    /// [`Sim::fire`] does, the rate cap counting them as one shot.
     pub(crate) fn fire_volley(
         &mut self,
         blocks: &Blocks,
@@ -1093,11 +1001,8 @@ impl Sim {
     }
 
     /// Shoots at `now` over `blocks` the bullet of the mob `mob`, leaving `from` at the speed of
-    /// `velocity` at its target ([`Sim::shot_aim`]), else along it (module docs): a `DamageOnly`
-    /// shot of its shooter's prefab on one id, for its life, mask 0x40F, facing the mob's way
-    /// unless 0xAE f14 says its flight (`shot_yaw`), with the mob's whole sheet and swing; its
-    /// [`WorldEvent::BulletFired`] to every player present, then what its first sweep hits. It hits
-    /// players alone, the first in its way (`Sim::fly`); nothing for a mob that does not shoot.
+    /// `velocity` at its target ([`Sim::shot_aim`]) as a `DamageOnly` shot
+    /// ([`WorldEvent::BulletFired`]), hitting the first player in its way (`Sim::fly`).
     pub(crate) fn mob_shot(
         &mut self,
         blocks: &Blocks,
@@ -1329,12 +1234,8 @@ impl Sim {
 
     /// Where `player`'s throw along `aim`, arrived at `arrived`, leaves over `blocks`, as its client
     /// throws it (FACT `FUN_140765830`, `FUN_1409004b0`; OBSERVED on the rig, 2026-10-31,
-    /// docs/research/strikes.md section 6): its class's throw bone, the release pose's while it
-    /// stands ([`THROW_STILL_SPEED`]), at its scale, turned to the aim's heading (the player's yaw
-    /// for an aim straight up or down), from its feet carried along its velocity from its last
-    /// move to the throw, at most [`THROW_CARRY`] either way and not through a block (ours); then
-    /// pulled back out of the first block between its body's axis and the bone by as far as it
-    /// went in. On foot; a mounted throw is unverified.
+    /// docs/research/strikes.md section 6): its class's throw bone ([`THROW_STILL_SPEED`],
+    /// [`THROW_CARRY`]).
     fn throw_origin(
         &self,
         blocks: &Blocks,
@@ -1787,8 +1688,8 @@ impl Sim {
             || self.ents.brain.contains_key(&entity);
         let trap = self.ents.spawned.get(&entity).is_some_and(|s| s.trap);
         let blast = self.ents.blast.contains_key(&entity);
-        let beam = (self.ents.spawned.get(&entity))
-            .and_then(|spawned| self.content.prefabs.get(&spawned.prefab))
+        let beam = self
+            .prefab_of(entity)
             .is_some_and(|prefab| prefab.beam.is_some());
         let dealer = if swing || cast {
             let place = self.ents.place.get(&entity);
@@ -1843,14 +1744,9 @@ impl Sim {
         )
     }
 
-    /// Lands a hit on each of `targets` in turn by `land`, then, with `hit` its `DamageParameters`
-    /// cast by `caster` with the source `source`, its f16 on each it landed on and that effect's
-    /// spawns, `depth` spawns deep, and its f20 once on the chain's root, however many it landed
-    /// on, a leech it adds or refreshes there hearing the landings of `caster`, its holder, but one
-    /// unspent at the start, which heard them (`crate::effects`'s `leech`); last the kills'
-    /// experience for `session`'s player (module docs). An engine's hit's tail, and an engine-run
-    /// melee strike's (`Instance::strike`); with no `hit` a strike of today's, which lands alone. A
-    /// hit of damage type −1 is never applied; its f16 still goes on.
+    /// Lands a hit on each of `targets` in turn by `land`, then `hit`'s f16 on each it landed on,
+    /// `depth` spawns deep, its f20 once on the chain's root, and the kills' experience for
+    /// `session`'s player (module docs); a hit of type −1 is never applied.
     pub(crate) fn land_all(
         &mut self,
         blocks: &Blocks,
@@ -2018,7 +1914,7 @@ impl Sim {
                 let velocity = throw.map_or(velocity, |(launch, _)| launch);
                 let yaw = marked.map_or(yaw, |_| Some(0.0));
                 let (from, velocity) = marked.map_or((from, velocity), |at| (at, [0.0; 3]));
-                // A `RandomInRadius`'s entry, scattered about the holder, heading 0 (module docs).
+                // A `RandomInRadius`'s entry, scattered about the holder, heading 0.
                 let scatter = spawn.scatter.as_deref();
                 let scattered = scatter.map(|scatter| self.scattered(blocks, at, scatter));
                 let (from, yaw) = scattered.map_or((from, yaw), |cell| (cell, Some(0.0)));
@@ -2237,7 +2133,7 @@ impl Sim {
         Some(Pinata { thrower, tag })
     }
 
-    /// `seed` of a creature a mob's ranked impact bears (module docs; Shadow Titans step LU1,
+    /// `seed` of a creature a mob's ranked impact bears (Shadow Titans step LU1,
     /// ours, rank −1's meaning UNKNOWN): its own 0x0E's MaxHealth and MovementSpeed, one of 0 or
     /// less never walking (step HK1), and the stats `listed` of `caster`'s over its sheet, which
     /// its birth tells (OBSERVED 103-463 capture 2026-11-14: the Moon Pistol's and the Sawblade's
@@ -2304,7 +2200,7 @@ impl Sim {
     }
 
     /// Where an entry of a `RandomInRadius` place of `scatter` about `at` stands over `blocks`
-    /// (module docs; FACT `FUN_14086d420`, `FUN_140905ef0`, `FUN_140583a70`): out of a solid cell,
+    /// (FACT `FUN_14086d420`, `FUN_140905ef0`, `FUN_140583a70`): out of a solid cell,
     /// the first free one above it (ours, as off the moon altar's dais).
     fn scattered(&mut self, blocks: &Blocks, at: [f32; 3], scatter: &Scatter) -> [f32; 3] {
         let [low, high] = scatter.radius.map(|r| r * r);
@@ -2596,7 +2492,7 @@ impl Sim {
         (events, spawns)
     }
 
-    /// The effects the entity `id` holds, as its spawn carries them (module docs): no 0x108
+    /// The effects the entity `id` holds, as its spawn carries them: no 0x108
     /// (OBSERVED: the boomerang catches' explosions spawn with no 0x102, 75 of 75, their 0x108s
     /// showing nothing), but on a mob's chain's entity one that shows something (`effects::shows`;
     /// INFERRED from a twin, the lava converter's, 33 of 33: the Daughter's geysers).

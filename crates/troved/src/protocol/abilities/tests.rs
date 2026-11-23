@@ -870,9 +870,7 @@ fn a_trap_s_fireball_spawns_with_its_life_and_mask_no_team_and_a_rotation_only_w
     assert_eq!(fields(wires::TEAM), [1]);
 }
 
-/// The Lunar Lancer's Blessing spear, made up: facing 30° and turned by its spawner's 0x146 f8
-/// [90, 0, 0], or turned with no facing, its 0x2E f6 is that whole rotation, finite and of unit
-/// length; unturned it is `yaw_quaternion`'s to the bit, and with neither it is left out.
+/// A spawn its spawner turns carries the whole rotation in 0x2E f6, an unturned one its yaw.
 #[test]
 fn a_spawn_its_spawner_turns_carries_the_whole_rotation_and_an_unturned_one_its_yaw() {
     use trove_world::ability_entities::spawn_rotation;

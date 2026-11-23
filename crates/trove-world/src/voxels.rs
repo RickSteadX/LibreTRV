@@ -1,7 +1,6 @@
 //! The persisted voxel format, used for block edits (`chunk_edits.edit_blob`) and cornerstone
 //! revisions (`cornerstones.voxel_blob`). trove-store leaves both formats to troved; this module is
-//! that format. It is ours, not the game's (the game's chunk encoding is unknown until S7b), so it
-//! can stay stable when the wire mapping changes.
+//! that format. It is ours, not the game's, so it stays stable when the wire mapping changes.
 //!
 //! ```text
 //! blob  = "tvox" version:u8 (= 1) dims:uleb x3 nkeys:uleb key x nkeys nvox:uleb voxel x nvox
@@ -9,21 +8,12 @@
 //! voxel = gap:uleb code:uleb
 //! ```
 //!
-//! - `uleb` is unsigned LEB128, at most 10 bytes and 64 bits.
-//! - `dims` is the box the voxels index (a 32-block edit cell, or a cornerstone volume), each axis
-//!   in `1..=MAX_DIM`. Voxel indices run X fastest, then Z, then Y, as everywhere in this crate.
-//! - A key names a block by its palette identity ([`BlockKey`]): the prefab path and the palette
-//!   entry's fields 0 to 2, where bit `n` of `mask` says field `n` follows. Keys appear in order of
-//!   first use, and a blob holds only the keys it uses. Storing paths instead of palette indices
-//!   lets saved builds survive a content patch that reorders the palette.
-//! - Voxel `k` sits at index `gap_0 + ... + gap_k`; indices strictly increase, so every gap after
-//!   the first is at least 1. `code` 0 is air and `code` `k + 1` is key `k`.
-//! - Nothing may follow the last voxel.
-//!
-//! Decoding validates the whole structure and never panics or allocates more than the input
-//! justifies. A key that names no current palette entry is not an error: its voxels are left out
-//! and counted in [`VoxelSet::unresolved`], so a palette change loses only the blocks that no
-//! longer exist.
+//! `uleb` is unsigned LEB128 (at most 10 bytes); `dims` each in `1..=MAX_DIM`, indices X fastest,
+//! then Z, then Y; a key names a block by its prefab path and the fields `mask` lists
+//! ([`BlockKey`]), in order of first use; voxel `k` sits at the sum of the gaps, which strictly
+//! increase, `code` 0 air and `k + 1` key `k`; nothing follows the last voxel. Decoding validates
+//! everything and never panics or allocates more than the input justifies; a key no current palette
+//! entry has is counted in [`VoxelSet::unresolved`], not an error.
 
 use std::collections::{BTreeMap, HashMap};
 

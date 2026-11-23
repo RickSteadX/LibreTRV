@@ -165,19 +165,8 @@ impl DailyBonuses {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::binfab::{Element, Field, Object, Value, encode_sections};
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
-
-    fn list(items: Vec<Value<'static>>, element: Element) -> Value<'static> {
-        Value::Vector {
-            items,
-            element,
-            header_extra: 0,
-        }
-    }
+    use crate::binfab::testing::{field, list};
+    use crate::binfab::{Element, Object, Value, encode_sections};
 
     fn appearance(blueprint: &'static str, kind: u64) -> Value<'static> {
         Value::Object(Object {

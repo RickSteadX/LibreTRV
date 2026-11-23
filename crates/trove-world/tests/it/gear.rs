@@ -458,9 +458,7 @@ fn better_gear_deals_more_damage() {
     assert!(after > 150.0);
 }
 
-/// On 103-457, as the forges' install figures are: the Loot Collector gives what the official
-/// server gave for each captured item, a mold first for a 3-star Uncommon bow with troved's tag,
-/// and the item facts its design rests on hold (lc/design-lc-final.md sections 4 and 5).
+/// The Loot Collector gives what the official server gave for each captured item on 103-457.
 #[test]
 fn the_loot_collector_gives_what_the_install_says() {
     use item_rarity::{COMMON, LEGENDARY, UNCOMMON};
@@ -576,11 +574,7 @@ fn the_loot_collector_gives_what_the_install_says() {
     }
 }
 
-/// On 103-457: every row of data/lootboxes.yaml resolves, and the boxes that open are the Chaos
-/// Chests and the Chaos Mega-Core (step LB2), the 41 boxes of the game's odds and of their own text
-/// (step LB4), the 58 gem, dust and spark boxes and boxes the captures opened (step LB5) and the 46
-/// world boxes and boxes whose text names their prizes (step LB6; lootbox design sections 4.5 and
-/// 5.1), and the three Compost Heaps (gardening step GD7).
+/// Every row of data/lootboxes.yaml resolves on 103-457, and the listed boxes open.
 #[test]
 fn the_built_in_lootbox_tables_resolve_in_the_install() {
     use trove_content::fingerprint::{MANIFEST_FILE_NAME, read_manifest_version};

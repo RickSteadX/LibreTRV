@@ -19,6 +19,14 @@
 //!   design), the class body's string only in the prefab paths of the items the player holds
 //!   (kept by design too), and no integer column holds a token or the nonce.
 //!
+//! Before it, the headless client (trove-client) walks the same paths with markers of its own: a
+//! full login through a recording tap with movement, a class switch, an unhandled net event and
+//! inventory requests (a trash, a split and a split the rules refuse, its count a marker) while a
+//! second player comes in, so each is shown the other in `WORLD_PLAYER_FULL_DATA`, then a login of
+//! an unknown account and a world login with a token changed on the way. Its markers (the tokens
+//! and the nonce as they crossed the wire, read off a [`Tap`]) must not appear in any of the above
+//! either, nor in what the client hands out (its stage trace, events, errors and `Debug` output).
+//!
 //! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
 
 mod support;
@@ -26,14 +34,19 @@ mod support;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::types::ValueRef;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use trove_admin::Request;
+use trove_client::{Event, Movement, TestIdentity, Vec3};
 use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::ticket::{PLACEHOLDER_SIGNATURE, PLACEHOLDER_TOKEN};
 use trove_codec::{Message, RawMessage};
 
+use support::e2e::*;
+use support::entry::STARTER;
 use support::*;
 
 const GLYPH: u64 = 918_273_645_546_372;
@@ -56,6 +69,19 @@ const NAME_B: &str = "Zqnamemarker6";
 const PUPPET_NAME: &str = "Zqpuppetmarker7";
 /// A line the puppet says: its listener's client gets it, nothing else ever holds it.
 const SAID: &str = "SaidMarkerW8n";
+/// trove-client's player, logged in through a tap: its Glyph account id, email and display name.
+const CLIENT_GLYPH: u64 = 918_273_645_546_381;
+const CLIENT_EMAIL: &str = "zq.e2e.marker5@example.invalid";
+const CLIENT_NAME: &str = "Zqnamemarker7";
+/// An account trove-client tries that is not on the allow-list.
+const UNKNOWN_GLYPH: u64 = 918_273_645_546_382;
+const UNKNOWN_EMAIL: &str = "zq.e2e.marker6@example.invalid";
+/// The second trove-client player, shown the first: its Glyph account id, email and name.
+const VIEWER_GLYPH: u64 = 918_273_645_546_383;
+const VIEWER_EMAIL: &str = "zq.e2e.marker9@example.invalid";
+const VIEWER_NAME: &str = "Zqnamemarker9";
+/// The count of an inventory request the rules refuse: never in the logs.
+const COUNT_MARKER: i64 = 735_102_468;
 
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -131,6 +157,221 @@ enum ValueDump {
     Text(String),
 }
 
+/// The first message of `type_id` the tap passed on `leg` going `dir`.
+fn first(tap: &Tap, leg: Leg, dir: Dir, type_id: u32) -> RawMessage {
+    tap.first(leg, dir, type_id)
+        .unwrap_or_else(|| panic!("the tap saw no 0x{type_id:08X}"))
+}
+
+/// An integer field of a recorded message, as i64 (tokens are below 2^63, the nonce is an i32).
+fn token(message: &RawMessage, num: u32) -> i64 {
+    let value = message.field(num).unwrap().value.as_int().unwrap();
+    i64::try_from(value).unwrap()
+}
+
+/// trove-client's walk: everything the client handed out, and the tokens and nonces that crossed
+/// the wire.
+async fn client_walk(harness: &Harness) -> (String, [i64; 8]) {
+    harness.allow_and_skip(CLIENT_GLYPH, CLIENT_NAME).await;
+    harness.allow_and_skip(VIEWER_GLYPH, VIEWER_NAME).await;
+    let identity = TestIdentity::with_email(CLIENT_GLYPH, CLIENT_EMAIL).unwrap();
+    let mut client_output = String::new();
+
+    // A full login through a recording tap, a few steps, a clean close.
+    let tap = Tap::start(harness, untouched()).await;
+    let mut session = login_with(tap.as_addr(), config_for(identity.clone())).await;
+    for x in 0..3u8 {
+        let step = Movement {
+            position: Vec3::new(60.0 + f32::from(x), 85.0, 64.5),
+            velocity: Vec3::new(1.0, 0.0, 0.0),
+        };
+        session.send_movement(&step).await.unwrap();
+    }
+    // Classes are owned with built players: the player owns the starter only.
+    session.switch_class(STARTER).await.unwrap();
+    // A second player comes in and is shown the first; the first is shown the second.
+    let entity_a = session.own_entity_id().unwrap();
+    let identity_b = TestIdentity::with_email(VIEWER_GLYPH, VIEWER_EMAIL).unwrap();
+    let mut session_b = login_with(harness.as_addr(), config_for(identity_b.clone())).await;
+    let arrived = session_b
+        .wait_for_event(TIMEOUT, |event| {
+            matches!(event, Event::PlayerArrived { entity_id, .. } if *entity_id == entity_a)
+        })
+        .await
+        .unwrap();
+    let events_b = drain_until(
+        &mut session_b,
+        tokio::time::Instant::now() + Duration::from_millis(100),
+    )
+    .await;
+    client_output.push_str(&serde_json::to_string(session_b.trace()).unwrap());
+    client_output.push_str(&serde_json::to_string(&events_b).unwrap());
+    client_output.push_str(&format!(
+        "{arrived:?} {session_b:?} {identity_b:?} {events_b:?}"
+    ));
+    client_output.push_str(&format!("{:?}", session_b.close().await));
+    session
+        .send_net_event(&trove_client::NetEvent {
+            name: "InvitePlayer".to_owned(),
+            params: vec![
+                trove_client::NetParam::text(CLIENT_EMAIL),
+                trove_client::NetParam::Int(0),
+            ],
+            constant: Some(376),
+        })
+        .await
+        .unwrap();
+    // Inventory requests on the build bag's blocks, whose paths carry the class body's mark: the
+    // second stack thrown away, a split of the first, and a split of more than the stack holds,
+    // which the rules refuse.
+    let entity = i64::try_from(entity_a).unwrap();
+    let split = |count| trove_client::NetEvent {
+        name: "SwapItemsWithinInventory".to_owned(),
+        params: vec![
+            trove_client::NetParam::Int64(entity),
+            trove_client::NetParam::Int(201),
+            trove_client::NetParam::Int(0),
+            trove_client::NetParam::Int(54),
+            trove_client::NetParam::Int(count),
+        ],
+        constant: None,
+    };
+    for request in [
+        trove_client::NetEvent {
+            name: "TrashItem".to_owned(),
+            params: vec![
+                trove_client::NetParam::Int(1),
+                trove_client::NetParam::Int(100),
+            ],
+            constant: Some(201),
+        },
+        split(10),
+        split(COUNT_MARKER),
+    ] {
+        session.send_net_event(&request).await.unwrap();
+    }
+    let events = drain_until(
+        &mut session,
+        tokio::time::Instant::now() + Duration::from_millis(200),
+    )
+    .await;
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, Event::Disconnected { .. })),
+        "{events:?}"
+    );
+    client_output.push_str(&serde_json::to_string(session.trace()).unwrap());
+    client_output.push_str(&serde_json::to_string(&events).unwrap());
+    client_output.push_str(&format!("{session:?} {identity:?} {events:?}"));
+    client_output.push_str(&format!("{:?}", session.close().await));
+
+    // The values that crossed the wire.
+    let resp1 = token(
+        &first(&tap, Leg::As, Dir::ToClient, wire::AuthResp1::TYPE_ID),
+        0,
+    );
+    let resp2_message = first(&tap, Leg::As, Dir::ToClient, wire::AuthResp2::TYPE_ID);
+    let (resp2, resp2_constant) = (token(&resp2_message, 1), token(&resp2_message, 2));
+    let world_login = first(&tap, Leg::World, Dir::ToServer, wire::WorldLogin::TYPE_ID);
+    assert_eq!(token(&world_login, 1), resp1, "the client echoes the token");
+    let nonce = token(&world_login, 5);
+    let finished = token(
+        &first(
+            &tap,
+            Leg::World,
+            Dir::ToClient,
+            wire::WorldLoginFinished::TYPE_ID,
+        ),
+        1,
+    );
+    let ack = first(
+        &tap,
+        Leg::MapData,
+        Dir::ToServer,
+        wire::WorldPostLoginAck::TYPE_ID,
+    );
+    assert_eq!((token(&ack, 1), token(&ack, 2)), (nonce, finished));
+    // The own entity carried both markers to the client.
+    let loaded = first(
+        &tap,
+        Leg::World,
+        Dir::ToClient,
+        wire::WorldLocalPlayerLoaded::TYPE_ID,
+    );
+    let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
+    for marker in [CLIENT_NAME, CLASS_MARKER] {
+        assert!(
+            contains(own, marker.as_bytes()),
+            "{marker} not in the own entity"
+        );
+    }
+    // The second player reached the first as its full entity: its name and the class body's
+    // string.
+    let full = first(
+        &tap,
+        Leg::World,
+        Dir::ToClient,
+        wire::WorldPlayerFullData::TYPE_ID,
+    );
+    assert_eq!(
+        support::entry::shown_entity(&full).name.as_deref(),
+        Some(VIEWER_NAME)
+    );
+    let shown =
+        troved::reading::read_zlib_unfinished(full.field(1).unwrap().value.as_bytes().unwrap())
+            .unwrap();
+    assert!(
+        contains(&shown, CLASS_MARKER.as_bytes()),
+        "the class body in the others' view"
+    );
+    drop(tap);
+    harness.wait_for_sessions(0).await;
+
+    // An unknown account with markers of its own: refused at the AS.
+    let unknown = TestIdentity::with_email(UNKNOWN_GLYPH, UNKNOWN_EMAIL).unwrap();
+    let (error, _) = login_error_with(harness.as_addr(), config_for(unknown)).await;
+    assert!(is_as_refusal(&error), "{error}");
+    client_output.push_str(&format!("{error} {error:?}"));
+
+    // A world login with a token changed on the way: refused with status 00 00.
+    let changed = Arc::new(|leg, dir, message: RawMessage| {
+        if leg == Leg::As && dir == Dir::ToClient && message.type_id == wire::AuthResp1::TYPE_ID {
+            let issued = wire::AuthResp1::from_raw(&message).unwrap().resp1_token;
+            return troved::protocol::auth_resp1(issued ^ 0x0f0f);
+        }
+        message
+    });
+    let tap = Tap::start(harness, changed).await;
+    let (error, _) = login_error_with(tap.as_addr(), config_for(identity)).await;
+    assert!(
+        matches!(error, trove_client::ClientError::LoginRefused { .. }),
+        "{error}"
+    );
+    client_output.push_str(&format!("{error} {error:?}"));
+    let refused_issued = token(
+        &first(&tap, Leg::As, Dir::ToClient, wire::AuthResp1::TYPE_ID),
+        0,
+    );
+    let refused_login = first(&tap, Leg::World, Dir::ToServer, wire::WorldLogin::TYPE_ID);
+    let (refused_presented, refused_nonce) = (token(&refused_login, 1), token(&refused_login, 5));
+    assert_eq!(refused_presented, refused_issued ^ 0x0f0f);
+    drop(tap);
+    harness.wait_for_sessions(0).await;
+
+    let tokens = [
+        resp1,
+        resp2,
+        resp2_constant,
+        finished,
+        nonce,
+        refused_issued,
+        refused_presented,
+        refused_nonce,
+    ];
+    (client_output, tokens)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database() {
     let captured = Captured::default();
@@ -169,6 +410,8 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     })
     .await;
     assert_eq!(harness.allow_and_skip(GLYPH, NAME).await, 1);
+    assert_eq!(harness.allow_and_skip(GLYPH_B, NAME_B).await, 2);
+    let (client_output, client_tokens) = client_walk(&harness).await;
 
     // A ticket whose every distinctive value is a marker.
     let ticket = ticket(GLYPH, EMAIL);
@@ -278,7 +521,6 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
 
     // A visible puppet with a marker name: the client is shown its full entity, the name and the
     // class body's string in it.
-    assert_eq!(harness.allow_and_skip(GLYPH_B, NAME_B).await, 2);
     let added = harness
         .admin()
         .await
@@ -394,6 +636,11 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         admin_results.contains("***372"),
         "the admin results are captured: {admin_results}"
     );
+    assert!(admin_results.contains("***381"), "trove-client's account");
+    assert!(
+        admin_results.contains("***382"),
+        "the unknown account is pending"
+    );
     let debug_output = format!(
         "{:?}\n{:?}\n{:?}",
         harness.server(),
@@ -446,6 +693,17 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         logs.contains("profile reset by an admin"),
         "the reset was logged"
     );
+    // trove-client's walk, on both sides.
+    for expected in [
+        "in game",
+        "class switched",
+        "net event not handled",
+        "world login refused",
+        "login refused: the account is not on the allow-list",
+        "stage reached",
+    ] {
+        assert!(logs.contains(expected), "the capture lacks {expected:?}");
+    }
     assert!(
         admin_results.contains(NAME),
         "the admin results name the account"
@@ -454,14 +712,49 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         admin_results.contains(NAME_B),
         "the admin results name the puppet's account"
     );
+    assert!(admin_results.contains(CLIENT_NAME) && admin_results.contains(VIEWER_NAME));
     for (what, text) in [("the log", &logs), ("Debug output", &debug_output)] {
         for marker in [NAME, NAME_B, "Zqnamemarker", "namemarker4", "namemarker6"] {
             assert!(!text.contains(marker), "{marker} reached {what}");
         }
     }
+    // trove-client's own markers; a token or nonce with fewer than seven digits (a nonce, one
+    // time in a few thousand) would match ordinary log text, so it is left out of the texts.
+    let mut client_markers = vec![
+        CLIENT_GLYPH.to_string(),
+        VIEWER_GLYPH.to_string(),
+        UNKNOWN_GLYPH.to_string(),
+        CLIENT_EMAIL.to_owned(),
+        UNKNOWN_EMAIL.to_owned(),
+        "zq.e2e".to_owned(),
+        PLACEHOLDER_TOKEN.to_owned(),
+        PLACEHOLDER_SIGNATURE.to_owned(),
+        "authTicket".to_owned(),
+        COUNT_MARKER.to_string(),
+    ];
+    for value in client_tokens
+        .iter()
+        .filter(|value| value.unsigned_abs() >= 1_000_000)
+    {
+        client_markers.push(value.to_string());
+        client_markers.push(format!("{value:x}"));
+        client_markers.push(format!("{value:X}"));
+    }
+    for marker in &client_markers {
+        assert!(
+            !client_output.contains(marker.as_str()),
+            "{marker} reached the client's output"
+        );
+    }
+    for marker in [CLIENT_NAME, VIEWER_NAME, CLASS_MARKER, "Zqnamemarker"] {
+        assert!(
+            !client_output.contains(marker),
+            "{marker} reached the client's output"
+        );
+    }
 
     let glyph = GLYPH.to_string();
-    let token_values: Vec<i64> = [resp1, login_finished, NONCE]
+    let mut token_values: Vec<i64> = [resp1, login_finished, NONCE]
         .into_iter()
         .chain(i64::try_from(token2))
         .chain(i64::try_from(resp2_constant))
@@ -474,6 +767,13 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         token_texts.push(format!("{value:X}"));
     }
     token_texts.push(token2.to_string());
+    token_values.extend(client_tokens);
+    // The Glyph account ids troved stores by design.
+    let stored = [
+        glyph.clone(),
+        CLIENT_GLYPH.to_string(),
+        VIEWER_GLYPH.to_string(),
+    ];
     let markers: Vec<&str> = [
         glyph.as_str(),
         other.as_str(),
@@ -495,6 +795,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     ]
     .into_iter()
     .chain(token_texts.iter().map(String::as_str))
+    .chain(client_markers.iter().map(String::as_str))
     .collect();
     for (what, text) in [
         ("the log", &logs),
@@ -519,7 +820,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     for (index, bytes) in files.iter().enumerate() {
         for marker in markers
             .iter()
-            .filter(|marker| **marker != glyph && **marker != CLASS_MARKER)
+            .filter(|marker| !stored.contains(&marker.to_string()) && **marker != CLASS_MARKER)
         {
             assert!(
                 !contains(bytes, marker.as_bytes()),
@@ -540,7 +841,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         }
     }
 
-    // And table by table: the Glyph account id only where accounts are looked up by it, no
+    // And table by table: the Glyph account ids only where accounts are looked up by them, no
     // token or nonce in any column.
     let dump = dump_tables(&harness.db_path);
     assert!(
@@ -551,15 +852,15 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     for (table, column, value) in &dump {
         match value {
             ValueDump::Integer(value) => assert!(
-                !token_values.contains(value) && value.to_string() != glyph,
+                !token_values.contains(value) && !stored.contains(&value.to_string()),
                 "{table}.{column} holds a token, the nonce or the account id"
             ),
             ValueDump::Text(text) => {
                 for marker in markers.iter().filter(|marker| **marker != CLASS_MARKER) {
-                    let allowed = *marker == glyph
+                    let allowed = stored.contains(&marker.to_string())
                         && table == "accounts"
                         && column == "glyph_account_id"
-                        && text == &glyph;
+                        && text == marker;
                     assert!(
                         allowed || !text.contains(marker),
                         "{marker} reached {table}.{column}"

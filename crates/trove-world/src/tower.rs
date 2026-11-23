@@ -606,11 +606,9 @@ impl Tower {
         names
     }
 
-    /// A run of one room of the kit `name` ([`Tower::kit_names`], ASCII case ignored) for an admin
-    /// (the owner's Q2): its layout and floor type drawn by `seed` as [`TowerPlan::of`] draws a
-    /// room's, at floor 1's level of `difficulty` and at that difficulty, as no floor's
-    /// ([`Pads::at_difficulty`]), a Pinnacle's with its stations and of the first floor whose
-    /// Pinnacle it is (ours: its Titan).
+    /// A run of one room of the kit `name` ([`Tower::kit_names`], ASCII case ignored) for an admin,
+    /// drawn by `seed` as [`TowerPlan::of`] draws a room's, at `difficulty`
+    /// ([`Pads::at_difficulty`]).
     ///
     /// # Errors
     ///
@@ -698,10 +696,8 @@ pub struct TowerPlan {
 
 impl TowerPlan {
     /// Floor `floor` (from 1) at `difficulty`, by the draws of `seed` (ours): the data's count of
-    /// dungeons, different kits of the pool in a drawn order, each with a drawn floor type and the
-    /// first drawn seed whose layout holds a tag 3 and one tag 4, so every room has its mini bosses
-    /// and its Dream Monster (OBSERVED: some kits' layouts hold no tag 3); then the floor's
-    /// Pinnacle, with one tag 4.
+    /// kits, each a layout with a tag 3 and one tag 4 (OBSERVED: some kits' layouts hold no tag 3),
+    /// then the floor's Pinnacle.
     ///
     /// # Errors
     ///

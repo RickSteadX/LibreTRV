@@ -24,7 +24,7 @@ fn ground(tier: u8, seed: u32) -> AdventureGround {
 /// The surface cells a column of `zone` may show: its biome's, its sub-biome's and the shore's
 /// sand.
 fn allowed(ground: &AdventureGround, zone: usize) -> Vec<Cell> {
-    let biome = ground.recipe().zones[zone].biome.ground();
+    let biome = ground.recipe().zones[zone].biome.row().ground;
     let mut cells = vec![biome.surface, SAND];
     cells.extend(biome.sub.map(|sub| sub.surface));
     cells
@@ -61,7 +61,7 @@ fn every_biome_grows_the_installs_blocks() {
     ];
     assert_eq!(expected.len(), Biome::ALL.len());
     for (biome, cells) in expected {
-        let ground = biome.ground();
+        let ground = biome.row().ground;
         let got = [ground.surface, ground.soil, ground.stone].map(|cell| {
             assert_eq!(cell.light, SOLID_LIGHT, "{biome}");
             (cell.kind, cell.data)
@@ -70,7 +70,7 @@ fn every_biome_grows_the_installs_blocks() {
         assert!(ground.relief > 0.0 && ground.wavelength > 0.0, "{biome}");
         assert!(ground.base > f64::from(MIN_GROUND) && ground.base < f64::from(MAX_GROUND));
         // Only the two-level biome has a sub-biome: its lower level of giantlands stone.
-        assert_eq!(ground.sub.is_some(), biome.two_levels(), "{biome}");
+        assert_eq!(ground.sub.is_some(), biome.row().two_levels, "{biome}");
         if let Some(sub) = ground.sub {
             assert_eq!((sub.surface.kind, sub.surface.data), (3, 17));
             assert!(sub.base + 40.0 < ground.base);
@@ -78,7 +78,7 @@ fn every_biome_grows_the_installs_blocks() {
     }
     // Land lies above the sea, the sea's floor below it.
     for biome in Biome::ALL {
-        let base = biome.ground().base;
+        let base = biome.row().ground.base;
         assert_eq!(base < f64::from(SEA_LEVEL), biome == Biome::Sea, "{biome}");
     }
 }
@@ -134,7 +134,7 @@ fn the_surface_switches_where_the_zone_does() {
                     // A border between two biomes: the surface switches on it.
                     assert_ne!(a_surface, b_surface, "tier {tier}");
                     borders += 1;
-                } else if a_biome == b_biome && !shore && a_biome.ground().sub.is_none() {
+                } else if a_biome == b_biome && !shore && a_biome.row().ground.sub.is_none() {
                     // Nowhere else.
                     assert_eq!(a_surface, b_surface, "tier {tier}");
                 }
@@ -161,7 +161,7 @@ fn heights_run_on_across_zone_borders() {
                 };
                 let two_levels = [a_zone, b_zone]
                     .iter()
-                    .any(|zone| g.recipe().zones[**zone].biome.two_levels());
+                    .any(|zone| g.recipe().zones[**zone].biome.row().two_levels);
                 if two_levels {
                     continue;
                 }
@@ -307,7 +307,7 @@ fn the_sea_lies_on_sand_past_the_edge() {
     assert!(height < SEA_LEVEL - 4, "{height}");
     assert_eq!(g.cell(x, height, z), SAND);
     assert_eq!(g.cell(x, height - 1, z), SAND);
-    assert_eq!(g.cell(x, height - 2, z), Biome::Sea.ground().stone);
+    assert_eq!(g.cell(x, height - 2, z), Biome::Sea.row().ground.stone);
     // Water up to the sea level, its light fading 4 a block from 11 at the top, the install's
     // deep water (value 16) under the top cell.
     assert_eq!(g.cell(x, SEA_LEVEL, z), water(0));
@@ -339,7 +339,7 @@ fn the_spawn_stands_on_a_plateau() {
             }
         }
         // The starting region's grass, over ground no cave runs under near the spawn.
-        assert_eq!(g.surface(0, 0), Biome::Peaceful.ground().surface);
+        assert_eq!(g.surface(0, 0), Biome::Peaceful.row().ground.surface);
         for origin in [-32, -16, 0, 16]
             .into_iter()
             .flat_map(|x| [[x, -32], [x, 0], [x, 16]])
@@ -361,7 +361,7 @@ fn the_two_level_biome_shows_its_lower_level_in_patches() {
     let mut seen = 0;
     for seed in [0, 77, 0xdead_beef] {
         let g = ground(15, seed);
-        let giantlands = Biome::Giantlands.ground();
+        let giantlands = Biome::Giantlands.row().ground;
         let sub = giantlands.sub.unwrap();
         let (mut upper, mut lower) = (0u32, 0u32);
         let (mut upper_heights, mut lower_heights) = (0i64, 0i64);
@@ -369,7 +369,7 @@ fn the_two_level_biome_shows_its_lower_level_in_patches() {
             for z in (-1_600..=1_600).step_by(8) {
                 let zone = g.zone_at(x, z).unwrap();
                 let surface = g.surface(x, z);
-                let in_two_levels = g.recipe().zones[zone].biome.two_levels();
+                let in_two_levels = g.recipe().zones[zone].biome.row().two_levels;
                 // The lower level's stone is no other biome's surface: it never leaves the zone.
                 if surface == sub.surface {
                     assert!(in_two_levels, "({x}, {z})");
@@ -408,10 +408,7 @@ fn the_two_level_biome_shows_its_lower_level_in_patches() {
 /// A made-up decoration for every name the biomes' growth lists: a trunk, a crown and a root, its
 /// size by the name's length, its colours by its first letters.
 fn made_up_decorations() -> Arc<Decorations> {
-    let names: Vec<&str> = Biome::ALL
-        .iter()
-        .flat_map(|biome| biome.growth().kinds.iter().map(|&(name, _)| name))
-        .collect();
+    let names = decorations::growth_names();
     let decoration = |name: &str| {
         let size = (name.len() % 3) as i32 + 1;
         let colour = u32::from(name.as_bytes()[2]) << 16 | u32::from(name.as_bytes()[3]);
@@ -521,10 +518,11 @@ fn decorations_grow_inside_their_zones() {
         assert!(height > SEA_LEVEL + 1);
         assert!(
             biome
-                .growth()
+                .row()
+                .growth
                 .kinds
                 .iter()
-                .any(|&(name, _)| name == decoration.name)
+                .any(|(name, _)| *name == decoration.name)
         );
         assert!(f64::from(x * x + z * z) > (PLATEAU_RADIUS + PLATEAU_RAMP).powi(2));
         // Its whole footprint in its zone.
@@ -553,7 +551,7 @@ fn decorations_grow_inside_their_zones() {
         }
     }
     for (biome, count) in per_biome {
-        let expected = biome.growth().density * f64::from(columns[&biome]) / 10_000.0;
+        let expected = biome.row().growth.density * f64::from(columns[&biome]) / 10_000.0;
         if expected >= 30.0 {
             let ratio = f64::from(count) / expected;
             assert!(
@@ -660,7 +658,8 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
                     // the empty block entity on its cell.
                     assert!(
                         biome
-                            .plants()
+                            .row()
+                            .plants
                             .iter()
                             .any(|p| (p.kind, p.value) == (cell.kind, cell.data & 0x00FF_FFFF)),
                         "{biome}: {cell:?}"
@@ -687,7 +686,7 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
         }
     }
     for (biome, (columns, plants)) in grown {
-        let share: f64 = biome.plants().iter().map(|p| p.share).sum();
+        let share: f64 = biome.row().plants.iter().map(|p| p.share).sum();
         let expected = share * f64::from(columns);
         if expected >= 50.0 {
             let ratio = f64::from(plants) / expected;
@@ -729,7 +728,7 @@ fn caves_and_ore_lie_where_they_belong() {
                         let at = |y: i32| column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
                         // The floor stays whole.
                         assert!((0..4).all(|y| at(y).kind != 0 && at(y).kind != ORE_KIND));
-                        if biome.caves() > 0.0 && height > SEA_LEVEL + 3 {
+                        if biome.row().caves > 0.0 && height > SEA_LEVEL + 3 {
                             land += 1;
                             ground_cells += (height - 3) as u64;
                         }
@@ -742,7 +741,7 @@ fn caves_and_ore_lie_where_they_belong() {
                                 // shore and the spawn, on high enough ground, within its depth;
                                 // under a lintel's ground at least, or open to the sky up from a
                                 // short drop on a slope.
-                                assert!(biome.caves() > 0.0, "{biome}");
+                                assert!(biome.row().caves > 0.0, "{biome}");
                                 assert!(g.caves_allowed(x, z, height), "({x}, {y}, {z})");
                                 assert!(y >= CAVE_FLOOR, "({x}, {y}, {z})");
                                 assert!(height > underground::CAVE_MIN_HEIGHT);
@@ -882,9 +881,9 @@ fn ore_values_follow_the_tier_and_the_biome() {
                 .iter()
                 .all(|&(v, _)| underground::ore_name(v).is_some())
         );
-        assert!(biome.fire_vein() > 0.0);
+        assert!(biome.row().fire_vein > 0.0);
     }
-    assert!(Biome::Dragon.fire_vein() > Biome::Highlands.fire_vein());
+    assert!(Biome::Dragon.row().fire_vein > Biome::Highlands.row().fire_vein);
     assert_eq!(underground::ore_name(9), Some("cinnabar"));
     // The resource block's models, by value (FACT, `FUN_140454310`).
     assert_eq!(underground::ore_name(0), Some("common"));
@@ -898,9 +897,9 @@ fn ore_values_follow_the_tier_and_the_biome() {
     let values: Vec<u32> = underground::ORE_MODELS.iter().map(|&(v, _)| v).collect();
     assert_eq!(values, (0..34).collect::<Vec<u32>>());
     // The souls: the somber in the cursed vale, the golden elsewhere, none in the sea.
-    assert_eq!(Biome::Undead.soul(), Some(underground::SOMBER_SOUL));
-    assert_eq!(Biome::Highlands.soul(), Some(underground::GOLDEN_SOUL));
-    assert_eq!(Biome::Sea.soul(), None);
+    assert_eq!(Biome::Undead.row().soul, Some(underground::SOMBER_SOUL));
+    assert_eq!(Biome::Highlands.row().soul, Some(underground::GOLDEN_SOUL));
+    assert_eq!(Biome::Sea.row().soul, None);
     assert_eq!(
         underground::ore_name(underground::SOMBER_SOUL),
         Some("darksoul")
@@ -1147,7 +1146,7 @@ fn souls_mix_into_the_ore_above_novice() {
                 )
                 .unwrap()]
             .biome;
-            assert_eq!(Some(souls.value), biome.soul(), "{biome}");
+            assert_eq!(Some(souls.value), biome.row().soul, "{biome}");
             for i in 1..souls.count {
                 let (a, b) = (at(i - 1), at(i));
                 let apart: i32 = (0..3).map(|k| (a[k] - b[k]).abs()).sum();
@@ -1748,9 +1747,7 @@ fn glass_topped_trees() -> Arc<Decorations> {
         voxels: (0..5).map(|y| voxel(y, 21)).chain([voxel(5, 18)]).collect(),
         entities: Vec::new(),
     };
-    let names = Biome::ALL
-        .iter()
-        .flat_map(|biome| biome.growth().kinds.iter().map(|&(name, _)| name));
+    let names = decorations::growth_names().into_iter();
     Arc::new(Decorations::new(
         names.map(|name| Decoration::from_blueprint(name, &blueprint)),
     ))

@@ -30,12 +30,9 @@
 //! | a component the schema does not have | its sections' ENDs alone: no factory registers it, so the client skips its body (FACT, entities.md section 6, 0x3F2), and nothing only the owner should get can pass in it |
 //! | the kind byte, the id, the components and their order | kept |
 //!
-//! A field inside a nested object stays whatever its flags. The census counts a component's own
-//! fields only, so nothing says the official server drops nested ones; and none of a player's
-//! components holds one under a field the others get: 10 of the schema's 218 nested classes have
-//! an owner-only field (one of them the store's `MTXPurchaseUpdate`, which no component holds),
-//! and the 5 of them a player's components use sit under owner-only fields, which go whole (a test
-//! in troved's `content/built.rs` pins it).
+//! A field inside a nested object stays whatever its flags: none of a player's components holds an
+//! owner-only nested field under a field the others get (a test in troved's `content/built.rs` pins
+//! it).
 //!
 //! Component 0 is the entity's own fields, and the schema's entry for it describes a player's
 //! (entity kind 0, [`wires::ENTITY`]): it is projected in an entity of kind 0 only, and another

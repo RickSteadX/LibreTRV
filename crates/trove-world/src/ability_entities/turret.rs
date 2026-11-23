@@ -4,27 +4,16 @@
 //! is active it picks the nearest valid target (glitches ML4) within 0xDE f1 field 1 that holds no
 //! [`NO_AGGRO`], a dungeon's prop never (FACT `FUN_14077a140`; the reach INFERRED, the exe's brain
 //! field + 10 unread; the prop ours), anew every 0xDE f1 field 2 seconds or once its target is no
-//! longer one (FACT; with none at every tick, ours). It faces its target, told past tuning.yaml's
-//! `ai.steer_angle` (ours), and tries its attack: while its brain's first sequence's condition
-//! holds (the gatling's `Tags` of its held full spawner), the 0x11E gate of its ability finds its
-//! target (`Sim::gate`, glitches ML5) and no use is under way, it uses that
-//! sequence's ability, its slot 0's, and leaves its attack be for its action time (0x56 f3 × stat
-//! 24; INFERRED, one burst a gatling, OBSERVED 6 of 6), else for [`RETRY_SHARE`] of it (FACT
-//! the time; that it holds the next try INFERRED).
+//! longer one (FACT; with none at every tick, ours). It
+//! uses its first sequence's ability while its condition holds and its 0x11E gate finds the target
+//! (`Sim::gate`), then rests its action time (INFERRED, one burst a gatling, OBSERVED 6 of 6), else
+//! [`RETRY_SHARE`] of it (FACT the time; INFERRED that it holds the next try).
 //!
-//! A use fires at each shot event of the shooter's animation
-//! ([`trove_content::tables::CreatureShots`]) [`VOLLEY`] bullets from the shooter's bone at the
-//! minion's scale, at its target's box centre, its brain's else its minion's, led by its velocity
-//! × 0xBA f26 (FACT `FUN_14078d860`; `Sim::shot_aim`), or along its facing once the target is
-//! gone, at the shooter's speed × stat 27 for its life (FACT `FUN_14078e3e0`); it ends with its
-//! animation. Their hits are the minion's, with its stats. Left out: the 0x16 first-use touch (as
-//! a mob's attack), the state's give-up and a kill's experience. A mob's use (`uses`) fires so
-//! too.
-//!
-//! Piratelord step PC3: a use of its own 0x72 ([`trove_content::tables::Prefabs::turret_throw`])
-//! throws as a mob's does, by one path (`Sim::brain_throw`; FACT `FUN_1407aa6b0` takes any
-//! non-player's brain target): at its state's `throw`, from its throw bone posed there, else at
-//! rest; the use ends at the later of `throw` and `interruptible` (FACT `LAB_1407aa750`).
+//! A use fires [`VOLLEY`] bullets at each shot event ([`trove_content::tables::CreatureShots`]) at
+//! its target's box centre, led by its velocity × 0xBA f26 (FACT `FUN_14078d860`; `Sim::shot_aim`),
+//! at the shooter's speed × stat 27 (FACT `FUN_14078e3e0`). A use of its own 0x72
+//! ([`trove_content::tables::Prefabs::turret_throw`]) throws as a mob's (`Sim::brain_throw`; FACT
+//! `FUN_1407aa6b0`), ending at the later of `throw` and `interruptible` (FACT `LAB_1407aa750`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -267,7 +256,7 @@ impl Sim {
     }
 
     /// The turret `id`'s throw of `thrown` at `now` over `blocks`, `elapsed` into its state's
-    /// `times` (module docs): from its throw bone posed there, else at rest, else its feet.
+    /// `times`: from its throw bone posed there, else at rest, else its feet.
     fn turret_throw(
         &mut self,
         blocks: &Blocks,

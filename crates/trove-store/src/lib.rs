@@ -5,15 +5,11 @@
 //!
 //! # Ownership and concurrency
 //!
-//! [`Store`] owns exactly one [`rusqlite::Connection`] and has a synchronous API. troved creates a
-//! single `Store` at startup, keeps it behind a `std::sync::Mutex` (for example
-//! `Arc<Mutex<Store>>`) and calls it only from `tokio::task::spawn_blocking`, so database work
-//! never blocks the async runtime and never runs concurrently with itself. Nothing else writes
-//! the database while troved runs: trovectl goes through troved's admin socket, and the nightly
-//! backup reads it with `sqlite3 .backup`. Every mutating method is atomic and commits before
-//! returning: multi-statement changes run in one `BEGIN IMMEDIATE` transaction together with the
-//! audit row they write, and the single-statement gameplay writes (`upsert_*_local`, chunk
-//! edits) commit on their own.
+//! [`Store`] owns exactly one [`rusqlite::Connection`] and has a synchronous API. troved keeps a
+//! single `Store` behind a `std::sync::Mutex` and calls it only from `tokio::task::spawn_blocking`,
+//! and nothing else writes the database while troved runs (trovectl goes through troved's admin
+//! socket, the nightly backup reads with `sqlite3 .backup`). Every mutating method commits before
+//! returning, a multi-statement change in one `BEGIN IMMEDIATE` transaction with its audit row.
 //!
 //! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
 //! [`Store::items`], [`Store::wallets`], [`Store::import`], [`Store::cornerstones`],

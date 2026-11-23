@@ -64,10 +64,8 @@ pub const SCENARIO_CLASS: &str = "Scenario";
 /// A zone's class (FACT, the exe's name).
 pub const ZONE_CLASS: &str = "ScenarioObjective";
 
-/// Scenario f10 of a hub (OBSERVED in S1, the kind `NM_WORLD_INFO` field 4 carries for it).
-pub const HUB_MODE: i32 = 10;
-
-/// Scenario f10 of an adventure world (OBSERVED in S1, as [`HUB_MODE`]).
+/// Scenario f10 of an adventure world (OBSERVED in S1; a hub's is 10, the kind `NM_WORLD_INFO`
+/// field 4 carries for it).
 pub const ADVENTURE_MODE: i32 = 12;
 
 /// The zone level of a world that has none: world definition f14's default (FACT, the
@@ -129,7 +127,7 @@ pub struct WorldDefinition {
 pub struct Scenario {
     /// f19: the world's display key (OBSERVED: `$Hub`, `$AdventureWorld`).
     pub display: String,
-    /// f10: the world mode, [`HUB_MODE`] or [`ADVENTURE_MODE`].
+    /// f10: the world mode, 10 for a hub or [`ADVENTURE_MODE`].
     pub mode: i32,
     /// f5: the hex size in blocks along x and z.
     pub hex_size: [f32; 2],
@@ -191,15 +189,15 @@ impl WorldDefinition {
                 name: zone.name.to_owned(),
                 biome: zone.biome_path(),
                 level: i32::from(zone.level.get()),
-                lighting: zone.lighting().to_owned(),
-                music: zone.music().to_owned(),
-                colour: zone.colour(),
-                sprite: zone.sprite(),
+                lighting: zone.biome.row().look.lighting.clone(),
+                music: zone.biome.row().look.music.clone(),
+                colour: zone.biome.row().look.colour,
+                sprite: zone.biome.row().look.sprite,
                 on_map: zone.on_map(),
-                effects: zone.weather().unwrap_or_default().to_owned(),
+                effects: zone.biome.row().look.weather.clone().unwrap_or_default(),
                 tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
                 key: zone.key(),
-                two_levels: zone.two_levels(),
+                two_levels: zone.biome.row().two_levels,
             })
             .collect();
         Self {

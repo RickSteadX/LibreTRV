@@ -16,9 +16,8 @@
 //!
 //! # Not supported
 //!
-//! `.tmod` mod packages (doc §3) are not read. The install has none and no archive contains one, so
-//! a reader could not be checked against a real file; P4 itself documents two stream encodings and a
-//! header quirk it could not settle, and mods are a client-side feature the server does not need.
+//! `.tmod` mod packages (doc §3) are not read: the install has none, and mods are a client-side
+//! feature the server does not need.
 //!
 //! # Example
 //!

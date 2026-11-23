@@ -5,389 +5,340 @@
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 AUTH_HANDSHAKE:
-  id: "0x0609C1E0"
+  id: '0x0609C1E0'
   direction: c2s
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:20, label Handshake; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:20, label Handshake; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 AUTH_HANDSHAKE_ACK:
-  id: "0x0B915893"
+  id: '0x0B915893'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:22, label HandshakeAck; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:22, label HandshakeAck; P1 decodes it (reads field 0)
     exe_hits: 12
     verified_on: []
-
 AUTH_LOGIN:
-  id: "0x06BC3345"
+  id: '0x06BC3345'
   direction: c2s
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:21, label Login(auth); P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:21, label Login(auth); P1 encodes it
     exe_hits: 2
     verified_on: []
-
 AUTH_QUEUE:
-  id: "0x0A2F0061"
+  id: '0x0A2F0061'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:27, label Queue; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:27, label Queue; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-  notes: "Login queue."
-
+  notes: Login queue.
 AUTH_RECV_LOGIN:
-  id: "0x005BE008"
+  id: '0x005BE008'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:29, label RecvLogin; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:29, label RecvLogin; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: >-
-    The same id is the NET_NM inner type NM_RECV_LOGIN. INFERRED: an inner message rather than a top-level
-    one.
-
+  notes: 'The same id is the NET_NM inner type NM_RECV_LOGIN. INFERRED: an inner message rather than a top-level one.'
 AUTH_RESP1:
-  id: "0x0840F2E7"
+  id: '0x0840F2E7'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:23, label Resp1; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:23, label Resp1; P1 decodes it (reads field 0)
     exe_hits: 10
     verified_on: []
-
 AUTH_RESP2:
-  id: "0x07C670F6"
+  id: '0x07C670F6'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:24, label Resp2(token); P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:24, label Resp2(token); P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 AUTH_SESSION_DATA:
-  id: "0x01FD6BCC"
+  id: '0x01FD6BCC'
   direction: c2s
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:25, label SessionData; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:25, label SessionData; P1 encodes it
     exe_hits: 2
     verified_on: []
-  notes: >-
-    Envelope (see messages/as.yaml). P1 has a no-op receive case for it, but the exe shows no receive path.
-
+  notes: Envelope (see messages/as.yaml). P1 has a no-op receive case for it, but the exe shows no receive path.
 AUTH_USER_ACK_REQ:
-  id: "0x087ED254"
+  id: '0x087ED254'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:26, label UserAckReq; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:26, label UserAckReq; P1 decodes it (type only)
     exe_hits: 14
     verified_on: []
-  notes: "The same id is the inner type SD_SET_USERNAME (in AUTH_SESSION_DATA) and NM_USERNAME (in NET_NM)."
-
+  notes: The same id is the inner type SD_SET_USERNAME (in AUTH_SESSION_DATA) and NM_USERNAME (in NET_NM).
 AUTH_VERSION_ERROR:
-  id: "0x0DFA778D"
+  id: '0x0DFA778D'
   direction: unknown
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:28, label VersionError; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:28, label VersionError; P1 only names it
     exe_hits: 2
     verified_on: []
-  notes: "The name suggests s2c, but the exe has no receive path for it (2 hits)."
-
+  notes: The name suggests s2c, but the exe has no receive path for it (2 hits).
 AUTH_VERSION_REJECTED:
-  id: "0x0C66FA4F"
+  id: '0x0C66FA4F'
   direction: unknown
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:30, label VersionRejected; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:30, label VersionRejected; P1 only names it
     exe_hits: 0
     verified_on: []
-  notes: >-
-    Absent from the 103-455 exe; WORLD_HANDSHAKE_ACK's id with the nibbles of bits 8-15 swapped. INFERRED: a
-    P1 typo or a dead id.
-
+  notes: 'Absent from the 103-455 exe; WORLD_HANDSHAKE_ACK''s id with the nibbles of bits 8-15 swapped. INFERRED: a P1 typo
+    or a dead id.'
 NET_KEEPALIVE:
-  id: "0x024ECA24"
+  id: '0x024ECA24'
   direction: s2c
   connection: any
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:16, label Keepalive; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:16, label Keepalive; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 NET_NM:
-  id: "0x0ADD4D4E"
+  id: '0x0ADD4D4E'
   direction: s2c
   connection: any
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:17, label NM(channel); P1 decodes it (reads fields 1, 2)"
+    source: P1/src/utils/proto/type_names.hpp:17, label NM(channel); P1 decodes it (reads fields 1, 2)
     exe_hits: 10
     verified_on: []
-  notes: >-
-    Envelope (see messages/net.yaml). The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source
-    of P1's label.
-
+  notes: Envelope (see messages/net.yaml). The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source of P1's label.
 WORLD_CHANNEL_JOIN:
-  id: "0x0F99AE77"
+  id: '0x0F99AE77'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:43, label ChannelJoin; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:43, label ChannelJoin; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_CHANNEL_JOIN2:
-  id: "0x0E7F02AC"
+  id: '0x0E7F02AC'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:44, label ChannelJoin2; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:44, label ChannelJoin2; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_DATA:
-  id: "0x019F2382"
+  id: '0x019F2382'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:45, label WorldData; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:45, label WorldData; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 WORLD_ENTITY_POSITION:
-  id: "0x0460DFBC"
+  id: '0x0460DFBC'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:59, label EntityPosition; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:59, label EntityPosition; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: "Direction s2c is INFERRED from the exe hit pattern."
-
+  notes: Direction s2c is INFERRED from the exe hit pattern.
 WORLD_ENTITY_UPDATE:
-  id: "0x0C814638"
+  id: '0x0C814638'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:54, label EntityUpdate; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:54, label EntityUpdate; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: "Direction s2c is INFERRED from the exe hit pattern."
-
+  notes: Direction s2c is INFERRED from the exe hit pattern.
 WORLD_HANDSHAKE:
-  id: "0x0644CC1E"
+  id: '0x0644CC1E'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:34, label WorldHandshake; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:34, label WorldHandshake; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_HANDSHAKE_ACK:
-  id: "0x0C66AF4F"
+  id: '0x0C66AF4F'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:35, label WorldHandshakeAck; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:35, label WorldHandshakeAck; P1 decodes it (reads field 0)
     exe_hits: 10
     verified_on: []
-
 WORLD_HANDSHAKE_DONE:
-  id: "0x0825831A"
+  id: '0x0825831A'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:36, label WorldHandshakeDone; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:36, label WorldHandshakeDone; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_LEADERBOARD_ENTRIES:
-  id: "0x0BCDAC2C"
+  id: '0x0BCDAC2C'
   direction: s2c
   connection: world
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:51, label LeaderboardEntries; P1 decodes it (dumps every field)
+    source: P1/src/utils/proto/type_names.hpp:51, label LeaderboardEntries; P1 decodes it (dumps every field)
     exe_hits: 10
     verified_on: []
-
 WORLD_LOCALIZED_NOTICE:
-  id: "0x0C0F1766"
+  id: '0x0C0F1766'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:55, label LocalizedNotice; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:55, label LocalizedNotice; P1 only names it
     exe_hits: 10
     verified_on: []
-
 WORLD_LOCAL_PLAYER_LOADED:
-  id: "0x08CB1808"
+  id: '0x08CB1808'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:50, no label; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:50, no label; P1 decodes it (reads field 0)
     exe_hits: 10
     verified_on: []
-  notes: "The only one of P1's 40 ids without a label."
-
+  notes: The only one of P1's 40 ids without a label.
 WORLD_LOGIN:
-  id: "0x010C177B"
+  id: '0x010C177B'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:33, label WorldLogin; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:33, label WorldLogin; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_LOGIN_FINISHED:
-  id: "0x03596F29"
+  id: '0x03596F29'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:40, label LoginFinished; P1 decodes it (reads fields 0, 1)"
+    source: P1/src/utils/proto/type_names.hpp:40, label LoginFinished; P1 decodes it (reads fields 0, 1)
     exe_hits: 10
     verified_on: []
-
 WORLD_MAP_DATA:
-  id: "0x0744D098"
+  id: '0x0744D098'
   direction: s2c
   connection: mapdata
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:47, label MapData; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:47, label MapData; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 WORLD_MARKET_LISTINGS:
-  id: "0x0D001259"
+  id: '0x0D001259'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:52, label MarketListings; P1 decodes it (dumps every field)"
+    source: P1/src/utils/proto/type_names.hpp:52, label MarketListings; P1 decodes it (dumps every field)
     exe_hits: 10
     verified_on: []
-
 WORLD_NET_EVENT:
-  id: "0x06A9613B"
+  id: '0x06A9613B'
   direction: both
   connection: world
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:49, label NetEvent; P1 encodes and decodes it (reads fields 0, 2)
+    source: P1/src/utils/proto/type_names.hpp:49, label NetEvent; P1 encodes and decodes it (reads fields 0, 2)
     exe_hits: 10
     verified_on: []
-
 WORLD_PACKET_DISPATCH:
-  id: "0x01AE6A33"
+  id: '0x01AE6A33'
   direction: unknown
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:48, label WorldPacketDispatch; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:48, label WorldPacketDispatch; P1 only names it
     exe_hits: 0
     verified_on: []
-  notes: >-
-    Absent from the 103-455 exe. INFERRED: a P1 transcription error; 0x01AE72B3 (14 hits, 3 bits away) is the
-    best lead.
-
+  notes: 'Absent from the 103-455 exe. INFERRED: a P1 transcription error; 0x01AE72B3 (14 hits, 3 bits away) is the best lead.'
 WORLD_PLAYER_FULL_DATA:
-  id: "0x0E3E4612"
+  id: '0x0E3E4612'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:58, label PlayerFullData; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:58, label PlayerFullData; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: "Not dispatched by P1; only its body decoder exists."
-
+  notes: Not dispatched by P1; only its body decoder exists.
 WORLD_POSITION_UPDATE:
-  id: "0x0D5E6671"
+  id: '0x0D5E6671'
   direction: both
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:56, label PositionUpdate; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:56, label PositionUpdate; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: "Direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side."
-
+  notes: Direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side.
 WORLD_POST_LOGIN_ACK:
-  id: "0x05DC5CBF"
+  id: '0x05DC5CBF'
   direction: c2s
   connection: mapdata
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:41, label PostLoginAck; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:41, label PostLoginAck; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_POST_LOGIN_ACK_ACK:
-  id: "0x054AC0C3"
+  id: '0x054AC0C3'
   direction: s2c
   connection: mapdata
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:42, label PostLoginAckAck; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:42, label PostLoginAckAck; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 WORLD_PRE_CHALLENGE:
-  id: "0x096A7293"
+  id: '0x096A7293'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:37, label PreChallenge; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:37, label PreChallenge; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 WORLD_READY:
-  id: "0x01FD6115"
+  id: '0x01FD6115'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:46, label WorldReady; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:46, label WorldReady; P1 encodes it
     exe_hits: 2
     verified_on: []
-
 WORLD_ROTATION_UPDATE:
-  id: "0x0E0CB65E"
+  id: '0x0E0CB65E'
   direction: both
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:57, label RotationUpdate; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:57, label RotationUpdate; P1 only names it
     exe_hits: 10
     verified_on: []
-  notes: "Direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side."
-
+  notes: Direction both comes from P1's comment (SEND+RECV); the exe pattern shows only the receive side.
 WORLD_SPAWN_ENTITY:
-  id: "0x0C31A170"
+  id: '0x0C31A170'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:53, label SpawnEntity; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:53, label SpawnEntity; P1 decodes it (type only)
     exe_hits: 10
     verified_on: []
-
 WORLD_XC_CHALLENGE:
-  id: "0x02A2CA22"
+  id: '0x02A2CA22'
   direction: s2c
   connection: world
   also_on: [mapdata]
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:38, label XCChallenge; P1 decodes it (reads fields 0, 1)"
+    source: P1/src/utils/proto/type_names.hpp:38, label XCChallenge; P1 decodes it (reads fields 0, 1)
     exe_hits: 10
     verified_on: []
-  notes: "The official server's challenge; our server never sends it."
-
+  notes: The official server's challenge; our server never sends it.
 WORLD_XC_RESPONSE:
-  id: "0x01AAF303"
+  id: '0x01AAF303'
   direction: c2s
   connection: world
   also_on: [mapdata]
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:39, label XCResponse; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:39, label XCResponse; P1 encodes it
     exe_hits: 2
     verified_on: []

@@ -51,9 +51,7 @@ pub const RESP2_TOKEN_MIN: u64 = 1 << 56;
 /// OBSERVED: two integer fields, field 1 new per login and echoed by the client in its
 /// `SD_LOGIN_FOLLOWUP` field 1, field 2 equal in both logins on two AS hosts and echoed nowhere
 /// (s2b-s7a section 2.3). INFERRED: field 2 is a value per server, so troved draws it once per
-/// process. Field 1 is a varint of exactly 9 bytes, so that the field (tag `0b` plus the varint)
-/// is the 10 bytes P1 copies into its follow-up (section 3.1); the official client re-encodes the
-/// value instead, and both work. troved does not check the echo.
+/// process. Field 1 is a varint of exactly 9 bytes, the 10 bytes P1 copies (section 3.1).
 #[must_use]
 pub fn auth_resp2(followup: u64, constant: u64) -> RawMessage {
     RawMessage {
@@ -288,10 +286,8 @@ pub const INFO_CHANNEL: &str = "#INFO";
 /// A line the client shows in its chat as a system notice: `NET_NM` carrying `CHAT_MESSAGE {0:
 /// -65536, 7: text, 9: "#INFO"}`.
 ///
-/// OBSERVED form: the official AS sends one per login (`$LS_MarkedOnline`), and the world server
-/// sends a quest notice the same way at top level (s2b-s7a section 2.5, s1-gameplay-messages
-/// section 2); field 7 holds text or a localisation key. troved sends it on the AS connection as
-/// the answer to an admin chat command, with plain text.
+/// OBSERVED form: the official AS sends one per login (`$LS_MarkedOnline`; s2b-s7a section 2.5);
+/// troved answers an admin chat command with it.
 #[must_use]
 pub fn system_line(connection: u64, text: &str) -> RawMessage {
     net_nm(connection, info_line(text))

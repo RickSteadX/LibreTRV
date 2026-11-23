@@ -22,11 +22,9 @@ pub const DEFAULT_MAX_INFLATED_LEN: usize = 64 * 1024 * 1024;
 /// unknown until S2 reads it from a real stream header; P1 writes the header of level 1.
 pub const DEFAULT_DEFLATE_LEVEL: u32 = 6;
 
-/// How often lenient mode starts a new zlib stream within one frame after the old one finished.
-/// Senders are expected never to finish their stream (INFERRED), so one restart per frame is
-/// already unusual; every restart costs a fresh inflater, and a frame packed with tiny finished
-/// streams must not buy unbounded work. Past the cap the rest of the chunk is an
-/// [`Anomaly::InflateFailed`].
+/// How often lenient mode starts a new zlib stream within one frame after the old one finished:
+/// senders never finish theirs (INFERRED), and a frame of tiny finished streams must not buy
+/// unbounded work. Past the cap the rest of the chunk is an [`Anomaly::InflateFailed`].
 const MAX_RESTARTS_PER_FRAME: usize = 8;
 
 /// Which end of a TCP connection this process plays.
@@ -709,11 +707,8 @@ impl SendDirection {
     /// Builds a 16-byte frame holding only padding (15 zero bytes and `0x10` before
     /// encryption) and returns its wire bytes.
     ///
-    /// This is the lead frame of P1's frame pairs: an empty [`Flag::Plain`] frame before a
-    /// compressed login, an empty [`Flag::Deflated`] frame before the session-data follow-up
-    /// and the XC response, and the empty reply to `WORLD_PRE_CHALLENGE`
-    /// (p1-frame-layer.md section 2). It advances the CFB register by one block and never
-    /// touches the zlib stream.
+    /// The lead frame of P1's frame pairs (p1-frame-layer.md section 2): it advances the CFB
+    /// register by one block and never touches the zlib stream.
     pub fn seal_empty(&mut self, flag: Flag) -> Bytes {
         let mut dst = BytesMut::with_capacity(HEADER_LEN + BLOCK);
         self.seal_empty_into(flag, &mut dst);
@@ -728,10 +723,8 @@ impl SendDirection {
     /// Builds the next [`Flag::Deflated`] frame around `chunk`, a piece of this direction's
     /// zlib stream compressed elsewhere, and returns its wire bytes.
     ///
-    /// For relays and replays: the compressed bytes of a received frame
-    /// ([`Segment::compressed`]) go out unchanged, so the peer keeps inflating the original
-    /// sender's stream, and the frame equals the original byte for byte while the register
-    /// matches (p1-frame-layer.md section 7). The chunk bypasses this direction's deflater.
+    /// For relays and replays: a received frame's compressed bytes ([`Segment::compressed`]) go out
+    /// unchanged, so the frame equals the original while the register matches.
     ///
     /// # Errors
     ///

@@ -1,83 +1,28 @@
 //! The target's side of every hit and heal, and the effects' hits (docs/abilities-plan.md step 5;
 //! [`crate::combat`]).
 //!
-//! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and
-//! the target's kind picks the tail. Its callers are a strike, on mobs, players (PvP) and chests;
-//! a mob's swing or bullet on a player; a damage over time's hits ([`crate::effects`]); the
-//! hits of a player's bullets and of the ability entities ([`crate::ability_entities`]); and a
-//! spike's ([`Sim::spiked`]). [`Rolls`] says whose dice roll its critical and double hits: a
-//! strike rolls the registry's, the engine's hits the instance's own (ours: one per instance, as
-//! the deaths switch), a mob none, nor a player's damage over time on itself, which is no
-//! critical hit at any chance.
-//!
-//! The damage is the dealer's ([`Dealer::deals`], which the hit asks itself): the formula's two
-//! halves, then each landing (two on a double hit) through the target's shields
-//! ([`crate::effects`]), then its health and its events; a chest's tail ([`Sim::prop_hit`]) takes
-//! its fixed loss instead, with no dice and no shields. The shields a landing used up go after the
-//! hit, with their removals. A hit its dealer deals nothing of (type 4 without a class), or on a
-//! target with no vitals (an ability entity, a Cursed Skulls totem, which a player's hit starts:
-//! [`Sim::struck_totems`]), lands nothing: `land` answers `None`, and neither its f16 nor a spawn
-//! follows. Nor does one on a minion, but an effect's cast by no one, its own death's
-//! ([`Sim::minion_hurt`]), a creature minion's own effect's, dealt as no one's, no leech, fuel or
-//! dealing heard (the Shadow Hunter's step SH4), and the mob side's on one the mobs fight
-//! ([`Sim::fought`], solarion step SO8). An effect's cast by no one lands on a player as a trap's.
-//!
-//! A mob lives while its health is above 0, and every player present is told of each landing on
-//! it, event by event. A player lives at 1 or more: a landing that leaves it below 1 is first
-//! offered the death save, which leaves it at 1 ([`Sim::wound`]); else it kills it, or with the
-//! instance's deaths switch off (`Instance::set_deaths`) knocks it out, whole again. `wound` is the
-//! only maker of any of these, and every player is told, player by player, of the hurt and what
-//! followed it. A hurt starts the player's regeneration `combat.regen_period_ms` on,
-//! unless one is due sooner.
-//!
-//! A hit that takes 1 or more from a player, of any form, opens its hit window: for
-//! `combat.hit_window_ms` a hit on it takes nothing and tells nothing, as one on a mob yet
-//! unhurt, though its f16 and f20 go on (FACT `FUN_1408bfb90`: the target's +0x590 until now +
-//! +0x2a8; OBSERVED 103-463 capture 2026-11-14: no two effect hits on the player 0.324 s or less
-//! apart, 19 of 19, and every other autocannon copy told nothing; the f16 and f20 ours). Mobs
-//! and familiars have none (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a
-//! familiar every 0.12 s). A held 0x17A does the same for its holder of any kind, a share's
-//! landing too (FACT: its bits go in +0x590; solarion step SO5).
-//!
-//! A dealer is on one of two paths ([`HitPath`]). On the engine's, damage type 4 takes the dealer's
-//! class's ([`crate::combat::class_preferred`]), and a landing that takes nothing tells only the
-//! dealer's player ([`WorldEvent::NothingDealt`]) and leaves the target as it was, unprovoked. On
-//! today's, a strike's and a mob's swing or bullet, both stay as they were before step 5: type 4
-//! as it is (but an engine-run melee's, the class's since the Bard's step BD7), and a landing of 0
-//! lands as a hit of 0, unless a shield took it to nothing.
-//!
-//! An engine hit's dealer is [`Sim::dealer_of`]'s: its caster, a player of the instance (its
-//! class's type, [`HitKind::Ability`]) or one of its mobs until its removal ([`HitKind::Mob`]),
-//! as [`HitKind::Shot`] for a bullet's or an explosion's (troved writes the projectile form). A
-//! caster that is neither deals an ability entity's hit with the stats the entity inherited.
-//!
-//! Its f16 is applied to the target after the hit (INFERRED: the order inside `FUN_1408bfb90` was
-//! not read), also when the hit took nothing, as a hit's ([`crate::effects::Via::Hit`], no
-//! source). What that leads to comes with the landing ([`Landed`]): its events, the damage over
-//! time's hits, landed after it, and the spawns for `Instance::run_spawns`. A landing on a mob or
-//! a player, a killing one too, fills its dealer's fuel by the hit's, or spends it by one below 0,
-//! after its events ([`crate::fuel`]; knight step KN2). Its f20 goes on the hit's owner after its
-//! f16, cast by that owner as a hit's (FACT `FUN_140765e60`; at an effect's hit INFERRED), when it
-//! lands on a live mob, player or minion, a kill too ([`Sim::second_holder`]); a hit on a prop (a
-//! chest, a totem) gives none (the gunslinger design's D1: creatures only), nor a block (INFERRED
-//! from the exe's team check). A bullet's, a blast's, a shaped hit's or an engine-run melee
-//! strike's that lands on several gives it once (ours, beside D1: the exe casts it for each, the
-//! official server touched it once a hit frame, OBSERVED); a strike lands on today's path and then
-//! puts its melee's f16 and f20 on as these do (`Sim::land_all`, knight step KN1). A hit override
-//! (0x276) its striker holds for the melee item's slot type swaps that whole hit, resolved once
-//! before the first landing, so every target of the swing takes it ([`Sim::hit_override`]; INFERRED
-//! from the exe's queued removal, `FUN_1408c4f70`; knight step KN2). A damage share (0x32C) its
-//! target holds moves, after its shields, a part of each landing to the share's caster as a hit
-//! of the same attacker, through the caster's own IncomingDamageMod and shields, unscaled by the
-//! attacker, never shared again and whatever the caster's hit window, opening none
-//! ([`Sim::share_out`]; FACT `FUN_14069ae20`, the window ours; knight step KN7).
-//!
-//! A heal ([`Sim::heal`]) raises anything with vitals that lives by its `HealingParameters`, up to
-//! its most (FACT `FUN_140765970`, role 0 only); its callers put its effects on first. The target's
-//! triggers hear each heal, and the dealer's each landing that took health ([`Heard`]), and an
-//! entity of a player's chain's player's too, a minion's or an ability entity's (INFERRED; the
-//! Solarion's step SO9), and the target's each one of at least 1 it lives through
-//! ([`Hit::heard`]; knight step KN5).
+//! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and the
+//! target's kind picks the tail; [`Rolls`] says whose dice roll its critical and double hits. The
+//! damage is the dealer's ([`Dealer::deals`]): the formula's two halves, then each landing through
+//! the target's shields, then its health and its events. A mob lives while its health is above 0; a
+//! player lives at 1 or more, and [`Sim::wound`] is the only maker of its hurt, death save, death
+//! or knock-out. A dealer is on one of two paths ([`HitPath`]), the engine's or today's. The
+//! sources of the rules:
+//! - A hit that takes 1 or more from a player opens its hit window of `combat.hit_window_ms` (FACT
+//!   `FUN_1408bfb90`: the target's +0x590 until now + +0x2a8; OBSERVED 103-463 capture 2026-11-14:
+//!   no two effect hits on the player 0.324 s or less apart, 19 of 19); mobs and familiars have
+//!   none (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a familiar every 0.12 s); a
+//!   held 0x17A does the same for
+//!   its holder (FACT: its bits go in +0x590).
+//! - Its f16 goes on the target after the hit (INFERRED: the order inside `FUN_1408bfb90` was not
+//!   read); its f20 on the hit's owner after its f16 (FACT `FUN_140765e60`; at an effect's hit
+//!   INFERRED), not at a block (INFERRED from the exe's team check), once however many it lands on
+//!   (ours; the official server touched it once a hit frame, OBSERVED).
+//! - A hit override (0x276) swaps a whole strike, resolved once ([`Sim::hit_override`]; INFERRED
+//!   from the exe's queued removal, `FUN_1408c4f70`); a damage share (0x32C) moves a part of each
+//!   landing to its caster ([`Sim::share_out`]; FACT `FUN_14069ae20`, the window ours).
+//! - A heal ([`Sim::heal`]) raises anything with vitals up to its most (FACT `FUN_140765970`, role
+//!   0 only); the triggers of a player's chain's entities hear its landings ([`Heard`]; INFERRED).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1036,8 +981,7 @@ impl Sim {
         let dealt = ![NO_CASTER, id].contains(&hit.dealer.entity);
         let clamp = match self.ents.sided.get(&id) {
             Some(&clamp) => clamp,
-            None if dealt && self.ents.minion.contains_key(&id) => (self.ents.spawned.get(&id))
-                .and_then(|spawned| self.content.prefabs.get(&spawned.prefab)?.clamp),
+            None if dealt && self.ents.minion.contains_key(&id) => self.prefab_of(id)?.clamp,
             None => None,
         };
         clamp.filter(|_| hit.damage.flags & 2 == 0)
@@ -1491,7 +1435,7 @@ impl Sim {
         landed
     }
 
-    /// One effect hit at `now` (module docs): the effect path's form, the target's side, damage
+    /// One effect hit at `now`: the effect path's form, the target's side, damage
     /// type 4 resolved to its caster's class's among it, then its f16 unless nothing landed.
     fn land_effect_hit(&mut self, hit: &EffectHit, now: Instant) -> Landed {
         let mut landed = Landed::default();

@@ -3,44 +3,19 @@
 //!
 //! # Map streaming
 //!
-//! With [`MapStream`] given at [`WorldHost::start`], the hub's terrain is the entry's map columns
-//! and a flat column beyond them, as trove-world's model holds them ([`crate::world::columns`]).
-//! Every column the host sends is the hub's instance's ([`trove_world::Instance::column`]): the
-//! model's column with the world's edits inside it baked in. trove-world decides which columns go
-//! to whom (docs/refactor.md step 5.3, [`trove_world::stream`]): it keeps, for each client in the
-//! hub, the columns it holds, the entry's from its entry on. With the streaming settings too, the
-//! hub's bounds are [`columns::HUB_STREAM_BOUNDS`], and after every movement tick (the real client
-//! ticks at about 5 Hz, moving or not, so the first comes right after the entry) the host asks
-//! trove-world what is due ([`Registry::columns_due`]): the columns within the streaming circle of
-//! the player's column that it does not hold, nearest first, at most
-//! [`columns::COLUMNS_PER_FRAME`] per tick, each `WORLD_MAP_DATA` in a frame of its own on the
-//! player's map-data outbox (as the entry's columns go) unless it is past half ([`Lane`]), as
-//! messages it must not miss, and the
-//! placed objects in them after them on its world outbox. The host keeps the flow control: while
-//! the map-data outbox holds more than [`MAP_STREAM_LOW_WATER_BYTES`] or has fewer than
-//! [`MAP_STREAM_LOW_WATER_FRAMES`] frames free it gives trove-world no budget, so a tick sends no
-//! column and streaming never fills the outbox. A column that leaves the circle is forgotten, with
-//! nothing sent, and goes again when it comes back (the entry's own columns as the model has them,
-//! their owner included, and the edits inside them), as the official server sent its columns
-//! (OBSERVED, docs/research/protocol-map/world.md section 2.4).
+//! With [`MapStream`] given at [`WorldHost::start`], every column the host sends is the hub's
+//! instance's ([`trove_world::Instance::column`]), the world's edits baked in. trove-world decides
+//! which columns go to whom ([`Registry::columns_due`]); the host gives it no budget while the
+//! map-data outbox is past [`MAP_STREAM_LOW_WATER_BYTES`] or [`MAP_STREAM_LOW_WATER_FRAMES`]. A
+//! column that leaves the circle is forgotten and goes again when it comes back, as the official
+//! server sent its columns (OBSERVED, docs/research/protocol-map/world.md section 2.4).
 //!
 //! # The protection switch
 //!
-//! Each world has a protection switch (the store's `worlds.protection`, on by default;
-//! [`WorldHost::set_protection`], `trovectl world protection`, `!protection`), which trove-world
-//! stores and keeps in force in the world's row ([`Registry::set_protection`]). For the hub with
-//! columns of its own it picks the variant of every column troved sends: protected, as captured
-//! with its owner, or open, which the client lets every player mine. The map-data connection asks
-//! the host for the entry's map data ([`WorldHost::entry_map_data`]), which encodes the entry's
-//! columns in the variant in force, and trove-world records which for the player's join
-//! ([`Registry::entry_columns`]); streaming and the cells a refused edit puts back follow the
-//! switch too. When the switch changes, trove-world queues every column each player of the hub
-//! holds to go to it again, nearest first, and the host sends them as trove-world names them
-//! ([`Registry::resend_due`]): at once, then with each movement tick, before streaming, at most
-//! [`columns::COLUMNS_PER_FRAME`] at a time and under the same low-water marks, each with the
-//! edits inside it and followed by the placed objects in it. A player whose entry went out in the
-//! other variant (the switch came while it entered) gets its columns again from its join on. In
-//! other worlds the switch is only stored.
+//! Each world has a protection switch ([`WorldHost::set_protection`],
+//! [`Registry::set_protection`]). For the hub with columns of its own it picks the variant of every
+//! column troved sends, protected or open, and a change sends every column each player holds again
+//! ([`Registry::resend_due`]).
 //!
 //! # A column the client lacks
 //!
@@ -117,9 +92,8 @@ fn columns_in(events: &[Outgoing]) -> Option<(usize, bool)> {
 }
 
 /// The `WORLD_MAP_DATA` of the column at `origin` as `instance` sends it now, in the variant
-/// `open` names, the world's edits inside it baked in (module docs), with the column's
-/// block-entity updates of `block_entities`. `None`, and a warning, when it does not encode (never
-/// at startup, `columns::warm`) or the world has no columns.
+/// `open` names, the world's edits inside it baked in; `None`, and a warning, when it does not
+/// encode or the world has no columns.
 pub(super) fn column_message(
     instance: &trove_world::Instance,
     block_entities: &BlockEntities,
@@ -165,14 +139,8 @@ impl WorldHost {
     }
 
     /// Turns the official protection of `world` on or off ([`Registry::set_protection`]): stored
-    /// first (audited as `world.protection` with `note`), then in force. For the hub, its columns
-    /// go out in the variant the switch names from now on (module docs): the entry's map data of a
-    /// player who enters later, the columns streamed, the cells a refused edit puts back. Every
-    /// player of the hub that trove-world queued ([`trove_world::ProtectionSwitch::resend`]) gets
-    /// every column it holds again, the first ones at once and the others with its movement ticks
-    /// ([`Registry::resend_due`]), each with the edits inside it and followed by the placed objects
-    /// in it. Elsewhere only the switch changes: troved's generated terrain carries no protection.
-    /// Returns whether it changed.
+    /// first (audited as `world.protection` with `note`), then in force, and the hub's players get
+    /// their columns again ([`Registry::resend_due`]). Returns whether it changed.
     pub(crate) fn set_protection(
         &mut self,
         store: &mut Store,
@@ -203,13 +171,8 @@ impl WorldHost {
     }
 
     /// The hub entry's map data for the map-data connection of `entity`'s player in `world`, which
-    /// sends it before the player joins (`crate::world::mapdata`, module docs): `messages`, the
-    /// entry's map data, with each of the entry's own columns as the hub's model encodes it in the
-    /// variant the world's protection switch holds in force now, without the world's edits, which
-    /// follow at the join ([`columns::entry_map_data`]). trove-world records the variant for the
-    /// player's join ([`Registry::entry_columns`]), which sends the columns again when a switch
-    /// came in between. `messages` as they are in a world whose columns trove-world does not keep
-    /// views of.
+    /// sends it before the player joins: each of the entry's own columns in the variant in force,
+    /// which trove-world records for the join ([`Registry::entry_columns`]).
     pub(crate) fn entry_map_data(
         &mut self,
         world: WorldId,
@@ -239,11 +202,8 @@ impl WorldHost {
     }
 
     /// The map-data connection of `entity`'s player in `world` sent the entry's map data in the
-    /// variant `open` names without the host ([`WorldHost::entry_map_data`]): it gave up waiting
-    /// for the store thread and sent the entry as captured, the protected variant
-    /// (`crate::world::mapdata`). trove-world records it for the player's join
-    /// ([`Registry::entry_columns_sent`]); a player that joined already gets its columns again
-    /// when that is not the variant in force.
+    /// variant `open` names without the host, having given up waiting for the store thread
+    /// ([`Registry::entry_columns_sent`]).
     pub(crate) fn entry_map_data_sent(&mut self, world: WorldId, entity: EntityId, open: bool) {
         if let Some(session) = self.registry.entry_columns_sent(world, entity, open) {
             debug!(
@@ -254,8 +214,8 @@ impl WorldHost {
         }
     }
 
-    /// How many map columns the player of `session` may be sent now, the host's flow control
-    /// (module docs): [`columns::COLUMNS_PER_FRAME`] while its map-data outbox is below the
+    /// How many map columns the player of `session` may be sent now, the host's flow control:
+    /// [`columns::COLUMNS_PER_FRAME`] while its map-data outbox is below the
     /// streaming low-water marks, none while it is above them or without a map-data connection.
     fn map_budget(&self, session: SessionId) -> usize {
         let room = self
@@ -267,9 +227,7 @@ impl WorldHost {
     }
 
     /// Sends the player of `session` the next columns trove-world queued for it after a
-    /// protection switch ([`Registry::resend_due`]), in the variant in force, as many as its
-    /// map-data outbox has room for ([`WorldHost::map_budget`]), each with the edits inside it and
-    /// followed by the placed objects in it, as a streamed column is.
+    /// protection switch ([`Registry::resend_due`]), as many as its map-data outbox has room for.
     pub(super) fn send_resent(&mut self, session: SessionId) {
         let budget = self.map_budget(session);
         let events = self.registry.resend_due(session, budget);
@@ -295,9 +253,8 @@ impl WorldHost {
     }
 
     /// The client of `session`'s player lacks the map column at `origin` (`WORLD_COLUMN_REQUEST`,
-    /// module docs): a column trove-world says it holds goes to it again ahead of the rest of its
-    /// re-send queue ([`Registry::column_requested`]), at once when its map-data outbox has room,
-    /// else with its next movement tick. Any other is left to streaming.
+    /// module docs): one trove-world says it holds goes to it again
+    /// ([`Registry::column_requested`]).
     pub(crate) fn column_requested(&mut self, session: SessionId, origin: [i32; 2]) {
         if self.registry.column_requested(session, origin) {
             debug!(session = %session, "the client lacks a map column it was sent; it goes again");
@@ -309,13 +266,8 @@ impl WorldHost {
 
     /// Sends the player of `session` what map streaming has due for it now
     /// ([`Registry::columns_due`]), paced as the official server paced its columns
-    /// ([`columns::StreamPacing`]): nothing for a while after the player joined, then a batch at
-    /// most once a period, and only while its map-data outbox has room
-    /// ([`WorldHost::map_budget`]): the columns, each with the edits made in it and followed by
-    /// the placed objects in it; the far ones it forgot need nothing sent. The pacing is the
-    /// official one since the real client crashed in a render worker 2 s after entering an
-    /// adventure world, where troved streamed up to 80 columns a second from the first movement
-    /// tick (docs/flows.md section 3, step 5).
+    /// ([`columns::StreamPacing`]; faster streaming crashed the real client, docs/flows.md section
+    /// 3, step 5).
     pub(super) fn send_streamed(&mut self, session: SessionId) {
         let pacing = self.stream_pacing;
         let now = Instant::now();
@@ -347,10 +299,8 @@ impl WorldHost {
     }
 
     /// The cells the players of `world` should see at `positions`, as the world shows them
-    /// ([`trove_world::Instance::cell_at`]): the map columns' own cell, in the variant the world's
-    /// protection switch puts in force, where the terrain was never edited (the hub with its
-    /// columns), else the block's cell. The columns the host sends hold the same cells. A block
-    /// without a material is left out.
+    /// ([`trove_world::Instance::cell_at`]), in the variant in force; a block without a material is
+    /// left out.
     fn cells_at(&self, world: WorldId, positions: &[[i32; 3]]) -> Vec<([i32; 3], Cell)> {
         let Some(instance) = self.registry.instance(world) else {
             return Vec::new();
@@ -369,13 +319,10 @@ impl WorldHost {
     }
 
     /// The block changes that show `positions` of `world` to the player of `to` as the world holds
-    /// them ([`WorldHost::cells_at`]), with their cells' block entities
-    /// ([`trove_world::Instance::body_at`]: a planted cell's), one per chunk, then the stage of
-    /// each garden plant among them whose state is not 0 in a column it holds
+    /// them ([`WorldHost::cells_at`]), then the stage of each garden plant among them not at 0
     /// ([`protocol::plant_stage`]; OBSERVED: the 455 stage messages after arriving gardens' block
-    /// changes in the client's loaded columns, none for the 52 at 0); a player's lane joins them
-    /// in frames of up to [`build::MAP_FRAME_BYTES`] ([`Lane::send`]), as the official server
-    /// batched its map data, so that a stamp's hundreds of chunks take few of the outbox's frames.
+    /// changes in the client's loaded columns, none for the 52 at 0), joined in frames
+    /// ([`Lane::send`]).
     pub(super) fn cell_changes(
         &self,
         world: WorldId,
@@ -400,9 +347,7 @@ impl WorldHost {
     }
 
     /// The changes that show the player of `to` the garden plants `plants` of `world` in the form
-    /// `form` names: their bodies in list 4, alone or with their cells ([`WorldHost::cells_at`]),
-    /// one change per chunk, and the stage of each that names one in a column it holds (the
-    /// gardening design's section 11).
+    /// `form` names, with the stage of each that names one (the gardening design's section 11).
     pub(super) fn plant_changes(
         &self,
         world: WorldId,

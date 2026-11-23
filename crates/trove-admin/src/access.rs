@@ -68,11 +68,6 @@ impl AccessPolicy {
         self.daemon_uid
     }
 
-    /// The admin group, if one is configured.
-    pub fn admin_gid(&self) -> Option<u32> {
-        self.admin_gid
-    }
-
     /// Decides whether `actor` may use the endpoint.
     pub async fn check(&self, actor: &Actor) -> Access {
         if let Some(access) = self.check_ids(actor) {

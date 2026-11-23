@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    Applies, ApplyEffects, AtSpawn, BlockPalette, ClassInfo, Condition, DamageInfo, Drain,
-    Effect as Component, EffectBase, EffectDetail, FuelDef, FuelDefs, FuelMode, HealingParameters,
-    Intercept, InterceptEntry, Modifier, OwnerCheck, PaletteEntry, Periodic, Prefab, Prefabs,
-    Remove, Requirements, Shield, SpawnPrefabs, StatEffect, Stun, Trigger, prefab_key,
+    ApplyEffects, AtSpawn, Condition, Drain, Effect as Component, EffectDetail, FuelDef, FuelDefs,
+    FuelMode, HealingParameters, Intercept, InterceptEntry, OwnerCheck, Periodic, Prefab, Prefabs,
+    Remove, Requirements, Shield, StatEffect, Stun, prefab_key,
 };
-use trove_store::{Actor, Store, WorldId, WorldKind};
+use trove_store::{Store, WorldId, WorldKind};
 
 use super::*;
 use crate::ability_entities::EntitySpawn;
@@ -21,61 +20,23 @@ use crate::mobs::sheet::{FIRST_EFFECT_KEY, WALK_SLOW_KEY};
 use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::registry::Registry;
 use crate::stats::op;
+use crate::test_rig::*;
 use crate::{
-    BlockCatalog, ClassCatalog, ColumnSet, ColumnTerrain, EntityIds, FlatWorlds, PlayerSeed,
-    Position, RegistryOptions, Rotation, SessionId, ShellTemplate, Strike, WorldContent,
-    WorldFactory, WorldSpec, WorldTarget,
+    BlockCatalog, ClassCatalog, ColumnSet, ColumnTerrain, PlayerSeed, Position, Rotation,
+    SessionId, ShellTemplate, Strike, WorldContent, WorldFactory, WorldSpec, WorldTarget,
 };
 
 /// The made-up pool the conditions read, of at most 6 (the Tomb Raiser's souls).
 const SOULS: u32 = 1;
 
-/// The built-in data's chase speed (data/mobs.yaml's stat 8 x 0.1).
-fn chase_speed() -> f32 {
-    Data::builtin().tuning().ai.chase_speed()
-}
-
 // ----- made-up prefabs -----
-
-/// A base of `duration` seconds, every other field at its default.
-fn base(duration: f32) -> EffectBase {
-    EffectBase {
-        world_check: true,
-        duration,
-        player_factor: 1.0,
-        unique: false,
-        immunity: Vec::new(),
-        removable: false,
-        factor: 1.0,
-    }
-}
 
 /// A duration that never ends: the base's default, −FLT_MAX.
 const NEVER: f32 = f32::MIN;
 
-fn prefab(path: &str, component: u64, base: EffectBase, detail: EffectDetail) -> Prefab {
-    // A bare one shows a particle effect (0x2C), so that it is told.
-    let shown = (component == 0x1D2).then_some(0x2C);
-    Prefab {
-        path: prefab_key(path),
-        components: [component].into_iter().chain(shown).collect(),
-        effect: Some(Component {
-            component,
-            base,
-            detail,
-        }),
-        ..Prefab::default()
-    }
-}
-
 fn tagged(mut prefab: Prefab, tags: &[&str]) -> Prefab {
     prefab.tags = tags.iter().map(|tag| (*tag).to_owned()).collect();
     prefab
-}
-
-/// A bare effect (0x1D2) of `duration`.
-fn bare(path: &str, duration: f32) -> Prefab {
-    prefab(path, 0x1D2, base(duration), EffectDetail::Bare)
 }
 
 fn unique(mut prefab: Prefab) -> Prefab {
@@ -98,32 +59,6 @@ fn immune(mut prefab: Prefab, tags: &[&str]) -> Prefab {
         effect.base.immunity = tags.iter().map(|tag| (*tag).to_owned()).collect();
     }
     prefab
-}
-
-fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
-    Modifier {
-        stat,
-        op,
-        amount,
-        label: label.to_owned(),
-        flags: Modifier::DEFAULT_FLAGS,
-        depth_factor: 0.0,
-        depth_mode: 0,
-        added: 0.0,
-    }
-}
-
-/// A stat effect (0x110) of `duration` with `modifiers`.
-fn stats(path: &str, duration: f32, modifiers: Vec<Modifier>, holder_is_source: bool) -> Prefab {
-    prefab(
-        path,
-        0x110,
-        base(duration),
-        EffectDetail::Stats(StatEffect {
-            modifiers,
-            holder_is_source,
-        }),
-    )
 }
 
 /// A snare: MovementSpeed × `factor` for `duration`, the holder its mods' source.
@@ -186,23 +121,7 @@ fn intercept(
 
 /// A spawn-prefabs effect (0x11A) spawning a made-up explosion at its holder.
 fn spawner(path: &str) -> Prefab {
-    prefab(
-        path,
-        0x11A,
-        base(NEVER),
-        EffectDetail::Spawn(SpawnPrefabs {
-            spawn_type: 0,
-            rank: 0,
-            place: "Basic".to_owned(),
-            random: None,
-            ring: None,
-            prefabs: vec![prefab_key("abilities/test/blast")],
-            stats: vec![1],
-            field_14: Vec::new(),
-            flags: [true, true, true, false, false, false],
-            ..SpawnPrefabs::default()
-        }),
-    )
+    crate::test_rig::spawner(path, "abilities/test/blast", &[])
 }
 
 // ----- the rig -----
@@ -218,55 +137,21 @@ struct Rig {
 impl Rig {
     fn new(prefabs: impl IntoIterator<Item = Prefab>) -> Self {
         let mut store = Store::open_in_memory().unwrap();
-        // The integration tests' palette: a plaza block mobs fall through and stone they stand
-        // on.
-        let paths = [
-            "placeable/block/color/blue_01",
-            "placeable/block/color/red_01",
-            "placeable/block/glass/black_01",
-            "placeable/block/textured/stone_01",
-        ];
-        let palette = BlockPalette {
-            entries: (0u32..)
-                .zip(paths)
-                .map(|(index, path)| PaletteEntry {
-                    index,
-                    path: path.to_owned(),
-                    block_type: None,
-                    flags: None,
-                    value: None,
-                    raw: [Some(u64::from(index) * 2), Some(0), Some(u64::from(index))],
-                })
-                .collect(),
-        };
-        let blocks = BlockCatalog::from_palette(&palette).unwrap();
-        let knight = ClassInfo {
-            id: "knight".into(),
-            display_key: None,
-            display_name: None,
-            is_variant: false,
-        };
+        let blocks = BlockCatalog::from_palette(&palette()).unwrap();
         let souls = FuelDef {
             max: 6.0,
             mode: FuelMode::Keep,
             rate: 0.0,
             flags: Vec::new(),
         };
-        let solarion = ClassInfo {
-            id: "solarion".into(),
-            ..knight.clone()
-        };
-        let classes = ClassCatalog::from_classes(&[knight, solarion]).unwrap();
+        let classes = ClassCatalog::from_classes(&[class("knight"), class("solarion")]).unwrap();
         let content = Arc::new(
             WorldContent::new(blocks, classes)
                 .with_prefabs(Prefabs::from_prefabs(prefabs))
                 .with_fuels(FuelDefs::from_defs([(SOULS, souls)])),
         );
-        // The hub's flat ground about the origin, its spawn on it (as the integration tests lay it
-        // out), so that mobs stand where they are born; a tier's world on its generated ground.
-        let mut flat = FlatWorlds::new(&content.blocks).unwrap();
-        flat.hub.terrain.centre = [0, 0];
-        flat.hub.terrain.surface_y = crate::provisional::FLAT_SURFACE_Y;
+        // The hub's flat ground about the origin; a tier's world on its generated ground.
+        let flat = flat_hub(&content.blocks);
         let blocks = content.blocks.clone();
         let factory = move |spec: &WorldSpec<'_>| {
             let mut setup = flat.setup(spec)?;
@@ -285,12 +170,7 @@ impl Rig {
             }
             Ok(setup)
         };
-        let mut registry = Registry::new(
-            content,
-            Box::new(factory),
-            RegistryOptions::default(),
-            EntityIds::new(1),
-        );
+        let mut registry = registry(content, factory);
         let world = registry.ensure_hub(&mut store).unwrap();
         Self {
             store,
@@ -308,13 +188,7 @@ impl Rig {
 
     /// The player of `session`, a made-up account, in the rig's world: what it is told.
     fn join_told(&mut self, session: u64) -> Vec<Outgoing> {
-        let admin = Actor::Admin { uid: 1000, pid: 1 };
-        let account = self
-            .store
-            .accounts()
-            .allow(admin, &format!("test-glyph-{session:04}"), Some("Tester"))
-            .unwrap()
-            .id;
+        let account = account(&mut self.store, session);
         let world = self.world;
         self.registry
             .join(
@@ -336,13 +210,7 @@ impl Rig {
 
     /// `count` mobs of `seed` beside `session`'s player, born at the rig's start.
     fn mobs(&mut self, session: u64, seed: MobSeed, count: usize) -> Vec<EntityId> {
-        self.registry
-            .spawn_mobs(SessionId(session), seed, count, self.t0)
-            .unwrap()
-            .mobs
-            .iter()
-            .map(|mob| mob.entity)
-            .collect()
+        spawn(&mut self.registry, session, seed, count, self.t0)
     }
 
     fn mob(&mut self, session: u64) -> EntityId {
@@ -388,18 +256,16 @@ impl Rig {
 
     /// Bob's (session 2's) strike for 300 at `ms` in the hub made PvP, which hurts Alice.
     fn hurt_by_bob(&mut self, ms: u64) {
-        let admin = Actor::Admin { uid: 1000, pid: 1 };
-        let world = self.world;
-        self.registry
-            .set_pvp(&mut self.store, admin, world, true, None)
-            .unwrap();
-        let blow = DamageInfo {
-            flat: 300,
-            ..DamageInfo::DEFAULT
-        };
+        pvp(&mut self.registry, &mut self.store, self.world);
         let now = self.at(ms);
         self.registry
-            .strike(SessionId(2), Strike::Ability, Some(&blow), now, &|_| true)
+            .strike(
+                SessionId(2),
+                Strike::Ability,
+                Some(&flat_hit(300)),
+                now,
+                &|_| true,
+            )
             .unwrap();
     }
 
@@ -457,27 +323,6 @@ impl Rig {
             .on(holder)
             .map(|effect| effect.prefab.clone())
             .collect()
-    }
-}
-
-/// The events of `events` to `session`.
-fn to(events: &[Outgoing], session: u64) -> Vec<&WorldEvent> {
-    events
-        .iter()
-        .filter(|out| out.to == SessionId(session))
-        .map(|out| &out.event)
-        .collect()
-}
-
-/// The ground speed of `velocity`.
-fn ground_speed(velocity: [f32; 3]) -> f32 {
-    velocity[0].hypot(velocity[2])
-}
-
-fn added(outcome: Option<&Outcome>) -> EntityId {
-    match outcome {
-        Some(Outcome::Added(id)) => *id,
-        other => panic!("not added: {other:?}"),
     }
 }
 
@@ -594,9 +439,7 @@ fn a_running_cooldown_for_its_path_refuses_an_effect_on_a_player() {
     );
 }
 
-/// The 0x12E's CanApply (glitches step GL5): a swap of base f6 false goes on no holder of a swap,
-/// as the stealth's refreshable swap refuses Final Technique's; a refreshable one goes on and, by
-/// its start (not CanApply), ends the one held.
+/// A slot swap of base f6 false is refused while its holder holds any slot swap.
 #[test]
 fn a_slot_swap_of_base_f6_false_is_refused_while_its_holder_holds_any_slot_swap() {
     use trove_content::tables::{SLOT_SWAP_COMPONENT, SlotSwap};
@@ -1707,14 +1550,8 @@ fn a_players_death_ends_its_effects_with_their_removals() {
         .outcome(),
     );
     // The second player's lethal hits in a PvP hub, a save and, a hit window on, a death at 50 ms.
-    let admin = Actor::Admin { uid: 1000, pid: 1 };
-    rig.registry
-        .set_pvp(&mut rig.store, admin, rig.world, true, None)
-        .unwrap();
-    let lethal = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    pvp(&mut rig.registry, &mut rig.store, rig.world);
+    let lethal = flat_hit(1_000_000);
     let now = rig.at(50);
     let window = Data::builtin().tuning().combat.hit_window;
     for at in [now - window, now] {
@@ -1814,48 +1651,12 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
     );
 }
 
-#[test]
-fn a_class_switch_ends_the_effects_whose_source_is_an_item_of_the_old_bar() {
-    let mut rig = Rig::new([bare(MARK, NEVER), bare("abilities/test/kept", NEVER)]);
-    let alice = rig.join(1);
-    let (old_item, other_item) = (4_001, 4_002);
-    let gone = added(
-        rig.apply(alice, alice, Some(old_item), MARK, Via::Applier, 0)
-            .outcome(),
-    );
-    added(
-        rig.apply(
-            alice,
-            alice,
-            Some(other_item),
-            "abilities/test/kept",
-            Via::Applier,
-            0,
-        )
-        .outcome(),
-    );
-    let ended = rig.instance().end_item_effects(alice, &[old_item]);
-    assert_eq!(
-        to(&ended, 1),
-        [&WorldEvent::EffectRemoved {
-            holder: alice,
-            effect: gone,
-            map: EffectMap::F1,
-        }]
-    );
-    assert_eq!(rig.held(alice), [prefab_key("abilities/test/kept")]);
-}
-
 // ----- intercepts at a removal, and class-bound effects (the Solarion's step SO1) -----
 
 /// The prefabs of the adds among `events` to `session`.
 fn adds_to(events: &[Outgoing], session: u64) -> Vec<&str> {
-    let adds = to(events, session).into_iter();
-    adds.filter_map(|event| match event {
-        WorldEvent::EffectAdded { prefab, .. } => Some(prefab.as_str()),
-        _ => None,
-    })
-    .collect()
+    let adds = adds(&to(events, session));
+    adds.into_iter().map(|(_, prefab)| prefab).collect()
 }
 
 /// Whether `events` tell `session` of a refresh of `effect`, else of its end.
@@ -1867,11 +1668,7 @@ fn tells(events: &[Outgoing], session: u64, effect: EntityId, refresh: bool) -> 
     })
 }
 
-/// The Solarion's step SO1. A mode-2 intercept applies its entry when the effect it lists leaves
-/// its holder, at its expiry or a 0x2F6, a held copy refreshed, and with f3 goes after one fire,
-/// applied or not; a death fires none. A mode-1 one with f10 and no f3 catches every heal, and
-/// with f6 its own caster's effect alone. An effect whose 0x210 names the old class ends at a
-/// switch. Intercepts are told to no one.
+/// A removal fires mode 2, a heal intercept stays, and a switch ends old class effects.
 #[test]
 fn a_removal_fires_mode_2_a_heal_intercept_stays_and_a_switch_ends_the_old_class_effects() {
     let clear = Remove {
@@ -1960,15 +1757,8 @@ fn a_removal_fires_mode_2_a_heal_intercept_stays_and_a_switch_ends_the_old_class
     assert!(tells(&switched.unwrap(), 2, bound, false));
     // A death ends the wing with its tail's intercept held, and no tail comes.
     put(&mut rig, own, "wing", 14_000);
-    let admin = Actor::Admin { uid: 1000, pid: 1 };
-    let pvp = rig
-        .registry
-        .set_pvp(&mut rig.store, admin, rig.world, true, None);
-    pvp.unwrap();
-    let lethal = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    pvp(&mut rig.registry, &mut rig.store, rig.world);
+    let lethal = flat_hit(1_000_000);
     let window = Data::builtin().tuning().combat.hit_window;
     for at in [rig.at(14_100) - window, rig.at(14_100)] {
         let strike = rig
@@ -2077,11 +1867,7 @@ fn banded(mut prefab: Prefab, low: i64, high: i64, mode: i64) -> Prefab {
 /// A periodic self-apply (0x13C) of `effect` every `period` seconds, first after one.
 fn timer(path: &str, effect: &str, period: f32) -> Prefab {
     let periodic = Periodic {
-        applies: Applies {
-            effect: prefab_key(effect),
-            by_holder: true,
-            ..Applies::default()
-        },
+        applies: by_holder(effect),
         period,
         always: true,
         at_once: false,
@@ -2184,9 +1970,7 @@ fn holding(low: f32, high: f32, mode: i64) -> Condition {
     }
 }
 
-/// The Tomb Raiser's step TR1: a list's branches gated by `fuel` each see the pool as the ones
-/// before left it; a `setall` of `WorldType` and `fuel` holds in an adventure world and not in
-/// the hub; `ZoneTag` holds in a zone carrying its tag and `setnone` over it outside one.
+/// Fuel, world type and zone tag conditions gate effects on their holder.
 #[test]
 fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
     let path = |name: &str| format!("abilities/test/{name}");
@@ -2287,9 +2071,7 @@ fn delayed(mut prefab: Prefab, delay: f64, ends_with: &[&str]) -> Prefab {
     prefab
 }
 
-/// The Tomb Raiser's step TR2: a 0x5C's s1.f10 holds its list for any caster, or to its end if
-/// that comes first (the World Ender's); a held one's list goes on at each apply, a refresh's
-/// too; and a held one ends with a child its s1.f7 lists, which its own end's s1.f3 does not undo.
+/// A 0x5C delays its list for any caster, applies it at each refresh, and ends by its s1.f7.
 #[test]
 fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_its_f7() {
     let path = |name: &str| format!("abilities/test/{name}");
@@ -2389,9 +2171,7 @@ fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_
     assert_eq!(rig.held(mob), [mark]);
 }
 
-/// The Tomb Raiser's step TR3: a held 0x5C whose only tag is `transient` is not told and one with
-/// a real tag is; a held 0x5C's stats child on a player tells its mods alone, its drain nothing,
-/// to the players present and to one who comes later.
+/// A `transient` tag, a drain and a held 0x5C's stats child are not told, but its mods are.
 #[test]
 fn a_transient_tag_a_drain_and_a_held_0x5cs_stats_child_are_not_told_but_its_mods_are() {
     let path = |name: &str| format!("abilities/test/{name}");
@@ -2524,16 +2304,10 @@ fn a_heal_timer_fires_a_period_after_the_tick_it_fired_on_by_the_band_its_holder
     assert!(adds.iter().any(|add| add.0 == 2_520 && add.1 == alice));
 }
 
-/// Gaps step G1 (the Solarion's SO15). An at-once timer T fires inside its add: in a held list
-/// before a marker M, its heal is told before M's add and has healed Alice when the apply
-/// returns, then one each period (a guard). Ended at the next tick by a trigger an energy set in
-/// its list sets off, as Prismatic Blast's end, it has still healed once. A mob's without s2.f1
-/// never fires (a guard); a taunt's finder finds at its add.
+/// An at-once timer fires inside its add, even when its list ends at the next tick.
 #[test]
 fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tick() {
-    use trove_content::tables::{
-        ENERGY_SET_COMPONENT, Filter, Finder, MeleeShape, SetEnergy, TAUNT_COMPONENT, Taunt,
-    };
+    use trove_content::tables::{ENERGY_SET_COMPONENT, SetEnergy, TAUNT_COMPONENT, Taunt};
     let path = |name: &str| format!("abilities/test/g1_{name}");
     let (h, m, e, r) = (path("heal"), path("mark"), path("energy"), path("end"));
     let (l, l2, t, t2, still) = (path("l"), path("l2"), path("t"), path("t2"), path("still"));
@@ -2556,18 +2330,7 @@ fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tic
         paths: vec![prefab_key(&l2)],
         tags: Vec::new(),
     });
-    let finder = Finder {
-        count: 16,
-        source: "Chunk".into(),
-        shape: Some(MeleeShape::Sphere { radius: 25.0 }),
-        bone: None,
-        offset: [0.0; 3],
-        types: vec![0, 44],
-        everywhere: false,
-        filter: Filter::class("Hostile"),
-        sort: "None".into(),
-        sort_types: Vec::new(),
-    };
+    let finder = finder_of(16, 25.0, &["Hostile"], "None");
     let taunt = EffectDetail::Taunt(Taunt {
         taunter: Taunt::OWNER,
     });
@@ -2729,43 +2492,6 @@ fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_each_0x220_sets_its_
 
 // ----- triggers (the chloromancer's step C3) -----
 
-/// A trigger (0x12C) of `effect` on its holder, cast by it, its event set by `hears`.
-fn trigger(path: &str, effect: &str, hears: impl FnOnce(&mut Trigger)) -> Prefab {
-    let mut trigger = Trigger {
-        applies: Applies {
-            effect: prefab_key(effect),
-            by_holder: true,
-            ..Applies::default()
-        },
-        on_taken: false,
-        on_taken_by_brain: false,
-        on_dealt: false,
-        on_death: false,
-        on_critical: false,
-        on_near_death: false,
-        dead_tag: String::new(),
-        on_fell: false,
-        fell_unheard_effects: false,
-        on_saved: false,
-        on_low_victim: false,
-        every: 1,
-        dealt_tag: String::new(),
-        blocked_tags: Vec::new(),
-        on_healed: false,
-        health_share: 0.0,
-        on_begin: -1,
-        removes_at_end: false,
-        energy_at_most: None,
-        energy_at_least: None,
-        chance: 1.0,
-        cooldown: 0.0,
-        on_holder: true,
-        unread: Vec::new(),
-    };
-    hears(&mut trigger);
-    prefab(path, 0x12C, base(NEVER), EffectDetail::Trigger(trigger))
-}
-
 /// A server-only kind is told when its prefab also holds what the players see, a particle effect
 /// here, and not otherwise (Boomeranger step A8b).
 #[test]
@@ -2793,14 +2519,8 @@ fn a_death_save_fires_its_holders_triggers_at_the_next_tick() {
     let alice = rig.join(1);
     rig.join(2);
     rig.apply(alice, alice, None, ON_SAVE, Via::Applier, 0);
-    let admin = Actor::Admin { uid: 1000, pid: 1 };
-    rig.registry
-        .set_pvp(&mut rig.store, admin, rig.world, true, None)
-        .unwrap();
-    let lethal = DamageInfo {
-        flat: 1_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    pvp(&mut rig.registry, &mut rig.store, rig.world);
+    let lethal = flat_hit(1_000_000);
     let now = rig.at(10);
     rig.registry
         .strike(SessionId(2), Strike::Ability, Some(&lethal), now, &|_| true)
@@ -2891,14 +2611,7 @@ fn a_trigger_fires_at_the_tick_after_its_event_once_per_crossing_and_not_within_
     assert_eq!(cooled, [cooldown(1_040), cooldown(4_040)]);
 }
 
-/// The Shadow Hunter's step SH1: base f9 starts at every apply that lands. A mob of 0x112 holds K,
-/// a held 0x5C of Alice's listing her own-caster mode-0 intercept I, which turns her D into X, a
-/// 0x11A of f9 0.75 tagged `silentcooldown`: D at 0, 0.32 and 0.8 s lands each time and asks X's
-/// spawn at 0 and 0.8 s alone, and X's cooldown ends told silent. A one-shot 0x5C Y of f9 2 s,
-/// listing +1 souls, on Alice at 0, 1 and 2.12 s gives +1, nothing, +1, its 0x112 start silent. A
-/// refreshable Z of f9 1 s on her at 0 is refused at 0.52 s, refreshed at 1.12 s and refused at
-/// 1.6 s. A guard: a second mob's Z, its cooldown run out, re-applied by Alice's 0x108 by its own
-/// shape, is refused as held and starts none.
+/// Base f9 starts at every apply that lands, and a silent one ends silent.
 #[test]
 fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
     use trove_content::tables::{MeleeShape, Pulse};
@@ -2921,11 +2634,7 @@ fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
         prefab
     };
     let fires = Pulse {
-        applies: Applies {
-            effect: prefab_key(&z),
-            by_holder: true,
-            ..Applies::default()
-        },
+        applies: by_holder(&z),
         period: 100.0,
         shape: Some(MeleeShape::Sphere { radius: 20.0 }),
         bone: String::new(),

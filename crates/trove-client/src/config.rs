@@ -194,12 +194,7 @@ mod tests {
         config.timeouts = Timeouts::uniform(Duration::from_millis(50));
         config.limits.max_messages_per_frame = 0;
         assert!(config.validate().is_err());
-    }
-
-    #[test]
-    fn a_zero_field_limit_is_refused() {
-        let identity = TestIdentity::new(12_345_678).expect("identity");
-        let mut config = ClientConfig::new(identity, "STABLE-103-455");
+        config.limits.max_messages_per_frame = 4;
         config.limits.max_fields_per_message = 0;
         assert!(config.validate().is_err());
         // No nesting at all is a valid, if strict, choice.

@@ -13,44 +13,28 @@
 //! the field number is `T >> 4`; for `t == E` the composite kind is `(T >> 4) & 7` and the field
 //! number `T >> 7`. `0x1E` (E, kind 1, field 0) ends an object section.
 //!
-//! Two file layouts exist (doc §4.4-§4.5):
+//! Two file layouts exist (doc §4.4-§4.5): entity prefabs, `kind:u8 0x00 total_len:uleb` then
+//! components `comp_type:uleb body_len:uleb body`, each body END-terminated sections, so unknown
+//! components can be skipped; and header-less files (language tables, class files, the block
+//! palette, ...), END-terminated objects to the end of the file. The entity framing is the game's
+//! general one ([`parse_entity`], [`Entity`]; docs/research/s1-gameplay-messages.md §12.2).
 //!
-//! - Entity prefabs (34,824 of 44,625 binfabs in 103-455): `kind:u8 0x00 total_len:uleb` then
-//!   components `comp_type:uleb body_len:uleb body`, each body a sequence of END-terminated sections.
-//!   The framing is exact in every such file, so unknown components can be skipped.
-//! - Header-less files (language tables, class files, the block palette, collection tables, ...):
-//!   a sequence of END-terminated objects to the end of the file.
-//!
-//! The entity framing is the game's general one ([`parse_entity`], [`Entity`]): the own entity in
-//! `WORLD_LOCAL_PLAYER_LOADED` field 2, other players, mobs, and the items embedded in kind-5
-//! pointers use it with a nonzero id (docs/research/s1-gameplay-messages.md §12.2).
-//!
-//! Three readers, from structured to schema-free:
-//!
-//! - [`parse`], [`parse_sections`]: the doc §4.5 grammar with composite kinds 5 (pointer), 6 (int
-//!   map) and 7 (string map) and multi-section elements, returning a value tree and the position of
-//!   the first failure; the tree up to the failure is kept. 272,015 of 272,018 component bodies and
-//!   9,793 of 9,801 header-less files of 103-455 parse to the end (doc §4.5). [`encode_document`]
-//!   and [`encode_value`] write a tree back; a complete document gives its input back byte for byte.
-//!   [`parse_sections_delta`] reads the same grammar with the delta forms of updates and spawns,
-//!   the containers that change in part (docs/research/protocol-map/encoding.md §3.1).
-//! - [`tokens`], [`flat_walk`]: P4's flat reading, which treats composites as payload-less markers
-//!   and reaches the end of only 1,250 files; kept for diagnostics and the census.
-//! - [`harvest_strings`]: the census's desync-proof scan for length-prefixed strings.
+//! [`parse`] and [`parse_sections`] read the doc §4.5 grammar into a value tree and the position of
+//! the first failure, [`encode_document`] and [`encode_value`] write a tree back byte for byte, and
+//! [`parse_sections_delta`] reads the delta forms of updates and spawns
+//! (docs/research/protocol-map/encoding.md §3.1). [`harvest_strings`] is the census's desync-proof
+//! scan for length-prefixed strings.
 
 mod delta;
 mod entity;
-mod flat;
 mod harvest;
+#[cfg(test)]
+pub(crate) mod testing;
 mod tree;
 mod write;
 
-pub use delta::{
-    DeltaPointer, DeltaWalk, ElementSpan, KEYED_REMOVE, PointerSpan, delta_pointers,
-    read_delta_pointer, remove_spans, replace_pointers,
-};
+pub use delta::{DeltaPointer, KEYED_REMOVE, read_delta_pointer};
 pub use entity::{Entity, assemble_entity, parse_entity};
-pub use flat::{FlatStop, FlatToken, FlatValue, FlatWalk, Tokens, flat_walk, tokens};
 pub use harvest::{HarvestedString, StringKey, harvest_strings, harvest_strings_from};
 pub use tree::{
     DeltaEntry, Document, Element, Failure, FailureKind, Field, MAX_DEPTH, Object, Pointer, Value,

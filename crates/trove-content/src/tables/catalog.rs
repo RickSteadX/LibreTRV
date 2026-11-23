@@ -934,43 +934,16 @@ pub(super) fn objects<'v, 'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binfab::testing::{field, float, int, list, obj, string};
     use crate::binfab::{Element, Entity, Field, assemble_entity, encode_sections};
     use crate::varint::zigzag;
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
-
-    fn int(number: u64, value: i64) -> Field<'static> {
-        field(number, Value::Varint(zigzag(value)))
-    }
-
-    fn string(number: u64, value: &'static str) -> Field<'static> {
-        field(number, Value::Bytes(value.as_bytes()))
-    }
-
-    fn float(number: u64, value: f32) -> Field<'static> {
-        field(number, Value::Fixed32(value.to_bits()))
-    }
-
-    fn object(fields: Vec<Field<'static>>) -> Value<'static> {
-        Value::Object(Object { fields })
-    }
-
-    fn list(items: Vec<Value<'static>>, element: Element) -> Value<'static> {
-        Value::Vector {
-            items,
-            element,
-            header_extra: 0,
-        }
-    }
 
     fn body(fields: Vec<Field<'static>>) -> Vec<u8> {
         encode_sections(&[Object { fields }])
     }
 
     fn modifier(stat: i64, amount: f32, label: &'static str) -> Value<'static> {
-        object(vec![
+        obj(vec![
             int(0, stat),
             int(1, 1),
             float(2, amount),
@@ -1034,7 +1007,7 @@ mod tests {
                         field(
                             8,
                             list(
-                                vec![object(vec![int(0, 2), float(1, 0.0), int(3, 0), int(7, 1)])],
+                                vec![obj(vec![int(0, 2), float(1, 0.0), int(3, 0), int(7, 1)])],
                                 Element::Composite(2),
                             ),
                         ),
@@ -1045,7 +1018,7 @@ mod tests {
                     0x1ba,
                     body(vec![field(
                         0,
-                        object(vec![
+                        obj(vec![
                             string(0, "zq_hat.blueprint"),
                             string(1, "$zq_hat_name"),
                             string(2, "$zq_hat_desc"),
@@ -1140,7 +1113,7 @@ mod tests {
                         0x2e2,
                         body(vec![
                             field(0, list(modifiers, Element::Composite(2))),
-                            field(1, object(vec![int(0, key), string(1, label)])),
+                            field(1, obj(vec![int(0, key), string(1, label)])),
                         ]),
                     ),
                 ]),
@@ -1173,14 +1146,14 @@ mod tests {
                         int(2, -1),
                         field(
                             3,
-                            object(vec![
+                            obj(vec![
                                 int(0, 1),
                                 field(
                                     1,
                                     list(
                                         vec![
-                                            object(vec![int(0, 7), int(1, 1), float(2, 0.25)]),
-                                            object(vec![int(0, 2), int(1, 0), float(2, 0.5)]),
+                                            obj(vec![int(0, 7), int(1, 1), float(2, 0.25)]),
+                                            obj(vec![int(0, 2), int(1, 0), float(2, 0.5)]),
                                         ],
                                         Element::Composite(2),
                                     ),
@@ -1221,8 +1194,8 @@ mod tests {
         // Section 1, field 3: its rider's ability; field 4: a sail slot with no prefab, no slot
         // it stands in for and no kind, then a gun that works in flight. Its tag in 0xD4.
         use crate::tables::effects::tests::strings_of;
-        let sail = object(vec![int(0, 26), string(1, "zq_ap")]);
-        let gun = object(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
+        let sail = obj(vec![int(0, 26), string(1, "zq_ap")]);
+        let gun = obj(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
         let f4 = field(4, list(vec![sail, gun], Element::Composite(2)));
         let fields = vec![strings_of(3, &["zq/rider"]), f4];
         let conveyance = encode_sections(&[Object::default(), Object { fields }]);

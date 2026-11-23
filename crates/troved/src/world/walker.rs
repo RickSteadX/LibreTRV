@@ -13,15 +13,8 @@
 //!
 //! A [`Walker`] moves by that step over a world's blocks ([`Terrain`]: the cells the world shows
 //! its players, [`super::host::WorldHost::walk`]), with the gravity and collision box troved gives
-//! every player ([`crate::world::content::PLAYER_GRAVITY`], [`PLAYER_BOUNDS`]). A puppet whose
-//! keys, facing and jumps reach the client when the puppet uses them, in order, then moves on the
-//! client as it moves in troved, a latency later, and its transforms only correct a little drift
-//! (section 6 there). The model of the client in this module's tests corrects such a puppet by a
-//! few hundredths of a block when it follows a player in circles, in small steps, walking and
-//! stopping, up and down stairs, off a ledge and up a wall it has to jump. A [`Pilot`] steers a
-//! walker as a player steers: forward held toward a goal, let go where the slide ends at the stop,
-//! set off again only when the goal has moved a step away, a facing changed only when it is more
-//! than [`TURN_STEP`] off, and a jump when a block too high to step onto stops it.
+//! every player ([`crate::world::content::PLAYER_GRAVITY`], [`PLAYER_BOUNDS`]). A [`Pilot`] steers
+//! a walker as a player steers; it changes the facing only when it is more than [`TURN_STEP`] off.
 
 use tokio::time::Instant;
 pub(crate) use trove_world::motion::Terrain;
@@ -91,9 +84,7 @@ fn sign(value: f32) -> i8 {
 }
 
 /// One axis of the client's speeding up (FACT, `FUN_1408d6ec0`): the velocity `current` moved by
-/// `delta` toward `limit`. Along `delta` it grows to `limit` at most, or keeps a larger speed it
-/// already had; against it, it slows by `delta`, and past zero it grows along `delta` up to
-/// `limit`. With no `delta` it stays.
+/// `delta` toward `limit`, keeping a larger speed it already had.
 fn approach(current: f32, delta: f32, limit: f32) -> f32 {
     let along = f32::from(sign(delta));
     if sign(current) == sign(delta) {
@@ -167,8 +158,7 @@ impl Walker {
     }
 
     /// One frame of the client's motion step (FACT, `FUN_1408d8d90`): friction, then speeding up
-    /// along its facing while it holds forward, gravity, then the move against the blocks with its
-    /// climb and its step down; the velocity is then what was moved, as the client keeps it
+    /// along its facing while it holds forward, gravity, then the move against the blocks
     /// (`FUN_1408d7cd0`, `FUN_1408d70d0`).
     fn frame(&mut self, dt: f32, terrain: &impl Terrain) {
         self.since_step += dt;
@@ -316,10 +306,8 @@ impl Pilot {
     }
 
     /// Steers toward `goal` to stop `stop` short of it on the ground plane: forward held while it
-    /// is further, let go where its slide ends there (or on the goal, within [`NEAR`]), and taken
-    /// again only when the goal is more than `slack` beyond the stop, counted from where a slide
-    /// ends; while it walks it turns toward the goal, and jumps when a block too high to climb
-    /// stops it.
+    /// is further, let go where its slide ends there, taken again past `slack`; it turns toward the
+    /// goal and jumps when a block too high to climb stops it.
     pub(crate) fn steer(&mut self, goal: [f32; 3], stop: f32, slack: f32) -> Inputs {
         let [x, _, z] = self.walker.position;
         let (dx, dz) = (goal[0] - x, goal[2] - z);

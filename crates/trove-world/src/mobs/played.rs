@@ -1,92 +1,47 @@
 //! What a mob plays (Shadow Titans step S1a): from a use's begin on the engine its 0x6C's state,
-//! its first animation once, and while it walks its set's [`MOVE_STATE`], looping from the tick
-//! it set off (ours), whose events are its walk's even when the client shows it running (FACT, the
-//! set: `move_forward` picks walk or run by `Aggro` and hands on the walk's events). Both play at
-//! once (FACT, the set mixes their events), at speed 1 (ours), but a walk shadow_tower.yaml's
-//! `walk_rates` holds (step T1). After its think, what they reached fires: a 0x122 key applies
-//! its effect to the mob, cast by it (FACT `FUN_1405f38c0`), when the engine runs its chain whole;
-//! `rotate_off` and `rotate_on` set and clear [`super::ROTATE_OFF`] of its turn word, which holds
-//! its yaw (FACT `FUN_14077ae10`); `movespeed_N` sets its walking to N % (INFERRED), at 0 standing
-//! it facing its target where it may turn (ours, step PG1). The use's state's end, or the next
-//! use's begin, frees both (ours). Its players are told each change of the word as 0x56 f17, and
-//! each `movespeed_N` but 100 as a key's slow on its sheet under a fresh key, the one before
-//! removed, which goes once its pace is whole again (Shadow Titans B3; OBSERVED 103-463 capture
-//! 2026-11-14, every Titan's uses). A use a Titan's draw began fires none of the mob's keys at 0
-//! s, its `rotate_*`, `movespeed_*` and text keys; a drawn sequence's next move fires them, and so
-//! does a summon's every use (OBSERVED: no such key at 0 s fired in 4 of the Prophet's and 7 of
-//! the Daughter's drawn uses, while her moonlight, begun at her throw's end, fired its
-//! `movespeed_30`, and 62 of 77 pinman slams told theirs; INFERRED the rule, and the Dreadnought
-//! fired its 0 s `movespeed_30` in 8 of 12 drawn uses, why UNKNOWN, which its rows below hold).
-//! The use's
-//! own cues fire at 0 s still, a 0x164's `hit_begin` among them (OBSERVED: the Spike Walker's
-//! drawn curl put its mods on). A `Bone` spawn it holds stands at the
-//! bone in the use's state while that plays (FACT `FUN_1405fa2f0`: the playing pose), else at its
-//! rest pose while the mob only walks (step T1), else in its idle, times its 0x2E f4, facing the
-//! bone's heading (FACT `FUN_14086c100`); a player's at its class skeleton's rest, its idle's first
-//! frame, as troved plays it no animation (ours; the Revenant's step RV6); elsewhere at the holder,
-//! as at a bone the skeleton lacks.
-//!
-//! Step S2a: a 0x164's use plays its begin state's chain, the last looping, until its end phase,
-//! then its end state's first animation once from the next tick (FACT `FUN_14063b1b0`; the tick
-//! ours). A `meleeBoss`'s today's move plays its state too, for its turning and pace alone, as its
-//! client shows it (ours).
-//!
-//! Step S2b: a 0x164's use on the engine puts its mods on the mob at its begin state's
-//! `hit_begin`, under its ability's id, and its held effect, cast by the mob; its `hit_end` takes
-//! the effect off, and its end phase, or the next use's begin, both (FACT `FUN_14063b9f0`,
-//! `FUN_14063bb00`, `FUN_14063bba0`; [`trove_content::tables::TimedUse::held`]). The effect is
-//! put on once while held (ours).
-//!
-//! Step S3b: a 0x10E's use plays its state's first animation once, as a 0x6C's does; step PG1: a
-//! 0x184's too, its keys on past its release to the animation's end (C8); step PG5: a Titan's
-//! summon's 0xBA's too, past its `interruptible`, so that the pinfae's charge-up walks at its
-//! `movespeed_50`; step LU1: a Titan's own too.
-//!
-//! Step WP2b: standing, neither using nor walking, a mob whose set's [`IDLE_STATE`] was read (a
-//! Titan's) plays it, looping from the tick it stood, its keys unfired (ours; its client may show
-//! its `idle_aggro`, and which the server posed is UNKNOWN). Its compound body's shapes, its gates
-//! and its held bones stand in the pose of what it plays, its use's state, else its walk, else its
-//! idle ([`Sim::pose`]; FACT `FUN_14053b880`, `FUN_1408c7cb0`: the playing pose, each tick), but
-//! for a spawn's bone while it only walks (step T1).
-//!
-//! Step S4: while its use's state plays an animation of root motion
-//! ([`trove_content::tables::Clip::drift`]), that moves the mob along its facing, whatever its
-//! mods, and its walk does not play (ours). Its mind waits meanwhile, and a wall or a drop's edge
-//! stops it (ours).
-//!
-//! Shadow Titans T1 (OBSERVED 103-463 capture 2026-11-14, the Spike Walker):
-//! - Its walk's clock starts at 0 as it sets off, stops while it stands and runs on through its
-//!   uses, at shadow_tower.yaml's `walk_rates` × its chase speed in blocks a second: its 0.6 at
-//!   6.8 gives footstep pairs every 0.327 s, the first 0.122 s after it set off (56 keys; FACT the
-//!   0.6, its set's walk on its `Movement Rate`; INFERRED from one speed that the rate is the chase
-//!   speed). Any other walk plays at speed 1 (ours) until its set's factor is read.
-//! - While it only walks, a `Bone` spawn stands at the bone's rest pose, not in its walk: its 56
-//!   walking footsteps stood at their feet's rest pose × 0.5 (INFERRED: the server poses no walk).
-//!   Its gates and body stay posed in the walk (ours, unseen).
-//! - Root motion moves it one block a second for each model unit, whatever its 0x2E f4: the roll
-//!   went about 23.5 blocks in 2 s against `charge_cycle`'s 12.5 a second.
-//! - Nothing of a drive is told but where it is: no `MobMoved`, `SetVelocity` or
-//!   `SetRotationLocal`, only its place at each transform period (1 roll; INFERRED: its client
-//!   plays the root motion itself). Where it ends is told too (ours).
-//!
-//! Shadow Titans T1, T2 and T5: an ability that shadow_tower.yaml's `ability_keys` names plays its
-//! keys by its row ([`KeyRule`]): the keys it skips never fire, and with `fire_at_0` its keys at 0
-//! s fire though a draw began its use. OBSERVED 103-463 capture 2026-11-14: the Spikebots'
-//! `instant` turned in its `rotate_off`'s span (1 use), and Eye Shake neither slowed nor held its
-//! turn (2 of 2), while the same keys fire in the Titans' other uses; the Dreadnought's cleave,
-//! skewer, incinerate, salvo and World Ender told their 0 s slow, a tick after their begin (8 of
-//! 9; troved's in the begin's tick), its stomp, blast and autocannon not (0 of 3).
-//!
-//! Step DN5: a leap's use plays its states by its legs (`super::leap`): its begin's on until its
-//! jump, its flight's on until it lands, its landing's once; the begin's `leap` and the landing's
-//! `hit` run there.
-//!
-//! Step LU2: a 0x72's use plays its f3 once; at its `throw` its projectile leaves the posed throw
-//! bone, else its feet, pulled out of a wall (`Sim::mob_throw`), on the lob its f23 rule takes
-//! to its target's box centre led by its velocity × f21, the arc rule 0 the last clear lob from a
-//! random one in turn; none clear, along the line from its feet to the target's; with no target,
-//! at a random heading and a rise of [`NO_TARGET_RISE`]; at f1, under f2, facing the mob (FACT
-//! `FUN_1407a9b70`, `FUN_1407aa350`, `FUN_1408865d0`).
+//! its first animation once, and while it walks its set's [`MOVE_STATE`], looping from the tick it
+//! set off (ours), whose events are its walk's (FACT, the set: `move_forward` picks walk or run by
+//! `Aggro` and hands on the walk's events). Both play at once (FACT, the set mixes their events).
+//! After its think, what they reached fires; the use's state's end, or the next use's begin, frees
+//! both (ours). The sources of the rules:
+//! - A 0x122 key applies its effect to the mob, cast by it (FACT `FUN_1405f38c0`); `rotate_off` and
+//!   `rotate_on` set and clear [`super::ROTATE_OFF`], which holds its yaw (FACT `FUN_14077ae10`);
+//!   `movespeed_N` sets its walking to N % (INFERRED), told as a key's slow on its sheet (OBSERVED
+//!   103-463 capture 2026-11-14, every Titan's uses).
+//! - A use a Titan's draw began fires none of the mob's keys at 0 s, a drawn sequence's next move
+//!   and a summon's every use do (OBSERVED: no such key at 0 s fired in 4 of the Prophet's and 7 of
+//!   the Daughter's drawn uses, while her moonlight, begun at her throw's end, fired its
+//!   `movespeed_30`, and 62 of 77 pinman slams told theirs; INFERRED the rule, and the Dreadnought
+//!   fired its 0 s `movespeed_30` in 8 of 12 drawn uses, why UNKNOWN, which its rows below hold);
+//!   the use's own cues fire at 0 s still (OBSERVED: the Spike Walker's drawn curl put its mods
+//!   on).
+//! - A `Bone` spawn it holds stands at the bone in the use's state while that plays (FACT
+//!   `FUN_1405fa2f0`: the playing pose), facing the bone's heading (FACT `FUN_14086c100`); its
+//!   body's shapes, gates and bones stand in the pose of what it plays ([`Sim::pose`]; FACT
+//!   `FUN_14053b880`, `FUN_1408c7cb0`). Standing, a Titan plays its set's [`IDLE_STATE`], its keys
+//!   unfired (ours; its client may show its `idle_aggro`, and which the server posed is UNKNOWN).
+//! - A 0x164's use plays its begin state's chain, then its end state's first animation once (FACT
+//!   `FUN_14063b1b0`), and puts its mods and held effect on the mob from its `hit_begin` to its
+//!   `hit_end` (FACT `FUN_14063b9f0`, `FUN_14063bb00`, `FUN_14063bba0`;
+//!   [`trove_content::tables::TimedUse::held`]).
+//! - Step T1 (OBSERVED 103-463 capture 2026-11-14, the Spike Walker): its walk's clock runs at
+//!   shadow_tower.yaml's `walk_rates` × its chase speed, its 0.6 at 6.8 giving footstep pairs every
+//!   0.327 s, the first 0.122 s after it set off (56 keys; FACT the 0.6, its set's walk on its
+//!   `Movement Rate`; INFERRED that the rate is the chase speed); while it only walks a `Bone`
+//!   spawn stands at the bone's rest pose (its 56 footsteps at their feet's rest pose × 0.5;
+//!   INFERRED: the server poses no walk); root motion ([`trove_content::tables::Clip::drift`])
+//!   moves it one block a second for each model unit (the roll about 23.5 blocks in 2 s against
+//!   `charge_cycle`'s 12.5 a second), and of a drive only its place is told, no `MobMoved`,
+//!   `SetVelocity` or `SetRotationLocal` (1 roll; INFERRED: its client plays the root motion
+//!   itself).
+//! - An ability shadow_tower.yaml's `ability_keys` names plays its keys by its row ([`KeyRule`];
+//!   OBSERVED 103-463 capture 2026-11-14: the Spikebots' `instant` turned in its `rotate_off`'s
+//!   span (1 use), and Eye Shake neither slowed nor held its turn (2 of 2); the Dreadnought's
+//!   cleave, skewer, incinerate, salvo and World Ender told their 0 s slow a tick after their begin
+//!   (8 of 9), its stomp, blast and autocannon not (0 of 3)).
+//! - A 0x72's use throws at its `throw` from the posed throw bone on its f23 lob, else at a random
+//!   heading and a rise of [`NO_TARGET_RISE`] (FACT `FUN_1407a9b70`, `FUN_1407aa350`,
+//!   `FUN_1408865d0`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -599,13 +554,9 @@ impl Sim {
     }
 
     /// Whether the 0x11E gate of `ability` of the creature `id`, a mob or a walker, finds its
-    /// brain's target, else its minion's, at `now` (FACT `FUN_140702120`): an `AreaPhysics`
-    /// shape meets the target's body ([`crate::ability_entities::Target::reached`]), placed on the
-    /// use's own bone as the use's hit is (`Sim::shape_hits`) at its swing's first frame (ours),
-    /// its f5 turned with the bone; on another bone as the Titans' gates where it poses or rests
-    /// that bone ([`Sim::anchor`]), else at the use's swing; off a bone at its feet; and with no
-    /// swing read (a 0x10E's) at the hand's reach; a gate of another class as [`Sim::aim_gate`]
-    /// over `blocks` (the glitches steps GL11, GL12 and ML5).
+    /// brain's target, else its minion's, at `now` (FACT `FUN_140702120`): its shape meets the
+    /// target's body ([`crate::ability_entities::Target::reached`]) at its bone ([`Sim::anchor`]),
+    /// else as [`Sim::aim_gate`] over `blocks`.
     pub(crate) fn gate(&self, blocks: &Blocks, id: EntityId, ability: &str, now: Instant) -> bool {
         let Some(used) = self.content.prefabs.get(ability) else {
             return true;
@@ -723,8 +674,7 @@ impl Sim {
         if self.ents.dead(target) || self.holds_tag(target, NO_AGGRO) {
             return Ok(false);
         }
-        let spawned = self.ents.spawned.get(&id);
-        let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
+        let prefab = self.prefab_of(id);
         if !prefab.is_some_and(|prefab| prefab.walks_to) {
             let line = prefab.filter(|prefab| prefab.sees_to).map(|prefab| {
                 let range = prefab.search.unwrap_or(BRAIN_SEARCH);
@@ -1008,9 +958,7 @@ impl Sim {
     pub(crate) fn aim_centre(&self, id: EntityId, now: Instant) -> Option<[f32; 3]> {
         self.box_centre(id, now).or_else(|| {
             let [x, y, z] = self.at(id, now)?;
-            let spawned = self.ents.spawned.get(&id);
-            let prefab = spawned.and_then(|spawned| self.content.prefabs.get(&spawned.prefab));
-            let rise = (prefab.and_then(|prefab| prefab.bounds)).map_or_else(
+            let rise = (self.prefab_of(id).and_then(|prefab| prefab.bounds)).map_or_else(
                 || self.ents.body.get(&id).map_or(0.0, Body::centre),
                 |bounds| bounds[1] / 2.0,
             );

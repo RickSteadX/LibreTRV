@@ -248,12 +248,9 @@ pub(super) fn shape(object: &Object<'_>) -> Option<MeleeShape> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binfab::testing::field;
     use crate::binfab::{Element, Entity, Field, assemble_entity, encode_sections};
     use crate::varint::zigzag;
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
 
     fn float(v: f32) -> Value<'static> {
         Value::Fixed32(v.to_bits())

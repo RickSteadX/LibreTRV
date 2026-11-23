@@ -221,6 +221,7 @@ fn write_pointer(pointer: &Pointer<'_>, out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binfab::testing::{field, object};
     use crate::binfab::{DeltaEntry, Element, Entity, parse_sections, parse_sections_delta};
 
     fn round_trip(data: &[u8]) -> Document<'_> {
@@ -228,14 +229,6 @@ mod tests {
         assert!(doc.is_complete(), "{doc}");
         assert_eq!(encode_document(&doc), data);
         doc
-    }
-
-    fn field(number: u64, value: Value<'static>) -> Field<'static> {
-        Field { number, value }
-    }
-
-    fn object(fields: Vec<Field<'static>>) -> Object<'static> {
-        Object { fields }
     }
 
     #[test]

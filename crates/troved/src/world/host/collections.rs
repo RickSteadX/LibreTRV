@@ -25,12 +25,13 @@ use std::collections::BTreeSet;
 
 use tracing::{debug, error, warn};
 use trove_content::tables::Modifier;
-use trove_store::{AccountId, Actor, AuditRecord, BADGE_COLLECTION, RECIPE_COLLECTION};
+use trove_store::{AccountId, Actor, BADGE_COLLECTION, RECIPE_COLLECTION};
 use trove_store::{Store, StoreError};
 use trove_world::stats::Granted;
 use trove_world::{Outgoing, SessionId, WorldError};
 
 use super::{COLLECTIONS_KEY, Member, WorldHost};
+use crate::admin::audit;
 use crate::world::content::{HubEntry, PlayerProfile};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps the collectables an admin took
@@ -79,16 +80,7 @@ fn audit_change(store: &mut Store, actor: Actor, account: AccountId, grant: bool
         "collection.remove"
     };
     let target = format!("account:{}", account.0);
-    if let Err(error) = store.audit().record(
-        actor,
-        &AuditRecord {
-            action,
-            target: Some(&target),
-            before_hash: None,
-            after_hash: None,
-            note: Some(note),
-        },
-    ) {
+    if let Err(error) = audit(store, actor, action, &target, note) {
         error!(%error, action, "the audit row of a collection change could not be written");
     }
 }
@@ -194,9 +186,8 @@ impl WorldHost {
     }
 
     /// Gives `account` the collectables `keys` back (`grant`) or takes them away, as an admin
-    /// does (`collection.grant`, `collection.remove`; module docs): the store keeps it, a player
-    /// in a world sees its collections, its bar and its stats change at once, and it is audited
-    /// under `action`, naming the account.
+    /// does (`collection.grant`, `collection.remove`; module docs), stored, shown at once and
+    /// audited.
     ///
     /// # Errors
     ///
@@ -369,8 +360,7 @@ impl WorldHost {
     }
 
     /// Unlocks the recipes `keys` for `account` (`grant`) or locks them again, as an admin does
-    /// (module docs), `keys` as [`WorldHost::recipes_named`] gives them: the store adds or
-    /// deletes their rows, a player in a world gets its recipes at once, and it is audited.
+    /// (module docs), stored, shown at once and audited.
     ///
     /// # Errors
     ///
@@ -424,9 +414,8 @@ impl WorldHost {
     }
 
     /// Brings `session`'s player's ally in line with the ally on its bar
-    /// ([`trove_world::Registry::set_ally`], docs/gear-plan.md step 15): the NPC prefab its 0x9A
-    /// names (FACT, the install) comes beside it, the one it had goes; none on the bar, none
-    /// follows. Every player of its world is told.
+    /// ([`trove_world::Registry::set_ally`]): the NPC prefab its 0x9A names (FACT, the install)
+    /// comes beside it.
     pub(super) fn sync_ally(&mut self, store: &mut Store, session: SessionId) {
         let events = self.ally_events(store, session);
         self.route(events, None);

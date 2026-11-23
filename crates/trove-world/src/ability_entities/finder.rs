@@ -7,30 +7,42 @@
 //! cut to its count, f0 (+0x68). The Big Chill's: the source `Chunk` within radius 6, the filter
 //! `SetAll` of `Hostile` and `Hurtable`, the sort `Random`, 5 kept (FACT, the install); the
 //! knight's `shield_heal_redirect_spawner`: `Chunk` within radius 8, `Friendly`, `None`, f0 −4
-//! (FACT, the install). [`trove_content::tables::Finder`] holds those fields.
+//! (FACT, the install). [`trove_content::tables::Finder`] holds those fields. The parts:
+//! - Source [`CHUNK`]: for its world types players or creatures, the live mobs, the players alive
+//!   and done loading, and for a player's chain the props its hits take (`Sim::takes_hits`), never
+//!   the caster nor, for an ability entity, the player or mob that cast its chain, for a 0x108's
+//!   fire never its holder (`Leaves`); for [`IS_OWNER`] the caster's owner, whose bodies meet the
+//!   shape about the caster's feet, turned by its facing; for its type 39 the live bodies and fuses
+//!   on either side by id, a fuse its 44 took once (ours); for its type 40 the stationary targets
+//!   in the shape's box, axis-aligned, its edge in; with f1, its type 0 and a shape of kind 0, the
+//!   players anywhere in the instance, else for kind 0 none.
+//!   FACT the source class, its types (39 `ChunkEntity`) and the box (`FUN_1406c80e0`,
+//!   `FUN_1407f2e90`, `FUN_1408b94c0`), the 0x108's leaving out (`FUN_1405fc500`), and that f1
+//!   takes type 0 whatever the shape (FACT `FUN_1406c80e0`); INFERRED that its list is the players;
+//!   INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies.
+//! - Source [`PHYSICS`]: the same, whose bodies meet the shape at the caster's posed bone
+//!   (`Sim::anchor`), else at its feet; the source's groups and mask are not read (128 and 1038 in
+//!   each of the install's, which meet a player's body and a mob's); FACT the place, the turn and
+//!   the gather (`FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`, `FUN_1406c7280`).
+//! - Filter: `SetAll` and `SetAny` sets (`0x1406c2c40`, `0x1406c2b80`), [`HOSTILE`], [`FRIENDLY`],
+//!   [`HURTABLE`], [`HOSTILE_VALID_TARGET`], [`IS_OWNER`] the caster's owner, or the caster without
+//!   one (FACT `FUN_1406c29c0`), `HasTag` (FACT `FUN_1406c5b10`), `HasComponent`
+//!   ([`trove_content::tables::COMPONENT_NAMES`]; FACT `FUN_1406c5a40`) and `preventfiltertag`
+//!   (FACT `0x1406c2960`); a stationary target passes only `HasTag` of no owner test, and no
+//!   filter passes every one. FACT the class names and the tag tests; INFERRED the other classes'
+//!   meaning (the Shadow Hunter's D8 for `hostilevalidtarget`), ours the sides.
+//! - Sort: [`RANDOM`] with the instance's dice ([`crate::combat`]), [`NONE`] the source's order,
+//!   [`ENTITY_TYPE`] by the world entity type's place in its list (a player 0, a body or fuse 39, a
+//!   stationary target 40, any other 44; FACT `EntityType`'s comparator `0x1406c9e20`, a stable
+//!   merge, −1 for a type not listed).
+//! - Count: f0 after the filter and sort, every candidate for another f0 of 0 or below (FACT f0
+//!   (+0x68), the cut's place and 0, `FUN_1406c6350`); every candidate for an owner test, −f0 for
+//!   a negative f0 under [`RANDOM`] (ours on OBSERVED, the Tomb Raiser's D14, the Shadow Hunter's
+//!   D4). Every class is named whatever its case ([`finder_class`]).
 //!
-//! `find (sim, caster, finder, now)`, which a finder's cast calls at the hand-off
-//! (`Instance::cast`) and a periodic spawner at each fire (`crate::effects`), runs them so:
-//!
-//! | Part | What troved does | Basis |
-//! |---|---|---|
-//! | source | [`CHUNK`]: for its world types players or creatures, the live mobs, the players alive and done loading, and for a player's chain the props its hits take (`Sim::takes_hits`: the dungeon chests alive and the armed Cursed Skulls, on which what a finder applies takes nothing, as a prop holds no effects), never the caster nor, for an ability entity, the player or mob that cast its chain (the candidates of the entities' hits, [`super`]), for a 0x108's fire never its holder alone, and not even that with its s2.f4 (`Leaves`), but for [`IS_OWNER`] the caster's owner, whose bodies meet the shape about the caster's feet, turned by its facing (a body an upright column as a melee hit meets); for its type 39 the live bodies and fuses on either side by id, a fuse its 44 took once (ours, the bard's step BD5); then for its type 40 the stationary targets standing in the shape's box about the caster, axis-aligned, its edge in; with f1 and its type 0 and a shape of kind 0, the players anywhere in the instance, else for kind 0 none; any other source finds none | FACT the source class, its types (39 `ChunkEntity`) and the box (`FUN_1406c80e0`, `FUN_1407f2e90`, `FUN_1408b94c0`), the 0x108's leaving out (`FUN_1405fc500`), and that f1 takes type 0 whatever the shape (`FUN_1406c80e0`); INFERRED that its list is the players, ours that a shape troved runs still bounds it; INFERRED the shape a sphere for the KShape f0 1 (the note's section 2.1); ours the bodies, a shape but a box taken as a cube of its extent for the targets, and nothing for another source |
-//! | source | [`PHYSICS`]: the same candidates, whose physics bodies (a player's capsule, a mob's capsule or compound shapes, else the column) meet the shape at the caster's bone, posed as its gates are (`Sim::anchor`), its offset in the bone's frame and turned with it, else at its feet with its offset in its facing's frame; the source's groups and mask are not read (128 and 1038 in each of the install's, which meet a player's body and a mob's) | FACT the place, the turn and the gather (`FUN_1406c6fb0`, `FUN_1406c7050`, `FUN_1406c70e0`, `FUN_1406c7280`); ours the bodies' models |
-//! | filter | a `SetAll` set passes when all its members do, a `SetAny` one when one does, a class: [`HOSTILE`] the candidates hostile to the caster (a player caster's: the mobs, the other players and their minions in a PvP world and the props its hits take), [`FRIENDLY`] those on its side (a player caster's: its own minions, and the other players and theirs outside a PvP world; never a chest), [`HURTABLE`] those the caster can hurt, in troved the hostile ones (a player caster's: every live mob, the other players and their minions in a PvP world and the props its hits take; a mob caster's: the players and their minions), [`HOSTILE_VALID_TARGET`] those both hostile and hurtable, so the hostile ones, [`IS_OWNER`] the caster's owner, or the caster without one (FACT `FUN_1406c29c0`), `HasTag` those holding its tag (`Sim::holds_tag`, a stationary target its own; FACT `FUN_1406c5b10`), `HasComponent` those born of a prefab holding the component its f0 names ([`trove_content::tables::COMPONENT_NAMES`]; FACT `FUN_1406c5a40`), each with f1 those the caster owns, else with f2 those of the caster's owner, `preventfiltertag` the players, mobs and minions not holding its tag (FACT `0x1406c2960`); any other class passes none, a stationary target only `HasTag` of no owner test, and no filter passes every one | FACT the class names, the sets (`0x1406c2c40`, `0x1406c2b80`) and the tag tests; INFERRED the other classes' meaning (the Shadow Hunter's D8 for `hostilevalidtarget`); ours the sides (troved has no parties) |
-//! | sort | [`RANDOM`]: shuffled with the instance's own dice, which its engine's hits roll too ([`crate::combat`]); [`NONE`] keeps the source's order, the mobs in spawn order, the players in session order, then the props by id; [`ENTITY_TYPE`] by each one's world entity type's place in its list (a player 0, a body or fuse 39, a stationary target 40, any other 44), a type not listed last, the source's order kept within one | FACT the class names and `EntityType`'s comparator (`0x1406c9e20`, a stable merge, −1 for a type not listed); ours the source's order and the types troved gives |
-//! | count | f0, after the filter and the sort; every candidate for a filter testing an owner; else −f0 for an f0 below 0 under a [`RANDOM`] sort, and every candidate for another f0 of 0 or below | FACT f0 (+0x68), the cut's place and 0 (`FUN_1406c6350`); ours on OBSERVED the owner-tested ones (the Tomb Raiser's D14) and the random ones (one mark a pulse, the Shadow Hunter's D4) |
-//!
-//! Every class above is named whatever its case ([`finder_class`]; the Shadow Hunter's step SH2).
-//!
-//! A stationary target is a server entity (world type 40) tagged [`STATIONARY_TARGET`], which no
-//! client is told of: one at a woken dungeon's part that holds a tag-63 cell, at its first such
-//! cell and its boss spot's height ([`crate::dungeons::PlacedDungeon::stationary_targets`]), and
-//! one at a `!titan` birth's spot, gone with it (ours; the owner's Shadow Titans DN Q1).
-//!
-//! `hostile_in` is the same search for a 0x108 without a finder, its own shape's hostiles about
-//! its holder or at a mob's posed bone, turned with it (FACT `FUN_1405fc160`, `FUN_1406c2360`),
-//! and for a 0x244's pulse.
-//!
+//! A stationary target ([`STATIONARY_TARGET`], world type 40) is a server entity no client is told
+//! of ([`crate::dungeons::PlacedDungeon::stationary_targets`]; ours). `hostile_in` is the same
+//! search for a 0x108 without a finder (FACT `FUN_1405fc160`, `FUN_1406c2360`) and a 0x244's pulse.
 //! No position goes to a log.
 
 use std::sync::Arc;
@@ -329,8 +341,7 @@ fn passes(filter: &Filter, sim: &Sim, target: &Target, by: Searcher) -> bool {
             let holds = if class == HAS_TAG {
                 sim.holds_tag(id, tag)
             } else {
-                let spawned = sim.ents.spawned.get(&id);
-                let prefab = spawned.and_then(|spawned| sim.content.prefabs.get(&spawned.prefab));
+                let prefab = sim.prefab_of(id);
                 (component_named(tag).zip(prefab)).is_some_and(|(kind, prefab)| prefab.has(kind))
             };
             owned && holds

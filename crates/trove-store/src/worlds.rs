@@ -346,16 +346,7 @@ impl Worlds<'_> {
             Some(tier) => format!("{} {:?} of tier {tier}", world.kind, world.name),
             None => format!("{} {:?}", world.kind, world.name),
         };
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.create",
-                target: Some(&id.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.create", &id.audit_target(), &note)?;
         let created = load_world(&tx, id)?;
         tx.commit()?;
         info!(world = %id, name = %created.name, kind = %created.kind, %actor, "world created");
@@ -423,16 +414,7 @@ impl Worlds<'_> {
         tx.execute("DELETE FROM dead_residents WHERE world_id = ?1", [world])?;
         let removed = WorldReset { chunks, objects };
         let note = format!("{chunks} edited chunk(s) and {objects} placed object(s) discarded");
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.reset",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.reset", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, chunks, objects, %actor, "world reset");
         Ok(removed)
@@ -500,16 +482,7 @@ impl Worlds<'_> {
                 "a new seed; {chunks} edited chunk(s) and {objects} placed object(s) discarded"
             ),
         };
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.regenerate",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.regenerate", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, chunks, objects, %actor, "world regenerated");
         Ok(WorldReset { chunks, objects })
@@ -547,16 +520,7 @@ impl Worlds<'_> {
         }
         tx.execute("DELETE FROM worlds WHERE id = ?1", [world])?;
         let note = format!("{} {:?}", row.kind, row.name);
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.delete",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.delete", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, %actor, "world deleted");
         Ok(())
@@ -639,15 +603,12 @@ impl Worlds<'_> {
         // terrain settings without a warning (`Worlds::set_profile`).
         tx.execute("UPDATE worlds SET profile_id = NULL WHERE id = ?1", [world])?;
         let note = format!("{kit} in hex ({q}, {r})");
-        audit::append(
+        audit::note(
             &tx,
             actor,
-            &AuditRecord {
-                action: "world.dungeon_place",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
+            "world.dungeon_place",
+            &world.audit_target(),
+            &note,
         )?;
         tx.commit()?;
         info!(world = %world, q, r, kit, %actor, "dungeon placed");
@@ -740,16 +701,7 @@ impl Worlds<'_> {
         )?;
         let state = if on { "pvp on" } else { "pvp off" };
         let note = note.map_or_else(|| state.to_owned(), |note| format!("{state}; {note}"));
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.pvp",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.pvp", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, on, %actor, "world PvP switched");
         Ok(true)
@@ -779,16 +731,7 @@ impl Worlds<'_> {
             "protection off"
         };
         let note = note.map_or_else(|| state.to_owned(), |note| format!("{state}; {note}"));
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.protection",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.protection", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, on, %actor, "world protection switched");
         Ok(true)
@@ -813,16 +756,7 @@ impl Worlds<'_> {
         )?;
         let area = AreaId(tx.last_insert_rowid());
         let note = area_note(area, &bounds, label);
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "world.protect",
-                target: Some(&world.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "world.protect", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, area = %area, %bounds, %actor, "protected area defined");
         Ok(area)
@@ -834,15 +768,12 @@ impl Worlds<'_> {
         let removed = get_area(&tx, area)?.ok_or(StoreError::AreaNotFound(area))?;
         tx.execute("DELETE FROM protected_areas WHERE id = ?1", [area])?;
         let note = area_note(area, &removed.bounds, removed.label.as_deref());
-        audit::append(
+        audit::note(
             &tx,
             actor,
-            &AuditRecord {
-                action: "world.unprotect",
-                target: Some(&removed.world_id.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
+            "world.unprotect",
+            &removed.world_id.audit_target(),
+            &note,
         )?;
         tx.commit()?;
         info!(world = %removed.world_id, area = %area, %actor, "protected area removed");

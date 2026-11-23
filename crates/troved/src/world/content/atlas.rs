@@ -151,8 +151,7 @@ pub const HUB_NAME_KEY: &str = "$prefabs_placeable_portal_hub_trove_item_name";
 pub const HUB_DESCRIPTION_KEY: &str = "$prefabs_placeable_portal_hub_trove_item_description";
 
 /// The atlas's component body: the hub's item, then one item per zone level, Novice first, then
-/// the Shadow Tower's lobby, then the items of the official atlas's worlds troved does not serve
-/// (module docs).
+/// the Shadow Tower's lobby, then the official worlds troved does not serve (module docs).
 ///
 /// # Panics
 ///

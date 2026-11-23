@@ -20,6 +20,19 @@ folders:                             # a land word (an archive path's second par
   neoncity: radiant                  # the owner's Q5; Radiant is in no tier (owner, 2026-10-26)
   luminopolis: radiant               # as neoncity (OBSERVED: a Neon City sub-zone)
   ncn: radiant                       # as neoncity; INFERRED a Luminopolis cut
+name_words:                          # a world.dungeons kit's biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome
+  [[snowfest, tundra], [candy, candy], [muffin, candy], [lollipop, candy], [bunfest, candy], [dino, dino],
+  [alligator, dino], [tarpit, dino], [fae, fae], [thorvian, fae], [natura, fae], [frog, fae], [dragon, dragon],
+  [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, dragon], [frigid, tundra],
+  [ice, tundra], [frozen, tundra], [lich, undead], [catacomb, undead], [bone, undead], [haunted, undead],
+  [darktemple, undead], [nighttemple, undead], [ziggurat, undead], [thorn, undead], [shadowdungeon, undead],
+  [cactus, frontier], [desert, frontier], [gulch, frontier], [pueblo, frontier], [wildwest, frontier],
+  [sandworm, frontier], [ancient, frontier], [cityofstone, frontier], [kingtomb, frontier], [castle, highlands],
+  [highlands, highlands], [regal, highlands], [mansion, highlands], [hedgemaze, highlands], [bathhouse, highlands],
+  [cottage, highlands], [coliseum, highlands], [colosseum, highlands], [treefort, peaceful], [rainbow, peaceful],
+  [cloud, peaceful], [skystones, peaceful], [lighthouse, peaceful], [cove, peaceful], [pirate, peaceful],
+  [luminopolis, radiant], [luminsquare, radiant], [arcanium, radiant], [cybercore, radiant], [giantlands, giantlands]]
+lair_words: [[pirate, peaceful], [neoncity, radiant], [spires, dragon]]  # ours: a captured lair's first word that names no biome of troved's: the Lost Isles, Neon City, the Forbidden Spires
 classes:                             # an archive path: its class
   - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
   - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5

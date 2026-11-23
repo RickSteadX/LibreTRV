@@ -5,16 +5,12 @@
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 NET_KEEPALIVE:
   fields: []
-  notes: >-
-    Type only. P1 receives it on all three connections, ignores it, never sends one and treats 60 s without
-    received bytes as a lost connection. S1: the official server sends it on the AS only, every 2.0 s
-    (median 2.018 s), and the client answers each one with an AUTH_PING (OBSERVED).
-  cite: >-
-    P1/src/auth/auth_handler.cpp:188, P1/src/auth/auth_handler.cpp:212, P1/src/world/world_handler.cpp:121,
-    P1/src/world/world_handler.cpp:145, P1/src/world/post_login_handler.cpp:44,
-    P1/src/world/post_login_handler.cpp:66, P1/src/utils/net/net.cpp:91-101; S1:
-    docs/research/s2b-s7a-login-anatomy.md section 3.5
-
+  notes: 'Type only. P1 receives it on all three connections, ignores it, never sends one and treats 60 s without received bytes
+    as a lost connection. S1: the official server sends it on the AS only, every 2.0 s (median 2.018 s), and the client
+    answers each one with an AUTH_PING (OBSERVED).'
+  cite: 'P1/src/auth/auth_handler.cpp:188, P1/src/auth/auth_handler.cpp:212, P1/src/world/world_handler.cpp:121, P1/src/world/world_handler.cpp:145,
+    P1/src/world/post_login_handler.cpp:44, P1/src/world/post_login_handler.cpp:66, P1/src/utils/net/net.cpp:91-101; S1:
+    docs/research/s2b-s7a-login-anatomy.md section 3.5'
 NET_NM:
   envelope:
     payload_field: 1
@@ -39,35 +35,28 @@ NET_NM:
       kind: int
       int: u64
       optional: true
-      notes: >-
-        OBSERVED in all 61 copies of S1, one value per AS connection, different on the two. INFERRED: a
-        server-side session or connection number; meaning UNKNOWN
+      notes: 'OBSERVED in all 61 copies of S1, one value per AS connection, different on the two. INFERRED: a server-side session
+        or connection number; meaning UNKNOWN'
     - num: 1
       name: body
       kind: envelope_payload
-      notes: >-
-        inner field sequence ending in 0x0F; P1 takes the last wire-6 field 1 and ignores whether it parsed
+      notes: inner field sequence ending in 0x0F; P1 takes the last wire-6 field 1 and ignores whether it parsed
     - num: 2
       name: inner_type
       kind: int
       int: u32
       force_wire: varint
-      notes: "inner type id; P1 reads it only with wire 3 (last match wins)"
+      notes: inner type id; P1 reads it only with wire 3 (last match wins)
   examples:
-    - hex: >-
-        37 00 00 00 4e 4d dd 0a 03 07 0e 29 0e 1a 67 61 6d 65 2e 65 78 61 6d 70 6c 65 2e 69 6e 76 61 6c 69 64
-        3a 33 37 30 30 30 12 f5 01 1e 01 2a 23 0a 32 01 3b 20 0f 13 fb a7 e4 55 0f
-      note: >-
-        NM_WORLD_INFO {1: "game.example.invalid:37000", 2: -123, 3: "*", 4: 10, 6: -1, 7: 32}, field 0 = 7
-    - hex: >-
-        39 00 00 00 4e 4d dd 0a 03 07 0e 2b 1f 02 17 93 ff be 62 06 07 70 6c 61 79 65 72 31 0b 4d 39 43 06 0f
-        17 93 ff be 62 06 07 70 6c 61 79 65 72 32 0b 4e 39 43 06 0f 0f 13 89 82 ba 4e 0f
-      note: "NM_SOCIAL_LIST, a wire-31 list of two wire-23 SOCIAL_ENTRY structs (fake: player1, player2)"
-  notes: >-
-    Server-to-client envelope. P1 parses it on the AS connection and ignores it on world and mapdata, and it
-    finds the world address and '$Channel_World#<n>' by scanning whole AS segments. S1: on the AS only, fields
-    0, 1 and 2 in that wire order; about 13 per login after the client's follow-up, and later the chat lines,
-    loot announcements and the channel changes of a world change (OBSERVED).
-  cite: >-
-    P1/src/auth/auth_handler.cpp:21-47, P1/src/auth/auth_handler.cpp:88-161, P1/readme.md:99-102; S1:
-    docs/research/s2b-s7a-login-anatomy.md sections 1.1, 2.4 and 2.5
+    - hex: 37 00 00 00 4e 4d dd 0a 03 07 0e 29 0e 1a 67 61 6d 65 2e 65 78 61 6d 70 6c 65 2e 69 6e 76 61 6c 69 64 3a 33 37
+        30 30 30 12 f5 01 1e 01 2a 23 0a 32 01 3b 20 0f 13 fb a7 e4 55 0f
+      note: 'NM_WORLD_INFO {1: "game.example.invalid:37000", 2: -123, 3: "*", 4: 10, 6: -1, 7: 32}, field 0 = 7'
+    - hex: 39 00 00 00 4e 4d dd 0a 03 07 0e 2b 1f 02 17 93 ff be 62 06 07 70 6c 61 79 65 72 31 0b 4d 39 43 06 0f 17 93 ff
+        be 62 06 07 70 6c 61 79 65 72 32 0b 4e 39 43 06 0f 0f 13 89 82 ba 4e 0f
+      note: 'NM_SOCIAL_LIST, a wire-31 list of two wire-23 SOCIAL_ENTRY structs (fake: player1, player2)'
+  notes: 'Server-to-client envelope. P1 parses it on the AS connection and ignores it on world and mapdata, and it finds the
+    world address and ''$Channel_World#<n>'' by scanning whole AS segments. S1: on the AS only, fields 0, 1 and 2 in that
+    wire order; about 13 per login after the client''s follow-up, and later the chat lines, loot announcements and the channel
+    changes of a world change (OBSERVED).'
+  cite: 'P1/src/auth/auth_handler.cpp:21-47, P1/src/auth/auth_handler.cpp:88-161, P1/readme.md:99-102; S1: docs/research/s2b-s7a-login-anatomy.md
+    sections 1.1, 2.4 and 2.5'

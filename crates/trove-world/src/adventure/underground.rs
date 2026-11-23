@@ -1,46 +1,27 @@
 //! What lies under an adventure world's ground and on it (docs/worldgen.md section 8,
 //! docs/worlds-plan.md steps W6, W7b and W7d): caves and ore.
 //!
-//! - **Caves** are tunnels where two fields of 3D value noise both lie near 0 (`CaveField`):
-//!   a cell under the surface is carved to air of light 0 when the sum of the two fields' squares
-//!   falls below the square of its column's cave radius. The fields are sampled on a lattice of
-//!   [`CAVE_STEP`] blocks and read between its points trilinearly, so a map column and a cell read
-//!   alone get the same answer. Caves run only in cave regions, 12 to 17 % of the land
-//!   ([`CAVE_REGION_LEVEL`]), [`CAVE_SIZE`] times as wide as their biome's radius
-//!   ([`Biome::caves`]), under ground at least [`CAVE_MIN_HEIGHT`] high, above the floor, to an
-//!   end [`CAVE_DEPTH`] blocks down (`narrowing`), and never within reach of the spawn's plateau.
-//!   They keep a roof of [`CAVE_ROOF`] blocks under flat ground, which thins to nothing where
-//!   the ground slopes ([`CAVE_SLOPE`]): there a tunnel that meets the hillside opens it, and the
-//!   mouth is the tunnel's own end, cut by the slope, with the cave's floor under it. A column
-//!   whose opening would drop more than [`CAVE_MOUTH_DROP`] blocks keeps a lintel over it, and
-//!   one that would open less than [`CAVE_MOUTH_LEAST`] keeps its cells. So do openings that
-//!   lead nowhere: those that, with the openings they join, do not lead both out to the ground
-//!   beside them and in to a cave under cover, two blocks high from their floor at least. A
-//!   mouth's
-//!   cells open to the sky take the sky's light, as the air above the ground does (ours;
-//!   INFERRED, the official worlds' covered air is mostly dark, what lights their openings is not
-//!   measured).
+//! - **Caves** are tunnels where two fields of 3D value noise both lie near 0 (`CaveField`),
+//!   sampled on a [`CAVE_STEP`] lattice, in cave regions ([`CAVE_REGION_LEVEL`],
+//!   [`BiomeGen::caves`]), under a roof that thins where the ground slopes ([`CAVE_SLOPE`]); a
+//!   mouth's cells open to the sky take the sky's light (ours; INFERRED, the official worlds'
+//!   covered air is mostly dark).
 //! - **Ore** is the install's resource block, kind 27 ([`ORE_KIND`]), its value the ore's model
-//!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`; value 0 is
-//!   Shapestone, 1 Formicite, 2 Infinium, 3 Primordial Flame, 6 Glacial Shard by their items'
-//!   names in the install). It comes in three places, as in the official worlds: clusters buried
-//!   around spots on a lattice of [`ORE_STEP`] blocks ([`Biome::ores`]); clusters standing on the
-//!   ground around spots on a lattice of [`SURFACE_ORE_STEP`] blocks ([`Biome::surface_ores`]),
-//!   whole above it and sinking into it; and patches on the caves' walls, around spots in the cave
-//!   regions ([`CAVE_ORE_CHANCE`], [`CAVE_WALL`]). A cluster's value is drawn by the world's tier
-//!   and the biome ([`ore_values`]), and above Novice some of its cells are fire ore
-//!   ([`Biome::fire_vein`]). Buried ore never takes the surface, air, water or the floor.
-//! - **Souls** are rare mix-ins to the ore ([`Biome::soul`]): above Novice, a cluster holds one
-//!   by [`SOUL_CHANCE`], and each further one by [`SOUL_CHAIN`], beside the one before.
+//!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`), buried
+//!   ([`BiomeGen::ores`]), on the ground ([`BiomeGen::surface_ores`]) and on the caves' walls, its
+//!   value drawn by tier and biome ([`ore_values`]), some fire ore ([`BiomeGen::fire_vein`]).
+//! - **Souls** are rare mix-ins to the ore ([`BiomeGen::soul`], [`SOUL_CHANCE`], [`SOUL_CHAIN`]).
 //!
 //! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.6 to 10 % of
-//! the land biomes' ground, at a median 11 to 24 blocks down, at light 0 in 75 to 100 % of its
-//! cells; caves of 8 cells or more number 3 to 12 per 10,000 block columns. Ore cells number 0.006
-//! to 0.018 per block column; 9 to 37 % of them stand on the ground, 15 to 40 % line the caves'
-//! walls and 45 to 57 % lie buried, in clusters of a median 1 to 3 cells; a Novice world's ore is
-//! all common but for some cinnabar, the higher tiers' a mix. After the owner's playtest of
-//! 2026-10-26 troved's caves come a quarter as often and bigger, and its ore more often than the
-//! official worlds'.
+//! the land biomes' ground, mostly at light 0; ore cells number 0.006 to 0.018 per block column.
+//! After the owner's playtest of 2026-10-26 troved's caves come a quarter as often and bigger, and
+//! its ore more often.
+//!
+//! [`BiomeGen::caves`]: crate::worlds::BiomeGen::caves
+//! [`BiomeGen::ores`]: crate::worlds::BiomeGen::ores
+//! [`BiomeGen::surface_ores`]: crate::worlds::BiomeGen::surface_ores
+//! [`BiomeGen::fire_vein`]: crate::worlds::BiomeGen::fire_vein
+//! [`BiomeGen::soul`]: crate::worlds::BiomeGen::soul
 
 use trove_content::kiwi::Cell;
 
@@ -239,73 +220,8 @@ pub const fn ore_cell(value: u32) -> Cell {
     }
 }
 
-impl Biome {
-    /// How wide the biome's caves run: the radius of its tunnels in the fields' units, 0 for none
-    /// (ours, set so that a land biome's covered air holds some 4 % of its ground, as the official
-    /// worlds' hold 0.6 to 10 %; OBSERVED, the peaceful hills' and the tundra's hold the most, the
-    /// sea's none, and the two-level biome's 25 % is its upper level's overhang, which troved's
-    /// heightmap does not have).
-    #[must_use]
-    pub fn caves(self) -> f64 {
-        match self {
-            Self::Sea | Self::Giantlands => 0.0,
-            Self::Peaceful | Self::Tundra => 0.20,
-            Self::Candy => 0.13,
-            Self::Frontier | Self::Dino => 0.17,
-            Self::Highlands | Self::Undead | Self::Fae | Self::Dragon | Self::Radiant => 0.185,
-        }
-    }
-
-    /// The chance that an ore spot of the biome holds a cluster (ours, set so that a land biome
-    /// holds some 0.017 ore cells per block column, as the official worlds' land biomes hold
-    /// 0.007 to 0.028).
-    #[must_use]
-    pub fn ores(self) -> f64 {
-        match self {
-            Self::Sea => 0.0,
-            _ => 0.18,
-        }
-    }
-
-    /// The chance that a surface spot of the biome holds a cluster on the ground (ours; OBSERVED,
-    /// a fifth to a quarter of the official worlds' ore lies above the surface, 0.4 to 1.3
-    /// clusters per 1,000 block columns; FACT, the install's texts: Shapestone and Formicite "can
-    /// be found on or below the surface").
-    #[must_use]
-    pub fn surface_ores(self) -> f64 {
-        match self {
-            Self::Sea => 0.0,
-            _ => 0.45,
-        }
-    }
-
-    /// The soul the ore of the biome holds ([`SOUL_CHANCE`]): the somber soul in the cursed vale,
-    /// the golden soul elsewhere, none in the sea (ours, after the install's texts, FACT: the
-    /// somber soul lies in the cursed vale's ore veins, the golden in most biomes' ore nodes).
-    #[must_use]
-    pub fn soul(self) -> Option<u32> {
-        match self {
-            Self::Sea => None,
-            Self::Undead => Some(SOMBER_SOUL),
-            _ => Some(GOLDEN_SOUL),
-        }
-    }
-
-    /// The share of a non-Novice cluster's cells that are fire ore, value 3 (FACT, the install's
-    /// text: Primordial Flame is "found within Shapestone, Formicite, and Infinium veins", and
-    /// "in Neon City and the Dragonfire Peaks"; the shares ours, OBSERVED fire at 1 to 8 % of the
-    /// higher tiers' ore and 28 % in the neon city).
-    #[must_use]
-    pub fn fire_vein(self) -> f64 {
-        match self {
-            Self::Dragon => 0.25,
-            _ => 0.05,
-        }
-    }
-}
-
 /// The ore values of a cluster in a world of `tier` in `biome`, with their weights; fire ore
-/// comes inside the clusters ([`Biome::fire_vein`]). The install holds no table of ore by tier
+/// comes inside the clusters ([`BiomeGen::fire_vein`]). The install holds no table of ore by tier
 /// (its item and guide texts name biomes only, FACT), so the tiers' mixes are what the goldens
 /// show (OBSERVED: a Novice world's ore is common but for some cinnabar; the Master, Adept 5 and
 /// Uber 9 worlds' about two thirds common, a fifth uncommon, then rare and fire; the tundra
@@ -313,7 +229,10 @@ impl Biome {
 /// lower ores; cinnabar lies in one Novice world's second highlands at 5 %, not in another's, so
 /// troved's one highlands holds 3 %). The Adept and Expert tiers, which no golden holds, step
 /// from the Novice mix to the Master one (ours). The star of those worlds is the golden soul,
-/// which comes as a mix-in ([`Biome::soul`]).
+/// which comes as a mix-in ([`BiomeGen::soul`]).
+///
+/// [`BiomeGen::fire_vein`]: crate::worlds::BiomeGen::fire_vein
+/// [`BiomeGen::soul`]: crate::worlds::BiomeGen::soul
 #[must_use]
 pub fn ore_values(tier: ZoneLevel, biome: Biome) -> Vec<(u32, u32)> {
     let novice = tier == ZoneLevel::NOVICE;

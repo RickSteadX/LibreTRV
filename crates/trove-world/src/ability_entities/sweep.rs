@@ -2,42 +2,22 @@
 //! `FUN_1408bde30`; docs/research/abilities-icemage.md section 3.7): what one step meets, in the
 //! order its contacts are handled (`super::contact`).
 //!
-//! - The flight is the exe's semi-implicit Euler, the velocity first and then the position, in
-//!   closed form: exact at every step's end, a short last step within 0.004 blocks (ours).
-//! - Bodies: a zero-radius segment from the step's start to its end against each body's capsule
-//!   core (`FUN_1408bd370` → `FUN_14090c260`), its entry the contact and its normal outward from
-//!   the core, or against its box, the normal the face's it enters by (ours); with 0xAE f22 set,
-//!   f23's sphere swept instead, the contact where its centre first comes within its radius
-//!   (`FUN_140784f80`; that point ours), blocks still met by the segment (INFERRED); and a point
-//!   probe of `PROBE_RADIUS` at the step's start (`FUN_1408bd530`), its normal against the
-//!   velocity there. One contact a body, the probe's when both meet it; a body the projectile hit
-//!   already is met too (`super::contact` hits it once).
-//! - A body is met when the pair test passes (`FUN_14090e690`): the projectile's mask but bit 0
-//!   holds the body's group, and the body's mask holds the projectile's group.
-//! - Blocks, with mask bit 0: every cell the segment crosses, its start cell included, at its
-//!   entry with its face's normal, none for a cell entered at the step's start (`FUN_1408bd140`
-//!   → `FUN_140903c60`, `FUN_1408ff800`, `FUN_1408ff650`), when bullets meet its kind
-//!   (`Blocks::bullet_block`), or a liquid's with 0xAE f21 (a sponge's shell; INFERRED, the
-//!   liquid types' flags 0x1001). The probe is for bodies alone.
-//! - The contacts are sorted by their squared distance from the step's start (`FUN_1408bcd70`),
-//!   blocks before bodies at a tie (INFERRED from its partition, which swaps two equal records
-//!   collected bodies first), bodies by id.
-//! - A step that ends below `FALL_OUT_Y` removes the projectile with no impact
-//!   (`FUN_140786630`); there is no floor.
-//!
-//! Bodies: a mob's capsule from its prefab's 0x0A, unscaled (`Body::of`), a Titan's compound
-//! shapes (`Body::compound`), a dungeon prop's capsule or box from there, standing on its feet
-//! (`Body::of_prop`: a Cursed Skulls totem's capsule, a chest's [`Aabb`]; INFERRED), or the
-//! commonest roster body for a mob without one ([`Body::MOB`], ours); a player's
-//! [`Body::PLAYER`], from its birth. A step meets each capsule of a compound body apart, the
-//! first it touches its contact. The candidates are the hostile live ones, a healing
-//! projectile's friends and a 0x22A's owner, where troved holds them at the sweep
-//! (`Sim::targets`): the exe's once-a-tick broadphase box leaves out at most what gravity drops
-//! in a tick, about 0.02 blocks. Whether a dead mob keeps its body is UNKNOWN; troved's has none.
-//!
-//! Left out: each block type's own box (type slot +0x50, unread), unit cells in its place; a 0xAE's
-//! bounce (f11 to f13, 0 in every ability prefab); lag compensation (the owner's +0x230, unread,
-//! and troved measures no latency).
+//! - The flight is the exe's semi-implicit Euler in closed form (ours: a short last step within
+//!   0.004 blocks).
+//! - Bodies: a segment against each capsule core (`FUN_1408bd370` → `FUN_14090c260`) or box, with
+//!   0xAE f22 f23's sphere (`FUN_140784f80`; blocks still met by the segment, INFERRED), and a
+//!   point probe of `PROBE_RADIUS` (`FUN_1408bd530`); met when the pair test passes
+//!   (`FUN_14090e690`).
+//! - Blocks, with mask bit 0: every cell the segment crosses (`FUN_1408bd140` → `FUN_140903c60`,
+//!   `FUN_1408ff800`, `FUN_1408ff650`), where bullets meet its kind, or a liquid's with 0xAE f21
+//!   (INFERRED, the liquid types' flags 0x1001).
+//! - The contacts are sorted by squared distance (`FUN_1408bcd70`), blocks before bodies at a tie
+//!   (INFERRED from its partition), bodies by id.
+//! - A step that ends below `FALL_OUT_Y` removes the projectile with no impact (`FUN_140786630`).
+//! - Bodies are a mob's capsule, a Titan's compound shapes, a prop's capsule or box
+//!   (`Body::of_prop`; INFERRED), else [`Body::MOB`]; a player's [`Body::PLAYER`]. Whether a dead
+//!   mob keeps its body is UNKNOWN; troved's has none. Left out: each block type's own box, the
+//!   bounce and lag compensation.
 
 use std::sync::Arc;
 
@@ -263,7 +243,7 @@ pub enum Shape {
     Compound(Arc<[Part]>),
 }
 
-/// What a sweep can touch of an entity (module docs): its shape and its rigid body's collision
+/// What a sweep can touch of an entity: its shape and its rigid body's collision
 /// group (0x0A f12) and mask (f11).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
@@ -276,7 +256,7 @@ pub struct Body {
 }
 
 impl Body {
-    /// A prefab's from its rigid body `rigid` (module docs): its capsule, unscaled
+    /// A prefab's from its rigid body `rigid`: its capsule, unscaled
     /// ([`Capsule::of_prefab`]), or its box ([`Aabb::of_prefab`]), with its group and mask; `None`
     /// for a shape of another kind.
     pub(crate) fn of(rigid: &RigidBody) -> Option<Self> {
@@ -316,7 +296,7 @@ impl Body {
         })
     }
 
-    /// A dungeon prop's from its rigid body `rigid` (module docs): as [`Body::of`], but a capsule
+    /// A dungeon prop's from its rigid body `rigid`: as [`Body::of`], but a capsule
     /// stands on its feet ([`Capsule::standing`]).
     pub(crate) fn of_prop(rigid: &RigidBody) -> Option<Self> {
         let mut body = Self::of(rigid)?;

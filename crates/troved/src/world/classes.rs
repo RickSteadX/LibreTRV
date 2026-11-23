@@ -38,9 +38,7 @@ pub enum ClassNumberingError {
 }
 
 /// The `(wire number, class file stem)` pairs of the client's class enum (OBSERVED in the exes of
-/// builds 103-455 and 103-457, s7-action-content section 2.5: the reflected table of 24-byte
-/// records `{name pointer, value, 0}` at file offset 0x13275F0 in 103-457, ending with `Invalid`
-/// = 0xFFFFFFFF; the names lowercased).
+/// builds 103-455 and 103-457, s7-action-content section 2.5; the names lowercased).
 pub const CLASS_NUMBERS: [(i64, &str); 18] = [
     (0, "knight"),
     (1, "gunslinger"),
@@ -63,9 +61,7 @@ pub const CLASS_NUMBERS: [(i64, &str); 18] = [
 ];
 
 /// The names of the exe's class enum `KPlayerClass`, in the order of [`CLASS_NUMBERS`] (FACT: the
-/// strings at `0x14106dbe4` onward in the 103-457 exe). Lowercased, each is the class file stem
-/// beside it in [`CLASS_NUMBERS`]. The store's class page grants a class by this name
-/// (docs/research/showcase-store.md section 8, [`crate::world::content::ClassPage`]).
+/// strings at `0x14106dbe4` onward in the 103-457 exe), each the stem beside it lowercased.
 pub const CLASS_ENUM_NAMES: [&str; 18] = [
     "Knight",
     "GunSlinger",

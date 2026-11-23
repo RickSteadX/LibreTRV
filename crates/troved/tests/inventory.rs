@@ -284,7 +284,6 @@ async fn moves_trashes_a_chest_a_sort_and_a_quick_slot_stay_after_logging_in_aga
     // Merged back.
     let patch = answered(&mut session, &tap, swap(20, 0, 40), BUILD_WIRE, 3).await;
     assert_eq!(patch, [(0, kept(STACK)), (20, emptied.clone())]);
-    // The two stacks swap.
     let patch = answered(&mut session, &tap, swap(0, 1, STACK), BUILD_WIRE, 4).await;
     assert_eq!(patch.iter().map(|(at, _)| *at).collect::<Vec<_>>(), [0, 1]);
     // The first into the first personal chest, wherever it goes there.
@@ -662,9 +661,7 @@ async fn an_admin_grant_reaches_a_player_in_game_and_one_in_no_world_at_its_logi
     harness.stop().await;
 }
 
-/// The gem window's socket (`Equip` on 0x2D6, field 4 = 363): the granted gem leaves the bag for
-/// the active class's first gem slot, and one own update carries the bag, the gem inventory
-/// (0x2D8) and the gems' stats (0x0E), no sooner than `EQUIP_ANSWER_DELAY` after the request.
+/// A gem socketed from the bag reaches the gem inventory and the stats in one update.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gem_socketed_from_the_bag_reaches_the_gem_inventory_and_the_stats() {
     let mut harness = Harness::start_with(Options {

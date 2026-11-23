@@ -1,27 +1,16 @@
 //! What a spawn throws and what hits about it: on the install's data, a third swing's cyclone and
 //! a flame turret's flame.
 //!
-//! A spawn with a velocity and neither a flight nor a blast falls under its 0x2E f3 in closed form
-//! from where it was born, as the client flies it from the same two values, and rests at the first
-//! block it enters (ours; the wire tells no landing).
-//!
-//! A 0x244 pulses at the entity's place, falling or not, at its first tick (FACT `FUN_140611760`
-//! sets its last pulse a period back) and then at each tick a period on from its last pulse, so
-//! the ticks add drift (FACT `FUN_1406110b0`; OBSERVED 15 hits +0.04, +0.57 and +1.09 s after their
-//! spawns, on a 0.5 s period). Each pulse lands its hit on every hostile in its shape as its age
-//! scales it ([`trove_content::tables::Beam::shape_at`]), again and again, with no once-only set,
-//! then wears each block of that shape by its f31 (FACT `FUN_140610a90`, `FUN_140584240`,
-//! `FUN_140765c00`), a mob's chain's as the mob's use does, and none once its caster is gone.
-//!
-//! A 0x158 pulses first its f3 after its entity's birth, then at each tick a period on from its
-//! last pulse (FACT `FUN_1406e5140`, `FUN_1406e4fd0`; the store of the last is the 0x244's, as no
-//! prefab holds both). Each pulse applies its effect to every hostile in its shape at the entity's
-//! place, as often as it pulses: no once-only set, and one by no one refreshes no copy (FACT
-//! `FUN_1406e4ec0`, `FUN_1406e4e10`), so a player standing in a trap's flame takes a burn at each
-//! (INFERRED: the server's own add keeps each). A pulse takes only the bodies whose group its
-//! mask holds, the one its spawner set (a trap's 0xB, which a player's group meets and a mob's
-//! does not), else `AREA_MASK` (FACT `FUN_1406e4cb0`); its own group, +0x378, is unread, and
-//! meets a player's (OBSERVED: flames burn players).
+//! A spawn with a velocity and neither a flight nor a blast falls in closed form and rests at the
+//! first block it enters (ours). A 0x244 pulses at its first tick (FACT `FUN_140611760`) and each
+//! tick a period on (FACT `FUN_1406110b0`; OBSERVED 15 hits +0.04, +0.57 and +1.09 s after their
+//! spawns, on a 0.5 s period), hitting every hostile in its shape
+//! ([`trove_content::tables::Beam::shape_at`]) and wearing its blocks (FACT `FUN_140610a90`,
+//! `FUN_140584240`, `FUN_140765c00`). A 0x158 pulses first f3 after its birth, then each period
+//! (FACT `FUN_1406e5140`, `FUN_1406e4fd0`), applying its effect to every hostile in its shape, one
+//! by no one refreshing no copy (FACT `FUN_1406e4ec0`, `FUN_1406e4e10`; INFERRED the server's own
+//! add keeps each), by its spawner's mask else `AREA_MASK` (FACT `FUN_1406e4cb0`; OBSERVED: flames
+//! burn players).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,7 +27,7 @@ use crate::motion::Blocks;
 /// 0xB over it).
 const AREA_MASK: i64 = 0x40E;
 
-/// A thrown entity's fall (module docs).
+/// A thrown entity's fall.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Fall {
     from: [f32; 3],
@@ -91,7 +80,7 @@ impl Sim {
         }
     }
 
-    /// The entity `id`'s 0x244 at `now`, over `blocks` (module docs): what a pulse due tells.
+    /// The entity `id`'s 0x244 at `now`, over `blocks`: what a pulse due tells.
     pub(super) fn beam(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let ents = &self.ents;
@@ -124,8 +113,8 @@ impl Sim {
         events
     }
 
-    /// The blocks a pulse of the entity `id` wears at `now` with `hit` in `shape` about its place
-    /// (module docs): each cell of [`cells::shape_cells`] one hit of its f31.
+    /// The blocks a pulse of the entity `id` wears at `now` with `hit` in `shape` about its place:
+    /// each cell of [`cells::shape_cells`] one hit of its f31.
     fn beam_blocks(
         &mut self,
         blocks: &Blocks,
@@ -145,7 +134,7 @@ impl Sim {
         events
     }
 
-    /// The entity `id`'s 0x158 at `now`, over `blocks` (module docs): what a pulse due tells.
+    /// The entity `id`'s 0x158 at `now`, over `blocks`: what a pulse due tells.
     pub(super) fn area(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
         let ents = &self.ents;

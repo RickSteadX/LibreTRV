@@ -388,15 +388,9 @@ impl<'a> Blocks<'a> {
             .then(|| block_kinds::hardness(cell.kind, block_kinds::variant(cell.data)))
     }
 
-    /// The maximum health of the block at `pos` when the client lets a hit of `tool` by the
-    /// player entity `hitter` damage it, `None` when one of its gates refuses (FACT,
-    /// docs/research/protocol-map/mining.md section 2.2): the cell the client is shown there, in
-    /// the variant in force, holds a block whose hardness the tool's power reaches, its data word
-    /// lacks wire bit 30 ([`PROTECTED_CELL_BIT`]), and its column's policy allows the hit: in a
-    /// plot's column the plot's ([`guard::plot_allows`], in both variants), elsewhere an owner of
-    /// no entity or `hitter` (the open variant releases every owner); a hit of type 31 skips the
-    /// policy. The maximum is its kind's ([`block_kinds::max_health`]). The block tool's hits and
-    /// a projectile's block contacts share these gates (`crate::wear`).
+    /// The maximum health of the block at `pos` when the client's gates let a hit of `tool` by
+    /// `hitter` damage it, else `None` (FACT, docs/research/protocol-map/mining.md section 2.2):
+    /// the tool's power, [`PROTECTED_CELL_BIT`] and the column's policy ([`guard::plot_allows`]).
     pub(crate) fn tool_max_health(
         &self,
         pos: BlockPos,

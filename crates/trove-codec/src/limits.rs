@@ -20,42 +20,14 @@
 //! sequence ([`FieldsError::InlineTooDeep`]), so that no parser, encoder or walker over a parsed
 //! value recurses without bound.
 //!
-//! What each layer does when a limit is reached:
-//!
-//! - [`crate::split_messages_with`]: a message with too many field slots, or with a struct or list
-//!   nested too deep, is an [`crate::Anomaly::Body`] holding [`FieldsError::TooManyFields`] or
-//!   [`FieldsError::TooDeep`], and the walk goes on after it. The bytes after the last item the
-//!   limit allows are one [`crate::Anomaly::Trailing`] that ends the walk, as in
-//!   [`crate::RawMessage::parse`]. [`crate::SplitMessages::stopped_at_limit`] tells these trailing
-//!   bytes from a payload's own;
-//! - [`crate::parse_fields_with`] and nested parsing ([`FieldBudget::parse_nested`]):
-//!   [`FieldsError::TooManyFields`] or [`FieldsError::TooDeep`]; the scanning variants keep the
-//!   fields within the limit and report the rest as unparsed;
-//! - typed decoding ([`crate::Message::from_raw_with`], [`crate::Message::from_raw_owned`], the
-//!   generated `inner_with` and `decode_any_with`): [`crate::TypedError::TooManyFields`] for the
-//!   message itself, [`crate::TypedError::Nested`] for a nested sequence;
-//! - schema decoding ([`crate::decode_with`]): an anomaly, and the value is kept as bytes and
-//!   sealed, whatever it looks like;
-//! - redaction ([`crate::Redactor::apply_with_limits`]): what cannot be parsed within the limits
-//!   is dropped and reported, at the top level and in nested sequences alike. A scan of its bytes
-//!   would miss the integers (account ids, tokens) a parse replaces.
+//! Each layer reports a limit reached as its own error or anomaly: schema decoding keeps what it
+//! stopped as sealed bytes, and redaction drops it, since a scan of its bytes would miss the
+//! integers (account ids, tokens) a parse replaces.
 //!
 //! [`ParseLimits::UNLIMITED`] (the default) bounds nothing beyond the input's own size and
 //! [`MAX_INLINE_DEPTH`]; it is what the functions without limits (`split_messages`,
 //! `parse_fields`, `from_raw`, `decode`, `Redactor::apply`, ...) use. [`ParseLimits::PRE_AUTH`] is
 //! the strict preset for input that arrives before a peer has authenticated.
-//!
-//! What one operation on one message may allocate, in field slots:
-//!
-//! - splitting: the message's fields and the contents of their structs and lists, at most
-//!   `max_fields`;
-//! - typed decoding: at most `max_fields`, the message's own slots included. A borrowed message's
-//!   unknown fields are copied, never more of them than its top level holds; an owned message's
-//!   are moved and cost nothing. The unknown fields of an embedded struct are copied (they were
-//!   charged with the message);
-//! - schema decoding: at most `max_fields` decoded fields, nested ones included;
-//! - redaction: at most three times `max_fields`: the slots its learning pass parses, those its
-//!   rewriting pass parses, and their rewritten copies.
 //!
 //! Verified here: the counting and the bounds above (property tests in this crate count every
 //! field slot the parsers allocate). INFERRED: the numbers of [`ParseLimits::PRE_AUTH`], derived
@@ -67,11 +39,8 @@ use bytes::Bytes;
 use crate::raw::{self, Caps, Ctx, FieldScan, FieldsError, RawField, RawValue, WireHints};
 
 /// Most levels of structs (wire 23) and lists (wire 31) one field sequence may hold inside itself,
-/// whatever the [`ParseLimits`]. Deeper input fails with [`FieldsError::InlineTooDeep`].
-///
-/// S1 nests two levels at most (a list of structs in an envelope's inner message). The bound keeps
-/// every recursive walk over a parsed value (parsing, encoding, dropping, decoding, redaction)
-/// shallow, so that hostile input cannot exhaust the stack.
+/// whatever the [`ParseLimits`], so that no recursive walk over a parsed value exhausts the stack.
+/// Deeper input fails with [`FieldsError::InlineTooDeep`].
 pub const MAX_INLINE_DEPTH: usize = 16;
 
 /// Bounds on what parsing may allocate: per message (fields, nesting) and per payload (messages).
@@ -104,13 +73,10 @@ impl ParseLimits {
     /// The strict preset for parsing before the peer has authenticated: the AS handshake and
     /// login, the world handshake and login, and the map-data connection's first message.
     ///
-    /// INFERRED from schema set `p1-103-453` (prior art P1, msg §3.1 to §3.3). The largest login
-    /// message is `WORLD_LOGIN` with 6 fields; P1 notes that fields 3 and 4 never appear, so 8 at
-    /// most. `AUTH_SESSION_DATA` carrying `SD_LOGIN_FOLLOWUP` holds 6 over two levels, the only
-    /// nesting a login needs. The preset allows eight times those fields, four levels, and 16
-    /// messages per payload where P1 sends one per frame. A message from a real client that needs
-    /// more is refused with a typed error naming the limit. Spike S2b reads the real login
-    /// messages (docs/flows.md section 6) and shows whether they fit.
+    /// INFERRED from schema set `p1-103-453` (prior art P1, msg §3.1 to §3.3): the largest login
+    /// message, `WORLD_LOGIN`, has at most 8 fields, and `AUTH_SESSION_DATA` holds 6 over two
+    /// levels. The preset allows eight times those fields, four levels and 16 messages a payload; a
+    /// real client's message that needs more is refused with a typed error naming the limit.
     ///
     /// Bound: one payload costs at most `16 × 64` field slots (48 KiB) whatever its size.
     pub const PRE_AUTH: Self = Self {
@@ -130,14 +96,9 @@ impl Default for ParseLimits {
 /// of [`ParseLimits::max_fields`] and the nesting level reached.
 ///
 /// A budget starts at level 0, the message body, with nothing charged. Callers charge the slots
-/// they already hold with [`FieldBudget::charge`] ([`crate::RawMessage::slots`] for a whole
-/// message). They parse nested sequences through [`FieldBudget::parse_nested`] or
-/// [`FieldBudget::scan_nested`] (or their `_hinted` variants, for a sequence whose type is known),
-/// which count a sequence before allocating it and charge its slots, the contents of its structs
-/// and lists included. The decoding of a nested sequence's own fields, or of a struct's or list's
-/// contents, runs one level deeper, in [`FieldBudget::descend`]. Contents of structs and lists were
-/// charged with the sequence that holds them: before descending into them,
-/// [`FieldBudget::check_child_depth`] checks the level and charges nothing.
+/// they hold ([`FieldBudget::charge`]), parse nested sequences through
+/// [`FieldBudget::parse_nested`] or [`FieldBudget::scan_nested`], which count before they allocate,
+/// and decode one level deeper in [`FieldBudget::descend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldBudget {
     limits: ParseLimits,

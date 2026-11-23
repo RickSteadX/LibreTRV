@@ -1,164 +1,15 @@
 //! Game-world logic for troved: world instances (the hub and adventure worlds) and the registry
 //! that routes players between them, player presence, generated terrain, block edits and placed
-//! objects with protected areas, cornerstones and class switching (PLAN.md MVP criteria 2 to 5;
-//! requirements R2 to R5), and the simulation: spawned mobs, combat, players' health and the wear
-//! of damaged blocks.
+//! objects with protected areas, cornerstones and class switching, and the simulation: spawned
+//! mobs, combat, players' health and the wear of damaged blocks.
 //!
-//! # Sans-IO and protocol-agnostic
-//!
-//! The crate knows no wire format and opens no socket. troved decodes client messages into calls
-//! on [`Registry`] and encodes the [`Outgoing`] events it gets back, each addressed to one
-//! [`SessionId`]; troved's `protocol` module holds the forms (the S1 capture shows players
-//! arriving, moving, leaving and switching class; block edits, cornerstones and world changes are
-//! still to be mapped, S7b and S7c in docs/08-spikes.md). The crate depends on neither trove-codec
-//! nor tokio and invents no message layout or type id. What it needs from the protocol it takes
-//! from the documents, each item marked with its source and INFERRED where the documents do not
-//! settle it, and every such choice lives in [`provisional`].
-//!
-//! Time is an input: [`Registry::flush_due`], [`Registry::tick`] and the other methods that need
-//! it take `now`, so tests drive the clock.
-//!
-//! # What is verified
-//!
-//! - The class table (20 classes on build 103-455), the block palette (329 entries) and the
-//!   placeable items with their materials (159 block items beyond the palette) are read from the
-//!   user's install by trove-content, checked against the install in its tests and in this crate's
-//!   install-backed test (docs/research/s6-content-census.md §4, §5.1;
-//!   docs/research/s9-map-columns.md section 12).
-//! - Persistence goes through trove-store: worlds, protected areas, `chunk_edits`, cornerstone
-//!   revisions (the store keeps 20), `profile_meta.active_class_id` and the audit log.
-//! - The hub's spawn point is the official hub's (S1); with [`ColumnTerrain`] it is taken from the
-//!   map columns of the entry troved replays. The chunk edge of 16 blocks holds for x
-//!   and z (S1). The replication radius is a
-//!   placeholder, and the class ids and rotations are ours; [`provisional`] lists each.
-//!
-//! # Rules the crate enforces
-//!
-//! - A block edit must name air or a palette block and pass one check (module `guard`): inside the
-//!   world's bounds, outside every protected area, and in a plot's column only as the client's
-//!   policy lets it (the owner of the cornerstone on it, inside its band; [`PlotSpec`]).
-//!   The persisted edit layer and a cornerstone's blocks can only be written with a permit from that
-//!   check, and claiming a plot checks that it is free and clear of protected areas. No
-//!   method bypasses it.
-//! - Admin operations ([`Registry::admin_protect`], [`Registry::admin_unprotect`],
-//!   [`Registry::admin_reset`], [`Registry::admin_create_world`]) require an [`trove_store::Actor::Admin`],
-//!   are audited by the store, and take effect on a loaded instance at once.
-//! - A blueprint stamp ([`Registry::admin_stamp`], at most [`MAX_STAMP_CELLS`] blocks) passes
-//!   each block through the same check as an edit, refusing every plot's column, and writes
-//!   the world's own edits; taking it back ([`Registry::admin_unstamp`]) restores only blocks
-//!   nobody changed since. Each writes one audit row with the actor its caller vouches for
-//!   (troved's chat commands act as the server, naming the account in the note).
-//!   [`BlockCatalog::nearest`] is the one rule that picks a block for a blueprint voxel.
-//! - A placed object ([`Registry::place_object`], docs/showcase.md W7) passes the same check as a
-//!   block edit and occupies its cell: it needs air and no other object there, and no block is
-//!   placed on it ([`RejectReason::Occupied`]). A player takes away only its own objects
-//!   ([`Registry::remove_object`]); an admin's ([`Registry::admin_place_objects`],
-//!   [`Registry::admin_remove_objects`]) are audited like a stamp.
-//! - Gameplay writes use [`RegistryOptions::server`] where the store asks for an actor.
-//! - A session and an account are in at most one world; an account has at most one cornerstone
-//!   placed; events never cross instances.
-//!
-//! # Persistence
-//!
-//! Block edits are batched per 32-block cell and written by [`Registry::flush_due`] (troved's
-//! timer), on leave and by [`Registry::flush_all`] (shutdown). Cornerstones are saved by that
-//! timer once changed, explicitly ([`Registry::save_cornerstone`]), when their owner leaves the
-//! world or moves them, and on shutdown, one revision a claim in the owner's selected slot, and
-//! the slot's latest revision is restored at the owner's next claim. Both use the
-//! [`voxels`] format, which names blocks by palette path so saved builds survive a palette
-//! reorder. Placed objects are written when they are placed or removed (trove-store's
-//! `placed_objects`) and loaded with their instance. The current class is stored in
-//! `profile_meta.active_class_id`. A player's held items are loaded at its join (trove-store's
-//! `items`, the quick slots in `profile_meta`'s `extra`) and each change is written by the next
-//! [`Registry::flush_due`], the player's leave or [`Registry::flush_all`].
-//!
-//! # Sensitive data
-//!
-//! The crate never sees a ticket, token, password, email or Glyph account id: players are named by
-//! local [`trove_store::AccountId`]s, and logs carry local ids only.
-//!
-//! # Threading
-//!
-//! Every type is `Send`. troved owns one [`Registry`] and runs it off the async runtime, on the
-//! thread that owns the store (blocking SQLite), with the outboxes that carry each session's
-//! events to its connection. Every entity id comes from the registry's one counter
-//! ([`EntityIds`], given to [`Registry::new`]): placed objects draw theirs inside the registry
-//! when a player is first shown them ([`ObjectView::entity`]), mobs at their birth, and troved
-//! draws the players' from a clone of it at the world login ([`PlayerSeed::entity`]),
-//! so they are known before a player enters and unique across worlds.
-//!
-//! # Players' health and the switches
-//!
-//! A player's health lives with the player ([`Registry::player_health`]), full when it joins of
-//! the maximum its stats give, stat 2 of its seed's base stats with the modifiers of what it has
-//! ([`PlayerSeed::base_stats`], [`stats`]). Its energy ([`energy`]), its cooldowns
-//! ([`cooldowns`]) and the generator of its predicted shots ([`abilities::Prediction`]) live
-//! with it too: energy full at each join and regenerating at each tick, no cooldown at a join,
-//! and the generator seeded with its entity id. Its interaction ([`abilities::Interaction`],
-//! docs/abilities-plan.md step 3) checks, queues and starts the abilities the engine runs, which
-//! troved hands over in the client's order ([`Registry::ability_input`]): it spends the energy,
-//! starts the cooldowns, draws the predicted shots, fires the bullet of each shot it lets
-//! through, summons at a summon's release, and puts a self-cast's effects on its caster or, for
-//! one with a finder, on the finder's targets. The effects abilities put on
-//! players, mobs and ability entities are their instance's ([`effects`]): held, refreshed,
-//! intercepted and ended at its tick, their mods on a player's stats or a mob's modifier sheet
-//! ([`mobs::sheet`]). So are its bullets and the entities abilities spawn, icicles,
-//! explosions and impact entities ([`ability_entities`]), which fly, hit and go at its tick, a
-//! projectile sweeping its way and hitting at its birth too, and the target finder of the
-//! abilities that pick their targets ([`ability_entities::finder`]). A world's PvP and
-//! protection switches are written to the store and put in force at once ([`Registry::set_pvp`],
-//! [`Registry::set_protection`]).
-//!
-//! # Mobs, combat and the tick
-//!
-//! The simulation troved's world host ran until docs/refactor.md step 5.2 lives here, and troved
-//! only turns its events into messages. An admin's mobs are born beside its player
-//! ([`Registry::spawn_mobs`], [`mobs`]) and live with their instance in memory. A player's strike
-//! hits them, and in a PvP world the other players ([`Registry::strike`], [`combat`]). The tick
-//! ([`Registry::tick`], every [`mobs::TICK`]) moves the mobs and lands their swings, heals hurt
-//! players and regrows the blocks the block tool wore. The registry decides the block tool's hits
-//! too, as the client does: which blocks and placed objects a hit wears and by how much, which it
-//! wears out, and the last hit of a block taken away ([`Registry::hit_blocks`],
-//! [`Registry::hit_objects`], [`Registry::break_block`], [`wear`]). The events say what happens
-//! ([`WorldEvent::MobSpawned`] and the variants after it); how it goes out on the wire, and which
-//! messages a client may miss, is troved's.
-//!
-//! # Map columns and streaming
-//!
-//! A world whose terrain is made of map columns ([`ColumnTerrain`]: the hub with its entry's
-//! columns) sends each column as its instance encodes it ([`Instance::column`]: the world's edits
-//! inside it, in the variant its protection switch puts in force), and keeps which columns each
-//! player holds ([`stream`], docs/refactor.md step 5.3). It decides which go to a player as it
-//! moves ([`Registry::columns_due`]) and which go again after a protection switch
-//! ([`Registry::resend_due`]), and placed objects reach the players who hold their column
-//! ([`Instance::has_column`]). troved encodes each column and keeps the flow control.
-//!
-//! # Zones
-//!
-//! An adventure world's zones are the ones the client computes from `WORLD_DATA` and draws on its
-//! map ([`zones`], a port of the client's layout, docs/research/w2-zone-layout-and-map.md): the
-//! terrain made from them agrees with the map at every block column.
-//!
-//! # Worlds of a tier
-//!
-//! Each zone level, 0 Novice to 15 Uber 12 ([`worlds::ZoneLevel`], FACT), has one adventure world,
-//! made on first need from the tier's built-in recipe and a seed ([`Registry::tier_world`]) and
-//! kept until an admin makes it anew ([`Registry::admin_regenerate`]). A recipe ([`worlds::Recipe`],
-//! ours) gives the world's zones: the sea at the edge, the starting region around the spawn and
-//! the tier's biomes, with the game's names and assets. Its ground ([`AdventureGround`],
-//! [`adventure`]) is generated from the zone the client's own layout gives each block column, so
-//! the map, which draws those zones, shows where each biome's ground lies, and the install's
-//! environment blueprints grow on it ([`adventure::decorations`]); [`ColumnSet::adventure`] makes it
-//! the columns of a [`ColumnTerrain`].
-//!
-//! # Inventories, loot and power rank
-//!
-//! Each player holds an [`Inventory`] ([`inventory`]): its containers and quick slots, with the
-//! moves the client's inventory makes as the authority's code makes them (docs/gear-plan.md step
-//! 2). It comes with the player's seed ([`PlayerSeed::inventory`]), goes with it from world to
-//! world, and is read back with [`Registry::inventory`]. Loot reaches its owner through
-//! [`Registry::drop_loot`] ([`loot`]), and [`Registry::power_rank`] gives the power rank the
-//! client computes ([`stats`]); both are the seams the worlds work codes against.
+//! The crate is sans-IO: troved decodes client messages into calls on [`Registry`] and encodes the
+//! [`Outgoing`] events it gets back, each addressed to one [`SessionId`]. It knows no wire format,
+//! and each protocol choice the documents do not settle is marked INFERRED in [`provisional`].
+//! Time is an input (`now`), so tests drive the clock. Every block edit passes one check (module
+//! `guard`), every entity id comes from one counter ([`EntityIds`]) and events never cross
+//! instances. Each zone level, 0 Novice to 15 Uber 12 ([`worlds::ZoneLevel`], FACT), has one
+//! adventure world.
 //!
 //! # Example
 //!
@@ -269,6 +120,8 @@ pub mod spawner;
 pub mod stats;
 pub mod stream;
 mod terrain;
+#[cfg(test)]
+pub(crate) mod test_rig;
 pub mod tinymt;
 pub mod tower;
 pub mod traps;

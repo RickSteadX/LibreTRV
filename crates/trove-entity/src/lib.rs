@@ -1,30 +1,20 @@
 //! The client's component classes as a schema, and entity bodies built and checked against it.
 //!
-//! troved builds each player from the game's data and its own records (PLAN.md, milestone A)
-//! instead of patching a captured entity. This crate is the layer under that builder:
+//! This crate is the layer under troved's player builder:
 //!
 //! - [`Schema`] is `protocol/components/p1-103-457.yaml`: every component class the 103-457 client
-//!   registers, with its sections, field numbers, serializer types, flag words, constructor defaults
-//!   and nested classes, read from the client's code (docs/research/protocol-map/components.md).
-//! - [`Body`] is one component's body under construction. It takes only fields the class has, in
-//!   the type the class reads, never one the client does not read; every field it is not given keeps
-//!   the client's default.
-//! - [`Delta`] is one component's change: what an update or a form-A spawn changes of a component
-//!   the client holds, fields whole and vectors and maps in part, under the same checks.
-//! - [`ObjectBuilder`] is one object of a nested class, built under the same checks: an object no
-//!   component holds, such as the store's book and its answer to a purchase.
-//! - [`EntityBuilder`] frames bodies into an entity as `WORLD_LOCAL_PLAYER_LOADED` and the spawn
-//!   messages carry it; [`UpdateBuilder`] frames bodies and deltas into the component run
+//!   registers, read from the client's code (docs/research/protocol-map/components.md).
+//! - [`Body`], [`Delta`] and [`ObjectBuilder`] build a component's body, a change of one the client
+//!   holds and an object of a nested class, taking only fields the class has, in the type it reads;
+//!   a field not given keeps the client's default.
+//! - [`EntityBuilder`] frames bodies into an entity, [`UpdateBuilder`] into the component run
 //!   `WORLD_ENTITY_UPDATE` field 1 carries.
-//! - [`ComponentView`], [`EntityView`] and [`UpdateView`] read bodies, entities and update runs
-//!   back against the schema, whole or as deltas, and report what the schema does not expect;
-//!   [`ObjectView`] reads an object of a nested class the same way, and [`plot_lot`] a plot's lot.
-//! - [`others_view`] is the entity other players get of a player: its own entity without the
-//!   fields only the owner gets, by the schema's flag words (OBSERVED on strangers' entities);
-//!   [`others_body`] is one component of it.
-//! - [`wires`] names the component wire ids troved and the tools use.
-//! - [`rules`] checks an encoded own player against the client's rules (alive, level, body), the
-//!   stats as the client computes them.
+//! - [`ComponentView`], [`EntityView`], [`UpdateView`] and [`ObjectView`] read them back against
+//!   the schema and report what it does not expect; [`plot_lot`] reads a plot's lot.
+//! - [`others_view`] and [`others_body`] give what other players get of a player: its own entity
+//!   without the fields only the owner gets (OBSERVED on strangers' entities).
+//! - [`wires`] names the component wire ids, and [`rules`] checks an encoded own player against the
+//!   client's rules.
 //!
 //! Nothing here comes from a capture.
 

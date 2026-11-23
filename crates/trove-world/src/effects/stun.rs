@@ -50,7 +50,7 @@ impl Sim {
         now: Instant,
         events: &mut Vec<Outgoing>,
     ) {
-        self.put_mods(id, holder, id, &stun_effect().modifiers, events);
+        self.put_mods(id, holder, id, &stun_effect().modifiers, true, events);
         let Some(mind) = self.ents.brain.get_mut(&holder) else {
             return;
         };

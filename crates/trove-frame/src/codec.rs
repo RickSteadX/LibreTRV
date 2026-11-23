@@ -248,12 +248,6 @@ impl FrameCodec {
     #[must_use]
     pub fn with_config(keys: &FramingKeys, role: Role, config: &FrameConfig) -> Self {
         let (send, recv) = ConnectionCrypto::with_config(keys, role, config).into_split();
-        Self::from_directions(send, recv)
-    }
-
-    /// A codec over existing halves.
-    #[must_use]
-    pub fn from_directions(send: SendDirection, recv: RecvDirection) -> Self {
         Self {
             decoder: FrameDecoder::new(recv),
             encoder: FrameEncoder::new(send),

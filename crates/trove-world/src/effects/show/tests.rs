@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    ClassInfo, Effect as Component, EffectBase, EffectDetail, Intercept, InterceptEntry, Prefab,
-    Prefabs, StatEffect, prefab_key,
+    Effect as Component, EffectDetail, Intercept, InterceptEntry, Prefab, Prefabs, StatEffect,
+    prefab_key,
 };
-use trove_store::{Actor, Store, WorldId};
+use trove_store::{Store, WorldId};
 
 use super::*;
 use crate::effects::{EffectMap, Via};
@@ -17,10 +17,8 @@ use crate::mobs::sheet::FIRST_EFFECT_KEY;
 use crate::mobs::{MobAttack, MobSeed, firefly_attack};
 use crate::registry::Registry;
 use crate::stats::op;
-use crate::{
-    BlockCatalog, BlockKey, ClassCatalog, EntityIds, FlatWorlds, PlayerSeed, RegistryOptions,
-    WorldContent,
-};
+use crate::test_rig::*;
+use crate::{BlockCatalog, BlockKey, ClassCatalog, FlatWorlds, PlayerSeed, WorldContent};
 
 const SNARE: &str = "abilities/test/show_snare";
 const WARD: &str = "abilities/test/show_ward";
@@ -28,18 +26,6 @@ const COUNTER: &str = "abilities/test/show_counter";
 
 /// A made-up item, the ward's source.
 const WARD_ITEM: i64 = 9_301;
-
-fn base(duration: f32) -> EffectBase {
-    EffectBase {
-        world_check: true,
-        duration,
-        player_factor: 1.0,
-        unique: false,
-        immunity: Vec::new(),
-        removable: false,
-        factor: 1.0,
-    }
-}
 
 fn prefab(path: &str, component: u64, duration: f32, detail: EffectDetail) -> Prefab {
     Prefab {
@@ -51,19 +37,6 @@ fn prefab(path: &str, component: u64, duration: f32, detail: EffectDetail) -> Pr
             detail,
         }),
         ..Prefab::default()
-    }
-}
-
-fn modifier(stat: i64, op: i64, amount: f32, label: &str) -> Modifier {
-    Modifier {
-        stat,
-        op,
-        amount,
-        label: label.to_owned(),
-        flags: Modifier::DEFAULT_FLAGS,
-        depth_factor: 0.0,
-        depth_mode: 0,
-        added: 0.0,
     }
 }
 
@@ -128,23 +101,15 @@ impl Rig {
         let mut store = Store::open_in_memory().unwrap();
         let blocks =
             BlockCatalog::from_keys([BlockKey::path("placeable/block/textured/stone_01")]).unwrap();
-        let knight = ClassInfo {
-            id: "knight".into(),
-            display_key: None,
-            display_name: None,
-            is_variant: false,
-        };
         let content = Arc::new(
-            WorldContent::new(blocks, ClassCatalog::from_classes(&[knight]).unwrap())
-                .with_prefabs(Prefabs::from_prefabs(prefabs())),
+            WorldContent::new(
+                blocks,
+                ClassCatalog::from_classes(&[class("knight")]).unwrap(),
+            )
+            .with_prefabs(Prefabs::from_prefabs(prefabs())),
         );
         let factory = FlatWorlds::new(&content.blocks).unwrap();
-        let mut registry = Registry::new(
-            content,
-            Box::new(factory),
-            RegistryOptions::default(),
-            EntityIds::new(1),
-        );
+        let mut registry = registry(content, factory);
         let world = registry.ensure_hub(&mut store).unwrap();
         let t0 = Instant::now();
         let mut rig = Self {
@@ -161,24 +126,13 @@ impl Rig {
         rig.alice = rig.registry.player(SessionId(1)).unwrap().entity;
         rig.bob = rig.registry.player(SessionId(2)).unwrap().entity;
         let seed = MobSeed::new("testmob", Data::builtin(), 1000.0);
-        rig.mob = rig
-            .registry
-            .spawn_mobs(SessionId(1), seed, 1, t0)
-            .unwrap()
-            .mobs[0]
-            .entity;
+        rig.mob = spawn(&mut rig.registry, 1, seed, 1, t0)[0];
         rig
     }
 
     /// The player of `session`, a made-up account, joins the hub: what it is told.
     fn join(&mut self, session: u64) -> Vec<Outgoing> {
-        let admin = Actor::Admin { uid: 1000, pid: 1 };
-        let account = self
-            .store
-            .accounts()
-            .allow(admin, &format!("test-glyph-{session:04}"), Some("Tester"))
-            .unwrap()
-            .id;
+        let account = account(&mut self.store, session);
         self.registry
             .join_hub(
                 &mut self.store,
@@ -208,15 +162,6 @@ impl Rig {
             .apply((holder, caster, source), prefab, via, now)
             .events
     }
-}
-
-/// The events of `events` to `session`.
-fn to(events: &[Outgoing], session: u64) -> Vec<&WorldEvent> {
-    events
-        .iter()
-        .filter(|outgoing| outgoing.to == SessionId(session))
-        .map(|outgoing| &outgoing.event)
-        .collect()
 }
 
 #[test]

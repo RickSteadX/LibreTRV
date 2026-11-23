@@ -1,70 +1,33 @@
 //! The dungeons' trap blocks the server runs (FACT, exe 103-457: each trap's code returns at once
 //! off the authority), by their rows of data/traps.yaml ([`Trap`]).
 //!
-//! A player touches a cell of a touch row when its box, grown by [`TOUCH_SKIN`], meets the cell's
-//! own box ([`block_kinds::touch_box`]), looked at each of its moves and at the tick (FACT,
-//! component 0x26: `FUN_1408f7070` at each update, the cells still met again every second by
-//! `FUN_1408f6da0`). Only a living player in an adventure world or a Shadow Tower run's touches
-//! (ours; a mob neither, as the exe's spikes skip anything with a brain). A hit row's cell hurts
-//! it by its share of its most health (`Sim::spiked`), at most once a `repeat` whatever it
-//! touches, and again each `repeat` while it touches one, the largest share of those it meets
-//! (ours: the client's hit window is UNKNOWN; OBSERVED two hits 0.98 s apart while crossing a
-//! spike field for 1.2 s). An effect row's cell, acid, gives it by no one the effect its value
-//! picks when it first meets that cell, and every `repeat` on the grid of its first meeting of any
-//! while it meets one, unless it holds that effect, or at such a repeat its last copy lasted to it
-//! (FACT `FUN_140554ae0`; ours the hold test, as lava's copies were OBSERVED one at a time, 3 s
-//! apart), its damage over time running its own rules (`crate::effects`); one whose chain the
-//! engine cannot run whole is not. No
-//! bounce is sent: the player's own client works it out (INFERRED, the exe's code path). A vanish
-//! row's cell of the ground goes to air `after` its first touch, from any side, keeping its value
-//! (OBSERVED; FACT that the client runs nothing for it); each cell on its own (ours, U2), and one a
-//! player placed stands (ours).
-//!
-//! A woken dungeon's line and aimed rows shoot (FACT, exe 103-457 `FUN_14055cf30`,
-//! `FUN_14055ce00`; `FUN_140555740`, `FUN_1405555f0`). Each that stands when it wakes first looks
-//! at its next slot on the clock, value × `step` into each `period` (an aimed row's value & 3, and
-//! only below its `values_below`: ours, the others only draw), the clock counting from the
-//! instance's first tick (ours); one whose prefab's chain the engine cannot run whole only draws
-//! ([`Readiness::chain_ready`]). A look that finds no player, dead or not, within `reach` of its
-//! centre looks again `idle_look` later; else it looks next at its next slot, and shoots now unless
-//! the cell in front of it is not air (ours, the owner's choice of 2026-11-02: the exe's client
-//! hits that block): its prefab from `muzzle` out of its front ([`crate::dungeons::turn`] of +z by
-//! its quarter turn), at `speed` along it, facing it, for `life` seconds, its mask `mask`, cast by
-//! no one with its prefab's team. An aimed row's goes at `speed` at the nearest such player
-//! holding no `noaggro` whose lob passes near: aimed at its box's middle as its last move carries
-//! it on, under the prefab's gravity, the first of the exe solver's ways whose path, flown through
-//! the blocks, passes within `near` of where it will be; with none, no shot (FACT `FUN_140554fd0`,
-//! `lob`). A shot hurts players alone, as a trap ([`crate::ability_entities`]; OBSERVED the form
-//! (0, 0, 0, 0), and a `SetVelocity` before its removal on a block alone), as do a flame, which
-//! stands and burns them by its 0x158 (OBSERVED the form (0, 0, the player, 1)), and a bomb's
-//! blast, of the bomb's team, in its own name (OBSERVED (0, the blast, the blast, 0) and its 0x0C
-//! f1 2). A trap switched off or gone looks no more.
-//!
-//! A woken dungeon's falling row first looks `look` after it wakes (FACT `FUN_1405588e0`,
-//! `FUN_1405589b0`). At value 1 its cell goes to air, keeping that value (OBSERVED), and its
-//! prefab drops from the middle of the cell's bottom face, facing its front and drifting `drift`
-//! along it, cast by no one with its prefab's team and life. At any other value it looks again
-//! `idle_look` later with no player within `reach`, else `look` later, unless a player's box, dead
-//! or not, meets the cell grown `side` in x and z and `below` down: then the value goes to 1, the
-//! warning, and it looks again `drop_after` later. A player's edit that takes such a cell away
-//! drops its bomb, on or off (FACT `FUN_140558cd0`), in an adventure world alone (ours: traps in
-//! club worlds wait for them). The exe's splash at the warning is not sent
-//! (UNKNOWN how it reaches the client).
-//!
-//! When a dungeon is cleared, its switched traps still standing as placed are switched off
-//! ([`block_kinds::SWITCHED_OFF`]; FACT, they then do nothing) and its gate rows' cells go to air
-//! (ours, the owner's choice of 2026-11-02), in one block change to every player present
-//! (OBSERVED: the official batches came 0 to 80 ms after the quest's rewards). Spikes stay. The
-//! changes live in the world's transient cells while it is loaded, never saved.
-//!
-//! A part of a dungeon, one of its layout's pieces, opens its gate rows' cells earlier, in one
-//! block change the same way, once the quests of its quest spots (tag 3) have all ended (WEB
-//! BIO26: "completing the minor quest removes it"): in a Shadow Tower room at their Cursed Skulls'
-//! last wave ([`crate::skulls`]), in an adventure world's shadow dungeon, a kit of
-//! data/shadow_tower.yaml's `kits`, once the elite standing there is gone (the owner's Q8,
-//! 2026-11-02, which names those alone; another kit's open at the clear). A part with no quest
-//! spot opens with the dungeon's last, none earlier in a dungeon without one (ours: such a gate
-//! may stand before the boss spot).
+//! Only a living player in an adventure world or a Shadow Tower run's touches a trap (ours). The
+//! sources of the rules:
+//! - A player touches a cell when its box, grown by [`TOUCH_SKIN`], meets the cell's box
+//!   ([`block_kinds::touch_box`]), at each move and tick (FACT, component 0x26: `FUN_1408f7070` at
+//!   each update, the cells met again every second by `FUN_1408f6da0`); a hit row hurts by its
+//!   share of its most health at most once a `repeat` (ours: the client's hit window is UNKNOWN;
+//!   OBSERVED two hits 0.98 s apart while crossing a spike field for 1.2 s).
+//! - Acid gives its effect at the first meeting and every `repeat` while met (FACT `FUN_140554ae0`;
+//!   ours the hold test, as lava's copies were OBSERVED one at a time, 3 s apart); no bounce is
+//!   sent (INFERRED, the exe's code path); a vanish row's cell goes to air `after` its first touch
+//!   (OBSERVED; FACT that the client runs nothing for it).
+//! - A woken dungeon's line and aimed rows shoot (FACT, exe 103-457 `FUN_14055cf30`,
+//!   `FUN_14055ce00`; `FUN_140555740`, `FUN_1405555f0`) on the clock's slots, at players within
+//!   `reach`; an aimed row's lob passes within `near` of its target or there is no shot (FACT
+//!   `FUN_140554fd0`, `lob`). A shot hurts players alone, as a trap (OBSERVED the form (0, 0, 0,
+//!   0), and a `SetVelocity` before its removal on a block alone), as do a flame (OBSERVED the form
+//!   (0, 0, the player, 1)) and a bomb's blast (OBSERVED (0, the blast, the blast, 0) and its 0x0C
+//!   f1 2).
+//! - A falling row looks `look` after its dungeon wakes (FACT `FUN_1405588e0`, `FUN_1405589b0`); at
+//!   value 1 its cell goes to air, keeping that value (OBSERVED), and drops its bomb; a player
+//!   warns it to value 1 first; an edit that takes such a cell away drops it too (FACT
+//!   `FUN_140558cd0`). The exe's splash at the warning is not sent (UNKNOWN how it reaches the
+//!   client).
+//! - A cleared dungeon's switched traps go off ([`block_kinds::SWITCHED_OFF`]; FACT, they then do
+//!   nothing) and its gates open in one block change (OBSERVED: the official batches came 0 to 80
+//!   ms after the quest's rewards), never saved; a part opens its gates once its quest spots'
+//!   quests end ([`crate::skulls`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
@@ -91,7 +54,7 @@ use crate::motion::{PLAYER_BOUNDS, body_box};
 
 pub(crate) mod lob;
 
-/// The cells the server changed while the world is loaded, never saved (module docs): over its
+/// The cells the server changed while the world is loaded, never saved: over its
 /// ground, under a player's edit or a cornerstone ([`crate::motion::Blocks::cell_at`]), by map
 /// column and index in it ([`index_in_column`]).
 #[derive(Debug, Default)]
@@ -243,7 +206,7 @@ impl Instance {
     }
 
     /// Each of `effects` on the player `entity` of `session` at `now`, by no one, that it does not
-    /// hold and whose chain the engine runs whole (module docs): what the players are told.
+    /// hold and whose chain the engine runs whole: what the players are told.
     fn give_touched(
         &mut self,
         session: SessionId,
@@ -496,7 +459,7 @@ impl Instance {
     }
 
     /// Whether a player's box, dead or not, meets the box under the falling trap of `falling`'s row
-    /// at `pos`, edges included (module docs).
+    /// at `pos`, edges included.
     fn anyone_under(&self, pos: BlockPos, falling: &Falling) -> bool {
         let [x, y, z] = pos.to_array().map(|at| at as f32);
         let (side, below) = (falling.side, falling.below);
@@ -510,7 +473,7 @@ impl Instance {
     }
 
     /// The velocity of `aimed`'s lob from `from` at the nearest player within reach of `centre`
-    /// holding no [`NO_AGGRO`] whose lob passes near (module docs); `None` with none, or for a
+    /// holding no [`NO_AGGRO`] whose lob passes near; `None` with none, or for a
     /// prefab that does not fall (the exe's flat shot, not built).
     fn lob(&self, aimed: &Aimed, from: [f32; 3], centre: [f32; 3]) -> Option<[f32; 3]> {
         let content = self.content();
@@ -614,7 +577,7 @@ impl Instance {
         parts.collect()
     }
 
-    /// The parts of the dungeon woken at `origin` whose quests have all ended open (module docs),
+    /// The parts of the dungeon woken at `origin` whose quests have all ended open,
     /// its elites gone ending theirs: one block change, to every player present.
     pub(crate) fn open_gates(&mut self, origin: [i32; 3]) -> Vec<Outgoing> {
         let run = self.runs.runs.get_mut(&origin);
@@ -705,7 +668,7 @@ fn shot_of(trap: &Trap, data: u32) -> Option<(&str, Duration, Duration)> {
 }
 
 /// How long after the clock reads `clock` the cell whose `shot` it is comes to its slot in the
-/// next period (module docs).
+/// next period.
 fn next_slot((_, period, slot): (&str, Duration, Duration), clock: u128) -> Duration {
     let period = period.as_millis().max(1);
     let ms = period - clock % period + slot.as_millis();

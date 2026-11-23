@@ -2,86 +2,33 @@
 //! captured, and every other map column is generated, a pure function of a seed, the plaza and
 //! the column's position.
 //!
-//! - [`plaza`] finds the plaza among the captured columns: the 8-connected block of protected
-//!   columns around the spawn's column, the holes inside it included ([`PlazaCut`]).
-//! - [`Generator`] makes the ground behind it: a noise heightmap that meets the plaza's outer
-//!   ground at the seam ([`SeamField`]), its layers and light copied from the plaza's edge
-//!   ([`Recipe`]), its chunks' fixed parts from the plaza's chunks
-//!   ([`crate::ShellTemplate`]), as the flat column's are, but for their tint, which a field
-//!   made from the plaza's chunk corners gives ([`TintField`]).
+//! [`plaza`] finds the plaza among the captured columns ([`PlazaCut`]), and [`Generator`] makes the
+//! ground behind it; [`crate::ColumnSet::with_plaza`] puts the two together. Nothing of a capture
+//! goes into the code. The ground is the same on every run and machine (`crate::terrain`): integer
+//! hashing, exact `f64` arithmetic only (no `sin`, `exp`, `powf` or `mul_add`) and sorted loops; a
+//! change to the algorithm bumps [`GEN_VERSION`].
 //!
-//! [`crate::ColumnSet::with_plaza`] puts the two together, and [`crate::ColumnTerrain`] asks the
-//! generator for every origin the plaza does not hold. Nothing of a capture goes into the code:
-//! every cell of the generated ground is a cell the plaza's edge holds, or the default
-//! [`Recipe::DEFAULT`] where the edge has none.
+//! The height: `h = round(Hs + s * (H0 + A * n(x, z) - Hs))`, `s = smoothstep(min(d, R) / R)`, with
+//! `n` [`OCTAVES`] octaves of value noise ([`WAVELENGTH`], [`AMPLITUDE`], [`RAMP`]; ours,
+//! docs/worldgen.md decision D3), `H0` the plaza edge's median ground and `d`, `Hs` from the seam
+//! field.
 //!
-//! # Determinism
+//! The seam field ([`SeamField`]): 1. the edge cells, the plaza's columns next to a generated one;
+//! 2. their ground, the top solid cell past [`DECORATION_KINDS`] when unprotected and of
+//! [`GROUND_KINDS`]; 3. their seam height, kept within [`SEAM_RANGE`] of `H0` and averaged over
+//! [`SEAM_SMOOTHING`] blocks; 4. a raster of the Chebyshev distance `d` to the nearest edge cell,
+//! up to `R`.
 //!
-//! Stored edits sit on the generated ground, so it is the same on every run and machine
-//! (`crate::terrain`): integer hashing (splitmix64), `f64` with add, subtract, multiply, divide,
-//! floor and round only, which IEEE 754 makes exact (no `sin`, `exp`, `powf` or `mul_add`), and
-//! loops over sorted coordinates. A change to the algorithm bumps [`GEN_VERSION`], which the
-//! terrain's profile id names ([`Generator::profile`]).
+//! The layers ([`Recipe`]): the most common edge cell at each depth, its data words' bits 0 to 23
+//! ([`MATERIAL_BITS`]; FACT for the bit order, docs/research/protocol-map/world.md section 2.1),
+//! solid cells at light 0 (OBSERVED: 0 in all but 60,798 of 141 million solid cells,
+//! docs/research/s9-map-columns.md section 3).
 //!
-//! # The height
-//!
-//! At the block column `(x, z)`:
-//!
-//! ```text
-//! h = round(Hs + s * (H0 + A * n(x, z) - Hs)),   s = smoothstep(min(d, R) / R)
-//! ```
-//!
-//! kept between the recipe's bottom layers plus [`BOTTOM_MARGIN`] and [`MAX_GROUND`]:
-//!
-//! - `n`: value noise with a quintic fade, [`OCTAVES`] octaves of wavelengths λ, λ/2 and λ/4 and
-//!   weights 1, 1/2 and 1/4, in -1 to 1; λ is [`WAVELENGTH`], `A` [`AMPLITUDE`] and `R`
-//!   [`RAMP`] (ours, docs/worldgen.md decision D3);
-//! - `H0`: the median ground height of the plaza's edge cells ([`Generator::ground`]); the flat
-//!   column's top when fewer than [`MIN_EDGE_GROUND`] edge cells have ground;
-//! - `d` and `Hs`: the distance to the plaza and the seam height there ([`SeamField`]).
-//!
-//! # The seam field
-//!
-//! Made once from the plaza's columns:
-//!
-//! 1. The edge cells: the plaza's block columns with a 4-neighbour in a generated column.
-//! 2. Their ground: the top solid cell, after skipping air and the small decorations
-//!    [`DECORATION_KINDS`], when it is not protected and of a kind in [`GROUND_KINDS`];
-//!    otherwise none (the wall, a building).
-//! 3. Their seam height `g`: the ground kept within [`SEAM_RANGE`] of `H0`, or `H0` without
-//!    one, then averaged over the edge cells within [`SEAM_SMOOTHING`] blocks, which smooths
-//!    steps along the seam.
-//! 4. A raster over the plaza's box widened by `R` holds for each block column the distance `d`
-//!    to the nearest edge cell (breadth-first from all of them, 8 neighbours, so Chebyshev), up
-//!    to `R`, and which edge cell that is (the lowest `x`, then `z`, on a tie). Outside it, and
-//!    past `R`, `s` is 1.
-//!
-//! # The layers
-//!
-//! Over the edge cells with ground, [`Recipe`] takes the most common cell at depth 0 (the
-//! ground), at each depth 1 to 8, over depths 9 to 30 (the deep cell) and at each `y` from 0 to 3,
-//! and the most common air cell 1 to 8 above the ground. Only solid cells without protection count
-//! for the depths, data words keep their bits 0 to 23 ([`MATERIAL_BITS`]: no wire bit 30 and no
-//! rotation; FACT for the bit order, docs/research/protocol-map/world.md section 2.1), and solid
-//! cells take light 0 (OBSERVED: 0 in all but 60,798 of 141 million solid cells,
-//! docs/research/s9-map-columns.md section 3). A generated cell column is the air cell above `h`,
-//! the depth cells down to the first depth whose cell is the deep one, the deep cell, and at `y`
-//! 0 to 3 the bottom cells where they differ from the deep one. A heightmap has no overhang.
-//!
-//! # The tint
-//!
-//! A chunk's fixed part starts with two fields at the chunk's 8 corners, the client's tint of its
-//! blocks (FACT, the chunk reader copies them into the chunk's look,
-//! docs/research/protocol-map/world.md section 2.4): first one field, then the other, corner
-//! `4 bx + 2 by + bz` for the corner bits along x, y and z. Neighbouring captured chunks hold the
-//! same values at the corners they share (OBSERVED: 99.6 % of the sideways pairs of the hub
-//! capture, all of the stacked ones), so the tint runs on across chunks; copied fixed parts broke
-//! that into squares (owner check O7 of 2026-10-23). [`TintField`] holds, per corner height, the
-//! two values at every corner of the plaza's chunks; a corner of generated ground takes the
-//! plaza's values there when the plaza has the corner, else their mean weighted by `1/d^4`, `d`
-//! the distance in corners, so the tint meets the plaza exactly and runs on smoothly. OBSERVED in
-//! the hub capture: both fields spread over 0 to 1, change about 0.02 to 0.03 per corner sideways
-//! and as much as 0.24 between two heights.
+//! The tint ([`TintField`]): a chunk's fixed part starts with two fields at its 8 corners, the
+//! client's tint of its blocks (FACT, docs/research/protocol-map/world.md section 2.4), which
+//! neighbouring chunks share (OBSERVED: 99.6 % of the sideways pairs of the hub capture); generated
+//! corners take the plaza's values or their `1/d^4` mean (OBSERVED in the hub capture: 0.02 to 0.03
+//! per corner sideways, up to 0.24 between two heights).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -5,34 +5,24 @@
 //! emails) are held in [`Sensitive`], which prints as `<secret N bytes>`, `<account_id>` or
 //! `<personal N bytes>` in [`fmt::Display`], [`fmt::Debug`] and JSON alike.
 //!
-//! Doubles (wire 5) decode as numbers. In a field of kind `f32`, `f64` or `byte`, wires 0 and 1 are the
-//! numbers 0 and 1, as the exe's writers send them (FACT, docs/research/protocol-map/encoding.md section
-//! 2). A field of kind `result` decodes as its code and text ([`DecodedValue::Result`]), the text shown
-//! as an unmarked string's is and the whole value sealed under a mark. Without a schema kind, a single
-//! byte (wire 4) and a float (wire 5 parsed under [`crate::Hint::Float`]) stay raw values that print as
-//! numbers, and a result (wire 6 parsed under [`crate::Hint::Result`]) prints as its code and the size
-//! of its text, never the text. A nested field sequence the schema lays out by a type id (an envelope's
-//! payload, by the inner type its type field names; a `message` field whose type has an id) is parsed
-//! under the set's hints ([`crate::WireHints`] for [`SchemaSet`]), so its Floats and Results read as
-//! such; one guessed in an unknown field has no id and is parsed without them. A field with a schema
-//! default may be absent. An embedded struct (wire 23) decodes as [`DecodedValue::Embedded`] with its
-//! type id, its name when the schema set knows the id, and its fields laid out by that type. A list (wire
-//! 31) decodes as [`DecodedValue::List`], each item by the list's item kind. Inside both, fields the type
-//! marks are masked as anywhere else. A struct or list whose own field is marked keeps its shape, and
-//! every value inside it is masked. A struct whose type id is not the type its field names is laid out by
-//! its id, and the strongest mark the named type carries masks every value inside it: its fields could be
-//! the named type's.
+//! Doubles (wire 5) decode as numbers, and in a field of kind `f32`, `f64` or `byte` wires 0 and 1
+//! are the numbers 0 and 1 (FACT, docs/research/protocol-map/encoding.md section 2). A field of
+//! kind `result` decodes as its code and text ([`DecodedValue::Result`]), the whole value sealed
+//! under a mark; without a schema kind, a result prints its code and the size of its text, never
+//! the text. Nested sequences laid out by a type id are parsed under the set's hints
+//! ([`crate::WireHints`] for [`SchemaSet`]). Embedded structs (wire 23, [`DecodedValue::Embedded`])
+//! and lists (wire 31, [`DecodedValue::List`]) are masked as anywhere else; a marked struct or list
+//! keeps its shape with every value inside masked, and a struct of another type id than its field
+//! names is masked by the strongest mark that type carries.
 //!
 //! A blob whose layout marks parts of itself ([`crate::blob`]) is sealed whole with the strongest of those
 //! marks, and the parts are kept in it as sealed values ([`Sensitive::parts`]), so that code such as a
 //! redaction post-scan can learn them. A blob whose marked parts cannot be found is sealed whole too, with an
 //! anomaly.
 //!
-//! [`decode_with`] also enforces [`ParseLimits`]: a message decodes at most `max_fields` fields, its nested
-//! ones included, and parses nested sequences, structs and lists down to `max_depth` levels below its body.
-//! What lies beyond is reported as an anomaly. A nested sequence the limits stopped is kept as bytes and
-//! sealed, whatever it looks like. Read whole, it could hide a value that the unlimited decode, going field
-//! by field, seals. A struct or list the limits stopped is sealed the same way.
+//! [`decode_with`] also enforces [`ParseLimits`]: what lies beyond is an anomaly, and a nested
+//! sequence, struct or list the limits stopped is kept sealed, since read whole it could hide a
+//! value the field-by-field decode seals.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -51,10 +41,8 @@ use crate::wire::wires;
 /// Depth limit for guessing nested sequences inside unknown fields (adversarial input could nest deeply).
 const GUESS_DEPTH: usize = 4;
 
-/// Depth limit for nesting of every kind: nested sequences, envelope inner messages, structs, lists and
-/// guesses. Struct fields cannot nest without bound (trove-schema rejects struct cycles), but an envelope
-/// may list an inner type that is itself an envelope carrying it again, and the structs inside a guessed
-/// sequence bring their own fields.
+/// Depth limit for nesting of every kind: nested sequences, envelope inner messages, structs, lists
+/// and guesses (an envelope may list an inner type that is itself an envelope carrying it again).
 const MAX_NESTING: usize = 16;
 
 /// Text longer than this is cut in [`fmt::Display`] output.
@@ -426,13 +414,9 @@ fn has_email(bytes: &[u8]) -> bool {
     })
 }
 
-/// Sensitivity for bytes that should follow `def` but were not parsed, `error` saying why. Secret when
-/// the layout can carry a sensitive value or a parse limit stopped them; otherwise whatever the bytes
-/// look like.
-///
-/// Bytes a limit stopped would parse, and without the limit their fields would be judged one by one.
-/// Judged whole, a field's neighbours can hide what it holds (the tag byte after an email's host name
-/// may be `.`), so they are sealed whatever they look like.
+/// Sensitivity for bytes that should follow `def` but were not parsed, `error` saying why: secret
+/// when the layout can carry a sensitive value or a parse limit stopped them, since judged whole a
+/// field's neighbours can hide what it holds; otherwise whatever the bytes look like.
 fn undecoded_class(
     schema: &SchemaSet,
     def: Option<&MessageDef>,

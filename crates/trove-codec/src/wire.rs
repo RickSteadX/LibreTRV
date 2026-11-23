@@ -379,12 +379,6 @@ impl Writer {
         self
     }
 
-    /// Appends the end marker `0x0F`.
-    pub fn end_marker(&mut self) -> &mut Self {
-        self.buf.push(END_MARKER);
-        self
-    }
-
     /// The bytes written so far.
     pub fn as_slice(&self) -> &[u8] {
         &self.buf

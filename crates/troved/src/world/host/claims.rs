@@ -98,9 +98,8 @@ pub(super) struct Listed {
 
 impl WorldHost {
     /// What `account`'s window lists at an entry whose login began at `started` (design section
-    /// 3.1): its waiting claims, oldest first, then those claimed since the login began, newest
-    /// first, at most [`CLAIMS_KEPT`] in all, each shown and of a template that reads against its
-    /// class. The login's start is taken to the registry's clock, on which receipts were given.
+    /// 3.1): its waiting claims, oldest first, then those claimed since, newest first, at most
+    /// [`CLAIMS_KEPT`].
     pub(super) fn listed_claims(
         &self,
         store: &mut Store,
@@ -129,8 +128,8 @@ impl WorldHost {
     }
 
     /// `session`'s window looked at its claims `looks` times in one burst (`ClientSeenAll`, design
-    /// section 3.2): the unseen claims it lists are marked seen in one write, and the client gets
-    /// as many `ClaimsSeenCompleted`, then one delta setting f13 on those, in one frame.
+    /// section 3.2): the unseen claims it lists are marked seen, and the client is told in one
+    /// frame.
     ///
     /// # Errors
     ///
@@ -210,10 +209,7 @@ impl WorldHost {
     }
 
     /// A reward of play to `account` (design section 2.2): the claims of `keys` as `claiming`
-    /// gives them, a row for each it gives whole. When any template pays at once (f11) they are
-    /// paid in one commit with their rows Claimed and `marks`; when none does, or the items do not
-    /// fit, the rows wait, with `marks`; when it gives nothing, the rows are Claimed with `marks`.
-    /// A row that does not fit its class is kept from the window. The caller tells [`Gave`].
+    /// gives them, paid at once or waiting, with `marks`; the caller tells [`Gave`].
     ///
     /// # Errors
     ///
@@ -470,10 +466,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's CLAIM of its claim `id` (design section 3.3), answered in one frame:
-    /// a waiting claim its window lists is paid in the commit that sets it Claimed, then its goods'
-    /// update, its change and `ClaimSucceeded`; a repeat of a Claimed one succeeds again; any
-    /// other gets `ClaimFailed`, code 1 when its items need two free slots and lack them, else 0,
-    /// after the change of an expired one.
+    /// a waiting claim its window lists is paid, a repeat succeeds again, and any other gets
+    /// `ClaimFailed`.
     pub(crate) fn claim(&mut self, store: &mut Store, session: SessionId, id: &str) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -496,9 +490,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's CLAIM ALL (design section 3.4): its window's waiting claims, oldest
-    /// first, each paid as [`WorldHost::claim`] pays it, the data's limit at a press (the rest
-    /// failing with code 2), then one frame of their goods, their changes and
-    /// `ClaimAllCompleted`; a press within the data's time of the last gets the empty answer.
+    /// first, each paid as [`WorldHost::claim`] pays it, up to the data's limit at a press.
     pub(crate) fn claim_all(&mut self, store: &mut Store, session: SessionId) {
         let limits = &RewardsData::builtin().claims;
         let Some(member) = self.members.get_mut(&session) else {

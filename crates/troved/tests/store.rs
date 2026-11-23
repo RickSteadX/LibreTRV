@@ -391,12 +391,7 @@ async fn purchase_answer(tap: &Tap, n: usize) -> ((i64, i64, String, i64), Vec<R
     (answer, frame)
 }
 
-/// Shop step SH4. A player with 500 credits buys the eleven Chaos Chests: its client gets the
-/// purchase update, done (0, 0) with 500 credits paid, and in its frame one own update with the
-/// eleven chests in the bag, 0xA6's credits at 0 and their receipt added to 0x2E8, an ad-hoc
-/// claim Claimed (f2 2) of the purchase's text and no f10 (rewards step RW3). A second buy is
-/// refused for want of credits (1, 1), naming them; the hidden Credit Pouch conveyance in dollars
-/// is not found (1, 5); each refusal comes alone, nothing given and the wallet unmoved.
+/// Credits buy the eleven Chaos Chests once; a second buy is refused, nothing given.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn credits_buy_eleven_chaos_chests_once() {
     let free = UnlockRule {
@@ -606,12 +601,7 @@ async fn pack_harness(data: StoreData) -> Harness {
     .await
 }
 
-/// Shop step SH5. An admin's `store.grant` of a pack holding the icemage, fifty boxes and 750
-/// credits to a player in the hub whose bag is full is refused, and its client gets none of it.
-/// With room, the client gets one own update with the fifty boxes in the bag and 0xA6's credits at
-/// 750, and one with 0x14 owning the icemage, its active class unchanged and no switch, and 0xA6
-/// f8 holding the icemage's product. Granted again to the account in no world, it is stored: the
-/// next entry's 0xA6 holds 1,500 credits and the icemage's product.
+/// An admin's pack owns its class unswitched, with its items and credits, stored if offline.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admins_pack_owns_its_class_unswitched_with_its_items_and_credits() {
     let harness = pack_harness(StoreData::parse(PACK_STORE).unwrap()).await;
@@ -696,10 +686,7 @@ entitlements:
   - {id: ZQ_MAKEGOOD, grants: {6: IceMage}, items: {item/lootbox/zq_crystal: 50}, gives_credits: 750, src: ours}
 ";
 
-/// Shop step SH14. An admin's `store.grant` of the runtime file's named list to a player in the
-/// hub gives it at once: one own update with the fifty boxes in the bag and 0xA6's credits at
-/// 750, and 0x14 owning the icemage, its active class unchanged. Granted again to the account in
-/// no world, it is stored: the next entry's 0xA6 holds 1,500 credits.
+/// An admin's named list of the store file shows at once and at the next entry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admins_named_list_of_the_store_file_shows_at_once_and_at_the_next_entry() {
     let data = StoreData::parse(PACK_STORE).unwrap().with_file(LIST_FILE);
@@ -811,11 +798,7 @@ async fn grant_answer(tap: &Tap, n: usize, rpc: &str) -> (Param, Vec<RawMessage>
     (status[0].clone(), frames.last().unwrap().messages)
 }
 
-/// Shop step SH6. A player holding a made-up class coin, whose 0x1FC opens the class page, picks
-/// the Credit Pouch's product with it: `OnGrantComplete (0)` alone, the coin kept and the wallet
-/// unmoved (design M2). It picks the icemage: in one frame the class events, `OnGrantComplete (2)`
-/// and an own update emptying the coin's slot, and the icemage is its class. Its made-up pouch's
-/// use shows the pouch's product, and its `Grant ()` gives 250 credits for the pouch.
+/// A class coin gives the class it picks and nothing of another page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_class_coin_gives_the_class_it_picks_and_nothing_of_another_page() {
     let coin = ItemDef {
@@ -926,12 +909,7 @@ fn mastery_and_wallet(
     shown.collect()
 }
 
-/// Shop step SH7. In a made-up mastery track whose level 31 names reward 31, whose claim conveys
-/// data/store.yaml's 100 credits, and level 33 reward 33, whose claim gives 1,000 cubits and an
-/// item, an admin's change of a player's mastery from 30 to 33 gives its client the new level,
-/// then one own update with 0xA6 at 100 credits and 1,000 cubits; from 33 to 34 the level alone.
-/// Only reward 31, given whole, leaves a receipt (rewards step RW3), which its class keeps from
-/// the window.
+/// Mastery levels pay their rewards' credits and cubits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mastery_levels_pay_their_rewards_credits_and_cubits() {
     let mut level_rewards = vec![Vec::new(); 35];
@@ -1028,11 +1006,7 @@ async fn seen_answer(player: &mut Player) -> Vec<Option<Vec<u8>>> {
 const GLYPH_CLAIMS: u64 = 900_000_000_000_729;
 const CLAIMS_EMAIL: &str = "zq.claims@example.invalid";
 
-/// Rewards step RW1. A made-up `tome_flux` template, an auto `claimprefab` of 100 flux, and a store
-/// row of it, waiting and unseen: at the login the own 0x2E8 lists it under its `seq`, the
-/// template's object with the row's base fields and f11 false. Two `ClientSeenAll` in one frame
-/// get one frame of two `ClaimsSeenCompleted`, then one delta, `{1: {f1: [{f13: true}, {}]}}` in
-/// the hand-written bytes of a two-section claim; a third gets the completion alone.
+/// The claims window lists a waiting claim, and its look marks it seen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_claims_window_lists_a_waiting_claim_and_its_look_marks_it_seen() {
     let (key, id) = ("tome_flux", "0a1b2c3d-4e5f-1a2b-8c3d-4e5f6a7b8c9d");
@@ -1219,12 +1193,7 @@ async fn claim_change(player: &mut Player) -> (u64, Obj) {
     }
 }
 
-/// Rewards step RW2. An admin's gift of the made-up `tome_flux` (100 flux) reaches the player in
-/// its world as a 0x2E8 add, waiting (f2 0). Its CLAIM gets one frame: the bag's update, the
-/// claim's change, f2 2 with f9 and f11, then `ClaimSucceeded`. An ad-hoc gift of an item the game
-/// lacks is refused. With the bag full, an ad-hoc gift of one Starglint Piñata gets `ClaimFailed (id, 0)` alone, and so does another account's claim;
-/// CLAIM ALL fails it with code 0, and a second press at once gets the empty answer. Nothing
-/// else changed.
+/// A gift waits in the claims window, and its claim pays or fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gift_waits_in_the_claims_window_and_its_claim_pays_or_fails() {
     const FLUX: &str = "item/crafting/flux";
@@ -1400,9 +1369,7 @@ async fn a_gift_waits_in_the_claims_window_and_its_claim_pays_or_fails() {
 const GLYPH_DAYS: u64 = 900_000_000_000_733;
 const DAYS_EMAIL: &str = "zq.days@example.invalid";
 
-/// Rewards step RW10, by the client's route. In seven made-up New Player days, day one a
-/// `claimpoints` of 1,000 cubits, the window's `NotifyOpenedUI` on the own entity (field 4 424)
-/// after the entry gets one own frame: 0xA6 at 1,000 cubits, then 0x350 with the 0x2E8 add.
+/// The New Player window's opening pays the first day.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_new_player_windows_opening_pays_the_first_day() {
     use trove_content::tables::LoginSchedule;

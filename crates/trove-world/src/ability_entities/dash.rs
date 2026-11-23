@@ -2,25 +2,13 @@
 //! `FUN_14075cf80`, `FUN_14075b990`, `FUN_14075b790`). At its end ([`crate::abilities`]) the line
 //! runs from where the authority had the player to where it lands. Each hostile body within
 //! [`DASH_RADIUS`] of it is hit once with the dash's f1, its f16 on each as a hit's, and
-//! each block on it that bullets meet takes f1's block damage (ours, the cells the line crosses:
-//! the exe's block query is unread).
-//!
-//! A charge's flight (the knight's Charge!, its step KN8; FACT `FUN_14075bd30`, `FUN_14075bfc0`,
-//! `FUN_14075b990`) hits about its player's box centre: on its way, swept from the last position
-//! its client reported to this one (ours: troved sees packets, not frames), each hostile body
-//! within its f3 is hit once a use with its f12; where it stops, each in that sphere with its f1,
-//! those its way hit too, and the cell a block ahead of that centre, along its jump, takes f1's
-//! block damage when a block stands there (ours, the one cell: the exe's block query is unread).
-//!
-//! A leap's slam (the Lunar Lancer's step LL7; FACT `FUN_14075bfc0`, `FUN_14075bdb0`,
-//! `FUN_14075bc40`) hits each hostile body within its f3 of its player's box centre once with its
-//! f1, and with f3 under [`SLAM_WEAR_REACH`] each block cell in that sphere takes f1's block
-//! damage (ours, the cells [`super::cells::shape_cells`] gives: the exe's block query is unread).
-//!
-//! A blink's paid move (the Fae Trickster's step FT4; FACT `FUN_1407a4990`, `FUN_140885d60`) bears
-//! its 0x146 where its player stood, with the stats its f7 lists, facing its direction made flat,
-//! the player's own facing for a straight up or down one (ours); then its player's box is swept f0
-//! along the direction to the first block ([`crate::motion::blink_stop`]). Nothing is hit.
+//! each block on it that bullets meet takes f1's block damage
+//! (ours: the exe's block query is unread, as for the others). A charge's flight (FACT
+//! `FUN_14075bd30`, `FUN_14075bfc0`, `FUN_14075b990`) hits about its player's box centre on its way
+//! and where it stops. A leap's slam (FACT `FUN_14075bfc0`, `FUN_14075bdb0`, `FUN_14075bc40`) hits
+//! within its f3, wearing blocks under [`SLAM_WEAR_REACH`] ([`super::cells::shape_cells`]). A
+//! blink's paid move (FACT `FUN_1407a4990`, `FUN_140885d60`) bears its 0x146 where its player stood
+//! and sweeps its box to the first block ([`crate::motion::blink_stop`]), hitting nothing.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -132,7 +120,7 @@ impl Sim {
     }
 
     /// The end hit of `owner`'s charge `rush` at `now` where it stands, its jump heading along
-    /// `heading` (module docs). What it tells.
+    /// `heading`. What it tells.
     pub(crate) fn rush_end(
         &mut self,
         blocks: &Blocks,

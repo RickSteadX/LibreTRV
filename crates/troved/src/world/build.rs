@@ -20,17 +20,10 @@
 //!
 //! # Placed objects (W7)
 //!
-//! A held item that places an object (a decoration, a crafting station) is placed as an object
-//! spawned from the prefab its placement material names, on the first vec3's cell, turned by
-//! `SetPlacement`'s fourth parameter in quarter turns (INFERRED from one OBSERVED placement; the
-//! client's code reads that parameter as a 2-bit value of the building tool and the third as a
-//! block's rotation, docs/research/protocol-map/world.md section 2.1;
-//! docs/research/s9-map-columns.md section 14). Until capture D5 shows
-//! the official pick-up request, the block tool picks an object up: `DamageBlocks` on its cell
-//! wears it like a block and takes it at tuning.yaml's `wear.object_max_health`,
-//! `ConfirmBlockDestruction` at once, for its owner or an admin only. A placement takes the held
-//! item from the build bag, block or object, and is refused when the bag holds none; the owner's
-//! pick-up gives it back (docs/research/drops.md).
+//! A held item that places an object is placed as an object spawned from the prefab its placement
+//! material names, turned by `SetPlacement`'s fourth parameter in quarter turns (INFERRED from one
+//! OBSERVED placement; docs/research/protocol-map/world.md section 2.1). A placement takes the held
+//! item from the build bag, and the owner's pick-up gives it back (docs/research/drops.md).
 //!
 //! # Blocks as map cells
 //!
@@ -57,25 +50,12 @@
 //!
 //! `DamageBlocks` wears a block down as the client does (FACT, docs/research/protocol-map/mining.md
 //! sections 1 and 2): each hit of the block tool does [`hit_damage`] of the player's stat 14,
-//! `trunc(stat14 × 0.1)`, up to what the block has left of the maximum health of its kind
-//! ([`trove_world::block_kinds::max_health`]), and goes to the players of the world as
-//! `MAPDATA_BLOCK_DAMAGE` with the tool's power ([`BLOCK_TOOL_POWER`], which the client never
-//! reads) and the hitter ([`protocol::block_damage`]). A hit of 0 is never sent: it would clear the
-//! block's crack (mining.md section 1.4). No hit is taken that the client would refuse (section
-//! 2.2): on a block harder than the tool's power, on a cell with wire bit 30, or in a column
-//! another id owns. A block whose wear reaches its maximum goes, as the authority's own tally makes
-//! it go (section 1.5), and so does a block the client confirms broken
-//! (`ConfirmBlockDestruction`, accepted whatever the wear, ours; the official rule takes a confirm
-//! within two hits of the maximum): either way the rest of its health goes to every player as one
-//! last hit with the hitter, then the block change to air, as the official server sent them.
-//! trove-world decides each hit and keeps the wear, in memory per world, and regrows it on its
-//! tick ([`trove_world::wear`]; `Registry::hit_blocks`, `Registry::hit_objects`,
-//! `Registry::break_block`, docs/refactor.md steps 5.2 and 5.4): troved gives it the tool,
-//! [`BLOCK_TOOL_POWER`] and [`hit_damage`], keeps the reach and sends its events
-//! (`crate::world::host`). tuning.yaml's `wear.regrow_after_ms` after its last hit, a block that
-//! still stands regrows, one damage message with the negative amount, without power or hitter
-//! (OBSERVED form and delay, docs/research/s1-gameplay-messages.md section 6.2; the official server
-//! sometimes split it in steps).
+//! `trunc(stat14 × 0.1)`, sent as `MAPDATA_BLOCK_DAMAGE` with [`BLOCK_TOOL_POWER`] and the hitter
+//! ([`protocol::block_damage`]). No hit is taken that the client would refuse (section 2.2), and
+//! trove-world decides each hit and keeps the wear ([`trove_world::wear`]). A block that still
+//! stands regrows tuning.yaml's `wear.regrow_after_ms` after its last hit, as one damage message
+//! with the negative amount (OBSERVED form and delay, docs/research/s1-gameplay-messages.md section
+//! 6.2).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -122,8 +102,7 @@ const BLOCK_TOOL_DAMAGE: f32 = 0.0;
 
 /// What one hit of the block tool does to a block for a player whose stat 14 is `stat14`: the
 /// client's own amount, `trunc((float)(stat14 × f12) × 0.1 + f31)`, 0 when that is not above 0
-/// (FACT, `FUN_140765c00`, mining.md section 1.1). Stat 14 at 1,000, troved's
-/// (`crate::world::content::BaseStats::of`), does 100 a hit.
+/// (FACT, `FUN_140765c00`, mining.md section 1.1).
 pub(crate) fn hit_damage(stat14: f32) -> u32 {
     // The client multiplies in single precision, by the double 0.1, and goes back to a float.
     let damage =
@@ -137,9 +116,7 @@ pub(crate) fn hit_damage(stat14: f32) -> u32 {
 }
 
 /// Most stored edits sent to a player when it enters a world (nearest first): one full blueprint
-/// stamp ([`super::stamp::MAX_STAMP_VOXELS`]); ours. They share frames ([`MAP_FRAME_BYTES`]),
-/// about 0.6 MB for the most, under a third of the map-data outbox
-/// ([`super::host::MAP_OUTBOX_BYTES`]).
+/// stamp ([`super::stamp::MAX_STAMP_VOXELS`]); ours.
 pub(crate) const MAX_ENTRY_EDITS: usize = super::stamp::MAX_STAMP_VOXELS;
 
 /// Most bytes of the messages that share one frame (`super::host::Lane`); ours. The official
@@ -272,9 +249,7 @@ pub(crate) fn block_changes(cells: impl IntoIterator<Item = ([i32; 3], Cell)>) -
 }
 
 /// [`block_changes`] whose list 4 carries `bodies`, the block entities of their cells
-/// ([`protocol::block_change_with`]); a body on a cell `cells` leaves out changes in place, its
-/// chunk's change holding list 4 alone where no cell of its changed (the form of most column
-/// overrides, OBSERVED).
+/// ([`protocol::block_change_with`]), list 4 alone where no cell of its chunk changed (OBSERVED).
 pub(crate) fn block_changes_with(
     cells: impl IntoIterator<Item = ([i32; 3], Cell)>,
     bodies: impl IntoIterator<Item = ([i32; 3], Arc<[u8]>)>,

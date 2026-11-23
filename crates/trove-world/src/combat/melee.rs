@@ -2,37 +2,18 @@
 //! prefab's melee component holds (FACT, `trove_content::tables::MeleeVolume`, read per class
 //! from the install), placed as the client's melee component places it.
 //!
-//! - A shape on the attacker itself (no bone: the bard's swing, the pirate's shotgun, the
-//!   knight's smash) stands at the attacker's feet turned by its facing (FACT, `FUN_14076ebe0`),
-//!   and a target is hit when its physics body meets the shape, each of its capsules
-//!   ([`MeleeReach::reaches_capsule`]: a mob's 0x0A capsule, a compound's, a player's
-//!   `Body::PLAYER`, whose place on its feet is INFERRED), else an upright column
-//!   [`TARGET_RADIUS`] wide and its height tall (ours, for a body of none or a box). No block
-//!   stands between (FACT, the client's melee tests no ray).
-//! - A shape on a bone (the weapon's: the knight's, the ninja's, the lancer's capsule) moves with
-//!   the swing's animation. With the animation read ([`Sweep`], from the install's Granny files,
-//!   `trove_content::tables::Swings`), the shape is placed at the bone's place, times the scale
-//!   the attacker is drawn at ([`MeleeReach::scaled`]), and turn at every moment of the swing's
-//!   hit windows and its single hits, turned by the attacker's facing, and a target is hit when
-//!   its body meets the shape at any of them: the volume the client's melee component sweeps,
-//!   overlapping every update between `hit_begin` and `hit_end` (FACT,
-//!   docs/research/w13c-granny-swings.md section 4). A sweep is one hit window's or single hit's
-//!   ([`Sweep::of_window`], [`Sweep::of_hit`]): troved's world host strikes it when the client's
-//!   window ends, in the variant the client plays (the knight's left and right swings in turn) at
-//!   the client's attack speed (w13c section 4.1), from where the attacker stands then (ours: the
-//!   client layers movement and aim over the swing, not modelled); a class ability's the same, at
-//!   its animation's hits. A strike not timed so (without the world host's plan) sweeps its
-//!   variant's whole swing ([`Sweep::of`]).
-//! - A shape on a bone without a read animation sweeps S1's arc: the bone hangs [`HAND_REACH`]
-//!   from the attacker's axis, so a target is hit within the hand's reach plus the shape's extent
-//!   (`MeleeShape::extent`) plus [`TARGET_RADIUS`], within [`super::SWING_ARC`] of the facing or
-//!   [`super::SWING_CLOSE`] at any angle, its feet within [`super::SWING_HEIGHT`] of the
-//!   attacker's (s8-combat section 3.3: hits to 3.03 blocks and 56° at p90, OBSERVED).
-//! - Without a facing, any kind reaches only what stands close, as a swing without one
-//!   ([`super::swing_hits`]).
+//! - A shape on the attacker stands at its feet turned by its facing (FACT, `FUN_14076ebe0`) and
+//!   hits a body it meets ([`MeleeReach::reaches_capsule`]; a player's place on its feet INFERRED);
+//!   no block stands between (FACT, the client's melee tests no ray).
+//! - A shape on a bone with a read animation ([`Sweep`]) sweeps the bone's place at every moment of
+//!   the hit windows (FACT, docs/research/w13c-granny-swings.md section 4), one window a sweep
+//!   ([`Sweep::of_window`], [`Sweep::of_hit`]).
+//! - Without a read animation it sweeps S1's arc ([`HAND_REACH`], [`TARGET_RADIUS`],
+//!   [`super::SWING_ARC`]; s8-combat section 3.3: hits to 3.03 blocks and 56° at p90, OBSERVED);
+//!   without a facing, only what stands close ([`super::swing_hits`]).
 //!
-//! The attacker frame is the model's (OBSERVED, w13c section 5): y up, +z the facing, +x what a
-//! yaw turns to (cos yaw, 0, −sin yaw), one unit a block.
+//! The attacker frame is the model's (OBSERVED, w13c section 5): y up, +z the facing, +x what a yaw
+//! turns to (cos yaw, 0, −sin yaw), one unit a block.
 
 use std::sync::Arc;
 
@@ -261,7 +242,7 @@ impl MeleeReach {
     }
 
     /// Whether a melee hit from feet at `at`, facing `yaw`, meets a target whose feet are at
-    /// `target`, `radius` wide either way and `height` tall (module docs).
+    /// `target`, `radius` wide either way and `height` tall.
     #[must_use]
     pub fn reaches(
         &self,
@@ -340,7 +321,7 @@ impl MeleeReach {
     }
 
     /// Whether a melee hit from feet at `at`, facing `yaw`, meets a capsule of a compound body,
-    /// every point within `radius` of the segment `core` (module docs): the shape placed as for a
+    /// every point within `radius` of the segment `core`: the shape placed as for a
     /// column, met by the capsule; without a facing or a read swing of a shape on a bone, the
     /// column's rule at the capsule's point nearest `at`.
     #[must_use]

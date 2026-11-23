@@ -19,17 +19,6 @@
 //! "Gardening Recipes" badge's claim, which never pays, the badge owned; gardening step GD7), and
 //! is used up for it alone when the player knew the rest already.
 //!
-//! A craft's result that is no item may be granted here ([`granted`]): a recipe to unlock
-//! (collectable kind Recipe), a claim whose grants are all classes, by their store product (the
-//! 18 `crafting_class_*` claims), or recipes (the three `recipe_prismatic_*_knowledge` claims and
-//! a turkeytopia one; the install's `prefabs/claim`), and a collectable troved's players own
-//! (`crate::world::content::PlayerBuilder::collectable_key`), which they have unless an admin took
-//! it away. trove-world asks whether the player lacks it when it checks the craft ([`lacks`]), and
-//! names it at each tick that made items ([`WorldEvent::Crafted`]); the player then sees its
-//! recipes, classes or collections change in place (`crate::world::content::HubEntry::changes`),
-//! just before the craft's own frame, and a collectable given back adds its stats and ally as an
-//! admin's grant does.
-//!
 //! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used up for its souls, `OnConsumed` and the own
 //! 0x258 in one frame (OBSERVED, the dragon badges' goldens), its badges then checked. An item a
 //! badge tier of no counter asks consumed (data/metrics.yaml's `badges`) is used up only when that
@@ -58,7 +47,7 @@ use crate::world::content::{OwnIds, PlayerBuilder, PlayerProfile, class_of_grant
 /// The source of a recipe's Trove mastery in the track's field 0 (INFERRED, module docs).
 const MASTERY_SOURCE_RECIPE: i64 = 2;
 
-/// What a craft's result grants (module docs): recipes as the registry spells them, classes by
+/// What a craft's result grants: recipes as the registry spells them, classes by
 /// file stem, collectables by key.
 #[derive(Debug, Default)]
 struct Granted {
@@ -105,7 +94,7 @@ pub(super) fn lacks(
     Some(granted(content, players, result)?.lacked(&content.recipes, member, owned))
 }
 
-/// What `result` grants (module docs); `None` for a result troved does not grant: an unknown
+/// What `result` grants; `None` for a result troved does not grant: an unknown
 /// recipe or claim, a claim that grants anything else, or a collectable troved's players do not
 /// own (a fish, a geode companion, a memento).
 fn granted(
@@ -153,7 +142,7 @@ fn granted(
 }
 
 /// The recipes a stash draws from, as the registry spells them, each once: those of its groups
-/// when it draws recipes, the one kind of collectable troved's players lack (module docs).
+/// when it draws recipes, the one kind of collectable troved's players lack.
 fn drawn_from(book: &RecipeBook, def: &ItemDef) -> Vec<String> {
     let draws = def.random_unlock.as_ref();
     let Some(draw) = draws.filter(|draw| draw.kinds.contains(&collection_type::RECIPE)) else {
@@ -359,7 +348,7 @@ impl WorldHost {
         }
     }
 
-    /// Gives `session`'s player what of `granted` it lacks (module docs): the store keeps it, its
+    /// Gives `session`'s player what of `granted` it lacks: the store keeps it, its
     /// own entity shows it in place, each recipe new to it gives its mastery, and a collectable
     /// given back adds its stats and ally.
     fn unlock(&mut self, store: &mut Store, session: SessionId, granted: &Granted) {
@@ -429,9 +418,7 @@ impl WorldHost {
     }
 
     /// Shows `session`'s player what the store keeps of it now, its own entity having been the
-    /// player of `before` with its ids: its recipes and classes, the collectables it owns but
-    /// `unowned` when some were given back, with their stats and ally, and the mastery of the
-    /// `learnt` recipes new to it (module docs).
+    /// player of `before` with its ids: its recipes, classes and collectables (module docs).
     pub(super) fn show_unlocked(
         &mut self,
         store: &mut Store,

@@ -176,23 +176,29 @@ pub(crate) fn inventory_events(
         return Vec::new();
     }
     let shown = update.for_others();
-    let mut events = vec![Outgoing::new(
-        owner,
-        WorldEvent::InventoryChanged {
-            player: entity,
-            update,
-        },
-    )];
+    let told = WorldEvent::InventoryChanged {
+        player: entity,
+        update,
+    };
+    owner_and_others(owner, told, entity, shown, others)
+}
+
+/// `owner` told `told`, then each of `others` `shown`, the slots of `entity`'s update it is shown
+/// ([`InventoryUpdate::for_others`]), when there are any.
+pub(crate) fn owner_and_others(
+    owner: SessionId,
+    told: WorldEvent,
+    entity: EntityId,
+    shown: InventoryUpdate,
+    others: Vec<SessionId>,
+) -> Vec<Outgoing> {
+    let mut events = vec![Outgoing::new(owner, told)];
     if !shown.is_empty() {
-        events.extend(others.into_iter().map(|to| {
-            Outgoing::new(
-                to,
-                WorldEvent::InventoryChanged {
-                    player: entity,
-                    update: shown.clone(),
-                },
-            )
-        }));
+        let event = WorldEvent::InventoryChanged {
+            player: entity,
+            update: shown,
+        };
+        events.extend(Outgoing::each(others, &event));
     }
     events
 }

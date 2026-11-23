@@ -17,15 +17,11 @@
 //! refused as a public address. An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is judged by its
 //! IPv4 address and connected to as IPv4. Port 0 is refused.
 //!
-//! Host names are resolved once. Every address they resolve to must pass, and the connection goes
-//! to one of exactly those checked addresses, so a second lookup cannot redirect it. The only way
-//! to open a connection in this crate is the crate-private `connect`, which takes a [`CheckedTarget`]; nothing
-//! outside this module can build one without passing the checks. A test in `tests/no_bypass.rs`
-//! fails if any other source file of the crate opens sockets itself.
-//!
-//! Refusals name the rule that refused the address, so a user can see why. Error messages quote
-//! the address (never secret) cut to a bounded length, because a world address can come from a
-//! hostile server.
+//! Host names are resolved once, every address must pass, and the connection goes to one of exactly
+//! those addresses. The only way to connect is the crate-private `connect`, which takes a
+//! [`CheckedTarget`] only this module builds; `tests/no_bypass.rs` fails if any other source file
+//! opens sockets. Refusals name the rule and quote the address cut to a bounded length, since a
+//! world address can come from a hostile server.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

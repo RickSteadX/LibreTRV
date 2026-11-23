@@ -10,11 +10,9 @@ pub const BLOCK: usize = 16;
 
 /// Largest body length accepted, inclusive: 16 MiB.
 ///
-/// P1 refuses `len > 0x0100_0000`, so a body of exactly 16 MiB passes (p1-frame-layer.md
-/// section 1). P1 then stalls the connection; this crate reports [`FrameError::Oversized`]
-/// instead, and the connection should be closed. P1's cap is a placeholder until spike S2 has
-/// measured real traffic; [`FrameConfig::max_body_len`](crate::FrameConfig::max_body_len)
-/// can only tighten it.
+/// P1 refuses `len > 0x0100_0000`, so a body of exactly 16 MiB passes (p1-frame-layer.md section
+/// 1); where P1 stalls, this crate reports [`FrameError::Oversized`].
+/// [`FrameConfig::max_body_len`](crate::FrameConfig::max_body_len) can only tighten it.
 pub const MAX_BODY_LEN: u32 = 0x0100_0000;
 
 /// How the decrypted, unpadded body of a frame is read.

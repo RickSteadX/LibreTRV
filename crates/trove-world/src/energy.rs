@@ -5,58 +5,34 @@
 //! field 5, which only the owner gets (FACT). Its health tick regenerates it on every side, but
 //! only the authority spends it: the set `FUN_1408c2030` returns at once off role 0, and on the
 //! authority it tells the owner each new whole number with `SetCombatEnergyLocal (int)` (FACT,
-//! note section 3.4). [`Energy`] is troved's copy, the authority's, with the exe's rules:
-//!
-//! | Rule | What [`Energy`] does | FACT |
-//! |---|---|---|
-//! | Regeneration ([`Energy::regenerate`]) | while current health is above 0, dt × stat 5 EnergyRegen × 0.1 a second, then clamped to [−75, stat 3 MaxEnergy]; it reports nothing | `FUN_1408c2810` |
-//! | The whole number ([`Energy::integer`]) | the value truncated toward zero, `(int)`; every check and spend reads it | `FUN_1408c0d20` |
-//! | The integer maximum ([`EnergyStats::max_integer`]) | stat 3 through the stats' integer getter, floor(v + 0.5) | `FUN_1408c0f00`, `FUN_1408f2590` |
-//! | A set ([`Energy::set`]) | below −75 becomes −75, else above the integer maximum becomes it; the value becomes that whole number, reported when the old value truncated differs from it | `FUN_1408c2030` |
-//! | The costs | 0x16E's f4 a float, 0xBA's f3 a whole number, both as they are; 0x72's f11 through the item's `useCost` modifier, a float; 0x10E's f7 through it, truncated toward zero | `FUN_14079ec80`, `FUN_14078d640`, `FUN_1407a98b0`; `FUN_1407423e0` → `FUN_1407b7620` |
-//! | The begin rules ([`EnergyRule`], [`Energy::may_begin`]) | 0x16E, 0xBA and 0x72: a cost of 0 or less, or a whole number above 0; 0x10E: refused only when its whole cost is above 0 and the whole number below 0 | `FUN_14079eb20`, `FUN_14078d640`, `FUN_1407a98b0`, `FUN_140742080` |
-//! | A spend ([`Energy::spend`]) | 0x16E, 0xBA and 0x72: only with a cost above 0 and a whole number above 0, the whole number less the cost, truncated toward zero, is set; with a cost of 0 or less nothing is spent and the use goes on; otherwise nothing is spent and the use fails ([`Spend::Refused`]), but a throw goes on all the same. 0x10E, and a 0xC8 with f18: always the whole number less its whole cost, so even a cost of 0 drops the fraction and a negative one is a gain | 0x16E `FUN_14079ec80`, 0xBA `FUN_14078d640`, 0x72 `FUN_1407a9a20` (which `FUN_1407a9b70` asks), 0x10E `FUN_140742d50`, 0xC8 `FUN_14061f6c0` |
-//! | A refill ([`Energy::refill`]) | sets the integer maximum | `FUN_1408c1af0` |
-//! | A rescale ([`Energy::rescale`]) | when stat 3 changes from a maximum above 0 while energy is above 0: the whole number over the old maximum times the new one, at least 1, truncated, then set | `FUN_1408c25c0` |
-//!
-//! So 0.5 left refuses an Ice Crash (0x16E) and −0.9 still begins a Frozen Ward (0x10E): both
-//! truncate to 0. A 0x10E costing 40.5 takes 40, and one costing 0.5 begins and takes only the
-//! fraction. A spend goes into debt, down to −75, though a 0x16E or 0xBA spends only from a whole
-//! number above 0 (OBSERVED: 5 of the 32 `SetCombatEnergyLocal` the official server sent the
-//! hub-world golden's ice mage were below 0, note section 3.4).
-//!
-//! Each set gives the new whole number when it changed, which the interaction reports
-//! ([`crate::WorldEvent::EnergySet`], [`crate::abilities`]) and the host sends as
-//! `SetCombatEnergyLocal` (plan step 8), and which the player's triggers hear as a share (f33,
-//! f34; the Solarion's step SO4); regeneration gives nothing, since the client regenerates by
-//! itself (FACT: it does not go through the set).
-//!
-//! # Lazily, from the elapsed time
-//!
-//! [`Energy`] keeps the value and the time it was brought up to date, and
-//! [`Energy::regenerate`] adds what the time since gave (ours: the exe adds each frame's share).
-//! The checks and the sets act on the value as of the last regenerate, so a host regenerates
-//! first, as [`crate::Registry`] does through the player; its instances also regenerate every
-//! player at each tick (ours), so that a change of stat 5 counts from the tick it falls in. Off
-//! health the clock stops, and the next regenerate while alive starts it again and clamps the
-//! value, as the exe's first tick does. A new [`Energy`] ([`Energy::full`], at the world join)
-//! holds stat 3 itself, as troved's entry gives the client in 0x02 field 5, and starts with its
-//! clock stopped. A respawn leaves the energy as the death left it: the client never sets its
-//! own (`FUN_1408c2030` returns at once off role 0), so a refill there would need a
-//! `SetCombatEnergyLocal`, which a later step of the plan may send.
-//!
-//! # Not modelled
-//!
-//! - The integer maximum's getter also caps it by health +0x594 when that is 0 or more (FACT,
-//!   `FUN_1408c0f00`). troved holds no such value and knows nothing that sets it (UNKNOWN), so
-//!   there is no cap.
-//! - In hotbar mode 3 (component 0x2f's +0x410 is 3) the N-charge at +0x138 takes the energy's
-//!   place in the getter (FACT, `FUN_1408c0d20`); it regenerates by stat 43 up to stat 42 in the
-//!   same health tick (FACT, `FUN_1408c2810`). troved runs no such hotbar.
-//! - The rescale runs only when its stat listener's flags have bit 2 set (FACT, `FUN_1408c25c0`);
-//!   what that bit marks is UNKNOWN, and a host is to rescale at every change of stat 3
-//!   (INFERRED). troved's restats do not call it yet: they will once its whole number can go out
-//!   as `SetCombatEnergyLocal` (a later step of the plan).
+//! note section 3.4). [`Energy`] is troved's copy, the authority's, with the exe's rules (FACT):
+//! - Regeneration ([`Energy::regenerate`], `FUN_1408c2810`): while alive, dt × stat 5 × 0.1 a
+//!   second, clamped to [−75, stat 3]; it reports nothing, since the client regenerates by itself
+//!   (FACT: it does not go through the set). troved adds it lazily from the elapsed time (ours).
+//! - The whole number ([`Energy::integer`], `FUN_1408c0d20`) truncates toward zero, `(int)`, and
+//!   every check and spend reads it; the integer maximum ([`EnergyStats::max_integer`],
+//!   `FUN_1408c0f00`, `FUN_1408f2590`) is floor(stat 3 + 0.5).
+//! - A set ([`Energy::set`], `FUN_1408c2030`) clamps to [−75, the integer maximum] and reports a
+//!   changed whole number; a refill ([`Energy::refill`], `FUN_1408c1af0`) sets the integer
+//!   maximum; a rescale ([`Energy::rescale`], `FUN_1408c25c0`), when stat 3 changes from a maximum
+//!   above 0 while energy is above 0, scales the whole number to the new maximum, at least 1.
+//! - The costs: 0x16E's f4 a float, 0xBA's f3 a whole number, 0x72's f11 through the item's
+//!   `useCost` modifier, 0x10E's f7 through it truncated (`FUN_14079ec80`, `FUN_14078d640`,
+//!   `FUN_1407a98b0`; `FUN_1407423e0` → `FUN_1407b7620`).
+//! - The begin rules ([`EnergyRule`]): 0x16E, 0xBA and 0x72 begin at a cost of 0 or less or a
+//!   whole number above 0; 0x10E is refused only when its whole cost is above 0 and the whole
+//!   number below 0 (`FUN_14079eb20`, `FUN_14078d640`, `FUN_1407a98b0`, `FUN_140742080`).
+//! - A spend ([`Energy::spend`]): 0x16E, 0xBA and 0x72 set the whole number less the cost only
+//!   with a cost and a whole number above 0, spend nothing at a cost of 0 or less, and otherwise
+//!   fail ([`Spend::Refused`]), a throw going on all the same; 0x10E, and a 0xC8 with f18, always
+//!   take the whole number less the whole cost (0x16E `FUN_14079ec80`, 0xBA `FUN_14078d640`, 0x72
+//!   `FUN_1407a9a20` (which `FUN_1407a9b70` asks), 0x10E `FUN_140742d50`, 0xC8 `FUN_14061f6c0`). A
+//!   spend goes into debt down to −75 (OBSERVED: 5 of the 32 `SetCombatEnergyLocal` the official
+//!   server sent the hub-world golden's ice mage were below 0).
+//! - Not modelled: the cap by health +0x594 (FACT, `FUN_1408c0f00`; UNKNOWN what sets it), hotbar
+//!   mode 3's N-charge, which takes the energy's place (FACT, `FUN_1408c0d20`) and regenerates by
+//!   stat 43 up to stat 42 (FACT, `FUN_1408c2810`), and the rescale's flag bit 2 (FACT,
+//!   `FUN_1408c25c0`; UNKNOWN what it marks; INFERRED a host rescales at every change).
 //!
 //! The values here are the player's and never go to a log.
 
@@ -107,12 +83,10 @@ impl EnergyStats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnergyRule {
     /// The summon 0x16E's, the shooter 0xBA's, the thrower 0x72's and the teleport 0x78's (its f5,
-    /// `FUN_14075b6f0`), with their costs as they are (0x16E's a float, 0xBA's a whole number) or
-    /// through `useCost` (0x72's, a float). Begin: a cost of 0 or less, or a whole number above 0
-    /// (FACT, `FUN_14079eb20`; `FUN_14078d640`, whose integer cost "below 1" is 0 or less).
-    /// Spend: only with a cost above 0 and a whole number above 0; with a cost of 0 or less nothing
-    /// is spent and the use goes on, otherwise nothing is spent and it fails (FACT,
-    /// `FUN_14079ec80`, `FUN_14078d640`).
+    /// `FUN_14075b6f0`): begin with a cost of 0 or less or a whole number above 0 (FACT,
+    /// `FUN_14079eb20`; `FUN_14078d640`, whose integer cost "below 1" is 0 or less), spend only a
+    /// cost above 0 from a whole number above 0,
+    /// else fail (FACT, `FUN_14079ec80`, `FUN_14078d640`).
     AboveZero,
     /// The self-cast 0x10E's, whose cost is the item's `useCost` modifier truncated toward zero
     /// (FACT, `FUN_1407423e0` → `FUN_1407b7620`). Begin: refused only when that whole cost is

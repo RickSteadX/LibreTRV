@@ -2,26 +2,15 @@
 //!
 //! Every forge window sends one request, `UpgradeItem (slot, container, type, station, booster,
 //! arg)`, and applies nothing itself (FACT, map-exe section 1). [`Registry::upgrade_item`] redoes
-//! the client's check in its order (FACT, `FUN_1406ebbf0`): the station offers the type within
-//! reach, the item is one an upgrade takes, a ring is spared four types, the item's own rule
-//! allows the type, the booster fits, and the player holds the cost. Then it takes the cost and
-//! puts the new values in the item's slot in one transaction, as a craft takes its ingredients
-//! ([`crate::crafting`]); the item keeps its entity and is sent as a patch of it
-//! ([`Inventory::replace_data`]). A refusal changes and sends nothing (ours: no refusal answer is
-//! OBSERVED, and the client shows the button disabled).
-//!
-//! A piece with no stats of its own (the starter weapon, a plain grant) has its stats rolled at
-//! its first upgrade, in the same transaction, as every official piece carried rolled values
-//! (OBSERVED, 775 of 775; design section 3.9), from its id, so a preview shows them; a plain gem is
-//! made at level 1 of its tier the same way. The upgrade's own rolls draw from the request's seed.
-//! A gem's upgrade is answered first with its result (`OnUpgradeFinished`, OBSERVED S1; design
-//! section 3.4), then as a change of its gems; a gem's level-up, which needs no station, may fail
-//! and still takes its cost (design section 7.4, the owner's answer), and its tier-up takes a
-//! converter (section 7.5).
-//!
-//! The gear window shows the rarity step's values and the next aura from a preview it asks for
-//! ([`Registry::preview_upgrade`]): the item as the upgrade would make it, which the player's
-//! own 0x126 carries (FACT, `FUN_140336a90`; the answer's form INFERRED, design section 3.6).
+//! the client's check in its order (FACT,
+//! `FUN_1406ebbf0`), then takes the cost and puts the new values in the item's slot in one
+//! transaction ([`Inventory::replace_data`]); a refusal changes and sends nothing (ours: no refusal
+//! answer is OBSERVED). A piece with no stats has them rolled at its first upgrade (OBSERVED, 775
+//! of 775 official pieces carried rolled values; design section 3.9); a gem's upgrade is answered
+//! first with
+//! `OnUpgradeFinished` (OBSERVED S1). The gear window's preview ([`Registry::preview_upgrade`]) is
+//! the item as the upgrade would make it, carried in the player's own 0x126 (FACT, `FUN_140336a90`;
+//! the answer's form INFERRED, design section 3.6).
 
 mod auras;
 mod data;
@@ -185,12 +174,9 @@ impl Registry {
         Ok(events)
     }
 
-    /// `PreviewUpgradeItem` of `session`'s player, which its forge window sends for IncreaseRarity
-    /// and PickNewParticles, the types that roll nothing (FACT, `FUN_140337e20`; design section
-    /// 3.6): the item as the upgrade would make it, checked as [`Registry::upgrade_item`] checks
-    /// it but for the station and the cost, or nothing; the window holds it until its
-    /// `ClearStoredItem` ([`Registry::clear_stored_item`]), and an upgrade of the item shows it
-    /// again.
+    /// `PreviewUpgradeItem` of `session`'s player for the types that roll nothing (FACT,
+    /// `FUN_140337e20`; design section 3.6): the item as [`Registry::upgrade_item`] would make it,
+    /// held by the window until [`Registry::clear_stored_item`].
     ///
     /// # Errors
     ///
@@ -373,7 +359,7 @@ fn fits(request: &UpgradeRequest<'_>, data: &ItemData, content: &WorldContent) -
 /// The values an upgrade works on (check step 2): a rolled piece's or a gem's own, or, for a
 /// piece with no stats of its own, its stats rolled at its prefab's rarity and level from its id,
 /// so that a preview and the upgrade roll the same, and for a gem with none, the gem made at level
-/// 1 of its prefab's tier from its id (module docs).
+/// 1 of its prefab's tier from its id.
 fn upgradable(
     def: &ItemDef,
     item: &Item,
@@ -438,13 +424,9 @@ fn apply(
     gem_upgrade_result::SUCCESS
 }
 
-/// What the request's upgrade of the item of `data` costs (FACT, `FUN_1406eb030`): a piece's star
-/// the upgrade table's record of its rarity at key stars + 1, its rarity step the next rarity's key
-/// 0 (`FUN_1407efe80`, `FUN_1407eff10`), a gem's Reroll Stat its tier's list (`FUN_14019d330`),
-/// its level-up its next level's ([`gems::level_cost`], less the player's `efficiency`), its
-/// tier-up its tier's converter ([`gems::converter`]; the booster that names it not again), any
-/// other type the station's materials, and Improve Stat its focus too (ours: the window lists it,
-/// FACT, and WIKI Gem Forge says a focus and Glim; design section 3.3).
+/// What the request's upgrade of the item of `data` costs (FACT, `FUN_1406eb030`; `FUN_1407efe80`,
+/// `FUN_1407eff10`, `FUN_14019d330`; [`gems::level_cost`] less `efficiency`, [`gems::converter`]),
+/// Improve Stat its focus too (ours, FACT the window lists it).
 fn cost(
     request: &UpgradeRequest<'_>,
     (def, data): (&ItemDef, &ItemData),

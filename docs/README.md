@@ -9,13 +9,12 @@ Kept current as the work lands.
 - [status.md](status.md): what is built, what tested it, and what the real client has shown.
 - [flows.md](flows.md): the login and the game messages as troved and trove-client speak them, step by step.
 - [backlog.md](backlog.md): everything that waits, on the owner, on evidence or on other work, with its reason.
+- [decisions.md](decisions.md): the owner's decisions that still hold from the finished gear, worlds, showcase and
+  refactor plans.
 - [abilities-plan.md](abilities-plan.md): the class abilities engine and how each class was built on it.
-- [gear-plan.md](gear-plan.md): inventory, gear, styles, gems, collections, chests and loot.
 - [worldgen.md](worldgen.md): world generation behind the hub's plaza.
-- [worlds-plan.md](worlds-plan.md): adventure worlds, world changes, the atlas, dungeons and bosses.
 - [parity.md](parity.md): troved against the official server, area by area.
 - [admin-gui.md](admin-gui.md): the local admin web page and what it can do.
-- [showcase.md](showcase.md): the showcase plan, the owner's decisions behind it and its shot list.
 - [runbooks/](runbooks/): step-by-step procedures: the [S1 official capture](runbooks/S1-official-capture.md), the
   [real client against troved](runbooks/S4-real-client.md) and the [load benchmark](runbooks/benchmark.md).
 - [research/](research/): the evidence behind the code. Spike results, capture and wire decodes, exe reads per
@@ -24,33 +23,47 @@ Kept current as the work lands.
 Claims in these files are marked FACT (read in the exe or verified on this machine), OBSERVED (seen in a capture),
 INFERRED or UNKNOWN.
 
-## History
+## The plan of 2026-10-18
 
-Kept as they were written. Code and other docs cite them by name and section, so they stay where they are.
+Two files of the plan written before any code stay, because PLAN.md links them:
+[04-architecture-options.md](04-architecture-options.md) (architectures A, B and C) and
+[06-protocol-versioning.md](06-protocol-versioning.md) (how a client patch maps to a protocol profile). The brief is
+`git show 68052cb:PLAN.md`. [refactor.md](refactor.md) is a stub: the October 2026 refactor is complete.
 
-The plan of 2026-10-18, written before any code (the brief is `git show 68052cb:PLAN.md`; §N refers to its sections):
+## Removed docs
 
-- [00-overview.md](00-overview.md): the plan's summary and context (§0).
-- [01-evidence.md](01-evidence.md): local facts and prior art (§1a, §1b).
-- [02-feasibility-matrix.md](02-feasibility-matrix.md): what is feasible and how (§1c).
-- [03-investigation-answers.md](03-investigation-answers.md): answers to the brief's nine questions (§2).
-- [04-architecture-options.md](04-architecture-options.md): architectures A, B and C compared (§3).
-- [05-recommended-architecture.md](05-recommended-architecture.md): the architecture chosen (§4).
-- [06-protocol-versioning.md](06-protocol-versioning.md): how a client patch maps to a protocol profile (§5). Its
-  migration steps still run after every patch.
-- [07-test-client.md](07-test-client.md): the test client plan (§6).
-- [08-spikes.md](08-spikes.md): the spike list and the go/no-go (§7).
-- [09-milestones.md](09-milestones.md): milestones to the MVP and their exits (§8).
-- [10-risk-register.md](10-risk-register.md): the risk register (§9).
-- [11-constraints-and-decisions.md](11-constraints-and-decisions.md): the constraint check and the decisions taken
-  (§10, §11).
-- [12-research-sources.md](12-research-sources.md): the web research, with sources (§12).
+Code and docs cite these files by name and section. Each is whole in `git show 7d24e254:<path>`.
 
-Later:
+Removed:
 
-- [refactor.md](refactor.md): the October 2026 refactor from replicated bytes to a built protocol, with its phases,
-  findings and the owner's decisions. Complete.
-- [handoff/reversing-engineer-protocol-map.md](handoff/reversing-engineer-protocol-map.md): the 2026-10-21 brief
-  for mapping the client's protocol.
+- `docs/00-overview.md` to `docs/12-research-sources.md`, all but 04 and 06 (the plan of 2026-10-18, cited as
+  "docs/NN §N")
+- `docs/gear-plan.md`, `docs/worlds-plan.md` and `docs/showcase.md` (the step logs of the gear, worlds and showcase
+  work, cited by step: gear step N, worlds W1 to W14, showcase W1 to W7 and P1 to P7). Their decisions are in
+  [decisions.md](decisions.md), their capture requests in [backlog.md](backlog.md), and the golden facts only they
+  held in research/gear-inventory.md section 9 and research/w3-world-data-and-content.md section 11
+- `docs/handoff/reversing-engineer-protocol-map.md` (the 2026-10-21 brief for the protocol map)
+- `docs/research/wire-decode-connection-world.md`, `docs/research/wire-decode-gameplay-systems.md`
+- `docs/research/showcase-step0.md`
+- `docs/research/protocol-map/codec-proposal.md`, `docs/research/protocol-map/schema-proposal.diff`
+
+Cut, with the full text at 7d24e254:
+
+- `docs/flows.md` (sections 6 and 8, the S4 and S7 checklists)
+- `docs/refactor.md` (now a stub; cited by step, finding and decision number)
+- `docs/research/showcase-profile-template.md` (all but sections 5.3, 7 and 9)
+- `docs/worldgen.md` (the design, cost and test notes)
+- `docs/research/protocol-map/net-events.md` (the mockups)
+- `docs/research/protocol-map/messages.md` (305 unused types and every mockup)
+
+Code files the condensing removed or cut that docs still cite:
+
+- removed: `crates/trove-tools/src/fieldstats.rs`, `crates/trove-tools/src/mapstudy.rs`,
+  `crates/trove-tools/tests/private_{abilities,columns,golden,permission,stats,world_data,zones}.rs`,
+  `crates/trove-content/tests/private_entity.rs`, `crates/trove-codec/tests/protomap_mockups.rs`,
+  `crates/trove-codec/tests/examples.rs`, `crates/trove-codec/tests/typed_roundtrip.rs`, `crates/troved/tests/building.rs`,
+  `crates/troved/tests/other_players.rs`, `protocol/seeds/exe-103-457/messages.json`,
+  `protocol/seeds/exe-103-457/netevents.json`, `spikes/content_census.py`
+- cut: `crates/trove-tools/src/storestudy.rs`, `crates/trove-content/src/binfab/delta.rs`
 
 Never commit account identifiers, launcher logs, per-user `Trove.cfg`, captures, or anything cut from them.

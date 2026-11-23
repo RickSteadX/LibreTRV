@@ -224,9 +224,7 @@ impl WorldHost {
     }
 
     /// An admin's `badges.grant` of `account`'s tier of `group` at `rank` (design section 2.7):
-    /// paid and marked as a crossing pays it, under one audit row. Refused when badges are owned,
-    /// for no such tier, or one that is not the group's next (a tier above an unpaid one waits,
-    /// section 3.4).
+    /// paid and marked as a crossing pays it, under one audit row, or refused.
     ///
     /// # Errors
     ///

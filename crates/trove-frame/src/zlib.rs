@@ -43,10 +43,8 @@ impl fmt::Display for InflateErrorKind {
     }
 }
 
-/// An upper bound on the size of one sync-flushed chunk for `len` input bytes, zlib header and
-/// flush marker included. Deliberately loose: miniz_oxide falls back to stored blocks (5 bytes
-/// of overhead per block) when a block would expand, and blocks under 48 bytes use static
-/// Huffman codes (at most 9 bits per byte). A unit test checks the bound at every level.
+/// A loose upper bound on the size of one sync-flushed chunk for `len` input bytes, zlib header and
+/// flush marker included (stored blocks when a block would expand); a unit test checks it.
 pub(crate) fn deflate_chunk_bound(len: usize) -> usize {
     len.saturating_add(len / 8).saturating_add(64)
 }

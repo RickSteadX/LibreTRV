@@ -19,10 +19,8 @@ pub enum MapDataLifetime {
 
 /// How long the map data waits after the world connection has sent `WORLD_DATA`.
 ///
-/// OBSERVED order: in all three S1 world logins `WORLD_DATA` came first and the first map batch
-/// 1.2 to 1.4 s later (s2b-s7a section 4.1). INFERRED delay: a client that reads its world and
-/// map-data connections side by side could take two messages sent microseconds apart in either
-/// order; a tenth of a second keeps `WORLD_DATA` first without the official server's wait.
+/// OBSERVED order: `WORLD_DATA` first, the first map batch 1.2 to 1.4 s later (s2b-s7a section
+/// 4.1). INFERRED delay, enough to keep `WORLD_DATA` first.
 pub const MAP_DATA_AFTER_WORLD_DATA: Duration = Duration::from_millis(100);
 
 /// OBSERVED: map data lives exactly as long as its world connection (s1-capture-results
@@ -37,10 +35,8 @@ pub const MAPDATA_FIRST_PING: Duration = Duration::from_secs(7);
 pub const MAPDATA_PING_PERIOD: Duration = Duration::from_millis(527);
 
 /// `MAPDATA_PING`, the server's ping on the map-data connection, which the client echoes byte for
-/// byte: empty the first time, then `{0: f64}` (OBSERVED). The value, 0.056 to 1.026 s in S1 and
-/// always exactly an f32, is INFERRED to be the server's measured round trip; troved sends the
-/// time its previous ping took to come back, rounded to an f32, and leaves the field out until it
-/// has one.
+/// byte: empty the first time, then `{0: f64}` (OBSERVED), INFERRED to be the round trip; troved
+/// sends its previous ping's.
 #[must_use]
 pub fn mapdata_ping(round_trip: Option<Duration>) -> RawMessage {
     wire::MapdataPing {
@@ -51,9 +47,7 @@ pub fn mapdata_ping(round_trip: Option<Duration>) -> RawMessage {
 }
 
 /// One changed cell of a 16³ chunk, as `MAPDATA_CHUNK_OVERRIDES` carries it: the cell's index
-/// `y·256 + z·16 + x` inside the chunk (OBSERVED order) and what it holds in the map columns' terms:
-/// the block kind (a blueprint voxel type; 0 is air), the 32-bit data word and the light
-/// (docs/research/s9-map-columns.md).
+/// `y·256 + z·16 + x` inside the chunk (OBSERVED order), its block kind, data word and light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellOverride {
     /// `y·256 + z·16 + x` inside the chunk.
@@ -131,11 +125,9 @@ pub fn block_change_with(
 }
 
 /// `WORLD_MAP_DATA`: the 256-tall column at (`x`, `z`), its zlib `kiwid` base `column`, and, when
-/// given, the 16 chunks' overrides bottom first with field 5 set, as every column that carried
-/// them did. `entry` writes field 4 = 1, the owner the official hub entry's columns carry: field 4
-/// is the column's owner, an entity id, which the client applies when field 5 is set, and field 5
-/// alone sets the owner to 0 (FACT, docs/research/protocol-map/mining.md section 2.3). troved's
-/// own columns never carry it; tests use it to build entry columns like the captured ones.
+/// given, the 16 chunks' overrides bottom first with field 5 set; `entry` writes field 4 = 1, the
+/// owner the official hub entry's columns carry (FACT, docs/research/protocol-map/mining.md section
+/// 2.3).
 #[must_use]
 pub fn map_column(
     x: i32,
@@ -162,24 +154,17 @@ pub fn map_column(
 const MAP_COLUMN_OWNER: u32 = 4;
 
 /// `WORLD_MAP_DATA` of a map column as trove-world's model encodes it
-/// ([`trove_world::EncodedColumn`], docs/refactor.md step 4.4): fields 0 and 1 its origin (each
-/// left out when 0), 2 its blob, 4 its owner when it has one and 5 when the client is to apply
-/// it. Field 4 is an entity id, wider than the schema's `u32`, so it is written by the value rule
-/// in its place before field 5, as a captured column carries it. No field 3: the model holds a
-/// captured column's cell overrides in its cells ([`encoded_column_with`] adds the block-entity
-/// updates it does not hold). FACT for fields 4 and 5: the client sets the column's owner to
-/// field 4 when field 5 is set, to 0 without field 4 (mining.md section 2.3).
+/// ([`trove_world::EncodedColumn`]): fields 0 and 1 its origin, 2 its blob, 4 its owner by the
+/// value rule and 5 when the client is to apply it (FACT, mining.md section 2.3); no field 3
+/// ([`encoded_column_with`]).
 #[must_use]
 pub fn encoded_column(column: &trove_world::EncodedColumn) -> RawMessage {
     encoded_column_with(column, None)
 }
 
 /// [`encoded_column`] with field 3 when `block_entities` names one: a captured column's
-/// block-entity updates, one `MAPDATA_CHUNK_OVERRIDES` per chunk in field 3's order, each with
-/// its list 4 as captured and lists 0 to 3 left out, since their cells are in the column. The
-/// client applies list 4 after the cells, to a cell that holds a block entity (FACT,
-/// docs/research/protocol-map/world.md section 2.2); the model does not hold block entities'
-/// bodies, so they go as captured.
+/// block-entity updates, one `MAPDATA_CHUNK_OVERRIDES` per chunk with its list 4 as captured, which
+/// the client applies after the cells (FACT, docs/research/protocol-map/world.md section 2.2).
 #[must_use]
 pub fn encoded_column_with(
     column: &trove_world::EncodedColumn,
@@ -261,10 +246,8 @@ pub fn zone_state(regions: &[trove_world::explored::Region]) -> RawMessage {
 }
 
 /// `MAPDATA_COLUMN_NOTICE {0: x, 1: z, 2: owner}`: the column at (`x`, `z`) that the client holds
-/// takes `owner`, 0 when it is `None` or 0 (field 2 left out then), as `WORLD_MAP_DATA` fields 4 and
-/// 5 set it (FACT, the client's handler, docs/research/protocol-map/world.md section 2.4); it
-/// unloads nothing. OBSERVED: the official hub sent it without field 2, for columns 80 to 182
-/// blocks from the player. troved sends none yet.
+/// takes `owner` (FACT, the client's handler, docs/research/protocol-map/world.md section 2.4;
+/// OBSERVED without field 2); troved sends none yet.
 #[must_use]
 pub fn column_owner(x: i32, z: i32, owner: Option<u64>) -> RawMessage {
     wire::MapdataColumnNotice {

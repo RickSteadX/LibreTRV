@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -60,7 +60,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 sd-notify = "0.5"
 
 # content and captures
-binrw = "0.15"
 globset = "0.4"
 regex = "1"
 pcap-file = "2"

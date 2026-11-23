@@ -71,12 +71,9 @@ pub enum FrameError {
         /// Length of the payload passed in.
         input_len: usize,
     },
-    /// A sent direction would mix chunks of its own deflater
-    /// ([`SendDirection::seal`](crate::SendDirection::seal) with
-    /// [`Flag::Deflated`](crate::Flag::Deflated)) with chunks compressed elsewhere
-    /// ([`SendDirection::seal_precompressed`](crate::SendDirection::seal_precompressed)). The
-    /// peer inflates one stream per direction, so it could not decode the mix. Nothing was
-    /// sent.
+    /// A sent direction would mix chunks of its own deflater with chunks compressed elsewhere
+    /// ([`SendDirection::seal_precompressed`](crate::SendDirection::seal_precompressed)), which the
+    /// peer could not inflate as one stream. Nothing was sent.
     #[error("a direction's zlib chunks must all come from one compressor")]
     MixedZlibSources,
     /// A hand-built [`RawFrame`](crate::RawFrame) whose header disagrees with its body.

@@ -538,9 +538,7 @@ pub struct OwnIds {
     /// The player's entity id.
     pub entity: u64,
     /// Fresh ids for the entities its ability bar embeds (a built player's abilities and chosen
-    /// collectables), [`super::HubEntry::embedded_entities`] of them, from troved's entity
-    /// counter; where one is missing, the builder makes one from the entity id. The items it
-    /// holds have the ids trove-world gave them ([`PlayerProfile::inventory`]).
+    /// collectables), from troved's entity counter; the items it holds have trove-world's ids.
     pub embedded: Vec<u64>,
 }
 

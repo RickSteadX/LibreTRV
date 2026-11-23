@@ -124,11 +124,7 @@ fn generated(content: Arc<WorldContent>) -> Harness {
 /// How far the test's adventure worlds reach from the origin, in blocks.
 const WIDE: i32 = 2_560;
 
-/// Alice throws a Water Sponge straight down into a pool two deep she placed on the spawn's
-/// plateau of a generated adventure world: its top block becomes air for her and Bob, and one
-/// water block lands in her build bag. Thrown into the sea, generated water, its top block goes
-/// alike, also in the column a newcomer is sent, and a second block comes. Thrown at dry ground,
-/// nothing changes.
+/// A sponge thrown into water takes its top block into the build bag, and at dry ground nothing.
 #[test]
 fn a_sponge_thrown_into_water_takes_its_top_block_into_the_build_bag_and_at_dry_ground_nothing() {
     let mut t = generated(sponge_content());

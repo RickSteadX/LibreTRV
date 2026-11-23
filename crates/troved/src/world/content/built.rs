@@ -5,37 +5,13 @@
 //! in its order and with its section counts on the wire; OBSERVED structure of the s1b own entity).
 //! Each is built with [`trove_entity::Body`], which takes only fields the client's class has in
 //! the type it reads; a field left out keeps the client's constructor default (FACT,
-//! docs/research/protocol-map/encoding.md section 3). The builder sets:
+//! docs/research/protocol-map/encoding.md section 3). Among what the builder sets:
 //!
 //! | Component | Fields | Source |
 //! |---|---|---|
-//! | 0x2E transform | 0 position, 3 gravity, 4 scale, 6 rotation | the player's place and facing; the official players' gravity and scale ([`PLAYER_GRAVITY`], [`trove_world::data::Data::player_scale`]) |
-//! | 0x2A bounds | 0 size | the official players' collision box ([`PLAYER_BOUNDS`]) |
-//! | 0x22 character motion | 2 | 2, as the official players had it ([`MOTION_MODE`]) |
 //! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
-//! | 0x50 model rig | 0 skeleton, 1 parts | the class prefab's skeleton and the skin of its level ([`trove_content::tables::class_look`], [`trove_content::tables::skin`]); in a polymorph its skeleton and that skin's parts for it ([`PlayerProfile::form`]) |
-//! | 0x52 animation player | 0 animation set | the class prefab's field 5, a polymorph's f1 |
-//! | 0xB8 footsteps | 0 their kind | a polymorph's f8, else the default |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
-//! | 0x14 class progression | 0 level per class, 1 its experience, 2 active class, 3 starter class chosen, 4 owned per class, 9 Paragon levels per class, 10 experience at the cap | troved's records (`trove_world::progress`) |
-//! | 0x1BC collections | per kind of [`COLLECTION_KINDS`] (mounts f2, magriders f5, wings f8): 0 every collectable of the kind, 1 the chosen one for each of the 18 classes; the recipes (f1): 0 those every player knows, then those it unlocked | the install's collectables (their 0x82 slot type) and recipe registry, and troved's records of the choices and unlocks |
-//! | 0x7A crafting | 13 the skill in each profession, 18 the histories of the limited crafts, then the empty second section the official one had | troved's records (`trove_world::crafting`, [`crate::protocol::crafting_body`]) |
-//! | 0x272 Shadow Tower | 0 the floors cleared this week, each {0 floor set, 1 difficulty, 3 best seconds} | troved's records ([`PlayerProfile::tower`]) |
-//! | 0x2A4 karma | 0 each lockbox's count, {0 its path, 1 the count} | troved's records ([`PlayerProfile::karma`]) |
-//! | 0x148 Star Bar | 0 stars, 2 the goal, 4 1.0, 5 the next fill's claim, 6 the fills done ([`crate::protocol::star_bar_body`]) | troved's records ([`PlayerProfile::star_bar`]) |
-//! | 0x66 tome bars | 0 the tome's charge, 2 the week, 3 the tomes asleep, 4 the auto-use charge ([`crate::protocol::tomes_body`]) | troved's records ([`PlayerProfile::tomes`]) |
-//! | 0x1F2 counters | 0 each `KPlayerMetric`'s value ([`crate::protocol::metrics_body`]) | troved's records ([`PlayerProfile::metrics`]) |
-//! | 0x258 dragon souls | 0 each dragon's souls ([`crate::protocol::souls_body`]) | troved's records ([`PlayerProfile::souls`]) |
-//! | 0x2D4 leaderboards | 1 the favourite boards ([`crate::protocol::board_favorites_body`]) | troved's records ([`PlayerProfile::board_favorites`]) |
-//! | 0x2E8 claims | 0 the claims its window lists, by `seq` ([`crate::protocol::claim_element`]) | troved's records ([`PlayerProfile::claims`]) |
-//! | 0x96 cornerstones | 0 those standing in its world, 1 to 5 its slots (names, the selected one, all enabled, damage setting) | trove-world's plots and troved's records ([`crate::protocol::cornerstones_body`]) |
-//! | 0x02 health | 22 current health, 5 current energy | full: the player's stats 2 and 3 (maximum health and energy), as the official own entity carried them |
-//! | 0x0E stats | 0 base stats, 1 the modifiers, 5 the context mask | troved's base array ([`BaseStats`]) and the modifiers trove-world keeps for what the player has ([`PlayerProfile::stats`], [`crate::protocol::stats_body`]) |
-//! | 0x00 the entity's own fields | s1: 2 name, 3 social id | troved's records |
 //! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive, step DT5), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
-//! | the containers (0x196 the bag, 0x192 the build bag, 0x1C0 the class inventory, 0x120, 0x368, 0x374, 0x3AA, 0x2D8 the gems, the six personal chests, 0x2AA, 0x150) | every slot, empty or holding its item with its count ([`crate::protocol::container_body`]) | the player's inventory, as trove-world holds it ([`PlayerProfile::inventory`]); a new player holds every class's starter weapon at its class inventory slot `class × 6 + 3` and [`STARTER_BLOCK_COUNT`] of each block of [`STARTER_BLOCKS_DIR`] ([`PlayerBuilder::starter_items`]) |
-//! | 0x5E quick slots | 2, 3, 7 each mode's global slots | the player's inventory ([`crate::protocol::quick_slots_body`]) |
-//! | 0x84 equipment | 0 the 53 bindings from slot types to global inventory slots, 2 their flags | each bar item's slot type, its prefab's 0x82 field 0, and the active class's six gear slots; a polymorph's hides ([`trove_content::tables::POLYMORPH_HIDES`]) |
 //!
 //! Every other component goes out with all its fields at the client's defaults: an END per
 //! section. The head (0xDC) in particular takes the client's default head, hair and eyes (FACT,
@@ -48,29 +24,11 @@
 //! 700 + i class inventory slot i, 200 + i block inventory slot i), and the jump needs `abilities/jump/multi` bound at slot type 40,
 //! which only the authority does (player-build.md sections 1 to 3).
 //!
-//! The other players get the same entity with the player's current health, less what only its
-//! owner gets ([`PlayerBuilder::others_entity`], [`trove_entity::others_view`]): 0x02 keeps field
-//! 22, 0x14 the active class, the private containers (the build bag, the currency bag, the gems,
-//! the chests, the Deleted list) none of their slots, and every other component is the own one,
-//! the ability bar, the bag and the class inventory with the entities their pointers build. A
-//! class switch changes the player in place for them and its owner alike
-//! ([`PlayerBuilder::changes`]): it replaces the class's abilities on the bar, keeps every other
-//! item, leaves the class inventory alone, since every class's gear is held at once, and rebinds
-//! 0x84 to the new class's slots (docs/research/gear-inventory.md section 2.4).
-//!
-//! Every item keeps its bar slot and its entity id while the player holds it: the bar's ids go
-//! by role (each of the class's abilities, each generic ability, each collection kind;
-//! [`PlayerBuilder::max_embedded`]), never by position, and a held item's is the one trove-world
-//! gave it. A level up or a newly chosen
-//! collectable then changes only the slots it fills, in place ([`PlayerBuilder::changes`]), as the
-//! official server answered `Equip` (OBSERVED: one bar element and one binding patched, no other
-//! entity renewed, s7-net-events section 8). The client's combat input (0x6A) keeps pointers to the
-//! item whose ability runs and to that item's listeners: an update that rebuilt the bar under
-//! fresh ids freed those items and crashed the real client, at a level up while an ability ran
-//! (`FUN_140766850`) and on the next use of a magrider (`FUN_140763d50`) (FACT, the crash dumps of
-//! 2026-10-25, docs/research/client-crashes.md).
-//! The rule is OBSERVED on strangers' entities; that the real client takes this entity is UNKNOWN
-//! until two built players meet (R4 of docs/refactor.md).
+//! Every item keeps its bar slot and its entity id while the player holds it, and a change patches
+//! only the slots it fills ([`PlayerBuilder::changes`]; OBSERVED: one bar element and one binding
+//! patched, s7-net-events section 8): an update that rebuilt the bar under fresh ids crashed the
+//! real client (`FUN_140766850`, `FUN_140763d50`; FACT, docs/research/client-crashes.md). The rule
+//! is OBSERVED on strangers' entities; that the real client takes this entity is UNKNOWN.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -98,10 +56,8 @@ use crate::world::classes::CLASS_NUMBERS;
 use crate::world::tables::{PLACEHOLDER_BLOCKS, PLACEHOLDER_OBJECTS};
 
 /// The components of an own player, in the official server's order, each with its section count
-/// on the wire (OBSERVED, the s1b own entity; types and counts only). 0x00 is the entity's own
-/// fields, not a registered component: the client reads two sections of it, the base entity's and
-/// the player's (FACT, the visitor `FUN_1408d19c0`); the official server sends a third the client
-/// never reads, troved does not.
+/// on the wire (OBSERVED, the s1b own entity; types and counts only); 0x00 is the entity's own
+/// fields, two sections (FACT, the visitor `FUN_1408d19c0`).
 pub const OWN_COMPONENTS: [(u64, usize); 130] = [
     (0x0, 2),
     (0x2e, 1),
@@ -246,9 +202,8 @@ const MAX_ENERGY: usize = 3;
 const PLAYER_KIND: u8 = 0;
 
 /// Field 2 of the character motion 0x22: 2 in every player entity of the goldens (OBSERVED). With
-/// the client's default, 0, its motion step hurts a player that lands 20 blocks or more below
-/// where it began to fall (FACT, `FUN_1408d8790`, `FUN_1408d8870`); official players took no such
-/// damage.
+/// the client's default, 0, a fall of 20 blocks hurts a player (FACT, `FUN_1408d8790`,
+/// `FUN_1408d8870`).
 pub const MOTION_MODE: i64 = 2;
 /// The level a newly owned class starts at.
 pub const START_LEVEL: i64 = 1;
@@ -259,9 +214,7 @@ pub const SLOT_TYPES: usize = 53;
 /// The global inventory slot of ability bar slot 0 (FACT, `FUN_1408d5060`).
 pub const BAR_BASE: i64 = 400;
 /// Field 22 of the item component (0x62) of every item on the official bar: 1 (OBSERVED, every
-/// slot of the own bar at the entity's load and in every delta of the goldens; the prefabs hold
-/// −1). Its meaning is UNKNOWN; mobs' ability slots carry the same (s7-spawn-and-chat section
-/// 3.2).
+/// slot of the own bar at the entity's load and in every delta of the goldens); meaning UNKNOWN.
 pub const BAR_ITEM_F22: i64 = 1;
 /// Where the blocks a new player holds are, below `prefabs/`: the Primal set, every block of the
 /// directory (seven colours in 103-457: blue, green, grey, orange, purple, red and yellow), the
@@ -330,11 +283,8 @@ pub struct Pick {
 
 /// A player's base stats: the 47 values of 0x0E field 0. The official array is one constant for
 /// every player (OBSERVED: every own entity and stranger of the goldens, 259 players, counts only)
-/// that no install file holds (FACT: no prefab's 0x0E has it), so troved reads it from a private
-/// file cut from a capture ([`BaseStats::load`], `world.base_stats`), else uses its own, the
-/// data's ([`trove_world::data::Data::player_base_stats`]; data/tuning.yaml's `player`, after
-/// docs/research/protocol-map/player-build.md section 3), which differs from the official one in
-/// 18 stats (docs/gear-plan.md step 8a).
+/// that no install file holds (FACT), read from `world.base_stats` ([`BaseStats::load`]), else
+/// troved's own ([`trove_world::data::Data::player_base_stats`]).
 #[derive(Clone, PartialEq)]
 pub struct BaseStats(pub [f32; STAT_COUNT]);
 
@@ -656,9 +606,7 @@ fn swing_sets(swings: &tables::Swings) -> BTreeMap<String, SwingSet> {
 }
 
 /// A collection kind whose collectables go on the bar (0x1BC): its `KCollectionType`, its field
-/// in 0x1BC, the equipment slot type the chosen one binds to, which of the kind's collectables
-/// stands there when none is chosen, and where the collectables are: their directory below
-/// `prefabs/` and the slot type their 0x82 names.
+/// in 0x1BC, the equipment slot type the chosen one binds to, and where the collectables are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollectionKind {
     /// The `KCollectionType`, as `Equip`'s first parameter names it (OBSERVED: 2 mount, 5
@@ -703,14 +651,10 @@ pub const NONE_BY_DEFAULT: usize = usize::MAX;
 pub const ALLY_KIND: i64 = 3;
 
 /// The collection kinds troved puts on the bar, in the order of their bar slots (gear plan step
-/// 14): the conveyances, which `SetClientMounted` serves (`crate::world::actions`), then the
-/// flask, the tome, the boat, the sail, the fishing pole, the flask's two emblems and the ally.
-/// Each player owns every collectable of these (decision 3) unless an admin took it away, and has the one it
-/// chose of each on its ability bar, bound by its slot type, as the official own entity held the
-/// chosen mount, magrider and wings (OBSERVED: slot types 12, 22 and 13 bound to bar slots 13, 15
-/// and 17 in the hub capture's own entity) and the strangers the rest. The emblems are not chosen
-/// by `Equip`, which the client refuses for their kind (FACT, `FUN_14064e1e0`): their two slots
-/// stay empty, with no power rank (the owner's decision of 2026-10-27; until capture shot 9).
+/// 14), each player owning every collectable of these (decision 3) unless an admin took it away,
+/// its chosen one bound on its bar (OBSERVED: slot types 12, 22 and 13 bound to bar slots 13, 15
+/// and 17 in the hub capture's own entity); the emblems are not chosen by `Equip`, which the client
+/// refuses for their kind (FACT, `FUN_14064e1e0`).
 pub const COLLECTION_KINDS: [CollectionKind; 11] = [
     CollectionKind::new(2, 2, 12, "collections/mount"),
     CollectionKind::new(5, 5, 22, "collections/magrider"),

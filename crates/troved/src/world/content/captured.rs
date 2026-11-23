@@ -5,9 +5,8 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::io::BufRead;
+use std::path::Path;
 
 use bytes::Bytes;
 use serde::Deserialize;
@@ -15,17 +14,15 @@ use trove_codec::typed::Message;
 use trove_codec::wire::{Reader, put_varint, zigzag_encode};
 use trove_codec::{ParseLimits, RawMessage, RawValue};
 
+use super::lines::{FileError, JsonLines, open};
 use super::{EntryContext, wire};
 
 /// The format name in the `meta` record of an entry with the captured own entity.
 pub const FORMAT: &str = "troveps-world-entry/1";
 
 /// The format name in the `meta` record of a shared entry: the `/1` messages with field 2 of the
-/// own `WORLD_LOCAL_PLAYER_LOADED` taken out, that line marked with what fills it, and the meta
-/// record naming the same ([`OWN_ENTITY_BUILT`]). `trovecap world-entry --without-own-entity`
-/// writes one for troved's builder (crates/trove-tools/src/worldentry.rs). The older form that
-/// `trovecap profile-template` wrote until docs/refactor.md step 3.3 (`own_entity_source`
-/// `"profile-template"`, the line marked `"template"`) is refused since step 4.3.
+/// own `WORLD_LOCAL_PLAYER_LOADED` taken out ([`OWN_ENTITY_BUILT`]), as
+/// `trovecap world-entry --without-own-entity` writes it.
 pub const SHARED_FORMAT: &str = "troveps-world-entry/2";
 
 /// What fills the own `WORLD_LOCAL_PLAYER_LOADED` of a [`SHARED_FORMAT`] file, both as the meta
@@ -53,28 +50,8 @@ const MESSAGE_LIMITS: ParseLimits = ParseLimits {
 /// makes troved allocate.
 const MAX_FIELDS: usize = 1 << 16;
 
-/// Why a content file cannot be used. Descriptions hold the path, line numbers, field numbers and
-/// type ids only.
-#[derive(Debug, thiserror::Error)]
-pub enum CapturedError {
-    /// The file cannot be read.
-    #[error("{}: {source}", path.display())]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// The error.
-        #[source]
-        source: std::io::Error,
-    },
-    /// The file is not a usable `troveps-world-entry/1` or `/2` file.
-    #[error("{}: {reason}", path.display())]
-    Format {
-        /// The file.
-        path: PathBuf,
-        /// What is wrong (fixed text and numbers).
-        reason: String,
-    },
-}
+/// Why a content file cannot be used ([`FileError`]).
+pub type CapturedError = FileError;
 
 /// What a loaded content file holds, by counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -181,33 +158,13 @@ pub(super) const PLAYER_LOADED: usize = 2;
 
 /// A world entry as the official server sent it, and the fields troved fills in per entry.
 ///
-/// `trovecap world-entry` cuts the server's messages of one world entry out of a redacted capture
-/// into a content file (format `troveps-world-entry/1`, documented in
-/// crates/trove-tools/src/worldentry.rs): each message byte for byte, the phase troved sends it
-/// in, and the fields that differ per session. [`CapturedEntryContent::load`] reads such a file
-/// once; every entry then gets copies with these fields filled in ([`super::HubEntry`]):
-///
-/// - **Entity ids.** The capture's own entity id becomes the entry's. Should the entry's id be one
-///   the capture gave another entity (troved counts players from 1, the capture's services use 1
-///   to 42), that entity gets the capture's own id instead, so no two entities share an id at the
-///   places the file names: integer fields, entity headers and the eight-byte copies inside the
-///   own entity. Ids the capture holds elsewhere stay as they are; troved's other players should
-///   get ids above [`CapturedEntryContent::max_entity_id`].
-/// - **The world id**, as troved puts it on the wire ([`EntryContext::wire_world_id`]).
-/// - **Account ids** (`WORLD_PERMISSION_STATE` field 0) become the social id troved gives the
-///   player's own entity (its local account id, type 0 section 1 field 3). The client XORs each
-///   access level of that message with field 0 and again with that social id, and opens the
-///   marketplace, trading and club and community chests at 1 to 3 (FACT, `FUN_1404ec930`,
-///   `FUN_140935800`, `FUN_140935760`); the official server sent the same id in both (OBSERVED,
-///   the two newest goldens, 8 of 8, every level open). The Glyph account id there left them
-///   closed.
-///
-/// A `/1` file holds the owner's whole profile (`WORLD_LOCAL_PLAYER_LOADED` field 2), and troved
-/// refuses to serve it. A `/2` file (`troveps-world-entry/2`, `trovecap world-entry
-/// --without-own-entity`) is the same entry without it: its own `WORLD_LOCAL_PLAYER_LOADED` lacks
-/// field 2, which troved builds per player ([`super::HubEntry`]). troved only reads either;
-/// `Debug`, [`CapturedSummary`] and every error describe it by counts, line numbers and type ids,
-/// never by content.
+/// [`CapturedEntryContent::load`] reads a file `trovecap world-entry` cut from a redacted capture,
+/// and every entry gets a copy with the entity ids, the world id and the account ids filled in
+/// ([`super::HubEntry`]). The account ids of `WORLD_PERMISSION_STATE` become the player's social
+/// id: the client XORs each access level with both and opens the marketplace, trading and the
+/// chests at 1 to 3 (FACT, `FUN_1404ec930`, `FUN_140935800`, `FUN_140935760`; OBSERVED the same id
+/// in both). troved refuses a `/1` file, which holds the owner's whole profile, and describes a
+/// file by counts only.
 pub struct CapturedEntryContent {
     phases: [Vec<Captured>; 3],
     /// In a `/2` file, the position in the `player_loaded` phase of the own
@@ -241,12 +198,6 @@ pub(crate) struct ManifestFill {
     pub(crate) stubbed: usize,
     /// Still missing: the client waits for them at "Entering World".
     pub(crate) missing: usize,
-}
-
-#[derive(Deserialize)]
-struct TypeOnly {
-    #[serde(rename = "type")]
-    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -306,45 +257,22 @@ impl CapturedEntryContent {
     /// the meta record does not name `"built"` as the own entity's source, or the own-entity line
     /// is not marked `"built"`, marked twice, or still holds field 2.
     pub fn load(path: &Path) -> Result<Self, CapturedError> {
-        let io = |source| CapturedError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
-        let file = File::open(path).map_err(io)?;
-        let size = file.metadata().map_err(io)?.len();
-        if size > MAX_FILE {
-            return Err(CapturedError::Format {
-                path: path.to_path_buf(),
-                reason: format!("larger than {} MiB", MAX_FILE >> 20),
-            });
-        }
-        Self::read(BufReader::new(file.take(MAX_FILE)), path)
+        Self::read(open(path, MAX_FILE)?, path)
     }
 
     /// Reads the records of a content file from `reader`, as [`CapturedEntryContent::load`] reads
-    /// them from the file at `path`, which names it in errors (for an entry written in memory,
-    /// [`super::HubEntry::synthetic`]).
+    /// them from the file at `path`, which names it in errors.
     ///
     /// # Errors
     ///
     /// As [`CapturedEntryContent::load`].
     pub(super) fn read(reader: impl BufRead, path: &Path) -> Result<Self, CapturedError> {
-        let io = |source| CapturedError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
         let bad = |reason: String| CapturedError::Format {
             path: path.to_path_buf(),
             reason,
         };
-        let mut lines = reader.lines().enumerate();
-        let mut next = || -> Result<Option<(usize, String)>, CapturedError> {
-            match lines.next() {
-                None => Ok(None),
-                Some((n, line)) => line.map(|line| Some((n + 1, line))).map_err(io),
-            }
-        };
-        let (_, first) = next()?.ok_or_else(|| bad("empty file".to_owned()))?;
+        let mut lines = JsonLines::new(reader, path);
+        let first = lines.first()?;
         let meta: MetaLine = parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
         let shared = match meta.format.as_str() {
             FORMAT => false,
@@ -374,17 +302,8 @@ impl CapturedEntryContent {
             },
         };
         let mut read = 0u64;
-        let mut ended = false;
-        while let Some((n, line)) = next()? {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if ended {
-                return Err(bad(format!("line {n}: a record after the end record")));
-            }
-            let kind: TypeOnly = serde_json::from_str(&line)
-                .map_err(|e| bad(format!("line {n}: {}", json_problem(&e))))?;
-            match kind.kind.as_str() {
+        while let Some((n, kind, line)) = lines.record()? {
+            match kind.as_str() {
                 "message" => {
                     let record: MessageLine =
                         parse_line(&line, "message").map_err(|e| bad(format!("line {n}: {e}")))?;
@@ -402,13 +321,9 @@ impl CapturedEntryContent {
                             end.messages
                         )));
                     }
-                    ended = true;
                 }
                 _ => return Err(bad(format!("line {n}: unknown record type"))),
             }
-        }
-        if !ended {
-            return Err(bad("no end record: the file is incomplete".to_owned()));
         }
         content.check(shared).map_err(bad)?;
         Ok(content)
@@ -551,18 +466,10 @@ impl CapturedEntryContent {
     }
 
     /// Adds to the map-data phase every column the entry's column manifest
-    /// (`MAPDATA_COLUMN_MANIFEST`) lists but the phase does not carry, from `columns` (the captured
-    /// map columns), as the file holds it, its owner (fields 4 and 5,
-    /// docs/research/protocol-map/mining.md section 2.3) included. A column of a file written
-    /// before `trovecap map-columns` kept owners has no field 4 and gets the one the phase's own
-    /// columns carry, as the entry sent it. With `stub` (generated ground behind the hub's plaza,
-    /// `crate::world::columns`), a listed column no source holds gets a stub
-    /// (`crate::world::columns::map_stub`), `WORLD_MAP_DATA {0: x, 1: z}` without a column, which
-    /// the hub's model fills with generated ground; without, it stays missing. Says how many were
-    /// added, stubbed and are still missing. The client waits for every listed column before it
-    /// leaves "Entering World" (OBSERVED: with two of 64 missing it stayed at 96 %, 2026-10-22);
-    /// `trovecap world-entry` leaves out a column whose bytes match another player's name or
-    /// entity id, as it did with two plaza columns of the hub capture `20261021T213338Z_hub`.
+    /// (`MAPDATA_COLUMN_MANIFEST`) lists but the phase does not carry, from `columns`, or with
+    /// `stub` a stub the hub's model fills (`crate::world::columns::map_stub`), and says how many;
+    /// the client waits for every listed column (OBSERVED: with two of 64 missing it stayed at 96
+    /// %, 2026-10-22).
     pub(crate) fn fill_manifest(
         &mut self,
         columns: Option<&crate::world::columns::CapturedColumns>,
@@ -632,32 +539,6 @@ impl CapturedEntryContent {
             }
         }
         fill
-    }
-
-    /// For the private measurements of the hub's plaza (`crate::world::columns`, M9 of
-    /// docs/worldgen.md): the column each spawned entity of the entry stands in
-    /// (`WORLD_SPAWN_ENTITY` fields 3 and 5, its 16-block cell), `None` where it names none, and
-    /// the map data's block changes as the file holds them.
-    #[cfg(test)]
-    pub(crate) fn spawn_columns_and_block_changes(
-        &self,
-    ) -> (Vec<Option<[i32; 2]>>, Vec<RawMessage>) {
-        let spawns = self
-            .phases
-            .iter()
-            .flatten()
-            .filter(|c| c.message.type_id == wire::WorldSpawnEntity::TYPE_ID)
-            .map(|c| {
-                let spawn = wire::WorldSpawnEntity::from_raw(&c.message).ok()?;
-                Some(trove_world::column_origin(spawn.cell_x?, spawn.cell_z?))
-            })
-            .collect();
-        let changes = self.phases[MAP_DATA]
-            .iter()
-            .filter(|c| c.message.type_id == wire::MapdataBlockChange::TYPE_ID)
-            .map(|c| c.message.clone())
-            .collect();
-        (spawns, changes)
     }
 
     /// The origins of the map data's stubs (`CapturedEntryContent::fill_manifest`), in the
@@ -988,11 +869,10 @@ pub(crate) fn decode_base64(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
     use trove_codec::RawField;
     use trove_store::WorldKind;
 
+    use super::super::lines::write_lines;
     use super::*;
     use crate::protocol;
 
@@ -1086,18 +966,8 @@ mod tests {
         ]
     }
 
-    fn write(lines: &[String]) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("entry.jsonl");
-        let mut file = File::create(&path).unwrap();
-        for line in lines {
-            writeln!(file, "{line}").unwrap();
-        }
-        (dir, path)
-    }
-
     fn load(lines: &[String]) -> Result<CapturedEntryContent, CapturedError> {
-        let (_dir, path) = write(lines);
+        let (_dir, path) = write_lines(lines);
         CapturedEntryContent::load(&path)
     }
 
@@ -1173,7 +1043,7 @@ mod tests {
         let mut owned = crate::protocol::map_column(48, 0, blob, None, false);
         owned.fields.push(RawField::uint(4, 9));
         owned.fields.push(RawField::uint(5, 1));
-        let (_dir, path) = write(&[
+        let (_dir, path) = write_lines(&[
             r#"{"type":"meta","format":"troveps-map-columns/1"}"#.to_owned(),
             format!(
                 r#"{{"type":"column","x":32,"z":0,"bytes":"{}"}}"#,

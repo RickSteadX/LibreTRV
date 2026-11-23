@@ -7,573 +7,486 @@
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
 AUTH_HANDSHAKE:
-  id: "0x0609C1E0"
+  id: '0x0609C1E0'
   direction: c2s
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:20, label Handshake; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:20, label Handshake; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 AUTH_HANDSHAKE_ACK:
-  id: "0x0B915893"
+  id: '0x0B915893'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:22, label HandshakeAck; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:22, label HandshakeAck; P1 decodes it (reads field 0)
     exe_hits: 12
     verified_on: [STABLE-103-455-A-339046]
-
 AUTH_LOGIN:
-  id: "0x06BC3345"
+  id: '0x06BC3345'
   direction: c2s
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:21, label Login(auth); P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:21, label Login(auth); P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 AUTH_LOGOUT:
-  id: "0x0DFA778D"
+  id: '0x0DFA778D'
   direction: c2s
   connection: as
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:28, label VersionError; renamed from S1
-      (docs/research/s2b-s7a-login-anatomy.md section 3.4)
+    source: P1/src/utils/proto/type_names.hpp:28, label VersionError; renamed from S1 (docs/research/s2b-s7a-login-anatomy.md
+      section 3.4)
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    P1's AUTH_VERSION_ERROR. OBSERVED in S1: client to server only, the client's last AS message before it
-    closes the world, map-data and AS connections, at a log off and at the game exit.
-
+  notes: 'P1''s AUTH_VERSION_ERROR. OBSERVED in S1: client to server only, the client''s last AS message before it closes the
+    world, map-data and AS connections, at a log off and at the game exit.'
 AUTH_PING:
-  id: "0x0E0CB65E"
+  id: '0x0E0CB65E'
   direction: both
   connection: as
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:57, label RotationUpdate; renamed from S1
-      (docs/research/s2b-s7a-login-anatomy.md section 3.5)
+    source: P1/src/utils/proto/type_names.hpp:57, label RotationUpdate; renamed from S1 (docs/research/s2b-s7a-login-anatomy.md
+      section 3.5)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    P1's WORLD_ROTATION_UPDATE. OBSERVED in S1: on the AS only. The client sends one 4 to 53 ms after each
-    NET_KEEPALIVE and the server answers it about 110 ms later. It never travels on a world connection.
-
+  notes: 'P1''s WORLD_ROTATION_UPDATE. OBSERVED in S1: on the AS only. The client sends one 4 to 53 ms after each NET_KEEPALIVE
+    and the server answers it about 110 ms later. It never travels on a world connection.'
 AUTH_RESP1:
-  id: "0x0840F2E7"
+  id: '0x0840F2E7'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:23, label Resp1; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:23, label Resp1; P1 decodes it (reads field 0)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 AUTH_RESP2:
-  id: "0x07C670F6"
+  id: '0x07C670F6'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:24, label Resp2(token); P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:24, label Resp2(token); P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 AUTH_SESSION_DATA:
-  id: "0x01FD6BCC"
+  id: '0x01FD6BCC'
   direction: c2s
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:25, label SessionData; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:25, label SessionData; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Envelope (see messages/as.yaml). P1 has a no-op receive case for it, but the exe shows no receive path.
-    OBSERVED in S1: client to server only.
-
+  notes: 'Envelope (see messages/as.yaml). P1 has a no-op receive case for it, but the exe shows no receive path. OBSERVED in
+    S1: client to server only.'
 CHAT_MESSAGE:
-  id: "0x08380FE1"
+  id: '0x08380FE1'
   direction: s2c
   connection: world
   also_on: [as]
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.5)"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 2.5)
     exe_hits: 16
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    A chat line. OBSERVED in S1 in three places: as a NET_NM inner type on the AS (29), top level on the
-    world connection once (a quest notice), and as the struct inside SD_SEND_CHAT, which the client sends. So
-    the server sends it top level and in NET_NM; the client sends it only embedded in SD_SEND_CHAT on the AS.
-    One type id names one message class wherever it travels (INFERRED, s1-gameplay-messages.md section 8.4).
-
+  notes: 'A chat line. OBSERVED in S1 in three places: as a NET_NM inner type on the AS (29), top level on the world connection
+    once (a quest notice), and as the struct inside SD_SEND_CHAT, which the client sends. So the server sends it top level
+    and in NET_NM; the client sends it only embedded in SD_SEND_CHAT on the AS. One type id names one message class wherever
+    it travels (INFERRED, s1-gameplay-messages.md section 8.4).'
 MAPDATA_BLOCK_CHANGE:
-  id: "0x0F1C50FA"
+  id: '0x0F1C50FA'
   direction: s2c
   connection: mapdata
   provenance:
-    source: >-
-      S1 (docs/research/s1-gameplay-messages.md sections 6.2 and 9); layout from the whole copies in the s1b
-      entry file (docs/showcase.md); registered in the exe
-    exe_hits: 10
-    verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED in S1: 2,555 messages, one 85 to 125 ms after each block placement or destruction request.
-    Renamed from MAPDATA_0F1C50FA: one chunk's MAPDATA_CHUNK_OVERRIDES, the incremental form of WORLD_MAP_DATA
-    field 3 (OBSERVED structure). S1 dropped its payloads because the codec then lacked wires 23 and 31.
-
-MAPDATA_BLOCK_DAMAGE:
-  id: "0x04FC4D4C"
-  direction: s2c
-  connection: mapdata
-  provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md sections 6.2 and 9); registered in the exe"
-    exe_hits: 10
-    verified_on: [STABLE-103-455-A-339046]
-  notes: "INFERRED: block damage and its regeneration (medium)."
-
-MAPDATA_COLUMN_MANIFEST:
-  id: "0x0688C5F2"
-  direction: s2c
-  connection: mapdata
-  provenance:
-    source: >-
-      S1 (docs/research/s1-gameplay-messages.md section 9); layout from the whole copy in the s1b entry file
+    source: S1 (docs/research/s1-gameplay-messages.md sections 6.2 and 9); layout from the whole copies in the s1b entry file
       (docs/showcase.md); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED: once per map-data connection, before the first WORLD_MAP_DATA, 636 to 714 bytes. Renamed from
-    MAPDATA_0688C5F2: a list of MAPDATA_COLUMN_REF, one per column that follows, in the order they are sent.
-
-MAPDATA_COLUMN_NOTICE:
-  id: "0x00292A4A"
+  notes: 'OBSERVED in S1: 2,555 messages, one 85 to 125 ms after each block placement or destruction request. Renamed from MAPDATA_0F1C50FA:
+    one chunk''s MAPDATA_CHUNK_OVERRIDES, the incremental form of WORLD_MAP_DATA field 3 (OBSERVED structure). S1 dropped
+    its payloads because the codec then lacked wires 23 and 31.'
+MAPDATA_BLOCK_DAMAGE:
+  id: '0x04FC4D4C'
   direction: s2c
   connection: mapdata
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md sections 6.2 and 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the
-    client holds (FACT, the 103-457 exe's handler FUN_1404ec1d0): it finds the column at (x, 0, z) and
-    calls the column's vtable +0x40 with field 2, the call the column reader makes with the column
-    header's 8-byte word and the map-data job with WORLD_MAP_DATA field 4 when field 5 is set; without
-    field 2 the owner is 0. It unloads nothing.
-
+  notes: 'INFERRED: block damage and its regeneration (medium).'
+MAPDATA_COLUMN_MANIFEST:
+  id: '0x0688C5F2'
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); layout from the whole copy in the s1b entry file (docs/showcase.md);
+      registered in the exe
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: 'OBSERVED: once per map-data connection, before the first WORLD_MAP_DATA, 636 to 714 bytes. Renamed from MAPDATA_0688C5F2:
+    a list of MAPDATA_COLUMN_REF, one per column that follows, in the order they are sent.'
+MAPDATA_COLUMN_NOTICE:
+  id: '0x00292A4A'
+  direction: s2c
+  connection: mapdata
+  provenance:
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe
+    exe_hits: 10
+    verified_on: [STABLE-103-455-A-339046]
+  notes: 'A 16-aligned x/z column 80 to 182 blocks from the player (OBSERVED). It sets the owner of a column the client holds
+    (FACT, the 103-457 exe''s handler FUN_1404ec1d0): it finds the column at (x, 0, z) and calls the column''s vtable +0x40
+    with field 2, the call the column reader makes with the column header''s 8-byte word and the map-data job with WORLD_MAP_DATA
+    field 4 when field 5 is set; without field 2 the owner is 0. It unloads nothing.'
 MAPDATA_PING:
-  id: "0x0D5E6671"
+  id: '0x0D5E6671'
   direction: both
   connection: mapdata
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:56, label PositionUpdate; renamed from S1
-      (docs/research/s1-gameplay-messages.md section 8.4)
+    source: P1/src/utils/proto/type_names.hpp:56, label PositionUpdate; renamed from S1 (docs/research/s1-gameplay-messages.md
+      section 8.4)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    P1's WORLD_POSITION_UPDATE. OBSERVED in S1: on map data only; the server sends one every 0.527 s and the
-    client echoes it byte for byte. It never travels on a world connection.
-
+  notes: 'P1''s WORLD_POSITION_UPDATE. OBSERVED in S1: on map data only; the server sends one every 0.527 s and the client echoes
+    it byte for byte. It never travels on a world connection.'
 MAPDATA_PLANT_STAGE:
-  id: "0x08042A46"
+  id: '0x08042A46'
   direction: s2c
   connection: mapdata
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md sections 6.4 and 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md sections 6.4 and 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Cell states of a hub tile grid (OBSERVED). INFERRED: garden plots, so a plant stage (low).
-
+  notes: 'Cell states of a hub tile grid (OBSERVED). INFERRED: garden plots, so a plant stage (low).'
 NET_KEEPALIVE:
-  id: "0x024ECA24"
+  id: '0x024ECA24'
   direction: s2c
   connection: as
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:16, label Keepalive; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:16, label Keepalive; P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED in S1: on the AS only, every 2.0 s; none on world or map data, and the client never sends one.
-    P1 receives it on all three connections.
-
+  notes: 'OBSERVED in S1: on the AS only, every 2.0 s; none on world or map data, and the client never sends one. P1 receives
+    it on all three connections.'
 NET_NM:
-  id: "0x0ADD4D4E"
+  id: '0x0ADD4D4E'
   direction: s2c
   connection: any
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:17, label NM(channel); P1 decodes it (reads fields 1, 2)"
+    source: P1/src/utils/proto/type_names.hpp:17, label NM(channel); P1 decodes it (reads fields 1, 2)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Envelope (see messages/net.yaml). The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source
-    of P1's label. S1 saw it on the AS only.
-
+  notes: Envelope (see messages/net.yaml). The id's little-endian bytes start 4E 4D ('NM'), INFERRED as the source of P1's label.
+    S1 saw it on the AS only.
 NM_LOGIN_QUEUE:
-  id: "0x0A2F0061"
+  id: '0x0A2F0061'
   direction: s2c
   connection: as
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:27, label Queue; renamed from S1
-      (docs/research/s2b-s7a-login-anatomy.md section 2.5)
+    source: P1/src/utils/proto/type_names.hpp:27, label Queue; renamed from S1 (docs/research/s2b-s7a-login-anatomy.md section
+      2.5)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    P1's AUTH_QUEUE. OBSERVED in S1 only as a NET_NM inner type, never at top level. One entry for the id in
-    every scope: listed here and in NET_NM's inner. INFERRED: login-queue status with no queue (low).
-
+  notes: 'P1''s AUTH_QUEUE. OBSERVED in S1 only as a NET_NM inner type, never at top level. One entry for the id in every scope:
+    listed here and in NET_NM''s inner. INFERRED: login-queue status with no queue (low).'
 NM_RECV_LOGIN:
-  id: "0x005BE008"
+  id: '0x005BE008'
   direction: s2c
   connection: as
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:29, label RecvLogin, and P1/src/auth/auth_handler.cpp:102; one entry
-      from S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5)
+    source: P1/src/utils/proto/type_names.hpp:29, label RecvLogin, and P1/src/auth/auth_handler.cpp:102; one entry from S1 (docs/research/s2b-s7a-login-anatomy.md
+      section 2.5)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    P1's AUTH_RECV_LOGIN and NM_RECV_LOGIN in one entry. OBSERVED in S1 only as a NET_NM inner type. Listed
-    here and in NET_NM's inner.
-
+  notes: P1's AUTH_RECV_LOGIN and NM_RECV_LOGIN in one entry. OBSERVED in S1 only as a NET_NM inner type. Listed here and in
+    NET_NM's inner.
 NM_USERNAME:
-  id: "0x087ED254"
+  id: '0x087ED254'
   direction: both
   connection: as
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:26, label UserAckReq, and P1/src/auth/auth_handler.cpp:105-114; one
-      entry from S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5)
+    source: P1/src/utils/proto/type_names.hpp:26, label UserAckReq, and P1/src/auth/auth_handler.cpp:105-114; one entry from
+      S1 (docs/research/s2b-s7a-login-anatomy.md section 2.5)
     exe_hits: 14
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    P1's AUTH_USER_ACK_REQ, NM_USERNAME and SD_SET_USERNAME in one entry. OBSERVED in S1 only as a NET_NM
-    inner type, server to client. P1's disabled code sends it client to server inside AUTH_SESSION_DATA, so
-    both envelopes list it; that direction is UNVERIFIED.
-
+  notes: P1's AUTH_USER_ACK_REQ, NM_USERNAME and SD_SET_USERNAME in one entry. OBSERVED in S1 only as a NET_NM inner type, server
+    to client. P1's disabled code sends it client to server inside AUTH_SESSION_DATA, so both envelopes list it; that direction
+    is UNVERIFIED.
 WORLD_004DBA16:
-  id: "0x004DBA16"
+  id: '0x004DBA16'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Placeholder. OBSERVED in S1: once per world login, 43 to 44 bytes, in the frame of
-    WORLD_LOCAL_PLAYER_LOADED. Redaction dropped every payload, so the layout and meaning are UNKNOWN.
-
+  notes: 'Placeholder. OBSERVED in S1: once per world login, 43 to 44 bytes, in the frame of WORLD_LOCAL_PLAYER_LOADED. Redaction
+    dropped every payload, so the layout and meaning are UNKNOWN.'
 WORLD_AREA_TAG:
-  id: "0x02A1978C"
+  id: '0x02A1978C'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: "OBSERVED in the hub only, 9 times. The reading is INFERRED (low)."
-
+  notes: OBSERVED in the hub only, 9 times. The reading is INFERRED (low).
 WORLD_CHANNEL_JOIN:
-  id: "0x0F99AE77"
+  id: '0x0F99AE77'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:43, label ChannelJoin; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:43, label ChannelJoin; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_CHANNEL_JOIN2:
-  id: "0x0E7F02AC"
+  id: '0x0E7F02AC'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:44, label ChannelJoin2; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:44, label ChannelJoin2; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_DATA:
-  id: "0x019F2382"
+  id: '0x019F2382'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:45, label WorldData; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:45, label WorldData; P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_ENTITY_POSITION:
-  id: "0x0460DFBC"
+  id: '0x0460DFBC'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:59, label EntityPosition; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:59, label EntityPosition; P1 only names it
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED in S1: the last message about a non-player entity, with its 16-block cell. INFERRED: "the entity
-    left this client's view", not P1's position update (low to medium); a rename candidate.
-
+  notes: 'OBSERVED in S1: the last message about a non-player entity, with its 16-block cell. INFERRED: "the entity left this
+    client''s view", not P1''s position update (low to medium); a rename candidate.'
 WORLD_ENTITY_UPDATE:
-  id: "0x0C814638"
+  id: '0x0C814638'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:54, label EntityUpdate; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:54, label EntityUpdate; P1 only names it
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_HANDSHAKE:
-  id: "0x0644CC1E"
+  id: '0x0644CC1E'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:34, label WorldHandshake; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:34, label WorldHandshake; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_HANDSHAKE_ACK:
-  id: "0x0C66AF4F"
+  id: '0x0C66AF4F'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:35, label WorldHandshakeAck; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:35, label WorldHandshakeAck; P1 decodes it (reads field 0)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_HANDSHAKE_DONE:
-  id: "0x0825831A"
+  id: '0x0825831A'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:36, label WorldHandshakeDone; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:36, label WorldHandshakeDone; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_LEADERBOARD_ENTRIES:
-  id: "0x0BCDAC2C"
+  id: '0x0BCDAC2C'
   direction: s2c
   connection: world
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:51, label LeaderboardEntries; P1 decodes it (dumps every field)
+    source: P1/src/utils/proto/type_names.hpp:51, label LeaderboardEntries; P1 decodes it (dumps every field)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: "OBSERVED in S1: unsolicited."
-
+  notes: 'OBSERVED in S1: unsolicited.'
 WORLD_LOCALIZED_NOTICE:
-  id: "0x0C0F1766"
+  id: '0x0C0F1766'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:55, label LocalizedNotice; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:55, label LocalizedNotice; P1 only names it
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_LOCAL_PLAYER_LOADED:
-  id: "0x08CB1808"
+  id: '0x08CB1808'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:50, no label; P1 decodes it (reads field 0)"
+    source: P1/src/utils/proto/type_names.hpp:50, no label; P1 decodes it (reads field 0)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: "The only one of P1's 40 ids without a label."
-
+  notes: The only one of P1's 40 ids without a label.
 WORLD_LOC_NOTIFICATION:
-  id: "0x04FD14B3"
+  id: '0x04FD14B3'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe
     exe_hits: 12
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    A localised notification, such as the crafting result (medium). Redaction dropped the larger copies, which
-    carry a wire-31 list in a field not known yet (INFERRED).
-
+  notes: A localised notification, such as the crafting result (medium). Redaction dropped the larger copies, which carry a
+    wire-31 list in a field not known yet (INFERRED).
 WORLD_LOGIN:
-  id: "0x010C177B"
+  id: '0x010C177B'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:33, label WorldLogin; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:33, label WorldLogin; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_LOGIN_FINISHED:
-  id: "0x03596F29"
+  id: '0x03596F29'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:40, label LoginFinished; P1 decodes it (reads fields 0, 1)"
+    source: P1/src/utils/proto/type_names.hpp:40, label LoginFinished; P1 decodes it (reads fields 0, 1)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_MAP_DATA:
-  id: "0x0744D098"
+  id: '0x0744D098'
   direction: s2c
   connection: mapdata
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:47, label MapData; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:47, label MapData; P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_MARKET_LISTINGS:
-  id: "0x0D001259"
+  id: '0x0D001259'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:52, label MarketListings; P1 decodes it (dumps every field)"
+    source: P1/src/utils/proto/type_names.hpp:52, label MarketListings; P1 decodes it (dumps every field)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_NET_EVENT:
-  id: "0x06A9613B"
+  id: '0x06A9613B'
   direction: both
   connection: world
   provenance:
-    source: >-
-      P1/src/utils/proto/type_names.hpp:49, label NetEvent; P1 encodes and decodes it (reads fields 0, 2)
+    source: P1/src/utils/proto/type_names.hpp:49, label NetEvent; P1 encodes and decodes it (reads fields 0, 2)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_PERMISSION_STATE:
-  id: "0x096A13A9"
+  id: '0x096A13A9'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe, new since 103-265"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe, new since 103-265
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED in S1: once per world login, next to the SetEffectivePrivilegeLevel event. INFERRED: permission
-    or tier state (low).
-
+  notes: 'OBSERVED in S1: once per world login, next to the SetEffectivePrivilegeLevel event. INFERRED: permission or tier state
+    (low).'
 WORLD_PLAYER_FULL_DATA:
-  id: "0x0E3E4612"
+  id: '0x0E3E4612'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:58, label PlayerFullData; P1 only names it"
+    source: P1/src/utils/proto/type_names.hpp:58, label PlayerFullData; P1 only names it
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Not dispatched by P1; only its body decoder exists. OBSERVED in S1: other players only, never the local
-    one, each alone in a flag-0 frame.
-
+  notes: 'Not dispatched by P1; only its body decoder exists. OBSERVED in S1: other players only, never the local one, each
+    alone in a flag-0 frame.'
 WORLD_PLAYER_REMOVED:
-  id: "0x0AA401B5"
+  id: '0x0AA401B5'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md sections 5 and 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md sections 5 and 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED in S1: names a player of an earlier WORLD_PLAYER_FULL_DATA in 104 of 104 cases, and is the last
-    message about that player in 88 of 90. INFERRED: "player left" (medium-high).
-
+  notes: 'OBSERVED in S1: names a player of an earlier WORLD_PLAYER_FULL_DATA in 104 of 104 cases, and is the last message about
+    that player in 88 of 90. INFERRED: "player left" (medium-high).'
 WORLD_POST_LOGIN_ACK:
-  id: "0x05DC5CBF"
+  id: '0x05DC5CBF'
   direction: c2s
   connection: mapdata
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:41, label PostLoginAck; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:41, label PostLoginAck; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_POST_LOGIN_ACK_ACK:
-  id: "0x054AC0C3"
+  id: '0x054AC0C3'
   direction: s2c
   connection: mapdata
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:42, label PostLoginAckAck; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:42, label PostLoginAckAck; P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_PRE_CHALLENGE:
-  id: "0x096A7293"
+  id: '0x096A7293'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:37, label PreChallenge; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:37, label PreChallenge; P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_READY:
-  id: "0x01FD6115"
+  id: '0x01FD6115'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:46, label WorldReady; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:46, label WorldReady; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-
 WORLD_SERVICE_STATE:
-  id: "0x08A6C239"
+  id: '0x08A6C239'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    OBSERVED in S1: 26 to 28 per world login, all in the frame of WORLD_LOCAL_PLAYER_LOADED, one per world
-    service entity. High confidence for the layout, medium for the meaning.
-
+  notes: 'OBSERVED in S1: 26 to 28 per world login, all in the frame of WORLD_LOCAL_PLAYER_LOADED, one per world service entity.
+    High confidence for the layout, medium for the meaning.'
 WORLD_SPAWN_ENTITY:
-  id: "0x0C31A170"
+  id: '0x0C31A170'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:53, label SpawnEntity; P1 decodes it (type only)"
+    source: P1/src/utils/proto/type_names.hpp:53, label SpawnEntity; P1 decodes it (type only)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: "OBSERVED in S1: non-player entities only; players arrive as WORLD_PLAYER_FULL_DATA."
-
+  notes: 'OBSERVED in S1: non-player entities only; players arrive as WORLD_PLAYER_FULL_DATA.'
 WORLD_TRANSFER:
-  id: "0x0D1CA89F"
+  id: '0x0D1CA89F'
   direction: s2c
   connection: world
   provenance:
-    source: >-
-      S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 6); registered in
-      the exe
+    source: S1 (docs/research/s1-gameplay-messages.md section 9, s2b-s7a-login-anatomy.md section 6); registered in the exe
     exe_hits: 12
     verified_on: [STABLE-103-455-A-339046]
-  notes: "OBSERVED in S1 once, at the world change by portal. INFERRED: the transfer notice (medium)."
-
+  notes: 'OBSERVED in S1 once, at the world change by portal. INFERRED: the transfer notice (medium).'
 WORLD_XC_CHALLENGE:
-  id: "0x02A2CA22"
+  id: '0x02A2CA22'
   direction: s2c
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:38, label XCChallenge; P1 decodes it (reads fields 0, 1)"
+    source: P1/src/utils/proto/type_names.hpp:38, label XCChallenge; P1 decodes it (reads fields 0, 1)
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    The official server's challenge; our server never sends it. P1 also handles it on map data, but S1 saw it
-    on world connections only.
-
+  notes: The official server's challenge; our server never sends it. P1 also handles it on map data, but S1 saw it on world
+    connections only.
 WORLD_XC_RESPONSE:
-  id: "0x01AAF303"
+  id: '0x01AAF303'
   direction: c2s
   connection: world
   provenance:
-    source: "P1/src/utils/proto/type_names.hpp:39, label XCResponse; P1 encodes it"
+    source: P1/src/utils/proto/type_names.hpp:39, label XCResponse; P1 encodes it
     exe_hits: 2
     verified_on: [STABLE-103-455-A-339046]
-  notes: "P1 also sends it on map data, but S1 saw it on world connections only."
-
+  notes: P1 also sends it on map data, but S1 saw it on world connections only.
 WORLD_ZONE_STATE:
-  id: "0x087837A2"
+  id: '0x087837A2'
   direction: s2c
   connection: world
   provenance:
-    source: "S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe"
+    source: S1 (docs/research/s1-gameplay-messages.md section 9); registered in the exe
     exe_hits: 10
     verified_on: [STABLE-103-455-A-339046]
-  notes: >-
-    Placeholder. OBSERVED in S1: empty and sent once per hub login; in the adventure world 213 bytes at login
-    and 46 more later, all dropped by redaction, so the layout is UNKNOWN. INFERRED: zone or objective state
-    carrying a wire-31 list (low).
+  notes: 'Placeholder. OBSERVED in S1: empty and sent once per hub login; in the adventure world 213 bytes at login and 46 more
+    later, all dropped by redaction, so the layout is UNKNOWN. INFERRED: zone or objective state carrying a wire-31 list
+    (low).'

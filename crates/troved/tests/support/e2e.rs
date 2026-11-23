@@ -74,13 +74,8 @@ pub async fn login_with(as_addr: SocketAddr, config: ClientConfig) -> Session {
     session
 }
 
-/// A login of `glyph` at the harness that must fail; returns the error and the stage it
+/// A login with `config` at `as_addr` that must fail; returns the error and the stage it
 /// stopped in.
-pub async fn login_error(harness: &Harness, glyph: u64) -> (ClientError, Stage) {
-    login_error_with(harness.as_addr(), client_config(glyph)).await
-}
-
-/// A login with `config` at `as_addr` that must fail.
 pub async fn login_error_with(as_addr: SocketAddr, config: ClientConfig) -> (ClientError, Stage) {
     let mut session = session_at(as_addr, config).await;
     match session.login().await {

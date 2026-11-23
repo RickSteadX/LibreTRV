@@ -39,6 +39,7 @@ fn a_mobs_tier_scales_its_health_and_swing_through_the_combat_formula() {
     );
 }
 use super::*;
+use crate::test_rig::ground_speed;
 
 fn ai() -> &'static Ai {
     &Data::builtin().tuning().ai
@@ -363,11 +364,6 @@ fn a_shooter_runs_into_range_and_shoots_on_its_period() {
     assert!((speed - 45.0).abs() < 1e-3);
     assert!((from[1] - (85.0 + ai().muzzle_height)).abs() < 1e-3);
     assert!(velocity[0] > 0.0, "towards +x: {velocity:?}");
-}
-
-/// The speed of `velocity` on the ground plane.
-fn ground_speed(velocity: [f32; 3]) -> f32 {
-    velocity[0].hypot(velocity[2])
 }
 
 #[test]

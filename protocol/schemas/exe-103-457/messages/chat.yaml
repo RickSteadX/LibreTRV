@@ -8,34 +8,27 @@ CHANNEL_JOIN:
     - num: 0
       name: channel_name
       kind: string
-      notes: >-
-        the channel instance name: $Channel_World#<world id> or $Channel_Say#<world id> from the server,
-        Global_<name>#<language> from the client (OBSERVED)
+      notes: 'the channel instance name: $Channel_World#<world id> or $Channel_Say#<world id> from the server, Global_<name>#<language>
+        from the client (OBSERVED)'
     - num: 1
       name: channel_class
       kind: string
       optional: true
-      notes: "the channel class key, such as $Channel_World; sent by the server only (OBSERVED)"
+      notes: the channel class key, such as $Channel_World; sent by the server only (OBSERVED)
     - num: 2
       name: unknown_2
       kind: bool
       optional: true
-      notes: >-
-        Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 3
       name: unknown_3
       kind: bool
       optional: true
-      notes: >-
-        Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-  notes: >-
-    In NET_NM: the server joined the client to a channel. In AUTH_SESSION_DATA: the client asks to join the
-    global channel, which the server confirms in NET_NM 0.21 to 0.28 s later. At a world change the server
-    leaves the old world and say channels (NM_CHANNEL_LEFT) and joins the new ones.
-  cite: "S1: docs/research/s2b-s7a-login-anatomy.md sections 2.5, 2.6 and 3.2"
-
+      notes: Bool in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+  notes: 'In NET_NM: the server joined the client to a channel. In AUTH_SESSION_DATA: the client asks to join the global channel,
+    which the server confirms in NET_NM 0.21 to 0.28 s later. At a world change the server leaves the old world and say
+    channels (NM_CHANNEL_LEFT) and joins the new ones.'
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md sections 2.5, 2.6 and 3.2'
 CHAT_MESSAGE:
   fields:
     - num: 0
@@ -43,102 +36,77 @@ CHAT_MESSAGE:
       kind: int
       int: i32
       optional: true
-      notes: "-256 for a player's line, -65536 for a system line; absent when the client sends one (OBSERVED)"
+      notes: -256 for a player's line, -65536 for a system line; absent when the client sends one (OBSERVED)
     - num: 1
       name: sender_name
       kind: string
       optional: true
       sensitive: personal
-      notes: "the sender's player name; absent in system lines and when the client sends one (OBSERVED)"
+      notes: the sender's player name; absent in system lines and when the client sends one (OBSERVED)
     - num: 2
       name: unknown_2
       kind: int
       int: i64
       optional: true
       sensitive: secret
-      notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN. Int64: could be an account or character id, so the mark is the owner's decision (step
-        1.4, docs/research/protocol-map/schema-proposal.md Part B; export_schema.py --chat-message-ids)
+      notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
+        Int64: could be an account or character id, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --chat-message-ids)'
     - num: 3
       name: unknown_3
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-    - num: 4
-      name: unknown_4
-      kind: int
-      int: u32
-      optional: true
-      notes: "seen once in S1; meaning UNKNOWN"
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+    - {num: 4, name: unknown_4, kind: int, int: u32, optional: true, notes: seen once in S1; meaning UNKNOWN}
     - num: 5
       name: unknown_5
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
     - num: 6
       name: unknown_6
       kind: int
       int: i64
       optional: true
       sensitive: secret
-      notes: >-
-        Int64 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN. Int64: could be an account or character id, so the mark is the owner's decision (step
-        1.4, docs/research/protocol-map/schema-proposal.md Part B; export_schema.py --chat-message-ids)
+      notes: 'Int64 in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN.
+        Int64: could be an account or character id, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --chat-message-ids)'
     - num: 7
       name: text
       kind: string
       sensitive: personal
       free_text: true
-      notes: >-
-        the chat text, or a localisation key in a system line ($LS_MarkedOnline, $Quest_Complete); free text,
-        so redaction searches for copies of a short line elsewhere only when it is specific enough
+      notes: the chat text, or a localisation key in a system line ($LS_MarkedOnline, $Quest_Complete); free text, so redaction
+        searches for copies of a short line elsewhere only when it is specific enough
     - num: 8
       name: unknown_8
       kind: string
       optional: true
       sensitive: personal
-      notes: >-
-        String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
-        meaning UNKNOWN
-    - num: 9
-      name: channel
-      kind: string
-      notes: "the channel instance name, or #INFO for a system notice"
+      notes: String in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+    - {num: 9, name: channel, kind: string, notes: 'the channel instance name, or #INFO for a system notice'}
     - num: 10
       name: unknown_10
       kind: bool
       optional: true
-      notes: "1 in players' lines, absent in system lines (OBSERVED)"
+      notes: 1 in players' lines, absent in system lines (OBSERVED)
     - num: 11
       name: unknown_11
       kind: list
-      items:
-        kind: string
+      items: {kind: string}
       optional: true
       sensitive: personal
-      notes: >-
-        Vector<String> in the 103-457 exe's descriptors and reader (FACT,
-        protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN. Vector<String>: could hold names, so the
-        mark is the owner's decision (step 1.4, docs/research/protocol-map/schema-proposal.md Part B;
-        export_schema.py --chat-message-list)
+      notes: 'Vector<String> in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json);
+        meaning UNKNOWN. Vector<String>: could hold names, so the mark is the owner''s decision (step 1.4, docs/research/protocol-map/schema-proposal.md
+        Part B; export_schema.py --chat-message-list)'
   examples:
-    - hex: >-
-        2c 00 00 00 e1 0f 38 08 02 ff 03 0e 07 70 6c 61 79 65 72 31 3e 05 68 65 6c 6c 6f 4e 11 24 43 68 61 6e
-        6e 65 6c 5f 53 61 79 23 2d 31 32 33 51 0f
-      note: "fake: a player's line from player1 on $Channel_Say#-123"
-  notes: >-
-    A chat line (high). OBSERVED in S1 as a NET_NM inner type (29: one system line per login, the rest global
-    chat), once at top level on the world connection (a quest notice), and as the wire-23 struct of
-    SD_SEND_CHAT. The sender name and the text are personal wherever the type travels; the channel is not (the
-    global channel all players share).
-  cite: >-
-    S1: docs/research/s2b-s7a-login-anatomy.md section 2.5, docs/research/s1-gameplay-messages.md sections 2
-    and 9
+    - hex: 2c 00 00 00 e1 0f 38 08 02 ff 03 0e 07 70 6c 61 79 65 72 31 3e 05 68 65 6c 6c 6f 4e 11 24 43 68 61 6e 6e 65 6c
+        5f 53 61 79 23 2d 31 32 33 51 0f
+      note: 'fake: a player''s line from player1 on $Channel_Say#-123'
+  notes: 'A chat line (high). OBSERVED in S1 as a NET_NM inner type (29: one system line per login, the rest global chat), once
+    at top level on the world connection (a quest notice), and as the wire-23 struct of SD_SEND_CHAT. The sender name and
+    the text are personal wherever the type travels; the channel is not (the global channel all players share).'
+  cite: 'S1: docs/research/s2b-s7a-login-anatomy.md section 2.5, docs/research/s1-gameplay-messages.md sections 2 and 9'

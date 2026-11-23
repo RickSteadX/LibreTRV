@@ -3,7 +3,7 @@
 //! Edits are grouped in 32-block cubic cells, one `chunk_edits` row per cell holding a
 //! [`crate::voxels`] blob of every edited position in the cell (the store keeps the latest blob
 //! per cell). The cell size is this crate's own storage choice, independent of the streaming chunk
-//! geometry, so a change of [`crate::InstanceConfig::chunk`] after S7b needs no data migration.
+//! geometry, so a change of [`crate::InstanceConfig::chunk`] needs no data migration.
 //! Each blob records the box it was written with, so if this crate's cell size ever changes, rows
 //! written with the old size are read back position by position and rewritten in the current
 //! cells at the next flush (the old rows stay, older than the rewrite, and loading applies rows

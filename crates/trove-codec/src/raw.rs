@@ -41,13 +41,10 @@
 //! [`WireHints`] about the fields of each type they read; the others parse as under [`NoHints`]. Parsed
 //! under the hints of the schema it was written with, a well-formed message re-encodes byte for byte.
 //!
-//! The contents of structs and lists are parsed with the sequence that holds them. Every parser counts a
-//! sequence's field slots (its fields, those of its structs and the items of its lists, at every level)
-//! before it allocates them, and allocates exactly that many. Structs and lists nest at most
-//! [`MAX_INLINE_DEPTH`] levels inside one sequence, whatever the limits, so that no walk over a parsed value
-//! recurses without bound. The `_with` variants ([`split_messages_with`], [`parse_fields_with`],
-//! [`scan_fields_with`], [`RawMessage::parse_with`]) also enforce [`ParseLimits`] (see `crate::limits`);
-//! the others parse without limits.
+//! The contents of structs and lists are parsed with the sequence that holds them, its field slots
+//! counted before anything is allocated. The `_with` variants ([`split_messages_with`],
+//! [`parse_fields_with`], [`scan_fields_with`], [`RawMessage::parse_with`]) also enforce
+//! [`ParseLimits`] (see `crate::limits`); the others parse without limits.
 //!
 //! [`fmt::Debug`] of these types never prints field values (a raw message may hold a ticket or an account
 //! id and has no schema to tell): it shows field numbers, wires and sizes only. Use `crate::decode` with a
@@ -493,13 +490,9 @@ pub enum Hint {
     Result,
 }
 
-/// The schema's answer to a hinted parse: which fields are Floats and which are Results.
-///
-/// A parse asks about the fields of the sequence it reads under that sequence's type id, and about the
-/// fields of an embedded struct (wire 23) under the struct's own. The items of a list (wire 31) take the
-/// hint of the list's field, and so do those of a list inside it. A hint changes how a wire-5 or wire-6
-/// value is read and nothing else: a Float field on wire 0 or 1 is still [`RawValue::Zero`] or
-/// [`RawValue::One`].
+/// The schema's answer to a hinted parse: which fields are Floats and which are Results, asked
+/// under the type id of the sequence read or of an embedded struct, a list's items taking its
+/// field's hint. A hint changes how a wire-5 or wire-6 value is read and nothing else.
 pub trait WireHints {
     /// The hint for field `field` of messages and structs of type `type_id`, if there is one.
     fn kind(&self, type_id: u32, field: u32) -> Option<Hint>;
@@ -1434,13 +1427,10 @@ impl fmt::Debug for Split {
 
 /// Walks a segment payload message by message.
 ///
-/// Each message is framed by its `total`. A message whose fields do not parse yields an
-/// [`Anomaly::Body`] and the walk continues after it; an overrun, a total of 0 or fewer than 8 trailing
-/// bytes yield one anomaly and end the walk. Never panics, whatever the input. No limits apply beyond the
-/// payload's own size; see [`split_messages_with`].
-///
-/// A `Vec<u8>` or [`Bytes`] payload is used without copying; wrap a borrowed slice with
-/// [`Bytes::copy_from_slice`].
+/// Each message is framed by its `total`: one whose fields do not parse yields an [`Anomaly::Body`]
+/// and the walk goes on; an overrun, a total of 0 or fewer than 8 trailing bytes end it. Never
+/// panics, and no limits apply beyond the payload's size ([`split_messages_with`]). A `Vec<u8>` or
+/// [`Bytes`] payload is used without copying.
 pub fn split_messages(payload: impl Into<Bytes>) -> SplitMessages {
     split_messages_with(payload, ParseLimits::UNLIMITED)
 }

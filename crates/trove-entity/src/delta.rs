@@ -44,17 +44,13 @@ const OBSERVED: [(u64, usize, u64); 6] = [
 /// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
 /// a form-A spawn's override list carry it, which the client reads over the component it holds.
 ///
-/// A field the delta leaves out keeps the client's value, and so does every element and entry of
-/// a vector or map the delta does not name (FACT, the readers of
-/// docs/research/protocol-map/encoding.md section 3.1). Beside whole values, which it writes as
-/// [`Body`] does ([`Delta::set`]), a delta changes a vector by index ([`Delta::set_index`]), an
-/// int-keyed map by key ([`Delta::insert_entry`], [`Delta::patch_entry`],
-/// [`Delta::remove_entry`]) and a string-keyed map by name ([`Delta::insert_named_entry`],
-/// [`Delta::patch_named_entry`], [`Delta::remove_named_entry`]). It is checked against the
-/// [`Schema`] as [`Body`] is: a field the component does not have, a field that never travels, a
-/// value whose kind the field's type cannot take and a change the field's container cannot take
-/// are build errors. The one way past the never-sent flag is [`Delta::set_observed`], for the two
-/// such fields troved sends after the official server (F2 of docs/refactor.md).
+/// A field the delta leaves out keeps the client's value, and so does every element and entry of a
+/// vector or map the delta does not name (FACT, the readers of
+/// docs/research/protocol-map/encoding.md section 3.1). A delta sets whole values as [`Body`] does
+/// ([`Delta::set`]), a vector's elements by index ([`Delta::set_index`]) and a map's entries by key
+/// or name ([`Delta::insert_entry`], [`Delta::insert_named_entry`] and their patch and remove
+/// twins), checked against the [`Schema`] as [`Body`] is; [`Delta::set_observed`] is the one way
+/// past the never-sent flag.
 ///
 /// [`Delta::encode`] leaves out the reset or clear of a container that changes in part. A
 /// vector's element tag carries its count after the change, which the client resizes it to
@@ -312,13 +308,9 @@ impl Delta {
         self.named(num, name, Entry::Remove)
     }
 
-    /// The count the element tag of the map `num` carries: the map's size after the change, as
-    /// the official server wrote it ([`Delta`]). Without it the count is the number of entries
-    /// the delta inserts or patches, the size when the delta names every entry the map then holds
-    /// (a stat modifier added to an empty map, a mob's states at its birth, the last modifier
-    /// removed); a delta that leaves entries out gives it (the AI state patches name one or two
-    /// of a mob's four states). The field is the one map `num` of the component's sections,
-    /// int-keyed or string-keyed.
+    /// The count the element tag of the map `num` carries: the map's size after the change, as the
+    /// official server wrote it ([`Delta`]); without it, the number of entries the delta inserts or
+    /// patches. The field is the one map `num` of the component's sections.
     pub fn map_count(&mut self, num: u64, count: u64) -> Result<&mut Self, BuildError> {
         let (section, field) = self.section_of(num, is_map, "a map count")?;
         let at = self.at();
@@ -358,11 +350,9 @@ impl Delta {
     /// Sets field `num` of section `section` whole, a field the client never writes (flag 0x1)
     /// that the official server sends: the audited way past the never-sent flag (F2 of
     /// docs/refactor.md), for the five such fields troved sends after the official server: section
-    /// 0's field 0 of 0x58 (the locomotion state), 0x76 (the state key) and 0x24 (the movement
-    /// keys), and field 1 of 0xAE and 0x22A (a projectile's world time). The client's writer leaves them out
-    /// (FACT); whether its reader takes them is UNKNOWN until step 4.2 of
-    /// docs/refactor.md reads the component reader's visitor (R1). Every caller says at the call
-    /// which of the five it sets and where the official server sent it.
+    /// 0's field 0 of 0x58, 0x76 and 0x24, and field 1 of 0xAE and 0x22A. The client's writer
+    /// leaves them out (FACT); whether its reader takes them is UNKNOWN (R1). Every caller says
+    /// which it sets and where the official server sent it.
     ///
     /// Every other field is refused ([`BuildError::NotObserved`]): one the client writes goes
     /// through [`Delta::set`], and a never-sent field the official server was not seen sending is

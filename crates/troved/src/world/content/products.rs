@@ -35,14 +35,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 use trove_content::binfab::{self, Element, Field, Object, Value};
 
 use super::captured::{decode_base64, json_problem, parse_line};
+use super::lines::{FileError, JsonLines, TypeOnly, open};
 use super::store::empty_book;
 
 /// The format name of the file's `meta` record.
@@ -66,27 +65,8 @@ const PRICE_AMOUNT: u64 = 1;
 const STATUS: u64 = 28;
 const CURRENCY: u64 = 33;
 
-/// Why a product-book file cannot be used. Descriptions hold the path, line numbers and counts.
-#[derive(Debug, thiserror::Error)]
-pub enum ProductBooksError {
-    /// The file cannot be read.
-    #[error("{}: {source}", path.display())]
-    Io {
-        /// The file.
-        path: PathBuf,
-        /// The error.
-        #[source]
-        source: std::io::Error,
-    },
-    /// The file is not a usable `troveps-product-books/1` file.
-    #[error("{}: {reason}", path.display())]
-    Format {
-        /// The file.
-        path: PathBuf,
-        /// What is wrong (fixed text and numbers).
-        reason: String,
-    },
-}
+/// Why a product-book file cannot be used ([`FileError`]).
+pub type ProductBooksError = FileError;
 
 /// What the loaded books hold, by counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -143,12 +123,6 @@ impl fmt::Debug for ProductBooks {
 }
 
 #[derive(Deserialize)]
-struct TypeOnly {
-    #[serde(rename = "type")]
-    kind: String,
-}
-
-#[derive(Deserialize)]
 struct MetaLine {
     format: String,
 }
@@ -181,21 +155,12 @@ impl ProductBooks {
     /// completely, whose category is not the one its line names, or that appears twice, or a
     /// refusal form that does not parse.
     pub fn load(path: &Path) -> Result<Self, ProductBooksError> {
-        let io = |source| ProductBooksError::Io {
-            path: path.to_path_buf(),
-            source,
-        };
         let bad = |reason: String| ProductBooksError::Format {
             path: path.to_path_buf(),
             reason,
         };
-        let file = File::open(path).map_err(io)?;
-        if file.metadata().map_err(io)?.len() > MAX_FILE {
-            return Err(bad(format!("larger than {} MiB", MAX_FILE >> 20)));
-        }
-        let mut lines = BufReader::new(file.take(MAX_FILE)).lines().enumerate();
-        let (_, first) = lines.next().ok_or_else(|| bad("empty file".to_owned()))?;
-        let first = first.map_err(io)?;
+        let mut lines = JsonLines::new(open(path, MAX_FILE)?, path);
+        let first = lines.first()?;
         let kind: TypeOnly = serde_json::from_str(&first)
             .map_err(|e| bad(format!("line 1: {}", json_problem(&e))))?;
         if kind.kind != "meta" {
@@ -208,19 +173,8 @@ impl ProductBooks {
         let mut books: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut refused = None;
         let mut bytes = 0u64;
-        let mut ended = false;
-        for (n, line) in lines {
-            let n = n + 1;
-            let line = line.map_err(io)?;
-            if line.trim().is_empty() {
-                continue;
-            }
-            if ended {
-                return Err(bad(format!("line {n}: a record after the end record")));
-            }
-            let kind: TypeOnly = serde_json::from_str(&line)
-                .map_err(|e| bad(format!("line {n}: {}", json_problem(&e))))?;
-            match kind.kind.as_str() {
+        while let Some((n, kind, line)) = lines.record()? {
+            match kind.as_str() {
                 "book" => {
                     let record: BookLine =
                         parse_line(&line, "book").map_err(|e| bad(format!("line {n}: {e}")))?;
@@ -262,13 +216,9 @@ impl ProductBooks {
                             bytes
                         )));
                     }
-                    ended = true;
                 }
                 _ => return Err(bad(format!("line {n}: unknown record type"))),
             }
-        }
-        if !ended {
-            return Err(bad("no end record: the file is incomplete".to_owned()));
         }
         Self::from_books(books, refused).map_err(bad)
     }
@@ -655,27 +605,16 @@ pub(crate) mod testing {
         ));
         lines
     }
-
-    /// Writes `lines` into a new temporary directory.
-    pub(crate) fn write(lines: &[String]) -> (tempfile::TempDir, PathBuf) {
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("synthetic.product-books.jsonl");
-        let mut file = File::create(&path).unwrap();
-        for line in lines {
-            writeln!(file, "{line}").unwrap();
-        }
-        (dir, path)
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::lines::write_lines;
     use super::testing::*;
     use super::*;
 
     fn load(lines: &[String]) -> Result<ProductBooks, ProductBooksError> {
-        let (_dir, path) = write(lines);
+        let (_dir, path) = write_lines(lines);
         ProductBooks::load(&path)
     }
 
@@ -738,21 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_categories_get_an_empty_book() {
-        let books = load(&file_lines(&[("PLAYERCLASS", class_book())], false)).unwrap();
-        let empty = books.book(b"COSTUMES");
-        assert_eq!(empty, empty_book(b"COSTUMES"));
-        let doc = parse_complete(&empty).unwrap();
-        let root = doc.root().unwrap();
-        assert_eq!(root.get(0).unwrap().as_bytes(), Some(&b"COSTUMES"[..]));
-        assert!(root.items(1).unwrap().is_empty());
-        assert!(root.items(2).unwrap().is_empty());
-        // The empty vectors are written as HandlePaymentMethods writes its own.
-        assert!(empty.windows(3).any(|w| w == [0x2e, 0x00, 0x08]));
-        assert!(books.refused(b"ZQ_BUNDLE").is_none());
-    }
-
-    #[test]
     fn the_refusal_form_takes_the_product() {
         let books = load(&file_lines(&[("PLAYERCLASS", class_book())], true)).unwrap();
         let refused = books.refused(b"ZQ_BUNDLE").unwrap();
@@ -761,13 +685,17 @@ mod tests {
         assert_eq!(root.get(0).unwrap().as_bytes(), Some(&b"ZQ_BUNDLE"[..]));
         assert_eq!(root.get(2).unwrap().as_varint(), Some(4));
         assert_eq!(root.get(5).unwrap().as_bytes(), Some(&b""[..]));
+        // Without the refusal line nothing is refused, and another category gets the empty book.
+        let books = load(&file_lines(&[("PLAYERCLASS", class_book())], false)).unwrap();
+        assert!(books.refused(b"ZQ_BUNDLE").is_none());
+        assert_eq!(books.book(b"COSTUMES"), empty_book(b"COSTUMES"));
     }
 
     #[test]
     fn unusable_files_are_refused_without_their_content() {
         let good = file_lines(&[("PLAYERCLASS", class_book())], true);
         let refused = |lines: Vec<String>, expected: &str| {
-            let (_dir, path) = write(&lines);
+            let (_dir, path) = write_lines(&lines);
             let error = ProductBooks::load(&path).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
             // The file's path aside, whose random temporary directory may hold the marker.

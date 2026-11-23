@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::dungeon::{KitLimits, load_kits, load_rooted};
-use trove_content::tables::{DamageInfo, FloorSets};
+use trove_content::tables::FloorSets;
 use trove_store::{TowerArrival, WorldId};
 use trove_world::dungeon_runs::{Prop, stand};
 use trove_world::dungeons::{FilePieces, Kits, Spot};
@@ -21,7 +21,7 @@ use trove_world::{
     BlockPos, Outgoing, Position, Registry, Rotation, SessionId, Strike, WorldEvent,
 };
 
-use crate::common::{Harness, server, to, tuning};
+use crate::common::{Harness, flat_hit, server, to, tuning};
 
 /// How many of the room's spots are `spot`.
 fn count(room: &Room, spot: Spot) -> usize {
@@ -626,19 +626,7 @@ fn run_skulls(registry: &mut Registry, mut now: Instant) -> (Vec<Outgoing>, Inst
     (last, now)
 }
 
-/// A run's two rooms (Shadow Tower step T4), made up and linked ([`pads_with`]). The player
-/// arrives at room 1's arrival, beside the end of its teleporter pair in the hall, the part with no
-/// mob's spot (step T12B), which wakes its two mobs, of their kind and the floor's level, and no
-/// boss or elite; each room's next portal stands closed and leads nowhere, its station stands, both
-/// turned with the room, and its Dungeon Reset Switch is left out; once awake, the Loot key there
-/// takes the player to the pair's other end. Once room 1's Cursed Skulls are done it leaves, once,
-/// a shadow chest at its boss spot and its two completion portals, the room piece's to its exit
-/// spot and the hall's to its arrival, and its next portal opens, turned as the closed one, to room
-/// 2's arrival, where a knockout elsewhere in room 2 sends the player, and a death respawns it. Room
-/// 2's clear, the run's last, clears its floor for both players (step T9), in the time since room 1
-/// woke (step T12A1). Standing in room 2 marks its arrival (the owner's Q2) in the piece whose
-/// floor is underfoot, though the hall's box reaches over the room piece, as that piece's own
-/// cell; data with the hall's mark arrives there in both rooms.
+/// A cleared tower room opens its next portal to the next room's arrival.
 #[test]
 fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     use trove_world::dungeons::inverse;
@@ -784,9 +772,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(arrivals.collect::<Vec<_>>(), on_hall);
 }
 
-/// A floor's clear counts at its difficulty and below until the tower's week turns, Monday 11:00
-/// UTC (step T9): with floors 1 to 3 cleared on Hard a minute before, floor 4 opens on Normal,
-/// and a minute after, not.
+/// A floor's clear counts at its difficulty and below until the week turns, Monday 11:00 UTC.
 #[test]
 fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
     use trove_world::tower::Clears;
@@ -799,9 +785,7 @@ fn a_floors_clear_counts_at_its_difficulty_and_below_until_the_week_turns() {
     assert!(!clears.opens(4, Difficulty::Normal, TURN + 60_000));
 }
 
-/// A Titan's souls come once a tower week per floor and difficulty (step T8b, the owner's Q4):
-/// floor 3's on Hard a minute before Monday's turn, not again before it, but on Ultra and floor 4's
-/// on Hard, and floor 3's on Hard again a minute after it.
+/// A Titan's souls come once a tower week per floor and difficulty.
 #[test]
 fn a_titans_souls_come_once_a_week_per_floor_and_difficulty() {
     use trove_world::locks::Souls;
@@ -816,9 +800,7 @@ fn a_titans_souls_come_once_a_week_per_floor_and_difficulty() {
     assert!(souls.take(3, Difficulty::Hard, TURN + 60_000));
 }
 
-/// A floor's best time holds for its tower week only (step T12A1): the faster of two clears in
-/// the week before Monday's turn shows; after it, last week's time shows as none, and the week's
-/// first clear, though slower, is kept.
+/// A floor's best time is kept for its tower week only.
 #[test]
 fn a_floors_best_time_is_kept_for_its_week_only() {
     use trove_world::tower::{Clears, Times};
@@ -839,17 +821,7 @@ fn a_floors_best_time_is_kept_for_its_week_only() {
     assert_eq!(shown(&times, &clears, TURN + 60_000), normal(95.0));
 }
 
-/// A made-up room's Cursed Skulls (Shadow Tower step T5, [`pads`]). Room 1 wakes with a totem at
-/// its mini boss's spot and one at its boss spot, which waits for the first's quest. The Loot key
-/// at the first brings the floor type's six mobs at the floor's level, and once they are all gone,
-/// not when one is, its two mini bosses. Alice, killed while they stand, may not respawn; once Bob too has left the
-/// room, that is a wipe: the mini bosses go, and she may, at the room's start. A strike at the
-/// totem starts it again from its first wave; once she has killed its mini bosses it goes. Then the
-/// second totem brings the Dream Monster, whose end takes it away and leaves the shadow chest. Each
-/// totem names its quest, shown with the first and once that ends with the second, changed at each
-/// wave's start, its mobs' deaths (step T5c), a wipe and its end, after which it stays; Carol, who
-/// comes after the first wave's first death, is shown both links, the first's quest and its wave
-/// with that death, and when she comes again after its end, that quest ended.
+/// A room's Cursed Skulls bring their waves and bosses, and a wipe arms them again.
 #[test]
 fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     use trove_world::skulls::Stage;
@@ -952,10 +924,7 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     });
     let [x, y, z] = one.unwrap();
     stand_at(registry, 1, Position::new(x, y, z));
-    let blow = DamageInfo {
-        flat: 100_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(100_000_000);
     let shot = Strike::Shot {
         origin: [x, y, z],
         direction: [0.0, 1.0, 0.0],
@@ -1076,10 +1045,8 @@ fn a_rooms_cursed_skulls_bring_their_waves_and_a_wipe_arms_them_again() {
     );
 }
 
-/// A room's quests' chests (Shadow Tower step T13A, [`pads`]): in the tick its first Cursed Skulls'
-/// quest ends, after that end, a dungeon chest of its prefab's 3 hits comes at the quest's rewards
-/// (the install's MaxHealth, FACT); Alice's three swings break it, its loot hers. The end of the
-/// boss spot's quest leaves the shadow chest, of its prefab's 10, at its own rewards.
+/// A room's first skulls leave a dungeon chest at their rewards (the install's MaxHealth, FACT),
+/// its last the shadow chest.
 #[test]
 fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_where_their_rewards_are()
  {
@@ -1202,15 +1169,7 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
     assert_eq!(told(&cleared)[..2], [(None, Some(last), 0), chest]);
 }
 
-/// A floor's Pinnacle (Shadow Tower step T13B), floor 1's run on Normal made up ([`pads_with`]),
-/// its second room the Pinnacle, the content's floor set of floor 1 made up: it wakes with one
-/// Cursed Skulls, at its boss spot, whose quest names the floor's Titan. The Loot key there brings
-/// it as `!titan` does, a boss at the set's level with the set's tags and its numbers at that level
-/// (shadow_tower.yaml's `titan_stats`); its death ends the quest at the next look, and the room's
-/// clear leaves the vault at the quest's rewards, locked, and clears the floor. Without the floor
-/// set the Dream Monster comes, a boss at the room's level. In a world at its `max_mobs` none is
-/// born and the skulls stay armed: nothing is told, the next look leaves no vault, and once
-/// `!despawn` made room they bring it.
+/// A floor's Pinnacle skulls summon its Titan, whose death leaves the vault and clears the floor.
 #[test]
 fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_clears_the_floor() {
     use trove_content::tables::{FloorLevel, FloorSet};
@@ -1270,10 +1229,7 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     assert_eq!(titan_born, ("spike_walker", boss, &tags));
     let [x, y, z] = titan.position;
     stand_at(&mut t.registry, 1, Position::new(x, y, z));
-    let blow = DamageInfo {
-        flat: 100_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(100_000_000);
     let struck = t
         .registry
         .strike(SessionId(1), Strike::Ability, Some(&blow), now, &|_| true);
@@ -1334,10 +1290,8 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     assert_eq!(born(&summoned), [dream]);
 }
 
-/// A Titan's death tells its floor's clear in the next tick, before the dungeons' next look, in the
-/// run's seconds since its first totem's start (Shadow Titans B6; OBSERVED 103-463 capture
-/// 2026-11-14): floor 1's run on Normal made up ([`pads_with`]), Alice's Loot key at its
-/// Pinnacle's skulls 2 s after room 1 woke, its Titan killed 3 s later.
+/// A Titan's death tells its floor's clear in the run's seconds (OBSERVED 103-463 capture
+/// 2026-11-14).
 #[test]
 fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
     use trove_content::tables::{FloorLevel, FloorSet};
@@ -1369,10 +1323,7 @@ fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
     // A look at the dungeons, the next half a second away; then the blow.
     let killed = start + Duration::from_secs(3);
     t.registry.tick(killed);
-    let blow = DamageInfo {
-        flat: 100_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(100_000_000);
     let struck = t
         .registry
         .strike(SessionId(1), Strike::Ability, Some(&blow), killed, &|_| {
@@ -1389,11 +1340,8 @@ fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
     assert!(told.contains(&cleared), "{told:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`; `None` without it): floor 1's Pinnacle on Normal
-/// ([`pads_with`]) with the install's content and floor sets, its boss spot off the room's centre
-/// at [`BOSS_TURNS`], its Spike Walker drawing only its Spikebots (sequence 5, at any health; made
-/// up), Alice beside the spot once room 1 woke: the run, the spot's cell, where Alice stands, and
-/// when.
+/// Floor 1's Pinnacle on Normal with the install's Spike Walker drawing only its Spikebots, Alice
+/// beside its spot: the run, the spot, Alice's place and when; `None` without `TROVE_INSTALL`.
 fn spikebots_pinnacle() -> Option<(Harness, WorldId, BlockPos, Position, Instant)> {
     let Some(root) = std::env::var_os("TROVE_INSTALL") else {
         eprintln!("TROVE_INSTALL is not set: skipped");
@@ -1433,14 +1381,7 @@ fn summon(registry: &mut Registry, now: Instant) -> Vec<MobView> {
     born.collect()
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Tower step T7A; Shadow Titans B6): a wipe
-/// at [`spikebots_pinnacle`]. The Loot key brings the Titan on the spot, facing the spot's turns
-/// plus the room's. Alice, the room's one player, steps between its two far corners each second;
-/// the Titan walks after her, its footsteps standing, and its Spikebots kill her, a death the
-/// server raises. The wipe comes shadow_tower.yaml's `wipe_after` later, at the first tick past
-/// it: the Titan and its Spikebots go, with no death and no experience, the quest waits again,
-/// and Alice is taken to the room's arrival, where she lives again `RAISE_AFTER` later. The next
-/// Loot key brings a new Titan, whole, on the same spot, facing the same way.
+/// A Pinnacle wipe after its last death takes its Titan and raises the dead at the room's arrival.
 #[test]
 fn a_pinnacle_wipe_after_its_last_death_takes_its_titan_and_raises_the_dead() {
     use trove_world::EntityId;
@@ -1542,10 +1483,7 @@ fn a_pinnacle_wipe_after_its_last_death_takes_its_titan_and_raises_the_dead() {
     assert_ne!(again.entity, titan.entity);
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Titans B2): at [`spikebots_pinnacle`], the
-/// Loot key brings the Spike Walker born fighting. In its birth's frame it takes Alice, beside its
-/// spot, and tells its floor's search; at its first tick its activation, the fighting one, comes
-/// before its first use.
+/// A Pinnacle's Titan takes its target at birth and uses at its first tick.
 #[test]
 fn a_pinnacles_titan_takes_its_target_at_birth_and_uses_at_its_first_tick() {
     let Some((mut t, world, _, _, now)) = spikebots_pinnacle() else {
@@ -1577,10 +1515,7 @@ fn a_pinnacles_titan_takes_its_target_at_birth_and_uses_at_its_first_tick() {
     assert!(activated.is_some() && activated < used, "{first:?}");
 }
 
-/// Install-gated (`TROVE_INSTALL`), events only (Shadow Tower step T7B): at
-/// [`spikebots_pinnacle`], the Spike Walker's birth tells its floor set's Normal level, the
-/// install's, and so does the first Spikebot it bears, born at that level's health
-/// (shadow_tower.yaml's `titan_stats`), not at the run world's level.
+/// A Pinnacle's Titan and its Spikebots are born at its floor's level and tell it.
 #[test]
 fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it() {
     let Some((mut t, _, _, _, mut now)) = spikebots_pinnacle() else {
@@ -1611,12 +1546,7 @@ fn a_pinnacles_titan_and_its_spikebots_are_born_at_its_floors_level_and_tell_it(
     assert_eq!(born, ("spikebot", titan.level, health.unwrap().health));
 }
 
-/// Hits at a room's Cursed Skulls (Shadow Tower step T13C, [`pads`]): Alice's engine bullet, of a
-/// made-up shooter, from 3 blocks at its upper half (1.5 up, where its ball standing on its feet
-/// reaches) starts the first totem, the install's ([`totem`]), in the tick it meets it, and Alice
-/// is told nothing else of the totem; with its waves on, a second on the same line passes it and
-/// meets a fae behind, and once a wipe armed it again, a third from 2 blocks, whose first sweep at
-/// its birth meets it, starts it again in the shot's own events.
+/// An engine bullet starts the Cursed Skulls and passes a started totem.
 #[test]
 fn an_engine_bullet_starts_the_cursed_skulls_and_passes_a_started_totem() {
     use trove_content::tables::UseKind;
@@ -1761,11 +1691,7 @@ fn an_engine_bullet_starts_the_cursed_skulls_and_passes_a_started_totem() {
     assert_eq!(started(shoot(registry, close, 520)), 0);
 }
 
-/// A made-up room of three gated parts (Shadow Tower step T6, [`pads`]): its room piece, holding
-/// the mini boss's spot at [`QUEST`], its wing, holding its own at [`WING_QUEST`], and its annex,
-/// holding none. Once the room piece's Cursed Skulls are done its barricades turn to air in one
-/// block change, as the world then shows them, and the wing's and the annex's stand until the
-/// wing's skulls, the room's last, are done.
+/// A part's barricades turn to air when its quest ends, and the other parts stand.
 #[test]
 fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand() {
     let (mut t, world) = run(pads(true));
@@ -1844,20 +1770,13 @@ fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand(
     assert!(late.is_some(), "then it starts");
 }
 
-/// A Hard run's class bonus (Shadow Tower step T11; shadow_tower.yaml, WIKI ST: +50 % for a class
-/// alone in the run, +25 % for one of two, none on Normal). With Alice and Bob Knights and Carol an
-/// Ice Mage, the same shot at a mob of room 1 deals 1.25 times from each Knight and 1.5 times from
-/// the mage what it deals in a Normal run; a mob's swing and a firefly's bullet at Alice deal what
-/// they deal there.
+/// A Hard run's lone class deals half again and a pair a quarter more (WIKI ST).
 #[test]
 fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
     use trove_world::mobs::TICK;
     use trove_world::{MobAttack, PlayerSeed};
 
-    let blow = DamageInfo {
-        flat: 400,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(400);
     // What Alice's, Bob's and Carol's shot each deals a mob of room 1 in a run of `pads`, then
     // what a mob's first hit and a firefly's deal Alice there, both of the tier of level 0.
     let dealt = |pads: Pads| {
@@ -1934,15 +1853,7 @@ fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
     assert_eq!(hard, expected, "on Normal {normal:?}");
 }
 
-/// A floor's vault (step T8), its run made up ([`pads`]): room 2, the run's last, leaves it at its
-/// boss quest's rewards, locked for Alice and Bob, with the vault prefab's key (made up) and the
-/// data's Hard key, sign and loot item (floor 3's). Alice's key does nothing out of reach; near,
-/// it shows her opening it 0.1 s later and, 2.0 s after the begin, is gone, from the store too: she
-/// is through, and the loot item is hers at the vault, with what its `shadowchest` tag (made up of
-/// its install tags) holds on Hard, Shadow gear and a Shadow Cache, and she alone is told the
-/// floor's Hard souls there (step T8b). Her second key, Carol's, who came later, and Bob's Normal
-/// key are refused. Bob's client ends his use before its end: he keeps his Hard key and his place,
-/// which is his account's, and once he came back to the world the key opens it.
+/// A member's key opens the floor's vault once and gives its loot item; other keys are refused.
 #[test]
 fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
     use trove_content::tables::{Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
@@ -2170,11 +2081,7 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
     );
 }
 
-/// A Hard run's key fragments (step T10), its run made up ([`pads`]), its keys' recipes made up:
-/// the Normal key of one fragment, the Hard key of another, two of which drop a death. Room 1's
-/// mini bosses' death gives Alice and Bob, in the room, two Hard fragments each a death, the six
-/// mobs' before them none, and Carol, in room 2, none; so does its Dream Monster's. Nobody gets a
-/// Normal fragment.
+/// A Hard run's mini bosses and Dream Monster drop its key fragments for the room's players.
 #[test]
 fn a_hard_runs_mini_bosses_and_dream_monster_drop_its_key_fragments_for_the_room() {
     use trove_content::tables::{ItemCatalog, ItemDef, Recipe, RecipeBook, RecipeItem};
@@ -2227,10 +2134,7 @@ fn a_hard_runs_mini_bosses_and_dream_monster_drop_its_key_fragments_for_the_room
             .count_of(FRAGMENT)
     };
     let held = |registry: &Registry| [1, 2, 3].map(|session| held(registry, session));
-    let blow = DamageInfo {
-        flat: 100_000_000,
-        ..DamageInfo::DEFAULT
-    };
+    let blow = flat_hit(100_000_000);
     // Beside `spot`, Alice's blow kills the wave there before the dungeons' next look.
     let kill = |registry: &mut Registry, spot, now: &mut Instant| {
         stand_at(registry, 1, spot);

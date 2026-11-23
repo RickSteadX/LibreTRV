@@ -9,30 +9,23 @@
 //! trove-hc class --as <addr:port> --account-id <n> [same options] --class N|NAME [--stay SECS]
 //! ```
 //!
-//! The client behaves as the real client did in the S1 capture (see `trove_client::choices`):
-//! it answers the AS keepalives with its clock ping and echoes the map-data pings while it
-//! waits, and every run ends with the logout notice, a game exit unless `--logout log-off`.
+//! The client behaves as the real client did in the S1 capture (see `trove_client::choices`), and
+//! every run ends with the logout notice, a game exit unless `--logout log-off`.
 //!
-//! `walk` starts where the server put the player (`WORLD_LOCAL_PLAYER_LOADED`) and sends one
-//! `MovementUpdate` per step, at the real client's 5 Hz by default. `class` sends `SetClass` with
-//! the class as the game client numbers classes on the wire (a number, or a class file stem such
-//! as `knight` 0 or `solarion` 17, from the exe's class enum in `trove_client::choices`), then
-//! prints the server's replies and the other players' events.
+//! `walk` sends one `MovementUpdate` per step from where the server put the player, at the real
+//! client's 5 Hz by default. `class` sends `SetClass` with a class number or file stem (the exe's
+//! class enum in `trove_client::choices`) and prints the replies and the other players' events.
 //!
-//! The `--as` address passes the destination guard of `trove_client::guard` before anything
-//! else happens: before the protocol catalog is read, before any key is loaded, before any
-//! socket opens. Only loopback, RFC 1918, CGNAT, `::1` and `fc00::/7` addresses pass, with no
-//! override; the world address the server sends later passes the same guard. trove-hc never
-//! talks to the official servers (docs/07-test-client.md).
+//! The `--as` address passes the destination guard of `trove_client::guard` before the catalog is
+//! read, a key loaded or a socket opened, as does the world address the server sends: trove-hc
+//! never talks to the official servers (docs/07-test-client.md). The identity is a test account id
+//! with a placeholder email and a locally minted ticket, never a real one; the framing keys come
+//! from the install or a secrets directory, checked against the build profile, and are never
+//! printed.
 //!
-//! The identity is a test account id with a placeholder email and a locally minted ticket; there
-//! is no way to give it a real ticket. The framing keys come from the install (as troved loads
-//! them) or from a secrets directory, checked against the build profile; they are never printed.
-//!
-//! Output: the stage trace (messages sent and received per connection, with timings), then
-//! events while in game. `--json` prints one JSON object per line with a `kind` of `start`,
-//! `stage`, `in_game`, `event`, `moved`, `class`, `error` or `closed`. Exit status 0 on success,
-//! 1 on a failure (including a refused destination), 2 on a usage error.
+//! Output: the stage trace, then events while in game; `--json` prints one JSON object per line
+//! with a `kind` of `start`, `stage`, `in_game`, `event`, `moved`, `class`, `error` or `closed`.
+//! Exit status 0 on success, 1 on a failure (including a refused destination), 2 on a usage error.
 
 mod output;
 

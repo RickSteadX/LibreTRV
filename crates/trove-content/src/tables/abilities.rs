@@ -136,8 +136,8 @@ pub const NAMED_MODIFIERS_COMPONENT: u64 = 0x382;
 /// The interaction requirements (index 239). An item's own are left out of its readiness: the
 /// client checks them before it sends the use (FACT `FUN_1407641a0` → `FUN_1407354b0`,
 /// docs/research/w1-world-change-and-atlas.md section 3.3), and troved tests them again at its
-/// begin when it reads them all ([`AbilityUse::requirements`]; the Lunar Lancer's step LL2). In a
-/// prefab of its chain the effect store checks them ([`RUN`], chloromancer step C2).
+/// begin when it reads them all ([`AbilityUse::requirements`]). In a prefab of its chain the effect
+/// store checks them ([`RUN`]).
 pub const REQUIREMENTS_COMPONENT: u64 = 0x1DE;
 
 /// The components an ability item carries beside its use (FACT, the install: each of the ice
@@ -154,26 +154,11 @@ pub const ITEM_COMPONENTS: [u64; 7] = [
     NAMED_MODIFIERS_COMPONENT,
 ];
 
-/// The uses the ability engine begins, docs/abilities-plan.md step 3 (ours; it grows with each
-/// class): the shooter, the summon and the self-cast, and the item effects of a passive (step 9).
-/// The thrower joined at strike step B2, the launcher at B3. The melee use joined at the
-/// Boomeranger's step A2, on an item a picker plays, which troved's swings run; it is not in
-/// [`RUN`], since a 0x6C further down a chain is a minion's attack, which `walker_uses` reads
-/// apart. The fan joined at its step A5a, the familiar at A8b ([`AbilityUse::familiar`]), which
-/// stands by and is never begun, and a bare picker's 0x144 at the neon ninja's step NN3
-/// ([`Picker`]), which troved plays as the item it picks, as it does a 0x1D0's tier from its step
-/// NN6 ([`FuelPick`]), and a teleport's 0x78 at its step NN10 ([`Dash`]), which is not in [`RUN`]
-/// either, a charge's at the knight's step KN8 ([`Rush`]) and a leap's at the Lunar Lancer's step
-/// LL7 ([`UseKind::Leap`]): a 0x78 of another movement is a kind its own chain does not run. An
-/// ability whose use is none of them is not engine-ready, whatever its chain. The gunslinger's step
-/// GS2 adds the charged shooter 0xBE ([`Charged`]), a use alone, so not in [`RUN`] either, and its
-/// step GS6 the blast leap 0xC8 ([`BlastLeap`]); the Dracolyte's step DR1 a player's held channel
-/// 0x184 ([`ChannelUse`]), a use alone too, since a 0x184 further down a chain is a minion's, and
-/// its step DR5 the familiar breath 0x198 ([`Breath`]), a use alone, as is the Solarion's step SO11
-/// multishot 0x7E0 ([`Multishot`]) and the Fae Trickster's step FT4 blink 0xE6 ([`Blink`]), and the
-/// Lunar Lancer's step LL8 grapple 0x27C ([`Grapple`]), a use alone too, as is the Vanguardian's
-/// step CF2 animated use 0x14E ([`Animated`]), and the Dino Tamer's step DT4 charged throw 0x2F8,
-/// read as a [`Thrower`] with a [`ThrowCharge`].
+/// The uses the ability engine begins (ours; it grows with each class). An ability whose use is
+/// none of them is not engine-ready, whatever its chain. Melee 0x6C, teleport, charge and leap
+/// 0x78, charged 0xBE, channel 0x184, breath 0x198, multishot 0x7E0, blink 0xE6, grapple 0x27C and
+/// animated 0x14E are uses alone, not in [`RUN`]: further down a chain those kinds are a minion's
+/// or another movement's, which `walker_uses` reads apart.
 pub const RUN_USES: [u64; 21] = [
     SHOOTER_USE,
     FAN_USE,
@@ -198,45 +183,8 @@ pub const RUN_USES: [u64; 21] = [
     CHARGED_THROW_USE,
 ];
 
-/// The kinds the ability engine runs, docs/abilities-plan.md steps 3 to 6 (ours; it grows with
-/// each class): the uses of [`RUN_USES`], the summon's spawner 0x146 and the self-cast's finder
-/// 0x1B0; the effects 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A and 0x1D2 (steps 4 and 5);
-/// the ability entities 0xAE, 0xB2, 0x142, 0x140, 0x146 and the transform 0x2E's gravity (step
-/// 6). Read but not listed: the named modifiers 0x382, which no class ability of the 103-455 and
-/// 103-459 installs has (the census), so one that has them waits until a step applies them. The
-/// chloromancer's step C8 adds what its steps C1 to C7 run: the heal 0x1D6, the periodic self-apply
-/// 0x13C, a chain's requirements 0x1DE, the set removal 0x220, the trigger 0x12C, the periodic
-/// spawner 0x108, and a minion's health 0x02, brain 0x56, behaviour 0xDE, cap 0x162, growth 0x2BC,
-/// played animation 0x2BA and text keys 0x122; its step C9 the ability swap 0x282 an effect holds
-/// (Empowered Growth's; `Registry::swaps`), read before for the class gem's alone (step 11). The
-/// Boomeranger's step A1 adds the picker's 0x144 and the 0x224 it wears; its step A3 the cooldown
-/// change 0x22C; its step A4 the returning projectile 0x22A; its step A5a the fan 0x2FC; its step
-/// A7 the beam 0x244; its step A8b the hides 0x298 and 0x216 and the familiar 0x9A; its step A12a
-/// the pick 0x226; its step A13 the drop 0x1D4 with its 0x4E, the pickup 0x1D8 and the scale 0x156;
-/// the dungeon traps' step P5 the area 0x158; the Shadow Titans' step HK6 the pull 0x23E, held and
-/// told, a player's own client moving it, a mob's the authority (the Vanguardian's step CF1, off a
-/// player's chain before it, [`Readiness::of`]); their step DN1 the damage modifier 0x20A, on a
-/// player's chain since the Revenant's step RV1, its push factors scaling a mob's push on a player;
-/// their step DN2 the shaped hit 0x2FE, its block part since the Revenant's step RV2; the neon
-/// ninja's step NN1 the fuel change 0x20C, its step NN4 the slot swap 0x12E
-/// ([`AbilityUses::with_readiness`] checks what it plays), its step NN6 the fuel picker 0x1D0 (as
-/// it checks its tiers), its step NN8 the fuel tiers 0x1CE, its step NN11 the renew 0x1C8; the
-/// gunslinger's step GS1 the slow fall 0x1F8, held and told, its holder's own client slowing its
-/// fall, its step GS4 the removal 0x2F6; gardening's step GD8 the sponge's pick-up 0x1A0; the
-/// Dracolyte's step DR7 the polymorph 0x1AA, its look told by troved, and its step DR10 the drain
-/// 0x25E, its health on a minion alone (`drained`, the Tomb Raiser's step TR4 its energy); the
-/// knight's step KN2 the hit override 0x276, on an engine-run melee's strike, its step KN6 the
-/// taunt 0x296, its caster's alone (`Readiness::of`), with a finder of its own from the Solarion's
-/// step SO7, and its step KN7 the damage share 0x32C, of health alone; the Tomb Raiser's step TR7
-/// the absorb 0x260 and the fuel pools 0x1CC, a minion's ([`MINION_KINDS`]), its step TR8 a
-/// minion's fuel upgrades 0x20E, and its step TR9 the leech 0x232, once a hit or (the Revenant's
-/// step RV1) of every hit; the Solarion's step SO5 the slot cooldown 0x322 and the immunity 0x17A;
-/// the bard's step BD1 the stat transmutation 0x3E6, a player's alone; the Fae Trickster's step FT3
-/// the jump trigger 0x388, its s2 f1 unread; the Lunar Lancer's step LL1 the energy set 0x7D8, its
-/// f4 unread, and its step LL6 the aura 0x240; the Vanguardian's step CF3 the ride trigger 0x5A and
-/// its step CF4 the block trigger 0x310; the Revenant's step RV5 the cooldown watcher 0x2B0 and the
-/// death-save block 0x2C4; the Pirate Captain's step PC4 a minion's parts 0x1B2; the Dino Tamer's
-/// step DT6 the no-ride 0x300, a player's alone.
+/// The kinds the ability engine runs (ours; it grows with each class): the uses of [`RUN_USES`],
+/// their companions, the effects, the ability entities and a minion's kinds ([`MINION_KINDS`]).
 pub const RUN: [u64; 84] = [
     SHOOTER_USE,
     FAN_USE,
@@ -539,14 +487,11 @@ pub const PASSIVE: [(u64, &str); 43] = [
     ),
 ];
 
-/// The finder classes the engine runs (plan step 6): the source `Chunk`, the filters `Hostile`,
-/// `Hurtable`, `Friendly`, `IsOwner` and the set `SetAll`, the sorts `Random` and `None` (FACT, the
-/// ice mage's, the knight's and the boomerang catches' finders in the install); the source
-/// `Physics` since the Shadow Titans' step DN2, the filter `HasTag` since step DN4, each where it
-/// runs whole ([`super::Finder::unrun`]), `preventfiltertag` and the set `SetAny` since the Tomb
-/// Raiser's step TR5, the sort `EntityType` since the Solarion's step SO6, the filter
-/// `hostilevalidtarget` since the Shadow Hunter's step SH2, the filter `HasComponent` of a name
-/// it reads since piratelord step PC1. Each is named whatever its case ([`finder_class`]).
+/// The finder classes the engine runs, named whatever their case ([`finder_class`]). The source
+/// `Chunk`, the filters `Hostile`, `Hurtable`, `Friendly`, `IsOwner`, the set `SetAll` and the
+/// sorts `Random`, `None` are FACT (the ice mage's, the knight's and the boomerang catches' finders
+/// in the install); `Physics` and `HasTag` run only where they run whole
+/// ([`super::Finder::unrun`]).
 pub const FINDER_CLASSES: [&str; 15] = [
     "Chunk",
     "Physics",
@@ -595,11 +540,7 @@ pub const OUT_OF_SCOPE_TAGS: [(&str, &str); 1] = [(
 )];
 
 /// The inline effect classes of 0x140 the engine runs: `spawneffectseffect`, a 0x5C with its own
-/// flags (INFERRED from its fields, the note's section 4.2; bard step BD6), and a fuse's 0x12C and
-/// 0x13C (strike step B4), a melee boomerang's aura, the 0x108 inlined (Boomeranger step A5b), the
-/// Hydrakken's pool's 0x236 and 0x226 (Shadow Titans step HK3), and a lure's
-/// [`REDIRECT_AGGRO_EFFECT`], which applies nothing (neon ninja step NN7), and a grapple's attach
-/// 0x27E (lunarlancer step LL8).
+/// flags (INFERRED from its fields, the note's section 4.2), and those its chains inline.
 pub const INLINE_EFFECT_CLASSES: [&str; 8] = [
     "spawneffectseffect",
     "combateventeffectspawner",
@@ -620,14 +561,8 @@ pub const REDIRECT_AGGRO_EFFECT: &str = "redirectaggroeffect";
 /// LU2). On every other holder it stays unread.
 pub const RANKED_INLINE_CLASS: &str = "spawnprefabeffect";
 
-/// The places of 0x11A the engine runs, ASCII case ignored: `Basic`, at the holder (the note's
-/// section 2.1), Mini Bloom's `RandomVelocity`, thrown from it (chloromancer step C10), the
-/// cyclone's `Ring`, set round it (Boomeranger step A7), the Titans' `Bone`, at a bone of it
-/// (Shadow Titans step S1a), their `ThrowTarget`, thrown at its brain's target where it runs
-/// ([`super::ThrowTarget::runs`], step HK2), their `Arc`, fanned before it (step DN3; a player's
-/// chain's too since the Shadow Hunter's step SH3), `Target`, at what its finder finds, off a
-/// player's chain ([`Readiness::of`], step DN4), and `RandomInRadius`, scattered about it (step
-/// LU4).
+/// The places of 0x11A the engine runs, ASCII case ignored, a `ThrowTarget` where it runs
+/// ([`super::ThrowTarget::runs`]) and a `Target` off a player's chain ([`Readiness::of`]).
 pub const SPAWN_PLACES: [&str; 8] = [
     super::BASIC,
     super::RANDOM_VELOCITY,
@@ -644,12 +579,9 @@ pub const SPAWN_PLACES: [&str; 8] = [
 /// C4 and C6), and the walkers' `meleeBasic` and `minionMelee` (Boomeranger step A10).
 pub const BRAIN_CLASSES: [&str; 4] = ["turret", "immobile", "meleeBasic", "minionMelee"];
 
-/// The 0x11E classes the engine runs, ASCII case ignored: `Shoot`, whose ability a turret fires
-/// at its target (chloromancer step C6), a walker's `AreaPhysics` (Boomeranger step A11), and
-/// `NoTarget`, which gates no draw of a `meleeBoss`'s (Shadow Titans step S4; the install's two
-/// are the Spike Walkers' rolls, FACT), `Throw`, a spawner's lob, where it names one that runs
-/// ([`super::Prefab::throws`], step HK2), and `finder`, whose finder must find someone
-/// ([`super::Prefab::gate_finder`], step DN5).
+/// The 0x11E classes the engine runs, ASCII case ignored (FACT, the install's two `NoTarget` are
+/// the Spike Walkers' rolls); `Throw` where it runs ([`super::Prefab::throws`]), `finder` gated
+/// ([`super::Prefab::gate_finder`]).
 pub const BRAIN_USES: [&str; 5] = ["Shoot", AREA_PHYSICS, "NoTarget", "Throw", "finder"];
 
 /// The 0x11E class of a walker's swing: its 0x6C's shape, at hostile targets (FACT, the install).
@@ -759,10 +691,8 @@ fn casts_whole(used: &Prefab, effects: &Prefabs) -> bool {
     runs && !held
 }
 
-/// The abilities a walker's brain uses, by their prefab keys; `None` for anything else: another
-/// brain, a condition that may not hold, or an ability that neither swings whole, shoots as a
-/// brain's use, channels whole nor casts on touch or on finding (`walker`, trove-world; the
-/// Dracolyte's step DR10).
+/// The abilities a walker's brain uses, by their prefab keys (`walker`, trove-world); `None` for
+/// another brain, a condition that may not hold, or an ability it cannot run whole.
 fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     if !prefab.behaviour.as_ref()?.walks() || prefab.sequences.is_empty() {
         return None;
@@ -798,10 +728,8 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
     Some(uses)
 }
 
-/// Whether the engine runs the f14 of `spawn`: stat effects, bare or listed alone under a one-shot
-/// 0x5C (the Shadow Hunter's step SH3), on walkers (`walker`, trove-world), or on the mobs a zone
-/// spawn bears ([`super::NPC_ZONE`], Shadow Titans step S3b). A walker not of a zone spawn skips a
-/// bare 0x1D2, whose draw flags the client takes from its prefab (the Dino Tamer's step DT1).
+/// Whether the engine runs the f14 of `spawn`: stat effects on walkers (`walker`, trove-world) or
+/// on zone mobs ([`super::NPC_ZONE`]); a walker not of a zone spawn skips a bare 0x1D2.
 fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
     let detail = |path: &String| Some(&effects.get(path)?.effect.as_ref()?.detail);
     let stats = |path: &String| matches!(detail(path), Some(EffectDetail::Stats(_)));
@@ -832,9 +760,7 @@ fn runs_mods(spawn: &super::SpawnPrefabs, effects: &Prefabs) -> bool {
 }
 
 /// The kinds of [`RUN`] the engine runs on a minion alone ([`Prefab::is_minion`]), and health on a
-/// body ([`Prefab::is_body`]): elsewhere health is born without vitals, a brain does not act, and
-/// the text keys go unread (chloromancer steps C4 to C7), and no absorb fills its pools (the Tomb
-/// Raiser's step TR7), none upgrades (its step TR8) and no part comes off (piratelord step PC4).
+/// body ([`Prefab::is_body`]).
 pub const MINION_KINDS: [u64; 7] = [
     HEALTH,
     BRAIN,
@@ -981,11 +907,9 @@ impl AbilityUses {
     /// Reads the abilities of the class prefabs, the swaps and `catalog`'s use items and gems,
     /// whether the engine can run each ([`AbilityUses::with_readiness`]), and the one table of
     /// prefabs ([`Prefabs`]): every prefab under [`super::ABILITY_PREFABS`], the prefabs of `more`
-    /// (the world's mobs and props), and what any of them reaches. Each prefab is parsed once, an
-    /// ability item once more as an ability. An ability item that does not parse is kept with no
-    /// use, so it is not engine-ready; the prefabs the install lacks are noted
-    /// ([`AbilityUses::missing`], [`Prefabs::missing`]), and so are those that do not parse
-    /// ([`Prefabs::unreadable`]).
+    /// (the world's mobs and props), and what any of them reaches, each parsed once. An ability
+    /// item that does not parse is kept with no use; the prefabs missing ([`AbilityUses::missing`],
+    /// [`Prefabs::missing`]) and unreadable ([`Prefabs::unreadable`]) are noted.
     ///
     /// # Errors
     ///
@@ -1337,39 +1261,13 @@ pub struct Readiness {
     /// Finder, inline effect, 0x11A place, brain, 0x11E and condition classes the engine does not
     /// run.
     pub unknown_classes: Vec<String>,
-    /// The prefabs of the chain with a field the engine does not run: a 0x12C with an event or gate
-    /// it does not run ([`super::Trigger::unread`]), a 0x2BA of a mode but [`GRAPH_MODE`] and
-    /// [`NAMED_MODE`], a 0x244 not run whole ([`super::Beam::runs_all`]), a 0x298 that shows, a
-    /// 0x216 but on a 0x5C not held or one that hides on an ability entity, a 0x226 not run whole
-    /// ([`super::RandomEffect::runs_all`]), a 0x1D4 or a 0x4E but of a drop it runs whole
-    /// ([`super::PickupDrop::unread`]), a sponge's or
-    /// a minion's that only a player's 0x11A of f9 false spawns, a 0x156 but one a pickup
-    /// puts on its taker, a player, an item on its own player (from its self-cast's or worn
-    /// list's effects, `on_holder`), or a minion's upgrade on the minion, and on its body, or with
-    /// f6 ([`EffectDetail::Resize`]), a `Basic` place
-    /// that turns its spawns, a `ThrowTarget` place or a `Throw` gate it does not run
-    /// ([`super::ThrowTarget::runs`]), one of [`MINION_KINDS`] on a prefab that is no minion, a
-    /// 0x11A's f14 but of stat effects on walkers or zone mobs, a zone spawn's f17 or f13 for a
-    /// creature, a walker whose brain uses anything but whole swings, plain shots and whole
-    /// channels (`walker_uses`), or an `AreaPhysics` on another. The item too, as a thrower its
-    /// client does not predict, with f22, or with fuel or a mask in f25 the engine does not run yet
-    /// ([`Thrower::runs_all`]), or with a 0x11E whose class the table does not hold, or a launcher
-    /// with a cost or a mask ([`Launcher::runs_all`]), or whose chain holds a pull not run
-    /// ([`super::Pull::unread`]), a zone impact's creature, a 0x108 without a finder whose shape
-    /// sits aside ([`super::Pulse::sits_aside`]), a `Target` place; or a damage modifier
-    /// with a capacity ([`super::DamageModifier::capacity`]), a shaped hit that wears blocks (its
-    /// f31) by a block part not read ([`super::ShapedHit::blocks`]), a slot swap whose expiry waits
-    /// on its use with no f2 or whose item is not ready ([`super::SlotSwap`],
-    /// [`AbilityUses::with_readiness`]) anywhere, or a fuel picker with f3 or a tier not ready
-    /// ([`FuelPick`]), or a renew with f1 ([`super::Renew::by_source`]), or a charged shooter with
-    /// no tier at key 0 ([`Charged`]), or a blast leap with f15 beside an f6 above 0
-    /// ([`BlastLeap`]), or a channel not run whole ([`ChannelUse::runs_whole`]), or a familiar
-    /// whose NPC prefab neither follows nor rides its player ([`super::Prefab::familiar_form`]), or
-    /// a polymorph not run ([`super::Polymorph::unread`]), or a drain of health not on a minion
-    /// ([`super::Drain::takes_health`]), or a damage share of energy ([`super::Redirect::unread`]),
-    /// or a leech not run ([`super::Leech::unread`]), or an energy set with f4
-    /// ([`super::SetEnergy`]), or an energy VFX with an s1.f0 ([`super::ENERGY_VFX_COMPONENT`]), or
-    /// an aura not run ([`super::Aura::unread`]) or applied but by a 0x108's s1.f0.
+    /// The prefabs of the chain with a field the engine does not run, as each kind's `unread`,
+    /// `runs_all` or `runs_whole` answers, and the item's own (`walker_uses`,
+    /// [`Thrower::runs_all`]), and the cases [`Readiness::of`] tests inline: a 0x2BA of a mode but
+    /// [`GRAPH_MODE`] and [`NAMED_MODE`], a 0x298 that shows, a 0x216 but on a 0x5C not held or one
+    /// that hides on an ability entity, a jump trigger with f1, an energy set with f4, an energy
+    /// VFX with an s1.f0, a zone or ranked impact's creature, and one of [`MINION_KINDS`] on a
+    /// prefab that is no minion.
     pub unread: Vec<String>,
 }
 

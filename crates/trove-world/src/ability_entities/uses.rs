@@ -5,23 +5,18 @@
 //! [`Sim::at`], [`Sim::yaw`] and [`Sim::scale_of`] give them (ours). A mob's use ends at its
 //! `interruptible`, since its use is always released (FACT `FUN_14076f910`, `FUN_14076f890`); it
 //! hits in a mob's form ([`crate::combat::HitKind::Mob`]) and wears blocks as their hitter by its
-//! f31 alone (ours, as a player's through the block tool's gates). A 0x6C's shape at its f20 bone
-//! too meets what it may hit at each moment, one hit set for both (FACT `FUN_14076e360`, Shadow
-//! Titans step WP3). A mob's 0x10E puts its f2 on itself at its begin, cast by itself (FACT
-//! `FUN_1407428b0`), told to no one (`Sim::apply_untold`; Shadow Titans step T6); its brain times
-//! its end. A walker's does too, its use ending there (the Fae Trickster's step FT7). A mob's 0xBA
-//! ends at its shooting animation's `interruptible`, its f11 mods on its sheet under its ability
-//! from its begin to its end, or to the begin of a use that replaces it (FACT `FUN_14078ecd0`,
-//! `FUN_14078dfb0`; Shadow Titans step WP6b). A mob's 0x184 ticks from its start and each f7 after
-//! while it runs, each tick its shape at its bone posed then, turned by the bone, hitting the
-//! players in it, up to f25, and wearing its blocks; it ends at its release, its f14 mods on its
-//! sheet as a 0xBA's (FACT `FUN_1406d9120`, `FUN_1406d84c0`; [`trove_content::tables::ChannelUse`],
-//! Shadow Titans step PG1). A tick due at or past its release does not run (ours). A player's held
-//! 0x184 ticks through the same `Sim::shape_hits`, its shape at its class rig's bone (the
-//! Dracolyte's step DR2). A mob's 0x6C's f19 slow is on its sheet from its begin to its end, as a
-//! 0xBA's mods (Shadow Titans step PG3, as a walker's `swing_slow`). A mob's 0x78 slows it and
-//! tells its aim at its begin; its states run the rest (`crate::mobs`'s `leap`, Shadow Titans step
-//! DN5). A player's walker wears no block (`Sim::wear_from`).
+//! f31 alone (ours). The sources of the rules:
+//! - A 0x6C's shape at its f20 bone meets what it may hit at each moment, one hit set for both
+//!   (FACT `FUN_14076e360`).
+//! - A mob's 0x10E puts its f2 on itself at its begin, told to no one (FACT `FUN_1407428b0`;
+//!   `Sim::apply_untold`).
+//! - A mob's 0xBA ends at its shooting animation's `interruptible`, its f11 mods on its sheet to
+//!   its end (FACT `FUN_14078ecd0`, `FUN_14078dfb0`).
+//! - A mob's 0x184 ticks from its start and each f7 after while it runs, its shape at its posed
+//!   bone, up to f25, ending at its release (FACT `FUN_1406d9120`, `FUN_1406d84c0`;
+//!   [`trove_content::tables::ChannelUse`]); a player's goes through the same `Sim::shape_hits`.
+//! - A mob's 0x78 slows it at its begin and its states run the rest (`crate::mobs`'s `leap`). A
+//!   player's walker wears no block (`Sim::wear_from`).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -146,7 +141,7 @@ impl Sim {
         Some(&mut walker.uses)
     }
 
-    /// The creature `id`'s use under way at `now` over `blocks` (module docs): what the removal of
+    /// The creature `id`'s use under way at `now` over `blocks`: what the removal of
     /// the cast mods of the uses it replaced tells, what its hits and its shots tell, then at its
     /// end its slow's.
     pub(crate) fn swing_on(

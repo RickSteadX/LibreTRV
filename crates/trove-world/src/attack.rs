@@ -1,36 +1,20 @@
 //! The blocks a player's attacks and its mount hit ([`crate::Registry::attack_blocks`]).
 //!
-//! The client damages blocks with its own attacks and sends nothing of it: a swing of the knight's
-//! basic attack hit the blocks under its swing on the client (OBSERVED on the rig, 2026-10-27, gdb
-//! on the block-damage manager), and in the official capture of 2026-10-26 the server sent 1,064
-//! hits of the player's own attacks while the client sent 16 `DamageBlocks`, all of the block tool
-//! (OBSERVED, counts only). The authority runs the same hits and tells every player
-//! (`MAPDATA_BLOCK_DAMAGE` with the hitter, then the block change when one goes): the client
-//! breaks a block its own prediction wears out at once, but puts it back 3 s later unless the
-//! server's change came (FACT, `FUN_140524c60` keeps the old cell, `FUN_14044efc0` restores it
-//! after the 3.0 s `FUN_14044eb10` sets). That is why a block broken by an attack came back
-//! while troved simulated no attack on blocks.
-//!
-//! The attack's power and damage are its prefab's (`trove_content::tables::BlockAttacks`); the
-//! blocks it reaches are this module's [`AttackReach`], troved's shapes, since the client's
-//! (the melee component's hit volume, the projectile's flight) are not modelled:
-//!
-//! - a swing: the cells within [`crate::combat::SWING_REACH`] of the player on the ground plane,
-//!   in [`crate::combat::SWING_ARC`] of its facing or within [`crate::combat::SWING_CLOSE`], from
-//!   two below its feet to one above (INFERRED from the rig's swing, which hit the ground under
-//!   the player);
-//! - a swing or an ability whose ability has a melee volume in the install: the cells its
-//!   [`crate::combat::MeleeReach`] meets, each a body a block wide and tall (a shape on a bone
-//!   from two below the feet to one above, as a swing);
-//! - a class ability: the same cells all around (ours);
-//! - a shot: the first solid cell on its line within [`crate::combat::SHOT_RANGE`], where a
-//!   projectile stops (FACT, `FUN_140785650` hits the one block it strikes); none when its origin
-//!   lies farther than [`crate::combat::SHOT_ORIGIN_SLACK`] from the player, as for mobs;
-//! - a rider's block converter (`trove_content::tables::BlockConverter`, not ours): the cells its
-//!   filter takes ([`converts`]) that its shape overlapped, every period, on the way the rider
-//!   came since its last update, for the official server ran it each 1/60 s and a client tells
-//!   where it is 5 times a second (OBSERVED: all 55 hits of power 1,000 of the capture came
-//!   while the player rode, each of 1 on a plant, and each plant went).
+//! The client damages blocks with its own attacks and sends nothing of it (OBSERVED on the rig,
+//! 2026-10-27, gdb on the block-damage manager); in the official capture of 2026-10-26 the server
+//! sent 1,064 hits of the player's own attacks while the client sent 16 `DamageBlocks`, all of the
+//! block tool (OBSERVED, counts only). The authority runs the same
+//! hits and tells every player, else the client puts a broken block back 3 s later (FACT,
+//! `FUN_140524c60` keeps the old cell, `FUN_14044efc0` restores it after the 3.0 s `FUN_14044eb10`
+//! sets). The attack's power and damage are its prefab's (`trove_content::tables::BlockAttacks`);
+//! the blocks it reaches are troved's [`AttackReach`]:
+//! - a swing: the cells of [`crate::combat::SWING_REACH`] and [`crate::combat::SWING_ARC`] from two
+//!   below its feet to one above (INFERRED from the rig's swing), or its
+//!   [`crate::combat::MeleeReach`]; a class ability's all around (ours);
+//! - a shot: the first solid cell on its line within [`crate::combat::SHOT_RANGE`] (FACT,
+//!   `FUN_140785650` hits the one block it strikes);
+//! - a rider's block converter: the cells its filter takes ([`converts`]) along the way it came
+//!   (OBSERVED: all 55 hits of power 1,000 of the capture came while the player rode).
 
 use std::collections::BTreeSet;
 

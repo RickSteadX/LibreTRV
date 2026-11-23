@@ -2,26 +2,19 @@
 //! (docs/gear-plan.md step 16, the owner's decision 9; docs/research/gear-inventory.md section
 //! 4.2).
 //!
-//! The storage belongs to the placed object, not to a player. OBSERVED on the rig (2026-10-27):
-//! the client's chest window shows, and its `GiveTo` names, the chest entity's `ServiceInventory`
-//! (0x822, registry index 1041), not the prefab's FlatInventory (0x16, FACT the install); troved
-//! keeps as many slots there as that FlatInventory holds (ours,
-//! [`crate::WorldContent::chest_slots`]). The client moves items in with `GiveTo` naming the
-//! object's entity and that index, and out with `TakeFrom` naming it as the source (the parameter
-//! layouts are FACT, crates/troved/src/world/inventory.rs). The client opens the window only for a
-//! player who meets the object's 0x1DE requirements (`MetaLevel` 20 and `PrivilegeLevel` 400,
-//! staff, in 103-457; FACT the install and `FUN_1407354b0`) and whose `WORLD_PERMISSION_STATE`
-//! opens chests (FACT `FUN_14026c0c0`). The registry
-//! applies them as the player's own moves between containers are applied ([`Registry::chest_move`],
-//! FACT `FUN_14074b920`: the count leaves the source, a clone under a new id arrives), keeps each
-//! chest's slots per placed object ([`trove_store::ChestItems`], loaded at its first use and
-//! written at the next flush, each item's lock and decay statuses as an inventory's row keeps
-//! them), and tells the player its own containers' change and every player of the world who is
-//! shown the chest the chest's ([`WorldEvent::ChestChanged`]). A chest that holds items is not
-//! taken away (the store refuses).
-//!
-//! Personal chests are the player's own containers (step 5); their placed object only opens the
-//! window (`crate::world::actions` in troved, an interaction with nothing to answer).
+//! The storage belongs to the placed object: the client's chest window shows, and its `GiveTo`
+//! names, the chest entity's `ServiceInventory` (0x822, registry index 1041; OBSERVED on the rig,
+//! 2026-10-27), not the prefab's FlatInventory (0x16, FACT the install), whose size troved keeps
+//! ([`crate::WorldContent::chest_slots`]). A move is a `GiveTo` naming the object's entity and that
+//! index, or a `TakeFrom` naming it as the source (the parameter layouts are FACT,
+//! crates/troved/src/world/inventory.rs). The client opens it only for a player meeting its 0x1DE
+//! (`MetaLevel` 20 and `PrivilegeLevel` 400, staff, in 103-457; FACT the install and
+//! `FUN_1407354b0`) whose `WORLD_PERMISSION_STATE` opens chests (FACT `FUN_14026c0c0`).
+//! [`Registry::chest_move`] applies a move as the player's own (FACT `FUN_14074b920`: the count
+//! leaves the source, a clone under a new id arrives), the slots kept per object
+//! ([`trove_store::ChestItems`]) and told
+//! ([`WorldEvent::ChestChanged`]); a chest holding items is not taken away. Personal chests are the
+//! player's own containers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -205,13 +198,9 @@ impl Chests {
 }
 
 impl Registry {
-    /// `session`'s player moves items into or out of the community chest shown as `chest`
-    /// (module docs), at `now`: refused when the entity is no community chest of its world, when
-    /// the player stands farther than tuning.yaml's loot `chest_reach` from it, or by the rules of
-    /// the move (the item, the count, room, a container it lacks). The player is told its
-    /// containers' change as any inventory change, and every player of the world who is shown the
-    /// chest the chest's slots ([`WorldEvent::ChestChanged`]). The chest is written at the next
-    /// flush.
+    /// `session`'s player moves items into or out of the community chest shown as `chest`,
+    /// at `now`, within tuning.yaml's loot `chest_reach`
+    /// ([`WorldEvent::ChestChanged`]); written at the next flush.
     ///
     /// # Errors
     ///

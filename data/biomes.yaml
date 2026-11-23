@@ -95,3 +95,179 @@ props:
   quest_chest: gameplay/chest_quest_standard_small   # OBSERVED: the chest S1's and c1's 3 Cursed Skulls ends left; ours, a tower room's first skulls'
   skulls: quest_assault_trigger                      # FACT "Cursed Skulls"; OBSERVED S1's lair: a spawned entity players interact with
   vault: gameplay/chest_quest_shadow_tower           # FACT "Shadow Tower Vault", its lock; WIKI ST: the Pinnacle's, after the Titan
+# What the client shows of a biome's zones, its ground, what grows there and what lies under it
+# (trove_world::worlds::BiomeGen); a value a row leaves out is the `default` row's. Its zones' `look`: `objective`
+# an `$Objective_*` key of the install's language table (FACT, the keys; the choice ours); `lighting` one
+# of its 36 `prefabs/zonelighting` prefabs and `weather` one of its 15 `prefabs/zonefx` or none (FACT, the
+# prefabs, research/w3-world-data-and-content.md section 2; the choice ours); `colour` the map's (f11),
+# `0xRRGGBBAA` with red in the high byte as the official zones hold it, some with alpha 0, which the map's
+# fill drops (OBSERVED, the zones of the official adventure worlds of four goldens, each biome's alike;
+# FACT, the fill takes three bytes and an opaque alpha, research/w2-zone-layout-and-map.md section 5);
+# `sprite` the map's (f13), a `KWorldMapSpriteType` (FACT, the enum's names in the exe at `0x141365a98`:
+# 18 `biome_forest`, 19 `biome_candy`, 20 `biome_fae`, 21 `biome_frontier`, 24 `biome_tundra`, 25
+# `biome_peaceful`, 26 `biome_dragon`, 27 `biome_undead`, 28 `biome_radiant`, 29 `biome_dinosaur`, 35
+# `biome_giantland`; the map draws a biome's sprite at each of its zone's cells, `FUN_14052e530`);
+# `music` (f5) a state of the exe's music table (FACT, the table at `0x1410cea20` names each state's
+# biome: 01 Highlands, 02 Frontier, 03 Tundra, 04 Fae, 05 Undead, 06 Dragon, 08 Candoria, 09 Radiant, 10
+# Dinosaur, 12 Giantlands). Ground (trove_world::adventure::BiomeGround): its cells `[kind, value]` are the
+# install's natural blocks, 2 grass, 1 dirt, 3 stone (FACT, the `placeable/block/natural/` items,
+# docs/worldgen.md section 2); its heights are ours, near the official worlds' where a capture holds the
+# biome (docs/worldgen.md section 6). Its `hills` (ours) are set so that the biomes the goldens hold
+# measure as theirs do: the surface's tenth percentile, median and ninetieth within a few blocks of theirs
+# and its highest near theirs, a step of a block or none between 96 and 99 % of neighbouring columns and
+# of nine or more (a cliff) between 0.4 and 1.7 % (OBSERVED, docs/worldgen.md section 6); the highlands'
+# hills are ridged, the peaceful hills' rare and steep over dells, the frontier's mesas, the tundra's and
+# the candy's lone peaks, the rest ours. `plants` are `[kind, value, share]`, model cells of the install's
+# `smalldeco` items (FACT, each item names a kind and a value): where a capture holds the biome the
+# official worlds' plants on their share of its block columns (OBSERVED, docs/worldgen.md section 7),
+# elsewhere the biome's items, ours. `growth` is decorations per 10,000 block columns and blueprints with
+# their weights, in order (the draw takes them by index): where a capture holds the biome what grows there
+# in the official worlds, the objects above the ground matched to a blueprint by colour and size, counted
+# (OBSERVED, docs/worldgen.md section 7); elsewhere ours, from the install's blueprints of the biome's
+# family.
+worldgen:
+  default:
+    caves: 0.185          # the tunnels' radius in the fields' units, 0 for none (ours, set so that a land biome's covered air holds some 4 % of its ground, as the official worlds' hold 0.6 to 10 %; OBSERVED, the peaceful hills' and the tundra's hold the most, the sea's none, and the two-level biome's 25 % is its upper level's overhang, which troved's heightmap does not have)
+    ores: 0.18            # the chance that an ore spot holds a cluster (ours, set so that a land biome holds some 0.017 ore cells per block column, as the official worlds' land biomes hold 0.007 to 0.028)
+    surface_ores: 0.45    # the chance that a surface spot holds a cluster on the ground (ours; OBSERVED, a fifth to a quarter of the official worlds' ore lies above the surface, 0.4 to 1.3 clusters per 1,000 block columns; FACT, the install's texts: Shapestone and Formicite "can be found on or below the surface")
+    soul: 4               # the soul its ore holds, the golden soul (ours, after the install's texts, FACT: the somber soul lies in the cursed vale's ore veins, the golden in most biomes' ore nodes)
+    fire_vein: 0.05       # the share of a non-Novice cluster's cells that are fire ore, value 3 (FACT, the install's text: Primordial Flame is "found within Shapestone, Formicite, and Infinium veins", and "in Neon City and the Dragonfire Peaks"; the shares ours, OBSERVED fire at 1 to 8 % of the higher tiers' ore and 28 % in the neon city)
+    two_levels: false     # whether the map draws its zones' dungeons with a marker per level (zone f29; FACT, `FUN_1407cd070`; OBSERVED only in the zones of the official two-level biome, research/w2-zone-layout-and-map.md section 6)
+  sea:
+    # sprite the field's default (`tower`), as the official sea zones hold it, which the map does not mark; music the
+    # undead's, as the official sea's (OBSERVED).
+    look: {objective: $Objective_SeaofRegret, lighting: prefabs/zonelighting/default, weather: prefabs/zonefx/rain, colour: 0x3b89a200, sprite: 4, music: Set_State_mus_biome_05}
+    # The sea's floor: sand over stone, some 20 blocks under the water (OBSERVED: the capture's sea, 20 blocks deep at the median).
+    ground: {base: 40, relief: 6, wavelength: 128, surface: [20, 1], soil: [20, 1], stone: [3, 0],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: []                      # none on the sea's floor
+    growth: {density: 0, kinds: []}   # nothing above its water
+    caves: 0
+    ores: 0
+    surface_ores: 0
+    soul: null
+  highlands:
+    look: {objective: $Objective_MedievalHighlands, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18, music: Set_State_mus_biome_01}
+    # OBSERVED, the highlands of three worlds: a median surface of 99 to 108.
+    ground: {base: 98, relief: 12, wavelength: 112, surface: [2, 0], soil: [1, 0], stone: [3, 0],
+      hills: {height: 40, dells: 0, wavelength: 160, level: 0.15, rise: 0.4, ridges: 30, terrace: 12, cliffs: 0.5}}
+    plants: [[8, 0, 0.013], [34, 0, 0.006]]   # OBSERVED, three worlds: highlands grass 1.24 to 1.33 %, flowers 0.59 to 0.62 %
+    # OBSERVED: 1,033 objects on 589,468 block columns of three worlds' highlands; the rock `e_f_rock_01` counts the 75
+    # matched to a test piece of its shape and colours.
+    growth: {density: 17, kinds: [[e_f_tree_02, 190], [e_f_rock_01, 185], [e_f_tree_01, 151], [e_f_pinetree_01, 121], [e_f_tree_03, 99],
+      [e_f_rock_02, 64], [e_f_pinetree_02, 57], [e_f_rock_03, 43], [e_f_tree_small_01, 42], [e_f_tree_04, 28], [e_f_tree_05, 24],
+      [e_f_tree_small_02, 24], [e_f_tree_06, 4]]}
+  peaceful:
+    # music the highlands', as the official peaceful hills' (OBSERVED).
+    look: {objective: $Objective_PeacefulHills, lighting: prefabs/zonelighting/peaceful, colour: 0x476100ff, sprite: 25, music: Set_State_mus_biome_01}
+    # OBSERVED, the peaceful hills of three worlds: a median of 83 or 84.
+    ground: {base: 84, relief: 6, wavelength: 128, surface: [2, 2], soil: [1, 2], stone: [3, 2],
+      hills: {height: 54, dells: 18, wavelength: 96, level: 0.37, rise: 0.3, ridges: 0, terrace: 12, cliffs: 1}}
+    plants: [[8, 10, 0.015], [9, 1, 0.0026]]   # OBSERVED, three worlds: peaceful grass 1.49 to 1.54 %, bushes 0.25 to 0.27 %
+    # OBSERVED: 73 objects on 116,050 block columns of three worlds' peaceful hills.
+    growth: {density: 6, kinds: [[e_fl_tree_orange_04, 18], [e_fl_tree_orange_02, 17], [e_fl_rock_medium_01, 16], [e_fl_tree_orange_01, 10],
+      [e_fl_tree_orange_05, 5], [e_fl_tree_orange_03, 4], [e_fl_rock_large_01, 3]]}
+    caves: 0.20
+  undead:
+    look: {objective: $Objective_CursedVale, lighting: prefabs/zonelighting/undead, colour: 0x3f4874ff, sprite: 27, music: Set_State_mus_biome_05}
+    ground: {base: 90, relief: 12, wavelength: 96, surface: [2, 1], soil: [1, 1], stone: [3, 1],
+      hills: {height: 36, dells: 10, wavelength: 144, level: 0.15, rise: 0.35, ridges: 20, terrace: 12, cliffs: 0.3}}
+    # Ours: the undead grass and skulls as around the hub of Shadows Eve (OBSERVED, 1.3 to 2.1 % and 0.01 to 0.07 %).
+    plants: [[8, 1, 0.017], [34, 23, 0.0004]]
+    # Ours: the install's undead trees, weighted as they stand around the hub of Shadows Eve (OBSERVED, 296 objects on
+    # 310,528 block columns of six connections).
+    growth: {density: 9, kinds: [[e_u_tree_01, 122], [e_a2_u_tree_02, 28], [e_u_tree_06, 27], [e_u_tree_02, 25], [e_a2_u_tree_04, 25],
+      [e_u_tree_04, 24], [e_a2_u_tree_05, 17], [e_u_tree_03, 11], [e_a2_u_tree_06, 8], [e_u_tree_05, 5], [e_a2_u_tree_03, 4]]}
+    soul: 7                         # the somber soul (FACT, the install's texts, the default row's)
+  fae:
+    look: {objective: $Objective_FaeForest, lighting: prefabs/zonelighting/fae, weather: prefabs/zonefx/pollen, colour: 0x0c3325ff, sprite: 20, music: Set_State_mus_biome_04}
+    ground: {base: 94, relief: 14, wavelength: 96, surface: [2, 4], soil: [1, 3], stone: [3, 3],
+      hills: {height: 36, dells: 0, wavelength: 128, level: 0.10, rise: 0.4, ridges: 0, terrace: 12, cliffs: 0.15}}
+    plants: [[8, 6, 0.005], [8, 7, 0.005], [8, 8, 0.005], [34, 5, 0.002], [34, 6, 0.002]]   # ours: the fae grasses and bushes
+    # Ours: the install's fae trees, rocks and bushes.
+    growth: {density: 14, kinds: [[e_fae_tree_med_01, 4], [e_fae_tree_med_02, 4], [e_fae_tree_small_01, 3], [e_fae_tree_small_02, 3],
+      [e_fae_bush_01, 3], [e_fae_tree_large_01, 2], [e_fae_tree_large_02, 2], [e_fae_rock_02, 2], [e_fae_rock_03, 2]]}
+  frontier:
+    look: {objective: $Objective_DesertFrontier, lighting: prefabs/zonelighting/desert, weather: prefabs/zonefx/duststorm, colour: 0xff4a24ff, sprite: 21, music: Set_State_mus_biome_02}
+    # OBSERVED, the frontier of three worlds: a median of 78 to 93.
+    ground: {base: 82, relief: 8, wavelength: 96, surface: [2, 6], soil: [1, 5], stone: [3, 5],
+      hills: {height: 32, dells: 10, wavelength: 128, level: 0.15, rise: 0.15, ridges: 0, terrace: 12, cliffs: 0.6}}
+    # OBSERVED, two worlds: pebbles 1.19 to 1.39 %, grass of value 19 0.44 to 0.55 %, the frontier grass and stones
+    # 0.02 to 0.06 % each.
+    plants: [[34, 32, 0.012], [8, 19, 0.0048], [8, 2, 0.0004], [34, 33, 0.0004]]
+    # OBSERVED: 158 objects on 298,128 block columns of two worlds' frontier.
+    growth: {density: 5, kinds: [[e_d_rock_small, 71], [e_d_skull_polish, 27], [e_d_rib_01, 24], [e_d_rock_small_02, 19], [e_d_cactus_large, 14],
+      [e_d_rock_pillar_02, 1], [e_d_rock_pillar_05, 1], [e_d_watertower_01, 1]]}
+    caves: 0.17
+  tundra:
+    look: {objective: $Objective_Permafrost, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24, music: Set_State_mus_biome_03}
+    # Snow (kind 100) over tundra dirt (kind 102), the install's tundra blocks (FACT); OBSERVED, the capture's tundra: a
+    # median of 104, snow on 93 % of its tops.
+    ground: {base: 104, relief: 5, wavelength: 128, surface: [100, 0], soil: [102, 0], stone: [3, 6],
+      hills: {height: 50, dells: 0, wavelength: 144, level: 0.36, rise: 0.3, ridges: 20, terrace: 12, cliffs: 1}}
+    plants: []                      # none on the official tundra's snow (OBSERVED)
+    # Ours, after the one blueprint matched in the captured tundra (OBSERVED, 5 objects; its other objects are of other
+    # kinds).
+    growth: {density: 6, kinds: [[e_s_ice_plume_01, 5], [e_s_ice_spike_01, 3], [e_s_ice_spike_02, 3], [e_s_ice_spike_03, 2], [e_s_ice_hill_01, 2],
+      [e_s_icespire_04, 1]]}
+    caves: 0.20
+  candy:
+    look: {objective: $Objective_Candoria, lighting: prefabs/zonelighting/candy, colour: 0xefa7c300, sprite: 19, music: Set_State_mus_biome_08}
+    # OBSERVED, two candy biomes: a median of 102 to 104. Their stone is the install's candy stone (ours: the official
+    # candy ground lies on coloured blocks).
+    ground: {base: 102, relief: 14, wavelength: 48, surface: [2, 7], soil: [1, 6], stone: [3, 7],
+      hills: {height: 50, dells: 0, wavelength: 144, level: 0.20, rise: 0.35, ridges: 10, terrace: 12, cliffs: 0.7}}
+    # OBSERVED, two candy biomes: the candy stones 0.26 to 0.32 % each, the gumdrops 0.02 to 0.04 % each.
+    plants: [[34, 24, 0.003], [34, 25, 0.003], [34, 26, 0.0004], [34, 27, 0.0003], [34, 28, 0.0004], [34, 29, 0.0003]]
+    # OBSERVED: 114 objects on 188,458 block columns of two candy biomes.
+    growth: {density: 6, kinds: [[e_candy_prop_tree_01, 41], [e_candy_prop_mint_stick_01, 25], [e_candy_prop_tree_03, 20], [e_candy_prop_tree_02, 16],
+      [e_candy_prop_mint_stick_02, 9], [e_candy_prop_icecream_02, 3]]}
+    caves: 0.13
+  dragon:
+    look: {objective: $Objective_DragonfirePeaks, lighting: prefabs/zonelighting/dragon, weather: prefabs/zonefx/embers, colour: 0x53251000, sprite: 26, music: Set_State_mus_biome_06}
+    ground: {base: 104, relief: 14, wavelength: 144, surface: [2, 5], soil: [1, 4], stone: [3, 4],
+      hills: {height: 60, dells: 0, wavelength: 192, level: 0.10, rise: 0.45, ridges: 40, terrace: 14, cliffs: 0.5}}
+    plants: [[34, 8, 0.006], [34, 7, 0.002], [34, 9, 0.001], [34, 10, 0.001]]   # ours: the dragon grass, bush and rocks
+    # Ours: the install's dragon spikes, pillars and rocks.
+    growth: {density: 8, kinds: [[e_dragon_spike_01, 3], [e_dragon_spike_02, 3], [e_dragon_med_rock_01, 3], [e_dragon_med_rock_02, 3],
+      [e_dragon_rock_01, 3], [e_dragon_pillar_01, 2], [e_dragon_pillar_02, 2], [e_dragon_pillar_03, 2], [e_dragon_bush_01, 2]]}
+    fire_vein: 0.25                 # the Dragonfire Peaks' (FACT, the install's text, the default row's)
+  radiant:
+    # colour ours: no golden holds the biome.
+    look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0xe8c55aff, sprite: 28, music: Set_State_mus_biome_09}
+    ground: {base: 92, relief: 12, wavelength: 96, surface: [2, 9], soil: [1, 8], stone: [3, 9],
+      hills: {height: 36, dells: 10, wavelength: 144, level: 0.15, rise: 0.35, ridges: 20, terrace: 12, cliffs: 0.3}}
+    plants: [[8, 11, 0.01], [8, 12, 0.003], [8, 13, 0.003]]   # ours: the radiant grass and flowers
+    # Ours: the install's radiant trees and rocks.
+    growth: {density: 10, kinds: [[e_radiant_tree_01, 3], [e_radiant_tree_02, 3], [e_radiant_tree_03, 3], [e_radiant_tree_04, 3],
+      [e_radiant_tree_06, 3], [e_radiant_rock_01, 2], [e_radiant_tree_05, 1]]}
+  dino:
+    look: {objective: $Objective_SaurianSwamp, lighting: prefabs/zonelighting/dinosaur, colour: 0x217434ff, sprite: 29, music: Set_State_mus_biome_10}
+    # A swamp a little above the sea, with ponds in its hollows.
+    ground: {base: 66, relief: 8, wavelength: 96, surface: [2, 12], soil: [1, 10], stone: [3, 15],
+      hills: {height: 30, dells: 0, wavelength: 160, level: 0.30, rise: 0.3, ridges: 0, terrace: 12, cliffs: 0.3}}
+    plants: [[8, 23, 0.007], [8, 24, 0.007]]   # ours: the dinosaurs' plants
+    # Ours: the install's swamp and forest trees and clutter of the dinosaurs' lands.
+    growth: {density: 14, kinds: [[e_dino_forest_tree_medium_01, 3], [e_dino_forest_tree_medium_02, 3], [e_dino_forest_tree_small_01, 3],
+      [e_dino_forest_tree_small_02, 3], [e_dino_forest_tree_small_03, 3], [e_dino_swamp_clutter_knee_02, 3], [e_dino_canopy_tree_01, 2],
+      [e_dino_canopy_tree_02, 2], [e_dino_canopy_tree_03, 2], [e_dino_swamp_grass_gymnosperm_01, 2]]}
+    caves: 0.17
+  giantlands:
+    # lighting the official two-level biome's (OBSERVED in the capture of 2026-10-26).
+    look: {objective: $Objective_Giantlands, lighting: prefabs/zonelighting/dinosaur, colour: 0x289b85ff, sprite: 35, music: Set_State_mus_biome_12}
+    two_levels: true
+    # The upper level: grass of value 9 over the install's giantlands stone (value 17); OBSERVED, the capture's
+    # two-level biome: a median of 128 to 131. Its `sub`, the lower level, is giantlands stone some 60 blocks down
+    # (OBSERVED: a median of 63 to 69, 24 % of the biome's terrain-top ground columns); below the threshold its noise
+    # gives the lower level (ours): with the rim along its zones' borders (trove_world::adventure's SUB_RIM), it takes
+    # 23.8 % of the biome's ground in five Uber 12 worlds' zones, measured on 70,924 columns 8 blocks apart, as the
+    # official biome's lower level holds 24 % of its terrain-top ground columns (OBSERVED).
+    ground: {base: 129, relief: 3, wavelength: 96, surface: [2, 9], soil: [3, 17], stone: [3, 17],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0},
+      sub: {threshold: -0.30, wavelength: 72, base: 66, relief: 3, surface: [3, 17], soil: [3, 17]}}
+    # OBSERVED, the Uber 9 world: the radiant grass and flowers 0.40 to 0.41 % each, the giantlands grasses 0.21 to
+    # 0.27 % each, on both levels.
+    plants: [[8, 11, 0.004], [8, 12, 0.004], [8, 13, 0.004], [106, 4, 0.0027], [8, 29, 0.0023], [8, 28, 0.0021]]
+    # No blueprint matched the two-level biome's objects (OBSERVED), so it stays bare until a capture names them.
+    growth: {density: 0, kinds: []}
+    caves: 0

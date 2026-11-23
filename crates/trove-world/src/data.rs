@@ -711,6 +711,9 @@ struct BiomesFile {
     #[serde(deserialize_with = "unique")]
     biomes: BTreeMap<String, BiomeRow>,
     props: Props,
+    /// Read by [`Biome::row`].
+    #[serde(rename = "worldgen")]
+    _worldgen: serde::de::IgnoredAny,
 }
 
 #[derive(Deserialize)]
@@ -724,7 +727,7 @@ struct BiomeRow {
 }
 
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
-const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
+pub(crate) const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
 const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
 
@@ -1120,6 +1123,12 @@ pub struct KitData {
     /// A land word's biome.
     #[serde(deserialize_with = "unique")]
     pub folders: BTreeMap<String, Biome>,
+    /// A world.dungeons kit's biome by a word its name holds, the first that matches winning
+    /// ([`crate::dungeons::kit_biome`]).
+    pub name_words: Vec<(String, Biome)>,
+    /// A captured lair's biome by its first word, where that names no biome of troved's
+    /// ([`crate::dungeons::lair_biome`]).
+    pub lair_words: Vec<(String, Biome)>,
     /// An archive path's class, by pattern, the first that matches winning.
     pub classes: Vec<ClassRow>,
     /// The kits never drawn, by pattern, with why: [`OutOfDraw::Owner`] or [`OutOfDraw::Test`].

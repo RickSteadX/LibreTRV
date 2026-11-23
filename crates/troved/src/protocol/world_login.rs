@@ -60,17 +60,11 @@ pub fn world_login_finished(token: i64) -> RawMessage {
 pub const WORLD_LOGIN_REFUSED_CODE: i64 = 1;
 
 /// `WORLD_LOGIN_FINISHED` for a refused world login: field 0 a result with code
-/// [`WORLD_LOGIN_REFUSED_CODE`] and no text, and token 0; troved then closes the connection. Sent
-/// when no login of the account waits for this world, the account differs from the handshake's,
-/// or the token is wrong.
+/// [`WORLD_LOGIN_REFUSED_CODE`] and no text, and token 0; troved then closes the connection.
 ///
-/// FACT (docs/refactor.md step 1.6): the 103-457 client's handler of this message, `FUN_14043b5d0`,
-/// reads of field 0 only its code. Any code but 0 takes the handler's failure branch, which raises
-/// the notice `$GSRejectedLogin`; code 0 goes on with field 1 as the map-data token, as a message
-/// without field 0 does (OBSERVED: the official success form). The text is never read. P1's
-/// refusal, the bytes `00 00` (section 3.2), reads as code 1, then a stray field 0 on wire 0, which
-/// the field's reader refuses (it takes wire 6 only). That the real client shows the notice is
-/// UNVERIFIED: S1 shows no refusal.
+/// FACT (docs/refactor.md step 1.6): the 103-457 client's handler, `FUN_14043b5d0`, reads only the
+/// code, and any but 0 raises `$GSRejectedLogin` (code 0 goes on, OBSERVED: the official success
+/// form); that the real client shows it is UNVERIFIED.
 #[must_use]
 pub fn world_login_refused() -> RawMessage {
     wire::WorldLoginFinished {

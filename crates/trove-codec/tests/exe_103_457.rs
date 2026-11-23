@@ -42,9 +42,8 @@ fn set() -> &'static SchemaSet {
         .expect("schema set exe-103-457")
 }
 
-/// The mockups, one per type the 103-457 exe registers: the bytes, and whether the generator flags them
-/// as read whole without hints (no Float, Byte or Result in them).
-fn mockup_lines() -> Vec<(u32, bool, Vec<u8>)> {
+/// The mockups, one per type the 103-457 exe registers, and their bytes.
+fn mockup_lines() -> Vec<(u32, Vec<u8>)> {
     MOCKUPS
         .lines()
         .filter(|l| !l.starts_with('#') && !l.is_empty())
@@ -55,9 +54,10 @@ fn mockup_lines() -> Vec<(u32, bool, Vec<u8>)> {
                 .and_then(|id| id.strip_prefix("0x"))
                 .and_then(|hex| u32::from_str_radix(hex, 16).ok())
                 .expect("a type id");
-            let readable = parts.next() == Some("1");
+            // The generator's flag for a mockup read whole without hints.
+            parts.next();
             let bytes = hex::decode(parts.next().expect("hex")).expect("hex");
-            (id, readable, bytes)
+            (id, bytes)
         })
         .collect()
 }
@@ -69,7 +69,7 @@ fn mockup(id: u32) -> &'static RawMessage {
         .get_or_init(|| {
             mockup_lines()
                 .into_iter()
-                .map(|(id, _, bytes)| {
+                .map(|(id, bytes)| {
                     let raw = RawMessage::parse_hinted(Bytes::from(bytes), &HINTS)
                         .unwrap_or_else(|e| panic!("0x{id:08X}: {e}"));
                     (id, raw)
@@ -233,7 +233,7 @@ fn unknown_in(value: &DecodedValue) -> usize {
 fn every_mockup_parses_under_both_hints() {
     let set = set();
     let mut checked = 0;
-    for (id, _, bytes) in mockup_lines() {
+    for (id, bytes) in mockup_lines() {
         let by_set = RawMessage::parse_hinted(Bytes::from(bytes.clone()), set)
             .unwrap_or_else(|e| panic!("0x{id:08X}: {e}"));
         let by_table = RawMessage::parse_hinted(Bytes::from(bytes.clone()), &HINTS)
@@ -340,7 +340,7 @@ fn the_004dba16_regression() {
 fn every_mockup_decodes_cleanly() {
     let set = set();
     let mut decoded_as = BTreeMap::new();
-    for (id, _, _) in mockup_lines() {
+    for (id, _) in mockup_lines() {
         let def = set
             .embedded_message(id)
             .unwrap_or_else(|| panic!("0x{id:08X} is not in the set"));
@@ -602,7 +602,7 @@ fn net_events_are_generated() {
     assert_eq!(net_events::component("Ping"), None, "S7 only");
 }
 
-// ----- random canonical messages, as tests/typed_roundtrip.rs makes them for p1-103-453 ---------------
+// ----- random canonical messages ----------------------------------------------------------------------
 
 /// A small deterministic generator (xorshift64*) driven by a proptest seed.
 struct Rng(u64);
@@ -901,4 +901,23 @@ fn every_type_has_a_generated_variant() {
     assert_eq!(<proto::Exe008c7ce0 as Message>::TYPE_ID, 0x008C_7CE0);
     assert_eq!(<proto::World004dba16 as Message>::TYPE_ID, 0x004D_BA16);
     assert_eq!(<proto::SdAtlasJoin as Message>::TYPE_ID, 0x0354_E120);
+}
+
+#[test]
+fn wrong_wires_are_typed_errors() {
+    let mut raw = proto::WorldChannelJoin::default().to_raw();
+    raw.fields = vec![RawField::text(0, "not a number")];
+    assert!(matches!(
+        decode_any(&raw),
+        Err(trove_codec::TypedError::WireMismatch { wire: 6, .. })
+    ));
+    let mut raw = proto::AuthHandshake::default().to_raw();
+    raw.fields.retain(|f| f.num != 0);
+    assert!(matches!(
+        decode_any(&raw),
+        Err(trove_codec::TypedError::MissingField {
+            field: "version",
+            ..
+        })
+    ));
 }

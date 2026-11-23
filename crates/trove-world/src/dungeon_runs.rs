@@ -2,52 +2,26 @@
 //! its boss, and the chest and completion portal its boss leaves. All of it is ours until a
 //! capture shows a dungeon's run (docs/worlds-plan.md section 4, steps 3 and 4).
 //!
-//! - A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
-//!   ([`crate::AdventureGround::dungeons_covering`]): its boss stands at its boss spot
-//!   ([`boss_of`]: the first [`Spot::Boss`], else the first [`Spot::Quest`]), up to `elites`
-//!   elites at its other quest spots and up to `enemies` mobs spread over its enemy spots, of
-//!   its biome's kinds (data/biomes.yaml) with the world's tier's stats
-//!   ([`crate::mobs::TierStats::of`]), within the world's `max_mobs`; one whose boss finds no
-//!   room waits for a later look. A cleared dungeon wakes without its boss.
-//! - When its boss dies the dungeon is cleared: a chest of its class ([`Prop::Chest`], a recipe
-//!   lair's the recipe chest, biomes.yaml `props.chests`) appears where the boss fell and a
-//!   completion portal ([`Prop::Completion`]) at each completion spot, at most `portals`, or
-//!   beside the chest when it has none, and its traps switch off ([`crate::traps`]). It stays
-//!   cleared while the world is loaded. Its turrets shoot while it is awake, and in a shadow
-//!   dungeon a part's barricades open earlier once the elites at its quest spots are gone
-//!   ([`crate::traps`]).
-//! - The chest breaks: each hit that lands on it takes biomes.yaml's `chest_per_hit` (1) of its
-//!   own prefab's MaxHealth in whole hits ([`crate::WorldContent::chest_health`], the prop
-//!   birth), whether a strike's (landed last; a shot's only when it met no mob or player) or a
-//!   player's engine hit, and whatever it deals, 0 included (ours, INFERRED); at 0 it plays its
-//!   death and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at
-//!   three hits, its removal 74 ms after the last). Explosions and finders reach it by its feet,
-//!   in our target column; bullets and their areas meet its prefab's box (`sweep::Aabb`, FACT
-//!   kind 2, mask 209: a bullet's group meets it). Its loot falls for the player whose chain
-//!   broke it ([`crate::drops::of_chest`]).
-//! - The props live on the instance's component stores (`entities.rs`, the prop birth): their
-//!   place, a chest's vitals and team from its prefab, and their prop store entry (`RunProp`).
-//! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) stand while it is awake. Its tag-7
-//!   spots pair in order of height, the highest two, then the next two; each end of a pair takes
-//!   a player within `portal_reach` who uses it to the other (ours: 100 of the owner's 172
-//!   assembled layouts hold exactly two tag-7 spots, most one above the other, OBSERVED; that
-//!   they pair so is INFERRED, the PS4 stub's "teleporter pair").
+//! A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
+//! ([`crate::AdventureGround::dungeons_covering`]), standing its boss ([`boss_of`]), elites and
+//! mobs; when its boss dies it is cleared, with a chest ([`Prop::Chest`]) and completion portals
+//! ([`Prop::Completion`]), and it sleeps after `sleep_after` without a player near. The dungeons
+//! are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`). The props live on
+//! the instance's component stores (`entities.rs`). The sources of the rules:
+//! - A chest takes `chest_per_hit` of its MaxHealth a hit (ours, INFERRED), plays its death at 0
+//!   and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits,
+//!   its removal 74 ms after the last); bullets meet its prefab's box (`sweep::Aabb`, FACT kind 2,
+//!   mask 209).
+//! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) pair in order of height (ours: 100 of
+//!   the owner's 172 assembled layouts hold exactly two, OBSERVED; INFERRED the pairing, the PS4
+//!   stub's "teleporter pair").
 //! - A completion portal is the "Dungeon Exit Portal": "Press `[HK:Loot]` to teleport to the start
-//!   of this dungeon" (FACT, the install's text for its sign). Its use takes the player to the
-//!   dungeon's start ([`start_of`]).
-//! - When no living player has been within `wake_reach` of it for `sleep_after`, it sleeps:
-//!   its mobs and props go.
-//! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes without a boss or elites, its
-//!   enemy spots taking its floor type's mobs at its floor's level, and with its Cursed Skulls
-//!   ([`crate::skulls`]), which in a Pinnacle summon its floor's Titan (step T13B). It is cleared
-//!   once the quest of its boss spot's skulls has ended: a shadow chest ([`Prop::ShadowChest`]), a
-//!   floor's last room its vault ([`crate::locks`]), at its boss spot's quest's rewards, its
-//!   completion portals and its next portal opened. Its completion portals take a player to its
-//!   exit, or from a quiet part to its arrival, and its open next portal to the next room's arrival
-//!   ([`crate::pads::RoomRun`]). The last room's clear clears the run's floor for every player
-//!   present ([`crate::WorldEvent::FloorCleared`], step T9).
-//!
-//! The dungeons are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`).
+//!   of this dungeon" (FACT, the install's text for its sign), to the dungeon's start
+//!   ([`start_of`]).
+//! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes with its floor's mobs and its
+//!   Cursed Skulls ([`crate::skulls`]), and is cleared with its boss spot's quest: a shadow chest
+//!   ([`Prop::ShadowChest`]), a floor's last room its vault ([`crate::locks`]), the run's floor
+//!   cleared at its last room ([`crate::WorldEvent::FloorCleared`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

@@ -27,18 +27,13 @@
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]; rewards design section 4.4) | `FUN_140662a30` |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`], docs/abilities-plan.md step 4), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
-//! A held stat transmutation (0x3E6) adds the copies [`transmuted`] makes of one slot's gear
-//! modifiers ([`StatSheet::transmute`]): they count in the values but stay out of the keyed map,
-//! so the client is told none (FACT the rule, `FUN_1407b4a10`; INFERRED that the client runs it on
-//! the effect it is told; the bard's step BD1).
-//!
-//! The context is the world's bits, 1 in every troved world (no combat mode, not a Discovery nor
-//! a Delve world; FACT, `FUN_1408f5f70`, which the client applies when its player joins a world),
-//! and bit 3 while the active class is owned (FACT, `FUN_140645890`), which collection bonuses
-//! need ([`context`]). Not written yet: subclasses' `subclassmods`, the mastery's stat rewards (its
-//! power rank is written, step 9c; a player without mastery has none, the owner's decision 6),
-//! `ArmorMods` (stat 44), and the bar items' (the abilities, the mount, magrider and wings carry no
-//! 0x82 modifier nor power rank key in 103-457, FACT, the install).
+//! The rest of the rules:
+//! - A held stat transmutation (0x3E6) adds untold copies ([`transmuted`],
+//!   [`StatSheet::transmute`]; FACT the rule, `FUN_1407b4a10`; INFERRED that the client runs it on
+//!   the effect it is told).
+//! - The context ([`context`]) is the world's bits, 1 in every troved world (FACT,
+//!   `FUN_1408f5f70`), and bit 3 while the active class is owned (FACT, `FUN_140645890`); the bar
+//!   items carry no 0x82 modifier nor power rank key in 103-457 (FACT, the install).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -597,13 +592,8 @@ impl StatSheet {
 }
 
 /// `modifiers` as the authority's adder leaves them in the map (FACT, `FUN_1408f17e0`, for a
-/// modifier without a source entity, as every one troved writes but an effect's,
-/// [`Source::merges`]): one of the same stat, operation, label, flags and depth mode as an
-/// earlier one is not added but combined into it, in order: an Add's or a MultiplySum's amount
-/// added to it, a Set's or a Nullify's replacing it, a Multiply's multiplying it, a Minimum's or
-/// a Maximum's dropped. The class progression's records
-/// of every level so come to one modifier a stat and operation (OBSERVED, the own entities of the
-/// goldens, counts only).
+/// modifier without a source entity, [`Source::merges`]): one matching an earlier one is combined
+/// into it by its operation (OBSERVED, the goldens' class records, counts only).
 #[must_use]
 pub fn merged(modifiers: Vec<Modifier>) -> Vec<Modifier> {
     let mut out: Vec<Modifier> = Vec::with_capacity(modifiers.len());
@@ -1031,28 +1021,8 @@ impl Registry {
         if change.is_empty() {
             return Ok(Vec::new());
         }
-        let mut events: Vec<Outgoing> = sessions
-            .into_iter()
-            .map(|to| {
-                Outgoing::new(
-                    to,
-                    WorldEvent::StatsChanged {
-                        player: entity,
-                        change: change.clone(),
-                    },
-                )
-            })
-            .collect();
-        if after != before {
-            events.push(Outgoing::new(
-                session,
-                WorldEvent::PowerRankChanged {
-                    player: entity,
-                    power_rank: after,
-                },
-            ));
-        }
-        Ok(events)
+        let power_rank = (after != before).then_some(after);
+        Ok(stats_events(sessions, session, entity, change, power_rank))
     }
 
     /// The class progression's modifiers of `class` at the level `progress` gives it.
@@ -1335,28 +1305,7 @@ impl Registry {
         if change.is_empty() {
             return Vec::new();
         }
-        let mut events: Vec<Outgoing> = sessions
-            .into_iter()
-            .map(|to| {
-                Outgoing::new(
-                    to,
-                    WorldEvent::StatsChanged {
-                        player: entity,
-                        change: change.clone(),
-                    },
-                )
-            })
-            .collect();
-        if let Some(power_rank) = power_rank {
-            events.push(Outgoing::new(
-                session,
-                WorldEvent::PowerRankChanged {
-                    player: entity,
-                    power_rank,
-                },
-            ));
-        }
-        events
+        stats_events(sessions, session, entity, change, power_rank)
     }
 
     /// [`Registry::restat`] of the class progression after each level up among `events`, the
@@ -1407,6 +1356,39 @@ impl Registry {
     pub fn stats(&self, session: SessionId) -> Option<&StatSheet> {
         self.player(session).map(|player| &player.stats)
     }
+}
+
+/// What the players `to` of `entity`'s world are told of its stats' `change`:
+/// [`WorldEvent::StatsChanged`] each, then `owner` its `power_rank` when it changed
+/// ([`rank_event`]).
+pub(crate) fn stats_events(
+    to: Vec<SessionId>,
+    owner: SessionId,
+    entity: EntityId,
+    change: StatChange,
+    power_rank: Option<i64>,
+) -> Vec<Outgoing> {
+    let event = WorldEvent::StatsChanged {
+        player: entity,
+        change,
+    };
+    let mut events: Vec<Outgoing> = Outgoing::each(to, &event).collect();
+    events.extend(rank_event(owner, entity, power_rank));
+    events
+}
+
+/// `owner`'s [`WorldEvent::PowerRankChanged`] of its player `entity`, when its `power_rank`
+/// changed.
+pub(crate) fn rank_event(
+    owner: SessionId,
+    entity: EntityId,
+    power_rank: Option<i64>,
+) -> Option<Outgoing> {
+    let event = |power_rank| WorldEvent::PowerRankChanged {
+        player: entity,
+        power_rank,
+    };
+    power_rank.map(|power_rank| Outgoing::new(owner, event(power_rank)))
 }
 
 #[cfg(test)]

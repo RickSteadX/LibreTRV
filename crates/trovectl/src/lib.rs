@@ -1439,303 +1439,278 @@ mod tests {
         );
     }
 
+    /// `line` split at spaces, a `'quoted part'` one word.
+    fn words(line: &str) -> Vec<&str> {
+        line.split('\'')
+            .enumerate()
+            .flat_map(|(i, part)| {
+                if i % 2 == 1 {
+                    vec![part]
+                } else {
+                    part.split_whitespace().collect()
+                }
+            })
+            .collect()
+    }
+
+    /// What trovectl makes of `line`: the request it sends; for words, the search and the
+    /// request the item found completes; or its usage refusal. Refused by the parser: the error.
+    fn outcome(line: &str) -> Result<serde_json::Value, String> {
+        let argv = std::iter::once("trovectl").chain(words(line));
+        let command = Cli::try_parse_from(argv)
+            .map_err(|error| error.render().to_string())?
+            .command;
+        Ok(match plan(command) {
+            Ok(Plan::Call(request)) => serde_json::to_value(request).unwrap(),
+            Ok(Plan::Resolve { item, wanted }) => {
+                let kind = wanted.kind();
+                let then = match wanted {
+                    Wanted::Item { account, count } => json!({"account": account, "count": count}),
+                    Wanted::Gear(params) => {
+                        serde_json::to_value(Request::GearGrant(params)).unwrap()
+                    }
+                    Wanted::Gem(params) | Wanted::Ability(params) => {
+                        serde_json::to_value(Request::GemGrant(params)).unwrap()
+                    }
+                    Wanted::Equip { puppet } => json!({"puppet": puppet}),
+                };
+                json!({"resolve": item.as_str(), "kind": kind, "then": then})
+            }
+            Err(Failure::Usage(message)) => json!({"usage": message}),
+            _ => panic!("{line}: another plan"),
+        })
+    }
+
     fn plan_of(args: &[&str]) -> Result<Plan, Failure> {
         let argv = std::iter::once("trovectl").chain(args.iter().copied());
         plan(Cli::try_parse_from(argv).unwrap().command)
     }
 
-    #[test]
-    fn world_create_takes_a_name_or_a_tier() {
-        let Ok(Plan::Call(request)) = plan_of(&["world", "create", "--tier", "3", "--seed", "9"])
-        else {
-            panic!("world create --tier did not plan one call");
+    /// `line => json` rows, the JSON as `json!` takes it.
+    macro_rules! rows {
+        ($($line:literal => $want:tt),* $(,)?) => {
+            [$(($line, json!($want))),*]
         };
-        assert_eq!(
-            request,
-            Request::WorldCreate(WorldCreateParams {
-                name: None,
-                kind: WorldKind::Adventure,
-                seed: Some(9),
-                tier: Some(3),
-            })
-        );
-        let Ok(Plan::Call(request)) = plan_of(&["world", "create", "forest", "--kind", "hub"])
-        else {
-            panic!("world create did not plan one call");
-        };
-        assert_eq!(
-            request,
-            Request::WorldCreate(WorldCreateParams {
-                name: Some("forest".parse().unwrap()),
-                kind: WorldKind::Hub,
-                seed: None,
-                tier: None,
-            })
-        );
-        assert!(matches!(
-            plan_of(&["world", "create", "--tier", "0", "--kind", "hub"]),
-            Err(Failure::Usage(_))
-        ));
-        let argv = |args: &[&'static str]| {
-            Cli::try_parse_from(std::iter::once("trovectl").chain(args.iter().copied()))
-        };
-        assert!(argv(&["world", "create", "--tier", "16"]).is_err());
-        assert!(argv(&["world", "create", "forest", "--tier", "1"]).is_err());
-        assert!(argv(&["world", "create"]).is_err());
-        let Ok(Plan::Call(request)) = plan_of(&["world", "assign", "4", "master"]) else {
-            panic!("world assign did not plan one call");
-        };
-        assert_eq!(
-            request,
-            Request::WorldAssign(WorldAssignParams {
-                account: "4".parse().unwrap(),
-                world: Some("master".parse().unwrap()),
-            })
-        );
     }
 
+    /// Each verb form, through parse and plan: the request trovectl sends; for words, the search
+    /// (`resolve`, `kind`) and the request the item found completes (`then`); or the usage
+    /// refusal. Then what the parser refuses, without echoing a pasted email or a refused line,
+    /// emote or class.
     #[test]
-    fn puppet_commands_plan_one_request_each() {
-        let Ok(Plan::Call(request)) = plan_of(&["puppet", "act", "2", "goto", "-1.5", "64", "3"])
-        else {
-            panic!("puppet act did not plan one call");
+    fn each_verb_form_plans_its_request() {
+        let rows = rows! {
+            "world zone novice -300 45" =>
+                {"method": "world.zone", "params": {"world": "novice", "x": -300, "z": 45}},
+            "world dungeon list 2" => {"method": "world.dungeons", "params": {"world": 2}},
+            "world dungeon place 2 lair 100 -40" => {"method": "world.dungeon_place",
+                "params": {"at": [100, -40], "kit": "lair", "world": 2}},
+            "world place hub placeable/chest_community 10 40 -3" =>
+                {"method": "world.place_object", "params": {"at": [10, 40, -3],
+                "prefab": "placeable/chest_community", "rotation": 0, "world": "hub"}},
+            "world regen adept --seed 7 --yes" =>
+                {"method": "world.regen", "params": {"confirm": true, "seed": 7, "world": "adept"}},
+            "world create --tier 3 --seed 9" =>
+                {"method": "world.create", "params": {"kind": "adventure", "seed": 9, "tier": 3}},
+            "world create forest --kind hub" =>
+                {"method": "world.create", "params": {"kind": "hub", "name": "forest"}},
+            "world create --tier 0 --kind hub" => {"usage":
+                "a world of a tier is an adventure world: leave --kind out or give adventure"},
+            "world assign 4 master" =>
+                {"method": "world.assign", "params": {"account": 4, "world": "master"}},
+            "puppet add --account #3 --world hub --name Dummy --visible" =>
+                {"method": "puppet.add", "params": {"account": 3, "name": "Dummy", "visible": true,
+                "world": "hub"}},
+            "puppet add --account 3" =>
+                {"method": "puppet.add", "params": {"account": 3, "visible": false}},
+            "puppet list" => {"method": "puppet.list"},
+            "puppet status 4" => {"method": "puppet.status", "params": {"puppet": 4}},
+            "puppet remove 4" => {"method": "puppet.remove", "params": {"puppet": 4}},
+            "puppet act 7 equip 'zq party hat'" =>
+                {"kind": "equipment", "resolve": "zq party hat", "then": {"puppet": 7}},
+            "puppet act 2 goto -1.5 64 3" => {"method": "puppet.act",
+                "params": {"action": {"kind": "goto", "x": -1.5, "y": 64.0, "z": 3.0},
+                "puppet": 2}},
+            "puppet status 2" => {"method": "puppet.status", "params": {"puppet": 2}},
+            "puppet remove 2" => {"method": "puppet.remove", "params": {"puppet": 2}},
+            "puppet act 2 spawn trex 5" => {"method": "puppet.act",
+                "params": {"action": {"count": 5, "kind": "spawn", "mob": "trex"}, "puppet": 2}},
+            "puppet act 1 equip 'zq party hat'" =>
+                {"kind": "equipment", "resolve": "zq party hat", "then": {"puppet": 1}},
+            "item find 'party hat' --kind gear --limit 5" => {"method": "item.search",
+                "params": {"kind": "gear", "limit": 5, "query": "party hat"}},
+            "item grant 3 placeable/block/primal/yellow 40" =>
+                {"method": "inventory.grant", "params": {"account": 3, "count": 40,
+                "prefab": "placeable/block/primal/yellow"}},
+            "item grant Rick item/zq_potion" => {"method": "inventory.grant",
+                "params": {"account": "Rick", "count": 1, "prefab": "item/zq_potion"}},
+            "item remove 3 chest2 7 --count 2" => {"method": "inventory.remove",
+                "params": {"account": 3, "container": "chest2", "count": 2, "slot": 7}},
+            // Words are looked up first; a path that is no prefab is refused.
+            "item grant 3 'zq potion'" =>
+                {"kind": "holdable", "resolve": "zq potion", "then": {"account": 3, "count": 1}},
+            "item grant 3 ../zq" =>
+                {"usage": "invalid ITEM: a prefab path has no empty, '.' or '..' part"},
+            "item list 3" => {"method": "inventory.list", "params": {"account": 3}},
+            "item remove 3 bag 0" => {"method": "inventory.remove", "params": {"account": 3,
+                "container": "bag", "slot": 0}},
+            "gear grant 3 'pirate hat' --rarity crystal2 --level 4 --stat crit_damage=21 \
+                --stat magic_find --style zq_hat_b.blueprint" =>
+                {"kind": "gear", "resolve": "pirate hat", "then": {"method": "gear.grant",
+                "params": {"account": 3, "level": 4, "rarity": 23, "stats": [{"amount": 21.0,
+                "stat": "critical_damage"}, {"stat": "magic_find"}],
+                "style": "zq_hat_b.blueprint"}}},
+            "gear grant 3 --random --type sword --rarity 7" =>
+                {"method": "gear.grant", "params": {"account": 3, "item_type": "melee",
+                "rarity": 7}},
+            "gear grant 3 equipment/zq_sword --rarity 7 --level 2" =>
+                {"method": "gear.grant", "params": {"account": 3, "level": 2,
+                "prefab": "equipment/zq_sword", "rarity": 7}},
+            // --force asks troved to skip the game's rules for what is given.
+            "gear grant 3 equipment/zq_sword --force" => {"method": "gear.grant",
+                "params": {"account": 3, "prefab": "equipment/zq_sword", "unchecked": true}},
+            "gear grant 3 --random --type gun" =>
+                {"method": "gear.grant", "params": {"account": 3, "item_type": "pistol"}},
+            "gear grant 3 'zq party hat'" => {"kind": "gear", "resolve": "zq party hat",
+                "then": {"method": "gear.grant", "params": {"account": 3}}},
+            // A shorthand names the element and the size; troved draws the gem.
+            "gem grant 3 water_big --ability stunburst --tier 110 --level 5 --stat light" =>
+                {"kind": "gem", "resolve": "stunburst", "then": {"method": "gem.grant",
+                "params": {"account": 3, "element": "water", "level": 5, "size": "big",
+                "stats": [{"stat": "light"}], "tier": 110}}},
+            "gem grant 3" => {"method": "gem.grant", "params": {"account": 3}},
+            "gem grant 3 water_big --force" => {"method": "gem.grant", "params": {"account": 3,
+                "element": "water", "size": "big", "unchecked": true}},
+            "gem grant 3 item/gem/zq" =>
+                {"method": "gem.grant", "params": {"account": 3, "prefab": "item/gem/zq"}},
+            "gem grant 3 water_big" => {"method": "gem.grant", "params": {"account": 3,
+                "element": "water", "size": "big"}},
+            "gem grant 3 'zq water gem'" => {"kind": "gem", "resolve": "zq water gem",
+                "then": {"method": "gem.grant", "params": {"account": 3}}},
+            "gem grant 3 cosmic --ability 'zq frenzy'" => {"kind": "gem", "resolve": "zq frenzy",
+                "then": {"method": "gem.grant", "params": {"account": 3, "element": "cosmic"}}},
+            // An ability goes with no gem named.
+            "gem grant 3 'zq water gem' --ability 'zq frenzy'" =>
+                {"usage": "--ability goes with an ELEMENT or no GEM, not with a gem named"},
+            "gem grant 3 item/gem/zq --tier 110 --level 25" =>
+                {"method": "gem.grant", "params": {"account": 3, "level": 25,
+                "prefab": "item/gem/zq", "tier": 110}},
         };
-        assert_eq!(
-            request,
-            Request::PuppetAct(PuppetActParams {
-                puppet: 2,
-                action: trove_admin::PuppetAction::Goto {
-                    x: -1.5,
-                    y: 64.0,
-                    z: 3.0
-                },
-            })
-        );
-        let Ok(Plan::Call(request)) = plan_of(&["puppet", "add", "--account", "3"]) else {
-            panic!("puppet add did not plan one call");
-        };
-        assert_eq!(
-            request,
-            Request::PuppetAdd(PuppetAddParams {
-                account: "3".parse().unwrap(),
-                world: None,
-                name: None,
-                visible: false,
-            })
-        );
-        for (args, method) in [
-            (&["puppet", "list"][..], "puppet.list"),
-            (&["puppet", "status", "2"], "puppet.status"),
-            (&["puppet", "remove", "2"], "puppet.remove"),
-            (&["puppet", "act", "2", "spawn", "trex", "5"], "puppet.act"),
-        ] {
-            let Ok(Plan::Call(request)) = plan_of(args) else {
-                panic!("{args:?} did not plan one call");
-            };
-            assert_eq!(request.method(), method);
+        for (line, want) in rows {
+            assert_eq!(outcome(line), Ok(want), "{line}");
         }
-    }
-
-    #[test]
-    fn item_commands_plan_one_request_each() {
-        let Ok(Plan::Call(request)) =
-            plan_of(&["item", "grant", "3", "placeable/block/primal/yellow", "40"])
-        else {
-            panic!("item grant did not plan one call");
+        // `puppet act 7 ...`: the action troved is asked for.
+        let actions = rows! {
+            "goto -10.5 64 -3" => {"kind": "goto", "x": -10.5, "y": 64.0, "z": -3.0},
+            "teleport 1 -2 3" => {"kind": "teleport", "x": 1.0, "y": -2.0, "z": 3.0},
+            "face -90" => {"kind": "face", "yaw_degrees": -90.0},
+            "attack" => {"kind": "attack", "seconds": 3.0},
+            "attack 0.5" => {"kind": "attack", "seconds": 0.5},
+            "follow 70001" => {"entity": 70001, "kind": "follow"},
+            "follow Rick" => {"entity": "Rick", "kind": "follow"},
+            "spawn tortoise_small" => {"count": 1, "kind": "spawn", "mob": "tortoise_small"},
+            "spawn trex 5" => {"count": 5, "kind": "spawn", "mob": "trex"},
+            "say 'hello there'" => {"channel": "say", "kind": "say", "text": "hello there"},
+            "say --world hi" => {"channel": "world", "kind": "say", "text": "hi"},
+            "emote wave" => {"emote": "wave", "kind": "emote"},
+            "class icemage" => {"class": "icemage", "kind": "class"},
+            "wander" => {"kind": "wander", "radius": 6.0},
+            "equip equipment/zq_hat" => {"kind": "equip", "prefab": "equipment/zq_hat"},
+            "world novice" => {"kind": "world", "world": "novice"},
+            "style zq_hat_style.blueprint" => {"kind": "style", "style": "zq_hat_style.blueprint"},
+            "unstyle zq_hat_style.blueprint" =>
+                {"kind": "unstyle", "style": "zq_hat_style.blueprint"},
+            "costume zq_pirate" => {"costume": "zq_pirate", "kind": "costume"},
+            "uncostume zq_pirate" => {"costume": "zq_pirate", "kind": "uncostume"},
+            "choose ally collections/pet/zq" =>
+                {"collection": "ally", "kind": "choose", "prefab": "collections/pet/zq"},
+            "jump" => {"kind": "jump"},
+            "stop" => {"kind": "stop"},
+            "ability" => {"kind": "ability"},
+            "ability abilities/icemage/icicledrop --aim 1 -2.5 3" =>
+                {"aim": [1.0, -2.5, 3.0], "kind": "ability",
+                "path": "abilities/icemage/icicledrop"},
+            "shoot" => {"kind": "shoot"},
+            "fight" => {"kind": "fight"},
+            "despawn" => {"kind": "despawn"},
         };
-        assert_eq!(
-            request,
-            Request::InventoryGrant(InventoryGrantParams {
-                account: "3".parse().unwrap(),
-                prefab: "placeable/block/primal/yellow".parse().unwrap(),
-                count: 40,
-            })
-        );
-        let Ok(Plan::Call(request)) = plan_of(&["item", "grant", "Rick", "item/zq_potion"]) else {
-            panic!("item grant without a count did not plan one call");
-        };
-        assert!(matches!(
-            request,
-            Request::InventoryGrant(InventoryGrantParams { count: 1, .. })
-        ));
-        let Ok(Plan::Call(request)) =
-            plan_of(&["item", "remove", "3", "chest2", "7", "--count", "2"])
-        else {
-            panic!("item remove did not plan one call");
-        };
-        assert_eq!(
-            request,
-            Request::InventoryRemove(InventoryRemoveParams {
-                account: "3".parse().unwrap(),
-                container: trove_admin::ContainerName::Chest2,
-                slot: 7,
-                count: Some(2),
-            })
-        );
-        let Ok(Plan::Call(request)) = plan_of(&[
-            "gear",
-            "grant",
-            "3",
-            "equipment/zq_sword",
-            "--rarity",
-            "7",
-            "--level",
-            "2",
-        ]) else {
-            panic!("gear grant did not plan one call");
-        };
-        assert_eq!(
-            request,
-            Request::GearGrant(GearGrantParams {
-                account: "3".parse().unwrap(),
-                prefab: Some("equipment/zq_sword".parse().unwrap()),
-                item_type: None,
-                rarity: Some(7),
-                level: Some(2),
-                stats: Vec::new(),
-                style: None,
-                unchecked: false,
-            })
-        );
-        // --force asks troved to skip the game's rules for what is given.
-        let Ok(Plan::Call(request)) =
-            plan_of(&["gear", "grant", "3", "equipment/zq_sword", "--force"])
-        else {
-            panic!("a forced gear grant did not plan one call");
-        };
-        assert!(matches!(
-            request,
-            Request::GearGrant(GearGrantParams {
-                unchecked: true,
-                ..
-            })
-        ));
-        let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "water_big", "--force"])
-        else {
-            panic!("a forced gem grant did not plan one call");
-        };
-        assert!(matches!(
-            request,
-            Request::GemGrant(GemGrantParams {
-                unchecked: true,
-                ..
-            })
-        ));
-        // A random piece is troved's to draw.
-        let Ok(Plan::Call(request)) = plan_of(&["gear", "grant", "3", "--random", "--type", "gun"])
-        else {
-            panic!("a random gear grant did not plan one call");
-        };
-        assert!(matches!(
-            request,
-            Request::GearGrant(GearGrantParams {
-                prefab: None,
-                item_type: Some(trove_admin::GearType::Pistol),
-                ..
-            })
-        ));
-        // A gem by its prefab, with nothing else given.
-        let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "item/gem/zq"]) else {
-            panic!("gem grant did not plan one call");
-        };
-        assert_eq!(
-            request,
-            Request::GemGrant(GemGrantParams {
-                account: "3".parse().unwrap(),
-                prefab: Some("item/gem/zq".parse().unwrap()),
-                element: None,
-                size: None,
-                ability: None,
-                tier: None,
-                level: None,
-                stats: Vec::new(),
-                unchecked: false,
-            })
-        );
-        // A shorthand names the element and the size; troved draws the gem.
-        let Ok(Plan::Call(request)) = plan_of(&["gem", "grant", "3", "water_big"]) else {
-            panic!("a gem shorthand did not plan one call");
-        };
-        assert!(matches!(
-            request,
-            Request::GemGrant(GemGrantParams {
-                prefab: None,
-                element: Some(GemElement::Water),
-                size: Some(trove_admin::GemSize::Big),
-                ..
-            })
-        ));
-        // Words are looked up first, as an ability's are.
-        for args in [
-            &["item", "grant", "3", "zq potion"][..],
-            &["gear", "grant", "3", "zq party hat"],
-            &["gem", "grant", "3", "zq water gem"],
-            &["gem", "grant", "3", "cosmic", "--ability", "zq frenzy"],
-            &["puppet", "act", "1", "equip", "zq party hat"],
-        ] {
-            assert!(
-                matches!(plan_of(args), Ok(Plan::Resolve { .. })),
-                "{args:?}"
-            );
+        for (line, action) in actions {
+            let want = json!({"method": "puppet.act", "params": {"action": action, "puppet": 7}});
+            assert_eq!(outcome(&format!("puppet act 7 {line}")), Ok(want), "{line}");
         }
-        // An ability goes with no gem named; a path that is no prefab is refused.
-        for args in [
-            &[
-                "gem",
-                "grant",
-                "3",
-                "zq water gem",
-                "--ability",
-                "zq frenzy",
-            ][..],
-            &["item", "grant", "3", "../zq"],
-        ] {
-            assert!(matches!(plan_of(args), Err(Failure::Usage(_))), "{args:?}");
-        }
-        for (args, method) in [
-            (&["item", "list", "3"][..], "inventory.list"),
-            (&["item", "remove", "3", "bag", "0"], "inventory.remove"),
+        let refused: [(&[&str], &[&str]); 3] = [
             (
+                &[],
                 &[
-                    "gem",
-                    "grant",
-                    "3",
-                    "item/gem/zq",
-                    "--tier",
-                    "110",
-                    "--level",
-                    "25",
+                    "world dungeon place 2 lair 100",
+                    "world place hub placeable/chest_community 1 2 3 --rotation 4",
+                    "world create --tier 16",
+                    "world create forest --tier 1",
+                    "world create",
+                    "puppet act 7 choose pets collections/pet/zq",
+                    "puppet act 7 dance",
+                    "puppet act 7 goto 1 2",
+                    "puppet act 7 goto 1 2 z",
+                    "puppet act 7 face",
+                    "puppet act 7 follow -1",
+                    "puppet act 7 spawn",
+                    "puppet act 7 spawn T-Rex",
+                    "puppet act 7 spawn trex 0",
+                    "puppet act 7 spawn trex 6",
+                    "puppet act 7 stop now",
+                    "puppet act 7 ability abilities/icemage/icicledrop --aim 1 2",
+                    "puppet act 7 ability --aim 1 2 3",
+                    "puppet act 7 ability abilities/icemage/icicledrop --aim 1 2 3 --aim 4 5 6",
+                    "item find hat --limit 0",
+                    "item find '  '",
+                    "item grant 3 item/zq 0",
+                    "item grant 3 item/zq 1000001",
+                    "item remove 3 chest7 0",
+                    "item remove 3 bag 0 --count 0",
+                    "gear grant 3",
+                    "gear grant 3 hat --random",
+                    "gear grant 3 hat --type hat",
+                    "gear grant 3 hat --rarity mystic6",
+                    "gear grant 3 hat --rarity 32",
+                    "gear grant 3 hat --level 6",
+                    "gear grant 3 hat --stat zq_power",
+                    "gear grant 3 hat --stat light=bright",
+                    "gear grant 3 --random --type ring",
+                    "gear grant 3 equipment/zq --rarity 32",
+                    "gear grant 3 equipment/zq --rarity 1 --level 6",
+                    "gem grant 3 fire --level 0",
+                    "gem grant 3 fire --tier 1000",
+                    "gem grant 3 fire --stat x=1",
+                    "gem grant 3 item/gem/zq --tier 1000",
+                    "gem grant 3 item/gem/zq --level 0",
                 ],
-                "gem.grant",
             ),
-        ] {
-            let Ok(Plan::Call(request)) = plan_of(args) else {
-                panic!("{args:?} did not plan one call");
-            };
-            assert_eq!(request.method(), method);
-        }
-        // Out of range or unreadable: refused by the parser.
-        for args in [
-            &["item", "grant", "3", "item/zq", "0"][..],
-            &["item", "grant", "3", "item/zq", "1000001"],
-            &["item", "remove", "3", "chest7", "0"],
-            &["item", "remove", "3", "bag", "0", "--count", "0"],
-            &["gear", "grant", "3", "equipment/zq", "--rarity", "32"],
-            &[
-                "gear",
-                "grant",
-                "3",
-                "equipment/zq",
-                "--rarity",
-                "1",
-                "--level",
-                "6",
-            ],
-            &["gem", "grant", "3", "item/gem/zq", "--tier", "1000"],
-            &["gem", "grant", "3", "item/gem/zq", "--level", "0"],
-        ] {
-            let argv = std::iter::once("trovectl").chain(args.iter().copied());
-            assert!(Cli::try_parse_from(argv).is_err(), "{args:?}");
+            (
+                &["example.com"],
+                &[
+                    "puppet add",
+                    "puppet add --account someone@example.com",
+                    "puppet add --account 3 --name me@example.com",
+                    "puppet status",
+                    "puppet status -1",
+                    "puppet remove #4",
+                    "puppet act 4",
+                ],
+            ),
+            (
+                &["zq", "Zq"],
+                &[
+                    "puppet act 7 say '   '",
+                    "puppet act 7 emote zqmoonwalk",
+                    "puppet act 7 class ZqKnight",
+                ],
+            ),
+        ];
+        for (hidden, lines) in refused {
+            for line in lines {
+                let error = outcome(line).expect_err(line);
+                assert!(!hidden.iter().any(|word| error.contains(word)), "{error}");
+            }
         }
     }
 

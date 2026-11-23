@@ -6,14 +6,8 @@
 //! - [`Conn`]: one TCP connection with its frame-layer state (trove-frame, [`Role::Server`]),
 //!   split into messages (trove-codec). Client-to-server frames get the lower body and inflate
 //!   limit `limits.max_client_frame`; server frames keep the frame layer's 16 MiB cap. Until
-//!   the connection has logged in ([`Conn::logged_in`]), a frame body or payload above
-//!   `limits.max_login_frame` closes the connection before its messages are parsed: parsing
-//!   costs up to about 50 times the payload in memory (one-byte fields), and a deflated frame
-//!   of a few KiB can inflate to the whole client frame limit. Frame anomalies
-//!   (`Segment::anomalies`) and message anomalies (bytes that do not split into well-formed
-//!   messages) are counted, and the connection is closed past `limits.max_anomalies`; any frame
-//!   error is fatal (strict mode). Payloads that carried a login are wiped after use when
-//!   nothing else references them.
+//!   the connection has logged in ([`Conn::logged_in`]), a frame above `limits.max_login_frame`
+//!   closes it unparsed; anomalies are counted, and past `limits.max_anomalies` close it.
 //! - Parsing: messages are split and decoded within [`crate::protocol::PRE_AUTH_LIMITS`] until
 //!   the connection has logged in and [`crate::protocol::IN_GAME_LIMITS`] afterwards
 //!   (trove-codec's parse limits: fields per message, nesting depth, messages per frame, each
@@ -24,10 +18,6 @@
 //!   a whole type of AS pings, docs/research/s2b-s7a-login-anatomy.md section 3.5), and nothing of
 //!   them is kept. Anomalies are logged by kind and offset, never with numbers read from the
 //!   payload.
-//! - Sends: a send that cannot finish within the connection's send timeout (`timeouts.idle`)
-//!   fails, and the caller closes the connection. A client that stops reading would otherwise
-//!   hold its connection task inside the send, where neither the idle limit nor a session end
-//!   nor shutdown can reach it.
 //! - Dead peers: [`tune_socket`] sets `SO_KEEPALIVE` and `TCP_USER_TIMEOUT` on every accepted
 //!   socket from `timeouts.dead_peer`. troved writes on the AS (keepalives every 2 s) and map data
 //!   (pings every 0.527 s) at its own cadence, so a peer that vanished (power loss, a dropped
@@ -751,37 +741,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_sockets_get_the_dead_peer_settings() {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
-        let (server_side, _) = accepted.unwrap();
-        for (dead_peer, time, interval) in [
-            (Duration::from_secs(60), 30, 10),
-            // Scaled down: the probe timings never go below the kernel's one second.
-            (Duration::from_millis(1500), 1, 1),
-        ] {
-            tune_socket(&server_side, dead_peer).unwrap();
-            let socket = SockRef::from(&server_side);
-            assert!(socket.keepalive().unwrap());
-            assert!(socket.tcp_nodelay().unwrap());
-            assert_eq!(socket.tcp_user_timeout().unwrap(), Some(dead_peer));
-            assert_eq!(
-                socket.tcp_keepalive_time().unwrap(),
-                Duration::from_secs(time)
-            );
-            assert_eq!(
-                socket.tcp_keepalive_interval().unwrap(),
-                Duration::from_secs(interval)
-            );
-            assert_eq!(socket.tcp_keepalive_retries().unwrap(), KEEPALIVE_PROBES);
-        }
-        drop(client);
-    }
-
-    #[tokio::test]
     async fn the_longest_configurable_dead_peer_time_still_tunes_the_socket() {
         // timeouts.dead_peer may be a day; half of it is more keepalive idle time than the kernel
         // takes (32767 s), and that refusal must not cost the other settings.
@@ -804,6 +763,13 @@ mod tests {
             socket.tcp_keepalive_interval().unwrap(),
             Duration::from_secs(86_400 / 6)
         );
+        assert!(socket.tcp_nodelay().unwrap());
+        assert_eq!(socket.tcp_keepalive_retries().unwrap(), KEEPALIVE_PROBES);
+        // Scaled down, the probe timings never go below the kernel's one second.
+        tune_socket(&server_side, Duration::from_millis(1500)).unwrap();
+        let one = Duration::from_secs(1);
+        assert_eq!(socket.tcp_keepalive_time().unwrap(), one);
+        assert_eq!(socket.tcp_keepalive_interval().unwrap(), one);
         drop(client);
     }
 

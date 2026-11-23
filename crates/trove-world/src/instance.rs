@@ -85,7 +85,8 @@ pub(crate) use sponges::Soak;
 /// Settings of one instance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InstanceConfig {
-    /// Geometry of the chunks [`Instance::chunk_blocks`] returns (INFERRED placeholder until S7b).
+    /// Geometry of the chunks [`Instance::chunk_blocks`] returns (an INFERRED placeholder,
+    /// [`crate::provisional::DEFAULT_CHUNK_EDGE`]).
     pub chunk: ChunkGeometry,
     /// The world's extent: edits outside are refused and nothing is visible there.
     pub bounds: Aabb,
@@ -196,10 +197,6 @@ impl fmt::Debug for InstanceSetup {
 
 /// A player's health while it is in a world ([`crate::Registry::player_health`]), built from the
 /// player's vitals and its regeneration clock.
-///
-/// The registry changes it with the hits it works out ([`crate::Registry::strike`] in a PvP world,
-/// a mob's swing in [`crate::Registry::tick`]) and with the regeneration of its tick
-/// ([`crate::combat`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Health {
     /// Current health, at most `max`.
@@ -328,9 +325,7 @@ impl Player {
     }
 
     /// Its energy as the last regenerate left it, each tick's at least (`Instance::regenerate`):
-    /// for a set that has no clock, an effect's end's ([`crate::effects`]). Its clock stays, so
-    /// with regeneration above 0 the next regenerate adds the time since that tick (ours; the
-    /// Lancer's, the only energy sets, regenerate at 0).
+    /// for a set that has no clock, an effect's end's ([`crate::effects`]).
     pub(crate) fn energy_as_ticked(&mut self) -> &mut Energy {
         &mut self.energy
     }
@@ -578,10 +573,7 @@ fn pads_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::pads::Pads>> 
 
 impl Instance {
     /// The world with its terrain settings recorded as the generator's (`profile_id`), when they
-    /// differ from those stored. A change of the generator (a new ground version, other dungeon
-    /// kits, a regenerated seed) is expected; it matters only to what is stored on the ground, so
-    /// troved warns when the world holds block edits or placed objects, which now stand on other
-    /// terrain, and says so once: the new settings are stored, so the next load is quiet.
+    /// differ from those stored.
     fn settle_profile(
         store: &mut Store,
         mut world: World,
@@ -934,14 +926,10 @@ impl Instance {
         )
     }
 
-    /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now:
-    /// the terrain's column opened when `open` ([`ColumnTerrain::encode_column`]), with the cell
-    /// of every position inside it that a world edit holds, a cornerstone shows or the server
-    /// changed ([`crate::traps`]) baked in, as [`Instance::cell_at`] gives it, a cornerstone's
-    /// planted cells with their bodies ([`Instance::body_at`]) as block entities. A placed object
-    /// stands on air, so its cell is air. A plot's column has the plot's id as its owner in both
-    /// variants (fields 4 and 5; OBSERVED on every lot column of the goldens, claimed or not).
-    /// `None` when the world's terrain is not made of map columns.
+    /// The map column at `origin` (a multiple of 16 on both axes) as the client is sent it now
+    /// ([`ColumnTerrain::encode_column`]), the world's edits, cornerstones and server changes baked
+    /// in ([`Instance::cell_at`], [`Instance::body_at`]), a plot's id its owner (OBSERVED on every
+    /// lot column of the goldens); `None` when the world's terrain is not made of map columns.
     pub fn column(
         &self,
         origin: [i32; 2],
@@ -2312,13 +2300,9 @@ impl Instance {
 
     // ----- spawned mobs (crate::mobs) -----
 
-    /// Brings `count` mobs of `seed` into being beside the player of `session`: at most one per
-    /// offset of tuning.yaml's `admin_spawn`, each on its block centre ([`mob_place`]) facing the
-    /// player, with an entity id and the next one for its ability, and shown to every player
-    /// present. Refused, drawing no id, when the world would keep more than its `world.max_mobs`,
-    /// a Titan's summons not counted (`Sim::mobs_held`). One that never walks comes alone, its
-    /// `ahead` along the player's facing (Shadow Titans step HK1). A marked one's spot takes a
-    /// stationary target that goes with it ([`MobSeed::marked`]).
+    /// Brings `count` mobs of `seed` into being beside the player of `session`, one per offset of
+    /// tuning.yaml's `admin_spawn` ([`mob_place`], [`MobSeed::marked`]), shown to every player;
+    /// refused, drawing no id, past the world's `world.max_mobs` (`Sim::mobs_held`).
     pub(crate) fn spawn_mobs(
         &mut self,
         session: SessionId,
@@ -2436,9 +2420,7 @@ impl Sim {
     }
 
     /// What the mobs may take: the players in play, then the lures (crate::mobs), then the other
-    /// minions they fight ([`Sim::fought`]); and the lures. The dead are out of the fight, and so
-    /// is a player whose client still loads the world or who holds `noaggro`: mobs neither aggro
-    /// on them nor go on chasing them.
+    /// minions they fight ([`Sim::fought`]); and the lures.
     fn quarry(&self) -> (Vec<(EntityId, [f32; 3])>, Vec<EntityId>) {
         let mut players: Vec<(EntityId, [f32; 3])> = self
             .players
@@ -3439,17 +3421,9 @@ impl Instance {
         self.sim.class_numbers = numbers;
     }
 
-    /// A strike of the player of `session` at `now` with the attack `damage` (crate::combat): the
-    /// live mobs it reaches lose health, chase the attacker or die, each in id order with the
-    /// rolls of `dice` for a critical and a double hit; in a PvP world the other players it
-    /// reaches and `sees` are hurt after them, each with its rolls; last the dungeons' chests it
-    /// reaches lose a hit each, rolling nothing, and its Cursed Skulls start, a shot's only when it
-    /// met neither; then the parts its hits took off, in its own frame as a bullet's go in its tick
-    /// (crate::mobs, step PG2). A shot whose origin lies farther than [`SHOT_ORIGIN_SLACK`] from
-    /// the attacker hits nothing and rolls nothing. An engine-run melee `melee` puts its hit's
-    /// f16 on each mob and player it lands on and its f20 on the attacker once, its hits carrying
-    /// its item's tags; a hit override the attacker holds for its slot type deals its hit in place
-    /// of the item's.
+    /// A strike of the player of `session` at `now` with the attack `damage` (crate::combat): mobs
+    /// in id order with `dice`'s rolls, in PvP the players `sees` accepts, then chests and Cursed
+    /// Skulls; one from past [`SHOT_ORIGIN_SLACK`] hits nothing.
     pub(crate) fn strike(
         &mut self,
         session: SessionId,
@@ -3624,17 +3598,10 @@ impl Instance {
 
     // ----- the tick -----
 
-    /// The tick at `now` (crate::mobs, crate::combat, crate::wear): every mob thinks and the
-    /// players are told what it does, dead mobs whose time is up go away, mobs' swings land, the
-    /// spawns the damage over time's hits asked for are born, the dungeons' turrets shoot
-    /// ([`crate::traps`]) and the bullets and ability entities
-    /// fly, hit and go ([`crate::ability_entities`]), hurt players heal, worn blocks
-    /// regrow, dead players learn that they may respawn and claimed cornerstones rise
-    /// ([`Instance::raise_cornerstones`]); last, the players' interactions run
-    /// their queues, the shots they let through firing their bullets, and their cooldowns tick
-    /// ([`crate::abilities`]), and the Cursed Skulls their hits struck start. The effects' hits and
-    /// the entities' roll the instance's own dice and read its deaths switch. Each tick is timed
-    /// ([`Instance::tick_time`]).
+    /// The tick at `now` (crate::mobs, crate::combat, crate::wear): mobs, traps ([`crate::traps`]),
+    /// ability entities ([`crate::ability_entities`]), healing, regrowth, respawns and
+    /// cornerstones, then the interactions ([`crate::abilities`]); timed by
+    /// [`Instance::tick_time`].
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Outgoing> {
         let began = Instant::now();
         let events = self.tick_at(now);
@@ -3752,13 +3719,10 @@ impl Instance {
         told
     }
 
-    /// The respawn of `session`'s dead player (crate::combat): it lives again at the world's spawn,
-    /// in a run's world at the start of the room it died in, with its most health, and every
-    /// player present is told; then the effects of the items it wears and its boosts go on again
-    /// at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`), since its death ended them,
-    /// and tuning.yaml's `combat.respawn_protection`, cast by no one (OBSERVED 1 of 1 in the
-    /// official resurrect's frame; solarion step SO5). Refused while it lives or before its
-    /// respawn is allowed.
+    /// The respawn of `session`'s dead player (crate::combat) at the world's spawn or its run
+    /// room's start, its worn effects and boosts on again (`Instance::put_on_worn`,
+    /// `Instance::put_on_boosts`) with `combat.respawn_protection` (OBSERVED 1 of 1); refused
+    /// before it is allowed.
     pub(crate) fn respawn(
         &mut self,
         session: SessionId,
@@ -3835,13 +3799,9 @@ impl Instance {
 }
 
 impl Sim {
-    /// The mobs' part of the tick over `blocks`: first the dead Titans' summons that leave
-    /// ([`Sim::summons_leave`]) and the births' health due ([`Sim::mob_born`]), then what each
-    /// mob does, in spawn order, to every player present (they think with the players where they
-    /// are at the tick's start), the bullets they shoot ([`Sim::mob_shot`]), the removals due,
-    /// then the swings that land; and the mobs removed, with where they fell. It walks the brain
-    /// store twice with events, as the order needs: every mob thinks first, and the dead whose
-    /// time is up go after the shots.
+    /// The mobs' part of the tick over `blocks` ([`Sim::summons_leave`], [`Sim::mob_born`]): every
+    /// mob thinks in spawn order with the players where they are at the tick's start, then shots
+    /// ([`Sim::mob_shot`]), removals and swings, as the brain store's two walks need.
     fn tick_mobs(
         &mut self,
         blocks: &Blocks,
@@ -4004,19 +3964,15 @@ impl Sim {
                         shots.push((entity, from, velocity));
                         continue;
                     }
-                    Act::Move {
-                        position,
-                        yaw,
-                        look,
-                        velocity,
-                    } => WorldEvent::MobMoved {
-                        mob: entity,
-                        position,
-                        yaw,
-                        look,
-                        velocity,
+                    Act::Move { .. }
+                    | Act::Turn { .. }
+                    | Act::Velocity { .. }
+                    | Act::Push { .. }
+                    | Act::Position { .. }
+                    | Act::Placed { .. } => match act.motion(entity) {
+                        Some(event) => event,
+                        None => continue,
                     },
-                    Act::Turn { yaw } => WorldEvent::MobTurned { mob: entity, yaw },
                     Act::Pace { slow, casting } => WorldEvent::MobPace {
                         mob: entity,
                         slow,
@@ -4031,28 +3987,6 @@ impl Sim {
                         walking,
                         // The sheet's follow, below, writes it.
                         size: 0,
-                    },
-                    Act::Velocity { velocity } => WorldEvent::MobVelocity {
-                        mob: entity,
-                        velocity,
-                    },
-                    Act::Push { velocity } => WorldEvent::MobPushed {
-                        mob: entity,
-                        velocity,
-                    },
-                    Act::Position {
-                        position,
-                        velocity,
-                        yaw,
-                    } => WorldEvent::MobPosition {
-                        mob: entity,
-                        position,
-                        velocity,
-                        yaw,
-                    },
-                    Act::Placed { position } => WorldEvent::MobPlaced {
-                        mob: entity,
-                        position,
                     },
                     Act::State(state) => WorldEvent::MobState { mob: entity, state },
                     Act::Swing { target, slot } if slot > 0 => {
@@ -4194,13 +4128,8 @@ impl Sim {
     }
 
     /// The swing of the mob `mob` lands on the player entity `target`, or a minion the mobs fight
-    /// ([`Sim::fought`]; crate::combat): it costs what its swing deals
-    /// ([`crate::mobs::MobSeed::swing`], by default tuning.yaml's `combat.mob_hit_share` of the
-    /// target's maximum health, an untiered mob's at least 1 on a minion) times its incoming
-    /// factor, and a hit that would leave a player below 1 kills it (or with the deaths switch off
-    /// knocks it out); every player present is told. A player already dead takes no hit. Its
-    /// shields act on it first, and a hit they took to nothing tells nobody
-    /// (docs/abilities-plan.md step 5; crate::combat).
+    /// ([`Sim::fought`]; crate::combat), costing [`crate::mobs::MobSeed::swing`] times its incoming
+    /// factor after its shields; every player present is told.
     pub(crate) fn mob_hits(
         &mut self,
         sessions: &[SessionId],

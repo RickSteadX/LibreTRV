@@ -363,10 +363,7 @@ async fn a_puppet_goes_to_another_world_under_its_id() {
     assert_eq!(status.world, novice.id);
 }
 
-/// After `WORLD_TRANSFER` the map data closes first, as the official server's did 0.29 s after the
-/// transfer, and the world connection stays open until the AS names the new world (1.33 s): troved
-/// lets the client close it, so the client takes the transfer before its world connection ends
-/// (docs/flows.md section 7, step 3; the real client's world change of step W10a).
+/// The old world stays open until the new world is named (docs/flows.md section 7, step 3).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_old_world_stays_open_until_the_new_world_is_named() {
     let harness = Harness::start().await;

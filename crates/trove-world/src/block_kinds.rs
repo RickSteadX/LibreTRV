@@ -7,38 +7,22 @@
 //! +0xC8; the base constructor (`FUN_140557ff0`) sets 200 and 10. The client damages a block only
 //! when its hardness is at most the attack's power (300 for the block tool) and breaks it once its
 //! damage reaches the maximum (mining.md sections 1.3 and 2.2), so a server that wears blocks down
-//! must tally against the same maxima.
-//!
-//! The terrain types (dirt, grass, stone, sand, canopy, glowing grass, hard dirt, hard stone) keep
-//! a table by variant, the cell's material value (wire data bits 0 to 23), of a maximum health and
-//! a primal block each (FACT, filled by `FUN_1405875d0`, read by `FUN_140587550` and
-//! `0x140587580`; the same in 103-459): a variant past the table's end takes its last entry, and
-//! one the table skips takes 100 and grey (`FUN_140587640`). So dragon grass, dirt and stone (2/5,
-//! 1/4, 3/4) and tundra stone (3/6) break at 100, and dino and giantlands stone (3/15, 3/17) at
-//! 600. On the rig on 2026-10-31 the 103-457 client broke each at that maximum but dragon stone,
-//! which it did not reach (OBSERVED). A world tier from a world service scales the terrain types'
-//! health (`FUN_140925a30`); troved's hub sends no such service, so its tier is 0 and nothing
-//! scales (INFERRED, mining.md section 2.1).
-//!
-//! When a block breaks, the client's drop (`FUN_140584cd0`) gives the item the palette names for
-//! its cell, else the primal block of its type ([`primal`]); the kinds of [`NO_ITEM`] give none
-//! (FACT, `FUN_1405AE1F0` and the types' item slot +0x128).
-//!
-//! The resource block, kind 27 (the ores, [`RESOURCE_KIND`]), has slots of its own that read the
-//! cell's value, its ore model: [`resource_hardness`] and [`resource_max_health`] (FACT, read on
-//! 2026-10-27 from its type's vtable `0x1410ED600`, built by `FUN_140569070`; docs/research/
-//! protocol-map/mining.md section 2.1).
-//!
-//! Every one of the 119 registrations is in the table (FACT, read on 2026-10-27: the kind each
-//! passes, the stores into +0x2C and +0x24 after it, and the types whose vtable overrides the two
-//! slots). A kind the client does not register takes stone's values, as the client gives it
-//! (FACT). Two types read a table by value that the client builds at run time (176, 178; UNKNOWN
-//! values): troved takes their fallbacks. The colour types add 50 hardness a level of a value
-//! from the world (`FUN_140557c30`), and scale their health in a world of type 17 (`FUN_140557ce0`);
-//! neither applies in troved's worlds.
-//!
-//! Which kinds stop a player is FACT for all of them ([`collides`]): the registering function sets
-//! every type's flags, and the client's collision reads only those.
+//! must tally against the same maxima. The sources of the rest:
+//! - The terrain types keep a table by variant of a maximum health and a primal block (FACT, filled
+//!   by `FUN_1405875d0`, read by `FUN_140587550` and `0x140587580`), a skipped variant taking 100
+//!   and grey (`FUN_140587640`); the 103-457 client broke each at that maximum but dragon stone
+//!   (OBSERVED); a world tier would scale them (`FUN_140925a30`), and troved's is 0 (INFERRED).
+//! - A break's drop (`FUN_140584cd0`) is the palette's item, else its type's [`primal`];
+//!   [`NO_ITEM`] gives none (FACT, `FUN_1405AE1F0` and slot +0x128).
+//! - The resource block, kind 27 ([`RESOURCE_KIND`]), reads its value: [`resource_hardness`] and
+//!   [`resource_max_health`] (FACT, read on 2026-10-27 from its vtable `0x1410ED600`, built by
+//!   `FUN_140569070`; mining.md section 2.1).
+//! - All 119 registrations are in the table (FACT, read on 2026-10-27: the kind each passes, the
+//!   stores into +0x2C and +0x24 after it, and the types whose vtable overrides the two slots), an
+//!   unregistered kind taking stone's values, as the client gives it (FACT); 176
+//!   and 178 take their fallbacks (UNKNOWN values); the colour types' world scaling
+//!   (`FUN_140557c30`, `FUN_140557ce0`) applies in no troved world. Which kinds stop a player is
+//!   FACT for all ([`collides`]).
 
 /// One row of the table: the kinds, their hardness, their maximum health (a terrain type's slot
 /// reads its table by variant instead, [`terrain`]).
@@ -166,10 +150,7 @@ pub const FALLBACK_KIND: u16 = 3;
 pub const PLANT_HARDNESS: u32 = 100;
 
 /// The kinds that are plants: grass tufts, bushes, flowers and reeds (8, 9, 34, 106), sprouts and
-/// plants (62, 63), the client's soft types by their names (FACT, module docs). The boat booster
-/// is as soft but no plant, and the plant of kind 64 is harder. What a mount tramples is its
-/// harvester's filter, whose hardness matches these and the booster, which
-/// `crate::attack::converts` refuses.
+/// plants (62, 63), the client's soft types by their names (FACT, module docs).
 pub const PLANTS: [u16; 6] = [8, 9, 34, 62, 63, 106];
 
 /// The boat booster.
@@ -305,7 +286,7 @@ pub fn resource_hardness(value: u32) -> u32 {
 /// The maximum health of a resource block of value (ore model) `value` (FACT, slot +0xC8
 /// `FUN_140569120`, its jump table at `0x1405691F4`; 100 beyond value 33). A world tier would
 /// scale it as the terrain's (`FUN_140925a30`); troved's worlds send no tier service, as the
-/// official adventure entry holds none, so nothing scales (module docs).
+/// official adventure entry holds none, so nothing scales.
 #[must_use]
 pub fn resource_max_health(value: u32) -> u32 {
     const BY_VALUE: [u32; 34] = [
@@ -391,15 +372,10 @@ pub fn max_health(kind: u16, variant: u32) -> u32 {
     terrain(kind, variant).map_or(row(kind).2, |(max, _)| max)
 }
 
-/// The kinds whose blocks stop a moving player: the client's collision sweep takes a cell only when
-/// its type's flags (type slot +0x20) hold one of the bits 0x40E (FACT, `FUN_1408b9c60`). Every
-/// type registers in `FUN_14056eca0` (through `FUN_1405586b0`, its only caller), with the base
-/// flags 0xE7F (`FUN_140557ff0`, 0xC7F for the prefab types, `FUN_140586780`) unless it sets its
-/// own: none for air and the intangible prefab (107), and flags without those bits for the liquids,
-/// the plants (8, 9, 34, 106), the prefab decoration (59), the prefab without collision (105) and
-/// kinds 5, 39, 62, 63, 64, 74, 150, 160, 162, 171, 173, 174, 180 and 181. A kind the client does
-/// not register has no flags and stops nothing. Read on 2026-10-23 from the 119 registrations
-/// (docs/research/s10-remote-player-motion.md section 4).
+/// The kinds whose blocks stop a moving player: a cell whose type's flags (slot +0x20) hold a bit
+/// of 0x40E (FACT, `FUN_1408b9c60`), as each type registers in `FUN_14056eca0` (`FUN_1405586b0`;
+/// base flags `FUN_140557ff0`, `FUN_140586780`); docs/research/s10-remote-player-motion.md section
+/// 4.
 const COLLIDING: [u16; 80] = [
     1, 2, 3, 4, 6, 7, 10, 11, 12, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 35,
     36, 37, 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 60, 61, 66, 72, 75, 76, 77, 78, 79, 82, 85, 89,

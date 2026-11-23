@@ -1,50 +1,25 @@
 //! Crafting: a player's craft, checked and run by the server on its tick (crafting design
 //! sections 3 and 4).
 //!
-//! The client's `BeginCrafting (recipe, count, station)` ([`Registry::begin_craft`]) is checked
-//! as the client's own CanCraft checks it (FACT, `FUN_140757520`), the station as its usable check
+//! The client's `BeginCrafting (recipe, count, station)` ([`Registry::begin_craft`]) is checked as
+//! the client's own CanCraft checks it (FACT, `FUN_140757520`), the station as its usable check
 //! does (`FUN_140759cb0`, `FUN_140758490`), and a refusal names the client's reason
-//! ([`CraftRefusal`]). The host resolves the station the request names (troved: a spawn of its
-//! hub entry, a placed bench) and gives it with the recipes the player unlocked; every player
-//! knows the recipes that need no unlocking.
-//!
-//! The server runs its own clock from the request. An item takes its recipe's seconds over the
-//! player's CraftingSpeed × 0.01, at least 1 ([`CRAFTING_SPEED`], FACT `FUN_1407578d0`; all 8
-//! golden crafts fit it), and each tick makes every item due since the last
-//! ([`Registry::tick`]). An item takes its ingredients when it is made, not at the start
-//! (OBSERVED 8 of 8), from the containers the client counts ([`ContainerKind::CRAFTING`]), and
-//! its results go where [`Inventory::add`] puts them. The batch ends at an item it cannot make,
-//! its ingredients gone or its results no room (INFERRED, U3), at `Interrupt`
-//! ([`Registry::interrupt_craft`]) and when the player leaves its world (U5), the items made so
-//! far kept: nothing was taken for an item not made, so nothing is refunded. Each item of a
-//! profession recipe adds 1 to the player's skill in it (OBSERVED once, U11), kept with the player
-//! ([`Crafting::skills`]) for the host to store.
-//!
-//! What troved delivers (section 4): prefab results, auto-donation items (`auto_*`), consumed as
-//! they are given (OBSERVED: never put in a bag; what they grant is UNKNOWN, U7), and what the
-//! host gives, which the request says whether the player lacks ([`CraftRequest::lacks`]; troved:
-//! a collectable of a kind its players own, all of them unless an admin took one away, the
-//! owner's decision 3; a recipe to unlock; a claim of classes or recipes). One the player has gives
-//! nothing, and each tick that made items names the others to the host. A recipe with a result
-//! the host does not give (a title, a memento, a fish, another claim) is refused, never delivered
-//! in part. So is one that needs a live event (the owner's decision 1: troved lists none).
-//!
-//! Limits, scaling and requirements (section 6): a recipe's requirement, and its station's
-//! interaction requirement, are tested as `crate::requirements` says. A recipe with a reset kind
-//! (field 13) counts its items in the player's history of that kind ([`History`]), which troved
-//! keeps with the skills; a limit (field 14) refuses a craft once reached, and caps its count, and
-//! a scaling ingredient takes more with each item counted ([`RecipeItem::needed`]). A history
-//! resets at its timepoint ([`next_reset`]): every 11:00 UTC for a day, Monday's for a week, the
-//! 1st of December, March, June and September's for a season (OBSERVED, the s1 and c1 logins'
-//! timepoints; whether 11:00 moves with US daylight time is U8). The resets run on the server
-//! alone (FACT), for every kind the recipes use, empty or not: at the join, which the entry shows,
-//! then at the tick, which the player is told ([`WorldEvent::CraftingReset`]); a limited craft's
-//! history goes with its items. The clock is the host's ([`Registry::set_wall_clock`]).
-//!
-//! The player is told [`WorldEvent::CraftStarted`] at the tick after the request, then
-//! [`WorldEvent::Crafted`] at each tick that made items, with the slots they changed, and at the
-//! end; the others are told the slots of the containers they are shown, as of any change of its
-//! items.
+//! ([`CraftRefusal`]). The sources of the rules:
+//! - An item takes its recipe's seconds over CraftingSpeed × 0.01, at least 1 ([`CRAFTING_SPEED`],
+//!   FACT `FUN_1407578d0`; all 8 golden crafts fit it), and its ingredients when it is made, not at
+//!   the start (OBSERVED 8 of 8), from [`ContainerKind::CRAFTING`].
+//! - The batch ends at an item it cannot make (INFERRED, U3), at `Interrupt` and at a leave, the
+//!   items made kept and nothing refunded; each profession item adds 1 to its skill (OBSERVED once,
+//!   U11; [`Crafting::skills`]).
+//! - What troved delivers (design section 4): prefab results; auto-donation items (`auto_*`),
+//!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant); and what
+//!   the host gives (a collectable, a recipe, a claim of classes or recipes), which the request
+//!   says the player lacks ([`CraftRequest::lacks`]), one it has giving nothing. A recipe with a
+//!   result the host does not give is refused.
+//! - A recipe's reset kind counts its history ([`History`]), which resets at its timepoint
+//!   ([`next_reset`]: 11:00 UTC daily, Monday weekly, the quarter's month for a season; OBSERVED,
+//!   the s1 and c1 logins' timepoints) on the server alone (FACT), told as
+//!   [`WorldEvent::CraftingReset`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -62,6 +37,7 @@ use crate::events::{EntityIds, Outgoing, SessionId, WorldEvent};
 use crate::geom::Position;
 use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate};
 use crate::loot::ItemStack;
+use crate::moves::owner_and_others;
 use crate::registry::Registry;
 use crate::requirements::Subject;
 use crate::stats::CRAFTING_SPEED;
@@ -392,12 +368,9 @@ fn days_from_civil(year: i64, month: i64) -> i64 {
 }
 
 impl Registry {
-    /// `session`'s player asks to craft (`BeginCrafting`, module docs) at `now`: checked as the
-    /// client checks it, in the design's order (section 3.2), then accepted for the next tick.
-    /// Returns the items it makes: the count asked for, at least 1 and at most the recipe's
-    /// field 17, or 1 for a recipe without a prefab result or with a scaling ingredient (FACT,
-    /// `FUN_140757290`), and at most what its period's limit has left. A refusal answers nothing
-    /// (the client has no failure message for crafting, FACT); troved logs it.
+    /// `session`'s player asks to craft (`BeginCrafting`, module docs) at `now`, checked as the
+    /// client checks it; returns the count it makes, within the recipe's field 17 (FACT,
+    /// `FUN_140757290`). A refusal answers nothing (FACT); troved logs it.
     ///
     /// # Errors
     ///
@@ -596,26 +569,13 @@ impl Registry {
         }
         self.note_inventory(account, &update, None);
         let shown = update.for_others();
-        events.push(Outgoing::new(
-            session,
-            WorldEvent::Crafted {
-                player: entity,
-                update,
-                progress,
-                grants,
-            },
-        ));
-        if !shown.is_empty() {
-            events.extend(others.into_iter().map(|to| {
-                Outgoing::new(
-                    to,
-                    WorldEvent::InventoryChanged {
-                        player: entity,
-                        update: shown.clone(),
-                    },
-                )
-            }));
-        }
+        let crafted = WorldEvent::Crafted {
+            player: entity,
+            update,
+            progress,
+            grants,
+        };
+        events.extend(owner_and_others(session, crafted, entity, shown, others));
         events
     }
 }

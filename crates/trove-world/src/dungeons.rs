@@ -809,11 +809,8 @@ impl Kits {
     }
 
     /// These captured lairs ([`Kits::lairs`]), each joined to the kit of `kits` it was cut from
-    /// (docs/worldgen.md section 9): a lair, recipe lair or crowd lair of its biome, else of none,
-    /// one of whose pieces it holds at data/kits.yaml's `cut_lairs.share` or more. A lair so
-    /// joined is drawn as a variation of that kit's design, of its class, and stays out of the
-    /// draw where that kit is left out or an event's that `live` does not name. With each lair of
-    /// a biome, its link.
+    /// (docs/worldgen.md section 9; data/kits.yaml's `cut_lairs.share`), drawn as its design's
+    /// variation where `live` lets it; with each its link.
     #[must_use]
     pub fn linked(mut self, kits: &Self, live: &[String]) -> (Self, Vec<Link>) {
         let found = cuts::links(&self, kits, &KitData::builtin().cut_lairs);
@@ -910,102 +907,31 @@ mod cuts;
 #[cfg(test)]
 mod tests;
 
-/// Which biome a kit of the owner's download stands in, by the words of its name (ours: the
-/// download names no biome). The first rule whose word the name holds decides; a kit no rule
-/// names stands nowhere.
-pub const KIT_BIOMES: &[(&str, Biome)] = &[
-    ("snowfest", Biome::Tundra),
-    ("candy", Biome::Candy),
-    ("muffin", Biome::Candy),
-    ("lollipop", Biome::Candy),
-    ("bunfest", Biome::Candy),
-    ("dino", Biome::Dino),
-    ("alligator", Biome::Dino),
-    ("tarpit", Biome::Dino),
-    ("fae", Biome::Fae),
-    ("thorvian", Biome::Fae),
-    ("natura", Biome::Fae),
-    ("frog", Biome::Fae),
-    ("dragon", Biome::Dragon),
-    ("lava", Biome::Dragon),
-    ("volcano", Biome::Dragon),
-    ("forge", Biome::Dragon),
-    ("ashen", Biome::Dragon),
-    ("spires", Biome::Dragon),
-    ("frigid", Biome::Tundra),
-    ("ice", Biome::Tundra),
-    ("frozen", Biome::Tundra),
-    ("lich", Biome::Undead),
-    ("catacomb", Biome::Undead),
-    ("bone", Biome::Undead),
-    ("haunted", Biome::Undead),
-    ("darktemple", Biome::Undead),
-    ("nighttemple", Biome::Undead),
-    ("ziggurat", Biome::Undead),
-    ("thorn", Biome::Undead),
-    ("shadowdungeon", Biome::Undead),
-    ("cactus", Biome::Frontier),
-    ("desert", Biome::Frontier),
-    ("gulch", Biome::Frontier),
-    ("pueblo", Biome::Frontier),
-    ("wildwest", Biome::Frontier),
-    ("sandworm", Biome::Frontier),
-    ("ancient", Biome::Frontier),
-    ("cityofstone", Biome::Frontier),
-    ("kingtomb", Biome::Frontier),
-    ("castle", Biome::Highlands),
-    ("highlands", Biome::Highlands),
-    ("regal", Biome::Highlands),
-    ("mansion", Biome::Highlands),
-    ("hedgemaze", Biome::Highlands),
-    ("bathhouse", Biome::Highlands),
-    ("cottage", Biome::Highlands),
-    ("coliseum", Biome::Highlands),
-    ("colosseum", Biome::Highlands),
-    ("treefort", Biome::Peaceful),
-    ("rainbow", Biome::Peaceful),
-    ("cloud", Biome::Peaceful),
-    ("skystones", Biome::Peaceful),
-    ("lighthouse", Biome::Peaceful),
-    ("cove", Biome::Peaceful),
-    ("pirate", Biome::Peaceful),
-    ("luminopolis", Biome::Radiant),
-    ("luminsquare", Biome::Radiant),
-    ("arcanium", Biome::Radiant),
-    ("cybercore", Biome::Radiant),
-    ("giantlands", Biome::Giantlands),
-];
-
-/// The biome `name`'s kit stands in ([`KIT_BIOMES`]).
+/// The biome `name`'s kit stands in by the words of its name (data/kits.yaml `name_words`; ours:
+/// the download names no biome): the first word the name holds decides; a kit no word names
+/// stands nowhere.
 #[must_use]
 pub fn kit_biome(name: &str) -> Option<Biome> {
     let name = name.to_ascii_lowercase();
-    KIT_BIOMES
+    let words = &KitData::builtin().name_words;
+    words
         .iter()
-        .find(|(word, _)| name.contains(word))
+        .find(|(word, _)| name.contains(word.as_str()))
         .map(|&(_, biome)| biome)
 }
 
-/// The biomes of the words captured lairs' names hold that name none of troved's (ours, as
-/// [`KIT_BIOMES`] places the download's kits of those lands): the Lost Isles, Neon City and the
-/// Forbidden Spires.
-pub const LAIR_BIOMES: &[(&str, Biome)] = &[
-    ("pirate", Biome::Peaceful),
-    ("neoncity", Biome::Radiant),
-    ("spires", Biome::Dragon),
-];
-
 /// The biome a captured lair stands in by its name, `{biome}_{number}_{letter}` (`trovecap
-/// lairs`): its first part a biome's [`Biome::name`] or a word of [`LAIR_BIOMES`]. An outpost
-/// (`outpost_...`) or a name of another form stands nowhere, placeable by name only.
+/// lairs`): its first part a biome's [`Biome::name`] or a word of data/kits.yaml `lair_words`.
+/// An outpost (`outpost_...`) or a name of another form stands nowhere, placeable by name only.
 #[must_use]
 pub fn lair_biome(name: &str) -> Option<Biome> {
     let (word, _) = lair_name(name)?;
     let named = Biome::ALL.into_iter().find(|biome| biome.name() == word);
     named.or_else(|| {
-        LAIR_BIOMES
+        KitData::builtin()
+            .lair_words
             .iter()
-            .find(|(lair, _)| *lair == word)
+            .find(|(lair, _)| lair == word)
             .map(|&(_, biome)| biome)
     })
 }

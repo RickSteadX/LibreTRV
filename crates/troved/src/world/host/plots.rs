@@ -79,9 +79,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's slot event `event` at `now` (module docs): what trove-world sends
-    /// goes out, then the 0x96 answer. A slot out of range, a name the store cannot keep and a
-    /// failure are logged; a refused choice of slot or damage setting is answered with the
-    /// setting kept, since the client changed its own.
+    /// goes out, then the 0x96 answer; a refused choice is answered with the setting kept.
     pub(crate) fn slot_event(
         &mut self,
         store: &mut Store,
@@ -218,9 +216,7 @@ impl WorldHost {
     }
 
     /// The sign the entry's plot on the lot of `spec` shows ([`crate::HubEntry::plots`]) to the
-    /// player of `to` in a hub. None in an adventure world, whose plots show the prefab's own
-    /// (ours: the official spawns there carry one too, 154 of 154 in the goldens' seven adventure
-    /// worlds, but its path stays masked in them).
+    /// player of `to` in a hub; none in an adventure world (ours).
     pub(super) fn plot_sign(&self, to: SessionId, spec: &PlotSpec) -> Option<&str> {
         let world = self.registry.world_of(to)?;
         if self.registry.instance(world)?.kind() != WorldKind::Hub {
@@ -234,9 +230,7 @@ impl WorldHost {
     }
 
     /// The frames that tell the player of `to` of the cornerstone event `event`
-    /// ([`WorldHost::encode`], its rows on cornerstones): a claim's effects and the plot's updates
-    /// to a player who holds the plot's column, the owner's 0x96 to every player; the ready's and
-    /// the lights' to those trove-world sends them to, the holders.
+    /// ([`WorldHost::encode`], its rows on cornerstones).
     pub(super) fn cornerstone_frames(
         &self,
         event: &WorldEvent,

@@ -534,9 +534,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
 }
 
-/// A dungeon Alice comes near while `!spawn` keeps the world at its `max_mobs` stays asleep, its
-/// boss unborn, and wakes with its boss at the first look after `!despawn` made room: woken
-/// without it, the dungeon could never be cleared.
+/// A dungeon whose boss finds the world full stays asleep and wakes with it once there is room.
 #[test]
 fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() {
     let mut t = harness();
@@ -574,9 +572,7 @@ fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() 
     assert!(boss_born(&t.registry.tick(later)));
 }
 
-/// Shadow Titans step WP6a, the glitches step ML1: a dungeon's mobs are born drawing by their
-/// kind's `MobKind::plan`, here none, whatever their kind draws by when a zone spawn bears it
-/// (`MobKind::zone_plan`, made up: no target, no sequence). Woken beside Alice, both swing at her.
+/// A dungeon's mobs draw by their kind's `MobKind::plan`, never its zone plan.
 #[test]
 fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
     use trove_world::mobs::{BossPlan, MobKind, MobRank};
@@ -825,10 +821,7 @@ fn kits_named(name: &str) -> Kits {
     Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
 }
 
-/// In an adventure world's shadow dungeon (the owner's Q8, [`shadow_kits`]), the room's barricade
-/// turns to air in its own block change once the elite in the room is dead, while its boss lives;
-/// the boss's death clears the dungeon and takes the wing's away, its elite still standing. The
-/// same dungeon under another kit's name keeps both until the clear: Q8 names the shadow dungeons.
+/// In a shadow dungeon a part's barricade goes when its elite dies, and the rest at the clear.
 #[test]
 fn in_a_shadow_dungeon_a_parts_barricade_goes_when_its_elite_dies_and_the_rest_at_the_clear() {
     let (barricades, [at_elite, at_clear]) = opened(shadow_kits);
@@ -1424,11 +1417,8 @@ fn chest_world(
     (t, world, shooter, chest.unwrap(), now)
 }
 
-/// A chest is the box its prefab gives: a strike's hits and an engine bullet's land on the
-/// adventure chest's (size 1, FACT `chest_quest_standard_small`), and on the shadow chest's (1.5,
-/// its 10, FACT `chest_quest_shadow`) a bullet over its lid passes and ten bullets into its side,
-/// at its top corner and at its foot by turns, open it. Where `TROVE_INSTALL` names an install,
-/// its shadow chest's box and its totem's capsule are read from it.
+/// A chest breaks at its hits by strike and bullet on its prefab's box (FACT
+/// `chest_quest_standard_small`, FACT `chest_quest_shadow`).
 #[test]
 fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     use trove_world::{
@@ -1666,9 +1656,7 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
     assert_eq!(landed(to(&struck.events, 1)), ["mob", "player", "chest 1"]);
 }
 
-/// A chest whose prefab carries a loot tag (lootboxes step LB7: the install's dungeon chests carry
-/// `chaoschestdrop`), made up here with a roll that hits under any seed: Alice's third swing breaks
-/// it, a cube of the roll's item flies into her bag, and then she is told the roll's find.
+/// A chest whose loot tag rolls a find gives its item to the finder and then tells her the find.
 #[test]
 fn a_chest_whose_loot_tag_rolls_a_find_gives_its_item_to_the_finder_and_tells_her() {
     use trove_content::tables::{ItemCatalog, ItemDef, Prefab, Prefabs, prefab_key};

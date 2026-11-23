@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use tracing::{debug, info};
 
 use crate::Store;
-use crate::audit::{self, Actor, AuditRecord};
+use crate::audit::{self, Actor};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::import::{ImportKind, ImportState};
@@ -248,16 +248,7 @@ impl Accounts<'_> {
         };
         let account = load(&tx, id)?;
         let note = format!("{outcome}; glyph {}", account.masked_glyph_id());
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "account.allow",
-                target: Some(&id.audit_target()),
-                note: Some(&note),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "account.allow", &id.audit_target(), &note)?;
         tx.commit()?;
         info!(account = %id, %actor, outcome, "account allowed");
         debug!(account = %id, glyph = %account.masked_glyph_id(), "allow-list entry");
@@ -275,16 +266,7 @@ impl Accounts<'_> {
         } else {
             "already denied"
         };
-        audit::append(
-            &tx,
-            actor,
-            &AuditRecord {
-                action: "account.deny",
-                target: Some(&id.audit_target()),
-                note: Some(outcome),
-                ..AuditRecord::default()
-            },
-        )?;
+        audit::note(&tx, actor, "account.deny", &id.audit_target(), outcome)?;
         let account = load(&tx, id)?;
         tx.commit()?;
         info!(account = %id, %actor, outcome, "account denied");
