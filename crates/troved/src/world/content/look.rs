@@ -212,6 +212,14 @@ impl GearLooks {
         Ok(Self::from_parts(entries, items, styles))
     }
 
+    /// It with `style` after its styles, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_style(self, style: Style) -> Self {
+        let styles = self.styles.into_iter().chain([style]).collect();
+        Self::from_parts(self.entries, self.items, styles)
+    }
+
     /// The style named `name` (ASCII case ignored).
     #[must_use]
     pub fn style(&self, name: &str) -> Option<&Style> {

@@ -61,7 +61,7 @@ pub const LOCKBOX_COMPONENT: u64 = 0x1E2;
 
 /// The consumable component (index 398): an item its use alone uses up, spawning entities (FACT,
 /// the ring boxes').
-const CONSUMABLE_COMPONENT: u64 = 0x31C;
+pub const CONSUMABLE_COMPONENT: u64 = 0x31C;
 
 /// The coin component (index 254): a store page whose products the item lets its player pick one
 /// of (FACT, on the class coins and the flask coin of 103-457).

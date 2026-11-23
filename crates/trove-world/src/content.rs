@@ -11,11 +11,12 @@ use trove_content::Install;
 use trove_content::tables::{
     self, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys, CreatureShots,
     CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots, GemTiers,
-    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Plants, PowerRankTable,
-    Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Multipliers, Plants,
+    PowerRankTable, Prefabs, Professions, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 use trove_content::tables::{
-    BadgeTable, DailyBonuses, FuelDefs, LeaderboardTable, LoginSchedule, StarBarTiers,
+    Appearance, AppearancePools, BadgeTable, DailyBonuses, FuelDefs, LeaderboardTable,
+    LoginSchedule, StarBarTiers, appearance_type, item_type,
 };
 
 use crate::block::BlockCatalog;
@@ -60,6 +61,13 @@ pub struct WorldContent {
     /// The Trove mastery track ([`MasteryTable`], [`crate::progress::Mastery`]; docs/gear-plan.md
     /// step 9c); empty unless given, when no mastery level gives a power rank.
     pub mastery: MasteryTable,
+    /// The collectables' mastery multipliers ([`Multipliers`]); every key at 1 unless read or
+    /// given.
+    pub multipliers: Multipliers,
+    /// The loot pools' styles by item type, each appearance's type its item type's where it
+    /// names none, which a made piece draws its look from ([`crate::drops::piece`]); empty unless
+    /// read or given.
+    pub styles: BTreeMap<i64, Vec<Appearance>>,
     /// The display names of the items and the loot pools' looks and the tower's texts, from the
     /// language table; empty unless given ([`WorldContent::find_items`] then matches prefabs
     /// alone).
@@ -168,6 +176,8 @@ impl WorldContent {
             class_gear: BTreeMap::new(),
             power_ranks: PowerRankTable::default(),
             mastery: MasteryTable::default(),
+            multipliers: Multipliers::default(),
+            styles: BTreeMap::new(),
             names: BTreeMap::new(),
             mob_kinds: BTreeMap::new(),
             abilities: AbilityUses::default(),
@@ -392,7 +402,8 @@ impl WorldContent {
         let catalog = ItemCatalog::load(install)?.items.into_iter();
         let catalog =
             ItemCatalog::from_items(catalog.chain(crate::gear::generated_rings()).collect());
-        let pools = tables::AppearancePools::load(install)?;
+        let pools = AppearancePools::load(install)?;
+        let styles = styles_by_item_type(&pools);
         let looks = pools
             .pools
             .iter()
@@ -420,8 +431,9 @@ impl WorldContent {
         let power_ranks = PowerRankTable::load(install)?;
         let mastery = MasteryTable::load(install)?;
         let data = Arc::clone(crate::data::Data::builtin());
+        let recipes = RecipeBook::load(install)?;
         let (abilities, prefabs) =
-            AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog))?;
+            AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog, &recipes))?;
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
@@ -450,7 +462,6 @@ impl WorldContent {
             );
         }
         let throw_points = ThrowPoints::load(install)?;
-        let recipes = RecipeBook::load(install)?;
         let tables = install.entries("prefabs/collections/collection_*.binfab")?;
         let collections = install.scan(tables).map(|(entry, data)| {
             let kind = entry.name().trim_start_matches("collection_");
@@ -505,6 +516,8 @@ impl WorldContent {
             class_gear,
             power_ranks,
             mastery,
+            multipliers: Multipliers::load(install)?,
+            styles,
             names,
             mob_kinds,
             abilities,
@@ -561,9 +574,39 @@ impl WorldContent {
                  vitals and no hit breaks it, a community chest of no slots holds nothing"
             );
         }
+        for tag in content.unserved_mob_drops() {
+            tracing::warn!(
+                tag,
+                "a mob drop row of data/loot_tags.yaml no served mob carries"
+            );
+        }
         Ok(content)
     }
+
+    /// The tags of [`MOB_DROPS`] that no roster mob's prefab carries, whose rows give nothing.
+    #[must_use]
+    pub fn unserved_mob_drops(&self) -> Vec<&'static str> {
+        let roster = self.data.roster();
+        let prefabs = roster.filter_map(|(_, mob)| self.prefabs.get(&mob.prefab));
+        let carried: BTreeSet<String> = prefabs
+            .flat_map(|prefab| prefab.tags.iter().map(|tag| tag.to_ascii_lowercase()))
+            .collect();
+        let unserved = MOB_DROPS.into_iter().filter(|tag| !carried.contains(*tag));
+        unserved.collect()
+    }
 }
+
+/// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim and the families'
+/// materials (progression design-final 2.3 and 3.2), checked against the served mobs at load.
+pub const MOB_DROPS: [&str; 7] = [
+    "commondrop_npc",
+    "mushroomman",
+    "skeleton",
+    "bug",
+    "robot",
+    "candynpc",
+    "fae",
+];
 
 /// The texts and images a store product may show (troved's store, shop design section 3.4): the
 /// language table's keys of the store's products (`$StoreProduct_`) and of the items, and the
@@ -656,9 +699,14 @@ fn laid_clear_of_spawn(
 }
 
 /// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
-/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), and the
-/// effects a jump and a placed block put on a player.
-fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String> {
+/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
+/// effects a jump and a placed block put on a player, the recipes' completion effects (the
+/// gearcrafts', [`crate::gearcraft`]) and the Gearcrafter's Vault's splitters.
+fn world_prefabs(
+    data: &crate::data::Data,
+    catalog: &ItemCatalog,
+    recipes: &RecipeBook,
+) -> Vec<String> {
     use crate::dungeon_runs::Prop;
     let props = CHESTS.map(chest).into_iter().chain([
         Prop::Completion,
@@ -683,7 +731,36 @@ fn world_prefabs(data: &crate::data::Data, catalog: &ItemCatalog) -> Vec<String>
         .chain(catalog.items.iter().flat_map(|item| item.spawns.clone()))
         .chain(data.player_jump_effects().iter().cloned())
         .chain(data.player_place_effects().iter().cloned())
+        .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
+        .chain(crate::gearcraft::splitters())
         .collect()
+}
+
+/// The styles of `pools` by the item type each pool is of, its file named after the type's
+/// `KItemType` name (`hat`, `weapon_staff`), each appearance's type the item type's where it
+/// names none, the appearance type of the same name (FACT, `FUN_1407d4990`): the styles every
+/// made piece draws from, dropped, crafted, from a vault or an admin's grant.
+fn styles_by_item_type(pools: &AppearancePools) -> BTreeMap<i64, Vec<Appearance>> {
+    let named = |all: &[(i64, &str)], name: &str| {
+        let mut all = all.iter();
+        all.find(|(_, own)| own.eq_ignore_ascii_case(name))
+            .map(|(value, _)| *value)
+    };
+    let mut styles = BTreeMap::new();
+    for pool in &pools.pools {
+        let Some(kind) = named(item_type::ALL, &pool.name) else {
+            continue;
+        };
+        let own = item_type::name(kind).and_then(|name| named(appearance_type::ALL, name));
+        let looks = pool.appearances().cloned().map(|mut look| {
+            if look.appearance_type == appearance_type::NONE {
+                look.appearance_type = own.unwrap_or(appearance_type::NONE);
+            }
+            look
+        });
+        styles.insert(kind, looks.collect());
+    }
+    styles
 }
 
 #[cfg(test)]

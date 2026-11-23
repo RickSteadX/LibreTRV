@@ -304,6 +304,7 @@ fn a_mastery_level_adds_its_power_rank_at_the_join_and_when_set() {
     let rank = |key| MasteryReward {
         kind: reward_kind::POWER_RANK,
         power_rank_key: key,
+        ..MasteryReward::default()
     };
     let mastery = MasteryTable {
         deltas: vec![0, 0, 25, 25, 50],
@@ -364,6 +365,92 @@ fn a_mastery_level_adds_its_power_rank_at_the_join_and_when_set() {
     assert!(t.registry.set_mastery(SessionId(1), 4).unwrap().is_empty());
     t.registry.set_mastery(SessionId(1), 0).unwrap();
     assert_eq!(t.registry.power_rank(SessionId(1)), Some(15));
+}
+
+/// A mastery level's stat records beside its power rank (progression design-v2 2.7): from mastery 1
+/// to 10 a player gains nine levels' health and damage and the flask a named level gives.
+#[test]
+fn a_mastery_level_adds_its_health_damage_and_named_stats() {
+    use trove_content::tables::{MasteryReward, MasteryTable, reward_kind};
+    use trove_world::stats::MASTERY_LABEL;
+
+    // Every level: key 200's power rank, +0.6 % health and +0.2 % damage; level 8: +1 MaxFlasks.
+    let (health, damage, flask) = (
+        modifier(2, op::MULTIPLY_SUM, 0.006, 1),
+        modifier(0, op::MULTIPLY_SUM, 0.002, 1),
+        modifier(16, op::ADD, 1.0, 1),
+    );
+    let stats = |stats| MasteryReward {
+        kind: reward_kind::STATS,
+        stats,
+        ..MasteryReward::default()
+    };
+    let rank = MasteryReward {
+        kind: reward_kind::POWER_RANK,
+        power_rank_key: 200,
+        ..MasteryReward::default()
+    };
+    let mut level_rewards = vec![Vec::new(); 11];
+    level_rewards[8] = vec![8];
+    let mastery = MasteryTable {
+        deltas: vec![25; 11],
+        level_rewards,
+        rewards: BTreeMap::from([(8, stats(vec![flask.clone()]))]),
+        recurring: vec![rank, stats(vec![health.clone(), damage.clone()])],
+        cap: 10,
+        ..MasteryTable::default()
+    };
+    let ranks = PowerRankTable {
+        rows: BTreeMap::from([(200, 4)]),
+    };
+    let base = content();
+    let content = Arc::new(
+        Arc::unwrap_or_clone(base)
+            .with_power_ranks(ranks.clone())
+            .with_mastery(mastery),
+    );
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let alice = t.account("Alice");
+    let seed = PlayerSeed::new(alice).with_mastery(1);
+    t.registry
+        .join_hub(&mut t.store, SessionId(1), seed)
+        .unwrap();
+    // The mastery's share of a stat, and the stat as the client computes it.
+    let share = |t: &Harness, of: &Modifier| -> f32 {
+        let sheet = t.registry.stats(SessionId(1)).unwrap();
+        let mine = sheet
+            .modifiers()
+            .values()
+            .filter(|m| m.label == MASTERY_LABEL);
+        let mine = mine.filter(|m| (m.stat, m.op) == (of.stat, of.op));
+        mine.map(|m| m.amount).sum()
+    };
+    let value = |t: &Harness, stat: i64| {
+        let sheet = t.registry.stats(SessionId(1)).unwrap();
+        sheet.value(usize::try_from(stat).unwrap())
+    };
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    assert!(close(share(&t, &health), health.amount));
+    assert!(close(share(&t, &damage), damage.amount));
+    assert!(close(share(&t, &flask), 0.0));
+    let (rank_before, flasks_before) = (
+        t.registry.power_rank(SessionId(1)).unwrap(),
+        value(&t, flask.stat),
+    );
+    let health_before = value(&t, health.stat);
+
+    t.registry.set_mastery(SessionId(1), 10).unwrap();
+    assert!(close(share(&t, &health), 10.0 * health.amount));
+    assert!(close(share(&t, &damage), 10.0 * damage.amount));
+    assert!(close(value(&t, flask.stat) - flasks_before, flask.amount));
+    // The health rises by the nine levels' percent; no absolute value is shown.
+    let ratio = (1.0 + 10.0 * health.amount) / (1.0 + health.amount);
+    assert!(close(value(&t, health.stat) / health_before, ratio));
+    assert_eq!(
+        t.registry.power_rank(SessionId(1)),
+        Some(rank_before + 9 * ranks.get(200))
+    );
 }
 
 /// The host's sources (docs/gear-plan.md step 14): the collectables a player chose and the

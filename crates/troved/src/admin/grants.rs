@@ -47,11 +47,11 @@ pub(super) fn piece(
     }
     // A random piece takes a style of its type's loot pool, as a dropped one; a piece named
     // keeps its own look unless a style is given.
-    let styles: Vec<_> = looks
-        .styles()
-        .filter(|style| params.prefab.is_none() && style.item_type == def.item_type)
-        .map(|style| style.appearance.clone())
-        .collect();
+    let pool = content
+        .styles
+        .get(&def.item_type)
+        .filter(|_| params.prefab.is_none());
+    let styles = pool.map_or(&[][..], Vec::as_slice);
     let look = match &params.style {
         Some(name) => {
             let style = looks
@@ -72,7 +72,7 @@ pub(super) fn piece(
         unchecked: params.unchecked,
     };
     let tuning = &content.data.tuning().gear;
-    let data = gear::make(def, &spec, &styles, seed.rotate_left(17), tuning)
+    let data = gear::make(def, &spec, styles, seed.rotate_left(17), tuning)
         .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
     let mut rolled = Vec::new();
     if params.prefab.is_none() {

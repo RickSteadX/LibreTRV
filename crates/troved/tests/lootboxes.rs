@@ -567,6 +567,8 @@ amounts: {src: ours, material: {common: [1, 1], uncommon: [1, 1], rare: [1, 1]},
 tables: {}
 gem_tiers:
   src: ours
+  split: {gem: 80, dust: 20}
+  dust: {}
   elements: {water: {dust: item/crafting/zq_dust, sparks: item/crafting/zq_sparks}}
   colours: {blue: {elements: [water], sparks: 10}}
 ";

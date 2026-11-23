@@ -19,7 +19,7 @@
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`) or a boost (`trove_world::boosts`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`), a boost (`trove_world::boosts`) or a gearcraft item (`trove_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`], Vanguardian step CF5B), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
@@ -46,15 +46,15 @@ use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, SPROUT_KIND, StoreItem,
-    UseKind, prefab_key, slot_type,
+    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, RecipeBook, SPROUT_KIND,
+    StoreItem, UseKind, prefab_key, slot_type,
 };
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, Ride as EngineRide, engine_begins};
 use trove_world::ability_entities::ShotHit;
-use trove_world::boosts;
 use trove_world::lootbox::{LootboxBook, thrown_creatures};
 use trove_world::{BlockCatalog, ObjectCatalog, SessionId, WorldContent};
+use trove_world::{boosts, gearcraft};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
@@ -736,6 +736,8 @@ pub(super) struct Context<'a> {
     /// The prefabs and the lootbox rules, which name the ring boxes.
     pub(super) prefabs: &'a Prefabs,
     pub(super) lootboxes: &'a LootboxBook,
+    /// The recipes, which name the crafted gearcraft items (`trove_world::gearcraft::item_roots`).
+    pub(super) recipes: &'a RecipeBook,
     /// The abilities the engine runs.
     pub(super) engine: &'a EngineAbilities,
     /// The event's field 4, the component that handles it: an item RPC's container (s7-net-events
@@ -770,6 +772,7 @@ impl<'a> Context<'a> {
             items: &content.items,
             prefabs: &content.prefabs,
             lootboxes: &content.lootboxes,
+            recipes: &content.recipes,
             engine,
             component: None,
             catalog: None,
@@ -1596,12 +1599,14 @@ impl Actions {
             true
         } else if std::str::from_utf8(path).is_ok_and(|item| {
             let def = context.items.get(item);
-            def.is_some_and(|def| {
+            let used = def.is_some_and(|def| {
                 context.lootboxes.ring_box(context.prefabs, def)
                     || boosts::boost(context.prefabs, def).is_some()
-            })
+            });
+            used || gearcraft::item_roots(context.recipes, item).is_some()
         }) {
-            // A ring box or a boost: its use alone uses it up (lootbox and shop designs).
+            // A ring box, a boost or a gearcraft item: its use alone uses it up (lootbox, shop and
+            // progression designs).
             answer.used = Some((subject, counter));
             true
         } else if let Some(store) = std::str::from_utf8(path)
@@ -3104,6 +3109,7 @@ mod tests {
                 items: &ItemCatalog::default(),
                 prefabs: &Prefabs::default(),
                 lootboxes: &LootboxBook::default(),
+                recipes: &RecipeBook::default(),
                 engine: &self.engine,
                 component: None,
                 catalog: None,
@@ -3128,6 +3134,7 @@ mod tests {
                 items: &ItemCatalog::default(),
                 prefabs: &Prefabs::default(),
                 lootboxes: &LootboxBook::default(),
+                recipes: &RecipeBook::default(),
                 engine: &self.engine,
                 component: None,
                 catalog: None,
@@ -3649,9 +3656,10 @@ mod tests {
         ]
     }
 
-    /// Only a ring box's use waits for the world host; another 0x31C item is cancelled.
+    /// Only a ring box's or a Pureforged item's use waits for the world host; another 0x31C item
+    /// is cancelled.
     #[test]
-    fn only_a_ring_box_waits_and_another_consumable_is_cancelled_at_once() {
+    fn only_a_ring_box_or_a_pureforged_item_waits_and_another_consumable_is_cancelled_at_once() {
         use trove_content::tables::{GemTiers, ItemDef, Prefab};
         use trove_world::lootbox::LootboxData;
         const RINGS: &str = "
@@ -3697,6 +3705,7 @@ rings:
             items: &items,
             prefabs: &prefabs,
             lootboxes: &lootboxes,
+            recipes: &RecipeBook::default(),
             engine: &f.engine,
             component: None,
             catalog: None,
@@ -3709,6 +3718,8 @@ rings:
         let boosted = on(1, "item/zq_booster");
         assert_eq!(boosted.own, own(protocol::cancel_interaction(ENTITY, 1)));
         assert!(on(2, "item/zq_ringbox").own.is_empty(), "a ring box waits");
+        let pureforged = "item/consumable/gearcrafting/vault/hat";
+        assert!(on(3, pureforged).own.is_empty(), "a Pureforged item waits");
     }
 
     #[test]

@@ -22,7 +22,7 @@
 //!
 //! An unlocker's other collectables of field 8 (a mount, an ally, wings, a style, a costume, an
 //! aura, ...) are used up the same way for those the account has not earned, kept as its rows with
-//! what each brings (`super::collections`), with no mastery; one of field 9 (the Golden Dragon
+//! what each brings (`super::collections`); one of field 9 (the Golden Dragon
 //! Effigy) and a stash of other kinds (the collection tables' groups) draw one evenly, named
 //! first. An unlocker of nothing new stays and nothing answers (INFERRED: the client refuses a
 //! collectable it owns, FACT `FUN_140237730`). A craft's claim pays its collectables too.
@@ -32,9 +32,9 @@
 //! badge tier of no counter asks consumed (data/metrics.yaml's `badges`) is used up only when that
 //! tier is due next and paid (`super::badges`); else it stays and nothing answers, as before.
 //!
-//! Each recipe learnt in play gives the Trove mastery the install's track gives the source
-//! Recipe, told without a source as an admin's is (2 points; source 2 INFERRED from the PS4
-//! stub's recipe grant, whose amount agrees; U2).
+//! Each recipe and collectable earned in play pays its Trove mastery, told with its source
+//! ([`WorldHost::collected_mastery`]: a recipe the source Recipe's points times its multiplier); an
+//! admin's grant pays none.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -50,9 +50,6 @@ use super::tally::DRAGONS;
 use super::{Delivery, Member, WorldHost};
 use crate::protocol;
 use crate::world::content::{Collected, OwnIds, PlayerBuilder, PlayerProfile, class_of_grant};
-
-/// The source of a recipe's Trove mastery in the track's field 0 (INFERRED, module docs).
-const MASTERY_SOURCE_RECIPE: i64 = 2;
 
 /// What a craft's result grants: recipes as the registry spells them, classes by
 /// file stem, collectables by `KCollectionType` and key.
@@ -439,13 +436,14 @@ impl WorldHost {
             return;
         };
         let ids = self.own_ids(entity);
-        let mut learnt = 0;
-        for key in &recipes {
+        let mut learnt = Vec::new();
+        for key in recipes {
             match store
                 .profile()
-                .grant_collection_local(account, RECIPE_COLLECTION, key)
+                .grant_collection_local(account, RECIPE_COLLECTION, &key)
             {
-                Ok(new) => learnt += u32::from(new),
+                Ok(true) => learnt.push(key),
+                Ok(false) => {}
                 Err(error) => warn!(account = %account, %error, "a recipe learnt was not stored"),
             }
         }
@@ -467,20 +465,22 @@ impl WorldHost {
         let collected = collected
             .inspect_err(|error| warn!(account = %account, %error, "a collectable was not stored"));
         let collected = collected.unwrap_or_default();
-        self.show_unlocked(store, session, (&before, &ids), learnt, &collected);
+        let earned = (&learnt[..], &collected[..]);
+        self.show_unlocked(store, session, (&before, &ids), earned, true);
     }
 
     /// Shows `session`'s player what the store keeps of it now, its own entity having been the
-    /// player of `before` with its ids: its recipes, classes and the collectables `collected` it
-    /// just earned ([`WorldHost::collect`]), each bar slot whose item changed under a fresh id;
-    /// the one step after every grant.
+    /// player of `before` with its ids: its recipes, classes, the recipes `learnt` and the
+    /// collectables `collected` it just earned ([`WorldHost::collect`]), each bar slot whose item
+    /// changed under a fresh id; the one step after every grant. Earned in `play`, they pay their
+    /// mastery (module docs).
     pub(super) fn show_unlocked(
         &mut self,
         store: &mut Store,
         session: SessionId,
         (before, ids): (&PlayerProfile, &OwnIds),
-        learnt: u32,
-        collected: &[(i64, String)],
+        (learnt, collected): (&[String], &[(i64, String)]),
+        play: bool,
     ) {
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return;
@@ -492,7 +492,7 @@ impl WorldHost {
             let tally = member.tally.as_mut();
             tally
                 .into_iter()
-                .for_each(|tally| tally.due |= learnt > 0 || given);
+                .for_each(|tally| tally.due |= !learnt.is_empty() || given);
             member.recipes = known;
             for (kind, key) in collected {
                 member.collected.insert(*kind, key.clone());
@@ -506,14 +506,13 @@ impl WorldHost {
             self.regrant(store, session);
             self.sync_ally(store, session);
         }
-        let points = self
-            .registry
-            .content()
-            .mastery
-            .points
-            .get(&MASTERY_SOURCE_RECIPE);
-        if let Some(points) = points.copied().filter(|points| learnt > 0 && *points > 0) {
-            self.earn_mastery(store, session, learnt.saturating_mul(points));
+        if play {
+            let recipes = learnt
+                .iter()
+                .map(|id| (collection_type::RECIPE, id.clone()));
+            let earned: Vec<(i64, String)> = recipes.chain(collected.iter().cloned()).collect();
+            let grants = self.collected_mastery(&earned);
+            self.earn_mastery(store, session, &grants);
         }
     }
 }

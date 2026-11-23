@@ -694,7 +694,8 @@ impl Sim {
     /// ([`Sim::zone_at`]), none off one, its world type the instance's, and its pools a player's,
     /// or another holder's while it holds any (ours, as troved makes a pool at its first change);
     /// its energy share a player's whole energy over its whole stat 3 (FACT `FUN_140857c50`), its
-    /// mode too.
+    /// mode too; its active class the client's number of a player's ([`Sim::class_number`]) and
+    /// its profession level a player's, through the vault route ([`crate::gearcraft::level`]).
     pub(crate) fn meets(&self, actor: EntityId, condition: &Condition, now: Instant) -> bool {
         match condition {
             Condition::PowerRank { low, high, mode } => {
@@ -773,6 +774,19 @@ impl Sim {
                 let amount = self.fuel.amount(actor, kind).trunc();
                 in_band(*mode, *low, *high, amount)
             }
+            Condition::ActiveClass(classes) => self
+                .class_number(actor)
+                .is_some_and(|class| classes.contains(&class)),
+            Condition::Profession {
+                profession,
+                low,
+                high,
+                mode,
+            } => self.player_of(actor).is_some_and(|(_, player)| {
+                let route = self.content.data.vault_route();
+                let level = crate::gearcraft::level(&self.content, player, *profession, route);
+                crate::gearcraft::in_level_band(*mode, *low, *high, level)
+            }),
             Condition::Always => true,
             Condition::Other(_) => false,
         }
@@ -824,14 +838,31 @@ fn stat_effect(prefab: &Prefab) -> Option<&StatEffect> {
 }
 
 /// Whether `value` lies in a condition's band: at least `low` in `mode` 0, at most `high` in 1,
-/// between them in 2, never in another.
-fn in_band<T: PartialOrd>(mode: i64, low: T, high: T, value: T) -> bool {
+/// between them in 2, never in another; the one reading of a band, a gearcraft's too
+/// ([`crate::gearcraft::Subject::meets`]).
+pub(crate) fn in_band<T: PartialOrd>(mode: i64, low: T, high: T, value: T) -> bool {
     match mode {
         0 => value >= low,
         1 => value <= high,
         2 => (low..=high).contains(&value),
         _ => false,
     }
+}
+
+/// The entry of `random` a draw `unit` in `[0, 1)` picks (FACT `FUN_140832690`): the first whose
+/// weight, with those of the positive ones before it, passes `unit` of the whole list's; else the
+/// last. `None` for no entries.
+pub(crate) fn pick_entry(random: &RandomEffect, unit: f32) -> Option<&str> {
+    let (last, _) = random.entries.last()?;
+    let total: f32 = random.entries.iter().map(|(_, weight)| weight).sum();
+    let mut roll = unit * total;
+    let picked = random.entries.iter().find(|(_, weight)| {
+        *weight > 0.0 && {
+            roll -= weight;
+            roll <= 0.0
+        }
+    });
+    Some(picked.map_or(last, |(path, _)| path))
 }
 
 /// The source, f4, of the mods `stats` of the effect `effect` on `holder`: the holder when s1.f9
@@ -1359,20 +1390,9 @@ impl Sim {
         effect.state.next_fire = age.into_iter().chain(effect.end).min();
     }
 
-    /// The entry of `random` the dice pick (FACT `FUN_140832690`): the first whose
-    /// weight, with those of the positive ones before it, passes a roll of the whole list's; else the
-    /// last. `None` for no entries.
+    /// The entry of `random` the dice pick ([`pick_entry`]).
     fn pick_entry<'a>(&mut self, random: &'a RandomEffect) -> Option<&'a str> {
-        let (last, _) = random.entries.last()?;
-        let total: f32 = random.entries.iter().map(|(_, weight)| weight).sum();
-        let mut roll = self.dice.unit() * total;
-        let picked = random.entries.iter().find(|(_, weight)| {
-            *weight > 0.0 && {
-                roll -= weight;
-                roll <= 0.0
-            }
-        });
-        Some(picked.map_or(last, |(path, _)| path))
+        pick_entry(random, self.dice.unit())
     }
 
     /// `change` on the cooldowns of `holder`, a player or nothing (module docs): its owner told of

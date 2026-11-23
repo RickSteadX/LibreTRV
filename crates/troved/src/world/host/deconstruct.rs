@@ -8,7 +8,8 @@
 //! `BuyBack` is done at the station found the same way ([`trove_world::Registry::buy_back`]).
 //! Each piece collected gives its player its style, its model's (FACT quest text "Collect All ...
 //! unlock styles"; OBSERVED style grants beside `Deconstruct`; the key INFERRED), kept as its row
-//! (`super::collections`).
+//! (`super::collections`), which pays its mastery: 10 points for a Helmet's, 1 for any other's
+//! (`super::progress`).
 
 use std::sync::Arc;
 
@@ -84,7 +85,7 @@ impl WorldHost {
             .iter()
             .map(|style| (EQUIPMENT_APPEARANCE, style.as_str()));
         match self.collect(store, account, given) {
-            Ok(new) => self.show_collected(store, session, &new),
+            Ok(new) => self.show_collected(store, session, &new, true),
             Err(error) => warn!(%error, "a style collected was not stored"),
         }
         Ok(())

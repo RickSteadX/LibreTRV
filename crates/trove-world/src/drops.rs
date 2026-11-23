@@ -2,9 +2,17 @@
 //! the worlds' drop tables, which hand their stacks to [`crate::Registry::drop_loot`] with the
 //! breaker or the killer as the owner.
 //!
-//! A dungeon's chest ([`of_chest`], ours) gives one loot piece of gear ([`crate::gear::is_loot`])
-//! of its zone level's rarity; S1's chest named its tables in its tags (`smallchest`, `lairchest4`,
-//! `fluxrock*`, OBSERVED), what they hold UNKNOWN.
+//! A chest gives each of its looters its own loot pieces ([`crate::gear::is_loot`]; `of_chest`,
+//! progression design-final 2.2): its 0x4E f7 of them ([`piece_count`]: 2 on a lair chest, 3 on a
+//! dungeon chest, FACT; OBSERVED 21 of 21 small-chest rolls held 2), each its rarity drawn from
+//! data/loot.yaml's row of the zone level, its stars from `gear.stars`, and a hat, a face or one
+//! of the looter's class's weapon types, evenly (OBSERVED: the weapons that fell were the
+//! looter's class's; ours the even pick), made by [`piece`].
+//!
+//! A made piece, a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its rarity and stars,
+//! no pearls, and a look drawn from its item type's loot pool (progression design-final 2.2's Look
+//! row: FACT the pools, ours that a made piece draws one), so the Loot Collector can collect its
+//! style.
 //!
 //! A broken block ([`block_item`], docs/research/drops.md) gives its breaker the item the client's
 //! own "Block" cube shows, into the build bag with no cube: the authority half of the client's
@@ -37,8 +45,12 @@ use crate::adventure::{ORE_KIND, ore_name};
 use crate::block::BlockCatalog;
 use crate::block_kinds::{self, Primal};
 use crate::columns::NO_ITEM_CELL_BIT;
+use crate::content::WorldContent;
+use crate::data::LootGear;
+use crate::gear::{Dice, Wearer};
+use crate::inventory::ItemData;
 use crate::loot::ItemStack;
-use trove_content::tables::ItemCatalog;
+use trove_content::tables::{ItemCatalog, ItemDef, LootSpec};
 
 /// The somber soul ore's item (FACT, module docs).
 pub const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
@@ -53,23 +65,71 @@ const COLOUR_KINDS: [u16; 4] = [21, 23, 24, 36];
 /// Dirt (kind 1) of this value gives the primal of its colour too (FACT, as [`COLOUR_KINDS`]).
 const COLOUR_DIRT: u32 = 19;
 
-/// What a dungeon's chest gives in a world of zone level `level`, drawn from `seed` (module
-/// docs): one loot piece, or nothing when the install has none.
+/// How many pieces a source of 0x4E `loot` gives one looter, drawn from `seed` (progression
+/// design-final 2.2): its f7 at 1 or more, else one at the chance f7 × loot.yaml's
+/// `gear.mob_scale`.
 #[must_use]
-pub fn of_chest(content: &crate::content::WorldContent, level: u8, seed: u64) -> Vec<ItemStack> {
-    let Some(def) = content.pick_piece(None, seed) else {
-        return Vec::new();
+pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
+    if loot.count >= 1.0 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small count
+        return loot.count as u32;
+    }
+    u32::from(Dice(seed).unit() < loot.count * gear.mob_scale)
+}
+
+/// What a chest gives a looter who wears by `wearer` in a world of zone level `level`, drawn
+/// from `seed` (module docs): `count` loot pieces, fewer when the install has none it wears.
+pub(crate) fn of_chest(
+    content: &WorldContent,
+    level: u8,
+    wearer: &Wearer,
+    count: u32,
+    seed: u64,
+) -> Vec<ItemStack> {
+    let rules = &content.data.loot().gear;
+    let made = (0..count).filter_map(|turn| {
+        let seed = crate::worldgen::mix(seed.wrapping_add(u64::from(turn) + 1));
+        let mut dice = Dice(seed);
+        let rarity = rules.rarity_at(level, &mut dice)?;
+        let stars = rules.stars.draw(&mut dice)?.0;
+        let def = content.pick_piece_of(wears(wearer), seed.rotate_left(29))?;
+        piece(content, def, rarity, stars, seed.rotate_left(17))
+    });
+    made.collect()
+}
+
+/// Whether `wearer`'s active class may wear an item, its level aside: a hat, a face or one of
+/// its weapon types ([`crate::gear::check`]), as a dropped piece is (module docs).
+pub(crate) fn wears(wearer: &Wearer) -> impl Fn(&ItemDef) -> bool + '_ {
+    |def| {
+        let gear = wearer.gear.as_ref();
+        crate::gear::check(def, &ItemData::Plain, gear, wearer.class, u32::MAX).is_ok()
+    }
+}
+
+/// A piece of `def` at `rarity` and `stars`, rolled from `seed` with no pearls, its look one of
+/// its item type's styles ([`crate::WorldContent::styles`]) (module docs); `None` for an item
+/// that is no gear or a rarity it cannot take.
+#[must_use]
+pub fn piece(
+    content: &crate::content::WorldContent,
+    def: &trove_content::tables::ItemDef,
+    rarity: i64,
+    stars: i64,
+    seed: u64,
+) -> Option<ItemStack> {
+    let spec = crate::gear::PieceSpec {
+        rarity: Some(rarity),
+        level: Some(stars.clamp(0, crate::gear::LEVEL_MAX)),
+        ..crate::gear::PieceSpec::default()
     };
-    let Some(gear) = crate::gear::roll(
-        def,
-        content.data.chest_rarity(level),
-        0,
-        seed.rotate_left(17),
-        &content.data.tuning().gear,
-    ) else {
-        return Vec::new();
-    };
-    vec![ItemStack::new(def.path.clone(), 1).with_data(crate::inventory::ItemData::Gear(gear))]
+    let looks = content
+        .styles
+        .get(&def.item_type)
+        .map_or(&[][..], Vec::as_slice);
+    let tuning = &content.data.tuning().gear;
+    let gear = crate::gear::make(def, &spec, looks, seed, tuning).ok()?;
+    Some(ItemStack::new(def.path.clone(), 1).with_data(crate::inventory::ItemData::Gear(gear)))
 }
 
 /// The item a broken block whose cell is `cell` gives (module docs, the rule's steps 1 to 4): a

@@ -332,12 +332,14 @@ impl WorldHost {
         if let Some((before, ids)) =
             before.filter(|_| !unlocks.is_empty() || product.once.is_some() || began)
         {
-            let learnt = unlocks
-                .iter()
-                .filter(|u| u.kind == RECIPE_COLLECTION)
-                .count();
-            let learnt = u32::try_from(learnt).unwrap_or(u32::MAX);
-            self.show_unlocked(store, session, (&before, &ids), learnt, &collected);
+            let learnt: Vec<String> = (unlocks.iter())
+                .filter(|unlock| unlock.kind == RECIPE_COLLECTION)
+                .filter_map(|unlock| Some(content.recipes.get(&unlock.key)?.id.clone()))
+                .collect();
+            // What an admin grants pays no mastery.
+            let play = admin.is_none();
+            let earned = (&learnt[..], &collected[..]);
+            self.show_unlocked(store, session, (&before, &ids), earned, play);
         }
         if let Some((_, level)) = patron.filter(|_| began) {
             self.tell_patron(session, level);

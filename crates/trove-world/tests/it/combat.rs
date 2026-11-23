@@ -53,7 +53,9 @@ fn everyone(_: EntityId) -> bool {
 
 #[test]
 fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
-    let (combat, kill) = (tuning().combat.clone(), tuning().xp.kill);
+    // A Novice kill's experience, slowed (tuning.yaml's xp).
+    let kill = tuning().xp.slowed(f64::from(tuning().xp.kill[0]));
+    let combat = tuning().combat.clone();
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));
     t.join(1, alice);
@@ -92,7 +94,8 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             .unwrap();
         assert_eq!(outcome.hits, 1);
         hits += 1;
-        // Both players are told the same hit, and a kill grants the killer experience.
+        // Both players are told the same hit, and a kill grants the killer experience and the
+        // kill, and Bob near it his own.
         assert_eq!(to(&outcome.events, 1), to(&outcome.events, 2));
         let told = to(&outcome.events, 1);
         let [
@@ -118,17 +121,15 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             (mob, EntityId(1), HitKind::of(&strike))
         );
         if died {
-            assert_eq!(
-                told[1..],
-                [WorldEvent::ExperienceGained {
-                    player: EntityId(1),
-                    class: t.hub().player(SessionId(1)).unwrap().class,
-                    amount: kill,
-                    progress: Progress::at(1, kill),
-                    levels: 0,
-                    kills: 1,
-                }]
-            );
+            let gained = |player, kills| WorldEvent::ExperienceGained {
+                player,
+                class: t.hub().player(SessionId(1)).unwrap().class,
+                amount: kill,
+                progress: Progress::at(1, kill),
+                levels: 0,
+                kills,
+            };
+            assert_eq!(told[1..], [gained(EntityId(1), 1), gained(EntityId(2), 0)]);
             assert_eq!(
                 t.registry
                     .player_progress(SessionId(1))
@@ -806,17 +807,21 @@ fn a_dead_players_transfer_arrives_dead_and_may_respawn_in_its_new_world() {
 #[test]
 fn a_kill_near_the_next_level_takes_the_class_up() {
     let mut t = Harness::new();
-    let alice = t.account("Alice");
-    // Alice joins with her class 2 short of level 4 (120 takes level 3 to 4).
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    // Alice and Bob join with their class a Novice kill short of level 4 (120 takes level 3 to
+    // 4); Bob stands near the kill and shares its experience.
+    let kill = tuning().xp.slowed(f64::from(tuning().xp.kill[0]));
     let class = t.registry.content().classes.iter().next().unwrap().id;
-    let seed = trove_world::PlayerSeed::new(alice)
-        .with_progress([(class, Progress::at(3, 118))].into_iter().collect());
-    t.registry
-        .join_hub(&mut t.store, SessionId(1), seed)
-        .unwrap();
-    t.registry
-        .switch_class(&mut t.store, SessionId(1), class)
-        .unwrap();
+    for (session, account) in [(1, alice), (2, bob)] {
+        let seed = trove_world::PlayerSeed::new(account)
+            .with_progress([(class, Progress::at(3, 120 - kill))].into_iter().collect());
+        t.registry
+            .join_hub(&mut t.store, SessionId(session), seed)
+            .unwrap();
+        t.registry
+            .switch_class(&mut t.store, SessionId(session), class)
+            .unwrap();
+    }
     let now = Instant::now();
     let (_, at) = fae_beside(&mut t, now);
     step(&mut t, 1, [at[0] - 1.0, at[1], at[2]]);
@@ -834,27 +839,29 @@ fn a_kill_near_the_next_level_takes_the_class_up() {
                 WorldEvent::ExperienceGained {
                     player: EntityId(1),
                     class,
-                    amount: tuning().xp.kill,
-                    progress: Progress::at(4, tuning().xp.kill - 2),
+                    amount: kill,
+                    progress: Progress::at(4, 0),
                     levels: 1,
                     kills: 1,
                 }
             );
-            // The level up adds its class records and power rank: 15 a level, 60 at level 4.
-            let told = to(&outcome.events, 1);
-            assert!(told.iter().any(|event| matches!(
-                event,
-                WorldEvent::StatsChanged { player, change }
-                    if *player == EntityId(1) && change.removed.len() == 1
-            )));
-            assert_eq!(
-                told.last(),
-                Some(&WorldEvent::PowerRankChanged {
-                    player: EntityId(1),
-                    power_rank: 60
-                })
-            );
-            assert_eq!(t.registry.power_rank(SessionId(1)), Some(60));
+            // Each level up, Bob's from Alice's strike too, adds its class records and power
+            // rank: 15 a level, 60 at level 4.
+            for session in [1, 2] {
+                let player = EntityId(session);
+                let told = to(&outcome.events, session);
+                assert!(told.iter().any(|event| matches!(
+                    event,
+                    WorldEvent::StatsChanged { player: changed, change }
+                        if *changed == player && change.removed.len() == 1
+                )));
+                let ranked = WorldEvent::PowerRankChanged {
+                    player,
+                    power_rank: 60,
+                };
+                assert!(told.contains(&ranked), "{session}'s power rank");
+                assert_eq!(t.registry.power_rank(SessionId(session)), Some(60));
+            }
             return;
         }
     }

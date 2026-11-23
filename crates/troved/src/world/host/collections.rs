@@ -11,7 +11,8 @@
 //! `collection.grant` writes rows, with what each collectable brings (the unlocks' child rules),
 //! and `collection.remove` deletes them; a default cannot be removed. Play writes them the same
 //! way ([`WorldHost::collect`]): an unlocker or a stash used, a craft, a claim, a store product
-//! and the Loot Collector's styles. What it owns makes its
+//! and the Loot Collector's styles. A class's level skin writes no row; a class that first reaches
+//! it in play pays its mastery ([`WorldHost::class_mastery`]). What it owns makes its
 //! collection bonuses (`trove_world::stats::Source::Bonuses`, each collectable's
 //! 0x2E2 with no special case, FACT `FUN_14064dfe0`); the collectables on its bar their own
 //! modifiers and power rank under their slot types' names (`Source::Chosen`, gear-items.md
@@ -274,9 +275,8 @@ impl WorldHost {
 
     /// Gives `account` the collectables of `given` (each `KCollectionType` and key) it has not
     /// earned, with what each brings, as its rows (module docs): the one grant of play and of an
-    /// admin. Returns the new ones as the builder spells them, for the caller to show
-    /// ([`WorldHost::show_unlocked`]); no mastery is paid for them, which the progression design
-    /// owns.
+    /// admin. Returns the new ones as the builder spells them, for the caller to show and, for
+    /// play, to pay their mastery ([`WorldHost::show_unlocked`]).
     ///
     /// # Errors
     ///
@@ -350,7 +350,8 @@ impl WorldHost {
             });
         };
         if grant {
-            self.show_collected(store, session, &changed);
+            // An admin's grant pays no mastery.
+            self.show_collected(store, session, &changed, false);
         } else {
             // A collectable taken away from the bar clears its kind's choice: the slot empties.
             let mut cleared = Vec::new();
@@ -382,13 +383,14 @@ impl WorldHost {
         })
     }
 
-    /// Shows `session`'s player the collectables `new` it just earned
-    /// ([`WorldHost::show_unlocked`]); nothing for none.
+    /// Shows `session`'s player the collectables `new` it just earned, in `play` paying their
+    /// mastery ([`WorldHost::show_unlocked`]); nothing for none.
     pub(super) fn show_collected(
         &mut self,
         store: &mut Store,
         session: SessionId,
         new: &[(i64, String)],
+        play: bool,
     ) {
         let Some(entity) = self.members.get(&session).map(|member| member.entity) else {
             return;
@@ -400,7 +402,7 @@ impl WorldHost {
             return;
         };
         let ids = self.own_ids(entity);
-        self.show_unlocked(store, session, (&before, &ids), 0, new);
+        self.show_unlocked(store, session, (&before, &ids), (&[], new), play);
     }
 
     /// `session`'s player's account now holds `collected`, and the kinds of `cleared` have

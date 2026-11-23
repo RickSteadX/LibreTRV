@@ -23,6 +23,13 @@
 //!   landing to its caster ([`Sim::share_out`]; FACT `FUN_14069ae20`, the window ours).
 //! - A heal ([`Sim::heal`]) raises anything with vitals up to its most (FACT `FUN_140765970`, role
 //!   0 only); the triggers of a player's chain's entities hear its landings ([`Heard`]; INFERRED).
+//! - A mob's death tail ([`Sim::mob_dies`]) records one [`MobDeath`], its killer the dealer's
+//!   player whatever stands between them (a minion's, an ally's or a summon's owner), and grants
+//!   nothing itself: the registry settles each death once after the strike, the tick or the
+//!   ability input that made it (`Registry::settle_deaths`): the kill experience of the killer
+//!   and of each player near, then each looter's own roll (progression design-v2 2.1, 2.5 and
+//!   2.6). A thrown piñata's death is its breaker's kill alone, and its loot is its own
+//!   (`Registry::drop_broken_pinatas`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,12 +47,15 @@ use crate::combat::{
     STABILITY, class_preferred, damage_dealt, damage_taken, knockback,
 };
 use crate::content::WorldContent;
+use crate::data::Xp;
+use crate::dungeons::KitClass;
 use crate::effects::{
     EFFECT_HIT_FLAG, EffectHit, Heard, Incoming, MAX_EFFECT_HITS, NO_CASTER, SpawnRequest, Via,
 };
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::mobs::base_stats;
 use crate::stats::MAX_HEALTH;
+use crate::worlds::ZoneLevel;
 
 /// The tag of a mob whose kill counts for nothing (FACT values: a zone spawn's f18).
 const NO_KILL_CREDIT: &str = "nokillcredit";
@@ -358,11 +368,28 @@ impl Rolls<'_> {
 pub(crate) struct Landing {
     /// What every player present, and the dealer's player for what took nothing, is told.
     pub(crate) events: Vec<Outgoing>,
-    /// The kills it made, a boss's counting as tuning.yaml's `xp.boss_kill_share`.
-    pub(crate) kills: u32,
     /// The damage each of its dealer's landings dealt, before the target's health capped it, in
     /// order, which a leech hears ([`crate::effects`]).
     pub(crate) took: Vec<f64>,
+}
+
+/// A mob's death ([`Sim::mob_dies`]), which waits on [`Sim::mob_deaths`] for the registry's one
+/// pass (`Registry::settle_deaths`): its kill and its loot (progression design-v2 2.5).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MobDeath {
+    /// Its prefab, whose 0x4E rules its gear and its reach.
+    pub(crate) prefab: String,
+    /// Its tags, its prefab's and its birth's, whose data/loot_tags.yaml rows it rolls.
+    pub(crate) tags: Vec<String>,
+    /// Where it fell.
+    pub(crate) at: [f32; 3],
+    /// The player whose hit killed it, a minion's, an ally's or a summon's owner; `None` for a
+    /// trap's or a mob's.
+    pub(crate) killer: Option<SessionId>,
+    /// The class of the run's kit whose boss it was ([`crate::mobs::Mind::boss_of`]).
+    pub(crate) boss: Option<KitClass>,
+    /// A thrown piñata's: its loot is [`Sim::broken_pinatas`]', and its kill its breaker's alone.
+    pub(crate) pinata: bool,
 }
 
 /// A dungeon chest a hit broke ([`Sim::prop_hit`]): which, whose chain broke it, when and where
@@ -844,7 +871,6 @@ impl Sim {
             let share = self.landing(receiver, struck.hit, struck.now, Rolls::Never, Some(moved));
             if let Some(landing) = share {
                 out.events.extend(landing.events);
-                out.kills += landing.kills;
             }
         }
         kept
@@ -921,7 +947,7 @@ impl Sim {
                 owner.is_none() && mind.ai.provoke(dealer.entity, now),
             ),
             None => {
-                out.kills += self.mob_dies(target, now);
+                self.mob_dies(target, dealer.session, now);
                 self.hear_near_death(target, now);
                 (0.0, true, false)
             }
@@ -1079,20 +1105,16 @@ impl Sim {
         self.ents.remove_by(target, now + DEATH_LINGER);
     }
 
-    /// The death tail of the hit that took the mob `id` to 0 at `now`, the only writer of its 0
-    /// vitals and its dead state: it stops where it fell, its body goes after tuning.yaml's
-    /// `combat.remove_after_death_ms`, and it gives its kills (a boss's `boss_kill_share`; none
-    /// with [`NO_KILL_CREDIT`], INFERRED from its name: the client has no reader of it, FACT); a
-    /// piñata's loot waits on [`Sim::broken_pinatas`], a Titan's live summons on
-    /// [`Sim::summons_leave`].
-    fn mob_dies(&mut self, id: EntityId, now: Instant) -> u32 {
+    /// The death tail of the hit of `killer`'s player that took the mob `id` to 0 at `now`, the
+    /// only writer of its 0 vitals and its dead state: it stops where it fell, its body goes after
+    /// tuning.yaml's `combat.remove_after_death_ms`, and its death waits on [`Sim::mob_deaths`]
+    /// for its kill and its loot; a piñata's loot waits on [`Sim::broken_pinatas`], a Titan's live
+    /// summons on [`Sim::summons_leave`].
+    fn mob_dies(&mut self, id: EntityId, killer: Option<SessionId>, now: Instant) {
         let tuning = self.content.data.tuning();
-        let tags = self.ents.tags.get(&id).map(Vec::as_slice);
-        let credit =
-            !tags.is_some_and(|tags| tags.iter().any(|t| t.eq_ignore_ascii_case(NO_KILL_CREDIT)));
         let found = (self.ents.vitals.get_mut(&id), self.ents.brain.get_mut(&id));
         let (Some(vitals), Some(mind)) = found else {
-            return 0;
+            return;
         };
         vitals.now = 0.0;
         mind.ai.die(now);
@@ -1102,16 +1124,28 @@ impl Sim {
         if titan {
             self.leaving.push((now + tower.summons_leave(), id));
         }
-        if let Some(pinata) = mind.pinata.take() {
-            self.broken_pinatas.push((pinata, mind.ai.position(now)));
+        let at = mind.ai.position(now);
+        let pinata = mind.pinata.take();
+        let thrown = pinata.is_some();
+        if let Some(pinata) = pinata {
+            self.broken_pinatas.push((pinata, at));
         }
-        if !credit {
-            0
-        } else if mind.ai.is_boss() {
-            tuning.xp.boss_kill_share
-        } else {
-            1
-        }
+        self.mob_deaths.push(MobDeath {
+            prefab: (self.ents.spawned.get(&id)).map_or_else(String::new, |own| own.prefab.clone()),
+            tags: self.ents.tags.get(&id).cloned().unwrap_or_default(),
+            at,
+            killer,
+            boss: mind.boss_of,
+            pinata: thrown,
+        });
+    }
+
+    /// The kills `death` counts for its killer: none with [`NO_KILL_CREDIT`] (INFERRED from its
+    /// name: the client has no reader of it, FACT), which also pays no experience, else one, a
+    /// boss's too (progression design-v2 2.5).
+    pub(crate) fn kills_of(death: &MobDeath) -> u32 {
+        let credit = !(death.tags.iter()).any(|tag| tag.eq_ignore_ascii_case(NO_KILL_CREDIT));
+        u32::from(credit)
     }
 
     /// The live mobs each Titan dead by `now` less shadow_tower.yaml's `summons_leave_after` owns
@@ -1312,20 +1346,74 @@ impl Sim {
         }
     }
 
-    /// The kill experience of `kills` for the player of `session` (as a strike's, ours: × (1 +
-    /// the world's zone level)) and its ExperienceBoost modifiers' factor
-    /// ([`crate::stats::StatSheet::experience_factor`]), told to every player present.
-    pub(crate) fn kill_experience(&mut self, session: SessionId, kills: u32) -> Vec<Outgoing> {
-        if kills == 0 {
+    /// The experience of a kill at `zone` for the player of `session`, `kills` of them its own
+    /// (progression design-v2 2.6): tuning.yaml's `xp.kill` of the zone level its class counts
+    /// ([`Xp::counted`] with `level_cap`), times `xp.boss`'s kills for the boss of a lair or a
+    /// dungeon (`boss`), told to every player present ([`Sim::experience`]).
+    pub(crate) fn kill_experience(
+        &mut self,
+        session: SessionId,
+        zone: ZoneLevel,
+        boss: Option<KitClass>,
+        kills: u32,
+    ) -> Vec<Outgoing> {
+        let xp = self.content.data.tuning().xp;
+        let times = match boss {
+            Some(KitClass::Large) => xp.boss.dungeon,
+            Some(_) => xp.boss.lair,
+            None => 1.0,
+        };
+        self.experience(session, (&xp.kill, xp.level_cap), zone, times, kills)
+    }
+
+    /// The experience of clearing a lair or a dungeon of `class` at `zone` for the player of
+    /// `session` (progression design-v2 2.6): tuning.yaml's `xp.lair` of the zone level its class
+    /// counts, capped as a kill's while `cap_clears`, a large dungeon's `dungeon_factor` times
+    /// that, told to every player present ([`Sim::experience`]).
+    pub(crate) fn clear_experience(
+        &mut self,
+        session: SessionId,
+        zone: ZoneLevel,
+        class: KitClass,
+    ) -> Vec<Outgoing> {
+        let xp = self.content.data.tuning().xp;
+        let times = if class == KitClass::Large {
+            xp.dungeon_factor
+        } else {
+            1.0
+        };
+        let capped = xp.level_cap && xp.cap_clears;
+        self.experience(session, (&xp.lair, capped), zone, times, 0)
+    }
+
+    /// `times` the amount of `row` at the zone level the player of `session` counts at `zone`
+    /// ([`Xp::counted`], at most its active class's while `capped`), times its ExperienceBoost
+    /// modifiers' factor ([`crate::stats::StatSheet::experience_factor`]), slowed ([`Xp::slowed`]):
+    /// its grant of `kills`, told to every player present; nothing when it is not here, or for
+    /// none of either.
+    fn experience(
+        &mut self,
+        session: SessionId,
+        (row, capped): (&[u32; 16], bool),
+        zone: ZoneLevel,
+        times: f64,
+        kills: u32,
+    ) -> Vec<Outgoing> {
+        let Some(player) = self.players.get(&session) else {
+            return Vec::new();
+        };
+        let class = player
+            .progress
+            .get(&player.class)
+            .copied()
+            .unwrap_or_default();
+        let counted = Xp::counted(zone, class.level, capped);
+        let official = f64::from(row[usize::from(counted.get())]) * times;
+        let amount =
+            (self.content.data.tuning().xp).slowed(official * player.stats.experience_factor());
+        if amount == 0 && kills == 0 {
             return Vec::new();
         }
-        let level = self.level;
-        let kill = self.content.data.tuning().xp.kill;
-        let amount = f64::from(kill.saturating_mul(kills).saturating_mul(1 + level));
-        let factor = self.players.get(&session);
-        let factor = factor.map_or(1.0, |p| p.stats.experience_factor());
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let amount = (amount * factor).round() as u32;
         let Some(gained) = self.grant(session, amount, kills) else {
             return Vec::new();
         };
@@ -1500,11 +1588,6 @@ impl Sim {
             return landed;
         };
         landed.events.extend(landing.events);
-        if let Some(session) = dealer.session {
-            landed
-                .events
-                .extend(self.kill_experience(session, landing.kills));
-        }
         if !params.on_hit.is_empty() {
             let who = (hit.holder, hit.caster, None);
             let applied = self.apply_queued(who, &params.on_hit, Via::Hit, now);

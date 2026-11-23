@@ -1014,19 +1014,30 @@ pub enum WorldEvent {
         /// The slots it changed.
         update: InventoryUpdate,
     },
-    /// A player used up one of its boosts ([`crate::boosts`]): the registry index of the container
-    /// that held it, the boost, its path, and the slots the use changed.
-    BoostUsed {
+    /// A player used up one of its 0x31C items, a boost ([`crate::boosts`]) or a gearcraft item
+    /// ([`crate::gearcraft`]): the registry index of the container that held it, the item, its
+    /// path, and the slots the use changed.
+    ConsumableUsed {
         /// The player entity.
         player: EntityId,
-        /// The registry index of the boost's container.
+        /// The registry index of the item's container.
         container: u32,
-        /// The boost.
+        /// The item.
         item: EntityId,
-        /// The boost's prefab path.
+        /// The item's prefab path.
         path: String,
         /// The slots it changed.
         update: InventoryUpdate,
+    },
+    /// A player's use of its 0x31C gearcraft item gave nothing and kept it ([`crate::gearcraft`]):
+    /// the registry index of the container holding it, and the item.
+    ConsumableBlocked {
+        /// The player entity.
+        player: EntityId,
+        /// The registry index of the item's container.
+        container: u32,
+        /// The item.
+        item: EntityId,
     },
     /// What a player's forge window would show of an upgrade ([`crate::forge`]): the item as the
     /// upgrade would make it, under an id of its own, and the id of the item it is made from;

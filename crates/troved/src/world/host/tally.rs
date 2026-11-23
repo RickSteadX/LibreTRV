@@ -586,7 +586,8 @@ impl WorldHost {
             }
             _ => return,
         };
-        if self.members.get(&to).is_some_and(|m| m.entity == player) {
+        // A grant of experience shared or for a clear counts no kill (progression design-v2 2.5).
+        if n > 0 && self.members.get(&to).is_some_and(|m| m.entity == player) {
             self.feed(to, feed, n.into(), |_| true);
         }
     }

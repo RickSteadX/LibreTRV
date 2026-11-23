@@ -20,6 +20,13 @@
 //! others its level when it changed), then the new stats and power rank. Level 0 is a player
 //! without mastery: 0x1C4 at the client's defaults, no power rank (the owner's decision 6).
 //!
+//! Play pays mastery as the files do (progression design-v2 2.7): each collectable a player earns
+//! in play ([`WorldHost::collected_mastery`]), a badge's through `super::badges` alone, each class
+//! level gained in play with its milestones and new level skins ([`WorldHost::class_mastery`]) and
+//! each profession tier a craft passes ([`WorldHost::tier_mastery`]), each told with its source,
+//! detail and name. An admin's grant is told under [`protocol::MASTERY_NO_SOURCE`]; its class
+//! levels and skills pay nothing.
+//!
 //! A level reached for the first time pays its rewards' claims of credits and cubits (shop design
 //! section 7.1, [`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry.
 
@@ -27,14 +34,15 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
+use trove_content::tables::{MasteryGrant, appearance_type, collection_type};
 use trove_store::{AccountId, Actor, Store, StoreError};
-use trove_world::progress::{Mastery, Progress, ProgressChange};
+use trove_world::progress::{MAX_LEVEL, Mastery, Progress, ProgressChange};
 use trove_world::{ClassId, SessionId, WorldError};
 
 use super::{Delivery, WorldHost, class_switch_update};
 use crate::admin::audit;
 use crate::protocol;
-use crate::world::content::{Claiming, MASTERY, MasteryShown};
+use crate::world::content::{Claiming, MASTERY, MasteryShown, PlayerProfile};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's Trove mastery:
 /// `{level, xp, total}` ([`Mastery`]).
@@ -55,6 +63,18 @@ pub(crate) const STAFF_PRIVILEGE: i64 = 400;
 /// A player's privilege level, as the official entry gave it (OBSERVED: 100 in the hub and the
 /// adventure worlds): what `account.privilege player` gives back.
 pub(crate) const PLAYER_PRIVILEGE: i64 = 100;
+
+/// The mastery source (`KMetaExperienceType`) of a class level gained: ClassLevel (FACT, the
+/// client's name), detail the new level.
+const CLASS_LEVEL_SOURCE: i64 = 8;
+
+/// A class's milestones, each its level and source: ClassLevel20Milestone and ClassLevelMax (FACT,
+/// the client's names), detail the level (ours, design-v2 U16).
+const CLASS_MILESTONES: [(u32, i64); 2] = [(20, 9), (MAX_LEVEL, 10)];
+
+/// The mastery source of a profession tier passed: ProfessionTier (FACT, the client's name), detail
+/// the profession (ours, design-v2 U16).
+const PROFESSION_TIER_SOURCE: i64 = 11;
 
 /// A player's Trove mastery as the store keeps it ([`MASTERY_KEY`]), made sound when read
 /// ([`Mastery::new`]).
@@ -340,7 +360,14 @@ impl WorldHost {
         let power_rank = table.power_rank(after.level, &self.registry.content().power_ranks);
         self.store_extra(store, account, MASTERY_KEY, &StoredMastery::of(after))?;
         if let Some(session) = session {
-            self.mastery_told(session, before, after, gained);
+            let told = MasteryGrant {
+                points: gained,
+                source: protocol::MASTERY_NO_SOURCE,
+                detail: 0,
+                name: String::new(),
+            };
+            let told = (gained > 0).then_some(told);
+            self.mastery_told(session, before, after, told.as_slice());
         }
         if after.level > before.level {
             self.pay_mastery(store, account, after.level);
@@ -362,17 +389,100 @@ impl WorldHost {
         })
     }
 
-    /// `points` of Trove mastery that `session`'s player earned in play: kept and told as an
-    /// admin's gain is ([`WorldHost::change_mastery`]), with no audit row.
-    pub(super) fn earn_mastery(&mut self, store: &mut Store, session: SessionId, points: u32) {
+    /// The grants of Trove mastery the collectables `new` (each `KCollectionType` and key) pay
+    /// their player in play (module docs): a style under the helmet's source when the look of gear
+    /// holds it as of the Helmet appearance type (design-v2 D29, INFERRED); a badge pays nothing
+    /// here.
+    pub(super) fn collected_mastery(&self, new: &[(i64, String)]) -> Vec<MasteryGrant> {
+        let content = self.registry.content();
+        let slowdown = content.data.tuning().mastery.slowdown;
+        let looks = self.entry.players().looks();
+        let helmet = |key: &str| {
+            let style = looks.style(key);
+            style.is_some_and(|style| style.appearance.appearance_type == appearance_type::HELMET)
+        };
+        let paid = new
+            .iter()
+            .filter(|(kind, _)| *kind != collection_type::BADGE);
+        let paid = paid.filter_map(|(kind, key)| {
+            let helmet = *kind == collection_type::EQUIPMENT_APPEARANCE && helmet(key);
+            let multipliers = &content.multipliers;
+            (content.mastery).for_collectable(*kind, key, helmet, multipliers, slowdown)
+        });
+        paid.collect()
+    }
+
+    /// The grants of Trove mastery its active class's `levels` up to `progress` pay `profile`'s
+    /// player in play (module docs): each level gained, the milestones among them, then each level
+    /// skin of the class's that the levels reach and the player had not earned (design-v2 M3,
+    /// INFERRED), as a costume of its multiplier.
+    pub(super) fn class_mastery(
+        &self,
+        profile: &PlayerProfile,
+        progress: Progress,
+        levels: u32,
+    ) -> Vec<MasteryGrant> {
+        use collection_type::SKIN;
+        let content = self.registry.content();
+        let (table, slowdown) = (&content.mastery, content.data.tuning().mastery.slowdown);
+        let grant = |source, detail: u32| table.grant(source, detail.into(), "", 1.0, slowdown);
+        let from = progress.level.saturating_sub(levels);
+        let gained = from + 1..=progress.level;
+        let levels_paid = gained
+            .clone()
+            .filter_map(|level| grant(CLASS_LEVEL_SOURCE, level));
+        let mut grants: Vec<MasteryGrant> = levels_paid.collect();
+        for &(at, source) in &CLASS_MILESTONES {
+            if gained.contains(&at) {
+                grants.extend(grant(source, at));
+            }
+        }
+        let (players, multipliers) = (self.entry.players(), &content.multipliers);
+        let before = super::before_level_up(profile, progress, levels);
+        let skin = |skin| table.for_collectable(SKIN, skin, false, multipliers, slowdown);
+        for reached in players.level_skins(profile.active_class, from, progress.level) {
+            if !players.earned(&before, SKIN, reached) {
+                grants.extend(skin(reached));
+            }
+        }
+        grants
+    }
+
+    /// The grants of Trove mastery the profession tiers `tiers` (each its profession) pay their
+    /// player in play (module docs).
+    pub(super) fn tier_mastery(&self, tiers: &[i64]) -> Vec<MasteryGrant> {
+        let content = self.registry.content();
+        let slowdown = content.data.tuning().mastery.slowdown;
+        let tier = |&profession: &i64| {
+            (content.mastery).grant(PROFESSION_TIER_SOURCE, profession, "", 1.0, slowdown)
+        };
+        tiers.iter().filter_map(tier).collect()
+    }
+
+    /// The Trove mastery `grants` that `session`'s player earned in play: their sum kept and each
+    /// told as an admin's gain is ([`WorldHost::change_mastery`]), with no audit row; nothing for
+    /// none.
+    pub(super) fn earn_mastery(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        grants: &[MasteryGrant],
+    ) {
         let Some((account, before)) = self.members.get(&session).map(|m| (m.account, m.mastery))
         else {
             return;
         };
+        let points = grants
+            .iter()
+            .map(|grant| grant.points)
+            .fold(0, u32::saturating_add);
+        if points == 0 {
+            return;
+        }
         let table = &self.registry.content().mastery;
-        let (after, gained) = before.changed(ProgressChange::Gain(points), table);
+        let (after, _) = before.changed(ProgressChange::Gain(points), table);
         match self.store_extra(store, account, MASTERY_KEY, &StoredMastery::of(after)) {
-            Ok(()) => self.mastery_told(session, before, after, gained),
+            Ok(()) => self.mastery_told(session, before, after, grants),
             Err(error) => warn!(account = %account, %error, "earned mastery not stored"),
         }
         if after.level > before.level {
@@ -453,14 +563,14 @@ impl WorldHost {
         (after, gained, stored)
     }
 
-    /// `session`'s player's mastery went from `before` to `after`, `gained` experience: its member
-    /// and stats keep it and the clients are told (module docs).
+    /// `session`'s player's mastery went from `before` to `after` by `told`, each grant told with
+    /// its source: its member and stats keep it and the clients are told (module docs).
     pub(super) fn mastery_told(
         &mut self,
         session: SessionId,
         before: Mastery,
         after: Mastery,
-        gained: u32,
+        told: &[MasteryGrant],
     ) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -472,13 +582,14 @@ impl WorldHost {
         let (account, entity) = (member.account, member.entity.0);
         let mut own = Vec::new();
         let mut seen = Vec::new();
-        if gained > 0 {
-            let source = protocol::MASTERY_NO_SOURCE;
+        for grant in told {
+            let what = (grant.detail, grant.name.as_str());
+            let points = grant.points;
             own.push(protocol::mastery_experience(
                 entity,
-                gained,
-                source,
-                (0, ""),
+                points,
+                grant.source,
+                what,
             ));
         }
         if after.level > before.level {

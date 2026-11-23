@@ -133,7 +133,8 @@ fn pinata_content() -> Arc<trove_world::WorldContent> {
 }
 
 /// Alice throws a piñata in the hub and hits it 20 times beside it: nothing falls before the 20th,
-/// then she gets her own roll and every player's, Bob, near, every player's, and Carol, far, none.
+/// then she gets her own roll and every player's, Bob, near, every player's, and Carol, far, none;
+/// its kill's experience is Alice's alone.
 #[test]
 fn a_broken_pinata_drops_for_its_thrower_and_those_near_and_none_for_one_far() {
     let content = pinata_content();
@@ -178,7 +179,7 @@ fn a_broken_pinata_drops_for_its_thrower_and_those_near_and_none_for_one_far() {
         moved.unwrap();
     }
     let blow = flat_hit(1_000_000);
-    let mut cubes = BTreeSet::new();
+    let (mut cubes, mut gained) = (BTreeSet::new(), BTreeSet::new());
     for hit in 1..=20 {
         let at = now + Duration::from_secs(2) + Duration::from_millis(500 * hit);
         let struck = t
@@ -188,6 +189,8 @@ fn a_broken_pinata_drops_for_its_thrower_and_those_near_and_none_for_one_far() {
             if let WorldEvent::LootCollected(cube) = out.event {
                 assert_eq!(hit, 20, "a cube before the 20th hit");
                 cubes.insert((cube.owner, cube.prefab, cube.count));
+            } else if let WorldEvent::ExperienceGained { player, .. } = out.event {
+                gained.insert(player);
             }
         }
     }
@@ -203,4 +206,5 @@ fn a_broken_pinata_drops_for_its_thrower_and_those_near_and_none_for_one_far() {
             cube(bob, "item/zq_anyone", 10),
         ])
     );
+    assert_eq!(gained, BTreeSet::from([alice]));
 }

@@ -3,7 +3,8 @@
 //! ([`trove_world::Registry::open_box`]; the encode table's `LockboxRefused` and `LockboxOpened`
 //! rows), with the player's karma ([`KARMA_KEY`]), read at the join and kept with each open that
 //! changes it. A ring box's use (design section 8; [`WorldHost::use_box`]) has no window.
-//! Neither has a boost's (shop design section 6.4), whose time left is kept ([`BOOSTS_KEY`]).
+//! Neither has a boost's (shop design section 6.4), whose time left is kept ([`BOOSTS_KEY`]), nor
+//! a gearcraft item's (progression design-final 2.7).
 
 use std::time::Instant;
 
@@ -61,8 +62,10 @@ impl WorldHost {
         Ok(())
     }
 
-    /// `session`'s player's use of its ring box or boost `item` with its interaction `counter`
-    /// ([`trove_world::Registry::use_ring_box`]); a refused use cancels the interaction.
+    /// `session`'s player's use of its gearcraft item, boost or ring box `item` with its
+    /// interaction `counter` ([`trove_world::Registry::use_gearcraft_item`],
+    /// [`trove_world::Registry::use_ring_box`]); a refused use cancels the interaction, but a
+    /// 0x31C gearcraft item's, which trove-world answers `OnBlocked`.
     pub(crate) fn use_box(
         &mut self,
         store: &mut Store,
@@ -74,7 +77,9 @@ impl WorldHost {
             return;
         };
         let (seed, now) = (crate::admin::roll_seed(), Instant::now());
-        let used = if self.registry.boost_of(session, item).is_some() {
+        let used = if self.registry.gearcraft_of(session, item).is_some() {
+            self.registry.use_gearcraft_item(session, item, seed, now)
+        } else if self.registry.boost_of(session, item).is_some() {
             let used = self.registry.use_boost(session, item, now);
             used.inspect(|_| self.keep_boosts(store, session, now))
         } else {

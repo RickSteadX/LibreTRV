@@ -69,7 +69,7 @@ pub use attacks::{
     DamageParameters, EXPLOSION_COMPONENT, HealingParameters, MELEE_COMPONENT, MINING_DAMAGE_TYPE,
     PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
-pub use badges::{BADGES_PATH, BadgeGroup, BadgeTable, BadgeTier, Goal, MULTIPLIERS_PATH};
+pub use badges::{BADGES_PATH, BadgeGroup, BadgeTable, BadgeTier, Goal};
 pub use catalog::{
     AUGMENT_COMPONENT, Appearance, Booster, COIN_COMPONENT, COLLECTABLE_COMPONENT, CollectionBonus,
     DECAY_COMPONENT, DecayRule, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
@@ -77,7 +77,7 @@ pub use catalog::{
     StatRoll, StoreItem, TOME_COMPONENT, TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat,
     item_def,
 };
-pub use catalog::{BADGE_COMPONENT, DRAGON_SOUL_COMPONENT};
+pub use catalog::{BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT};
 pub use claims::{
     CLAIM_DIR, Claim, Claims, LoginSchedule, NEW_PLAYER_PATH, STAR_BAR_PATH, StarBarTiers,
     template_claim,
@@ -126,7 +126,7 @@ pub use effects::{
 };
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
-    EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, HolderHide,
+    EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, HolderHide, LootSpec,
     PICKUP_COMPONENT, PickupDrop, RANDOM_EFFECT_COMPONENT, RESIZE_COMPONENT, RandomEffect,
     SLOT_HIDE_COMPONENT, SlotHide, SlotSwap,
 };
@@ -178,7 +178,8 @@ pub use loot::{
     AppearanceGroup, AppearancePool, AppearancePools, DAILY_BONUS_PATH, DailyBonuses, LOOT_DIR,
     appearance_pool,
 };
-pub use mastery::{MASTERY_PATH, MasteryReward, MasteryTable, reward_kind};
+pub use mastery::{MASTERY_PATH, MULTIPLIERS_PATH, MasteryGrant, MasteryReward, MasteryTable};
+pub use mastery::{Multipliers, reward_kind};
 pub use melee::{
     BrainSwing, MELEE_BONE_FIELD, MELEE_SECOND_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape,
     MeleeVolume,

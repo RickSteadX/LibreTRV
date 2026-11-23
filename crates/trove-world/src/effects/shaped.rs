@@ -63,7 +63,7 @@ impl Sim {
             tags: &[],
             spike: false,
         };
-        let (mut kills, mut second) = (0u32, None);
+        let mut second = None;
         for target in finder::find(self, caster, &shaped.finder, now) {
             let owner = self.second_holder(&shaped.hit, target, caster);
             if dealt.damage_type != NEVER_APPLIED {
@@ -76,7 +76,6 @@ impl Sim {
                     continue;
                 };
                 out.events.extend(landing.events);
-                kills = kills.saturating_add(landing.kills);
             }
             if !shaped.hit.on_hit.is_empty() {
                 let ask = Ask {
@@ -99,9 +98,6 @@ impl Sim {
                 parent: None,
             };
             self.apply_step(ask, &shaped.hit.second_effect, Via::Hit, now, depth, out);
-        }
-        if let Some(session) = dealer.session {
-            out.events.extend(self.kill_experience(session, kills));
         }
         let attack = (shaped.hit.hit.block_attack()).filter(|attack| attack.damage > 0);
         let summon = self.ents.summons(caster, holder);

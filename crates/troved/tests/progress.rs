@@ -143,6 +143,7 @@ fn mastery_content() -> std::sync::Arc<trove_world::WorldContent> {
     let rank = |key| MasteryReward {
         kind: reward_kind::POWER_RANK,
         power_rank_key: key,
+        ..MasteryReward::default()
     };
     let mut level_rewards = vec![Vec::new(); 5];
     level_rewards[2] = vec![7];

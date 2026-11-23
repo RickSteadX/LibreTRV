@@ -8,8 +8,9 @@
 //! ingredients (field 0) and results (field 1) as `RecipeItem`s, the seconds one item takes (2),
 //! whether it needs a station (3) and unlocking (5; the authority gives every player the recipes
 //! that do not, `FUN_1407599d0`), the live event it needs (9), its requirement (10, which 15
-//! repeats), its reset kind and limit (13, 14) and the most items one request makes (17). Its
-//! other fields change only what the client shows.
+//! repeats), its reset kind and limit (13, 14), the most items one request makes (17) and the
+//! effects the server runs at each item made (19 f0, `RecipeCompletionEffects`: a gearcraft's
+//! choosers, `trove_world::gearcraft`). Its other fields change only what the client shows.
 //!
 //! OBSERVED, the 103-457 install (459 is the same): 6,596 recipe files, all parsing to the end. A
 //! requirement written as an object of several sections splits a recipe into 1, 3 or 5 top-level
@@ -21,8 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::catalog::{float, int, objects, text};
-use super::effects::boolean;
+use super::catalog::{float, int, objects, strings, text};
+use super::effects::{boolean, prefab_key};
 use super::enums::repeat_increase_type;
 use crate::binfab::{self, Field, Object, Value};
 use crate::{Error, Install};
@@ -259,6 +260,9 @@ pub struct Recipe {
     pub limit: i64,
     /// Field 17: the most items one request makes.
     pub batch_max: i64,
+    /// Field 19 f0: the effects each item made runs, by path ([`super::prefab_key`]); a
+    /// gearcraft's three (FACT, the install's 72 gear recipes).
+    pub completion: Vec<String>,
 }
 
 impl Recipe {
@@ -281,6 +285,16 @@ impl Recipe {
             reset: int(&root, 13).unwrap_or_default(),
             limit: int(&root, 14).unwrap_or_default(),
             batch_max: int(&root, 17).unwrap_or(1),
+            completion: root
+                .get(19)
+                .and_then(Value::as_object)
+                .map(|effects| {
+                    strings(effects, 0)
+                        .iter()
+                        .map(|path| prefab_key(path))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -324,6 +338,9 @@ pub struct RecipeBook {
     resets: Vec<i64>,
     /// The collection's groups by name (field 0), each the lower-cased ids of its recipes.
     groups: BTreeMap<String, BTreeSet<String>>,
+    /// Each lower-cased result of a recipe with completion effects (field 19), with the
+    /// lower-cased id of the first such recipe that makes it.
+    completing: BTreeMap<String, String>,
 }
 
 impl RecipeBook {
@@ -387,11 +404,22 @@ impl RecipeBook {
             .map(|recipe| recipe.id.clone())
             .collect();
         let resets: BTreeSet<i64> = book.values().map(|recipe| recipe.reset).collect();
+        let mut completing = BTreeMap::new();
+        for (id, recipe) in book
+            .iter()
+            .filter(|(_, recipe)| !recipe.completion.is_empty())
+        {
+            for made in &recipe.results {
+                let made = made.prefab.to_ascii_lowercase();
+                completing.entry(made).or_insert_with(|| id.clone());
+            }
+        }
         Self {
             recipes: book,
             defaults,
             resets: resets.into_iter().filter(|&kind| kind != 0).collect(),
             groups: BTreeMap::new(),
+            completing,
         }
     }
 
@@ -399,6 +427,14 @@ impl RecipeBook {
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&Recipe> {
         self.recipes.get(&id.to_ascii_lowercase())
+    }
+
+    /// The first recipe, in lower-cased id order, with completion effects (field 19) whose
+    /// results name the item at `prefab` (ASCII case ignored).
+    #[must_use]
+    pub fn completing(&self, prefab: &str) -> Option<&Recipe> {
+        let id = self.completing.get(&prefab.to_ascii_lowercase())?;
+        self.recipes.get(id)
     }
 
     /// The ids of the recipes every player knows (those that need no unlocking), as the

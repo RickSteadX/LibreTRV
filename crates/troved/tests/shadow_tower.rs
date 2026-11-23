@@ -200,6 +200,7 @@ fn content() -> Arc<WorldContent> {
     let rank = MasteryReward {
         kind: reward_kind::POWER_RANK,
         power_rank_key: 1,
+        ..MasteryReward::default()
     };
     let mastery = MasteryTable {
         deltas: vec![0, 0],

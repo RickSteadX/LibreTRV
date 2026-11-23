@@ -404,13 +404,12 @@ impl TowerData {
     /// where none does.
     #[must_use]
     pub fn key_recipes<'a>(&self, recipes: &'a RecipeBook) -> [Option<&'a Recipe>; 3] {
-        self.keys.each_ref().map(|key| {
-            let makes = |recipe: &&Recipe| {
-                let mut made = recipe.results.iter();
-                made.any(|made| made.prefab.eq_ignore_ascii_case(key))
-            };
-            recipes.iter().find(makes)
-        })
+        let makes = |key: &String| {
+            recipes
+                .iter()
+                .find(|recipe| crate::crafting::makes(recipe, key))
+        };
+        self.keys.each_ref().map(makes)
     }
 
     /// This data with its [`TowerData::drops`]: at each difficulty, `fragments`' counts of each
@@ -424,9 +423,11 @@ impl TowerData {
             let items = items.map(|input| (input.prefab.clone(), counts));
             Some(Roll {
                 difficulty: Some(difficulty),
+                zones: None,
                 chance,
                 gear: Vec::new(),
                 items: items.collect(),
+                gem_box: None,
                 found: None,
             })
         });

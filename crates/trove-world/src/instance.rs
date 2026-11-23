@@ -73,7 +73,7 @@ use crate::wear::BlockTool;
 // docs/abilities-plan.md step 5: the target's side of every hit, and the effects' hits.
 mod hits;
 pub(crate) use hits::{
-    Broken, Dealer, Hit, HitPath, Landed, Landing, Rolls, Vitals, preferred_type,
+    Broken, Dealer, Hit, HitPath, Landed, Landing, MobDeath, Rolls, Vitals, preferred_type,
 };
 // What the cascade reads and writes, apart from the world's blocks.
 mod sim;
@@ -2690,6 +2690,9 @@ impl Instance {
             mobs.push(view.entity);
             born.push(view);
         }
+        if let Some(mind) = boss.and_then(|boss| self.sim.ents.brain.get_mut(&boss)) {
+            mind.boss_of = Some(dungeon.class);
+        }
         debug!(world = %self.world.id, kit = %dungeon.kit.name, mobs = mobs.len(), boss = boss.is_some(), "a dungeon woke");
         // Its teleporters, each end taking a player to the other (crate::dungeon_runs).
         let mut shown = Vec::new();
@@ -3022,6 +3025,54 @@ impl Instance {
         broken
     }
 
+    /// Who shares a quest chest at `at` (rewards design section 2.5, ours): in a Shadow Tower
+    /// run's world every player present, else every one standing in a placed dungeon that covers
+    /// it ([`Instance::players_in_dungeons`]); `None` where neither covers it.
+    pub(crate) fn chest_sharers(&self, at: [f32; 3]) -> Option<Vec<SessionId>> {
+        if self.pads().is_some_and(|pads| !pads.runs().is_empty()) {
+            return Some(self.sim.players.keys().copied().collect());
+        }
+        let chest = self.dungeons_at(at);
+        (!chest.is_empty()).then(|| self.players_in_dungeons(&chest))
+    }
+
+    /// The players standing in a placed dungeon of `origins` (progression design-v2 2.6): who
+    /// shares its chest, and its clear's experience.
+    pub(crate) fn players_in_dungeons(&self, origins: &[[i32; 3]]) -> Vec<SessionId> {
+        let players = self.sim.players.iter();
+        let inside = players.filter(|(_, player)| {
+            let here = self.dungeons_at(player.position.to_array());
+            here.iter().any(|origin| origins.contains(origin))
+        });
+        inside.map(|(session, _)| *session).collect()
+    }
+
+    /// The origins of the placed dungeons whose footprint covers `at`'s column; none off an
+    /// adventure ground.
+    fn dungeons_at(&self, at: [f32; 3]) -> Vec<[i32; 3]> {
+        let Some(ground) = self.adventure_ground() else {
+            return Vec::new();
+        };
+        #[allow(clippy::cast_possible_truncation)] // a block column
+        let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
+        let covering = ground.dungeons_covering(x, z, 0);
+        covering.iter().map(|dungeon| dungeon.origin).collect()
+    }
+
+    /// Who gets the loot of a chest `by`'s chain broke at `at` (progression design-v2 2.1):
+    /// `by`, then the players in play within `reach` of it, nearest first, of its sharers
+    /// ([`Instance::chest_sharers`]) where a dungeon or a run covers it; `most` at most.
+    pub(crate) fn chest_looters(
+        &self,
+        by: SessionId,
+        at: [f32; 3],
+        (reach, most): (f32, usize),
+    ) -> Vec<SessionId> {
+        let sharers = self.chest_sharers(at);
+        let shares = |session: &SessionId| sharers.as_ref().is_none_or(|all| all.contains(session));
+        self.sim.looters(Some(by), at, (reach, most), shares)
+    }
+
     /// The dungeon prop `prop` comes into being at `at` under `id`, drawn by the caller, telling
     /// nobody ([`crate::entities::Birth::Prop`]): its prefab biomes.yaml's, a chest losing
     /// `chest_per_hit` a hit.
@@ -3097,8 +3148,9 @@ impl Instance {
 
     /// Clears the woken dungeon at `origin` when its boss died, or a run's room once the quest of
     /// its boss spot's skulls has ended ([`crate::skulls`]): its chest where the boss fell or at
-    /// that quest's rewards, its completion portals, its traps off ([`Instance::clear_traps`]), and
-    /// the room's next portal to open.
+    /// that quest's rewards, its completion portals, a dungeon's clear experience for those in it
+    /// (`Sim::clear_experience`), its traps off ([`Instance::clear_traps`]), and the room's next
+    /// portal to open.
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         use crate::dungeon_runs::{Prop, Roster, RunProp, stand};
         let Some(run) = self.runs.runs.get(&origin) else {
@@ -3122,7 +3174,7 @@ impl Instance {
                 None => return Vec::new(),
             },
         };
-        let (traps, room) = (run.traps.clone(), run.room);
+        let (traps, room, class) = (run.traps.clone(), run.room, run.dungeon.class);
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
         let quiet = |at| {
             room_run
@@ -3154,6 +3206,14 @@ impl Instance {
             events.extend(shown.iter().flat_map(|event| self.to_all(event)));
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
+        // Its clear's experience for each player standing in it; a run's room pays its kills'
+        // alone (progression design-v2 2.6).
+        if room.is_none() {
+            let zone = crate::worlds::ZoneLevel::clamped(i64::from(self.sim.level));
+            for session in self.players_in_dungeons(&[origin]) {
+                events.extend(self.sim.clear_experience(session, zone, class));
+            }
+        }
         events.extend(self.clear_traps(&traps));
         if let Some(run) = self.runs.runs.get_mut(&origin) {
             run.boss = None;
@@ -3570,15 +3630,14 @@ impl Instance {
             spike: false,
         };
         // Today's dealer deals every hit, so each lands; an engine-run melee's then puts on its
-        // hit's f16 and f20 as an engine's hit does (`Sim::land_all`). A kill's experience grows
-        // with the world's zone level (ours: × (1 + level), a boss's ten kills' worth). Its
-        // effects name no item source, since the host knows only the path: a melee f20 would
-        // outlive a class switch (no listed class has one).
+        // hit's f16 and f20 as an engine's hit does (`Sim::land_all`); its kills wait for the
+        // registry (`Registry::settle_deaths`). Its effects name no item source, since the host
+        // knows only the path: a melee f20 would outlive a class switch (no listed class has one).
         let reached: Vec<EntityId> = hit.iter().chain(&victims).copied().collect();
         let (sim, blocks) = self.sim_and_blocks();
         events.extend(sim.land_all(
             &blocks,
-            (attacker_entity, None, Some(session)),
+            (attacker_entity, None),
             (&reached, own_hit),
             (now, 0),
             |sim, target| sim.land(target, &blow, now, Rolls::With(&mut *dice)),

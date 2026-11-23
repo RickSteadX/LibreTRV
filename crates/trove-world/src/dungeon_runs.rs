@@ -80,8 +80,8 @@ impl Prop {
 }
 
 /// The row of biomes.yaml's props that placed a chest, `props.chests` or its own, which troved's
-/// rewards of play go by (rewards design section 2.5): the large dungeons still place the small
-/// prefab, so the prefab cannot tell them.
+/// rewards of play go by (rewards design section 2.5): a lair and a Shadow Tower room's quest
+/// place the same prefab, so the prefab cannot tell them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChestRole {

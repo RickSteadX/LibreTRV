@@ -28,11 +28,12 @@ use std::sync::Arc;
 use tracing::{debug, error, warn};
 use trove_codec::RawMessage;
 use trove_content::binfab;
-use trove_content::tables::{ItemCatalog, RecipeItem, Station, StationBook, upgrade_station};
+use trove_content::tables::upgrade_station;
+use trove_content::tables::{ItemCatalog, MasteryGrant, RecipeItem, Station, StationBook};
 use trove_entity::{ComponentView, UpdateView, Val};
 use trove_store::{AccountId, Actor, Store};
 use trove_world::inventory::InventoryUpdate;
-use trove_world::{CraftEnd, CraftProgress, CraftRequest, Crafting, EntityId, Outgoing, Position};
+use trove_world::{CraftEnd, CraftRequest, Crafting, EntityId, Outgoing, Position};
 
 use super::{Delivery, ProgressRefusal, SessionId, WorldEvent, WorldHost, unlocks};
 use crate::protocol::{self, CraftingChange, messages as wire};
@@ -167,20 +168,44 @@ impl WorldHost {
         self.stored_extra(store, account, CRAFTING_KEY)
     }
 
-    /// Writes the crafting of each player whose craft among `events` ended, and grants what the
-    /// items made grant ([`WorldHost::grant_crafted`]).
-    pub(super) fn keep_crafts(&mut self, store: &mut Store, events: &[Outgoing]) {
+    /// Writes the crafting of each player whose craft among `events` ended or passed a profession
+    /// tier, so a tier pays once, grants what the items made grant ([`WorldHost::grant_crafted`]),
+    /// and returns the mastery of the tiers passed ([`WorldHost::tier_mastery`]), for the host to
+    /// pay once the crafts are shown.
+    pub(super) fn keep_crafts(
+        &mut self,
+        store: &mut Store,
+        events: &[Outgoing],
+    ) -> Vec<(SessionId, Vec<MasteryGrant>)> {
+        let mut tiers = Vec::new();
         for outgoing in events {
-            if let WorldEvent::Crafted {
-                progress: CraftProgress { end: Some(_), .. },
-                ..
-            } = &outgoing.event
+            let WorldEvent::Crafted { progress, .. } = &outgoing.event else {
+                continue;
+            };
+            if (progress.end.is_some() || !progress.tiers.is_empty())
                 && let Some(member) = self.members.get(&outgoing.to)
             {
                 self.keep_crafting(store, outgoing.to, member.account);
             }
+            if !progress.tiers.is_empty() {
+                tiers.push((outgoing.to, self.tier_mastery(&progress.tiers)));
+            }
         }
         self.grant_crafted(store, events);
+        tiers
+    }
+
+    /// Pays each player the mastery of the profession tiers its craft passed, which
+    /// [`WorldHost::keep_crafts`] returned, after the craft's frames, so the client sees the new
+    /// skill first.
+    pub(super) fn earn_tier_mastery(
+        &mut self,
+        store: &mut Store,
+        tiers: &[(SessionId, Vec<MasteryGrant>)],
+    ) {
+        for (session, grants) in tiers {
+            self.earn_mastery(store, *session, grants);
+        }
     }
 
     /// Writes the crafting of `session`'s player, `account`'s, when it leaves during a craft,

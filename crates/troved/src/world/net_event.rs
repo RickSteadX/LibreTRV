@@ -753,6 +753,8 @@ pub const SET_RANDOM_COLLECTABLE_NAME: &str = "SetRandomCollectableName";
 /// The collectable component 0x1BE's index, field 4 of [`CONSUME`] (FACT, `FUN_140249cd0`). The
 /// set's `Consume` is another component's.
 pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
+/// A 0x31C item's use refused, `(bool already applied, string reason)` (FACT, `FUN_140674630`).
+pub const ON_BLOCKED: &str = "OnBlocked";
 /// The consumable component 0x31C's index, field 4 of a ring box's [`ON_CONSUMED`] (OBSERVED 5 of
 /// 5, S1).
 pub const CONSUMABLE_COMPONENT_ID: u32 = 398;

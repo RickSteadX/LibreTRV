@@ -1,6 +1,5 @@
 //! The badges, `prefabs/meta/badges.binfab`: each group's tiers, their goals and the rewards they
-//! pay, with each tier's badge prefab and its mastery multiplier (badges and leaderboards design
-//! section 3.1).
+//! pay, with each tier's badge prefab (badges and leaderboards design section 3.1).
 //!
 //! FACT, the 103-457 file: field 0 the rewards `{0: id, 1: name key, 2: claim key}`, field 1 the
 //! groups `{0: id, 1: tiers}`. A tier is `{0: rank, 2: reward ids, 3: status}`, its rank a
@@ -9,24 +8,19 @@
 //! its own fields from 0 again. The client matches ids without regard to case (`_strnicmp`,
 //! `FUN_140609570`; the file spells `SingleGemStat_badge`), and so do these lookups.
 //!
-//! A badge prefab's 0x256 names its group and rank ([`ItemDef::badge`]). `prefabs/meta/multipliers`
-//! scales the mastery a collectable gives (field 0, groups `{0: multiplier, 1: [{0: collection
-//! kind, 1: key}]}`); a badge in no row counts 1 (INFERRED).
+//! A badge prefab's 0x256 names its group and rank ([`ItemDef::badge`]); the mastery it pays is
+//! [`super::MasteryTable::for_collectable`]'s.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
 use super::catalog::{ItemCatalog, ItemDef, int, objects, text};
-use super::collection_type;
 use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
 /// Where the badges live.
 pub const BADGES_PATH: &str = "prefabs/meta/badges.binfab";
-
-/// Where the collectables' mastery multipliers live.
-pub const MULTIPLIERS_PATH: &str = "prefabs/meta/multipliers.binfab";
 
 /// What a tier's status asks for (FACT, the status classes of the badges exe map section 2.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -112,34 +106,26 @@ pub struct BadgeTable {
     rewards: BTreeMap<String, String>,
     /// Each tier's badge prefab, by lower-cased group and rank.
     prefabs: BTreeMap<(String, i64), String>,
-    /// The badges' multipliers, by lower-cased prefab path.
-    multipliers: BTreeMap<String, f32>,
 }
 
 impl BadgeTable {
-    /// Reads [`BADGES_PATH`], [`MULTIPLIERS_PATH`] and the badge prefabs of `catalog`; none when
-    /// the install lacks the badges.
+    /// Reads [`BADGES_PATH`] and the badge prefabs of `catalog`; none when the install lacks the
+    /// badges.
     ///
     /// # Errors
     ///
     /// [`Error`] when a file cannot be read.
     pub fn load(install: &Install, catalog: &ItemCatalog) -> Result<Self, Error> {
-        let read = |path| match install.entry(path) {
-            Some(_) => install.read(path),
-            None => Ok(bytes::Bytes::new()),
+        let badges = match install.entry(BADGES_PATH) {
+            Some(_) => install.read(BADGES_PATH)?,
+            None => bytes::Bytes::new(),
         };
-        let (badges, multipliers) = (read(BADGES_PATH)?, read(MULTIPLIERS_PATH)?);
-        let prefabs = catalog.under("collections/badge/");
-        Ok(Self::parse(&badges, &multipliers, prefabs))
+        Ok(Self::parse(&badges, catalog.under("collections/badge/")))
     }
 
-    /// The table of a badges file, a multipliers file and the badge prefabs.
+    /// The table of a badges file and the badge prefabs.
     #[must_use]
-    pub fn parse<'a>(
-        badges: &[u8],
-        multipliers: &[u8],
-        prefabs: impl IntoIterator<Item = &'a ItemDef>,
-    ) -> Self {
+    pub fn parse<'a>(badges: &[u8], prefabs: impl IntoIterator<Item = &'a ItemDef>) -> Self {
         let doc = binfab::parse_sections(badges);
         let empty = Object::default();
         let root = doc.root().unwrap_or(&empty);
@@ -157,12 +143,11 @@ impl BadgeTable {
             groups: groups.collect(),
             rewards: rewards.collect(),
             prefabs: prefabs.collect(),
-            multipliers: badge_multipliers(multipliers),
         }
     }
 
     /// A table of `groups`, each reward id's claim key and each tier's badge prefab by group and
-    /// rank, every badge counting 1: made up, for tests.
+    /// rank: made up, for tests.
     #[must_use]
     pub fn from_parts(
         groups: Vec<BadgeGroup>,
@@ -178,7 +163,6 @@ impl BadgeTable {
             prefabs: prefabs
                 .map(|((g, r), p)| ((g.to_ascii_lowercase(), r), p))
                 .collect(),
-            multipliers: BTreeMap::new(),
         }
     }
 
@@ -221,13 +205,6 @@ impl BadgeTable {
         let prefab = self.prefabs.get(&(group.to_ascii_lowercase(), rank));
         prefab.map(String::as_str)
     }
-
-    /// The mastery multiplier of the badge prefab at `path`, 1 when no row lists it.
-    #[must_use]
-    pub fn multiplier(&self, path: &str) -> f32 {
-        let found = self.multipliers.get(&path.to_ascii_lowercase());
-        found.copied().unwrap_or(1.0)
-    }
 }
 
 /// A tier of a group's list (module docs); a `none` tier is one section, the others two.
@@ -244,18 +221,6 @@ fn tier(tier: &Object<'_>) -> BadgeTier {
         goal: Goal::read(&class, &own),
         class,
     }
-}
-
-/// The badge rows of a multipliers file, by lower-cased prefab path (module docs).
-fn badge_multipliers(data: &[u8]) -> BTreeMap<String, f32> {
-    let doc = binfab::parse_sections(data);
-    let groups = doc.root().into_iter().flat_map(|root| objects(root, 0));
-    let rows = groups.flat_map(|group| {
-        let multiplier = group.get(0).and_then(Value::as_f32).unwrap_or(1.0);
-        let badges = objects(group, 1).filter(|row| int(row, 0) == Some(collection_type::BADGE));
-        badges.map(move |row| (text(row, 1).to_ascii_lowercase(), multiplier))
-    });
-    rows.collect()
 }
 
 #[cfg(test)]
@@ -312,13 +277,6 @@ mod tests {
         assert!(bare.iter().all(|item| item.badge.is_none()));
         let days = table.prefab("days_badge", 1);
         assert_eq!(days, Some("collections/badge/days_silver"));
-        // Dragon tiers below trovium count no mastery; a badge in no row counts 1.
-        let multiplier = |name| table.multiplier(&format!("collections/badge/{name}"));
-        let both = (
-            multiplier("dragon_neon_bronze"),
-            multiplier("boxesopened_bronze"),
-        );
-        assert_eq!(both, (0.0, 1.0));
         let soul = catalog.get("item/dragon/soul_neon").unwrap();
         assert_eq!(soul.dragon_soul, Some((4, 1)));
         // 183 boards (1100, Club Power Rank, is of one section), 57 of one metric; 10003 is

@@ -18,13 +18,14 @@ use std::time::Instant;
 use serde::Deserialize;
 use tracing::{debug, info, warn};
 use trove_content::tables::{
-    AbilityUses, Appearance, EffectDetail, GemTiers, ItemCatalog, ItemDef, Lockbox, Prefab,
-    Prefabs, UnlockRule, UseKind, lockbox_rule, rarity_tag,
+    AbilityUses, Appearance, ClassGear, EffectDetail, GemTiers, ItemCatalog, ItemDef, Lockbox,
+    Prefab, Prefabs, UnlockRule, UseKind, lockbox_rule, rarity_tag,
 };
 
 use crate::data::DataError;
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId, WorldEvent};
-use crate::gear::{Dice, Wearer};
+use crate::gear::Dice;
+use crate::gearcraft::Subject;
 use crate::gems::{GemChoice, GemElement, GemName, GemSpec};
 use crate::geom::Position;
 use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData};
@@ -172,17 +173,34 @@ pub struct RingRarity {
 /// The gem boxes' tables, made at load from each tag `lockbox_gems_<colour>_tier<N>[_<M>_Mix]
 /// [_nodust]` of a colour it names that the file has no table of (design section 4.4): a plain
 /// gem of 0x2D2 tier N, or N or M alike, of each of the colour's elements; without `_nodust`
-/// each element's dust too, and its sparks from the colour's `sparks` tier on; the gems, the dust
-/// and the sparks alike. A tag of a tier with no plain gem of an element gets no table.
+/// each element's dust too, `dust`'s amount for tier N (progression D25), and its sparks from the
+/// colour's `sparks` tier on. The gems take `split.gem` of the weight, the dust and the sparks
+/// `split.dust`, each row of a share alike. A tag of a tier with no plain gem of an element gets
+/// no table.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemTierRule {
     /// The tables' source.
     pub src: Source,
+    /// The gems' share and the dust's.
+    pub split: GemSplit,
+    /// A dust row's amount by the tag's tier N, the row of the highest tier at or below it; the
+    /// material default ([`Amounts`]) below every row.
+    pub dust: BTreeMap<i64, u32>,
     /// Each element's dust and sparks.
     pub elements: BTreeMap<GemElement, Dusts>,
     /// The tags' colours, by the word the tags name them by.
     pub colours: BTreeMap<String, Colour>,
+}
+
+/// [`GemTierRule::split`]: the weights of a gem box's gems and of its dust and sparks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GemSplit {
+    /// The gems'.
+    pub gem: f64,
+    /// The dust's and the sparks'.
+    pub dust: f64,
 }
 
 /// An element's dust and sparks, their items.
@@ -325,6 +343,14 @@ pub struct Row {
     pub src: Option<Source>,
 }
 
+impl Row {
+    /// The tables it may draw from in turn: its `table`, and its vault's `otherwise`.
+    fn tables(&self) -> impl Iterator<Item = &String> {
+        let otherwise = self.gear.as_ref().and_then(|gear| gear.otherwise.as_ref());
+        self.table.iter().chain(otherwise)
+    }
+}
+
 /// A `gem` row's gems: the install's of its element, size, rarity and tier, one drawn as an
 /// admin's gem is, its element, then its ability, then its prefab.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -344,25 +370,29 @@ pub struct GemRow {
     pub tier: Option<i64>,
 }
 
-/// A `gear` row's piece, rolled at level 0: a gear prefab at its own rarity, or a loot piece the
-/// opener's class wears.
+/// A `gear` row's piece: a gear prefab at its own rarity and level 0, or the Gearcrafter's
+/// Vault's Lucky! piece for the opener (`gearcraft::vault_piece`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GearRow {
     /// The prefab.
     #[serde(default)]
     pub item: Option<String>,
-    /// Instead a loot piece the class wears, rolled at the rarity of its world's dungeon chests
-    /// (ours: troved has no Gearcrafting skill, and the world stands in for the power rank).
+    /// Instead the vault's piece: by the opener's class, power rank and Gearcrafting tier at the
+    /// open, through loot.yaml's vault route (design-v2 2.3).
     #[serde(default)]
-    pub class_piece: bool,
+    pub vault: bool,
+    /// The table drawn instead when the vault gives the opener no piece, so the open still gives
+    /// something (ours).
+    #[serde(default)]
+    pub otherwise: Option<String>,
 }
 
-/// Who opens a box, for a class piece: its active class ([`Registry::wearer`]) and the zone level
-/// of its world.
+/// Who opens a box, for a vault piece: as the gearcraft trees see it, and what its active class
+/// wears.
 struct Opener {
-    wearer: Wearer,
-    level: u8,
+    subject: Subject,
+    gear: Option<ClassGear>,
 }
 
 /// What an open gives, as the window shows it (design section 2).
@@ -454,6 +484,19 @@ impl LootboxBook {
                 table.rows.retain(|row| row.table.as_ref() != Some(&name));
             }
         }
+        // A vault's `otherwise` of no table is dropped: its open gives the piece or nothing.
+        let kept: BTreeSet<String> = tables.keys().cloned().collect();
+        let rows = tables.values_mut().flat_map(|table| &mut table.rows);
+        for gear in rows.filter_map(|row| row.gear.as_mut()) {
+            if gear
+                .otherwise
+                .as_ref()
+                .is_some_and(|name| !kept.contains(name))
+            {
+                warn!(table = ?gear.otherwise, "a vault's otherwise of no table, left out");
+                gear.otherwise = None;
+            }
+        }
         // A piñata's roll may give what it draws its amount.
         let mut pinatas = data.pinatas.clone();
         let fits = |row: &Row| {
@@ -482,7 +525,9 @@ impl LootboxBook {
         let rolled = rolled.flat_map(|r| r.anyone.iter().chain(&r.hatted).chain(&r.thrower));
         let rows = tables.values().flat_map(|table| &table.rows).chain(rolled);
         for name in tables.keys() {
-            let drawn = rows.clone().any(|row| row.table.as_ref() == Some(name));
+            let drawn = rows
+                .clone()
+                .any(|row| row.tables().any(|table| table == name));
             if !drawn && !boxes.iter().any(|lockbox| lockbox.tiers.contains(name)) {
                 warn!(table = %name, "a lootbox table no box names");
             }
@@ -538,7 +583,7 @@ impl LootboxBook {
     }
 
     /// The containers `lockbox`'s `rule` can give to: those of every item its tiers' tables draw,
-    /// through `table:` rows (design section 4.5, the rule's route set).
+    /// through `table:` rows and vaults' `otherwise` (design section 4.5, the rule's route set).
     fn routes(
         &self,
         items: &ItemCatalog,
@@ -554,7 +599,7 @@ impl LootboxBook {
                 continue;
             };
             for row in &table.rows {
-                names.extend(&row.table);
+                names.extend(row.tables());
                 let item = row.item.as_ref().and_then(|item| items.get(item));
                 kinds.extend(item.map(|def| ContainerKind::for_category(&def.category)));
                 // A made gem or piece goes to the bag.
@@ -568,7 +613,7 @@ impl LootboxBook {
 
     /// A draw of `lockbox`'s served `rule` from `seed`: the stack it gives and the
     /// answer's reward; `None` only for a split of no weight over the rule's tiers, a loop of
-    /// `table:` rows or a gem or piece that cannot be made.
+    /// `table:` rows or a gem or piece that cannot be made, a vault's with no `otherwise`.
     fn draw(
         &self,
         content: &WorldContent,
@@ -592,7 +637,13 @@ impl LootboxBook {
             }
             let amount = |def: &ItemDef| self.data.amounts.of(def, tier);
             let values = seed.rotate_left(31);
-            let stack = self.given(content, row, &amount, Some(opener), &mut dice, values)?;
+            let Some(stack) = self.given(content, row, &amount, Some(opener), &mut dice, values)
+            else {
+                // A vault with no piece for the opener draws its `otherwise` at the same tier.
+                let otherwise = row.gear.as_ref().and_then(|gear| gear.otherwise.as_ref());
+                table = self.data.tables.get(otherwise?)?;
+                continue;
+            };
             let def = content.items.get(&stack.prefab)?;
             let made = !matches!(stack.data, ItemData::Plain);
             let reward = Reward {
@@ -610,9 +661,8 @@ impl LootboxBook {
     /// What `row` gives: a stack of its item of its amount, else of `amount`'s; one of its gems
     /// ([`gems`]) made at level 1, as the forge
     /// makes a gem with no values of its own (ours); or its piece rolled at the prefab's rarity and
-    /// level 0; its draws with `dice`, a gem's or piece's values from `seed`. A class piece is a
-    /// loot piece `opener`'s class may equip ([`crate::gear::check`], its level aside), at its
-    /// world's chest rarity; none without an opener.
+    /// level 0; its draws with `dice`, a gem's or piece's values from `seed`. A vault piece is
+    /// `opener`'s ([`crate::gearcraft::vault_piece`]); none without an opener.
     fn given(
         &self,
         content: &WorldContent,
@@ -636,20 +686,14 @@ impl LootboxBook {
             return Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gem(made)));
         }
         if let Some(gear) = &row.gear {
-            let (def, rarity) = match &gear.item {
-                Some(item) => items.get(item).map(|def| (def, def.effective_rarity()))?,
-                None => {
-                    let opener = opener?;
-                    let (class, gear) = (opener.wearer.class, opener.wearer.gear.as_ref());
-                    let wears = |def: &ItemDef| {
-                        crate::gear::check(def, &ItemData::Plain, gear, class, u32::MAX).is_ok()
-                    };
-                    let def = content.pick_piece_of(wears, seed.rotate_left(17))?;
-                    (def, content.data.chest_rarity(opener.level))
-                }
-            };
+            if gear.vault {
+                let opener = opener?;
+                let wearer = (&opener.subject, opener.gear.as_ref());
+                return crate::gearcraft::vault_piece(content, wearer, seed);
+            }
+            let def = items.get(gear.item.as_ref()?)?;
             let tuning = &content.data.tuning().gear;
-            let made = crate::gear::roll(def, rarity, 0, seed, tuning)?;
+            let made = crate::gear::roll(def, def.effective_rarity(), 0, seed, tuning)?;
             return Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(made)));
         }
         let def = items.get(row.item.as_ref()?)?;
@@ -869,7 +913,7 @@ impl crate::Instance {
 
 /// The items `row` gives one of, a `table:` row's not followed: its `item`, given as a stack
 /// ([`stacked`]); its `gem`'s gems ([`gems`]); its `gear` prefab, which must be gear; none when
-/// it gives none of these or gives an amount of a gem or piece; a class piece's, every loot
+/// it gives none of these or gives an amount of a gem or piece; a vault piece's, every loot
 /// piece.
 fn gives<'a>((items, records): (&'a ItemCatalog, &GemTiers), row: &Row) -> Vec<&'a ItemDef> {
     let one = |def: Option<&'a ItemDef>| def.into_iter().collect();
@@ -879,7 +923,7 @@ fn gives<'a>((items, records): (&'a ItemCatalog, &GemTiers), row: &Row) -> Vec<&
             .into_iter()
             .map(|(def, _)| def)
             .collect(),
-        (None, None, Some(gear)) if row.n.is_none() => match (&gear.item, gear.class_piece) {
+        (None, None, Some(gear)) if row.n.is_none() => match (&gear.item, gear.vault) {
             (Some(item), false) => one(items.get(item).filter(|def| def.gear.is_some())),
             (None, true) => crate::gear::loot_pieces(items).collect(),
             _ => Vec::new(),
@@ -951,23 +995,31 @@ fn gem_tier_table(
             gems.push(gem);
         }
     }
-    let item = |item: &String| Row {
+    let item = |item: &String, n| Row {
         item: Some(item.clone()),
+        n,
         ..Row::default()
     };
+    let amount = rule.dust.range(..=tiers[0]).next_back();
+    let amount = amount.map(|(_, &amount)| [amount, amount]);
     let dusts = colour.elements.iter().filter_map(|e| rule.elements.get(e));
-    let mut parts = vec![gems];
+    let mut others: Vec<Row> = Vec::new();
     if dust {
-        parts.push(dusts.clone().map(|dusts| item(&dusts.dust)).collect());
+        others.extend(dusts.clone().map(|dusts| item(&dusts.dust, amount)));
     }
     if dust && tiers[0] >= colour.sparks {
-        parts.push(dusts.map(|dusts| item(&dusts.sparks)).collect());
+        others.extend(dusts.map(|dusts| item(&dusts.sparks, None)));
     }
-    // Each part alike, and each row of a part.
+    // Each share by the split, each row of a share alike; the gems all of it without dust.
+    let gem_share = if others.is_empty() {
+        100.0
+    } else {
+        rule.split.gem
+    };
     let mut rows = Vec::new();
-    for part in &parts {
+    for (share, part) in [(gem_share, &gems), (rule.split.dust, &others)] {
         #[allow(clippy::cast_precision_loss)] // a few rows
-        let p = 100.0 / (parts.len() * part.len()) as f64;
+        let p = share / part.len().max(1) as f64;
         rows.extend(part.iter().map(|row| Row { p, ..row.clone() }));
     }
     Some(Table {
@@ -1081,16 +1133,11 @@ impl Registry {
         // A trashed box, or one in the overflow, is refused (ours).
         let trashed = matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow);
         let rule = rule.filter(|rule| !trashed && book.serves(lockbox, rule));
-        let ground = self
-            .located(session)
-            .ok()
-            .and_then(|(_, at)| at.adventure_ground());
-        let wearer = self
-            .wearer(session)
-            .map_err(|_| InventoryError::NotInWorld)?;
+        let wearer = self.wearer(session);
+        let subject = Subject::of(self, session, content.data.vault_route());
         let opener = Opener {
-            wearer,
-            level: ground.map_or(1, |ground| ground.world().tier.get()),
+            subject: subject.ok_or(InventoryError::NotInWorld)?,
+            gear: wearer.map_err(|_| InventoryError::NotInWorld)?.gear,
         };
         let mut tried = player.inventory.clone();
         let opened = rule.and_then(|rule| {

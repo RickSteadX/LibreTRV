@@ -4299,7 +4299,8 @@ impl WorldHost {
     /// experience told after the kill's frames to its killer's own client and kept
     /// ([`WorldHost::progress_made`]), and, after a level up, the restat after those: the unlocked
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
-    /// are kept first (`crafting`), then the floors cleared ([`WorldHost::keep_clears`]); the
+    /// or passed a profession tier are kept first (`crafting`), then the floors cleared
+    /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
     /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         let broke = events.iter().filter_map(|out| match out.event {
@@ -4313,7 +4314,7 @@ impl WorldHost {
 
     /// [`WorldHost::route_with_progress`] but the chests' rewards.
     fn route_gains(&mut self, store: &mut Store, events: Vec<Outgoing>) {
-        self.keep_crafts(store, &events);
+        let tiers = self.keep_crafts(store, &events);
         self.keep_clears(store, &events);
         let mut gains: BTreeMap<SessionId, Vec<Gain>> = BTreeMap::new();
         for outgoing in &events {
@@ -4339,6 +4340,7 @@ impl WorldHost {
         }
         if gains.is_empty() {
             self.route(events, None);
+            self.earn_tier_mastery(store, &tiers);
             return;
         }
         // A level up's new stats go after the frames that show the level ([`progress_made`]).
@@ -4358,6 +4360,7 @@ impl WorldHost {
             }
         }
         self.route(events, None);
+        self.earn_tier_mastery(store, &tiers);
         for (killer, mine) in gains {
             for gain in mine {
                 self.progress_made(store, killer, gain.amount, gain.progress, gain.levels);
@@ -4403,7 +4406,9 @@ impl WorldHost {
     /// what the new level changes in place ([`HubEntry::changes`]): the class progression, the
     /// abilities it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the
     /// skin of the level, every other item it held kept with its id, then what it wears follows
-    /// ([`WorldHost::follow_level`]). The others are told of the level up as the encode table says.
+    /// ([`WorldHost::follow_level`]) and the levels pay their mastery
+    /// ([`WorldHost::class_mastery`]). The others are told of the level up as the encode table
+    /// says.
     fn progress_made(
         &mut self,
         store: &mut Store,
@@ -4448,6 +4453,8 @@ impl WorldHost {
         if levels > 0 {
             self.keep_look(session);
             self.follow_level(store, session);
+            let grants = self.class_mastery(&profile, progress, levels);
+            self.earn_mastery(store, session, &grants);
         }
     }
 

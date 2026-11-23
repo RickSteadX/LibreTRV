@@ -817,6 +817,7 @@ impl<'a> Uses<'a> {
             None => false,
         };
         let boost = boost(&content.prefabs, def).is_some();
+        let gearcraft = trove_world::gearcraft::item_roots(&content.recipes, path).is_some();
         // An unlocker of a recipe or collectable troved gives, or a stash, used from the bag
         // (`crate::world::host`'s unlocks); a fish, geode companion or memento alone does nothing.
         let gives = |found: &Collectable| match found.kind {
@@ -824,7 +825,7 @@ impl<'a> Uses<'a> {
             kind => self.players.collectable_key(kind, &found.key).is_some(),
         };
         let collects = def.unlocks.iter().any(gives) || def.random_unlock.is_some();
-        let used = opens || pinata || taken || unlocks || boost || collects;
+        let used = opens || pinata || taken || unlocks || boost || gearcraft || collects;
         let used = used || def.gear.is_some() || def.gem.is_some();
         (!used).then_some("an item troved serves no use of")
     }

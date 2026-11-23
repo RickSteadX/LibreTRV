@@ -11,7 +11,6 @@ tiers:
   normal: {health: 1.0, swing: 1.0} # ours
   elite: {health: 4.0, swing: 1.5}  # ours
   boss: {health: 12.0, swing: 2.0}  # ours
-chest_rarity: [Uncommon, Uncommon, Uncommon, Rare, Rare, Epic, Epic, Legendary, Legendary, Relic]  # ours: by zone level, the last above
 
 # A mob's mind (trove_world::mobs), copied into each mob at its birth. Its chase speed is
 # mobs.yaml's birth stat 8, MovementSpeed, x 0.1 (68: 6.8 blocks a second).
@@ -143,10 +142,25 @@ loot:
   pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
   pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
 
-# Experience (trove_world::progress).
+# Experience (trove_world::progress; progression design-v2 2.6). A kill pays its zone level's `kill` to the killer
+# and to each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills; a cleared lair pays its zone
+# level's `lair` to every player standing in it, a dungeon `dungeon_factor` times that. Each grant is the player's
+# own: times its experience boosts, divided by `slowdown`, rounded, at least 1.
 xp:
-  kill: 6                     # a kill's experience; OBSERVED
-  boss_kill_share: 10         # a boss's kill counts as this many kills; ours
+  slowdown: 3     # the owner, 2026-11-23 ("3x"): every kill and clear grant is divided by this; 1 is the official fit
+  kill: [6, 13, 21, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0, 3, 5
+  lair: [24, 108, 192, 276, 516, 756, 1050, 1344, 1638, 2457, 3276, 3276, 3276, 3276, 3276, 3276]  # ours, OBSERVED at 0, 3, 5
+  dungeon_factor: 3.5   # a dungeon clear is this many lair clears; ours, OBSERVED ratios 2 and 4.5
+  boss: {lair: 1, dungeon: 1.5}   # a boss's kill experience, in kills; OBSERVED
+  level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED, D7)
+  cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier (ours);
+                        # false is the OBSERVED uncapped quest experience
+
+# Trove mastery (progression design-v2 2.7): a grant of play pays the files' points (meta.binfab's source points
+# times the collectable's multiplier), divided by `slowdown`, rounded, at least 1. An admin's `mastery.grant` is
+# not divided; other admin grants pay nothing.
+mastery:
+  slowdown: 1     # ours: divides every mastery grant of play, like xp.slowdown; 1 is the files' points
 
 # A rolled stat's value at its rarity's tier 1, by troved's stat name, and where a roll lands.
 gear:

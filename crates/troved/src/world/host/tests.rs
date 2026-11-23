@@ -4026,6 +4026,168 @@ new: []
     assert!(kept.iter().all(|(kind, key)| owns(&f, *kind, key)));
 }
 
+/// The parameters of each mastery grant among `messages` (a class's experience has one).
+fn mastery_granted(messages: &[RawMessage]) -> Vec<Vec<crate::world::net_event::Param>> {
+    use crate::world::net_event::parse_params;
+    let events = messages
+        .iter()
+        .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok());
+    let grants = events.filter(|e| e.event_name == "GrantExperience");
+    let params = grants.map(|e| parse_params(&e.params.bytes).unwrap());
+    params.filter(|params| params.len() == 4).collect()
+}
+
+/// The parameters of a mastery grant of the track's points of `source` (once `multiplier`), told
+/// with `detail` and `name`.
+fn mastery_grant(
+    table: &trove_content::tables::MasteryTable,
+    (source, multiplier): (i64, i64),
+    detail: i64,
+    name: &str,
+) -> Vec<crate::world::net_event::Param> {
+    use crate::world::net_event::Param;
+    vec![
+        Param::Int(i64::from(table.points[&source]) * multiplier),
+        Param::Int(source),
+        Param::Int(detail),
+        Param::text(name.as_bytes().to_vec()),
+    ]
+}
+
+/// A mount used from the bag and a Helmet style the Loot Collector takes pay the files' mastery,
+/// each told with its source on 0x1C4 (progression design-v2 2.7); the mount an admin grants pays
+/// none.
+#[test]
+fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins_none() {
+    use crate::world::content::{PlayerBuilder, SYNTHETIC_MARK, Style};
+    use trove_content::tables::{Appearance, Collectable, ItemCatalog, ItemDef, MasteryTable};
+    use trove_content::tables::{Material, Multipliers, Station, UpgradeStation, YieldRule};
+    use trove_content::tables::{appearance_type, collection_type, item_type, upgrade_station};
+    use trove_world::inventory::global_slot;
+
+    const MOUNT_ITEM: &str = "item/mount/zq_mount";
+    const HAT: &str = "item/equipment/zq_helm";
+    let mount = format!("collections/mount/{SYNTHETIC_MARK}_2");
+    let helm = format!("{SYNTHETIC_MARK}_helm.blueprint");
+    let collector = Station {
+        profession: -1,
+        upgrades: Some(UpgradeStation {
+            kind: upgrade_station::DECONSTRUCTOR,
+            offers: Vec::new(),
+        }),
+        ..Station::default()
+    };
+    let mut content = crafting_content(collector, Vec::new());
+    let mount_item = ItemDef {
+        unlocks: vec![Collectable {
+            kind: collection_type::MOUNT,
+            key: mount.clone(),
+        }],
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(MOUNT_ITEM)
+    };
+    let hat = ItemDef {
+        item_type: item_type::HAT,
+        blueprint: Some(helm.clone()),
+        tags: vec![trove_world::deconstruct::UNLOCKED_TAG.into()],
+        category: "Items".into(),
+        ..ItemDef::new(HAT)
+    };
+    let items = content.items.items.iter().cloned().chain([mount_item, hat]);
+    let items = ItemCatalog::from_items(items.collect());
+    content = content.with_items(items);
+    let rule = YieldRule {
+        fixed: vec![Material {
+            prefab: ZQ_ORE.into(),
+            count: 1,
+        }],
+        ..YieldRule::default()
+    };
+    let kind = upgrade_station::DECONSTRUCTOR;
+    content.deconstruct = (content.deconstruct).with_table(item_type::HAT, kind, "hat", vec![rule]);
+    // The sources EquipmentAppearanceHelmet's and Mount's points (FACT, the 103-457 track), the
+    // mount in a ×2 group.
+    content.mastery = MasteryTable {
+        deltas: vec![0, 0, 1_000],
+        level_rewards: vec![Vec::new(); 3],
+        points: BTreeMap::from([(1, 10), (3, 50)]),
+        ..MasteryTable::default()
+    };
+    content.multipliers = Multipliers::from_rows([(collection_type::MOUNT, mount.as_str(), 2.0)]);
+    let wanted = [
+        mastery_grant(&content.mastery, (3, 2), collection_type::MOUNT, &mount),
+        mastery_grant(
+            &content.mastery,
+            (1, 1),
+            collection_type::EQUIPMENT_APPEARANCE,
+            &helm,
+        ),
+    ];
+    let style = Style {
+        appearance: Appearance {
+            blueprint: helm.clone(),
+            name_key: String::new(),
+            description_key: String::new(),
+            appearance_type: appearance_type::HELMET,
+            tags: Vec::new(),
+            prefab: String::new(),
+        },
+        item_type: item_type::HAT,
+    };
+    let players = PlayerBuilder::synthetic();
+    let looks = players.looks().clone().with_style(style);
+    let entry = Arc::new(HubEntry::synthetic_with(players.with_looks(looks), None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let (station, mut to_alice, mut to_bob) = at_station(&mut f, 1);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let stack = [
+        trove_world::ItemStack::new(MOUNT_ITEM, 1),
+        trove_world::ItemStack::new(HAT, 1),
+    ];
+    f.host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+        .unwrap();
+    let held = |f: &Fixture, prefab: &str| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        let mut items = inventory.items();
+        let (kind, at, slot) = items.find(|(.., slot)| slot.item.prefab == prefab).unwrap();
+        (slot.item.id.0 as i64, global_slot(kind, at).unwrap())
+    };
+    let granted = |messages: Vec<RawMessage>| mastery_granted(&messages);
+    drain(&mut to_alice);
+
+    let (mount_item, _) = held(&f, MOUNT_ITEM);
+    f.host.consume_item(&mut f.store, SessionId(1), mount_item);
+    assert_eq!(granted(drain(&mut to_alice)), wanted[..1]);
+
+    f.host
+        .change_collections(
+            &mut f.store,
+            Actor::server(),
+            bob,
+            &[(2, mount.clone())],
+            true,
+        )
+        .unwrap();
+    assert!(f.host.members[&SessionId(2)].collected.holds(2, &mount));
+    assert!(
+        granted(drain(&mut to_bob)).is_empty(),
+        "an admin's grant pays none"
+    );
+
+    let (_, slot) = held(&f, HAT);
+    let request = Deconstruct {
+        operation: Operation::Collect,
+        items: vec![(slot, 1)],
+        station: station as i64,
+    };
+    f.host
+        .deconstruct(&mut f.store, SessionId(1), &request)
+        .unwrap();
+    assert_eq!(granted(drain(&mut to_alice)), wanted[1..]);
+}
+
 /// The fastest a client lets `ally` move after the spawn and updates among `messages`: its stat 8,
 /// MovementSpeed, as the client computes it ([`trove_world::stats::StatSheet::value`], FACT
 /// `FUN_1408f35b0`) from the ally's 0x0E as its updates leave it, times 0.1 (FACT
@@ -4429,13 +4591,49 @@ fn a_costume_changes_the_skin_in_place_for_everyone_and_is_stored() {
     assert!(profile.costumes.is_empty());
 }
 
+/// A kill that takes a class up a level is stored and shown, and pays the level's mastery; at 20
+/// also its milestone's and the level skin's it reaches (progression design-v2 2.7).
 #[test]
 fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::testing::{built, entry};
+    use crate::world::content::{BaseStats, PlayerBuilder};
+    use trove_content::tables::{MasteryTable, collection_type};
     use trove_store::Character;
+    use trove_world::progress::XP_TO_NEXT;
 
-    let mut f = Fixture::new();
+    // Every class the fixture's knight with a level skin at 20, as the class files name theirs.
+    const LEVEL_SKIN: &str = "zq_lvl3";
+    let mut knight = built::knight();
+    knight.look.skins.insert(20, LEVEL_SKIN.to_owned());
+    let skin = knight.skins["zq_lvl1"].clone();
+    knight.skins.insert(LEVEL_SKIN.to_owned(), skin);
+    let classes = CLASS_NUMBERS
+        .iter()
+        .map(|(number, _)| (*number, knight.clone()));
+    let dodge = vec![built::item("ability_dodge", Some(20))];
+    let stats = BaseStats::of(trove_world::data::Data::builtin());
+    let players = PlayerBuilder::from_parts(classes.collect(), dodge, Vec::new(), stats);
+    // The sources ClassLevel's, ClassLevel20Milestone's and Skin's points (FACT, the 103-457
+    // track), a level far off, so the mastery level stays.
+    let mut content = (*tables::placeholder()).clone();
+    content.mastery = MasteryTable {
+        deltas: vec![0, 1_000_000],
+        level_rewards: vec![Vec::new(); 2],
+        points: BTreeMap::from([(5, 35), (8, 15), (9, 125)]),
+        ..MasteryTable::default()
+    };
+    let fourth = mastery_grant(&content.mastery, (8, 1), 4, "");
+    let wanted = [
+        mastery_grant(&content.mastery, (8, 1), 20, ""),
+        mastery_grant(&content.mastery, (9, 1), 20, ""),
+        mastery_grant(&content.mastery, (5, 1), collection_type::SKIN, LEVEL_SKIN),
+    ];
+    let entry = Arc::new(entry::hub(players, None));
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
     let (alice, bob) = (f.account("Alice"), f.account("Bob"));
-    // Alice's class stands 2 short of level 4 in the store (120 takes level 3 to 4).
+    let xp = trove_world::data::Data::builtin().tuning().xp;
+    let kill = xp.slowed(f64::from(xp.kill[0]));
     let (_, _) = f.join(1, alice, 41);
     let wire = f
         .host
@@ -4444,88 +4642,120 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
         .active_class;
     f.host.leave(&mut f.store, SessionId(1));
     let class_id = u32::try_from(wire).unwrap();
-    f.store
-        .profile()
-        .upsert_character_local(
-            alice,
-            &Character {
-                class_id,
-                level: 3,
-                xp: 118,
-                prestige: 0,
-                gear: None,
-            },
-        )
-        .unwrap();
+    // Alice's class stands a Novice kill short of the level after `level` in the store.
+    let stand = |f: &mut Fixture, level: u32| {
+        let character = Character {
+            class_id,
+            level,
+            xp: i64::from(XP_TO_NEXT[level as usize] - kill),
+            prestige: 0,
+            gear: None,
+        };
+        let mut profile = f.store.profile();
+        profile.upsert_character_local(alice, &character).unwrap();
+    };
+    // Alice beside a fae and Bob past the kill's reach, so its experience is Alice's alone.
+    let beside_a_fae = |f: &mut Fixture| {
+        let mob = fae_beside(f, alice);
+        f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
+        let reach = trove_world::data::Data::builtin().loot().near.reach;
+        f.moved(2, [mob[0] - 1.0 - reach - 5.0, mob[1], mob[2]]);
+    };
+    // Alice's abilities until the fae dies: the frames of the kill to each.
+    let killed = |f: &mut Fixture, to_alice: &mut OutboxReader, to_bob: &mut OutboxReader| {
+        let now = Instant::now();
+        for _ in 0..10 {
+            f.host
+                .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
+            let own = drain_frames(to_alice);
+            let seen = drain_frames(to_bob);
+            if own.len() >= 2 {
+                return (own, seen);
+            }
+        }
+        panic!("no kill within ten abilities");
+    };
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    let changed = |message: &RawMessage| -> Vec<u64> {
+        let components = update_components(message);
+        components.iter().map(|(wire, _)| *wire).collect()
+    };
+
+    // From 3 to 4: the level up changes her class progression alone, so Bob sees only the level
+    // up, and the level's mastery alone pays.
+    stand(&mut f, 3);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    beside_a_fae(&mut f);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let (own, seen) = killed(&mut f, &mut to_alice, &mut to_bob);
+    assert_eq!(
+        names(&own[1]),
+        ["GrantExperience", "ApplyLevelUpEffects", update.as_str()]
+    );
+    assert_eq!(changed(&own[1][2]), [0x14]);
+    assert_eq!(names(&seen[1]), ["ApplyLevelUpEffects"]);
+    assert_eq!(mastery_granted(&own[2]), [fourth]);
+    f.host.leave(&mut f.store, SessionId(2));
+    f.host.leave(&mut f.store, SessionId(1));
+
+    // From 19 to 20.
+    stand(&mut f, 19);
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, _) = f.join(2, bob, 42);
     // The entry read it.
-    assert_eq!(f.host.level(SessionId(1)), 3);
+    assert_eq!(f.host.level(SessionId(1)), 19);
     let profile = f.host.player_profile(&mut f.store, SessionId(1)).unwrap();
-    assert_eq!(profile.progress_of(wire), trove_world::Progress::at(3, 118));
-    let mob = fae_beside(&mut f, alice);
-    f.moved(1, [mob[0] - 1.0, mob[1], mob[2]]);
+    assert_eq!(
+        profile.progress_of(wire),
+        trove_world::Progress::at(19, XP_TO_NEXT[19] - kill)
+    );
+    beside_a_fae(&mut f);
     drain(&mut to_alice);
     drain(&mut to_bob);
     let embedded_before = f.host.own_ids(EntityId(41)).embedded;
-    let now = Instant::now();
-    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
-    for _ in 0..10 {
-        f.host
-            .strike(&mut f.store, SessionId(1), Strike::Ability, None, now);
-        let own = drain_frames(&mut to_alice);
-        let seen = drain_frames(&mut to_bob);
-        if own.len() < 2 {
-            continue;
-        }
-        // The kill, then GrantExperience, the level up and what level 4 changes in place: the
-        // fixture's classes unlock nothing past level 1 and wear one skin, so her class
-        // progression alone.
-        assert_eq!(
-            names(&own[1]),
-            ["GrantExperience", "ApplyLevelUpEffects", update.as_str()]
-        );
-        let changed: Vec<u64> = update_components(&own[1][2])
-            .iter()
-            .map(|(wire, _)| *wire)
-            .collect();
-        assert_eq!(changed, [0x14]);
-        // Bob sees the level up; nothing of his view of her changes.
-        assert_eq!(names(&seen[1]), ["ApplyLevelUpEffects"]);
-        // Then both get her new stats: the class progression's modifiers of level 4.
-        for frames in [&own, &seen] {
-            assert_eq!(names(&frames[2]), [update.as_str()]);
-            let changed: Vec<u64> = update_components(&frames[2][0])
-                .iter()
-                .map(|(wire, _)| *wire)
-                .collect();
-            assert_eq!(changed, [0x0e]);
-        }
-        // Every item keeps its id: an ability that runs stays the entity the client holds.
-        assert_eq!(f.host.own_ids(EntityId(41)).embedded, embedded_before);
-        assert_eq!(f.host.level(SessionId(1)), 4);
-        let stored: Vec<Character> = f
-            .store
-            .profile()
-            .load(alice)
-            .unwrap()
-            .characters
-            .into_iter()
-            .map(|row| row.value)
-            .collect();
-        assert_eq!(
-            stored,
-            [Character {
-                class_id,
-                level: 4,
-                xp: 4,
-                prestige: 0,
-                gear: None,
-            }]
-        );
-        return;
+    let (own, seen) = killed(&mut f, &mut to_alice, &mut to_bob);
+    // The kill, then GrantExperience, the level up and what level 20 changes in place: her class
+    // progression and the level skin she wears now.
+    assert_eq!(
+        names(&own[1]),
+        ["GrantExperience", "ApplyLevelUpEffects", update.as_str()]
+    );
+    assert_eq!(changed(&own[1][2]), [0x14, 0x1ac, 0x178]);
+    // Bob sees the level up and her skin.
+    assert_eq!(names(&seen[1]), ["ApplyLevelUpEffects", update.as_str()]);
+    // Her own client then gets the mastery of the level, its milestone and the level skin, in that
+    // order, and her 0x1C4.
+    assert_eq!(mastery_granted(&own[2]), wanted);
+    assert_eq!(names(&own[2]).last(), Some(&update));
+    // Then both get her new stats: the class progression's modifiers of level 20.
+    for frame in [&own[3], &seen[2]] {
+        assert_eq!(names(frame), [update.as_str()]);
+        assert_eq!(changed(&frame[0]), [0x0e]);
     }
-    panic!("no kill within ten abilities");
+    // Every item keeps its id: an ability that runs stays the entity the client holds.
+    assert_eq!(f.host.own_ids(EntityId(41)).embedded, embedded_before);
+    assert_eq!(f.host.level(SessionId(1)), 20);
+    let stored: Vec<Character> = f
+        .store
+        .profile()
+        .load(alice)
+        .unwrap()
+        .characters
+        .into_iter()
+        .map(|row| row.value)
+        .collect();
+    assert_eq!(
+        stored,
+        [Character {
+            class_id,
+            level: 20,
+            xp: 0,
+            prestige: 0,
+            gear: None,
+        }]
+    );
 }
 
 #[test]
@@ -4684,16 +4914,17 @@ fn swings_wear_a_mob_down_kill_it_and_it_goes_away() {
             1
         );
         hits += 1;
-        let (own_frames, seen) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
-        assert_eq!(seen.len(), 1);
-        let (own, seen) = (names(&own_frames[0]), names(&seen[0]));
+        let (own_frames, seen_frames) = (drain_frames(&mut to_alice), drain_frames(&mut to_bob));
+        let (own, seen) = (names(&own_frames[0]), names(&seen_frames[0]));
         let died = own.contains(&"PlayDyingEffects".to_owned());
-        // A kill's experience follows the kill for the killer alone: GrantExperience (6) and the
-        // class progression (trove_world::progress).
-        assert_eq!(own_frames.len(), if died { 2 } else { 1 });
-        if died {
-            let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
-            assert_eq!(names(&own_frames[1]), ["GrantExperience", update.as_str()]);
+        // A kill's experience follows the kill for the killer and for Bob near it, each its own:
+        // GrantExperience and the class progression (trove_world::progress).
+        for frames in [&own_frames, &seen_frames] {
+            assert_eq!(frames.len(), if died { 2 } else { 1 });
+            if died {
+                let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+                assert_eq!(names(&frames[1]), ["GrantExperience", update.as_str()]);
+            }
         }
         let shown: &[&str] = if died {
             &["SetHealthLocal", "DamageReceived", "PlayDyingEffects"]
@@ -10640,6 +10871,7 @@ struct Game {
     items: trove_content::tables::ItemCatalog,
     prefabs: trove_content::tables::Prefabs,
     lootboxes: trove_world::lootbox::LootboxBook,
+    recipes: trove_content::tables::RecipeBook,
 }
 
 impl Game {
@@ -10655,6 +10887,7 @@ impl Game {
             items: Default::default(),
             prefabs: Default::default(),
             lootboxes: Default::default(),
+            recipes: Default::default(),
         }
     }
 
@@ -10675,6 +10908,7 @@ impl Game {
             items: &self.items,
             prefabs: &self.prefabs,
             lootboxes: &self.lootboxes,
+            recipes: &self.recipes,
             engine: &self.engine,
             component,
             catalog: None,
@@ -14829,6 +15063,216 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
     assert_eq!(f1_changes(&drain(&mut to_alice), 41).1, [*effect]);
 }
 
+/// A Pureforged item used from the bag runs its slot's vault splitter for its player as it
+/// stands (progression step LP9): a knight at Brightforge gets `OnConsumed` and the update that
+/// takes the item and adds a Radiant 3 melee weapon at loot.yaml's vault stars; an ice mage, whose
+/// class wears no melee weapon, gets `OnBlocked (false, "")` and keeps it. A crafted box without
+/// 0x31C, whose recipe's field 19 is that splitter, gives the knight the update alone and the ice
+/// mage the interaction's cancel.
+#[test]
+fn a_pureforged_item_gives_its_piece_or_is_blocked_and_kept() {
+    use trove_content::tables::{
+        ApplyEffects, CONSUMABLE_COMPONENT, ClassGear, Condition, DROP_COMPONENT, EffectDetail,
+        Equip, Gear, IDENTITY_COMPONENT, ItemCatalog, ItemDef, PickupDrop, Prefab, Prefabs,
+        ProfessionTier, Professions, Recipe, RecipeBook, RecipeItem, Requirements, item_rarity,
+        item_type, profession, slot_type,
+    };
+    use trove_world::ItemData;
+
+    const PUREFORGED: &str = "item/consumable/gearcrafting/vault/weapon_melee";
+    const SWORD: &str = "equipment/zq_sword";
+    const SPLITTER: &str = "effects/gearcrafting/vault/weapon_melee_chooser_splitter";
+    const LEAF: &str = "effects/zq/vault/weapon_melee/knight/radiant_3";
+    // A crafted gearcraft box without 0x31C, as a 0x10E weapon's: its recipe's field 19 is the
+    // splitter.
+    const BOX: &str = "item/zq_gearcraft_box";
+    // The splitter passes at Brightforge, Gearcrafting's fourth tier, as the install's chooser of
+    // that tier; its leaf is the knight's (0), a vault one, of Radiant 3.
+    let needs = |conditions| {
+        Some(Requirements {
+            conditions,
+            of_controller: false,
+        })
+    };
+    let brightforge = Condition::Profession {
+        profession: profession::GEARCRAFTING,
+        low: 4.0,
+        high: 4.0,
+        mode: 2,
+    };
+    let apply = EffectDetail::Apply(ApplyEffects {
+        effects: vec![LEAF.to_owned()],
+        ..ApplyEffects::default()
+    });
+    let splitter = Prefab {
+        requirements: needs(vec![brightforge]),
+        ..effect_prefab(SPLITTER, vec![0x5C], f32::MIN, apply)
+    };
+    let drop = EffectDetail::Drop(PickupDrop {
+        table: "gearcrafting_vault_weapon_melee_knight".into(),
+        item_type: "LootTable_Weapon_Melee".into(),
+        ..PickupDrop::default()
+    });
+    let leaf = Prefab {
+        tags: vec!["item_lootbox_gearcrafting_vault_weapon_melee_radiant_3".into()],
+        requirements: needs(vec![Condition::ActiveClass(vec![0])]),
+        ..effect_prefab(LEAF, vec![DROP_COMPONENT], f32::MIN, drop)
+    };
+    let pureforged = ItemDef {
+        category: "Items".into(),
+        components: vec![IDENTITY_COMPONENT, CONSUMABLE_COMPONENT],
+        ..ItemDef::new(PUREFORGED)
+    };
+    let crafted = ItemDef {
+        category: "Items".into(),
+        components: vec![IDENTITY_COMPONENT],
+        ..ItemDef::new(BOX)
+    };
+    let sword = ItemDef {
+        category: "Equipment".into(),
+        name_key: "$prefabs_loot_zq_sword".into(),
+        item_type: item_type::WEAPON_MELEE,
+        equip: Some(Equip {
+            slot_type: slot_type::WEAPON,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+        }),
+        ..ItemDef::new(SWORD)
+    };
+    let wears = |kind| ClassGear {
+        item_types: vec![kind],
+        ..ClassGear::default()
+    };
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let prefabs = content.prefabs.iter().cloned().chain([splitter, leaf]);
+    let prefabs = Prefabs::from_prefabs(prefabs);
+    let mut content = content
+        .with_items(ItemCatalog::from_items(vec![pureforged, crafted, sword]))
+        .with_prefabs(prefabs)
+        .with_class_gear(BTreeMap::from([
+            ("knight".into(), wears(item_type::WEAPON_MELEE)),
+            ("icemage".into(), wears(item_type::WEAPON_STAFF)),
+        ]));
+    // Gearcrafting's tiers at 0, 50, 100, 150 and 200 (FACT, the install's).
+    let tier = |skill| ProfessionTier {
+        skill,
+        ..ProfessionTier::default()
+    };
+    let mut tiers = vec![Vec::new(); 7];
+    tiers[profession::GEARCRAFTING as usize] = [0, 50, 100, 150, 200].map(tier).to_vec();
+    content.professions = Professions::from_tiers(tiers);
+    content.recipes = RecipeBook::from_recipes([Recipe {
+        id: "recipe_zq_gearcraft".into(),
+        results: vec![RecipeItem {
+            prefab: BOX.into(),
+            count: 1,
+            ..RecipeItem::default()
+        }],
+        completion: vec![SPLITTER.into()],
+        ..Recipe::default()
+    }]);
+    let stars = content.data.loot().gear.vault_stars;
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let alice = f.account("Alice");
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
+    let skill = (profession::GEARCRAFTING, 150);
+    let set = f
+        .host
+        .set_crafting_skill(&mut f.store, Actor::server(), alice, skill);
+    assert!(set.unwrap());
+    // The id of her item at `path`, one granted.
+    let granted = |f: &mut Fixture, path: &str| -> i64 {
+        let stack = [trove_world::ItemStack::new(path, 1)];
+        f.host
+            .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test")
+            .unwrap();
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        let held = inventory
+            .items()
+            .find(|(.., slot)| slot.item.prefab == path);
+        held.unwrap().2.item.id.0 as i64
+    };
+    let reply = |frame: &[RawMessage]| {
+        let reply = wire::WorldNetEvent::from_raw(&frame[0]).unwrap();
+        net_event::parse_params(&reply.params.bytes).unwrap()
+    };
+
+    let item = granted(&mut f, PUREFORGED);
+    drain(&mut to_alice);
+    f.host.use_box(&mut f.store, SessionId(1), item, 7);
+    let own = drain(&mut to_alice);
+    let update = format!("0x{:08X}", wire::WorldEntityUpdate::TYPE_ID);
+    assert_eq!(
+        names(&own)[..3],
+        ["ReceiveItemRPC", &update, "CooldownComplete"]
+    );
+    let consumed = [
+        Param::Int64(item),
+        Param::text("OnConsumed"),
+        Param::Int(398),
+    ];
+    assert_eq!(reply(&own)[..3], consumed);
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(PUREFORGED), 0);
+    let made = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == SWORD);
+    let Some(ItemData::Gear(piece)) = made.map(|(.., slot)| &slot.item.data) else {
+        panic!("no rolled sword");
+    };
+    assert_eq!((piece.rarity, piece.level), (item_rarity::RADIANT3, stars));
+    // The crafted box without 0x31C: the update alone.
+    let swords = |f: &Fixture| {
+        f.host
+            .registry
+            .inventory(SessionId(1))
+            .unwrap()
+            .count_of(SWORD)
+    };
+    let item = granted(&mut f, BOX);
+    drain(&mut to_alice);
+    f.host.use_box(&mut f.store, SessionId(1), item, 9);
+    let own = names(&drain(&mut to_alice));
+    assert!(
+        own.contains(&update) && !own.contains(&"ReceiveItemRPC".into()),
+        "{own:?}"
+    );
+    assert_eq!(swords(&f), 2);
+
+    f.host.switch_class(&mut f.store, SessionId(1), 6).unwrap();
+    let item = granted(&mut f, PUREFORGED);
+    drain(&mut to_alice);
+    f.host.use_box(&mut f.store, SessionId(1), item, 8);
+    let own = drain(&mut to_alice);
+    assert_eq!(names(&own), ["ReceiveItemRPC"]);
+    let mut payload = net_event::encode_params(&[Param::Uint(0), Param::text("")]);
+    payload.push(0x00);
+    let blocked = [
+        Param::Int64(item),
+        Param::text("OnBlocked"),
+        Param::Int(398),
+        Param::text(payload),
+    ];
+    assert_eq!(reply(&own), blocked);
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(PUREFORGED), 1);
+    let item = granted(&mut f, BOX);
+    drain(&mut to_alice);
+    f.host.use_box(&mut f.store, SessionId(1), item, 10);
+    assert_eq!(names(&drain(&mut to_alice)), ["CancelInteractionRPC"]);
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!((inventory.count_of(BOX), inventory.count_of(SWORD)), (1, 2));
+}
+
 /// An `OnFuelChanged`: its holder, (type, old, new) and field 4.
 type FuelTold = (u64, (u64, f32, f32), Option<u32>);
 
@@ -18266,6 +18710,8 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
         content.mastery = MasteryTable {
             deltas,
             level_rewards: vec![Vec::new(); 3],
+            // The source Badge's points (FACT, the 103-457 track).
+            points: BTreeMap::from([(20, 20)]),
             ..MasteryTable::default()
         };
     });

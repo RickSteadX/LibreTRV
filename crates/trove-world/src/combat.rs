@@ -213,11 +213,12 @@ pub enum HitForm {
 pub struct StrikeOutcome {
     /// How many mobs and players it hit, no chest counted.
     pub hits: usize,
-    /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit and the
-    /// kills' [`crate::WorldEvent::ExperienceGained`], then [`crate::WorldEvent::PlayerHurt`] (and
-    /// [`crate::WorldEvent::PlayerDied`]) per player hit, then [`crate::WorldEvent::PropHit`] per
-    /// dungeon chest hit, then [`crate::WorldEvent::MobPartsLost`] per mob that lost parts; then a
-    /// level up's restat and a broken chest's loot.
+    /// The hits for every player of the world: [`crate::WorldEvent::MobHit`] per mob hit, then
+    /// [`crate::WorldEvent::PlayerHurt`] (and [`crate::WorldEvent::PlayerDied`]) per player hit,
+    /// then [`crate::WorldEvent::PropHit`] per dungeon chest hit, then
+    /// [`crate::WorldEvent::MobPartsLost`] per mob that lost parts; then the kills'
+    /// [`crate::WorldEvent::ExperienceGained`] and the dead mobs' loot, a level up's restat and a
+    /// broken chest's loot.
     pub events: Vec<Outgoing>,
 }
 

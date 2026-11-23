@@ -121,6 +121,23 @@ impl ZoneLevel {
         RECOMMENDED_LEVELS[usize::from(self.0)]
     }
 
+    /// The lowest class level the level is recommended for: the first number of
+    /// [`ZoneLevel::recommended_levels`] ("12-14" gives 12, "30+" 30).
+    #[must_use]
+    pub fn lowest_recommended(self) -> u32 {
+        let text = self.recommended_levels();
+        let digits = text.split(|c: char| !c.is_ascii_digit()).next();
+        digits.and_then(|digits| digits.parse().ok()).unwrap_or(1)
+    }
+
+    /// The highest zone level whose lowest recommended class level is at or below `class_level`
+    /// (progression D7): the zone a class's experience counts at most. Novice for any class.
+    #[must_use]
+    pub fn highest_for_class(class_level: u32) -> Self {
+        let open = Self::all().filter(|zone| zone.lowest_recommended() <= class_level);
+        open.last().unwrap_or(Self::NOVICE)
+    }
+
     /// The name of the level's world in the store and for admins: `novice`, `adept`, `elite`,
     /// `master`, `uber-1` to `uber-12` (ours, from [`ZoneLevel::name_key`]).
     #[must_use]

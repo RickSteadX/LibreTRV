@@ -87,7 +87,7 @@ props:
   chests:                                            # a dungeon boss's chest by its kit's class
     lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
     recipe: gameplay/chest_quest_recipe              # FACT the prefab (3 hits, loot tags recipe, recipe_event); OBSERVED in captured recipe lairs' boxes
-    large: gameplay/chest_quest_standard_small       # ours, as before; the loot work's lp4 changes this row
+    large: gameplay/chest_quest_standard_large       # FACT the prefab; OBSERVED closing an Uber 9 dungeon
   chest_per_hit: 1                                   # OBSERVED: S1's chest lost 1 a hit
   completion: portal_questcompleted                  # OBSERVED: S1's lair
   teleporter: portal_dungeonbasic                    # FACT: the install's dungeon portal

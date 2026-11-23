@@ -16,22 +16,130 @@
 //! reward ids}`), field 2 the recurring rewards (`MetaLevel`'s power rank and three stat
 //! records), field 3 the 219 rewards (`{0: id, 3: kind, 5: stat records, 6: power rank key}`),
 //! field 4 display brackets, field 5 the cap, 500, field 6 the recurring rewards above it
-//! (`MetaLevelAfterCap`'s power rank and a stat record).
+//! (`MetaLevelAfterCap`'s power rank and a stat record). The stat records are `ModData`: to the
+//! cap +0.6 % MaxHealth and +0.2 % PhysicalDamage and SpellDamage a level (MultiplySum), above it
+//! +1 MagicFind (Add); 15 named levels from 8 to 99 add +1 MaxFlasks, +40 Mining or +20
+//! CraftingSpeed ([`MasteryTable::stats`]; progression design-v2 2.7).
 //!
 //! OBSERVED, the five goldens of 2026-10 (counts only): every own entity's `metamods` power rank
 //! modifier equalled [`MasteryTable::power_rank`] at its 0x1C4 level (13 of 13 that held one), and
 //! every other player's (244 of 244).
+//!
+//! What a grant pays (progression design-v2 2.7): its source's points (field 0) times the
+//! collectable's multiplier ([`Multipliers`]), divided by `mastery.slowdown`
+//! ([`MasteryTable::grant`], the one place points are computed). A collectable pays under the
+//! source of its `KCollectionType` ([`MasteryTable::for_collectable`]; the pairing INFERRED from
+//! the names), a style under EquipmentAppearanceHelmet when it is a helmet (design-v2 D29,
+//! INFERRED). OBSERVED, 4 of 4 grants agree: `pet/dragon_oldblue` 50, `badge/days_silver` 20, the
+//! dragon helm styles 10, `badge/dragon_neon_bronze` none.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use super::catalog::{Modifier, int, objects, text};
 use crate::binfab::{self, Object, Value};
 use crate::tables::PowerRankTable;
 use crate::{Error, Install};
 
 /// Where the Trove mastery track lives.
 pub const MASTERY_PATH: &str = "prefabs/meta/meta.binfab";
+
+/// Where the collectables' mastery multipliers live.
+pub const MULTIPLIERS_PATH: &str = "prefabs/meta/multipliers.binfab";
+
+/// The source (`KMetaExperienceType`) each `KCollectionType` pays under, by kind from 0, a style
+/// that is no helmet's first (module docs).
+const SOURCES: [i64; 19] = [
+    0, 2, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 29, 6, 21,
+];
+
+/// EquipmentAppearanceHelmet, a helmet style's source.
+const HELMET_SOURCE: i64 = 1;
+
+/// The collectables' mastery multipliers, [`MULTIPLIERS_PATH`] (FACT, the 103-457 file: field 0
+/// the groups `{0: multiplier, 1: [{0: KCollectionType, 1: key}]}`, field 1 the multiplier of a
+/// key in no group, 1). Keys are matched without regard to case.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Multipliers {
+    /// Each listed key's multiplier, by kind and lower-cased key.
+    rows: BTreeMap<(i64, String), f32>,
+    /// A key in no group's.
+    rest: f32,
+}
+
+impl Default for Multipliers {
+    /// Every key at 1.
+    fn default() -> Self {
+        Self::from_rows([])
+    }
+}
+
+impl Multipliers {
+    /// The multipliers of a multipliers file (type docs).
+    #[must_use]
+    pub fn parse(data: &[u8]) -> Self {
+        let doc = binfab::parse_sections(data);
+        let Some(root) = doc.root() else {
+            return Self::default();
+        };
+        let mut rows = BTreeMap::new();
+        for group in objects(root, 0) {
+            let multiplier = group.get(0).and_then(Value::as_f32).unwrap_or(1.0);
+            for row in objects(group, 1) {
+                let key = text(row, 1).to_ascii_lowercase();
+                rows.insert((int(row, 0).unwrap_or(-1), key), multiplier);
+            }
+        }
+        #[allow(clippy::cast_precision_loss)] // 1
+        let rest = int(root, 1).map_or(1.0, |rest| rest as f32);
+        Self { rows, rest }
+    }
+
+    /// Reads [`MULTIPLIERS_PATH`]; every key at 1 when the install lacks it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`] when the file cannot be read.
+    pub fn load(install: &Install) -> Result<Self, Error> {
+        match install.entry(MULTIPLIERS_PATH) {
+            Some(_) => Ok(Self::parse(&install.read(MULTIPLIERS_PATH)?)),
+            None => Ok(Self::default()),
+        }
+    }
+
+    /// The multipliers of `rows` (each kind, key and multiplier), every other key at 1: made up,
+    /// for tests.
+    #[must_use]
+    pub fn from_rows<'a>(rows: impl IntoIterator<Item = (i64, &'a str, f32)>) -> Self {
+        let rows = rows.into_iter();
+        Self {
+            rows: (rows.map(|(kind, key, by)| ((kind, key.to_ascii_lowercase()), by))).collect(),
+            rest: 1.0,
+        }
+    }
+
+    /// The multiplier of the collectable of `kind` keyed `key`.
+    #[must_use]
+    pub fn of(&self, kind: i64, key: &str) -> f32 {
+        let found = self.rows.get(&(kind, key.to_ascii_lowercase()));
+        found.copied().unwrap_or(self.rest)
+    }
+}
+
+/// One grant of Trove mastery, as `GrantExperience (points, source, detail, name)` tells it on
+/// 0x1C4: a collectable's detail is its `KCollectionType` and its name its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MasteryGrant {
+    /// The points.
+    pub points: u32,
+    /// Its `KMetaExperienceType`.
+    pub source: i64,
+    /// What of the source.
+    pub detail: i64,
+    /// Which.
+    pub name: String,
+}
 
 /// A reward's kind, field 3 (FACT, `FUN_1406f68e0`). Kind 0 is an unlock (an item, a title, a
 /// slot), which troved grants none of.
@@ -42,17 +150,20 @@ pub mod reward_kind {
     pub const POWER_RANK: i64 = 2;
 }
 
-/// One reward: its kind and, for a power rank, its key ([`crate::tables::power_rank_key`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+/// One reward: its kind and, for a power rank, its key ([`crate::tables::power_rank_key`]), for
+/// stats, its records.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct MasteryReward {
     /// [`reward_kind`].
     pub kind: i64,
     /// Field 6, the power rank key of a [`reward_kind::POWER_RANK`] reward.
     pub power_rank_key: i64,
+    /// Field 5, the stat records of a [`reward_kind::STATS`] reward.
+    pub stats: Vec<Modifier>,
 }
 
 /// A mastery track (module docs).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct MasteryTable {
     /// The experience each level takes from the level below, by level from 0.
     pub deltas: Vec<u32>,
@@ -90,6 +201,7 @@ fn reward(object: &Object<'_>) -> MasteryReward {
     MasteryReward {
         kind: object.get(3).and_then(Value::as_zigzag).unwrap_or_default(),
         power_rank_key: object.get(6).and_then(Value::as_zigzag).unwrap_or_default(),
+        stats: Modifier::read_list(object, 5),
     }
 }
 
@@ -221,32 +333,82 @@ impl MasteryTable {
         levels.flatten().copied().collect()
     }
 
+    /// The rewards of the levels 1 to `level` (module docs), level by level: its named ones, then
+    /// the recurring ones of its side of the cap.
+    fn rewards_through(&self, level: u32) -> impl Iterator<Item = &MasteryReward> {
+        (1..=level.min(self.max_level())).flat_map(move |at| {
+            let named = self.level_rewards[at as usize].iter();
+            let recurring = if at > self.cap {
+                &self.after_cap
+            } else {
+                &self.recurring
+            };
+            named.filter_map(|id| self.rewards.get(id)).chain(recurring)
+        })
+    }
+
     /// The power rank mastery `level` gives (module docs): every power rank reward of the levels
     /// 1 to it, each the power rank of its key in `ranks`.
     #[must_use]
     pub fn power_rank(&self, level: u32, ranks: &PowerRankTable) -> i64 {
-        let of = |reward: &MasteryReward| {
-            if reward.kind == reward_kind::POWER_RANK {
-                ranks.get(reward.power_rank_key)
-            } else {
-                0
-            }
+        let ranked = self.rewards_through(level);
+        let ranked = ranked.filter(|reward| reward.kind == reward_kind::POWER_RANK);
+        ranked.map(|reward| ranks.get(reward.power_rank_key)).sum()
+    }
+
+    /// The stat records mastery `level` gives (module docs), unlabelled as the file has them:
+    /// every stat reward's of the levels 1 to it, level by level.
+    pub fn stats(&self, level: u32) -> impl Iterator<Item = &Modifier> {
+        let stats = self.rewards_through(level);
+        let stats = stats.filter(|reward| reward.kind == reward_kind::STATS);
+        stats.flat_map(|reward| &reward.stats)
+    }
+
+    /// A grant of `source` (module docs): its points in the track times `multiplier`, divided by
+    /// `slowdown` and rounded, at least 1 when the points times `multiplier` are above 0; `None`
+    /// when they are not.
+    #[must_use]
+    pub fn grant(
+        &self,
+        source: i64,
+        detail: i64,
+        name: &str,
+        multiplier: f32,
+        slowdown: f64,
+    ) -> Option<MasteryGrant> {
+        let official = f64::from(*self.points.get(&source)?) * f64::from(multiplier);
+        if official <= 0.0 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let points = (official / slowdown)
+            .round()
+            .clamp(1.0, f64::from(u32::MAX)) as u32;
+        Some(MasteryGrant {
+            points,
+            source,
+            detail,
+            name: name.to_owned(),
+        })
+    }
+
+    /// The grant a player earns with the collectable of `kind` keyed `key` (module docs), a style
+    /// under the helmet's source when `helmet`; `None` for a kind no source pays and for a key of
+    /// multiplier 0.
+    #[must_use]
+    pub fn for_collectable(
+        &self,
+        kind: i64,
+        key: &str,
+        helmet: bool,
+        multipliers: &Multipliers,
+        slowdown: f64,
+    ) -> Option<MasteryGrant> {
+        let source = match kind {
+            0 if helmet => HELMET_SOURCE,
+            _ => *SOURCES.get(usize::try_from(kind).ok()?)?,
         };
-        (1..=level.min(self.max_level()))
-            .map(|at| {
-                let named: i64 = self.level_rewards[at as usize]
-                    .iter()
-                    .filter_map(|id| self.rewards.get(id))
-                    .map(of)
-                    .sum();
-                let recurring = if at > self.cap {
-                    &self.after_cap
-                } else {
-                    &self.recurring
-                };
-                named + recurring.iter().map(of).sum::<i64>()
-            })
-            .sum()
+        self.grant(source, kind, key, multipliers.of(kind, key), slowdown)
     }
 
     /// Number of levels, 0 included.
@@ -364,5 +526,72 @@ mod tests {
         assert!(table.needed(1).is_some_and(|need| need > 0));
         assert!(table.power_rank(1, &ranks) > 0);
         assert!(table.power_rank(1_000, &ranks) > table.power_rank(500, &ranks));
+        // FACT, 103-457: each level to the cap +0.6 % MaxHealth and +0.2 % PhysicalDamage and
+        // SpellDamage, each above it +1 MagicFind, and 15 named stat levels from 8 to 99.
+        let record = |m: &Modifier| (m.stat, m.op, m.amount);
+        let first: Vec<_> = table.stats(1).map(record).collect();
+        assert_eq!(first, [(2, 0, 0.006), (0, 0, 0.002), (1, 0, 0.002)]);
+        assert_eq!(table.stats(99).count(), 99 * 3 + 15);
+        assert_eq!(table.stats(501).last().map(record), Some((13, 1, 1.0)));
+    }
+
+    /// The grants of every OBSERVED kind (module docs) and of a hat style and a ×0 wings, each
+    /// style's source by its appearance type in the loot pools.
+    #[test]
+    fn the_installs_collectables_pay_as_the_official_grants_when_one_is_named() {
+        use crate::tables::{AppearancePools, appearance_type, collection_type as kind};
+
+        let Some(root) = std::env::var_os("TROVE_INSTALL") else {
+            return;
+        };
+        let install = Install::open(root).unwrap();
+        let (table, by) = (
+            MasteryTable::load(&install).unwrap(),
+            Multipliers::load(&install),
+        );
+        let by = by.unwrap();
+        let paid = |kind, key: &str, helmet| {
+            let grant = table.for_collectable(kind, key, helmet, &by, 1.0)?;
+            assert_eq!((grant.detail, &grant.name[..]), (kind, key));
+            Some((grant.source, grant.points))
+        };
+        assert_eq!(
+            paid(kind::PET, "collections/pet/dragon_oldblue", false),
+            Some((4, 50))
+        );
+        assert_eq!(
+            paid(kind::BADGE, "collections/badge/days_silver", false),
+            Some((20, 20))
+        );
+        assert_eq!(
+            paid(kind::BADGE, "collections/badge/dragon_neon_bronze", false),
+            None
+        );
+        assert_eq!(
+            paid(kind::WINGS, "collections/wings/masterynewbie", false),
+            None
+        );
+        let hats = AppearancePools::load(&install).unwrap();
+        let hats = hats.get("hat").unwrap();
+        let style = |group: Option<&str>, prefix: &str| {
+            let groups = hats.groups.iter();
+            let groups = groups.filter(|g| group.is_none_or(|name| g.name == name));
+            let mut all = groups.flat_map(|g| &g.appearances);
+            let found = all.find(|a| a.blueprint.starts_with(prefix)).unwrap();
+            let helmet = found.appearance_type == appearance_type::HELMET;
+            (
+                found.appearance_type,
+                paid(kind::EQUIPMENT_APPEARANCE, &found.blueprint, helmet),
+            )
+        };
+        assert_eq!(style(None, "equipment_helm_dragon_"), (2, Some((1, 10))));
+        assert_eq!(style(Some("Uncommon"), ""), (1, Some((0, 1))));
+        // A style and a recipe that their ×0 rows name pay nothing.
+        let helm = "equipment_helm_mastery_dragon.blueprint";
+        assert_eq!(paid(kind::EQUIPMENT_APPEARANCE, helm, true), None);
+        assert_eq!(
+            paid(kind::RECIPE, "recipe_fw_mastery_castlewall", false),
+            None
+        );
     }
 }

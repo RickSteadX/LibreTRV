@@ -1,21 +1,27 @@
 //! Crafting in the registry ([`Registry::begin_craft`], `trove_world::crafting`): an item made
-//! each time one is due, its ingredients taken then, the refusals that change nothing, and a
-//! limit counted until its reset.
+//! each time one is due, its ingredients taken then, the refusals that change nothing, a limit
+//! counted until its reset, and a gearcraft's piece (`trove_world::gearcraft`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{
-    Category, Collectable, ItemCatalog, ItemDef, Param, Recipe, RecipeBook, RecipeItem,
-    Requirement, Station, collection_type, recipe_item_type,
+    Appearance, ApplyEffects, Category, ClassGear, Collectable, Condition, DROP_COMPONENT, Effect,
+    EffectBase, EffectDetail, Equip, ItemCatalog, ItemDef, Lockbox, Param, PickupDrop, Prefab,
+    Prefabs, ProfessionTier, Professions, RandomEffect, Recipe, RecipeBook, RecipeItem,
+    Requirement, Requirements, Station, UnlockRule, appearance_type, collection_type, item_rarity,
+    item_type, lockbox_rule, profession, recipe_item_type, slot_type,
 };
 use trove_store::Store;
-use trove_world::data::Data;
+use trove_world::crafting::PROFESSIONS;
+use trove_world::data::{Data, LootRules, LootVault};
+use trove_world::gearcraft::{self, Outcome, Subject, VaultRoute};
+use trove_world::lootbox::{Karma, LootboxBook, LootboxData};
 use trove_world::stats::CRAFTING_SPEED;
 use trove_world::{
-    CraftEnd, CraftRefusal, CraftRequest, History, ItemStack, Outgoing, PlayerSeed, Position,
-    SessionId, WorldEvent,
+    CraftEnd, CraftRefusal, CraftRequest, History, ItemData, ItemStack, Outgoing, PlayerSeed,
+    Position, SessionId, WorldEvent, gear,
 };
 
 use crate::common::{Harness, content, flat_worlds, to};
@@ -347,4 +353,628 @@ fn a_daily_recipe_crafts_its_limit_until_eleven_utc_and_a_requirement_is_tested(
     t.registry.tick(again + ms(40));
     let inventory = t.registry.inventory(SessionId(1)).unwrap();
     assert_eq!((inventory.count_of(ORE), inventory.count_of(DUST)), (3, 2));
+}
+
+const STAFF: &str = "equipment/zq_staff";
+const STAFF_BOX: &str = "item/zq_staff_box";
+const CHOOSER: &str = "effects/zq/chooser";
+const ENHANCER: &str = "effects/zq/enhancer";
+const RADIANT_3_TO_5: [i64; 3] = [
+    item_rarity::RADIANT3,
+    item_rarity::RADIANT4,
+    item_rarity::RADIANT5,
+];
+const SHADOW_3_TO_5: [i64; 3] = [
+    item_rarity::SHADOW3,
+    item_rarity::SHADOW4,
+    item_rarity::SHADOW5,
+];
+
+/// An effect prefab at `path` of `component` and `detail`, needing `conditions`.
+fn effect(path: &str, component: u64, detail: EffectDetail, conditions: Vec<Condition>) -> Prefab {
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    Prefab {
+        path: path.into(),
+        components: vec![component],
+        effect: Some(Effect {
+            component,
+            base,
+            detail,
+        }),
+        requirements: Some(Requirements {
+            conditions,
+            of_controller: false,
+        }),
+        ..Prefab::default()
+    }
+}
+
+/// A 0x5C list of `paths`.
+fn list(paths: &[&str]) -> EffectDetail {
+    EffectDetail::Apply(ApplyEffects {
+        effects: paths.iter().map(|path| (*path).to_owned()).collect(),
+        ..ApplyEffects::default()
+    })
+}
+
+/// A 0x226 pick of `entries` by weight.
+fn pick(entries: impl IntoIterator<Item = (String, f32)>) -> EffectDetail {
+    EffectDetail::Random(RandomEffect {
+        entries: entries.into_iter().collect(),
+        as_hit: true,
+        field_2: true,
+    })
+}
+
+/// A gearcraft leaf at `path` of the ice mage's (6) `slot`, its item type named `kind`, from the
+/// `table` prefix (`gearcrafting_crafted_` or `gearcrafting_vault_`), its piece of `rarity`.
+fn leaf(path: &str, table: &str, (slot, kind): (&str, &str), rarity: &str) -> Prefab {
+    Prefab {
+        tags: vec![format!("item_lootbox_gearcrafting_vault_{slot}_{rarity}")],
+        ..effect(
+            path,
+            DROP_COMPONENT,
+            EffectDetail::Drop(PickupDrop {
+                table: format!("{table}{slot}_icemage"),
+                item_type: format!("LootTable_{kind}"),
+                ..PickupDrop::default()
+            }),
+            vec![Condition::ActiveClass(vec![6])],
+        )
+    }
+}
+
+/// A made-up equipment piece at `path` of `kind` in `slot`.
+fn equipment(path: &str, kind: i64, slot: i64) -> ItemDef {
+    ItemDef {
+        category: "Equipment".into(),
+        name_key: format!("$prefabs_loot_{}", path.replace('/', "_")),
+        item_type: kind,
+        equip: Some(Equip {
+            slot_type: slot,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(trove_content::tables::Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+        }),
+        ..ItemDef::new(path)
+    }
+}
+
+/// A made-up gearcraft's tree, as the install's (`trove_world::gearcraft`): a chooser that needs
+/// no `gearcrafting_enhancer` tag, a band from power rank 1,200, a pick of three Radiant staff
+/// leaves at 100, 10 and 1, and an enhancer twin that needs the tag, with one Shadow5 leaf. Every
+/// leaf is the ice mage's (6) and a crafted one.
+fn gearcraft_tree() -> Vec<Prefab> {
+    let staff = ("weapon_staff", "Weapon_Staff");
+    let leaf = |rarity: &str| {
+        let path = format!("effects/zq/{rarity}");
+        leaf(&path, "gearcrafting_crafted_", staff, rarity)
+    };
+    let entries = (3..=5).zip([100.0, 10.0, 1.0]);
+    let pick = pick(entries.map(|(n, w)| (format!("effects/zq/radiant_{n}"), w)));
+    let (low, high, mode) = (1200, 0, 0);
+    let enhancer = Condition::Tags(vec!["gearcrafting_enhancer".into()]);
+    let plain = vec![Condition::SetNone(vec![enhancer.clone()])];
+    vec![
+        effect(CHOOSER, 0x5C, list(&["effects/zq/band"]), plain),
+        effect(
+            "effects/zq/band",
+            0x5C,
+            list(&["effects/zq/pick"]),
+            vec![Condition::PowerRank { low, high, mode }],
+        ),
+        effect("effects/zq/pick", 0x226, pick, Vec::new()),
+        leaf("radiant_3"),
+        leaf("radiant_4"),
+        leaf("radiant_5"),
+        effect(
+            ENHANCER,
+            0x5C,
+            list(&["effects/zq/shadow_5"]),
+            vec![enhancer],
+        ),
+        leaf("shadow_5"),
+    ]
+}
+
+#[test]
+fn a_gearcraft_gives_the_staff_its_tree_rolls_by_power_rank_class_and_tags_in_place_of_its_box() {
+    let base = content();
+    let icemage = base.classes.by_key("icemage").unwrap().id;
+    let wears = ClassGear {
+        item_types: vec![item_type::WEAPON_STAFF],
+        ..ClassGear::default()
+    };
+    let staff = equipment(STAFF, item_type::WEAPON_STAFF, slot_type::WEAPON);
+    let stacked = |path, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = vec![staff, stacked(STAFF_BOX, "Items"), stacked(ORE, "Crafting")];
+    let recipe = Recipe {
+        id: "recipe_zq_gearcraft_staff".into(),
+        inputs: vec![row(ORE, 1)],
+        results: vec![row(STAFF_BOX, 1)],
+        batch_max: 1,
+        completion: vec![CHOOSER.into(), ENHANCER.into()],
+        ..Recipe::default()
+    };
+    let style = |blueprint: &str| Appearance {
+        blueprint: blueprint.into(),
+        name_key: "$zq_staff_style".into(),
+        description_key: String::new(),
+        appearance_type: appearance_type::WEAPON_STAFF,
+        tags: Vec::new(),
+        prefab: String::new(),
+    };
+    let styles = vec![style("zq_staff_a.blueprint"), style("zq_staff_b.blueprint")];
+    let mut content = Arc::unwrap_or_clone(base)
+        .with_items(ItemCatalog::from_items(items))
+        .with_class_gear(BTreeMap::from([("icemage".into(), wears.clone())]))
+        .with_prefabs(Prefabs::from_prefabs(gearcraft_tree()));
+    content.recipes = RecipeBook::from_recipes([recipe.clone()]);
+    content.styles = BTreeMap::from([(item_type::WEAPON_STAFF, styles.clone())]);
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    t.registry.set_class_blocks(BTreeMap::from([(icemage, 6)]));
+    let stars = Data::builtin().loot().gear.crafted_stars;
+
+    // An ice mage at a base power rank of 2,000 and one at 100, each with an ore.
+    let (unlocked, start) = (BTreeSet::new(), Instant::now());
+    let craft = CraftRequest {
+        recipe: "recipe_zq_gearcraft_staff",
+        count: 1,
+        station: None,
+        unlocked: &unlocked,
+        mastery: 0,
+        lacks: &|_| None,
+    };
+    for (session, rank) in [(1, 2000), (2, 100)] {
+        let (account, at) = (t.account(&format!("Mage{session}")), SessionId(session));
+        let seed = PlayerSeed::new(account).with_base_power_rank(rank);
+        t.registry.join_hub(&mut t.store, at, seed).unwrap();
+        t.registry.switch_class(&mut t.store, at, icemage).unwrap();
+        let ore = [ItemStack::new(ORE, 1)];
+        t.registry
+            .grant_items(&mut t.store, account, &ore, &[])
+            .unwrap();
+        assert_eq!(t.registry.begin_craft(at, &craft, start), Ok(1));
+    }
+    t.registry.tick(start + ms(40));
+    let held = |session, prefab| {
+        t.registry
+            .inventory(SessionId(session))
+            .unwrap()
+            .count_of(prefab)
+    };
+
+    // At 2,000: one staff in place of the box, a Radiant 3, 4 or 5 at the crafted stars, with a
+    // style of the staff pool, which the ice mage wears.
+    assert_eq!((held(1, STAFF), held(1, STAFF_BOX)), (1, 0));
+    let inventory = t.registry.inventory(SessionId(1)).unwrap();
+    let (.., made) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == STAFF)
+        .unwrap();
+    let ItemData::Gear(piece) = &made.item.data else {
+        panic!("no rolled staff: {made:?}");
+    };
+    assert!(RADIANT_3_TO_5.contains(&piece.rarity), "{}", piece.rarity);
+    assert_eq!(piece.level, stars);
+    assert!(styles.contains(piece.look.as_ref().unwrap()));
+    let def = content.items.get(STAFF).unwrap();
+    assert!(gear::check(def, &made.item.data, Some(&wears), 6, u32::MAX).is_ok());
+    // At 100 no band holds: the box, as any recipe's result.
+    assert_eq!((held(2, STAFF), held(2, STAFF_BOX)), (0, 1));
+
+    // The enhancer twin gives nothing without its tag; with it, its own leaf and not the plain
+    // chooser's.
+    let mut mage = Subject {
+        class: 6,
+        power_rank: 2000,
+        professions: [0; PROFESSIONS],
+        tags: BTreeSet::new(),
+    };
+    for seed in 0..20 {
+        let plain = gearcraft::resolve(&recipe.completion, &mage, &content, seed);
+        let [Outcome::Piece { rarity, .. }] = plain[..] else {
+            panic!("not one piece: {plain:?}");
+        };
+        assert!(RADIANT_3_TO_5.contains(&rarity));
+    }
+    mage.tags.insert("gearcrafting_enhancer".into());
+    let shadow = Outcome::Piece {
+        item_type: item_type::WEAPON_STAFF,
+        rarity: item_rarity::SHADOW5,
+        stars,
+    };
+    let enhanced = gearcraft::resolve(&recipe.completion, &mage, &content, 0);
+    assert_eq!(enhanced, [shadow]);
+}
+
+/// The install's Radiant hat gearcraft at power rank 2,000 and Brightforge gives an ice mage a
+/// Radiant 3, 4 or 5 hat at the crafted stars, and a made hat a style of the hat pool.
+#[test]
+fn the_installs_radiant_hat_gearcraft_gives_a_radiant_3_to_5_hat() {
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = trove_content::Install::open(root).unwrap();
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    let recipe = content
+        .recipes
+        .get("recipe_gearcrafting_hat_radiant")
+        .unwrap();
+    let mut mage = Subject {
+        class: 6,
+        power_rank: 2000,
+        professions: [0; PROFESSIONS],
+        tags: BTreeSet::new(),
+    };
+    // Brightforge, the fourth Gearcrafting tier.
+    mage.professions[usize::try_from(profession::GEARCRAFTING).unwrap()] = 4;
+    let stars = Data::builtin().loot().gear.crafted_stars;
+    for seed in 0..20 {
+        let outcomes = gearcraft::resolve(&recipe.completion, &mage, &content, seed);
+        let pieces: Vec<&Outcome> = (outcomes.iter())
+            .filter(|outcome| matches!(outcome, Outcome::Piece { .. }))
+            .collect();
+        let [
+            &Outcome::Piece {
+                item_type: item_type::HAT,
+                rarity,
+                stars: made,
+            },
+        ] = pieces[..]
+        else {
+            panic!("not one hat: {outcomes:?}");
+        };
+        assert!(
+            RADIANT_3_TO_5.contains(&rarity) && made == stars,
+            "{outcomes:?}"
+        );
+    }
+    let hat = content.pick_piece(Some(item_type::HAT), 1).unwrap();
+    let made = trove_world::drops::piece(&content, hat, item_rarity::RADIANT3, stars, 1).unwrap();
+    let ItemData::Gear(piece) = made.data else {
+        panic!("no rolled hat");
+    };
+    assert!(content.styles[&item_type::HAT].contains(&piece.look.unwrap()));
+}
+
+const VAULT: &str = "item/lootbox/zq_vault";
+
+/// The ice mage's vault slots: each piece's path, item type, slot type and leaf names.
+const VAULT_SLOTS: [(&str, i64, i64, (&str, &str)); 3] = [
+    (
+        "equipment/zq_hat",
+        item_type::HAT,
+        slot_type::HAT,
+        ("hat", "Hat"),
+    ),
+    (
+        "equipment/zq_face",
+        item_type::FACE,
+        slot_type::FACE,
+        ("face", "Face"),
+    ),
+    (
+        STAFF,
+        item_type::WEAPON_STAFF,
+        slot_type::WEAPON,
+        ("weapon_staff", "Weapon_Staff"),
+    ),
+];
+
+/// A made-up vault splitter for each of the ice mage's slots, as the install's
+/// (`trove_world::gearcraft`): choosers that each pass at one Gearcrafting tier, Novice (1) Epic
+/// from power rank 100, Shadeweaver (3) Shadow 3 to 5 from 700 and Brightforge (4) Radiant 3 to 5
+/// from 1,850, each leaf the ice mage's and a vault one.
+fn vault_trees() -> Vec<Prefab> {
+    let mut trees = Vec::new();
+    for (_, _, _, (slot, kind)) in VAULT_SLOTS {
+        let at = |name: &str| format!("effects/zq/vault/{slot}/{name}");
+        let chooser = |word: &str| at(&format!("{word}_chooser"));
+        let choosers = [
+            (1.0, 100, "epic"),
+            (3.0, 700, "shadow"),
+            (4.0, 1850, "radiant"),
+        ];
+        let paths = choosers.map(|(_, _, word)| chooser(word));
+        let splitter = format!("effects/gearcrafting/vault/{slot}_chooser_splitter");
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        trees.push(effect(&splitter, 0x5C, list(&paths), Vec::new()));
+        for (tier, low, word) in choosers {
+            let rarities = if word == "epic" {
+                vec![("epic".to_owned(), 1.0)]
+            } else {
+                (3..=5)
+                    .zip([100.0, 10.0, 1.0])
+                    .map(|(n, w)| (format!("{word}_{n}"), w))
+                    .collect()
+            };
+            let gearcrafting = Condition::Profession {
+                profession: profession::GEARCRAFTING,
+                low: tier,
+                high: tier,
+                mode: 2,
+            };
+            let (high, mode) = (0, 0);
+            let band = Condition::PowerRank { low, high, mode };
+            let entries = rarities.iter().map(|(rarity, w)| (at(rarity), *w));
+            trees.push(effect(
+                &chooser(word),
+                0x226,
+                pick(entries),
+                vec![gearcrafting, band],
+            ));
+            for (rarity, _) in &rarities {
+                trees.push(leaf(
+                    &at(rarity),
+                    "gearcrafting_vault_",
+                    (slot, kind),
+                    rarity,
+                ));
+            }
+        }
+    }
+    trees
+}
+
+/// The Block Elements of the vault's common draw (data/lootboxes.yaml), its uncommon's too.
+const BLOCK_ELEMENT: &str = "item/crafting/gearcrafting/block_element";
+
+/// What an ice mage at a base power rank of 2,000 and Gearcrafting `skill` gets from a
+/// Gearcrafter's Vault whose dice land on the rare tier, its world's vault `route`: the piece's
+/// rarity and stars and whether the mage wears it, if it got one; the vaults left; the Block
+/// Elements it got.
+fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, u64) {
+    let base = content();
+    let icemage = base.classes.by_key("icemage").unwrap().id;
+    let wears = ClassGear {
+        item_types: vec![item_type::WEAPON_STAFF],
+        ..ClassGear::default()
+    };
+    // Its only rule reaches the rare tier alone, whose table is data/lootboxes.yaml's.
+    let free = UnlockRule {
+        kind: lockbox_rule::FREE,
+        tiers: (2, 2),
+        costs: Vec::new(),
+        step: 0,
+        patron: 0,
+    };
+    let tiers = ["common", "uncommon", "rare"].map(|tier| format!("lockbox_gearcrafting_{tier}"));
+    let vault = ItemDef {
+        category: "Items".into(),
+        lockbox: Some(Lockbox {
+            rules: vec![free],
+            tiers,
+        }),
+        ..ItemDef::new(VAULT)
+    };
+    let pieces = VAULT_SLOTS.map(|(path, kind, slot, _)| equipment(path, kind, slot));
+    let element = ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(BLOCK_ELEMENT)
+    };
+    let items = pieces.into_iter().chain([vault, element]).collect();
+    let items = ItemCatalog::from_items(items);
+    let book = LootboxBook::load(&items, &base.gem_tiers, LootboxData::builtin());
+    let data = Data::builtin();
+    let loot = LootRules {
+        vault: LootVault { route },
+        ..data.loot().clone()
+    };
+    // Gearcrafting's tiers at 0, 50, 100, 150 and 200 (FACT, the install's).
+    let tier = |skill| ProfessionTier {
+        skill,
+        ..ProfessionTier::default()
+    };
+    let mut professions = vec![Vec::new(); PROFESSIONS];
+    professions[usize::try_from(profession::GEARCRAFTING).unwrap()] =
+        [0, 50, 100, 150, 200].map(tier).to_vec();
+    let mut content = Arc::unwrap_or_clone(base)
+        .with_items(items)
+        .with_class_gear(BTreeMap::from([("icemage".into(), wears.clone())]))
+        .with_prefabs(Prefabs::from_prefabs(vault_trees()))
+        .with_lootboxes(book);
+    content.data = Arc::new(data.as_ref().clone().with_loot(loot).unwrap());
+    content.professions = Professions::from_tiers(professions);
+    let content = Arc::new(content);
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    t.registry.set_class_blocks(BTreeMap::from([(icemage, 6)]));
+    let (account, at) = (t.account("Mage"), SessionId(1));
+    let seed = PlayerSeed::new(account).with_base_power_rank(2000);
+    t.registry.join_hub(&mut t.store, at, seed).unwrap();
+    t.registry.switch_class(&mut t.store, at, icemage).unwrap();
+    let crafting = t.registry.crafting_mut(at).unwrap();
+    assert!(crafting.set_skill(profession::GEARCRAFTING, skill));
+    let box_ = [ItemStack::new(VAULT, 1)];
+    t.registry
+        .grant_items(&mut t.store, account, &box_, &[])
+        .unwrap();
+    let inventory = t.registry.inventory(at).unwrap();
+    let (bag, _, slot) = inventory
+        .items()
+        .find(|(.., slot)| slot.item.prefab == VAULT)
+        .unwrap();
+    let item = i64::try_from(slot.item.id.0).unwrap();
+    let karma = &mut Karma::new();
+    let events = t
+        .registry
+        .open_box(at, item, bag.index(), lockbox_rule::FREE, (karma, false), 7);
+    assert!(
+        events
+            .unwrap()
+            .iter()
+            .any(|out| matches!(out.event, WorldEvent::LockboxOpened { .. }))
+    );
+    let inventory = t.registry.inventory(at).unwrap();
+    let mut made = inventory
+        .items()
+        .filter(|(.., slot)| slot.item.prefab.starts_with("equipment/"));
+    let piece = made.next().map(|(.., made)| {
+        let ItemData::Gear(piece) = &made.item.data else {
+            panic!("no rolled piece: {made:?}");
+        };
+        let def = content.items.get(&made.item.prefab).unwrap();
+        let worn = gear::check(def, &made.item.data, Some(&wears), 6, u32::MAX).is_ok();
+        (piece.rarity, piece.level, worn)
+    });
+    let left = inventory.count_of(VAULT);
+    (piece, left, inventory.count_of(BLOCK_ELEMENT))
+}
+
+/// The Gearcrafter's Vault's Lucky! piece follows the opener's Gearcrafting tier and power rank
+/// through loot.yaml's route (progression step LP2): official, Brightforge at 2,000 gives a
+/// Radiant 3 to 5 hat, face or staff at the vault stars; souls caps the same opener at Shadow 3
+/// to 5; Novice gives Epic. A tier no chooser passes gets no piece, and the open gives the
+/// uncommon's draw instead, its box used.
+#[test]
+fn a_gearcrafters_vaults_lucky_piece_follows_gearcrafting_and_power_rank_through_its_route() {
+    let stars = Data::builtin().loot().gear.vault_stars;
+    let cases: [(VaultRoute, u32, &[i64]); 3] = [
+        (VaultRoute::Official, 150, &RADIANT_3_TO_5),
+        (VaultRoute::Souls, 150, &SHADOW_3_TO_5),
+        (VaultRoute::Official, 0, &[item_rarity::EPIC]),
+    ];
+    for (route, skill, rarities) in cases {
+        let (piece, left, _) = vault_open(route, skill);
+        let (rarity, level, worn) = piece.expect("a piece");
+        assert!(rarities.contains(&rarity), "{route:?} at {skill}: {rarity}");
+        assert_eq!(
+            (level, worn, left),
+            (stars, true, 0),
+            "{route:?} at {skill}"
+        );
+    }
+    // Gearcrafting 50 is the second tier, which the made-up trees skip.
+    let (piece, left, elements) = vault_open(VaultRoute::Official, 50);
+    assert_eq!((piece, left), (None, 0));
+    assert!((3..=5).contains(&elements), "{elements} Block Elements");
+}
+
+/// The Shadowy Market, the Shadow Tower lobby's soul vendor (FACT, the lobby kit's records).
+pub const SHADOWY_MARKET: &str = "placeable/vendor/shadowshard_01_interactive";
+
+/// The two routes on the install (design-v2 2.3): an ice mage at power rank 2,000 and
+/// Brightforge gets a Radiant 3 to 5 piece from the vault's hat splitter, a Shadow 3 to 5 one
+/// through route B's cap. Route B's only Radiant source is then the Shadowy Market, which the
+/// Shadow Tower lobby places (the tower test pins that with the owner's kits): it lists both soul
+/// trades with no unlock (field 5 0, FACT), and a craft there turns 8 Penta-Forged Shadow Souls
+/// into a Forged Radiant Soul and 8 of those into a Forged Stellar Soul.
+#[test]
+fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up_souls() {
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = trove_content::Install::open(root).unwrap();
+    let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
+    // The Pureforged Hat's use runs that splitter, the crafted Radiant hat's box its recipe's
+    // three roots (progression step LP9).
+    let hat = gearcraft::item_roots(&content.recipes, "item/consumable/gearcrafting/vault/hat");
+    let hat = hat.unwrap();
+    assert_eq!(hat, ["effects/gearcrafting/vault/hat_chooser_splitter"]);
+    let crafted = "item/consumable/gearcrafting/crafted/hat_radiant";
+    let recipe = content
+        .recipes
+        .get("recipe_gearcrafting_hat_radiant")
+        .unwrap();
+    let roots = gearcraft::item_roots(&content.recipes, crafted);
+    assert_eq!(roots.as_ref(), Some(&recipe.completion));
+    for (route, rarities) in [
+        (VaultRoute::Official, RADIANT_3_TO_5),
+        (VaultRoute::Souls, SHADOW_3_TO_5),
+    ] {
+        let mut mage = Subject {
+            class: 6,
+            power_rank: 2000,
+            professions: [0; PROFESSIONS],
+            tags: BTreeSet::new(),
+        };
+        // Brightforge, the fourth Gearcrafting tier, as the route reads it.
+        let gearcrafting = usize::try_from(profession::GEARCRAFTING).unwrap();
+        mage.professions[gearcrafting] = route.gearcrafting_tier(4);
+        for seed in 0..20 {
+            let outcomes = gearcraft::resolve(&hat, &mage, &content, seed);
+            let [Outcome::Piece { rarity, .. }] = outcomes[..] else {
+                panic!("not one piece: {outcomes:?}");
+            };
+            assert!(rarities.contains(&rarity), "{route:?}: {rarity}");
+        }
+    }
+    let market = content.stations.get(SHADOWY_MARKET).unwrap().clone();
+    // Each trade, what it takes, and how many to give: the second takes the first's soul too.
+    let trades = [
+        (
+            "recipe_item_forge_radiant_01",
+            "item/crafting/forge_shadow_05",
+            8,
+        ),
+        (
+            "recipe_item_forge_stellar_01",
+            "item/crafting/forge_radiant_01",
+            7,
+        ),
+    ];
+    let factory = flat_worlds(&content.blocks);
+    let store = Store::open_in_memory().unwrap();
+    let mut t = Harness::with_factory(store, Arc::clone(&content), Box::new(factory));
+    let account = t.account("Trader");
+    t.join(1, account);
+    let standing = t.hub().player(SessionId(1)).unwrap().position;
+    let unlocked = BTreeSet::new();
+    let mut now = Instant::now();
+    for (id, from, given) in trades {
+        let recipe = content.recipes.get(id).unwrap();
+        assert!(market.lists(id) && !recipe.needs_unlock, "{id}");
+        let souls = [ItemStack::new(from, given)];
+        t.registry
+            .grant_items(&mut t.store, account, &souls, &[])
+            .unwrap();
+        let request = CraftRequest {
+            recipe: id,
+            count: 1,
+            station: Some((standing, &market)),
+            unlocked: &unlocked,
+            mastery: 0,
+            lacks: &|_| None,
+        };
+        assert_eq!(
+            t.registry.begin_craft(SessionId(1), &request, now),
+            Ok(1),
+            "{id}"
+        );
+        t.registry.tick(now + ms(40));
+        now += Duration::from_secs(600);
+        t.registry.tick(now);
+        let inventory = t.registry.inventory(SessionId(1)).unwrap();
+        let made = &recipe.results[0].prefab;
+        assert_eq!(
+            (inventory.count_of(from), inventory.count_of(made)),
+            (0, 1),
+            "{id}"
+        );
+    }
 }

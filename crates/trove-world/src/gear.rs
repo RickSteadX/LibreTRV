@@ -212,7 +212,7 @@ pub fn check(
     Ok(())
 }
 
-/// What the player's active class wears, for the equip requests and a lockbox's class piece: its
+/// What the player's active class wears, for the equip requests and a vault piece: its
 /// number (its class inventory block), its level, its gear table, and the slot types it unbound.
 pub(crate) struct Wearer {
     pub(crate) class: i64,

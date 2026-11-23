@@ -10,7 +10,12 @@
 //!   the start (OBSERVED 8 of 8), from [`ContainerKind::CRAFTING`].
 //! - The batch ends at an item it cannot make (INFERRED, U3), at `Interrupt` and at a leave, the
 //!   items made kept and nothing refunded; each profession item adds 1 to its skill (OBSERVED once,
-//!   U11; [`Crafting::skills`]).
+//!   U11; [`Crafting::skills`]), and the tiers a skill passes pay mastery
+//!   ([`CraftProgress::tiers`]).
+//! - A gearcraft's item runs its recipe's completion effects for the player as it stands
+//!   ([`crate::gearcraft`]): a piece they give goes into the bag in place of the recipe's results
+//!   (progression D3 (a)), and what their other tags roll beside them; with no piece the results
+//!   are as any recipe's.
 //! - What troved delivers (design section 4): prefab results; auto-donation items (`auto_*`),
 //!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant); and what
 //!   the host gives (a collectable, a recipe, a claim of classes or recipes), which the request
@@ -29,11 +34,12 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 use trove_content::tables::{
-    ItemCatalog, Recipe, RecipeItem, Requirement, Station, profession, recipe_item_type,
+    ClassGear, ItemCatalog, Recipe, RecipeItem, Requirement, Station, profession, recipe_item_type,
 };
 
 use crate::WorldContent;
 use crate::events::{EntityIds, Outgoing, SessionId, WorldEvent};
+use crate::gearcraft::Subject as Crafter;
 use crate::geom::Position;
 use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate};
 use crate::loot::ItemStack;
@@ -116,6 +122,9 @@ pub struct CraftProgress {
     pub skills: Option<[u32; PROFESSIONS]>,
     /// The history of a recipe with a reset kind, by its kind, when items were made.
     pub histories: BTreeMap<i64, History>,
+    /// The profession of each tier the items made took the skill past ([`profession`]); the host
+    /// pays each a profession tier's mastery (progression design-v2 2.7).
+    pub tiers: Vec<i64>,
     /// How it ended, once it has.
     pub end: Option<CraftEnd>,
 }
@@ -273,6 +282,14 @@ impl Batch {
     }
 }
 
+/// What a gearcraft's items are rolled with ([`crate::gearcraft`]): who for, what its active class
+/// wears, and the seed of the items made at one step of its batch.
+struct Gearcraft {
+    crafter: Crafter,
+    gear: Option<ClassGear>,
+    seed: u64,
+}
+
 /// What troved does with a result (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Delivery {
@@ -305,6 +322,13 @@ fn is_auto(prefab: &str) -> bool {
     let name = prefab.rsplit('/').next().unwrap_or(prefab);
     name.get(..5)
         .is_some_and(|start| start.eq_ignore_ascii_case("auto_"))
+}
+
+/// Whether `recipe` makes the item at `prefab`: one of its results names it (ASCII case ignored).
+#[must_use]
+pub fn makes(recipe: &Recipe, prefab: &str) -> bool {
+    let mut made = recipe.results.iter();
+    made.any(|made| made.prefab.eq_ignore_ascii_case(prefab))
 }
 
 /// The count of a row, 0 for none.
@@ -490,11 +514,39 @@ impl Registry {
             .collect()
     }
 
+    /// The roll of `session`'s player's running craft when it is a gearcraft with an item due at
+    /// `now`: the player as it stands, through the data's vault route, and a seed from its
+    /// world's dice. A tick with nothing due draws no die.
+    fn gearcraft(
+        &mut self,
+        session: SessionId,
+        content: &WorldContent,
+        now: Instant,
+    ) -> Option<Gearcraft> {
+        let batch = self.player(session)?.crafting.batch.as_ref()?;
+        if batch.due(now) <= batch.done {
+            return None;
+        }
+        let recipe = content.recipes.get(&batch.recipe)?;
+        if recipe.completion.is_empty() {
+            return None;
+        }
+        let crafter = Crafter::of(self, session, content.data.vault_route())?;
+        let gear = self.wearer(session).ok()?.gear;
+        let seed = self.located_mut(session).ok()?.sim.dice.roll();
+        Some(Gearcraft {
+            crafter,
+            gear,
+            seed,
+        })
+    }
+
     /// Makes `session`'s player's items due at `now`, and ends its craft after its last, at one
     /// it cannot make, or with `stop`.
     fn craft_step(&mut self, session: SessionId, now: Instant, stop: bool) -> Vec<Outgoing> {
         let (content, wall) = (Arc::clone(self.content()), self.wall_ms(now));
         let ids = self.entity_ids().clone();
+        let gearcraft = self.gearcraft(session, &content, now);
         let Ok((_, instance)) = self.located(session) else {
             return Vec::new();
         };
@@ -528,7 +580,14 @@ impl Registry {
         let wanted = batch.due(now).saturating_sub(batch.done);
         let (steps, given) = (steps..steps + wanted, (&ids, wall));
         let (made, update) = match recipe {
-            Some(recipe) => make(&mut player.inventory, recipe, steps, &content.items, given),
+            Some(recipe) => {
+                let maker = Maker {
+                    content: &content,
+                    gearcraft: gearcraft.as_ref(),
+                    given,
+                };
+                make(&mut player.inventory, recipe, steps, &maker)
+            }
             None => (0, InventoryUpdate::default()),
         };
         batch.done += made;
@@ -548,8 +607,14 @@ impl Registry {
         } else {
             Vec::new()
         };
-        if let Some(skill) = profession.and_then(|at| crafting.skills.get_mut(at)) {
+        let mut tiers = Vec::new();
+        if let Some(at) = profession
+            && let (Some(skill), Ok(of)) = (crafting.skills.get_mut(at), i64::try_from(at))
+        {
+            let before = content.professions.level(of, *skill);
             *skill = skill.saturating_add(made);
+            let passed = content.professions.level(of, *skill) - before;
+            tiers = vec![of; passed];
         }
         let mut histories = BTreeMap::new();
         if let Some(recipe) = recipe.filter(|recipe| recipe.reset != 0 && made > 0) {
@@ -562,6 +627,7 @@ impl Registry {
             done,
             skills: profession.map(|_| crafting.skills),
             histories,
+            tiers,
             end,
         };
         if end.is_some() {
@@ -740,15 +806,22 @@ pub(crate) fn reaches(at: Position, stands: Position, content: &WorldContent) ->
     distance <= 2.0 * reach
 }
 
+/// What the items of a step are made with: the content, a gearcraft's roll, and the ids and the
+/// time, Unix milliseconds, of what they give.
+struct Maker<'a> {
+    content: &'a WorldContent,
+    gearcraft: Option<&'a Gearcraft>,
+    given: (&'a EntityIds, i64),
+}
+
 /// Makes the items of `recipe` that would be counted at `steps` in `inventory`, each its
 /// ingredients taken and its results given, all of it or nothing, and stops at the first it
-/// cannot make, given at `now`. Returns the items made and the slots they changed.
+/// cannot make. Returns the items made and the slots they changed.
 fn make(
     inventory: &mut Inventory,
     recipe: &Recipe,
     steps: Range<u32>,
-    items: &ItemCatalog,
-    (ids, now): (&EntityIds, i64),
+    maker: &Maker<'_>,
 ) -> (u32, InventoryUpdate) {
     if steps.is_empty() {
         return (0, InventoryUpdate::default());
@@ -756,12 +829,12 @@ fn make(
     let mut tried = inventory.clone();
     let mut update = InventoryUpdate::default();
     for step in steps.clone() {
-        match make_one(&mut tried, recipe, step, items, (ids, now)) {
+        match make_one(&mut tried, recipe, step, maker) {
             Ok(change) => update.merge(change),
             // The item that failed may have changed part of the copy: the ones before it are
-            // made again on a fresh one, where they cannot fail.
+            // made again on a fresh one, where they cannot fail, each from its own seed.
             Err(_) if step > steps.start => {
-                return make(inventory, recipe, steps.start..step, items, (ids, now));
+                return make(inventory, recipe, steps.start..step, maker);
             }
             Err(_) => return (0, InventoryUpdate::default()),
         }
@@ -771,14 +844,15 @@ fn make(
 }
 
 /// One item of `recipe` in `inventory`, `steps` counted before it: its ingredients taken, then
-/// its prefab results given.
+/// a gearcraft's pieces, drawn from the step's seed and `steps`, else its prefab results, and
+/// what the gearcraft's tags roll where the bag has room (module docs).
 fn make_one(
     inventory: &mut Inventory,
     recipe: &Recipe,
     steps: u32,
-    items: &ItemCatalog,
-    (ids, now): (&EntityIds, i64),
+    maker: &Maker<'_>,
 ) -> Result<InventoryUpdate, InventoryRefusal> {
+    let (items, (ids, now)) = (&maker.content.items, maker.given);
     let mut update = InventoryUpdate::default();
     for input in &recipe.inputs {
         let count = u64::try_from(input.needed(steps)).unwrap_or(0);
@@ -786,11 +860,23 @@ fn make_one(
             update.merge(inventory.take_prefab(&input.prefab, count, items)?);
         }
     }
-    for result in &recipe.results {
-        let count = row_count(result);
-        if count > 0 && delivery(result, items) == Some(Delivery::Bag) {
-            let stack = ItemStack::new(result.prefab.clone(), count);
-            update.merge(inventory.add(&stack, items, ids, now)?);
+    let (pieces, extras) = maker.gearcraft.map_or_else(Default::default, |gearcraft| {
+        let seed = crate::worldgen::mix(gearcraft.seed ^ u64::from(steps));
+        let who = (&gearcraft.crafter, gearcraft.gear.as_ref());
+        crate::gearcraft::made(maker.content, &recipe.completion, who, seed)
+    });
+    let plain = pieces.is_empty();
+    let results = recipe.results.iter().filter(|_| plain);
+    let results = results.filter(|result| delivery(result, items) == Some(Delivery::Bag));
+    let results = results.filter(|result| row_count(result) > 0);
+    let results = results.map(|result| ItemStack::new(result.prefab.clone(), row_count(result)));
+    for stack in pieces.into_iter().chain(results) {
+        update.merge(inventory.add(&stack, items, ids, now)?);
+    }
+    // A full bag loses what the tags rolled, as it loses a block's item (ours).
+    for stack in extras {
+        if let Ok(change) = inventory.add(&stack, items, ids, now) {
+            update.merge(change);
         }
     }
     Ok(update)

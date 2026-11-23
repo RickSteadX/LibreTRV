@@ -124,7 +124,7 @@ impl Registry {
         debug!(prefab = %path, "a boost used");
         let quick = self.quick_slots_of(session, &update);
         self.note_inventory(account, &update, quick);
-        let boosted = WorldEvent::BoostUsed {
+        let boosted = WorldEvent::ConsumableUsed {
             player: entity,
             container: bag.index(),
             item: used,

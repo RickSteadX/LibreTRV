@@ -1098,6 +1098,7 @@ impl Routing {
             items: &trove_content::tables::ItemCatalog::default(),
             prefabs: &trove_content::tables::Prefabs::default(),
             lootboxes: &trove_world::lootbox::LootboxBook::default(),
+            recipes: &trove_content::tables::RecipeBook::default(),
             engine: &self.engine,
             component: None,
             catalog: None,

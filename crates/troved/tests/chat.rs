@@ -1097,17 +1097,20 @@ async fn a_kill_grants_experience_that_the_next_entry_keeps() {
         harness.allow_and_skip(ADMIN, "Admin").await,
         ADMIN_ACCOUNT as u64
     );
+    // A Novice kill's experience, slowed (data/tuning.yaml's xp).
+    let xp = Data::builtin().tuning().xp;
+    let kill = i64::from(xp.slowed(f64::from(xp.kill[0])));
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
     let (granted, update) = kill_a_fae(&mut admin).await;
-    assert_eq!(granted, [Param::Int(6)]);
-    assert_eq!(class_xp(&update), Some(6));
+    assert_eq!(granted, [Param::Int(kill)]);
+    assert_eq!(class_xp(&update), Some(kill));
     drop(admin);
     harness.wait_for_sessions(0).await;
 
-    // Back in, the class kept its experience: the next kill takes it to 12.
+    // Back in, the class kept its experience: the next kill doubles it.
     let mut again = enter(&harness, ADMIN, EMAIL_A, 2).await;
     let (_, update) = kill_a_fae(&mut again).await;
-    assert_eq!(class_xp(&update), Some(12));
+    assert_eq!(class_xp(&update), Some(2 * kill));
 }
 
 /// `!drop` of a sword waits for its loot, and a potion's cube collects itself.

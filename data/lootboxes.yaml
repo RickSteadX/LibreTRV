@@ -7,9 +7,10 @@
 # may override, and its rows. A row: p, a percent as its source writes it, the row's weight within its table; item, the
 # prefab it gives a stack of; gem {element, empowered, rarity, tier}, a gem it makes, level 1, of the install's of that
 # element, size, rarity word (the first of the rarity's tag) and 0x2D2 tier, each but the size any when left out; gear
-# {item}, a piece it rolls at the prefab's rarity, or gear {class_piece: true}, a loot piece the opener's class wears,
-# rolled at its world's chest rarity; or table, a table it draws from in turn; n, a stack's amount [lo, hi], its source
-# in the row's comment, left out the owner's defaults (amounts).
+# {item}, a piece it rolls at the prefab's rarity, or gear {vault: true}, the Gearcrafter's Vault's piece by the
+# opener's class, power rank and Gearcrafting tier (loot.yaml vault), with otherwise, the table drawn when the vault
+# has no piece for the opener; or table, a table it draws from in turn; n, a stack's amount [lo, hi], its source in
+# the row's comment, left out the owner's defaults (amounts).
 
 # The tiers' shares where a rule reaches more than one: the odds string's, on 9 of 9 tiered boxes.
 split: {src: FACT, common: 86, uncommon: 13, rare: 1}
@@ -26,10 +27,14 @@ amounts:
 
 # The gem boxes' tags, lockbox_gems_<colour>_tier<N>[_<M>_Mix][_nodust], read at load: a plain gem of 0x2D2 tier N, or N
 # or M alike (INFERRED), of each of the colour's elements; without _nodust each element's dust too, and its sparks from
-# the colour's `sparks` tier on (FACT, the boxes' text); the gems, the dust and the sparks alike (ours, as DOC-ESTIMATE
-# does). A tier with no plain gem closes its tag: the cosmic tiers 49 to 52 have only concentrated gems (FACT).
+# the colour's `sparks` tier on (FACT, the boxes' text). The gems take `split.gem`, the dust and sparks `split.dust`,
+# each row of a share alike; a dust row gives `dust`'s amount of the highest tier at or below N, the material default
+# below 5 (progression D25). A tier with no plain gem closes its tag: the cosmic tiers 49 to 52 have only concentrated
+# gems (FACT).
 gem_tiers:
   src: OBSERVED  # the rows: tier2_generic gave red_t2, tier9_generic yellow_t9_concat3, _t8_concat4; their shares ours
+  split: {gem: 80, dust: 20}   # OBSERVED: 5 tier-5 opens gave four gems and one dust; the fit ours
+  dust: {5: 10, 6: 26, 7: 44, 8: 70, 9: 136, 10: 136}   # WIKI-x by rarity, Epic to Radiant; OBSERVED 26 at tier 6
   elements:
     fire: {dust: item/crafting/gemdust_red, sparks: item/crafting/gemamber_red}
     water: {dust: item/crafting/gemdust_blue, sparks: item/crafting/gemamber_blue}
@@ -741,19 +746,30 @@ tables:
       - {p: 1, item: item/crafting/drillbit}
       - {p: 1, item: item/pinata_crystal_notrade}
       - {p: 1, item: item/egg/bronze, n: [1, 1]}           # one, as the Silver Companion Egg (INFERRED)
-  # Gearcrafter's Vault (gearcrafting); its Rare "Equipment based on your CURRENT CLASS, POWER RANK, and GEARCRAFTING
-  # SKILL" (FACT text): a loot piece the class wears at the world's chest rarity (ours).
+  # Gearcrafter's Vault (gearcrafting): its common and uncommon tiers weigh the 27 OBSERVED opens, no gear among them
+  # (progression design-final 2.6), the uncommon adding Tempered Block Element ("Found rarely in Gearcrafter's
+  # Vaults", FACT text; its weight ours).
   lockbox_gearcrafting_common:
     src: OBSERVED
     rows:
-      - {p: 1, item: item/crafting/ore_rare}               # ×2 seen
-      - {p: 1, item: item/crafting/gearcrafting/block_element}  # ×4 seen
+      - {p: 17, item: item/crafting/gearcrafting/block_element, n: [3, 5]}  # 17 of 27, 3 to 5
+      - {p: 2, item: item/crafting/ore_uncommon, n: [3, 3]}  # Formicite, 4 of 27, 3 or 6: the 2 and 2 split ours
+      - {p: 2, item: item/crafting/ore_uncommon, n: [6, 6]}
+      - {p: 2, item: item/crafting/ore_rare, n: [2, 2]}      # Infinium, 2 of 27, 2
+      - {p: 1, item: item/crafting/ore_common, n: [5, 5]}    # Shapestone, once, 5
+      - {p: 1, item: item/crafting/ore_gl_lower, n: [6, 6]}  # Emberslag, once, 6
+      - {p: 1, item: item/crafting/veridium, n: [3, 3]}      # Veridium, once, 3
+      - {p: 1, item: item/lootbox/mining, n: [1, 1]}         # a Miner's Trove, once
   lockbox_gearcrafting_uncommon:
     src: OBSERVED
     rows:
-      - {p: 1, item: item/crafting/ore_uncommon}           # ×6 seen
-      - {p: 1, item: item/lootbox/mining}
-  lockbox_gearcrafting_rare: {src: FACT, rows: [{p: 1, gear: {class_piece: true}}]}
+      - {p: 27, table: lockbox_gearcrafting_common}
+      - {p: 1, item: item/crafting/gearcrafting/tempered_block_element, n: [1, 1], src: ours}
+  # Its Rare, "Lucky!": "Rarely contains Equipment based on your CURRENT CLASS, POWER RANK, and GEARCRAFTING SKILL"
+  # (FACT text, the box), rolled at the open (design-v2 2.3); with no piece for the opener, an uncommon's draw (ours).
+  lockbox_gearcrafting_rare:
+    src: FACT
+    rows: [{p: 1, gear: {vault: true, otherwise: lockbox_gearcrafting_uncommon}}]
   # Miner's Trove (mining): Shapestone, Formicite, Infinium / Diamond, Shadow Diamond ("block recipes" is no list) /
   # Diggsly (DOC-COMMUNITY).
   lockbox_mining_common:

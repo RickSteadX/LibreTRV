@@ -14,7 +14,8 @@
 //! | Component | Fields read | Where |
 //! |---|---|---|
 //! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E, 0x2B0, 0x2C4 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x108, 0x2BC and 0x2B0 | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
-//! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
+//! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19, 25 to 27 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
+//! | a chest's or a mob's 0x4E | 7, 8, 19 | [`LootSpec`], [`Prefab::loot`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
 //! | 0x2E transform, 0x142 timed removal, 0xD4 tags | 3 gravity, 4 scale; 0 seconds; 0 base tags, 1 added | [`Prefab::gravity`], [`Prefab::scale`], [`Prefab::lifetime`], [`Prefab::tags`] |
 //! | 0x02 health, 0x0E stats, 0x0C team | 6, 22; 0 (stat 2 the MaxHealth); 1 | [`Prefab::hittable`], [`Prefab::health`], [`Prefab::stats`], [`Prefab::team`], [`Prefab::on_mob_side`] |
@@ -606,6 +607,8 @@ pub struct Prefab {
     /// A 0x4E that names no item (f0 0, f5 empty): it drops nothing (INFERRED, the Dino Tamer's
     /// step DT1).
     pub empty_table: bool,
+    /// Its 0x4E's gear rule, a chest's or a mob's.
+    pub loot: Option<LootSpec>,
     /// 0x0C f1: its team (default 0).
     pub team: Option<i64>,
     /// 0x2A f0: its collision box, width, height and depth.
@@ -809,6 +812,24 @@ pub enum Condition {
     /// `quickslotmode`: the actor's quick-slot mode is f0, or one of f0's when it is a list (FACT
     /// `FUN_140857720`; the install's two give one whole number).
     QuickSlotMode(Vec<i64>),
+    /// `ActiveClass`: the actor's active class, the client's number of it, is one of f0's (FACT
+    /// forms, the gearcraft leaves: knight 0 to solarion 17, as the recipe form's
+    /// `activeclass`).
+    ActiveClass(Vec<i64>),
+    /// `Profession`: the actor's level in the profession f0, the tiers it reached, against the
+    /// floats f1 and f2 by the mode f3, as [`Condition::PowerRank`]'s (FACT forms, the vault
+    /// choosers' `Profession(6, n, n, 2)`, f1 and f2 32-bit floats, 1.0 Novice to 5.0 Star
+    /// Catcher; INFERRED the level, as the recipe form's `profession`).
+    Profession {
+        /// Field 0, a [`super::profession`] value.
+        profession: i64,
+        /// Field 1.
+        low: f32,
+        /// Field 2.
+        high: f32,
+        /// Field 3.
+        mode: i64,
+    },
     /// Any other class, not read: it never holds (ours).
     Other(String),
 }
@@ -868,6 +889,15 @@ impl Condition {
                 |items| items.iter().filter_map(whole_value).collect(),
             );
             Self::QuickSlotMode(modes)
+        } else if class.eq_ignore_ascii_case("ActiveClass") {
+            Self::ActiveClass(wholes(&own, 0))
+        } else if class.eq_ignore_ascii_case("Profession") {
+            Self::Profession {
+                profession: whole(&own, 0).unwrap_or(-1),
+                low: float(&own, 1).unwrap_or(0.0),
+                high: float(&own, 2).unwrap_or(0.0),
+                mode: whole(&own, 3).unwrap_or(0),
+            }
         } else {
             Self::Other(class)
         }
@@ -888,13 +918,15 @@ impl Condition {
             Self::PowerRank { mode, .. }
             | Self::HealthPercent { mode, .. }
             | Self::EnergyPercent { mode, .. }
-            | Self::Fuel { mode, .. } => (0..=2).contains(mode),
+            | Self::Fuel { mode, .. }
+            | Self::Profession { mode, .. } => (0..=2).contains(mode),
             Self::SetNone(inner) | Self::SetAll(inner) => inner.iter().all(Self::is_read),
             Self::Tags(_)
             | Self::Phase(_)
             | Self::Always
             | Self::ZoneTag(_)
             | Self::QuickSlotMode(_)
+            | Self::ActiveClass(_)
             | Self::WorldType { .. } => true,
         }
     }
@@ -1220,6 +1252,7 @@ impl Prefab {
             empty_table: first_of(DROP_TABLE_COMPONENT).is_some_and(|object| {
                 whole(&object, 0) == Some(0) && object.str(5).is_none_or(str::is_empty)
             }),
+            loot: first_of(DROP_TABLE_COMPONENT).map(|object| LootSpec::read(&object)),
             team: first_of(TEAM).map(|object| whole(&object, 1).unwrap_or(0)),
             bounds: first_of(BOUNDS).and_then(|object| floats(&object, 0).try_into().ok()),
             rigid_body: first_of(RIGID_BODY).map(|object| RigidBody {
@@ -2688,6 +2721,16 @@ pub struct PickupDrop {
     /// Field 14: its cubes are for its caster's player alone (INFERRED, the Candy Barbarian's
     /// step CB1: the `_personal` drops, OBSERVED 2 of 2 subclass candies).
     pub personal: bool,
+    /// Field 25: a loot table of the server's, by name (a gearcraft leaf's
+    /// `gearcrafting_crafted_<slot>_<class>` or `gearcrafting_vault_<slot>_<class>`; FACT values,
+    /// INFERRED use).
+    pub table: String,
+    /// Field 26: a stat profile, by name (`GearcraftingPhysical`, `GearcraftingMagic`; FACT values,
+    /// INFERRED use).
+    pub stats: String,
+    /// Field 27 (default `LootTable_Ring`): the item type's table, `LootTable_` and a `KItemType`
+    /// name (`LootTable_Hat`, `LootTable_Weapon_Staff`; FACT values, INFERRED use).
+    pub item_type: String,
     /// A field the engine does not run is off the urn's, f1, f15, f21, f23, f24 or f28, or it
     /// names no item.
     pub unread: bool,
@@ -2699,13 +2742,42 @@ impl PickupDrop {
         Self {
             count: whole(object, 0).map_or(10, |count| u32::try_from(count).unwrap_or(0)),
             sound: text(object, 18),
-            reach: float(object, 19).unwrap_or(0.0),
+            reach: LootSpec::read(object).reach,
             personal: boolean(object, 14, false),
+            table: text(object, 25),
+            stats: text(object, 26),
+            item_type: object
+                .str(27)
+                .map_or_else(|| "LootTable_Ring".to_owned(), str::to_owned),
             unread: item.is_empty()
                 || [1, 15, 21, 23, 24, 28]
                     .into_iter()
                     .any(|field| boolean(object, field, false)),
             item,
+        }
+    }
+}
+
+/// A 0x4E's gear rule, a chest's or a mob's (FACT the fields and values; INFERRED their reading,
+/// progression design-final 2.1 and 2.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LootSpec {
+    /// Field 7: at 1 or more, how many gear pieces each player near gets (2 on a lair chest, 3 on
+    /// a dungeon chest); under 1, the chance of one (0.15 on most mobs).
+    pub count: f32,
+    /// Field 8: the lowest rarity of its pieces, a `KItemRarity` (5, Relic, on the Shadow Tower
+    /// vaults' loot items).
+    pub floor: i64,
+    /// Field 19: how near a player must stand to get its loot, in blocks (45 on most).
+    pub reach: f32,
+}
+
+impl LootSpec {
+    fn read(object: &Object<'_>) -> Self {
+        Self {
+            count: float(object, 7).unwrap_or(0.0),
+            floor: whole(object, 8).unwrap_or(0),
+            reach: float(object, 19).unwrap_or(0.0),
         }
     }
 }

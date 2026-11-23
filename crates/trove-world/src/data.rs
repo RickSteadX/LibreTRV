@@ -1,7 +1,7 @@
 //! The game data that is ours or seen on the wire, read from the repository's `data/` files:
 //! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick), traps.yaml
-//! (the trap blocks) and kits.yaml (what a dungeon kit is, [`KitData`]). Each value's source is
-//! the comment beside it there, not here.
+//! (the trap blocks), loot.yaml (what loot gives, [`LootRules`]) and kits.yaml (what a dungeon
+//! kit is, [`KitData`]). Each value's source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
@@ -17,7 +17,8 @@ use trove_content::tables::item_rarity;
 
 use crate::dungeon_runs::Prop;
 use crate::dungeons::{KitClass, OutOfDraw};
-use crate::gear::{STAT_NAMES, StatKind};
+use crate::gear::{LEVEL_MAX, STAT_NAMES, StatKind};
+use crate::gearcraft::VaultRoute;
 use crate::mobs::sheet::MOVEMENT_SPEED;
 use crate::stats::STAT_COUNT;
 use crate::worlds::{Biome, ZoneLevel};
@@ -356,13 +357,63 @@ pub struct Loot {
     pub pickup_toss_out: f32,
 }
 
-/// Experience (tuning.yaml's `xp`).
+/// Experience (tuning.yaml's `xp`; progression design-v2 2.6): `kill` and `lair` hold one amount
+/// for each zone level.
 #[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Xp {
-    pub kill: u32,
-    pub boss_kill_share: u32,
+    pub slowdown: f64,
+    pub kill: [u32; 16],
+    pub lair: [u32; 16],
+    pub dungeon_factor: f64,
+    pub boss: BossKills,
+    pub level_cap: bool,
+    pub cap_clears: bool,
+}
+
+/// What a boss's death pays, in kills (tuning.yaml's `xp.boss`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BossKills {
+    pub lair: f64,
+    pub dungeon: f64,
+}
+
+impl Xp {
+    /// What a grant of `official` experience, its boosts in, pays: divided by `slowdown`,
+    /// rounded, at least 1 when it is above 0.
+    #[must_use]
+    pub fn slowed(&self, official: f64) -> u32 {
+        if official <= 0.0 {
+            return 0;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let amount = (official / self.slowdown).round().min(f64::from(u32::MAX)) as u32;
+        amount.max(1)
+    }
+
+    /// The zone level a grant of a class at `class_level` counts in a world of zone level `zone`:
+    /// with `capped`, at most the highest one the class level is recommended for
+    /// ([`ZoneLevel::highest_for_class`]).
+    #[must_use]
+    pub fn counted(zone: ZoneLevel, class_level: u32, capped: bool) -> ZoneLevel {
+        if capped {
+            zone.min(ZoneLevel::highest_for_class(class_level))
+        } else {
+            zone
+        }
+    }
+}
+
+/// Trove mastery (tuning.yaml's `mastery`; progression design-v2 2.7): every grant of play is the
+/// files' points divided by `slowdown` (`trove_content::tables::MasteryTable::grant`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasteryPace {
+    pub slowdown: f64,
 }
 
 /// A player's scale, troved's player base stats and the effects a jump and a placed block put on
@@ -601,8 +652,6 @@ struct TrapsFile {
 #[serde(deny_unknown_fields)]
 pub struct Tuning {
     pub(crate) tiers: Tiers,
-    #[serde(deserialize_with = "rarities")]
-    chest_rarity: Vec<i64>,
     pub ai: Ai,
     pub admin_spawn: AdminSpawn,
     pub world: WorldMobs,
@@ -613,6 +662,7 @@ pub struct Tuning {
     pub allies: Allies,
     pub loot: Loot,
     pub xp: Xp,
+    pub mastery: MasteryPace,
     pub gear: Gear,
     pub wear: Wear,
     pub liquids: Liquids,
@@ -652,6 +702,210 @@ struct Chests {
     large: String,
 }
 
+/// data/loot.yaml: what loot gives.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootRules {
+    /// Who gets a source's loot.
+    pub near: LootNear,
+    /// Its gear rules.
+    pub gear: LootGear,
+    /// The gem box of a `gem_box` roll by zone level, under `item/lootbox/gems/`.
+    pub gem_boxes: BTreeMap<u8, String>,
+    /// The Gearcrafter's Vault's.
+    pub vault: LootVault,
+}
+
+/// loot.yaml's `near`: each player near a source gets its own loot (progression design-final
+/// 2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootNear {
+    /// The most players who get one source's loot, its own player first.
+    pub most: usize,
+    /// How near a player must stand to a source with no 0x4E, in blocks.
+    pub reach: f32,
+}
+
+/// Where a row of loot.yaml comes from: PLAN.md's markers, the wiki's two sources and ours.
+#[allow(missing_docs)] // the markers
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Marker {
+    #[serde(rename = "FACT")]
+    Fact,
+    #[serde(rename = "OBSERVED")]
+    Observed,
+    #[serde(rename = "WIKI-x")]
+    WikiX,
+    #[serde(rename = "WIKI-pn")]
+    WikiPn,
+    #[serde(rename = "INFERRED")]
+    Inferred,
+    #[serde(rename = "ours")]
+    Ours,
+}
+
+/// A weighted draw of loot.yaml: each key's weight, beside its row's `src`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(bound(deserialize = "K: Deserialize<'de> + Ord"))]
+pub struct Weights<K: Ord> {
+    /// Where its weights come from.
+    pub src: Marker,
+    /// Each key's weight.
+    #[serde(flatten)]
+    pub weights: BTreeMap<K, u32>,
+}
+
+impl<K: Ord + Copy> Weights<K> {
+    /// Its weights' sum.
+    fn total(&self) -> u32 {
+        self.weights.values().sum()
+    }
+
+    /// One key drawn by weight; `None` when the weights sum to 0.
+    pub(crate) fn draw(&self, dice: &mut crate::gear::Dice) -> Option<K> {
+        let mut at = u32::try_from(dice.below(i64::from(self.total()))).ok()?;
+        for (&key, &weight) in &self.weights {
+            if at < weight {
+                return Some(key);
+            }
+            at -= weight;
+        }
+        None
+    }
+}
+
+/// A rarity of loot.yaml's `gear.rarity` and `gear.shadow`, a rarity's name, or `Shadow`, a draw
+/// of `gear.shadow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DropRarity {
+    /// That rarity ([`item_rarity`]).
+    Is(i64),
+    /// A draw of `gear.shadow`.
+    Shadow,
+}
+
+impl<'de> Deserialize<'de> for DropRarity {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if name == "Shadow" {
+            return Ok(Self::Shadow);
+        }
+        let found = item_rarity::ALL.iter().find(|(_, known)| *known == name);
+        let refused = || serde::de::Error::custom(format!("{name} is not a rarity"));
+        found.map(|(value, _)| Self::Is(*value)).ok_or_else(refused)
+    }
+}
+
+/// A star count of loot.yaml's `gear.stars`, a key of a flattened map, which serde hands over as
+/// text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stars(pub i64);
+
+impl<'de> Deserialize<'de> for Stars {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let refused = |_| serde::de::Error::custom(format!("{text} is not a star count"));
+        text.parse().map(Self).map_err(refused)
+    }
+}
+
+/// A row of loot.yaml's `gear.rarity`: the zone levels it holds at, both inclusive, and its
+/// weights.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RarityRow {
+    /// Its lowest and highest zone level.
+    pub zones: [u8; 2],
+    /// Its rarities' weights.
+    #[serde(flatten)]
+    pub weights: Weights<DropRarity>,
+}
+
+/// loot.yaml's `vault`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootVault {
+    /// Which Gearcrafting tier its Lucky! piece and every gearcraft tree see, `official` or
+    /// `souls`; any other word refuses the file.
+    pub route: VaultRoute,
+}
+
+/// loot.yaml's `gear`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LootGear {
+    /// A 0x4E f7 under 1 is the chance of a piece times this ([`crate::drops::piece_count`]).
+    pub mob_scale: f32,
+    /// A dropped piece's rarity by zone level, every level in one row, in order.
+    pub rarity: Vec<RarityRow>,
+    /// The Shadow tier of a `Shadow` draw.
+    pub shadow: Weights<DropRarity>,
+    /// A dropped piece's stars.
+    pub stars: Weights<Stars>,
+    /// The stars of a gearcraft's crafted piece ([`crate::gearcraft`]).
+    pub crafted_stars: i64,
+    /// The stars of a gearcraft's vault piece.
+    pub vault_stars: i64,
+}
+
+impl LootGear {
+    /// A dropped piece's rarity in a world of zone level `level`, drawn with `dice`: its row's
+    /// draw, a `Shadow` one's of `shadow`; `None` only for data [`Data::check`] refuses.
+    pub(crate) fn rarity_at(&self, level: u8, dice: &mut crate::gear::Dice) -> Option<i64> {
+        let row = self.rarity.iter().find(|row| row.zones[1] >= level);
+        match row?.weights.draw(dice)? {
+            DropRarity::Is(rarity) => Some(rarity),
+            DropRarity::Shadow => match self.shadow.draw(dice)? {
+                DropRarity::Is(rarity) => Some(rarity),
+                DropRarity::Shadow => None,
+            },
+        }
+    }
+
+    /// The first fault of its rarities and stars: a row past the highest zone level, a zone level
+    /// with no row or with two, a `shadow` key that is no Shadow tier, a star count off a piece's
+    /// levels, weights that sum to 0.
+    fn fault(&self) -> Option<String> {
+        let (mut next, max) = (0, ZoneLevel::MAX.get());
+        for &RarityRow {
+            zones: [low, high], ..
+        } in &self.rarity
+        {
+            if high > max {
+                return Some(format!("gear.rarity: zones {low} to {high} go past {max}"));
+            }
+            if low != next || high < low {
+                return Some(format!(
+                    "gear.rarity: zones {low} to {high} leave a gap or overlap"
+                ));
+            }
+            next = high.saturating_add(1);
+        }
+        if next != max + 1 {
+            return Some(format!("gear.rarity: zone {next} has no row"));
+        }
+        let shadow = item_rarity::SHADOW1..=item_rarity::SHADOW5;
+        let tier = |key: &&DropRarity| matches!(key, DropRarity::Is(r) if shadow.contains(r));
+        if let Some(key) = self.shadow.weights.keys().find(|key| !tier(key)) {
+            return Some(format!("gear.shadow: {key:?} is not a Shadow tier"));
+        }
+        let mut stars = self.stars.weights.keys().map(|stars| stars.0);
+        if let Some(stars) = stars.find(|stars| !(0..=LEVEL_MAX).contains(stars)) {
+            return Some(format!("gear.stars: {stars} is not from 0 to {LEVEL_MAX}"));
+        }
+        let rows = self
+            .rarity
+            .iter()
+            .map(|row| ("gear.rarity", row.weights.total()));
+        let mut sums = rows.chain([
+            ("gear.shadow", self.shadow.total()),
+            ("gear.stars", self.stars.total()),
+        ]);
+        let empty = sums.find(|(_, total)| *total == 0);
+        empty.map(|(key, _)| format!("{key}: weights that sum to 0"))
+    }
+}
+
 /// The data files, read and checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Data {
@@ -667,6 +921,7 @@ pub struct Data {
     tuning: Tuning,
     traps: BTreeMap<u16, Trap>,
     trap_shared: TrapShared,
+    loot: LootRules,
 }
 
 /// Why data files were refused: the file, and what is wrong (serde gives the line and column).
@@ -730,6 +985,7 @@ const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
 pub(crate) const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
 const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
+const LOOT_YAML: &str = include_str!("../../../data/loot.yaml");
 
 impl Data {
     /// The data files built into the binary.
@@ -745,7 +1001,7 @@ impl Data {
         &BUILTIN
     }
 
-    /// The data of the four files' texts.
+    /// The data of the four files' texts, with the built-in loot.yaml.
     ///
     /// # Errors
     ///
@@ -820,6 +1076,7 @@ impl Data {
             tuning,
             traps: traps.kinds,
             trap_shared: traps.shared,
+            loot: read("loot.yaml", LOOT_YAML)?,
         };
         data.check()?;
         Ok(data)
@@ -828,8 +1085,9 @@ impl Data {
     /// The first problem: a mob name `!spawn` could not take or that comes twice, a number not
     /// above 0, a birth stat the client lacks or that is the health, a player's base stat the
     /// client lacks, a walk speed that is not the chase speed times the walking slow, an aggro
-    /// that reaches past the spawn's clear ground, no `!spawn` offset, no chest rarity, or a lots
-    /// share out of 0 to 1.
+    /// that reaches past the spawn's clear ground, no `!spawn` offset, a lots share out of 0 to
+    /// 1, a gearcraft's stars out of a piece's levels, or loot.yaml's gear rarities and stars
+    /// ([`LootGear`]'s faults) or a gem box of no zone level.
     fn check(&self) -> Result<(), DataError> {
         let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
         for (index, mob) in self.mobs.iter().enumerate() {
@@ -895,12 +1153,38 @@ impl Data {
                 "biomes.yaml: {name} lots is not a share"
             )));
         }
-        let empty = [
-            ("admin_spawn.offsets", tuning.admin_spawn.offsets.is_empty()),
-            ("chest_rarity", tuning.chest_rarity.is_empty()),
+        if tuning.admin_spawn.offsets.is_empty() {
+            let what = "tuning.yaml: admin_spawn.offsets is empty";
+            return Err(DataError(what.to_owned()));
+        }
+        // xp's rows hold 16 amounts by their type; a slowdown under 1 would speed the official
+        // pace up.
+        if tuning.xp.slowdown < 1.0 {
+            let what = "tuning.yaml: xp.slowdown is under 1";
+            return Err(DataError(what.to_owned()));
+        }
+        if tuning.mastery.slowdown < 1.0 {
+            let what = "tuning.yaml: mastery.slowdown is under 1";
+            return Err(DataError(what.to_owned()));
+        }
+        let gear = &self.loot.gear;
+        let stars = [
+            ("crafted_stars", gear.crafted_stars),
+            ("vault_stars", gear.vault_stars),
         ];
-        if let Some((key, _)) = empty.iter().find(|(_, empty)| *empty) {
-            return Err(DataError(format!("tuning.yaml: {key} is empty")));
+        if let Some((key, _)) = (stars.iter()).find(|(_, stars)| !(0..=LEVEL_MAX).contains(stars)) {
+            return Err(DataError(format!(
+                "loot.yaml: gear.{key} is not from 0 to {LEVEL_MAX}"
+            )));
+        }
+        if let Some(fault) = gear.fault() {
+            return Err(DataError(format!("loot.yaml: {fault}")));
+        }
+        let boxes = self.loot.gem_boxes.keys();
+        if let Some(zone) = boxes.copied().find(|&zone| ZoneLevel::new(zone).is_none()) {
+            return Err(DataError(format!(
+                "loot.yaml: gem_boxes.{zone} is no zone level"
+            )));
         }
         Ok(())
     }
@@ -1001,6 +1285,41 @@ impl Data {
         &self.tuning
     }
 
+    /// What loot gives (loot.yaml).
+    #[must_use]
+    pub fn loot(&self) -> &LootRules {
+        &self.loot
+    }
+
+    /// The Gearcrafter's Vault's route ([`VaultRoute`], loot.yaml `vault.route`).
+    #[must_use]
+    pub fn vault_route(&self) -> VaultRoute {
+        self.loot.vault.route
+    }
+
+    /// This data with `loot` in place of loot.yaml's, for a test of another route.
+    ///
+    /// # Errors
+    ///
+    /// What a load of the data files refuses of the result, as a gearcraft's stars out of a
+    /// piece's levels.
+    pub fn with_loot(mut self, loot: LootRules) -> Result<Self, DataError> {
+        self.loot = loot;
+        self.check()?;
+        Ok(self)
+    }
+
+    /// This data with `xp` in place of tuning.yaml's, for a test of another pace.
+    ///
+    /// # Errors
+    ///
+    /// What a load of the data files refuses of the result, as a slowdown under 1.
+    pub fn with_xp(mut self, xp: Xp) -> Result<Self, DataError> {
+        self.tuning.xp = xp;
+        self.check()?;
+        Ok(self)
+    }
+
     /// This data with `tuning` in place of its own, for tests.
     #[cfg(test)]
     pub(crate) fn with_tuning(mut self, tuning: Tuning) -> Self {
@@ -1056,14 +1375,6 @@ impl Data {
     #[must_use]
     pub fn chest_per_hit(&self) -> u8 {
         self.props.chest_per_hit
-    }
-
-    /// The rarity of a dungeon chest's gear in a world of zone level `level`
-    /// ([`item_rarity`]).
-    #[must_use]
-    pub fn chest_rarity(&self, level: u8) -> i64 {
-        let rarity = &self.tuning.chest_rarity;
-        rarity[usize::from(level).min(rarity.len() - 1)]
     }
 }
 
@@ -1365,6 +1676,16 @@ mod tests {
         let none = TUNING_YAML.replacen("awake_cap: 40", "awake_cap: 0", 1);
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &none, TRAPS_YAML).unwrap_err();
         assert_eq!(refused.0, "tuning.yaml: spawner.awake_cap is not above 0");
+        // xp: a row of 15 zone levels, a slowdown that would speed experience up.
+        let short = TUNING_YAML.replacen("163, 163, 163, 163]", "163, 163, 163]", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &short, TRAPS_YAML).unwrap_err();
+        assert!(refused.0.contains("length 16"), "{refused}");
+        let fast = TUNING_YAML.replacen("slowdown: 3 ", "slowdown: 0.5 ", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &fast, TRAPS_YAML).unwrap_err();
+        assert_eq!(refused.0, "tuning.yaml: xp.slowdown is under 1");
+        let fast = TUNING_YAML.replacen("slowdown: 1 ", "slowdown: 0.5 ", 1);
+        let refused = Data::parse(MOBS_YAML, BIOMES_YAML, &fast, TRAPS_YAML).unwrap_err();
+        assert_eq!(refused.0, "tuning.yaml: mastery.slowdown is under 1");
         let over = BIOMES_YAML.replacen("recipe: 0.21", "recipe: 1.21", 1);
         let refused = Data::parse(MOBS_YAML, &over, TUNING_YAML, TRAPS_YAML).unwrap_err();
         assert_eq!(
@@ -1380,6 +1701,31 @@ mod tests {
         let typo = TRAPS_YAML.replacen("repeat_ms", "repeats_ms", 1);
         let refused = Data::parse(MOBS_YAML, BIOMES_YAML, TUNING_YAML, &typo).unwrap_err();
         assert!(refused.0.contains("repeats_ms"), "{refused}");
+        // loot.yaml: a rarity that is none, a zone level with no row, weights that sum to 0.
+        let typo = LOOT_YAML.replacen("Rare: 80", "Rar: 80", 1);
+        let refused = read::<LootRules>("loot.yaml", &typo).unwrap_err();
+        assert!(refused.0.contains("Rar is not a rarity"), "{refused}");
+        let mut gap = data.loot().clone();
+        gap.gear.rarity[1].zones = [2, 2];
+        let refused = Data::clone(data).with_loot(gap).unwrap_err();
+        let wanted = "loot.yaml: gear.rarity: zones 2 to 2 leave a gap or overlap";
+        assert_eq!(refused.0, wanted);
+        let mut past = data.loot().clone();
+        past.gear.rarity.last_mut().unwrap().zones[1] = 20;
+        let refused = Data::clone(data).with_loot(past).unwrap_err();
+        assert!(refused.0.ends_with("to 20 go past 15"), "{refused}");
+        // loot_tags.yaml: zones that run backwards.
+        let tags = "zq: [{zones: [15, 4], gem_box: [1, 1]}]";
+        let refused = crate::loot_tags::LootTags::parse(tags).unwrap_err();
+        assert_eq!(refused.0, "loot_tags.yaml: zq: zones: 15 is above 4");
+        let mut none = data.loot().clone();
+        none.gear
+            .stars
+            .weights
+            .values_mut()
+            .for_each(|weight| *weight = 0);
+        let refused = Data::clone(data).with_loot(none).unwrap_err();
+        assert_eq!(refused.0, "loot.yaml: gear.stars: weights that sum to 0");
         let kits = KitData::builtin();
         assert_eq!(
             kits.class_of("shrine/luminopolis/outpost/redjinja"),

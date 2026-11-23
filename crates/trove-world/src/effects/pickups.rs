@@ -60,21 +60,15 @@ impl Sim {
             y: y.floor() + 0.5,
             z: z.floor() + 0.5,
         };
-        let reach = f64::from(drop.reach);
         // A personal drop's one player: its caster's chain's, if it has one.
         let mine = (drop.personal)
             .then(|| self.player_of(root_of(&self.ents, caster)))
             .flatten()
             .map(|(session, _)| session);
-        let near: Vec<(SessionId, EntityId)> = self
-            .players
-            .iter()
-            .filter(|(session, player)| {
-                (!drop.personal || mine == Some(**session))
-                    && player.in_play()
-                    && player.position.distance_squared(at) <= reach * reach
-            })
-            .map(|(&session, player)| (session, player.entity))
+        let near = self.players_near(at, drop.reach).into_iter();
+        let near = near.filter(|session| !drop.personal || mine == Some(*session));
+        let near: Vec<(SessionId, EntityId)> = near
+            .filter_map(|session| Some((session, self.players.get(&session)?.entity)))
             .collect();
         let loot = self.content.data.tuning().loot;
         let mut events = Vec::new();

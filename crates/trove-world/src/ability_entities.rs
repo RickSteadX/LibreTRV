@@ -1653,8 +1653,7 @@ impl Sim {
 
     /// The hits of the entity `entity` of `caster`, born `depth` spawns deep (0 at the tick), on
     /// `targets` with `hit` at `now` over `blocks` (module docs), its effect's source `source`:
-    /// each target's hit, its effect and that effect's spawns, then its f20 once and the kills'
-    /// experience.
+    /// each target's hit, its effect and that effect's spawns, then its f20 once.
     pub(crate) fn hit_targets(
         &mut self,
         blocks: &Blocks,
@@ -1734,7 +1733,7 @@ impl Sim {
         let rolled = !(swing || cast || trap);
         self.land_all(
             blocks,
-            (caster, source, dealer.session),
+            (caster, source),
             (&targets, Some(hit)),
             (now, depth),
             |sim, target| {
@@ -1745,17 +1744,17 @@ impl Sim {
     }
 
     /// Lands a hit on each of `targets` in turn by `land`, then `hit`'s f16 on each it landed on,
-    /// `depth` spawns deep, its f20 once on the chain's root, and the kills' experience for
-    /// `session`'s player (module docs); a hit of type −1 is never applied.
+    /// `depth` spawns deep, and its f20 once on the chain's root (module docs); a hit of type −1 is
+    /// never applied.
     pub(crate) fn land_all(
         &mut self,
         blocks: &Blocks,
-        (caster, source, session): (EntityId, Option<i64>, Option<SessionId>),
+        (caster, source): (EntityId, Option<i64>),
         (targets, hit): (&[EntityId], Option<&DamageParameters>),
         (now, depth): (Instant, u8),
         mut land: impl FnMut(&mut Self, EntityId) -> Option<Landing>,
     ) -> Vec<Outgoing> {
-        let (mut events, mut kills, mut second) = (Vec::new(), 0u32, None);
+        let (mut events, mut second) = (Vec::new(), None);
         let mut took = Vec::new();
         // The leeches that hear each landing as it lands, which an f20 refresh must not replay.
         let heard: Vec<EntityId> = match hit {
@@ -1773,7 +1772,6 @@ impl Sim {
                     continue;
                 };
                 events.extend(landing.events);
-                kills = kills.saturating_add(landing.kills);
                 took.extend(landing.took);
             }
             if let Some(hit) = hit.filter(|hit| !hit.on_hit.is_empty()) {
@@ -1802,9 +1800,6 @@ impl Sim {
                 }
             }
             events.extend(self.run_spawns_at(blocks, applied.spawns, now, depth + 1));
-        }
-        if let Some(session) = session {
-            events.extend(self.kill_experience(session, kills));
         }
         events
     }

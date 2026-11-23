@@ -44,7 +44,8 @@ pub(crate) struct Sim {
     pub(crate) dice: Dice,
     /// The world's content.
     pub(crate) content: Arc<WorldContent>,
-    /// The world's zone level, which a kill's experience grows with: 0 off an adventure ground.
+    /// The world's zone level, its adventure ground's tier (0 off one): its spawns' level and its
+    /// clears' experience's; a kill's reads where it fell (a Shadow Tower room's floor's).
     pub(crate) level: u32,
     /// The world's type in the exe's table (`converters::world_type`), which a `WorldType`
     /// condition reads.
@@ -104,6 +105,9 @@ pub(crate) struct Sim {
     pub(crate) broken_pinatas: Vec<(crate::lootbox::Pinata, [f32; 3])>,
     /// The throwers of the piñatas born, for the registry's acts ([`crate::Act::PinataThrown`]).
     pub(crate) thrown_pinatas: Vec<SessionId>,
+    /// The mobs dead since the registry last settled them, each one's kill and loot waiting
+    /// (`Registry::settle_deaths`).
+    pub(crate) mob_deaths: Vec<super::MobDeath>,
     /// The thrown sponges' asks, which the instance takes up after its tick ([`super::Soak`]).
     pub(crate) soaks: Vec<super::Soak>,
     /// Its holders' fuel pools ([`crate::fuel`]).
@@ -155,6 +159,7 @@ impl Sim {
             health_due: Vec::new(),
             broken_pinatas: Vec::new(),
             thrown_pinatas: Vec::new(),
+            mob_deaths: Vec::new(),
             soaks: Vec::new(),
             fuel: crate::fuel::Fuel::default(),
             walks,
@@ -184,6 +189,36 @@ impl Sim {
     pub(crate) fn in_pinnacle(&self, at: Position) -> bool {
         let room = self.pads.as_ref().and_then(|pads| pads.run_at(at.x));
         room.is_some_and(|room| room.skulls.is_pinnacle())
+    }
+
+    /// The players in play ([`Player::in_play`]) within `reach` blocks of `at`, nearest first
+    /// (progression design-v2 2.1): who is near a drop, a chest's or a pickup's or a piñata's.
+    pub(crate) fn players_near(&self, at: Position, reach: f32) -> Vec<SessionId> {
+        let reach = f64::from(reach);
+        let mut near: Vec<(f64, SessionId)> = (self.players.iter())
+            .filter(|(_, player)| player.in_play())
+            .map(|(&session, player)| (player.position.distance_squared(at), session))
+            .filter(|&(distance, _)| distance <= reach * reach)
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.into_iter().map(|(_, session)| session).collect()
+    }
+
+    /// Who gets the loot that falls at `at` from what `first`'s player broke or killed
+    /// (progression design-v2 2.1): `first` wherever it stands, then the players near
+    /// ([`Sim::players_near`] within `reach`) that `keep` takes; `most` at most.
+    pub(crate) fn looters(
+        &self,
+        first: Option<SessionId>,
+        at: [f32; 3],
+        (reach, most): (f32, usize),
+        keep: impl Fn(&SessionId) -> bool,
+    ) -> Vec<SessionId> {
+        let near = self.players_near(Position::new(at[0], at[1], at[2]), reach);
+        let others = near
+            .into_iter()
+            .filter(|session| Some(*session) != first && keep(session));
+        first.into_iter().chain(others).take(most).collect()
     }
 
     /// `event` to every player present.

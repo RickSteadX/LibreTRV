@@ -1,9 +1,12 @@
-# What a loot item's tags hold (trove_world::loot_tags): by tag, its rolls, each drawn on its own. The official
-# tables were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's,
-# its chance a percent (100 when left out), its gear one loot piece of a rarity between the two, its items each a count
-# between the two, its found what its finder is told when it hits. A dungeon chest's prefab's tags roll too. Tags the
-# file lacks give nothing: raredrop, chaoschestdroplong, astralechoesdrop(long), later eras' tables, and the
-# Daughter's rareloot, her page naming no mount (WIKI).
+# What a loot item's tags hold (trove_world::loot_tags): by tag, its rolls, each drawn on its own. The official tables
+# were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's, its
+# zones the lowest and highest zone level it holds at (any when left out), its chance a percent (100 when left out), its
+# gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
+# two, its gem_box a count between the two of data/loot.yaml's gem_boxes box for the zone level, its found what its
+# finder is told when it hits. A dungeon chest's prefab's tags roll too, and a dead mob's for its killer and each player
+# near it (but a noloot mob, one with no 0x4E and one in a Shadow Tower room). Tags the file lacks give nothing:
+# chaoschestdroplong, astralechoesdrop(long), foci_gem_box_timer, later eras' tables, and the Daughter's rareloot, her
+# page naming no mount (WIKI).
 #
 # WIKI ST: the vault holds gear of any rarity above Legendary and Shadow Shards (Shadow Caches for higher
 # difficulties); ours: the rarities and counts.
@@ -12,15 +15,50 @@ shadowchest:
   - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
   - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
 # Owner Q2 (lootbox design): dungeon and lair chests, and the vaults' loot items, drop a Chaos Chest, its found
-# OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects); ours: 10 %.
+# OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects); OBSERVED 19 %: 4 of
+# 21 small-chest rolls.
 chaoschestdrop:
-  - chance: 10
+  - chance: 19
     items: {item/lootbox/chaoschest_notrade: [1, 1]}
     found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
             text: $ChaosChestDrop}
   # Shop Q2: and a Credit Pouch (250 credits on use, FACT), ours 5 %.
   - chance: 5
     items: {item/consumable/credits250_noauction: [1, 1]}
+# A lair's and a dungeon's chest (progression design-v2 2.4, design-final 2.4 and 3.2): each prefab carries raredrop,
+# chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); the owner, 2026-11-23: no
+# Glim and no Radiant Cache from chests.
+lairchest:
+  - {zones: [4, 15], items: {item/lootbox/gearcrafting: [1, 3]}}  # FACT text "Uber (4) or higher"; OBSERVED 1 to 3
+  - {zones: [4, 15], chance: 65, gem_box: [1, 1]}                 # OBSERVED 0 to 2 a roll, mean 0.8; the split ours
+  - {zones: [4, 15], chance: 10, gem_box: [1, 1]}
+dungeonchest:
+  - {zones: [4, 15], items: {item/lootbox/gearcrafting: [2, 3]}}  # OBSERVED 2; WIKI-pn "at least 1" at Uber 9
+  - {zones: [4, 15], gem_box: [1, 2]}                             # OBSERVED 1; WIKI-x "a variable number"
+# FACT the items and their 100, 200 and 500 flux; OBSERVED a Crystal or a Relic in about a third of chest rolls; WIKI-x
+# the Artifact "rare"; ours the split.
+fluxrockcommon: [{chance: 25, items: {item/fluxrock_01: [1, 1]}}]
+fluxrockuncommon: [{chance: 10, items: {item/fluxrock_02: [1, 1]}}]
+fluxrockrare: [{chance: 3, items: {item/fluxrock_03: [1, 1]}}]
+# A mob's drops (progression design-v2 2.5, design-final 2.3 and 3.2), rolled for its killer and each player near
+# it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
+# chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The
+# tags FACT (the install's 0xD4 on 839 mobs and the families'); one no served mob carries is a load warning. A new
+# family tag here also goes into trove_world::MOB_DROPS, the list that check reads.
+commondrop_npc: [{chance: 17, items: {item/crafting/warpseed: [1, 1]}}]
+mushroomman: [{chance: 8, items: {item/crafting/mushroomparts: [1, 2]}}]
+skeleton: [{chance: 8, items: {item/crafting/bones: [1, 1]}}]
+bug: [{chance: 8, items: {item/crafting/buggoo: [1, 2]}}]
+robot: [{chance: 8, items: {item/crafting/robotparts: [1, 2]}}]
+candynpc: [{chance: 8, items: {item/crafting/cupcake: [1, 1]}}]
+fae: [{chance: 8, items: {item/crafting/faeriedust: [1, 1]}}]
+# On 875 mobs and on both chests (FACT); ours, from Uber 5 (zone 8), with no OBSERVED basis.
+raredrop:
+  - {zones: [8, 15], chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}
+  - {zones: [8, 15], chance: 1, gem_box: [1, 1]}
+# A gearcraft's progression leaf (trove_world::gearcraft; progression D18): FACT text that crafting at the
+# Gearcrafting Forge sometimes gives a Gearcrafter's Vault; ours the 5 %.
+gearcrafting_lootbox_oncraft_default: [{chance: 5, items: {item/lootbox/gearcrafting: [1, 1]}}]
 # WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
 shadowtitan_spikewalker_rareloot: [{chance: 5, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]
 shadowtitan_spikewalker_rareloot_hard: [{chance: 8, items: {item/lootbox/tower/spider_spikewalker: [1, 1]}}]

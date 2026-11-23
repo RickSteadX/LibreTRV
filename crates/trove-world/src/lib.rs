@@ -93,6 +93,7 @@ pub mod forge;
 pub mod fuel;
 pub mod garden;
 pub mod gear;
+pub mod gearcraft;
 pub mod gems;
 mod geom;
 mod grants;
@@ -146,7 +147,7 @@ pub use columns::{
     material_cell, open_cell,
 };
 pub use combat::{EngineMelee, HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
-pub use content::{Shown, WorldContent};
+pub use content::{MOB_DROPS, Shown, WorldContent};
 pub use cornerstone::{
     BAND_ABOVE, BAND_BELOW, CornerstoneSettings, CornerstoneView, LOT_DIMS, LOT_EDGE, PlotSpec,
     PlotState, PlotView, SETTINGS_KEY, SLOTS,

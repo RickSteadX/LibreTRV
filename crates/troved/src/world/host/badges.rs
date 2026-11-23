@@ -36,10 +36,6 @@ use crate::world::content::{Claiming, class_of_entitlement};
 /// The key of `profile_meta`'s `extra` under which troved keeps each badge group's highest rank
 /// paid: written only as the mark of its tier's claims.
 pub(crate) const BADGES_KEY: &str = "badges";
-/// A badge tier's Trove mastery before its multiplier (OBSERVED: `days_silver` gave 20).
-const MASTERY_BASE: f32 = 20.0;
-/// A badge's mastery source (OBSERVED, `days_silver`'s `GrantExperience`).
-const MASTERY_SOURCE: i64 = 20;
 
 /// Each group's highest rank paid ([`BADGES_KEY`]).
 type Paid = BTreeMap<String, i64>;
@@ -273,25 +269,24 @@ impl WorldHost {
             );
             return false;
         }
-        // A tier with no badge prefab gives no mastery.
-        let prefab = table.prefab(group, tier.rank);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 to 100
-        let points = prefab.map_or(0, |prefab| {
-            (MASTERY_BASE * table.multiplier(prefab)).round().max(0.0) as u32
+        // A tier with no badge prefab gives no mastery; one with its prefab what the files give.
+        let slowdown = content.data.tuning().mastery.slowdown;
+        let grant = table.prefab(group, tier.rank).and_then(|prefab| {
+            let by = &content.multipliers;
+            (content.mastery).for_collectable(collection_type::BADGE, prefab, false, by, slowdown)
         });
+        let points = grant.as_ref().map_or(0, |grant| grant.points);
         let (after, gained, mastery) = self.mastery_gain(before, points);
         let mut marked = paid.clone();
         marked.insert(group.to_owned(), tier.rank);
         let badges = serde_json::to_value(&marked).unwrap_or_default();
         let mut marks = vec![(BADGES_KEY, &badges)];
         let mut told = vec![protocol::completed_badge(entity, group, tier.rank)];
-        if let Some(prefab) = prefab.filter(|_| gained > 0) {
+        if let Some(grant) = grant.filter(|_| gained > 0) {
             marks.push((MASTERY_KEY, &mastery));
-            let how = (collection_type::BADGE, prefab);
-            told.insert(
-                0,
-                protocol::mastery_experience(entity, gained, MASTERY_SOURCE, how),
-            );
+            let how = (grant.detail, grant.name.as_str());
+            let paid = protocol::mastery_experience(entity, gained, grant.source, how);
+            told.insert(0, paid);
         }
         // One frame: the events, then what the claims give and list, then the mastery (design
         // section 2.6).
@@ -305,7 +300,7 @@ impl WorldHost {
             Ok(gave) => {
                 self.tell_gave(account, gave);
                 if let Some(session) = session.filter(|_| gained > 0) {
-                    self.mastery_told(session, before, after, 0);
+                    self.mastery_told(session, before, after, &[]);
                 }
                 *paid = marked;
                 true

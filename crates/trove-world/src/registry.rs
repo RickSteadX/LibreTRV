@@ -31,6 +31,7 @@ use trove_store::{
     ProfileMeta, ProtectedArea, Store, World, WorldId, WorldKind,
 };
 
+use crate::ability_entities::NO_LOOT;
 use crate::block::{Block, BlockCatalog};
 use crate::class::ClassId;
 use crate::columns::COLUMN_EDGE;
@@ -46,11 +47,11 @@ use crate::geom::{BlockPos, Position, Rotation};
 use crate::guard::{EditCause, EditTarget, Protection};
 use crate::instance::{
     Arrival, EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, Player,
-    StampedCell,
+    Sim, StampedCell,
 };
 use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KEY, Sweep};
 use crate::loot::{ItemStack, LootDrop};
-use crate::loot_tags::Drawn;
+use crate::loot_tags::{Drawn, RollAt};
 use crate::mobs::{MobSeed, MobView};
 use crate::objects::{ObjectItem, ObjectSpec, ObjectView};
 use crate::pads::Pads;
@@ -2823,7 +2824,8 @@ impl Registry {
             .ok_or(WorldError::UnknownSession(session))?;
         let damage = (&damage, melee);
         let mut outcome = instance.strike(session, strike, damage, now, &mut self.dice, sees)?;
-        let restat = self.restat_levels(session, &outcome.events);
+        outcome.events.extend(self.settle_deaths(world, now));
+        let restat = self.restat_level_ups(&outcome.events);
         outcome.events.extend(restat);
         let dropped = self.drop_broken_chests(world, now);
         outcome.events.extend(dropped);
@@ -2832,10 +2834,12 @@ impl Registry {
     }
 
     /// The loot of the dungeon chests broken in `world` since the last call
-    /// ([`Instance::take_broken`]): one roll of the registry's dice each, its loot falling where
-    /// the chest stood for the player whose chain broke it ([`crate::drops::of_chest`], at the
-    /// world's zone level), then what its prefab's tags give, at its run's difficulty or Normal's
-    /// ([`crate::loot_tags`]); then the player is told it broke one.
+    /// ([`Instance::take_broken`]), one roll of the registry's dice each (progression design-v2
+    /// 2.1 and 2.4): each of its looters ([`Instance::chest_looters`], within its prefab's 0x4E
+    /// f19, loot.yaml's `near`) gets its own pieces ([`crate::drops::of_chest`]) and its own roll
+    /// of the prefab's tags at its run's difficulty or Normal's ([`crate::loot_tags`]), both at
+    /// the world's zone level or a run's room's floor's, falling where the chest stood; then the
+    /// player whose chain broke it is told it broke one.
     pub(crate) fn drop_broken_chests(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
@@ -2844,28 +2848,29 @@ impl Registry {
         if broken.is_empty() {
             return Vec::new();
         }
-        let ground = instance.adventure_ground();
-        let level = ground.map_or(1, |ground| ground.world().tier.get());
-        let pads = instance.pads().cloned();
-        let difficulty = pads.as_ref().and_then(|pads| pads.difficulty());
+        let content = Arc::clone(&self.content);
+        let near = content.data.loot().near;
+        let difficulty = instance.pads().and_then(|pads| pads.difficulty());
         let difficulty = difficulty.map_or(0, |difficulty| difficulty as usize);
+        let chests: Vec<_> = (broken.into_iter())
+            .map(|crate::instance::Broken { by, at, prop, .. }| {
+                let prefab = content.prefabs.get(content.data.prop_prefab(prop));
+                let loot = prefab.and_then(|prefab| prefab.loot);
+                let reach = loot.map_or(near.reach, |loot| loot.reach);
+                let looters = instance.chest_looters(by, at, (reach, near.most));
+                let fell = Fell {
+                    tags: prefab.map_or(&[][..], |prefab| &prefab.tags),
+                    loot,
+                    at,
+                    roll_at: (difficulty, zone_at(instance, at)),
+                };
+                (by, prop, fell, looters)
+            })
+            .collect();
         let mut events = Vec::new();
-        for crate::instance::Broken { by, at, prop, .. } in broken {
-            // A run's room's chest, at its floor's level.
-            let room = pads.as_ref().and_then(|pads| pads.run_at(at[0]));
-            let level = room.map_or(level, |room| room.level);
-            let seed = self.dice.roll();
-            let content = &self.content;
-            let items = crate::drops::of_chest(content, level, seed);
-            let prefab = content.prefabs.get(content.data.prop_prefab(prop));
-            let tags = prefab.map_or(&[][..], |prefab| &prefab.tags);
-            let tables = &content.loot_tags;
-            let tagged = tables.roll(tags, difficulty, seed.rotate_left(31), content);
-            let drawn = Drawn {
-                items: [items, tagged.items].concat(),
-                ..tagged
-            };
-            events.extend(self.drop_drawn(world, by, at, drawn, now, "a dungeon chest's"));
+        for (by, prop, fell, looters) in chests {
+            let at = fell.at;
+            events.extend(self.drop_each(world, &fell, &looters, now, "a dungeon chest's"));
             if let Some(role) = prop.chest_role() {
                 let broken = crate::WorldEvent::ChestBroken { role, at };
                 events.push(Outgoing::new(by, broken));
@@ -2874,37 +2879,122 @@ impl Registry {
         events
     }
 
+    /// The loot of `fell` for each of `looters`, one roll of the registry's dice in all (progression
+    /// design-v2 2.1 to 2.5): its own pieces ([`crate::drops::piece_count`],
+    /// [`crate::drops::of_chest`], for its class) and its own roll of the tags
+    /// ([`crate::loot_tags`]), falling where `fell` stands; a failure is logged as `source`'s.
+    fn drop_each(
+        &mut self,
+        world: WorldId,
+        fell: &Fell<'_>,
+        looters: &[SessionId],
+        now: Instant,
+        source: &str,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(&self.content);
+        let gear = &content.data.loot().gear;
+        let ((difficulty, level), seed) = (fell.roll_at, self.dice.roll());
+        let mut events = Vec::new();
+        for (turn, &looter) in (1..).zip(looters) {
+            let seed = crate::worldgen::mix(seed ^ turn);
+            let count = fell
+                .loot
+                .map_or(0, |loot| crate::drops::piece_count(&loot, gear, seed));
+            let wearer = self.wearer(looter).ok();
+            let pieces = wearer.as_ref().map(|wearer| {
+                crate::drops::of_chest(&content, level, wearer, count, seed.rotate_left(13))
+            });
+            let at_level = RollAt {
+                wearer: wearer.as_ref(),
+                ..RollAt::new(difficulty, level)
+            };
+            let tables = &content.loot_tags;
+            let tagged = tables.roll(fell.tags, at_level, seed.rotate_left(31), &content);
+            let drawn = Drawn {
+                items: [pieces.unwrap_or_default(), tagged.items].concat(),
+                ..tagged
+            };
+            events.extend(self.drop_drawn(world, looter, fell.at, drawn, now, source));
+        }
+        events
+    }
+
+    /// The mobs dead in `world` since the last call (progression design-v2 2.5, 2.6), each settled
+    /// once for its killer wherever it stands and for the players in play within its prefab's
+    /// 0x4E f19 (loot.yaml's `near.reach` for a prefab with none), nearest first, loot.yaml's
+    /// `near.most` in all ([`Sim::looters`]): each one's kill experience at the zone level where
+    /// it fell (`Sim::kill_experience`), the kill the killer's alone (`Sim::kills_of`); then, but
+    /// for a `noloot` mob, a mob whose prefab has no 0x4E and a mob of a Shadow Tower run's room
+    /// (progression D26: its waves and vault give its loot), each one's loot
+    /// ([`Registry::drop_each`]). A thrown piñata is its killer's alone, experience only: its
+    /// loot is [`Registry::drop_broken_pinatas`]'.
+    pub(crate) fn settle_deaths(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let deaths = std::mem::take(&mut instance.sim.mob_deaths);
+        let content = Arc::clone(&self.content);
+        let near = &content.data.loot().near;
+        let mut events = Vec::new();
+        let mut drops = Vec::new();
+        for death in &deaths {
+            let prefab = content.prefabs.get(&death.prefab);
+            let loot = prefab.and_then(|prefab| prefab.loot);
+            let reach = loot.map_or(near.reach, |loot| loot.reach);
+            let killer = (death.killer).filter(|killer| instance.sim.players.contains_key(killer));
+            let sharers = if death.pinata {
+                killer.into_iter().collect()
+            } else {
+                (instance.sim).looters(killer, death.at, (reach, near.most), |_| true)
+            };
+            let kills = Sim::kills_of(death);
+            if kills > 0 {
+                let zone = ZoneLevel::clamped(zone_of(instance, death.at).map_or(0, i64::from));
+                for &sharer in &sharers {
+                    let own = if Some(sharer) == killer { kills } else { 0 };
+                    let gained = instance.sim.kill_experience(sharer, zone, death.boss, own);
+                    events.extend(gained);
+                }
+            }
+            let room = instance.pads().and_then(|pads| pads.run_at(death.at[0]));
+            let lootless = (death.tags.iter()).any(|tag| tag.eq_ignore_ascii_case(NO_LOOT));
+            let Some(loot) = loot.filter(|_| room.is_none() && !lootless && !death.pinata) else {
+                continue;
+            };
+            let fell = Fell {
+                tags: &death.tags,
+                loot: Some(loot),
+                at: death.at,
+                roll_at: (0, zone_at(instance, death.at)),
+            };
+            drops.push((fell, sharers));
+        }
+        for (fell, looters) in drops {
+            events.extend(self.drop_each(world, &fell, &looters, now, "a mob's"));
+        }
+        events
+    }
+
     /// Who a quest chest that `session`'s chain broke at `at` credits (rewards design section 2.5,
-    /// ours): `session`, then in a Shadow Tower run's world every other player present, else
-    /// every other one standing in a placed dungeon that covers it.
+    /// ours): `session`, then the chest's other sharers: in a Shadow Tower run's world every other
+    /// player present, else every other one standing in a placed dungeon that covers it.
     #[must_use]
     pub fn chest_credited(&self, session: SessionId, at: [f32; 3]) -> Vec<SessionId> {
         let instance = self
             .world_of(session)
             .and_then(|world| self.instance(world));
-        let Some(instance) = instance else {
-            return vec![session];
-        };
-        let ground = instance.adventure_ground();
-        #[allow(clippy::cast_possible_truncation)]
-        let dungeons = |at: [f32; 3]| -> Vec<[i32; 3]> {
-            let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
-            let covering = ground.iter().flat_map(|g| g.dungeons_covering(x, z, 0));
-            covering.map(|dungeon| dungeon.origin).collect()
-        };
-        let run = instance.pads().is_some_and(|pads| !pads.runs().is_empty());
-        let chest = dungeons(at);
-        let others = instance.sim.players.iter().filter(|(other, player)| {
-            let here = || dungeons(player.position.to_array());
-            **other != session && (run || here().iter().any(|origin| chest.contains(origin)))
-        });
-        let others = others.map(|(other, _)| *other);
+        let sharers = instance.and_then(|instance| instance.chest_sharers(at));
+        let others = sharers
+            .into_iter()
+            .flatten()
+            .filter(|other| *other != session);
         std::iter::once(session).chain(others).collect()
     }
 
     /// The loot of the piñatas broken in `world` since the last call ([`crate::lootbox`]): one
     /// roll of the registry's dice each, falling where the piñata fell, for its thrower while it is
-    /// in the world and for those of the other players near it that the rule takes, drawn alike.
+    /// in the world and for those of the other players near it
+    /// ([`crate::instance::Sim::players_near`]) that the rule takes, drawn alike.
     pub(crate) fn drop_broken_pinatas(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
@@ -2913,28 +3003,32 @@ impl Registry {
         let thrown = std::mem::take(&mut instance.sim.thrown_pinatas);
         self.acts
             .extend(thrown.into_iter().map(|by| (by, Act::PinataThrown)));
-        let players = instance.sim.players.iter();
-        let players: Vec<(SessionId, [f32; 3])> = players
-            .map(|(&s, player)| (s, player.position.to_array()))
-            .collect();
-        let content = Arc::clone(self.content());
+        let content = Arc::clone(&self.content);
         let (others, nearby) = content.lootboxes.pinata_reach();
+        let broken: Vec<_> = (broken.into_iter())
+            .map(|(pinata, at)| {
+                let near = instance
+                    .sim
+                    .players_near(Position::new(at[0], at[1], at[2]), nearby);
+                let thrower = instance.sim.players.contains_key(&pinata.thrower);
+                (pinata, at, near, thrower)
+            })
+            .collect();
         let mut events = Vec::new();
-        for (pinata, at) in broken {
+        for (pinata, at, near, thrower) in broken {
             let seed = self.dice.roll();
             let mut dice = crate::gear::Dice(seed);
-            let near = players.iter().filter(|(s, there)| {
-                *s != pinata.thrower && crate::mobs::distance_3d(*there, at) <= nearby
-            });
-            let mut near: Vec<SessionId> = near.map(|(session, _)| *session).collect();
+            let near = near
+                .into_iter()
+                .filter(|session| *session != pinata.thrower);
+            let mut near: Vec<SessionId> = near.collect();
             // The first `others` of them shuffled.
             for i in 0..near.len().min(others) {
                 let left = i64::try_from(near.len() - i).unwrap_or(1);
                 near.swap(i, i + usize::try_from(dice.below(left)).unwrap_or(0));
             }
             near.truncate(others);
-            let thrower = players.iter().find(|(s, _)| *s == pinata.thrower);
-            let thrower = thrower.map(|&(session, _)| (session, true));
+            let thrower = thrower.then_some((pinata.thrower, true));
             let near = near.into_iter().map(|session| (session, false));
             let rolling = thrower.into_iter().chain(near);
             for (turn, (session, own)) in (1..).zip(rolling) {
@@ -2976,8 +3070,16 @@ impl Registry {
         source: &str,
     ) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
-        let drawn = content.loot_tags.roll(tags, 0, self.dice.roll(), &content);
         let at = [pos.x as f32 + 0.5, pos.y as f32, pos.z as f32 + 0.5];
+        let instance = self.instances.get(&world);
+        let wearer = self.wearer(owner).ok();
+        let roll_at = RollAt {
+            wearer: wearer.as_ref(),
+            ..RollAt::new(0, instance.map_or(1, |instance| zone_at(instance, at)))
+        };
+        let drawn = content
+            .loot_tags
+            .roll(tags, roll_at, self.dice.roll(), &content);
         self.drop_drawn(world, owner, at, drawn, now, source)
     }
 
@@ -3017,12 +3119,23 @@ impl Registry {
     /// The waves' loot due in `world` since the last call ([`crate::skulls`]): each player's rolls
     /// drawn with one roll of the registry's dice, dropped for it where the mob fell.
     fn drop_wave_loot(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
-        let due = self.instances.get_mut(&world).map(Instance::take_wave_loot);
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let due = instance.take_wave_loot();
+        let roll_at = |loot: &crate::skulls::WaveLoot| {
+            RollAt::new(loot.difficulty as usize, zone_at(instance, loot.at))
+        };
+        let due: Vec<_> = due.into_iter().map(|loot| (roll_at(&loot), loot)).collect();
         let mut events = Vec::new();
-        for loot in due.unwrap_or_default() {
-            let (seed, difficulty) = (self.dice.roll(), loot.difficulty as usize);
+        for (at, loot) in due {
+            let wearer = self.wearer(loot.owner).ok();
+            let at = RollAt {
+                wearer: wearer.as_ref(),
+                ..at
+            };
             let roll = crate::loot_tags::LootTags::roll_each;
-            let drawn = roll(&loot.rolls, difficulty, seed, &self.content);
+            let drawn = roll(&loot.rolls, at, self.dice.roll(), &self.content);
             events.extend(self.drop_drawn(world, loot.owner, loot.at, drawn, now, "a wave's"));
         }
         events
@@ -3053,13 +3166,17 @@ impl Registry {
 
     /// The vaults' openings due by `now` in `world` ([`crate::locks`]): for each member through,
     /// its key's change, then its loot item's tags rolled with one roll of the registry's dice
-    /// ([`crate::loot_tags`]) and dropped for it where the vault stands, then its floor's souls.
+    /// ([`crate::loot_tags`]), a gear row giving the item's 0x4E f7 pieces (progression D12) that
+    /// its class wears, and dropped for it where the vault stands, then its floor's souls.
     fn open_vaults(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instances.get_mut(&world) else {
             return Vec::new();
         };
         let (mut events, through) = instance.tick_locks(now);
-        for opened in through {
+        let through: Vec<_> = (through.into_iter())
+            .map(|opened| (zone_at(instance, opened.at), opened))
+            .collect();
+        for (zone, opened) in through {
             let crate::locks::Opened { session, at, .. } = opened;
             let event = crate::WorldEvent::VaultOpened {
                 floor: opened.floor,
@@ -3070,13 +3187,23 @@ impl Registry {
             let souls = Outgoing { to: session, event };
             self.note_inventory(opened.account, &opened.taken, opened.quick_slots);
             events.extend(self.gear_outcome(session, opened.taken, &[]));
-            let tags = self.content.prefabs.get(&opened.loot);
-            let tags = tags
-                .map(|prefab| prefab.tags.as_slice())
-                .unwrap_or_default();
-            let seed = self.dice.roll();
-            let (tables, difficulty) = (&self.content.loot_tags, opened.difficulty as usize);
-            let drawn = tables.roll(tags, difficulty, seed, &self.content);
+            let item = self.content.prefabs.get(&opened.loot);
+            let tags = item.map(|item| item.tags.as_slice()).unwrap_or_default();
+            // Its loot item's 0x4E f7 pieces, 7 (FACT), one without.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small count
+            let pieces = item
+                .and_then(|item| item.loot)
+                .map_or(1, |loot| loot.count as u32);
+            let wearer = self.wearer(session).ok();
+            let roll_at = RollAt {
+                pieces: pieces.max(1),
+                wearer: wearer.as_ref(),
+                ..RollAt::new(opened.difficulty as usize, zone)
+            };
+            let drawn = self
+                .content
+                .loot_tags
+                .roll(tags, roll_at, self.dice.roll(), &self.content);
             events.extend(self.drop_drawn(world, session, at, drawn, now, "a vault's"));
             events.push(souls);
         }
@@ -3333,9 +3460,12 @@ impl Registry {
             .values_mut()
             .flat_map(|instance| instance.tick(now))
             .collect();
+        let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
+        for &world in &worlds {
+            events.extend(self.settle_deaths(world, now));
+        }
         let restat = self.restat_level_ups(&events);
         events.extend(restat);
-        let worlds: Vec<WorldId> = self.instances.keys().copied().collect();
         for world in worlds {
             events.extend(self.drop_broken_chests(world, now));
             events.extend(self.drop_broken_pinatas(world, now));
@@ -4662,6 +4792,33 @@ impl Registry {
     }
 }
 
+/// What drops loot where it broke or fell ([`Registry::drop_each`]): its prefab's tags and 0x4E,
+/// where, and the difficulty and zone level its tags roll at.
+struct Fell<'a> {
+    tags: &'a [String],
+    loot: Option<trove_content::tables::LootSpec>,
+    at: [f32; 3],
+    roll_at: (usize, u8),
+}
+
+/// The zone level loot rolls at for what falls at `at` in `instance`: [`zone_of`]'s, else 1
+/// (ours).
+fn zone_at(instance: &Instance, at: [f32; 3]) -> u8 {
+    zone_of(instance, at).unwrap_or(1)
+}
+
+/// The zone level of `at` in `instance`: a Shadow Tower run's room's floor's, at most the highest
+/// zone level as the install's floor sets may name more, else the adventure world's; `None` in
+/// any other world, whose kills count Novice's.
+fn zone_of(instance: &Instance, at: [f32; 3]) -> Option<u8> {
+    let room = instance.pads().and_then(|pads| pads.run_at(at[0]));
+    let room = room.map(|room| room.level.min(ZoneLevel::MAX.get()));
+    let world = instance
+        .adventure_ground()
+        .map(|ground| ground.world().tier.get());
+    room.or(world)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -4673,12 +4830,20 @@ mod tests {
     use crate::test_rig::{class, flat_hit};
 
     fn registry(store: &mut Store) -> Registry {
+        registry_with(store, std::convert::identity)
+    }
+
+    /// [`registry`]'s, its content changed by `change`.
+    fn registry_with(
+        store: &mut Store,
+        change: impl FnOnce(WorldContent) -> WorldContent,
+    ) -> Registry {
         let blocks =
             BlockCatalog::from_keys([BlockKey::path("placeable/block/textured/stone_01")]).unwrap();
-        let content = Arc::new(WorldContent::new(
+        let content = Arc::new(change(WorldContent::new(
             blocks,
             ClassCatalog::from_classes(&[class("knight")]).unwrap(),
-        ));
+        )));
         let factory = FlatWorlds::new(&content.blocks).unwrap();
         let mut registry = Registry::new(
             content,
@@ -4688,6 +4853,86 @@ mod tests {
         );
         registry.ensure_hub(store).unwrap();
         registry
+    }
+
+    /// A chest no dungeon or run covers, as the Cursed Skulls' in an open world, gives its breaker
+    /// and each player in play within its reach their own pieces, and nobody farther (progression
+    /// design-v2 2.1).
+    #[test]
+    fn a_chest_no_dungeon_covers_gives_its_breaker_and_each_player_near_their_own_pieces() {
+        use crate::{WorldEvent, data::Data, dungeon_runs::Prop};
+        use trove_content::tables::{Equip, Gear, ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
+        use trove_content::tables::{item_type, prefab_key, slot_type};
+        let chest = Prefab {
+            path: prefab_key(Data::builtin().prop_prefab(Prop::QuestChest)),
+            loot: Some(LootSpec {
+                count: 2.0,
+                floor: 0,
+                reach: 45.0,
+            }),
+            ..Prefab::default()
+        };
+        let hat = ItemDef {
+            category: "Equipment".into(),
+            name_key: "$prefabs_loot_hat_zq_name".into(),
+            item_type: item_type::HAT,
+            equip: Some(Equip {
+                slot_type: slot_type::HAT,
+                modifiers: Vec::new(),
+                power_rank_key: 0,
+                class: -1,
+            }),
+            gear: Some(Gear {
+                level_requirement: 0,
+                upgrades: 0,
+                level: 0,
+                rolls: Vec::new(),
+                effects: String::new(),
+            }),
+            ..ItemDef::new("equipment/zq_hat")
+        };
+        let mut store = Store::open_in_memory().unwrap();
+        let mut registry = registry_with(&mut store, |content| {
+            let content = content.with_prefabs(Prefabs::from_prefabs([chest]));
+            content.with_items(ItemCatalog::from_items(vec![hat]))
+        });
+        let hub = registry.hub().unwrap();
+        let mut entities = Vec::new();
+        // The breaker at the chest, one 10 blocks off and one 60.
+        for (session, off) in [(1, 0.0), (2, 10.0), (3, 60.0)] {
+            let account = allowed(&mut store, &format!("test-glyph-000{session}"), "Player");
+            let joined =
+                registry.join_hub(&mut store, SessionId(session), PlayerSeed::new(account));
+            joined.unwrap();
+            let player = registry.player(SessionId(session)).unwrap();
+            let Position { x, y, z } = player.position;
+            entities.push(player.entity);
+            let to = Position::new(x + off, y, z);
+            let moved = registry.move_player(SessionId(session), to, Rotation::default(), [0.0; 3]);
+            moved.unwrap();
+        }
+        let at = registry.player(SessionId(1)).unwrap().position.to_array();
+        let now = Instant::now();
+        let instance = registry.instances.get_mut(&hub).unwrap();
+        instance.sim.broken.push(crate::instance::Broken {
+            entity: EntityId(9_999),
+            prop: Prop::QuestChest,
+            by: SessionId(1),
+            broke: now,
+            at,
+        });
+        let told = registry.drop_broken_chests(hub, now);
+        let pieces = |owner| {
+            let spawned = told.iter().filter(|outgoing| {
+                matches!(&outgoing.event, WorldEvent::LootSpawned(cube)
+                    if outgoing.to == SessionId(1) && cube.owner == owner)
+            });
+            spawned.count()
+        };
+        assert_eq!(
+            entities.into_iter().map(pieces).collect::<Vec<_>>(),
+            [2, 2, 0]
+        );
     }
 
     /// An open portal takes its members back in, and a newcomer while it has fewer than `party`

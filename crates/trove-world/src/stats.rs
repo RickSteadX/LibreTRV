@@ -21,7 +21,7 @@
 //! | [`Source::Gems`] | `GEM_USER_STATS` | each gem in the active class's twelve gem slots: its 0x82 field 1, then one power rank modifier of their gem power ranks' sum, 0 without gems ([`gem_modifiers`], [`crate::sockets::gem_power_rank`]) | `FUN_140690ef0`, `FUN_140692290` |
 //! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: troved's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
 //! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
-//! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level ([`mastery_modifiers`]; step 9c, the mastery's stat rewards not yet) | `FUN_1406f6200`, `FUN_1406f63c0` |
+//! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level and the stat records of its levels, summed: health, damage, Magic Find and the named levels' flasks, mining and crafting speed ([`mastery_modifiers`]; step 9c, progression design-v2 2.7) | `FUN_1406f6200`, `FUN_1406f63c0`, `FUN_1406f68e0` |
 //! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`], docs/abilities-plan.md step 3), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Patron`] | the host's (troved: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]; shop design section 4.3) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]; rewards design section 4.4) | `FUN_140662a30` |
@@ -968,8 +968,10 @@ pub fn armor_modifiers(
 }
 
 /// The modifiers of Trove mastery `level` (FACT, `FUN_1406f68e0`, `FUN_1406f6200`): its power
-/// rank ([`MasteryTable::power_rank`]) as one power rank modifier labelled [`MASTERY_LABEL`],
-/// none at 0. The track's stat rewards are not written yet (docs/gear-plan.md step 9c).
+/// rank ([`MasteryTable::power_rank`]) as one power rank modifier, none at 0, then the stat
+/// records of its levels ([`MasteryTable::stats`]) summed as the adder merges them ([`merged`]),
+/// all labelled [`MASTERY_LABEL`] (INFERRED for the records, as the class's take
+/// [`CLASS_LABEL`]).
 #[must_use]
 pub fn mastery_modifiers(
     level: u32,
@@ -977,11 +979,12 @@ pub fn mastery_modifiers(
     ranks: &PowerRankTable,
 ) -> Vec<Modifier> {
     let power_rank = table.power_rank(level, ranks);
-    if power_rank > 0 {
-        vec![power_rank_modifier(power_rank, MASTERY_LABEL)]
-    } else {
-        Vec::new()
-    }
+    let power_rank = (power_rank > 0).then(|| power_rank_modifier(power_rank, MASTERY_LABEL));
+    let stats = table.stats(level).map(|record| Modifier {
+        label: MASTERY_LABEL.to_owned(),
+        ..record.clone()
+    });
+    merged(power_rank.into_iter().chain(stats).collect())
 }
 
 impl Registry {

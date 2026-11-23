@@ -48,6 +48,16 @@ const VANISHING: [i32; 3] = [0, 1, 4];
 /// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs and the
 /// completion portal's spot around it, its [`TRAPS`] with bare records and its [`VANISHING`].
 fn kits() -> Kits {
+    kits_of(KitKind::Lair)
+}
+
+/// [`kits`]' room as a large dungeon.
+fn large_kits() -> Kits {
+    kits_of(KitKind::Dungeon)
+}
+
+/// [`kits`]' room as a kit of type `kind`.
+fn kits_of(kind: KitKind) -> Kits {
     let path = PathBuf::from("room.blueprint");
     let floor = (0..9)
         .flat_map(|x| (0..9).map(move |z| (x, z)))
@@ -93,7 +103,7 @@ fn kits() -> Kits {
     };
     let kit = Kit {
         name: "room".into(),
-        kind: KitKind::Lair,
+        kind,
         pieces: vec![KitPiece {
             shape: Arc::new(shape),
             quantity: 1,
@@ -147,6 +157,14 @@ fn ground_of(world: TierWorld, kits: Kits) -> AdventureGround {
 /// A lair's chest, whatever its biome.
 const LAIR_CHEST: Prop = Prop::Chest(Biome::Sea, KitClass::Lair);
 
+/// A lair chest's 0x4E gear rule: 2 pieces for each player within 45 blocks (FACT, the install's
+/// `chest_quest_standard_small`).
+const LAIR_LOOT: trove_content::tables::LootSpec = trove_content::tables::LootSpec {
+    count: 2.0,
+    floor: 0,
+    reach: 45.0,
+};
+
 /// A harness whose adventure worlds stand on their ground with the made-up kits.
 fn harness() -> Harness {
     harness_with(Store::open_in_memory().unwrap(), content_with_chest())
@@ -197,6 +215,7 @@ fn content_for_shots(size: f32, health: f32) -> Arc<trove_world::WorldContent> {
     let chest = Prefab {
         path: prefab_key(path),
         stats: Some(vec![0.0, 0.0, health]),
+        loot: Some(LAIR_LOOT),
         rigid_body: Some(RigidBody {
             mask: 209,
             group: 8,
@@ -252,6 +271,12 @@ fn content_for_shots(size: f32, health: f32) -> Arc<trove_world::WorldContent> {
             effects: String::new(),
         }),
         name_key: "$prefabs_loot_hat_zq_name".into(),
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
         ..ItemDef::new("equipment/zq_hat")
     };
     let content = (*content()).clone().with_prefabs(prefabs);
@@ -377,7 +402,9 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
             matches!(event, WorldEvent::MobHit { mob, died: true, .. } if *mob == boss.entity)
         });
         if fell {
-            // A boss's kill in an Adept world: ten kills' experience, twice a Novice kill's.
+            // A lair boss's kill in an Adept world: a level-1 class counts Novice's kill.
+            let xp = &tuning().xp;
+            let boss = xp.slowed(f64::from(xp.kill[0]) * xp.boss.lair);
             let gained: u32 = told
                 .iter()
                 .filter_map(|event| match event {
@@ -385,7 +412,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
                     _ => None,
                 })
                 .sum();
-            assert!(gained >= tuning().xp.kill * 10 * 2, "{gained}");
+            assert!(gained >= boss, "{gained}");
         }
         if fell {
             break;
@@ -546,7 +573,7 @@ fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() 
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
         .unwrap();
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
         .mapped_dungeons()
         .remove(0);
     let spots = dungeon.spots();
@@ -672,7 +699,7 @@ fn a_cleared_dungeon_s_turret_switches_off_and_its_barricade_goes_in_the_frame_i
     t.registry
         .join(&mut t.store, world, SessionId(1), alice)
         .unwrap();
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
         .mapped_dungeons()
         .remove(0);
     let [x, y, z] = dungeon.origin;
@@ -1129,7 +1156,7 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
     t.registry
         .join(&mut t.store, world, SessionId(1), alice)
         .unwrap();
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
         .mapped_dungeons()
         .remove(0);
     // Alice stands still in the room 8 blocks in front of the red mortar, its mobs coming round her.
@@ -1257,7 +1284,7 @@ fn a_falling_trap_warns_as_the_player_walks_under_it_and_drops_its_bomb_a_second
     t.registry
         .join(&mut t.store, world, SessionId(1), alice)
         .unwrap();
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
         .mapped_dungeons()
         .remove(0);
     let (placed, [x, y, z]) = (dungeon.layout.placed[0], dungeon.origin);
@@ -1355,7 +1382,7 @@ fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
     t.registry
         .join(&mut t.store, world, SessionId(1), alice)
         .unwrap();
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
         .mapped_dungeons()
         .remove(0);
     let placed = dungeon.layout.placed[0];
@@ -1400,22 +1427,32 @@ fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
     assert_eq!(instance.edit_count(), 0, "nothing for the store");
 }
 
-/// Alice (session 1) in an Adept world of `content`, [`content_for_shots`]'s, her bullets at
-/// their shooter's speed, after her blows felled its dungeon's boss: the world, her entity, the
-/// chest the boss left and where, and when it came.
+/// Alice (session 1) in a world of zone level `zone` and `content`, [`content_for_shots`]'s, her
+/// bullets at their shooter's speed, after her blows felled its dungeon's boss: the world, her
+/// entity, the chest the boss left and where, and when it came.
 fn chest_world(
     content: Arc<trove_world::WorldContent>,
+    zone: u8,
 ) -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
-    let mut t = harness_with(Store::open_in_memory().unwrap(), content);
-    let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    chest_world_of(content, zone, kits)
+}
+
+/// [`chest_world`], its dungeons of `kits`.
+fn chest_world_of(
+    content: Arc<trove_world::WorldContent>,
+    zone: u8,
+    kits: fn() -> Kits,
+) -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
+    let mut t = harness_of(Store::open_in_memory().unwrap(), content, kits);
+    let zone = ZoneLevel::new(zone).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let mut seed = PlayerSeed::new(t.account("Alice"));
     // Its bullets at their shooter's speed.
     seed.base_stats[27] = 1.0;
     let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
     let shooter = joined_entity(&joined.unwrap(), 1);
-    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
         .mapped_dungeons()
         .remove(0);
     let spots = dungeon.spots();
@@ -1454,7 +1491,7 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     use trove_world::{
         HitKind, abilities::AbilityInput, ability_entities::ShotHit, combat::SHOT_RADIUS,
     };
-    let (mut t, _, shooter, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0));
+    let (mut t, _, shooter, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0), 1);
     let hits = |chest: EntityId, events: &[WorldEvent]| -> Vec<(HitKind, u8)> {
         let hit = |event: &WorldEvent| match event {
             WorldEvent::PropHit {
@@ -1492,7 +1529,8 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     assert!(first.iter().any(|event| matches!(
         event, WorldEvent::MobHit { mob, .. } if *mob == foe.entity
     )));
-    // 2. A swing reaches the mob and the chest: the mob, its experience, then the chest.
+    // 2. A swing reaches the mob and the chest: the mob, the chest, then the settled kill's
+    // experience.
     step(&mut t, [at[0] - 2.5, at[1], at[2]]);
     let yaw = Some(std::f32::consts::FRAC_PI_2);
     let second = strike(&mut t, Strike::Swing { yaw }, Some(&BLOW), 200);
@@ -1503,7 +1541,7 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
         matches!(event, WorldEvent::ExperienceGained { .. })
     });
     let struck = place(&second, |event| matches!(event, WorldEvent::PropHit { .. }));
-    assert!(died < gained && gained < struck, "{second:?}");
+    assert!(died < struck && struck < gained, "{second:?}");
     // 3. The mob dead, a shot along the same line reaches the chest.
     let third = strike(&mut t, shot_from(at[0] - 2.5), None, 300);
     // 4. The engine's bullet from the same spot: its first sweep stops just short of the chest,
@@ -1555,7 +1593,7 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
     assert!(broke < dropped && dropped < removed, "{ticks:?}");
     // 5. The shadow chest's box: a bullet 0.1 over its lid passes, ten into its side, at its top
     // corner (1.4 up, 0.7 aside) and its foot (0.1 up) by turns, open it.
-    let (mut t, _, _, (chest, at), now) = chest_world(content_for_shots(1.5, 10.0));
+    let (mut t, _, _, (chest, at), now) = chest_world(content_for_shots(1.5, 10.0), 1);
     let later = |ms| now + Duration::from_millis(ms);
     step(&mut t, [at[0] - 2.5, at[1], at[2]]);
     let begin = AbilityInput::Begin {
@@ -1607,7 +1645,7 @@ fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
 #[test]
 fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of_its_3() {
     use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
-    let (mut t, world, alice, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0));
+    let (mut t, world, alice, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0), 1);
     let later = |ms| now + Duration::from_millis(ms);
     // PvP on; Bob beside the chest, off the line from Alice to it, and a fae on that line
     // (tuning.yaml's first `admin_spawn` offset, [3, 0, 0], puts it 3 blocks toward the chest).
@@ -1686,66 +1724,696 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
     assert_eq!(landed(to(&struck.events, 1)), ["mob", "player", "chest 1"]);
 }
 
-/// A chest whose loot tag rolls a find gives its item to the finder and then tells her the find.
+/// A lair chest broken at zone level 8 gives each player near it in its dungeon its own two
+/// pieces, which its own class wears, and its own roll of the chest's tags with its find; one past
+/// the chest's reach gets nothing (progression design-v2 2.1, design-final 2.2).
 #[test]
-fn a_chest_whose_loot_tag_rolls_a_find_gives_its_item_to_the_finder_and_tells_her() {
-    use trove_content::tables::{ItemCatalog, ItemDef, Prefab, Prefabs, prefab_key};
+fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_and_tag_roll() {
+    use trove_content::tables::{ClassGear, Equip, Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
+    use trove_content::tables::{item_type, prefab_key, slot_type};
     use trove_world::loot_tags::{Found, LootTags};
+    use trove_world::{ItemData, data::DropRarity};
     const BOX: &str = "item/lootbox/zq_box";
-    /// What Alice is told: a cube collected, a find.
-    #[derive(Debug, PartialEq)]
-    enum Told {
-        Cube(String, u32, EntityId),
-        Found(Found),
-    }
-    let path = trove_world::data::Data::builtin().prop_prefab(LAIR_CHEST);
     let chest = Prefab {
-        path: prefab_key(path),
+        path: prefab_key(trove_world::data::Data::builtin().prop_prefab(LAIR_CHEST)),
         stats: Some(vec![0.0, 0.0, 3.0]),
         tags: vec!["zq_drop".into()],
+        loot: Some(LAIR_LOOT),
         ..Default::default()
     };
     let tags = LootTags::parse(
         "zq_drop: [{chance: 100, items: {item/lootbox/zq_box: [1, 1]},
                     found: {particles: zq.pkfx, sound: zq_sound, text: $ZqFound}}]",
     );
+    let piece = |path: &str, kind, slot| ItemDef {
+        category: "Equipment".into(),
+        name_key: format!("$prefabs_loot_{}_name", path.replace('/', "_")),
+        item_type: kind,
+        equip: Some(Equip {
+            slot_type: slot,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+        }),
+        ..ItemDef::new(path)
+    };
+    let (hat, sword, staff) = (
+        "equipment/zq_hat",
+        "equipment/zq_sword",
+        "equipment/zq_staff",
+    );
     let zq_box = ItemDef {
         category: "Items".into(),
         stackable: true,
         ..ItemDef::new(BOX)
     };
-    let (prefabs, items) = (Prefabs::from_prefabs([chest]), vec![zq_box]);
-    let content = (*content()).clone().with_prefabs(prefabs);
+    let items = vec![
+        piece(hat, item_type::HAT, slot_type::HAT),
+        piece(sword, item_type::WEAPON_MELEE, slot_type::WEAPON),
+        piece(staff, item_type::WEAPON_STAFF, slot_type::WEAPON),
+        zq_box,
+    ];
+    let wears = |kind| ClassGear {
+        item_types: vec![kind],
+        ..ClassGear::default()
+    };
+    let class_gear = [
+        ("knight".into(), wears(item_type::WEAPON_MELEE)),
+        ("icemage".into(), wears(item_type::WEAPON_STAFF)),
+    ];
+    let content = (*content())
+        .clone()
+        .with_prefabs(Prefabs::from_prefabs([chest]));
     let content = content.with_items(ItemCatalog::from_items(items));
+    let content = content.with_class_gear(class_gear.into_iter().collect());
     let content = Arc::new(content.with_loot_tags(tags.unwrap()));
-    let (mut t, _, alice, (_, at), now) = chest_world(content);
+    let class = |key| content.classes.by_key(key).unwrap().id;
+    let (mut t, world, alice, (_, at), now) = chest_world(Arc::clone(&content), 8);
+    // Alice a knight beside the chest; Bob an ice mage 10 blocks over it and Carol 60, both in
+    // its dungeon's columns.
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), class("knight"))
+        .unwrap();
     step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+    let mut entities = vec![alice];
+    for (session, name, up) in [(2, "Bob", 10.0), (3, "Carol", 60.0)] {
+        let seed = PlayerSeed::new(t.account(name));
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        entities.push(joined_entity(&joined.unwrap(), session));
+        let over = Position::new(at[0], at[1] + up, at[2]);
+        t.registry
+            .move_player(SessionId(session), over, Rotation::default(), [0.0; 3])
+            .unwrap();
+    }
+    t.registry
+        .switch_class(&mut t.store, SessionId(2), class("icemage"))
+        .unwrap();
     let mut told = Vec::new();
     for hit in 1..=3 {
         let at = now + Duration::from_millis(500 * hit);
         let swing = Strike::Swing { yaw: None };
         let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
-        told.extend(to(&struck.unwrap().events, 1));
+        told.extend(struck.unwrap().events);
     }
-    let found = Found {
+    // Each one's waiting pieces and collected boxes, as Alice is told of every cube, and the
+    // finds each is told.
+    let pieces = |owner| -> Vec<(String, i64)> {
+        let cubes = told.iter().filter_map(|outgoing| match &outgoing.event {
+            WorldEvent::LootSpawned(cube) if outgoing.to == SessionId(1) && cube.owner == owner => {
+                let ItemData::Gear(gear) = &cube.data else {
+                    panic!("no rolled piece: {cube:?}");
+                };
+                assert!(!cube.collects_itself, "it waits for Loot");
+                Some((cube.prefab.clone(), gear.rarity))
+            }
+            _ => None,
+        });
+        cubes.collect()
+    };
+    let boxes = |owner| {
+        let collected = told.iter().filter(|outgoing| {
+            matches!(&outgoing.event, WorldEvent::LootCollected(cube)
+                if outgoing.to == SessionId(1) && cube.owner == owner && cube.prefab == BOX)
+        });
+        collected.count()
+    };
+    let finds = |session| {
+        let found = told.iter().filter(|outgoing| {
+            outgoing.to == SessionId(session) && matches!(outgoing.event, WorldEvent::ItemFound(_))
+        });
+        found
+            .map(|outgoing| outgoing.event.clone())
+            .collect::<Vec<_>>()
+    };
+    let gear = &trove_world::data::Data::builtin().loot().gear;
+    let row = gear.rarity.iter().find(|row| row.zones[1] >= 8).unwrap();
+    let drawn = |rarity: i64| {
+        let of = |weights: &std::collections::BTreeMap<DropRarity, u32>| {
+            weights.contains_key(&DropRarity::Is(rarity))
+        };
+        of(&row.weights.weights)
+            || row.weights.weights.contains_key(&DropRarity::Shadow) && of(&gear.shadow.weights)
+    };
+    let found = WorldEvent::ItemFound(Found {
         particles: "zq.pkfx".into(),
         sound: "zq_sound".into(),
         text: "$ZqFound".into(),
+    });
+    for (session, own) in [(1, sword), (2, staff)] {
+        let mine = pieces(entities[session - 1]);
+        assert_eq!(mine.len(), 2, "{mine:?}");
+        assert!(
+            mine.iter()
+                .all(|(item, _)| [hat, own].contains(&item.as_str())),
+            "{mine:?}"
+        );
+        assert!(mine.iter().all(|&(_, rarity)| drawn(rarity)), "{mine:?}");
+        assert_eq!(boxes(entities[session - 1]), 1);
+        assert_eq!(finds(session as u64), std::slice::from_ref(&found));
+    }
+    assert_eq!((pieces(entities[2]).len(), boxes(entities[2])), (0, 0));
+    assert!(finds(3).is_empty());
+}
+
+/// A large dungeon's boss at zone level 8 leaves the large chest, which gives each player near it
+/// three pieces and data/loot_tags.yaml's `dungeonchest` rows, Gearcrafter's Vaults and the zone's
+/// gem box, and no Glim; a lair's chest at zone 3 gives neither a vault nor a gem box
+/// (progression design-v2 2.4, design-final 2.4).
+#[test]
+fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lairs_none() {
+    use trove_content::tables::{Equip, Gear, ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
+    use trove_content::tables::{item_type, prefab_key, slot_type};
+    use trove_world::loot_tags::LootTags;
+    const VAULT: &str = "item/lootbox/gearcrafting";
+    const GLIM: &str = "item/crafting/warpseed";
+    let data = trove_world::data::Data::builtin();
+    let gem_box = format!("item/lootbox/gems/{}", data.loot().gem_boxes[&8]);
+    // The install's two chests: their 0xD4 tags and 0x4E f7 (FACT).
+    let chest = |class, own: [&str; 2], count| Prefab {
+        path: prefab_key(data.prop_prefab(Prop::Chest(Biome::Sea, class))),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        tags: (own.into_iter())
+            .chain(["raredrop", "chaoschestdrop", "fluxrockcommon"])
+            .chain(["fluxrockuncommon", "fluxrockrare", "foci_gem_box_timer"])
+            .map(String::from)
+            .collect(),
+        loot: Some(LootSpec { count, ..LAIR_LOOT }),
+        ..Default::default()
     };
-    let given: Vec<_> = told
-        .into_iter()
-        .filter_map(|event| match event {
-            WorldEvent::LootCollected(cube) => {
-                Some(Told::Cube(cube.prefab, cube.count, cube.owner))
+    let chests = [
+        chest(KitClass::Lair, ["smallchest", "lairchest"], 2.0),
+        chest(KitClass::Large, ["largechest", "dungeonchest"], 3.0),
+    ];
+    let hat = ItemDef {
+        category: "Equipment".into(),
+        name_key: "$prefabs_loot_hat_zq_name".into(),
+        item_type: item_type::HAT,
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+        }),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let stack = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = vec![hat, stack(VAULT), stack(&gem_box), stack(GLIM)];
+    let content = (*content())
+        .clone()
+        .with_prefabs(Prefabs::from_prefabs(chests));
+    let content = Arc::new(content.with_items(ItemCatalog::from_items(items)));
+    // What each player of `entities` got of the chest Alice breaks: its pieces, then each
+    // stack's count by prefab.
+    let open = |zone, kits| {
+        let (mut t, world, alice, (_, at), now) = chest_world_of(Arc::clone(&content), zone, kits);
+        step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+        let seed = PlayerSeed::new(t.account("Bob"));
+        let joined = t.registry.join(&mut t.store, world, SessionId(2), seed);
+        let bob = joined_entity(&joined.unwrap(), 2);
+        let over = Position::new(at[0], at[1] + 10.0, at[2]);
+        t.registry
+            .move_player(SessionId(2), over, Rotation::default(), [0.0; 3])
+            .unwrap();
+        let mut told = Vec::new();
+        for hit in 1..=3 {
+            let at = now + Duration::from_millis(500 * hit);
+            let swing = Strike::Swing { yaw: None };
+            let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+            told.extend(to(&struck.unwrap().events, 1));
+        }
+        [alice, bob].map(|owner| {
+            let (mut pieces, mut stacks) = (0, std::collections::BTreeMap::new());
+            for event in &told {
+                match event {
+                    WorldEvent::LootSpawned(cube) if cube.owner == owner => {
+                        assert!(matches!(cube.data, trove_world::ItemData::Gear(_)));
+                        pieces += 1;
+                    }
+                    WorldEvent::LootCollected(cube) if cube.owner == owner => {
+                        *stacks.entry(cube.prefab.clone()).or_insert(0) += cube.count;
+                    }
+                    _ => {}
+                }
             }
-            WorldEvent::ItemFound(found) => Some(Told::Found(found)),
-            _ => None,
+            (pieces, stacks)
         })
-        .collect();
-    assert_eq!(
-        given,
-        [Told::Cube(BOX.into(), 1, alice), Told::Found(found)]
+    };
+    // `dungeonchest`'s counts, and at most one more of each from `raredrop`'s rows at zone 8.
+    let tables = LootTags::builtin();
+    let rows = tables.rolls("dungeonchest");
+    let [vaults, most] = *rows.iter().find_map(|row| row.items.get(VAULT)).unwrap();
+    let [boxes, most_boxes] = rows.iter().find_map(|row| row.gem_box).unwrap();
+    let rare = tables.rolls("raredrop").iter();
+    let rare = rare.filter(|row| {
+        row.zones
+            .is_none_or(|[low, high]| (low..=high).contains(&8))
+    });
+    let rare_vaults: u32 = rare
+        .clone()
+        .filter_map(|row| row.items.get(VAULT))
+        .map(|counts| counts[1])
+        .sum();
+    let rare_boxes: u32 = rare
+        .filter_map(|row| row.gem_box)
+        .map(|counts| counts[1])
+        .sum();
+    let within =
+        |low, high, count: Option<&u32>| (low..=high).contains(&count.copied().unwrap_or(0));
+    for (pieces, stacks) in open(8, large_kits) {
+        assert_eq!(pieces, 3);
+        assert!(
+            within(vaults, most + rare_vaults, stacks.get(VAULT)),
+            "{stacks:?}"
+        );
+        let most_boxes = most_boxes + rare_boxes;
+        assert!(
+            within(boxes, most_boxes, stacks.get(&gem_box)),
+            "{stacks:?}"
+        );
+        assert!(!stacks.contains_key(GLIM), "{stacks:?}");
+    }
+    for (pieces, stacks) in open(3, kits) {
+        assert_eq!(pieces, 2);
+        let gem_boxes = stacks
+            .keys()
+            .filter(|path| path.starts_with("item/lootbox/gems/"));
+        assert!(
+            !stacks.contains_key(VAULT) && gem_boxes.count() == 0,
+            "{stacks:?}"
+        );
+    }
+}
+
+/// A dead mob settles once (progression design-v2 2.1 and 2.5): its killer gets the kill and its
+/// own roll of the mob's tags wherever it stands, each other player within the mob's 0x4E f19 its
+/// own roll and no kill; a `noloot` mob gives nothing, and a mob that carries `lairchest`, as a
+/// world boss does, gives each player near the lair chest's vaults.
+#[test]
+fn a_dead_mob_gives_its_killer_the_kill_and_each_player_near_its_own_glim() {
+    use trove_content::tables::{ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
+    use trove_world::{abilities::AbilityInput, ability_entities::ShotHit, loot_tags::LootTags};
+    const GLIM: &str = "item/crafting/warpseed";
+    const CHUNKS: &str = "item/crafting/mushroomparts";
+    const VAULT: &str = "item/lootbox/gearcrafting";
+    // The file's rows with dice that hit: Glim and the mushroom chunks at 100 %.
+    let file = include_str!("../../../../data/loot_tags.yaml");
+    let sure = file
+        .replace(
+            "commondrop_npc: [{chance: 17,",
+            "commondrop_npc: [{chance: 100,",
+        )
+        .replace("mushroomman: [{chance: 8,", "mushroomman: [{chance: 100,");
+    let tables = LootTags::parse(&sure).unwrap();
+    assert_eq!(tables.rolls("mushroomman")[0].chance, 100.0);
+    assert_eq!(tables.rolls("commondrop_npc")[0].chance, 100.0);
+    // An ordinary mob's 0x4E: a piece at 15 % for each player within 45 blocks (FACT).
+    let mob_prefab = |path: &str, tags: [&str; 2]| Prefab {
+        path: path.into(),
+        tags: tags.map(String::from).to_vec(),
+        loot: Some(LootSpec {
+            count: 0.15,
+            floor: 0,
+            reach: 45.0,
+        }),
+        ..Default::default()
+    };
+    let mobs = [
+        mob_prefab("npc/zq_mushroom", ["commondrop_npc", "mushroomman"]),
+        mob_prefab("npc/zq_clone", ["commondrop_npc", "noloot"]),
+        mob_prefab("npc/zq_eggkeeper", ["lairchest", "worldboss"]),
+    ];
+    let gem_box = format!(
+        "item/lootbox/gems/{}",
+        trove_world::data::Data::builtin().loot().gem_boxes[&8]
     );
+    let stack = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let shots = content_for_shots(1.0, 3.0);
+    let prefabs = shots.prefabs.iter().cloned().chain(mobs.clone());
+    let items = (shots.items.items.iter().cloned())
+        .chain([GLIM, CHUNKS, VAULT, &gem_box].map(stack))
+        .collect();
+    let content = (*shots)
+        .clone()
+        .with_prefabs(Prefabs::from_prefabs(prefabs));
+    let content = content.with_items(ItemCatalog::from_items(items));
+    let content = Arc::new(content.with_loot_tags(tables));
+    let mut t = harness_of(Store::open_in_memory().unwrap(), content, kits);
+    let zone = ZoneLevel::new(8).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let mut entities = Vec::new();
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let mut seed = PlayerSeed::new(t.account(name));
+        // Her bullets at their shooter's speed.
+        seed.base_stats[27] = 1.0;
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        entities.push(joined_entity(&joined.unwrap(), session));
+    }
+    let (alice, bob) = (entities[0], entities[1]);
+    let mut now = Instant::now();
+    t.registry.tick(now);
+    let put = |t: &mut Harness, session, at: [f32; 3]| {
+        let at = Position::new(at[0], at[1], at[2]);
+        let moved = t
+            .registry
+            .move_player(SessionId(session), at, Rotation::default(), [0.0; 3]);
+        moved.unwrap();
+    };
+    // A mob of `prefab` born beside Alice, and where it stands.
+    let born = |t: &mut Harness, prefab: &Prefab, now| {
+        let mut seed = mob("fae", 1.0);
+        seed.prefab = Some(Arc::new(prefab.clone()));
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+        spawned.mobs[0].position
+    };
+    // Each one's collected stacks by prefab, and the kills each was told it made.
+    let got = |told: &[trove_world::Outgoing], owner| {
+        let mut stacks = std::collections::BTreeMap::new();
+        let mut kills = 0;
+        for outgoing in told.iter().filter(|outgoing| outgoing.to == SessionId(1)) {
+            match &outgoing.event {
+                WorldEvent::LootCollected(cube) if cube.owner == owner => {
+                    *stacks.entry(cube.prefab.clone()).or_insert(0) += cube.count;
+                }
+                WorldEvent::ExperienceGained {
+                    player, kills: k, ..
+                } if *player == owner => {
+                    kills += k;
+                }
+                _ => {}
+            }
+        }
+        (
+            stacks.get(GLIM).copied(),
+            stacks.get(CHUNKS).copied(),
+            kills,
+            stacks,
+        )
+    };
+    // 1. Alice kills a mushroom man with Bob 20 blocks off: each gets its own Glim and chunks,
+    // and only Alice the kill.
+    let at = born(&mut t, &mobs[0], now);
+    put(&mut t, 1, at);
+    put(&mut t, 2, [at[0] + 20.0, at[1], at[2]]);
+    now += Duration::from_millis(100);
+    let strike = |t: &mut Harness, now| {
+        let struck = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone);
+        struck.unwrap().events
+    };
+    let told = strike(&mut t, now);
+    let (glim, chunks, kills, _) = got(&told, alice);
+    assert_eq!(
+        (glim, chunks.is_some(), kills),
+        (Some(1), true, 1),
+        "{told:?}"
+    );
+    let (glim, chunks, kills, _) = got(&told, bob);
+    assert_eq!(
+        (glim, chunks.is_some(), kills),
+        (Some(1), true, 0),
+        "{told:?}"
+    );
+    // 2. A noloot mob gives nobody anything.
+    now += Duration::from_millis(500);
+    let at = born(&mut t, &mobs[1], now);
+    put(&mut t, 1, at);
+    now += Duration::from_millis(100);
+    let told = strike(&mut t, now);
+    let cube = |outgoing: &trove_world::Outgoing| {
+        matches!(
+            outgoing.event,
+            WorldEvent::LootCollected(_) | WorldEvent::LootSpawned(_)
+        )
+    };
+    assert!(!told.iter().any(cube), "{told:?}");
+    // 3. A world boss's lair chest rows: each player near gets its vaults.
+    now += Duration::from_millis(500);
+    let at = born(&mut t, &mobs[2], now);
+    put(&mut t, 1, at);
+    put(&mut t, 2, [at[0] + 20.0, at[1], at[2]]);
+    now += Duration::from_millis(100);
+    let told = strike(&mut t, now);
+    let row = LootTags::builtin().rolls("lairchest");
+    let [low, high] = row
+        .iter()
+        .find_map(|row| row.items.get(VAULT))
+        .copied()
+        .unwrap();
+    for owner in [alice, bob] {
+        let vaults = got(&told, owner).3.get(VAULT).copied().unwrap_or(0);
+        assert!((low..=high).contains(&vaults), "{told:?}");
+    }
+    // 4. Alice's bullet kills a mushroom man after she went 60 blocks off, past its f19: she
+    // still gets its Glim and the kill, at the tick that lands it.
+    now += Duration::from_millis(500);
+    let at = born(&mut t, &mobs[0], now);
+    put(&mut t, 2, [at[0] + 200.0, at[1], at[2]]);
+    put(&mut t, 1, [at[0] - 4.0, at[1], at[2]]);
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 4.0, at[1] + 0.5, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let mut told = Vec::new();
+    for (ms, input) in [(10, begin), (20, fired)] {
+        let input = t
+            .registry
+            .ability_input(SessionId(1), input, now + Duration::from_millis(ms));
+        assert_eq!(got(&input, alice).2, 0, "{input:?}");
+    }
+    put(&mut t, 1, [at[0] - 60.0, at[1], at[2]]);
+    for ms in (40..=600).step_by(40) {
+        told.extend(t.registry.tick(now + Duration::from_millis(ms)));
+    }
+    let (glim, _, kills, _) = got(&told, alice);
+    assert_eq!((glim, kills), (Some(1), 1), "{told:?}");
+    // With an install, a served mob carries each mob drop row's tag, and the rows' items are its.
+    let Some(root) = install_root() else {
+        return;
+    };
+    let install = trove_content::Install::open(root).expect("the install opens");
+    let content = trove_world::WorldContent::from_install(&install, "en").unwrap();
+    assert_eq!(content.unserved_mob_drops(), Vec::<&str>::new());
+    for tag in trove_world::MOB_DROPS {
+        for row in content.loot_tags.rolls(tag) {
+            assert!(
+                row.items
+                    .keys()
+                    .all(|item| content.items.get(item).is_some()),
+                "{tag}"
+            );
+        }
+    }
+}
+
+/// Experience by tier (progression design-v2 2.6) in a zone level 12 world, with Alice's class at
+/// level 22, which counts zone level 8, the highest it is recommended for, and Bob's and Carol's
+/// at 30, which count 12. A kill pays its killer wherever it stands, and the kill, then each
+/// player near its own grant; a lair's boss pays the three its kill, and its clear pays Alice and
+/// Bob, who stand in the lair, and not Carol 20 blocks outside it. Uncapped clears pay Alice
+/// zone 12's, and at a slowdown of 1 the amounts are the file's rows.
+#[test]
+fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_cleared_lair() {
+    use trove_world::data::{Data, Xp};
+    use trove_world::{abilities::AbilityInput, ability_entities::ShotHit};
+    let data = Data::builtin();
+    let xp = tuning().xp;
+    let (eight, zone) = (ZoneLevel::new(8).unwrap(), ZoneLevel::new(12).unwrap());
+    assert_eq!(ZoneLevel::highest_for_class(22), eight);
+    assert!(ZoneLevel::highest_for_class(30) >= zone);
+    assert!(xp.kill[8] < xp.kill[12] && xp.lair[8] < xp.lair[12]);
+    // What `row` pays at `at`, `times` over, slowed by `xp`.
+    let pay = |xp: &Xp, row: [u32; 16], at: ZoneLevel, times: f64| {
+        xp.slowed(f64::from(row[usize::from(at.get())]) * times)
+    };
+    // 1. Alice's bullet kills a mob after she went 60 blocks off, past loot.yaml's near.reach,
+    // with Bob 20 blocks from it and Carol far off.
+    let (mut t, [alice, bob, carol]) = xp_world(Arc::clone(data));
+    let mut now = Instant::now();
+    t.registry.tick(now);
+    let spawned = t.registry.spawn_mobs(SessionId(1), mob("fae", 1.0), 1, now);
+    let at = spawned.unwrap().mobs[0].position;
+    for (session, x, z) in [(1, -4.0, 0.0), (2, 0.0, 20.0), (3, 200.0, 0.0)] {
+        put(&mut t, session, [at[0] + x, at[1], at[2] + z]);
+    }
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 4.0, at[1] + 0.5, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    for (ms, input) in [(10, begin), (20, fired)] {
+        now += Duration::from_millis(ms);
+        let input = t.registry.ability_input(SessionId(1), input, now);
+        assert!(grants(&input, alice).is_empty(), "{input:?}");
+    }
+    put(&mut t, 1, [at[0] - 60.0, at[1], at[2]]);
+    let mut told = Vec::new();
+    for ms in (40..=600).step_by(40) {
+        told.extend(t.registry.tick(now + Duration::from_millis(ms)));
+    }
+    assert_eq!(grants(&told, alice), [(pay(&xp, xp.kill, eight, 1.0), 1)]);
+    assert_eq!(grants(&told, bob), [(pay(&xp, xp.kill, zone, 1.0), 0)]);
+    assert!(grants(&told, carol).is_empty(), "{told:?}");
+    // 2. The lair, at the file's pace, with uncapped clears and at a slowdown of 1.
+    let uncapped = Xp {
+        cap_clears: false,
+        ..xp
+    };
+    let official = Xp {
+        slowdown: 1.0,
+        ..xp
+    };
+    for paced in [xp, uncapped, official] {
+        let with = Arc::new(Data::clone(data).with_xp(paced).unwrap());
+        let (mut t, [alice, bob, carol]) = xp_world(with);
+        let (struck, after) = lair_cleared(&mut t, now);
+        for (player, counted, kills) in [(alice, eight, 1), (bob, zone, 0), (carol, zone, 0)] {
+            let boss = (pay(&paced, paced.kill, counted, paced.boss.lair), kills);
+            let got = grants(&struck, player);
+            assert!(got.contains(&boss), "{paced:?} {got:?}");
+            assert!(got.iter().all(|&(_, k)| k == kills || player == alice));
+        }
+        let alice_counts = if paced.cap_clears { eight } else { zone };
+        let clear = |at| (pay(&paced, paced.lair, at, 1.0), 0);
+        assert_eq!(grants(&after, alice), [clear(alice_counts)], "{paced:?}");
+        assert_eq!(grants(&after, bob), [clear(zone)], "{paced:?}");
+        assert!(grants(&after, carol).is_empty(), "{after:?}");
+        if paced.slowdown == 1.0 {
+            assert_eq!(grants(&after, alice), [(xp.lair[8], 0)]);
+        }
+    }
+}
+
+/// A zone level 12 world of the made-up lairs, with [`content_for_shots`]' shooters and `data`,
+/// and Alice, Bob and Carol in it, every class of Alice's at level 22 and of the others' at 30.
+fn xp_world(data: Arc<trove_world::data::Data>) -> (Harness, [EntityId; 3]) {
+    let mut content = (*content_for_shots(1.0, 3.0)).clone();
+    content.data = data;
+    let mut t = harness_of(Store::open_in_memory().unwrap(), Arc::new(content), kits);
+    let zone = ZoneLevel::new(12).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let classes: Vec<_> = (t.registry.content().classes.iter())
+        .map(|class| class.id)
+        .collect();
+    let mut players = [EntityId(0); 3];
+    for (session, name, level) in [(1, "Alice", 22), (2, "Bob", 30), (3, "Carol", 30)] {
+        let progress = classes
+            .iter()
+            .map(|&class| (class, trove_world::Progress::at(level, 0)));
+        let mut seed = PlayerSeed::new(t.account(name)).with_progress(progress.collect());
+        // Its bullets at their shooter's speed.
+        seed.base_stats[27] = 1.0;
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        players[usize::try_from(session).unwrap() - 1] = joined_entity(&joined.unwrap(), session);
+    }
+    (t, players)
+}
+
+/// Alice beside the first lair's boss of [`xp_world`]'s world, Bob in the lair and Carol 20
+/// blocks outside it from `start`; she strikes until the boss falls: the events of the strike
+/// that felled it, then of a second of ticks.
+fn lair_cleared(
+    t: &mut Harness,
+    start: Instant,
+) -> (Vec<trove_world::Outgoing>, Vec<trove_world::Outgoing>) {
+    let world = t.registry.world_of(SessionId(1)).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    for (session, x, z) in [(1, 1.5, 0.0), (2, 0.0, 2.5), (3, 0.0, 20.0)] {
+        put(t, session, [here[0] + x, here[1], here[2] + z]);
+    }
+    let woke = t.registry.tick(start);
+    let boss = woke.iter().find_map(|outgoing| match &outgoing.event {
+        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_") => Some(view.entity),
+        _ => None,
+    });
+    let boss = boss.expect("the lair wakes");
+    let felled = |outgoing: &trove_world::Outgoing| matches!(outgoing.event, WorldEvent::MobHit { mob, died: true, .. } if mob == boss);
+    let mut now = start;
+    loop {
+        now += Duration::from_millis(40);
+        assert!(now < start + Duration::from_secs(20), "the boss lives");
+        let struck = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone);
+        let struck = struck.unwrap().events;
+        if struck.iter().any(felled) {
+            let ticks = (1..=25).map(|step| now + Duration::from_millis(40 * step));
+            let after = ticks.flat_map(|at| t.registry.tick(at)).collect();
+            return (struck, after);
+        }
+        t.registry.tick(now);
+    }
+}
+
+/// `session`'s player moved to `at`.
+fn put(t: &mut Harness, session: u64, at: [f32; 3]) {
+    let at = Position::new(at[0], at[1], at[2]);
+    let moved = t
+        .registry
+        .move_player(SessionId(session), at, Rotation::default(), [0.0; 3]);
+    moved.unwrap();
+}
+
+/// The experience grants of `player` that the first player is told of among `told`, as amount
+/// and kills.
+fn grants(told: &[trove_world::Outgoing], player: EntityId) -> Vec<(u32, u32)> {
+    let told = told.iter().filter(|outgoing| outgoing.to == SessionId(1));
+    let gained = told.filter_map(|outgoing| match outgoing.event {
+        WorldEvent::ExperienceGained {
+            player: whose,
+            amount,
+            kills,
+            ..
+        } if whose == player => Some((amount, kills)),
+        _ => None,
+    });
+    gained.collect()
 }
 
 #[test]

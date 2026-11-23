@@ -418,11 +418,17 @@ impl Instance {
             (self.wave_places(at, reach, count), 0.0)
         };
         let mut born = Vec::new();
+        let class = self.runs.runs.get(&origin).map(|run| run.dungeon.class);
         for (mob, cell) in wave.mobs.iter().zip(places).take(room_left) {
             let Some((seed, fights)) = self.wave_seed(room, wave, mob) else {
                 continue;
             };
-            born.push((self.born(&seed, stand(cell), cell, yaw, now), fights));
+            let view = self.born(&seed, stand(cell), cell, yaw, now);
+            // A Titan is its room's boss.
+            if let Some(mind) = self.sim.ents.brain.get_mut(&view.entity) {
+                mind.boss_of = class.filter(|_| seed.boss);
+            }
+            born.push((view, fights));
         }
         if born.is_empty() && wave.titan.is_some() {
             // Else it would end at the next look and leave the vault for nothing.

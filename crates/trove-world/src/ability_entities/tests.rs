@@ -2312,9 +2312,11 @@ fn a_shield_on_a_mob_takes_a_bullets_hit_and_an_explosions_and_only_their_shoote
 fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_the_inputs_events() {
     let mut rig = Rig::new(vec![shooter(60.0, 1.0)], vec![bullet(0.25, "")]);
     let class = rig.registry.content().classes.iter().next().unwrap().id;
-    // Alice's class is 2 short of level 4, and the mob dies of a hit.
+    // Alice's class is a Novice kill short of level 4 (120), and the mob dies of a hit.
+    let xp = Data::builtin().tuning().xp;
+    let kill = xp.slowed(f64::from(xp.kill[0]));
     let alice = rig.join_seeded(1, |seed| {
-        seed.with_progress([(class, Progress::at(3, 118))].into_iter().collect())
+        seed.with_progress([(class, Progress::at(3, 120 - kill))].into_iter().collect())
     });
     rig.registry
         .switch_class(&mut rig.store, SessionId(1), class)
@@ -2336,8 +2338,8 @@ fn a_bullets_kill_at_its_birth_through_the_registry_restats_its_shooter_after_th
             == WorldEvent::ExperienceGained {
                 player: alice,
                 class,
-                amount: Data::builtin().tuning().xp.kill,
-                progress: Progress::at(4, Data::builtin().tuning().xp.kill - 2),
+                amount: kill,
+                progress: Progress::at(4, 0),
                 levels: 1,
                 kills: 1,
             }
@@ -11742,8 +11744,7 @@ fn pickup_rig(
         item: prefab_key(PICKUP_ITEM),
         sound: "$ZQ_SOUND".to_owned(),
         reach: 45.0,
-        personal: false,
-        unread: false,
+        ..PickupDrop::default()
     };
     let mut prefabs = vec![
         blast_applying(URN_BLAST, URN_PICK),

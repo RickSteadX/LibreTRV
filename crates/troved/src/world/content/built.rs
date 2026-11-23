@@ -1271,6 +1271,17 @@ impl PlayerBuilder {
         })
     }
 
+    /// The level skins of class `class` (a wire number) named at the levels above `from` up to
+    /// `to`: the class look's table of level skins, which [`PlayerBuilder::owns`] reads.
+    pub fn level_skins(&self, class: i64, from: u32, to: u32) -> impl Iterator<Item = &str> {
+        let skins = self.classes.get(&class).map(|body| &body.look.skins);
+        let levels = u64::from(from) + 1..=u64::from(to);
+        let reached = skins
+            .into_iter()
+            .flat_map(move |skins| skins.range(levels.clone()));
+        reached.map(|(_, skin)| skin.as_str())
+    }
+
     /// `profile` as its player is shown: without the styles, costumes and secondary skins it no
     /// longer owns ([`PlayerBuilder::owns`]), which its store keeps, so that the switch or a grant
     /// brings them back; and with `ridden`, the collectables it rides (each kind and key: the

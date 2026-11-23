@@ -1,0 +1,41 @@
+# What loot gives (trove_world::gearcraft, trove_world::drops; progression design-v2 2.1 to 2.4, design-final 2.1 to
+# 2.5 and 3.1). The official tables were the server's (UNKNOWN); each value says where it comes from, a row's `src`
+# the whole row's.
+near:
+  most: 8        # FACT text: "up to eight Trovians can get their own loot from a single source"
+  reach: 45      # blocks, for a source with no 0x4E; otherwise its own f19 (FACT: 45 on 4,936 of 4,957; INFERRED)
+gear:
+  mob_scale: 0.6 # ours: a 0x4E f7 under 1 is a chance times this; 0.15 -> 9 %, OBSERVED 11 of 127 own-hit kills
+  # A dropped piece's rarity: a draw by weight from the row of the world's zone level (a Shadow Tower room's floor's).
+  # The rows hold every zone level from 0 to 15 once, in order. Shadow draws gear.shadow.
+  rarity:
+    - {zones: [0, 0], src: OBSERVED, Uncommon: 100}                                         # 17 of 17 pieces
+    - {zones: [1, 1], src: ours, Rare: 80, Epic: 20}                                        # order: WIKI-x Weapons, Adept
+    - {zones: [2, 2], src: ours, Epic: 80, Legendary: 15, Relic: 5}                         # order: WIKI-x Weapons, Elite
+    - {zones: [3, 3], src: ours, Legendary: 80, Relic: 15, Resplendent: 5}                  # OBSERVED 2 of 2 Legendary
+    - {zones: [4, 5], src: OBSERVED, Legendary: 76, Relic: 11, Resplendent: 11, Shadow: 2}  # zone 5: 7 / 1 / 1 of 9;
+                                                                                            # Shadow ours, FACT "from Uber"
+    - {zones: [6, 7], src: ours, Legendary: 62, Relic: 16, Resplendent: 16, Shadow: 6}      # between the two
+    - {zones: [8, 15], src: OBSERVED, Legendary: 52, Relic: 20, Resplendent: 19, Shadow: 9} # zones 8, 10, 12 pooled, 44
+      # pieces. WIKI-x says drops get "progressively easier" higher up, but zone 12's 16 pieces held less Shadow than
+      # zone 8's 20 (OBSERVED); one row until more is captured
+  shadow: {src: ours, Shadow1: 35, Shadow2: 30, Shadow3: 18, Shadow4: 12, Shadow5: 5}  # OBSERVED 4: S1, S2, S2, S5
+  stars: {src: OBSERVED, 0: 60, 1: 6, 2: 3, 3: 3}                                       # 72 adventure pieces
+  # A gearcraft's piece comes at these stars, a crafted leaf's (f25 gearcrafting_crafted_*) or a vault leaf's
+  # (gearcrafting_vault_*), with no pearls. WIKI-pn GU24: crafted gear is always one star; vault equipment has at
+  # least two.
+  crafted_stars: 1
+  vault_stars: 2
+# The gem box a gem_box roll gives, by zone level, under item/lootbox/gems/. FACT the names ("Uber (4)" tier 2,
+# "Fallow (6)" tier 3 ... "Long Shade (15)" tier 12); OBSERVED tiers 2, 5, 7, 9 from zones 5, 8, 10, 12.
+gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_generic, 8: tier5_generic,
+            9: tier6_generic, 10: tier7_generic, 11: tier8_generic, 12: tier9_generic, 13: tier10_generic,
+            14: tier11_generic, 15: tier12_generic}
+vault:
+  # The Gearcrafter's Vault's Lucky! piece (progression design-v2 2.3). official: by the opener's Gearcrafting tier
+  # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees; the owner, 2026-11-23). souls: the vault
+  # reads Gearcrafting as at most Shadeweaver, so its best is Shadow 3 to 5, and Radiant comes only from the
+  # Radiant gearcraft's Forged Radiant Soul (8 Penta-Forged Shadow Souls at the Shadow Tower lobby's Shadowy
+  # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart troved to switch;
+  # pieces already made stay.
+  route: official

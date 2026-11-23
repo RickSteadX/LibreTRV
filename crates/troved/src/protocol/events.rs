@@ -387,6 +387,22 @@ pub fn box_consumed(own: u64, container: u32, item: u64) -> RawMessage {
     )
 }
 
+/// `ReceiveItemRPC (item, "OnBlocked", 398, (uint 0, ""))` on the container that holds a 0x31C
+/// item ([`super::store::item_rpc_reply`]): its use refused, kept, which the client shows as "You
+/// cannot use this item at this time." for the false and the empty reason (FACT, `FUN_140674630`,
+/// `FUN_140138e00`; progression map-exe section 2.2).
+#[must_use]
+pub fn consumable_blocked(own: u64, container: u32, item: u64) -> RawMessage {
+    super::store::item_rpc_reply(
+        own,
+        container,
+        i64::try_from(item).unwrap_or(i64::MAX),
+        net_event::ON_BLOCKED,
+        net_event::CONSUMABLE_COMPONENT_ID.into(),
+        &[Param::Uint(0), Param::text("")],
+    )
+}
+
 /// The sound of a ring box's `CooldownComplete`, the one the exe's cooldown start gives an item
 /// without the tag `silentcooldown` (FACT, `FUN_14065ccf0`; OBSERVED 5 of 5, S1).
 pub const COOLDOWN_SOUND: &str = "$SFX_COOLDOWN";

@@ -154,8 +154,8 @@ pub use events::{
     world_time_sync,
 };
 pub use events::{
-    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, deconstruct_failed,
-    leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
+    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, consumable_blocked,
+    deconstruct_failed, leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
 };
 pub use events::{active_interactable, aim_direction, dash_aim, dash_leap};
 pub use inventory::{

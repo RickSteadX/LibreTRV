@@ -266,8 +266,7 @@ mod tests {
     #[test]
     fn experience_fills_levels_in_turn_then_paragon_levels_at_the_cap() {
         let start = Progress::START;
-        let kill = crate::data::Data::builtin().tuning().xp.kill;
-        assert_eq!(start.gain(kill), (Progress::at(1, 6), 0));
+        assert_eq!(start.gain(6), (Progress::at(1, 6), 0));
         // 20 takes level 1 to 2, 40 more to 3; 5 is left.
         assert_eq!(start.gain(65), (Progress::at(3, 5), 2));
         assert_eq!(start.gain(20), (Progress::at(2, 0), 1));

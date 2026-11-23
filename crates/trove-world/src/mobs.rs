@@ -3909,6 +3909,9 @@ pub(crate) struct Mind {
     pub(crate) cooling: BTreeMap<String, Instant>,
     /// Who threw it, a piñata ([`crate::lootbox`]).
     pub(crate) pinata: Option<crate::lootbox::Pinata>,
+    /// The class of the run's kit whose boss it is, a lair's, a dungeon's or a Shadow Tower
+    /// room's, which its death names ([`crate::instance::MobDeath::boss`]).
+    pub(crate) boss_of: Option<crate::dungeons::KitClass>,
     /// The slots it has used ([`Mind::first_use`]).
     used: BTreeSet<u8>,
 }
@@ -3933,6 +3936,7 @@ impl Mind {
             clamp: seed.clamp,
             cooling: BTreeMap::new(),
             pinata: None,
+            boss_of: None,
             summoned: false,
             ranked: seed.ranked,
             world_health: seed

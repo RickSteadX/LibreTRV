@@ -3859,7 +3859,8 @@ pub(crate) struct Worn {
 
 impl Registry {
     /// An ability input of `session`'s player at `now`, in the order the client sent it (module
-    /// docs): what it makes for whom, then its level ups' restat and its broken chests' loot;
+    /// docs): what it makes for whom, then its kills and its dead mobs' loot, its level ups'
+    /// restat and its broken chests' loot;
     /// queued inputs retry at every [`Registry::tick`].
     pub fn ability_input(
         &mut self,
@@ -3874,9 +3875,13 @@ impl Registry {
                 return Vec::new();
             }
         };
+        let world = self.world_of(session);
+        if let Some(world) = world {
+            events.extend(self.settle_deaths(world, now));
+        }
         let restat = self.restat_level_ups(&events);
         events.extend(restat);
-        if let Some(world) = self.world_of(session) {
+        if let Some(world) = world {
             events.extend(self.drop_broken_chests(world, now));
             events.extend(self.drop_broken_pinatas(world, now));
         }

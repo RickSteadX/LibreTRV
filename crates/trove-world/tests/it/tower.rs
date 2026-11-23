@@ -11,7 +11,7 @@ use trove_content::dungeon::{KitLimits, load_kits, load_rooted};
 use trove_content::tables::FloorSets;
 use trove_store::{TowerArrival, WorldId};
 use trove_world::dungeon_runs::{Prop, stand};
-use trove_world::dungeons::{FilePieces, Kits, Spot};
+use trove_world::dungeons::{FilePieces, KitClass, Kits, Spot};
 use trove_world::mobs::{MobRank, MobView, TierStats};
 use trove_world::pads::Pads;
 use trove_world::tower::{
@@ -73,15 +73,37 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     assert!(tables.items().all(|path| item(path).is_some()));
     let mut keys = vault.keys.iter().chain(&data.keys);
     assert!(keys.all(|key| item(key).unwrap().channel == Some(2.0)));
+    // Each gives seven pieces (progression D12).
     let loot = data.floors.iter().flat_map(|floor| &floor.loot);
-    let tags = loot.map(|loot| {
-        trove_content::tables::Prefab::read(loot, &read(loot))
-            .unwrap()
-            .tags
-    });
+    let items = loot.map(|loot| trove_content::tables::Prefab::read(loot, &read(loot)).unwrap());
+    assert!(items.into_iter().all(|item| {
+        item.tags.iter().any(|tag| tag == "shadowchest")
+            && item.loot.map(|loot| loot.count) == Some(7.0)
+    }));
+    // A lair's and a dungeon's chest give 2 and 3 pieces to each player within 45 blocks, carry
+    // their own loot tag and break by hits (loot steps LP3 and LP4).
+    let chests = [
+        (KitClass::Lair, 2.0, "lairchest"),
+        (KitClass::Large, 3.0, "dungeonchest"),
+    ];
+    let builtin = trove_world::data::Data::builtin();
+    let chest = |class| {
+        let path = builtin.prop_prefab(Prop::Chest(trove_world::worlds::Biome::Sea, class));
+        trove_content::tables::Prefab::read(path, &read(path)).unwrap()
+    };
+    for (class, count, tag) in chests {
+        let chest = chest(class);
+        let loot = chest.loot.unwrap();
+        assert_eq!((loot.count, loot.reach), (count, 45.0), "{class:?}");
+        assert!(chest.tags.iter().any(|own| own == tag), "{class:?}");
+    }
+    let prefabs = chests.map(|(class, ..)| chest(class));
+    let content = Arc::unwrap_or_clone(crate::common::content())
+        .with_prefabs(trove_content::tables::Prefabs::from_prefabs(prefabs));
     assert!(
-        tags.into_iter()
-            .all(|tags| tags.iter().any(|tag| tag == "shadowchest"))
+        chests
+            .iter()
+            .all(|&(class, ..)| content.chest_health(class) > 0)
     );
     // Each mold lists the recipe of the vault's own key, of 40 fragments, and its conversions of
     // the old keys need a live event; each old key is made of its difficulty's fragment by the
@@ -141,6 +163,9 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     };
     let tower = Tower::new(data.clone(), &sets, &kits, read).unwrap();
     assert_eq!(tower.pool().len(), data.kits.len());
+    // The lobby places the Shadowy Market, route B's soul trades (progression step LP2).
+    let mut objects = tower.lobby_objects().iter();
+    assert!(objects.any(|object| object.path == crate::crafting::SHADOWY_MARKET));
     // The lobby assembles with its stations, 5 of each difficulty, each its kind-77 cell of
     // colour 0 with its record under its closed object (step T12A2).
     for difficulty in Difficulty::ALL {
@@ -1058,9 +1083,16 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
     // A quest's rewards lie one block −z of its totem's centre (OBSERVED, 3 of 3 official ends).
     assert_eq!(TowerData::builtin().rewards, [0.5, 0.0, -0.5]);
     let data = trove_world::data::Data::builtin();
+    // The dungeon chest's 0x4E: 2 pieces for each player within 45 blocks (FACT, the install's).
+    let loot = trove_content::tables::LootSpec {
+        count: 2.0,
+        floor: 0,
+        reach: 45.0,
+    };
     let chest = |prop, hits| Prefab {
         path: prefab_key(data.prop_prefab(prop)),
         stats: Some(vec![0.0, 0.0, hits]),
+        loot: Some(loot),
         ..Prefab::default()
     };
     let (small, shadow) = (chest(Prop::QuestChest, 3.0), chest(Prop::ShadowChest, 10.0));
@@ -1076,6 +1108,12 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
         item_type: item_type::HAT,
         gear: Some(gear),
         name_key: "$prefabs_loot_hat_zq_name".into(),
+        equip: Some(trove_content::tables::Equip {
+            slot_type: trove_content::tables::slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
         ..ItemDef::new("equipment/zq_hat")
     };
     let content = Arc::unwrap_or_clone(crate::common::content())
@@ -1084,7 +1122,8 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
     let (mut t, world) = run_with(pads(false), Arc::new(content));
     let [first, last] = [QUEST, BOSS].map(|cell| rewards(&t, world, 0, cell));
     let boss_at = at(&t, world, 0, BOSS);
-    let alice = t.instance(world).player(SessionId(1)).unwrap().entity;
+    let [alice, bob] =
+        [1, 2].map(|session| t.instance(world).player(SessionId(session)).unwrap().entity);
     let Harness { registry, .. } = &mut t;
     // The quests' ends and the props spawned, as session 1 is told: where, and a chest's hits.
     let told = |events: &[Outgoing]| {
@@ -1161,7 +1200,11 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
             }
         }
     }
-    assert_eq!((left, owners), (vec![2, 1, 0], vec![alice]));
+    // Alice, who broke it, and Bob, in the run and near, each get its two pieces.
+    assert_eq!(
+        (left, owners),
+        (vec![2, 1, 0], vec![alice, alice, bob, bob])
+    );
 
     // The boss skulls' quest, its wave taken away above, ends at the next look.
     now += Duration::from_secs(1);
@@ -1854,11 +1897,13 @@ fn a_hard_runs_lone_class_deals_half_again_and_a_pair_a_quarter_more() {
     assert_eq!(hard, expected, "on Normal {normal:?}");
 }
 
-/// A member's key opens the floor's vault once and gives its loot item; other keys are refused.
+/// A member's key opens the floor's vault once and gives its loot item, whose seven pieces are
+/// the member's class's to wear and each of a style; other keys are refused.
 #[test]
 fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
-    use trove_content::tables::{Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
-    use trove_content::tables::{item_rarity, item_type};
+    use trove_content::tables::slot_type;
+    use trove_content::tables::{Appearance, ClassGear, Equip, Gear, ItemCatalog, ItemDef};
+    use trove_content::tables::{Prefab, Prefabs, appearance_type, item_rarity, item_type};
     use trove_world::inventory::ItemData;
     use trove_world::{EntityId, ItemStack, PlayerSeed};
 
@@ -1878,19 +1923,60 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
         rolls: Vec::new(),
         effects: String::new(),
     };
-    let hat = ItemDef {
-        name_key: "$prefabs_loot_zq_hat".into(),
-        item_type: item_type::HAT,
-        gear: Some(gear),
-        ..ItemDef::new("equipment/zq_hat")
+    // A hat, the knight's sword and the ice mage's staff, the hat and the sword each of one style.
+    let piece = |path: &str, kind, slot| ItemDef {
+        name_key: format!("$prefabs_loot_{}", path.replace('/', "_")),
+        item_type: kind,
+        equip: Some(Equip {
+            slot_type: slot,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(gear.clone()),
+        ..ItemDef::new(path)
     };
+    let (hat, sword) = ("equipment/zq_hat", "equipment/zq_sword");
+    let pieces = [
+        piece(hat, item_type::HAT, slot_type::HAT),
+        piece(sword, item_type::WEAPON_MELEE, slot_type::WEAPON),
+        piece(
+            "equipment/zq_staff",
+            item_type::WEAPON_STAFF,
+            slot_type::WEAPON,
+        ),
+    ];
+    let style = |kind| Appearance {
+        blueprint: format!("zq_{kind}.blueprint"),
+        name_key: "$zq_style".into(),
+        description_key: String::new(),
+        appearance_type: kind,
+        tags: Vec::new(),
+        prefab: String::new(),
+    };
+    let styles = BTreeMap::from([
+        (item_type::HAT, vec![style(appearance_type::HAT)]),
+        (
+            item_type::WEAPON_MELEE,
+            vec![style(appearance_type::WEAPON_MELEE)],
+        ),
+    ]);
+    let wears = |kind| ClassGear {
+        item_types: vec![kind],
+        ..ClassGear::default()
+    };
+    let class_gear = BTreeMap::from([
+        ("knight".into(), wears(item_type::WEAPON_MELEE)),
+        ("icemage".into(), wears(item_type::WEAPON_STAFF)),
+    ]);
     let cache = ItemDef {
         category: "Items".into(),
         stackable: true,
         ..ItemDef::new(CACHE)
     };
     let normal_key = &data.keys[0];
-    let items = ItemCatalog::from_items(vec![key(KEY), key(normal_key), key(hard_key), hat, cache]);
+    let items = [key(KEY), key(normal_key), key(hard_key), cache];
+    let items = ItemCatalog::from_items(items.into_iter().chain(pieces).collect());
     let vault = Prefab {
         path: trove_world::data::Data::builtin()
             .prop_prefab(Prop::Vault)
@@ -1898,16 +1984,24 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
         keys: vec![KEY.into()],
         ..Prefab::default()
     };
+    // The install's loot item: its tag and its 0x4E f7 and f8 (FACT).
     let tagged = Prefab {
         path: loot.clone(),
         tags: vec!["shadowchest".into()],
+        loot: Some(trove_content::tables::LootSpec {
+            count: 7.0,
+            floor: item_rarity::RELIC,
+            reach: 0.0,
+        }),
         ..Prefab::default()
     };
     let prefabs = [trove_world::mobs::firefly_bullet(), vault, tagged];
     let content = Arc::unwrap_or_clone(crate::common::content());
-    let content = content
+    let mut content = content
         .with_items(items)
+        .with_class_gear(class_gear)
         .with_prefabs(Prefabs::from_prefabs(prefabs));
+    content.styles = styles;
     let (mut t, world) = run_with(pads(false), Arc::new(content));
     let (near, vault_at) = (at(&t, world, 1, [2, 1, 4]), rewards(&t, world, 1, BOSS));
     let far = at(&t, world, 0, START);
@@ -1915,9 +2009,11 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
     let entity = |t: &Harness, session| t.instance(world).player(SessionId(session)).unwrap();
     let (alice, bob) = (entity(&t, 1).entity, entity(&t, 2).entity);
     let (alices_account, bobs_account) = (entity(&t, 1).account, entity(&t, 2).account);
+    let knight = t.registry.content().classes.by_key("knight").unwrap().id;
     let Harness {
         store, registry, ..
     } = &mut t;
+    registry.switch_class(store, SessionId(1), knight).unwrap();
     let held = |registry: &Registry, session, key: &str| -> EntityId {
         let held = registry.inventory(SessionId(session)).unwrap().items();
         let keys = held.filter(|(_, _, slot)| slot.item.prefab == key);
@@ -2016,19 +2112,25 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
                 at,
             } => souls = Some((floor, difficulty, told, at)),
             WorldEvent::LootSpawned(cube) if cube.owner == alice => {
-                let rarity = match cube.data {
-                    ItemData::Gear(gear) => gear.rarity,
-                    _ => -1,
+                let ItemData::Gear(gear) = cube.data else {
+                    panic!("no rolled piece: {}", cube.prefab);
                 };
-                shadow +=
-                    usize::from((item_rarity::SHADOW1..=item_rarity::SHADOW2).contains(&rarity));
+                // Hers to wear, a knight's, and of a style.
+                assert!(
+                    [hat, sword].contains(&cube.prefab.as_str()),
+                    "{}",
+                    cube.prefab
+                );
+                assert!(gear.look.is_some(), "{} has no look", cube.prefab);
+                let shadow_tiers = item_rarity::SHADOW1..=item_rarity::SHADOW2;
+                shadow += usize::from(shadow_tiers.contains(&gear.rarity));
             }
             WorldEvent::LootCollected(cube) if cube.prefab == CACHE => caches += cube.count,
             _ => {}
         }
     }
     assert_eq!(item, Some((loot.clone(), alice, vault_at)));
-    assert_eq!((shadow, caches), (1, 1));
+    assert_eq!((shadow, caches), (7, 1), "its loot item's seven pieces");
     let titan_souls = vec![ItemStack::new("item/crafting/titansoul", 3)];
     let floor = (3, Difficulty::Hard, titan_souls, vault_at);
     assert_eq!(souls, Some(floor));
