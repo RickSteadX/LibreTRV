@@ -32,7 +32,7 @@ One tab per area; each card is one admin method, and every call's JSON result go
 | Players | who is online and where (`status` with `player.where`), `xp.grant`, `level.set`, `subclass.set`, `progression.show`, `progression.set`, `mastery.grant`, `mastery.set`, `wallet.grant`, `store.grant`, `claims.list`, `claims.grant`, `metrics.show`, `metrics.set` (a dragon's souls as `DragonSouls4`), `badges.list`, `badges.grant`, `boards.show`, `boards.clear`, `daily.set`, `tome.set` |
 | Items | `item.search` with a pick list, `inventory.grant`, `gear.grant` (a piece named or random, every value optional, force), `gem.grant` (by element and size, or named), `inventory.list`, `inventory.remove` |
 | Collections | `collection.list` (the switch, then per kind how many it owns and its own, defaults marked), `collection.grant`, `collection.remove` |
-| Worlds | `world.list`, `world.tp`, `world.assign`, `world.create`, `world.pvp`, `world.protection`, `world.zone`, `world.dungeons`, `world.dungeon_place`, `world.place_object`, `cornerstone.import` (a file the page reads), `world.areas`, `world.protect`, `world.unprotect`, `world.reset`, `world.regen` |
+| Worlds | `world.list`, `challenge.show`, `challenge.start`, `challenge.stop` (the hourly challenge, in every world), `world.tp`, `world.assign`, `world.create`, `world.pvp`, `world.protection`, `world.zone`, `world.dungeons`, `world.dungeon_place`, `world.place_object`, `cornerstone.import` (a file the page reads), `world.areas`, `world.protect`, `world.unprotect`, `world.reset`, `world.regen` |
 | Mobs | `mob.list`, `mob.spawn`, `mob.titan`, `mob.despawn` |
 | Puppets | `puppet.list`, `puppet.add`, `puppet.status`, `puppet.remove`, `puppet.act` (every action), chat lines |
 

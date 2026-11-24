@@ -14,6 +14,7 @@ use trove_store::claims::{CLAIMED, CLAIMS_KEPT, EXPIRED, UNCLAIMED};
 use trove_store::{AccountId, Actor, ClaimRow, ClaimWrite, Store, StoreError};
 use trove_world::SessionId;
 
+use super::doublers::Doubled;
 use super::wallet::GiveError;
 use super::{Delivery, WorldHost};
 use crate::protocol;
@@ -78,13 +79,18 @@ pub(crate) struct Gave {
     pub(crate) update: Option<RawMessage>,
     /// The 0x2E8 delta adding its claims to the window of its player in a world.
     pub(crate) added: Option<Delta>,
+    /// What the Dragon Coin Boosts added to its goods, told after the frame's goods
+    /// ([`WorldHost::deliver_doubled`]).
+    pub(super) doubled: Option<Doubled>,
 }
 
-/// What claiming changed, for its one frame: the goods' own updates and the claims set.
+/// What claiming changed, for its one frame: the goods' own updates, the claims set and what the
+/// Dragon Coin Boosts added.
 #[derive(Default)]
 struct Taken {
     goods: Vec<trove_codec::RawMessage>,
     rows: Vec<ClaimRow>,
+    doubled: Vec<Doubled>,
 }
 
 /// A claim a player's window lists: its key in 0x2E8 f0 (its `seq`), its class, whether it was
@@ -276,8 +282,12 @@ impl WorldHost {
             match self.grant_inner(store, account, &product, Cost::Claim, marks, &writes) {
                 Ok(given) => {
                     let added = self.list_new(store, account, paid);
-                    let update = given.update;
-                    return Ok(Gave { update, added });
+                    let (update, doubled) = (given.update, given.doubled);
+                    return Ok(Gave {
+                        update,
+                        added,
+                        doubled,
+                    });
                 }
                 Err(GiveError::NoRoom) => {}
                 Err(GiveError::Refused(PurchaseRefusal::AlreadyOwn)) => rows = paid,
@@ -297,18 +307,20 @@ impl WorldHost {
         Ok(Gave {
             update: None,
             added,
+            doubled: None,
         })
     }
 
-    /// Tells `account`'s player in a world `gave` in one frame: the goods' update, then its claims.
+    /// Tells `account`'s player in a world `gave` in one frame: the goods' update, its claims,
+    /// then what the Dragon Coin Boosts counted.
     pub(super) fn tell_gave(&mut self, account: AccountId, gave: Gave) {
         let session = self.session_of_account(account);
         let own = session.and_then(|session| Some(self.members.get(&session)?.entity.0));
         let added = gave.added.zip(own);
         let added = added.map(|(delta, own)| protocol::delta_update(own, &delta));
         let frame: Vec<RawMessage> = gave.update.into_iter().chain(added).collect();
-        if let Some(session) = session.filter(|_| !frame.is_empty()) {
-            self.deliver_frame(session, frame, Delivery::Reliable);
+        if let Some(session) = session {
+            self.deliver_doubled(session, frame, gave.doubled.into_iter().collect());
         }
     }
 
@@ -342,33 +354,38 @@ impl WorldHost {
 
     /// Pays `account`'s hidden waiting claims, oldest first, while they fit (design section 2.1),
     /// each set Claimed in the commit that gives it; none is listed. Returns their goods' updates,
-    /// and whether one is left to retry: it did not fit, or was refused.
+    /// what the Dragon Coin Boosts added to them, and whether one is left to retry: it did not
+    /// fit, or was refused.
     pub(super) fn pay_hidden(
         &mut self,
         store: &mut Store,
         account: AccountId,
-    ) -> (Vec<RawMessage>, bool) {
+    ) -> (Vec<RawMessage>, Vec<Doubled>, bool) {
         let now = self.registry.wall_ms(Instant::now());
         let rows = store.claims().list(account);
         let rows = rows.inspect_err(|error| warn!(%error, "hidden claims did not read"));
         let hidden = rows.unwrap_or_default().into_iter();
         let hidden = hidden.filter(|row| row.state == UNCLAIMED && !row.shown);
-        let (mut goods, mut left) = (Vec::new(), false);
+        let (mut goods, mut doubled, mut left) = (Vec::new(), Vec::new(), false);
         for row in hidden.filter(|row| row.expires_at.is_none_or(|end| end > now)) {
             match self.pay_row(store, account, &row, Cost::Claim, now) {
-                Ok(update) => goods.extend(update),
-                Err(GiveError::NoRoom) => return (goods, true),
+                Ok((update, more)) => {
+                    goods.extend(update);
+                    doubled.extend(more);
+                }
+                Err(GiveError::NoRoom) => return (goods, doubled, true),
                 Err(error) => {
                     warn!(?error, "a hidden claim not paid");
                     left = true;
                 }
             }
         }
-        (goods, left)
+        (goods, doubled, left)
     }
 
     /// Pays `account`'s waiting claim `row` for `cost` as of `now`, set Claimed in the commit that
-    /// gives its goods, or alone when it gives nothing; its goods' update.
+    /// gives its goods, or alone when it gives nothing; its goods' update and what the Dragon Coin
+    /// Boosts added.
     fn pay_row(
         &mut self,
         store: &mut Store,
@@ -376,7 +393,7 @@ impl WorldHost {
         row: &ClaimRow,
         cost: Cost,
         now: i64,
-    ) -> Result<Option<RawMessage>, GiveError> {
+    ) -> Result<(Option<RawMessage>, Option<Doubled>), GiveError> {
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let product = self.claim_product(row).ok_or(refused)?;
         let write = [ClaimWrite::Set {
@@ -385,12 +402,12 @@ impl WorldHost {
             at: now,
         }];
         match self.grant_inner(store, account, &product, cost, &[], &write) {
-            Ok(given) => Ok(given.update),
+            Ok(given) => Ok((given.update, given.doubled)),
             Err(GiveError::Refused(PurchaseRefusal::AlreadyOwn)) => {
                 let set = store.claims().set_state(account, &row.id, CLAIMED, now);
                 set.inspect_err(|error| warn!(%error, "a claim not set claimed"))
                     .map_err(|_| refused)?;
-                Ok(None)
+                Ok((None, None))
             }
             Err(error) => Err(error),
         }
@@ -564,7 +581,10 @@ impl WorldHost {
             return Err(0);
         }
         match self.pay_row(store, account, &row, Cost::Claimed(session), now) {
-            Ok(update) => taken.goods.extend(update),
+            Ok((update, doubled)) => {
+                taken.goods.extend(update);
+                taken.doubled.extend(doubled);
+            }
             Err(GiveError::NoRoom) => {
                 let product = self.claim_product(&row).unwrap_or_default();
                 let stacks = product.grants.iter();
@@ -602,7 +622,8 @@ impl WorldHost {
     }
 
     /// Tells `session`'s player what claiming changed, in one frame: the goods' updates, one
-    /// change of the claims `taken` set (f2, and f9 and f11 of a Claimed one), then `answer`.
+    /// change of the claims `taken` set (f2, and f9 and f11 of a Claimed one), `answer`, then what
+    /// the Dragon Coin Boosts counted.
     fn tell_taken(
         &mut self,
         session: SessionId,
@@ -641,7 +662,7 @@ impl WorldHost {
             changes.push((shown.key, shown.class, fields.collect()));
         }
         let Some(member) = self.members.get(&session) else {
-            return;
+            return self.end_doubled(session, taken.doubled);
         };
         let count = u64::try_from(member.claims.len()).unwrap_or_default();
         let mut frame = taken.goods;
@@ -652,6 +673,6 @@ impl WorldHost {
             }
         }
         frame.extend(answer);
-        self.deliver_frame(session, frame, Delivery::Reliable);
+        self.deliver_doubled(session, frame, taken.doubled);
     }
 }

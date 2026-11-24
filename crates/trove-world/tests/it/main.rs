@@ -15,6 +15,7 @@ mod crafting;
 mod dungeon_runs;
 mod dungeons;
 mod edits;
+mod fishing;
 mod flask;
 mod flow;
 mod gear;

@@ -3790,23 +3790,26 @@ components:
     registration: client
     reading: "challenge and wing notices"
     sections: []
+  # Meanings hand-written (2026-11-24, challenges step CH2) from target/agents/notes/challenges/exe.md
+  # section 3 (FACT: visitor 0x140639980, FUN_140638860, FUN_140639090, FUN_140639670); f0's element
+  # category too, which keeps its class names apart from 0x23A's objectives (ChallengeStatus.quest below).
   - wire: 0x24e
     index: 295
     registration: shared
     sections:
-      - - {num: 2, type: "object", flags: 0xa0, class: "class_1406375d0"}
+      - - {num: 2, type: "object", flags: 0xa0, class: "class_1406375d0", meaning: "the running hourly challenge, idle between runs (f0 and f1 -1.0, f2 empty, f5 -1) (FACT `FUN_140637d30`; OBSERVED)"}
   - wire: 0x250
     index: 296
     registration: client
     reading: "challenges"
     sections:
-      - - {num: 0, type: "objectarray", flags: 0x122, element: {type: "object", class: "polymorphicobject"}, meaning: "the challenges (polymorphic objects), owner only (INFERRED)"}
-        - {num: 1, type: "array", flags: 0x122, element: {type: "enum"}, meaning: "array, owner only (UNKNOWN `FUN_1403671f0`)"}
-        - {num: 3, type: "string", flags: 0x22, meaning: "string; compared with f6 by the challenge window (FACT `FUN_1403684b0`)"}
-        - {num: 4, type: "int64", flags: 0x122, default: 0, meaning: "int64, owner only (UNKNOWN)"}
-        - {num: 5, type: "int", flags: 0x122, default: 0, meaning: "int, owner only (UNKNOWN)"}
-        - {num: 6, type: "string", flags: 0x122, meaning: "string, owner only; compared with f3 (INFERRED the last challenge seen) (INFERRED `FUN_1403684b0`)"}
-        - {num: 7, type: "stringmap", flags: 0x122, element: {type: "object", vtable: "0x14110d880"}, meaning: "string map, owner only (UNKNOWN)"}
+      - - {num: 0, type: "objectarray", flags: 0x122, element: {type: "object", class: "polymorphicobject", category: "ChallengeStatus"}, meaning: "the player's challenge statuses, one per challenge played: f0 the kind (`quest`, `kill`, `minigame`), f1 the status (FACT `FUN_140636f50`, `FUN_140638d20`)"}
+        - {num: 1, type: "array", flags: 0x122, element: {type: "enum"}, meaning: "the bonus classes (`KClassType`), which score x3 this run (FACT `FUN_140639170`, `FUN_1403671f0`)"}
+        - {num: 3, type: "string", flags: 0x22, meaning: "the current challenge key; compared with f6 by the challenge window (FACT `FUN_1403684b0`, `FUN_140638860`)"}
+        - {num: 4, type: "int64", flags: 0x122, default: 0, meaning: "the run id: 0x24E f2.5, the run's start in Unix ms (FACT `FUN_140637b20`, `FUN_140638860`)"}
+        - {num: 5, type: "int", flags: 0x122, default: 0, meaning: "the daily-bonus count of every challenge not in f7 (FACT `FUN_140639090`)"}
+        - {num: 6, type: "string", flags: 0x122, meaning: "the last challenge whose alert was seen; SetHasSeenChallengeAlert sets it to f3 (FACT `FUN_140639670`, `FUN_1403684b0`)"}
+        - {num: 7, type: "stringmap", flags: 0x122, element: {type: "object", vtable: "0x14110d880"}, meaning: "per-challenge daily-bonus counts, key to {0: count} (FACT `FUN_140639090`)"}
   - wire: 0x252
     index: 297
     registration: client
@@ -9664,10 +9667,10 @@ classes:
         - {num: 1, type: "uint", flags: 0x0, default: 0}
   "class_1406375d0":
     sections:
-      - - {num: 0, type: "double", flags: 0x0, default: -1.0}
-        - {num: 1, type: "float", flags: 0x0, default: -1.0}
-        - {num: 2, type: "string", flags: 0x0}
-        - {num: 5, type: "int64", flags: 0x0, default: -1}
+      - - {num: 0, type: "double", flags: 0x0, default: -1.0, meaning: "the start on the world clock, seconds (FACT `FUN_140637ca0`: time left = f1 - (world clock - f0))"}
+        - {num: 1, type: "float", flags: 0x0, default: -1.0, meaning: "the duration, seconds (OBSERVED 1200)"}
+        - {num: 2, type: "string", flags: 0x0, meaning: "the challenge key, empty between runs"}
+        - {num: 5, type: "int64", flags: 0x0, default: -1, meaning: "the start in Unix ms, the run id 0x250 f4 takes (FACT `FUN_140637b20`)"}
   "class_14063cef0":
     sections:
       - - {num: 0, type: "string", flags: 0x102}
@@ -9921,6 +9924,22 @@ classes:
         - {num: 1, type: "string", flags: 0x0, meaning: "a tooltip text key"}
         - {num: 2, type: "enum", flags: 0x0, default: 0, meaning: "a state, the table at 0x1413622a0 starting `Completed`"}
         - {num: 3, type: "bool", flags: 0x0, default: false}
+  # Hand-written (2026-11-24, challenges step CH2): a challenge status, the class 0x250 f0's polymorphic
+  # elements name `quest` in the category ChallengeStatus (FACT, the registry FUN_140634460 and
+  # FUN_140634620; quest's constructor FUN_140634a50, vtable 0x14110d1d8). Section 0 is the base status's
+  # (constructor FUN_140633790, visitor FUN_140636f50); section 1 quest's own. The exe gives the subclass
+  # section flags 3, never sent, yet the goldens show a minigame status's level map on the wire
+  # (target/agents/notes/challenges/goldens.md section 3.3; their 6 quest records carry none): the class
+  # follows the golden bytes, and troved sends no subclass field. The category key keeps it apart from a
+  # `quest` of another category (0x23A's objectives); `kill` and `minigame` can join as
+  # ChallengeStatus.kill and ChallengeStatus.minigame without a clash. troved sends neither, so neither is here.
+  "ChallengeStatus.quest":
+    sections:
+      - - {num: 0, type: "string", flags: 0x20, meaning: "the challenge key"}
+        - {num: 1, type: "int", flags: 0x20, meaning: "the progress toward the level's goal"}
+        - {num: 2, type: "int", flags: 0x20, meaning: "the level, from 1; above the highest, done (FACT `FUN_140635840`)"}
+      - - {num: 0, type: "array", flags: 0x3, element: {type: "string"}, meaning: "the biome names that count, empty for any (the definition's copy)"}
+        - {num: 1, type: "array", flags: 0x3, element: {type: "enum"}, meaning: "the world kinds that count, empty for any (the definition's copy; INFERRED element type, a world kind)"}
   # Meanings hand-written (2026-10-26): FACT from the constructor 0x14088cfb0 and the setter
   # FUN_14088d190, which takes the name into f0 and then makes f1's object (FUN_14088d2b0). A class this
   # file names after a polymorphic name (ZoneRankPowerRank, Stat) is the class f1 then holds; trove-entity

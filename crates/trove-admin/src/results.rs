@@ -805,6 +805,37 @@ pub struct DailyReport {
     pub login_days: (i64, i64),
 }
 
+/// Result of `challenge.show`, `challenge.start` and `challenge.stop`: the hourly challenge now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeReport {
+    /// The runs on now, one per challenge with where it runs; empty between runs.
+    pub runs: Vec<ChallengeRun>,
+    /// Whether they are an admin's `challenge.start`, on in every hub and adventure world.
+    pub forced: bool,
+    /// Until when an admin's `challenge.stop` keeps the schedule off, Unix ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_until: Option<i64>,
+    /// The next scheduled start, Unix ms.
+    pub next_start: i64,
+    /// The challenges the schedule draws from, in the install's order.
+    pub rotation: Vec<String>,
+}
+
+/// One run of [`ChallengeReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeRun {
+    /// The challenge's key.
+    pub key: String,
+    /// Its start, Unix ms: the run's id.
+    pub starts: i64,
+    /// Its end, Unix ms.
+    pub ends: i64,
+    /// Whether it runs in the hub.
+    pub hub: bool,
+    /// The zone levels of the adventure worlds it runs in, 0 Novice to 15 Uber 12.
+    pub zone_levels: Vec<u8>,
+}
+
 /// Result of `tome.set`: the tome bars in this week.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TomeReport {

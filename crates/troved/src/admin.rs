@@ -50,8 +50,8 @@ use crate::server::Shared;
 use crate::store_actor::WorldHandle;
 use crate::token::fill_random;
 use crate::world::host::{
-    AdHoc, DRAGONS, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade, ProgressRefusal,
-    SOULS_ROW, TomeSet, WorldHost, row_name,
+    AdHoc, ChallengeRefusal, DRAGONS, DailySet, Gift, GiftRefusal, MasteryMade, ProgressMade,
+    ProgressRefusal, SOULS_ROW, TomeSet, WorldHost, row_name,
 };
 use crate::world::puppets::{PuppetError, PuppetSpec};
 use crate::world_threads::SEAT_WAIT;
@@ -463,6 +463,12 @@ impl From<ProgressRefusal> for JobError {
             ProgressRefusal::World(error) => error.into(),
             ProgressRefusal::Store(error) => error.into(),
         }
+    }
+}
+
+impl From<ChallengeRefusal> for JobError {
+    fn from(refusal: ChallengeRefusal) -> Self {
+        Self::Refused(refusal.to_string())
     }
 }
 
@@ -1889,6 +1895,29 @@ impl Backend {
                         cooling: tomes.cooling,
                     })
                 })
+            }
+            // The hold is one cell every host shares: set on the store thread's host, each world
+            // thread's next tick tells it (`crate::world::host::challenges`).
+            Request::ChallengeShow => {
+                let report = self.world(|_, host| Ok(host.challenge_report())).await?;
+                to_result(&report)
+            }
+            Request::ChallengeStart(params) => {
+                let report = self
+                    .world(move |store, host| {
+                        let (key, minutes) = (&params.key, params.minutes);
+                        Ok(host.start_challenge(store, actor, key, minutes)?)
+                    })
+                    .await?;
+                info!("a challenge started by an admin");
+                to_result(&report)
+            }
+            Request::ChallengeStop => {
+                let report = self
+                    .world(move |store, host| Ok(host.stop_challenge(store, actor)))
+                    .await?;
+                info!("the challenge stopped by an admin");
+                to_result(&report)
             }
             Request::CollectionGrant(params) => self.change_collections(actor, params, true).await,
             Request::CollectionRemove(params) => {

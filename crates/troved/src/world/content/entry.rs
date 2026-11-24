@@ -411,10 +411,16 @@ fn daily_bonus_days(services: &[Part<ServiceEntity>]) -> Option<(usize, Vec<Part
     })
 }
 
-/// The index in `services` of the first that holds a contests 0x2E6, when it takes troved's
-/// ([`with_component`], logged once); `None` when none holds one or it cannot.
-fn contests_service(services: &[Part<ServiceEntity>]) -> Option<usize> {
-    let wire = crate::protocol::CONTESTS_COMPONENT;
+/// The contests' component, which the entry's leaderboard service carries ([`service_taking`]).
+const CONTESTS: u64 = crate::protocol::CONTESTS_COMPONENT;
+
+/// The hourly challenge's component, which the entry's `challengeservice` carries.
+const CHALLENGE: u64 = crate::protocol::challenges::CHALLENGE_SERVICE_COMPONENT;
+
+/// The index in `services` of the first that holds the component `wire` (the contests' 0x2E6, the
+/// hourly challenge's 0x24E), when it takes troved's ([`with_component`], logged once); `None`
+/// when none holds one or it cannot.
+fn service_taking(services: &[Part<ServiceEntity>], wire: u64) -> Option<usize> {
     let holds = |service: &Part<ServiceEntity>| {
         let view = EntityView::parse(&service.part.entity).ok();
         view.is_some_and(|view| view.component(wire).is_some())
@@ -636,8 +642,10 @@ pub struct HubEntry {
     starter: Option<i64>,
     /// The Daily Bonus service's index in `services` and it on each weekday ([`daily_bonus_days`]).
     daily_bonus: Option<(usize, Vec<Part<ServiceEntity>>)>,
-    /// The contests service's index in `services` ([`contests_service`]).
+    /// The contests service's index in `services` ([`service_taking`]).
     contests: Option<usize>,
+    /// The `challengeservice` service's index in `services` ([`service_taking`]).
+    challenge: Option<usize>,
     summary: HubEntrySummary,
 }
 
@@ -773,7 +781,8 @@ impl HubEntry {
             }
         }
         let daily_bonus = daily_bonus_days(&parts.services);
-        let contests = contests_service(&parts.services);
+        let contests = service_taking(&parts.services, CONTESTS);
+        let challenge = service_taking(&parts.services, CHALLENGE);
         let mut plots = Vec::new();
         for phase in &mut script {
             phase.retain(|slot| {
@@ -820,6 +829,7 @@ impl HubEntry {
             starter,
             daily_bonus,
             contests,
+            challenge,
             summary,
         })
     }
@@ -895,7 +905,8 @@ impl HubEntry {
         let at = Slot::Service(self.services.len() - 1);
         self.script[PLAYER_LOADED].insert(0, at);
         self.daily_bonus = daily_bonus_days(&self.services);
-        self.contests = contests_service(&self.services);
+        self.contests = service_taking(&self.services, CONTESTS);
+        self.challenge = service_taking(&self.services, CHALLENGE);
         self
     }
 
@@ -1075,7 +1086,12 @@ impl HubEntry {
             .daily_bonus
             .as_ref()
             .and_then(|_| daily_bonus_days(&services));
-        let contests = self.contests.and_then(|_| contests_service(&services));
+        let contests = self
+            .contests
+            .and_then(|_| service_taking(&services, CONTESTS));
+        let challenge = self
+            .challenge
+            .and_then(|_| service_taking(&services, CHALLENGE));
         Self {
             descriptor: Some(Part {
                 part: descriptor,
@@ -1096,6 +1112,7 @@ impl HubEntry {
             starter: self.starter,
             daily_bonus,
             contests,
+            challenge,
             summary,
         }
     }
@@ -1538,7 +1555,8 @@ impl HubEntry {
     }
 
     /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on the
-    /// context's weekday, the service holding a 0x2E6 with the context's contests.
+    /// context's weekday, the service holding a 0x2E6 with the context's contests and the one
+    /// holding a 0x24E with its hourly challenge.
     fn message(
         &self,
         slot: Slot,
@@ -1553,11 +1571,19 @@ impl HubEntry {
                 let today = bonus.zip(entry.weekday.and_then(|day| usize::try_from(day).ok()));
                 let today = today.and_then(|((_, days), day)| days.get(day));
                 let service = today.or(self.services.get(at))?;
-                let wire = crate::protocol::CONTESTS_COMPONENT;
-                let ours = self.contests == Some(at);
-                let contests = entry.contests.as_deref().filter(|_| ours);
-                let contests = contests.and_then(|body| with_component(service, wire, body));
-                contests.as_ref().unwrap_or(service).filled(ids).encode()
+                let troveds = [
+                    (self.contests, CONTESTS, &entry.contests),
+                    (self.challenge, CHALLENGE, &entry.challenge),
+                ];
+                let mut ours: Option<Part<ServiceEntity>> = None;
+                for (holder, wire, body) in troveds {
+                    let Some(body) = body.as_deref().filter(|_| holder == Some(at)) else {
+                        continue;
+                    };
+                    let base = ours.as_ref().unwrap_or(service);
+                    ours = with_component(base, wire, body).or(ours);
+                }
+                ours.as_ref().unwrap_or(service).filled(ids).encode()
             }
             Slot::Notice(at) => self.notices.get(at)?.encode(),
             Slot::Permission => self.permission.as_ref()?.filled(ids).encode(),

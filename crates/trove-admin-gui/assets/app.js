@@ -541,6 +541,10 @@ const TABS = {
         ['PvP', (r) => r.pvp], ['Protection', (r) => r.protection], ['Areas', (r) => r.areas], ['Seed', (r) => r.seed]],
       (r) => setContext('world', r.name)));
     } }),
+    card({ title: 'Hourly challenge', method: 'challenge.show', note: 'The runs on now and where, the next scheduled start and the rotation.' }),
+    card({ title: 'Start a challenge', method: 'challenge.start', fields: [{ name: 'key', placeholder: 'candy_quest' }, { name: 'minutes', type: 'int', optional: true, placeholder: '20' }],
+      note: 'Runs a challenge of the rotation now, for 1 to 120 minutes, in every hub and adventure world, new ones too. Players of Trove mastery 10 and up take part.' }),
+    card({ title: 'Stop the challenge', method: 'challenge.stop', note: 'Ends the run on now in every world; a scheduled one stays off until its own end.' }),
     card({ title: 'Teleport a player', method: 'world.tp', note: 'To another world (a world change), or within its world to a point (the spawn without one).',
       fields: [account(), world(), { name: 'position', type: 'vec3', optional: true }] }),
     card({ title: 'Assign next logins', method: 'world.assign', note: 'Leave the world out for the hub.', fields: [account(), world({ optional: true })] }),

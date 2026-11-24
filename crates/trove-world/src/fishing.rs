@@ -1018,7 +1018,7 @@ impl Instance {
             (cast.bobber, cast.fished, cast.t0) = (Some(bobber), Some((pos, cell)), Some(now));
             cast.window = Some((after(start), after(end)));
         }
-        debug!(%session, "a bobber floats");
+        debug!(%session, bite_s = start, window_end_s = end, "a bobber floats");
         // To every player present, ahead of the state (OBSERVED: an observer's, goldens.md 1.2;
         // a copy takes it in state 1 alone, FACT `FUN_1406d4640`).
         let spawned = WorldEvent::LureSpawned {

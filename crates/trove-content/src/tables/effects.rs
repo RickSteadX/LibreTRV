@@ -13,7 +13,7 @@
 //!
 //! | Component | Fields read | Where |
 //! |---|---|---|
-//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x2A6, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x1E0, 0x2A2, 0x230, 0x2A0, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E, 0x2B0, 0x2C4 | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x1E0, 0x2A2, 0x2A6, 0x108, 0x2BC and 0x2B0 | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
+//! | the effect base and its kinds 0x110, 0x106, 0x1E4, 0x138, 0x5C, 0x1B4, 0x11A, 0x1D2, 0x1D6, 0x226, 0x2A6, 0x236, 0x282, 0x12E, 0x20C, 0x1CE, 0x13C, 0x12C, 0x1E0, 0x2A2, 0x230, 0x2A0, 0x108, 0x2BC, 0x2BA, 0x156, 0x20A, 0x1C8, 0x2F6, 0x25E, 0x1AA, 0x276, 0x296, 0x32C, 0x322, 0x17A, 0x3E6, 0x7D8, 0x7DA, 0x240, 0x27E, 0x23E, 0x2B0, 0x2C4, 0x39A | base 3, 4, 7, 10, 11, 25 (and 16 of a 0x5C), and 6, 8, 18, and 9; each kind's s1 (0x2BA's 0 and 2, 0x1CE's but 3), the s2 of 0x13C, 0x12C, 0x1E0, 0x2A2, 0x2A6, 0x108, 0x2BC and 0x2B0 | [`Effect`], base 6, 8 and 18 [`Refreshes`], base 9 [`Prefab::apply_cooldown`] |
 //! | the 0x1D4 with its 0x4E, an item's 0x1D8 | 0x4E's 0, 5, 18, 19, 25 to 27 and what [`PickupDrop::unread`] tests; 0x1D8's 0 | [`PickupDrop`], [`Prefab::pickup_effects`] |
 //! | a chest's or a mob's 0x4E | 7, 8, 19 | [`LootSpec`], [`Prefab::loot`] |
 //! | 0xAE and 0x22A projectile, 0xB2 explosion, 0x244 beam, 0x158 area, 0x140 at spawn, 0x146 spawner, 0x1B0 finder, 0x4A model | as their types say | [`Projectile`], [`Explosion`], [`Beam`], [`AreaEffect`], [`AtSpawn`], [`Spawner`], [`Finder`], [`Model`] |
@@ -100,6 +100,10 @@ pub const DROP_TABLE_COMPONENT: u64 = 0x4E;
 pub const PICKUP_COMPONENT: u64 = 0x1D8;
 /// The effect that scales its holder while held (index 171; FACT `FUN_140736f10`, `FUN_140737100`).
 pub const RESIZE_COMPONENT: u64 = 0x156;
+/// The claim modifier, `ClaimModifier` (index 461; FACT `FUN_1405d4810`, `FUN_14063e540`,
+/// target/agents/notes/challenges/exe-ch6.md): [`EffectDetail::ClaimModifier`], the Dragon Coin
+/// Boosts'.
+pub const CLAIM_MODIFIER_COMPONENT: u64 = 0x39A;
 /// The bare effect, its base alone (index 233; the note's section 2.1: the ice mage's passive).
 pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
 /// The heal (index 235; FACT `FUN_1406e5e90`, target/agents/notes/census/exe.md section 9).
@@ -1133,15 +1137,15 @@ pub struct Behaviour {
     /// `throwerBasic` may back away from a target nearer.
     pub near: f32,
     /// Field 1 (default 2): the attack state's reach, a `shooterBasic`'s range, the distance a
-    /// `throwerBasic` holds within; a `turret`'s search reach (INFERRED).
+    /// `throwerBasic` or a `minionShooter` holds within; a `turret`'s search reach (INFERRED).
     pub reach: f32,
     /// Field 2 (default 5): a `shooterBasic`'s give-up, in seconds; a `meleeBasic`'s and a
     /// `minionMelee`'s time between its picks (FACT `FUN_14061de30`), a `turret`'s (INFERRED).
     pub give_up: f64,
     /// Field 3 (default 0.2): a `shooterBasic`'s or a `throwerBasic`'s chance to back away.
     pub back_away: f32,
-    /// Field 5 (default 1): a `minionMelee`'s follow distance, its state 5's (FACT
-    /// `FUN_14074de50`, `FUN_14074eb30`).
+    /// Field 5 (default 1): a `minionMelee`'s or a `minionShooter`'s follow distance, its state
+    /// 5's (FACT `FUN_14074de50`, `FUN_14074eb30`, `FUN_14074ed20`).
     pub follow: f32,
 }
 
@@ -1150,6 +1154,12 @@ impl Behaviour {
     /// within its f1 of a target and backs off from one nearer than f0 by its f3's chance (FACT
     /// `FUN_14061afc0`, `FUN_14061b2b0`).
     pub const THROWER: &str = "throwerBasic";
+
+    /// The walking minion brain that follows its owner as a `minionMelee` and shoots: its state
+    /// map is `minionMelee`'s line for line but for state 2, a `shootattack` (node type 7, as
+    /// `shooterBasic`'s) that also takes f3, the back-away chance (FACT `FUN_14074ed20` against
+    /// `FUN_14074eb30`). The Tomb Raiser's pet3 holds one.
+    pub const MINION_SHOOTER: &str = "minionShooter";
 
     /// The constructor's numbers, of no class.
     pub const DEFAULT: Self = Self {
@@ -1168,11 +1178,28 @@ impl Behaviour {
     }
 
     /// Whether it walks: a chicken's `meleeBasic`, a phoenix's `minionMelee` (FACT `FUN_14074daf0`,
-    /// `FUN_14074eb30`) or a flask's floating eye's [`Behaviour::THROWER`], a mob's brain on a
-    /// player's minion (flask step FE6).
+    /// `FUN_14074eb30`), a flask's floating eye's [`Behaviour::THROWER`], a mob's brain on a
+    /// player's minion (flask step FE6), or a [`Behaviour::MINION_SHOOTER`].
     #[must_use]
     pub fn walks(&self) -> bool {
-        self.is("meleeBasic") || self.is("minionMelee") || self.is(Self::THROWER)
+        self.is("meleeBasic") || self.follows_owner() || self.is(Self::THROWER)
+    }
+
+    /// Whether it follows its owner past its f5 with no foe and never gives up by time: a
+    /// `minionMelee` or a [`Behaviour::MINION_SHOOTER`], whose maps hold a state 5 follow and no
+    /// `return` (FACT `FUN_14074eb30`, `FUN_14074ed20`).
+    #[must_use]
+    pub fn follows_owner(&self) -> bool {
+        self.is("minionMelee") || self.is(Self::MINION_SHOOTER)
+    }
+
+    /// Whether it holds within its f1 of a target and shoots there, with no near distance: a
+    /// [`Behaviour::THROWER`] (FACT `FUN_14061afc0`) or a [`Behaviour::MINION_SHOOTER`], whose
+    /// `shootattack` goes back to chasing past f1 (FACT `FUN_14074ed20`, `FUN_14061e670`). Both
+    /// brains' back-away chance f3 is left out (ours).
+    #[must_use]
+    pub fn holds_at_reach(&self) -> bool {
+        self.is(Self::THROWER) || self.is(Self::MINION_SHOOTER)
     }
 
     fn read(definition: &Object<'_>) -> Self {
@@ -1987,6 +2014,8 @@ impl Effect {
                 EffectDetail::Spawn(SpawnPrefabs::read(section(1), section(2)))
             }
             BARE_EFFECT_COMPONENT => EffectDetail::Bare,
+            CLAIM_MODIFIER_COMPONENT => ClaimModifier::read(section(1))
+                .map_or(EffectDetail::Other, EffectDetail::ClaimModifier),
             PERIODIC_COMPONENT => EffectDetail::Periodic(Periodic {
                 applies: Applies::read(section(1)),
                 period: float(section(2), 0).unwrap_or(10.0),
@@ -2346,6 +2375,7 @@ impl Effect {
             | EffectDetail::UseSlot { .. }
             | EffectDetail::ForcedUse { .. }
             | EffectDetail::Reflect(_)
+            | EffectDetail::ClaimModifier(_)
             | EffectDetail::Other => {}
         }
     }
@@ -2625,8 +2655,31 @@ pub enum EffectDetail {
         /// s1 f0 (default −1).
         slot_type: i64,
     },
+    /// 0x39A, with at least one entry.
+    ClaimModifier(ClaimModifier),
     /// A kind not read in detail (its number is [`Effect::component`]).
     Other,
+}
+
+/// The 0x39A's s1 (FACT, target/agents/notes/challenges/exe-ch6.md): while it is held, a claim paid
+/// to its holder gives each of `items` it holds times its factor, the extra at most what `coins`
+/// leaves, counted in s1 f2; at `coins` given the effect ends. Below 1, `coins` sets no limit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaimModifier {
+    /// s1 f0: `{0: item path, 1: factor}`, in the file's order.
+    pub items: Vec<(String, f32)>,
+    /// s1 f1 (default 0): the extra it gives in all.
+    pub coins: i64,
+}
+
+impl ClaimModifier {
+    /// The modifier of an s1; `None` when it lists no item with a factor.
+    fn read(s1: &Object<'_>) -> Option<Self> {
+        let entry = |entry: &Object<'_>| Some((entry.str(0)?.to_owned(), float(entry, 1)?));
+        let items: Vec<(String, f32)> = objects(s1, 0).filter_map(entry).collect();
+        let coins = whole(s1, 1).unwrap_or(0);
+        (!items.is_empty()).then_some(Self { items, coins })
+    }
 }
 
 /// The 0x27E (s1; FACT `FUN_1406e0bc0`, `FUN_1406e3d40`): at its start on an entity, its owner's
@@ -3739,10 +3792,10 @@ impl Applies {
 }
 
 /// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
-/// f0, f1, f2, f3, f8, f9, f10, f13, f14, f15 and f28, f14's removal f21, run as f20, and f33 and
-/// f34 as shares, and f37, a lethal hit its armor takes, which is never heard: troved gives no
-/// player armor (FACT `FUN_1408bfb90`; the Revenant's step RV5).
-const UNRUN_EVENTS: [u64; 10] = [11, 12, 17, 18, 26, 32, 35, 36, 38, 39];
+/// f0, f1, f2, f3, f8, f9, f10, f13, f14, f15, f17, f26, f28 and f35, f14's removal f21, run as
+/// f20, and f33 and f34 as shares, and f37, a lethal hit its armor takes, which is never heard:
+/// troved gives no player armor (FACT `FUN_1408bfb90`; the Revenant's step RV5).
+const UNRUN_EVENTS: [u64; 7] = [11, 12, 18, 32, 36, 38, 39];
 
 /// A jump's start, the one phase of 0x388's s2 f0 that fires (FACT, its names `0x1413576c0`).
 pub const JUMP_STARTED: i64 = 0;
@@ -3772,10 +3825,22 @@ pub struct Trigger {
     /// Field 9: a creature hostile to its holder dies within [`NEAR_DEATH_REACH`] of it, whoever
     /// killed it (FACT `FUN_140655a20`).
     pub on_near_death: bool,
+    /// Field 17: its holder kills an entity with a brain, a mob: the killing hit's dealer is the
+    /// holder itself, at any distance, so a kill by its bullet, blast or damage over time but not
+    /// by its minion's own swing (FACT `FUN_140655a20`, killer == +0x40 and the dead's index 0x2B;
+    /// INFERRED for minions from `FUN_14076e410`).
+    pub on_kill: bool,
     /// Field 3: a hit takes its holder's health from above f7 × its most to at or below it, the
     /// holder living (FACT `FUN_1406554e0`).
     pub on_fell: bool,
-    /// Field 25: f0 and f3 hear no effect's hit (FACT `FUN_1406554e0`, its flag 1).
+    /// Field 35: a hit of at least 1 its holder lives through, as f0's, that leaves its health, as
+    /// an int64, at or below f7 × its integer most, as an int64: every such hit while it stays
+    /// low, no crossing needed (that is f3), f4 spacing the fires (FACT `FUN_1406554e0`, +0x4C8;
+    /// OBSERVED: the hub-world golden's four `CooldownComplete` of the Knight's defense tier 1,
+    /// each about 23.9 s after its fire, one fire 0.4 s after one). A death save's hit, which
+    /// leaves it at 1, is heard too (INFERRED, as f3).
+    pub on_low: bool,
+    /// Field 25: f0, f3, f8 and f35 hear no effect's hit (FACT `FUN_1406554e0`, its flag 1).
     pub fell_unheard_effects: bool,
     /// Field 10: a lethal hit leaves its holder at 1, by the death save (FACT `FUN_1408c2750`).
     pub on_saved: bool,
@@ -3783,14 +3848,23 @@ pub struct Trigger {
     /// f7 × its most, as an int64 (FACT `FUN_140655720`; the health after the hit, FACT
     /// `FUN_1408bfb90`: the gunslinger's xchecks X3). No install trigger holds f1 and f28 both.
     pub on_low_victim: bool,
-    /// Field 16: the tag a hit of f1 or f28 must carry; empty for any.
+    /// Field 26: a hit it deals whose damage type, a type 4 already its dealer's class's, is f27's,
+    /// 0 physical, 1 spell (FACT `FUN_140655720`, +0xA8 f26, +0x738 f27; `FUN_140765e60`). `None`
+    /// without f26, or with f27 at its default −1, a type the exe lets no listener hear (FACT
+    /// `FUN_1408bfb90`), though troved lands such hits.
+    pub on_dealt_type: Option<i64>,
+    /// Field 16: the tag a hit event's hit must carry (f0, f1, f8, f13, f26, f28, f35); empty for
+    /// any. Never read on a death (FACT: its test sits in the hit gate `FUN_1406551e0` alone). On
+    /// f3 alone it is unread, as troved's crossing carries no hit tags.
     pub dealt_tag: String,
     /// Field 30: the tags none of which such a hit may carry, read where f16 is (FACT
-    /// `FUN_140654fe0`, `FUN_1406551e0`), nor f9's dead mob (INFERRED).
+    /// `FUN_140654fe0`, `FUN_1406551e0`), so never on a death either.
     pub blocked_tags: Vec<String>,
-    /// Field 22: the tag f9's dead mob must hold, among its own prefab tags or a held effect's,
-    /// when its death is heard (FACT `FUN_140655a20`, `FUN_1407a2350`); empty for any. Unread
-    /// beside any other event (UNKNOWN where the exe gates them; the Dino Tamer's step DT2).
+    /// Field 22: the tag the event's entity must hold, among its own prefab tags or a held
+    /// effect's, when the event is heard: the victim of a dealt hit, the holder of a taken or
+    /// crossing one, the dead of f9's or f17's death (FACT `FUN_1406551e0`, `FUN_140655a20`,
+    /// `FUN_1407a2350`); empty for any. Unread beside an event of another listener, f2, f10, f14,
+    /// f15, f33 or f34, which no install trigger has.
     pub dead_tag: String,
     /// Field 15: a heal takes its holder's health from below f7 × its most to at least that.
     pub on_healed: bool,
@@ -3819,7 +3893,8 @@ pub struct Trigger {
     /// the victim of a hit, the healer of a heal.
     pub on_holder: bool,
     /// Its fields set away from their defaults that the engine does not run: every other event,
-    /// an f23 below 1 and the tag gate f22 beside any event but f9.
+    /// an f23 below 1, the tag gate f22 beside an event of another listener, and f16 or f30
+    /// whose one hit event is f3.
     pub unread: Vec<u64>,
 }
 
@@ -3847,10 +3922,13 @@ impl Trigger {
             on_death: boolean(s2, 2, false),
             on_critical: boolean(s2, 13, false),
             on_near_death: boolean(s2, 9, false),
+            on_kill: boolean(s2, 17, false),
             on_fell: boolean(s2, 3, false),
+            on_low: boolean(s2, 35, false),
             fell_unheard_effects: boolean(s2, 25, false),
             on_saved: boolean(s2, 10, false),
             on_low_victim: boolean(s2, 28, false),
+            on_dealt_type: whole(s2, 27).filter(|&kind| boolean(s2, 26, false) && kind != -1),
             dealt_tag: text(s2, 16),
             blocked_tags: strings(s2, 30),
             dead_tag: text(s2, 22),
@@ -3866,26 +3944,43 @@ impl Trigger {
             on_holder: boolean(s2, 6, true),
             unread,
         };
-        let alone = trigger.hears_near_deaths_alone();
-        trigger.unread.retain(|&field| field != 22 || !alone);
+        if !trigger.gates_beside_others() {
+            trigger.unread.retain(|&field| field != 22);
+        }
+        // troved's crossing (f3) carries no hit tags.
+        if trigger.on_fell && !trigger.hears_tagged_hits() {
+            let tags = [
+                (16, !trigger.dealt_tag.is_empty()),
+                (30, !trigger.blocked_tags.is_empty()),
+            ];
+            let tags = tags
+                .into_iter()
+                .filter_map(|(field, set)| set.then_some(field));
+            trigger.unread.extend(tags);
+        }
         trigger
     }
 
-    /// Whether f9 is the one event it runs, which f22 gates.
-    fn hears_near_deaths_alone(&self) -> bool {
-        let others = self.on_taken
+    /// Whether it hears an event of a listener other than the hit and death ones, whose gates
+    /// the exe reads elsewhere (f22's doc).
+    fn gates_beside_others(&self) -> bool {
+        self.on_death
+            || self.on_saved
+            || self.on_begin != -1
+            || self.on_healed
+            || self.energy_at_most.is_some()
+            || self.energy_at_least.is_some()
+    }
+
+    /// Whether it hears a hit event but f3, whose hit carries its tags in troved.
+    fn hears_tagged_hits(&self) -> bool {
+        self.on_taken
             || self.on_taken_by_brain
             || self.on_dealt
-            || self.on_death
             || self.on_critical
-            || self.on_fell
-            || self.on_saved
             || self.on_low_victim
-            || self.on_healed
-            || self.on_begin != -1
-            || self.energy_at_most.is_some()
-            || self.energy_at_least.is_some();
-        self.on_near_death && !others
+            || self.on_dealt_type.is_some()
+            || self.on_low
     }
 }
 
@@ -3998,11 +4093,11 @@ pub struct SpawnPrefabs {
     /// playing animation (FACT `FUN_14086c100`); a `ThrowTarget` place's f7, else its holder's
     /// throw bone (FACT `FUN_14086cc20`, `FUN_140765830`); `None` for another place.
     pub bone: Option<String>,
-    /// A `Basic` place's f15.f1.f0, the rotation `FUN_14086bfc0` turns its spawns by, when one is
-    /// written: the engine runs none.
-    pub turned: bool,
-    /// A `Bone` place's launch, when its f15.f1.f1.f0 is not 0, or a `RandomInRadius` place's,
-    /// f15.f1.f3.
+    /// A `Bone` place's launch, when its f15.f1.f1.f0 is not 0, a `RandomInRadius` place's,
+    /// f15.f1.f3, or a `Basic` place's start velocity, its f15.f1.f0 when not 0, at its factor 1
+    /// and turned by its holder's rotation alone (FACT `FUN_14086bfc0` writes it, turned by the
+    /// holder's quaternion with `FUN_14010e010`, at +0x10 of the place record, the slot
+    /// `FUN_14086c470` fills with a launch; the boom run read it as a rotation, wrongly).
     pub launch: Option<BoneLaunch>,
     /// A `RandomInRadius` place's scatter; `None` for another place.
     pub scatter: Option<Box<Scatter>>,
@@ -4065,7 +4160,14 @@ impl SpawnPrefabs {
                 level: boolean(numbers, 2, false),
             })
         });
-        let turned = basic.is_some_and(|f| floats(f, 0, [0.0; 3]) != [0.0; 3]);
+        let started = basic.map(|numbers| floats(numbers, 0, [0.0; 3]));
+        let started = started.filter(|velocity| *velocity != [0.0; 3]);
+        let launch = launch.or(started.map(|velocity| BoneLaunch {
+            velocity,
+            factor: [1.0; 2],
+            yaw: [0.0; 2],
+            level: false,
+        }));
         Self {
             spawn_type: whole(object, 1).unwrap_or(0),
             rank: whole(object, 2).unwrap_or(0),
@@ -4075,7 +4177,6 @@ impl SpawnPrefabs {
             arc: arc.map(ArcPlace::read),
             offset: basic.map_or([0.0; 3], |numbers| floats(numbers, 1, [0.0; 3])),
             bone: bone.map(|numbers| text(numbers, 0)).or(thrown_from),
-            turned,
             launch,
             throw: throw.map(|numbers| Box::new(ThrowTarget::read(numbers))),
             target: target.map(|place| Box::new(TargetPlace::read(place))),
@@ -4119,7 +4220,8 @@ pub const BONE: &str = "Bone";
 
 /// A `Bone` place's launch, f15.f1.f1 (FACT `FUN_14086d570`): each spawn leaves at f0 times a
 /// factor drawn in f1, turned by the bone's world rotation, or with [`BoneLaunch::level`] by its
-/// heading's yaw alone, then by a yaw drawn in f2 about the world's up.
+/// heading's yaw alone, then by a yaw drawn in f2 about the world's up. A `Basic` place's start
+/// velocity, f15.f1.f0, is one of factor 1 and yaw 0 (FACT `FUN_14086bfc0`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoneLaunch {
     /// f0.
@@ -5446,9 +5548,9 @@ pub(super) mod tests {
         let shares = (wings.energy_at_most, wings.energy_at_least);
         assert_eq!(shares, (Some(0.0), Some(0.5)));
         assert!(wings.removes_at_end && wings.unread.is_empty());
-        // The Dino Tamer's step DT2: f22 gates f9 alone, and is unread beside f1.
-        let gated = |event| {
-            let s2 = vec![int(event, 1), string(22, "zqnet")];
+        // Subclass passives step SP3: f22 gates every hit and death event, f1's and f17's too, and
+        // is unread beside a heal's (f15); f16 beside f3 alone is unread.
+        let gated = |s2: Vec<_>| {
             let s1 = vec![string(0, "abilities/zq/meat")];
             let trigger = read(vec![(TRIGGER_COMPONENT, body(vec![base(-1.0), s1, s2]))]);
             match trigger.effect.map(|effect| effect.detail) {
@@ -5456,9 +5558,38 @@ pub(super) mod tests {
                 _ => panic!("not a trigger"),
             }
         };
-        let (near, dealt) = (gated(9), gated(1));
-        assert!(near.dead_tag == "zqnet" && near.unread.is_empty());
-        assert_eq!(dealt.unread, [22]);
+        let tag = || string(22, "zqnet");
+        for event in [9, 1, 17] {
+            let gated = gated(vec![int(event, 1), tag()]);
+            assert!(
+                gated.dead_tag == "zqnet" && gated.unread.is_empty(),
+                "{event}"
+            );
+        }
+        assert!(gated(vec![int(17, 1)]).on_kill);
+        assert_eq!(gated(vec![int(15, 1), tag()]).unread, [22]);
+        assert_eq!(gated(vec![int(3, 1), string(16, "zq")]).unread, [16]);
+        assert!(
+            gated(vec![int(0, 1), int(3, 1), string(16, "zq")])
+                .unread
+                .is_empty()
+        );
+        // Subclass passives step SP1: f26 hears f27's damage type, none at its default −1, and f35
+        // a low holder.
+        let typed = |s2: Vec<_>| {
+            let s1 = vec![string(0, "abilities/zq/burn")];
+            let trigger = read(vec![(TRIGGER_COMPONENT, body(vec![base(-1.0), s1, s2]))]);
+            match trigger.effect.map(|effect| effect.detail) {
+                Some(EffectDetail::Trigger(trigger)) => trigger,
+                _ => panic!("not a trigger"),
+            }
+        };
+        let spell = typed(vec![int(26, 1), int(27, 1)]);
+        assert!(spell.on_dealt_type == Some(1) && spell.unread.is_empty());
+        assert_eq!(typed(vec![int(26, 1)]).on_dealt_type, None);
+        let low = typed(vec![int(35, 1), long(7, 0.15), int(25, 1)]);
+        assert!(low.on_low && low.fell_unheard_effects && low.unread.is_empty());
+        assert!(low.on_dealt_type.is_none() && !low.on_taken);
         let pulse = read(vec![(
             PULSE_COMPONENT,
             body(vec![
@@ -5528,7 +5659,16 @@ pub(super) mod tests {
         let EffectDetail::Spawn(spawn) = &spawn.effect.as_ref().unwrap().detail else {
             panic!("not a spawn")
         };
-        assert_eq!((spawn.offset, spawn.turned), ([0.0, 8.0, 0.0], true));
+        let launch = BoneLaunch {
+            velocity: [0.0, 1.0, 0.0],
+            factor: [1.0; 2],
+            yaw: [0.0; 2],
+            level: false,
+        };
+        assert_eq!(
+            (spawn.offset, spawn.launch),
+            ([0.0, 8.0, 0.0], Some(launch))
+        );
     }
 
     #[test]

@@ -632,8 +632,10 @@ type StatesNamed = &'static [(u64, &'static str)];
 /// `FUN_14074de00` for `immobile`, `FUN_14074daf0` for `meleeBasic`, `FUN_14074eb30` for
 /// `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names). A
 /// `throwerBasic`'s, a flask's floating eye's, are a mob's ([`STATES`] and its `throwattack`, FACT
-/// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion, flask step FE6).
-const MINION_STATES: [(&str, u64, StatesNamed); 5] = [
+/// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion, flask step FE6). A
+/// `minionShooter`'s, the Tomb Raiser's pet3's, are `minionMelee`'s with state 2 a `shootattack`
+/// (FACT `FUN_14074ed20`; INFERRED its name, as a firefly's; subclass passives step SP4).
+const MINION_STATES: [(&str, u64, StatesNamed); 6] = [
     (
         "turret",
         wires::BEHAVIOUR,
@@ -677,6 +679,16 @@ const MINION_STATES: [(&str, u64, StatesNamed); 5] = [
             (8, "emote"),
         ],
     ),
+    (
+        "minionShooter",
+        wires::MINION_BEHAVIOUR,
+        &[
+            (1, "idlewanderfollow"),
+            (ATTACK_STATE, "shootattack"),
+            (5, "follow"),
+            (8, "emote"),
+        ],
+    ),
 ];
 
 /// The row of [`MINION_STATES`] of the class `brain`.
@@ -688,7 +700,8 @@ fn minion_states(brain: &str) -> Option<(u64, StatesNamed)> {
 }
 
 /// The component that runs the states of a minion's brain class `brain`: 0x76 but for
-/// `minionMelee`'s 0x25C (FACT `FUN_14074eb30`, OBSERVED 2 of 2 phoenixes).
+/// `minionMelee`'s and `minionShooter`'s 0x25C (FACT `FUN_14074eb30`, OBSERVED 2 of 2 phoenixes;
+/// FACT `FUN_14074ed20`, the same brain component).
 #[must_use]
 pub fn minion_states_wire(brain: &str) -> u64 {
     minion_states(brain).map_or(wires::BEHAVIOUR, |(wire, _)| wire)
@@ -1148,6 +1161,47 @@ mod tests {
             })
             .collect();
         assert_eq!(names[1], (2, Some(Val::Str("shootattack".into()))));
+    }
+
+    #[test]
+    fn a_shooting_minion_is_born_on_the_minion_brain_with_its_shot_and_its_follow() {
+        // The Tomb Raiser's pet3: without its row it would be born on 0x76 with no states.
+        assert_eq!(minion_states_wire("minionShooter"), wires::MINION_BEHAVIOUR);
+        let birth = minion_birth(&MinionBirth {
+            position: [1.5, 33.5, 2.25],
+            velocity: [0.0; 3],
+            yaw: None,
+            items: &[],
+            slots: 16,
+            home: [1, 32, 2],
+            owner: 41,
+            team: None,
+            parent: None,
+            stats: &[],
+            brain: "minionShooter",
+            born: None,
+            health: None,
+            parts: &[],
+            weapon: None,
+            prefab: None,
+            tags: &[],
+        });
+        let run = UpdateView::parse(&birth).unwrap();
+        let states = run
+            .component(wires::MINION_BEHAVIOUR)
+            .unwrap()
+            .patch(1, 0)
+            .unwrap()
+            .entries;
+        let named: Vec<(u64, Option<Val>)> = states
+            .iter()
+            .map(|(key, change)| match change {
+                Change::Replace(Val::Obj(state)) => (*key, state.get(0, 0).cloned()),
+                other => panic!("a fresh entry: {other:?}"),
+            })
+            .collect();
+        assert!(named.contains(&(2, Some(Val::Str("shootattack".into())))));
+        assert!(named.contains(&(5, Some(Val::Str("follow".into())))));
     }
 
     #[test]

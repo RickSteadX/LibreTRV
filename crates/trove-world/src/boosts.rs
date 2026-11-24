@@ -1,6 +1,11 @@
 //! Timed boosts (shop design section 6.4): a consumable (0x31C) whose use spawns a stat effect
 //! (0x110) of a positive duration with an ExperienceBoost modifier ([`boost`]), on 103-457 the
-//! Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0 (FACT).
+//! Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0 (FACT),
+//! or a claim modifier (0x39A) of a positive duration, the Dragon Coin Boosts'
+//! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT; challenges design CH6). The client's
+//! active-boost test takes both alike: an item with 0x62 f23 and a 0x31C whose effect its player
+//! holds (FACT `FUN_1407be580`). What a held claim modifier gives is the host's
+//! ([`Registry::claim_modifiers`], [`Registry::end_boost`]).
 //!
 //! A use ([`Registry::use_boost`]) takes one of the stack and puts the effect on its player, cast
 //! by itself as an applier's; a unique one held (f10, FACT) refuses it. The player keeps when each
@@ -9,14 +14,15 @@
 //! what is left at the leave ([`Registry::boosts`]) and puts it back at the join, and a respawn
 //! puts back what the death ended. An effect put back starts as long before as it has run (ours),
 //! so that the client counts it to its end from its start (f5) and duration (f4, FACT), and ends
-//! when the player's boost does, also where the clock cannot go back so far.
+//! when the player's boost does, also where the clock cannot go back so far. A Dragon Coin Boost's
+//! time runs the same way (ours: its texts say only "This effect lasts 7 days").
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use tracing::debug;
-use trove_content::tables::{EffectDetail, ItemDef, Prefab, Prefabs};
+use trove_content::tables::{ClaimModifier, EffectDetail, ItemDef, Prefab, Prefabs};
 
 use crate::effects::{Outcome, Via, end_of};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -26,8 +32,9 @@ use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 use crate::stats::EXPERIENCE_BOOST;
 
-/// The boost an item of `def` gives (module docs): the first entity its use spawns that is a stat
-/// effect of a positive duration with an ExperienceBoost modifier; `None` for any other item.
+/// The boost an item of `def` gives (module docs): the first entity its use spawns that is an
+/// effect of a positive duration, a stat effect with an ExperienceBoost modifier or a claim
+/// modifier; `None` for any other item.
 #[must_use]
 pub fn boost<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
     let mut spawned = def.spawns.iter().filter_map(|path| prefabs.get(path));
@@ -35,12 +42,25 @@ pub fn boost<'a>(prefabs: &'a Prefabs, def: &ItemDef) -> Option<&'a Prefab> {
         let Some(effect) = &prefab.effect else {
             return false;
         };
-        let EffectDetail::Stats(stats) = &effect.detail else {
-            return false;
-        };
         let stat = i64::try_from(EXPERIENCE_BOOST).unwrap_or_default();
-        effect.base.duration > 0.0 && stats.modifiers.iter().any(|m| m.stat == stat)
+        let boosts = match &effect.detail {
+            EffectDetail::Stats(stats) => stats.modifiers.iter().any(|m| m.stat == stat),
+            EffectDetail::ClaimModifier(_) => true,
+            _ => false,
+        };
+        effect.base.duration > 0.0 && boosts
     })
+}
+
+/// A claim modifier a player holds ([`Registry::claim_modifiers`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldModifier {
+    /// Its effect's id, which `SetQuantityGained` goes to.
+    pub effect: EntityId,
+    /// Its effect's path, its boost's ([`Registry::boosts`]).
+    pub path: String,
+    /// What it gives.
+    pub modifier: ClaimModifier,
 }
 
 /// Whether `player` runs at `now` a boost of the kind of the effect `path`: the path without the
@@ -150,6 +170,54 @@ impl Registry {
             Some((path.clone(), u64::try_from(left).ok().filter(|ms| *ms > 0)?))
         });
         Some(left.collect())
+    }
+
+    /// The claim modifiers `session`'s player holds, in the order they went on (FACT: the exe runs
+    /// its holder's list, `FUN_1405d43f0`, filled at each one's start, `FUN_1405d4360`); none out of
+    /// a world.
+    #[must_use]
+    pub fn claim_modifiers(&self, session: SessionId) -> Vec<HeldModifier> {
+        let Ok((_, instance)) = self.located(session) else {
+            return Vec::new();
+        };
+        let Some(holder) = instance.player_state(session).map(|player| player.entity) else {
+            return Vec::new();
+        };
+        let prefabs = &self.content().prefabs;
+        let mut held: Vec<HeldModifier> = (instance.sim.effects.on(holder))
+            .filter_map(|effect| {
+                let found = prefabs.get(&effect.prefab)?.effect.as_ref()?;
+                let EffectDetail::ClaimModifier(modifier) = &found.detail else {
+                    return None;
+                };
+                Some(HeldModifier {
+                    effect: effect.id,
+                    path: effect.prefab.clone(),
+                    modifier: modifier.clone(),
+                })
+            })
+            .collect();
+        held.sort_by_key(|held| held.effect.0);
+        held
+    }
+
+    /// Ends `session`'s player's boost `path`: kept no more, and its held effects ended and told,
+    /// as a timed end is (a claim modifier's whose count ran out, FACT `FUN_1405d4810`).
+    pub fn end_boost(&mut self, session: SessionId, path: &str) -> Vec<Outgoing> {
+        let Ok(instance) = self.located_mut(session) else {
+            return Vec::new();
+        };
+        let Some(player) = instance.player_mut(session) else {
+            return Vec::new();
+        };
+        player
+            .boosts
+            .retain(|held, _| !held.eq_ignore_ascii_case(path));
+        let holder = player.entity;
+        let held = instance.sim.effects.on(holder);
+        let held = held.filter(|effect| effect.prefab.eq_ignore_ascii_case(path));
+        let ids = held.map(|effect| effect.id).collect();
+        instance.sim.end_effects(ids, true)
     }
 
     /// Puts on `session`'s player at its join at `now` the boosts `left` keeps, each with its

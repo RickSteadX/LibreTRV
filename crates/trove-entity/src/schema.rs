@@ -175,6 +175,12 @@ pub struct ElementDef {
     /// is.
     #[serde(default)]
     pub vtable: Option<String>,
+    /// A polymorphicobject element's category: the client's registry keeps each category's class
+    /// names apart (FACT, `ChallengeStatus` registers `quest` as 0x23A's objectives do another), so
+    /// f0 names the class `<category>.<name>` of the schema first
+    /// ([`Schema::polymorphic_class_in`]).
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// What the schema expects of a value, as the builders write it and the reader reads it: a
@@ -187,6 +193,8 @@ pub(crate) struct Expect<'s> {
     pub(crate) element: Option<&'s ElementDef>,
     /// An object's class.
     pub(crate) class: Option<&'s str>,
+    /// A polymorphicobject's category, from its container's element ([`ElementDef::category`]).
+    pub(crate) category: Option<&'s str>,
 }
 
 impl<'s> Expect<'s> {
@@ -196,6 +204,7 @@ impl<'s> Expect<'s> {
             kind: known(def.kind),
             element: def.element.as_ref(),
             class: def.class.as_deref(),
+            category: None,
         }
     }
 
@@ -205,6 +214,7 @@ impl<'s> Expect<'s> {
             kind: known(def.kind),
             element: None,
             class: def.class.as_deref(),
+            category: def.category.as_deref(),
         })
     }
 
@@ -214,6 +224,7 @@ impl<'s> Expect<'s> {
             kind: Some(FieldType::Object),
             element: None,
             class: Some(class),
+            category: None,
         }
     }
 }
@@ -452,6 +463,18 @@ impl Schema {
                     .get_key_value(name.to_ascii_lowercase().as_str())
             })
             .map(|(key, def)| (key.as_str(), def))
+    }
+
+    /// The class a polymorphicobject's f0 names in `category` ([`ElementDef::category`]): the
+    /// class `<category>.<name>` first, then `name` as [`Schema::polymorphic_class`] finds it.
+    pub fn polymorphic_class_in(
+        &self,
+        category: Option<&str>,
+        name: &str,
+    ) -> Option<(&str, &ClassDef)> {
+        category
+            .and_then(|category| self.polymorphic_class(&format!("{category}.{name}")))
+            .or_else(|| self.polymorphic_class(name))
     }
 }
 

@@ -491,6 +491,8 @@ struct ClockState {
     base: f64,
     /// A client's clock set it since the world was last empty.
     anchored: bool,
+    /// How many times a client's clock set it ([`WorldClock::anchors`]).
+    anchors: u64,
     /// Players in the world, counted by their game connections.
     present: usize,
 }
@@ -503,6 +505,7 @@ impl WorldClock {
                 origin: start,
                 base: 0.0,
                 anchored: false,
+                anchors: 0,
                 present: 0,
             }),
         }
@@ -550,7 +553,15 @@ impl WorldClock {
         state.origin = at;
         state.base = client;
         state.anchored = true;
+        state.anchors += 1;
         true
+    }
+
+    /// How many times a client's clock set the world's: a connection thread sets it, so the
+    /// world's tick tells a run's start on the new clock when the count moved (challenges design
+    /// section 3.5, G11).
+    pub(crate) fn anchors(&self) -> u64 {
+        lock(&self.state).anchors
     }
 }
 

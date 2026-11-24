@@ -1758,6 +1758,141 @@ fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_no
     assert!(blow(&mut rig, (mob, None, own), 0, 4_400).is_empty());
 }
 
+/// The Knight's f35 (subclass passives step SP1): a hit leaving its holder at or below f7 of its
+/// most fires, each such hit while it stays low, f4 spacing them and keyed by the effect's path; a
+/// death save's too (INFERRED, as f3), a lethal one never.
+#[test]
+fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive() {
+    let (low, mark) = ("abilities/test/low", "abilities/test/low_mark");
+    let low = trigger(low, mark, |trigger| {
+        trigger.on_low = true;
+        trigger.health_share = 0.15;
+        trigger.cooldown = 30.0;
+    });
+    let marked = prefab(mark, 0x1D2, base(0.05), EffectDetail::Bare);
+    let mut rig = Rig::new([low, marked], Some(1));
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[crate::stats::COOLDOWN_SPEED] = 100.0;
+        seed
+    });
+    let mob = rig.mob(1, 1e9);
+    let here = rig.view().player(SessionId(1)).unwrap().position;
+    rig.place(1, here.x + 60.0, here.z);
+    rig.apply(alice, alice, "abilities/test/low", Via::Applier, 0);
+    // From `from` of her most, the mob's hit of `share` of it at `ms`: the ticks in the 80 ms after
+    // at which a mark goes on Alice.
+    let mut clock = 0;
+    let mut blow = |rig: &mut Rig, from: f64, share: f32, ms: u64| {
+        rig.run(clock, ms);
+        clock = ms + 80;
+        let now = rig.at(ms);
+        let sim = &mut rig.instance().sim;
+        let vitals = sim.ents.vitals.get_mut(&alice).unwrap();
+        *vitals = crate::instance::Vitals::born(from * vitals.max, vitals.max).unwrap();
+        let damage = DamageInfo {
+            health_share: share,
+            damage_type: -1,
+            flags: crate::combat::NO_DAMAGE_FACTORS,
+            ..DamageInfo::DEFAULT
+        };
+        let hit = Hit {
+            dealer: sim.dealer_of(mob, None, now).unwrap(),
+            damage,
+            form: HitForm::Direct,
+            tags: &[],
+            spike: false,
+        };
+        sim.land(alice, &hit, now, Rolls::Never);
+        let events = rig.run(ms, ms + 80);
+        let marks = timed(&events, 1)
+            .into_iter()
+            .filter_map(|(ms, event)| match event {
+                WorldEvent::EffectAdded { holder, .. } if *holder == alice => Some(ms),
+                _ => None,
+            });
+        marks.collect::<Vec<_>>()
+    };
+    let cooling = |rig: &Rig| {
+        let player = rig.registry.player(SessionId(1)).unwrap();
+        player.cooldowns().remaining(&prefab_key(mark))
+    };
+    assert!(blow(&mut rig, 1.0, 0.5, 0).is_empty(), "left at half");
+    assert_eq!(blow(&mut rig, 0.5, 0.4, 1_000), [1_040], "left at a tenth");
+    assert!(
+        cooling(&rig) > 29.0,
+        "its cooldown keyed by the effect's path"
+    );
+    assert!(
+        blow(&mut rig, 0.1, 0.02, 2_000).is_empty(),
+        "within its cooldown"
+    );
+    assert_eq!(
+        blow(&mut rig, 0.1, 0.02, 31_200),
+        [31_240],
+        "low again, cooled"
+    );
+    // A death save leaves her at 1, low, so it fires once cooled (INFERRED, as f3); a lethal hit
+    // within the save's 10 s kills, and a dead holder hears nothing.
+    assert!(
+        blow(&mut rig, 0.05, 0.1, 61_000).is_empty(),
+        "saved, cooling"
+    );
+    assert_eq!(blow(&mut rig, 0.05, 0.1, 72_000), [72_040], "saved, cooled");
+    assert!(blow(&mut rig, 0.05, 0.1, 73_000).is_empty(), "a lethal hit");
+    assert!(rig.registry.is_dead(SessionId(1)));
+}
+
+/// The Dracolyte's f26 (subclass passives step SP1): a hit its holder deals of f27's damage type
+/// fires on the victim, a type 4 taken as its dealer's class's, but not one of f30's tags.
+#[test]
+fn a_typed_trigger_fires_on_its_damage_type_with_type_4_as_its_dealers_class() {
+    let (typed, mark) = ("abilities/test/typed", "abilities/test/typed_mark");
+    let typed = trigger(typed, mark, |trigger| {
+        trigger.on_dealt_type = Some(0);
+        trigger.on_holder = false;
+        trigger.blocked_tags = vec!["zqblocked".to_owned()];
+    });
+    let marked = prefab(mark, 0x1D2, base(0.05), EffectDetail::Bare);
+    // The class prefers physical damage.
+    let mut rig = Rig::new([typed, marked], Some(0));
+    let alice = rig.join(1);
+    let mob = rig.mob(1, 1e9);
+    rig.apply(alice, alice, "abilities/test/typed", Via::Applier, 0);
+    // Alice's hit of `damage_type` and `tags` on the mob at `ms`: whether the mob is marked in the
+    // 80 ms after.
+    let mut clock = 0;
+    let mut blow = |rig: &mut Rig, damage_type: i64, tags: &[String], ms: u64| {
+        rig.run(clock, ms);
+        clock = ms + 80;
+        let now = rig.at(ms);
+        let sim = &mut rig.instance().sim;
+        let hit = Hit {
+            dealer: sim.dealer_of(alice, None, now).unwrap(),
+            damage: DamageInfo {
+                flat: 5,
+                damage_type,
+                ..DamageInfo::DEFAULT
+            },
+            form: HitForm::Direct,
+            tags,
+            spike: false,
+        };
+        sim.land(mob, &hit, now, Rolls::Never);
+        let events = rig.run(ms, ms + 80);
+        (timed(&events, 1).into_iter()).any(
+            |(_, event)| matches!(event, WorldEvent::EffectAdded { holder, .. } if *holder == mob),
+        )
+    };
+    assert!(blow(&mut rig, 0, &[], 0), "a physical hit");
+    assert!(!blow(&mut rig, 1, &[], 500), "a spell hit");
+    assert!(
+        blow(&mut rig, 4, &[], 1_000),
+        "a type 4 of a physical class"
+    );
+    let blocked = ["zqblocked".to_owned()];
+    assert!(!blow(&mut rig, 0, &blocked, 1_500), "a blocked tag");
+}
+
 /// A damage share moves a quarter of a friend's hit to its caster, whatever her hit window.
 #[test]
 fn a_damage_share_moves_a_quarter_of_a_friends_hit_to_its_caster_whatever_its_hit_window() {

@@ -59,6 +59,7 @@ use trove_codec::{Message, ParseLimits, RawMessage};
 mod abilities;
 mod auth;
 mod boards;
+pub mod challenges;
 mod claims;
 mod cornerstones;
 mod crafting;

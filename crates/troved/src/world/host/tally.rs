@@ -65,11 +65,12 @@ enum Feed {
     LoginStreak,
     LoginBest,
     TowerBoss,
+    ChallengeLevel,
 }
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -92,6 +93,7 @@ impl Feed {
         Self::LoginStreak,
         Self::LoginBest,
         Self::TowerBoss,
+        Self::ChallengeLevel,
     ];
 
     /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
@@ -117,6 +119,7 @@ impl Feed {
             Self::GardenHarvested => "garden_harvested",
             Self::LoginDay => "login_day",
             Self::TowerBoss => "tower_boss",
+            Self::ChallengeLevel => "challenge_level",
             Self::ParagonTotal | Self::LoginStreak | Self::LoginBest => return None,
         })
     }
@@ -667,6 +670,11 @@ impl WorldHost {
     pub(super) fn count_chest(&mut self, session: SessionId, role: ChestRole) {
         self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         self.count_chest_role(session, role);
+    }
+
+    /// Counts a level of an hourly challenge `session`'s player reached.
+    pub(super) fn count_challenge(&mut self, session: SessionId) {
+        self.feed(session, Feed::ChallengeLevel, 1, |_| true);
     }
 
     /// Counts a store purchase of `session`'s player.

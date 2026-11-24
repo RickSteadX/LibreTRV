@@ -116,6 +116,8 @@ fn fishing_content() -> trove_world::WorldContent {
         }),
         ..Prefab::default()
     };
+    // Given by hand here; on the install's content the world roots the chain itself (trove-world's
+    // `fishing` integration test).
     let chain = [projectile, explosion, bobber, bait];
     content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(chain));
     let lure = ItemDef {

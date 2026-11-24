@@ -675,6 +675,22 @@ pub const ON_COMPLETED_BADGE: &str = "OnCompletedBadge";
 pub const BADGES_COMPONENT_ID: u32 = component(ON_COMPLETED_BADGE);
 /// Field 4 of [`ON_LOGIN_BONUS`]: 109, the own 0xDA.
 pub const LOGIN_BONUS_COMPONENT_ID: u32 = component(ON_LOGIN_BONUS);
+/// The challenge alert shown, `()` on the own 0x250, sent at every fill of the challenge box: the
+/// authority sets f6 to f3 when they differ (FACT, `FUN_140639670`; OBSERVED five, unanswered).
+pub const SET_HAS_SEEN_CHALLENGE_ALERT: &str = "SetHasSeenChallengeAlert";
+/// A challenge tier reached, `(string key, int level)` on the own 0x250: the client's sound, rumble
+/// and particles (FACT, the authority's writer `FUN_1406392b0`, the client's reader `FUN_140212740`).
+pub const ON_LEVEL_COMPLETED: &str = "OnLevelCompleted";
+/// A tier's daily claim paid, `()` on the own 0x250 (FACT, `FUN_140639090`; the client does
+/// nothing with it).
+pub const ON_DAILY_BONUS_GRANTED: &str = "OnDailyBonusGranted";
+/// Field 4 of the challenge events: 296, the own 0x250 (FACT, its registry index; 0x24C handles
+/// the same names and has no fields).
+pub const CHALLENGES_COMPONENT_ID: u32 = 296;
+/// What a claim modifier (0x39A, index 461) gave so far, `(float)`, an effect RPC of its effect
+/// to the holder, `ReceiveEffectRPC` with field 4 129: the client sets its s1 f2 (FACT, the
+/// authority's sender `FUN_1405d4b80`, the client's reader `FUN_1405d4ac0`).
+pub const SET_QUANTITY_GAINED: &str = "SetQuantityGained";
 /// The New Player Rewards window shown, `()` on the own 0x350: its days unlocked claimed (FACT,
 /// `FUN_1406995d0`; rewards design section 4.5).
 pub const NOTIFY_OPENED_UI: &str = "NotifyOpenedUI";

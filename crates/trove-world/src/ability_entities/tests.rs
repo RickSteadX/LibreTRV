@@ -9078,6 +9078,116 @@ fn a_minions_hits_are_its_owners_and_her_spawn_of_f9_false_is_born_noloot() {
     assert_eq!(seen[first + 1].2, [(0.0, 1.0)], "{seen:?}");
 }
 
+/// The Pirate Lord's passive (subclass passives step SP2): a dealt hit's trigger puts a `Basic`
+/// spawner on the victim whose f15.f1.f0 is its shell's start velocity (FACT `FUN_14086bfc0`), the
+/// shell falls from 5 above, its own contact deals nothing and its blast is its caster's hit.
+#[test]
+fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_blasts() {
+    use trove_content::tables::BoneLaunch;
+    let path = |name: &str| prefab_key(&format!("abilities/test/pl_{name}"));
+    let hears = EffectDetail::Trigger(Trigger {
+        on_dealt: true,
+        on_holder: false,
+        cooldown: 30.0,
+        // Cast by its holder (s1.f6 true), as the Pirate Lord's.
+        ..hearing(by_holder(&path("spawner")))
+    });
+    let mut spawner = spawner(&path("spawner"), &path("shell"), &[]);
+    if let Some(EffectDetail::Spawn(spawn)) = spawner.effect.as_mut().map(|e| &mut e.detail) {
+        // The Pirate Lord's: f9 0, no stats, 5 up and 15 down.
+        (spawn.flags[1], spawn.stats, spawn.offset) = (false, Vec::new(), [0.0, 5.0, 0.0]);
+        spawn.launch = Some(BoneLaunch {
+            velocity: [0.0, -15.0, 0.0],
+            factor: [1.0; 2],
+            yaw: [0.0; 2],
+            level: false,
+        });
+    }
+    let nothing = DamageParameters {
+        hit: DamageInfo::DEFAULT,
+        on_hit: String::new(),
+        second_effect: String::new(),
+    };
+    let mut shell = projectile(&path("shell"), 0x40F, None, nothing, -14.0);
+    shell.spawner = Some(Spawner {
+        prefab: path("blast"),
+        ..Spawner::default()
+    });
+    let prefabs = vec![
+        projectile(
+            BULLET,
+            0x40F,
+            Some(MeleeShape::Sphere { radius: 0.25 }),
+            hit(1, ""),
+            0.0,
+        ),
+        effect(&path("hears"), 0x12C, -1.0, &[], hears),
+        spawner,
+        shell,
+        explosion(&path("blast"), typed("")),
+    ];
+    let mut rig = Rig::preferring(vec![shooter(30.0, 1.0)], prefabs, Some(0));
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[PHYSICAL_DAMAGE] = PHYSICAL;
+        seed
+    });
+    rig.join(2);
+    let mob = rig.mob_at(standing_mob(), 4.5, 0.5);
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, -40.5, 0.5);
+    rig.outside(0, |instance, now| {
+        instance.apply_effect((alice, alice, None), &path("hears"), Via::Hit, now)
+    });
+    let feet = rig.view().sim.at(mob, rig.at(0)).expect("born");
+    let mut ticks = Vec::new();
+    for ms in (0..=2_000).step_by(40) {
+        if [0, 1_000].contains(&ms) {
+            ticks.push(rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, ms));
+        }
+        ticks.push(rig.tick(ms + 40));
+    }
+    let all: Vec<&Outgoing> = ticks.iter().flatten().collect();
+    let shells: Vec<&AbilityEntityView> = all
+        .iter()
+        .filter_map(|out| match &out.event {
+            WorldEvent::AbilityEntitySpawned(view) if out.to == SessionId(1) => Some(view),
+            _ => None,
+        })
+        .filter(|view| view.prefab == path("shell"))
+        .collect();
+    // One shell, 5 above the mob, falling at 15, for both bullets' hits and the blast's.
+    let [shell] = shells[..] else {
+        panic!("{shells:?}");
+    };
+    let above = [feet[0], feet[1] + 5.0, feet[2]];
+    assert!(
+        (0..3).all(|k| near(shell.position[k], above[k])),
+        "{shell:?}"
+    );
+    assert_eq!(shell.velocity, Some([0.0, -15.0, 0.0]));
+    assert_eq!(shell.caster, alice);
+    // The mob's hits: the two bullets' and the blast's at its class's stat, all alice's.
+    let landed: Vec<(EntityId, EntityId, f64)> = all
+        .iter()
+        .filter(|out| out.to == SessionId(1))
+        .filter_map(|out| match &out.event {
+            WorldEvent::MobHit {
+                mob,
+                attacker,
+                amount,
+                ..
+            } => Some((*mob, *attacker, *amount)),
+            _ => None,
+        })
+        .collect();
+    let blast = f64::from(PHYSICAL);
+    assert_eq!(
+        landed,
+        [(mob, alice, 1.0), (mob, alice, blast), (mob, alice, 1.0)],
+        "{landed:?}"
+    );
+}
+
 // ----- the install and its readiness checks -----
 
 /// The classes the engine list holds, the Tomb Raiser last.
@@ -9288,10 +9398,12 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
         changed.collect()
     };
     let blow = flat_hit(1_000_000_000);
+    // The `noxp` mob's death is heard too: f30 is not read on a death (FACT `FUN_140655a20`, its
+    // tests in the hit gate `FUN_1406551e0` alone; subclass passives step SP3).
     for (mob, x, ms, gained) in [
         (near, 16.5, 200, vec![(6, 0.0, 1.0)]),
         (far, 26.5, 300, vec![]),
-        (tagged, 9.5, 350, vec![]),
+        (tagged, 9.5, 350, vec![(6, 1.0, 2.0)]),
     ] {
         rig.place(2, x, 0.5);
         let now = rig.at(ms);
@@ -9313,6 +9425,168 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
     let later: Vec<Outgoing> = (12..20).flat_map(|tick| rig.tick(tick * 40)).collect();
     assert!(changes(&later).is_empty());
     let gone = apply(&mut rig, minion, "mark", 820);
+    assert_eq!(gone.outcome(), Some(&Outcome::Refused(Refusal::NoHolder)));
+}
+
+/// The Tomb Raiser's passive (subclass passives step SP3): an f17 trigger hears its holder's kill
+/// of a mob, by its own hit, its bullet or its damage over time, but not its minion's (FACT
+/// `FUN_140655a20`: the killer is the holder), and f22 gates on the dead mob's tags.
+#[test]
+fn a_kill_fires_its_killers_f17_trigger_unless_a_minion_made_it_and_f22_gates_the_dead() {
+    use trove_content::tables::{FuelDef, FuelDefs, FuelMode};
+    let path = |name: &str| prefab_key(&format!("abilities/test/sp3_{name}"));
+    let kills = |gain: &str, dead_tag: &str| {
+        EffectDetail::Trigger(Trigger {
+            on_kill: true,
+            dead_tag: dead_tag.into(),
+            ..hearing(by_holder(&path(gain)))
+        })
+    };
+    let fuel = |kind| EffectDetail::Fuel { kind, amount: 1.0 };
+    let lethal = 1_000_000_000;
+    let burn = DamageOverTime {
+        tick: hit(lethal, ""),
+        interval: 0.5,
+        ..over_time()
+    };
+    let drain = Drain {
+        period: 1.0,
+        health: 1_000,
+        ..Drain::default()
+    };
+    // Of a mob's outgoing factor, which its minion's hits read.
+    let mut stats = vec![0.0; STAT_COUNT];
+    stats[2] = 1.0;
+    stats[crate::combat::OUTGOING_DAMAGE] = 1.0;
+    let prefabs = vec![
+        projectile(
+            BULLET,
+            0x40F,
+            Some(MeleeShape::Sphere { radius: 0.25 }),
+            hit(lethal, ""),
+            0.0,
+        ),
+        effect(&path("kills"), 0x12C, -1.0, &[], kills("gain", "")),
+        effect(&path("zq_kills"), 0x12C, -1.0, &[], kills("zq_gain", "zq")),
+        effect(&path("gain"), 0x20C, 0.0, &[], fuel(9)),
+        effect(&path("zq_gain"), 0x20C, 0.0, &[], fuel(8)),
+        spawner(&path("born"), &path("w"), &[]),
+        Prefab {
+            path: path("w"),
+            stats: Some(stats),
+            at_spawn: None,
+            lifetime: None,
+            ..decoy()
+        },
+        effect(
+            &path("burn"),
+            0x138,
+            2.0,
+            &[],
+            EffectDetail::Damage(Box::new(burn)),
+        ),
+        effect(&path("drain"), 0x25E, -1.0, &[], EffectDetail::Drain(drain)),
+    ];
+    let pool = FuelDef {
+        max: 9.0,
+        mode: FuelMode::Keep,
+        rate: 0.0,
+        flags: Vec::new(),
+    };
+    let fuels = FuelDefs::from_defs([(8, pool.clone()), (9, pool)]);
+    let mut rig = Rig::with_content(vec![shooter(30.0, 1.0)], prefabs, |content| {
+        content.with_fuels(fuels)
+    });
+    let (alice, _) = (rig.join(1), rig.join(2));
+    let zq = MobSeed {
+        prefab: Some(Arc::default()),
+        tags: vec!["zq".into()],
+        ..standing_mob()
+    };
+    let [shot, struck, burnt, minions, tagged] = [
+        rig.mob_at(standing_mob(), 4.5, 0.5),
+        rig.mob_at(standing_mob(), 20.5, 0.5),
+        rig.mob_at(standing_mob(), 40.5, 0.5),
+        rig.mob_at(standing_mob(), 60.5, 0.5),
+        rig.mob_at(zq, 80.5, 0.5),
+    ];
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, -40.5, 0.5);
+    let apply = |rig: &mut Rig, (holder, caster), name: &str, ms| {
+        rig.outside(ms, |instance, now| {
+            instance.apply_effect((holder, caster, None), &path(name), Via::Applier, now)
+        })
+    };
+    apply(&mut rig, (alice, alice), "kills", 0);
+    apply(&mut rig, (alice, alice), "zq_kills", 0);
+    let hers = apply(&mut rig, (alice, alice), "born", 0);
+    let w = sown(&hers)[0].entity;
+    // Alice's pools 8 and 9 as `events` change them, and whether `mob` died among them.
+    let changes = |events: &[Outgoing]| -> Vec<(u32, f32, f32)> {
+        let changed = to(events, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::FuelChanged {
+                entity,
+                kind,
+                old,
+                new,
+                ..
+            } if *entity == alice => Some((*kind, *old, *new)),
+            _ => None,
+        });
+        changed.collect()
+    };
+    let died = |events: &[Outgoing], mob| {
+        to(events, 1).into_iter().any(
+            |event| matches!(event, WorldEvent::MobHit { died: true, mob: m, .. } if *m == mob),
+        )
+    };
+    let ticks = |rig: &mut Rig, from: u64, until: u64| -> Vec<Outgoing> {
+        (from..until)
+            .step_by(40)
+            .flat_map(|ms| rig.tick(ms))
+            .collect()
+    };
+    let blow = flat_hit(lethal);
+    let strike = |rig: &mut Rig, ms| {
+        let now = rig.at(ms);
+        let struck =
+            (rig.registry).strike(SessionId(1), Strike::Ability, Some(&blow), now, &|_| true);
+        struck.unwrap().events
+    };
+    // Her bullet's kill.
+    let mut fired = rig.fire(alice, [0.5, 33.2, 0.5], [1.0, 0.0, 0.0], 1, 100);
+    fired.extend(ticks(&mut rig, 140, 500));
+    assert!(died(&fired, shot));
+    assert_eq!(changes(&fired), [(9, 0.0, 1.0)]);
+    // Her own hit's, heard at the next tick.
+    rig.place(1, 21.5, 0.5);
+    let hit = strike(&mut rig, 500);
+    assert!(died(&hit, struck) && changes(&hit).is_empty());
+    assert_eq!(changes(&rig.tick(540)), [(9, 1.0, 2.0)]);
+    // Her damage over time's.
+    let mut over = apply(&mut rig, (burnt, alice), "burn", 600);
+    over.extend(ticks(&mut rig, 640, 1_300));
+    assert!(died(&over, burnt));
+    assert_eq!(changes(&over), [(9, 2.0, 3.0)]);
+    // Her minion's burn, its dealer the minion as for its own swing: no one's kill.
+    let mut theirs = apply(&mut rig, (minions, w), "burn", 1_300);
+    theirs.extend(ticks(&mut rig, 1_340, 2_000));
+    assert!(died(&theirs, minions), "{theirs:?}");
+    assert!(changes(&theirs).is_empty(), "{theirs:?}");
+    // A `zq` mob's: both triggers.
+    rig.place(1, 81.5, 0.5);
+    let mut hit = strike(&mut rig, 2_000);
+    hit.extend(rig.tick(2_040));
+    assert!(died(&hit, tagged));
+    assert_eq!(changes(&hit), [(9, 3.0, 4.0), (8, 0.0, 1.0)]);
+    // Her minion's death by drain: nothing.
+    let mut drained = apply(&mut rig, (w, alice), "drain", 2_100);
+    drained.extend(ticks(&mut rig, 2_140, 3_000));
+    assert!(changes(&drained).is_empty());
+    let gone = rig.outside(3_000, |instance, now| {
+        let sim = &mut instance.sim;
+        sim.apply((w, alice, None), &path("gain"), Via::Applier, now)
+    });
     assert_eq!(gone.outcome(), Some(&Outcome::Refused(Refusal::NoHolder)));
 }
 
@@ -11179,6 +11453,108 @@ fn a_walking_minion_follows_its_owner_at_her_pace_and_a_ring_starts_at_her_headi
     let stood = stops.last().expect("a stop");
     let away = (stood[0] - 12.5).hypot(stood[2] - 0.5);
     assert!((2.0..=2.5).contains(&away), "{stops:?}");
+}
+
+// ----- a minion shooter, the Tomb Raiser's pet3 (subclass passives step SP4) -----
+
+/// A `minionShooter` with no foe follows its owner past its f5; with a foe 15 off it closes to
+/// within its f1, not to a melee brain's hold, stops and shoots its 0xBA at it there.
+#[test]
+fn a_minion_shooter_follows_its_owner_holds_within_its_reach_and_shoots() {
+    const SHOOT: &str = "abilities/test/pet_shoot";
+    const DART: &str = "abilities/test/pet_dart";
+    let UseKind::Shooter(thrower) = shooter(30.0, 2.0).kind else {
+        unreachable!()
+    };
+    let shoot = Prefab {
+        path: prefab_key(SHOOT),
+        shooter: Some(Shooter {
+            bullets: vec![DART.into()],
+            ..thrower
+        }),
+        ..Prefab::default()
+    };
+    let dart = projectile(DART, 0x40F, None, hit(0, ""), 0.0);
+    let creature = Prefab {
+        behaviour: Some(Behaviour {
+            class: Behaviour::MINION_SHOOTER.into(),
+            near: 3.0,
+            reach: 6.0,
+            give_up: 1.0,
+            back_away: 0.0,
+            follow: 1.0,
+        }),
+        sequences: vec![brain_sequence(&[SHOOT], 1)],
+        ..chicken()
+    };
+    let times = ShotTimes {
+        duration: 0.5,
+        interruptible: None,
+        shots: vec![ShotEvent {
+            time: 0.2,
+            origin: [0.0, 1.0, 0.0],
+        }],
+        sides: false,
+    };
+    let (mut rig, alice) = wearing_ring_in(
+        (still_ring(1.0), 1),
+        (creature, 60.0),
+        (&[], vec![shoot, dart]),
+        (&[], |mut content: WorldContent| {
+            content.shots = [((prefab_key(THROWN), prefab_key(SHOOT)), times)]
+                .into_iter()
+                .collect();
+            content
+        }),
+    );
+    rig.join(2);
+    rig.place(1, 0.5, 0.5);
+    let told = ring_key(&mut rig, alice, 10);
+    let id = sown(&told)[0].entity;
+    // She walks 6 east and stands; no foe is near.
+    rig.place(1, 6.5, 0.5);
+    let (mut states, mut stops, mut shots) = (Vec::new(), Vec::new(), Vec::new());
+    let mut mob = None;
+    for tick in 1..250u64 {
+        let ms = 10 + tick * 40;
+        if ms == 4_010 {
+            mob = Some(rig.mob_at(standing_mob(), 21.5, 0.5));
+        }
+        for event in to(&rig.tick(ms), 1) {
+            match event {
+                WorldEvent::WalkerState { minion, state, .. } if *minion == id => {
+                    states.push(*state);
+                }
+                WorldEvent::MobMoved {
+                    mob,
+                    position,
+                    velocity,
+                    ..
+                } if *mob == id && *velocity == [0.0; 3] => stops.push((ms, *position)),
+                WorldEvent::BulletFired {
+                    owner, velocity, ..
+                } if *owner == id => shots.push((ms, *velocity)),
+                _ => {}
+            }
+        }
+    }
+    let mob = mob.unwrap();
+    use MobState::{Chase, Follow};
+    assert_eq!(states.first(), Some(&Follow), "{states:?}");
+    assert!(states.contains(&Chase { target: mob }), "{states:?}");
+    assert!(!states.contains(&MobState::GiveUp), "{states:?}");
+    // It stood within its follow of her before the mob came.
+    let from = |at: [f32; 3], x: f32| (at[0] - x).hypot(at[2] - 0.5);
+    let (_, stood) = stops.iter().rfind(|(ms, _)| *ms < 4_010).expect("a stop");
+    assert!(from(*stood, 6.5) <= 1.5, "{stops:?}");
+    // Then it stood within 6 of the mob, past a melee brain's hold of 5.28, and shot at it.
+    let (_, held) = stops.last().expect("a stop");
+    assert!((5.3..=6.0).contains(&from(*held, 21.5)), "{stops:?}");
+    assert!(!shots.is_empty() && shots.iter().all(|(ms, _)| *ms > 4_010));
+    assert!(
+        shots.iter().all(|(_, v)| v[0] > 20.0),
+        "at the mob: {shots:?}"
+    );
 }
 
 const REBIRTH_TIMER: &str = "abilities/test/rebirth_timer";
@@ -18770,7 +19146,9 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
     // drain, and since the Vanguardian's step CF1, unlisted, Force Flash's pulse of a transient tag
     // alone, and since its step CF5A its stance boost and the Solarion's five Prismatic Burst
     // stats, fuel tiers' stats children, and since the Dino Tamer's step DT6, unlisted (listed since
-    // DT7), its two mounts' stats children.
+    // DT7), its two mounts' stats children, the subclass passives' stats children: the Bard's
+    // since subclass step SC2 and the Knight's mount tiers since subclass passives step SP1, and
+    // since step SP3 the all-class Pyrodisc gems' aura stats, which troved does not socket.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -18782,6 +19160,7 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         "abilities/dinotamer/dinomount_effect_stats".into(),
         format!("{idol}_lifetime_short"),
         "abilities/gems/increase_attack_speed".into(),
+        "abilities/gems/npcdeath_damage_aura_stats".into(),
         "abilities/lunarlancer/revamp/madness_effect_stats".into(),
         "abilities/lunarlancer/revamp/madness_minion_effect_minion_lifetime".into(),
         "abilities/lunarlancer/revamp/transform_drain".into(),
@@ -18796,6 +19175,14 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         "abilities/solarion/prismatic_burst_energy_drain".into(),
         "abilities/solarion/solar_wings_intercept".into(),
     ];
+    let bard = ["battle", "jubiliant"].map(|name| {
+        (2..=9).map(move |tier| format!("abilities/subclass/bard/{name}_effect_tier_{tier}"))
+    });
+    let knight = (1..=7).map(|tier| format!("abilities/subclass/knight/knight_effect_tier{tier}"));
+    let others_moving: Vec<String> = (others_moving.into_iter())
+        .chain(bard.into_iter().flatten())
+        .chain(knight)
+        .collect();
     assert!(others.iter().eq(others_moving.iter()), "{others:?}");
     let earlier = [
         "abilities/tombraiser/ghost_form_effect_energy_drain".to_owned(),
@@ -19318,9 +19705,10 @@ fn a_meats_dino_reads_ready_with_bare_health_a_draw_flag_an_empty_table_and_a_pa
     assert!(!ready(&|prefabs| taunter(prefabs, 2)), "its source's taunt");
 }
 
-/// The install's minion readers turn the Dino Tamer's Dino Buddies alone ready.
+/// The install's minion readers turn the Dino Tamer's Dino Buddies ready, and since subclass
+/// passives step SP4 the Tomb Raiser's passive, whose pets their summons' mods and taunt share.
 #[test]
-fn the_minion_readers_turn_the_dino_tamers_dino_buddies_alone_ready() {
+fn the_minion_readers_turn_the_dino_tamers_dino_buddies_and_the_tomb_raisers_passive_ready() {
     use trove_content::tables::Taunt;
     let Some(real) = installed() else {
         return;
@@ -19393,11 +19781,10 @@ fn the_minion_readers_turn_the_dino_tamers_dino_buddies_alone_ready() {
         Readiness::of_chain(marker, prefabs).chain_ready()
     );
     let turned = turned_ready(&real, |reach| reach.iter().any(|p| read(p)));
-    let buddy = ["meat_summon", "ultimate/meat_summon"];
-    assert_eq!(
-        turned.uses,
-        buddy.map(|item| format!("abilities/dinotamer/{item}"))
-    );
+    let buddy =
+        ["meat_summon", "ultimate/meat_summon"].map(|item| format!("abilities/dinotamer/{item}"));
+    let tomb = "abilities/subclass/tomb_raiser/tomb_raiser".to_owned();
+    assert_eq!(turned.uses, [&buddy[..], &[tomb]].concat());
     let bites: Vec<&str> = swings.iter().map(|swing| swing.path.as_str()).collect();
     assert_eq!(
         turned.brain,

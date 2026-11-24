@@ -21,6 +21,10 @@ const DAILY_BONUS_LABEL: &str = "dailybonusstats";
 /// level; FACT text "Double your Daily Bonuses with PATRON!").
 const PATRON_FACTOR: f32 = 2.0;
 
+/// The most copies a day's claim factor gives (ours; a Patron's Friday, 3, is the most the files
+/// make).
+const MOST_COPIES: f32 = 10.0;
+
 /// The most players a tick gives a new day's Daily Bonus (ours, outbox safety: 64 players of a
 /// world at 11:00 UTC send each of their clients 64 stats updates over eight ticks, not in one).
 const TURNS_PER_TICK: usize = 8;
@@ -41,6 +45,22 @@ impl WorldHost {
             ..row.clone()
         })
         .collect()
+    }
+
+    /// How many times the claim `key` is given today, a Patron's for `patron` (challenges design
+    /// section 3.7): the day's factor `f` of the key (FACT, Friday's `claim` effects of 2.0), or
+    /// `1 + (f - 1) × PATRON_FACTOR` for a Patron (FACT text "2x, 3x for a Patron"), rounded and
+    /// at least once. Each copy is its own receipt (G5, G6: the exe was checked and the grant is
+    /// server-only, the claims component's grant slot a `return 0` in the client).
+    pub(super) fn claim_copies(&self, key: &str, patron: bool) -> usize {
+        let factor = (self.registry.content().daily_bonus).claim_factor(self.weekday(), key);
+        let factor = if patron {
+            1.0 + (factor - 1.0) * PATRON_FACTOR
+        } else {
+            factor
+        };
+        // NaN and below 1 give once; [`MOST_COPIES`] bounds a file's mistake.
+        factor.round().clamp(1.0, MOST_COPIES) as usize
     }
 
     /// Gives `session`'s player the Daily Bonus of `weekday`, a Patron's for `patron`, told to its

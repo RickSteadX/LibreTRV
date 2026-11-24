@@ -7,19 +7,33 @@
 //! false on the event's other side ([`trove_content::tables::Applies`]). The sources of the events:
 //! - A hit it deals with f16's tag and none of f30's among the hit's prefab tags (INFERRED: a hit
 //!   carries its bullet's tags or its effect's), with f13 a critical one (FACT census exe section
-//!   1), with f28 one that leaves its victim at or below f7 × its most (FACT `FUN_140655720`).
+//!   1), with f26 one of damage type f27, a type 4 taken as its dealer's class's (FACT
+//!   `FUN_140655720`, `FUN_140765e60`), with f28 one that leaves its victim at or below f7 × its
+//!   most (FACT `FUN_140655720`). A minion's or an ability entity's hit is its chain's player's
+//!   too, f26's as f1's (the Solarion's step SO9, INFERRED; the exe gives a minion's hit to the
+//!   minion alone, `FUN_14076e410`, `FUN_1408c1460`: docs/backlog.md).
 //! - A hit it lives through crossing f7 × its most (f3, FACT `FUN_1406554e0`; a death save's too,
 //!   INFERRED), any hit of at least 1 it lives through (f0, FACT the same), with f8 one whose
-//!   attacker has a brain (FACT the same and `FUN_1408d9450`).
+//!   attacker has a brain (FACT the same and `FUN_1408d9450`), with f35 one that leaves it at or
+//!   below f7 × its most, each such hit while it stays low (FACT the same, +0x4C8; a death save's
+//!   too, INFERRED, as f3).
 //! - Its begin of an item at the slot type f14 (FACT `FUN_140654f20`), none at f14's −1 (FACT: no
 //!   listener on the combat input then); its death (f2; FACT `FUN_14066c0c0`); a hostile mob's
-//!   death within [`NEAR_DEATH_REACH`] (f9, FACT `FUN_140655a20`), its f30 tags INFERRED, its f22
-//!   tags as it dies (FACT `FUN_1407a2350`); a set of its player holder's energy across f33 or f34
-//!   (FACT `FUN_140655980`, `FUN_1408c2030`).
+//!   death within [`NEAR_DEATH_REACH`] (f9, FACT `FUN_140655a20`); its own kill of a mob (f17,
+//!   FACT the same: the killer is the holder itself; `Sim::dealer_of` names a bullet's, a
+//!   blast's and a damage over time's owner, so those kills are its, and a minion's own swing
+//!   names the minion, so that kill is no one's, INFERRED from `FUN_14076e410`); a set of its
+//!   player holder's energy across f33 or f34 (FACT `FUN_140655980`, `FUN_1408c2030`).
+//! - f22 gates every hit and death event on the tag its entity holds as it is heard: a dealt
+//!   hit's victim, a taken or crossing hit's holder, the dead (FACT `FUN_1406551e0`,
+//!   `FUN_140655a20`, `FUN_1407a2350`); f16 and f30 gate the hits alone, never a death (FACT:
+//!   their tests sit in the hit gate `FUN_1406551e0` alone).
 //! - With f23 above 1 only every f23rd event queues a fire (FACT `FUN_1406561e0`; INFERRED that a
 //!   refresh keeps the count).
 //! - A fire on a target dead but still placed takes its drops alone (`Sim::takes_dead`; INFERRED,
-//!   the Shadow Hunter's step SH2); a `RandomVelocity` throw starts from its holder, a `Basic`
+//!   the Shadow Hunter's step SH2: the exe's fire path, `FUN_140656050`, `FUN_140654cb0`,
+//!   `FUN_1406bbd80` and `FUN_1406c16c0`, checks no target alive, so how long the authority keeps
+//!   a corpse decides: docs/backlog.md); a `RandomVelocity` throw starts from its holder, a `Basic`
 //!   spawn at the effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim
 //!   by s2.f6 false, born at its player and naming it as its parent; the counter-case for the next
 //!   exe read is `npcdeath_explosion_spawner`); a player holder's cooldown of f4 seconds starts
@@ -80,12 +94,14 @@ pub(crate) struct Fire {
 /// An event a holder's triggers hear (module docs).
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Heard<'a> {
-    /// It dealt `victim` a hit that took health, `critical` or not, through the ability entity
-    /// `by` if any, or an effect's of tags `tags`, leaving it at `health` of its most `max`.
+    /// It dealt `victim` a hit of `damage_type` (a type 4 its dealer's class's) that took
+    /// health, `critical` or not, through the ability entity `by` if any, or an effect's of tags
+    /// `tags`, leaving it at `health` of its most `max`.
     Dealt {
         victim: EntityId,
         by: Option<EntityId>,
         tags: &'a [String],
+        damage_type: i64,
         critical: bool,
         health: f64,
         max: f64,
@@ -107,17 +123,21 @@ pub(crate) enum Heard<'a> {
         max: f64,
     },
     /// A hit of `attacker`, through `by` if any, of tags `tags`, an effect's or not, took at least
-    /// 1 of its health, and it lives.
+    /// 1 of its health, and it lives at `health` of its most `max`.
     Taken {
         attacker: EntityId,
         by: Option<EntityId>,
         tags: &'a [String],
         effect: bool,
+        health: f64,
+        max: f64,
     },
     /// It began an item of this slot type.
     Began(i64),
     /// A hit of `killer` took it to 0.
     Died { killer: EntityId },
+    /// Its hit, its bullet's, its blast's or its damage over time's, killed the mob `dead`.
+    Killed { dead: EntityId },
     /// A lethal hit left it at 1, by the death save.
     Saved,
     /// The mob `dead` died near it, hostile to it.
@@ -126,10 +146,11 @@ pub(crate) enum Heard<'a> {
     Energy(f32),
 }
 
-/// The share `share` of `max` as the exe takes it, truncated to an int64 (FACT `FUN_1406554e0`).
+/// The share `share` of `max` as the exe takes it for f3, f28 and f35: of the integer most,
+/// truncated to an int64 (FACT `FUN_1406554e0`, `FUN_140655720`: the most is an int64 there).
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn threshold(max: f64, share: f64) -> f64 {
-    (max * share) as i64 as f64
+    ((max as i64) as f64 * share) as i64 as f64
 }
 
 /// The s2 slot type and kind of `found`, a 0x5A.
@@ -168,8 +189,14 @@ impl Sim {
                 self.ents.tags.get(&by).map_or(&[][..], Vec::as_slice)
             }
             Heard::Dealt { tags, .. } | Heard::Taken { tags, .. } => tags,
-            Heard::NearDeath { dead } => self.ents.tags.get(&dead).map_or(&[][..], Vec::as_slice),
             _ => &[],
+        };
+        // The entity whose tags f22 reads (module docs); none for another listener's event.
+        let gate = match event {
+            Heard::Dealt { victim, .. } => Some(victim),
+            Heard::Taken { .. } | Heard::Fell { .. } => Some(holder),
+            Heard::NearDeath { dead } | Heard::Killed { dead } => Some(dead),
+            _ => None,
         };
         // What a death trigger's effect sets off on its dead player outlives the triggers too.
         let mourned =
@@ -187,9 +214,12 @@ impl Sim {
                 };
                 let tagged = trigger.dealt_tag.is_empty() || has_tag(tags, &trigger.dealt_tag);
                 let blocked = trigger.blocked_tags.iter().any(|tag| has_tag(tags, tag));
+                let gated = trigger.dead_tag.is_empty()
+                    || gate.is_some_and(|entity| self.holds_tag(entity, &trigger.dead_tag));
                 let (fires, other) = match event {
                     Heard::Dealt {
                         victim,
+                        damage_type,
                         critical,
                         health,
                         max,
@@ -198,6 +228,7 @@ impl Sim {
                         let left = health.trunc();
                         let low = left > 0.0 && left <= threshold(max, trigger.health_share);
                         let heard = trigger.on_dealt
+                            || trigger.on_dealt_type == Some(damage_type)
                             || (trigger.on_critical && critical)
                             || (trigger.on_low_victim && low);
                         (heard && tagged && !blocked, victim)
@@ -223,9 +254,16 @@ impl Sim {
                         (heard && before > at && at >= after, by)
                     }
                     Heard::Taken {
-                        attacker, effect, ..
+                        attacker,
+                        effect,
+                        health,
+                        max,
+                        ..
                     } => {
-                        let heard = (trigger.on_taken || (trigger.on_taken_by_brain && by_brain))
+                        let low = health.trunc() <= threshold(max, trigger.health_share);
+                        let heard = (trigger.on_taken
+                            || (trigger.on_taken_by_brain && by_brain)
+                            || (trigger.on_low && low))
                             && !(effect && trigger.fell_unheard_effects);
                         (heard && tagged && !blocked, attacker)
                     }
@@ -235,11 +273,8 @@ impl Sim {
                     ),
                     Heard::Died { killer } => (trigger.on_death, killer),
                     Heard::Saved => (trigger.on_saved, holder),
-                    Heard::NearDeath { dead } => {
-                        let gate = &trigger.dead_tag;
-                        let gated = gate.is_empty() || self.holds_tag(dead, gate);
-                        (trigger.on_near_death && !blocked && gated, dead)
-                    }
+                    Heard::NearDeath { dead } => (trigger.on_near_death, dead),
+                    Heard::Killed { dead } => (trigger.on_kill, dead),
                     Heard::Energy(share) => {
                         let low = trigger.energy_at_most.is_some_and(|at| share <= at);
                         let high = trigger.energy_at_least.is_some_and(|at| at <= share);
@@ -253,7 +288,7 @@ impl Sim {
                     target,
                     death,
                 };
-                fires.then_some((fire, trigger.every))
+                (fires && gated).then_some((fire, trigger.every))
             })
             .collect();
         for (fire, every) in heard {

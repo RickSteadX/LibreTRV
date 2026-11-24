@@ -1,5 +1,6 @@
-//! A walking minion's brain (0xDE f0 `meleeBasic`, a chicken's, `minionMelee`, a phoenix's, or
-//! `throwerBasic`, a flask's floating eye's; [`trove_content::tables::Behaviour::walks`]): a mob's
+//! A walking minion's brain (0xDE f0 `meleeBasic`, a chicken's, `minionMelee`, a phoenix's,
+//! `throwerBasic`, a flask's floating eye's, or `minionShooter`, the Tomb Raiser's pet3's;
+//! [`trove_content::tables::Behaviour::walks`]): a mob's
 //! mind ([`crate::mobs`]) on the minion
 //! store, so that `Sim::hostile` never takes it for a mob, its motion told as a mob's (OBSERVED,
 //! the new capture's chickens: their velocities, 0x58, 0x2E and state keys are the mobs').
@@ -33,6 +34,11 @@
 //!   nearer than f0 (FACT `FUN_14061b2b0`) is left out (ours, a 10 s life). Its states are a
 //!   mob's (FACT `FUN_14074f380` its `throwattack`; OBSERVED the Titans' throwers' births), none
 //!   a follow, so it does not follow its owner (INFERRED).
+//! - A `minionShooter`, the Tomb Raiser's pet3 (subclass passives step SP4), is a `minionMelee`
+//!   that holds within its 0xDE f1 and shoots there, as a thrower: its map is `minionMelee`'s but
+//!   for state 2, a `shooterBasic`'s `shootattack`, which goes back to chasing past f1 (FACT
+//!   `FUN_14074ed20`, `FUN_14061e670`). Its back-away chance f3 is left out as the thrower's
+//!   (ours; pet3's is 0), and so is the attack's circling of its target (ours).
 //! - An `AreaPhysics` 0x11E gate draws its sequence only while its shape meets the target
 //!   (`Sim::gate`; FACT `FUN_140702120` runs the shape as a finder, INFERRED as the server's pick),
 //!   and a 0x6C whose state its set lacks never (FACT `FUN_14076dda0` plays nothing for it).
@@ -178,8 +184,8 @@ impl Walker {
         let (reach, near, period) = behaviour.map_or((0.0, 0.0, 0.0), |behaviour| {
             (behaviour.reach, behaviour.near, behaviour.give_up)
         });
-        // A thrower holds within its f1 and never backs off (module docs).
-        let throws = behaviour.is_some_and(|behaviour| behaviour.is(Behaviour::THROWER));
+        // A thrower or a minion shooter holds within its f1 and never backs off (module docs).
+        let throws = behaviour.is_some_and(Behaviour::holds_at_reach);
         let near = if throws { 0.0 } else { near };
         let speed = sheet[MOVEMENT_SPEED];
         let search = prefab.search.unwrap_or(0.0) + SEARCH_MARGIN;
@@ -189,7 +195,7 @@ impl Walker {
             (reach * reach - HOLD_SHARE * (reach * reach - near * near)).sqrt()
         };
         let action = prefab.action_time.unwrap_or(0.0) * sheet[ACTION_TIME_MOD];
-        let returns = !behaviour.is_some_and(|behaviour| behaviour.is("minionMelee"));
+        let returns = !behaviour.is_some_and(Behaviour::follows_owner);
         let ai = Ai {
             speed,
             ..data.tuning().ai
@@ -439,7 +445,7 @@ impl Sim {
             return Vec::new();
         };
         let brain = minion.behaviour.class.clone();
-        let (follows, within) = (minion.behaviour.is("minionMelee"), minion.behaviour.follow);
+        let (follows, within) = (minion.behaviour.follows_owner(), minion.behaviour.follow);
         let held = minion.sheet.matched();
         let Some(walker) = &mut minion.walker else {
             return Vec::new();

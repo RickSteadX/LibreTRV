@@ -541,12 +541,21 @@ pub fn effects_update(holder: u64, maps: &[EffectMapChange<'_>]) -> Result<RawMe
 /// form (note section 3.6).
 #[must_use]
 pub fn effect_refresh_rpc(holder: u64, effect: u64, component: u64) -> RawMessage {
-    effect_rpc(holder, effect, RESET_ACTIVATION_TIME, component)
+    effect_rpc(holder, effect, (RESET_ACTIVATION_TIME, component), &[])
 }
 
-/// `ReceiveEffectRPC {0: holder, 1: (i64 effect, rpc, int index, "\0"), 4: 129}`: the effect RPC
-/// `rpc` of `effect`, its effect component `component` (its index half its wire id).
-fn effect_rpc(holder: u64, effect: u64, rpc: &str, component: u64) -> RawMessage {
+/// `ReceiveEffectRPC {0: holder, 1: (i64 effect, rpc, int index, string (params)·00), 4: 129}`:
+/// the effect RPC `rpc` of `effect`, its effect component `component` (its index half its wire
+/// id), the payload the event's parameter list `params` and a closing 00, one 00 for none (FACT
+/// `FUN_14074aca0`; OBSERVED, note sections 3.3 and 3.6).
+pub(crate) fn effect_rpc(
+    holder: u64,
+    effect: u64,
+    (rpc, component): (&str, u64),
+    params: &[Param],
+) -> RawMessage {
+    let mut payload = net_event::encode_params(params);
+    payload.extend(EMPTY_RPC_PAYLOAD);
     action_event(
         holder,
         net_event::RECEIVE_EFFECT_RPC,
@@ -554,7 +563,7 @@ fn effect_rpc(holder: u64, effect: u64, rpc: &str, component: u64) -> RawMessage
             Param::Int64(signed(effect)),
             Param::text(rpc),
             Param::Int(signed(component / 2)),
-            Param::text(EMPTY_RPC_PAYLOAD.to_vec()),
+            Param::text(payload),
         ],
         EFFECTS_COMPONENT_ID,
     )
@@ -737,12 +746,8 @@ pub fn nothing_dealt(dealer: u64, target: u64) -> RawMessage {
 /// `FUN_1406f85c0`; OBSERVED 103-463 capture 2026-11-14, 252 of 252; the name INFERRED).
 #[must_use]
 pub fn on_damage_modified(holder: u64, modifier: u64) -> RawMessage {
-    effect_rpc(
-        holder,
-        modifier,
-        net_event::ON_DAMAGE_MODIFIED,
-        DAMAGE_MODIFIER_COMPONENT,
-    )
+    let rpc = (net_event::ON_DAMAGE_MODIFIED, DAMAGE_MODIFIER_COMPONENT);
+    effect_rpc(holder, modifier, rpc, &[])
 }
 
 /// A model an ability entity shows: a blueprint and its parts' float (OBSERVED on every icicle,

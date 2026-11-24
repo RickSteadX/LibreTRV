@@ -33,6 +33,7 @@ metrics:
   GardeningUpkeeps:  {feed: garden_watered, src: "ours: each plant watered"}
   GardeningHarvests: {feed: garden_harvested, src: "ours: each plant harvested"}
   TotalPrestigeLevels: {feed: paragon_total, src: "ours: every class's Paragon levels"}
+  ChallengesCompleted: {feed: challenge_level, src: "FACT: +1 at each level reached, FUN_1406363f0"}
   # A Titan floor cleared, for every player of the run: the boss is the floor's set, the quest
   # prefab's stem that the STBossKilled goals name; difficulty 0 Normal to 2 Ultra (FACT, the exe's
   # metric choice; INFERRED that a clear is the kill).

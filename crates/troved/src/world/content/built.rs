@@ -2307,6 +2307,15 @@ impl PlayerBuilder {
                         entity.push_raw(wire, ends(sections));
                     }
                 },
+                // The own entity's alone: the others' 0x250 stays END (OBSERVED).
+                protocol::challenges::CHALLENGES_COMPONENT => match &profile.challenges {
+                    Some(shown) => {
+                        entity.push(&protocol::challenges::challenges_body(shown)?);
+                    }
+                    None => {
+                        entity.push_raw(wire, ends(sections));
+                    }
+                },
                 protocol::PROGRESSION_COMPONENT if !profile.progression.is_empty() => {
                     entity.push(&protocol::progression_body(&profile.progression)?);
                 }

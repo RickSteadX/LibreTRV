@@ -593,13 +593,15 @@ pub const SPAWN_PLACES: [&str; 8] = [
 /// The minion brain classes (0xDE f0) the engine runs, ASCII case ignored: the gatling's
 /// `turret`, the `immobile` of the lasher, the bloom and the flask's decoy, which does nothing
 /// (chloromancer steps C4 and C6), and the walkers' `meleeBasic` and `minionMelee` (Boomeranger
-/// step A10) and the flask's floating eyes' `throwerBasic` (flask step FE6).
-pub const BRAIN_CLASSES: [&str; 5] = [
+/// step A10), the flask's floating eyes' `throwerBasic` (flask step FE6) and the Tomb Raiser's
+/// pet3's `minionShooter` (subclass passives step SP4).
+pub const BRAIN_CLASSES: [&str; 6] = [
     "turret",
     "immobile",
     "meleeBasic",
     "minionMelee",
     super::Behaviour::THROWER,
+    super::Behaviour::MINION_SHOOTER,
 ];
 
 /// The 0x11E classes the engine runs, ASCII case ignored (FACT, the install's two `NoTarget` are
@@ -1747,7 +1749,7 @@ impl Readiness {
                     let unrun_mods = !spawn.field_14.is_empty() && !runs_mods(spawn, effects);
                     let unrun_throw = spawn.throw.as_ref().is_some_and(|throw| !throw.runs());
                     let scatters = spawn.target.as_ref().is_some_and(|target| target.scatters);
-                    spawn.turned || unrun_mob || unrun_mods || unrun_throw || scatters
+                    unrun_mob || unrun_mods || unrun_throw || scatters
                 }
                 Some(EffectDetail::Random(random) | EffectDetail::RandomListener(random)) => {
                     !random.runs_all()
@@ -4900,9 +4902,14 @@ mod tests {
             }
         };
         assert!(with(&minion("Turret")).is_ready());
+        // The Tomb Raiser's pet3's brain is known (subclass passives step SP4), a walker that waits
+        // on its sequences as a `minionMelee`; a mob's ranged brain on a minion is not.
+        let (melee, shooter) = (with(&minion("minionMelee")), with(&minion("minionShooter")));
+        assert!(shooter.unknown_classes.is_empty(), "{shooter:?}");
+        assert_eq!(shooter.unread, melee.unread);
         assert_eq!(
-            with(&minion("minionShooter")).unknown_classes,
-            ["minionShooter"]
+            with(&minion("shooterBasic")).unknown_classes,
+            ["shooterBasic"]
         );
         // A minion's kind on what is no minion does not run.
         let bodied = with(&|snare| {

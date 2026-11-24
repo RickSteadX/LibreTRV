@@ -737,6 +737,7 @@ impl WorldHost {
                 kept.push(world);
             }
             self.clocks.remove(&world);
+            self.forget_challenge(world);
         }
         kept
     }
@@ -774,6 +775,7 @@ impl WorldHost {
         let ended = self.registry.end_expired_worlds(store, now);
         for world in &ended {
             self.clocks.remove(world);
+            self.forget_challenge(*world);
         }
         ended
     }
@@ -841,6 +843,7 @@ impl WorldHost {
         let ended = self.registry.end_idle_runs(store, now, linger);
         for world in &ended {
             self.clocks.remove(world);
+            self.forget_challenge(*world);
         }
         let closed = self.registry.close_portals(store);
         self.route(closed, None);

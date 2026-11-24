@@ -16,7 +16,7 @@ use trove_content::tables::{
     RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 use trove_content::tables::{
-    Appearance, AppearancePools, BadgeTable, DailyBonuses, FuelDefs, LeaderboardTable,
+    Appearance, AppearancePools, BadgeTable, Challenges, DailyBonuses, FuelDefs, LeaderboardTable,
     LoginSchedule, StarBarTiers, appearance_type, item_type,
 };
 
@@ -135,6 +135,8 @@ pub struct WorldContent {
     pub star_bar: StarBarTiers,
     /// The weekdays' Daily Bonus stat rows ([`DailyBonuses`]); empty unless read or given.
     pub daily_bonus: DailyBonuses,
+    /// The hourly challenges and their daily claims ([`Challenges`]); empty unless read or given.
+    pub challenges: Challenges,
     /// The New Player Rewards' days ([`LoginSchedule`]); none unless read or given.
     pub new_player: Option<LoginSchedule>,
     /// The Shadow Tower's floor sets ([`FloorSets`]), which a Titan's birth takes its level, world
@@ -207,6 +209,7 @@ impl WorldContent {
             claims: Claims::default(),
             star_bar: StarBarTiers::default(),
             daily_bonus: DailyBonuses::default(),
+            challenges: Challenges::default(),
             new_player: None,
             floor_sets: FloorSets::default(),
             vault_keys: Vec::new(),
@@ -426,15 +429,22 @@ impl WorldContent {
             crate::tower::NO_FLUX,
             crate::tower::NO_FLOOR,
             crate::locks::EARNED,
+            CHALLENGE_REWARD,
         ];
         let tower = tower.into_iter().chain(crate::tower::DIFFICULTIES);
         let tower: Vec<String> = tower.map(str::to_owned).collect();
+        let challenges = Challenges::load(install)?;
+        let tiers = challenges
+            .list
+            .iter()
+            .flat_map(|challenge| &challenge.levels);
         let names = catalog
             .items
             .iter()
             .map(|item| &item.name_key)
             .chain(looks)
             .chain(&tower)
+            .chain(tiers.map(|level| &level.name))
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .collect();
         let shown = Shown::load(install, &language, &catalog)?;
@@ -447,7 +457,7 @@ impl WorldContent {
         let data = Arc::clone(crate::data::Data::builtin());
         let recipes = RecipeBook::load(install)?;
         let progression = ProgressionSystems::load(install)?;
-        let roots = world_prefabs(&data, &catalog, &recipes, &progression);
+        let roots = world_prefabs(&data, &catalog, &recipes, &progression, &fishing);
         let (mut abilities, prefabs) = AbilityUses::load(install, &catalog, roots)?;
         crate::flask::use_cooldowns(&mut abilities, &data.tuning().flask.use_cooldowns)?;
         // What a wear leaves off of a flask the engine runs by its use alone
@@ -583,6 +593,7 @@ impl WorldContent {
             claims,
             star_bar,
             daily_bonus: DailyBonuses::load(install)?,
+            challenges,
             new_player: LoginSchedule::load(install)?,
             floor_sets,
             vault_keys: Vec::new(),
@@ -645,6 +656,12 @@ impl WorldContent {
         unserved.collect()
     }
 }
+
+/// The system line of an hourly challenge's tier paid, {0} the reward's name, {1} its count and
+/// {2} the challenge's (FACT, the language's text, which neither the exe nor the HUD's SWFs
+/// name; INFERRED that the server sends it, challenges design F19 and G13). Its text is in [`WorldContent::names`],
+/// with each challenge tier's name.
+pub const CHALLENGE_REWARD: &str = "$ChallengeRewardFormat";
 
 /// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim and the families'
 /// materials (progression design-final 2.3 and 3.2), checked against the served mobs at load.
@@ -751,13 +768,15 @@ fn laid_clear_of_spawn(
 /// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
 /// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
 /// effects a jump and a placed block put on a player, the recipes' completion effects (the
-/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters and the effects the
-/// progression systems' upgrades put on ([`crate::progression`]).
+/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters, the effects the
+/// progression systems' upgrades put on ([`crate::progression`]) and each fishing pole's cast:
+/// its projectile, explosion and bobber, which the world spawns itself ([`crate::fishing`]).
 fn world_prefabs(
     data: &crate::data::Data,
     catalog: &ItemCatalog,
     recipes: &RecipeBook,
     progression: &ProgressionSystems,
+    fishing: &FishingBook,
 ) -> Vec<String> {
     use crate::dungeon_runs::Prop;
     let props = CHESTS.map(chest).into_iter().chain([
@@ -786,6 +805,12 @@ fn world_prefabs(
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain(crate::gearcraft::splitters())
         .chain(progression.effect_paths().into_iter().map(str::to_owned))
+        .chain(fishing.poles.values().flat_map(|pole| {
+            [&pole.projectile, &pole.explosion, &pole.bobber]
+                .into_iter()
+                .filter(|path| !path.is_empty())
+                .cloned()
+        }))
         .collect()
 }
 

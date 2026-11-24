@@ -96,8 +96,11 @@ pub const LOGIN_DAY_MAX: u32 = 7;
 /// The charge `tome.set` takes at most: the largest tome's fill (FACT, the Nekonomicon's 0x284).
 pub const TOME_CHARGE_MAX: u32 = 100_000;
 
+/// The minutes a `challenge.start` run lasts at most: two hours (ours); troved refuses more.
+pub const CHALLENGE_MINUTES_MAX: u32 = 120;
+
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 75] = [
+pub const METHODS: [&str; 78] = [
     "status",
     "server.metrics",
     "telemetry.report",
@@ -159,6 +162,9 @@ pub const METHODS: [&str; 75] = [
     "boards.clear",
     "daily.set",
     "tome.set",
+    "challenge.show",
+    "challenge.start",
+    "challenge.stop",
     "collection.grant",
     "collection.remove",
     "collection.list",
@@ -176,7 +182,7 @@ pub const METHODS: [&str; 75] = [
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 7] = [
+const PARAMLESS: [&str; 9] = [
     "status",
     "server.metrics",
     "mob.list",
@@ -184,6 +190,8 @@ const PARAMLESS: [&str; 7] = [
     "account.pending",
     "world.list",
     "puppet.list",
+    "challenge.show",
+    "challenge.stop",
 ];
 
 /// One admin request.
@@ -482,6 +490,20 @@ pub enum Request {
     /// [`TomeReport`](crate::results::TomeReport).
     #[serde(rename = "tome.set")]
     TomeSet(TomeSetParams),
+    /// `challenge.show`: the hourly challenge's runs now, the next scheduled start and the
+    /// rotation; returns [`ChallengeReport`](crate::results::ChallengeReport).
+    #[serde(rename = "challenge.show")]
+    ChallengeShow,
+    /// `challenge.start`: a challenge of the rotation run now in every hub and adventure world,
+    /// those made later too, for its minutes; refused for a key not in the rotation and for
+    /// minutes outside 1 to [`CHALLENGE_MINUTES_MAX`]. Returns
+    /// [`ChallengeReport`](crate::results::ChallengeReport).
+    #[serde(rename = "challenge.start")]
+    ChallengeStart(ChallengeStartParams),
+    /// `challenge.stop`: the run on now ended in every world, a scheduled one kept off until its
+    /// own end; returns [`ChallengeReport`](crate::results::ChallengeReport).
+    #[serde(rename = "challenge.stop")]
+    ChallengeStop,
     /// `collection.grant`: give an account collectables, stored as its own: one by its key, or
     /// every one of a kind; a player in a world sees its collections, bar and power rank change
     /// at once, an account in no world finds it at its next login. Of kind recipe it unlocks
@@ -1170,6 +1192,17 @@ pub struct DailySetParams {
     /// Its New Player day, 1 to [`LOGIN_DAY_MAX`], unlocked and waiting; 0 starts the days anew.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_day: Option<u32>,
+}
+
+/// Parameters of `challenge.start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeStartParams {
+    /// The challenge's key, one of the rotation's (`challenge.show`), e.g. `candy_quest`.
+    pub key: String,
+    /// How long it runs, 1 to [`CHALLENGE_MINUTES_MAX`]; a scheduled run's 20 without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
 }
 
 /// Parameters of `tome.set`.
@@ -1925,6 +1958,9 @@ impl Request {
             Self::BoardsClear(_) => "boards.clear",
             Self::DailySet(_) => "daily.set",
             Self::TomeSet(_) => "tome.set",
+            Self::ChallengeShow => "challenge.show",
+            Self::ChallengeStart(_) => "challenge.start",
+            Self::ChallengeStop => "challenge.stop",
             Self::CollectionGrant(_) => "collection.grant",
             Self::CollectionRemove(_) => "collection.remove",
             Self::CollectionList(_) => "collection.list",
@@ -1971,7 +2007,8 @@ impl Request {
             | Self::ProgressionShow(_)
             | Self::MetricsShow(_)
             | Self::BadgesList(_)
-            | Self::BoardsShow(_) => false,
+            | Self::BoardsShow(_)
+            | Self::ChallengeShow => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -2014,6 +2051,8 @@ impl Request {
             | Self::BoardsClear(_)
             | Self::DailySet(_)
             | Self::TomeSet(_)
+            | Self::ChallengeStart(_)
+            | Self::ChallengeStop
             | Self::CollectionGrant(_)
             | Self::CollectionRemove(_)
             | Self::MobSpawn(_)
@@ -2130,6 +2169,7 @@ impl Request {
                 InvalidValue::new(format!("hours must be between 1 and {GARDEN_AGE_MAX}")),
             ),
             Self::CraftingSkill(params) => check_free_text("profession", &params.profession),
+            Self::ChallengeStart(params) => check_free_text("key", &params.key),
             Self::ProgressionSet(params) => check_free_text("system", &params.system)
                 .and_then(|()| check_free_text("node", &params.node)),
             Self::MobTitan(MobTitanParams { floor: 0, .. }) => {
@@ -2922,6 +2962,16 @@ mod tests {
                 }),
                 json!({"method": "tome.set", "params": {"account": 3, "charge": 19_500}}),
             ),
+            (Request::ChallengeShow, json!({"method": "challenge.show"})),
+            (
+                Request::ChallengeStart(ChallengeStartParams {
+                    key: "candy_quest".into(),
+                    minutes: Some(5),
+                }),
+                json!({"method": "challenge.start",
+                       "params": {"key": "candy_quest", "minutes": 5}}),
+            ),
+            (Request::ChallengeStop, json!({"method": "challenge.stop"})),
             (
                 Request::GardenAge(GardenAgeParams {
                     account: AccountRef::Id(AccountId(3)),
@@ -3129,6 +3179,8 @@ mod tests {
             "boards.clear",
             "daily.set",
             "tome.set",
+            "challenge.start",
+            "challenge.stop",
             "mob.spawn",
             "mob.titan",
             "mob.despawn",

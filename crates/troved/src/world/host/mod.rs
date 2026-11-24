@@ -60,8 +60,8 @@
 //! share one here too.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -105,8 +105,8 @@ use crate::world::build::{self, BuildRequest};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{self, BlockEntities, StreamPacing};
 use crate::world::content::{
-    self, Catalog, Equippable, HubEntry, Look, MobCatalog, OwnIds, Pick, PlayerProfile,
-    boat_mappings, tower_update,
+    self, Catalog, Equippable, HubEntry, Look, MobCatalog, Override, OwnIds, Pick, PlayerProfile,
+    Schedule, boat_mappings, tower_update,
 };
 use crate::world::inbox::Inbox;
 use crate::world::net_event::MovementUpdate;
@@ -115,6 +115,8 @@ use crate::world::walker::Walker;
 mod admin;
 mod badges;
 mod boards;
+mod challenges;
+pub(crate) use challenges::ChallengeRefusal;
 mod claims;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
 mod contests;
@@ -128,6 +130,7 @@ mod crafting;
 mod daily_bonus;
 mod deals;
 mod deconstruct;
+mod doublers;
 mod encode;
 mod flask;
 mod forge;
@@ -371,6 +374,10 @@ pub(crate) struct HostRecipe {
     /// The worlds troved serves, which `crate::world::WorldManager` keeps
     /// ([`trove_world::Registry::share_served`]).
     pub(crate) served: trove_world::ServedWorlds,
+    /// The hourly challenges' schedule, built once at the start (challenges design section 3.3),
+    /// and the admin's hold on it, one cell for every host (section 3.9).
+    pub(crate) schedule: Arc<Schedule>,
+    pub(crate) challenge_override: Arc<Mutex<Override>>,
     /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
     pub(crate) telemetry: Arc<crate::telemetry::Telemetry>,
 }
@@ -405,6 +412,8 @@ impl HostRecipe {
         }
         host.registry.share_logs(self.logs.clone());
         host.registry.share_served(self.served.clone());
+        host.set_schedule(Arc::clone(&self.schedule));
+        host.share_challenge_override(Arc::clone(&self.challenge_override));
         host.set_telemetry(Arc::clone(&self.telemetry));
         Ok(host)
     }
@@ -740,6 +749,9 @@ struct Member {
     /// Its tome bars, as the store keeps them (`tomes::TOMES_KEY`), in this week; `None` when the
     /// stored ones did not read, its chests then charging nothing.
     tomes: Option<protocol::Tomes>,
+    /// Its hourly challenges (`challenges::CHALLENGES_KEY`), as its own 0x250 holds them; `None`
+    /// when the stored ones did not read, its player then taking no part.
+    challenger: Option<challenges::Challenger>,
     /// Its New Player Rewards' days (`new_player::NEW_PLAYER_KEY`); `None` when the schedule does
     /// not run or the stored days did not read, its window then shut.
     new_player: Option<protocol::LoginDays>,
@@ -921,6 +933,12 @@ pub(crate) struct WorldHost {
     contests: Option<(Arc<Contests>, i64)>,
     contests_at: Option<i64>,
     contest_rankings: HashMap<(i64, i64), Arc<Vec<protocol::BoardRow>>>,
+    /// The hourly challenges' schedule, troved's one ([`WorldHost::set_schedule`]), the admin's
+    /// hold on it, shared by every host, and what each world's players were last told of it
+    /// (`challenges`).
+    schedule: Arc<Schedule>,
+    challenge_override: Arc<Mutex<Override>>,
+    challenge_runs: HashMap<WorldId, challenges::Told>,
     /// The server's telemetry and what this host counted for it since the last metrics copy,
     /// `None` while it is off ([`WorldHost::merge_telemetry`]).
     telemetry: Arc<crate::telemetry::Telemetry>,
@@ -1352,6 +1370,9 @@ impl WorldHost {
             contests: None,
             contests_at: None,
             contest_rankings: HashMap::new(),
+            schedule: Arc::new(Schedule::empty()),
+            challenge_override: Arc::default(),
+            challenge_runs: HashMap::new(),
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
             last_think: Default::default(),
@@ -1594,7 +1615,9 @@ impl WorldHost {
             .with_subclasses(self.stored_subclasses(store, join.account));
         let mastery = self.stored_mastery(store, join.account);
         self.pay_mastery(store, join.account, mastery.level);
-        let (_, hidden) = self.pay_hidden(store, join.account);
+        // Not yet in the world, its Boosts not yet held: nothing is doubled, nothing ends.
+        let (_, doubled, hidden) = self.pay_hidden(store, join.account);
+        self.end_doubled(join.session, doubled);
         let patron = self.patron_at_join(store, join.account);
         let bonus_day = self.weekday();
         let seed = seed
@@ -1631,6 +1654,7 @@ impl WorldHost {
         if let Some(clock) = join.clock {
             self.clocks.entry(join.world).or_insert(clock);
         }
+        let challenger = self.challenger_at_join(store, join.account, join.world, mastery.level);
         let now = Instant::now();
         self.by_entity.insert(join.entity, join.session);
         if join.seat == (Seat::Puppet { visible: false }) {
@@ -1690,6 +1714,7 @@ impl WorldHost {
                 star_bar,
                 bonus_day,
                 tomes,
+                challenger,
                 new_player,
                 hidden,
                 claims,
@@ -1738,6 +1763,8 @@ impl WorldHost {
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
+        let counts = self.doublers_at_join(store, join.session, join.account);
+        direct.extend(counts.into_iter().map(Direct::Message));
         let baited = self.resume_bait(store, join.session, now);
         direct.extend(self.route(baited, Some(join.session)));
         let velocities = self.velocities_for(join.session, join.world);
@@ -1953,6 +1980,7 @@ impl WorldHost {
             .get(&session)
             .and_then(|member| member.tomes.clone());
         let profile = profile.with_tomes(tomes);
+        let profile = profile.with_challenges(self.challenges_shown(session));
         let days = self
             .members
             .get(&session)
@@ -3952,7 +3980,8 @@ impl WorldHost {
     /// ([`Registry::open_next_portals`]), the Patrons that ended end
     /// ([`WorldHost::expire_patrons`]), the Star Bars whose day ended start anew
     /// ([`WorldHost::new_star_days`]) and the Daily Bonuses theirs
-    /// ([`WorldHost::new_bonus_days`]), the items that decayed go ([`Registry::decay`]), and a
+    /// ([`WorldHost::new_bonus_days`]), the hourly challenge's start or end is told
+    /// ([`WorldHost::follow_challenges`]), the items that decayed go ([`Registry::decay`]), and a
     /// flash deal's start or end and a change of the store's books are told
     /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]). Its events go out as the encode
     /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
@@ -3987,6 +4016,7 @@ impl WorldHost {
         self.expire_patrons(store, now);
         self.new_star_days(now);
         self.new_bonus_days(now);
+        self.follow_challenges(now);
         let decayed = self.registry.decay(now);
         self.route(decayed, None);
         self.tell_flash(now);
@@ -4562,15 +4592,17 @@ impl WorldHost {
     /// abilities renewed first ([`WorldHost::renew_unlocked`]). The skills of a craft that ended
     /// or passed a profession tier are kept first (`crafting`), then the floors cleared
     /// ([`WorldHost::keep_clears`]); a tier's mastery is paid once the events are routed, and the
-    /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]).
+    /// rewards of the dungeon chests broken come last ([`WorldHost::chest_rewards`]), then their
+    /// hourly challenge's points ([`WorldHost::challenge_chests`]).
     fn route_with_progress(&mut self, store: &mut Store, events: Vec<Outgoing>) {
         let broke = events.iter().filter_map(|out| match out.event {
-            WorldEvent::ChestBroken { role, at } => Some((out.to, role, at)),
+            WorldEvent::ChestBroken { role, at, biome } => Some((out.to, role, at, biome)),
             _ => None,
         });
         let broke: Vec<_> = broke.collect();
         self.route_gains(store, events);
         self.chest_rewards(store, &broke);
+        self.challenge_chests(store, &broke);
     }
 
     /// [`WorldHost::route_with_progress`] but the chests' rewards.

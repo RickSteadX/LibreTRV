@@ -37,19 +37,20 @@ use trove_admin::{
     WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
 use trove_admin::{
-    BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams, CraftingSkillParams,
-    DailySetParams, GardenAgeParams, MetricsSetParams, TomeSetParams,
+    BadgesGrantParams, BoardsClearParams, BoardsShowParams, ChallengeStartParams,
+    ClaimsGrantParams, CraftingSkillParams, DailySetParams, GardenAgeParams, MetricsSetParams,
+    TomeSetParams,
 };
 use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
 use trove_admin::{TelemetryExportParams, TelemetryReportParams, TelemetrySection};
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, BadgesCommand, BoardsCommand, ClaimsCommand, CollectionCommand,
-    Command, CornerstoneCommand, CraftingCommand, DailyCommand, DungeonCommand, GardenCommand,
-    GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand,
-    MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand, TelemetryCommand,
-    TomeCommand, WalletCommand, WorldCommand, XpCommand,
+    AccountCommand, AuditCommand, BadgesCommand, BoardsCommand, ChallengeCommand, ClaimsCommand,
+    CollectionCommand, Command, CornerstoneCommand, CraftingCommand, DailyCommand, DungeonCommand,
+    GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand,
+    MasteryCommand, MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand,
+    TelemetryCommand, TomeCommand, WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -809,6 +810,11 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             auto,
             clear,
         }),
+        Command::Challenge(ChallengeCommand::Show) => Request::ChallengeShow,
+        Command::Challenge(ChallengeCommand::Start { key, minutes }) => {
+            Request::ChallengeStart(ChallengeStartParams { key, minutes })
+        }
+        Command::Challenge(ChallengeCommand::Stop) => Request::ChallengeStop,
         Command::Garden(GardenCommand::List { account }) => {
             Request::GardenList(AccountParams { account })
         }
@@ -1296,6 +1302,9 @@ fn print_result(
         | Request::BoardsClear(_)
         | Request::DailySet(_)
         | Request::TomeSet(_)
+        | Request::ChallengeShow
+        | Request::ChallengeStart(_)
+        | Request::ChallengeStop
         | Request::GardenList(_)
         | Request::GardenAge(_)
         | Request::CraftingSkill(_)

@@ -572,12 +572,13 @@ async fn enter(
                 let day = (
                     world.weekday(),
                     world.contests_body(std::time::Instant::now()),
+                    world.challenge_service(session),
                 );
                 (present, profile, world.inbox(session), day)
             })
         })
         .await;
-    let (present, profile, inbox, (weekday, contests)) = match joined {
+    let (present, profile, inbox, (weekday, contests, challenge)) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             refused(player, &error);
@@ -622,6 +623,7 @@ async fn enter(
     context.embedded_ids = embedded;
     context.weekday = Some(weekday);
     context.contests = contests;
+    context.challenge = challenge;
     conn.send_all(
         &player
             .instance
@@ -905,6 +907,14 @@ async fn net_event(
                 }
                 _ => note_event(entry, &name, "a claim in another layout; ignored"),
             }
+            Ok(())
+        }
+        net_event::SET_HAS_SEEN_CHALLENGE_ALERT
+            if entry.joined && event.event_constant == Some(net_event::CHALLENGES_COMPONENT_ID) =>
+        {
+            let session = player.session;
+            let host = &player.instance.host;
+            _ = host.post_world(move |store, world| world.challenge_alert_seen(store, session));
             Ok(())
         }
         slot if net_event::CORNERSTONE_EVENTS.contains(&slot) => {

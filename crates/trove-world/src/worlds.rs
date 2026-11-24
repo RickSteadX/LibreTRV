@@ -194,6 +194,41 @@ impl fmt::Display for ZoneLevel {
     }
 }
 
+/// The family word of an official zone's biome path, by the longest prefix of the path's last part
+/// (OBSERVED in the captures' zones): [`Biome::name`]'s words, and their own for the Lost Isles,
+/// Neon City and the Forbidden Spires.
+pub const BIOME_WORDS: &[(&str, &str)] = &[
+    ("highlands", "highlands"),
+    ("highlands_undead", "undead"),
+    ("peacefulhills", "peaceful"),
+    ("faewilds", "fae"),
+    ("frontier", "frontier"),
+    ("tundra", "tundra"),
+    ("candy", "candy"),
+    ("dragon", "dragon"),
+    ("dinosaur", "dino"),
+    ("giantlands", "giantlands"),
+    ("pirate", "pirate"),
+    ("neoncity", "neoncity"),
+    ("spires", "spires"),
+    ("flood_highlands", "highlands"),
+    ("flood_undead", "undead"),
+    ("flood_fae", "fae"),
+    ("flood_isletreasure", "pirate"),
+];
+
+/// The family word of the official biome path `path` ([`BIOME_WORDS`], the longest prefix of its
+/// last part); `None` for a path it lacks.
+#[must_use]
+pub fn official_biome_word(path: &str) -> Option<&'static str> {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    BIOME_WORDS
+        .iter()
+        .filter(|(prefix, _)| last.starts_with(prefix))
+        .max_by_key(|(prefix, _)| prefix.len())
+        .map(|&(_, word)| word)
+}
+
 /// A biome of troved's adventure worlds. Its names and assets are the game's: the zone name key in
 /// the install's language table (`languages/en/objective.binfab`), a lighting and a weather prefab
 /// of the install (FACT, research/w3-world-data-and-content.md section 2), its map sprite and music
@@ -263,6 +298,16 @@ impl Biome {
             Self::Dino => "dino",
             Self::Giantlands => "giantlands",
         }
+    }
+
+    /// The biome an official biome path names (`biome/highlands01`, `biome/faewilds_tombs`), by
+    /// its family word ([`official_biome_word`]) taken as a [`Biome::name`]; `None` for a word
+    /// troved has no biome of (Neon City, the Lost Isles, the Forbidden Spires) or a path it
+    /// lacks.
+    #[must_use]
+    pub fn of_official_path(path: &str) -> Option<Self> {
+        let word = official_biome_word(path)?;
+        Self::ALL.into_iter().find(|biome| biome.name() == word)
     }
 
     /// Its row of data/biomes.yaml's `worldgen`, the `default` row's values where its own leaves

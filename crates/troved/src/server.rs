@@ -979,6 +979,10 @@ impl ServerBuilder {
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let served = trove_world::ServedWorlds::default();
+        // Once, so its warnings are logged once (challenges design section 3.3).
+        let data = crate::world::content::ChallengesData::builtin();
+        let schedule =
+            crate::world::content::Schedule::new(data, &content.challenges, &content.claims);
         let telemetry = Telemetry::new(self.telemetry.clone(), self.build_profile.clone());
         let recipe = HostRecipe {
             content,
@@ -999,6 +1003,8 @@ impl ServerBuilder {
             tower: host_tower.map(|tower| (tower, tower_asks)),
             logs: trove_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
+            schedule: Arc::new(schedule),
+            challenge_override: Arc::default(),
             telemetry: Arc::clone(&telemetry),
         };
         let threads = WorldThreads::new(db_path, recipe.clone());

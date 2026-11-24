@@ -1329,6 +1329,19 @@ mod tests {
         object.get(field).and_then(Value::as_zigzag).unwrap()
     }
 
+    /// The install's Dragons tab sells the three Dragon Coin Boosts, now that they have a use
+    /// (challenges step CH6).
+    #[test]
+    fn the_dragons_book_sells_the_dragon_coin_boosts() {
+        let Some((.., catalog)) = install_catalog() else {
+            return;
+        };
+        for coins in [50, 100, 250] {
+            let id = format!("ITEM_CONSUMABLE_DRAGONCOIN_DOUBLE_{coins}");
+            assert!(catalog.product(&id).is_some(), "{id}");
+        }
+    }
+
     /// The install's Gems tab sells the gem booster box as the official store does.
     #[test]
     fn the_gems_book_sells_the_gem_booster_box_as_officially() {

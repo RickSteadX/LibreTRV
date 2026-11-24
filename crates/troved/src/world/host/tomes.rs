@@ -200,6 +200,7 @@ impl WorldHost {
             Gave {
                 update: None,
                 added,
+                doubled: None,
             },
             told,
         ))

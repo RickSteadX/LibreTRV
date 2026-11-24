@@ -96,12 +96,12 @@ impl WorldHost {
         }
         let mark = serde_json::to_value(days).unwrap_or_default();
         let marks = [(NEW_PLAYER_KEY, &mark)];
-        let (goods, added) = if keys.is_empty() {
+        let (goods, added, doubled) = if keys.is_empty() {
             if let Err(error) = store.profile().set_extras(account, &marks) {
                 warn!(%error, "a player's New Player days not stored");
                 return;
             }
-            (None, None)
+            (None, None, None)
         } else {
             let Ok(gave) = self.give_claim(store, account, &keys, Claiming::Items, &marks) else {
                 return;
@@ -110,13 +110,11 @@ impl WorldHost {
             if let Some(member) = self.members.get_mut(&session) {
                 member.hidden |= gave.update.is_none() && gave.added.is_none();
             }
-            (gave.update, gave.added)
+            (gave.update, gave.added, gave.doubled)
         };
         let mut frame: Vec<_> = goods.into_iter().collect();
         frame.extend(self.keep_login_days(session, days, &schedule, added.as_slice()));
-        if !frame.is_empty() {
-            self.deliver_frame(session, frame, Delivery::Reliable);
-        }
+        self.deliver_doubled(session, frame, doubled.into_iter().collect());
     }
 
     /// Keeps `days` as `session`'s player's: its own update of 0x350, then the deltas `more`.

@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::catalog::{int, objects, text};
+use super::catalog::{float, int, objects, text};
 use super::{Appearance, Modifier};
 use crate::binfab;
 use crate::{Error, Install};
@@ -112,14 +112,17 @@ impl AppearancePools {
 /// The weekday Daily Bonus's data.
 pub const DAILY_BONUS_PATH: &str = "prefabs/loot/dailybonus.binfab";
 
-/// The stat rows of each weekday's Daily Bonus, [`DAILY_BONUS_PATH`] (FACT, 103-457: root field 0
-/// holds a day `{0: weekday, Monday 0, ..., 8: effects}`, an effect `{0: kind, 1: its data}`, and
-/// a `stats` effect's data the `ModData`s of its field 0; rewards design section 4.4). The days'
-/// loot tables and claim factors are not read.
+/// The stat rows and claim factors of each weekday's Daily Bonus, [`DAILY_BONUS_PATH`] (FACT,
+/// 103-457: root field 0 holds a day `{0: weekday, Monday 0, ..., 8: effects}`, an effect `{0:
+/// kind, 1: its data}`, a `stats` effect's data the `ModData`s of its field 0, rewards design
+/// section 4.4; a `claim` effect's data `{0: factor, 1: claim key}`, Friday's doubling the
+/// challenge claims, challenges design F16). The days' loot tables alone are not read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DailyBonuses {
     /// The stat rows by weekday, the days with any.
     pub stats: BTreeMap<i64, Vec<Modifier>>,
+    /// The claim factors by weekday, `(claim key, factor)` in file order, the days with any.
+    pub claims: BTreeMap<i64, Vec<(String, f32)>>,
 }
 
 impl DailyBonuses {
@@ -130,17 +133,30 @@ impl DailyBonuses {
         let Some(root) = doc.root() else {
             return Self::default();
         };
-        let days = objects(root, 0).filter_map(|day| {
-            let effects = objects(day, 8).filter(|effect| effect.str(0) == Some("stats"));
-            let data = effects.filter_map(|effect| effect.get(1)?.as_object());
-            let rows: Vec<Modifier> = data
+        let mut bonuses = Self::default();
+        for day in objects(root, 0) {
+            let Some(weekday) = int(day, 0) else {
+                continue;
+            };
+            let data = |kind: &'static str| {
+                objects(day, 8)
+                    .filter(move |effect| effect.str(0) == Some(kind))
+                    .filter_map(|effect| effect.get(1)?.as_object())
+            };
+            let rows: Vec<Modifier> = data("stats")
                 .flat_map(|data| objects(data, 0).map(Modifier::read))
                 .collect();
-            (!rows.is_empty()).then_some((int(day, 0)?, rows))
-        });
-        Self {
-            stats: days.collect(),
+            let claims: Vec<(String, f32)> = data("claim")
+                .filter_map(|data| Some((data.str(1)?.to_owned(), float(data, 0)?)))
+                .collect();
+            if !rows.is_empty() {
+                bonuses.stats.insert(weekday, rows);
+            }
+            if !claims.is_empty() {
+                bonuses.claims.insert(weekday, claims);
+            }
         }
+        bonuses
     }
 
     /// Reads [`DAILY_BONUS_PATH`]; none when the install lacks it.
@@ -159,6 +175,15 @@ impl DailyBonuses {
     #[must_use]
     pub fn on(&self, weekday: i64) -> &[Modifier] {
         self.stats.get(&weekday).map_or(&[], Vec::as_slice)
+    }
+
+    /// The factor of claim `key` on `weekday` (Monday 0), 1.0 when the day names none.
+    #[must_use]
+    pub fn claim_factor(&self, weekday: i64, key: &str) -> f32 {
+        self.claims
+            .get(&weekday)
+            .and_then(|claims| claims.iter().find(|(claim, _)| claim == key))
+            .map_or(1.0, |(_, factor)| *factor)
     }
 }
 

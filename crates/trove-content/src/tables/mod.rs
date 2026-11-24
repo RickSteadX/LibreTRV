@@ -4,8 +4,8 @@
 //! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
 //! upgrade stations and costs, the Loot Collector's yields, the Shadow Tower's floor sets, the
 //! fuel definitions, gardening's plants, fishing's poles, fish, baits and pools, the badges and the
-//! leaderboards, the progression systems (the Star Chart among them), and what every player owns of
-//! the collectables.
+//! leaderboards, the hourly challenges, the progression systems (the Star Chart among them), and what
+//! every player owns of the collectables.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -16,6 +16,7 @@ mod abilities;
 mod attacks;
 mod badges;
 mod catalog;
+mod challenges;
 mod claims;
 mod class;
 mod class_gear;
@@ -82,6 +83,9 @@ pub use catalog::{
     item_def,
 };
 pub use catalog::{BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT};
+pub use challenges::{
+    CHALLENGE_PATH, Challenge, ChallengeGoal, ChallengeLevel, ChallengeShow, Challenges,
+};
 pub use claims::{
     CLAIM_DIR, Claim, Claims, LoginSchedule, NEW_PLAYER_PATH, STAR_BAR_PATH, StarBarTiers,
     template_claim,
@@ -129,6 +133,7 @@ pub use effects::{
     CANDIDATE_TYPES, CHUNK_ENTITY, COMPONENT_NAMES, Filter, HAS_COMPONENT, HAS_TAG,
     PREVENT_FILTER_TAG, SERVER_ENTITY, component_named,
 };
+pub use effects::{CLAIM_MODIFIER_COMPONENT, ClaimModifier};
 pub use effects::{
     COOLDOWN_CHANGE_COMPONENT, CooldownChange, DROP_COMPONENT, DROP_TABLE_COMPONENT,
     EQUIPMENT_ABILITY_COMPONENT, EquipmentAbility, HOLDER_HIDE_COMPONENT, HolderHide, LootSpec,

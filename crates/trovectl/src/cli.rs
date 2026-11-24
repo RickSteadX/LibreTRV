@@ -188,6 +188,9 @@ pub enum Command {
     /// Show or set a player's tome bars.
     #[command(subcommand)]
     Tome(TomeCommand),
+    /// Show, start or stop the hourly challenge.
+    #[command(subcommand)]
+    Challenge(ChallengeCommand),
     /// Count a player's plants, or make them grow.
     #[command(subcommand)]
     Garden(GardenCommand),
@@ -564,6 +567,23 @@ pub enum DailyCommand {
         #[arg(long, value_name = "N")]
         login_day: Option<u32>,
     },
+}
+
+/// `challenge` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ChallengeCommand {
+    /// The runs on now and where, the next scheduled start and the rotation.
+    Show,
+    /// Run a challenge of the rotation now in every hub and adventure world, new ones too.
+    Start {
+        /// Its key, e.g. candy_quest (`challenge show` lists the rotation).
+        key: String,
+        /// How long it runs, 1 to 120; 20 without it.
+        #[arg(long, value_name = "N")]
+        minutes: Option<u32>,
+    },
+    /// End the run on now; a scheduled one stays off until its own end.
+    Stop,
 }
 
 /// `tome` verbs.

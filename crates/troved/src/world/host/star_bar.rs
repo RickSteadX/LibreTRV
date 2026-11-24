@@ -22,11 +22,16 @@ use trove_entity::Delta;
 use trove_store::{AccountId, Actor, Store, StoreError};
 use trove_world::SessionId;
 use trove_world::dungeon_runs::ChestRole;
+use trove_world::worlds::Biome;
 
 use super::tomes::{OnBar, TOMES_KEY, TomeFill};
 use super::{Delivery, WorldHost, wallet};
 use crate::protocol::{self, LoginDays, STAR_BAR_FILLS, STAR_BAR_GOAL, StarBarShown, Tomes};
 use crate::world::content::{Claiming, RewardsData};
+
+/// A dungeon chest broken, for the rewards of play: who broke it, its role, where it stood and
+/// its dungeon's biome ([`trove_world::WorldEvent::ChestBroken`]).
+pub(super) type BrokenChest = (SessionId, ChestRole, [f32; 3], Option<Biome>);
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's Star Bar.
 pub(super) const STAR_BAR_KEY: &str = "star_bar";
@@ -191,20 +196,16 @@ impl WorldHost {
         }
     }
 
-    /// The rewards of the quest chests broken, each `(breaker, role, where it stood)`, given to
-    /// everyone each credits (module docs; design section 2.5): its stars and their fills, its
-    /// tome charge, then the hidden claims that now fit.
-    pub(super) fn chest_rewards(
-        &mut self,
-        store: &mut Store,
-        chests: &[(SessionId, ChestRole, [f32; 3])],
-    ) {
+    /// The rewards of the quest chests broken, each `(breaker, role, where it stood, biome)`,
+    /// given to everyone each credits (module docs; design section 2.5): its stars and their
+    /// fills, its tome charge, then the hidden claims that now fit.
+    pub(super) fn chest_rewards(&mut self, store: &mut Store, chests: &[BrokenChest]) {
         let Some(ends) = self.star_day() else {
             return;
         };
         let week = self.tome_week();
         let data = RewardsData::builtin();
-        for &(by, role, at) in chests {
+        for &(by, role, at, _) in chests {
             for session in self.registry.chest_credited(by, at) {
                 self.count_chest(session, role);
                 let bars = [self.tome_on_bar(session), self.auto_use_worn(session)];
@@ -253,6 +254,7 @@ impl WorldHost {
         let (account, own) = (member.account, member.entity.0);
         let (patron, hidden) = (member.patron.is_some(), member.hidden);
         let (mut frame, mut goods, mut claims, mut parked) = (vec![], vec![], vec![], false);
+        let mut doubled = Vec::new();
         let (mut bar, mut tomes) = (None, None);
         if let Some(Gained {
             bar: mut gained,
@@ -280,6 +282,7 @@ impl WorldHost {
                 parked |= gave.update.is_none() && gave.added.is_none();
                 goods.extend(gave.update);
                 claims.extend(gave.added);
+                doubled.extend(gave.doubled);
                 (gained, kept) = (filled, true);
             }
             for fill in fills {
@@ -302,6 +305,7 @@ impl WorldHost {
                 parked |= gave.update.is_none() && gave.added.is_none();
                 goods.extend(gave.update.into_iter().chain(used));
                 claims.extend(gave.added);
+                doubled.extend(gave.doubled);
                 (charged, kept) = (Some(fill.after), true);
             }
             let stored = if kept {
@@ -319,14 +323,16 @@ impl WorldHost {
             frame.push(protocol::tome_nag(own));
         }
         if hidden {
-            let (paid, left) = self.pay_hidden(store, account);
+            let (paid, more, left) = self.pay_hidden(store, account);
             goods.extend(paid);
+            doubled.extend(more);
             parked |= left;
         }
         if let Some(member) = self.members.get_mut(&session) {
             member.hidden = parked;
         }
         frame.extend(goods);
+        frame.extend(self.doubled_counts(session, &doubled));
         let charged = tomes.and_then(|tomes| self.keep_tomes(session, tomes));
         let deltas: Vec<_> = charged.into_iter().chain(claims).collect();
         match bar {
@@ -334,6 +340,7 @@ impl WorldHost {
             None if !frame.is_empty() => self.deliver_frame(session, frame, Delivery::Reliable),
             None => {}
         }
+        self.end_doubled(session, doubled);
     }
 
     /// Keeps `bar` as `session`'s player's and tells its client, after `frame`, what changed, or

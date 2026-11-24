@@ -217,7 +217,7 @@ impl WorldHost {
     }
 
     /// The active class of `session`'s player; `None` when it is in no world.
-    fn active_class(&self, session: SessionId) -> Option<ClassId> {
+    pub(super) fn active_class(&self, session: SessionId) -> Option<ClassId> {
         let world = self.registry.world_of(session)?;
         self.registry
             .instance(world)?

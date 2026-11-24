@@ -20,6 +20,7 @@ mod atlas;
 mod built;
 mod captured;
 mod catalog;
+mod challenges;
 mod costume;
 mod deals;
 mod dungeon_map;
@@ -56,6 +57,8 @@ pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
 pub(crate) use self::catalog::{
     Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product, granted_collectable, item_refusal,
 };
+pub(crate) use self::challenges::splitmix64;
+pub use self::challenges::{ChallengesData, Override, Run, Schedule};
 pub use self::costume::{ATTACHMENTS, COSTUME, Costumes, EFFECTS, boat_mappings, with_secondary};
 pub use self::deals::{DEALS, DealBook, DealView, Deals};
 pub use self::dungeon_map::{
@@ -132,6 +135,10 @@ pub struct EntryContext {
     /// The `leaderboardcontest` service's 0x2E6, built at the entry (badges and leaderboards
     /// design section 4.6); `None`, the captured one, for an entry rendered outside a world host.
     pub contests: Option<Vec<u8>>,
+    /// The `challengeservice` service's 0x24E, the world's hourly challenge built at the entry
+    /// (challenges design section 3.5); `None`, the captured one, for an entry rendered outside a
+    /// world host.
+    pub challenge: Option<Vec<u8>>,
 }
 
 impl EntryContext {
@@ -162,6 +169,7 @@ impl EntryContext {
             embedded_ids: Vec::new(),
             weekday: None,
             contests: None,
+            challenge: None,
         }
     }
 
@@ -202,6 +210,7 @@ impl fmt::Debug for EntryContext {
             .field("embedded_ids", &self.embedded_ids.len())
             .field("weekday", &self.weekday)
             .field("contests", &self.contests.as_ref().map(Vec::len))
+            .field("challenge", &self.challenge.as_ref().map(Vec::len))
             .finish()
     }
 }

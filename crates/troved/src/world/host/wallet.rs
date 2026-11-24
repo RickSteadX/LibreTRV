@@ -26,6 +26,7 @@ use trove_world::{
 };
 
 use super::claims::{AdHoc, new_row};
+use super::doublers::Doubled;
 use super::{ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
@@ -46,6 +47,9 @@ pub(crate) struct Given {
     pub(crate) online: bool,
     /// A purchase's own update of the buyer's items and wallet, which its answer carries.
     pub(crate) update: Option<RawMessage>,
+    /// What the Dragon Coin Boosts its player holds added to a claim's give, for the end of the
+    /// frame that tells it ([`WorldHost::deliver_doubled`]).
+    pub(super) doubled: Option<Doubled>,
 }
 
 /// Why [`WorldHost::grant_inner`] gave nothing (rewards design section 2.2).
@@ -222,6 +226,16 @@ impl WorldHost {
             .iter()
             .filter_map(|(kind, key)| Some(entry(CollectionKindName::of(*kind)?.as_str(), key)));
         unlocks.extend(names);
+        // A claim pays more by the Dragon Coin Boosts its player holds (`doublers`).
+        let doubled = (shown.filter(|_| claim))
+            .and_then(|(session, _)| self.doubled(store, session, account, &items));
+        for (item, extra) in doubled.iter().flat_map(|doubled| &doubled.extra) {
+            *items.entry(item).or_default() += extra;
+        }
+        let doubled_marks = doubled.iter().flat_map(|doubled| &doubled.marks);
+        let marks: Vec<(&str, &serde_json::Value)> = (marks.iter().copied())
+            .chain(doubled_marks.map(|(key, value)| (*key, value)))
+            .collect();
         // A boost bought while one of its kind runs (FACT reason 12; shop design section 6.4).
         if let Cost::Paid(session, ..) = cost
             && items
@@ -276,7 +290,7 @@ impl WorldHost {
                 admin,
                 used: spent.is_some(),
                 claim,
-                marks,
+                marks: &marks,
                 claims: &claims,
             };
             let wallet = store.wallets().buy(account, &product.id, price, &purchase);
@@ -309,6 +323,7 @@ impl WorldHost {
             return Ok(Given {
                 online: false,
                 update: None,
+                doubled,
             });
         };
         let own = |out: &trove_world::Outgoing| {
@@ -351,6 +366,7 @@ impl WorldHost {
         Ok(Given {
             online: true,
             update: build(&wallet, receipt.as_ref()).filter(|_| !told),
+            doubled,
         })
     }
 

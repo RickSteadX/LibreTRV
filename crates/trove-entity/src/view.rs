@@ -399,6 +399,7 @@ impl<'a> ObjectView<'a> {
         obj(
             &self.sections,
             self.def.map(|_| self.class.as_str()),
+            None,
             &mut Flags::default(),
         )
     }
@@ -823,8 +824,11 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
             }
             _ => return unreadable(flags),
         },
-        Value::Object(object) => Val::Obj(obj(std::slice::from_ref(object), expect.class, flags)?),
-        Value::Sections(sections) => Val::Obj(obj(sections, expect.class, flags)?),
+        Value::Object(object) => {
+            let sections = std::slice::from_ref(object);
+            Val::Obj(obj(sections, expect.class, expect.category, flags)?)
+        }
+        Value::Sections(sections) => Val::Obj(obj(sections, expect.class, expect.category, flags)?),
         Value::Vector { items, .. } => Val::List(
             items
                 .iter()
@@ -940,11 +944,16 @@ fn element_fits(expect: Expect<'_>, value: &Value<'_>) -> bool {
 /// export did not resolve has none); every field is kept, a repeated number too ([`nth_field`]),
 /// and [`Obj::get`] gives the first.
 ///
-/// A polymorphicobject whose f0 names a class of the schema has f1 read as that class
-/// ([`polymorphic`]).
-fn obj(sections: &[Object<'_>], class: Option<&str>, flags: &mut Flags) -> Option<Obj> {
+/// A polymorphicobject whose f0 names a class of the schema in `category` has f1 read as that
+/// class ([`polymorphic`]).
+fn obj(
+    sections: &[Object<'_>],
+    class: Option<&str>,
+    category: Option<&str>,
+    flags: &mut Flags,
+) -> Option<Obj> {
     if class == Some(POLYMORPHIC)
-        && let Some(held) = polymorphic(sections)
+        && let Some(held) = polymorphic(sections, category)
     {
         let inner = obj_of(&held.parts, Some(held.class), flags)?;
         let mut out = Obj::new();
@@ -984,7 +993,7 @@ fn obj_of(parts: &[&[Field<'_>]], class: Option<&str>, flags: &mut Flags) -> Opt
 }
 
 /// The object a polymorphicobject's f1 holds, and the class its f0 names: as written, and by its
-/// name in the schema ([`Schema::polymorphic_class`]).
+/// name in the schema ([`Schema::polymorphic_class_in`]).
 struct Held<'v, 'a> {
     name: &'v str,
     class: &'static str,
@@ -998,8 +1007,8 @@ struct Held<'v, 'a> {
 /// those of each further section in a section of the polymorphicobject's own, and its own END
 /// closes one more, empty (OBSERVED: the requirements of the atlas, docs/research/
 /// w1-world-change-and-atlas.md section 5). `None` when the sections are not of that form or f0
-/// names no class of the schema.
-fn polymorphic<'v, 'a>(sections: &'v [Object<'a>]) -> Option<Held<'v, 'a>> {
+/// names no class of the schema in `category`.
+fn polymorphic<'v, 'a>(sections: &'v [Object<'a>], category: Option<&str>) -> Option<Held<'v, 'a>> {
     let (first, later) = sections.split_first()?;
     let [f0, f1, rest @ ..] = first.fields.as_slice() else {
         return None;
@@ -1010,7 +1019,7 @@ fn polymorphic<'v, 'a>(sections: &'v [Object<'a>]) -> Option<Held<'v, 'a>> {
         return None;
     };
     let name = std::str::from_utf8(name).ok()?;
-    let (class, def) = Schema::get().polymorphic_class(name)?;
+    let (class, def) = Schema::get().polymorphic_class_in(category, name)?;
     let mut parts = vec![base.fields.as_slice()];
     match later.split_last() {
         None if rest.is_empty() => {}

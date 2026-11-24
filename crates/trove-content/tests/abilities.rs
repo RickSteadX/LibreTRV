@@ -672,8 +672,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .count();
     let ready_listed = listed.iter().filter(|path| uses.engine_ready(path)).count();
     assert_eq!(ready_listed + use_items, uses.engine_ready_count());
-    // Each class's subclass passive is read, a lone 0x12A at slot type 34, and runs but for five
-    // whose tiers' triggers hold fields the engine does not run (subclass step SC2).
+    // Each class's subclass passive is read, a lone 0x12A at slot type 34, and all 18 run
+    // (subclass step SC2, subclass passives steps SP1 to SP4).
     let passives: Vec<(&str, &str)> = uses.subclass_passives().collect();
     assert_eq!(passives.len(), 18);
     let mut inert = Vec::new();
@@ -685,14 +685,161 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
             inert.push(class);
         }
     }
-    let unrun = [
-        "dracolyte",
-        "knight",
-        "piratelord",
-        "shadowhunter",
-        "tombraiser",
+    assert!(inert.is_empty(), "{inert:?}");
+    // Subclass passives step SP1: the ready items whose chain holds a trigger of f26 or f35 are
+    // the three passives; the other users are no item's (prestige rings, an orphan).
+    let reads_sp1 = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
+        Some(EffectDetail::Trigger(trigger)) => trigger.on_dealt_type.is_some() || trigger.on_low,
+        _ => false,
+    };
+    let sp1_items: Vec<&str> = (uses.iter())
+        .filter(|held| uses.engine_ready(&held.path))
+        .filter(|held| effects.reach(held.reaches()).prefabs.iter().any(reads_sp1))
+        .map(|held| held.path.as_str())
+        .collect();
+    let subclass = |name: &str| format!("abilities/subclass/{name}");
+    let three = [
+        "dracolyte/dracolyte",
+        "knight/knight",
+        "shadow_hunter/shadow_hunter",
     ];
-    assert_eq!(inert, unrun);
+    assert_eq!(sp1_items, three.map(subclass));
+    let sp1_triggers = effects.iter().filter(|prefab| reads_sp1(prefab));
+    let unready: Vec<&str> = sp1_triggers
+        .filter(|prefab| !tables::Readiness::of_chain(&prefab.path, effects).chain_ready())
+        .map(|prefab| prefab.path.as_str())
+        .collect();
+    assert!(unready.is_empty(), "{unready:?}");
+    // The Knight's mount chain runs: a ground mount's ride sets its speed by tier, its own
+    // `ground_movespeed` rows nullified.
+    let mount = subclass("knight/knight_effect_mount");
+    assert!(tables::Readiness::of_chain(&mount, effects).chain_ready());
+    let speeds: Vec<f32> = (1..=7)
+        .map(|tier| {
+            let path = subclass(&format!("knight/knight_effect_tier{tier}"));
+            let Some(EffectDetail::Stats(stats)) = effects
+                .get(&path)
+                .and_then(|found| Some(&found.effect.as_ref()?.detail))
+            else {
+                panic!("{path}: no 0x110")
+            };
+            let rows = stats.modifiers.iter();
+            let rows: Vec<_> = rows.map(|m| (m.stat, m.op, m.label.as_str())).collect();
+            assert_eq!(
+                rows,
+                [
+                    (8, 3, "ground_movespeed"),
+                    (8, 2, "knightSubclassMovementSpeed")
+                ],
+                "{path}"
+            );
+            stats.modifiers[1].amount
+        })
+        .collect();
+    assert_eq!(speeds, [95.0, 97.0, 100.0, 105.0, 110.0, 120.0, 125.0]);
+    // Subclass passives step SP2: the 18 `Basic` places with a start velocity all run, and the
+    // one ready item reaching one is the Pirate Lord's passive. The others are the lucky pets',
+    // two crafting items', and mobs' (the mantas' own and the Amperium Punchbot's key), which are
+    // no item's; Flakbeard's and the briefcase thrower's stay out on their auras' class.
+    let started = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
+        Some(EffectDetail::Spawn(spawn)) => {
+            spawn.place.eq_ignore_ascii_case(tables::BASIC) && spawn.launch.is_some()
+        }
+        _ => false,
+    };
+    let places: Vec<&str> = effects
+        .iter()
+        .filter(started)
+        .map(|p| p.path.as_str())
+        .collect();
+    assert_eq!(places.len(), 18, "{places:?}");
+    let unready: Vec<&&str> = (places.iter())
+        .filter(|path| !tables::Readiness::of_chain(path, effects).chain_ready())
+        .collect();
+    assert!(unready.is_empty(), "{unready:?}");
+    let sp2_items: Vec<&str> = (uses.iter())
+        .filter(|held| uses.engine_ready(&held.path))
+        .filter(|held| effects.reach(held.reaches()).prefabs.iter().any(started))
+        .map(|held| held.path.as_str())
+        .collect();
+    assert_eq!(sp2_items, [subclass("pirate_lord/pirate_lord")]);
+    // Subclass passives step SP3: the ready items whose chain holds a trigger of f17, or of f22
+    // beside a hit event, are the Tomb Raiser's passive (since step SP4) and the 24 all-class
+    // Explosive Epilogue and Pyrodisc large gems, which troved does not socket
+    // (`Registry::class_gems`). The puppy pets' bone procs stay out on their ally effect.
+    let reads_sp3 = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
+        Some(EffectDetail::Trigger(t)) => {
+            let hits = t.on_taken
+                || t.on_taken_by_brain
+                || t.on_dealt
+                || t.on_fell
+                || t.on_critical
+                || t.on_low_victim
+                || t.on_dealt_type.is_some()
+                || t.on_low;
+            t.on_kill || (hits && !t.dead_tag.is_empty())
+        }
+        _ => false,
+    };
+    let sp3_items: BTreeSet<&str> = (uses.iter())
+        .filter(|held| uses.engine_ready(&held.path))
+        .filter(|held| effects.reach(held.reaches()).prefabs.iter().any(reads_sp3))
+        .map(|held| held.path.as_str())
+        .collect();
+    let gems: BTreeSet<String> = ["blue", "red", "yellow"]
+        .into_iter()
+        .flat_map(|colour| {
+            let kinds = ["npcdeath_damage_aura", "npcdeath_explosion"].into_iter();
+            kinds.flat_map(move |kind| {
+                (109..=112).map(move |tier| format!("item/gem/large/{colour}_{kind}_t{tier}"))
+            })
+        })
+        .collect();
+    let tomb = subclass("tomb_raiser/tomb_raiser");
+    let sp3_expected = gems.iter().map(String::as_str).chain([tomb.as_str()]);
+    assert_eq!(sp3_items, sp3_expected.collect());
+    for proc in ["low", "high"] {
+        let path = format!("abilities/equipment/dogs_increased_bones_proc_{proc}");
+        let bones = tables::Readiness::of_chain(&path, effects);
+        assert_eq!(
+            bones.unread,
+            ["abilities/equipment/dogs_increased_bones_aoe_ally_effect"]
+        );
+    }
+    // f30 is not read on a death: the install's one f9 trigger with f30,
+    // `effects/mysticism/buff/mana_npcdeath_all`, a consumable's, lies outside this table.
+    let near_blocked = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
+        Some(EffectDetail::Trigger(t)) => t.on_near_death && !t.blocked_tags.is_empty(),
+        _ => false,
+    };
+    assert_eq!(effects.iter().filter(near_blocked).count(), 0);
+    // Subclass passives step SP4: the ready items whose chain reaches a `minionShooter` are the
+    // Tomb Raiser's passive (pet3) and the Fae Trickster's prestige Mobilize, a swap-in that only
+    // a prestige root swaps onto the bar, which no held item reaches; the Pirate Lord's prestige
+    // cannoneer is no item's.
+    let shoots = |prefab: &&Prefab| {
+        (prefab.behaviour.as_ref()).is_some_and(|b| b.is(tables::Behaviour::MINION_SHOOTER))
+    };
+    let sp4_items: Vec<&str> = (uses.iter())
+        .filter(|held| uses.engine_ready(&held.path))
+        .filter(|held| effects.reach(held.reaches()).prefabs.iter().any(shoots))
+        .map(|held| held.path.as_str())
+        .collect();
+    let mobilize = "abilities/mods_01/trickster/mod_01_summon_turrets";
+    assert_eq!(sp4_items, [mobilize, tomb.as_str()]);
+    let swapped_in = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
+        Some(EffectDetail::Swap(swaps)) => swaps
+            .iter()
+            .any(|swap| tables::prefab_key(&swap.to) == mobilize),
+        _ => false,
+    };
+    let swaps: Vec<&Prefab> = effects.iter().filter(swapped_in).collect();
+    assert_eq!(swaps.len(), 1);
+    let worn = |held: &&tables::AbilityUse| {
+        let reach = effects.reach(held.reaches()).prefabs;
+        reach.iter().any(|prefab| prefab.path == swaps[0].path)
+    };
+    assert_eq!(uses.iter().filter(worn).count(), 0);
     // All five of the ice mage's bar abilities and its passive run on the engine, with the
     // class gem's iceshards and highlighted passive.
     for name in ICE_MAGE_BAR

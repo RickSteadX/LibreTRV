@@ -2927,7 +2927,8 @@ impl Registry {
             let at = fell.at;
             events.extend(self.drop_each(world, &fell, &looters, now, "a dungeon chest's"));
             if let Some(role) = prop.chest_role() {
-                let broken = crate::WorldEvent::ChestBroken { role, at };
+                let biome = prop.chest_biome();
+                let broken = crate::WorldEvent::ChestBroken { role, at, biome };
                 events.push(Outgoing::new(by, broken));
             }
         }

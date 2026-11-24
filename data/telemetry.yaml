@@ -324,6 +324,8 @@ refusals:
   merchants::Refusal::NoStore: admission
   merchants::Refusal::NoOffer: data_miss
   merchants::Refusal::NotPlain: data_miss
+  # An admin's challenge start (challenges step CH5): a key not in the rotation or minutes out of range.
+  challenges::ChallengeRefusal: misuse
 
 # The class of a note_event reason (troved's own words) by a phrase it contains, first row first:
 # layout, refused or by_design; any other reason is plain ignored. A layout miss is also a desync.

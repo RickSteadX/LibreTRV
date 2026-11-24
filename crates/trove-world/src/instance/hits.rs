@@ -598,7 +598,8 @@ impl Sim {
     /// the mob side, by a player's chain, on a minion the mobs fight, by a mob's, or on a creature
     /// minion, by itself), or a hit its dealer deals nothing of; each lands nothing, f16 and spawns
     /// included. A Cursed Skulls totem, which has none, is noted as struck by a player's chain
-    /// ([`Sim::struck_totems`]). Its holder's triggers hear a death it deals.
+    /// ([`Sim::struck_totems`]). Its holder's triggers hear a death it deals, and its dealer's the
+    /// death of a mob.
     pub(crate) fn land(
         &mut self,
         target: EntityId,
@@ -719,6 +720,8 @@ impl Sim {
             moved: moved.is_some(),
         };
         let mut spent = Vec::new();
+        // A mob's kill is its dealer's (`Heard::Killed`), asked before its death changes it.
+        let brained = self.ents.brain.contains_key(&target);
         // The damage modifiers read a type 4 as its dealer's class has it, on either path.
         let typed = class_preferred(damage, dealer.preferred).unwrap_or(*damage);
         for _ in 0..if dealt.double { 2 } else { 1 } {
@@ -760,6 +763,7 @@ impl Sim {
                 victim: target,
                 by: dealer.by,
                 tags: hit.tags,
+                damage_type: typed.damage_type,
                 critical: struck.critical,
                 health,
                 max,
@@ -793,6 +797,8 @@ impl Sim {
                     by: dealer.by,
                     tags: hit.tags,
                     effect: hit.damage.flags & EFFECT_HIT_FLAG != 0,
+                    health,
+                    max,
                 };
                 self.hear(target, taken);
             }
@@ -809,6 +815,10 @@ impl Sim {
                             killer: dealer.entity,
                         },
                     );
+                    // The killing hit's dealer alone, no chain's player (FACT `FUN_140655a20`).
+                    if brained && moved.is_none() && !own {
+                        self.hear(dealer.entity, Heard::Killed { dead: target });
+                    }
                 }
                 break;
             }

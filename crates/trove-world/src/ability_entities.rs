@@ -30,11 +30,12 @@
 //!   per 0.1 s.
 //! - A trap's bullet stopping on a block is told as a mob's (OBSERVED: a removal alone on a
 //!   player).
-//! - A 0x11A spawns at its holder, a `Basic` place at its offset (FACT `FUN_14086bfc0`), its flags
-//!   handing on the caster, team and stats (INFERRED); a player's chain's minion of f9 false is
-//!   born with `noloot` (FACT f9's help text); `RandomVelocity` draws with the instance's dice
-//!   (INFERRED); a `Ring` sets them evenly round the heading (FACT `FUN_14086c630`; OBSERVED, every
-//!   group of the new capture).
+//! - A 0x11A spawns at its holder, a `Basic` place at its offset, moving at its f15.f1.f0 turned
+//!   by its holder's heading (FACT `FUN_14086bfc0`; the Pirate Lord's shell, born on its victim's
+//!   team by f9 0, which its hits do not use), its flags handing on the caster, team and stats
+//!   (INFERRED); a player's chain's minion of f9 false is born with `noloot` (FACT f9's help
+//!   text); `RandomVelocity` draws with the instance's dice (INFERRED); a `Ring` sets them evenly
+//!   round the heading (FACT `FUN_14086c630`; OBSERVED, every group of the new capture).
 //! - A zone spawn's creature ([`NPC_ZONE`]) is a mob of Normal rank (INFERRED), its caster its
 //!   owner (f3), unhurt for f11 and `UNHURT_HOLD` more, gone at f8 or its 0x142, within the
 //!   world's `max_mobs`, naming the spawner's holder as where it came from ([`MobView::from`]); a
@@ -1915,9 +1916,11 @@ impl Sim {
                         };
                         ringed(at, &ring, fanned.unwrap_or(0.0))
                     }
+                    // A `Basic` start velocity from its offset, zero for any other place.
                     (None, None, None, Some(launch)) => {
                         let turns = (turn, facing.unwrap_or(0.0), yaw.unwrap_or(0.0));
-                        (at, self.launched(launch, turns))
+                        let from = [0, 1, 2].map(|k| at[k] + spawn.offset[k]);
+                        (from, self.launched(launch, turns))
                     }
                     (None, None, None, None) => {
                         ([0, 1, 2].map(|k| at[k] + spawn.offset[k]), [0.0; 3])

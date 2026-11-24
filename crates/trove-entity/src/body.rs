@@ -433,7 +433,7 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
         (T::Coordinate, Val::Ints(v)) if v.len() == 3 => Ok(()),
         (T::Intpair, Val::Ints(v)) if v.len() == 2 => Ok(()),
         (T::Object, Val::Obj(obj)) => {
-            check_obj(field.class.as_deref(), obj, &format!("{at} f{num}"))
+            check_obj(field.class.as_deref(), None, obj, &format!("{at} f{num}"))
         }
         (T::Array | T::Objectarray | T::Formatstring, Val::List(items)) => {
             if items.is_empty()
@@ -498,13 +498,15 @@ pub(crate) fn check_elements<'v>(
         if let Some(ElementDef {
             kind: elem_kind,
             class,
+            category,
             ..
         }) = element
         {
             let fits = match (elem_kind, item) {
                 (FieldType::Unknown, _) => true,
                 (FieldType::Object, Val::Obj(obj)) => {
-                    check_obj(class.as_deref(), obj, &format!("{at} f{}[{i}]", field.num))?;
+                    let at = format!("{at} f{}[{i}]", field.num);
+                    check_obj(class.as_deref(), category.as_deref(), obj, &at)?;
                     true
                 }
                 (FieldType::Objectarray, Val::List(_)) => true,
@@ -548,8 +550,14 @@ fn scalar_fits(kind: FieldType, value: &Val) -> bool {
 }
 
 /// Checks an object's fields against its class, when the class is known; a polymorphicobject's
-/// f1 against the class its f0 names, when the schema has that class ([`POLYMORPHIC`]).
-fn check_obj(class: Option<&str>, obj: &Obj, at: &str) -> Result<(), BuildError> {
+/// f1 against the class its f0 names in `category`, when the schema has that class
+/// ([`POLYMORPHIC`]).
+fn check_obj(
+    class: Option<&str>,
+    category: Option<&str>,
+    obj: &Obj,
+    at: &str,
+) -> Result<(), BuildError> {
     let Some(def) = class.and_then(|name| Schema::get().class(name)) else {
         return Ok(());
     };
@@ -566,18 +574,19 @@ fn check_obj(class: Option<&str>, obj: &Obj, at: &str) -> Result<(), BuildError>
         }
     }
     if class == Some(POLYMORPHIC)
-        && let (Some(named), Some(Val::Obj(held))) = (polymorphic_class(obj), obj.get(0, 1))
+        && let (Some(named), Some(Val::Obj(held))) =
+            (polymorphic_class(obj, category), obj.get(0, 1))
     {
-        check_obj(Some(named), held, &format!("{at} f1 ({named})"))?;
+        check_obj(Some(named), None, held, &format!("{at} f1 ({named})"))?;
     }
     Ok(())
 }
 
-/// The class a polymorphicobject's f0 names, by its name in the schema, when the schema has it
-/// ([`Schema::polymorphic_class`]).
-fn polymorphic_class(obj: &Obj) -> Option<&'static str> {
+/// The class a polymorphicobject's f0 names in `category`, by its name in the schema, when the
+/// schema has it ([`Schema::polymorphic_class_in`]).
+fn polymorphic_class(obj: &Obj, category: Option<&str>) -> Option<&'static str> {
     match obj.get(0, 0) {
-        Some(Val::Str(name)) => Some(Schema::get().polymorphic_class(name)?.0),
+        Some(Val::Str(name)) => Some(Schema::get().polymorphic_class_in(category, name)?.0),
         _ => None,
     }
 }
@@ -699,7 +708,7 @@ pub(crate) fn tree<'a>(
             items: v.iter().map(|i| Value::Varint(zigzag(*i))).collect(),
             element: Element::Scalar(0x0),
         },
-        Val::Obj(obj) => element_object(obj, expect.class, payloads),
+        Val::Obj(obj) => element_object(obj, expect.class, expect.category, payloads),
         Val::List(items) => Value::Vector {
             items: items
                 .iter()
@@ -756,12 +765,17 @@ pub(crate) fn tree<'a>(
     }
 }
 
-/// An object as a field value or element, its fields as its class has them: one section as an
-/// object, several as sections.
-fn element_object<'a>(obj: &'a Obj, class: Option<&str>, payloads: &'a Payloads<'_>) -> Value<'a> {
+/// An object as a field value or element, its fields as its class has them (a polymorphicobject's
+/// f1 as the class its f0 names in `category`): one section as an object, several as sections.
+fn element_object<'a>(
+    obj: &'a Obj,
+    class: Option<&str>,
+    category: Option<&str>,
+    payloads: &'a Payloads<'_>,
+) -> Value<'a> {
     let def = class.and_then(|name| Schema::get().class(name));
     let held = if class == Some(POLYMORPHIC) {
-        polymorphic_class(obj)
+        polymorphic_class(obj, category)
     } else {
         None
     };
@@ -889,6 +903,7 @@ mod tests {
                 class: None,
                 name: None,
                 vtable: Some("0x140fe7ab8".into()),
+                category: None,
             }),
             class: None,
             meaning: None,

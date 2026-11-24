@@ -123,9 +123,14 @@ impl WorldHost {
         let (seed, now) = (crate::admin::roll_seed(), Instant::now());
         let used = if self.registry.gearcraft_of(session, item).is_some() {
             self.registry.use_gearcraft_item(session, item, seed, now)
-        } else if self.registry.boost_of(session, item).is_some() {
+        } else if let Some(effect) = self.registry.boost_of(session, item) {
             let used = self.registry.use_boost(session, item, now);
-            used.inspect(|_| self.keep_boosts(store, session, now))
+            used.inspect(|_| {
+                self.keep_boosts(store, session, now);
+                if let Some(member) = self.members.get(&session) {
+                    self.doubler_put_on(store, member.account, &effect);
+                }
+            })
         } else if self.registry.bait_of(session, item).is_some() {
             self.registry.use_bait(session, item, now)
         } else {

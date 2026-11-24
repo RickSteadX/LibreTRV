@@ -940,6 +940,9 @@ pub enum WorldEvent {
         role: crate::dungeon_runs::ChestRole,
         /// Where it stood.
         at: [f32; 3],
+        /// The biome of a dungeon's boss chest, `None` for a Shadow Tower room's (the hourly
+        /// challenges score by it).
+        biome: Option<crate::worlds::Biome>,
     },
     /// A player's active class's gear changed ([`crate::gear`]): an equip, an unequip, or a change
     /// of its class inventory's slots of the class. To the player, every slot that changed; to

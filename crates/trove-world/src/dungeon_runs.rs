@@ -64,6 +64,15 @@ impl Prop {
         matches!(self, Self::Chest(..) | Self::ShadowChest | Self::QuestChest)
     }
 
+    /// The biome of a dungeon's boss chest; `None` for any other prop (a Shadow Tower room's).
+    #[must_use]
+    pub const fn chest_biome(self) -> Option<Biome> {
+        match self {
+            Self::Chest(biome, _) => Some(biome),
+            _ => None,
+        }
+    }
+
     /// The row of biomes.yaml's props that places it, for a chest ([`ChestRole`]).
     #[must_use]
     pub const fn chest_role(self) -> Option<ChestRole> {
