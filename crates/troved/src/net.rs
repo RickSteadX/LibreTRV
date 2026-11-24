@@ -49,6 +49,9 @@ use trove_frame::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::telemetry::conn::{PEER_CLOSED, PEER_RESET};
+use crate::telemetry::{ConnTally, Outcome};
+
 /// The address a peer is checked and counted by: IPv4-mapped IPv6 addresses become IPv4.
 #[must_use]
 pub fn canonical_ip(ip: IpAddr) -> IpAddr {
@@ -293,6 +296,28 @@ impl ConnError {
             ))
             || matches!(self, Self::Frame(FrameError::Truncated { .. }))
     }
+
+    /// The end as the telemetry counts it (`disconnect`): the client closed or reset the
+    /// connection, or what broke it.
+    pub(crate) fn reason(&self) -> &'static str {
+        use std::io::ErrorKind;
+        match self {
+            Self::Closed | Self::Frame(FrameError::Truncated { .. }) => PEER_CLOSED,
+            Self::Frame(FrameError::Io(error)) => match error.kind() {
+                ErrorKind::UnexpectedEof => PEER_CLOSED,
+                ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe => PEER_RESET,
+                _ => "io_error",
+            },
+            Self::Frame(_) => "frame",
+            Self::Anomalies(_) => "anomalies",
+            Self::Encode(_) => "encode",
+            Self::LoginFrameTooLarge { .. } => "login_frame",
+            Self::SendTimeout(_) => "send_timeout",
+            Self::Ended(_) => "entry_failed",
+        }
+    }
 }
 
 /// A [`FrameDecoder`] that moves each whole frame into an allocation of its own before
@@ -383,10 +408,18 @@ pub(crate) struct Conn {
     send_timeout: Duration,
     /// The flag of every frame sent: plain until [`Conn::deflate_sends`].
     send_flag: Flag,
+    /// What the telemetry counts of this connection's calls (`crate::telemetry`); `None` when
+    /// it is off.
+    tally: Option<ConnTally>,
 }
 
 impl Conn {
-    pub(crate) fn new(stream: TcpStream, settings: &ConnSettings) -> Self {
+    /// A connection of `stream`, its calls counted in `tally`.
+    pub(crate) fn new(
+        stream: TcpStream,
+        settings: &ConnSettings,
+        tally: Option<ConnTally>,
+    ) -> Self {
         let recv_config = FrameConfig {
             strictness: Strictness::Strict,
             max_body_len: settings.max_client_frame,
@@ -415,6 +448,36 @@ impl Conn {
             max_client_frame: settings.max_client_frame,
             send_timeout: settings.send_timeout,
             send_flag: Flag::Plain,
+            tally,
+        }
+    }
+
+    /// The telemetry's tally of this connection, when telemetry is on.
+    pub(crate) fn tally(&mut self) -> Option<&mut ConnTally> {
+        self.tally.as_mut()
+    }
+
+    /// The connection ends for `reason`, troved's own word, unless a reason was given before
+    /// ([`ConnTally::ended`]); a recv or send error gives its own ([`ConnError::reason`]).
+    pub(crate) fn end_reason(&mut self, reason: &'static str) {
+        if let Some(tally) = &mut self.tally {
+            tally.ended(reason);
+        }
+    }
+
+    /// `result`, its error given as the connection's end.
+    fn noted<T>(&mut self, result: Result<T, ConnError>) -> Result<T, ConnError> {
+        if let Err(error) = &result {
+            self.end_reason(error.reason());
+        }
+        result
+    }
+
+    /// The dispatch met the message of `type_id` it was given with `outcome`
+    /// ([`ConnTally::outcome`]).
+    pub(crate) fn outcome(&mut self, type_id: u32, outcome: Outcome) {
+        if let Some(tally) = &mut self.tally {
+            tally.outcome(type_id, outcome);
         }
     }
 
@@ -423,6 +486,9 @@ impl Conn {
     /// fields do not parse is skipped rather than counted as an anomaly (module docs).
     pub(crate) fn logged_in(&mut self) {
         self.logged_in = true;
+        if let Some(tally) = &mut self.tally {
+            tally.logged_in();
+        }
         self.payload_limit = usize::try_from(self.max_client_frame).unwrap_or(usize::MAX);
         self.parse_limits = crate::protocol::IN_GAME_LIMITS;
         self.reader
@@ -455,8 +521,17 @@ impl Conn {
     /// skipped. Cancel-safe: the only await point is the frame read, which keeps partial input
     /// buffered.
     pub(crate) async fn recv(&mut self) -> Result<RawMessage, ConnError> {
+        let received = self.next_message().await;
+        self.noted(received)
+    }
+
+    async fn next_message(&mut self) -> Result<RawMessage, ConnError> {
         loop {
             if let Some(message) = self.inbox.pop_front() {
+                // Counted as the dispatch gets it, one message a call.
+                if let Some(tally) = &mut self.tally {
+                    tally.received(&message);
+                }
                 return Ok(message);
             }
             let segment = match self.reader.next().await {
@@ -464,7 +539,11 @@ impl Conn {
                 Some(Err(error)) => return Err(error.into()),
                 Some(Ok(segment)) => segment,
             };
-            self.last_rx = Instant::now();
+            let now = Instant::now();
+            if let Some(tally) = &mut self.tally {
+                tally.frame_in(now.saturating_duration_since(self.last_rx));
+            }
+            self.last_rx = now;
             if !segment.anomalies.is_empty() {
                 for anomaly in &segment.anomalies {
                     debug!(%anomaly, "frame anomaly");
@@ -481,6 +560,7 @@ impl Conn {
                 // Never parsed; it may still hold a ticket, so wipe it.
                 wipe(segment.payload);
                 wipe(segment.compressed);
+                self.misuse("login_frame_too_large", 1);
                 return Err(ConnError::LoginFrameTooLarge {
                     len,
                     limit: self.payload_limit,
@@ -499,6 +579,11 @@ impl Conn {
                     Ok(message) => self.inbox.push_back(message),
                     Err(anomaly) if self.logged_in && is_unparsed_body(&anomaly) => {
                         self.unparsed = self.unparsed.saturating_add(1);
+                        if let (Some(tally), Anomaly::Body { type_id, .. }) =
+                            (&mut self.tally, &anomaly)
+                        {
+                            tally.undecodable(*type_id);
+                        }
                         if self.unparsed == 1 {
                             debug!(
                                 anomaly = %anomaly_kind(&anomaly),
@@ -515,6 +600,7 @@ impl Conn {
                 }
             }
             if walk.stopped_at_limit() {
+                self.misuse("parse_limit", 1);
                 debug!(
                     limit = limits.max_messages,
                     "more messages in one frame than the parse limits allow; the rest was dropped"
@@ -529,6 +615,7 @@ impl Conn {
 
     /// Counts anomalies that are not frame-layer ones (a known message that does not decode).
     pub(crate) fn note_anomalies(&mut self, count: usize) -> Result<(), ConnError> {
+        self.misuse("anomalies", u64::try_from(count).unwrap_or(u64::MAX));
         self.anomalies = self
             .anomalies
             .saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
@@ -536,6 +623,13 @@ impl Conn {
             Err(ConnError::Anomalies(self.anomalies))
         } else {
             Ok(())
+        }
+    }
+
+    /// Counts `n` of a cap the client met, as `misuse`/`cap` (`crate::telemetry`).
+    fn misuse(&mut self, cap: &'static str, n: u64) {
+        if let Some(tally) = &mut self.tally {
+            tally.issue("misuse", cap, n);
         }
     }
 
@@ -558,7 +652,15 @@ impl Conn {
 
     /// Sends one message in its own frame, within the send timeout.
     pub(crate) async fn send(&mut self, message: &RawMessage) -> Result<(), ConnError> {
-        let frame = frame_of(std::slice::from_ref(message), self.send_flag)?;
+        let sent = self.send_one_frame(std::slice::from_ref(message)).await;
+        self.noted(sent)
+    }
+
+    async fn send_one_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+        let (frame, len) = frame_of(messages, self.send_flag)?;
+        if let Some(tally) = &mut self.tally {
+            tally.sent(messages, len);
+        }
         match tokio::time::timeout(self.send_timeout, self.writer.send(frame)).await {
             Ok(sent) => Ok(sent?),
             Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
@@ -568,11 +670,8 @@ impl Conn {
     /// Sends several messages in one frame, within the send timeout: how the official AS
     /// sends messages it queued together (docs/research/s2b-s7a-login-anatomy.md section 8).
     pub(crate) async fn send_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
-        let frame = frame_of(messages, self.send_flag)?;
-        match tokio::time::timeout(self.send_timeout, self.writer.send(frame)).await {
-            Ok(sent) => Ok(sent?),
-            Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
-        }
+        let sent = self.send_one_frame(messages).await;
+        self.noted(sent)
     }
 
     /// Sends several messages, one frame each, with a single flush, all within the send
@@ -580,18 +679,32 @@ impl Conn {
     pub(crate) async fn send_all(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
         let flag = self.send_flag;
         let writer = &mut self.writer;
+        let tally = &mut self.tally;
         let sent = tokio::time::timeout(self.send_timeout, async move {
             for message in messages {
-                writer
-                    .feed(frame_of(std::slice::from_ref(message), flag)?)
-                    .await?;
+                let message = std::slice::from_ref(message);
+                let (frame, len) = frame_of(message, flag)?;
+                if let Some(tally) = tally.as_mut() {
+                    tally.sent(message, len);
+                }
+                writer.feed(frame).await?;
             }
             writer.flush().await?;
             Ok::<(), ConnError>(())
         });
-        match sent.await {
+        let sent = match sent.await {
             Ok(sent) => sent,
             Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
+        };
+        self.noted(sent)
+    }
+}
+
+impl Drop for Conn {
+    /// The tally goes to the book a last time; the requests still waiting were never answered.
+    fn drop(&mut self) {
+        if let Some(tally) = &mut self.tally {
+            tally.finish();
         }
     }
 }
@@ -619,14 +732,18 @@ fn is_unparsed_body(anomaly: &Anomaly) -> bool {
 }
 
 /// One frame with `flag` holding `messages`. The encoded bytes are wiped when the frame is
-/// dropped, since server messages carry session tokens.
-fn frame_of(messages: &[RawMessage], flag: Flag) -> Result<OutFrame, ConnError> {
+/// dropped, since server messages carry session tokens. Given with its payload's length.
+fn frame_of(messages: &[RawMessage], flag: Flag) -> Result<(OutFrame, usize), ConnError> {
     let len = messages.iter().map(RawMessage::encoded_len).sum();
     let mut encoded = Zeroizing::new(Vec::with_capacity(len));
     for message in messages {
         message.encode_into(&mut encoded)?;
     }
-    Ok(OutFrame::new(flag, Bytes::from_owner(WipedBytes(encoded))))
+    let len = encoded.len();
+    Ok((
+        OutFrame::new(flag, Bytes::from_owner(WipedBytes(encoded))),
+        len,
+    ))
 }
 
 /// A byte buffer that is zeroed when the last `Bytes` referencing it is dropped.

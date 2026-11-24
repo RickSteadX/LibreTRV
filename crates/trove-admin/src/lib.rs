@@ -45,11 +45,12 @@ pub use request::{
     ItemSearchParams, KIT_NAME_MAX, LevelSetParams, MASTERY_GRANT_MAX, MASTERY_LEVEL_MAX, METHODS,
     MOB_SPAWN_MAX, MasteryGrantParams, MasterySetParams, MobSpawnParams, MobTitanParams,
     PUPPET_ATTACK_MAX_SECONDS, PUPPET_ATTACK_MIN_SECONDS, PUPPET_COORDINATE_MAX, PUPPET_SPAWN_MAX,
-    PUPPET_WANDER_MAX, PrivilegeName, PuppetActParams, PuppetAction, PuppetAddParams, PuppetParams,
-    RARITY_MAX, Request, WORLD_TIER_MAX, WorldAssignParams, WorldCreateParams,
-    WorldDungeonPlaceParams, WorldParams, WorldPlaceObjectParams, WorldProtectParams,
-    WorldProtectionParams, WorldPvpParams, WorldRegenParams, WorldResetParams, WorldTpParams,
-    WorldUnprotectParams, WorldZoneParams, XP_GRANT_MAX, XpGrantParams,
+    PUPPET_WANDER_MAX, PrivilegeName, ProgressionAction, ProgressionSetParams, PuppetActParams,
+    PuppetAction, PuppetAddParams, PuppetParams, RARITY_MAX, Request, SubclassSetParams,
+    WORLD_TIER_MAX, WorldAssignParams, WorldCreateParams, WorldDungeonPlaceParams, WorldParams,
+    WorldPlaceObjectParams, WorldProtectParams, WorldProtectionParams, WorldPvpParams,
+    WorldRegenParams, WorldResetParams, WorldTpParams, WorldUnprotectParams, WorldZoneParams,
+    XP_GRANT_MAX, XpGrantParams,
 };
 pub use request::{
     BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams, CurrencyName,
@@ -58,6 +59,9 @@ pub use request::{
 pub use request::{CraftingSkillParams, GARDEN_AGE_MAX, GardenAgeParams};
 pub use request::{
     DAILY_FILLS_MAX, DAILY_STARS_MAX, DailySetParams, LOGIN_DAY_MAX, TOME_CHARGE_MAX, TomeSetParams,
+};
+pub use request::{
+    TelemetryExportParams, TelemetryReportParams, TelemetrySection, TelemetryWindow,
 };
 pub use server::{
     Actor, AdminBackend, DEFAULT_SOCKET_PATH, SOCKET_MODE, bind_admin_socket, serve, to_result,

@@ -14033,12 +14033,17 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
         }
     }
     assert_eq!(gone_at, Some(at + 12_040));
-    let [(when, changes)] = &back[..] else {
+    // Since the liquid flow wakes on every change (step FI2a), the pit's acid, which stands till
+    // 13 s, runs into the freed cells beside it a step (0.5 s) after the next tick.
+    let [(when, changes), (flowed_at, flowed)] = &back[..] else {
         panic!("{back:?}");
     };
     assert!((at + 12_000..=at + 12_040).contains(when), "{when}");
     assert_eq!(cells(changes), laid);
     assert!(changes.iter().all(|(_, block)| *block == Block::Air));
+    assert!((when + 500..=when + 600).contains(flowed_at), "{flowed_at}");
+    let beside_pit = [[3, -1], [3, 1], [4, 0]].map(|[x, z]| BlockPos::new(x, 32, z));
+    assert_eq!(cells(flowed), BTreeSet::from(beside_pit));
     let (put, back_at) = (Block::Palette(acid), at + 13_000);
     assert_eq!(over_pit, [(at + 1_000, put), (back_at, Block::Air)]);
     // A pool where no one stands, the dice on its snake.
@@ -14123,6 +14128,17 @@ fn the_installs_hydrakken_pool_flows_a_ring_of_acid_that_goes_back_with_it() {
     let [(laid_at, laid), (flowed_at, flowed), (back_at, back)] = &seen[..] else {
         panic!("{seen:?}");
     };
+    // Every acid cell, put or flowed by the liquid flow (step FI2b), carries data 0 below the
+    // converter's flag and turn bits: acid's row has no levels, no falling bit and no cover.
+    let shown = seen
+        .iter()
+        .flat_map(|(_, changed)| changed.values().flatten());
+    let acid: Vec<&(u16, u32)> = shown.filter(|(kind, _)| [83, 84].contains(kind)).collect();
+    assert_eq!(acid.len(), 26);
+    assert!(
+        acid.iter().all(|(_, data)| data & 0x07FF_FFFF == 0),
+        "{acid:?}"
+    );
     // 4 by 3 of acid at its act, the cells whose box lies within 1.25 of it.
     let xs: BTreeSet<i32> = laid.keys().map(|pos| pos.x).collect();
     let zs: BTreeSet<i32> = laid.keys().map(|pos| pos.z).collect();

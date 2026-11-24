@@ -56,6 +56,7 @@ enum Feed {
     SecondsInWorld,
     PinataThrown,
     PinataLooted,
+    Fished,
     ItemGained,
     GardenWatered,
     GardenHarvested,
@@ -68,7 +69,7 @@ enum Feed {
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -82,6 +83,7 @@ impl Feed {
         Self::SecondsInWorld,
         Self::PinataThrown,
         Self::PinataLooted,
+        Self::Fished,
         Self::ItemGained,
         Self::GardenWatered,
         Self::GardenHarvested,
@@ -91,6 +93,33 @@ impl Feed {
         Self::LoginBest,
         Self::TowerBoss,
     ];
+
+    /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
+    /// feeds that set a profile value ([`Tally::set`]) rather than count an act.
+    fn act(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Kill => "kill",
+            Self::Death => "death",
+            Self::BlockBroken => "block_broken",
+            Self::BlockPlaced => "block_placed",
+            Self::LockboxOpened => "lockbox_opened",
+            Self::QuestChest => "quest_chest",
+            Self::Deconstructed => "deconstructed",
+            Self::Composted => "composted",
+            Self::Forged => "forged",
+            Self::Purchase => "purchase",
+            Self::SecondsInWorld => "seconds_in_world",
+            Self::PinataThrown => "pinata_thrown",
+            Self::PinataLooted => "pinata_looted",
+            Self::Fished => "fished",
+            Self::ItemGained => "item_gained",
+            Self::GardenWatered => "garden_watered",
+            Self::GardenHarvested => "garden_harvested",
+            Self::LoginDay => "login_day",
+            Self::TowerBoss => "tower_boss",
+            Self::ParagonTotal | Self::LoginStreak | Self::LoginBest => return None,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -637,6 +666,7 @@ impl WorldHost {
     /// Counts a quest chest of `role` that credited `session`'s player.
     pub(super) fn count_chest(&mut self, session: SessionId, role: ChestRole) {
         self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
+        self.count_chest_role(session, role);
     }
 
     /// Counts a store purchase of `session`'s player.
@@ -693,6 +723,7 @@ impl WorldHost {
                 }
                 Act::PinataThrown => self.feed(session, Feed::PinataThrown, 1, |_| true),
                 Act::PinataLooted => self.feed(session, Feed::PinataLooted, 1, |_| true),
+                Act::Fished => self.feed(session, Feed::Fished, 1, |_| true),
             }
         }
     }
@@ -709,11 +740,15 @@ impl WorldHost {
         self.feed(session, feed, 1, |_| true);
     }
 
-    /// Adds `n` to each counter of `session`'s player that `feed` moves and whose filter `takes`.
+    /// Adds `n` to each counter of `session`'s player that `feed` moves and whose filter `takes`,
+    /// and counts the act for the telemetry, across players ([`WorldHost::count_act`]).
     fn feed(&mut self, session: SessionId, feed: Feed, n: i64, takes: impl Fn(&Counted) -> bool) {
         let member = self.members.get_mut(&session);
         if let Some(tally) = member.and_then(|member| member.tally.as_mut()) {
             tally.feed(feed, n, takes);
+        }
+        if let Some(act) = feed.act() {
+            self.count_act(session, act, n);
         }
     }
 
@@ -735,6 +770,7 @@ impl WorldHost {
             && tally.count_day(today)
         {
             write(store, vec![(account, tally)], (now, wall));
+            self.count_act(session, "login_day", 1);
         }
     }
 
@@ -744,11 +780,21 @@ impl WorldHost {
         let Some(today) = self.game_day(now) else {
             return;
         };
-        let tallies = self.members.values_mut().filter_map(|m| m.tally.as_mut());
-        let mut counted = false;
-        tallies.for_each(|tally| counted |= tally.count_day(today));
-        if counted {
+        let mut counted = Vec::new();
+        for (session, member) in &mut self.members {
+            if member
+                .tally
+                .as_mut()
+                .is_some_and(|tally| tally.count_day(today))
+            {
+                counted.push(*session);
+            }
+        }
+        if !counted.is_empty() {
             self.write_tallies_at(store, None, now);
+        }
+        for session in counted {
+            self.count_act(session, "login_day", 1);
         }
     }
 

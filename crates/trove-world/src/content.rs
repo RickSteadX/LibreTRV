@@ -1,8 +1,8 @@
 //! The game content the world needs: the block palette, the items that place objects, the class
 //! table with each class's level records, the item catalog, the power rank table, the gem
 //! tiers, the class abilities' uses, the one table of prefabs with what the world reads of
-//! them (the attacks, the mobs' kinds and the props' health), and the recipes, stations,
-//! professions and claims crafting reads.
+//! them (the attacks, the mobs' kinds and the props' health), the recipes, stations,
+//! professions and claims crafting reads, and fishing's tables.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -10,10 +10,10 @@ use trove_content::Install;
 
 use trove_content::tables::{
     self, AbilityUse, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys,
-    CreatureShots, CreatureSwings, DeconstructBook, FloorSets, GemDusts, GemInsurance, GemSlots,
-    GemTiers, ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys, Multipliers,
-    Plants, PowerRankTable, Prefabs, Professions, Readiness, RecipeBook, ShotKeys, StationBook,
-    ThrowPoints,
+    CreatureShots, CreatureSwings, DeconstructBook, FishingBook, FloorSets, GemDusts, GemInsurance,
+    GemSlots, GemTiers, ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys,
+    Multipliers, Plants, PowerRankTable, Prefabs, Professions, ProgressionSystems, Readiness,
+    RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 use trove_content::tables::{
     Appearance, AppearancePools, BadgeTable, DailyBonuses, FuelDefs, LeaderboardTable,
@@ -155,10 +155,15 @@ pub struct WorldContent {
     pub fuels: FuelDefs,
     /// Gardening's tables ([`Plants`], [`crate::garden`]); empty unless read or given.
     pub plants: Plants,
+    /// Fishing's tables ([`FishingBook`], [`crate::fishing`]); empty unless read or given.
+    pub fishing: FishingBook,
     /// The badges' groups, tiers and rewards ([`BadgeTable`]); empty unless read or given.
     pub badges: BadgeTable,
     /// The leaderboards ([`LeaderboardTable`]); empty unless read or given.
     pub leaderboards: LeaderboardTable,
+    /// The progression systems by name, the Star Chart's `standard` among them
+    /// ([`ProgressionSystems`], [`crate::progression`]); empty unless read or given.
+    pub progression: ProgressionSystems,
 }
 
 impl WorldContent {
@@ -210,8 +215,10 @@ impl WorldContent {
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::default(),
             plants: Plants::default(),
+            fishing: FishingBook::default(),
             badges: BadgeTable::default(),
             leaderboards: LeaderboardTable::default(),
+            progression: ProgressionSystems::default(),
         }
     }
 
@@ -397,9 +404,12 @@ impl WorldContent {
         let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
         let items = tables::load_placeable_items(install)?;
         let plants = Plants::load(install)?;
+        let fishing = FishingBook::load(install)?;
+        let pools = (fishing.pools.iter()).map(|(path, pool)| (path.as_str(), &pool.body[..]));
         let blocks = BlockCatalog::from_palette(&tables::load_block_palette(install)?)?
             .with_items(&items)?
-            .with_plants(&plants, &items)?;
+            .with_plants(&plants, &items)?
+            .with_bodies(pools, &items)?;
         let objects = ObjectCatalog::from_items(&items, &blocks, |path| {
             install.entry(&format!("prefabs/{path}.binfab")).is_some()
         });
@@ -436,8 +446,9 @@ impl WorldContent {
         let mastery = MasteryTable::load(install)?;
         let data = Arc::clone(crate::data::Data::builtin());
         let recipes = RecipeBook::load(install)?;
-        let (mut abilities, prefabs) =
-            AbilityUses::load(install, &catalog, world_prefabs(&data, &catalog, &recipes))?;
+        let progression = ProgressionSystems::load(install)?;
+        let roots = world_prefabs(&data, &catalog, &recipes, &progression);
+        let (mut abilities, prefabs) = AbilityUses::load(install, &catalog, roots)?;
         crate::flask::use_cooldowns(&mut abilities, &data.tuning().flask.use_cooldowns)?;
         // What a wear leaves off of a flask the engine runs by its use alone
         // (`Instance::put_on_worn`).
@@ -580,8 +591,10 @@ impl WorldContent {
             loot_tags: LootTags::builtin().clone(),
             fuels: FuelDefs::load(install)?,
             plants,
+            fishing,
             badges: BadgeTable::default(),
             leaderboards: LeaderboardTable::load(install)?,
+            progression,
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {
@@ -590,6 +603,12 @@ impl WorldContent {
                 rank,
                 id,
                 "a badge tier names a reward no reward defines"
+            );
+        }
+        for name in content.data.fishing().unknown_in(&content.fishing) {
+            tracing::warn!(
+                name,
+                "a name of data/fishing.yaml the install's fishing tables lack"
             );
         }
         content.vault_keys = crate::locks::keys(&content);
@@ -732,11 +751,13 @@ fn laid_clear_of_spawn(
 /// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
 /// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
 /// effects a jump and a placed block put on a player, the recipes' completion effects (the
-/// gearcrafts', [`crate::gearcraft`]) and the Gearcrafter's Vault's splitters.
+/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters and the effects the
+/// progression systems' upgrades put on ([`crate::progression`]).
 fn world_prefabs(
     data: &crate::data::Data,
     catalog: &ItemCatalog,
     recipes: &RecipeBook,
+    progression: &ProgressionSystems,
 ) -> Vec<String> {
     use crate::dungeon_runs::Prop;
     let props = CHESTS.map(chest).into_iter().chain([
@@ -764,6 +785,7 @@ fn world_prefabs(
         .chain(data.player_place_effects().iter().cloned())
         .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
         .chain(crate::gearcraft::splitters())
+        .chain(progression.effect_paths().into_iter().map(str::to_owned))
         .collect()
 }
 

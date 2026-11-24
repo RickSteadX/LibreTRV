@@ -101,6 +101,30 @@ pub(crate) fn join_destination(fields: &[RawField]) -> Option<Destination> {
     hub.then_some(Destination::Hub)
 }
 
+/// The `SD_JOIN_WORLD` kinds the telemetry names a join by; any other is `<unlisted>`.
+const JOIN_KINDS: std::ops::RangeInclusive<i128> = 0..=31;
+
+/// What the telemetry counts an atlas join troved does not serve under (`crash_risk`): the item
+/// an `SD_ATLAS_JOIN` (`atlas`) names when it is one of troved's atlas, an `SD_JOIN_WORLD`'s
+/// kind when it is a small one, else `<unlisted>`; never another value of the client's.
+pub(crate) fn unserved_join(atlas: bool, fields: &[RawField]) -> String {
+    let named = if atlas {
+        int_field(fields, ATLAS_ITEM)
+            .and_then(|id| i64::try_from(id).ok())
+            .filter(|id| crate::world::content::atlas_item_ids().any(|item| item == *id))
+            .map(|id| format!("atlas:{id}"))
+    } else {
+        int_field(fields, JOIN_KIND)
+            .filter(|kind| JOIN_KINDS.contains(kind))
+            .map(|kind| format!("join:{kind}"))
+    };
+    let what = if atlas { "atlas" } else { "join" };
+    format!(
+        "unserved_world/{}",
+        named.unwrap_or_else(|| format!("{what}:<unlisted>"))
+    )
+}
+
 /// Whether `session`'s player may enter the adventure world of `tier`
 /// ([`trove_world::Registry::tier_admission`]); `Err` holds the refusal's code: the tier's
 /// requirements not met, or access denied when the player is in no world.
@@ -116,6 +140,7 @@ async fn admit(shared: &Shared, session: &Session, tier: ZoneLevel) -> Result<()
         })?;
     admission.map_err(|refusal| {
         info!(session = session.id, %refusal, "the tier is locked to the player");
+        shared.telemetry.refused(&refusal);
         match refusal {
             // `NM_WORLD_INFO` has no Light code (FACT): a short Light is the requirements' too.
             TierRefusal::PowerRank { .. } | TierRefusal::Light { .. } => {
@@ -411,7 +436,17 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
         }
     }
-    .ok_or(protocol::WORLD_NOT_FOUND)?;
+    .ok_or_else(|| {
+        let what = match to {
+            Destination::Hub => "hub",
+            Destination::Run(_) => "run",
+            _ => "world",
+        };
+        shared
+            .telemetry
+            .issue("crash_risk", &format!("unserved_world/{what}"));
+        protocol::WORLD_NOT_FOUND
+    })?;
     let from_kind = served(shared, session.assignment().world)
         .map_or(trove_store::WorldKind::Hub, |instance| instance.world.kind);
     let transfer = protocol::world_transfer(from_kind, target.world.kind, &target.portal_key);
@@ -424,6 +459,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         .change_world(session, assignment, transfer)
         .map_err(|refusal| {
             info!(session = session.id, %refusal, "no world change");
+            shared.telemetry.refused(&refusal);
             protocol::WORLD_ACCESS_DENIED
         })?;
     let info = protocol::WorldInfo {

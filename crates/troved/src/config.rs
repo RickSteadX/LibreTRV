@@ -65,6 +65,38 @@ pub struct Config {
     /// The leaderboards' contests.
     #[serde(default)]
     pub leaderboards: LeaderboardsConfig,
+    /// What troved records of the client's calls, its own issues and what players use.
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
+}
+
+/// `telemetry`: troved's own record of the client calls it leaves unanswered, its potential
+/// issues and what players use, in its own rotated files (`crate::telemetry`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TelemetryConfig {
+    /// On by default (the owner, 2026-11-24); off, troved counts nothing and writes no file.
+    pub enabled: bool,
+    /// Where the files go; `telemetry` beside `store.db_path` by default.
+    pub dir: Option<PathBuf>,
+    /// Seconds between writes, 60 to 3600.
+    pub flush_every_s: u64,
+    /// Days a file is kept, 1 to 365.
+    pub keep_days: u32,
+    /// The most the files take together, in MiB, 1 to 4096; the oldest go first.
+    pub max_mb: u64,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            dir: None,
+            flush_every_s: 600,
+            keep_days: 30,
+            max_mb: 200,
+        }
+    }
 }
 
 /// `leaderboards`.
@@ -704,7 +736,31 @@ impl Config {
         self.check_logging(&mut issues);
         self.check_limits(&mut issues);
         self.check_timeouts(&mut issues);
+        self.check_telemetry(&mut issues);
         issues.0
+    }
+
+    /// Where the telemetry files go: `telemetry.dir`, else `telemetry` beside the database.
+    #[must_use]
+    pub fn telemetry_dir(&self) -> PathBuf {
+        self.telemetry.dir.clone().unwrap_or_else(|| {
+            let parent = self.store.db_path.parent().unwrap_or_else(|| Path::new(""));
+            parent.join("telemetry")
+        })
+    }
+
+    /// The `telemetry` section as the server uses it.
+    #[must_use]
+    pub fn telemetry_settings(&self) -> crate::telemetry::TelemetrySettings {
+        let telemetry = &self.telemetry;
+        crate::telemetry::TelemetrySettings {
+            enabled: telemetry.enabled,
+            dir: Some(self.telemetry_dir()),
+            flush_every: Duration::from_secs(telemetry.flush_every_s),
+            keep_days: telemetry.keep_days,
+            max_bytes: telemetry.max_mb.saturating_mul(1 << 20),
+            ..crate::telemetry::TelemetrySettings::default()
+        }
     }
 
     /// Non-fatal observations worth logging at startup and printing in `check-config`.
@@ -1052,6 +1108,28 @@ impl Config {
         }
     }
 
+    fn check_telemetry(&self, issues: &mut Issues) {
+        let telemetry = &self.telemetry;
+        issues.empty_paths(&[("telemetry.dir", &telemetry.dir, "a directory")]);
+        for (key, value, range) in [
+            (
+                "telemetry.flush_every_s",
+                telemetry.flush_every_s,
+                60..=3600,
+            ),
+            (
+                "telemetry.keep_days",
+                u64::from(telemetry.keep_days),
+                1..=365,
+            ),
+            ("telemetry.max_mb", telemetry.max_mb, 1..=4096),
+        ] {
+            if !range.contains(&value) {
+                issues.push(key, format!("must be {} to {}", range.start(), range.end()));
+            }
+        }
+    }
+
     fn check_timeouts(&self, issues: &mut Issues) {
         let timeouts = &self.timeouts;
         if timeouts.login == 0 {
@@ -1242,6 +1320,11 @@ world:
         assert_eq!(config.world.map_columns, None);
         assert_eq!(config.world.map_beyond, MapBeyondKind::Generated);
         assert_eq!(config.world.map_seed, 0);
+        assert_eq!(config.telemetry, TelemetryConfig::default(), "telemetry on");
+        assert_eq!(
+            config.telemetry_dir(),
+            PathBuf::from("/var/lib/troved/telemetry")
+        );
     }
 
     #[test]

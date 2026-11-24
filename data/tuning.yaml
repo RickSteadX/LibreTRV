@@ -181,11 +181,6 @@ wear:
   max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
   trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3; OBSERVED
 
-# The liquid a block converter lays (trove_world::converters): its patch flows while its holder lives.
-liquids:
-  flow_ms: 500                # a patch's sources spread flowing liquid round them this often from its first act; OBSERVED 103-463 capture 2026-11-14: the Hydrakken's acid flowed from about 0.5 s; the period ours
-  flow_most: 256              # most cells one patch holds; ours, past the 48 seen where two pools met
-
 # Crafting at a station (trove_world::crafting).
 crafting:
   station_reach: 12.0         # a player this near a station crafts at it, troved's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN (crafting U9); ours

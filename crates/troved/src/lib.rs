@@ -52,6 +52,7 @@ pub mod server;
 pub(crate) mod sessions;
 pub mod startup;
 pub(crate) mod store_actor;
+pub mod telemetry;
 pub(crate) mod token;
 pub(crate) mod tower;
 pub(crate) mod travel;

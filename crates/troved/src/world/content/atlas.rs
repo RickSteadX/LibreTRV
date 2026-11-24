@@ -110,6 +110,24 @@ const LIGHT_STAT: i64 = 39;
 /// The `Stat` requirement's comparison: 0, `Min` (FACT, the enum at `0x141362240`; OBSERVED).
 const AT_LEAST: i64 = 0;
 
+/// The tutorial's item's id (OBSERVED, the official atlas).
+const TUTORIAL_ITEM_ID: i64 = -2;
+
+/// The geode hub's item's id (OBSERVED, the official atlas).
+const GEODE_HUB_ITEM_ID: i64 = -47;
+
+/// The ids of every item of the atlas [`atlas_body`] sends, in its order: what an `SD_ATLAS_JOIN`
+/// can name.
+pub fn atlas_item_ids() -> impl Iterator<Item = i64> {
+    let tiers = ZoneLevel::all().map(tier_item_id);
+    let others = OTHER_WORLDS.iter().flat_map(OtherWorld::ids);
+    std::iter::once(HUB_ITEM_ID)
+        .chain(tiers)
+        .chain([LOBBY_ITEM_ID, TUTORIAL_ITEM_ID])
+        .chain(others)
+        .chain([GEODE_HUB_ITEM_ID])
+}
+
 /// The id of `tier`'s item: what `SD_ATLAS_JOIN` field 0 carries back when the atlas joins it.
 #[must_use]
 pub fn tier_item_id(tier: ZoneLevel) -> i64 {
@@ -325,11 +343,21 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
 ];
 
 impl OtherWorld {
+    /// The id of its item of `level`.
+    fn id(&self, level: u8) -> i64 {
+        self.first_id - i64::from(level - self.levels.start())
+    }
+
+    /// Its items' ids, the first level's first.
+    fn ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.levels.clone().map(|level| self.id(level))
+    }
+
     /// Its items, the first level's first.
     fn items(&self) -> impl Iterator<Item = Val> + '_ {
         self.levels.clone().map(|level| {
             let tier = ZoneLevel::new(level).expect("a zone level");
-            let id = self.first_id - i64::from(level - self.levels.start());
+            let id = self.id(level);
             let description = self.description.replace("{}", &level.to_string());
             let light = (level >= self.light_from).then(|| tier.light_minimum());
             let portal = world_portal(tier, self.portal, (self.name, description), light);
@@ -350,7 +378,7 @@ fn tutorial() -> Val {
         )
         .and_then(|p| p.set(17, Val::Int(0)))
         .expect("the tutorial's fields");
-    item("tutorial01", -2, portal)
+    item("tutorial01", TUTORIAL_ITEM_ID, portal)
 }
 
 /// The official atlas's geode hub: its item, type 4 as the hub's, f28 1, so the atlas joins it
@@ -363,7 +391,7 @@ fn geode_hub() -> Val {
         "$prefabs_placeable_portal_hub_geode_item_description",
         1,
     );
-    item("geode", -47, portal)
+    item("geode", GEODE_HUB_ITEM_ID, portal)
 }
 
 /// The `portaldata` of the hub's item (module docs).
@@ -594,6 +622,8 @@ mod tests {
         let items = items(&atlas_body());
         // The official atlas's 52 (OBSERVED).
         assert_eq!(items.len(), 52);
+        let ids: Vec<i64> = items.iter().map(|(_, id, _)| *id).collect();
+        assert_eq!(atlas_item_ids().collect::<Vec<_>>(), ids);
         let (key, id, hub) = &items[0];
         assert_eq!((key.as_str(), *id), (HUB_NODE, HUB_ITEM_ID));
         assert_eq!((int(hub, 0), int(hub, 28)), (Some(HUB_ITEM), Some(0)));

@@ -40,7 +40,7 @@
 //! | The world's id on the wire is negative ([`wire_world_id`]) | `world` | OBSERVED sign; the value is INFERRED |
 //! | `MovementUpdate` ([`crate::world::net_event::movement_update`]) goes through trove-world, which applies its interest radius; the mover gets [`confirm_event`], the others [`transform_update`] | `world::game`, `world::host` | OBSERVED forms (s1-gameplay-messages section 3) |
 //! | A player's outbox holds 512 frames and 1 MiB; past half, messages wait and go out joined, and only a client that stopped reading loses movement, then its connection | `world::host` | ours |
-//! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
+//! | `WORLD_NET_EVENT` `SetClass` switches the class and is answered with [`class_switch_reply`]; `SetSubclass` with [`subclass_reply`]; the game actions (ping, jumps, facing, conveyances, interactions) are answered and relayed with the builders of the section "Game actions" below; any other event is logged by name and parameter kinds and ignored, the connection kept | `world::game`, `world::actions` | OBSERVED (s1-gameplay-messages section 4, s7-net-events) |
 //! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the catalogue's books (`crate::world::content::Catalog`): the class page troved builds from its class table at 0 credits (`crate::world::content::ClassPage`), data/store.yaml's products on the Gems, Crystal, Dragons, More, Style, New and Unlocks tabs, an empty book for other categories; the payment methods, a class purchase answered as the class coin's grant, anything else refused in S1's form; the account's wallet in the own 0xA6 (fields 1 and 2) at the entry and in an own update at each change; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
 //! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
@@ -68,8 +68,10 @@ mod events;
 mod inventory;
 mod loot;
 mod mapdata;
+mod merchants;
 mod metrics;
 mod new_player;
+mod progression;
 mod quests;
 mod star_bar;
 mod stats;
@@ -138,6 +140,7 @@ pub use entities::{
     respawn_gate_open, scale_update, slot_hide_component, slot_hide_update, transform_component,
     transform_update, walker_state, yaw_quaternion, zlib_unfinished,
 };
+pub use entities::{FISHING_STATE_COMPONENT, fishing_state_update};
 pub use entities::{NO_RIDE_REASON, no_ride_update};
 pub use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
 pub use events::add_external_velocity;
@@ -150,8 +153,8 @@ pub use events::{
     mastery_experience, mastery_level_up, mob_attack, mob_motion, net_event_message,
     on_damage_dealt, on_death_save, on_player_death, on_player_resurrect, parts_lost, ping_answer,
     play_dying_effects, player_dying_effects, privilege_event, queue_combat_text, rotation_local,
-    set_health_local, set_velocity, show_death_ui, start_emote, teleport_to, wings_movement,
-    world_time_sync,
+    set_health_local, set_velocity, show_death_ui, spawned_loot, spawned_lure, start_emote,
+    subclass_reply, teleport_to, wings_movement, world_time_sync,
 };
 pub use events::{
     COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, consumable_blocked,
@@ -175,10 +178,17 @@ pub use mapdata::{
     column_manifest, column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping,
     override_lists, plant_stage, zone_state,
 };
+pub use merchants::{
+    NPC_PURCHASES_FIELD, npc_purchase_counts, npc_purchases_update, purchase_completed,
+};
 pub use metrics::{
     METRICS_COMPONENT, SOULS_COMPONENT, metrics_body, metrics_delta, souls_body, souls_delta,
 };
 pub use new_player::{LOGIN_REWARDS_COMPONENT, LoginDays, login_rewards_body, login_rewards_delta};
+pub use progression::{
+    PROGRESSION_COMPONENT, ProgressionShown, progression_body, progression_delta,
+    refresh_progression,
+};
 pub use quests::{quest_change, quest_spawn};
 pub use star_bar::{
     STAR_BAR_COMPONENT, STAR_BAR_FILLS, STAR_BAR_GOAL, StarBarShown, star_bar_body,

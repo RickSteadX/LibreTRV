@@ -20,7 +20,7 @@ use crate::wires;
 /// client's writer leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2
 /// of docs/refactor.md reads the visitor of the component reader `FUN_1408c5f30` (R1), and its
 /// answer lands here.
-const OBSERVED: [(u64, usize, u64); 6] = [
+const OBSERVED: [(u64, usize, u64); 7] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
     (wires::LOCOMOTION, 0, 0),
@@ -39,6 +39,9 @@ const OBSERVED: [(u64, usize, u64); 6] = [
     (wires::PROJECTILE, 0, 1),
     // A returning projectile's, the same at its spawn (OBSERVED 75 of 75, the new capture N).
     (wires::RETURNER, 0, 1),
+    // A fisher's state 0x202 to the others, 1, 2, 3 and 0 every cast (OBSERVED 9 casts on an
+    // observer, s1; the fishing design's section 1.2).
+    (0x202, 0, 0),
 ];
 
 /// A component delta under construction: a component's body as `WORLD_ENTITY_UPDATE` field 1 and
@@ -349,8 +352,8 @@ impl Delta {
 
     /// Sets field `num` of section `section` whole, a field the client never writes (flag 0x1)
     /// that the official server sends: the audited way past the never-sent flag (F2 of
-    /// docs/refactor.md), for the five such fields troved sends after the official server: section
-    /// 0's field 0 of 0x58, 0x76 and 0x24, and field 1 of 0xAE and 0x22A. The client's writer
+    /// docs/refactor.md), for those fields troved sends after the official server: section 0's
+    /// field 0 of 0x58, 0x76, 0x24 and 0x202, and field 1 of 0xAE and 0x22A. The client's writer
     /// leaves them out (FACT); whether its reader takes them is UNKNOWN (R1). Every caller says
     /// which it sets and where the official server sent it.
     ///

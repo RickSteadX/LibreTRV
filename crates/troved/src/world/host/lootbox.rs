@@ -3,15 +3,18 @@
 //! ([`trove_world::Registry::open_box`]; the encode table's `LockboxRefused` and `LockboxOpened`
 //! rows), with the player's karma ([`KARMA_KEY`]), read at the join and kept with each open that
 //! changes it. A ring box's use (design section 8; [`WorldHost::use_box`]) has no window.
-//! Neither has a boost's (shop design section 6.4), whose time left is kept ([`BOOSTS_KEY`]), nor
-//! a gearcraft item's (progression design-final 2.7).
+//! Neither has a boost's (shop design section 6.4), whose time left is kept ([`BOOSTS_KEY`]), a
+//! bait's (`trove_world::baits`), kept across a world change within one login ([`BAIT_KEY`]), nor a
+//! gearcraft item's (progression design-final 2.7).
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use trove_store::Store;
-use trove_world::InventoryError;
+use trove_world::baits::KeptBait;
 use trove_world::lootbox::Karma;
+use trove_world::{InventoryError, WorldEvent};
 
 use super::{Delivery, SessionId, WorldHost};
 use crate::protocol;
@@ -24,13 +27,47 @@ pub(crate) const KARMA_KEY: &str = "lootbox_karma";
 /// each effect's path to its milliseconds left ([`trove_world::Registry::boosts`]).
 pub(crate) const BOOSTS_KEY: &str = "boosts";
 
+/// The key of `profile_meta`'s `extra` under which troved keeps a player's bait from its leave to
+/// its next join ([`KeptBaitRow`]): put back only at a join of the same login, so that a bait
+/// lasts until disconnect (WIKI, the regular Lure; `trove_world::baits`).
+pub(crate) const BAIT_KEY: &str = "fishing_bait";
+
+/// What [`BAIT_KEY`] holds: the login it was kept in and the bait, if any.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeptBaitRow {
+    /// The login's start ([`login_ms`]).
+    login: u64,
+    bait: Option<KeptBait>,
+}
+
+/// A login's start `started` in milliseconds since the epoch: how [`BAIT_KEY`] names a login.
+pub(crate) fn login_ms(started: SystemTime) -> u64 {
+    let since = started.duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
+/// Why a lockbox open was not done ([`WorldHost::open_box`]).
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum OpenRefusal {
+    /// The box or its player was not found: nothing is answered.
+    #[error(transparent)]
+    Inventory(#[from] InventoryError),
+    /// The box did not open (its key or price lacking, the bag full, no rule served, a trashed
+    /// box): `OnUpgradeFinished (0)` answered it.
+    #[error("the lockbox did not open")]
+    NotOpened,
+}
+
 impl WorldHost {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
     /// `container` with the box's rule of `kind`; a karma that did not read is not stored.
     ///
     /// # Errors
     ///
-    /// The [`InventoryError`] why nothing is answered.
+    /// [`OpenRefusal::Inventory`] when nothing is answered, [`OpenRefusal::NotOpened`] when the
+    /// refusal was.
     pub(crate) fn open_box(
         &mut self,
         store: &mut Store,
@@ -38,7 +75,7 @@ impl WorldHost {
         item: i64,
         container: u32,
         kind: i64,
-    ) -> Result<(), InventoryError> {
+    ) -> Result<(), OpenRefusal> {
         let member = self.members.get_mut(&session);
         let member = member.ok_or(InventoryError::NotInWorld)?;
         let (account, patron) = (member.account, member.patron.is_some());
@@ -58,12 +95,19 @@ impl WorldHost {
         {
             warn!(%error, "a lockbox's karma was not stored");
         }
+        let refused = events
+            .iter()
+            .any(|outgoing| matches!(outgoing.event, WorldEvent::LockboxRefused { .. }));
         self.route(events, None);
+        if refused {
+            return Err(OpenRefusal::NotOpened);
+        }
         Ok(())
     }
 
-    /// `session`'s player's use of its gearcraft item, boost or ring box `item` with its
+    /// `session`'s player's use of its gearcraft item, boost, bait or ring box `item` with its
     /// interaction `counter` ([`trove_world::Registry::use_gearcraft_item`],
+    /// [`trove_world::Registry::use_boost`], [`trove_world::Registry::use_bait`],
     /// [`trove_world::Registry::use_ring_box`]); a refused use cancels the interaction, but a
     /// 0x31C gearcraft item's, which trove-world answers `OnBlocked`.
     pub(crate) fn use_box(
@@ -82,6 +126,8 @@ impl WorldHost {
         } else if self.registry.boost_of(session, item).is_some() {
             let used = self.registry.use_boost(session, item, now);
             used.inspect(|_| self.keep_boosts(store, session, now))
+        } else if self.registry.bait_of(session, item).is_some() {
+            self.registry.use_bait(session, item, now)
         } else {
             self.registry.use_ring_box(session, item, seed, now)
         };
@@ -91,6 +137,7 @@ impl WorldHost {
             }
             Err(error) => {
                 debug!(session = %session, %error, "a consumable's use refused");
+                self.count_refused(&error);
                 let cancel = protocol::cancel_interaction(entity.0, counter);
                 self.deliver_frame(session, vec![cancel.clone()], Delivery::Lossy);
                 for other in self.world_mates(session) {
@@ -109,6 +156,46 @@ impl WorldHost {
         };
         if let Err(error) = self.store_extra(store, account, BOOSTS_KEY, &left) {
             warn!(%error, "a player's boosts were not stored");
+        }
+    }
+
+    /// Keeps the bait `session`'s player holds at `now` for its next join in this login
+    /// ([`BAIT_KEY`]): written when it holds one or the row kept one of this login; nothing for a
+    /// puppet or a store that did not read.
+    pub(crate) fn keep_bait(&self, store: &mut Store, session: SessionId, now: Instant) {
+        let Some((account, login)) =
+            (self.members.get(&session)).and_then(|member| Some((member.account, member.login?)))
+        else {
+            return;
+        };
+        let bait = self.registry.kept_bait(session, now);
+        let row = KeptBaitRow { login, bait };
+        let kept: Option<KeptBaitRow> = self.read_extra(store, account, BAIT_KEY);
+        let stale = kept.is_some_and(|kept| kept.login == login && kept.bait.is_some());
+        if (row.bait.is_some() || stale)
+            && let Err(error) = self.store_extra(store, account, BAIT_KEY, &row)
+        {
+            warn!(%error, "a player's bait was not stored");
+        }
+    }
+
+    /// Puts back on `session`'s player at its join at `now` the bait it held at its last leave of
+    /// this login ([`BAIT_KEY`]); nothing otherwise.
+    pub(crate) fn resume_bait(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        now: Instant,
+    ) -> Vec<trove_world::Outgoing> {
+        let Some((account, login)) =
+            (self.members.get(&session)).and_then(|member| Some((member.account, member.login?)))
+        else {
+            return Vec::new();
+        };
+        let kept: KeptBaitRow = self.stored_extra(store, account, BAIT_KEY);
+        match kept.bait {
+            Some(bait) if kept.login == login => self.registry.resume_bait(session, &bait, now),
+            _ => Vec::new(),
         }
     }
 }

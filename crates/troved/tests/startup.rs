@@ -351,6 +351,14 @@ fn check_config_prints_a_summary_and_its_verdict() {
         stdout.contains("map streaming: off (world.map_stream)"),
         "{stdout}"
     );
+    let telemetry = fixture.dir.path().join("telemetry");
+    assert!(
+        stdout.contains(&format!(
+            "telemetry on: files in {}, written every 600 s, kept 30 days and at most 200 MiB",
+            telemetry.display()
+        )),
+        "{stdout}"
+    );
     assert!(
         !stdout.contains("fake-key") && !stdout.contains("66616b65"),
         "{stdout}"
@@ -1000,6 +1008,13 @@ protocol:
         admin.call_as(&trove_admin::Request::Status).await.unwrap();
     let build = status.build_profile.unwrap_or_default();
     assert!(build.starts_with("STABLE-103-457"), "{build}");
+    let telemetry: trove_admin::results::TelemetryReport = admin
+        .call_as(&trove_admin::Request::TelemetryReport(
+            trove_admin::TelemetryReportParams::default(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(telemetry.summary.runs, 1, "{telemetry:?}");
     assert!(
         tokio::net::TcpStream::connect(("127.0.0.1", as_port))
             .await
@@ -1028,6 +1043,9 @@ protocol:
     assert!(stderr.contains(&logged), "{stderr}");
     assert!(!socket.exists(), "the admin socket is removed");
     assert!(fixture.dir.path().join("troved.db").exists());
+    // The telemetry wrote its record at the shutdown, into its own file beside the database.
+    let files = std::fs::read_dir(fixture.dir.path().join("telemetry")).unwrap();
+    assert_eq!(files.count(), 1, "one daily file");
 }
 
 /// The binary on the fake install: the placeholder content builds no player, so troved stops

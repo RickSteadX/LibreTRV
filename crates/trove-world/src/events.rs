@@ -1109,6 +1109,40 @@ pub enum WorldEvent {
         /// Who gets it.
         to: crate::abilities::CancelTo,
     },
+    /// A player's fishing state, 0x202 f0, changed ([`crate::fishing`]), told to every player
+    /// present: an update of it to the others alone, as the owner's client skips its own
+    /// player's (FACT, flag 0xA1, docs/research/protocol-map/encoding.md mode 5), with the pole
+    /// in its hand at 1 and gone at 0.
+    FishingState {
+        /// The player entity.
+        player: EntityId,
+        /// `KFishingState`: 0 none, 1 casting, 2 fishing, 3 reeling (FACT `0x141358580`).
+        state: i64,
+    },
+    /// A player's bobber floats: `SpawnedLure (int64 bobber)` on 0x202 (257), to every player
+    /// present (FACT `FUN_1406d4640`, the authority's 0x202 slot 25; OBSERVED on an observer;
+    /// [`crate::fishing`]).
+    LureSpawned {
+        /// The player entity.
+        player: EntityId,
+        /// The bobber.
+        lure: EntityId,
+    },
+    /// The server ended a player's cast: `CancelFishing ()` on 0x202 (257), the owner's client
+    /// resetting at it alone, as the others' copies do ([`crate::fishing`]).
+    FishingCancelled {
+        /// The player entity.
+        player: EntityId,
+    },
+    /// A player's reel landed a catch, whose drop went out ahead: `SpawnedLoot (int rarity)` on
+    /// 0x202 (257), to its owner alone, whose client plays `Play_fishing_catch_<rarity>` (FACT
+    /// `FUN_1406d43e0`; G3 its frame; [`crate::fishing`]).
+    FishCaught {
+        /// The player entity.
+        player: EntityId,
+        /// The caught item's own rarity, 0x62 f9 (the boot's 0).
+        rarity: i64,
+    },
     /// A player's energy was set to a new whole number ([`crate::energy`]): `SetCombatEnergyLocal
     /// (int)` to its owner (FACT `FUN_1408c2030`, mode 1).
     EnergySet {

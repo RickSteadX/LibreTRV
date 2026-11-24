@@ -3,8 +3,9 @@
 //! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
 //! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
 //! upgrade stations and costs, the Loot Collector's yields, the Shadow Tower's floor sets, the
-//! fuel definitions, gardening's plants, the badges and the leaderboards, and what every player
-//! owns of the collectables.
+//! fuel definitions, gardening's plants, fishing's poles, fish, baits and pools, the badges and the
+//! leaderboards, the progression systems (the Star Chart among them), and what every player owns of
+//! the collectables.
 //!
 //! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
 //! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
@@ -22,6 +23,7 @@ mod converter;
 mod deconstruct;
 mod effects;
 mod enums;
+mod fishing;
 mod fuel;
 mod gems;
 mod items;
@@ -36,6 +38,7 @@ mod palette;
 mod parts;
 mod plants;
 mod power_rank;
+mod progression;
 mod recipes;
 mod shots;
 mod stations;
@@ -160,6 +163,11 @@ pub use enums::{
     player_metric, profession, recipe_item_type, repeat_increase_type, slot_type, upgrade_station,
     upgrade_type,
 };
+pub use fishing::{
+    BAIT_COMPONENT, BAITS_DIR, BOBBER_COMPONENT, Bait, CANDIDATES, FISH_CATCH_COMPONENT, FISH_DIR,
+    FISH_SIZES_PATH, Fish, FishingBook, LURE_CHECK_COMPONENT, POLE_COMPONENT, POLES_DIR, POOLS_DIR,
+    Pole, Pool, RARITY_PATH, SPEED_PATH, TROPHY_PATH, WEIGHT_PATH,
+};
 pub use fuel::{FUEL_NAMES, FuelDef, FuelDefs, FuelMode};
 pub use gems::{
     GEM_DUSTS_PATH, GEM_INSURANCE_PATH, GEM_SLOTS_PATH, GEM_TIERS_PATH, GemDusts, GemInsurance,
@@ -199,6 +207,10 @@ pub use plants::{
     Upkeep, WATERING_CAN_COMPONENT, WateringCan,
 };
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
+pub use progression::{
+    Grant, Node, PROGRESSION_DIR, ProgressionSystem, ProgressionSystems, Root, UPGRADE_TREES_DIR,
+    UPGRADES_DIR, Upgrade,
+};
 pub use recipes::{
     Collectable, Param, RECIPE_COLLECTION_PATH, RECIPE_DIR, Recipe, RecipeBook, RecipeItem,
     Requirement, collection_groups,
@@ -206,8 +218,8 @@ pub use recipes::{
 pub use shots::{CreatureShots, SHOT_EVENT, SIDE_SHOT_EVENTS, ShotEvent, ShotTimes};
 pub use stations::{
     CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
-    ProfessionTier, Professions, REFILLER_COMPONENT, Refiller, STATION_COMPONENT, Station,
-    StationBook,
+    PROGRESSION_BENCH_COMPONENT, ProfessionTier, Professions, REFILLER_COMPONENT, Refiller,
+    STATION_COMPONENT, Station, StationBook,
 };
 pub use swing::{
     ChannelRig, ClassChannels, CreatureSwings, MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle,

@@ -133,6 +133,12 @@ pub(crate) const ITEM_CAST_SOURCE: i64 = 0;
 /// ([`trove_content::tables::AbilityUses::class_worn`]).
 pub const CLASS_WORN: u64 = 0;
 
+/// The item id of a held progression upgrade in what a player wears ([`Registry::wear`]): no
+/// item, its path [`crate::progression::worn_path`], whose effects it puts on as the class's own
+/// are (ours: the exe's upgrade source is UNKNOWN; the subclass and star chart design section
+/// 2.3).
+pub const PROGRESSION_WORN: u64 = u64::MAX;
+
 /// The source, section 0 f1, a 0x10E's finder cast with f20 true stores on its effects: −1, its
 /// caster (0x0C f0) the caster (FACT `FUN_1407428b0` → `FUN_1406c22a0`, note section 4.3).
 pub(crate) const FINDER_CAST_SOURCE: i64 = -1;
@@ -382,6 +388,9 @@ pub enum AbilityInput {
     /// `SetMode`: its player's quick-slot mode, 0 adventure and 1 build, which the conditions
     /// `quickslotmode` ask (`Sim::set_mode`; the Lunar Lancer's step LL2).
     Mode(i64),
+    /// A fishing pole's begin, end or item RPC ([`crate::fishing::FishInput`]): the world host
+    /// hands it to the fishing ([`crate::Registry::fish`]), never to the interaction.
+    Fish(crate::fishing::FishInput),
     /// A begin troved does not run on the engine: it interrupts the running ability and becomes
     /// the current counter.
     Other {
@@ -1463,7 +1472,10 @@ impl Player {
                 slot_type,
             } => self.other(scene, counter, path, slot_type),
             // Heard by the instance alone (`Instance::ability_input`).
-            AbilityInput::Jumped | AbilityInput::Rode(_) | AbilityInput::Mode(_) => {}
+            AbilityInput::Jumped
+            | AbilityInput::Rode(_)
+            | AbilityInput::Mode(_)
+            | AbilityInput::Fish(_) => {}
         }
     }
 
@@ -3436,6 +3448,9 @@ impl Instance {
         if let AbilityInput::Mode(mode) = input {
             return self.sim.set_mode(session, mode, now);
         }
+        if let AbilityInput::Fish(fish) = input {
+            return self.fish_input(session, fish, now);
+        }
         if let AbilityInput::Rode(ride) = input {
             let landed = self.sim.hear_ride(session, ride, now);
             let mut events = landed.events;
@@ -3831,6 +3846,8 @@ impl Instance {
             let ability = content.abilities.get(path);
             ability.is_some_and(|ability| ability.worn_effects().is_some())
                 || (*item == CLASS_WORN && content.abilities.class_worn(path).next().is_some())
+                || (*item == PROGRESSION_WORN
+                    && !crate::progression::worn_effects(&content.progression, path).is_empty())
         });
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
@@ -3874,7 +3891,7 @@ impl Instance {
 
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
     /// `FUN_1406cfa10`; `Sim::apply_worn`), and for [`CLASS_WORN`] its f30's ready ones with the
-    /// source 0 (`Sim::apply_class_worn`). Without `cools` a slot cooldown 0x322 among them starts
+    /// source 0 (`Sim::apply_class_worn`), as for [`PROGRESSION_WORN`] its upgrade's ready ones. Without `cools` a slot cooldown 0x322 among them starts
     /// nothing: a respawn's (OBSERVED c1, 1 of 1: no flask `CooldownComplete` after it, while
     /// that session's class switch gave the flask's 5 s; INFERRED for the install's two other
     /// 0x322, the Crimefighter's and the Solarion's, which no worn list names).
@@ -3921,6 +3938,13 @@ impl Instance {
                     .filter(|path| ready(path))
                     .map(|effect| (effect, By::Class))
                     .collect(),
+                _ if on.item == PROGRESSION_WORN => {
+                    let effects = crate::progression::worn_effects(&content.progression, &on.path);
+                    (effects.iter().map(String::as_str))
+                        .filter(|path| ready(path))
+                        .map(|effect| (effect, By::Class))
+                        .collect()
+                }
                 _ => continue,
             };
             for (effect, by) in effects {
@@ -3982,6 +4006,7 @@ impl Registry {
         if let Some(world) = world {
             events.extend(self.drop_broken_chests(world, now));
             events.extend(self.drop_broken_pinatas(world, now));
+            events.extend(self.land_catches(world, now));
         }
         events
     }

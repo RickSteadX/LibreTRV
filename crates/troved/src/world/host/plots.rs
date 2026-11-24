@@ -30,6 +30,15 @@ use crate::protocol::{self, HeldCornerstones, PlotInfo, SlotAnswer};
 use crate::world::build;
 use crate::world::net_event::SlotEvent;
 
+/// Why a slot event was refused before trove-world saw it (`crate::telemetry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotRefusal {
+    /// A rename of no slot, or to a name over [`SLOT_NAME_MAX`].
+    BadName,
+    /// A clear of no slot.
+    NoSlot,
+}
+
 /// `plot` as an event leaves it: in `state`, the cornerstone of `owner` on it.
 fn info<'a>(plot: &PlotView, state: PlotState, owner: Option<&'a (u64, String)>) -> PlotInfo<'a> {
     PlotInfo {
@@ -74,6 +83,7 @@ impl WorldHost {
         }
         if let Err(error) = self.claim_plot(store, session, plot.id) {
             debug!(session = %session, plot = %plot.id, %error, "a claim refused, not answered");
+            self.count_refused(&error);
         }
         true
     }
@@ -111,6 +121,7 @@ impl WorldHost {
                 }
                 Err(error) => {
                     debug!(%session, %error, "a cornerstone setting refused");
+                    self.count_refused(&error);
                     settings
                 }
             }
@@ -122,6 +133,7 @@ impl WorldHost {
                     .filter(|_| name.is_none_or(|name| name.chars().count() <= SLOT_NAME_MAX))
                 else {
                     debug!(%session, "a slot's name refused");
+                    self.count_refused(&SlotRefusal::BadName);
                     return;
                 };
                 if let Err(error) = store.cornerstones().set_name(account, slot, name) {
@@ -144,6 +156,7 @@ impl WorldHost {
             SlotEvent::Clear(slot) => {
                 let Some(slot) = in_range(*slot) else {
                     debug!(%session, "a clear of no slot refused");
+                    self.count_refused(&SlotRefusal::NoSlot);
                     return;
                 };
                 match self

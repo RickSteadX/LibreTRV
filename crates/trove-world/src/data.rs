@@ -1,8 +1,10 @@
 //! The game data that is ours or seen on the wire, read from the repository's `data/` files:
 //! mobs.yaml (who), biomes.yaml (where), tuning.yaml (how strong and how quick), mob_tiers.yaml
 //! (a tiered mob's strength by zone level, role and prefab, [`MobTiers`]), traps.yaml (the trap
-//! blocks), loot.yaml (what loot gives, [`LootRules`]) and kits.yaml (what a dungeon kit is,
-//! [`KitData`]). Each value's source is the comment beside it there, not here.
+//! blocks), loot.yaml (what loot gives, [`LootRules`]), liquids.yaml (how each liquid flows,
+//! [`crate::flow::Liquids`]), fishing.yaml (what fishing needs beyond the install,
+//! [`crate::fishing::FishingData`]) and kits.yaml (what a dungeon kit is, [`KitData`]). Each value's
+//! source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
 //! [`Data::parse`] reads any other. Mob names are resolved to [`MobId`]s as the files are read,
@@ -665,16 +667,6 @@ pub struct Wear {
     pub trample_power: u32,
 }
 
-/// The liquid a block converter lays (tuning.yaml's `liquids`, crate::converters).
-#[allow(missing_docs)] // tuning.yaml's keys
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Liquids {
-    #[serde(rename = "flow_ms", deserialize_with = "millis")]
-    pub flow: Duration,
-    pub flow_most: usize,
-}
-
 /// Crafting at a station (tuning.yaml's `crafting`, [`crate::crafting`]).
 #[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -845,7 +837,6 @@ pub struct Tuning {
     pub mastery: MasteryPace,
     pub gear: Gear,
     pub wear: Wear,
-    pub liquids: Liquids,
     pub crafting: Crafting,
     pub cornerstones: Cornerstones,
     pub gardening: Gardening,
@@ -1109,6 +1100,8 @@ pub struct Data {
     boss_moves: BossMoves,
     tuning: Tuning,
     mob_tiers: MobTiers,
+    liquids: crate::flow::Liquids,
+    fishing: crate::fishing::FishingData,
     traps: BTreeMap<u16, Trap>,
     trap_shared: TrapShared,
     loot: LootRules,
@@ -1176,6 +1169,8 @@ const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
 const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
 const LOOT_YAML: &str = include_str!("../../../data/loot.yaml");
 const MOB_TIERS_YAML: &str = include_str!("../../../data/mob_tiers.yaml");
+const LIQUIDS_YAML: &str = include_str!("../../../data/liquids.yaml");
+const FISHING_YAML: &str = include_str!("../../../data/fishing.yaml");
 
 impl Data {
     /// The data files built into the binary.
@@ -1191,7 +1186,8 @@ impl Data {
         &BUILTIN
     }
 
-    /// The data of the four files' texts, with the built-in loot.yaml and mob_tiers.yaml.
+    /// The data of the four files' texts, with the built-in loot.yaml, mob_tiers.yaml,
+    /// liquids.yaml and fishing.yaml.
     ///
     /// # Errors
     ///
@@ -1264,6 +1260,8 @@ impl Data {
             boss_moves: mobs.boss_moves,
             tuning,
             mob_tiers: MobTiers::parse(MOB_TIERS_YAML)?,
+            liquids: crate::flow::Liquids::parse(LIQUIDS_YAML)?,
+            fishing: crate::fishing::FishingData::parse(FISHING_YAML)?,
             traps: traps.kinds,
             trap_shared: traps.shared,
             loot: read("loot.yaml", LOOT_YAML)?,
@@ -1495,6 +1493,28 @@ impl Data {
     pub fn with_mob_tiers(mut self, text: &str) -> Result<Self, DataError> {
         self.mob_tiers = MobTiers::parse(text)?;
         Ok(self)
+    }
+
+    /// How each liquid flows, and the flow's budget (liquids.yaml).
+    #[must_use]
+    pub fn liquids(&self) -> &crate::flow::Liquids {
+        &self.liquids
+    }
+
+    /// This data with `text` as its liquids.yaml.
+    ///
+    /// # Errors
+    ///
+    /// A [`DataError`] naming liquids.yaml, as the built-in one is checked.
+    pub fn with_liquids(mut self, text: &str) -> Result<Self, DataError> {
+        self.liquids = crate::flow::Liquids::parse(text)?;
+        Ok(self)
+    }
+
+    /// What fishing needs beyond the install (fishing.yaml).
+    #[must_use]
+    pub fn fishing(&self) -> &crate::fishing::FishingData {
+        &self.fishing
     }
 
     /// What loot gives (loot.yaml).

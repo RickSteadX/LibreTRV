@@ -1,0 +1,27 @@
+# Fishing (trove_world::fishing): what the install does not hold. src per row. The poles, fish, baits,
+# pools and odds are the install's (trove_content::tables::FishingBook).
+liquids: {19: water, 65: water, 67: lava, 69: lava, 70: plasma, 71: plasma, 80: chocolate, 81: chocolate}  # FACT the nets' 0x7F6 and FUN_1406d5470
+honey: {kinds: [80, 81], bit: 0x20, src: "FACT FUN_1406d5470: chocolate with data bit 5 is honey, which no pole fishes"}
+junk: {item: item/fishing/boot, unbaited: 1.0, baited: 0.025, src: "FACT unbaited (tutorial text); WIKI 2.5 % baited"}
+held_back: [item/fish/water/uncommon_radiantshardine, item/fish/plasma/plasma_uncommon_05]   # the owner: Radiant Shards and Sky ore wait
+waits:     # never drawn: a fish with one of these tags, or whose file name holds one of these names
+  tags: [enchantedrarefish, turtlerarefish, crabrarefish]
+  names: [maxuber_, _school_]
+  src: "WIKI rod-only catches (the enchanted, turtle and crab rods; the Long Shade Depths' maxuber fish, difficulty 15); FACT the school fish are the 2026 event's (their 0x3B0 decay tag schoolfish_2026_event_reward)"
+rares:     # one rare per place (WIKI Fish); the liquid's default where no place names one. A place is a biome of biomes.yaml or a world kind
+  water:     {default: [rare_ancient], hub: [rare_hub], tower_lobby: [rare_shadowarena], peaceful: [rare_newbie], frontier: [rare_desert], undead: [rare_undead], radiant: [rare_radiantday, rare_radiantnight]}
+  lava:      {default: [rare_ancient], hub: [rare_hub], peaceful: [rare_newbie], tundra: [rare_ice], radiant: [rare_sky]}   # rare_treasureisle waits for Treasure Isles
+  chocolate: {default: [rare_ancient], candy: [rare_chocodile, rare_cottoncandy_blue, rare_cottoncandy_pink, rare_gobstopper], dino: [rare_octopus]}
+  plasma:    {default: [plasma_rare_01, plasma_rare_02, plasma_rare_03, plasma_rare_04, plasma_rare_05, plasma_swordfish]}  # Neon City not served
+  src: "WIKI Fish (2023) and the names; INFERRED the biome keys; zebrafish stay in the pools' mix by their tags"
+pools:     # a pool's family, the first word of its file name a key here, and the species tags its catches carry; [] and a family not named take every pool fish
+  coral: [pool_coral, pool_elemental]
+  frog: [pool_frog, pool_anglerfish]
+  slug: [pool_slug, pool_squid]
+  shark: [pool_shark]
+  mix: []
+  src: "FACT the pools' names (Coral & Elementals, Frogs & Anglers, Slugs & Squids, Shark (Rare)); INFERRED that the fish's pool_<species> tags are what a pool holds"
+starter_pole: collections/fishing/basic_pole   # ours: owned by default until Saltwater Sam's store is served
+cast_most_s: 5.0        # ours: a cast whose projectile has not made a lure by then is reset (the arc lands well inside 2 s)
+reel_end_s: 2.5         # ours: the catch lands this long after a reel whose end never comes; the client's own end comes 0.94-0.98 s after its begin (OBSERVED), so 2.5 leaves room for a tick and the link's jitter
+move_cancel: 0.05       # ours, a backstop at the client's own scale: a fisher whose reported position is this far across (x and z: a boat bobs) from its cast spot stops fishing (FACT the client cancels at any velocity)

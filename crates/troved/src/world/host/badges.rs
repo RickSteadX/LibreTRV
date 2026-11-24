@@ -8,10 +8,11 @@
 //! group's highest rank paid) and the tier's mastery, paid or waiting in the Claims window when
 //! the bag is full, so that a tier pays once. Its frame is `GrantExperience`, `OnCompletedBadge`,
 //! the goods, the claims, then 0x1C4. A goal is a counter's (a Shadow Tower boss's through its
-//! floor set), the souls of a dragon, Paragon levels across classes, a class owned for its
-//! entitlement, or a tier of no counter met as data/metrics.yaml's `badges` says (section 3.3).
-//! Those of no counter are checked at the join and when what they read changes: a Paragon level,
-//! a soul or a recipe item consumed. `badges.grant` pays a tier as a crossing would
+//! floor set), the souls of a dragon, Paragon levels across classes, classes at a level and power
+//! rank (the subclass badge), a class owned for its entitlement, or a tier of no counter met as
+//! data/metrics.yaml's `badges` says (section 3.3). Those of no counter are checked at the join
+//! and when what they read changes: a Paragon level, a level up or a subclass chosen, a soul or a
+//! recipe item consumed. `badges.grant` pays a tier as a crossing would
 //! ([`WorldHost::grant_badge`]). The New Year dragon's tier is met by earning the mount
 //! (data/metrics.yaml), whose child rule writes the bronze badge's row beside it, outside the
 //! tier's mark (`super::collections`); the tier then pays at the next check, and both writes
@@ -39,6 +40,10 @@ pub(crate) const BADGES_KEY: &str = "badges";
 
 /// Each group's highest rank paid ([`BADGES_KEY`]).
 type Paid = BTreeMap<String, i64>;
+
+/// The classes the subclass badge's tiers ask at their level and power rank: "Upgrade 15 classes
+/// to Level {0} + Power Rank {1}" (FACT, its text; INFERRED that the status counts so many).
+const SUBCLASS_BADGE_CLASSES: usize = 15;
 
 /// `group`'s tier due next above `paid`: the first in file order of a higher rank.
 fn next_tier<'g>(group: &'g BadgeGroup, paid: &Paid) -> Option<&'g BadgeTier> {
@@ -143,6 +148,16 @@ impl WorldHost {
         Some(paid)
     }
 
+    /// Marks `session`'s player's badges due, after a change of what the subclass badge counts
+    /// (a subclass chosen, a level up): its tier is met by no counter.
+    pub(super) fn subclass_badges_due(&mut self, session: SessionId) {
+        let tally = self
+            .members
+            .get_mut(&session)
+            .and_then(|m| m.tally.as_mut());
+        tally.into_iter().for_each(|tally| tally.due = true);
+    }
+
     /// Whether `session`'s player met `group`'s `tier` (module docs), `consumed` the item it
     /// consumed now.
     fn met(
@@ -164,6 +179,11 @@ impl WorldHost {
                 let progress = self.registry.player_progress(session).unwrap_or_default();
                 let at = progress.values().filter(|p| i64::from(p.paragon) >= *level);
                 i64::try_from(at.count()).unwrap_or(i64::MAX) >= *classes
+            }
+            Goal::SubclassEquipped { level, power_rank } => {
+                let asked = (*level, *power_rank);
+                let at = self.registry.classes_at(store, session, asked);
+                at.is_ok_and(|at| at >= SUBCLASS_BADGE_CLASSES)
             }
             Goal::Entitlement { name } => {
                 let owned = store.profile().owned_classes(member.account);

@@ -504,3 +504,78 @@ fn the_hosts_chosen_collectables_and_bonuses_change_the_power_rank() {
             .is_err()
     );
 }
+
+/// A knight with the Solarion as its subclass: the Solarion's subclass Light rows summed under
+/// `subclassmods`, and 15 power rank for each subclass level with rows, by the Solarion's own
+/// level (the subclass and star chart design, section 1.1).
+#[test]
+fn a_solarion_subclass_adds_its_summed_light_and_power_rank_by_its_own_level() {
+    use trove_world::Progress;
+    use trove_world::stats::SUBCLASS_LABEL;
+
+    let base = content();
+    let id = |key: &str| base.classes.by_key(key).unwrap().id;
+    let (knight, solarion, bard) = (id("knight"), id("solarion"), id("bard"));
+    let light = |amount| Modifier {
+        label: "subclassLightTier".into(),
+        ..modifier(39, op::ADD, amount, 3)
+    };
+    let tiers = [
+        (1, 5.0),
+        (10, 10.0),
+        (15, 15.0),
+        (20, 25.0),
+        (25, 35.0),
+        (30, 50.0),
+    ];
+    let gear = ClassGear {
+        subclass_stats: tiers
+            .map(|(level, amount)| (level, vec![light(amount)]))
+            .into(),
+        ..ClassGear::default()
+    };
+    let content = Arc::new(
+        Arc::unwrap_or_clone(base).with_class_gear(BTreeMap::from([("solarion".into(), gear)])),
+    );
+    let factory = flat_worlds(&content.blocks);
+    let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(factory));
+    let at = |level| (solarion, Progress::at(level, 0));
+    let joined = |t: &mut Harness, session: u64, account, level| {
+        let progress = BTreeMap::from([(knight, Progress::at(10, 0)), at(level)]);
+        let seed = PlayerSeed::new(account)
+            .with_progress(progress)
+            .with_subclasses(BTreeMap::from([(knight, solarion)]));
+        t.registry
+            .join_hub(&mut t.store, SessionId(session), seed)
+            .unwrap();
+        t.registry
+            .switch_class(&mut t.store, SessionId(session), knight)
+            .unwrap();
+    };
+    let subclass = |t: &Harness, session| {
+        let stats = t.registry.stats(SessionId(session)).unwrap();
+        let rows = stats
+            .modifiers()
+            .values()
+            .filter(|m| m.label == SUBCLASS_LABEL);
+        let mut rows: Vec<(i64, f32)> = rows.map(|m| (m.stat, m.amount)).collect();
+        rows.sort_by_key(|(stat, _)| *stat);
+        (rows, stats.value(39), stats.power_rank())
+    };
+    let alice = t.account("Alice");
+    joined(&mut t, 1, alice, 30);
+    // Level 10 knight: 150 power rank of its own, 90 of the subclass.
+    assert_eq!(subclass(&t, 1), (vec![(25, 90.0), (39, 140.0)], 140.0, 240));
+    let bob = t.account("Bob");
+    joined(&mut t, 2, bob, 20);
+    assert_eq!(subclass(&t, 2), (vec![(25, 60.0), (39, 55.0)], 55.0, 210));
+    // A switch to a class without a subclass drops them; back, they come again.
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), bard)
+        .unwrap();
+    assert_eq!(subclass(&t, 1), (Vec::new(), 0.0, 15));
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), knight)
+        .unwrap();
+    assert_eq!(subclass(&t, 1).0.len(), 2);
+}

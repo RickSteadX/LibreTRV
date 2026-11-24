@@ -115,6 +115,8 @@ pub fn board_entries(
 ) -> RawMessage {
     // FACT, the reader `FUN_1407f37f0`: a u32 count, then per row a zigzag id, an f64, the zigzag
     // position and rank, and the name with a varint length.
+    let rows_list = crate::telemetry::lists::List::LeaderboardRows;
+    crate::telemetry::lists::listed(rows_list, rows.len(), None);
     let mut records = u32::try_from(rows.len())
         .unwrap_or(u32::MAX)
         .to_le_bytes()

@@ -38,6 +38,9 @@ pub enum Goal {
     },
     /// `minprestigelevelsacrossclasses`: `classes` classes at a Paragon `level` or above.
     ParagonAcross { level: i64, classes: i64 },
+    /// `SubClassEquipped`: classes at `level` and `power_rank` or above, as many as its text says
+    /// ("Upgrade 15 classes to Level {0} + Power Rank {1}", FACT; the count INFERRED from it).
+    SubclassEquipped { level: i64, power_rank: i64 },
     /// `entitlementUnlocked`: owning the entitlement `name`.
     Entitlement { name: String },
     /// `none`: met by no counter.
@@ -67,6 +70,10 @@ impl Goal {
             "minprestigelevelsacrossclasses" => Self::ParagonAcross {
                 level: number(0),
                 classes: number(1),
+            },
+            "subclassequipped" => Self::SubclassEquipped {
+                level: number(0),
+                power_rank: number(1),
             },
             "entitlementunlocked" => Self::Entitlement { name: text(own, 0) },
             "none" => Self::None,

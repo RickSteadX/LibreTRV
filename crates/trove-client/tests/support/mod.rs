@@ -683,7 +683,10 @@ pub fn class_replies(entity: u64, class: i64) -> Vec<RawMessage> {
     vec![
         reply(choices::PLAY_INIT_SOUND, vec![NetParam::Int(class)]),
         reply(choices::ON_CLASS_CHANGE_COMPLETE, vec![]),
-        reply(choices::ON_SUBCLASS_CHANGE_COMPLETE, vec![NetParam::Int(0)]),
+        reply(
+            choices::ON_SUBCLASS_CHANGE_COMPLETE,
+            vec![NetParam::Int(-1)],
+        ),
     ]
 }
 

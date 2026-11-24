@@ -1333,7 +1333,7 @@ fn placed_objects_spawn_from_their_prefab_with_a_transform_alone() {
 fn the_class_switch_reply_has_the_official_sizes() {
     // s1-gameplay-messages section 4.3: 34, 40 and 45 B with a three-byte entity id.
     let entity = 70_000;
-    let reply = class_switch_reply(entity, 7);
+    let reply = class_switch_reply(entity, 7, -1);
     let sizes: Vec<usize> = reply.iter().map(RawMessage::encoded_len).collect();
     assert_eq!(sizes, [34, 40, 45]);
     let names: Vec<String> = reply
@@ -2643,4 +2643,35 @@ fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and
     let told = run(0, 0);
     let view = UpdateView::parse(&told).unwrap();
     assert_eq!(view.component(wires::RETURNER).unwrap().fields(0), [4, 7]);
+}
+
+/// 0xA6 f15's element is written in the form a store catalog's limits map holds in the hub entry
+/// (OBSERVED, the Celestial's `NPCStoreCatalog` f1 in a /dev/shm copy, forms only:
+/// `fe 01 ae 0d 00 00 (01 <len> <key> 00 <zigzag limit> 1e)×13 04 00`). This is a synthetic copy
+/// of that form for one key, under f15's own field key.
+#[test]
+fn npc_purchase_counts_write_the_catalog_limits_form() {
+    let key = b"purchase_nodes_free";
+    // f15, a string map (kind 7): (15 << 7) | (7 << 4) | 0xE; one object element (kind 2).
+    let mut form = vec![0xfe, 0x0f, 0xae, 0x01, 0x00, 0x00, 0x01, key.len() as u8];
+    form.extend_from_slice(key);
+    // `{0: 1}`: field 0 on wire 0, zigzag 1, the object's end; then the map's end.
+    form.extend_from_slice(&[0x00, 0x02, OBJECT_END, 0x04, 0x00]);
+    let counts = [("purchase_nodes_free".to_owned(), 1)].into();
+    let mut body = Body::new(STORE_COMPONENT).unwrap();
+    body.set(NPC_PURCHASES_FIELD, npc_purchase_counts(&counts))
+        .unwrap();
+    form.push(OBJECT_END);
+    assert_eq!(body.encode(), form);
+    // The update reads back as the same counts.
+    let update = round_trip(&npc_purchases_update(41, &counts).unwrap());
+    let update = wire::WorldEntityUpdate::from_raw(&update).unwrap();
+    let state = update.state.to_vec();
+    let view = UpdateView::parse(&state).unwrap();
+    let store = view.component(STORE_COMPONENT).unwrap();
+    let element = Val::Obj(Obj::new().with(0, Val::Int(1)));
+    assert_eq!(
+        store.get(0, NPC_PURCHASES_FIELD),
+        Some(Val::StrMap(vec![("purchase_nodes_free".into(), element)]))
+    );
 }

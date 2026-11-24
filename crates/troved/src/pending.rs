@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use trove_admin::results::PendingLogin;
@@ -30,6 +31,8 @@ struct Entry {
 pub(crate) struct PendingLogins {
     capacity: usize,
     entries: Mutex<Vec<Entry>>,
+    /// Entries dropped because the list was full, for the telemetry (`misuse`/`pending_full`).
+    dropped: AtomicU64,
 }
 
 impl fmt::Debug for PendingLogins {
@@ -46,6 +49,7 @@ impl PendingLogins {
         Self {
             capacity: capacity.max(1),
             entries: Mutex::new(Vec::new()),
+            dropped: AtomicU64::new(0),
         }
     }
 
@@ -70,6 +74,7 @@ impl PendingLogins {
                 .map(|(index, _)| index)
         {
             entries.swap_remove(oldest);
+            self.dropped.fetch_add(1, Ordering::Relaxed);
         }
         entries.push(Entry {
             token: token.clone(),
@@ -79,6 +84,11 @@ impl PendingLogins {
             attempts: 1,
         });
         Ok(token)
+    }
+
+    /// How many entries were dropped because the list was full.
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     /// The entries, most recently seen first, as `account.pending` reports them.

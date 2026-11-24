@@ -73,6 +73,9 @@ pub(crate) struct Session {
     /// ([`Registry::change_world`]).
     assignment: Mutex<Assignment>,
     pub(crate) started: SystemTime,
+    /// A random tag for the telemetry's pairing of the session's connections
+    /// (`crate::telemetry`): in memory only, never logged and never written.
+    pub(crate) tag: u64,
     /// Cancelled when the session ends; every connection of the session watches it.
     pub(crate) cancel: CancellationToken,
     /// Lines from elsewhere in troved for this session's client, which its AS connection sends
@@ -88,6 +91,16 @@ pub(crate) struct Session {
     /// the player's name: never logged).
     channels: Mutex<Vec<String>>,
     state: Mutex<State>,
+}
+
+/// A session's random tag ([`Session::tag`]); 0 when no random bytes could be had, which only
+/// makes the telemetry's pairing coarser.
+fn random_tag() -> u64 {
+    let mut bytes = [0u8; 8];
+    match crate::token::fill_random(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes),
+        Err(_) => 0,
+    }
 }
 
 /// Most lines waiting for a session's AS connection ([`Session::post_line`]); ours.
@@ -530,6 +543,7 @@ impl Registry {
             account,
             assignment: Mutex::new(assignment),
             started: SystemTime::now(),
+            tag: random_tag(),
             cancel: CancellationToken::new(),
             lines: Lines::new(),
             travel: Travel::new(),

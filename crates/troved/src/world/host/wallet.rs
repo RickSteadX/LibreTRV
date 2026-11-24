@@ -378,6 +378,7 @@ impl WorldHost {
         let given = self.grant_product(store, account, &product, Cost::Item(session, item));
         let given = given
             .inspect_err(|reason| debug!(?reason, "an item's grant refused"))
+            .inspect_err(|reason| self.count_refused(reason))
             .ok()?;
         let grants = &product.grants;
         let class = grants.iter().find(|(kind, ..)| *kind == GRANT_PLAYER_CLASS);

@@ -10,8 +10,12 @@
 //! `iceshards`). What any 0x282 under [`super::ABILITY_PREFABS`] swaps in counts
 //! as an ability of each class whose bar holds what it swaps out, a superset (the ice mage gains
 //! `abilities/mods_02/icemage/primaryability_aoe_ability`, which only a 0x282 names) whose
-//! abilities run on the engine only when they pass the check below. Not read yet: the subclass
-//! passive (slot type 34, `abilities/subclass/ice_mage/ice_mage`), which no class list names.
+//! abilities run on the engine only when they pass the check below. Each class prefab also names
+//! the passive it gives as another class's subclass (f20 level 1's f1, else f21, slot type 34,
+//! `abilities/subclass/ice_mage/ice_mage`; [`super::ClassGear::subclass_item`]): those 18 are read
+//! as bar items too, a lone 0x12A whose tier chooser picks a tier by the subclass's power rank
+//! ([`Condition::SubclassPowerRank`]; the subclass and star chart design, section 2.2), on no
+//! class list ([`AbilityUses::subclass_passives`]).
 //! Beside them, the catalog's throwers (0x72) and launchers (0x222) are use items (strike step B2),
 //! and its gems with ability augments (0x12A) are worn items, the class gems worn from the socket
 //! (chloromancer step C9).
@@ -539,16 +543,10 @@ pub fn finder_class(name: &str) -> Option<&'static str> {
 /// The conditions' classes a chain may hold though the engine does not read them, each with its
 /// reason: [`Condition::Other`] never holds (ours), which is right while their roots are out of
 /// scope (the design's section 2.8).
-pub const NEVER_HOLDING: [(&str, &str); 2] = [
-    (
-        "activeclass",
-        "the prestige roots' gate: they are out of scope",
-    ),
-    (
-        "subclasspowerrank",
-        "the subclass tiers' gate: the subclass wire is out of scope",
-    ),
-];
+pub const NEVER_HOLDING: [(&str, &str); 1] = [(
+    "activeclass",
+    "the prestige roots' gate: they are out of scope",
+)];
 
 /// The tags only an out-of-scope root gives, each with its reason: a prefab whose 0x1DE asks for
 /// one is never applied, so a chain stops at it ([`Prefab::out_of_scope`], [`Prefabs::reach`]).
@@ -827,6 +825,9 @@ pub struct AbilityUses {
     pickers: BTreeMap<String, Picker>,
     /// The items whose use alone runs ([`AbilityUses::drinkable`]).
     drinkable: BTreeSet<String>,
+    /// Per class file stem: the passive it gives as another class's subclass
+    /// ([`AbilityUses::subclass_passives`]).
+    subclass_passives: BTreeMap<String, String>,
 }
 
 impl AbilityUses {
@@ -969,6 +970,7 @@ impl AbilityUses {
         more: impl IntoIterator<Item = String>,
     ) -> Result<(Self, Prefabs), Error> {
         let (mut classes, mut class_worn) = (BTreeMap::new(), BTreeMap::new());
+        let mut subclass_passives = BTreeMap::new();
         let selected = install
             .entries_in_dir(CLASS_DIR)
             .filter(|entry| entry.extension() == Some("binfab"));
@@ -977,6 +979,10 @@ impl AbilityUses {
             let data = data?;
             classes.insert(stem.to_owned(), class_abilities(&data));
             class_worn.insert(stem.to_owned(), class_effects_worn(&data));
+            let passive = super::class_gear(&data).and_then(|gear| gear.subclass_item);
+            if let Some(passive) = passive {
+                subclass_passives.insert(stem.to_owned(), prefab_key(&passive));
+            }
         }
         // Every ability prefab, parsed once: the swaps are found among them and the table takes
         // them, and the bytes are kept for the ability items (copied, so that the archive
@@ -1013,6 +1019,21 @@ impl AbilityUses {
             class_worn,
             ..Self::default()
         };
+        for path in subclass_passives.values() {
+            match file(path)? {
+                Some(data) => {
+                    let ability = AbilityUse::read(path, &data).unwrap_or_else(|| AbilityUse {
+                        path: path.clone(),
+                        ..AbilityUse::default()
+                    });
+                    table.by_path.insert(path.clone(), ability);
+                }
+                None => {
+                    table.missing.insert(path.clone());
+                }
+            }
+        }
+        table.subclass_passives = subclass_passives;
         for (stem, mut abilities) in classes {
             table.bar.extend(abilities.iter().cloned());
             // What a swap puts on the bar and a fuel picker's tiers, until nothing more comes (a
@@ -1143,6 +1164,27 @@ impl AbilityUses {
             .into_iter()
             .flatten()
             .map(String::as_str)
+    }
+
+    /// The passive the class `stem` gives as another class's subclass, its prefab path (module
+    /// docs); none for a class it does not know.
+    #[must_use]
+    pub fn subclass_passive(&self, stem: &str) -> Option<&str> {
+        self.subclass_passives.get(stem).map(String::as_str)
+    }
+
+    /// Every class's subclass passive, by class file stem (module docs).
+    pub fn subclass_passives(&self) -> impl Iterator<Item = (&str, &str)> {
+        let passives = self.subclass_passives.iter();
+        passives.map(|(stem, path)| (stem.as_str(), path.as_str()))
+    }
+
+    /// The table with `path` as the class `stem`'s subclass passive, for tests.
+    #[must_use]
+    pub fn with_subclass_passive(mut self, stem: &str, path: &str) -> Self {
+        let path = prefab_key(path);
+        self.subclass_passives.insert(stem.to_owned(), path);
+        self
     }
 
     /// The abilities the class prefabs name, without what swaps put on their bars, in path

@@ -312,6 +312,8 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
     let mut next_flush = started + FLUSH_TICK;
     let mut next_think = started + THINK_PERIOD;
     let mut next_copy = started + COPY_PERIOD;
+    // The last job's label, which a slow think's sample names.
+    let mut last_job = "-";
     loop {
         let wait = next_flush
             .min(next_think)
@@ -327,7 +329,11 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                 let had_host = core.world.is_some();
                 if catch_unwind(AssertUnwindSafe(|| job(&mut core))).is_err() {
                     error!("a store job panicked; its caller gets an error, the store stays open");
+                    if let Some(world) = core.world.as_mut() {
+                        world.tally_panic(format!("job:{label}"));
+                    }
                 }
+                last_job = label;
                 // A host just installed: its world's numbers are read at once.
                 if !had_host && core.world.is_some() {
                     next_copy = began;
@@ -341,6 +347,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                     && catch_unwind(AssertUnwindSafe(|| world.tick(tick))).is_err()
                 {
                     error!("a movement tick panicked; it is dropped");
+                    world.tally_panic("tick");
                 }
                 Item::Tick
             }
@@ -368,6 +375,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             if let Some(world) = core.world.as_mut() {
                 metrics.think_phases = world.think_phases().clone();
                 worlds = world.metrics();
+                world.merge_telemetry();
             }
             metrics.at_ns = u64::try_from((now - started).as_nanos()).unwrap_or(u64::MAX);
             let copy = Metrics {
@@ -385,6 +393,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                 let flushing = Instant::now();
                 if catch_unwind(AssertUnwindSafe(|| world.flush_due(store, now))).is_err() {
                     error!("writing world edits panicked; they stay pending");
+                    world.tally_panic("flush");
                 }
                 metrics.flush.record_duration(flushing.elapsed());
             }
@@ -398,14 +407,18 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                 metrics.think_overruns += u64::from(late > THINK_PERIOD);
                 if catch_unwind(AssertUnwindSafe(|| world.think(&mut core.store, now))).is_err() {
                     error!("the mobs' thinking panicked; they think again next time");
+                    world.tally_panic("think");
                 }
-                metrics.think.record_duration(thinking.elapsed());
+                let took = thinking.elapsed();
+                metrics.think.record_duration(took);
+                world.after_think(took, last_job);
             }
             next_think = now + THINK_PERIOD;
         }
     }
     if let Some(world) = core.world.as_mut() {
         let _ = world.flush_all(&mut core.store);
+        world.merge_telemetry();
     }
     drop(core);
 }

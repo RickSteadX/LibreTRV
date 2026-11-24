@@ -275,6 +275,9 @@ pub struct PlayerSeed {
     /// The player's progress in its classes ([`crate::progress`]), from the host's records; a
     /// class it lacks starts at [`Progress::START`]. Empty by [`PlayerSeed::new`].
     pub progress: BTreeMap<ClassId, Progress>,
+    /// The subclass of each class that has one ([`Registry::set_subclass`]), from the host's
+    /// records. None by [`PlayerSeed::new`].
+    pub subclasses: BTreeMap<ClassId, ClassId>,
     /// What the player holds ([`crate::inventory`]), from the host's records; the registry keeps
     /// it from then on ([`Registry::inventory`]). [`Inventory::new`], empty, by
     /// [`PlayerSeed::new`].
@@ -323,6 +326,7 @@ impl PlayerSeed {
             mastery: 0,
             columns: true,
             progress: BTreeMap::new(),
+            subclasses: BTreeMap::new(),
             inventory: Inventory::new(),
             starter_items: Vec::new(),
             loading: false,
@@ -348,6 +352,13 @@ impl PlayerSeed {
     #[must_use]
     pub fn with_progress(mut self, progress: BTreeMap<ClassId, Progress>) -> Self {
         self.progress = progress;
+        self
+    }
+
+    /// This seed with the subclasses of its classes (see [`PlayerSeed::subclasses`]).
+    #[must_use]
+    pub fn with_subclasses(mut self, subclasses: BTreeMap<ClassId, ClassId>) -> Self {
+        self.subclasses = subclasses;
         self
     }
 
@@ -794,6 +805,8 @@ pub enum Act {
     PinataThrown,
     /// A broken piñata's loot was rolled for it.
     PinataLooted,
+    /// Its reel landed a catch, a boot too (`crate::fishing`).
+    Fished,
 }
 
 /// The worlds troved serves, each in a registry of its own on a thread of its own: troved keeps
@@ -1221,6 +1234,18 @@ impl Registry {
     /// The acts noted since the last call, in order ([`Act`]).
     pub fn take_acts(&mut self) -> Vec<(SessionId, Act)> {
         std::mem::take(&mut self.acts)
+    }
+
+    /// The dungeons cleared in every world since the last call, by world, kit name and class:
+    /// one each per clear, whoever it paid (troved's telemetry). A world keeps at most 64.
+    pub fn take_dungeon_clears(&mut self) -> Vec<(WorldId, String, crate::dungeons::KitClass)> {
+        let mut clears = Vec::new();
+        for instance in self.instances.values_mut() {
+            let world = instance.id();
+            let taken = instance.take_dungeon_clears().into_iter();
+            clears.extend(taken.map(|(kit, class)| (world, kit, class)));
+        }
+        clears
     }
 
     /// Notes `session`'s player's `act` for [`Registry::take_acts`].
@@ -1938,6 +1963,19 @@ impl Registry {
         })
     }
 
+    /// Whether `account` owns `class` as a class switch asks it: always without a starter class
+    /// (every class available, [`RegistryOptions::starter_class`]), else when its class rows hold
+    /// it.
+    pub(crate) fn owns_class(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        class: ClassId,
+    ) -> Result<bool, WorldError> {
+        Ok(self.options.starter_class.is_none()
+            || self.owns(&store.profile().owned_classes(account)?, class))
+    }
+
     /// Whether the class keys `owned` hold `class`.
     fn owns(&self, owned: &[String], class: ClassId) -> bool {
         self.content
@@ -2084,7 +2122,7 @@ impl Registry {
         let mut stats = self.joining_stats(
             &base,
             (seed.bonuses, seed.chosen),
-            class,
+            (class, &seed.subclasses),
             &seed.progress,
             (&inventory, &unbound),
         );
@@ -2123,6 +2161,7 @@ impl Registry {
                 death: None,
                 columns: seed.columns,
                 progress: seed.progress,
+                subclasses: seed.subclasses,
                 inventory,
                 stats,
                 unbound,
@@ -2131,6 +2170,8 @@ impl Registry {
             },
         )?;
         self.sessions.insert(session, world);
+        let mut events = events;
+        events.extend(self.follow_subclass(session, Instant::now()));
         Ok(events)
     }
 
@@ -3351,6 +3392,14 @@ impl Registry {
         events
     }
 
+    /// The player of `session` pressed the liquid source at `cell` ([`crate::flow`], G7): its cell
+    /// as shown, sent to that player again, nothing changed; `None` where no source shows there.
+    #[must_use]
+    pub fn press_source(&self, session: SessionId, cell: BlockPos) -> Option<Vec<Outgoing>> {
+        let world = self.world_of(session)?;
+        self.instances.get(&world)?.press_source(session, cell)
+    }
+
     /// Where a dungeon's completion portal, teleporter or a run's room's open next portal takes the
     /// player of `session` ([`crate::dungeon_runs`]): the portal `named`, or without one the
     /// nearest, within tuning.yaml's `dungeons.portal_reach`; `None` when no portal is in reach (or
@@ -3439,8 +3488,9 @@ impl Registry {
             .ok_or(WorldError::UnknownSession(session))?;
         let before = player.progress.get(&class).copied().unwrap_or_default();
         player.progress.insert(class, progress);
-        let active = player.class == class;
-        if active && before.level != progress.level {
+        // The active class's level, or its subclass's, which gives its rows by its own level.
+        let shown = player.class == class || player.subclasses.get(&player.class) == Some(&class);
+        if shown && before.level != progress.level {
             Ok(self.restat(
                 session,
                 Restat {
@@ -3484,6 +3534,7 @@ impl Registry {
             events.extend(self.drop_broken_chests(world, now));
             events.extend(self.drop_broken_pinatas(world, now));
             events.extend(self.soak_sponges(world, now));
+            events.extend(self.land_catches(world, now));
             events.extend(self.drop_wave_loot(world, now));
             events.extend(self.open_vaults(world, now));
         }
@@ -4244,6 +4295,7 @@ impl Registry {
                 death: player.death,
                 columns: player.columns,
                 progress: player.progress,
+                subclasses: player.subclasses,
                 inventory: player.inventory,
                 stats: player.stats,
                 unbound: player.unbound,
@@ -4256,6 +4308,7 @@ impl Registry {
         )?;
         events.extend(target.show_objects(session));
         self.sessions.insert(session, decision.to);
+        events.extend(self.follow_subclass(session, Instant::now()));
         info!(session = %session, from = %decision.from, to = %decision.to, "player transferred");
         Ok(TransferOutcome { departure, events })
     }

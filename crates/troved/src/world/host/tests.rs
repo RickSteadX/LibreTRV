@@ -3804,7 +3804,9 @@ fn a_recipe_item_teaches_its_recipe_and_a_known_one_stays() {
     assert_eq!(held(&f, ZQ_LESSON), 1);
 }
 
-/// A crafted recipe, class or collectable is granted once, and a fish never.
+/// A crafted recipe, class or collectable is granted once, and one no player may own (a fish key
+/// no fish prefab has) never; a real fish joins at the Loot Collector
+/// (`a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays_mastery_once`).
 #[test]
 fn a_crafted_recipe_class_or_collectable_is_granted_once() {
     use crate::world::content::SYNTHETIC_MARK;
@@ -3859,7 +3861,10 @@ fn a_crafted_recipe_class_or_collectable_is_granted_once() {
     let wires: Vec<u64> = update_components(&own[0][0]).iter().map(|c| c.0).collect();
     assert_eq!(wires, [0x1bc], "the collections, the magrider earned");
     assert!(craft(&mut f, "recipe_zq_cart", 7).is_empty(), "owned");
-    assert!(craft(&mut f, "recipe_zq_fish", 8).is_empty(), "no fish");
+    assert!(
+        craft(&mut f, "recipe_zq_fish", 8).is_empty(),
+        "no such fish"
+    );
     let ore = f
         .host
         .registry
@@ -4189,6 +4194,202 @@ fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins
         .deconstruct(&mut f.store, SessionId(1), &request)
         .unwrap();
     assert_eq!(granted(drain(&mut to_alice)), wanted[1..]);
+}
+
+/// A fish at the Loot Collector pays its `_ver1` rule (and a trophy's warp seeds), joins the Fish
+/// collection, 0x1BC field 13, and pays the Fish source's mastery the first time its species comes;
+/// an admin's fish is a fresh one, and a held-back fish is refused (fishing step FI4).
+#[test]
+fn a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays_mastery_once() {
+    use crate::world::content::PlayerBuilder;
+    use trove_content::tables::{Fish, ItemCatalog, ItemDef, MasteryTable, Material};
+    use trove_content::tables::{Station, UpgradeStation, YieldRule};
+    use trove_content::tables::{collection_type, item_type, upgrade_station};
+    use trove_entity::{ComponentView, Val};
+    use trove_world::inventory::{FishData, ItemData, global_slot};
+
+    const COMMON: &str = "item/fish/water/common_01";
+    const UNCOMMON: &str = "item/fish/water/uncommon_bottle";
+    // Held back in data/fishing.yaml: its rules pay Radiant Shards.
+    const SHARDINE: &str = "item/fish/water/uncommon_radiantshardine";
+    const PASTE: &str = "item/crafting/fish_paste_common";
+    const PASTE_UNCOMMON: &str = "item/crafting/fish_paste_uncommon";
+    const SEEDS: &str = "item/crafting/warpseed";
+    const SHARD: &str = "item/crafting/radiantshard";
+    let collector = Station {
+        profession: -1,
+        upgrades: Some(UpgradeStation {
+            kind: upgrade_station::DECONSTRUCTOR,
+            offers: Vec::new(),
+        }),
+        ..Station::default()
+    };
+    let mut content = crafting_content(collector, Vec::new());
+    let fish = |path: &str, rarity, tag: &str| ItemDef {
+        category: "Items".into(),
+        item_type: item_type::FISH,
+        rarity,
+        tags: vec![tag.into()],
+        components: vec![0x26e],
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let material = |path: &str| ItemDef {
+        category: "Crafting".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let defs = [
+        fish(COMMON, 0, "common_01"),
+        fish(UNCOMMON, 1, "uncommonfish"),
+        fish(SHARDINE, 1, "radiantfish"),
+        material(PASTE),
+        material(PASTE_UNCOMMON),
+        material(SEEDS),
+        material(SHARD),
+    ];
+    let items: Vec<ItemDef> = content.items.items.iter().cloned().chain(defs).collect();
+    content = content.with_items(ItemCatalog::from_items(items));
+    // The 103-457 `deconstruct_fish` rules these fish meet (FACT, the install), and two they
+    // must not: the rarity's own empty rule, the "Fermented" one and a basic trophy's.
+    let rule = |tag: &str, prefab: &str, count| YieldRule {
+        tags: vec![tag.into()],
+        fixed: vec![Material {
+            prefab: prefab.into(),
+            count,
+        }],
+        ..YieldRule::default()
+    };
+    let rules = vec![
+        rule("Common", "", 0),
+        rule("common_01_ver0", SEEDS, 3),
+        rule("common_01_ver1", PASTE, 3),
+        rule("uncommonfish_ver1", PASTE_UNCOMMON, 2),
+        rule("radiantfish_ver1", SHARD, 1),
+        rule("Common_Basic", SEEDS, 75),
+        rule("Uncommon_Gold", SEEDS, 600),
+    ];
+    let kind = upgrade_station::DECONSTRUCTOR;
+    content.deconstruct = (content.deconstruct).with_table(item_type::FISH, kind, "fish", rules);
+    content.mastery = MasteryTable {
+        deltas: vec![0, 0, 1_000],
+        level_rewards: vec![Vec::new(); 3],
+        points: BTreeMap::from([(18, 25)]),
+        ..MasteryTable::default()
+    };
+    let common = Fish {
+        rarity: 0,
+        tags: vec!["common_01".into()],
+        size: 0,
+    };
+    content.fishing.fish.insert(COMMON.into(), common);
+    content.fishing.weights.insert(0, [1.0, 20.0]);
+    let fished = [COMMON, UNCOMMON, SHARDINE].map(String::from).to_vec();
+    let players = PlayerBuilder::synthetic().with_owned_only(collection_type::FISH, fished);
+    let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let (station, mut to_alice, _) = at_station(&mut f, 1);
+    let alice = f.account("Alice");
+    let caught = |weight, size| {
+        ItemData::Fish(FishData {
+            weight,
+            size,
+            version: 1,
+        })
+    };
+    let stacks = [
+        trove_world::ItemStack::new(COMMON, 1),
+        trove_world::ItemStack::new(COMMON, 1).with_data(caught(640, 0)),
+        trove_world::ItemStack::new(UNCOMMON, 1).with_data(caught(3_000, 3)),
+        trove_world::ItemStack::new(SHARDINE, 1).with_data(caught(900, 0)),
+    ];
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "test",
+            alice,
+            &stacks,
+            "test",
+        )
+        .unwrap();
+    let inventory = |f: &Fixture| f.host.registry.inventory(SessionId(1)).unwrap().clone();
+    let held: Vec<ItemData> = (inventory(&f).items())
+        .filter(|(.., slot)| slot.item.prefab == COMMON)
+        .map(|(.., slot)| slot.item.data.clone())
+        .collect();
+    assert_eq!(
+        held,
+        [caught(1_050, 0), caught(640, 0)],
+        "the admin's fish fresh, at its band's middle; two stacks"
+    );
+    // A craft takes fish across their single stacks.
+    let items = f.host.registry.content().items.clone();
+    let mut tried = inventory(&f);
+    tried.take_prefab(COMMON, 2, &items).unwrap();
+    assert_eq!(tried.count_of(COMMON), 0);
+    drain(&mut to_alice);
+
+    let fish_listed = |messages: &[RawMessage]| -> Option<Vec<Val>> {
+        let updates = messages.iter();
+        let updates = updates.filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID);
+        let mut collections = updates.flat_map(update_components);
+        let (_, body) = collections.rfind(|(wire, _)| *wire == 0x1bc)?;
+        let Some(Val::Obj(fish)) = ComponentView::parse(0x1bc, &body).unwrap().get(0, 13) else {
+            panic!("field 13 is an object");
+        };
+        let Some(Val::List(keys)) = fish.get(0, 0) else {
+            panic!("its field 0 is a list");
+        };
+        Some(keys.clone())
+    };
+    let mut collect = |f: &mut Fixture, prefab: &str| {
+        let slot = (f.host.registry.inventory(SessionId(1)).unwrap().items())
+            .find(|(.., slot)| slot.item.prefab == prefab)
+            .map(|(kind, at, _)| global_slot(kind, at).unwrap())
+            .unwrap();
+        let request = Deconstruct {
+            operation: Operation::Collect,
+            items: vec![(slot, 1)],
+            station: station as i64,
+        };
+        f.host
+            .deconstruct(&mut f.store, SessionId(1), &request)
+            .unwrap();
+        drain(&mut to_alice)
+    };
+    let mastery = f.host.registry.content().mastery.clone();
+    let paid = |prefab| {
+        vec![mastery_grant(
+            &mastery,
+            (18, 1),
+            collection_type::FISH,
+            prefab,
+        )]
+    };
+
+    let own = collect(&mut f, COMMON);
+    assert_eq!(inventory(&f).count_of(PASTE), 3, "common_01_ver1");
+    assert_eq!(inventory(&f).count_of(SEEDS), 0, "not ver0, not a trophy");
+    assert_eq!(fish_listed(&own), Some(vec![Val::Str(COMMON.into())]));
+    assert_eq!(mastery_granted(&own), paid(COMMON));
+    let stored = f.host.stored_collected(&mut f.store, alice);
+    assert!(stored.holds(collection_type::FISH, COMMON));
+
+    let own = collect(&mut f, COMMON);
+    assert_eq!(inventory(&f).count_of(PASTE), 6, "it yields again");
+    assert_eq!(fish_listed(&own), None, "the species was held");
+    assert!(mastery_granted(&own).is_empty());
+
+    let own = collect(&mut f, UNCOMMON);
+    assert_eq!(inventory(&f).count_of(PASTE_UNCOMMON), 2);
+    assert_eq!(inventory(&f).count_of(SEEDS), 600, "Uncommon_Gold");
+    assert_eq!(mastery_granted(&own), paid(UNCOMMON));
+
+    let own = collect(&mut f, SHARDINE);
+    assert_eq!(inventory(&f).count_of(SHARDINE), 1, "held back: refused");
+    assert_eq!(inventory(&f).count_of(SHARD), 0);
+    assert!(mastery_granted(&own).is_empty());
 }
 
 /// The fastest a client lets `ally` move after the spawn and updates among `messages`: its stat 8,
@@ -7163,6 +7364,821 @@ fn a_passive_its_level_unlocks_is_worn_from_the_level_up_and_off_below_it() {
     };
     assert_eq!(set(&mut f, 3), [prefab_key(MARK)]);
     assert!(set(&mut f, 2).is_empty());
+}
+
+/// A subclass from the Subclasses window (the subclass and star chart design, SC1): checked when it
+/// arrives with nothing sent or changed, then answered, shown in 0x14 f8 and the stats, kept over a
+/// relog, refused for a class not owned, and named by each class switch.
+#[test]
+fn a_subclass_is_chosen_answered_stored_and_named_at_each_switch() {
+    use crate::world::content::testing::{built, entry};
+    use trove_content::tables::{ClassGear, Modifier};
+    use trove_entity::{ComponentView, Val};
+    use trove_world::subclass::SubclassRefusal;
+
+    // Knights, gunslingers and solarions; new ones start as knights and own what they are given.
+    let content = Arc::new(entry::hub(built::builder_of(&[0, 1, 17]), Some(0)));
+    let light = |amount| Modifier {
+        stat: 39,
+        op: 1,
+        amount,
+        label: "subclassLightTierI".into(),
+        flags: 3,
+        depth_factor: 0.0,
+        depth_mode: 0,
+        added: 0.0,
+    };
+    let solarion = ClassGear {
+        subclass_stats: [(1, vec![light(5.0)]), (10, vec![light(10.0)])].into(),
+        ..ClassGear::default()
+    };
+    let mut world = Arc::unwrap_or_clone(tables::placeholder());
+    world.class_gear = [("solarion".to_owned(), solarion)].into();
+    let mut f = Fixture::start_with_content(None, content, Some(0), FIRST_ID, Arc::new(world));
+    let alice = f.account("Alice");
+    let mut profile = f.store.profile();
+    for key in ["knight", "solarion"] {
+        profile.grant_class_local(alice, key).unwrap();
+    }
+    let character = Character {
+        class_id: 17,
+        level: 10,
+        xp: 0,
+        prestige: 0,
+        gear: None,
+    };
+    profile.upsert_character_local(alice, &character).unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let alice_s = SessionId(1);
+    let f8 = |f: &mut Fixture| {
+        let profile = f.host.player_profile(&mut f.store, alice_s).unwrap();
+        let body = f.host.entry.class_progress(&profile).unwrap();
+        match ComponentView::parse(0x14, &body).unwrap().field(8) {
+            Some(Val::List(entries)) => entries,
+            other => panic!("f8 {other:?}"),
+        }
+    };
+    let light_of = |f: &Fixture| f.host.registry().stats(alice_s).unwrap().value(39);
+    assert_eq!(f8(&mut f), vec![Val::Int(-1); 18]);
+    let power_rank = f.host.registry().power_rank(alice_s).unwrap();
+
+    // Taken when it arrives: nothing is sent or changed until its answer.
+    let now = Instant::now();
+    f.host
+        .check_subclass(&mut f.store, alice_s, (0, 17), now)
+        .unwrap();
+    assert!(drain(&mut to_alice).is_empty());
+    assert_eq!(light_of(&f), 0.0);
+    // The answer: the subclass named, then 0x14 with f8; the stats follow, 5 + 10 Light and 30
+    // power rank under `subclassmods`.
+    let frame = f
+        .host
+        .set_subclass(&mut f.store, alice_s, (0, 17), now)
+        .unwrap();
+    assert_eq!(frame[0], protocol::subclass_reply(41, 17));
+    let own: Vec<u64> = update_components(&frame[1])
+        .iter()
+        .map(|(wire, _)| *wire)
+        .collect();
+    assert_eq!(own, [0x14]);
+    assert_eq!(f8(&mut f)[0], Val::Int(17));
+    let told = drain(&mut to_alice);
+    assert!(
+        told.iter()
+            .any(|m| update_components(m).iter().any(|(wire, _)| *wire == 0x0e))
+    );
+    assert_eq!(light_of(&f), 15.0);
+    assert_eq!(f.host.registry().power_rank(alice_s), Some(power_rank + 30));
+
+    // Refused: again within 0.5 s, a class not owned.
+    let later = now + Duration::from_secs(1);
+    let refused =
+        |f: &mut Fixture, asked, at| f.host.check_subclass(&mut f.store, alice_s, asked, at);
+    assert!(matches!(
+        refused(&mut f, (0, 17), now),
+        Err(SubclassRefused::Refused(SubclassRefusal::Unchanged))
+    ));
+    assert!(matches!(
+        refused(&mut f, (17, 0), now),
+        Err(SubclassRefused::Refused(SubclassRefusal::TooSoon))
+    ));
+    assert!(matches!(
+        refused(&mut f, (0, 1), later),
+        Err(SubclassRefused::Refused(SubclassRefusal::NotOwned(_)))
+    ));
+
+    // A switch names the new class's subclass: none for the solarion, the solarion back.
+    let away = f.host.switch_class(&mut f.store, alice_s, 17).unwrap();
+    assert_eq!((away.subclass, light_of(&f)), (-1, 0.0));
+    let back = f.host.switch_class(&mut f.store, alice_s, 0).unwrap();
+    assert_eq!((back.subclass, light_of(&f)), (17, 15.0));
+
+    // Kept over a relog.
+    f.host.leave(&mut f.store, alice_s);
+    let (_, _) = f.join(1, alice, 41);
+    assert_eq!(f8(&mut f)[0], Val::Int(17));
+    assert_eq!(light_of(&f), 15.0);
+}
+
+/// The subclass's passive on the bar (the subclass and star chart design, SC2): at its own slot,
+/// bound at slot type 34, worn to every player of the world; a `SetSubclass` replaces that slot
+/// alone, and the passive's tier follows the subclass's own power rank.
+#[test]
+fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
+    use crate::world::content::PlayerBuilder;
+    use crate::world::content::testing::{built, entry};
+    use trove_content::tables::{
+        APPLY_EFFECTS_COMPONENT, AbilityUse, AbilityUses, ApplyEffects, BARE_EFFECT_COMPONENT,
+        Condition, Effect, EffectBase, EffectDetail, ITEM_EFFECTS_USE, ItemEffects, Prefab,
+        Prefabs, REQUIREMENTS_COMPONENT, Requirements, UseKind, prefab_key,
+    };
+    use trove_entity::{ComponentView, Val};
+    use trove_world::stats::{Granted, power_rank_modifier};
+
+    // The install's names: each passive wears a chooser of two tiers, one per power rank band.
+    const GUNSLINGER: &str = "abilities/subclass/gun_slinger/gun_slinger";
+    const GS_CHOOSER: &str = "abilities/subclass/gun_slinger/gun_slinger_effect_tier_chooser";
+    const KNIGHT: &str = "abilities/subclass/knight/knight";
+    const KN_CHOOSER: &str = "abilities/subclass/knight/knight_defense_effect_tier_chooser";
+    const KN_TIER1: &str = "abilities/subclass/knight/knight_effect_defense_tier1";
+    const KN_TIER2: &str = "abilities/subclass/knight/knight_effect_defense_tier2";
+    const GS_TIER1: &str = "abilities/subclass/gun_slinger/gun_slinger_effect_tier1";
+    const GS_TIER2: &str = "abilities/subclass/gun_slinger/gun_slinger_effect_tier2";
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    // Each tier and the gunslinger's chooser have a shape (0x2C), so their holder's clients are
+    // told of them, as of the install's; the knight's chooser has none.
+    let held = |path: &str, component, detail, band: Option<(i64, i64, i64)>| Prefab {
+        path: prefab_key(path),
+        components: [component]
+            .into_iter()
+            .chain((band.is_some() || path == GS_CHOOSER).then_some(0x2c))
+            .chain(band.map(|_| REQUIREMENTS_COMPONENT))
+            .collect(),
+        effect: Some(Effect {
+            component,
+            base: base.clone(),
+            detail,
+        }),
+        requirements: band.map(|(low, high, mode)| Requirements {
+            conditions: vec![Condition::SubclassPowerRank { low, high, mode }],
+            of_controller: false,
+        }),
+        ..Prefab::default()
+    };
+    let chooser = |path, tiers: [&str; 2]| {
+        let list = ApplyEffects {
+            effects: tiers.map(prefab_key).to_vec(),
+            held: true,
+            ends_children: true,
+            ..ApplyEffects::default()
+        };
+        held(
+            path,
+            APPLY_EFFECTS_COMPONENT,
+            EffectDetail::Apply(list),
+            None,
+        )
+    };
+    let tier = |path, band| held(path, BARE_EFFECT_COMPONENT, EffectDetail::Bare, Some(band));
+    let passive = |path: &str, chooser: &str| AbilityUse {
+        path: prefab_key(path),
+        components: vec![ITEM_EFFECTS_USE],
+        slot_type: Some(34),
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![prefab_key(chooser)],
+            casts: true,
+        }),
+        ..AbilityUse::default()
+    };
+    let mut content = (*tables::placeholder()).clone();
+    let chain = [
+        chooser(GS_CHOOSER, [GS_TIER1, GS_TIER2]),
+        tier(GS_TIER1, (0, 4_999, 1)),
+        tier(GS_TIER2, (5_000, 9_999, 2)),
+        chooser(KN_CHOOSER, [KN_TIER1, KN_TIER2]),
+        tier(KN_TIER1, (0, 4_999, 1)),
+        tier(KN_TIER2, (5_000, 9_999, 2)),
+    ];
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain(chain));
+    content.abilities = AbilityUses::from_uses(vec![
+        passive(GUNSLINGER, GS_CHOOSER),
+        passive(KNIGHT, KN_CHOOSER),
+    ])
+    .with_subclass_passive("gunslinger", GUNSLINGER)
+    .with_subclass_passive("knight", KNIGHT)
+    .with_readiness(&content.prefabs);
+    // Knights, gunslingers and solarions, the first two with their passives.
+    let classes = [0, 1, 17].map(|class| {
+        let mut body = built::knight_of(class);
+        body.subclass_item = [(0, KNIGHT), (1, GUNSLINGER)]
+            .into_iter()
+            .find(|(of, _)| *of == class)
+            .map(|(_, path)| built::item(path, Some(34)));
+        (class, body)
+    });
+    let generic = vec![
+        built::item("ability_dodge", Some(20)),
+        built::item("abilities/jump/multi", Some(40)),
+    ];
+    let base_stats = BaseStats::of(Data::builtin());
+    let players = PlayerBuilder::from_parts(classes.into(), generic, vec![], base_stats);
+    let hub = Arc::new(entry::hub(players, Some(0)));
+    let mut f = Fixture::start_with_content(None, hub, Some(0), FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let mut profile = f.store.profile();
+    for key in ["knight", "gunslinger", "solarion"] {
+        profile.grant_class_local(alice, key).unwrap();
+    }
+    let character = Character {
+        class_id: 17,
+        level: 10,
+        xp: 0,
+        prestige: 0,
+        gear: None,
+    };
+    profile.upsert_character_local(alice, &character).unwrap();
+    // A knight and a solarion, each with a gunslinger subclass.
+    let kept = BTreeMap::from([(0_i64, 1_i64), (17, 1)]);
+    let key = super::subclass::SUBCLASSES_KEY;
+    f.host.store_extra(&mut f.store, alice, key, &kept).unwrap();
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let alice_s = SessionId(1);
+    let on_alice = |f: &Fixture| -> Vec<String> {
+        let instance = f.host.registry().instance(f.hub).unwrap();
+        let on = instance.effects().on(trove_world::EntityId(41));
+        on.map(|effect| effect.prefab.clone()).collect()
+    };
+    let bar = |f: &Fixture| f.host.usable_bar(alice_s).unwrap();
+    let bound = |f: &mut Fixture| {
+        let profile = f.host.player_profile(&mut f.store, alice_s).unwrap();
+        let body = f
+            .host
+            .entry
+            .players()
+            .equipment_body(&profile, None)
+            .unwrap();
+        match ComponentView::parse(0x84, &body).unwrap().field(0) {
+            Some(Val::List(bindings)) => bindings[34].clone(),
+            other => panic!("0x84 f0 {other:?}"),
+        }
+    };
+    let slot_of = |bar: &[(String, u64)], path: &str| bar.iter().position(|(p, _)| p == path);
+
+    // The gunslinger's passive at a slot of its own, bound at slot type 34, its chooser and tier
+    // worn (in the entity Bob is shown).
+    let joined = bar(&f);
+    let at = slot_of(&joined, GUNSLINGER).expect("the passive on the bar");
+    // Bar slot 5, after two class abilities, two generic ones and the launcher's: global slot 405
+    // (FACT, `FUN_1408d5060`).
+    assert_eq!(bound(&mut f), Val::Int(405));
+    let worn = on_alice(&f);
+    assert!(worn.contains(&prefab_key(GS_CHOOSER)) && worn.contains(&prefab_key(GS_TIER1)));
+    assert!(!worn.contains(&prefab_key(GS_TIER2)), "{worn:?}");
+
+    // A switch to the solarion of the same subclass keeps the passive and its id.
+    let switch = f.host.switch_class(&mut f.store, alice_s, 17).unwrap();
+    assert_eq!(switch.subclass, 1);
+    let switched = bar(&f);
+    assert_eq!(
+        switched[slot_of(&switched, GUNSLINGER).unwrap()],
+        joined[at]
+    );
+    drain(&mut to_alice);
+
+    // The knight as its subclass: that slot alone takes the knight's passive under a fresh id,
+    // and Bob is told of its effects.
+    drain(&mut to_bob);
+    let now = Instant::now() + Duration::from_secs(1);
+    f.host
+        .check_subclass(&mut f.store, alice_s, (17, 0), now)
+        .unwrap();
+    f.host
+        .set_subclass(&mut f.store, alice_s, (17, 0), now)
+        .unwrap();
+    let (added, _) = f1_patches(&drain(&mut to_bob), 41);
+    let added: Vec<&str> = added.iter().map(|(_, path, _)| path.as_str()).collect();
+    assert_eq!(added, [prefab_key(KN_TIER1)]);
+    let chosen = bar(&f);
+    let (path, id) = &chosen[slot_of(&chosen, KNIGHT).expect("the knight's passive")];
+    assert!(path == KNIGHT && !switched.iter().any(|(_, old)| old == id));
+    let others = |bar: &[(String, u64)]| -> Vec<(String, u64)> {
+        let others = bar.iter().filter(|(p, _)| p != GUNSLINGER && p != KNIGHT);
+        others.cloned().collect()
+    };
+    assert_eq!(others(&chosen), others(&switched));
+    // Its tier by the knight's own power rank, under 5,000, then past it.
+    let rank = f
+        .host
+        .registry()
+        .class_power_rank(alice_s, ClassId(0))
+        .unwrap();
+    assert!(rank < 5_000, "{rank}");
+    let worn = on_alice(&f);
+    assert!(!worn.contains(&prefab_key(GS_CHOOSER)), "{worn:?}");
+    assert!(worn.contains(&prefab_key(KN_TIER1)) && !worn.contains(&prefab_key(KN_TIER2)));
+    let raised = vec![power_rank_modifier(5_000, "zq_bonus")];
+    let events = (f.host.registry).set_granted(alice_s, Granted::Bonuses, raised);
+    f.host.route(events.unwrap(), None);
+    let worn = on_alice(&f);
+    assert!(worn.contains(&prefab_key(KN_TIER2)) && !worn.contains(&prefab_key(KN_TIER1)));
+    assert!(worn.contains(&prefab_key(KN_CHOOSER)), "{worn:?}");
+}
+
+/// The star chart's requests (the subclass and star chart design, SC4), on a made-up copy of its
+/// Cubesly path under the install's names: the first touch makes the status with its three
+/// roots, keys unlock a major star and pay its claim, spheres light the stars each after its
+/// parent, the Minor Star of Light puts its 50 Light on, a relog keeps it all, and one key
+/// refunds the chart, its spheres back, its effects ended and its paths kept.
+#[test]
+fn the_star_chart_unlocks_upgrades_and_refunds_through_its_requests() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::net_event::ProgressionAsk::{self, Refund, Touch, Unlock, Upgrade};
+    use trove_content::tables::{
+        Claim, Claims, EffectDetail, Grant, ItemCatalog, ItemDef, Material, Modifier, Node, Param,
+        Prefabs, ProgressionSystem, ProgressionSystems, Requirement, Root, STAT_EFFECT_COMPONENT,
+        StatEffect, Upgrade as Star, prefab_key,
+    };
+    use trove_entity::{ComponentView, Obj, ObjectBuilder, Val};
+    use trove_world::inventory::ContainerKind;
+
+    const KEY: &str = "item/currency/progression/progression_branch_unlock";
+    const SPHERE: &str = "item/currency/progression/progression_node_unlock";
+    const FRAGMENT: &str = "item/dragon/egg/zq_balefire_fragment";
+    const CLAIM: &str = "progression_balefire_dragon_fragment";
+    const LIGHT: &str = "abilities/progression/pve/b.0.a.1.a.1_light_node_unlock_statmod";
+    const STAR: &str = "gl.pve.b.0.a.1.a.1";
+    let cost = |prefab: &str, count| {
+        vec![Material {
+            prefab: prefab.to_owned(),
+            count,
+        }]
+    };
+    let needs = |node: &str, tree: &str| {
+        let text = |text: &str| Param::Text(text.to_owned());
+        Some(Requirement {
+            kind: "progression".to_owned(),
+            fields: vec![(0, text("standard")), (1, text(node)), (2, text(tree))],
+            children: Vec::new(),
+        })
+    };
+    let node = |cost, requirement, auto_unlock| Node {
+        cost,
+        requirement,
+        auto_unlock,
+        ..Node::default()
+    };
+    let major = |keys, requirement| Node {
+        unlock_claims: vec![CLAIM.to_owned()],
+        ..node(cost(KEY, keys), requirement, false)
+    };
+    let roots = ["gl.gathering", "gl.pve", "gl.combat"];
+    let chain = [
+        "gl.pve",
+        "gl.pve.b",
+        "gl.pve.b.0",
+        "gl.pve.b.0.a",
+        "gl.pve.b.0.a.1",
+    ];
+    let chain = chain.iter().chain(&["gl.pve.b.0.a.1.a", STAR]);
+    let mut nodes: BTreeMap<String, Node> = roots
+        .iter()
+        .map(|root| (root.to_string(), node(Vec::new(), None, true)))
+        .collect();
+    nodes.extend([
+        ("gl.pve.b".to_owned(), node(Vec::new(), None, true)),
+        ("gl.pve.b.0".to_owned(), major(3, needs("", "gl.pve"))),
+        (
+            "gl.pve.b.0.a".to_owned(),
+            node(Vec::new(), needs("gl.pve.b.0", ""), true),
+        ),
+        (
+            "gl.pve.b.0.a.1".to_owned(),
+            node(Vec::new(), needs("gl.pve.b.0.a", ""), true),
+        ),
+        (
+            "gl.pve.b.0.a.1.a".to_owned(),
+            major(30, needs("gl.pve.b.0", "")),
+        ),
+        (
+            STAR.to_owned(),
+            node(Vec::new(), needs("gl.pve.b.0.a.1.a", ""), true),
+        ),
+    ]);
+    let chain: Vec<&str> = chain.copied().collect();
+    let mut upgrades: BTreeMap<String, Star> = roots
+        .iter()
+        .map(|root| {
+            (
+                root.to_string(),
+                Star {
+                    root: root.to_string(),
+                    ..Star::default()
+                },
+            )
+        })
+        .collect();
+    for pair in chain.windows(2) {
+        let star = Star {
+            cost: cost(SPHERE, 1),
+            parent: Some(pair[0].to_owned()),
+            root: "gl.pve".to_owned(),
+            grant: if pair[1] == STAR {
+                Grant::Effects(vec![prefab_key(LIGHT)])
+            } else {
+                Grant::Nothing
+            },
+            ..Star::default()
+        };
+        upgrades.insert(pair[1].to_owned(), star);
+        let parent = upgrades.get_mut(pair[0]).unwrap();
+        parent.children.push(pair[1].to_owned());
+    }
+    let chart = ProgressionSystem {
+        name: "standard".to_owned(),
+        roots: (roots.iter())
+            .map(|root| Root {
+                node: root.to_string(),
+                at_creation: true,
+            })
+            .collect(),
+        unlock_cap: -1,
+        upgrade_cap: -1,
+        reset_mode: 0,
+        reset_cost: cost(KEY, 1),
+        nodes,
+        upgrades,
+    };
+    let light = Modifier {
+        stat: 39,
+        op: 1,
+        amount: 50.0,
+        label: "progression_gl_physdmg_unlock".into(),
+        flags: 3,
+        ..Modifier::read(&Default::default())
+    };
+    let stats = EffectDetail::Stats(StatEffect {
+        modifiers: vec![light],
+        holder_is_source: false,
+    });
+    let effect = effect_prefab(LIGHT, vec![STAT_EFFECT_COMPONENT], -1.0, stats);
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = [
+        item(KEY, "Currency"),
+        item(SPHERE, "Currency"),
+        item(FRAGMENT, "Items"),
+    ];
+    let fragment = Obj::new()
+        .with(0, Val::Str(FRAGMENT.into()))
+        .with(1, Val::Int(1));
+    let mut object = ObjectBuilder::new("claimprefab").unwrap();
+    object.set_in(0, 11, Val::Bool(true)).unwrap();
+    object
+        .set_in(1, 0, Val::List(vec![Val::Obj(fragment)]))
+        .unwrap();
+    let template = Claim {
+        kind: "ClaimPrefab".into(),
+        items: vec![(FRAGMENT.into(), 1)],
+        object: object.encode(),
+        auto: true,
+        ..Claim::default()
+    };
+    let mut content = Arc::unwrap_or_clone(tables::placeholder())
+        .with_items(ItemCatalog::from_items(Vec::from(items)));
+    content.claims = Claims::from_claims([(CLAIM.to_owned(), template)]);
+    content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([effect]));
+    content.progression = ProgressionSystems {
+        systems: [("standard".to_owned(), chart)].into(),
+    };
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(
+        classes,
+        StoreData::builtin(),
+        f.host.registry().content(),
+        &players,
+    );
+    f.host.set_catalog(Arc::new(catalog.unwrap()));
+    let alice = f.account("Alice");
+    let held = [(KEY, 34), (SPHERE, 6)].map(|(prefab, count)| trove_store::ItemRow {
+        container: ContainerKind::Currency.index(),
+        slot: if prefab == KEY { 0 } else { 1 },
+        prefab: prefab.into(),
+        count,
+        data: None,
+    });
+    f.store.items().write(alice, &held, &[]).unwrap();
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    let alice_s = SessionId(1);
+    let ask = |f: &mut Fixture, ask: ProgressionAsk| {
+        f.host.progression(&mut f.store, alice_s, "standard", &ask);
+    };
+    let count = |f: &Fixture, prefab| {
+        let inventory = f.host.registry().inventory(alice_s).unwrap();
+        inventory.crafting_count(prefab)
+    };
+    let light_of = |f: &Fixture| f.host.registry().stats(alice_s).unwrap().value(39);
+    // 0x7E8 f1's standard status in the frame, its upgrades (f0) and open nodes (f1).
+    let shown = |frame: &[RawMessage]| {
+        let body = deltas(frame, 41, protocol::PROGRESSION_COMPONENT)
+            .pop()
+            .unwrap();
+        let view = ComponentView::parse_delta(protocol::PROGRESSION_COMPONENT, &body).unwrap();
+        let Some(Val::StrMap(systems)) = view.get(0, 1) else {
+            panic!("no f1 in {body:?}");
+        };
+        let [(name, Val::Obj(status))] = &systems[..] else {
+            panic!("{systems:?}");
+        };
+        let list = |num| match status.get(0, num) {
+            Some(Val::List(ids)) => ids.iter().map(|id| format!("{id:?}")).collect::<Vec<_>>(),
+            other => panic!("f{num} {other:?}"),
+        };
+        assert_eq!(name, "standard");
+        (list(0), list(1))
+    };
+    let quoted = |ids: &[&str]| -> Vec<String> {
+        ids.iter()
+            .map(|id| format!("{:?}", Val::Str((*id).to_owned())))
+            .collect()
+    };
+    let refresh_alone = |frames: Vec<Vec<RawMessage>>| {
+        assert_eq!(
+            frames.iter().map(|frame| names(frame)).collect::<Vec<_>>(),
+            [["ClientRefreshProgressionUI"]]
+        );
+    };
+    let base = light_of(&f);
+
+    // The first touch makes the status with its three roots; the second sends nothing.
+    ask(&mut f, Touch);
+    let frames = drain_frames(&mut to_alice);
+    let [frame] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    assert_eq!(names(frame).last().unwrap(), "ClientRefreshProgressionUI");
+    assert_eq!(shown(frame).0, quoted(&roots));
+    ask(&mut f, Touch);
+    assert!(drain(&mut to_alice).is_empty());
+
+    // Three keys unlock the major star and pay its claim, after the answer's frame.
+    ask(&mut f, Unlock("gl.pve.b.0".into()));
+    let frames = drain_frames(&mut to_alice);
+    assert_eq!(
+        names(&frames[0]).last().unwrap(),
+        "ClientRefreshProgressionUI"
+    );
+    assert!(
+        shown(&frames[0])
+            .1
+            .contains(&quoted(&["gl.pve.b.0.a.1"])[0])
+    );
+    assert_eq!((count(&f, KEY), count(&f, FRAGMENT)), (31, 1));
+    // Spheres light the stars along the path, each after its parent.
+    for star in &chain[1..5] {
+        ask(&mut f, Upgrade((*star).into()));
+    }
+    assert_eq!(count(&f, SPHERE), 2);
+    drain(&mut to_alice);
+    ask(&mut f, Unlock("gl.pve.b.0.a.1.a".into()));
+    drain(&mut to_alice);
+    ask(&mut f, Upgrade(STAR.into()));
+    refresh_alone(drain_frames(&mut to_alice));
+    ask(&mut f, Upgrade("gl.pve.b.0.a.1.a".into()));
+    drain(&mut to_alice);
+    ask(&mut f, Upgrade(STAR.into()));
+    let frames = drain_frames(&mut to_alice);
+    let [frame] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    assert_eq!(names(frame).last().unwrap(), "ClientRefreshProgressionUI");
+    let added = map_patches(frame, 41, 1).0;
+    assert!(added.iter().any(|(_, path, _)| *path == prefab_key(LIGHT)));
+    assert_eq!((light_of(&f) - base, count(&f, SPHERE)), (50.0, 0));
+    let sheet = f.host.registry().stats(alice_s).unwrap();
+    let labels = sheet.modifiers().values().map(|m| m.label.as_str());
+    assert_eq!(
+        labels
+            .filter(|l| *l == "progression_gl_physdmg_unlock")
+            .count(),
+        1
+    );
+
+    // A relog keeps the status and its Light.
+    f.host.leave(&mut f.store, alice_s);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    assert_eq!(light_of(&f) - base, 50.0);
+    let profile = f.host.own_profile(&mut f.store, alice_s).unwrap();
+    let held: Vec<&str> = profile.progression[0]
+        .1
+        .upgrades
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(held, [&roots[..], &chain[1..]].concat());
+
+    // One key refunds it: the spheres back, the Light gone, the paths kept, the roots again.
+    ask(&mut f, Refund);
+    let frames = drain_frames(&mut to_alice);
+    let [frame] = &frames[..] else {
+        panic!("{} frames", frames.len());
+    };
+    assert_eq!(names(frame).last().unwrap(), "ClientRefreshProgressionUI");
+    assert_eq!(shown(frame).0, quoted(&roots));
+    assert!(!map_patches(frame, 41, 1).1.is_empty());
+    assert_eq!((count(&f, KEY), count(&f, SPHERE)), (0, 6));
+    assert_eq!(light_of(&f), base);
+    let status = &f.host.members[&alice_s].progression["standard"];
+    assert_eq!(status.unlocked, ["gl.pve.b.0", "gl.pve.b.0.a.1.a"]);
+    // Without a key, the next refund gets the refresh alone.
+    ask(&mut f, Refund);
+    refresh_alone(drain_frames(&mut to_alice));
+}
+
+/// A merchant data/merchants.yaml names sells from its spawn's own inline catalog: its
+/// interaction stands, a purchase takes the price and gives the item in one frame with 0xA6 f15
+/// and `OnPurchaseCompleted (offer, true)`, up to the offer's limit; a purchase it cannot pay,
+/// one past the limit and one after `NotifyFinished` get `(offer, false)` alone; another 0x218
+/// holder's interaction is cancelled; f15 goes in the entry only once the account bought.
+#[test]
+fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
+    use crate::world::content::EntryContext;
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    use trove_entity::{Body, EntityBuilder, EntityView, Obj, Val};
+    use trove_store::WorldKind;
+    use trove_world::inventory::ContainerKind;
+
+    const ECHOES: &str = "item/currency/progression/progression_essence";
+    const SPHERE: &str = "item/currency/progression/progression_node_unlock";
+    const KEY: &str = "purchase_nodes_2";
+    let (celestial, radiant) = (900_001_u64, 900_002_u64);
+    // A form-B spawn of `prefab` whose 0x218 holds one catalog: a sphere for 1,100 echoes, limit 2.
+    let spawn = |id: u64, prefab: &str| {
+        let requirement = Obj::new()
+            .with(0, Val::Str("none".into()))
+            .with(1, Val::Obj(Obj::new()));
+        let offer = Obj::new()
+            .with(0, Val::Str(SPHERE.into()))
+            .with(1, Val::Int(1))
+            .with(2, Val::Str(ECHOES.into()))
+            .with(3, Val::Int(1_100))
+            .with(6, Val::Str(KEY.into()))
+            .with(11, Val::Str(KEY.into()))
+            .with(17, Val::Obj(requirement));
+        let limit = Val::Obj(Obj::new().with(0, Val::Int(2)));
+        let catalog = Obj::new()
+            .with(0, Val::List(vec![Val::Obj(offer)]))
+            .with(1, Val::StrMap(vec![(KEY.into(), limit)]))
+            .with(4, Val::Int(-1));
+        let mut store = Body::new(0x218).unwrap();
+        store
+            .set_in(1, 0, Val::List(vec![Val::Obj(catalog)]))
+            .unwrap();
+        let mut own = Body::new(0x00).unwrap();
+        own.set_in(0, 0, Val::Str(prefab.into())).unwrap();
+        let mut entity = EntityBuilder::new(0x58, i64::try_from(id).unwrap());
+        entity.push(&own).push(&store);
+        wire::WorldSpawnEntity {
+            entity_id: Some(id),
+            entity: entity.assemble().into(),
+            ..wire::WorldSpawnEntity::default()
+        }
+    };
+    let entry = HubEntry::synthetic(None).unwrap();
+    let entry = entry.with_spawn(spawn(celestial, "npc/chloromancer_progression_hub"));
+    let entry = entry.with_spawn(spawn(radiant, "npc/merchant_radiant"));
+    let item = |path: &str| ItemDef {
+        category: "Currency".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(ECHOES), item(SPHERE)]);
+    let content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    let mut f =
+        Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    for (account, echoes) in [(alice, 2_300), (bob, 1_100)] {
+        let held = trove_store::ItemRow {
+            container: ContainerKind::Currency.index(),
+            slot: 0,
+            prefab: ECHOES.into(),
+            count: echoes,
+            data: None,
+        };
+        f.store.items().write(account, &[held], &[]).unwrap();
+    }
+    let (alice_s, bob_s) = (SessionId(1), SessionId(2));
+    // 0xA6 f15 of Alice's own entity at an entry.
+    let entry_counts = |f: &mut Fixture| {
+        let profile = f.host.own_profile(&mut f.store, alice_s).unwrap();
+        let mut at = EntryContext::new(f.hub.0, "hub", WorldKind::Hub, alice.0, 9, 41, [0; 3]);
+        at = at.with_profile(profile, Vec::new());
+        let loaded = f.host.entry.player_loaded_messages(&at);
+        let own = (loaded.iter())
+            .find(|m| m.type_id == wire::WorldLocalPlayerLoaded::TYPE_ID)
+            .unwrap();
+        let blob = own.field(2).unwrap().value.as_bytes().unwrap();
+        let entity = EntityView::parse(blob).unwrap();
+        let store = entity.component(protocol::STORE_COMPONENT).unwrap();
+        store.get(0, protocol::NPC_PURCHASES_FIELD)
+    };
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    assert_eq!(entry_counts(&mut f), None);
+    let count = |f: &Fixture, session, prefab| {
+        let inventory = f.host.registry().inventory(session).unwrap();
+        inventory.crafting_count(prefab)
+    };
+    let buy = |f: &mut Fixture, session| f.host.purchase(&mut f.store, session, 0, 0);
+    let interact = |f: &mut Fixture, session, subject: u64, counter| {
+        let subject = i64::try_from(subject).unwrap();
+        f.host
+            .world_interaction(&mut f.store, session, subject, counter);
+    };
+    let answer = |own, ok| protocol::purchase_completed(own, 0, ok);
+    // The one frame of a purchase: its answer last, and 0xA6 f15 before it.
+    let bought = |reader: &mut OutboxReader| {
+        let frames = drain_frames(reader);
+        let [frame] = &frames[..] else {
+            panic!("{} frames", frames.len());
+        };
+        assert_eq!(frame.last(), Some(&answer(41, true)));
+        let bodies = deltas(frame, 41, protocol::STORE_COMPONENT);
+        let view = trove_entity::ComponentView::parse_delta(0xa6, &bodies[0]).unwrap();
+        view.get(0, protocol::NPC_PURCHASES_FIELD)
+    };
+    let shown = |n| {
+        let element = Val::Obj(Obj::new().with(0, Val::Int(n)));
+        Some(Val::StrMap(vec![(KEY.into(), element)]))
+    };
+
+    // Before its store is open a purchase is refused; the Celestial's interaction stands.
+    buy(&mut f, alice_s);
+    assert_eq!(drain(&mut to_alice), [answer(41, false)]);
+    interact(&mut f, alice_s, celestial, 7);
+    assert!(drain(&mut to_alice).is_empty());
+    // Two purchases take 1,100 echoes each and give a sphere each, the count shown in f15.
+    buy(&mut f, alice_s);
+    assert_eq!(bought(&mut to_alice), shown(1));
+    buy(&mut f, alice_s);
+    assert_eq!(bought(&mut to_alice), shown(2));
+    let held = |f: &Fixture, session| (count(f, session, ECHOES), count(f, session, SPHERE));
+    assert_eq!(held(&f, alice_s), (100, 2));
+    // The third is past the limit: refused alone, nothing changed.
+    buy(&mut f, alice_s);
+    assert_eq!(drain(&mut to_alice), [answer(41, false)]);
+    assert_eq!(held(&f, alice_s), (100, 2));
+
+    // Bob's store closes at NotifyFinished; opened again it sells him one, and a second he
+    // cannot pay for is refused.
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    drain(&mut to_bob);
+    drain(&mut to_alice);
+    interact(&mut f, bob_s, celestial, 3);
+    f.host.close_merchant(bob_s);
+    buy(&mut f, bob_s);
+    assert_eq!(drain(&mut to_bob), [answer(42, false)]);
+    interact(&mut f, bob_s, celestial, 4);
+    buy(&mut f, bob_s);
+    let frames = drain_frames(&mut to_bob);
+    assert_eq!(frames[0].last(), Some(&answer(42, true)));
+    assert_eq!(held(&f, bob_s), (0, 1));
+    buy(&mut f, bob_s);
+    assert_eq!(drain(&mut to_bob), [answer(42, false)]);
+    assert_eq!(held(&f, bob_s), (0, 1));
+
+    // Another holder of 0x218 is not served: its interaction is cancelled.
+    drain(&mut to_alice);
+    interact(&mut f, alice_s, radiant, 9);
+    assert_eq!(drain(&mut to_alice), [protocol::cancel_interaction(41, 9)]);
+    drain(&mut to_bob);
+
+    // The counts are kept: after a relog the entry shows them, and the limit still holds.
+    f.host.leave(&mut f.store, alice_s);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    drain(&mut to_alice);
+    assert_eq!(entry_counts(&mut f), shown(2));
+    interact(&mut f, alice_s, celestial, 10);
+    buy(&mut f, alice_s);
+    assert_eq!(drain(&mut to_alice), [answer(41, false)]);
 }
 
 #[test]
@@ -15106,6 +16122,196 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
     assert_eq!(f1_changes(&drain(&mut to_alice), 41).1, [*effect]);
 }
 
+/// A Lure used from the bag puts its bait on, with all its uses, a second replacing it, and the
+/// bait stays through a world change of the same login; every player owns the Basic Fishing Pole,
+/// which stands on the bar's slot 27; the store's MORE tab sells the Lure (fishing step FI5).
+#[test]
+fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{
+        CLASS_PAGE, COLLECTION_KINDS, Catalog, ClassPage, Equippable, PlayerBuilder, PlayerProfile,
+        SYNTHETIC_MARK, StoreData,
+    };
+    use trove_content::tables::{
+        BAIT_COMPONENT, Bait, Effect, EffectBase, EffectDetail, ItemCatalog, ItemDef, Prefab,
+        Prefabs, Unlocks,
+    };
+    use trove_entity::{ComponentView, Val};
+
+    const LURE: &str = "item/fishing/lure";
+    const BAIT: &str = "effects/fishingbait/bait_default";
+    const POLE: &str = "collections/fishing/basic_pole";
+    const LOGIN: Duration = Duration::from_secs(1_800_000_000);
+    // The install's Lure and its bait (FACT, 103-457): 7,200 s and 100 uses.
+    let lure = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        spawns: vec![BAIT.into()],
+        ..ItemDef::new(LURE)
+    };
+    let base = EffectBase {
+        world_check: true,
+        duration: 7_200.0,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let bait = Prefab {
+        path: BAIT.into(),
+        kind: 0x36,
+        components: vec![BAIT_COMPONENT, 0xD4],
+        tags: vec!["fishingbait".into()],
+        effect: Some(Effect {
+            component: BAIT_COMPONENT,
+            base,
+            detail: EffectDetail::Other,
+        }),
+        ..Prefab::default()
+    };
+    let content = Arc::unwrap_or_clone(tables::placeholder());
+    let prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([bait]));
+    let items: Vec<ItemDef> = content.items.items.iter().cloned().chain([lure]).collect();
+    let mut content = content
+        .with_items(ItemCatalog::from_items(items))
+        .with_prefabs(prefabs);
+    let keys = Bait {
+        seconds: 7_200.0,
+        uses: 100,
+        rarity: 0,
+        trophy: 0,
+        speed: 3,
+    };
+    content.fishing.baits.insert(BAIT.into(), keys);
+    // The synthetic collectables, the Basic Fishing Pole among the poles.
+    let collections = COLLECTION_KINDS.iter().map(|kind| {
+        let mut paths: Vec<String> = (1..=2)
+            .map(|n| format!("{}/{SYNTHETIC_MARK}_{n}", kind.dir))
+            .collect();
+        if kind.kind == 11 {
+            paths.push(POLE.into());
+        }
+        let slot_type = Some(kind.slot_type);
+        paths
+            .into_iter()
+            .map(|path| Equippable { path, slot_type })
+            .collect()
+    });
+    let players = PlayerBuilder::synthetic()
+        .with_collections(collections.collect())
+        .with_unlocks(&Unlocks::default());
+    let new = PlayerProfile::new("Zq", 0, [0.0; 3]);
+    let body = players.collections_body(&new).unwrap();
+    let Some(Val::Obj(poles)) = ComponentView::parse(0x1bc, &body).unwrap().get(0, 12) else {
+        panic!("0x1BC field 12 is an object");
+    };
+    assert_eq!(
+        poles.get(0, 0),
+        Some(&Val::List(vec![Val::Str(POLE.into())]))
+    );
+    let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
+    let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let content = f.host.registry().content();
+    let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
+    let alice = f.account("Alice");
+    // A join of the login that began at `started`, as a client's carries it.
+    let join = |f: &mut Fixture, started: Duration| {
+        let (outbox, reader) = outbox();
+        let join = Join {
+            world: f.hub,
+            session: SessionId(1),
+            account: alice,
+            entity: EntityId(41),
+            outbox,
+            map: None,
+            seat: Seat::Client,
+            embedded: (1..=f.host.entry.embedded_entities() as u64)
+                .map(|n| 41_000 + n)
+                .collect(),
+            shown_name: None,
+            clock: None,
+            started: Some(std::time::SystemTime::UNIX_EPOCH + started),
+        };
+        let direct = f.host.join(&mut f.store, join).unwrap();
+        f.host.client_loaded(SessionId(1));
+        (reader, direct)
+    };
+    let (mut to_alice, _) = join(&mut f, LOGIN);
+    assert_eq!(f.host.bar_slot_type(SessionId(1), POLE), Some(27));
+
+    let stack = [trove_world::ItemStack::new(LURE, 2)];
+    let granted = f
+        .host
+        .grant_items(&mut f.store, Actor::server(), "test", alice, &stack, "test");
+    granted.unwrap();
+    let held = |f: &Fixture| {
+        f.host
+            .registry
+            .inventory(SessionId(1))
+            .unwrap()
+            .count_of(LURE)
+    };
+    let lure_id = |f: &Fixture| {
+        let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+        let lure = inventory
+            .items()
+            .find(|(.., slot)| slot.item.prefab == LURE);
+        lure.unwrap().2.item.id.0 as i64
+    };
+    let uses_left = |f: &Fixture| {
+        let bait = f.host.registry.held_bait(SessionId(1), Instant::now());
+        bait.map(|bait| (bait.effect, bait.uses_left))
+    };
+    drain(&mut to_alice);
+    let item = lure_id(&f);
+    f.host.use_box(&mut f.store, SessionId(1), item, 7);
+    let own = drain(&mut to_alice);
+    assert_eq!(held(&f), 1);
+    let (added, removed) = f1_changes(&own, 41);
+    let [(first, path, ..)] = added.as_slice() else {
+        panic!("{} effects added", added.len());
+    };
+    assert_eq!((path.as_str(), removed.len()), (BAIT, 0));
+    assert_eq!(uses_left(&f), Some((BAIT.into(), 100)));
+
+    let item = lure_id(&f);
+    f.host.use_box(&mut f.store, SessionId(1), item, 8);
+    let own = drain(&mut to_alice);
+    assert_eq!(held(&f), 0);
+    let (added, removed) = f1_changes(&own, 41);
+    assert_eq!(
+        (added.len(), removed),
+        (1, vec![*first]),
+        "replaced, not stacked"
+    );
+    assert_eq!(uses_left(&f), Some((BAIT.into(), 100)));
+
+    // A world change keeps it; a new login does not.
+    f.host.leave(&mut f.store, SessionId(1));
+    let (_, direct) = join(&mut f, LOGIN);
+    let (added, _) = f1_changes(&direct, 41);
+    assert!(added.iter().any(|(_, path, ..)| path == BAIT), "put back");
+    assert_eq!(uses_left(&f), Some((BAIT.into(), 100)));
+    f.host.leave(&mut f.store, SessionId(1));
+    join(&mut f, LOGIN + Duration::from_secs(60));
+    assert_eq!(uses_left(&f), None, "a bait lasts until disconnect");
+
+    // The store's MORE tab sells it for credits or cubits.
+    let book = catalog.book(b"MORE", alice, 0);
+    let doc = trove_content::binfab::parse_sections(&book);
+    let products = doc.root().unwrap().items(1).unwrap();
+    let mut listed = products.iter().filter_map(|product| product.as_object());
+    let lure = listed.find(|product| product.str(0) == Some("ITEM_FISHING_LURE_1"));
+    let lure = lure.expect("the MORE tab lists the Lure");
+    let prices = lure.items(9).into_iter().flatten().filter_map(|price| {
+        let price = price.as_object()?;
+        Some((price.str(0)?, price.get(1)?.as_zigzag()?))
+    });
+    assert_eq!(prices.collect::<Vec<_>>(), [("TWC", 10), ("TWP", 100)]);
+}
+
 /// A Pureforged item used from the bag runs its slot's vault splitter for its player as it
 /// stands (progression step LP9): a knight at Brightforge gets `OnConsumed` and the update that
 /// takes the item and adds a Radiant 3 melee weapon at loot.yaml's vault stars; an ice mage, whose
@@ -20271,3 +21477,5 @@ fn an_emblem_put_in_the_flask_is_kept_shown_and_counted() {
     let told = q(&mut f, &mut to_alice, 2, t0 + Duration::from_secs(12));
     assert_eq!(told, [spend(5.0)]);
 }
+
+mod fishing;

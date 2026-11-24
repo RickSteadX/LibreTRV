@@ -20,7 +20,7 @@
 //! | textured | type 10, flags 0 | 54 (`textured/`, values are variant numbers) | none |
 //! | one per type | dirt 1, grass 2, stone 3, water 19, indestructible 26, ... | 1 to 22 each | none |
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -225,6 +225,8 @@ pub struct BlockCatalog {
     by_type: HashMap<i64, Vec<Shade>>,
     /// The block-entity body a block's cell carries ([`BlockCatalog::with_plants`]).
     bodies: HashMap<BlockId, Arc<[u8]>>,
+    /// The block types of the blocks in `bodies` ([`BlockCatalog::bodied`]).
+    bodied: HashSet<i64>,
     /// The upkeep interactive a garden plant's body names ([`BlockCatalog::upkeep`]).
     upkeep: HashMap<BlockId, String>,
     /// (ASCII-lowercased seed path, an outcome's place in its sprout row) to the block that
@@ -297,7 +299,7 @@ impl BlockCatalog {
             let key = BlockKey::with_material(seed.path.clone(), material);
             let id = self.push_entry(key, false)?;
             self.by_item.insert(seed.path.to_ascii_lowercase(), id);
-            self.bodies.insert(id, Arc::from(seed.body.as_slice()));
+            self.set_body(id, Arc::from(seed.body.as_slice()));
         }
         for sprout in &plants.sprouts {
             let seed = sprout.seed.to_ascii_lowercase();
@@ -316,6 +318,36 @@ impl BlockCatalog {
         Ok(self)
     }
 
+    /// This catalog with the placeable items `bodied` (path and body) as block items whose cell
+    /// carries that block-entity body ([`BlockCatalog::body`]): the fishing pools (kind 179), whose
+    /// 0x64 material's field 2 is their cell's body as a seed's is (INFERRED, the official pool
+    /// cells carry one; crate::fishing). Each places its 0x64 material ([`PlaceableItems`]); an
+    /// item `items` lacks is left out.
+    ///
+    /// # Errors
+    ///
+    /// As [`BlockCatalog::from_keys`], for a path that cannot be persisted.
+    pub fn with_bodies<'a>(
+        mut self,
+        bodied: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+        items: &PlaceableItems,
+    ) -> Result<Self, WorldError> {
+        for (path, body) in bodied {
+            let Some(item) = items.get(path) else {
+                continue;
+            };
+            let key = BlockKey::with_material(item.path.clone(), item.material);
+            let folded = (item.path.to_ascii_lowercase(), key.raw);
+            let id = match self.by_key.get(&folded) {
+                Some(&id) => id,
+                None => self.push_entry(key, false)?,
+            };
+            self.by_item.insert(folded.0, id);
+            self.set_body(id, Arc::from(body));
+        }
+        Ok(self)
+    }
+
     /// The block the outcome at `at` of `seed`'s sprout row grows into
     /// ([`BlockCatalog::with_plants`]); `None` for one troved does not grow.
     pub fn grown(&self, seed: &str, at: usize) -> Option<BlockId> {
@@ -325,6 +357,19 @@ impl BlockCatalog {
     /// The block-entity body the cell of the block `id` carries, as its item places it.
     pub fn body(&self, id: BlockId) -> Option<&Arc<[u8]>> {
         self.bodies.get(&id)
+    }
+
+    /// Whether a block of `kind`'s cell may carry a block-entity body ([`BlockCatalog::body`]), so
+    /// a column's cells need a look for one only where this holds.
+    pub fn bodied(&self, kind: u16) -> bool {
+        self.bodied.contains(&i64::from(kind))
+    }
+
+    /// Gives the block `id` its cell's body `body`.
+    fn set_body(&mut self, id: BlockId, body: Arc<[u8]>) {
+        let kind = self.material(id).map(|material| material.block_type);
+        self.bodied.extend(kind);
+        self.bodies.insert(id, body);
     }
 
     /// The upkeep interactive the body of the garden plant `id` names (its s0 f0, the gardening
@@ -367,8 +412,8 @@ impl BlockCatalog {
         }
         let id = self.next_id(&key)?;
         self.by_key.insert(folded, id);
-        self.bodies.insert(id, body);
         self.entries.push(BlockEntry { id, key });
+        self.set_body(id, body);
         Ok(id)
     }
 

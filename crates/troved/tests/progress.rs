@@ -3,14 +3,15 @@
 //! kill's experience does, its level up with it, and `level.set` of an account in no world is
 //! stored for its next entry; `mastery.set` in no world is in the next entry's 0x1C4, and
 //! `mastery.grant` reaches the player at once on the mastery's component; `boards.show` and
-//! `boards.clear` read and clear an experience board. Every value is made up.
+//! `boards.clear` read and clear an experience board; a `SetSubclass` is answered after the equip
+//! delay and a refusal at once. Every value is made up.
 
 mod support;
 
 use trove_admin::results::ClassProgressReport;
 use trove_admin::{AccountId, AccountRef, LevelSetParams, Request, XpGrantParams};
-use trove_codec::Message;
 use trove_codec::generated::exe_103_457 as wire;
+use trove_codec::{Message, RawMessage};
 use trove_entity::{EntityView, UpdateView, Val, wires};
 use troved::world::net_event::Param;
 
@@ -361,4 +362,90 @@ async fn an_admins_experience_ranks_this_week_and_a_cleared_board_stays_empty() 
     assert_eq!((cleared.removed, scores(&cleared)), (Some(1), Vec::new()));
     let shown: BoardReport = admin.call_as(&show()).await.unwrap();
     assert_eq!(scores(&shown), []);
+}
+
+const SUBCLASS_GLYPH: u64 = 900_000_000_000_963;
+const SUBCLASS_EMAIL: &str = "zq.subclass@example.invalid";
+
+/// `SetSubclass (int class, int subclass, bool false)` on `actor`, the bool a uint 0,, field 4 = `constant` (10 as the
+/// real client sends it).
+fn set_subclass(actor: u64, (class, subclass): (i64, i64), constant: u32) -> RawMessage {
+    let params = [Param::Int(class), Param::Int(subclass), Param::Uint(0)];
+    wire::WorldNetEvent {
+        entity_id: actor,
+        params: trove_codec::Blob::new(
+            "NetEventParams",
+            troved::world::net_event::encode_params(&params),
+        ),
+        event_name: troved::world::net_event::SET_SUBCLASS.to_owned(),
+        event_constant: Some(constant),
+        ..Default::default()
+    }
+    .to_raw()
+}
+
+/// Reads up to the next `OnSubclassChangeComplete` on `entity`, skipping the rest; its subclass.
+async fn subclass_answer(conn: &mut Client, entity: u64) -> i64 {
+    loop {
+        let message = conn.next().await;
+        if message.type_id != wire::WorldNetEvent::TYPE_ID {
+            continue;
+        }
+        let (actor, name, params) = server_event(&message);
+        if name == "OnSubclassChangeComplete" {
+            assert_eq!(actor, entity);
+            let [Param::Int(subclass)] = params[..] else {
+                panic!("OnSubclassChangeComplete params {params:?}");
+            };
+            return subclass;
+        }
+    }
+}
+
+/// The Subclasses window's request over a game connection (the subclass and star chart design,
+/// section 4; docs/research/client-crashes.md section 8): an accepted `SetSubclass` is answered no
+/// sooner than `EQUIP_ANSWER_DELAY`, its reply then the own 0x14 naming it in f8; one in another
+/// field 4 gets nothing, a refused one `-1` at once, and one sent while another waits `-1` before
+/// the waiting one's answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subclass_request_is_answered_after_the_equip_delay_and_a_refusal_at_once() {
+    let harness = Harness::start().await;
+    let id = harness.allow_and_skip(SUBCLASS_GLYPH, "Zq Subclass").await;
+    let mut admin = harness.admin().await;
+    // Subclasses open at level 10 of some class; the adventurer (9) is the active class.
+    let _: ClassProgressReport = admin
+        .call_as(&Request::LevelSet(LevelSetParams {
+            account: AccountRef::Id(AccountId(id)),
+            level: 10,
+            class: None,
+        }))
+        .await
+        .unwrap();
+    let mut player = enter(&harness, SUBCLASS_GLYPH, SUBCLASS_EMAIL, 1).await;
+    let entity = player.entity;
+
+    let asked = std::time::Instant::now();
+    player.world.send(&set_subclass(entity, (9, 6), 10)).await;
+    assert_eq!(subclass_answer(&mut player.world, entity).await, 6);
+    assert!(asked.elapsed() >= troved::world::EQUIP_ANSWER_DELAY);
+    let own = player.world.expect(wire::WorldEntityUpdate::TYPE_ID).await;
+    let run = own.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    let view = UpdateView::parse(&run).unwrap();
+    let class = view.component(wires::CLASS).expect("the own 0x14");
+    let Some(Val::List(subclasses)) = class.get(0, 8) else {
+        panic!("0x14 f8 {:?}", class.get(0, 8));
+    };
+    assert_eq!((subclasses.len(), &subclasses[9]), (18, &Val::Int(6)));
+
+    // Past the 0.5 s between changes: one in another field 4 is not a subclass request; a class
+    // as its own subclass is refused at once; then one is taken and the next, sent while it
+    // waits, is refused before its answer.
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    player.world.send(&set_subclass(entity, (9, 1), 11)).await;
+    player.world.send(&set_subclass(entity, (9, 9), 10)).await;
+    assert_eq!(subclass_answer(&mut player.world, entity).await, -1);
+    player.world.send(&set_subclass(entity, (9, 1), 10)).await;
+    player.world.send(&set_subclass(entity, (9, 2), 10)).await;
+    assert_eq!(subclass_answer(&mut player.world, entity).await, -1);
+    assert_eq!(subclass_answer(&mut player.world, entity).await, 1);
 }

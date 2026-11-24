@@ -16,6 +16,7 @@ use crate::columns::{ColumnClasses, ColumnTerrain, PROTECTED_CELL_BIT, block_cel
 use crate::cornerstone::Plots;
 use crate::edits::EditLayer;
 use crate::events::EntityId;
+use crate::flow::{Entry, Layer, Liquids};
 use crate::geom::BlockPos;
 use crate::guard::{self, EditCause, PLACE_DAMAGE_TYPE};
 use crate::terrain::TerrainGenerator;
@@ -249,6 +250,9 @@ pub struct Blocks<'a> {
     edits: &'a EditLayer,
     plots: &'a Plots,
     transient: &'a Transient,
+    /// The flowed cells ([`crate::flow`]), and the liquids they are of.
+    layer: &'a Layer,
+    liquids: &'a Liquids,
     catalog: &'a BlockCatalog,
     /// Whether the open variant of the map columns is in force (the protection switch is off): the
     /// variant [`Terrain::solid`] collides with, while [`Blocks::cell_at`] is told its own.
@@ -257,22 +261,24 @@ pub struct Blocks<'a> {
 
 impl<'a> Blocks<'a> {
     /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits,
-    /// the cornerstones on its plots and the cells the server changed, change, their cells from
-    /// `catalog`, the open variant when `open`.
+    /// the cornerstones on its plots, the cells the server changed and the flowed cells of
+    /// `liquids`, change, their cells from `catalog`, the open variant when `open`.
     pub(crate) fn new(
         bounds: &'a trove_store::Aabb,
         generator: &'a dyn TerrainGenerator,
-        placed: (&'a EditLayer, &'a Plots, &'a Transient),
-        catalog: &'a BlockCatalog,
+        placed: (&'a EditLayer, &'a Plots, &'a Transient, &'a Layer),
+        (catalog, liquids): (&'a BlockCatalog, &'a Liquids),
         open: bool,
     ) -> Self {
-        let (edits, plots, transient) = placed;
+        let (edits, plots, transient, layer) = placed;
         Self {
             bounds,
             generator,
             edits,
             plots,
             transient,
+            layer,
+            liquids,
             catalog,
             open,
         }
@@ -306,9 +312,26 @@ impl<'a> Blocks<'a> {
     }
 
     /// The cell the client is shown at `pos`, the open variant when `open`, whichever variant
-    /// these blocks hold in force ([`crate::Instance::cell_at`]): a standing cornerstone's in its
-    /// column.
+    /// these blocks hold in force ([`crate::Instance::cell_at`]): a flowed cell where it shows
+    /// over the world's own ([`Liquids::shows_over`]).
     pub(crate) fn cell_at(&self, pos: BlockPos, open: bool) -> Option<Cell> {
+        let base = self.base_cell(pos, open);
+        match (self.layer.get(pos), base) {
+            (Some(entry), Some(base)) if self.liquids.shows_over(&entry, base) => Some(entry.cell),
+            _ => base,
+        }
+    }
+
+    /// The flowed cell shown at `pos` in the variant in force ([`Blocks::cell_at`]).
+    pub(crate) fn flowed_at(&self, pos: BlockPos) -> Option<Entry> {
+        let entry = self.layer.get(pos)?;
+        let base = self.base_cell(pos, self.open)?;
+        self.liquids.shows_over(&entry, base).then_some(entry)
+    }
+
+    /// The world's own cell at `pos` under its flowed cells, in the open variant when `open`: a
+    /// standing cornerstone's in its column.
+    pub(crate) fn base_cell(&self, pos: BlockPos, open: bool) -> Option<Cell> {
         if let Some(shown) = self.plots.shown_at(pos) {
             return shown.cell(self.catalog);
         }
@@ -340,7 +363,8 @@ impl<'a> Blocks<'a> {
     pub fn class_at(&self, pos: BlockPos) -> CellClass {
         let layered = self.plots.shown_at(pos).is_some()
             || self.edits.get(pos).is_some()
-            || self.transient.get(pos).is_some();
+            || self.transient.get(pos).is_some()
+            || self.layer.get(pos).is_some();
         if !layered
             && let Some(class) = self
                 .generator
@@ -457,7 +481,8 @@ impl ClassReader<'_, '_> {
                 .plots
                 .at(pos)
                 .is_some_and(|plot| plot.cornerstone.is_some())
-                || blocks.transient.in_column(origin).next().is_some();
+                || blocks.transient.in_column(origin).next().is_some()
+                || blocks.layer.holds_column(origin);
             (
                 origin,
                 terrain.and_then(|terrain| terrain.classes(origin)),

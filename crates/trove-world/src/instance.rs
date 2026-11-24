@@ -251,6 +251,15 @@ pub(crate) struct Player {
     /// Its progress in each class it has any in ([`crate::progress`]); a class without an entry
     /// is at [`Progress::START`].
     pub(crate) progress: BTreeMap<ClassId, Progress>,
+    /// The subclass of each class that has one ([`crate::Registry::set_subclass`]).
+    pub(crate) subclasses: BTreeMap<ClassId, ClassId>,
+    /// When a client last changed a subclass ([`crate::Registry::check_subclass`]): none at its
+    /// join, a transfer's too.
+    pub(crate) subclass_changed: Option<Instant>,
+    /// Its subclass's power rank and level as its passive's tier gates read them
+    /// ([`crate::Registry::follow_subclass`]): none until the registry first works it out, and
+    /// without a subclass.
+    pub(crate) subclass_standing: Option<crate::subclass::Standing>,
     /// What it holds ([`crate::inventory`]).
     pub(crate) inventory: Inventory,
     /// Its stats ([`crate::stats`]).
@@ -285,6 +294,11 @@ pub(crate) struct Player {
     pub(crate) bar: Vec<String>,
     /// When each boost it runs ends, by its effect's path ([`crate::boosts`]): none at its join.
     pub(crate) boosts: BTreeMap<String, Instant>,
+    /// The bait it holds ([`crate::baits`]): none at its join, until the host puts back what it
+    /// kept.
+    pub(crate) bait: Option<crate::baits::HeldBait>,
+    /// Its cast while it fishes ([`crate::fishing`]): none at its join, a transfer's too.
+    pub(crate) cast: Option<crate::fishing::Cast>,
     /// Its profession skills and its craft ([`crate::crafting`]): no craft at its join.
     pub(crate) crafting: Crafting,
     /// The liquid at its feet as its 0x26 last told it ([`crate::liquids`]): none at its join.
@@ -406,6 +420,8 @@ pub(crate) struct Arrival {
     pub(crate) columns: bool,
     /// Its progress in its classes ([`crate::PlayerSeed::progress`]).
     pub(crate) progress: BTreeMap<ClassId, Progress>,
+    /// Its subclasses ([`crate::PlayerSeed::subclasses`]).
+    pub(crate) subclasses: BTreeMap<ClassId, ClassId>,
     /// What it holds ([`crate::PlayerSeed::inventory`]).
     pub(crate) inventory: Inventory,
     /// Its stats ([`crate::stats`]): built at a join, kept through a transfer.
@@ -492,6 +508,9 @@ impl From<ProtectedArea> for Protection {
     }
 }
 
+/// The dungeon clears a world keeps until troved takes them, once a second (ours).
+const CLEARS_KEPT: usize = 64;
+
 /// One loaded world.
 pub struct Instance {
     world: World,
@@ -504,8 +523,8 @@ pub struct Instance {
     pub(crate) transient: crate::traps::Transient,
     /// The converters' cells that go back, in the order they were put ([`crate::converters`]).
     pub(crate) reverts: Vec<crate::converters::Revert>,
-    /// The liquid patches the converters laid that flow ([`crate::converters`]).
-    pub(crate) flows: Vec<crate::converters::Flow>,
+    /// The liquid flow: its flowed cells, never saved, and the cells due a look ([`crate::flow`]).
+    pub(crate) flow: crate::flow::Flow,
     /// The plots and the cornerstones standing on them.
     plots: Plots,
     /// Placed objects, by id, each with the entity id it is shown with once it was shown
@@ -523,6 +542,9 @@ pub struct Instance {
     loot: LootClock,
     /// The woken dungeons ([`crate::dungeon_runs`]).
     pub(crate) runs: crate::dungeon_runs::Runs,
+    /// The dungeons cleared since troved last took them, by kit name and class, at most
+    /// [`CLEARS_KEPT`] ([`crate::Registry::take_dungeon_clears`]).
+    dungeon_clears: Vec<(String, crate::dungeons::KitClass)>,
     /// What each account has seen of the world while it is loaded, in an adventure world
     /// ([`crate::explored`]).
     explored: BTreeMap<AccountId, crate::explored::Explored>,
@@ -680,7 +702,7 @@ impl Instance {
             edits,
             transient: crate::traps::Transient::default(),
             reverts: Vec::new(),
-            flows: Vec::new(),
+            flow: crate::flow::Flow::default(),
             plots,
             objects,
             object_cells,
@@ -689,6 +711,7 @@ impl Instance {
             views,
             loot: LootClock::default(),
             runs: crate::dungeon_runs::Runs::default(),
+            dungeon_clears: Vec::new(),
             explored: BTreeMap::new(),
             spawner,
             last_tick: None,
@@ -920,8 +943,8 @@ impl Instance {
         Blocks::new(
             &self.config.bounds,
             &*self.generator,
-            (&self.edits, &self.plots, &self.transient),
-            &self.content.blocks,
+            (&self.edits, &self.plots, &self.transient, &self.flow.layer),
+            (&self.content.blocks, self.content.data.liquids()),
             self.is_open(),
         )
     }
@@ -956,11 +979,12 @@ impl Instance {
     ) -> Option<Result<EncodedColumn, WorldError>> {
         let terrain = self.generator.columns()?;
         let lot = self.plots.at(BlockPos::new(origin[0], 0, origin[1]));
-        // The block entities of its cornerstone's planted cells (crate::garden).
-        let garden = lot.and_then(|plot| plot.cornerstone.as_ref());
-        let bodies: Vec<crate::columns::CellBody> = (garden.into_iter())
-            .flat_map(PlacedCornerstone::garden_cells)
-            .filter_map(|pos| Some((index_in_column(origin, pos)?, self.body_at(pos)?)))
+        // The block entities of its baked cells: a cornerstone's planted cells (crate::garden),
+        // a placed fishing pool (crate::fishing).
+        let blocks = &self.content.blocks;
+        let bodies: Vec<crate::columns::CellBody> = (baked.iter())
+            .filter(|(_, cell)| blocks.bodied(cell.kind))
+            .filter_map(|&(index, _)| Some((index, self.body_at(pos_in_column(origin, index))?)))
             .collect();
         let encoded = terrain.encode_column_with(origin, open, baked, &bodies);
         Some(encoded.map(|mut column| {
@@ -1009,6 +1033,17 @@ impl Instance {
             cells.extend(edited);
             cells.sort_unstable_by_key(|&(index, _)| index);
         }
+        // The flowed cells shown over any of them (crate::flow).
+        let shown = self.blocks();
+        for (index, _) in self.flow.layer.in_column(origin) {
+            let Some(entry) = shown.flowed_at(pos_in_column(origin, index)) else {
+                continue;
+            };
+            match cells.binary_search_by_key(&index, |&(at, _)| at) {
+                Ok(at) => cells[at].1 = entry.cell,
+                Err(at) => cells.insert(at, (index, entry.cell)),
+            }
+        }
         cells
     }
 
@@ -1051,6 +1086,57 @@ impl Instance {
         self.config.column_views && self.generator.columns().is_some()
     }
 
+    /// The column of the plot `lot`, where a cornerstone stands on it ([`Instance::wake_lot`]).
+    pub(crate) fn lot_column(&self, lot: EntityId) -> Option<[i32; 2]> {
+        let plot = self.plots.get(lot)?;
+        plot.cornerstone.as_ref().map(|_| plot.spec.origin)
+    }
+
+    /// The blocks the cornerstone standing on the plot `lot` stored, where they stand.
+    pub(crate) fn lot_stored(&self, lot: EntityId) -> Vec<(BlockPos, Block)> {
+        let cornerstone = self
+            .plots
+            .get(lot)
+            .and_then(|plot| plot.cornerstone.as_ref());
+        cornerstone.map_or_else(Vec::new, |cornerstone| cornerstone.stored().collect())
+    }
+
+    /// Tells every player present but `except` that the world's cells at `changes` changed, and
+    /// wakes the liquid flow there ([`Instance::wake_changes`]): the one way a change of the
+    /// world's cells goes out, but for the flow's own steps. Nothing for no changes.
+    pub(crate) fn tell_changes(
+        &mut self,
+        changes: Vec<BlockChange>,
+        except: Option<SessionId>,
+    ) -> Vec<Outgoing> {
+        self.tell_replaced(changes, &[], except)
+    }
+
+    /// [`Instance::tell_changes`], `were` the blocks the cells showed before, one for each change,
+    /// which a batch past the flow's `cells_most` reads ([`Instance::wake_changes`]).
+    pub(crate) fn tell_replaced(
+        &mut self,
+        changes: Vec<BlockChange>,
+        were: &[Block],
+        except: Option<SessionId>,
+    ) -> Vec<Outgoing> {
+        if changes.is_empty() {
+            return Vec::new();
+        }
+        let cells: Vec<BlockPos> = changes.iter().map(|change| change.pos).collect();
+        self.wake_changes(&cells, were);
+        let event = WorldEvent::BlocksChanged(changes);
+        match except {
+            Some(session) => self.to_others(session, &event),
+            None => self.to_all(&event),
+        }
+    }
+
+    /// The plot whose lot holds `pos`, if one does ([`crate::flow`]'s lot rule).
+    pub(crate) fn lot_at(&self, pos: BlockPos) -> Option<EntityId> {
+        self.plots.at(pos).map(|plot| plot.id)
+    }
+
     /// Whether the open variant of the map columns is in force: the protection switch is off.
     pub(crate) fn is_open(&self) -> bool {
         !self.world.protection
@@ -1079,7 +1165,7 @@ impl Instance {
         self.edits.dirty_cells()
     }
 
-    fn rules(&self) -> Rules<'_> {
+    pub(crate) fn rules(&self) -> Rules<'_> {
         Rules {
             bounds: &self.config.bounds,
             areas: &self.areas,
@@ -1229,6 +1315,9 @@ impl Instance {
             death: arrival.death,
             last_fired: Vec::new(),
             progress: arrival.progress,
+            subclasses: arrival.subclasses,
+            subclass_changed: None,
+            subclass_standing: None,
             inventory: arrival.inventory,
             stats,
             unbound: arrival.unbound,
@@ -1242,6 +1331,8 @@ impl Instance {
             worn: Vec::new(),
             bar: Vec::new(),
             boosts: BTreeMap::new(),
+            bait: None,
+            cast: None,
             crafting: arrival.crafting,
             liquid: Liquid::default(),
             blocks: [trove_content::tables::NO_BLOCK; 2],
@@ -1517,7 +1608,7 @@ impl Instance {
         }
         let change = BlockChange { pos, block };
         debug!(world = %self.world.id, session = %session, %pos, %block, ?target, "block edited");
-        let mut events = self.to_others(session, &WorldEvent::BlocksChanged(vec![change]));
+        let mut events = self.tell_changes(vec![change], Some(session));
         if let Some(upkeep) = upkeep {
             events.extend(self.upkeep_gone(&upkeep));
         }
@@ -1612,7 +1703,7 @@ impl Instance {
                 events.extend(self.upkeep_shown(upkeep));
             }
             if !changes.cells.is_empty() {
-                events.extend(self.to_all(&WorldEvent::BlocksChanged(changes.cells)));
+                events.extend(self.tell_changes(changes.cells, None));
             }
             events.extend(self.plants_shown(changes.plants, WorldEvent::PlantsChanged));
         }
@@ -1751,11 +1842,20 @@ impl Instance {
     /// The block-entity body the cell at `pos` carries to the client, beside the cell
     /// [`Instance::cell_at`] gives: a cornerstone's planted cell's, as its seed places it or what
     /// it grew into carries it ([`crate::BlockCatalog::body`]), a garden plant's naming its upkeep
-    /// entity and holding its upkeep (`garden::plant_body`; crate::garden). `None` for any other
-    /// cell.
+    /// entity and holding its upkeep (`garden::plant_body`; crate::garden); else the body of the
+    /// block shown there, as its item places it (a fishing pool's, crate::fishing). `None` for any
+    /// other cell.
     pub fn body_at(&self, pos: BlockPos) -> Option<Arc<[u8]>> {
-        let cornerstone = self.plots.at(pos)?.cornerstone.as_ref()?;
-        let entry = cornerstone.garden_at(pos)?;
+        let cornerstone = self
+            .plots
+            .at(pos)
+            .and_then(|plot| plot.cornerstone.as_ref());
+        let Some((cornerstone, entry)) =
+            cornerstone.and_then(|lot| Some((lot, lot.garden_at(pos)?)))
+        else {
+            let id = self.block_at(pos).id()?;
+            return self.content.blocks.body(id).cloned();
+        };
         let id = cornerstone.shown(pos)?.block().id()?;
         let body = self.content.blocks.body(id)?;
         let plant = cornerstone.plant_at(pos);
@@ -1819,11 +1919,13 @@ impl Instance {
                 block: self.block_at(cell.pos),
             })
             .collect();
-        let events = if changes.is_empty() {
-            Vec::new()
-        } else {
-            self.to_all(&WorldEvent::BlocksChanged(changes))
-        };
+        let were: Vec<Block> = (stamped.iter())
+            .map(|cell| {
+                cell.before
+                    .unwrap_or_else(|| self.generated_block_at(cell.pos))
+            })
+            .collect();
+        let events = self.tell_replaced(changes, &were, None);
         (stamped, events)
     }
 
@@ -1865,7 +1967,7 @@ impl Instance {
                 restored += 1;
                 let block = self.block_at(pos);
                 if block != old {
-                    changes.push(BlockChange { pos, block });
+                    changes.push((BlockChange { pos, block }, old));
                 }
             }
         }
@@ -1875,7 +1977,7 @@ impl Instance {
             if self.edits.apply(&permit, block) {
                 restored += 1;
                 if block != old {
-                    changes.push(BlockChange { pos, block });
+                    changes.push((BlockChange { pos, block }, old));
                 }
             }
         }
@@ -1886,12 +1988,9 @@ impl Instance {
             refused = check.refused,
             "blueprint stamp taken back"
         );
-        changes.sort_unstable_by_key(|change| change.pos);
-        let events = if changes.is_empty() {
-            Vec::new()
-        } else {
-            self.to_all(&WorldEvent::BlocksChanged(changes))
-        };
+        changes.sort_unstable_by_key(|(change, _)| change.pos);
+        let (changes, were): (Vec<BlockChange>, Vec<Block>) = changes.into_iter().unzip();
+        let events = self.tell_replaced(changes, &were, None);
         (restored, events)
     }
 
@@ -1900,20 +1999,16 @@ impl Instance {
         let positions = self.edits.positions();
         let before: Vec<Block> = positions.iter().map(|&pos| self.block_at(pos)).collect();
         self.edits.clear();
-        let changes: Vec<BlockChange> = positions
+        let (changes, were): (Vec<BlockChange>, Vec<Block>) = positions
             .into_iter()
             .zip(before)
             .filter_map(|(pos, old)| {
                 let block = self.block_at(pos);
-                (block != old).then_some(BlockChange { pos, block })
+                (block != old).then_some((BlockChange { pos, block }, old))
             })
-            .collect();
+            .unzip();
         info!(world = %self.world.id, reverted = changes.len(), "world edits reset");
-        if changes.is_empty() {
-            Vec::new()
-        } else {
-            self.to_all(&WorldEvent::BlocksChanged(changes))
-        }
+        self.tell_replaced(changes, &were, None)
     }
 
     // ----- placed objects -----
@@ -2514,6 +2609,12 @@ impl Instance {
     #[must_use]
     pub fn pads(&self) -> Option<&Arc<crate::pads::Pads>> {
         pads_of(&*self.generator)
+    }
+
+    /// The dungeons cleared since the last call, by kit name and class
+    /// ([`crate::Registry::take_dungeon_clears`]).
+    pub(crate) fn take_dungeon_clears(&mut self) -> Vec<(String, crate::dungeons::KitClass)> {
+        std::mem::take(&mut self.dungeon_clears)
     }
 
     /// The dungeons' part of the tick ([`crate::dungeon_runs`]): those players come near wake, an
@@ -3175,6 +3276,7 @@ impl Instance {
             },
         };
         let (traps, room, class) = (run.traps.clone(), run.room, run.dungeon.class);
+        let kit = run.dungeon.kit.name.clone();
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
         let quiet = |at| {
             room_run
@@ -3206,6 +3308,9 @@ impl Instance {
             events.extend(shown.iter().flat_map(|event| self.to_all(event)));
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
+        if self.dungeon_clears.len() < CLEARS_KEPT {
+            self.dungeon_clears.push((kit, class));
+        }
         // Its clear's experience for each player standing in it, which its player-event listeners
         // hear (crate::effects' `listener`); a run's room pays its kills' alone (progression
         // design-v2 2.6).
@@ -3728,6 +3833,8 @@ impl Instance {
         // A dungeon's boss that fell is looked for there ([`Instance::clear_if_won`]).
         self.runs.fallen.extend(fallen);
         events.extend(self.tick_converters(now));
+        events.extend(self.tick_liquids(now));
+        events.extend(self.tick_fishing(now));
         let (sim, blocks) = self.sim_and_blocks();
         events.extend(sim.tick_wearing(&blocks, now));
         events.extend(self.tick_touches(now));
@@ -3815,8 +3922,9 @@ impl Instance {
     }
 
     /// The dead player of `session` lives again at `spawn`, with its most health, and every player
-    /// present is told; then the effects of the items it wears and its boosts go on again at `now`
-    /// (`Instance::put_on_worn`, `Instance::put_on_boosts`), since its death ended them. Without
+    /// present is told; then the effects of the items it wears, its boosts and its bait go on
+    /// again at `now` (`Instance::put_on_worn`, `Instance::put_on_boosts`,
+    /// `Instance::put_on_bait`), since its death ended them. Without
     /// `spawn` it is a Pinnacle's raise, where it stands ([`crate::skulls`]). Nothing for one that
     /// lives or is gone.
     pub(crate) fn live_again(
@@ -3862,6 +3970,7 @@ impl Instance {
         // Its worn items go on again, their slot cooldowns started by none (`put_on_worn`).
         events.extend(self.put_on_worn(session, |_| true, false, now));
         events.extend(self.put_on_boosts(session, now));
+        events.extend(self.put_on_bait(session, now));
         events
     }
 }
@@ -4624,27 +4733,15 @@ impl Instance {
             {
                 let [x, z] = plot.spec.origin;
                 let cell = BlockPos::new(x, plot.spec.floor, z);
-                events.extend(match due {
-                    Due::Step(step) => {
-                        let mut changes: Vec<BlockChange> = cornerstone
-                            .step_cells(step)
-                            .map(|(pos, block)| BlockChange { pos, block })
-                            .collect();
-                        changes.sort_unstable_by_key(|change| change.pos);
-                        if changes.is_empty() {
-                            Vec::new()
-                        } else {
-                            self.to_all(&WorldEvent::BlocksChanged(changes))
-                        }
-                    }
-                    Due::Ready(_) => {
-                        info!(world = %self.world.id, plot = %id, "cornerstone ready");
-                        self.to_holders(cell, &WorldEvent::CornerstoneReady { plot: id })
-                    }
-                    Due::Lit(chunk) => {
-                        self.to_holders(cell, &WorldEvent::CornerstoneLit { plot: id, chunk })
-                    }
-                });
+                let mut changes: Vec<BlockChange> = match due {
+                    Due::Step(step) => cornerstone
+                        .step_cells(step)
+                        .map(|(pos, block)| BlockChange { pos, block })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                changes.sort_unstable_by_key(|change| change.pos);
+                // Applied before it is told, so that the liquid flow wakes on what shows.
                 if let Some(cornerstone) = self
                     .plots
                     .get_mut(id)
@@ -4652,6 +4749,20 @@ impl Instance {
                 {
                     cornerstone.advance(due);
                 }
+                events.extend(match due {
+                    Due::Step(_) => self.tell_changes(changes, None),
+                    Due::Ready(_) => {
+                        info!(world = %self.world.id, plot = %id, "cornerstone ready");
+                        let mut ready =
+                            self.to_holders(cell, &WorldEvent::CornerstoneReady { plot: id });
+                        // It stands: its liquids flow inside its lot (crate::flow).
+                        ready.extend(self.wake_lot(id));
+                        ready
+                    }
+                    Due::Lit(chunk) => {
+                        self.to_holders(cell, &WorldEvent::CornerstoneLit { plot: id, chunk })
+                    }
+                });
             }
         }
         events
@@ -4667,31 +4778,42 @@ impl Instance {
             .collect()
     }
 
-    /// Removes `owner`'s cornerstone, its plot free again, takes its fixtures away and shows the
-    /// world beneath to everyone present; `part_of_move` when a claim moves it.
+    /// Removes `owner`'s cornerstone, its plot free again, takes its fixtures and its lot's flowed
+    /// cells away and shows the world beneath to everyone present; `part_of_move` when a claim
+    /// moves it.
     pub(crate) fn take_cornerstone(
         &mut self,
         owner: AccountId,
         part_of_move: bool,
     ) -> Option<(PlacedCornerstone, Vec<Outgoing>)> {
+        let origin = self.plots.of_mut(owner)?.spec.origin;
+        // Its lot's flowed cells go with it, shown or not (crate::flow).
+        let (_, flowed) = self.unlay_column(origin);
         let found = self.plots.of_mut(owner)?;
-        let (plot, origin) = (found.id, found.spec.origin);
+        let plot = found.id;
         let cornerstone = found.cornerstone.take()?;
         let world = self.world_cells(origin);
         let blocks = &self.content.blocks;
-        let mut changes: Vec<BlockChange> = cornerstone
+        let mut changes: Vec<(BlockChange, Block)> = cornerstone
             .shown_cells()
             .filter(|&(pos, shown)| {
                 let index = index_in_column(origin, pos);
                 let now = index.and_then(|index| world[index as usize]);
                 cornerstone::differs(now, shown.cell(blocks))
             })
-            .map(|(pos, _)| BlockChange {
-                pos,
-                block: self.block_at(pos),
+            .map(|(pos, shown)| {
+                let block = self.block_at(pos);
+                (BlockChange { pos, block }, shown.block())
             })
             .collect();
-        changes.sort_unstable_by_key(|change| change.pos);
+        let told: HashSet<BlockPos> = changes.iter().map(|(change, _)| change.pos).collect();
+        let flowed = flowed.into_iter().filter(|pos| !told.contains(pos));
+        changes.extend(flowed.map(|pos| {
+            let block = self.block_at(pos);
+            (BlockChange { pos, block }, Block::Air)
+        }));
+        changes.sort_unstable_by_key(|(change, _)| change.pos);
+        let (changes, were): (Vec<BlockChange>, Vec<Block>) = changes.into_iter().unzip();
         let mut events = self.to_all(&WorldEvent::CornerstoneRemoved {
             plot,
             owner,
@@ -4706,9 +4828,7 @@ impl Instance {
         for upkeep in cornerstone.upkeep_views(&self.content.blocks) {
             events.extend(self.upkeep_gone(&upkeep));
         }
-        if !changes.is_empty() {
-            events.extend(self.to_all(&WorldEvent::BlocksChanged(changes)));
-        }
+        events.extend(self.tell_replaced(changes, &were, None));
         info!(world = %self.world.id, account = %owner, "cornerstone removed");
         Some((cornerstone, events))
     }

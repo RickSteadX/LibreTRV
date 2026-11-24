@@ -100,11 +100,12 @@ pub fn confirm_event(mover: u64, time: f64) -> RawMessage {
 }
 
 /// The server's answer to a class switch, to the switcher only, all on its own entity with field
-/// 4 = 10: `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int
-/// 0)` (OBSERVED: 90 to 160 ms after each `SetClass`, 34, 40 and 45 bytes; s1-gameplay-messages
-/// section 4.3).
+/// 4 = 10: `PlayInitSound(int class)`, `OnClassChangeComplete()`, then
+/// [`subclass_reply`] of the new class's subclass, -1 for none (OBSERVED: 90 to 160 ms after each
+/// `SetClass`, 34, 40 and 45 bytes, s1-gameplay-messages section 4.3; the subclass int f8[new
+/// class] in 11 of 11 switches of the goldens, FACT `FUN_1406469c0`).
 #[must_use]
-pub fn class_switch_reply(entity: u64, class: i64) -> Vec<RawMessage> {
+pub fn class_switch_reply(entity: u64, class: i64, subclass: i64) -> Vec<RawMessage> {
     let constant = net_event::SET_CLASS_CONSTANT;
     vec![
         net_event_message(
@@ -114,13 +115,22 @@ pub fn class_switch_reply(entity: u64, class: i64) -> Vec<RawMessage> {
             constant,
         ),
         net_event_message(entity, net_event::ON_CLASS_CHANGE_COMPLETE, &[], constant),
-        net_event_message(
-            entity,
-            net_event::ON_SUBCLASS_CHANGE_COMPLETE,
-            &[Param::Int(0)],
-            constant,
-        ),
+        subclass_reply(entity, subclass),
     ]
+}
+
+/// `OnSubclassChangeComplete (int subclass)` on `entity`, field 4 = 10: the client plays the named
+/// class's subclass particle and sound, none for -1, and clears the input bit it set when it sent
+/// `SetSubclass` (FACT, `FUN_14021c460`). troved answers a refused `SetSubclass` with -1 (ours: the
+/// official server sends nothing, its client's own checks stopping most refusals first).
+#[must_use]
+pub fn subclass_reply(entity: u64, subclass: i64) -> RawMessage {
+    net_event_message(
+        entity,
+        net_event::ON_SUBCLASS_CHANGE_COMPLETE,
+        &[Param::Int(subclass)],
+        net_event::SET_CLASS_CONSTANT,
+    )
 }
 
 /// A server net event with field 4 = `component`, the field left out when it is 0, as the official
@@ -961,6 +971,35 @@ pub fn on_damage_dealt(dealer: u64, target: u64, amount: i64) -> RawMessage {
             Param::Int64(amount),
         ],
         HEALTH_COMPONENT_ID,
+    )
+}
+
+/// `SpawnedLure {0: player, 1: (int64 bobber), 4: 257}`: the fisher's bobber floats (FACT the
+/// handler `FUN_1406d4640`, which takes it in state 1 alone; OBSERVED on an observer, in the
+/// bobber's frame; G2 the owner's).
+#[must_use]
+pub fn spawned_lure(player: u64, bobber: u64) -> RawMessage {
+    // The id's eight bytes as they are.
+    #[allow(clippy::cast_possible_wrap)]
+    let bobber = Param::Int64(bobber as i64);
+    action_event(
+        player,
+        net_event::SPAWNED_LURE,
+        &[bobber],
+        FISHING_COMPONENT_ID,
+    )
+}
+
+/// `SpawnedLoot {0: player, 1: (int rarity), 4: 257}`, to the fisher alone after its catch's drop:
+/// its client plays `Play_fishing_catch_<KItemRarity>` (FACT `FUN_1406d43e0`, which does nothing
+/// else; G3 the frame).
+#[must_use]
+pub fn spawned_loot(player: u64, rarity: i64) -> RawMessage {
+    action_event(
+        player,
+        net_event::SPAWNED_LOOT,
+        &[Param::Int(rarity)],
+        FISHING_COMPONENT_ID,
     )
 }
 

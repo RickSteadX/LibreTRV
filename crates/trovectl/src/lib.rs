@@ -11,7 +11,10 @@ mod render;
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fs;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use serde::Deserialize;
@@ -38,14 +41,15 @@ use trove_admin::{
     DailySetParams, GardenAgeParams, MetricsSetParams, TomeSetParams,
 };
 use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
+use trove_admin::{TelemetryExportParams, TelemetryReportParams, TelemetrySection};
 
 pub use cli::Cli;
 use cli::{
     AccountCommand, AuditCommand, BadgesCommand, BoardsCommand, ClaimsCommand, CollectionCommand,
     Command, CornerstoneCommand, CraftingCommand, DailyCommand, DungeonCommand, GardenCommand,
     GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand, MasteryCommand,
-    MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand, TomeCommand, WalletCommand,
-    WorldCommand, XpCommand,
+    MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand, TelemetryCommand,
+    TomeCommand, WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -134,6 +138,11 @@ enum Plan {
     /// A grant or an equip of an item named by words: the item found first (`item.search`, a
     /// choice when several match), then the request.
     Resolve { item: ItemQuery, wanted: Wanted },
+    /// `telemetry export`: the request, and the file its JSON goes to instead of the output.
+    Export {
+        request: Request,
+        output: Option<PathBuf>,
+    },
 }
 
 /// What a resolved item goes into.
@@ -182,6 +191,8 @@ enum Failure {
     /// The answer to the confirmation prompt could not be read.
     Input(io::Error),
     Output(io::Error),
+    /// A file asked for (`-o`) could not be written.
+    File(PathBuf, io::Error),
 }
 
 impl Failure {
@@ -194,7 +205,8 @@ impl Failure {
             | Self::Preview(_)
             | Self::Declined
             | Self::Input(_)
-            | Self::Output(_) => EXIT_ERROR,
+            | Self::Output(_)
+            | Self::File(..) => EXIT_ERROR,
         }
     }
 }
@@ -240,6 +252,11 @@ impl fmt::Display for Failure {
                 write!(f, "cannot read the answer ({error}); nothing was applied")
             }
             Self::Output(error) => write!(f, "cannot write output: {error}"),
+            Self::File(path, error) => write!(
+                f,
+                "cannot write {}: {error}",
+                render::clean(&path.display().to_string())
+            ),
         }
     }
 }
@@ -272,7 +289,39 @@ where
             print_result(&mut io.out, &mut io.err, cli.json, &request, &value)?;
             Ok(())
         }
+        Plan::Export { request, output } => {
+            let value = call(&mut client, &request).await?;
+            match output {
+                None => print_result(&mut io.out, &mut io.err, cli.json, &request, &value)?,
+                Some(path) => {
+                    let bytes = write_private(&path, &value)
+                        .map_err(|error| Failure::File(path.clone(), error))?;
+                    let shown = render::clean(&path.display().to_string());
+                    writeln!(
+                        io.out,
+                        "telemetry export written to {shown} ({bytes} bytes)"
+                    )?;
+                }
+            }
+            Ok(())
+        }
     }
+}
+
+/// Writes `value` as JSON into `path`, readable by its owner only (mode 0600, also when the file
+/// was already there); returns the bytes written.
+fn write_private(path: &Path, value: &Value) -> io::Result<usize> {
+    let mut text = serde_json::to_string_pretty(value)?;
+    text.push('\n');
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(text.as_bytes())?;
+    Ok(text.len())
 }
 
 /// Turns the command line into requests, refusing destructive verbs without their flag.
@@ -280,6 +329,28 @@ fn plan(command: Command) -> Result<Plan, Failure> {
     let request = match command {
         Command::Status => Request::Status,
         Command::Server(ServerCommand::Metrics) => Request::ServerMetrics,
+        Command::Telemetry(verb) => {
+            let (section, window, all, unanswered) = match verb {
+                TelemetryCommand::Summary(arg) => (TelemetrySection::Summary, arg, false, false),
+                TelemetryCommand::Calls {
+                    window,
+                    all,
+                    unanswered,
+                } => (TelemetrySection::Calls, window, all, unanswered),
+                TelemetryCommand::Issues(arg) => (TelemetrySection::Issues, arg, false, false),
+                TelemetryCommand::Usage(arg) => (TelemetrySection::Usage, arg, false, false),
+                TelemetryCommand::Export { window, output } => {
+                    let request = Request::TelemetryExport(TelemetryExportParams { window });
+                    return Ok(Plan::Export { request, output });
+                }
+            };
+            Request::TelemetryReport(TelemetryReportParams {
+                section,
+                window: window.window,
+                all,
+                unanswered,
+            })
+        }
         Command::Account(AccountCommand::List) => Request::AccountList,
         Command::Account(AccountCommand::Allow {
             glyph_account_id,
@@ -593,6 +664,29 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             account,
             level,
             class,
+        }),
+        Command::Subclass(cli::SubclassCommand::Set {
+            account,
+            class,
+            subclass,
+        }) => Request::SubclassSet(trove_admin::SubclassSetParams {
+            account,
+            class,
+            subclass: (subclass.as_str() != "none").then_some(subclass),
+        }),
+        Command::Progression(cli::ProgressionCommand::Show { account }) => {
+            Request::ProgressionShow(AccountParams { account })
+        }
+        Command::Progression(cli::ProgressionCommand::Set {
+            account,
+            system,
+            node,
+            action,
+        }) => Request::ProgressionSet(trove_admin::ProgressionSetParams {
+            account,
+            system,
+            node,
+            action: action.into(),
         }),
         Command::Mastery(MasteryCommand::Grant { account, amount }) => {
             Request::MasteryGrant(MasteryGrantParams { account, amount })
@@ -1169,6 +1263,7 @@ fn print_result(
     match request {
         Request::Status => show(out, err, value, render::status),
         Request::ServerMetrics => show(out, err, value, render::metrics),
+        Request::TelemetryReport(_) => show(out, err, value, render::telemetry),
         Request::AccountList => show(out, err, value, |out, list: &Vec<AccountSummary>| {
             render::accounts(out, list)
         }),
@@ -1203,7 +1298,8 @@ fn print_result(
         | Request::TomeSet(_)
         | Request::GardenList(_)
         | Request::GardenAge(_)
-        | Request::CraftingSkill(_) => print_json(out, value),
+        | Request::CraftingSkill(_)
+        | Request::TelemetryExport(_) => print_json(out, value),
         Request::WorldList => show(out, err, value, |out, list: &Vec<WorldSummary>| {
             render::worlds(out, list)
         }),
@@ -1241,6 +1337,10 @@ fn print_result(
         Request::XpGrant(_) | Request::LevelSet(_) => show(out, err, value, render::class_progress),
         Request::MasteryGrant(_) | Request::MasterySet(_) => show(out, err, value, render::mastery),
         Request::AccountPrivilege(_) => show(out, err, value, render::privilege),
+        Request::SubclassSet(_) => show(out, err, value, render::subclass),
+        Request::ProgressionShow(_) | Request::ProgressionSet(_) => {
+            show(out, err, value, render::progression)
+        }
         Request::AccountCollections(_) => show(out, err, value, render::collections_mode),
         Request::WalletGrant(_) => show(out, err, value, render::wallet),
         Request::StoreGrant(_) => show(out, err, value, render::store_grant),

@@ -63,6 +63,20 @@ const fn same_name(a: &str, b: &str) -> bool {
 /// The event that switches the player's class (P1's hotkeys, msg §3.2).
 pub const SET_CLASS: &str = "SetClass";
 
+/// The Subclasses window's request, `SetSubclass (int class, int subclass, bool force)` on the
+/// own player, field 4 = 10 (FACT, `FUN_140643da0`; `crate::world::host`'s `subclass` module).
+pub const SET_SUBCLASS: &str = "SetSubclass";
+
+/// The class and subclass of a `SetSubclass`: its first two parameters, integers of any kind; the
+/// force flag after them is the authority's own and is not read (ours).
+#[must_use]
+pub fn set_subclass_classes(params: &[Param]) -> Option<(i64, i64)> {
+    match params {
+        [class, subclass, ..] => Some((class.as_i64()?, subclass.as_i64()?)),
+        _ => None,
+    }
+}
+
 /// The game menu's hub entry, an event on the own player without parameters (FACT, its sender
 /// `FUN_1408cc8e0`, docs/research/w1-world-change-and-atlas.md section 3.3): outside the hub, a
 /// world change to the hub (`crate::travel`).
@@ -202,6 +216,18 @@ pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
+/// A player's bobber floats, `(int64 bobber)`, on the fisher's 0x202 to every player present
+/// (FACT `FUN_1406d4640`; OBSERVED on an observer; the fishing design's section 3.2).
+pub const SPAWNED_LURE: &str = "SpawnedLure";
+/// A player's reel landed a catch, `(int rarity)`, on 0x202 to its owner, whose client plays the
+/// catch's sound by it (FACT `FUN_1406d43e0`; the fishing design's section 3.3).
+pub const SPAWNED_LOOT: &str = "SpawnedLoot";
+/// The item RPC of a pole's press, `(bool casting)` in its payload, on 0x200 (FACT
+/// `FUN_1406d5cb0`): true at a cast, false at a reel.
+pub const SET_CLIENT_CASTING: &str = "SetClientCasting";
+/// The pole 0x200's index, which its item RPCs carry: 256, the set's component of
+/// [`SET_CLIENT_CASTING`].
+pub const POLE_COMPONENT: u32 = component(SET_CLIENT_CASTING);
 /// A hit a damage modifier (0x20A) scaled, its effect RPC on its holder, to every client (FACT
 /// `FUN_1406f89d0`, mode 3; Shadow Titans steps DN1 and T5).
 pub const ON_DAMAGE_MODIFIED: &str = "OnDamageModified";
@@ -731,6 +757,99 @@ pub fn board_request(name: &str, params: &[Param]) -> Option<BoardRequest> {
     })
 }
 
+/// The progression window's first look at a system, `(string system)` on the own 0x7E8 (FACT,
+/// its sender `FUN_1405e5570`; `crate::world::host`'s `progression` module).
+pub const TOUCH_PROGRESSION_SYSTEM: &str = "TouchProgressionSystem";
+/// A node's unlock for its cost, `(string system, string node)` (FACT, `FUN_1405e57b0`).
+pub const UNLOCK_NODE: &str = "UnlockNode";
+/// A node's upgrade, `(string system, string node)`: the same name as the lockbox's [`UPGRADE`],
+/// told apart by field 4 (FACT, `FUN_1405e5d00`).
+pub const PROGRESSION_UPGRADE: &str = UPGRADE;
+/// A node's downgrade, `(string system, string node, bool force)` (FACT, `FUN_1405e3d90`).
+pub const DOWNGRADE: &str = "Downgrade";
+/// The window's refund, `(string system, bool free)` (FACT, `FUN_1405e4c40`).
+pub const REFUND_SYSTEM: &str = "RefundSystem";
+/// The window's reset, `(string system)` (FACT, `FUN_1405e5350`).
+pub const RESET_SYSTEM: &str = "ResetSystem";
+/// The authority's one answer, `()`: the window redraws (FACT, `FUN_1405e29b0`).
+pub const CLIENT_REFRESH_PROGRESSION_UI: &str = "ClientRefreshProgressionUI";
+/// Field 4 of the progression events: 1012, the own 0x7E8.
+pub const PROGRESSION_COMPONENT_ID: u32 = component(TOUCH_PROGRESSION_SYSTEM);
+/// The progression window's requests (`crate::world::game`), each with
+/// [`PROGRESSION_COMPONENT_ID`].
+pub const PROGRESSION_EVENTS: [&str; 6] = [
+    TOUCH_PROGRESSION_SYSTEM,
+    UNLOCK_NODE,
+    PROGRESSION_UPGRADE,
+    DOWNGRADE,
+    REFUND_SYSTEM,
+    RESET_SYSTEM,
+];
+
+/// What a progression request asks of its system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgressionAsk {
+    /// [`TOUCH_PROGRESSION_SYSTEM`].
+    Touch,
+    /// [`UNLOCK_NODE`] of the node.
+    Unlock(String),
+    /// [`PROGRESSION_UPGRADE`] of the node.
+    Upgrade(String),
+    /// [`DOWNGRADE`] of the node; its force flag is not the client's to set (ours).
+    Downgrade(String),
+    /// [`REFUND_SYSTEM`]; its free flag is not the client's to set (ours).
+    Refund,
+    /// [`RESET_SYSTEM`].
+    Reset,
+}
+
+/// The progression request `name` with `params`, its system and what it asks, in the forms of
+/// [`PROGRESSION_EVENTS`] (the flags after the strings not read); `None` for any other.
+#[must_use]
+pub fn progression_request(name: &str, params: &[Param]) -> Option<(String, ProgressionAsk)> {
+    let text = |param: &Param| match param {
+        Param::Text(text) => std::str::from_utf8(text.expose()).ok().map(str::to_owned),
+        _ => None,
+    };
+    let (system, ask) = match (name, params) {
+        (TOUCH_PROGRESSION_SYSTEM, [system]) => (system, ProgressionAsk::Touch),
+        (UNLOCK_NODE, [system, node]) => (system, ProgressionAsk::Unlock(text(node)?)),
+        (PROGRESSION_UPGRADE, [system, node]) => (system, ProgressionAsk::Upgrade(text(node)?)),
+        (DOWNGRADE, [system, node, ..]) => (system, ProgressionAsk::Downgrade(text(node)?)),
+        (REFUND_SYSTEM, [system, ..]) => (system, ProgressionAsk::Refund),
+        (RESET_SYSTEM, [system]) => (system, ProgressionAsk::Reset),
+        _ => return None,
+    };
+    Some((text(system)?, ask))
+}
+
+/// An NPC store's buy, `(uint catalog, uint offer)` on the player's own 0x21C (FACT, its sender
+/// `FUN_14017a6c0` and the authority's `FUN_140700140`; the set's single uint is the extractor's
+/// miss; `crate::world::host`'s `merchants` module).
+pub const PURCHASE: &str = "Purchase";
+/// The store window closed or its player walked away, `()` on the same component (FACT,
+/// `FUN_1406ffd60`); nothing answers it.
+pub const NOTIFY_FINISHED: &str = "NotifyFinished";
+/// The authority's answer to every [`PURCHASE`], `(uint offer, bool ok)` (FACT, `FUN_140700140`);
+/// the set gives it no component, so it goes on [`MERCHANT_COMPONENT_ID`] as its request came.
+pub const ON_PURCHASE_COMPLETED: &str = "OnPurchaseCompleted";
+/// Field 4 of the NPC store's events: 270, the player's own 0x21C.
+pub const MERCHANT_COMPONENT_ID: u32 = component(PURCHASE);
+/// The NPC store's requests (`crate::world::game`), each with [`MERCHANT_COMPONENT_ID`].
+pub const MERCHANT_EVENTS: [&str; 2] = [PURCHASE, NOTIFY_FINISHED];
+
+/// The catalog and offer of a [`PURCHASE`], integers of any kind; `None` in another layout.
+#[must_use]
+pub fn purchase_offer(params: &[Param]) -> Option<(u64, u64)> {
+    match params {
+        [catalog, offer] => Some((
+            u64::try_from(catalog.as_i64()?).ok()?,
+            u64::try_from(offer.as_i64()?).ok()?,
+        )),
+        _ => None,
+    }
+}
+
 /// The Loot Collector's events (`crate::world::game`), each with [`DECONSTRUCT_COMPONENT_ID`].
 pub const DECONSTRUCT_EVENTS: [&str; 3] = [DECONSTRUCT, BUY_BACK, ON_ITEM_LOCKED];
 /// An item's Loot Collector lock its player set, `(bool)` in `ReceiveItemRPCFromClient`'s
@@ -904,6 +1023,8 @@ mod tests {
             ),
             (SET_HIT_INVINCIBILITY, crate::protocol::HEALTH_COMPONENT_ID),
             (CANCEL_FISHING, crate::protocol::FISHING_COMPONENT_ID),
+            (SPAWNED_LURE, crate::protocol::FISHING_COMPONENT_ID),
+            (SPAWNED_LOOT, crate::protocol::FISHING_COMPONENT_ID),
             (ADD_EXTERNAL_VELOCITY_LOCAL, TRANSFORM_COMPONENT_ID),
             (
                 crate::world::shop::REQUEST_PRODUCT_LIST,

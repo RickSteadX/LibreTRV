@@ -4,7 +4,7 @@
 //! | What | Form | Basis |
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
-//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `trove_world::deconstruct::lock_default`), a rolled piece's rarity (0x62 field 9), troved's tag of an Uncommon or better piece (0xD4 field 1, `trove_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9) | FACT the pointer reader `FUN_140762660`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces, lc/design-lc-final.md section 5), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
+//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `trove_world::deconstruct::lock_default`), a rolled piece's rarity (0x62 field 9), troved's tag of an Uncommon or better piece (0xD4 field 1, `trove_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces, lc/design-lc-final.md section 5), and troved's prefab form is the one owner checks O1 and O2 saw work for the bar, the weapon and the blocks |
 //! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT (shop notes decay-r1.md) |
 //! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type and lock, 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use trove_content::tables::{DECAY_COMPONENT, ItemCatalog, ItemDef};
+use trove_content::tables::{DECAY_COMPONENT, FISH_CATCH_COMPONENT, ItemCatalog, ItemDef};
 use trove_entity::{Body, BuildError, Delta, EmbeddedEntity, Obj, UpdateBuilder, Val};
 use trove_store::Wallet;
 use trove_world::EntityId;
@@ -137,6 +137,17 @@ pub(crate) fn item_overrides(
             let mut out = vec![(0x62, identity.encode())];
             out.extend(gem_overrides(gem)?);
             Ok(out)
+        }
+        ItemData::Fish(fish) => {
+            let mut catch = Delta::new(FISH_CATCH_COMPONENT)?;
+            catch
+                .set(0, Val::Int(i64::from(fish.weight)))?
+                .set(1, Val::Int(i64::from(fish.size)))?
+                .set(2, Val::Int(i64::from(fish.version)))?;
+            Ok(vec![
+                (0x62, identity.encode()),
+                (FISH_CATCH_COMPONENT, catch.encode()),
+            ])
         }
     }
 }
@@ -1276,7 +1287,12 @@ mod tests {
             rarity: None,
             gain: 0.0,
         });
-        for data in [gear, gem] {
+        let fish = ItemData::Fish(trove_world::FishData {
+            weight: 1_234,
+            size: 2,
+            version: 1,
+        });
+        for data in [gear, gem, fish] {
             let slot = Slot {
                 item: Item {
                     id: EntityId(9),

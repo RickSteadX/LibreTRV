@@ -29,10 +29,12 @@ pub struct Item {
 
 impl Item {
     /// Whether `other` is the same item, so that their stacks may merge: the same prefab, not
-    /// empty, as the client compares them (FACT, `FUN_140768410`), and the same values.
+    /// empty, as the client compares them (FACT, `FUN_140768410`), and the same values; never a
+    /// caught fish ([`FishData`]).
     #[must_use]
     pub fn same_as(&self, prefab: &str, data: &ItemData) -> bool {
-        !self.prefab.is_empty() && self.prefab == prefab && self.data == *data
+        let fish = matches!(data, ItemData::Fish(_));
+        !fish && !self.prefab.is_empty() && self.prefab == prefab && self.data == *data
     }
 
     /// The same item under the id `id`: the clone a move between containers or a split makes
@@ -43,8 +45,8 @@ impl Item {
     }
 }
 
-/// What an item holds beyond its prefab's values. The store keeps it as JSON, `{"gear": ...}` or
-/// `{"gem": ...}` (`super::Inventory::fill`), a plain item as nothing.
+/// What an item holds beyond its prefab's values. The store keeps it as JSON, `{"gear": ...}`,
+/// `{"gem": ...}` or `{"fish": ...}` (`super::Inventory::fill`), a plain item as nothing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)] // a player's few hundred slots: the size costs little
@@ -56,6 +58,21 @@ pub enum ItemData {
     Gear(GearData),
     /// A gem with rolls of its own.
     Gem(GemData),
+    /// A caught fish's weight, size class and version ([`FishData`]).
+    Fish(FishData),
+}
+
+/// A caught fish's catch data, 0x26E (FACT, the 103-457 exe: visitor `0x1408f0d70`, tooltip
+/// `FUN_140389520`; `crate::fishing`). A fish holding it never stacks with another
+/// ([`Item::same_as`]): each catch took a slot of its own (OBSERVED).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FishData {
+    /// Field 0: the weight in hundredths of a pound (`$FishWeightFormat`, × 0.01).
+    pub weight: i32,
+    /// Field 1: the size class, 0 average, 1 trophy, 2 silver, 3 gold (`FUN_1407da9b0`).
+    pub size: i32,
+    /// Field 2: the version; 1 is current, any other shows "Fermented fish." (`FUN_1405d8360`).
+    pub version: u32,
 }
 
 /// A rolled piece of gear (docs/research/gear-items.md section 2.1).
@@ -103,7 +120,7 @@ impl ItemData {
         match self {
             Self::Gear(gear) => Some(gear.rarity),
             Self::Gem(gem) => gem.rarity,
-            Self::Plain => None,
+            Self::Plain | Self::Fish(_) => None,
         }
     }
 
@@ -117,7 +134,7 @@ impl ItemData {
                 gem.settle(tiers);
                 return;
             }
-            Self::Plain => return,
+            Self::Plain | Self::Fish(_) => return,
         };
         gear.secondaries = i64::try_from(gear.rolls.len() - gear.leading()).unwrap_or_default();
         if gear.form == 0 {

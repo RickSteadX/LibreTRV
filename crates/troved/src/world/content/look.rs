@@ -8,6 +8,7 @@
 //! | the keys | each attach point the class file names, part or effects, at its own key in file order (the knight's `AP_r_prop` 0 and `AP_hat` 1, the gunslinger's `prop_r_JNT`, `VFX_weapon_r`, `prop_l_JNT`, `VFX_weapon_l` 0 to 3 and `AP_hat` 4), then the skin's parts; a piece put on later goes back to its point's key | OBSERVED: the official rigs at an entry held the gear's parts first in that order, then the skin; ours that a part keeps one key while its point is used (below) |
 //! | the head | field 8 the hat's blueprint and field 9 the face's while each shows, field 0 the bits a hat (1) or helmet (2) and a face (4) set | FACT `FUN_1407c3d70`, `FUN_140667e80`; OBSERVED (field 8 the hat part's blueprint in 237 of 237 stranger entities with a hat part) |
 //! | the helmet | a hat whose appearance is a `Helmet` hides the face: 0x84 field 2's element of the face gets 8, and the face has no part and no head field | FACT `FUN_1407c3fb0`, `FUN_1407c1db0`; OBSERVED 0x8 at the face of all 170 player entities whose face item had no part |
+//! | the fishing pole | while its player fishes, a part of the pole's model at `AP_pole` after every other part, its weapon hidden ([`POLE_HIDES_WEAPON`]) | FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED on an observer: the pole's part in, the weapon's out, and back at the reset |
 //! | hidden slots | a slot whose 0x84 field 2 element has any of the low 17 bits shows nothing: the weapon while its player rides, glides, builds or is dead, the reasons its client sets (`crate::world::actions`) | FACT `FUN_1407c0850`; OBSERVED: the weapon's parts went with every mount and came back with the dismount |
 //! | a style | the name in 0x1B6 at the class and the item's type; the item then shows the style's blueprint, name and description, and the part follows; the stats stay | FACT `FUN_1406cda20`, `FUN_1406cca10`; OBSERVED (items section 3.4) |
 //! | the styles there are | every appearance of the install's loot pools (`prefabs/loot/<item type>`), by its blueprint, a banner's by its prefab, each of its pool's item type; an appearance without a type takes its item type's | FACT `FUN_1407d4c00`, `FUN_1407d4990`, `FUN_1407d5510` |
@@ -50,6 +51,12 @@ pub const STYLE_SLOTS: usize = 31;
 pub const HIDE_BITS: i64 = 0x1ffff;
 /// The bit a helmet sets in the face's element of 0x84 field 2 (FACT, `FUN_1407c3fb0`; OBSERVED).
 pub const HELMET_HIDES_FACE: i64 = 8;
+/// The bit the authority sets in the weapon's element of 0x84 field 2 while its player fishes,
+/// which takes the weapon's parts off (FACT `FUN_1406d36c0`, `FUN_1407c1db0 (eq, 0, 1, 4)`;
+/// OBSERVED `{2: [0: 4]}` on an observer).
+pub const POLE_HIDES_WEAPON: i64 = 4;
+/// The attach point of a fishing pole in its player's hand (FACT `FUN_1406d36c0`).
+pub const POLE_POINT: &str = "AP_pole";
 /// The head's field 0 bit of a shown face (FACT, `FUN_1407c3d70`).
 const FACE_BIT: i64 = 4;
 /// A blueprint whose name starts so shows its part but sets no head bit (FACT, `FUN_1407c3d70`).

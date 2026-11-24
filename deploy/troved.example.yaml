@@ -146,6 +146,23 @@ leaderboards:
   # a week that ended before the first start with them on. `false` empties the Contests window.
   contests: true
 
+telemetry:
+  # troved's own record of the client calls it leaves unanswered, its potential issues (refusals,
+  # errors, panics, dropped work) and what players use, for the owner: counts and bounded samples
+  # only, never an address, a ticket, an account, a name, chat or a profile value. One JSON line
+  # per write in a daily file (mode 0600), never the database; read with `trovectl telemetry`.
+  # Off, troved counts nothing and writes no file.
+  enabled: true
+  # The files' directory; by default `telemetry` beside store.db_path (/var/lib/troved/telemetry,
+  # inside troved's StateDirectory).
+  # dir: /var/lib/troved/telemetry
+  # Seconds between writes, 60 to 3600; a crash loses at most this much.
+  flush_every_s: 600
+  # Days a file is kept, 1 to 365, and the most the files take together in MiB, 1 to 4096: the
+  # oldest go first, never today's.
+  keep_days: 30
+  max_mb: 200
+
 store:
   # SQLite database (WAL). Lives in troved's StateDirectory.
   db_path: /var/lib/troved/troved.db

@@ -67,6 +67,7 @@ pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'s
 ///
 /// [`BuildError`] when an element does not fit the client's class, a bug here.
 pub fn claims_body(claims: &[(u64, Val)]) -> Result<Body, BuildError> {
+    crate::telemetry::lists::listed(crate::telemetry::lists::List::Claims, claims.len(), None);
     let mut body = Body::new(CLAIMS_COMPONENT)?;
     body.set(0, Val::Map(claims.to_vec()))?;
     Ok(body)

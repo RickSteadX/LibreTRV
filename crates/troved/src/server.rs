@@ -39,6 +39,7 @@ use crate::notify::{NoopNotifier, Notifier};
 use crate::pending::PendingLogins;
 use crate::sessions::Registry;
 use crate::store_actor::{StoreActor, StoreHandle};
+use crate::telemetry::{Telemetry, TelemetrySettings};
 use crate::token::Token;
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{
@@ -279,6 +280,7 @@ pub struct ServerBuilder {
     player_death: bool,
     contests: bool,
     world_lifetime: Option<Duration>,
+    telemetry: TelemetrySettings,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -303,6 +305,7 @@ impl std::fmt::Debug for ServerBuilder {
             .field("map_beyond", &self.map_beyond)
             .field("product_books", &self.product_books)
             .field("blueprints", &self.blueprints)
+            .field("telemetry", &self.telemetry)
             .finish_non_exhaustive()
     }
 }
@@ -348,6 +351,7 @@ impl ServerBuilder {
             player_death: true,
             contests: true,
             world_lifetime: None,
+            telemetry: TelemetrySettings::default(),
         }
     }
 
@@ -407,7 +411,15 @@ impl ServerBuilder {
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
         );
         builder.build_profile = build_profile;
+        builder.telemetry = config.telemetry_settings();
         Ok(builder)
+    }
+
+    /// How the telemetry runs (`telemetry`); on, with its records in memory, by default.
+    #[must_use]
+    pub fn telemetry(mut self, settings: TelemetrySettings) -> Self {
+        self.telemetry = settings;
+        self
     }
 
     /// The protocol profile's build id, reported by `trovectl status`.
@@ -967,6 +979,7 @@ impl ServerBuilder {
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let served = trove_world::ServedWorlds::default();
+        let telemetry = Telemetry::new(self.telemetry.clone(), self.build_profile.clone());
         let recipe = HostRecipe {
             content,
             entry: host_entry,
@@ -986,6 +999,7 @@ impl ServerBuilder {
             tower: host_tower.map(|tower| (tower, tower_asks)),
             logs: trove_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
+            telemetry: Arc::clone(&telemetry),
         };
         let threads = WorldThreads::new(db_path, recipe.clone());
         let threaded = threads.threaded();
@@ -1142,6 +1156,7 @@ impl ServerBuilder {
             tower: self.tower.clone().map(crate::tower::Desk::new),
             puppets: crate::world::puppets::Puppets::default(),
             counted: Counted::default(),
+            telemetry,
             hub_entry: entry,
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
@@ -1171,6 +1186,7 @@ impl ServerBuilder {
         }
         crate::travel::watch_worlds(&shared);
         crate::tower::serve(&shared, asked);
+        crate::telemetry::serve(&shared);
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {
             (Some(admin), Some(listener)) => {
@@ -1349,6 +1365,8 @@ pub(crate) struct Shared {
     pub(crate) puppets: crate::world::puppets::Puppets,
     /// What the connections count for `server.metrics`.
     pub(crate) counted: Counted,
+    /// What troved records of the client's calls, its issues and its use (`crate::telemetry`).
+    pub(crate) telemetry: Arc<Telemetry>,
     /// What a player entering a world gets, and the players troved builds into it
     /// (`crate::world::game`, `crate::world::mapdata`).
     pub(crate) hub_entry: Arc<HubEntry>,
@@ -1481,6 +1499,8 @@ where
                     let ip = peer_ip(&peer);
                     if !shared.acl.allows(ip) {
                         info!(role, peer = %ip, "connection refused: source not in access.allowed_cidrs");
+                        // Counted without the address.
+                        shared.telemetry.issue("misuse", "access_refused");
                         drop(stream);
                         continue;
                     }
@@ -1490,6 +1510,7 @@ where
                             peer = %ip,
                             "connection refused: too many connections from this address (limits.connections_per_ip)"
                         );
+                        shared.telemetry.issue("misuse", "per_ip_refused");
                         drop(stream);
                         continue;
                     };
@@ -1669,6 +1690,9 @@ impl RunningServer {
         if let Some(actor) = self.store_actor.take() {
             actor.shutdown().await;
         }
+        // Last, once the connections' tallies ended with them and each world thread gave its
+        // last second, the leaves queued at the stop among it.
+        crate::telemetry::finish(&shared).await;
         info!("troved stopped");
     }
 }

@@ -36,6 +36,9 @@ pub struct PlayerProfile {
     /// Its progress in its classes, by wire number; a class without an entry is at
     /// [`Progress::START`] (`trove_world::progress`).
     pub progress: BTreeMap<i64, Progress>,
+    /// The subclass of each class that has one, wire number to wire number, which 0x14 f8 shows
+    /// (`trove_world::subclass`).
+    pub subclasses: BTreeMap<i64, i64>,
     /// The collectable it chose of each collection kind (`KCollectionType` to key,
     /// [`super::COLLECTION_KINDS`]); a kind without one takes the builder's first.
     pub selected: BTreeMap<i64, String>,
@@ -58,6 +61,10 @@ pub struct PlayerProfile {
     /// (riding, gliding, building; `crate::world::actions`): while any is set its weapon is off
     /// its model.
     pub weapon_hidden: i64,
+    /// The model of the fishing pole in its hand while it fishes, "" for none: a part at the
+    /// rig's `AP_pole` (`trove_world::fishing`; FACT `FUN_1406d36c0`). Its weapon is off its
+    /// model then, as `weapon_hidden` holds [`super::POLE_HIDES_WEAPON`].
+    pub pole: String,
     /// The costume it chose for each class, by wire number: a skin's stem (0x1AC field 1,
     /// `super::costume`).
     pub costumes: BTreeMap<i64, String>,
@@ -118,6 +125,9 @@ pub struct PlayerProfile {
     /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
     /// (FACT; shop design section 6.1).
     pub flash: bool,
+    /// Its account's NPC store purchases by offer key, 0xA6 f15
+    /// ([`crate::protocol::npc_purchase_counts`]); none for the client's defaults.
+    pub npc_purchases: BTreeMap<String, i64>,
     /// The claims its Claims window lists, 0x2E8 f0, each `(seq, element)`
     /// ([`crate::protocol::claim_element`]).
     pub claims: Vec<(u64, trove_entity::Val)>,
@@ -134,6 +144,9 @@ pub struct PlayerProfile {
     /// Its favourite leaderboards, 0x2D4 f1, an empty list too; none for the client's defaults,
     /// before any is ticked.
     pub board_favorites: Option<Vec<i64>>,
+    /// Its progression statuses by system, 0x7E8 f1; none for the client's defaults (an empty
+    /// map).
+    pub progression: Vec<(String, crate::protocol::ProgressionShown)>,
     /// Its fuel pools as its 0x1CC holds them (`trove_world::fuel`), which the others' view of it
     /// shows (the ninja design's D26).
     pub fuel: Vec<crate::protocol::FuelEntry>,
@@ -196,6 +209,7 @@ impl PlayerProfile {
             facing: 0.0,
             health: None,
             progress: BTreeMap::new(),
+            subclasses: BTreeMap::new(),
             selected: BTreeMap::new(),
             emblems: Default::default(),
             inventory: Inventory::new(),
@@ -203,6 +217,7 @@ impl PlayerProfile {
             unbound: BTreeSet::new(),
             styles: BTreeMap::new(),
             weapon_hidden: 0,
+            pole: String::new(),
             costumes: BTreeMap::new(),
             secondary: BTreeMap::new(),
             mastery: None,
@@ -224,6 +239,7 @@ impl PlayerProfile {
             wallet: Wallet::default(),
             entitlements: BTreeSet::new(),
             flash: false,
+            npc_purchases: BTreeMap::new(),
             claims: Vec::new(),
             star_bar: None,
             tomes: None,
@@ -231,6 +247,7 @@ impl PlayerProfile {
             metrics: None,
             souls: Vec::new(),
             board_favorites: None,
+            progression: Vec::new(),
             fuel: Vec::new(),
             form: None,
         }
@@ -306,6 +323,13 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile with its account's NPC store purchases (see [`PlayerProfile::npc_purchases`]).
+    #[must_use]
+    pub fn with_npc_purchases(mut self, counts: BTreeMap<String, i64>) -> Self {
+        self.npc_purchases = counts;
+        self
+    }
+
     /// This profile with its account's `entitlements` (see [`PlayerProfile::entitlements`]).
     #[must_use]
     pub fn with_entitlements(mut self, entitlements: BTreeSet<String>) -> Self {
@@ -346,6 +370,16 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_board_favorites(mut self, favorites: Option<Vec<i64>>) -> Self {
         self.board_favorites = favorites;
+        self
+    }
+
+    /// This profile with its progression statuses (see [`PlayerProfile::progression`]).
+    #[must_use]
+    pub fn with_progression(
+        mut self,
+        progression: Vec<(String, crate::protocol::ProgressionShown)>,
+    ) -> Self {
+        self.progression = progression;
         self
     }
 
@@ -459,6 +493,17 @@ impl PlayerProfile {
         self
     }
 
+    /// This profile fishing with the pole of model `pole`, "" none: the pole in its hand and its
+    /// weapon off ([`PlayerProfile::pole`]).
+    #[must_use]
+    pub fn with_pole(mut self, pole: &str) -> Self {
+        if !pole.is_empty() {
+            self.weapon_hidden |= super::POLE_HIDES_WEAPON;
+        }
+        pole.clone_into(&mut self.pole);
+        self
+    }
+
     /// This profile with `unbound` (see [`PlayerProfile::unbound`]).
     #[must_use]
     pub fn with_unbound(mut self, unbound: BTreeSet<i64>) -> Self {
@@ -492,6 +537,20 @@ impl PlayerProfile {
     pub fn with_progress(mut self, progress: BTreeMap<i64, Progress>) -> Self {
         self.progress = progress;
         self
+    }
+
+    /// This profile with the subclasses of its classes (see [`PlayerProfile::subclasses`]).
+    #[must_use]
+    pub fn with_subclasses(mut self, subclasses: BTreeMap<i64, i64>) -> Self {
+        self.subclasses = subclasses;
+        self
+    }
+
+    /// The subclass of the class of wire number `class`, -1 for none, as 0x14 f8 and
+    /// `OnSubclassChangeComplete` give it.
+    #[must_use]
+    pub fn subclass_of(&self, class: i64) -> i64 {
+        self.subclasses.get(&class).copied().unwrap_or(-1)
     }
 
     /// Its progress in the class of wire number `class`.
@@ -542,6 +601,7 @@ impl fmt::Debug for PlayerProfile {
             .field("facing", &self.facing)
             .field("health", &self.health.map(|_| "given"))
             .field("progress", &self.progress.len())
+            .field("subclasses", &self.subclasses)
             .field("selected", &self.selected.len())
             .field(
                 "emblems",
@@ -552,6 +612,7 @@ impl fmt::Debug for PlayerProfile {
                 &self.styles.values().map(BTreeMap::len).sum::<usize>(),
             )
             .field("weapon_hidden", &self.weapon_hidden)
+            .field("pole", &self.pole)
             .field("costumes", &self.costumes.len())
             .field(
                 "secondary",

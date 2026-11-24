@@ -25,14 +25,15 @@ use trove_world::{
 use crate::columns::{cell_in, decoded};
 use crate::common::*;
 
-const SPONGE: &str = "item/sponge/watersponge";
+pub(crate) const SPONGE: &str = "item/sponge/watersponge";
 const SHELL: &str = "item/sponge/watersponge_projectile";
 const POP: &str = "item/sponge/watersponge_explosion";
-const WATER_ITEM: &str = "placeable/block/gameplay/water";
+pub(crate) const WATER_ITEM: &str = "placeable/block/gameplay/water";
 /// The made-up palette's water: kind 19, value 0, as the install's.
 const WATER: Block = Block::Palette(BlockId(8));
 
-fn sponge_content() -> Arc<WorldContent> {
+/// The Water Sponge's made-up forms, and water at palette index 8 ([`WATER`]).
+pub(crate) fn sponge_content() -> Arc<WorldContent> {
     let mut palette = palette();
     palette.entries.push(PaletteEntry {
         index: 8,
@@ -222,8 +223,19 @@ fn a_sponge_thrown_into_water_takes_its_top_block_into_the_build_bag_and_at_dry_
     let pos = [surface.x, surface.y, surface.z];
     assert_eq!(cell_in(&decoded(&sent.column), origin, pos), Some(AIR_CELL));
 
+    // Meanwhile the sea's hole fills again from the water round it (crate::flow, step FI2a).
     let dry = BlockPos::new(x + 3, plateau, z + 1);
     let events = throw(&mut t, over(dry), 3, now + Duration::from_secs(2));
-    assert_eq!((changed(&events, 1), changed(&events, 2)), (vec![], vec![]));
+    let refilled = |session| -> Vec<BlockPos> {
+        let changes = changed(&events, session).into_iter();
+        changes.map(|change| change.pos).collect()
+    };
+    assert_eq!((refilled(1), refilled(2)), (vec![surface], vec![surface]));
+    let sea = t.instance(world).cell_at(surface, false);
+    assert_eq!(
+        sea.map(|cell| cell.kind),
+        Some(19),
+        "the sea's top, still again"
+    );
     assert_eq!(water(&t), [(ContainerKind::Build, 2)]);
 }

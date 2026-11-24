@@ -17,9 +17,12 @@ use std::time::Instant;
 use crate::error::WorldError;
 use crate::events::{EntityId, EntityIds, Outgoing, SessionId};
 use crate::instance::Instance;
-use crate::inventory::{ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, Sweep};
+use crate::inventory::{
+    ContainerKind, Inventory, InventoryRefusal, InventoryUpdate, ItemData, Sweep,
+};
 use crate::loot::ItemStack;
 use crate::registry::Registry;
+use trove_content::tables::Material;
 use trove_store::{AccountId, ItemRow, Store};
 
 /// What a grant or a removal changed.
@@ -73,7 +76,8 @@ pub(crate) fn put_empty(
 impl Registry {
     /// Gives `stacks` to `account`'s player, each stack all of it or nothing and the whole grant
     /// all or nothing ([`Inventory::add`]: into the container its category names, onto a stack
-    /// of the same item first). `starter` is what a new account holds (module docs).
+    /// of the same item first). A fish given without catch data comes as a fresh one
+    /// ([`crate::fishing::given`]). `starter` is what a new account holds (module docs).
     ///
     /// # Errors
     ///
@@ -87,7 +91,16 @@ impl Registry {
         starter: &[(ContainerKind, usize, ItemStack)],
     ) -> Result<HeldChange, GrantError> {
         let done = |_: &mut Store, _: &[ItemRow], _: &[(u32, u32)]| Ok(());
-        let given = (None, stacks, &[][..]);
+        // A fish given plain is a fresh one, not "Fermented" ([`crate::fishing::given`]).
+        let book = &self.content().fishing;
+        let fresh = |stack: &ItemStack| match crate::fishing::given(book, &stack.prefab) {
+            Some(fish) if stack.data == ItemData::Plain => {
+                stack.clone().with_data(ItemData::Fish(fish))
+            }
+            _ => stack.clone(),
+        };
+        let stacks: Vec<ItemStack> = stacks.iter().map(fresh).collect();
+        let given = (None, &stacks[..], &[][..]);
         let (change, ()) = self.grant_items_with(store, account, given, starter, done)?;
         Ok(change)
     }
@@ -175,6 +188,40 @@ impl Registry {
         let take = |inventory: &mut Inventory| Ok(inventory.take_prefab(prefab, count, &items)?);
         let (change, ()) = self.change_items(store, account, starter, take, |_, _| Ok(()))?;
         Ok(change)
+    }
+
+    /// Takes `take` from `account`'s player as a craft takes its ingredients
+    /// ([`Inventory::take_prefab`]), then gives it `give` ([`Inventory::add`]), all of it or
+    /// nothing, once `commit` has stored what goes with it: a progression request's cost and
+    /// refund ([`crate::progression`]). `starter` is what a new account holds (module docs).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::grant_items`]: fewer held, no room; and `commit`'s error. Nothing changes
+    /// then.
+    pub fn exchange_items<T>(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        (take, give): (&[Material], &[ItemStack]),
+        starter: &[(ContainerKind, usize, ItemStack)],
+        commit: impl FnOnce(&mut Store) -> Result<T, GrantError>,
+    ) -> Result<(HeldChange, T), GrantError> {
+        let items = self.content().items.clone();
+        let ids = self.entity_ids().clone();
+        let now = self.wall_ms(Instant::now());
+        let exchange = |inventory: &mut Inventory| {
+            let mut update = InventoryUpdate::default();
+            for material in take {
+                let count = u64::try_from(material.count).unwrap_or_default();
+                update.merge(inventory.take_prefab(&material.prefab, count, &items)?);
+            }
+            for stack in give {
+                update.merge(inventory.add(stack, &items, &ids, now)?);
+            }
+            Ok(update)
+        };
+        self.change_items(store, account, starter, exchange, |store, _| commit(store))
     }
 
     /// What `account`'s player holds: its live inventory in a world, else its stored items as a

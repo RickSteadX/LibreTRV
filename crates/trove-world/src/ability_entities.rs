@@ -61,9 +61,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, trace};
 use trove_content::tables::{
     AtSpawn, BlockAttack, BoneLaunch, DamageInfo, DamageParameters, EffectDetail, Explosion, Fan,
-    INLINE_EFFECT_CLASSES, MeleeShape, Multishot, NPC_RANKED, NPC_ZONE, PULSE_COMPONENT, Prefab,
-    Prefabs, Projectile, RANKED_INLINE_CLASS, RandomVelocity, Ring, Scatter, SpawnPrefabs,
-    ThrowTarget, UseKind, prefab_key,
+    INLINE_EFFECT_CLASSES, LURE_CHECK_COMPONENT, MeleeShape, Multishot, NPC_RANKED, NPC_ZONE,
+    PULSE_COMPONENT, Prefab, Prefabs, Projectile, RANKED_INLINE_CLASS, RandomVelocity, Ring,
+    Scatter, SpawnPrefabs, ThrowTarget, UseKind, prefab_key,
 };
 
 use crate::abilities::Fire;
@@ -320,7 +320,12 @@ impl Flight {
             pierce: spawn.pierce.unwrap_or(projectile.pierce),
             area: projectile.shape,
             radius: projectile.body.map_or(0.0, |body| body.extent()),
-            liquids: projectile.meets_liquids,
+            // A pole's projectile meets liquids by its spawn's group 0x1040 (`crate::fishing`).
+            liquids: projectile.meets_liquids
+                || matches!(
+                    spawn.fishing,
+                    Some(crate::fishing::FishingSpawn::Projectile { .. })
+                ),
             hit: spawn.hit,
             swing: spawn.swing,
             touched: Touched::default(),
@@ -513,6 +518,9 @@ pub struct AbilityEntityView {
     pub health: Option<f64>,
     /// The effects it holds from its birth (0x140), in id order.
     pub effects: Vec<BirthEffect>,
+    /// A fishing pole's projectile's gravity or a bobber's bite fields, which its spawn carries
+    /// ([`crate::fishing::FishingSpawn`]); `None` for any other.
+    pub fishing: Option<crate::fishing::FishingSpawn>,
 }
 
 impl AbilityEntityView {
@@ -617,6 +625,9 @@ pub(crate) struct EntitySpawn {
     /// The tags its spawner adds to a minion's, its birth's 0xD4 f1: [`NO_LOOT`] for a player's
     /// chain's 0x11A of f9 false.
     pub(crate) tags: Vec<String>,
+    /// A fishing pole's projectile or bobber ([`crate::fishing::FishingSpawn`]); `None` for any
+    /// other.
+    pub(crate) fishing: Option<crate::fishing::FishingSpawn>,
 }
 
 impl EntitySpawn {
@@ -650,6 +661,7 @@ impl EntitySpawn {
             shot: false,
             untold: false,
             tags: Vec::new(),
+            fishing: None,
         }
     }
 }
@@ -1240,7 +1252,7 @@ impl Sim {
     /// throws it (FACT `FUN_140765830`, `FUN_1409004b0`; OBSERVED on the rig, 2026-10-31,
     /// docs/research/strikes.md section 6): its class's throw bone ([`THROW_STILL_SPEED`],
     /// [`THROW_CARRY`]).
-    fn throw_origin(
+    pub(crate) fn throw_origin(
         &self,
         blocks: &Blocks,
         player: &Player,
@@ -1370,6 +1382,7 @@ impl Sim {
             self.blast(blocks, id, now)
         } else {
             self.soak(id);
+            self.lure(id);
             // A turret and a walker act from the tick after its activation (module docs).
             let mut events = self.turret(blocks, id, now);
             events.extend(self.walker(blocks, (id, taunts), now));
@@ -2131,6 +2144,35 @@ impl Sim {
         self.ents.stopped.insert(id, at);
     }
 
+    /// A pole's explosion's 0x204 on `id` at its first tick: where it stands, for its fisher's
+    /// world to check for a liquid ([`crate::fishing::Lure`]); then it goes, as the authority's
+    /// removes itself either way (FACT `FUN_1406d7790`). Its own 0x146 does not run: the fishing
+    /// spawns the bobber with its bite fields.
+    fn lure(&mut self, id: EntityId) {
+        let ents = &self.ents;
+        let (Some(spawned), Some(&caster), Some(place)) = (
+            ents.spawned.get(&id),
+            ents.owner.get(&id),
+            ents.place.get(&id),
+        ) else {
+            return;
+        };
+        let own = self.content.prefabs.get(&spawned.prefab);
+        if !own.is_some_and(|own| own.has(LURE_CHECK_COMPONENT)) {
+            return;
+        }
+        let at = place.at;
+        if let Some(&fisher) = ents.session.get(&root_of(ents, caster)) {
+            let explosion = id;
+            self.lures.push(crate::fishing::Lure {
+                fisher,
+                explosion,
+                at,
+            });
+        }
+        self.ents.stopped.insert(id, at);
+    }
+
     /// The piñata the creature `prefab` cast by `caster` is: its first tag the rule names, its
     /// thrower the player at its chain's root; `None` for any other prefab, or a mob's chain's.
     fn pinata_of(&self, prefab: &str, caster: EntityId) -> Option<Pinata> {
@@ -2430,6 +2472,7 @@ impl Sim {
                 stats: inherited.filter(|stats| !stats.listed.is_empty()),
                 health: sheet.map(|sheet| f64::from(sheet[2])),
                 effects: self.held_from_birth(id),
+                fishing: spawn.fishing,
             }),
         };
         debug!(entity = %id, prefab = %prefab.path, "ability entity spawned");

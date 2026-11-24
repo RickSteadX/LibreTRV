@@ -11,7 +11,7 @@
 //! |---|---|---|
 //! | 0x0C team | 0 to 3, f1 the players' team | [`protocol::PLAYER_TEAM`], all four fields as official players wrote them (OBSERVED); at the default 0 the own client's predicted bullets hit their own shooter (FACT `FUN_1408d9500`) |
 //! | 0x178 attachments | 2 the head's scale | the skin's field 2 (the head is drawn at 0x50 f3 × 0x178 f7 × f2, FACT `FUN_14026fb00`) |
-//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive, step DT5), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
+//! | 0x194 ability bar | 0 slots: every one of the class's abilities, each at its own slot (or the item a socketed gem swaps it for, [`PlayerProfile::swaps`]), locked (0x68 field 1) until the level that unlocks it and empty from the level whose field 0 takes it away (the Dino Tamer's stand-in passive, step DT5), then, at slots no class changes (after as many as the largest class has), dodge, jump, the block tool, homeworld, reviver and friend finder, then the chosen collectables and, while it rides it, its conveyance's launcher at the slot type the conveyance gives it, then the passive of its active class's subclass at slot type 34 (the subclass class's file's subclass item; subclass and star chart step SC2), then, for a class the engine runs, the tier items of its fuel pickers, unbound ([`PlayerProfile::tiers`]), a class ability that is one of them there alone (OBSERVED 3 of 3 Tomb Raiser bars), each built by the client from its prefab with the item component's field 22 at 1, and a picker's 0x144 when the weapon has it play another than its prefab's ([`PlayerProfile::picks`]) | the class prefab's field 7 ([`trove_content::tables::ClassLook::abilities_at`]) |
 //!
 //! Every other component goes out with all its fields at the client's defaults: an END per
 //! section. The head (0xDC) in particular takes the client's default head, hair and eyes (FACT,
@@ -408,6 +408,10 @@ pub struct ClassBody {
     /// Its starter weapon, the first starter item, held at the class's weapon slot from the
     /// class's first play ([`PlayerBuilder::starter_weapon`]).
     pub weapon: Option<Equippable>,
+    /// The passive it gives as another class's subclass, bound at slot type 34
+    /// ([`tables::ClassGear::subclass_item`]): on the bar of a player whose active class has this
+    /// class as its subclass ([`PlayerProfile::subclasses`]).
+    pub subclass_item: Option<Equippable>,
 }
 
 /// Why the builder cannot load, or cannot build the others' view of a player.
@@ -707,10 +711,14 @@ pub const EMBLEM_SLOT_TYPES: [usize; 2] = [30, 31];
 pub const FLASK_USER: u64 = 0x22e;
 
 /// The collection kinds troved fills with nothing on the bar: their `KCollectionType`, 0x1BC
-/// field and directory (FACT, gear-items.md section 6.1): badges and auras, every prefab of their
-/// directory.
-pub const OWNED_KINDS: [(i64, u64, &str); 2] =
-    [(14, 15, "collections/badge"), (15, 16, "collections/aura")];
+/// field and directory (FACT, gear-items.md section 6.1): fish, keyed by their item paths
+/// (`collections/collection_fish`; a fish joins at the Loot Collector), badges and auras, every
+/// prefab of their directory.
+pub const OWNED_KINDS: [(i64, u64, &str); 3] = [
+    (12, 13, "item/fish"),
+    (14, 15, "collections/badge"),
+    (15, 16, "collections/aura"),
+];
 
 /// How many classes 0x1BC's per-class selections hold (OBSERVED: 18 entries in every kind).
 const SELECTION_SLOTS: usize = 18;
@@ -722,6 +730,15 @@ pub const DEFAULT_MOUNT: &str = "collections/mount/horse_starter";
 /// The magrider every new player owns, "Rickety Minecart": ours, for the tutorial's cart station
 /// troved does not run, whose recipe `recipe_magrider_starter` makes it (FACT).
 pub const DEFAULT_MAGRIDER: &str = "collections/magrider/starter";
+
+/// The fishing pole every player owns, data/fishing.yaml's `starter_pole` (103-457: the Basic
+/// Fishing Pole): ours, until Saltwater Sam's store, which sells it, is served (the fishing
+/// design's section 3.4). It pays no mastery, as the mount's does not, and a player who owns poles
+/// but never chose one sees it on the bar's slot 27 where the first it owned stood (cosmetic).
+#[must_use]
+pub fn default_pole() -> &'static str {
+    &trove_world::data::Data::builtin().fishing().starter_pole
+}
 
 impl PlayerBuilder {
     /// The builder for the classes of [`CLASS_NUMBERS`], read from `install`, with `stats`; what
@@ -782,6 +799,8 @@ impl PlayerBuilder {
                 .first()
                 .map(|path| equippable(path))
                 .transpose()?;
+            let subclass_item = tables::class_gear(&data).and_then(|gear| gear.subclass_item);
+            let subclass_item = subclass_item.map(|path| equippable(&path)).transpose()?;
             classes.insert(
                 number,
                 ClassBody {
@@ -789,6 +808,7 @@ impl PlayerBuilder {
                     skins,
                     abilities,
                     weapon,
+                    subclass_item,
                 },
             );
         }
@@ -1166,10 +1186,10 @@ impl PlayerBuilder {
             .with_unlocks(&unlocks)
     }
 
-    /// This builder with what `unlocks` gives (`trove_content::tables::Unlocks`): its defaults
-    /// and [`DEFAULT_MOUNT`] and [`DEFAULT_MAGRIDER`] what every player owns, with what they
-    /// bring, and its rules what owning a collectable brings. A collectable the builder lacks is
-    /// left out, logged once (103-457: the misspelt `crimefigter_lvl1`).
+    /// This builder with what `unlocks` gives (`trove_content::tables::Unlocks`): its defaults,
+    /// [`DEFAULT_MOUNT`], [`DEFAULT_MAGRIDER`] and [`default_pole`] what every player owns, with
+    /// what they bring, and its rules what owning a collectable brings. A collectable the builder
+    /// lacks is left out, logged once (103-457: the misspelt `crimefigter_lvl1`).
     #[must_use]
     pub fn with_unlocks(mut self, unlocks: &tables::Unlocks) -> Self {
         let resolve = |builder: &Self, found: &tables::Collectable| {
@@ -1184,11 +1204,13 @@ impl PlayerBuilder {
             }
             key
         };
-        let ours =
-            [(2, DEFAULT_MOUNT), (5, DEFAULT_MAGRIDER)].map(|(kind, key)| tables::Collectable {
+        let pole = default_pole();
+        let ours = [(2, DEFAULT_MOUNT), (5, DEFAULT_MAGRIDER), (11, pole)].map(|(kind, key)| {
+            tables::Collectable {
                 kind,
                 key: key.to_owned(),
-            });
+            }
+        });
         let defaults: Vec<(i64, String)> = (unlocks.defaults.iter().chain(&ours))
             .filter_map(|found| resolve(&self, found))
             .collect();
@@ -1413,7 +1435,7 @@ impl PlayerBuilder {
     /// The key under which a built player owns the collectable of the `KCollectionType` `kind`
     /// keyed `key` (ASCII case ignored): a style, a costume, a secondary skin, or one of
     /// [`COLLECTION_KINDS`] and [`OWNED_KINDS`]; `None` for any other, and for every collectable
-    /// of the kinds troved gives none of (fish, geode companions, mementos).
+    /// of the kinds troved gives none of (geode companions, mementos).
     #[must_use]
     pub fn collectable_key(&self, kind: i64, key: &str) -> Option<&str> {
         use tables::collection_type::{EQUIPMENT_APPEARANCE, SECONDARY_SKIN, SKIN};
@@ -1499,14 +1521,23 @@ impl PlayerBuilder {
     /// The collectables a player holds on its bar, one place per kind of [`COLLECTION_KINDS`]
     /// the builder holds any of, in order: `profile`'s choices, the kinds' fallbacks without one
     /// ([`PlayerBuilder::selected`]), none where it has none; then its
-    /// [`PlayerProfile::launcher`]. Each kind keeps the same bar
-    /// slot and binding whatever stands there.
+    /// [`PlayerProfile::launcher`], then its subclass's passive ([`PlayerBuilder::subclass_item`]).
+    /// Each keeps the same bar slot and binding whatever stands there.
     fn chosen<'a>(&'a self, profile: Option<&'a PlayerProfile>) -> Vec<Option<&'a Equippable>> {
         (0..COLLECTION_KINDS.len())
             .filter(|index| !self.collections[*index].is_empty())
             .map(|index| self.selected(profile, index))
             .chain([profile.and_then(|profile| profile.launcher.as_ref())])
+            .chain([profile.and_then(|profile| self.subclass_item(profile))])
             .collect()
+    }
+
+    /// The passive of `profile`'s subclass, the subclass of its active class
+    /// ([`ClassBody::subclass_item`]); none without one.
+    #[must_use]
+    pub fn subclass_item(&self, profile: &PlayerProfile) -> Option<&Equippable> {
+        let subclass = profile.subclasses.get(&profile.active_class)?;
+        self.classes.get(subclass)?.subclass_item.as_ref()
     }
 
     /// The emblems `profile` has in the flask's two slots ([`EMBLEM_SLOT_TYPES`]), "" for none:
@@ -1918,11 +1949,17 @@ impl PlayerBuilder {
 
     /// The most entities a built player's bar embeds, one per role (`PlayerBuilder::layout`): as
     /// many abilities as the largest class has, the generic abilities, one collectable per kind,
-    /// a ridden conveyance's launcher and the most tier items a bar holds. The items it holds have
-    /// trove-world's ids.
+    /// a ridden conveyance's launcher, the subclass's passive and the most tier items a bar holds.
+    /// The items it holds have trove-world's ids.
     #[must_use]
     pub fn max_embedded(&self) -> usize {
-        self.ability_roles() + self.generic.len() + self.collection_roles() + 1 + self.tiers.most
+        let (launcher, subclass) = (1, 1);
+        self.ability_roles()
+            + self.generic.len()
+            + self.collection_roles()
+            + launcher
+            + subclass
+            + self.tiers.most
     }
 
     /// The ability bar of a player of class `class` whose own entity got `ids`, in slot order,
@@ -2249,11 +2286,16 @@ impl PlayerBuilder {
                 protocol::STORE_COMPONENT
                     if profile.wallet != Wallet::default()
                         || !profile.entitlements.is_empty()
-                        || profile.flash =>
+                        || profile.flash
+                        || !profile.npc_purchases.is_empty() =>
                 {
                     let mut store = protocol::wallet_body(&profile.wallet, &profile.entitlements)?;
                     if profile.flash {
                         store.set(14, Val::Bool(true))?;
+                    }
+                    if !profile.npc_purchases.is_empty() {
+                        let counts = protocol::npc_purchase_counts(&profile.npc_purchases);
+                        store.set(protocol::NPC_PURCHASES_FIELD, counts)?;
                     }
                     entity.push(&store);
                 }
@@ -2265,6 +2307,9 @@ impl PlayerBuilder {
                         entity.push_raw(wire, ends(sections));
                     }
                 },
+                protocol::PROGRESSION_COMPONENT if !profile.progression.is_empty() => {
+                    entity.push(&protocol::progression_body(&profile.progression)?);
+                }
                 protocol::TOMES_COMPONENT => match &profile.tomes {
                     Some(tomes) => {
                         entity.push(&protocol::tomes_body(tomes)?);
@@ -2803,7 +2848,8 @@ impl PlayerBuilder {
     /// face and the face a helmet hides; `None` for a class the builder lacks. In a polymorph
     /// ([`PlayerProfile::form`]) its rig is the form's skeleton with the parts of the skin's body
     /// for its costume alone, the head and the face's hide as they were (the Dracolyte's design,
-    /// D23). Each body is `dressed`.
+    /// D23). Each body is `dressed`. While it fishes its pole's part comes after them all
+    /// ([`PlayerProfile::pole`]).
     #[must_use]
     pub fn look(&self, profile: &PlayerProfile) -> Option<Look> {
         let body = self.classes.get(&profile.active_class)?;
@@ -2814,21 +2860,30 @@ impl PlayerBuilder {
             .map(|skin| dressed(&skin.parts, skin.head_scale).collect())
             .unwrap_or_default();
         let head_scale = skin.and_then(|skin| skin.head_scale).unwrap_or(1.0);
-        let look = self
+        let mut look = self
             .looks
             .look(profile, &body.look.skeleton, &parts, head_scale);
-        let Some(form) = &profile.form else {
-            return Some(look);
-        };
-        let worn = skin.and_then(|skin| skin.creature(&form.costume));
-        let parts = worn
-            .into_iter()
-            .flat_map(|body| dressed(&body.parts, body.head_scale));
-        Some(Look {
-            skeleton: form.skeleton.clone(),
-            parts: (0..).zip(parts).collect(),
-            ..look
-        })
+        if let Some(form) = &profile.form {
+            let worn = skin.and_then(|skin| skin.creature(&form.costume));
+            let parts = worn
+                .into_iter()
+                .flat_map(|body| dressed(&body.parts, body.head_scale));
+            look = Look {
+                skeleton: form.skeleton.clone(),
+                parts: (0..).zip(parts).collect(),
+                ..look
+            };
+        }
+        // A fishing pole hangs after every other part (super::look's module docs).
+        if !profile.pole.is_empty() {
+            let key = look.parts.keys().next_back().map_or(0, |key| key + 1);
+            let pole = Part {
+                blueprint: profile.pole.clone(),
+                ..Part::at(super::POLE_POINT)
+            };
+            look.parts.insert(key, pole);
+        }
+        Some(look)
     }
 
     /// The parts the skin `profile`'s player wears in its class hangs on a creature of
@@ -3074,7 +3129,8 @@ fn mastery_component(mastery: &MasteryShown) -> Result<Body, BuildError> {
 /// without progress) with its experience into the level, marked owned, the starter class chosen;
 /// at the cap its Paragon levels (field 9, which the HUD shows there in place of the level) and
 /// the experience into the next (field 10; FACT, `FUN_140645500`, `FUN_14035e840`;
-/// `trove_world::progress`).
+/// `trove_world::progress`); each class's subclass, field 8 whole, -1 for none (FACT
+/// `FUN_1406469c0`; OBSERVED, 18 entries in every own login of the goldens).
 fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut levels = vec![Val::Int(0); CLASS_COUNT];
     let mut experience = vec![Val::Int(0); CLASS_COUNT];
@@ -3102,6 +3158,18 @@ fn class_progress(profile: &PlayerProfile) -> Result<Body, BuildError> {
     body.set(2, Val::Int(profile.active_class))?;
     body.set(3, Val::Bool(false))?;
     body.set(4, Val::List(owned))?;
+    let subclass = |class: i64| {
+        let sub = profile.subclass_of(class);
+        Val::Int(if (0..CLASS_COUNT as i64).contains(&sub) {
+            sub
+        } else {
+            -1
+        })
+    };
+    body.set(
+        8,
+        Val::List((0..CLASS_COUNT as i64).map(subclass).collect()),
+    )?;
     Ok(body)
 }
 
@@ -3166,10 +3234,12 @@ fn starter_blocks(install: &Install) -> Vec<String> {
     paths
 }
 
-/// Every prefab directly in `dir` below `prefabs/`, by its path below `prefabs/`, sorted.
+/// Every prefab in `dir` below `prefabs/` and its folders (the fish's are by liquid), by its path
+/// below `prefabs/`, sorted.
 fn prefabs_in(install: &Install, dir: &str) -> Vec<String> {
-    let mut keys: Vec<String> = install
-        .entries_in_dir(&format!("prefabs/{dir}"))
+    let pattern = format!("prefabs/{dir}/**.binfab");
+    let entries = install.entries(&pattern);
+    let mut keys: Vec<String> = (entries.into_iter().flatten())
         .filter_map(|entry| {
             Some(
                 entry
@@ -3430,8 +3500,8 @@ fn bindings(layout: &Layout<'_>, profile: &PlayerProfile) -> [i64; SLOT_TYPES] {
 
 /// The made-up body of class `stem` of [`PlayerBuilder::synthetic`], every name of it carrying
 /// [`SYNTHETIC_MARK`] and the stem: a skeleton and an animation set, a level-1 skin of two parts
-/// with the head at half scale, the basic ability at slot type 17 and a passive at 15, and a
-/// starter weapon at slot type 0.
+/// with the head at half scale, the basic ability at slot type 17 and a passive at 15, a starter
+/// weapon at slot type 0 and a subclass passive at 34.
 fn synthetic_class(stem: &str) -> ClassBody {
     let name = format!("{SYNTHETIC_MARK}_{stem}");
     let skeleton = format!("{name}_medium.skeleton.gr2");
@@ -3477,6 +3547,10 @@ fn synthetic_class(stem: &str) -> ClassBody {
         .into(),
         abilities: vec![(1, item(&basic, 17)), (1, item(&passive, 15))],
         weapon: Some(item(&weapon, 0)),
+        subclass_item: Some(item(
+            &format!("abilities/{SYNTHETIC_MARK}/{stem}/subclass"),
+            34,
+        )),
     }
 }
 
@@ -3605,6 +3679,7 @@ pub(crate) mod testing {
                 (1, item("abilities/zq/passive", Some(15))),
             ],
             weapon: Some(item("equipment/starterweapon_zq", Some(0))),
+            subclass_item: None,
         }
     }
 
@@ -3795,12 +3870,13 @@ mod tests {
                 .all(|block| block.slot_type == Some(PLACEABLE_SLOT_TYPE))
         );
         // What every player owns: the unlocks' defaults the builder has (FACT 103-457: 73 rows,
-        // the Destral bow's twice and `crimefigter_lvl1` misspelt, so 71) with the default mount
-        // and magrider, each resolved; of the 1,000 and more styles, only those.
+        // the Destral bow's twice and `crimefigter_lvl1` misspelt, so 71) with the default mount,
+        // magrider and pole, each resolved; of the 1,000 and more styles, only those.
         assert!(players.looks().styles().count() > 1_000);
         let defaults: usize = players.defaults.values().map(BTreeSet::len).sum();
-        assert_eq!(defaults, 71 + 2);
+        assert_eq!(defaults, 71 + 3);
         assert!(players.is_default(2, DEFAULT_MOUNT) && players.is_default(5, DEFAULT_MAGRIDER));
+        assert!(players.is_default(11, default_pole()));
         let new = PlayerProfile::new("Zq", 0, [0.0; 3]);
         let styles = players.looks().styles();
         let owned = styles
@@ -3892,10 +3968,11 @@ mod tests {
         let players = PlayerBuilder::synthetic();
         assert_eq!(players.classes.len(), CLASS_NUMBERS.len());
         // Per player's bar: the class's two abilities, the six generic abilities, the chosen
-        // mount, magrider and wings, and a launcher. The items it holds have trove-world's ids.
+        // mount, magrider and wings, a launcher and the subclass's passive. The items it holds
+        // have trove-world's ids.
         assert_eq!(
             players.max_embedded(),
-            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len() + 1
+            2 + GENERIC_ABILITIES.len() + COLLECTION_KINDS.len() + 1 + 1
         );
         let contains = |haystack: &[u8], needle: &str| {
             haystack
@@ -5363,8 +5440,14 @@ mod tests {
 
         // The synthetic knight to the synthetic ice mage, each with two abilities of its own.
         let players = PlayerBuilder::synthetic();
-        let knight = PlayerProfile::new("Zq", 0, [0.0; 3]).with_owned(vec![0, 6]);
-        let icemage = PlayerProfile::new("Zq", 6, [0.0; 3]).with_owned(vec![0, 6]);
+        // Both with the same subclass, whose passive stays.
+        let subclass: BTreeMap<i64, i64> = [(0, 2), (6, 2)].into();
+        let knight = PlayerProfile::new("Zq", 0, [0.0; 3])
+            .with_owned(vec![0, 6])
+            .with_subclasses(subclass.clone());
+        let icemage = PlayerProfile::new("Zq", 6, [0.0; 3])
+            .with_owned(vec![0, 6])
+            .with_subclasses(subclass);
         let before_ids = OwnIds {
             entity: 5,
             embedded: (300..300 + players.max_embedded() as u64).collect(),
@@ -5429,10 +5512,15 @@ mod tests {
             entity: 5,
             embedded: (300..300 + players.max_embedded() as u64).collect(),
         };
+        // The largest bar, its subclass passive's slot too, fits the 60 (43 roles on 103-457).
+        assert!(players.max_embedded() <= BAR_SLOTS);
         let classes: Vec<i64> = players.classes().collect();
+        // Every class with the first one as its subclass, whose passive no switch replaces.
+        let subclasses: BTreeMap<i64, i64> = classes.iter().map(|c| (*c, classes[0])).collect();
         let at = |class: i64| {
             PlayerProfile::new("Zq", class, [0.0; 3])
                 .with_progress([(class, Progress::at(30, 0))].into())
+                .with_subclasses(subclasses.clone())
         };
         for from in &classes {
             for to in &classes {

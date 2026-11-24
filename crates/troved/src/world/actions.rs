@@ -19,10 +19,10 @@
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`), a boost (`trove_world::boosts`) or a gearcraft item (`trove_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
-//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, and a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began | `EndInteraction ()`, but for an engine-run counter |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`trove_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`), a boost (`trove_world::boosts`), a bait (`trove_world::baits`) or a gearcraft item (`trove_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
 //! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`], Vanguardian step CF5B), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
-//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); other RPCs: nothing, the name logged once | nothing |
+//! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`trove_world::fishing`); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
 //! | `RequestImmediateRespawn ()` | the world host respawns a dead player whose respawn is allowed ([`super::host::WorldHost::respawn`]): the respawn, which the others see too | the same |
@@ -46,15 +46,16 @@ use tokio::time::Instant;
 use tracing::{debug, trace};
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, RecipeBook, SPROUT_KIND,
-    StoreItem, UseKind, prefab_key, slot_type,
+    AbilityUse, AbilityUses, ItemCatalog, MOUNT_DATA_COMPONENT, Prefabs, RecipeBook, StoreItem,
+    UseKind, prefab_key, slot_type,
 };
 use trove_store::WorldKind;
 use trove_world::abilities::{AbilityInput, Ride as EngineRide, engine_begins};
 use trove_world::ability_entities::ShotHit;
+use trove_world::fishing::FishInput;
 use trove_world::lootbox::{LootboxBook, thrown_creatures};
 use trove_world::{BlockCatalog, ObjectCatalog, SessionId, WorldContent};
-use trove_world::{boosts, gearcraft};
+use trove_world::{baits, boosts, gearcraft};
 
 use super::Instance;
 use super::build::{self, BuildRequest};
@@ -67,6 +68,7 @@ use crate::net::lock;
 use crate::protocol;
 use crate::server::Shared;
 use crate::store_actor::WorldHandle;
+use crate::telemetry::Outcome;
 
 /// How long after a conveyance's `BeginOrQueueInteraction` its `CooldownComplete` goes out: 0.6 s
 /// (OBSERVED 0.46 to 0.65 s after 34 of 34 mount, magrider and wings uses; s7-net-events section
@@ -198,8 +200,13 @@ const HOMEWORLD_PATH: &[u8] = b"ability_homeworld";
 const CLASS_ABILITY_PREFIX: &[u8] = b"abilities/";
 const ABILITY_ITEM_PREFIX: &[u8] = b"ability_";
 
+/// Where the fishing poles live, whose begins cast and reel (FACT, the install's
+/// `collections/fishing/*_pole`; `trove_world::fishing`).
+const POLE_PREFIX: &[u8] = b"collections/fishing/";
+
 /// The block items, whose interactions place blocks (OBSERVED, s7-net-events section 7.1;
-/// `trove_world::BLOCK_ITEM_PREFIX`) and the seeds ([`Context::blocks`]).
+/// `trove_world::BLOCK_ITEM_PREFIX`), and those whose cell carries a body, the seeds and the
+/// fishing pools ([`Context::blocks`]).
 const BLOCK_ITEM_PREFIX: &[u8] = trove_world::BLOCK_ITEM_PREFIX.as_bytes();
 
 /// Most interactions whose held item a connection remembers for their block and object RPCs; ours
@@ -1063,6 +1070,12 @@ const MIN_SWING: f32 = 0.05;
 /// The game actions of one world connection (module docs).
 #[derive(Debug, Default)]
 pub(super) struct Actions {
+    /// How the last item RPC was met where it was not served or dropped, for the telemetry
+    /// ([`Actions::take_rpc_outcome`]).
+    rpc_outcome: Option<Outcome>,
+    /// The caps and desyncs met since the telemetry last took them ([`Actions::take_noted`]):
+    /// class, key, count.
+    noted: Vec<(&'static str, &'static str, u64)>,
     /// A recall's channel ended outside a hub ([`Actions::take_recall`]).
     recall: bool,
     /// The player's facing from its last `SetInput`.
@@ -1142,6 +1155,12 @@ enum Held {
     /// A key's use, which a vault near may take, or a watering can's or the Insta-Grower's hold:
     /// its end is the world host's.
     Key,
+    /// A fishing pole's cast or reel (`trove_world::fishing`): its end and the pole's item RPCs go
+    /// to the inbox.
+    Pole {
+        /// The pole's entity id, as the begin named it.
+        item: i64,
+    },
 }
 
 impl Actions {
@@ -1378,6 +1397,7 @@ impl Actions {
                     slot,
                     "SetClientMounted names a slot troved knows no conveyance for; ignored"
                 );
+                self.note("desync", "unknown_mount");
                 return Some(Answer::default());
             };
             Ride {
@@ -1576,6 +1596,20 @@ impl Actions {
             // section 4.1), and cancels the rest.
             answer.interactive = Some((subject, counter));
             true
+        } else if path.starts_with(POLE_PREFIX) && path.len() <= MAX_PATH {
+            // A fishing pole: the world host checks it is the bar's slot-27 pole, and the fishing
+            // runs its cast or reel (the fishing design's section 3.2).
+            self.hold(counter, Held::Pole { item: subject });
+            let pole = prefab_key(&String::from_utf8_lossy(path));
+            let begin = FishInput::Begin {
+                // The id's eight bytes as they are.
+                item: subject as u64,
+                counter,
+                pole,
+                owned: Vec::new(),
+            };
+            answer.inputs.push(AbilityInput::Fish(begin));
+            true
         } else if context.engine.conveys(path) {
             // SetClientMounted, in the same frame, does the mounting.
             self.schedule(
@@ -1612,11 +1646,12 @@ impl Actions {
             let used = def.is_some_and(|def| {
                 context.lootboxes.ring_box(context.prefabs, def)
                     || boosts::boost(context.prefabs, def).is_some()
+                    || baits::bait(context.prefabs, def).is_some()
             });
             used || gearcraft::item_roots(context.recipes, item).is_some()
         }) {
-            // A ring box, a boost or a gearcraft item: its use alone uses it up (lootbox, shop and
-            // progression designs).
+            // A ring box, a boost, a bait or a gearcraft item: its use alone uses it up (lootbox,
+            // shop, fishing and progression designs).
             answer.used = Some((subject, counter));
             true
         } else if let Some(store) = std::str::from_utf8(path)
@@ -1649,11 +1684,10 @@ impl Actions {
         } else if path.len() <= MAX_PATH
             && (path.starts_with(BLOCK_ITEM_PREFIX)
                 || build::item_block(context.blocks, path)
-                    .and_then(|block| context.blocks.material(block))
-                    .is_some_and(|material| material.block_type == SPROUT_KIND))
+                    .is_some_and(|block| context.blocks.body(block).is_some()))
         {
-            // A block from the inventory, a seed too: SetPlacement names where
-            // (crate::world::build).
+            // A block from the inventory, one whose cell carries a body too (a seed, a fishing
+            // pool): SetPlacement names where (crate::world::build).
             self.hold(counter, Held::Block(Bytes::copy_from_slice(path)));
             true
         } else if path[..] == *net_event::DELETE_BLOCK_ITEM.as_bytes() {
@@ -1729,6 +1763,7 @@ impl Actions {
                 timing: Timing::Waiting,
             });
         } else {
+            self.note("misuse", "timers_full");
             return None;
         }
         Some((counter, Bytes::copy_from_slice(path)))
@@ -1821,6 +1856,11 @@ impl Actions {
             Delivery::Lossy,
         );
         answer.key_end = (self.held(Some(counter)) == Some(&Held::Key)).then_some(counter);
+        if let Some(Held::Pole { .. }) = self.held(Some(counter)) {
+            answer
+                .inputs
+                .push(AbilityInput::Fish(FishInput::End { counter }));
+        }
         Some(answer)
     }
 
@@ -1895,14 +1935,22 @@ impl Actions {
     /// (vec3f origin, vec3f direction)` on 0x198 (204). Any other `SetProjectileOrigin` on one of
     /// [`DRAWING_COMPONENTS`] also goes to the inbox as a shot, past the cap and outside an ability
     /// too, for the draw the client made ([`Answer::draws`]), and a launcher's (273) does nothing
-    /// more. Every other RPC gets nothing, its name logged once.
+    /// more. A held pole's RPCs on 256 go to the inbox for the fishing ([`Actions::pole_rpc`]).
+    /// Every other RPC gets nothing, its name logged once.
     fn item_rpc(&mut self, context: &Context<'_>, params: &[Param]) -> Answer {
         let [item, rpc, component, counter, payload, ..] = params else {
+            self.rpc_outcome = Some(Outcome::Dropped("param_shape"));
             return Answer::default();
         };
         let (Some(rpc), Some(payload)) = (rpc.as_text(), payload.as_text()) else {
+            self.rpc_outcome = Some(Outcome::Dropped("param_shape"));
             return Answer::default();
         };
+        if component.as_i64() == Some(i64::from(net_event::POLE_COMPONENT))
+            && let Some(input) = self.pole_rpc(item.as_i64(), rpc, payload)
+        {
+            return Answer::for_inbox(AbilityInput::Fish(input));
+        }
         let throwers = [THROWER_RPC_COMPONENT, CHARGED_THROW_RPC_COMPONENT];
         if rpc[..] == *net_event::SET_AIM_DIRECTION_AND_FIRE.as_bytes()
             && component.as_i64().is_some_and(|on| throwers.contains(&on))
@@ -2052,6 +2100,7 @@ impl Actions {
         if let Some(served) = self.build_rpc(rpc, counter.as_i64(), payload) {
             return served;
         }
+        self.rpc_outcome = Some(Outcome::NotServed);
         let name = String::from_utf8_lossy(rpc);
         if self.rpc_names.len() < MAX_RPC_NAMES
             && name.len() <= MAX_PATH
@@ -2063,6 +2112,28 @@ impl Actions {
             debug!(rpc = %name, "item RPC not served");
         }
         Answer::default()
+    }
+
+    /// A fishing pole's item RPC on 0x200 of a pole `item` a begin held: `SetClientCasting (bool)`
+    /// or `SetAimDirection (vec3f aim)` (FACT `FUN_1406d5cb0`, `FUN_1406d54f0`); `None` for another
+    /// RPC, item or layout.
+    fn pole_rpc(&self, item: Option<i64>, rpc: &[u8], payload: &[u8]) -> Option<FishInput> {
+        let held = |(_, held): &(i64, Held)| matches!(held, Held::Pole { item: began } if Some(*began) == item);
+        if !self.held.iter().any(held) {
+            return None;
+        }
+        if rpc[..] == *net_event::SET_AIM_DIRECTION.as_bytes() {
+            return one_vector(payload).map(FishInput::Aim);
+        }
+        if rpc[..] != *net_event::SET_CLIENT_CASTING.as_bytes() {
+            return None;
+        }
+        let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
+        match net_event::parse_params(inner).ok()?[..] {
+            [Param::Uint(casting)] => Some(FishInput::Casting(casting != 0)),
+            [Param::Int(casting)] => Some(FishInput::Casting(casting != 0)),
+            _ => None,
+        }
     }
 
     /// `SetAimDirectionAndFire (vec3f aim)` on the thrower or the charged throw, to the inbox as a
@@ -2149,6 +2220,7 @@ impl Actions {
             _ => return None,
         };
         let Some(request) = request else {
+            self.rpc_outcome = Some(Outcome::Dropped("no_interaction"));
             debug!(
                 rpc = name,
                 "block RPC without a fitting interaction or payload; dropped"
@@ -2177,6 +2249,7 @@ impl Actions {
             *since = Some(now);
         }
         if *taken >= SHOTS_PER_SECOND {
+            self.note("misuse", "shots_capped");
             return false;
         }
         *taken += 1;
@@ -2285,6 +2358,9 @@ impl Actions {
             };
             if keep {
                 self.swings = Some(swings);
+            } else if swings.ended.is_none() {
+                // Held past MAX_HOLD with no end from the client.
+                self.note("desync", "swing_held_out");
             }
         }
         let mut waiting = std::mem::take(&mut self.ability_strikes);
@@ -2336,6 +2412,7 @@ impl Actions {
     fn schedule(&mut self, at: Instant, due: Due) -> bool {
         if self.timers.len() >= MAX_TIMERS {
             debug!("too many answers waiting on this connection; one is not scheduled");
+            self.note("misuse", "timers_full");
             return false;
         }
         self.timers.push(Timer { at, due });
@@ -2708,6 +2785,29 @@ impl Actions {
                 world.column_requested(session, origin);
             }
         );
+    }
+
+    /// How the last item RPC was met, when it was not served or was dropped (`crate::telemetry`);
+    /// taken once.
+    pub(super) fn take_rpc_outcome(&mut self) -> Option<Outcome> {
+        self.rpc_outcome.take()
+    }
+
+    /// Counts one of `class`/`key` for the telemetry.
+    fn note(&mut self, class: &'static str, key: &'static str) {
+        match self
+            .noted
+            .iter_mut()
+            .find(|(c, k, _)| (*c, *k) == (class, key))
+        {
+            Some((.., n)) => *n += 1,
+            None => self.noted.push((class, key, 1)),
+        }
+    }
+
+    /// The caps and desyncs met since the last call (`crate::telemetry`).
+    pub(super) fn take_noted(&mut self) -> Vec<(&'static str, &'static str, u64)> {
+        std::mem::take(&mut self.noted)
     }
 
     /// Relays dropped because [`RELAYS_IN_FLIGHT`] were waiting.

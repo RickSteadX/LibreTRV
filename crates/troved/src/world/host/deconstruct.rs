@@ -9,13 +9,15 @@
 //! Each piece collected gives its player its style, its model's (FACT quest text "Collect All ...
 //! unlock styles"; OBSERVED style grants beside `Deconstruct`; the key INFERRED), kept as its row
 //! (`super::collections`), which pays its mastery: 10 points for a Helmet's, 1 for any other's
-//! (`super::progress`).
+//! (`super::progress`). A fish collected joins its player's Fish collection (0x1BC field 13) by its
+//! item path, the first of a species paying the Fish source's mastery (FACT the texts "Loot
+//! Collect it to gain resources and add it to your collection", "New Fish Species!").
 
 use std::sync::Arc;
 
 use tracing::warn;
-use trove_content::tables::collection_type::EQUIPMENT_APPEARANCE;
-use trove_content::tables::{RecipeItem, Requirement, Station};
+use trove_content::tables::collection_type::{EQUIPMENT_APPEARANCE, FISH};
+use trove_content::tables::{RecipeItem, Requirement, Station, item_type};
 use trove_store::Store;
 use trove_world::{InventoryError, Outgoing, WorldEvent};
 
@@ -73,17 +75,16 @@ impl WorldHost {
             Operation::Collect => self.registry.deconstruct(session, items, station, now)?,
             Operation::BuyBack => self.registry.buy_back(session, items, station, now)?,
         };
-        let styles = match request.operation {
-            Operation::Collect => self.styles_collected(&events),
-            Operation::BuyBack => Vec::new(),
+        let (styles, fish) = match request.operation {
+            Operation::Collect => (self.styles_collected(&events), self.fish_collected(&events)),
+            Operation::BuyBack => (Vec::new(), Vec::new()),
         };
         self.route(events, None);
         let Some(account) = self.members.get(&session).map(|member| member.account) else {
             return Ok(());
         };
-        let given = styles
-            .iter()
-            .map(|style| (EQUIPMENT_APPEARANCE, style.as_str()));
+        let given = (styles.iter()).map(|style| (EQUIPMENT_APPEARANCE, style.as_str()));
+        let given = given.chain(fish.iter().map(|fish| (FISH, fish.as_str())));
         match self.collect(store, account, given) {
             Ok(new) => self.show_collected(store, session, &new, true),
             Err(error) => warn!(%error, "a style collected was not stored"),
@@ -103,6 +104,23 @@ impl WorldHost {
         let models =
             items.filter_map(|record| content.items.get(&record.item.prefab)?.blueprint.clone());
         models.collect()
+    }
+
+    /// The fish a collect among `events` took, by their item paths (item type Fish, whatever
+    /// their version): each joins its player's Fish collection, which pays its mastery the first
+    /// time (module docs).
+    fn fish_collected(&self, events: &[Outgoing]) -> Vec<String> {
+        let content = self.registry.content();
+        let records = events.iter().filter_map(|out| match &out.event {
+            WorldEvent::Deconstructed { log, .. } => Some(log),
+            _ => None,
+        });
+        let items = records.flatten().filter_map(|(_, record)| record.as_ref());
+        let fish = items.filter(|record| {
+            let def = content.items.get(&record.item.prefab);
+            def.is_some_and(|def| def.item_type == item_type::FISH)
+        });
+        fish.map(|record| record.item.prefab.clone()).collect()
     }
 
     /// `SetDeconstructLocked` of `session`'s player: `item` locked or unlocked

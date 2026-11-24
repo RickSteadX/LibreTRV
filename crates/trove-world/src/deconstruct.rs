@@ -10,15 +10,15 @@
 //! [`DECONSTRUCT_REASON`]; failures are answered with [`WorldEvent::DeconstructFailed`], and a
 //! locked item ([`Registry::set_lock`]) fails as a blacklisted one. Each collect leaves a 0x214
 //! record that `BuyBack` turns back into the item ([`Registry::buy_back`]), kept in memory within
-//! data/forge.yaml's limits.
+//! data/forge.yaml's limits. A fish is looked up by its version and trophy class
+//! ([`subject`]); the fish data/fishing.yaml holds back are refused, as their rules pay what waits
+//! for a world troved does not serve.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use tracing::debug;
-use trove_content::tables::{
-    Deconstructable, ItemDef, Material, item_rarity, item_type, rarity_tag,
-};
+use trove_content::tables::{Deconstructable, ItemDef, Material, item_rarity, rarity_tag};
 use trove_store::AccountId;
 
 use crate::WorldContent;
@@ -28,8 +28,8 @@ use crate::forge::{ForgeData, take};
 use crate::gear::server_tag;
 use crate::geom::Position;
 use crate::inventory::{
-    ContainerKind, DECONSTRUCT_REASON, Inventory, InventoryRefusal, InventoryUpdate, Item,
-    ItemData, resolve_global,
+    ContainerKind, DECONSTRUCT_REASON, FishData, Inventory, InventoryRefusal, InventoryUpdate,
+    Item, ItemData, resolve_global,
 };
 use crate::loot::ItemStack;
 use crate::moves::{InventoryError, inventory_events};
@@ -160,6 +160,34 @@ pub fn lock_default(def: Option<&ItemDef>, data: &ItemData) -> bool {
     !(has(FISH) || has(MOD) || unlocked)
 }
 
+/// A fish's tags as the Loot Collector reads them (FACT `FUN_1405ad700`, `FUN_1407db3c0`): each
+/// 0xD4 tag as `{tag}_ver{version}`, the version its 0x26E field 2 (the prefab's 0 for a fish
+/// without [`ItemData::Fish`], "Fermented"), and for a version-1 trophy `<Rarity>_Basic`,
+/// `_Silver` or `_Gold` by its size class; `None` for an item without 0x26E.
+fn fish_tags(def: &ItemDef, data: &ItemData) -> Option<Vec<String>> {
+    let fish = match data {
+        ItemData::Fish(fish) => *fish,
+        _ if def.has(FISH) => FishData::default(),
+        _ => return None,
+    };
+    let mut tags: Vec<String> = (def.tags.iter())
+        .map(|tag| format!("{tag}_ver{}", fish.version))
+        .collect();
+    let class = match fish.size {
+        1 => Some("Basic"),
+        2 => Some("Silver"),
+        3 => Some("Gold"),
+        _ => None,
+    };
+    let rarity = item_rarity::name(rarity(Some(def), data));
+    if fish.version == 1
+        && let (Some(class), Some(rarity)) = (class, rarity)
+    {
+        tags.push(format!("{rarity}_{class}"));
+    }
+    Some(tags)
+}
+
 /// The 0x62 field 9 troved sends: the item's own, else the prefab's.
 fn rarity(def: Option<&ItemDef>, data: &ItemData) -> i64 {
     let prefab = || def.map_or(item_rarity::COMMON, |def| def.rarity);
@@ -167,11 +195,13 @@ fn rarity(def: Option<&ItemDef>, data: &ItemData) -> i64 {
 }
 
 /// What the Loot Collector looks `data` of the `def` item up by (FACT `FUN_1405ad700`): its tags
-/// with troved's [`server_tag`], its rarity's tag, a piece's `stat bonus <its boosts>` and stars, a
-/// gem's `tier <n>`, first colour and level, and the slot count of an item with 0x370 as level.
+/// with troved's [`server_tag`] (a fish's each as `{tag}_ver{version}`, a version-1 trophy's
+/// `<Rarity>_<Basic|Silver|Gold>` beside them), its rarity's tag, a piece's
+/// `stat bonus <its boosts>` and stars, a gem's `tier <n>`, first colour and level, and the slot
+/// count of an item with 0x370 as level.
 #[must_use]
 pub fn subject<'a>(def: &'a ItemDef, data: &ItemData) -> Deconstructable<'a> {
-    let mut tags = def.tags.clone();
+    let mut tags = fish_tags(def, data).unwrap_or_else(|| def.tags.clone());
     tags.extend(server_tag(def, data).map(str::to_owned));
     tags.push(rarity_tag(rarity(Some(def), data)));
     let mut level = -1;
@@ -422,7 +452,9 @@ fn collect(
         .ok_or(Failure::Unknown)?;
     let default = || lock_default(Some(def), &held.item.data);
     let locked = held.item.locked.unwrap_or_else(default);
-    if content.deconstruct.blacklisted(&def.path) || locked || def.item_type == item_type::FISH {
+    // A held-back fish pays what waits for its world (data/fishing.yaml), whatever its version.
+    let held_back = content.data.fishing().held_back(&def.path);
+    if content.deconstruct.blacklisted(&def.path) || locked || held_back {
         return Err(Failure::Unknown);
     }
     let yields = content

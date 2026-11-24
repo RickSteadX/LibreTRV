@@ -47,7 +47,7 @@ use crate::data::{Aimed, Falling, Touch, Trap};
 use crate::dungeon_runs::Gated;
 use crate::dungeons::{DungeonCells, PlacedDungeon, Spot};
 use crate::effects::{NO_CASTER, Outcome, Via};
-use crate::events::{BlockChange, EntityId, Outgoing, SessionId, WorldEvent};
+use crate::events::{BlockChange, EntityId, Outgoing, SessionId};
 use crate::geom::BlockPos;
 use crate::instance::Instance;
 use crate::motion::{PLAYER_BOUNDS, body_box};
@@ -273,7 +273,7 @@ impl Instance {
         if changes.is_empty() {
             return Vec::new();
         }
-        self.to_all(&WorldEvent::BlocksChanged(changes))
+        self.tell_changes(changes, None)
     }
 
     /// When each shooting or falling row among the trap cells at `traps` of a dungeon woken at
@@ -425,7 +425,7 @@ impl Instance {
         after.data = (after.data & !0x00FF_FFFF) | 1;
         self.transient.set(pos, after);
         let block = self.block_at(pos);
-        events.extend(self.to_all(&WorldEvent::BlocksChanged(vec![BlockChange { pos, block }])));
+        events.extend(self.tell_changes(vec![BlockChange { pos, block }], None));
         if next.is_none() {
             events.extend(self.drop_bomb(pos, cell, now));
         }
@@ -539,7 +539,7 @@ impl Instance {
         if changes.is_empty() {
             return Vec::new();
         }
-        self.to_all(&WorldEvent::BlocksChanged(changes))
+        self.tell_changes(changes, None)
     }
 
     /// The parts of `dungeon`, the run's room `room` or without one an adventure dungeon, that

@@ -31,7 +31,7 @@
 //! collectables or draws one when used, or gives a class or a product of the store that passes the
 //! check and gives something, a collectable among it ([`Uses`]). A
 //! grant's target goes on the wire as troved's players own it (design S7). A boost
-//! ([`trove_world::boosts`]) has a use, and a product of items with a boost among them lists them
+//! ([`trove_world::boosts`]) and a fishing bait ([`trove_world::baits`]) have a use, and a product of items with a boost among them lists them
 //! in f11, where the client's active-boost test reads them (FACT, design section 2.4).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,6 +53,7 @@ use super::store::{
     entitlement, grant, listed, price,
 };
 use super::{ClassPage, PlayerBuilder};
+use crate::telemetry::lists::List::ProductBook;
 use crate::world::classes::enum_name;
 
 /// The credits' currency code (FACT, `$Currency_TWC_Description`).
@@ -107,11 +108,10 @@ const COLLECTABLES: [(&str, i64, i64); 13] = [
 const GRANT_COLLECTABLE: i64 = 9;
 
 /// The `KCollectionType`s a claim's collectables may name that troved gives none of: recipes,
-/// which a claim's own grants give, fish, geode companions and mementos
+/// which a claim's own grants give, geode companions and mementos
 /// ([`PlayerBuilder::collectable_key`]).
-const UNCLAIMED: [i64; 4] = [
+const UNCLAIMED: [i64; 3] = [
     collection_type::RECIPE,
-    collection_type::FISH,
     collection_type::GEODE_COMPANION,
     collection_type::MEMENTO,
 ];
@@ -816,10 +816,11 @@ impl<'a> Uses<'a> {
             }
             None => false,
         };
-        let boost = boost(&content.prefabs, def).is_some();
+        let boost = boost(&content.prefabs, def).is_some()
+            || trove_world::baits::bait(&content.prefabs, def).is_some();
         let gearcraft = trove_world::gearcraft::item_roots(&content.recipes, path).is_some();
         // An unlocker of a recipe or collectable troved gives, or a stash, used from the bag
-        // (`crate::world::host`'s unlocks); a fish, geode companion or memento alone does nothing.
+        // (`crate::world::host`'s unlocks); a geode companion or memento alone does nothing.
         let gives = |found: &Collectable| match found.kind {
             collection_type::RECIPE => content.recipes.get(&found.key).is_some(),
             kind => self.players.collectable_key(kind, &found.key).is_some(),
@@ -1057,6 +1058,10 @@ impl Catalog {
         let Some((name, listed)) = tabs.and_then(|tab| self.tabs.get_key_value(tab)) else {
             return self.classes.book(tab);
         };
+        // The products sent: the tab's listed now. Tabs are cut to MOST_LISTED at load, so the
+        // bound guards that cut.
+        let sent = listed.iter().filter(|listing| open(listing.window, now_ms));
+        crate::telemetry::lists::listed(ProductBook, sent.count(), Some(MOST_LISTED));
         let changes = self.changes(now_ms);
         let mut built = self.built.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, book)) = built.get(name).filter(|(at, _)| *at == changes) {

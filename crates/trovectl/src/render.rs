@@ -13,8 +13,8 @@ use trove_admin::results::{
     DungeonSummary, Given, HeldItem, Histogram, ImportStatus, InventoryReport, ItemMatch,
     ItemMatches, MadeItem, MasteryProgress, MasteryReport, MessageCount, Metrics, ObjectPlaced,
     OutboxCounts, PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus,
-    WorldAssignment, WorldProtectionReport, WorldPvpReport, WorldRegenReport, WorldResetReport,
-    WorldSummary, WorldTravel, ZoneReport,
+    TelemetryReport, WorldAssignment, WorldProtectionReport, WorldPvpReport, WorldRegenReport,
+    WorldResetReport, WorldSummary, WorldTravel, ZoneReport,
 };
 
 /// Message names `puppet status` lists, most received first.
@@ -262,6 +262,211 @@ pub(crate) fn metrics(out: &mut dyn Write, metrics: &Metrics) -> io::Result<()> 
         ]);
     }
     writeln!(out)?;
+    table.write(out)
+}
+
+/// `telemetry`: the window's summary, then the section asked for.
+pub(crate) fn telemetry(out: &mut dyn Write, report: &TelemetryReport) -> io::Result<()> {
+    let summary = &report.summary;
+    let from = report.from.as_deref().unwrap_or("the first record");
+    writeln!(
+        out,
+        "telemetry from {from} to {}: {} run(s), {} minutes in {} record(s)",
+        report.to, summary.runs, summary.minutes, summary.records
+    )?;
+    let ms = |ns: Option<u64>| or_dash(ns.map(|ns| format!("{:.2} ms", ns as f64 / 1e6)));
+    writeln!(
+        out,
+        "sessions {} (length p50 {}, p90 {}); think p99 {} (worst thread {}); crash suspects {}; \
+         desyncs {}",
+        summary.sessions,
+        or_dash(summary.session_p50_s.map(duration)),
+        or_dash(summary.session_p90_s.map(duration)),
+        ms(summary.think_p99_ns),
+        ms(summary.think_p99_worst_ns),
+        summary.crash_suspects,
+        summary.desyncs
+    )?;
+    if !summary.peak_players.is_empty() {
+        let peaks: Vec<String> = summary
+            .peak_players
+            .iter()
+            .map(|(world, peak)| format!("{world} {peak}"))
+            .collect();
+        writeln!(out, "most players in one world: {}", peaks.join(", "))?;
+    }
+    if summary.stalls > 0 {
+        writeln!(out, "stalls: {}", summary.stalls)?;
+    }
+    let peaks = |rows: &[trove_admin::results::UsageRow]| -> Vec<String> {
+        rows.iter()
+            .map(|row| format!("{} {}", clean(&row.key), row.peak))
+            .collect()
+    };
+    if !summary.largest_frames.is_empty() {
+        let frames = peaks(&summary.largest_frames).join(", ");
+        writeln!(out, "largest frames (bytes): {frames}")?;
+    }
+    if !summary.longest_lists.is_empty() {
+        let lists = peaks(&summary.longest_lists).join(", ");
+        writeln!(out, "longest lists (elements): {lists}")?;
+    }
+    if report.skipped_lines > 0 {
+        writeln!(
+            out,
+            "{} line(s) of the files did not read",
+            report.skipped_lines
+        )?;
+    }
+    writeln!(out, "\n{} call kind(s) left unanswered", summary.unanswered)?;
+    if !summary.top_unanswered.is_empty() {
+        calls_table(out, &summary.top_unanswered)?;
+    }
+    if !summary.top_issues.is_empty() {
+        writeln!(out, "\ntop issues")?;
+        issues_table(out, &summary.top_issues)?;
+    }
+    match report.section.as_str() {
+        "calls" => {
+            writeln!(out, "\ncalls")?;
+            calls_table(out, &report.calls)?;
+            if !report.replies.is_empty() {
+                let header = [
+                    "ASKED", "ANSWERED", "REFUSED", "LATE", "NEVER", "P50 MS", "P99 MS",
+                ];
+                let mut table = Table::new(header).right_aligned(&[1, 2, 3, 4, 5, 6]);
+                for row in &report.replies {
+                    table.row([
+                        row.ask.clone(),
+                        row.answered.to_string(),
+                        row.refused.to_string(),
+                        row.late.to_string(),
+                        row.never.to_string(),
+                        or_dash(row.ms.percentile(50.0)),
+                        or_dash(row.ms.percentile(99.0)),
+                    ]);
+                }
+                writeln!(out)?;
+                table.write(out)?;
+            }
+            if !report.unseen.is_empty() {
+                writeln!(out, "\nnever seen in the window: {}", report.unseen.len())?;
+                for call in &report.unseen {
+                    writeln!(out, "  {}", clean(call))?;
+                }
+            }
+        }
+        "issues" => {
+            writeln!(out, "\nissues")?;
+            issues_table(out, &report.issues)?;
+            for (kind, samples) in &report.samples {
+                writeln!(out, "\n{} sample(s) of {}", samples.len(), clean(kind))?;
+                for sample in samples {
+                    writeln!(out, "  {}", terminal_safe_json(&sample.to_string()))?;
+                }
+            }
+        }
+        "usage" => {
+            writeln!(out, "\nuse")?;
+            let mut table =
+                Table::new(["WHAT", "KEY", "WORLD", "COUNT", "PEAK"]).right_aligned(&[3, 4]);
+            for row in &report.usage {
+                // Player time (`player_s`, `biome_s`, `class_s`) is counted in seconds.
+                let count = if row.what.ends_with("_s") {
+                    format!("{} min", row.n / 60)
+                } else {
+                    row.n.to_string()
+                };
+                table.row([
+                    row.what.clone(),
+                    row.key.clone(),
+                    or_dash(row.world.as_deref()),
+                    count,
+                    row.peak.to_string(),
+                ]);
+            }
+            table.write(out)?;
+            let header = ["HISTOGRAM", "COUNT", "P50", "P90", "P99", "MAX"];
+            let mut table = Table::new(header).right_aligned(&[1, 2, 3, 4, 5]);
+            for (name, hist) in &report.hist {
+                table.row([
+                    name.clone(),
+                    hist.count.to_string(),
+                    or_dash(hist.percentile(50.0)),
+                    or_dash(hist.percentile(90.0)),
+                    or_dash(hist.percentile(99.0)),
+                    hist.max.to_string(),
+                ]);
+            }
+            writeln!(out)?;
+            table.write(out)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn calls_table(out: &mut dyn Write, calls: &[trove_admin::results::CallRow]) -> io::Result<()> {
+    let header = [
+        "CONN", "KIND", "NAME", "F4", "AREA", "EXPECTS", "COUNT", "OUTCOMES", "LAST",
+    ];
+    let mut table = Table::new(header).right_aligned(&[3, 6]);
+    for row in calls {
+        let outcomes: Vec<String> = row
+            .out
+            .iter()
+            .map(|(out, n)| format!("{out} {n}"))
+            .collect();
+        table.row([
+            row.role.clone(),
+            row.kind.clone(),
+            row.name.clone(),
+            or_dash(row.f4),
+            row.area.clone(),
+            // The official server answered it: first among the unanswered.
+            if row.officially_answered {
+                format!("{}, official", row.expects)
+            } else {
+                row.expects.clone()
+            },
+            row.n.to_string(),
+            outcomes.join(", "),
+            row.last.clone(),
+        ]);
+    }
+    table.write(out)?;
+    // troved's own reasons for the calls it ignored, too long for a column.
+    let noted: Vec<_> = calls.iter().filter(|row| !row.reasons.is_empty()).collect();
+    if !noted.is_empty() {
+        writeln!(out, "\nreasons troved gave")?;
+    }
+    for row in noted {
+        let reasons: Vec<String> = row
+            .reasons
+            .iter()
+            .map(|(reason, n)| format!("{reason} {n}"))
+            .collect();
+        writeln!(
+            out,
+            "  {}: {}",
+            clean(&row.name),
+            clean(&reasons.join("; "))
+        )?;
+    }
+    Ok(())
+}
+
+fn issues_table(out: &mut dyn Write, issues: &[trove_admin::results::IssueRow]) -> io::Result<()> {
+    let mut table = Table::new(["CLASS", "KEY", "COUNT", "FIRST", "LAST"]).right_aligned(&[2]);
+    for row in issues {
+        table.row([
+            row.class.clone(),
+            row.key.clone(),
+            row.n.to_string(),
+            row.first.clone(),
+            row.last.clone(),
+        ]);
+    }
     table.write(out)
 }
 
@@ -601,6 +806,60 @@ pub(crate) fn dungeon_placed(out: &mut dyn Write, placed: &DungeonPlaced) -> io:
         dungeon_line(&placed.dungeon),
         placed.players
     )
+}
+
+/// `subclass set`.
+pub(crate) fn subclass(
+    out: &mut dyn Write,
+    report: &trove_admin::results::SubclassReport,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "account {}, class {}: subclass {}; {}",
+        clean(&report.account.to_string()),
+        clean(&report.class),
+        clean(report.subclass.as_deref().unwrap_or("none")),
+        if report.online {
+            "its player sees it now"
+        } else {
+            "stored for its next login"
+        }
+    )
+}
+
+/// `progression show` and `progression set`.
+pub(crate) fn progression(
+    out: &mut dyn Write,
+    report: &trove_admin::results::ProgressionReport,
+) -> io::Result<()> {
+    let seen = if report.online {
+        "its player sees it now"
+    } else {
+        "stored for its next login"
+    };
+    let account = clean(&report.account.to_string());
+    if report.systems.is_empty() {
+        return writeln!(out, "account {account}: no progression status; {seen}");
+    }
+    writeln!(out, "account {account}: {seen}")?;
+    for system in &report.systems {
+        let list = |ids: &[String]| clean(&ids.join(" "));
+        writeln!(
+            out,
+            "  {}: {} upgrades held: {}",
+            clean(&system.system),
+            system.upgrades.len(),
+            list(&system.upgrades)
+        )?;
+        writeln!(
+            out,
+            "    {} unlocked: {}; {} claims paid",
+            system.unlocked.len(),
+            list(&system.unlocked),
+            system.claims_paid
+        )?;
+    }
+    Ok(())
 }
 
 /// `account privilege`.

@@ -41,14 +41,14 @@ use trove_store::{WorldKind, mask_glyph_id};
 
 pub use self::atlas::{
     ATLAS_SERVICE, HUB_ITEM, HUB_ITEM_ID, HUB_NODE, LOBBY_ITEM_ID, LOBBY_LEVEL, TIER_ITEM,
-    atlas_body, item_tier, node_key, tier_item_id,
+    atlas_body, atlas_item_ids, item_tier, node_key, tier_item_id,
 };
 pub use self::built::{
     ALLY_KIND, BASE_STATS_FORMAT, BaseStats, BaseStatsError, COLLECTION_KINDS, Changes, ClassBody,
     CollectionKind, DEFAULT_MAGRIDER, DEFAULT_MOUNT, EMBLEM_KIND, EMBLEM_SLOT_TYPES, Equippable,
     FLASK_USER, MASTERY, MOTION_MODE, NONE_BY_DEFAULT, OWN_COMPONENTS, OWNED_KINDS, PLAYER_BOUNDS,
     PLAYER_GRAVITY, Pick, PlayerBuilder, PlayerBuilderError, START_LEVEL, STARTER_BLOCK_COUNT,
-    STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, tower_update,
+    STARTER_BLOCKS_DIR, STAT_COUNT, SYNTHETIC_MARK, default_pole, tower_update,
 };
 pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};
@@ -71,8 +71,8 @@ pub use self::lines::FileError;
 pub(crate) use self::lines::write_lines;
 pub(crate) use self::lines::{JsonLines, open};
 pub use self::look::{
-    GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, Part, Restyle, STYLE_SLOTS, Style, Worn,
-    default_appearance_type,
+    GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, POLE_HIDES_WEAPON, POLE_POINT, Part,
+    Restyle, STYLE_SLOTS, Style, Worn, default_appearance_type,
 };
 #[cfg(test)]
 pub(crate) use self::mobs::plain_view;

@@ -136,6 +136,12 @@ pub struct Options {
     pub world_content: Option<Arc<trove_world::WorldContent>>,
     /// The Shadow Tower; none by default.
     pub tower: Option<Arc<trove_world::tower::Tower>>,
+    /// The telemetry's settings, its thresholds among them; troved's default, on with its
+    /// records in memory, when `None`.
+    pub telemetry: Option<troved::telemetry::TelemetrySettings>,
+    /// The telemetry writes its files into [`Harness::telemetry_dir`] rather than keeping its
+    /// records in memory.
+    pub telemetry_files: bool,
 }
 
 impl Default for Options {
@@ -160,6 +166,8 @@ impl Default for Options {
             blueprints: None,
             world_content: None,
             tower: None,
+            telemetry: None,
+            telemetry_files: false,
         }
     }
 }
@@ -184,6 +192,7 @@ struct Settings {
     blueprints: Option<Arc<troved::Blueprints>>,
     world_content: Option<Arc<trove_world::WorldContent>>,
     tower: Option<Arc<trove_world::tower::Tower>>,
+    telemetry: Option<troved::telemetry::TelemetrySettings>,
 }
 
 /// The hub entry troved's tests serve unless they bring their own: the synthetic one, whose
@@ -192,6 +201,9 @@ struct Settings {
 pub fn synthetic_entry() -> Arc<troved::HubEntry> {
     Arc::new(troved::HubEntry::synthetic(None).unwrap())
 }
+
+/// The telemetry's folder in a harness's temporary directory ([`Options::telemetry_files`]).
+const TELEMETRY_DIR: &str = "telemetry";
 
 /// A running troved with a file database and an admin socket in temporary directories.
 pub struct Harness {
@@ -212,6 +224,13 @@ impl Harness {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("troved.db");
         let mut store = Store::open(&db_path).unwrap();
+        let telemetry = match (options.telemetry, options.telemetry_files) {
+            (settings, true) => Some(troved::telemetry::TelemetrySettings {
+                dir: Some(dir.path().join(TELEMETRY_DIR)),
+                ..settings.unwrap_or_default()
+            }),
+            (settings, false) => settings,
+        };
         if let Some(prepare) = options.prepare {
             prepare(&mut store);
         }
@@ -248,6 +267,7 @@ impl Harness {
                 blueprints: options.blueprints,
                 world_content: options.world_content,
                 tower: options.tower,
+                telemetry,
             },
         };
         let server = harness.builder().store(store).start().await.unwrap();
@@ -312,6 +332,9 @@ impl Harness {
         if let Some(tower) = &settings.tower {
             builder = builder.tower(Arc::clone(tower));
         }
+        if let Some(telemetry) = &settings.telemetry {
+            builder = builder.telemetry(telemetry.clone());
+        }
         builder
     }
 
@@ -326,6 +349,11 @@ impl Harness {
             .await
             .unwrap();
         self.server = Some(server);
+    }
+
+    /// Where the telemetry writes with [`Options::telemetry_files`].
+    pub fn telemetry_dir(&self) -> PathBuf {
+        self.dir.path().join(TELEMETRY_DIR)
     }
 
     pub fn server(&self) -> &RunningServer {
@@ -1230,7 +1258,7 @@ pub fn server_event(message: &RawMessage) -> (u64, String, Vec<troved::world::ne
 }
 
 /// Reads the class-switch reply: `PlayInitSound(class)`, `OnClassChangeComplete()`,
-/// `OnSubclassChangeComplete(0)`, all on `entity`; returns the class.
+/// `OnSubclassChangeComplete(-1)` (a class with no subclass), all on `entity`; returns the class.
 pub async fn expect_class_reply(conn: &mut Client, entity: u64) -> i64 {
     use troved::world::net_event::Param;
     let sound = conn.expect(wire::WorldNetEvent::TYPE_ID).await;
@@ -1250,7 +1278,7 @@ pub async fn expect_class_reply(conn: &mut Client, entity: u64) -> i64 {
         (
             entity,
             "OnSubclassChangeComplete".to_owned(),
-            vec![Param::Int(0)]
+            vec![Param::Int(-1)]
         )
     );
     class

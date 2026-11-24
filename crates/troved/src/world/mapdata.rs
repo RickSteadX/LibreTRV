@@ -79,6 +79,7 @@ pub(super) async fn serve(
     let grant = match result {
         Ok(grant) => grant,
         Err(reason) => {
+            conn.end_reason("login_refused");
             info!(
                 glyph = %mask_glyph_id(&glyph.to_string()),
                 %reason,
@@ -87,6 +88,10 @@ pub(super) async fn serve(
             return;
         }
     };
+    if let Some(tally) = conn.tally() {
+        let world = crate::telemetry::world_label(&instance.world);
+        tally.in_world(world, None, grant.session.tag, None);
+    }
     conn.logged_in();
     if let Err(error) = conn.send(&protocol::post_login_ack_ack()).await {
         log_end(&error);
@@ -101,10 +106,14 @@ pub(super) async fn serve(
     tokio::select! {
         () = world_data => {}
         () = grant.game.cancelled() => {
+            conn.end_reason("world_ended");
             debug!("the world connection ended before the map data; closing the map-data connection");
             return;
         }
-        () = shared.shutdown.cancelled() => return,
+        () = shared.shutdown.cancelled() => {
+            conn.end_reason("shutdown");
+            return;
+        }
     }
     let entry = instance.entry(&grant.session, grant.entity);
     let mut map_data = instance.current_entry().map_data_messages(&entry);
@@ -124,15 +133,20 @@ pub(super) async fn serve(
             made = made => match made {
                 Some(map_data) => map_data,
                 None => {
+                    conn.end_reason("host_gone");
                     debug!("the world host is gone; closing the map-data connection");
                     return;
                 }
             },
             () = grant.game.cancelled() => {
+                conn.end_reason("world_ended");
                 debug!("the world connection ended before the map data; closing the map-data connection");
                 return;
             }
-            () = shared.shutdown.cancelled() => return,
+            () = shared.shutdown.cancelled() => {
+                conn.end_reason("shutdown");
+                return;
+            }
         };
     }
     // A stub the hub's model did not fill (it did not answer in time, or the hub has no model)
@@ -151,6 +165,7 @@ pub(super) async fn serve(
     }
     debug!(entity = grant.entity, "map data sent");
     if MAP_DATA_LIFETIME == MapDataLifetime::CloseAfterMapData {
+        conn.end_reason("map_data_sent");
         return;
     }
     let period = shared.timeouts.mapdata_ping;
@@ -165,11 +180,16 @@ pub(super) async fn serve(
     loop {
         let step = tokio::select! {
             () = grant.game.cancelled() => {
+                conn.end_reason("world_ended");
                 debug!("the world connection ended; closing the map-data connection");
                 break;
             }
-            () = shared.shutdown.cancelled() => break,
+            () = shared.shutdown.cancelled() => {
+                conn.end_reason("shutdown");
+                break;
+            }
             () = cancelled(fell_behind.as_ref()) => {
+                conn.end_reason("fell_behind");
                 info!("the client stopped reading map data; closing its map-data connection");
                 break;
             }
@@ -189,10 +209,14 @@ pub(super) async fn serve(
                             let ns = u64::try_from(round_trip.as_nanos()).unwrap_or(u64::MAX);
                             shared.counted.map_echoes.fetch_add(1, Ordering::Relaxed);
                             shared.counted.map_round_trip_ns.fetch_add(ns, Ordering::Relaxed);
+                            if let Some(tally) = conn.tally() {
+                                tally.record("map_rtt_ms", ns / 1_000_000);
+                            }
                         }
                     } else {
                         // The client sends nothing else here except `WORLD_XC_RESPONSE`, and
                         // troved never asks for one.
+                        conn.outcome(message.type_id, crate::telemetry::Outcome::Unhandled);
                         trace!(message = %type_name(message.type_id), "ignored on the map-data connection");
                     }
                     Ok(())

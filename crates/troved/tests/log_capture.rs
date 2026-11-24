@@ -13,6 +13,9 @@
 //! - in what the admin endpoint returns (`status`, `account.list`, `account.pending`,
 //!   `audit.tail`, `puppet.add`, `puppet.act`, `puppet.list`; display names aside, which
 //!   `account.list` shows);
+//! - in the telemetry: its files, the callsite layer's table and `telemetry.export`, where the
+//!   display names, the loopback address the test connects from, the player's entity id, the
+//!   home directory and the user name are markers too;
 //! - in the database: neither in the raw bytes of its files (tokens as decimal text and as
 //!   little- and big-endian integers) nor in a dump of every table, where the Glyph account id
 //!   may appear in `accounts.glyph_account_id` only (trove-store looks accounts up by it, by
@@ -37,6 +40,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::types::ValueRef;
+use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use trove_admin::Request;
@@ -105,6 +109,27 @@ impl Captured {
 
 fn file_bytes(path: &std::path::Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_default()
+}
+
+/// Every word of `text` (its runs of letters and digits).
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+}
+
+/// Every string and object key in `value`, for the word checks of the telemetry.
+fn strings_of(value: &serde_json::Value, into: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => into.push(text.clone()),
+        serde_json::Value::Array(values) => values.iter().for_each(|value| strings_of(value, into)),
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                into.push(key.clone());
+                strings_of(value, into);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -377,6 +402,8 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     let captured = Captured::default();
     let text_sink = captured.clone();
     let json_sink = captured.clone();
+    // The telemetry's layer, as the binary installs it: every warning and error by callsite.
+    let callsites = troved::telemetry::CallsiteLayer::new();
     tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new("trace"))
         .with(
@@ -388,6 +415,11 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
             tracing_subscriber::fmt::layer()
                 .json()
                 .with_writer(move || json_sink.clone()),
+        )
+        .with(
+            callsites
+                .clone()
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .init();
 
@@ -406,6 +438,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         chat_accounts: vec![1],
         mobs: Some(Arc::new(troved::world::content::MobCatalog::synthetic())),
         spawn_templates: Some(spawn_templates(&[fae])),
+        telemetry_files: true,
         ..Options::default()
     })
     .await;
@@ -510,6 +543,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         .send(&RawMessage::empty(wire::WorldReady::TYPE_ID))
         .await;
     let loaded = world.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
+    let entity = troved::reading::parse_local_player_loaded(&loaded).unwrap();
     world.expect(wire::WorldNetEvent::TYPE_ID).await;
     let own = loaded.field(2).unwrap().value.as_bytes().unwrap();
     for marker in [NAME, CLASS_MARKER] {
@@ -671,7 +705,23 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         "the reset counts the held items too: {reset}"
     );
     admin_results.push_str(&reset.to_string());
+    // The telemetry's export of everything it kept, then its files once troved wrote them at
+    // its stop.
+    let export = admin
+        .call(&Request::TelemetryExport(
+            trove_admin::TelemetryExportParams {
+                window: trove_admin::TelemetryWindow::All,
+            },
+        ))
+        .await
+        .unwrap();
     harness.stop().await;
+    let mut telemetry_files = String::new();
+    for file in std::fs::read_dir(harness.telemetry_dir()).unwrap() {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        telemetry_files.push_str(&String::from_utf8(bytes).unwrap());
+    }
+    let counted = callsites.counted().join("\n");
 
     let logs = captured.text();
     assert!(logs.contains("login accepted"), "the capture works");
@@ -805,6 +855,74 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         for marker in &markers {
             assert!(!text.contains(marker), "{marker} reached {what}");
         }
+    }
+
+    // The telemetry: its files, the layer's table and the export, with the display names, the
+    // address the test connects from, the home directory and the user name as markers too.
+    // The entity id is small, so it is looked for as a word of the texts and keys, never as a
+    // count's digits; the layer's sites end in a line number and a count, left out of it.
+    assert!(
+        telemetry_files.contains("\"calls\"") && telemetry_files.contains("WORLD_READY"),
+        "the telemetry wrote its record: {telemetry_files}"
+    );
+    assert_eq!(export["format"], "troveps-telemetry/1");
+    assert!(
+        export["calls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty()),
+        "the export holds the calls"
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(telemetry_files.lines().next().unwrap()).unwrap();
+    let run = record["run"].as_str().unwrap().to_owned();
+    assert_eq!(export["runs"][0]["run"], 1, "runs are numbered: {export}");
+    let mut times = export["calls"].as_array().unwrap().iter();
+    assert!(
+        times.all(|call| [&call["first"], &call["last"]]
+            .iter()
+            .all(|time| time.as_str().is_some_and(|time| time.ends_with(":00Z")))),
+        "the export's times are cut to the hour"
+    );
+    let export_text = export.to_string();
+    assert!(!export_text.contains(&run), "the export holds no run tag");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user = std::env::var("USER").unwrap_or_default();
+    let mut telemetry_markers: Vec<&str> = markers.clone();
+    telemetry_markers.extend([NAME, NAME_B, CLIENT_NAME, VIEWER_NAME, "Zqnamemarker"]);
+    telemetry_markers.push("127.0.0.1");
+    telemetry_markers.extend(
+        [home.as_str(), user.as_str()]
+            .into_iter()
+            .filter(|m| m.len() >= 3),
+    );
+    for (what, text) in [
+        ("the telemetry files", &telemetry_files),
+        ("the callsite table", &counted),
+        ("the telemetry export", &export_text),
+    ] {
+        for marker in &telemetry_markers {
+            assert!(!text.contains(marker), "{marker} reached {what}");
+        }
+    }
+    let entity = entity.to_string();
+    let mut texts = Vec::new();
+    strings_of(&export, &mut texts);
+    for line in telemetry_files.lines() {
+        strings_of(&serde_json::from_str(line).unwrap(), &mut texts);
+    }
+    for line in counted.lines() {
+        let site = line.rsplit_once(' ').map_or(line, |(site, _)| site);
+        texts.push(
+            site.rsplit_once(':')
+                .map_or(site, |(site, _)| site)
+                .to_owned(),
+        );
+    }
+    for text in &texts {
+        assert!(
+            words_of(text).all(|word| word != entity),
+            "the entity id reached the telemetry: {text}"
+        );
     }
 
     // The database files, byte by byte. The Glyph account id is stored by design.

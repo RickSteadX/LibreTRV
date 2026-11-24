@@ -561,6 +561,45 @@ fn protection_default() -> bool {
     true
 }
 
+/// Result of `subclass.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubclassReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it saw the change at once; else at its next
+    /// entry.
+    pub online: bool,
+    /// The class, by its file stem.
+    pub class: String,
+    /// Its subclass now, by its file stem; none for none.
+    pub subclass: Option<String>,
+}
+
+/// Result of `progression.show` and `progression.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressionReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player was in a world, so that it saw a change at once; else at its next
+    /// entry.
+    pub online: bool,
+    /// Its statuses, by system name.
+    pub systems: Vec<ProgressionStatusShown>,
+}
+
+/// One system's status in a [`ProgressionReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressionStatusShown {
+    /// The system, by name (`standard` is the star chart).
+    pub system: String,
+    /// The upgrades held, its roots among them, in the order taken.
+    pub upgrades: Vec<String>,
+    /// The nodes unlocked by a request or an admin, in order.
+    pub unlocked: Vec<String>,
+    /// How many (node, claim) and (upgrade, claim) pairs it paid.
+    pub claims_paid: usize,
+}
+
 /// Result of `account.privilege`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivilegeReport {
@@ -1336,6 +1375,261 @@ mod sparse_buckets {
         }
         Ok(buckets)
     }
+}
+
+/// One client call kind in troved's telemetry (`telemetry.report`): what the client sent, how
+/// troved met it and where. Names are the game's own (the schema set, troved's names, the
+/// telemetry data file); anything else is `<unlisted>`. Times are UTC minutes,
+/// `2026-11-24T10:01Z`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallRow {
+    /// The connection: `as`, `world` or `map`.
+    pub role: String,
+    /// `message`, `inner` (a session-data inner), `event` (a net event) or `rpc` (an item,
+    /// effect or behaviour RPC, `<wrapper>/<rpc>`).
+    pub kind: String,
+    /// The type, event or RPC name.
+    pub name: String,
+    /// A net event's field 4, an item RPC's component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub f4: Option<i64>,
+    /// The feature area (the telemetry data file's `areas:` and `named_areas:`, else `c<n>`).
+    pub area: String,
+    /// Whether the client waits for an answer: `answer`, `none` or `unknown`.
+    pub expects: String,
+    /// Whether the official server answered it (data/telemetry.yaml `officially_answered:`);
+    /// set by the report, never stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub officially_answered: bool,
+    /// Times received.
+    pub n: u64,
+    /// Of those, by outcome: `handled`, `before_entry`, `ignored:<class>`, `unhandled`,
+    /// `undecodable`, `not_served`.
+    #[serde(default)]
+    pub out: BTreeMap<String, u64>,
+    /// First seen.
+    pub first: String,
+    /// Last seen.
+    pub last: String,
+    /// Times received by world kind (`hub`, `adventure t3`, ...).
+    #[serde(default)]
+    pub worlds: BTreeMap<String, u64>,
+    /// Field shapes, kinds only and never a value: at most 4.
+    #[serde(default)]
+    pub shapes: Vec<String>,
+    /// Shapes past those 4.
+    #[serde(default)]
+    pub shapes_more: u64,
+    /// Of the `ignored` outcomes, troved's own reason for each (its log line's words): at
+    /// most 8.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, u64>,
+}
+
+/// One request kind the client waits on, in troved's telemetry: how often and how soon it was
+/// answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyRow {
+    /// The request: a net event, `<wrapper>/<rpc>` or a message type.
+    pub ask: String,
+    /// Answered.
+    pub answered: u64,
+    /// Refused.
+    pub refused: u64,
+    /// Answered past the row's late bound.
+    pub late: u64,
+    /// Open past the never bound, or when the connection ended.
+    pub never: u64,
+    /// Not followed: a connection had too many requests open.
+    #[serde(default)]
+    pub untracked: u64,
+    /// Answer and refusal times in milliseconds.
+    pub ms: Histogram,
+}
+
+/// One kind of potential issue in troved's telemetry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRow {
+    /// The class: `refused/<reason>`, `misuse/<cap>`, `pressure`, `handler_error/<level>`,
+    /// `panic`, `undecodable`, `data_miss`, `desync`, `disconnect/<role>`, `crash_risk`,
+    /// `slow_think`, `outbox`.
+    pub class: String,
+    /// What in that class: a refusal's `module::Type::Variant`, a callsite, a count's name.
+    pub key: String,
+    /// Times counted.
+    pub n: u64,
+    /// First seen.
+    pub first: String,
+    /// Last seen.
+    pub last: String,
+}
+
+/// One use count in troved's telemetry, summed across players.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageRow {
+    /// What is counted: `area`, `ability`, `feed`, `world_entry`, `players`, `ticks`, ...
+    pub what: String,
+    /// Which one.
+    pub key: String,
+    /// The world kind it was counted in, where it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    /// Times counted, summed.
+    pub n: u64,
+    /// The highest value seen (peak players, the worst thread's think time), never summed.
+    #[serde(default)]
+    pub peak: u64,
+}
+
+/// The summary of a `telemetry.report` window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetrySummary {
+    /// troved runs that wrote into the window.
+    pub runs: u64,
+    /// Minutes the window's records cover.
+    pub minutes: u64,
+    /// Records read.
+    pub records: u64,
+    /// Sessions ended, with their length's 50th and 90th percentile in seconds.
+    pub sessions: u64,
+    /// See [`TelemetrySummary::sessions`].
+    pub session_p50_s: Option<u64>,
+    /// See [`TelemetrySummary::sessions`].
+    pub session_p90_s: Option<u64>,
+    /// The most real players at once in one world, by world kind and tier (two worlds of a kind
+    /// are not summed).
+    pub peak_players: BTreeMap<String, u64>,
+    /// Call kinds troved left unanswered (no handler, undecodable, not served, read and dropped,
+    /// cancelled by default, never answered).
+    pub unanswered: u64,
+    /// The first 10 of them: those the official server answered, then those the client waits
+    /// on, then the rest, the most received first.
+    pub top_unanswered: Vec<CallRow>,
+    /// The 10 issues counted most.
+    pub top_issues: Vec<IssueRow>,
+    /// Desyncs: what a client sent that troved set right or met in another layout, and its
+    /// `ResyncRNG` calls ([`IssueRow`] `desync`).
+    pub desyncs: u64,
+    /// Connections that ended like a crash ([`IssueRow`] `crash_risk` `crash_suspect`).
+    pub crash_suspects: u64,
+    /// Gaps of a client in its world over `stall_ms` ([`IssueRow`] `crash_risk` `stall`).
+    #[serde(default)]
+    pub stalls: u64,
+    /// The 5 largest frames sent, by the message that made them ([`UsageRow`] `frame_max`,
+    /// bytes as its peak).
+    #[serde(default)]
+    pub largest_frames: Vec<UsageRow>,
+    /// The longest lists built for the client ([`UsageRow`] `long_list`, elements as its peak).
+    #[serde(default)]
+    pub longest_lists: Vec<UsageRow>,
+    /// The thinks' 99th percentile, every world thread merged, and the worst thread's, in ns.
+    pub think_p99_ns: Option<u64>,
+    /// See [`TelemetrySummary::think_p99_ns`].
+    pub think_p99_worst_ns: Option<u64>,
+}
+
+/// Result of `telemetry.report`: troved's telemetry summed over a window, from its files and
+/// what it counted since it last wrote. Nothing in it names a player, an account or an address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryReport {
+    /// The section asked for.
+    pub section: String,
+    /// The window asked for (`1h`, `24h`, `7d`, `30d`, `all`).
+    pub window: String,
+    /// Its start, `None` for `all`.
+    pub from: Option<String>,
+    /// Its end, now.
+    pub to: String,
+    /// The window in short.
+    pub summary: TelemetrySummary,
+    /// Client calls (section `calls`).
+    #[serde(default)]
+    pub calls: Vec<CallRow>,
+    /// Requests the client waits on (section `calls`).
+    #[serde(default)]
+    pub replies: Vec<ReplyRow>,
+    /// Potential issues (section `issues`).
+    #[serde(default)]
+    pub issues: Vec<IssueRow>,
+    /// Bounded samples of the issues, by kind (section `issues`).
+    #[serde(default)]
+    pub samples: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Use counts (section `usage`).
+    #[serde(default)]
+    pub usage: Vec<UsageRow>,
+    /// Histograms by name (section `usage`): `think_ns`, `session_s`, ...
+    #[serde(default)]
+    pub hist: BTreeMap<String, Histogram>,
+    /// With `all`, the calls the client can send that the window never saw (section `calls`).
+    #[serde(default)]
+    pub unseen: Vec<String>,
+    /// Lines of the files that did not read as records.
+    #[serde(default)]
+    pub skipped_lines: u64,
+}
+
+/// One troved run in a [`TelemetryExport`], by its number and never its tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportRun {
+    /// 1 for the run that wrote first in the window, then on.
+    pub run: u32,
+    /// Its first record's start, to the UTC hour.
+    pub from: String,
+    /// Its last record's end, to the UTC hour.
+    pub to: String,
+    /// Records it wrote into the window; what it has not written yet is in the counts but not
+    /// here.
+    pub records: u64,
+    /// troved's version.
+    pub troved: String,
+    /// The protocol profile it served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// Result of `telemetry.export`: every section of the telemetry of a window, made to be handed
+/// on. Times are cut to the UTC hour (`2026-11-24T10:00Z`), runs are numbered instead of
+/// tagged, and nothing in it names a player, an account, a session or an address.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryExport {
+    /// `troveps-telemetry/1`.
+    pub format: String,
+    /// The exporting troved's version.
+    pub troved: String,
+    /// The commit it was built from, when its build set `TROVED_COMMIT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// The schema set its call catalogue names (`exe-103-457`).
+    pub schema_set: String,
+    /// The protocol profile it serves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The window (`1h`, `24h`, `7d`, `30d`, `all`).
+    pub window: String,
+    /// Its start, to the hour; `None` for `all`.
+    pub from: Option<String>,
+    /// Its end, to the hour.
+    pub to: String,
+    /// The runs that wrote into it.
+    pub runs: Vec<ExportRun>,
+    /// The window in short.
+    pub summary: TelemetrySummary,
+    /// Every client call kind.
+    pub calls: Vec<CallRow>,
+    /// The requests the client waits on.
+    pub replies: Vec<ReplyRow>,
+    /// The calls the client can send that the window never saw.
+    pub unseen: Vec<String>,
+    /// Potential issues.
+    pub issues: Vec<IssueRow>,
+    /// Bounded samples of the issues, by kind (kinds and milliseconds only).
+    pub samples: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Use counts.
+    pub usage: Vec<UsageRow>,
+    /// Histograms by name.
+    pub hist: BTreeMap<String, Histogram>,
+    /// Lines of the files that did not read as records.
+    pub skipped_lines: u64,
 }
 
 #[cfg(test)]

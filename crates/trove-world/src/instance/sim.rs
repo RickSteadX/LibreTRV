@@ -110,6 +110,15 @@ pub(crate) struct Sim {
     pub(crate) mob_deaths: Vec<super::MobDeath>,
     /// The thrown sponges' asks, which the instance takes up after its tick ([`super::Soak`]).
     pub(crate) soaks: Vec<super::Soak>,
+    /// The pole explosions' asks, which the fishing takes up at its tick
+    /// ([`crate::fishing::Lure`]).
+    pub(crate) lures: Vec<crate::fishing::Lure>,
+    /// The reels that landed a catch, which the registry draws and drops
+    /// ([`crate::fishing::Landed`]).
+    pub(crate) catches: Vec<crate::fishing::Landed>,
+    /// The catches each fished pool cell holds before it empties, drawn at its first; never saved
+    /// ([`crate::fishing::PoolLeft`]).
+    pub(crate) pools: BTreeMap<crate::geom::BlockPos, crate::fishing::PoolLeft>,
     /// Its holders' fuel pools ([`crate::fuel`]).
     pub(crate) fuel: crate::fuel::Fuel,
     /// The A* pops its brains' walks take a tick ([`crate::walks::Budget`]).
@@ -164,6 +173,9 @@ impl Sim {
             thrown_pinatas: Vec::new(),
             mob_deaths: Vec::new(),
             soaks: Vec::new(),
+            lures: Vec::new(),
+            catches: Vec::new(),
+            pools: BTreeMap::new(),
             fuel: crate::fuel::Fuel::default(),
             walks,
             taken: BTreeMap::new(),
@@ -474,8 +486,8 @@ impl Instance {
         let blocks = Blocks::new(
             &self.config.bounds,
             &*self.generator,
-            (&self.edits, &self.plots, &self.transient),
-            &self.content.blocks,
+            (&self.edits, &self.plots, &self.transient, &self.flow.layer),
+            (&self.content.blocks, self.content.data.liquids()),
             self.is_open(),
         );
         (&mut self.sim, blocks)

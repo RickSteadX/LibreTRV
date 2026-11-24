@@ -69,7 +69,8 @@ use tracing::{debug, error, info, trace, warn};
 use trove_admin::results::{OutboxRow, ThinkPhases, WorldMetrics, WorldTraffic};
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    BlockConverter, EffectMappings, ItemDef, Picker, Polymorph, UseKind, prefab_key,
+    BlockConverter, EffectMappings, ItemDef, Picker, Polymorph, UseKind, collection_type,
+    prefab_key,
 };
 use trove_store::{
     Aabb, AccountId, Actor, Character, Store, StoreError, Wallet, World, WorldId, WorldKind,
@@ -80,6 +81,7 @@ use trove_world::adventure::Decorations;
 use trove_world::attack::{AttackReach, converter_tool};
 use trove_world::combat::MeleeReach;
 use trove_world::dungeons::Kits;
+use trove_world::fishing::{self, FishInput};
 use trove_world::ground_pool::GroundPool;
 use trove_world::inventory::{ContainerKind, InventoryUpdate, resolve_global};
 use trove_world::locks::{EARNED, Souls};
@@ -117,7 +119,9 @@ mod claims;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
 mod contests;
 pub(crate) use contests::Contests;
+pub(crate) use progression::ProgressionRefused;
 pub(crate) use star_bar::DailySet;
+pub(crate) use subclass::SubclassRefused;
 pub(crate) use tomes::TomeSet;
 mod collections;
 mod crafting;
@@ -130,14 +134,18 @@ mod forge;
 mod garden;
 mod lootbox;
 mod mapdata;
+mod merchants;
 mod new_player;
 mod outbox;
 mod plots;
 mod progress;
+mod progression;
 mod star_bar;
+mod subclass;
 mod tally;
 mod tomes;
 mod unlocks;
+mod usage;
 mod wallet;
 
 use admin::LastStamp;
@@ -363,6 +371,8 @@ pub(crate) struct HostRecipe {
     /// The worlds troved serves, which `crate::world::WorldManager` keeps
     /// ([`trove_world::Registry::share_served`]).
     pub(crate) served: trove_world::ServedWorlds,
+    /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
+    pub(crate) telemetry: Arc<crate::telemetry::Telemetry>,
 }
 
 impl HostRecipe {
@@ -395,6 +405,7 @@ impl HostRecipe {
         }
         host.registry.share_logs(self.logs.clone());
         host.registry.share_served(self.served.clone());
+        host.set_telemetry(Arc::clone(&self.telemetry));
         Ok(host)
     }
 }
@@ -563,6 +574,9 @@ pub(crate) struct ClassSwitch {
     pub(crate) key: String,
     /// Whether the class changed (false when the player already had it).
     pub(crate) changed: bool,
+    /// The class's subclass, its wire number, -1 for none: the reply's `OnSubclassChangeComplete`
+    /// ([`protocol::class_switch_reply`]).
+    pub(crate) subclass: i64,
     /// The ids of the player's own entity from the switch on: its entity id and those of the
     /// entities it embeds, fresh from the counter for the items the new class replaced
     /// ([`HubEntry::renewed_roles`]), the others kept.
@@ -626,6 +640,9 @@ struct Member {
     /// ... and the times streaming found its map-data outbox too full ([`WorldTraffic`]).
     held_back: u64,
     seat: Seat,
+    /// When its login began, in milliseconds since the epoch ([`Join::started`]): what its bait is
+    /// kept with across a world change (`lootbox::BAIT_KEY`); `None` for a puppet.
+    login: Option<u64>,
     /// The yaw its last movement update carried (`f32` bits), so a turn goes out once.
     told_yaw: Option<u32>,
     /// The velocity the others were last told of (`f32` bits), so a change goes out once.
@@ -753,6 +770,15 @@ struct Member {
     inbox: Inbox,
     /// What its client was told of the maps whose deltas carry their size (`encode::Told`).
     told: encode::Told,
+    /// Its progression statuses by system, as the store keeps them (`progression`'s
+    /// [`progression::PROGRESSION_KEY`]).
+    progression: BTreeMap<String, trove_world::progression::Status>,
+    /// The merchant's hub-entry spawn whose store it has open (`merchants`), until its
+    /// `NotifyFinished` or its leave.
+    merchant: Option<EntityId>,
+    /// Its account's NPC store purchases by offer key, as the store keeps them (`merchants`'
+    /// [`merchants::NPC_PURCHASES_KEY`]).
+    npc_purchases: BTreeMap<String, i64>,
 }
 
 /// The connections a [`Member`]'s lanes feed, as its logs name them ([`Member::note`]).
@@ -895,6 +921,15 @@ pub(crate) struct WorldHost {
     contests: Option<(Arc<Contests>, i64)>,
     contests_at: Option<i64>,
     contest_rankings: HashMap<(i64, i64), Arc<Vec<protocol::BoardRow>>>,
+    /// The server's telemetry and what this host counted for it since the last metrics copy,
+    /// `None` while it is off ([`WorldHost::merge_telemetry`]).
+    telemetry: Arc<crate::telemetry::Telemetry>,
+    tally: Option<crate::telemetry::book::HostTally>,
+    /// The last think's phases (inbox, worlds, route, flush) and the engine events it routed,
+    /// for a slow think's sample ([`WorldHost::after_think`]).
+    last_think: ([std::time::Duration; 4], usize),
+    /// The columns the worlds had made at the last metrics copy, while telemetry is on.
+    columns_at_copy: u64,
 }
 
 /// One player's messages of an engine pass: its world events, its block hits and regrowth, which
@@ -1317,6 +1352,10 @@ impl WorldHost {
             contests: None,
             contests_at: None,
             contest_rankings: HashMap::new(),
+            telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
+            tally: None,
+            last_think: Default::default(),
+            columns_at_copy: 0,
         };
         Ok(host)
     }
@@ -1486,8 +1525,9 @@ impl WorldHost {
     // ----- players ---------------------------------------------------------------------------
 
     /// Puts a player into its world. Returns the messages for the newcomer (the players already
-    /// there, with their classes, its worn items' effects ([`WorldHost::worn`]) and its boosts
-    /// with their time left (`lootbox::BOOSTS_KEY`), then the placed
+    /// there, with their classes, its worn items' effects ([`WorldHost::worn`]), its boosts
+    /// with their time left (`lootbox::BOOSTS_KEY`) and the bait it held in its last world of
+    /// this login (`lootbox::BAIT_KEY`), then the placed
     /// objects in the columns it holds and the world's spawned mobs), which its connection sends
     /// after `WORLD_LOCAL_PLAYER_LOADED`; the others are told through their outboxes.
     ///
@@ -1550,7 +1590,8 @@ impl WorldHost {
             // A client shows a loading screen first; no mob fights it until it has loaded
             // (`WorldHost::client_loaded`). A puppet loads nothing.
             .with_loading(join.map.is_some())
-            .with_progress(self.stored_progress(store, join.account));
+            .with_progress(self.stored_progress(store, join.account))
+            .with_subclasses(self.stored_subclasses(store, join.account));
         let mastery = self.stored_mastery(store, join.account);
         self.pay_mastery(store, join.account, mastery.level);
         let (_, hidden) = self.pay_hidden(store, join.account);
@@ -1577,6 +1618,8 @@ impl WorldHost {
         let new_player = self.new_player_at_join(store, join.account);
         let boosts: BTreeMap<String, u64> =
             self.stored_extra(store, join.account, lootbox::BOOSTS_KEY);
+        let progression = self.stored_progression(store, join.account);
+        let npc_purchases = self.stored_extra(store, join.account, merchants::NPC_PURCHASES_KEY);
         let events = self.registry.join(store, join.world, join.session, seed)?;
         let claims = self.listed_claims(store, join.account, join.started);
         let now = Instant::now();
@@ -1604,6 +1647,7 @@ impl WorldHost {
                 streamed: 0,
                 held_back: 0,
                 seat: join.seat,
+                login: join.started.map(lootbox::login_ms),
                 told_yaw: None,
                 told_velocity: None,
                 transform_at: None,
@@ -1654,6 +1698,9 @@ impl WorldHost {
                 asks: boards::Asks::default(),
                 inbox: Inbox::default(),
                 told: encode::Told::default(),
+                progression,
+                merchant: None,
+                npc_purchases,
             },
         );
         self.keep_look(join.session);
@@ -1691,6 +1738,8 @@ impl WorldHost {
         direct.extend(self.route(effects, Some(join.session)));
         let boosted = self.registry.resume_boosts(join.session, &boosts, now);
         direct.extend(self.route(boosted, Some(join.session)));
+        let baited = self.resume_bait(store, join.session, now);
+        direct.extend(self.route(baited, Some(join.session)));
         let velocities = self.velocities_for(join.session, join.world);
         direct.extend(velocities.into_iter().map(Direct::Message));
         // The placed objects in the columns it holds, after the players present.
@@ -1777,6 +1826,7 @@ impl WorldHost {
                 .with_owned(owned)
                 .with_entitlements(entitlements)
                 .with_progress(self.wire_progress(session))
+                .with_subclasses(self.wire_subclasses(session))
                 .with_selected(
                     self.members
                         .get(&session)
@@ -1920,6 +1970,9 @@ impl WorldHost {
         let profile = profile.with_metrics(metrics, souls);
         let favorites = self.stored_extra::<Option<_>>(store, account, boards::FAVORITES_KEY);
         let profile = profile.with_board_favorites(favorites);
+        let profile = profile.with_progression(self.progression_shown(session));
+        let purchases = self.members.get(&session).map(|m| m.npc_purchases.clone());
+        let profile = profile.with_npc_purchases(purchases.unwrap_or_default());
         Some(profile.with_deconstructed(records))
     }
 
@@ -1928,7 +1981,9 @@ impl WorldHost {
     /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
     /// or community chest's stands, its window the client's (gear plan step 16), as does a crafting
     /// station's ([`WorldHost::station_at`]), a refiller's fills its flask and health
-    /// ([`Registry::refill`]), a plot's is a claim (the `plots` module), a ready
+    /// ([`Registry::refill`]), a progression bench's stands, its window the client's
+    /// (`progression`), as does the store of a merchant data/merchants.yaml names (`merchants`), a
+    /// plot's is a claim (the `plots` module), a ready
     /// garden plant's upkeep entity's in its own lot its harvest (`garden`), and anything else
     /// troved does not serve is cancelled, for the player and those shown it, as the connection
     /// cancelled it before (`CancelInteractionRPC (counter)`).
@@ -1977,9 +2032,19 @@ impl WorldHost {
             }
             return;
         }
-        // A station's window is the client's too, where troved serves it (`crafting`); a refiller
-        // fills (the Rejuvenation Station, `trove_world::flask`).
+        // A station's window is the client's too, where troved serves it (`crafting`), a
+        // progression bench's where the install defines its system (a bench of another, the
+        // giantlands', is cancelled as before); a refiller fills (the Rejuvenation Station,
+        // `trove_world::flask`).
         let station = self.station_at(session, subject);
+        let systems = &self.registry.content().progression;
+        let progression = (station.as_ref())
+            .and_then(|(_, at)| at.progression.as_ref())
+            .filter(|system| systems.get(system).is_some());
+        if let Some(system) = progression {
+            trace!(session = %session, system, "a progression bench's window opened");
+            return;
+        }
         if let Some(refiller) = station.as_ref().and_then(|(_, at)| at.refiller.as_ref()) {
             trace!(session = %session, "a refiller used");
             let filled = self.registry.refill(session, refiller, now);
@@ -1988,6 +2053,11 @@ impl WorldHost {
         }
         if station.is_some_and(|(_, station)| crafting::serves(&station, self.registry.content())) {
             trace!(session = %session, "a station's window opened");
+            return;
+        }
+        // A merchant troved serves: its store's window is the client's too (`merchants`).
+        if let Some(merchant) = self.merchant_at(session, subject) {
+            self.open_merchant(session, merchant);
             return;
         }
         if self.claim_on_wire(store, session, subject) {
@@ -2134,6 +2204,91 @@ impl WorldHost {
         self.catalog = Some(catalog);
     }
 
+    /// Counts into `telemetry`, with a tally of its own on the thread.
+    pub(crate) fn set_telemetry(&mut self, telemetry: Arc<crate::telemetry::Telemetry>) {
+        self.tally = telemetry.host_tally();
+        self.telemetry = telemetry;
+    }
+
+    /// Counts a refusal the host made, by its type and variant, for the telemetry. A new
+    /// request the host refuses with no `Err` back to the dispatch calls it beside its log line.
+    pub(crate) fn count_refused<T: std::fmt::Debug>(&mut self, refusal: &T) {
+        if let Some(tally) = self.tally.as_mut() {
+            tally.refused(refusal);
+        }
+    }
+
+    /// Counts a desync of `kind` for the telemetry: something the client sent that the host set
+    /// right.
+    pub(crate) fn count_desync(&mut self, kind: &'static str) {
+        if let Some(tally) = self.tally.as_mut() {
+            tally.desync(kind);
+        }
+    }
+
+    /// Gives what the host counted since the last call to the telemetry's book: once a second,
+    /// at the metrics copy, so the tick itself never takes the book's lock.
+    pub(crate) fn merge_telemetry(&mut self) {
+        self.tally_usage();
+        if let Some(tally) = self.tally.as_mut() {
+            self.telemetry.merge_host(tally);
+            self.columns_at_copy = self.columns_made();
+        }
+    }
+
+    /// Counts a panic the store thread caught in `what` (`job:<label>`, `tick`, `flush` or
+    /// `think`) for the telemetry; the panic hook counts its location.
+    pub(crate) fn tally_panic(&mut self, what: impl Into<std::borrow::Cow<'static, str>>) {
+        if let Some(tally) = self.tally.as_mut() {
+            tally.panicked(what);
+        }
+    }
+
+    /// A think took `took`, after the job `before`: one over `slow_think_ms` counts for the
+    /// telemetry by its longest phase, with its phases, the players and awake mobs, the columns
+    /// made since the last metrics copy and the engine events it routed.
+    pub(crate) fn after_think(&mut self, took: std::time::Duration, before: &'static str) {
+        let slow = std::time::Duration::from_millis(self.telemetry.thresholds().slow_think_ms);
+        if self.tally.is_none() || took <= slow {
+            return;
+        }
+        let ([inbox, worlds, route, flush], events) = self.last_think;
+        let ms = |time: std::time::Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        let phases = [
+            ("inbox", inbox),
+            ("worlds", worlds),
+            ("route", route),
+            ("flush", flush),
+        ];
+        let (longest, _) = phases
+            .into_iter()
+            .max_by_key(|(_, time)| *time)
+            .unwrap_or(("inbox", inbox));
+        let players = self.members.values().filter(|m| m.seat == Seat::Client);
+        let awake: usize = self.registry.instances().map(|w| w.awake_count()).sum();
+        let sample = serde_json::json!({
+            "ms": ms(took),
+            "phases_ms": {"inbox": ms(inbox), "worlds": ms(worlds), "route": ms(route), "flush": ms(flush)},
+            "players": players.count(),
+            "mobs_awake": awake,
+            "columns_made": self.columns_made().saturating_sub(self.columns_at_copy),
+            "events_routed": events,
+            "after_job": before,
+        });
+        if let Some(tally) = self.tally.as_mut() {
+            tally.slow_think(longest, ms(took), sample);
+        }
+    }
+
+    /// The columns every loaded world has made so far.
+    fn columns_made(&self) -> u64 {
+        let made = self.registry.instances().filter_map(|world| {
+            let terrain = world.column_terrain()?;
+            Some(terrain.memo_counts().made)
+        });
+        made.sum()
+    }
+
     /// Sends the uses of the Shadow Tower's stations to `asks` ([`crate::tower`]).
     pub(crate) fn set_tower(
         &mut self,
@@ -2187,8 +2342,10 @@ impl WorldHost {
     }
 
     /// `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`): an entry at an
-    /// open station there, else nothing, the client's tower window its own.
-    pub(crate) fn use_station(&self, session: SessionId, cell: BlockPos) {
+    /// open station there, the client's tower window its own; at a liquid source its cell sent
+    /// again, nothing changed ([`Registry::press_source`]; G7, INFERRED that the press is this
+    /// message); else nothing.
+    pub(crate) fn use_station(&mut self, session: SessionId, cell: BlockPos) {
         let world = self.registry.world_of(session);
         let portal = world.and_then(|world| self.registry.portal(world, cell));
         if portal.is_some_and(|portal| portal.run.is_some()) {
@@ -2196,6 +2353,8 @@ impl WorldHost {
                 account,
                 cell,
             });
+        } else if let Some(sent) = self.registry.press_source(session, cell) {
+            self.route(sent, None);
         }
     }
 
@@ -2386,6 +2545,7 @@ impl WorldHost {
         let effects = self.registry.wear(session, worn, bar, now);
         self.route(effects, None);
         self.follow_swaps(store, session);
+        self.subclass_badges_due(session);
     }
 
     /// After a change of `session`'s player's gems from `before` (docs/abilities-plan.md step 11,
@@ -2680,6 +2840,7 @@ impl WorldHost {
     /// them on leave; a failed write stays pending for the next flush.
     pub(crate) fn leave(&mut self, store: &mut Store, session: SessionId) {
         self.keep_boosts(store, session, Instant::now());
+        self.keep_bait(store, session, Instant::now());
         self.keep_flask(store, session);
         let Some(mut member) = self.members.remove(&session) else {
             return;
@@ -2736,6 +2897,9 @@ impl WorldHost {
         let Some(mover) = self.members.get(&session).map(|member| member.entity) else {
             return;
         };
+        if velocity.is_none() {
+            self.count_desync("velocity_implausible");
+        }
         // MovementUpdate carries no facing (s1-gameplay-messages section 3.1): the one
         // `SetInput` gave ([`WorldHost::face`]).
         let rotation = self.current_rotation(session).unwrap_or_default();
@@ -2763,6 +2927,7 @@ impl WorldHost {
             Ok(events) => events,
             Err(error) => {
                 debug!(session = %session, %error, "movement refused by the world");
+                self.count_desync("move_refused");
                 return;
             }
         };
@@ -2826,6 +2991,9 @@ impl WorldHost {
             member.carried = Some((actual, now));
         } else if let Some(carried) = carried {
             member.carried = Some((carried, now));
+        }
+        if drifted {
+            self.count_desync("drift_snap");
         }
         // A turn, the newest yaw kept, goes out with the next transform, as S1's rotation-carrying
         // updates did (the others see the turn itself as `SetRotationLocal`).
@@ -3015,6 +3183,7 @@ impl WorldHost {
                 .with_selected(member.selected.clone())
                 .with_emblems(member.emblems.clone())
                 .with_collected(member.collected.clone())
+                .with_subclasses(self.wire_subclasses(session))
         });
         let ids = self.own_ids(view.entity);
         Some((self.entry).usable_bar_at(class, level, choices.as_ref(), &swaps, tiers, &ids))
@@ -3322,8 +3491,9 @@ impl WorldHost {
     /// chloromancer step C9), whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one
     /// beside it, or a 0x9A the engine can run (a vial or an emblem by each ready effect of its
     /// list, `trove_world::flask::in_flask`), each by its id and path, then the class's own f30
-    /// ([`CLASS_WORN`]; the bard's step BD2), for a class in [`actions::ENGINE_CLASSES`]; none
-    /// otherwise (docs/abilities-plan.md step 8).
+    /// ([`CLASS_WORN`]; the bard's step BD2), then its held progression upgrades
+    /// (`progression`), for a class in [`actions::ENGINE_CLASSES`]; none otherwise
+    /// (docs/abilities-plan.md step 8).
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
@@ -3345,6 +3515,7 @@ impl WorldHost {
             .chain(gems)
             .filter(|(_, path)| wears(path))
             .chain([(CLASS_WORN, class)])
+            .chain(self.progression_worn(session))
             .collect()
     }
 
@@ -3646,6 +3817,7 @@ impl WorldHost {
         }
         let after = self.player_profile(store, session);
         let swaps = after.as_ref().map(|after| after.swaps.clone());
+        let subclass = after.as_ref().map_or(-1, |after| after.subclass_of(wire));
         // The switch's update tells its pickers whole; the swaps it ended cancel nothing more.
         let (held, form) = (self.held_swaps(session), self.registry.polymorph(session));
         if let Some(member) = self.members.get_mut(&session) {
@@ -3719,8 +3891,9 @@ impl WorldHost {
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
         // docs/abilities-plan.md step 8: what was pending completes at every switch that changed
-        // the class, an engine class's slots start (`actions::ENGINE_CLASSES`), and the worn
-        // items' effects follow the new bar.
+        // the class, an engine class's slots start (`actions::ENGINE_CLASSES`; the subclass's
+        // slot 34 too in the exe, FACT `FUN_140647c70`, but troved leaves its lone passive out,
+        // ours, docs/backlog.md), and the worn items' effects follow the new bar.
         if changed {
             let slots = if actions::ENGINE_CLASSES.contains(&key.as_str()) {
                 let (level, swaps) = (self.level(session), self.swap_ins(session));
@@ -3747,6 +3920,7 @@ impl WorldHost {
             wire,
             key,
             changed,
+            subclass,
             ids: self.own_ids(entity),
             own,
         })
@@ -3804,6 +3978,7 @@ impl WorldHost {
         let mut events = self.registry.tick(now);
         events.extend(self.registry.open_next_portals(store));
         let ticked = Instant::now();
+        let routed_events = events.len();
         self.route_engine(store, events, now);
         self.count_acts();
         self.new_login_days(store, now);
@@ -3826,11 +4001,18 @@ impl WorldHost {
                 member.note(MAP_DATA, pushed);
             }
         }
+        let times = [
+            drained - began,
+            ticked - drained,
+            routed - ticked,
+            routed.elapsed(),
+        ];
         let phases = &mut self.think_phases;
-        phases.inbox.record_duration(drained - began);
-        phases.worlds.record_duration(ticked - drained);
-        phases.route.record_duration(routed - ticked);
-        phases.flush.record_duration(routed.elapsed());
+        phases.inbox.record_duration(times[0]);
+        phases.worlds.record_duration(times[1]);
+        phases.route.record_duration(times[2]);
+        phases.flush.record_duration(times[3]);
+        self.last_think = (times, routed_events);
     }
 
     /// The times of the thinks' phases so far.
@@ -3887,8 +4069,10 @@ impl WorldHost {
     /// a throw after its take ([`WorldHost::take_thrown`]), made only when the engine awaits it
     /// ([`Registry::awaits_throw`]); a picker's begin as what it plays
     /// ([`WorldHost::picked_begin`]), a `VerifySlot` of another slot cancelling it
-    /// ([`WorldHost::cancel_picked`]), and a fan's shot under its item's path on the bar, whose
-    /// data says its draws. Their events go out as the tick's
+    /// ([`WorldHost::cancel_picked`]), a fan's shot under its item's path on the bar, whose
+    /// data says its draws, and a pole's begin only for the bar's slot-27 pole, with the poles
+    /// its account owns ([`WorldHost::pole_begin`]), else `CancelInteractionRPC (counter)` and
+    /// `CancelFishing` to the player alone. Their events go out as the tick's
     /// ([`WorldHost::route_engine`]).
     pub(crate) fn drain_inbox(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
@@ -3901,6 +4085,7 @@ impl WorldHost {
                     let picked = self.members.get(&session).and_then(|member| member.picked);
                     if picked.is_some_and(|use_| use_.counter == counter && use_.slot != slot) {
                         trace!(session = %session, "a VerifySlot against the pick; cancelled");
+                        self.count_desync("wrong_slot");
                         self.cancel_picked(store, session, at);
                     }
                     continue;
@@ -3924,6 +4109,27 @@ impl WorldHost {
                 AbilityInput::End { counter, .. } => {
                     self.end_picked_swings(session, counter);
                     input
+                }
+                AbilityInput::Fish(FishInput::Begin {
+                    item,
+                    counter,
+                    pole,
+                    ..
+                }) => {
+                    let Some(owned) = self.pole_begin(session, item, &pole) else {
+                        trace!(session = %session, "a pole's begin off the bar's slot 27; cancelled");
+                        let cancel = protocol::cancel_interaction(entity.0, counter);
+                        let reset = protocol::cancel_fishing(entity.0);
+                        self.deliver_frame(session, vec![cancel, reset], Delivery::Reliable);
+                        continue;
+                    };
+                    let begin = FishInput::Begin {
+                        item,
+                        counter,
+                        pole,
+                        owned,
+                    };
+                    AbilityInput::Fish(begin)
                 }
                 AbilityInput::Retier { counter, item, .. } => {
                     let Some(path) = self.retiered(session, counter, item) else {
@@ -3986,6 +4192,22 @@ impl WorldHost {
             let events = self.registry.ability_input(session, input, at);
             self.route_engine(store, events, at);
         }
+    }
+
+    /// The poles `session`'s player's account owns, when `item` of `pole` is its bar's slot-27
+    /// pole (the fishing design's section 3.2): their liquids are what its casts fish (FACT
+    /// `FUN_1406d3800`); `None` for another item.
+    fn pole_begin(&self, session: SessionId, item: u64, pole: &str) -> Option<Vec<String>> {
+        let slot = self.bar_slot_type(session, pole);
+        if !self.on_bar(session, item, pole) || slot != Some(fishing::POLE_SLOT) {
+            return None;
+        }
+        let collected = &self.members.get(&session)?.collected;
+        let players = self.entry.players();
+        let poles = self.registry.content().fishing.poles.keys();
+        let owned =
+            poles.filter(|key| players.owns_of(collected, collection_type::FISHING_POLE, key));
+        Some(owned.cloned().collect())
     }
 
     /// The tier the item RPC of `session`'s player's picked use `counter` names, `item`, when the
@@ -4580,6 +4802,11 @@ impl WorldHost {
         if let Some(member) = self.members.get_mut(&session) {
             member.selected.insert(kind, key.to_owned());
         }
+        // A change of the bar's pole ends a cast (FACT 0x202 slot 34, `FUN_1406d4c90`).
+        if kind == collection_type::FISHING_POLE {
+            let stopped = self.registry.stop_fishing(session);
+            self.route(stopped, None);
+        }
         if !key.is_empty() {
             // A fresh id for the collectable.
             let entry = content::COLLECTION_KINDS.iter().find(|k| k.kind == kind);
@@ -5126,6 +5353,7 @@ impl WorldHost {
     /// floor's `clear_list`) and its own 0x272 goes again after it, for the Pinnacle's tower
     /// window (step T12A3).
     fn keep_clears(&mut self, store: &mut Store, events: &[Outgoing]) {
+        let mut cleared = Vec::new();
         for outgoing in events {
             let WorldEvent::FloorCleared {
                 floor,
@@ -5135,6 +5363,7 @@ impl WorldHost {
             else {
                 continue;
             };
+            cleared.push((outgoing.to, floor, difficulty));
             let member = self.members.get(&outgoing.to);
             let Some((account, entity)) = member.map(|member| (member.account, member.entity))
             else {
@@ -5175,6 +5404,7 @@ impl WorldHost {
             }
             self.deliver_frame(outgoing.to, frame, Delivery::Reliable);
         }
+        self.count_floors(&cleared);
     }
 
     /// What the tower window reads of `account`'s clears (step T12A1, [`Times::shown`]) of the
@@ -5303,7 +5533,10 @@ impl WorldHost {
             Ok(events) => {
                 self.route(events, None);
             }
-            Err(refusal) => debug!(session = %session, %refusal, "a respawn request refused"),
+            Err(refusal) => {
+                debug!(session = %session, %refusal, "a respawn request refused");
+                self.count_refused(&refusal);
+            }
         }
     }
 
@@ -5757,11 +5990,14 @@ impl WorldHost {
             }
             Err(error) => {
                 match &error {
-                    WorldError::EditRejected(rejection) => debug!(
-                        session = %session,
-                        reason = %rejection.reason,
-                        "object placement refused; the placer gets the cell back"
-                    ),
+                    WorldError::EditRejected(rejection) => {
+                        debug!(
+                            session = %session,
+                            reason = %rejection.reason,
+                            "object placement refused; the placer gets the cell back"
+                        );
+                        self.count_desync("edit_put_back");
+                    }
                     other => warn!(session = %session, error = %other, "object placement failed"),
                 }
                 self.show_cells(&[session], world, &[pos]);
@@ -5800,6 +6036,7 @@ impl WorldHost {
                 }
                 Err(error) => {
                     debug!(session = %session, %error, "the owner's pick-up was refused");
+                    self.count_refused(&error);
                 }
             }
         }
@@ -5888,11 +6125,14 @@ impl WorldHost {
             Ok(applied) => {
                 self.route(applied.events, None);
             }
-            Err(WorldError::EditRejected(rejection)) => debug!(
-                session = %session,
-                reason = %rejection.reason,
-                "block edit refused; the editor gets the block back"
-            ),
+            Err(WorldError::EditRejected(rejection)) => {
+                debug!(
+                    session = %session,
+                    reason = %rejection.reason,
+                    "block edit refused; the editor gets the block back"
+                );
+                self.count_desync("edit_put_back");
+            }
             Err(error) => debug!(session = %session, %error, "block edit not done"),
         }
     }
@@ -5994,11 +6234,21 @@ impl WorldHost {
         let mut written: BTreeMap<u64, Instant> = BTreeMap::new();
         // An equip's look, once for each player whose gear changed (`EquipmentChanged`).
         let mut looks = encode::Looks::new();
+        // And a cast's begin's and reset's, the pole in the hand or gone (`encode`'s
+        // `FishingState`).
         for out in &events {
-            if let WorldEvent::EquipmentChanged { player, .. } = &out.event
+            let changed = match &out.event {
+                WorldEvent::EquipmentChanged { player, .. }
+                | WorldEvent::FishingState {
+                    player,
+                    state: 0 | 1,
+                } => Some(*player),
+                _ => None,
+            };
+            if let Some(player) = changed
                 && !looks.contains_key(&player.0)
             {
-                let change = self.look_change(*player);
+                let change = self.look_change(player);
                 looks.insert(player.0, change);
             }
         }

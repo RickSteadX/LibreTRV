@@ -36,10 +36,11 @@
 
 use trove_codec::RawMessage;
 use trove_content::tables::{
-    AREA_CAP_COMPONENT, DAMAGE_MODIFIER_COMPONENT, EQUIPMENT_ABILITY_COMPONENT,
+    AREA_CAP_COMPONENT, BOBBER_COMPONENT, DAMAGE_MODIFIER_COMPONENT, EQUIPMENT_ABILITY_COMPONENT,
 };
 use trove_entity::{Body, BuildError, Delta, Obj, UpdateBuilder, Val, wires};
 use trove_world::GrownHit;
+use trove_world::fishing::FishingSpawn;
 use trove_world::stats::STAT_COUNT;
 
 use super::entities::{entity_update, object_spawn, yaw_quaternion};
@@ -818,6 +819,9 @@ pub struct AbilityEntitySpawn<'a> {
     pub life: Option<f32>,
     /// Whether a trap cell spawned it, in the trap's form ([`ability_entity_spawn`]).
     pub trap: bool,
+    /// A fishing pole's projectile's gravity, 0x2E f3, or a bobber's 0x206 f8 to f11 (the fishing
+    /// design's section 3.2; G2 for the bobber's); `None` leaves them at the prefab's.
+    pub fishing: Option<FishingSpawn>,
 }
 
 /// The 0x0E of an ability entity's inherited stats.
@@ -867,6 +871,9 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
     if let Some(velocity) = spawn.velocity {
         transform.set(1, Val::Floats(velocity.to_vec()))?;
     }
+    if let Some(FishingSpawn::Projectile { gravity }) = spawn.fishing {
+        transform.set(3, Val::F32(gravity))?;
+    }
     let unturned = yaw_quaternion(0.0);
     if let Some(rotation) = spawn.rotation.filter(|&r| !spawn.trap || r != unturned) {
         transform.set(6, Val::Floats(rotation.to_vec()))?;
@@ -915,6 +922,15 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
             .set(4, Val::Str(model.blueprint.to_owned()))?
             .set(5, Val::F32(model.scale))?;
         run.push_delta(&parts);
+    }
+    if let Some(FishingSpawn::Bobber { seeds, range }) = spawn.fishing {
+        let mut bobber = Delta::new(BOBBER_COMPONENT)?;
+        bobber
+            .set(8, Val::Int(i64::from(seeds[0])))?
+            .set(9, Val::Int(i64::from(seeds[1])))?
+            .set(10, Val::F32(range[0]))?
+            .set(11, Val::F32(range[1]))?;
+        run.push_delta(&bobber);
     }
     if let Some(born) = spawn.capped_at {
         let mut cap = Delta::new(AREA_CAP_COMPONENT)?;

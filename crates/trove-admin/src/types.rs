@@ -604,6 +604,8 @@ pub enum CollectionKindName {
     Sail,
     /// Fishing poles (11).
     FishingPole,
+    /// Fish (12), by their item paths (`item/fish/...`): a fish joins at the Loot Collector.
+    Fish,
     /// The flask's emblems (13).
     Emblem,
     /// Badges (14).
@@ -620,7 +622,7 @@ pub enum CollectionKindName {
 
 impl CollectionKindName {
     /// Every kind, in this order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Recipe,
         Self::Mount,
         Self::Ally,
@@ -631,6 +633,7 @@ impl CollectionKindName {
         Self::Boat,
         Self::Sail,
         Self::FishingPole,
+        Self::Fish,
         Self::Emblem,
         Self::Badge,
         Self::Aura,
@@ -653,6 +656,7 @@ impl CollectionKindName {
             Self::Boat => 9,
             Self::Sail => 10,
             Self::FishingPole => 11,
+            Self::Fish => 12,
             Self::Emblem => 13,
             Self::Badge => 14,
             Self::Aura => 15,
@@ -682,6 +686,7 @@ impl CollectionKindName {
             Self::Boat => "boat",
             Self::Sail => "sail",
             Self::FishingPole => "fishing_pole",
+            Self::Fish => "fish",
             Self::Emblem => "emblem",
             Self::Badge => "badge",
             Self::Aura => "aura",

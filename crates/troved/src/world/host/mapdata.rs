@@ -256,11 +256,14 @@ impl WorldHost {
     /// module docs): one trove-world says it holds goes to it again
     /// ([`Registry::column_requested`]).
     pub(crate) fn column_requested(&mut self, session: SessionId, origin: [i32; 2]) {
+        // Counted only: trove-world keeps no time a column was sent.
         if self.registry.column_requested(session, origin) {
             debug!(session = %session, "the client lacks a map column it was sent; it goes again");
+            self.count_desync("column_resent");
             self.send_resent(session);
         } else {
             trace!(session = %session, "the client asked for a map column it does not hold; ignored");
+            self.count_desync("column_unknown");
         }
     }
 

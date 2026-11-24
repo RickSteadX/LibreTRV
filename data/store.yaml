@@ -59,6 +59,7 @@ products:
   - {tab: MORE, items: {item/consumable/gearcrafting_dropbooster: 30}, credits: 3500, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x30.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_CURRENCY_PROGRESSION_PROGRESSION_BRANCH_UNLOCK, items: {item/currency/progression/progression_branch_unlock: 1}, credits: 130, cubits: 1300, image: ui/store/2022_store/ui_store_item_currency_progression_key.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_FISHING_NET, items: {item/fishing/nets/all_liquids_all_pools/net_notrade: 1}, credits: 50, image: ui/store/2022_store/ui_store_item_fishing_net.dds, src: OBSERVED}
+  - {tab: MORE, items: {item/fishing/lure: 1}, name: $prefabs_item_fishing_lure_item_name, description: $prefabs_item_fishing_lure_item_description, credits: 10, cubits: 100, src: "ours: Saltwater Sam sells it for 40 Flux in the hub (OBSERVED, INFERRED zigzag), whose store troved does not serve; cubits at the store's 1:10"}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 1}, credits: 200, image: ui/store/2022_store/ui_store_magicFindPotion_x01.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 5}, credits: 750, image: ui/store/2022_store/ui_store_magicFindPotion_x05.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 30}, credits: 3250, image: ui/store/2022_store/ui_store_magicFindPotion_x30.dds, src: OBSERVED}

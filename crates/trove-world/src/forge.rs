@@ -401,7 +401,7 @@ fn allows(
             gear::allows(piece, def, (request.upgrade, request.owns_aura), content)
         }
         ItemData::Gem(gem) => gems::allows(gem, def, request, content),
-        ItemData::Plain => false,
+        ItemData::Plain | ItemData::Fish(_) => false,
     }
 }
 
@@ -427,7 +427,7 @@ fn apply(
             gems::tier_up(gem, content);
         }
         ItemData::Gem(gem) => gems::apply(gem, def, request, &mut dice, content),
-        ItemData::Plain => {}
+        ItemData::Plain | ItemData::Fish(_) => {}
     }
     gem_upgrade_result::SUCCESS
 }

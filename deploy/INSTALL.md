@@ -10,6 +10,12 @@ cargo build --release -p troved -p trovectl -p trove-tools
 
 This produces `target/release/troved`, `target/release/trovectl` and `target/release/trovecap` (the capture tool used by `tools/capture.sh`).
 
+To have the telemetry export name the commit troved was built from, build it with `TROVED_COMMIT` set:
+
+```sh
+env TROVED_COMMIT=$(git rev-parse --short=12 HEAD) cargo build --release -p troved
+```
+
 ## 2. Users, directories and the admin group
 
 ```sh
@@ -117,6 +123,8 @@ An allowed account's first entrance runs through the relay import (docs/03 §2.6
 The current troved build has no relay yet: it refuses a first entrance and logs why. For a test account, or to reach the hub before the relay exists (spike S4), `trovectl import skip <account> --yes` marks the account imported with an empty profile; a real import can follow later through `import arm` and `import apply`, whose merge policy keeps what was played locally in between.
 
 troved builds every player from the install's class files and its own records, into the hub entry of `world.entry_content`; a new player owns one starter class, `world.starter_class` (the knight by default). `trovectl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. troved refuses it while the account is online. The account's next login starts from the starter class again.
+
+troved keeps its telemetry (client calls it left unanswered, potential issues, what players use; nothing that names a player, an account or an address) in `/var/lib/troved/telemetry`, one file a day, kept 30 days (`telemetry` in troved.yaml). `trovectl telemetry summary` reads it, and `trovectl telemetry export -o telemetry.json` writes the last week as one file to hand on.
 
 No timeout needs changing for S4. troved never drops a client for saying nothing (`timeouts.idle` is 0): the game client may send nothing at all once logged in. A client that vanished is found through TCP after `timeouts.dead_peer` (60 s). docs/flows.md section 6 lists what S4 checks.
 

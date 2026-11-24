@@ -15,7 +15,9 @@
 //! int as the format's ints are (INFERRED). The 15 upgrade stations, forges and deconstructors,
 //! carry 0x124 and neither ([`UpgradeStation`]). The Rejuvenation Station
 //! (`placeable/refiller_healthflask_interactive`) is the one prefab with a refiller 0x176
-//! ([`Refiller`]).
+//! ([`Refiller`]). The five progression benches, the Grand Orrery among them, carry 0x7EC `{s1: {0:
+//! title, 1: system}}` and none of those (FACT, the install; the subclass and star chart design
+//! section 1.2): the system their window opens is [`Station::progression`].
 
 use std::collections::BTreeMap;
 
@@ -39,6 +41,9 @@ pub const INTERACTION_REQUIREMENT_COMPONENT: u64 = 0x1DE;
 
 /// The refiller component, the Rejuvenation Station's ([`Refiller`]).
 pub const REFILLER_COMPONENT: u64 = 0x176;
+
+/// The progression bench component: s1 f0 the window's title, f1 the system it opens.
+pub const PROGRESSION_BENCH_COMPONENT: u64 = 0x7EC;
 
 /// The folder of the profession files.
 pub const PROFESSION_DIR: &str = "prefabs/professions";
@@ -68,6 +73,8 @@ pub struct Station {
     pub upgrades: Option<UpgradeStation>,
     /// Component 0x176, a refiller's; `None` without one.
     pub refiller: Option<Refiller>,
+    /// Component 0x7EC's f1, the progression system a bench's window opens; `None` without one.
+    pub progression: Option<String>,
 }
 
 /// The refiller 0x176 (s1; FACT `FUN_140733640`): a use of it fills every item at its slot types
@@ -96,8 +103,8 @@ impl Refiller {
 
 impl Station {
     /// The station an entity is from its own components (an install prefab, or a spawn that
-    /// carries them inline): one with 0x98, 0x124, 0x176, or a 0x7A that lists categories; `None`
-    /// for any other, a vendor's empty 0x7A among them.
+    /// carries them inline): one with 0x98, 0x124, 0x176, 0x7EC, or a 0x7A that lists
+    /// categories; `None` for any other, a vendor's empty 0x7A among them.
     #[must_use]
     pub fn of<B: AsRef<[u8]>>(entity: &Entity<B>) -> Option<Self> {
         let station = entity.component(STATION_COMPONENT);
@@ -111,7 +118,10 @@ impl Station {
         let upgrades = upgrades.map(|body| UpgradeStation::read(&merged(body)));
         let refiller = entity.component(REFILLER_COMPONENT);
         let refiller = refiller.map(|body| Refiller::read(&merged(body)));
-        if station.is_none() && categories.is_empty() && upgrades.is_none() && refiller.is_none() {
+        let bench = entity.component(PROGRESSION_BENCH_COMPONENT);
+        let progression = bench.map(|body| text(&merged(body), 1));
+        let none = categories.is_empty() && upgrades.is_none() && refiller.is_none();
+        if station.is_none() && none && progression.is_none() {
             return None;
         }
         let station = merged(station.unwrap_or_default());
@@ -125,6 +135,7 @@ impl Station {
                 .to_vec(),
             upgrades,
             refiller,
+            progression,
         })
     }
 

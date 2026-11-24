@@ -33,7 +33,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::OwnedMutexGuard;
@@ -54,6 +54,7 @@ use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
 use crate::sessions::{Session, WorldGrant, WorldRefusal};
+use crate::telemetry::{self, Outcome};
 use crate::{printable, protocol, sleep_until_opt, type_name};
 
 /// Event names logged at info level per connection, the first time each is seen; later ones,
@@ -81,6 +82,16 @@ enum Refusal {
 }
 
 impl Refusal {
+    /// Counts the refusal by its variant, a login's by the session's reason, never by their
+    /// fields (`crate::telemetry`); a connection that broke is no refusal.
+    fn count(&self, shared: &Shared) {
+        match self {
+            Self::Conn(_) => {}
+            Self::Login { reason, .. } => shared.telemetry.refused(reason),
+            other => shared.telemetry.refused(other),
+        }
+    }
+
     fn log(&self) {
         match self {
             Self::Conn(error) => log_end(error),
@@ -112,23 +123,35 @@ pub(super) async fn serve(
     conn_id: u64,
 ) {
     let login = tokio::select! {
-        () = shared.shutdown.cancelled() => return,
+        () = shared.shutdown.cancelled() => {
+            conn.end_reason("shutdown");
+            return;
+        }
         login = tokio::time::timeout_at(deadline, login(shared, instance, &mut conn, first)) => login,
     };
     let (grant, entity) = match login {
         Err(_) => {
             conn.scrub_last_segment();
+            conn.end_reason("login_timeout");
             info!("world login not finished within timeouts.login; closing");
             return;
         }
         Ok(Err(refusal)) => {
             // A refused login may still hold the ticket in the last frame's buffers.
             conn.scrub_last_segment();
+            conn.end_reason("login_refused");
             refusal.log();
+            refusal.count(shared);
             return;
         }
         Ok(Ok(entered)) => entered,
     };
+    if let Some(tally) = conn.tally() {
+        let world = telemetry::world_label(&instance.world);
+        let content = Some(Arc::clone(&shared.world_content));
+        tally.in_world(world, Some(entity), grant.session.tag, content);
+        tally.watch_session(grant.session.cancel.clone());
+    }
     conn.logged_in();
     in_game(shared, instance, conn, grant, entity, conn_id).await;
 }
@@ -236,6 +259,12 @@ struct Entry {
     /// The Claims window's looks waiting for their one answer ([`answer_looks`]), and when it is due.
     looks: u64,
     looks_due: Option<Instant>,
+    /// A `SetSubclass` the world host took, its class and subclass, waiting for its answer
+    /// ([`answer_subclass`]), and when that is due.
+    subclass_due: Option<(Instant, (i64, i64))>,
+    /// How the net event being handled was met ([`counted_net_event`]): set by [`note_event`]
+    /// and [`note_unhandled`], `handled` otherwise.
+    outcome: Outcome,
 }
 
 /// What the game connection needs while in game.
@@ -255,6 +284,8 @@ struct Player<'a> {
     world_data_sent: CancellationToken,
     /// What the world host sends on this login's map-data connection ([`host::map_outbox`]).
     map_outbox: host::Outbox,
+    /// The refusals counted for the telemetry ([`refused`]), shared with the connection's tally.
+    refusals: Arc<AtomicU32>,
 }
 
 async fn in_game(
@@ -277,6 +308,9 @@ async fn in_game(
         gate: TickGate::default(),
         world_data_sent: grant.world_data_sent.clone(),
         map_outbox: grant.map_outbox.clone(),
+        refusals: conn
+            .tally()
+            .map_or_else(Arc::default, |tally| tally.refusals()),
     };
     let (outbox, mut inbox) = host::outbox();
     let fell_behind = inbox.fell_behind().clone();
@@ -294,8 +328,11 @@ async fn in_game(
         let joined = entry.joined;
         let due = entry.actions.next_due();
         let looks_due = entry.looks_due;
+        let subclass_due = entry.subclass_due.map(|(due, _)| due);
         let step: Result<(), ConnError> = tokio::select! {
             () = grant.game.cancelled() => {
+                let ended = session.cancel.is_cancelled();
+                conn.end_reason(if ended { "session_ended" } else { "replaced" });
                 debug!("session ended or replaced; closing the world connection");
                 break;
             }
@@ -303,11 +340,17 @@ async fn in_game(
                 // A world change: the transfer goes out, then the map data and this connection
                 // close, after the client has had the time to take the transfer
                 // (crate::travel, [`after_transfer`]).
+                if let Some(tally) = conn.tally() {
+                    tally.transfer_begun();
+                }
                 match transfer {
                     Some(transfer) => match conn.send(&transfer).await {
                         Ok(()) => {
                             info!("world change: the transfer went out");
-                            after_transfer(&mut conn, &grant.game).await;
+                            let (waited, closed) = after_transfer(&mut conn, &grant.game).await;
+                            if let Some(tally) = conn.tally() {
+                                tally.transferred(waited, closed);
+                            }
                         }
                         Err(error) => log_end(&error),
                     },
@@ -315,12 +358,17 @@ async fn in_game(
                 }
                 break;
             }
-            () = shared.shutdown.cancelled() => break,
+            () = shared.shutdown.cancelled() => {
+                conn.end_reason("shutdown");
+                break;
+            }
             () = fell_behind.cancelled() => {
+                conn.end_reason("fell_behind");
                 info!("the client stopped reading world events; closing its world connection");
                 break;
             }
             () = sleep_until_opt(idle) => {
+                conn.end_reason("idle_timeout");
                 info!("no data from the client within timeouts.idle; closing");
                 break;
             }
@@ -330,12 +378,14 @@ async fn in_game(
                 answer_looks(&player, &mut entry);
                 Ok(())
             }
+            () = sleep_until_opt(subclass_due) => answer_subclass(&player, &mut conn, &mut entry).await,
             received = conn.recv() => match received {
                 Ok(message) => handle(&player, &mut conn, &mut entry, &mut outbox, message).await,
                 Err(error) => Err(error),
             },
         };
         if let Err(error) = step {
+            conn.end_reason(error.reason());
             log_end(&error);
             break;
         }
@@ -369,7 +419,11 @@ async fn in_game(
             dropped,
             "ability inputs were dropped on this connection: its inbox was full"
         );
+        if let Some(tally) = conn.tally() {
+            tally.issue("pressure", "inbox_full", dropped);
+        }
     }
+    count_noted(&mut conn, &mut entry);
     conn.log_unparsed();
     drop(inbox);
     // The map-data connection follows this one.
@@ -387,13 +441,14 @@ const WORLD_OPEN_AFTER_TRANSFER: Duration = Duration::from_millis(3000);
 /// Keeps the world connection open after `WORLD_TRANSFER` while the client takes it: the map-data
 /// connection closes after [`MAP_DATA_OPEN_AFTER_TRANSFER`], this one when the client closes it
 /// or after [`WORLD_OPEN_AFTER_TRANSFER`]; what the client sends meanwhile is read and dropped.
-async fn after_transfer(conn: &mut Conn, game: &CancellationToken) {
+/// Gives how long it waited and whether the client closed it.
+async fn after_transfer(conn: &mut Conn, game: &CancellationToken) -> (Duration, bool) {
     let start = Instant::now();
     let map_data = tokio::time::sleep_until(start + MAP_DATA_OPEN_AFTER_TRANSFER);
     let world = tokio::time::sleep_until(start + WORLD_OPEN_AFTER_TRANSFER);
     tokio::pin!(map_data, world);
     let mut map_data_open = true;
-    loop {
+    let closed = loop {
         tokio::select! {
             () = &mut map_data, if map_data_open => {
                 game.cancel();
@@ -401,15 +456,23 @@ async fn after_transfer(conn: &mut Conn, game: &CancellationToken) {
             }
             () = &mut world => {
                 info!(waited_ms = start.elapsed().as_millis(), "world change: the client kept the world connection; closing it");
-                break;
+                break false;
             }
-            received = conn.recv() => if received.is_err() {
-                info!(waited_ms = start.elapsed().as_millis(), "world change: the client closed the world connection");
-                break;
+            received = conn.recv() => match received {
+                Ok(message) => {
+                    if let Some(tally) = conn.tally() {
+                        tally.dropped(&message, Outcome::Dropped("after_transfer"));
+                    }
+                }
+                Err(_) => {
+                    info!(waited_ms = start.elapsed().as_millis(), "world change: the client closed the world connection");
+                    break true;
+                }
             },
         }
-    }
+    };
     game.cancel();
+    (start.elapsed(), closed)
 }
 
 async fn handle(
@@ -429,7 +492,10 @@ async fn handle(
                     "channel join names another world; joining the assigned one"
                 ),
                 Ok(_) => {}
-                Err(error) => debug!(%error, "WORLD_CHANNEL_JOIN does not decode; joining anyway"),
+                Err(error) => {
+                    conn.outcome(wire::WorldChannelJoin::TYPE_ID, Outcome::Undecodable);
+                    debug!(%error, "WORLD_CHANNEL_JOIN does not decode; joining anyway");
+                }
             }
             send_world_data(player, conn, entry).await?;
         }
@@ -442,13 +508,18 @@ async fn handle(
                 enter(player, conn, entry, outbox).await?;
             }
         }
-        wire::WorldNetEvent::TYPE_ID => net_event(player, conn, entry, message).await?,
+        wire::WorldNetEvent::TYPE_ID => counted_net_event(player, conn, entry, message).await?,
         wire::WorldColumnRequest::TYPE_ID => column_request(player, conn, entry, &message),
         wire::WorldXcResponse::TYPE_ID => {
+            let ignored = Outcome::Ignored("troved never challenges");
+            conn.outcome(wire::WorldXcResponse::TYPE_ID, ignored);
             debug!("WORLD_XC_RESPONSE although troved never challenges; ignored");
         }
         wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
-        other => debug!(message = %type_name(other), "message not handled yet"),
+        other => {
+            conn.outcome(other, Outcome::Unhandled);
+            debug!(message = %type_name(other), "message not handled yet");
+        }
     }
     Ok(())
 }
@@ -509,6 +580,10 @@ async fn enter(
     let (present, profile, inbox, (weekday, contests)) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
+            refused(player, &error);
+            if let Some(tally) = conn.tally() {
+                tally.close_refused(telemetry::CallKey::message(wire::WorldReady::TYPE_ID));
+            }
             info!(%error, "the world refused the player");
             return Err(ConnError::Ended("the player could not enter its world"));
         }
@@ -519,6 +594,9 @@ async fn enter(
     };
     // From here on leaving must be reported, whatever happens to the sends below.
     entry.joined = true;
+    if let Some(tally) = conn.tally() {
+        tally.set_joined();
+    }
     entry.seat = Some(seat);
     player
         .shared
@@ -565,6 +643,53 @@ async fn enter(
     Ok(())
 }
 
+/// [`net_event`], counted by the telemetry (`crate::telemetry`): the event under its name and
+/// field 4, an RPC wrapper's RPC under its own, each with how its arm met it. An event before the
+/// player entered its world counts as `before_entry` whatever its arm did. The arms are not
+/// touched: every arm, a new one too, is counted here.
+async fn counted_net_event(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    message: RawMessage,
+) -> Result<(), ConnError> {
+    let call = conn.tally().map(|tally| tally.event(&message));
+    entry.outcome = Outcome::Handled;
+    entry.actions.take_rpc_outcome();
+    let joined = entry.joined;
+    let done = net_event(player, conn, entry, message).await;
+    if let (Some(call), Some(tally)) = (call, conn.tally()) {
+        let (event, rpc) = if joined {
+            let rpc = entry.actions.take_rpc_outcome().unwrap_or(entry.outcome);
+            (entry.outcome, rpc)
+        } else {
+            (Outcome::BeforeEntry, Outcome::BeforeEntry)
+        };
+        tally.event_done(call, event, rpc);
+    }
+    count_noted(conn, entry);
+    done
+}
+
+/// Gives the caps and desyncs the game actions met to the connection's tally.
+fn count_noted(conn: &mut Conn, entry: &mut Entry) {
+    let noted = entry.actions.take_noted();
+    if let Some(tally) = conn.tally() {
+        for (class, key, n) in noted {
+            tally.issue(class, key, n);
+        }
+    }
+}
+
+/// Counts `refusal` of the request being handled (`crate::telemetry`): by its type and variant
+/// ([`crate::telemetry::Telemetry::refused`]), and so that the request closes as refused. A new
+/// handler that refuses in its own `Ok(Err(..))` arm calls it beside its log line;
+/// [`answer_later`] calls it for its callers.
+fn refused<T: std::fmt::Debug>(player: &Player<'_>, refusal: &T) {
+    player.shared.telemetry.refused(refusal);
+    player.refusals.fetch_add(1, Ordering::Relaxed);
+}
+
 /// `WORLD_NET_EVENT` from the client: `MovementUpdate` moves the player, `SetClass` switches
 /// its class, the world host's requests go there and the game actions to [`super::actions`];
 /// anything else is logged by name and parameter kinds, never values, and ignored.
@@ -587,6 +712,7 @@ async fn net_event(
         Err(error) => {
             debug!(%error, "WORLD_NET_EVENT does not decode");
             note_event(entry, &name, "net event that does not decode; ignored");
+            entry.outcome = Outcome::Undecodable;
             return Ok(());
         }
     };
@@ -612,6 +738,23 @@ async fn net_event(
             Ok(())
         }
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
+        net_event::SET_SUBCLASS if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) => {
+            set_subclass(player, conn, entry, &event, &name).await
+        }
+        asked
+            if event.event_constant == Some(net_event::PROGRESSION_COMPONENT_ID)
+                && net_event::PROGRESSION_EVENTS.contains(&asked) =>
+        {
+            progression_event(player, entry, &event, &name);
+            Ok(())
+        }
+        asked
+            if event.event_constant == Some(net_event::MERCHANT_COMPONENT_ID)
+                && net_event::MERCHANT_EVENTS.contains(&asked) =>
+        {
+            merchant_event(player, entry, &event, &name);
+            Ok(())
+        }
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
         net_event::UNEQUIP_ITEM => {
             equip_request(player, entry, &event, &name, EquipRequest::Unequip).await;
@@ -928,7 +1071,7 @@ async fn to_hub(player: &Player<'_>, what: &'static str) {
 /// `WORLD_COLUMN_REQUEST {0: x, 1: z}`: the client lacks the map column at that origin while it
 /// holds the four beside it (FACT, docs/research/protocol-map/world.md section 2.4); the world host
 /// sends it again if the player holds it ([`super::host::WorldHost::column_requested`]).
-fn column_request(player: &Player<'_>, conn: &Conn, entry: &mut Entry, message: &RawMessage) {
+fn column_request(player: &Player<'_>, conn: &mut Conn, entry: &mut Entry, message: &RawMessage) {
     if !entry.joined {
         trace!("WORLD_COLUMN_REQUEST before the player entered its world; ignored");
         return;
@@ -944,7 +1087,10 @@ fn column_request(player: &Player<'_>, conn: &Conn, entry: &mut Entry, message: 
                 .actions
                 .post_column_request(&player.instance.host, player.session, origin);
         }
-        Err(error) => debug!(%error, "WORLD_COLUMN_REQUEST does not decode; ignored"),
+        Err(error) => {
+            conn.outcome(wire::WorldColumnRequest::TYPE_ID, Outcome::Undecodable);
+            debug!(%error, "WORLD_COLUMN_REQUEST does not decode; ignored");
+        }
     }
 }
 
@@ -1085,6 +1231,7 @@ async fn equip_request(
     match answer {
         Ok(Ok(())) => trace!(event = %name, "equip request applied"),
         Ok(Err(refusal)) => {
+            refused(player, &refusal);
             debug!(event = %name, %refusal, "equip request refused; nothing changes");
             note_event(
                 entry,
@@ -1124,7 +1271,8 @@ fn loot_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEven
 }
 
 /// A Shadow Tower station's use (`crate::tower`): the tower window's `OpenPortal (vec3i cell, int
-/// floor set, int difficulty)`, or `InteractWithBlock (vec3i cell)`, goes to the world host.
+/// floor set, int difficulty)`, or `InteractWithBlock (vec3i cell)`, a liquid source's press too
+/// (`trove_world::flow`), goes to the world host.
 fn station_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
     if !entry.joined {
         trace!(event = %name, "station event before the player entered its world; ignored");
@@ -1202,6 +1350,7 @@ async fn inventory_event(
             match done {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
+                    refused(player, &error);
                     debug!(event = %name, %error, "chest move refused; nothing changed");
                 }
                 Err(gone) => debug!(%gone, "the world host is gone"),
@@ -1237,7 +1386,8 @@ async fn inventory_event(
     match done {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
-            debug!(event = %name, %error, "inventory request refused; nothing changed")
+            refused(player, &error);
+            debug!(event = %name, %error, "inventory request refused; nothing changed");
         }
         Err(gone) => debug!(%gone, "the world host is gone"),
     }
@@ -1293,18 +1443,77 @@ async fn crafting_event(
     }
 }
 
+/// A progression window's request on the own 0x7E8 ([`net_event::PROGRESSION_EVENTS`]), done by
+/// the world host without holding this connection (`host`'s `progression` module).
+fn progression_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "progression request before the player entered its world; ignored");
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let session = player.session;
+    let Some((system, ask)) = net_event::progression_request(&event.event_name, &params) else {
+        // Refused as any other: the window's refresh, a touch excepted (the host's rule).
+        note_event(
+            entry,
+            name,
+            "a progression request in another layout; refused",
+        );
+        if event.event_name != net_event::TOUCH_PROGRESSION_SYSTEM {
+            _ = player.instance.host.post_world(move |_, world| {
+                world.refresh_progression(session);
+            });
+        }
+        return;
+    };
+    _ = player.instance.host.post_world(move |store, world| {
+        world.progression(store, session, &system, &ask);
+    });
+}
+
+/// An NPC store's request on the player's own 0x21C ([`net_event::MERCHANT_EVENTS`]), done by the
+/// world host without holding this connection (`host`'s `merchants` module): a `Purchase` is
+/// answered there, a `NotifyFinished` closes the store.
+fn merchant_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNetEvent, name: &str) {
+    if !entry.joined {
+        trace!(event = %name, "store request before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    if event.event_name == net_event::NOTIFY_FINISHED {
+        _ = player.instance.host.post_world(move |_, world| {
+            world.close_merchant(session);
+        });
+        return;
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some((catalog, offer)) = net_event::purchase_offer(&params) else {
+        note_event(entry, name, "a Purchase in another layout; ignored");
+        return;
+    };
+    _ = player.instance.host.post_world(move |store, world| {
+        world.purchase(store, session, catalog, offer);
+    });
+}
+
 /// A request the world host carries out (`job`) no sooner than [`super::EQUIP_ANSWER_DELAY`] after
 /// it arrived: an answer in the frame of the client's tooltip crashed the real client
 /// (docs/research/client-crashes.md section 8).
 async fn answer_later<E, F>(player: &Player<'_>, name: &str, job: F) -> Option<E>
 where
-    E: std::fmt::Display + Send + 'static,
+    E: std::fmt::Display + std::fmt::Debug + Send + 'static,
     F: FnOnce(&mut trove_store::Store, &mut host::WorldHost) -> Result<(), E> + Send + 'static,
 {
     tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
     match player.instance.host.call_world(job).await {
         Ok(Ok(())) => None,
         Ok(Err(refusal)) => {
+            refused(player, &refusal);
             debug!(%refusal, "{name} refused");
             Some(refusal)
         }
@@ -1346,6 +1555,7 @@ async fn forge_event(
         match preview.await {
             Ok(Ok(())) => None,
             Ok(Err(refusal)) => {
+                refused(player, &refusal);
                 debug!(%refusal, "{name} refused");
                 Some(refusal)
             }
@@ -1622,7 +1832,11 @@ async fn grant_event(
     let switch = given.as_ref().and_then(|given| given.switch.as_ref());
     if let Some(switch) = switch {
         entry.class = Some(switch.wire);
-        frame.extend(protocol::class_grant_reply(own, switch.wire));
+        frame.extend(protocol::class_grant_reply(
+            own,
+            switch.wire,
+            switch.subclass,
+        ));
     }
     let done = protocol::grant_complete(own, item, component.into(), given.is_some());
     frame.push(done);
@@ -1632,7 +1846,11 @@ async fn grant_event(
             frame.extend(given.update);
             frame.extend(given.switch.as_ref().and_then(own_class_update));
         }
-        None => note_event(entry, net_event::GRANT, "an item's grant refused"),
+        None => {
+            // The host counted the refusal's type; this closes the request as refused.
+            player.refusals.fetch_add(1, Ordering::Relaxed);
+            note_event(entry, net_event::GRANT, "an item's grant refused");
+        }
     }
     conn.send_frame(&frame).await
 }
@@ -1707,7 +1925,10 @@ async fn equip(
         .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(refusal)) => debug!(%refusal, kind, "Equip refused"),
+        Ok(Err(refusal)) => {
+            refused(player, &refusal);
+            debug!(%refusal, kind, "Equip refused");
+        }
         Err(gone) => debug!(%gone, "Equip not done"),
     }
     Ok(())
@@ -1823,6 +2044,7 @@ async fn unequip(
                 })
                 .await;
             if let Ok(Err(refusal)) = done {
+                refused(player, &refusal);
                 debug!(%refusal, "Unequip of a collectable refused; nothing changed");
             }
         }
@@ -1846,7 +2068,10 @@ async fn put_style(player: &Player<'_>, entry: &Entry, style: String, on: bool) 
         .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(refusal)) => debug!(%refusal, on, "a style refused"),
+        Ok(Err(refusal)) => {
+            refused(player, &refusal);
+            debug!(%refusal, on, "a style refused");
+        }
         Err(gone) => debug!(%gone, "a style not put on"),
     }
 }
@@ -1867,7 +2092,10 @@ async fn put_costume(player: &Player<'_>, entry: &Entry, skin: String, on: bool)
         .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(refusal)) => debug!(%refusal, on, "a costume refused"),
+        Ok(Err(refusal)) => {
+            refused(player, &refusal);
+            debug!(%refusal, on, "a costume refused");
+        }
         Err(gone) => debug!(%gone, "a costume not put on"),
     }
 }
@@ -1920,20 +2148,106 @@ async fn set_class(
                 abilities = update.is_some(),
                 "class switched"
             );
-            let mut reply = protocol::class_switch_reply(player.entity.0, number);
+            let mut reply = protocol::class_switch_reply(player.entity.0, number, switch.subclass);
             reply.extend(update);
             entry.class = Some(number);
             conn.send_all(&reply).await?;
         }
-        Ok(Err(ClassRefusal::UnknownNumber(number))) => info!(
-            class = number,
-            "SetClass names a class number troved has no class for; ignored (the number belongs \
-             in crate::world::classes::CLASS_NUMBERS once its class is known)"
-        ),
-        Ok(Err(error)) => info!(%error, "class switch refused"),
+        Ok(Err(refusal @ ClassRefusal::UnknownNumber(number))) => {
+            refused(player, &refusal);
+            info!(
+                class = number,
+                "SetClass names a class number troved has no class for; ignored (the number \
+                 belongs in crate::world::classes::CLASS_NUMBERS once its class is known)"
+            );
+        }
+        Ok(Err(error)) => {
+            refused(player, &error);
+            info!(%error, "class switch refused");
+        }
         Err(gone) => debug!(%gone, "class switch not done"),
     }
     Ok(())
+}
+
+/// A `SetSubclass` (`crate::world::host`'s `subclass` module): checked by the world host when it
+/// arrives, a refusal answered at once with `OnSubclassChangeComplete (-1)`, an accepted one
+/// answered [`super::EQUIP_ANSWER_DELAY`] later ([`answer_subclass`]), so that no new binding meets
+/// a tooltip of the client's frame (docs/research/client-crashes.md section 8). One waiting already
+/// refuses the next (ours).
+async fn set_subclass(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) -> Result<(), ConnError> {
+    if !entry.joined {
+        debug!("SetSubclass before the player entered its world; ignored");
+        return Ok(());
+    }
+    let refuse = protocol::subclass_reply(player.entity.0, -1);
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(asked) = net_event::set_subclass_classes(&params) else {
+        note_event(entry, name, "SetSubclass in another layout; refused");
+        return conn.send(&refuse).await;
+    };
+    if entry.subclass_due.is_some() {
+        debug!("a SetSubclass while one waits; refused");
+        return conn.send(&refuse).await;
+    }
+    let (session, received) = (player.session, Instant::now());
+    let checked = player.instance.host.call_world(move |store, world| {
+        world.check_subclass(store, session, asked, received.into_std())
+    });
+    match checked.await {
+        Ok(Ok(())) => {
+            entry.subclass_due = Some((received + super::EQUIP_ANSWER_DELAY, asked));
+            Ok(())
+        }
+        Ok(Err(refusal)) => {
+            // trove-world's rule by its own variant; troved's own (a class it cannot name, a
+            // store failure) by the wrapper's.
+            match &refusal {
+                host::SubclassRefused::Refused(rule) => refused(player, rule),
+                other => refused(player, other),
+            }
+            debug!(%refusal, "a subclass refused");
+            conn.send(&refuse).await
+        }
+        Err(gone) => {
+            debug!(%gone, "a subclass not checked");
+            conn.send(&refuse).await
+        }
+    }
+}
+
+/// The answer to the waiting `SetSubclass`, done by the world host ([`host::WorldHost::set_subclass`]):
+/// its frame, or `OnSubclassChangeComplete (-1)` when it is refused now.
+async fn answer_subclass(
+    player: &Player<'_>,
+    conn: &mut Conn,
+    entry: &mut Entry,
+) -> Result<(), ConnError> {
+    let Some((_, asked)) = entry.subclass_due.take() else {
+        return Ok(());
+    };
+    let session = player.session;
+    let set = player.instance.host.call_world(move |store, world| {
+        world.set_subclass(store, session, asked, std::time::Instant::now())
+    });
+    let frame = match set.await {
+        Ok(Ok(frame)) => frame,
+        Ok(Err(refusal)) => {
+            debug!(%refusal, "a subclass refused at its answer");
+            vec![protocol::subclass_reply(player.entity.0, -1)]
+        }
+        Err(gone) => {
+            debug!(%gone, "a subclass not set");
+            vec![protocol::subclass_reply(player.entity.0, -1)]
+        }
+    };
+    conn.send_frame(&frame).await
 }
 
 /// The update of the player's own entity after `switch`, a class switch or a purchase that made
@@ -2023,6 +2337,7 @@ async fn purchase(
     let granted = match granted {
         Ok(Ok(granted)) => granted,
         Ok(Err(error)) => {
+            refused(player, &error);
             info!(%error, "purchase of a class refused");
             return Ok(());
         }
@@ -2033,7 +2348,7 @@ async fn purchase(
     };
     let bought = match granted {
         Some(switch) => {
-            let class = switch.wire;
+            let (class, subclass) = (switch.wire, switch.subclass);
             let update = own_class_update(&switch);
             let abilities = update.is_some();
             entry.class = Some(class);
@@ -2043,7 +2358,11 @@ async fn purchase(
                 abilities,
                 "class bought in the store: granted and active"
             );
-            shop::Bought::Granted { class, update }
+            shop::Bought::Granted {
+                class,
+                subclass,
+                update,
+            }
         }
         None => {
             info!(
@@ -2083,6 +2402,7 @@ async fn buy(
             Ok(())
         }
         Ok(Err(reason)) => {
+            refused(player, &reason);
             note_event(entry, shop::REQUEST_PURCHASE, "a store purchase refused");
             let refusal = shop::refusal(own, product, currency, reason);
             conn.send(&refusal).await
@@ -2095,9 +2415,10 @@ async fn buy(
 }
 
 /// Logs an ignored net event by name: at info level the first time this connection sees the
-/// name (for at most [`EVENT_NAMES_AT_INFO`] names), at debug afterwards. Parameters are never
-/// logged: they can hold player names.
+/// name (for at most [`EVENT_NAMES_AT_INFO`] names), at debug afterwards, and counts it ignored
+/// for the telemetry, with `what`. Parameters are never logged: they can hold player names.
 fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
+    entry.outcome = Outcome::Ignored(what);
     let first =
         entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned());
     if first {
@@ -2109,8 +2430,9 @@ fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
 
 /// Logs a net event troved does not handle as [`note_event`] does, with the kinds of its
 /// parameters the first time ([`net_event::describe_kinds`]: kinds only, never a value), so that
-/// the log shows its form (`SetAimDirection`, for one).
+/// the log shows its form (`SetAimDirection`, for one); the telemetry counts it unhandled.
 fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
+    entry.outcome = Outcome::Unhandled;
     let first =
         entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned());
     if first {
@@ -2164,6 +2486,7 @@ mod tests {
             wire: 6,
             key: "icemage".into(),
             changed,
+            subclass: -1,
             ids: OwnIds {
                 entity: 41,
                 embedded,

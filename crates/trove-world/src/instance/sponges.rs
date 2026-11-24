@@ -2,8 +2,9 @@
 //! holds a 0x1A0 ([`Sponge`]), whose entity, at its first tick, asks the world to take each cell
 //! within f0 of where it stands that holds one of its liquids or a kind it takes as one
 //! (`crate::ability_entities`). Where its thrower may edit, as for a placement, and the cell is
-//! not protected ([`PROTECTED_CELL_BIT`]), the cell becomes air as the world's edit or the lot's,
-//! the tick's cells in one block change to every player present, and the thrower gets one block of
+//! not protected ([`PROTECTED_CELL_BIT`]), the cell becomes air as the world's edit or the lot's, a
+//! flowed cell leaving the flow's layer (`crate::flow`), the tick's cells in one block change to
+//! every player present, which wakes the flow there, and the thrower gets one block of
 //! the liquid's item for each into its build bag with no cube (`crate::Registry::credit_loot`):
 //! the client palette's item of the liquid's kind at value 0 (`placeable/block/gameplay/water`
 //! for 19, FACT the install). Its shell stops on a liquid's top (0xAE f21), so it takes the top.
@@ -21,7 +22,7 @@ use super::Instance;
 use crate::ability_entities::cells::shape_cells;
 use crate::block::Block;
 use crate::columns::PROTECTED_CELL_BIT;
-use crate::events::{BlockChange, Outgoing, SessionId, WorldEvent};
+use crate::events::{BlockChange, Outgoing, SessionId};
 use crate::guard::{self, EditCause};
 use crate::loot::ItemStack;
 
@@ -58,12 +59,17 @@ impl Instance {
                 let Some(permit) = permit.ok().filter(|_| data & PROTECTED_CELL_BIT == 0) else {
                     continue;
                 };
-                // Written, not edited (`Instance::edit`): generated water is no block, so its
-                // change to air would be none there.
-                if self.write_block(&permit, Block::Air) {
+                // A flowed cell goes from the flow's layer (crate::flow); the world's own is
+                // written, not edited (`Instance::edit`): generated water is no block, so its
+                // change to air would be none there. A flowed cell over it goes with it.
+                let base = self.blocks().base_cell(pos, self.is_open());
+                let own =
+                    base.is_some_and(|base| soak.sponge.liquid_of(i64::from(base.kind)).is_some());
+                let flowed = self.take_flowed(pos);
+                if (own && self.write_block(&permit, Block::Air)) || flowed {
                     changes.push(BlockChange {
                         pos,
-                        block: Block::Air,
+                        block: self.block_at(pos),
                     });
                     let blocks = &self.content.blocks;
                     let id = blocks.palette_block(liquid, 0, 0);
@@ -75,9 +81,6 @@ impl Instance {
                 given.push((soak.thrower, items));
             }
         }
-        if changes.is_empty() {
-            return (Vec::new(), given);
-        }
-        (self.to_all(&WorldEvent::BlocksChanged(changes)), given)
+        (self.tell_changes(changes, None), given)
     }
 }

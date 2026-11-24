@@ -5,7 +5,7 @@
 # two, its gem_box a count between the two of data/loot.yaml's gem_boxes box for the zone level, its found what its
 # finder is told when it hits. A dungeon chest's prefab's tags roll too, and a dead mob's for its killer and each player
 # near it (but a noloot mob, one with no 0x4E and one in a Shadow Tower room). Tags the file lacks give nothing:
-# chaoschestdroplong, astralechoesdrop(long), foci_gem_box_timer, later eras' tables, and the Daughter's rareloot, her
+# chaoschestdroplong, astralechoesdroplong, foci_gem_box_timer, later eras' tables, and the Daughter's rareloot, her
 # page naming no mount (WIKI).
 #
 # WIKI ST: the vault holds gear of any rarity above Legendary and Shadow Shards (Shadow Caches for higher
@@ -25,6 +25,10 @@ chaoschestdrop:
   # Shop Q2: and a Credit Pouch (250 credits on use, FACT), ours 5 %.
   - chance: 5
     items: {item/consumable/credits250_noauction: [1, 1]}
+# Astral Echoes, the Celestial's currency for the star chart's spheres (subclass and star chart design section 2.4):
+# FACT text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4); ours
+# the 20 to 30, with no OBSERVED basis (backlog: count a capture's chest echoes).
+astralechoesdrop: [{items: {item/currency/progression/progression_essence: [20, 30]}}]
 # A lair's and a dungeon's chest (progression design-v2 2.4, design-final 2.4 and 3.2): each prefab carries raredrop,
 # chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); the owner, 2026-11-23: no
 # Glim and no Radiant Cache from chests.

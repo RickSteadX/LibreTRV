@@ -60,8 +60,8 @@ pub(super) type Looks =
     std::collections::BTreeMap<u64, (protocol::SlotOverrides, protocol::LookDelta)>;
 use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
-    HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, Part, PlayerProfile, dressed_pieces,
-    familiar_birth, minion_birth, minion_states_wire,
+    HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, POLE_HIDES_WEAPON, Part,
+    PlayerProfile, dressed_pieces, familiar_birth, minion_birth, minion_states_wire,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -443,6 +443,10 @@ impl WorldHost {
     /// | `DashAimed` | `ReceiveItemRPC` of the teleport's item, `SetPositionTarget (target, position)` on its 0x78 ([`protocol::dash_aim`]), to the others | world, reliable | FACT mode 2 (`FUN_14075cb10`); the field 4 ours |
     /// | `DashLeapt` | `ReceiveItemRPC` of the leap's item, `SetLeapVelocity (velocity)` on its 0x78 ([`protocol::dash_leap`]), to the others | world, reliable | FACT mode 2 (`FUN_14075c980`); the field 4 ours |
     /// | `InteractionCancelled` | `CancelInteractionRPC (counter)` on the player ([`protocol::cancel_interaction`]), to whom trove-world names | world, reliable | FACT modes 1 and 3 (docs/research/abilities-icemage.md section 3.2) |
+    /// | `FishingState` | `WORLD_ENTITY_UPDATE` of 0x202 f0 ([`protocol::fishing_state_update`]), to the others alone; at 1 and 0 the rig's delta of the pole at `AP_pole` and the weapon off, or back, and the weapon's hide element ahead of it, the look kept as an equip's ([`WorldHost::route`]) | world, reliable | FACT flag 0xA1, the owner skips its own; FACT `FUN_1406d36c0`, `FUN_1406d3b20` the authority's look; OBSERVED 1, 2, 3, 0 and the look on an observer (the fishing design's section 1.2); G11 the 0x24 |
+    /// | `LureSpawned` | `SpawnedLure (int64 bobber)` on 0x202 ([`protocol::spawned_lure`]), to whom trove-world names: every player present | world, reliable | FACT the handler `FUN_1406d4640`; OBSERVED on an observer, after the bobber's spawn (the fishing design's section 1.2); G2 the owner's |
+    /// | `FishCaught` | `SpawnedLoot (int rarity)` on 0x202 ([`protocol::spawned_loot`]), to the fisher alone, after its catch's drop | world, reliable | FACT the handler `FUN_1406d43e0` plays the catch's sound; G3 its frame |
+    /// | `FishingCancelled` | `CancelFishing ()` on 0x202 ([`protocol::cancel_fishing`]), to whom trove-world names: the owner first, then the others, ahead of its cast's removals | world, reliable | FACT the handler; OBSERVED a timeout's on an observer; ours (G4) that every server reset sends it |
     /// | `EnergySet` | `SetCombatEnergyLocal (int)` ([`protocol::set_combat_energy_local`]), to the owner | world, reliable | FACT, OBSERVED (docs/research/abilities-icemage.md section 3.4) |
     /// | `SaveRearmed` | `<0x02 {11: −10}>` ([`protocol::death_save_update`], [`SAVE_REARMED`]), to the owner | world, reliable | FACT `FUN_1408c1be0`, OBSERVED after each of 7 automatic drinks (hub-world) |
     /// | `FuelChanged` | `OnFuelChanged (type, old, new)` ([`protocol::on_fuel_changed`]); after a route's events, one 0x1CC update of each holder's pools they changed ([`protocol::fuel_update`], `WorldHost::route`), led by 0x194's in-place change of the count each flask they feed shows (`<0x174 f0>`, [`crate::world::content::PlayerBuilder::charges_patch`]) | world, reliable | FACT, OBSERVED (the ninja design's section 2.5; the flask's, every drink and refill of the goldens) |
@@ -474,7 +478,7 @@ impl WorldHost {
         looks: &Looks,
         told_size: Option<u64>,
     ) -> Vec<(Vec<RawMessage>, Via)> {
-        if let Some(frames) = self.encode_engine(event, to, told_size) {
+        if let Some(frames) = self.encode_engine(event, to, looks, told_size) {
             return frames;
         }
         let own = |entity: EntityId| {
@@ -1131,7 +1135,9 @@ impl WorldHost {
                 let member = self.member_of(*player);
                 let own = match *slot {
                     slot_type::FACE => member.and_then(|m| m.look.as_ref().map(Look::face_hide)),
-                    slot_type::WEAPON => member.map(|member| member.weapon_hidden),
+                    slot_type::WEAPON => {
+                        member.map(|member| member.weapon_hidden | self.pole_hides(*player))
+                    }
                     _ => None,
                 };
                 let slot = u64::try_from(*slot).unwrap_or(0);
@@ -1494,10 +1500,26 @@ impl WorldHost {
         self.registry.instance(world)?.player(session)
     }
 
+    /// The model of the pole `session`'s player fishes with, "" when it does not fish
+    /// ([`PlayerProfile::pole`]).
+    pub(super) fn pole_in_hand(&self, session: SessionId) -> &str {
+        let pole = self.registry.fishing_pole(session);
+        let pole = pole.and_then(|pole| self.registry.content().fishing.pole(pole));
+        pole.map_or("", |pole| pole.blueprint.as_str())
+    }
+
+    /// The bit the pole in the hand of `entity`'s player sets in its weapon's hide element,
+    /// [`POLE_HIDES_WEAPON`] while it fishes with one, else 0.
+    fn pole_hides(&self, entity: EntityId) -> i64 {
+        let session = self.session_of_entity(entity);
+        let fishing = session.is_some_and(|session| !self.pole_in_hand(session).is_empty());
+        if fishing { POLE_HIDES_WEAPON } else { 0 }
+    }
+
     /// The player `view` as the others see it, in the class `class` (a wire number): the name
     /// they are shown ([`Join::shown_name`]), where it stands and faces, its health, progress,
     /// choices, what it holds and its stats sheet ([`Registry::stats`]; OBSERVED, S1), none of its
-    /// slots, without what it does not own (`collections`).
+    /// slots, without what it does not own (`collections`), the pole in its hand while it fishes.
     pub(super) fn shown_profile(&self, view: &PlayerView, class: i64) -> PlayerProfile {
         let member = self.member_of(view.entity);
         let session = self.session_of_entity(view.entity);
@@ -1556,6 +1578,7 @@ impl WorldHost {
                     .unwrap_or_default(),
             )
             .with_weapon_hidden(member.map_or(0, |member| member.weapon_hidden))
+            .with_pole(session.map_or("", |session| self.pole_in_hand(session)))
             .with_costumes(
                 member
                     .map(|member| member.costumes.clone())
@@ -1769,11 +1792,13 @@ impl WorldHost {
     }
 
     /// The encode table's rows of the ability engine's events ([`WorldHost::encode`]),
-    /// `told_size` as in [`WorldHost::encode`]; the owner alone gets its energy and cooldowns.
+    /// `looks` and `told_size` as in [`WorldHost::encode`]; the owner alone gets its energy and
+    /// cooldowns.
     fn encode_engine(
         &self,
         event: &WorldEvent,
         to: SessionId,
+        looks: &Looks,
         told_size: Option<u64>,
     ) -> Option<Vec<(Vec<RawMessage>, Via)>> {
         let own = |entity: EntityId| {
@@ -1821,6 +1846,23 @@ impl WorldHost {
             WorldEvent::InteractionCancelled {
                 player, counter, ..
             } => one(protocol::cancel_interaction(player.0, *counter)),
+            // A cast's begin and its reset carry the pole's look ([`WorldHost::route`]).
+            WorldEvent::FishingState { player, state } if !own(*player) => {
+                let look = looks.get(&player.0).filter(|_| matches!(state, 0 | 1));
+                let rig = look.and_then(|(_, delta)| delta.rig.clone());
+                let hide = look.map(|_| {
+                    let member = self.member_of(*player);
+                    member.map_or(0, |member| member.weapon_hidden) | self.pole_hides(*player)
+                });
+                one(protocol::fishing_state_update(player.0, *state, rig, hide))
+            }
+            WorldEvent::LureSpawned { player, lure } => {
+                one(protocol::spawned_lure(player.0, lure.0))
+            }
+            WorldEvent::FishingCancelled { player } => one(protocol::cancel_fishing(player.0)),
+            WorldEvent::FishCaught { player, rarity } if own(*player) => {
+                one(protocol::spawned_loot(player.0, *rarity))
+            }
             WorldEvent::EnergySet { player, energy } if own(*player) => one(
                 protocol::set_combat_energy_local(player.0, i64::from(*energy)),
             ),
@@ -2208,6 +2250,7 @@ impl WorldHost {
             mask: view.mask,
             life: view.life,
             trap: view.trap,
+            fishing: view.fishing,
         };
         protocol::ability_entity_spawn(&spawn)
             .inspect_err(|error| error!(%error, "an ability entity's birth could not be built"))

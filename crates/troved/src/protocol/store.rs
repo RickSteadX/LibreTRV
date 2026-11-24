@@ -231,19 +231,10 @@ pub fn product_loaded(own: u64, item: i64, product: Vec<u8>) -> RawMessage {
 }
 
 /// The class events of a grant, to the player only, on its own entity with field 4 = 10:
-/// `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int -1)`
-/// (OBSERVED for the class coin's grant, S1 15:56:00; a switch's last is 0,
-/// [`class_switch_reply`]).
+/// `PlayInitSound(int class)`, `OnClassChangeComplete()`, `OnSubclassChangeComplete(int
+/// subclass)`, the class's subclass, -1 for a class just owned (OBSERVED -1 for the class coin's
+/// grant, S1 15:56:00; [`class_switch_reply`]).
 #[must_use]
-pub fn class_grant_reply(entity: u64, class: i64) -> Vec<RawMessage> {
-    let mut reply = class_switch_reply(entity, class);
-    if let Some(last) = reply.last_mut() {
-        *last = net_event_message(
-            entity,
-            net_event::ON_SUBCLASS_CHANGE_COMPLETE,
-            &[Param::Int(-1)],
-            net_event::SET_CLASS_CONSTANT,
-        );
-    }
-    reply
+pub fn class_grant_reply(entity: u64, class: i64, subclass: i64) -> Vec<RawMessage> {
+    class_switch_reply(entity, class, subclass)
 }

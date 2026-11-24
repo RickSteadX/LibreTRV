@@ -859,6 +859,27 @@ pub enum Condition {
         /// Field 3.
         mode: i64,
     },
+    /// `subclasspowerrank`: the power rank of the actor's subclass, the class its active class has
+    /// as subclass, against f0 and f1 by the mode f2, as [`Condition::PowerRank`]'s; never without
+    /// a subclass (FACT `FUN_140859800`, the subclass passives' tier gates).
+    SubclassPowerRank {
+        /// Field 0.
+        low: i64,
+        /// Field 1.
+        high: i64,
+        /// Field 2.
+        mode: i64,
+    },
+    /// `subclasslevel`: the level of the actor's subclass, as [`Condition::SubclassPowerRank`]
+    /// reads its power rank (FACT `FUN_140859750`; the Fae Trickster's mount tiers).
+    SubclassLevel {
+        /// Field 0.
+        low: i64,
+        /// Field 1.
+        high: i64,
+        /// Field 2.
+        mode: i64,
+    },
     /// Any other class, not read: it never holds (ours).
     Other(String),
 }
@@ -867,12 +888,19 @@ impl Condition {
     fn read(object: &Object<'_>) -> Self {
         let class = text(object, 0);
         let own = own_fields(object);
+        let band = |own: &Object<'_>| {
+            let at = |field| whole(own, field).unwrap_or(0);
+            (at(0), at(1), at(2))
+        };
         if class.eq_ignore_ascii_case("PowerRank") {
-            Self::PowerRank {
-                low: whole(&own, 0).unwrap_or(0),
-                high: whole(&own, 1).unwrap_or(0),
-                mode: whole(&own, 2).unwrap_or(0),
-            }
+            let (low, high, mode) = band(&own);
+            Self::PowerRank { low, high, mode }
+        } else if class.eq_ignore_ascii_case("subclasspowerrank") {
+            let (low, high, mode) = band(&own);
+            Self::SubclassPowerRank { low, high, mode }
+        } else if class.eq_ignore_ascii_case("subclasslevel") {
+            let (low, high, mode) = band(&own);
+            Self::SubclassLevel { low, high, mode }
         } else if class.eq_ignore_ascii_case("Tags") {
             Self::Tags(strings(&own, 0))
         } else if class.eq_ignore_ascii_case("healthPercent") {
@@ -945,6 +973,8 @@ impl Condition {
         match self {
             Self::Other(_) => false,
             Self::PowerRank { mode, .. }
+            | Self::SubclassPowerRank { mode, .. }
+            | Self::SubclassLevel { mode, .. }
             | Self::HealthPercent { mode, .. }
             | Self::EnergyPercent { mode, .. }
             | Self::Fuel { mode, .. }

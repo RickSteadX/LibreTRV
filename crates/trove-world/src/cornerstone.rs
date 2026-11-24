@@ -976,11 +976,6 @@ impl PlacedCornerstone {
         self.garden.values()
     }
 
-    /// Where its planted cells are in the world.
-    pub(crate) fn garden_cells(&self) -> impl Iterator<Item = BlockPos> {
-        (self.garden.values()).filter_map(|entry| self.lot.world_of(entry.cell))
-    }
-
     /// Takes the fixture `id` away.
     pub(crate) fn take_fixture(&mut self, id: ObjectId) -> Option<Fixture> {
         let fixture = self.fixtures.remove(&id)?;
@@ -1088,6 +1083,12 @@ impl PlacedCornerstone {
         self.cells()
             .filter(move |&(_, pos, _)| self.lot.step_of(pos.y) < steps)
             .map(|(_, pos, shown)| (pos, shown))
+    }
+
+    /// The blocks the owner stored, where they stand in the world ([`crate::flow`]'s lot wake).
+    pub(crate) fn stored(&self) -> impl Iterator<Item = (BlockPos, Block)> + '_ {
+        let cell = |index| self.lot.world_of(local_of_index(index, LOT_DIMS)?);
+        (self.voxels.iter()).filter_map(move |(&index, &block)| Some((cell(index)?, block)))
     }
 
     /// The cells layer step `step` writes, and their blocks.

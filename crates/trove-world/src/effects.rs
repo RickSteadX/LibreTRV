@@ -704,8 +704,10 @@ impl Sim {
     /// ([`Sim::zone_at`]), none off one, its world type the instance's, and its pools a player's,
     /// or another holder's while it holds any (ours, as troved makes a pool at its first change);
     /// its energy share a player's whole energy over its whole stat 3 (FACT `FUN_140857c50`), its
-    /// mode too; its active class the client's number of a player's ([`Sim::class_number`]) and
-    /// its profession level a player's, through the vault route ([`crate::gearcraft::level`]).
+    /// mode too; its active class the client's number of a player's ([`Sim::class_number`]), its
+    /// profession level a player's, through the vault route ([`crate::gearcraft::level`]), and its
+    /// subclass's power rank and level a player's as it keeps them
+    /// ([`crate::Registry::follow_subclass`]), never without a subclass.
     pub(crate) fn meets(&self, actor: EntityId, condition: &Condition, now: Instant) -> bool {
         match condition {
             Condition::PowerRank { low, high, mode } => {
@@ -797,6 +799,11 @@ impl Sim {
                 let level = crate::gearcraft::level(&self.content, player, *profession, route);
                 crate::gearcraft::in_level_band(*mode, *low, *high, level)
             }),
+            Condition::SubclassPowerRank { .. } | Condition::SubclassLevel { .. } => {
+                let standing = self.player_of(actor);
+                let standing = standing.and_then(|(_, player)| player.subclass_standing);
+                crate::subclass::Standing::holds(standing, condition).unwrap_or(false)
+            }
             Condition::Always => true,
             Condition::Other(_) => false,
         }

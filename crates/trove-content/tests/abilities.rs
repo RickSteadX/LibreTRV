@@ -672,6 +672,27 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .count();
     let ready_listed = listed.iter().filter(|path| uses.engine_ready(path)).count();
     assert_eq!(ready_listed + use_items, uses.engine_ready_count());
+    // Each class's subclass passive is read, a lone 0x12A at slot type 34, and runs but for five
+    // whose tiers' triggers hold fields the engine does not run (subclass step SC2).
+    let passives: Vec<(&str, &str)> = uses.subclass_passives().collect();
+    assert_eq!(passives.len(), 18);
+    let mut inert = Vec::new();
+    for (class, path) in passives {
+        let held = uses.get(path).unwrap_or_else(|| panic!("{class}: {path}"));
+        assert_eq!(held.slot_type, Some(34), "{class}");
+        assert!(held.worn_effects().is_some(), "{class}");
+        if !uses.engine_ready(path) {
+            inert.push(class);
+        }
+    }
+    let unrun = [
+        "dracolyte",
+        "knight",
+        "piratelord",
+        "shadowhunter",
+        "tombraiser",
+    ];
+    assert_eq!(inert, unrun);
     // All five of the ice mage's bar abilities and its passive run on the engine, with the
     // class gem's iceshards and highlighted passive.
     for name in ICE_MAGE_BAR
@@ -1447,18 +1468,22 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
         (stock("bomb_bow"), stock("bomb_melee")),
         ((1, Some(1)), (5, Some(1)))
     );
-    // The fuses on the mob side that an ability reaches are the Dracolyte's two idols alone, each
-    // taking 1 a hit (the Dracolyte's step DR8).
-    let reached: BTreeSet<&str> = (uses.iter())
+    // The fuses on the mob side that an ability reaches are the Dracolyte's two idols, each taking
+    // 1 a hit (the Dracolyte's step DR8), and the Fae Trickster subclass passive's nine bomb tiers
+    // (subclass step SC2).
+    let reached: BTreeSet<String> = (uses.iter())
         .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
         .filter(|prefab| prefab.on_mob_side())
-        .map(|prefab| prefab.path.as_str())
+        .map(|prefab| prefab.path.clone())
         .collect();
     let idols = [
         "abilities/dracolyte/idol_bomb2_effect_idol",
         "abilities/dracolyte/idol_bomb_effect_idol",
     ];
-    assert_eq!(reached, BTreeSet::from(idols));
+    let bombs = (1..=9)
+        .map(|n| format!("abilities/subclass/fae_trickster/fae_trickster_effect_bomb_tier{n}"));
+    let fuses: BTreeSet<String> = idols.map(str::to_owned).into_iter().chain(bombs).collect();
+    assert_eq!(reached, fuses);
     let clamps = idols.map(|path| prefabs.get(path).and_then(|idol| idol.clamp));
     assert!(
         clamps

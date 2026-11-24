@@ -159,6 +159,8 @@ pub enum Bought {
     Granted {
         /// The class's wire number.
         class: i64,
+        /// Its subclass's wire number, -1 for none ([`protocol::class_grant_reply`]).
+        subclass: i64,
         /// The own update: for a player troved builds, its class rebuilt as after a switch
         /// (`crate::world::game`). `None`, for content that builds no players, sends none.
         update: Option<RawMessage>,
@@ -194,8 +196,12 @@ pub fn purchase_frames(
         Bought::Paid { update, .. } => {
             vec![std::iter::once(purchased).chain(update.clone()).collect()]
         }
-        Bought::Granted { class, update } => {
-            let mut grant = protocol::class_grant_reply(own, *class);
+        Bought::Granted {
+            class,
+            subclass,
+            update,
+        } => {
+            let mut grant = protocol::class_grant_reply(own, *class, *subclass);
             grant.push(protocol::grant_complete(own, 0, 0, true));
             grant.extend(update.iter().cloned());
             vec![vec![purchased], grant]
@@ -327,6 +333,7 @@ mod tests {
             b"ZQC",
             &Bought::Granted {
                 class: 6,
+                subclass: -1,
                 update: Some(own_update.clone()),
             },
         );
@@ -365,6 +372,7 @@ mod tests {
             b"ZQC",
             &Bought::Granted {
                 class: 6,
+                subclass: -1,
                 update: None,
             },
         );

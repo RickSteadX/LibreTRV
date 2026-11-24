@@ -17,6 +17,7 @@
 //! | Source | Label | Modifiers | FACT |
 //! |---|---|---|---|
 //! | [`Source::Class`] | `classmods` | the class file's stat records of every level up to the active class's ([`trove_content::tables::ClassGear`]) and 15 × the level in power rank | `FUN_140645890`, `FUN_140644b20`, `FUN_140814bd0` |
+//! | [`Source::Subclass`] | `subclassmods` | the active class's subclass (another owned class, [`crate::Registry::set_subclass`]): that class file's subclass stat records of every subclass level up to its own level, summed, and 15 × the levels with records in power rank ([`subclass_modifiers`]); the Fae Trickster's Nullify rows of `UsedForUIOnly` are kept and, relabelled, nullify nothing | `FUN_140645dc0`, `FUN_140644b20`, `FUN_140814d10` |
 //! | [`Source::Equipment`] | the slot type's name (`Hat`, `Face`, `Ring`, `Weapon`, `PVPBanner`, `Edible`) | each gear piece in the active class's six class inventory slots: its 0x82 field 1 and its power rank ([`item_modifiers`]) | `FUN_1407c13f0`, `FUN_140760d30`, `FUN_14078aa90` |
 //! | [`Source::Gems`] | `GEM_USER_STATS` | each gem in the active class's twelve gem slots: its 0x82 field 1, then one power rank modifier of their gem power ranks' sum, 0 without gems ([`gem_modifiers`], [`crate::sockets::gem_power_rank`]) | `FUN_140690ef0`, `FUN_140692290` |
 //! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: troved's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
@@ -37,6 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use trove_content::tables::{
     ArmorStat, ClassGear, CollectionBonus, ItemDef, MasteryTable, Modifier, PowerRankTable,
@@ -122,6 +124,10 @@ pub const MASTERY_LABEL: &str = "metamods";
 /// The class progression's label (FACT, `FUN_140645890`).
 pub const CLASS_LABEL: &str = "classmods";
 
+/// The subclass's label: every subclass record goes under it, the file's own labels dropped (FACT,
+/// `FUN_140645dc0`; OBSERVED, one modifier per stat in the goldens).
+pub const SUBCLASS_LABEL: &str = "subclassmods";
+
 /// The gems' label (FACT, `FUN_140690ef0`, the string at `0x141357a50`).
 pub const GEM_LABEL: &str = "GEM_USER_STATS";
 
@@ -175,6 +181,8 @@ pub mod op {
 pub enum Source {
     /// The class progression.
     Class,
+    /// The active class's subclass ([`subclass_modifiers`]).
+    Subclass,
     /// The gear piece in the active class's slot of this slot type.
     Equipment(i64),
     /// What the host grants (troved: the collection bonuses).
@@ -209,7 +217,7 @@ pub enum Source {
 impl Source {
     /// Whether the authority's adder merges this source's modifiers ([`merged`]): it merges only
     /// a modifier without a source entity (f4 −1; FACT `FUN_1408f17e0`), as every one of the
-    /// class, gear, gems, bonuses, chosen, mastery, armor, Patron and Daily Bonus sources is, and never an
+    /// class, subclass, gear, gems, bonuses, chosen, mastery, armor, Patron and Daily Bonus sources is, and never an
     /// effect's, whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`; the note's
     /// section 3.6), nor a summon's cast modifiers, whose source is the item (FACT
     /// `FUN_14079f120`). Every variant is named, so a new one decides how it merges.
@@ -217,6 +225,7 @@ impl Source {
     pub fn merges(self) -> bool {
         match self {
             Self::Class
+            | Self::Subclass
             | Self::Equipment(_)
             | Self::Bonuses
             | Self::Chosen
@@ -754,6 +763,26 @@ pub fn class_modifiers(gear: Option<&ClassGear>, level: u32) -> Vec<Modifier> {
     modifiers
 }
 
+/// A subclass's modifiers, the class of `gear` at its own `level` (FACT, `FUN_140645dc0`,
+/// `FUN_140814d10`): its subclass stat records of every subclass level up to it, labelled
+/// [`SUBCLASS_LABEL`] and summed as the adder merges them ([`merged`]), then 15 × the subclass
+/// levels with records in power rank under the same label; none for a class with no records (ours:
+/// no zero row).
+#[must_use]
+pub fn subclass_modifiers(gear: &ClassGear, level: u32) -> Vec<Modifier> {
+    let level = u64::from(level.max(1));
+    let rows = gear.subclass_stats_at(level).map(|record| Modifier {
+        label: SUBCLASS_LABEL.to_owned(),
+        ..record.clone()
+    });
+    let mut modifiers = merged(rows.collect());
+    let levels = i64::try_from(gear.subclass_levels_at(level)).unwrap_or_default();
+    if levels > 0 {
+        modifiers.push(power_rank_modifier(15 * levels, SUBCLASS_LABEL));
+    }
+    modifiers
+}
+
 /// A gear piece's power rank (FACT, `FUN_14078aa90`, in the client's single precision): its
 /// rarity's power rank `base`; `n` the sum of its rolls' boosts, twice the number of rolls for a
 /// ring; `p = base × (1 + 0.0375 n)`; `k` its level; `round(max(p × (1 + 0.06 k), p + k))`.
@@ -786,7 +815,7 @@ pub fn item_modifiers(
     let stats = match data {
         ItemData::Gear(gear) => gear.stats.as_slice(),
         ItemData::Gem(gem) => gem.stats.as_slice(),
-        ItemData::Plain => prefab_stats.unwrap_or_default(),
+        ItemData::Plain | ItemData::Fish(_) => prefab_stats.unwrap_or_default(),
     };
     let mut modifiers: Vec<Modifier> = stats
         .iter()
@@ -895,7 +924,7 @@ pub(crate) fn merge(change: &mut StatChange, later: StatChange) {
 /// Which sources a restat recomputes ([`Registry::restat`]); the armor follows every restat.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Restat {
-    /// The class progression: a class switch, a level up.
+    /// The class progression and the subclass: a class switch, a level up, a subclass chosen.
     pub(crate) class: bool,
     /// The active class's gear and gems: a class switch, an equip, a change of the class
     /// inventory, a gem socketed or removed.
@@ -1059,7 +1088,33 @@ impl Registry {
             return Ok(Vec::new());
         }
         let power_rank = (after != before).then_some(after);
-        Ok(stats_events(sessions, session, entity, change, power_rank))
+        let mut events = stats_events(sessions, session, entity, change, power_rank);
+        events.extend(self.follow_subclass(session, Instant::now()));
+        Ok(events)
+    }
+
+    /// The power rank of `session`'s player's class `class` (the subclass and star chart design,
+    /// section 2.2): its sheet with `class`'s own sources in place of the active class's (its
+    /// level, its gear in its six class inventory slots, none unbound but the active class's, and
+    /// its gems) and no subclass, every account-wide source kept. INFERRED to be the exe's
+    /// per-class power rank, which the subclass passives' tier gates read (`FUN_140814910`: the
+    /// class's own parts and the account-wide share). `None` when it is in no world.
+    #[must_use]
+    pub fn class_power_rank(&self, session: SessionId, class: ClassId) -> Option<i64> {
+        let player = self.player(session)?;
+        let unbound = (class == player.class).then(|| player.unbound.clone());
+        let mut sheet = player.stats.clone();
+        let mut sources = vec![
+            (Source::Class, self.class_source(class, &player.progress)),
+            (Source::Subclass, Vec::new()),
+            (Source::Gems, self.gem_source(class, &player.inventory)),
+        ];
+        let unbound = unbound.unwrap_or_default();
+        sources.extend(self.equipment_sources(class, &player.inventory, &unbound));
+        for (source, modifiers) in sources {
+            sheet.set(source, modifiers);
+        }
+        Some(sheet.power_rank())
     }
 
     /// The class progression's modifiers of `class` at the level `progress` gives it.
@@ -1070,6 +1125,21 @@ impl Registry {
     ) -> Vec<Modifier> {
         let level = progress.get(&class).copied().unwrap_or_default().level;
         class_modifiers(self.class_gear(class), level)
+    }
+
+    /// The modifiers of the subclass of `class` among `subclasses`, at that class's level in
+    /// `progress` ([`subclass_modifiers`]); none without one.
+    fn subclass_source(
+        &self,
+        class: ClassId,
+        subclasses: &BTreeMap<ClassId, ClassId>,
+        progress: &BTreeMap<ClassId, Progress>,
+    ) -> Vec<Modifier> {
+        let Some(&subclass) = subclasses.get(&class) else {
+            return Vec::new();
+        };
+        let level = progress.get(&subclass).copied().unwrap_or_default().level;
+        (self.class_gear(subclass)).map_or_else(Vec::new, |gear| subclass_modifiers(gear, level))
     }
 
     /// The gear table of `class`.
@@ -1165,8 +1235,8 @@ impl Registry {
         Some(&held.item)
     }
 
-    /// The stats of a player joining with `base` and `bonuses` as its class `class`, at the levels
-    /// of `progress`, holding `inventory`, its class's gear bound but for the slot types of
+    /// The stats of a player joining with `base` and `bonuses` as its class `class` with the
+    /// subclasses `subclasses`, at the levels of `progress`, holding `inventory`, its class's gear bound but for the slot types of
     /// `unbound`. Its active class is owned: a join takes an owned class or the starter, and
     /// without a starter class every class is available
     /// ([`crate::RegistryOptions::starter_class`]).
@@ -1174,7 +1244,7 @@ impl Registry {
         &self,
         base: &[f32; STAT_COUNT],
         (bonuses, chosen): (Vec<Modifier>, Vec<Modifier>),
-        class: ClassId,
+        (class, subclasses): (ClassId, &BTreeMap<ClassId, ClassId>),
         progress: &BTreeMap<ClassId, Progress>,
         (inventory, unbound): (&Inventory, &BTreeSet<i64>),
     ) -> StatSheet {
@@ -1182,6 +1252,8 @@ impl Registry {
         sheet.set(Source::Bonuses, bonuses);
         sheet.set(Source::Chosen, chosen);
         sheet.set(Source::Class, self.class_source(class, progress));
+        let subclass = self.subclass_source(class, subclasses, progress);
+        sheet.set(Source::Subclass, subclass);
         for (source, modifiers) in self.equipment_sources(class, inventory, unbound) {
             sheet.set(source, modifiers);
         }
@@ -1226,6 +1298,8 @@ impl Registry {
                 Source::Class,
                 self.class_source(player.class, &player.progress),
             ));
+            let subclass = self.subclass_source(player.class, &player.subclasses, &player.progress);
+            sources.push((Source::Subclass, subclass));
         }
         if what.equipment {
             sources.extend(self.equipment_sources(
@@ -1339,6 +1413,7 @@ impl Registry {
         if !change.is_empty() {
             events.extend(stats_events(sessions, session, entity, change, power_rank));
         }
+        events.extend(self.follow_subclass(session, Instant::now()));
         events
     }
 

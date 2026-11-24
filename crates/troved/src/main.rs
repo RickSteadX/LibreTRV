@@ -42,10 +42,18 @@ fn run(cli: &Cli) -> ExitCode {
         }
     };
     let exemptions = logging::Exemptions::from_config(&cli.config, &config);
-    if let Err(error) = logging::init_with(&config.logging.level, config.logging.format, exemptions)
-    {
+    let telemetry = config.telemetry.enabled;
+    if let Err(error) = logging::init_with(
+        &config.logging.level,
+        config.logging.format,
+        exemptions,
+        telemetry,
+    ) {
         eprintln!("troved: {error}");
         return ExitCode::from(EXIT_CONFIG);
+    }
+    if telemetry {
+        troved::telemetry::install_panic_hook();
     }
     for warning in config.warnings() {
         warn!(key = %warning.key, "{}", warning.message);

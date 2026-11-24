@@ -63,6 +63,7 @@ pub mod ability_entities;
 pub mod adventure;
 pub mod allies;
 pub mod attack;
+pub mod baits;
 mod block;
 pub mod block_kinds;
 pub mod boosts;
@@ -89,7 +90,9 @@ mod error;
 mod events;
 pub mod explored;
 pub mod finder;
+pub mod fishing;
 pub mod flask;
+pub mod flow;
 pub mod forge;
 pub mod fuel;
 pub mod garden;
@@ -113,6 +116,7 @@ mod moves;
 mod objects;
 pub mod pads;
 pub mod progress;
+pub mod progression;
 pub mod provisional;
 mod registry;
 mod requirements;
@@ -121,6 +125,7 @@ pub mod sockets;
 pub mod spawner;
 pub mod stats;
 pub mod stream;
+pub mod subclass;
 mod terrain;
 #[cfg(test)]
 pub(crate) mod test_rig;
@@ -172,8 +177,8 @@ pub use instance::{
     EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
 };
 pub use inventory::{
-    ContainerKind, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item, ItemData,
-    Slot,
+    ContainerKind, FishData, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item,
+    ItemData, Slot,
 };
 pub use loot::{ItemStack, LootCube, LootDrop, LootOutcome, LootPick};
 pub use mobs::{

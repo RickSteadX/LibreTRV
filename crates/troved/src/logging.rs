@@ -21,8 +21,10 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
-use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
 use zeroize::Zeroize;
 
 use crate::config::{Config, LogFormat};
@@ -83,10 +85,11 @@ impl Exemptions {
     }
 
     /// The paths troved logs from `config` and from the command line: the configuration file,
-    /// `install.path`, `store.db_path`, `admin.socket`, the three `protocol` directories and
-    /// `golden.dir`, as `Path::display` writes them.
+    /// `install.path`, `store.db_path`, `admin.socket`, the three `protocol` directories,
+    /// `golden.dir` and the telemetry's directory, as `Path::display` writes them.
     #[must_use]
     pub fn from_config(config_file: &Path, config: &Config) -> Self {
+        let telemetry = config.telemetry_dir();
         Self::new(
             [
                 config_file,
@@ -97,6 +100,7 @@ impl Exemptions {
                 &config.protocol.schemas_dir,
                 &config.protocol.secrets_dir,
                 &config.golden.dir,
+                &telemetry,
             ]
             .into_iter()
             .map(|path| path.display().to_string()),
@@ -247,10 +251,13 @@ pub enum LoggingError {
 ///
 /// [`LoggingError`] for an invalid filter or a second installation.
 pub fn init(level: &str, format: LogFormat) -> Result<(), LoggingError> {
-    init_with(level, format, Exemptions::default())
+    init_with(level, format, Exemptions::default(), false)
 }
 
-/// [`init`] with the exemptions of [`Exemptions::from_config`].
+/// [`init`] with the exemptions of [`Exemptions::from_config`], and with `telemetry` the
+/// telemetry's [`CallsiteLayer`](crate::telemetry::CallsiteLayer) beside the log output: it
+/// counts every event at `WARN` and above by its callsite, under a filter of its own, so the
+/// log's filter and its output stay as they are.
 ///
 /// # Errors
 ///
@@ -259,18 +266,30 @@ pub fn init_with(
     level: &str,
     format: LogFormat,
     exemptions: Exemptions,
+    telemetry: bool,
 ) -> Result<(), LoggingError> {
     let filter = EnvFilter::try_new(level)?;
     let writer = RedactingMakeWriter::with_exemptions(io::stderr, exemptions);
-    let builder = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
         .with_target(true);
-    let installed = match format {
-        LogFormat::Text => builder.without_time().with_ansi(false).try_init(),
-        LogFormat::Json => builder.json().try_init(),
+    let output = match format {
+        LogFormat::Text => layer
+            .without_time()
+            .with_ansi(false)
+            .with_filter(filter)
+            .boxed(),
+        LogFormat::Json => layer.json().with_filter(filter).boxed(),
     };
-    installed.map_err(|_| LoggingError::AlreadyInstalled)
+    let callsites = telemetry.then(|| {
+        crate::telemetry::CallsiteLayer::new()
+            .with_filter(tracing_subscriber::filter::LevelFilter::WARN)
+    });
+    tracing_subscriber::registry()
+        .with(output)
+        .with(callsites)
+        .try_init()
+        .map_err(|_| LoggingError::AlreadyInstalled)
 }
 
 #[cfg(test)]

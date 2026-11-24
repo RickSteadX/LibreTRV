@@ -25,6 +25,7 @@ metrics:
   SecondsLoggedIn: {feed: seconds_in_world}
   PinatasThrown:   {feed: pinata_thrown}
   PinatasLooted:   {feed: pinata_looted, src: "WIKI: each drop roll"}
+  ItemsFished:     {feed: fished, src: "FACT: boots count (Catch Fish (or Boots!))"}
   # Only what loot and the Loot Collector put in the bag; purchases, claims and grants do not count.
   InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "FACT: troved's Infinium"}
   GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: troved's Glim"}

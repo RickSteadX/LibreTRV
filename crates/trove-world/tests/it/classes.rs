@@ -116,8 +116,9 @@ fn every_class_of_the_install_is_switchable() {
         assert_eq!(content.blocks.palette_len(), 329);
         // The block items beyond the palette (docs/research/s9-map-columns.md section 12), then
         // the seeds, and the resource plants, small plants and decorations they grow into (the
-        // gardening design's section 3), and the garden plants with a period (section 4).
-        assert_eq!(content.blocks.len(), 329 + 159 + 158 + 131 + 72);
+        // gardening design's section 3), and the garden plants with a period (section 4), then
+        // the fishing pools (fishing and liquid flow step FI7).
+        assert_eq!(content.blocks.len(), 329 + 159 + 158 + 131 + 72 + 33);
         // The items that place objects, and what from (section 14).
         assert_eq!(content.objects.len(), 5_114);
         let spawn = |item: &str| content.objects.item(item).map(|item| item.spawn.as_str());
@@ -182,8 +183,9 @@ fn every_class_of_the_install_is_switchable() {
     );
     // Every block names a material, and the held items name their blocks: a palette path its
     // own entry (or, for a path the palette has twice, the one with the item's material), a block
-    // item beyond the palette its new entry, a seed its sprout; a block a sprout grows into, which
-    // carries a body, none (the gardening design's section 3); objects and other placeables none.
+    // item beyond the palette its new entry, a seed its sprout, a fishing pool its cell; a block a
+    // sprout grows into, which carries a body, none (the gardening design's section 3); objects
+    // and other placeables none.
     for entry in content.blocks.iter() {
         assert!(
             content.blocks.material(entry.id).is_some(),
@@ -194,8 +196,9 @@ fn every_class_of_the_install_is_switchable() {
     for entry in content.blocks.iter().skip(content.blocks.palette_len()) {
         let own = content.blocks.item_block(&entry.key.path);
         let material = content.blocks.material(entry.id);
-        let sprout = material.is_some_and(|material| material.block_type == SPROUT_KIND);
-        let grown = !sprout && content.blocks.body(entry.id).is_some();
+        let items = [SPROUT_KIND, i64::from(trove_world::fishing::FISHING_POOL)];
+        let item = material.is_some_and(|material| items.contains(&material.block_type));
+        let grown = !item && content.blocks.body(entry.id).is_some();
         assert_eq!(own == Some(entry.id), !grown, "{}", entry.key.path);
     }
     let blue = content

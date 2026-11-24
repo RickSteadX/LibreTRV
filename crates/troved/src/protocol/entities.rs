@@ -765,6 +765,42 @@ pub fn no_ride_update(player: u64, reason: i64) -> RawMessage {
     entity_update(player, &[framed_delta(&mount)])
 }
 
+/// The fishing state component 0x202 (index 257): field 0 `KFishingState`, flag 0xA1, which the
+/// owner's client skips in updates of its own player (FACT, encoding.md mode 5).
+pub const FISHING_STATE_COMPONENT: u64 = 0x202;
+
+/// The rig, 0x50 (`crate::world::content::look::RIG`).
+const RIG_COMPONENT: u64 = 0x50;
+
+/// `WORLD_ENTITY_UPDATE {0: player, 1: <0x50 rig> <0x84 hide> <0x202 {0: state}>}` to the
+/// others: the fisher's state, which their copies follow (FACT `FUN_1406d4880`; OBSERVED 1, 2, 3
+/// and 0 on an observer, the fishing design's section 1.2), at a cast's begin and its reset with
+/// what the authority changes of its look there (FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED
+/// in this order): `rig`, the rig's delta of the pole at `AP_pole` and the weapon's parts off, or
+/// back, and `hide`, the weapon's hide element (4 set while it fishes). G11: the cast's 0x24
+/// `{0: 16}` is not sent.
+#[must_use]
+pub fn fishing_state_update(
+    player: u64,
+    state: i64,
+    rig: Option<Vec<u8>>,
+    hide: Option<i64>,
+) -> RawMessage {
+    let mut components = Vec::new();
+    if let Some(rig) = rig {
+        let mut run = UpdateBuilder::new();
+        run.push_raw(RIG_COMPONENT, rig);
+        components.push(run.bytes());
+    }
+    components.extend(hide.map(hide_mask_component));
+    let mut fishing = Delta::new(FISHING_STATE_COMPONENT).expect(IN_SCHEMA);
+    // Flag 0x1: the client never writes it, the official server sends it (OBSERVED).
+    let set = fishing.set_observed(0, 0, Val::Int(state));
+    set.expect(IN_SCHEMA);
+    components.push(framed_delta(&fishing));
+    entity_update(player, &components)
+}
+
 /// A delta of the equipment component setting the hide mask, the OR of the active
 /// `HideEquipmentSlot` reasons, element 0 of field 2: `84 01 <len> be 02 d0 06 04 <zigzag mask> 08
 /// 1e` (OBSERVED form: 1 with a conveyance, `04 02`; 8 in build mode, `04 10`; both, `04 12`).

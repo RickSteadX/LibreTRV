@@ -497,7 +497,8 @@ async fn serve_connection(
         peer = %peer_ip(&peer)
     );
     async {
-        let mut conn = Conn::new(stream, &shared.conn);
+        let tally = shared.telemetry.conn_tally(crate::telemetry::Role::World);
+        let mut conn = Conn::new(stream, &shared.conn, tally);
         let deadline = Instant::now() + shared.timeouts.login;
         let first = tokio::select! {
             () = shared.shutdown.cancelled() => return,
@@ -512,12 +513,18 @@ async fn serve_connection(
                     game::serve(&shared, &instance, conn, message, deadline, conn_id).await;
                 }
                 wire::WorldPostLoginAck::TYPE_ID => {
+                    if let Some(tally) = conn.tally() {
+                        tally.set_role(crate::telemetry::Role::Map);
+                    }
                     mapdata::serve(&shared, &instance, conn, message).await;
                 }
-                other => info!(
-                    message = %type_name(other),
-                    "unexpected first message on a world port; closing"
-                ),
+                other => {
+                    conn.outcome(other, crate::telemetry::Outcome::Unhandled);
+                    info!(
+                        message = %type_name(other),
+                        "unexpected first message on a world port; closing"
+                    );
+                }
             },
         }
     }

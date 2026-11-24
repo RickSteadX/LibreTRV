@@ -1,6 +1,6 @@
 //! What a class may equip, where its gear hangs, what each level adds to its stats, what its
-//! armor stat follows and the damage type its hits of type 4 take: the class prefab's fields 3, 9,
-//! 7, 29 and 18.
+//! armor stat follows, the damage type its hits of type 4 take and what it gives as another class's
+//! subclass: the class prefab's fields 3, 9, 7, 29, 18, 20 and 21.
 //!
 //! FACT, the 103-457 install and the exe (docs/research/gear-items.md sections 2.1, 3.2 and 7.2):
 //!
@@ -28,6 +28,13 @@
 //!   the attacker's class's (FACT, `FUN_140765e60` replaces type 4 through `FUN_140931d80`, class
 //!   definition +0x1390, the field table at `0x140810036` putting f18 at +0x1368;
 //!   docs/research/abilities-icemage.md section 1.1). The ice mage's is 1, Spell.
+//! - Field 20 is the subclass's level map, keyed 1, 10, 15, 20, 25 and 30, each entry of the same
+//!   form as field 7's: its field 2 the stat records the class gives as a subclass at that level of
+//!   its own, which the authority adds for every level up to it (`FUN_140645dc0`), and level 1's
+//!   field 1 the passive item (`abilities/subclass/<dir>/<dir>`), which field 21 names again. On all
+//!   18 classes of 103-457 field 1 is empty above level 1 and fields 0 and 3 to 7 are empty at every
+//!   level; the reader takes fields 1 and 2 and logs any other it finds filled. The Fae
+//!   Trickster's rows are op 3 (Nullify) MovementSpeed labelled `UsedForUIOnly`, kept as they are.
 
 use std::collections::BTreeMap;
 
@@ -36,7 +43,8 @@ use serde::Serialize;
 use super::Modifier;
 use super::catalog::{float, int, objects, text};
 use super::class::CLASS_DIR;
-use crate::binfab::{self, Value};
+use super::effects::paths;
+use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
 /// One entry of field 9 (module docs).
@@ -91,6 +99,11 @@ pub struct ClassGear {
     /// Field 18: the damage type a hit of type 4 takes (module docs); `None` when the prefab
     /// leaves it out.
     pub preferred_damage_type: Option<i64>,
+    /// Field 20: per subclass level, the stat records the class gives as a subclass (levels
+    /// without any are left out).
+    pub subclass_stats: BTreeMap<u64, Vec<Modifier>>,
+    /// The subclass's passive item: field 20 level 1's field 1, else field 21 (module docs).
+    pub subclass_item: Option<String>,
 }
 
 impl ClassGear {
@@ -105,6 +118,32 @@ impl ClassGear {
     pub fn stats_at(&self, level: u64) -> impl Iterator<Item = &Modifier> {
         self.level_stats.range(..=level).flat_map(|(_, mods)| mods)
     }
+
+    /// The subclass stat records of every subclass level up to `level`, in level order.
+    pub fn subclass_stats_at(&self, level: u64) -> impl Iterator<Item = &Modifier> {
+        self.subclass_stats
+            .range(..=level)
+            .flat_map(|(_, mods)| mods)
+    }
+
+    /// How many subclass levels up to `level` give stat records: the authority's subclass power
+    /// rank is 15 times it (FACT, `FUN_140814d10`).
+    #[must_use]
+    pub fn subclass_levels_at(&self, level: u64) -> usize {
+        self.subclass_stats.range(..=level).count()
+    }
+}
+
+/// The entries of a level map field (fields 7 and 20): each level with its record, the first
+/// section of its value.
+fn levels<'v, 'a>(root: &'v Object<'a>, number: u64) -> Vec<(u64, &'v Object<'a>)> {
+    let Some(Value::Map { entries, .. }) = root.get(number) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(level, entry)| Some((*level, entry.as_sections()?.first()?)))
+        .collect()
 }
 
 /// Reads a class prefab's gear; `None` when it has no root.
@@ -122,17 +161,35 @@ pub fn class_gear(data: &[u8]) -> Option<ClassGear> {
         })
         .collect();
     let mut level_stats = BTreeMap::new();
-    if let Some(Value::Map { entries, .. }) = root.get(7) {
-        for (level, entry) in entries {
-            let Some(entry) = entry.as_sections().and_then(<[_]>::first) else {
-                continue;
-            };
-            let mods = Modifier::read_list(entry, 2);
-            if !mods.is_empty() {
-                level_stats.insert(*level, mods);
-            }
+    for (level, entry) in levels(root, 7) {
+        let mods = Modifier::read_list(entry, 2);
+        if !mods.is_empty() {
+            level_stats.insert(level, mods);
         }
     }
+    let mut subclass_stats = BTreeMap::new();
+    let mut subclass_item = None;
+    for (level, entry) in levels(root, 20) {
+        let mods = Modifier::read_list(entry, 2);
+        if !mods.is_empty() {
+            subclass_stats.insert(level, mods);
+        }
+        if level == 1 {
+            subclass_item = paths(entry, 1).into_iter().next();
+        }
+        let unread = [0, 1, 3, 4, 5, 6, 7]
+            .into_iter()
+            .filter(|field| *field != 1 || level != 1)
+            .filter(|field| entry.get(*field).is_some_and(filled));
+        for field in unread {
+            tracing::warn!(
+                level,
+                field,
+                "a subclass level holds a field troved does not read"
+            );
+        }
+    }
+    let subclass_item = subclass_item.or_else(|| paths(root, 21).into_iter().next());
     let armor = root
         .get(29)
         .and_then(Value::as_object)
@@ -160,7 +217,24 @@ pub fn class_gear(data: &[u8]) -> Option<ClassGear> {
         level_stats,
         armor,
         preferred_damage_type: int(root, 18),
+        subclass_stats,
+        subclass_item,
     })
+}
+
+/// Whether a field holds anything but its default: a list or map with entries, a non-empty
+/// string or object, a number other than 0.
+fn filled(value: &Value<'_>) -> bool {
+    match value {
+        Value::Vector { items, .. } | Value::FixedArray { items, .. } => !items.is_empty(),
+        Value::Map { entries, .. } => !entries.is_empty(),
+        Value::Bytes(bytes) => !bytes.is_empty(),
+        Value::Object(object) => !object.fields.is_empty(),
+        Value::Varint(n) | Value::Fixed64(n) => *n != 0,
+        Value::Signed(n) => *n != 0,
+        Value::Fixed32(n) => *n != 0,
+        _ => true,
+    }
 }
 
 /// Reads the gear of every binfab directly in [`CLASS_DIR`], by file stem; a prefab without a
@@ -255,6 +329,22 @@ mod tests {
         })
     }
 
+    fn passive(records: Vec<Value<'static>>) -> Value<'static> {
+        Value::Object(Object {
+            fields: vec![
+                field(
+                    1,
+                    Value::Vector {
+                        items: vec![Value::Bytes(b"abilities/subclass/zq/zq.binfab")],
+                        element: Element::Scalar(8),
+                        header_extra: 0,
+                    },
+                ),
+                field(2, objects_of(records)),
+            ],
+        })
+    }
+
     #[test]
     fn a_class_lists_its_weapon_types_attach_points_and_level_stats() {
         let class = encode_sections(&[Object {
@@ -274,6 +364,17 @@ mod tests {
                             (1, level(vec![record(2, 0, 0.3)])),
                             (2, level(Vec::new())),
                             (3, level(vec![record(0, 1, 20.0), record(2, 1, 40.0)])),
+                        ],
+                        element: Element::Composite(2),
+                        header_extra: 0,
+                    },
+                ),
+                field(
+                    20,
+                    Value::Map {
+                        entries: vec![
+                            (1, passive(vec![record(39, 1, 5.0)])),
+                            (10, level(vec![record(39, 1, 10.0)])),
                         ],
                         element: Element::Composite(2),
                         header_extra: 0,
@@ -332,6 +433,12 @@ mod tests {
         assert_eq!(all.len(), 3);
         assert_eq!((all[1].stat, all[1].op, all[1].amount), (0, 1, 20.0));
         assert_eq!(all[1].flags, 3);
+        assert_eq!(gear.subclass_stats_at(9).count(), 1);
+        assert_eq!(gear.subclass_levels_at(30), 2);
+        assert_eq!(
+            gear.subclass_item.as_deref(),
+            Some("abilities/subclass/zq/zq")
+        );
         // An empty prefab has no gear but parses.
         assert_eq!(
             class_gear(&encode_sections(&[Object::default()])),

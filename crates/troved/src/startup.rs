@@ -1184,6 +1184,19 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     for warning in config.warnings() {
         let _ = writeln!(report, "warning: {warning}");
     }
+    let telemetry = &config.telemetry;
+    if telemetry.enabled {
+        let _ = writeln!(
+            report,
+            "telemetry on: files in {}, written every {} s, kept {} days and at most {} MiB",
+            config.telemetry_dir().display(),
+            telemetry.flush_every_s,
+            telemetry.keep_days,
+            telemetry.max_mb
+        );
+    } else {
+        let _ = writeln!(report, "telemetry off (telemetry.enabled)");
+    }
 
     match fingerprint(&config) {
         Err(error) => problem(&mut report, error.to_string()),

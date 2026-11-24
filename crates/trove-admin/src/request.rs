@@ -97,9 +97,11 @@ pub const LOGIN_DAY_MAX: u32 = 7;
 pub const TOME_CHARGE_MAX: u32 = 100_000;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 70] = [
+pub const METHODS: [&str; 75] = [
     "status",
     "server.metrics",
+    "telemetry.report",
+    "telemetry.export",
     "account.list",
     "account.allow",
     "account.deny",
@@ -138,6 +140,9 @@ pub const METHODS: [&str; 70] = [
     "gem.grant",
     "xp.grant",
     "level.set",
+    "subclass.set",
+    "progression.show",
+    "progression.set",
     "mastery.grant",
     "mastery.set",
     "account.privilege",
@@ -197,6 +202,16 @@ pub enum Request {
     /// returns [`Metrics`](crate::results::Metrics).
     #[serde(rename = "server.metrics")]
     ServerMetrics,
+    /// `telemetry.report`: troved's telemetry over a window (client calls it left unanswered,
+    /// potential issues, use counts), read only; returns
+    /// [`TelemetryReport`](crate::results::TelemetryReport).
+    #[serde(rename = "telemetry.report")]
+    TelemetryReport(TelemetryReportParams),
+    /// `telemetry.export`: the whole telemetry of a window as one JSON document to hand on,
+    /// times to the hour and runs numbered, read only; returns
+    /// [`TelemetryExport`](crate::results::TelemetryExport).
+    #[serde(rename = "telemetry.export")]
+    TelemetryExport(TelemetryExportParams),
     /// `account.list`: every known account; returns a list of
     /// [`AccountSummary`](crate::results::AccountSummary).
     #[serde(rename = "account.list")]
@@ -373,6 +388,23 @@ pub enum Request {
     /// [`ClassProgressReport`](crate::results::ClassProgressReport).
     #[serde(rename = "level.set")]
     LevelSet(LevelSetParams),
+    /// `subclass.set`: give a class of an account's player another class it owns as its subclass,
+    /// or none; checked only for both owned and the subclass not the class itself, nothing paid;
+    /// stored, audited, and seen at once by a player in a world. Returns a
+    /// [`SubclassReport`](crate::results::SubclassReport).
+    #[serde(rename = "subclass.set")]
+    SubclassSet(SubclassSetParams),
+    /// `progression.show`: an account's progression statuses (the star chart's among them), each
+    /// system's upgrades held, nodes unlocked and claims paid; a
+    /// [`ProgressionReport`](crate::results::ProgressionReport).
+    #[serde(rename = "progression.show")]
+    ProgressionShow(AccountParams),
+    /// `progression.set`: one node of a system troved serves unlocked, upgraded or cleared (with
+    /// the upgrades held under it), the status made with its roots first; nothing taken, given
+    /// back or paid; stored, audited, and seen at once by a player in a world. Returns a
+    /// [`ProgressionReport`](crate::results::ProgressionReport).
+    #[serde(rename = "progression.set")]
+    ProgressionSet(ProgressionSetParams),
     /// `mastery.grant`: give an account's player `amount` Trove mastery experience, levels gained
     /// in turn by the game's mastery track, its power rank with them; told and stored as
     /// `xp.grant`. Returns a [`MasteryReport`](crate::results::MasteryReport).
@@ -958,6 +990,47 @@ pub struct LevelSetParams {
     /// The class, by its file stem; the active class when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<ClassName>,
+}
+
+/// Parameters of `subclass.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubclassSetParams {
+    /// The account whose player's class changes.
+    pub account: AccountRef,
+    /// The class, by its file stem.
+    pub class: ClassName,
+    /// The subclass, by its file stem; none clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subclass: Option<ClassName>,
+}
+
+/// Parameters of `progression.set`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgressionSetParams {
+    /// The account whose status changes.
+    pub account: AccountRef,
+    /// The system, by name (`standard` is the star chart).
+    pub system: String,
+    /// The node, by its id in the system's files.
+    pub node: String,
+    /// What to do with it.
+    pub action: ProgressionAction,
+}
+
+/// What `progression.set` does with its node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgressionAction {
+    /// Unlocked, as its keys would unlock it.
+    Unlock,
+    /// Upgraded, as a sphere would light it, its effects worn; no gate is asked (its node need not
+    /// be open nor its parent held).
+    Upgrade,
+    /// Neither, with the upgrades held under it; a root held from the status's creation is
+    /// refused.
+    Clear,
 }
 
 /// Parameters of `mastery.grant`.
@@ -1667,6 +1740,115 @@ impl fmt::Display for PuppetAction {
     }
 }
 
+/// Parameters of `telemetry.report`; each may be left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct TelemetryReportParams {
+    /// What to report beside the summary.
+    pub section: TelemetrySection,
+    /// How far back.
+    pub window: TelemetryWindow,
+    /// With `calls`, also the calls the client can send that the window never saw.
+    pub all: bool,
+    /// With `calls`, only the calls troved left unanswered.
+    pub unanswered: bool,
+}
+
+/// The part of `telemetry.report` asked for, beside its summary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetrySection {
+    /// The summary alone.
+    #[default]
+    Summary,
+    /// Client calls and the requests the client waits on.
+    Calls,
+    /// Potential issues and their samples.
+    Issues,
+    /// Use counts and histograms.
+    Usage,
+}
+
+impl TelemetrySection {
+    /// Its name on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Calls => "calls",
+            Self::Issues => "issues",
+            Self::Usage => "usage",
+        }
+    }
+}
+
+/// How far back `telemetry.report` reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TelemetryWindow {
+    /// The last hour.
+    #[serde(rename = "1h")]
+    Hour,
+    /// The last day.
+    #[default]
+    #[serde(rename = "24h")]
+    Day,
+    /// The last week.
+    #[serde(rename = "7d")]
+    Week,
+    /// The last 30 days.
+    #[serde(rename = "30d")]
+    Month,
+    /// Everything kept.
+    #[serde(rename = "all")]
+    All,
+}
+
+impl TelemetryWindow {
+    /// Its name on the wire.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hour => "1h",
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+            Self::All => "all",
+        }
+    }
+
+    /// Its length in seconds; `None` for everything.
+    pub fn seconds(self) -> Option<u64> {
+        match self {
+            Self::Hour => Some(3_600),
+            Self::Day => Some(86_400),
+            Self::Week => Some(7 * 86_400),
+            Self::Month => Some(30 * 86_400),
+            Self::All => None,
+        }
+    }
+}
+
+/// Parameters of `telemetry.export`; the window may be left out (the last week).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryExportParams {
+    /// How far back.
+    #[serde(default = "TelemetryExportParams::default_window")]
+    pub window: TelemetryWindow,
+}
+
+impl TelemetryExportParams {
+    fn default_window() -> TelemetryWindow {
+        TelemetryWindow::Week
+    }
+}
+
+impl Default for TelemetryExportParams {
+    fn default() -> Self {
+        Self {
+            window: Self::default_window(),
+        }
+    }
+}
+
 /// Parameters of `audit.tail`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1684,6 +1866,8 @@ impl Request {
         match self {
             Self::Status => "status",
             Self::ServerMetrics => "server.metrics",
+            Self::TelemetryReport(_) => "telemetry.report",
+            Self::TelemetryExport(_) => "telemetry.export",
             Self::AccountList => "account.list",
             Self::AccountAllow(_) => "account.allow",
             Self::AccountDeny(_) => "account.deny",
@@ -1722,6 +1906,9 @@ impl Request {
             Self::GemGrant(_) => "gem.grant",
             Self::XpGrant(_) => "xp.grant",
             Self::LevelSet(_) => "level.set",
+            Self::SubclassSet(_) => "subclass.set",
+            Self::ProgressionShow(_) => "progression.show",
+            Self::ProgressionSet(_) => "progression.set",
             Self::MasteryGrant(_) => "mastery.grant",
             Self::MasterySet(_) => "mastery.set",
             Self::AccountPrivilege(_) => "account.privilege",
@@ -1762,6 +1949,8 @@ impl Request {
         match self {
             Self::Status
             | Self::ServerMetrics
+            | Self::TelemetryReport(_)
+            | Self::TelemetryExport(_)
             | Self::AccountList
             | Self::AccountPending
             | Self::ImportStatus(_)
@@ -1779,6 +1968,7 @@ impl Request {
             | Self::PlayerWhere(_)
             | Self::GardenList(_)
             | Self::ClaimsList(_)
+            | Self::ProgressionShow(_)
             | Self::MetricsShow(_)
             | Self::BadgesList(_)
             | Self::BoardsShow(_) => false,
@@ -1810,6 +2000,8 @@ impl Request {
             | Self::GemGrant(_)
             | Self::XpGrant(_)
             | Self::LevelSet(_)
+            | Self::SubclassSet(_)
+            | Self::ProgressionSet(_)
             | Self::MasteryGrant(_)
             | Self::MasterySet(_)
             | Self::AccountPrivilege(_)
@@ -1938,6 +2130,8 @@ impl Request {
                 InvalidValue::new(format!("hours must be between 1 and {GARDEN_AGE_MAX}")),
             ),
             Self::CraftingSkill(params) => check_free_text("profession", &params.profession),
+            Self::ProgressionSet(params) => check_free_text("system", &params.system)
+                .and_then(|()| check_free_text("node", &params.node)),
             Self::MobTitan(MobTitanParams { floor: 0, .. }) => {
                 Err(InvalidValue::new("floor must be at least 1"))
             }
@@ -2201,6 +2395,23 @@ mod tests {
         vec![
             (Request::Status, json!({"method": "status"})),
             (Request::ServerMetrics, json!({"method": "server.metrics"})),
+            (
+                Request::TelemetryReport(TelemetryReportParams {
+                    section: TelemetrySection::Calls,
+                    window: TelemetryWindow::Week,
+                    all: false,
+                    unanswered: true,
+                }),
+                json!({"method": "telemetry.report",
+                       "params": {"section": "calls", "window": "7d", "all": false,
+                                  "unanswered": true}}),
+            ),
+            (
+                Request::TelemetryExport(TelemetryExportParams {
+                    window: TelemetryWindow::Month,
+                }),
+                json!({"method": "telemetry.export", "params": {"window": "30d"}}),
+            ),
             (Request::AccountList, json!({"method": "account.list"})),
             (
                 Request::AccountAllow(AccountAllowParams {
@@ -2525,6 +2736,29 @@ mod tests {
                 }),
                 json!({"method": "level.set", "params": {"account": 3, "level": 20,
                        "class": "knight"}}),
+            ),
+            (
+                Request::SubclassSet(SubclassSetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    class: ClassName::new("knight").unwrap(),
+                    subclass: Some(ClassName::new("solarion").unwrap()),
+                }),
+                json!({"method": "subclass.set", "params": {"account": 3, "class": "knight",
+                       "subclass": "solarion"}}),
+            ),
+            (
+                Request::ProgressionShow(account(3)),
+                json!({"method": "progression.show", "params": {"account": 3}}),
+            ),
+            (
+                Request::ProgressionSet(ProgressionSetParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    system: "standard".into(),
+                    node: "gl.pve.b.0".into(),
+                    action: ProgressionAction::Unlock,
+                }),
+                json!({"method": "progression.set", "params": {"account": 3, "system": "standard",
+                       "node": "gl.pve.b.0", "action": "unlock"}}),
             ),
             (
                 Request::MasteryGrant(MasteryGrantParams {
@@ -2878,6 +3112,8 @@ mod tests {
             "gem.grant",
             "xp.grant",
             "level.set",
+            "subclass.set",
+            "progression.set",
             "mastery.grant",
             "mastery.set",
             "collection.grant",

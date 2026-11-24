@@ -869,9 +869,17 @@ fn every_class_hangs_its_gear_on_its_attach_points() {
             );
         }
         assert!(gear.stats_at(30).count() > 0, "{name}");
+        // As another class's subclass: six levels of rows and a passive item (design 1.1).
+        assert_eq!(gear.subclass_levels_at(30), 6, "{name}");
+        let item = gear.subclass_item.as_deref().unwrap_or_default();
+        assert!(item.starts_with("abilities/subclass/"), "{name}");
         classes.insert(name, gear);
     }
     assert_eq!(classes.len(), 18);
+    let light = classes["solarion"]
+        .subclass_stats_at(30)
+        .filter(|m| m.stat == 39);
+    assert_eq!(light.map(|m| m.amount).sum::<f32>(), 140.0);
 }
 
 /// Gardening's tables read, the cans and the waterer and harvester mounts'
@@ -962,4 +970,144 @@ fn gardening_reads_its_plants_cans_and_waterer() {
     let world = node("worldtype", home, Vec::new());
     let tends = node("setany", Vec::new(), vec![club, world]);
     assert_eq!(upkeep.unwrap().requirements, [tends]);
+}
+
+/// Fishing's tables read as one book: the poles and the liquids they fish, the bite ranges, the
+/// fish, the per-liquid candidates and the Lure's bait (fishing and liquid flow step FI3).
+#[test]
+fn the_fishing_book_reads_the_install() {
+    let install = require_install!();
+    let book = tables::FishingBook::load(install).expect("fishing book");
+    assert_eq!(book.poles.len(), 24);
+    let basic = book.pole("collections/fishing/basic_pole").unwrap();
+    assert_eq!(basic.liquids, ["water"]);
+    assert_eq!((basic.speed, basic.gravity), (36.0, -46.0));
+    assert_eq!(
+        basic.explosion,
+        "collections/fishing/basic_bobber_explosion"
+    );
+    assert_eq!(basic.bobber, "collections/fishing/basic_bobber");
+    assert_eq!(basic.bobber_fields, ([0x7FFF_FFFF; 2], [18.0, 32.0]));
+    let dragon = book.pole("collections/fishing/dragon_pole").unwrap();
+    assert_eq!(dragon.liquids, ["lava", "water"]);
+    assert!(book.poles.values().all(|pole| !pole.bobber.is_empty()));
+    assert!(book.poles.values().all(|pole| !pole.blueprint.is_empty()));
+    assert_eq!(book.speeds[&3], [8.0, 13.0]);
+    assert_eq!(book.speeds[&0], [12.0, 20.0]);
+    assert_eq!(book.fish.len(), 155);
+    let water = &book.open["water"];
+    for fish in ["item/fish/water/common_01", "item/fish/water/rare_ancient"] {
+        assert!(water.iter().any(|path| path == fish), "{fish}");
+    }
+    assert_eq!(book.open.len(), 4);
+    assert_eq!(book.pooled.len(), 4);
+    let lure = book.bait("effects/fishingbait/bait_default").unwrap();
+    assert_eq!((lure.uses, lure.seconds, lure.speed), (100, 7_200.0, 3));
+    let shark = book
+        .pool("placeable/fishingpools/water/normal_shark_rare")
+        .unwrap();
+    assert_eq!((shark.catches, shark.liquid, shark.rarity), ([3, 5], 19, 8));
+    assert_eq!(book.pools.len(), 33);
+    assert!(book.pools.values().all(|pool| !pool.body.is_empty()));
+    assert_eq!(book.class_shares.len(), 4);
+    assert_eq!(book.weights[&3], [25.0, 120.0]);
+}
+
+#[test]
+fn the_star_charts_nodes_costs_and_light_stars() {
+    let install = require_install!();
+    let systems = tables::ProgressionSystems::load(install).expect("progression systems");
+    let names: Vec<&str> = systems.systems.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        ["fishing", "gearcrafting", "runecrafting", "standard"]
+    );
+    let chart = systems.get("standard").unwrap();
+    let roots: Vec<&str> = chart.creation_roots().collect();
+    assert_eq!(roots, ["gl.gathering", "gl.pve", "gl.combat"]);
+    assert_eq!(
+        (chart.unlock_cap, chart.upgrade_cap, chart.reset_mode),
+        (-1, -1, 0)
+    );
+    let key = "item/currency/progression/progression_branch_unlock";
+    let one_key = [tables::Material {
+        prefab: key.to_owned(),
+        count: 1,
+    }];
+    assert_eq!(chart.reset_cost, one_key);
+    assert_eq!(chart.nodes.len(), 123);
+    let keyed = chart
+        .nodes
+        .values()
+        .filter_map(|node| match &node.cost[..] {
+            [cost] if cost.prefab == key => Some(cost.count),
+            _ => None,
+        });
+    let keyed: Vec<i64> = keyed.collect();
+    assert_eq!((keyed.len(), keyed.iter().sum::<i64>()), (30, 615));
+    assert_eq!(chart.upgrades.len(), 123);
+    assert!(chart.upgrades.keys().all(|id| chart.nodes.contains_key(id)));
+    let sphere = "item/currency/progression/progression_node_unlock";
+    let spheres = chart
+        .upgrades
+        .values()
+        .filter(|upgrade| match &upgrade.cost[..] {
+            [cost] => (cost.prefab.as_str(), cost.count) == (sphere, 1),
+            _ => false,
+        });
+    assert_eq!(spheres.count(), 120);
+    // A Light star: its node asks its major star, and its parent is the tree's.
+    let star = &chart.upgrades["gl.pve.b.0.a.1.a.1"];
+    assert_eq!(
+        (star.parent.as_deref(), star.root.as_str()),
+        (Some("gl.pve.b.0.a.1.a"), "gl.pve")
+    );
+    let asks = chart.nodes["gl.pve.b.0.a.1.a.1"]
+        .requirement
+        .as_ref()
+        .unwrap();
+    let text = |text: &str| Some(tables::Param::Text(text.to_owned()));
+    assert_eq!(asks.kind, "progression");
+    assert_eq!(
+        (asks.param(0).cloned(), asks.param(1).cloned()),
+        (text("standard"), text("gl.pve.b.0.a.1.a"))
+    );
+    let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).expect(path);
+    for (node, light) in [
+        ("gl.pve.b.0.a.1.a.1", 50.0),
+        ("gl.pve.b.0.b.0.a.0", 150.0),
+        ("gl.pve.b.0.b.1.a.1", 50.0),
+    ] {
+        let tables::Grant::Effects(effects) = &chart.upgrades[node].grant else {
+            panic!("{node} puts on no effects");
+        };
+        let [effect] = &effects[..] else {
+            panic!("{node}: {effects:?}")
+        };
+        let prefab = tables::Prefab::read(effect, &read(effect)).unwrap();
+        let Some(tables::EffectDetail::Stats(stats)) = prefab.effect.map(|e| e.detail) else {
+            panic!("{effect} is no stat effect");
+        };
+        let rows: Vec<(i64, i64, f32)> = stats
+            .modifiers
+            .iter()
+            .map(|m| (m.stat, m.op, m.amount))
+            .collect();
+        assert_eq!(rows, [(39, 1, light)], "{node}");
+        assert_eq!(stats.modifiers[0].label, "progression_gl_physdmg_unlock");
+    }
+    // The other systems' forms: gearcrafting's caps and reset mode, fishing's root.
+    let gearcrafting = systems.get("gearcrafting").unwrap();
+    assert_eq!((gearcrafting.upgrade_cap, gearcrafting.reset_mode), (7, 1));
+    let fishing = systems.get("fishing").unwrap();
+    assert_eq!(
+        fishing.creation_roots().collect::<Vec<_>>(),
+        ["fishing.tree"]
+    );
+    assert!(
+        fishing
+            .upgrades
+            .values()
+            .any(|u| matches!(u.grant, tables::Grant::Stats(_)))
+    );
 }

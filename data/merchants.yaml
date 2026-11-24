@@ -1,0 +1,10 @@
+# The NPC stores troved serves (troved's world host, `merchants`; subclass and star chart design section 2.4), by the
+# prefab of the hub entry's spawn, each with its reason. The model is generic over the NPC store component 0x218 and
+# shared with the fishing run, whose traders are 0x218 holders too: a merchant here sells the plain offers of its own
+# inline catalogs, read from the entry with the component schema; every other 0x218 holder (about 45 in the hub
+# entry: Radiant coins, dragons, geodes, delves, titles, gearcrafting, martial arts, mysticism, the clubs, Froleek,
+# the fishing traders) keeps troved's cancelled interaction until its offers are checked against what troved serves
+# (docs/backlog.md). The list is ours.
+served:
+  - prefab: npc/chloromancer_progression_hub
+    reason: The Celestial, the star chart's Celestial Spheres and Constellation Keys for flux and Astral Echoes

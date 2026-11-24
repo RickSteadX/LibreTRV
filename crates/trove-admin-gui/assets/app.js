@@ -299,6 +299,56 @@ function show(holder, node) {
   holder.output.replaceChildren(node);
 }
 
+// ----- telemetry ---------------------------------------------------------------------------
+//
+// troved's telemetry holds no player, account, address or health, so its tables show all of it.
+
+const WINDOWS = ['1h', '24h', '7d', '30d', 'all'];
+const windowField = (value = '24h') => ({ name: 'window', type: 'select', options: WINDOWS, value });
+
+function outcomes(out) {
+  return Object.entries(out || {}).map(([outcome, n]) => `${outcome} ${n}`).join(', ');
+}
+
+function callsTable(rows) {
+  return table(rows, [['Conn', (r) => r.role], ['Kind', (r) => r.kind], ['Name', (r) => r.name], ['F4', (r) => r.f4],
+    ['Area', (r) => r.area], ['Expects', (r) => (r.officially_answered ? `${r.expects}, official` : r.expects)],
+    ['Count', (r) => r.n], ['Outcomes', (r) => outcomes(r.out)], ['Reasons', (r) => outcomes(r.reasons)], ['Last', (r) => r.last]]);
+}
+
+function issuesTable(rows) {
+  return table(rows, [['Class', (r) => r.class], ['Key', (r) => r.key], ['Count', (r) => r.n], ['First', (r) => r.first], ['Last', (r) => r.last]]);
+}
+
+function summaryNode(report) {
+  const s = report.summary;
+  const ms = (ns) => (ns === null || ns === undefined ? '-' : `${(ns / 1e6).toFixed(2)} ms`);
+  const secs = (value) => (value === null || value === undefined ? '-' : `${value} s`);
+  const peaks = Object.entries(s.peak_players || {}).map(([world, peak]) => `${world} ${peak}`).join(', ');
+  return el('div', {},
+    el('p', { class: 'note' }, `From ${report.from || 'the first record'} to ${report.to}: ${s.runs} run(s), ${s.minutes} minutes in ${s.records} record(s).`),
+    el('p', { class: 'note' }, `Sessions ${s.sessions} (length p50 ${secs(s.session_p50_s)}, p90 ${secs(s.session_p90_s)}); think p99 ${ms(s.think_p99_ns)} (worst thread ${ms(s.think_p99_worst_ns)}); crash suspects ${s.crash_suspects}; stalls ${s.stalls}; desyncs ${s.desyncs}.`),
+    peaks ? el('p', { class: 'note' }, `Most players in one world: ${peaks}.`) : '',
+    el('p', { class: 'note' }, `${s.unanswered} call kind(s) left unanswered; the first ${s.top_unanswered.length}, those the official server answered first:`),
+    callsTable(s.top_unanswered),
+    el('p', { class: 'note' }, 'Top issues:'),
+    issuesTable(s.top_issues));
+}
+
+function histTable(hist) {
+  return table(Object.entries(hist || {}), [['Histogram', ([name]) => name], ['Count', ([, h]) => h.count],
+    ['Mean', ([, h]) => (h.count ? Math.round(h.sum / h.count) : '-')], ['Max', ([, h]) => h.max]]);
+}
+
+// One card of telemetry.report: its section, a window and `fields`, drawn by `draw`.
+function telemetryCard(title, section, note, fields, draw) {
+  return card({
+    title, method: 'telemetry.report', note, fields: [windowField(), ...fields], wide: true,
+    build: (v) => ({ section, ...v }),
+    after: (reply, holder) => { if (reply.ok) show(holder, draw(reply.result)); },
+  });
+}
+
 // ----- tabs --------------------------------------------------------------------------------
 
 const TABS = {
@@ -319,6 +369,31 @@ const TABS = {
     }, wide: true }),
     card({ title: 'World thread', method: 'server.metrics', note: 'How busy the thread that runs every world was since troved started, and on what, and what each world sent its players. It only reads.' }),
     info('Config check', 'troved check-config is a troved command, not an admin method: run "troved --config PATH check-config" on the server.'),
+  ],
+
+  Telemetry: () => [
+    telemetryCard('Summary', 'summary', 'troved\'s telemetry in short: the client calls it left unanswered, its top issues, sessions and think times. It only reads.', [], summaryNode),
+    telemetryCard('Calls', 'calls', 'Every client call by kind, with its outcomes and troved\'s reasons, and the requests the client waits on with their answers. Unanswered: no arm, no decode, not served, read and dropped, cancelled by default, or never answered.', [
+      { name: 'unanswered', label: 'unanswered only', type: 'bool' },
+      { name: 'all', label: 'also the calls never seen', type: 'bool' },
+    ], (r) => el('div', {}, callsTable(r.calls),
+      el('p', { class: 'note' }, 'Requests the client waits on:'),
+      table(r.replies, [['Asked', (x) => x.ask], ['Answered', (x) => x.answered], ['Refused', (x) => x.refused], ['Late', (x) => x.late], ['Never', (x) => x.never], ['Max ms', (x) => x.ms.max]]),
+      r.unseen.length ? el('pre', {}, `Never seen in the window (${r.unseen.length}):\n${r.unseen.join('\n')}`) : '')),
+    telemetryCard('Issues', 'issues', 'Potential issues by class: refusals, errors, panics, pressure, desyncs, disconnects and crash risks, with their samples.', [],
+      (r) => el('div', {}, issuesTable(r.issues),
+        Object.entries(r.samples).map(([kind, samples]) => el('pre', {}, `${samples.length} sample(s) of ${kind}:\n${samples.map((x) => JSON.stringify(x)).join('\n')}`)))),
+    telemetryCard('Usage', 'usage', 'What players use, summed across players: feature areas, abilities, acts, worlds, biomes, classes, dungeons and the Tower (player time in minutes), then the histograms.', [],
+      (r) => el('div', {}, table(r.usage, [['What', (x) => x.what], ['Key', (x) => x.key], ['World', (x) => x.world],
+        ['Count', (x) => (x.what.endsWith('_s') ? `${Math.floor(x.n / 60)} min` : x.n)], ['Peak', (x) => x.peak]]), histTable(r.hist))),
+    card({ title: 'Export', method: 'telemetry.export', fields: [windowField('7d')], wide: true,
+      note: 'All of it as one JSON document to hand on: times to the hour, runs numbered, nothing that names a player, an account or an address. trovectl telemetry export -o FILE writes it to a file.',
+      after: (reply, holder) => {
+        if (!reply.ok) return;
+        const text = JSON.stringify(reply.result, null, 2);
+        const copy = el('button', { type: 'button', class: 'small', onclick: () => navigator.clipboard.writeText(text) }, 'Copy');
+        show(holder, el('div', {}, copy, el('pre', {}, text)));
+      } }),
   ],
 
   Accounts: () => [
@@ -387,6 +462,12 @@ const TABS = {
     card({ title: 'Set crafting skill', method: 'crafting.skill', fields: [account(), { name: 'profession', placeholder: 'gardening' }, { name: 'skill', type: 'int' }] }),
     card({ title: 'Grant XP', method: 'xp.grant', fields: [account(), { name: 'amount', type: 'int' }, { name: 'class', optional: true, placeholder: 'active class' }] }),
     card({ title: 'Set class level', method: 'level.set', fields: [account(), { name: 'level', type: 'int' }, { name: 'class', optional: true, placeholder: 'active class' }] }),
+    card({ title: 'Set subclass', method: 'subclass.set', fields: [account(), { name: 'class', placeholder: 'knight' }, { name: 'subclass', optional: true, placeholder: 'none' }],
+      note: 'Both classes owned; empty clears it. Nothing is paid.' }),
+    card({ title: 'Progression', method: 'progression.show', fields: [account()], note: 'Each system: upgrades held, nodes unlocked, claims paid. The star chart is standard.' }),
+    card({ title: 'Set a progression node', method: 'progression.set', fields: [account(), { name: 'system', value: 'standard' }, { name: 'node', placeholder: 'gl.pve.b.0' },
+      { name: 'action', type: 'select', options: ['unlock', 'upgrade', 'clear'] }],
+      note: 'No cost, no claim; clear ends the upgrades under it too.' }),
     card({ title: 'Grant mastery XP', method: 'mastery.grant', fields: [account(), { name: 'amount', type: 'int' }] }),
     card({ title: 'Set mastery level', method: 'mastery.set', fields: [account(), { name: 'level', type: 'int' }] }),
     card({ title: 'Grant credits or cubits', method: 'wallet.grant', fields: [account(), { name: 'currency', type: 'select', options: 'currencies' }, { name: 'amount', type: 'int' }],

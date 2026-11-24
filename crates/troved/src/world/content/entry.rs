@@ -36,7 +36,7 @@
 //! | the map data | the column manifest of the entry's columns and a stub of each, which the world's model fills |
 //! | the notices, the permission state | the hub's |
 //! | the own `SetEffectivePrivilegeLevel` | the hub's (OBSERVED: 100 in the hub and in all three adventure worlds), or the player's privilege when an admin set one (`PlayerProfile::privilege`) |
-//! | the services | the hub's less [`HUB_ONLY_SERVICES`] (OBSERVED: 26 of the hub's 28) |
+//! | the services | the hub's less [`HUB_ONLY_SERVICES`] (OBSERVED: 26 of the hub's 28), the fishing service's nibble chance 0 ([`FISHING_SERVICE`], OBSERVED) |
 //! | the own line | the hub's, with the player built into it |
 //! | the hub's spawn burst, its entity updates and events, its map columns and block changes | left out |
 //!
@@ -67,6 +67,18 @@ use super::{
 /// the three of the capture of 2026-10-26 held every service of the hub but these,
 /// docs/research/s2b-s7a-login-anatomy.md section 4.2).
 pub const HUB_ONLY_SERVICES: [&str; 2] = ["invasion", "progression"];
+
+/// The fishing service's component, `FishingService` (index 1018; FACT, the schema): field 0 the
+/// chance a lure nibbles before its bite (FACT `FUN_1406d6f70`).
+pub const FISHING_SERVICE: u64 = 0x7F4;
+
+/// An adventure world's [`FISHING_SERVICE`] body: no nibble, f0 0.0 (OBSERVED in every adventure
+/// world of the goldens; the hubs' are 0.018 to 0.94, which the hub's entry keeps).
+fn adventure_fishing_body() -> Vec<u8> {
+    let mut body = trove_entity::Body::new(FISHING_SERVICE).expect("in the schema");
+    body.set(0, Val::F32(0.0)).expect("its field 0");
+    body.encode()
+}
 
 /// The net events about the player's own entity that an adventure world's entry keeps from the
 /// hub's: its privilege level (OBSERVED: 100 in the hub and in the three adventure worlds of the
@@ -853,6 +865,18 @@ impl HubEntry {
         self
     }
 
+    /// The entry with `spawn` in its spawn burst, sent nowhere (for tests of what the world host
+    /// looks up among its spawns: a merchant's).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_spawn(mut self, spawn: wire::WorldSpawnEntity) -> Self {
+        self.spawn_burst.push(Part {
+            part: spawn,
+            subst: Vec::new(),
+        });
+        self
+    }
+
     /// The entry with a service of entity `id`, `entity`, sent first after `WORLD_READY` (for
     /// tests of a service troved changes).
     #[cfg(test)]
@@ -992,6 +1016,7 @@ impl HubEntry {
         }
         let mut services = Vec::new();
         let mut mapped = false;
+        let fishing_body = adventure_fishing_body();
         for slot in &self.script[PLAYER_LOADED] {
             match *slot {
                 Slot::Notice(_) | Slot::Permission | Slot::Own => {
@@ -1011,6 +1036,8 @@ impl HubEntry {
                             .and_then(|body| with_component(service, super::DUNGEON_MAP, body));
                         mapped |= ours.is_some();
                         let service = ours.unwrap_or_else(|| service.clone());
+                        let fishing = with_component(&service, FISHING_SERVICE, &fishing_body);
+                        let service = fishing.unwrap_or(service);
                         services.push(service);
                         script[PLAYER_LOADED].push(Slot::Service(services.len() - 1));
                     }

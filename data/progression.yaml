@@ -1,0 +1,6 @@
+# The progression systems troved answers (the subclass and star chart design, section 2.3; ours). troved reads every
+# system of the install (prefabs/progression: standard, fishing, gearcrafting, runecrafting); a request for one this
+# list does not name changes nothing and gets the window's refresh alone. The fishing run adds `fishing` here at its
+# merge. Gearcrafting waits for its Profession and PowerRank requirements and its key reset, runecrafting for a Delve
+# world (docs/backlog.md).
+served: [standard]   # the Star Chart, opened at the Grand Orrery

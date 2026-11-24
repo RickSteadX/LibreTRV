@@ -14,8 +14,8 @@ use trove_admin::{
     EntityRef, GARDEN_AGE_MAX, GEAR_LEVEL_MAX, GEM_LEVEL_MAX, GEM_TIER_MAX, GRANT_MAX, GearType,
     GlyphAccountId, ITEM_SEARCH_MAX, InvalidValue, ItemQuery, ItemSearchKind, MASTERY_GRANT_MAX,
     MASTERY_LEVEL_MAX, MergeMode, MobName, PUPPET_SPAWN_MAX, PendingToken, PrefabPath,
-    PuppetAction, StatGiven, StyleName, TowerDifficulty, WALLET_GRANT_MAX, WorldKind, WorldName,
-    WorldRef, XP_GRANT_MAX, parse_rarity,
+    PuppetAction, StatGiven, StyleName, TelemetryWindow, TowerDifficulty, WALLET_GRANT_MAX,
+    WorldKind, WorldName, WorldRef, XP_GRANT_MAX, parse_rarity,
 };
 
 /// The help's word on ITEM, for the top level and each command that takes an item.
@@ -109,6 +109,10 @@ pub enum Command {
     /// Show what troved measured of its own work.
     #[command(subcommand)]
     Server(ServerCommand),
+    /// Read troved's telemetry: the client calls it left unanswered, its potential issues and
+    /// what players use, over a window; it only reads.
+    #[command(subcommand)]
+    Telemetry(TelemetryCommand),
     /// Manage the account allow-list.
     #[command(subcommand)]
     Account(AccountCommand),
@@ -137,6 +141,14 @@ pub enum Command {
     /// down).
     #[command(subcommand)]
     Level(LevelCommand),
+    /// Give a player's class another class it owns as its subclass, or none (a player in a world
+    /// sees it at once).
+    #[command(subcommand)]
+    Subclass(SubclassCommand),
+    /// Show a player's progression systems (the star chart is `standard`), or unlock, upgrade or
+    /// clear one node of one (a player in a world sees it at once).
+    #[command(subcommand)]
+    Progression(ProgressionCommand),
     /// Give a player Trove mastery experience or set its mastery level (a player in a world sees
     /// it at once, its power rank with it).
     #[command(subcommand)]
@@ -314,8 +326,70 @@ pub enum LevelCommand {
     },
 }
 
+/// `subclass` verbs.
+#[derive(Debug, Subcommand)]
+pub enum SubclassCommand {
+    /// Set a class's subclass, `none` to clear it; both classes must be owned, nothing is paid.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The class, by its file stem (knight, gunslinger, ...).
+        #[arg(value_parser = quiet::<ClassName>())]
+        class: ClassName,
+        /// The subclass, by its file stem, or `none`.
+        #[arg(value_parser = quiet::<ClassName>())]
+        subclass: ClassName,
+    },
+}
+
+/// `progression` verbs.
+#[derive(Debug, Subcommand)]
+pub enum ProgressionCommand {
+    /// A player's statuses: each system's upgrades held, nodes unlocked and claims paid.
+    Show {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Unlock, upgrade or clear one node of a system troved serves; nothing is taken, given
+    /// back or paid, and a status is made with its roots first.
+    Set {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The system (`standard`, the star chart).
+        system: String,
+        /// The node's id (`gl.pve.b.0`).
+        node: String,
+        /// What to do with it.
+        action: ProgressionVerb,
+    },
+}
+
+/// What `progression set` does with its node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProgressionVerb {
+    /// Unlocked, as its keys would unlock it.
+    Unlock,
+    /// Upgraded, as a sphere would light it, its effects worn; no gate is asked.
+    Upgrade,
+    /// Neither, with the upgrades held under it; a creation root is refused.
+    Clear,
+}
+
+impl From<ProgressionVerb> for trove_admin::ProgressionAction {
+    fn from(verb: ProgressionVerb) -> Self {
+        match verb {
+            ProgressionVerb::Unlock => Self::Unlock,
+            ProgressionVerb::Upgrade => Self::Upgrade,
+            ProgressionVerb::Clear => Self::Clear,
+        }
+    }
+}
+
 /// `collection` verbs. KIND is one of recipe, mount, magrider, flask, wings, tome, boat, sail,
-/// fishing_pole, emblem, badge, aura, style, costume, secondary_skin. A recipe is named
+/// fishing_pole, fish, emblem, badge, aura, style, costume, secondary_skin. A recipe is named
 /// recipes/ID; every player knows the recipes that need no unlocking and the collectables the
 /// game gives every player, and those are refused.
 #[derive(Debug, Subcommand)]
@@ -1372,6 +1446,55 @@ impl ActionArg {
             }
         })
     }
+}
+
+/// `telemetry` verbs.
+#[derive(Debug, Subcommand)]
+pub enum TelemetryCommand {
+    /// The window in short: runs, sessions, the most players in one world, the calls left
+    /// unanswered, the top issues and the think times.
+    Summary(TelemetryWindowArg),
+    /// Every client call by kind, with its outcomes, shapes and answer times.
+    Calls {
+        /// How far back.
+        #[command(flatten)]
+        window: TelemetryWindowArg,
+        /// Also list the calls the client can send that the window never saw.
+        #[arg(long)]
+        all: bool,
+        /// Only the calls troved left unanswered: no arm, no decode, not served, read and
+        /// dropped, cancelled by default, and the requests never answered.
+        #[arg(long)]
+        unanswered: bool,
+    },
+    /// Potential issues by class: refusals, errors, panics, pressure, desyncs, disconnects.
+    Issues(TelemetryWindowArg),
+    /// What players use, where and for how long, and how the worlds run.
+    Usage(TelemetryWindowArg),
+    /// All of it as one JSON document to hand on: times to the hour, runs numbered, nothing
+    /// that names a player, an account or an address.
+    Export {
+        /// How far back: 1h, 24h, 7d, 30d or all.
+        #[arg(long, value_name = "WINDOW", default_value = "7d", value_parser = parse_window)]
+        window: TelemetryWindow,
+        /// Write it to FILE (mode 0600) instead of printing it.
+        #[arg(short = 'o', long = "output", value_name = "FILE")]
+        output: Option<std::path::PathBuf>,
+    },
+}
+
+/// The window of a `telemetry` verb.
+#[derive(Debug, Clone, Copy, clap::Args)]
+pub struct TelemetryWindowArg {
+    /// How far back: 1h, 24h, 7d, 30d or all.
+    #[arg(long, value_name = "WINDOW", default_value = "24h", value_parser = parse_window)]
+    pub window: TelemetryWindow,
+}
+
+/// Parses a telemetry window: 1h, 24h, 7d, 30d or all.
+fn parse_window(text: &str) -> Result<TelemetryWindow, String> {
+    serde_json::from_value(serde_json::Value::String(text.to_owned()))
+        .map_err(|_| "must be 1h, 24h, 7d, 30d or all".to_owned())
 }
 
 /// `audit` verbs.

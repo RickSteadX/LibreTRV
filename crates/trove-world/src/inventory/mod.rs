@@ -29,7 +29,7 @@ use trove_content::tables::{GemTiers, ItemCatalog, ItemDef, item_type};
 
 pub use container::{Container, ContainerKind, Trashed};
 pub use decay::{DecayStatus, Sweep};
-pub use item::{GearData, GemData, GemRoll, Item, ItemData, Slot};
+pub use item::{FishData, GearData, GemData, GemRoll, Item, ItemData, Slot};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
 pub(crate) use rows::{row_data, row_item};
 pub use slots::{

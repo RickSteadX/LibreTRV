@@ -1,5 +1,6 @@
 //! A player's liquid state, its component 0x26, which the authority keeps (FACT `FUN_1408f80a0`,
-//! `FUN_1408f7dc0`): at each move the cell at its feet + 0.05 gives f1 its kind and f2 its data
+//! `FUN_1408f7dc0`): at each move, and when a flow changes that cell or the one below it
+//! ([`crate::flow`]), the cell at its feet + 0.05 gives f1 its kind and f2 its data
 //! word when it holds a liquid ([`block_kinds::liquid`]), else 0 and 0 (ours: troved names
 //! liquids alone; the client rewrites f1 and f2 every frame). A change of kind whose environment
 //! effect differs ends the old effect and starts the new one, its id in f0, 0 for none; so water
@@ -20,7 +21,7 @@ use crate::geom::Position;
 use crate::instance::Instance;
 
 /// How far above a player's feet its cell is read (FACT `FUN_1408f7ac0`).
-const PROBE_LIFT: f32 = 0.05;
+pub(crate) const PROBE_LIFT: f32 = 0.05;
 
 /// Water's environment effect: the water's loop sound and the wading and splash particles (FACT,
 /// the exe's table `FUN_1400574c0`, and the install's prefab).

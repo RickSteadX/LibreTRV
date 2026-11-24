@@ -1583,7 +1583,7 @@ pub enum ClassReply {
 }
 
 /// A reply to `SetClass`, with its actor: OBSERVED, 90 to 160 ms after each `SetClass` the server
-/// sends `PlayInitSound(int class)`, `OnClassChangeComplete()` and `OnSubclassChangeComplete(int 0)`
+/// sends `PlayInitSound(int class)`, `OnClassChangeComplete()` and `OnSubclassChangeComplete(int)`
 /// on the switcher's own entity, all with field 4 = 10, to the switcher only (game §4.3).
 /// `PlayInitSound` counts only with an integer first parameter.
 #[must_use]

@@ -466,6 +466,27 @@ impl From<ProgressRefusal> for JobError {
     }
 }
 
+impl From<crate::world::host::SubclassRefused> for JobError {
+    fn from(error: crate::world::host::SubclassRefused) -> Self {
+        use crate::world::host::SubclassRefused;
+        match error {
+            SubclassRefused::UnknownName(name) => Self::NoClassNamed(name),
+            SubclassRefused::Store(error) => error.into(),
+            refused => Self::Refused(refused.to_string()),
+        }
+    }
+}
+
+impl From<crate::world::host::ProgressionRefused> for JobError {
+    fn from(error: crate::world::host::ProgressionRefused) -> Self {
+        use crate::world::host::ProgressionRefused;
+        match error {
+            ProgressionRefused::Store(error) => error.into(),
+            refused => Self::Refused(refused.to_string()),
+        }
+    }
+}
+
 impl From<GrantError> for JobError {
     fn from(error: GrantError) -> Self {
         match error {
@@ -1080,6 +1101,12 @@ impl Backend {
                 self.shared.counted.fill(&mut metrics);
                 to_result(&metrics)
             }
+            Request::TelemetryReport(params) => {
+                to_result(&self.shared.telemetry.report(params).await?)
+            }
+            Request::TelemetryExport(params) => {
+                to_result(&self.shared.telemetry.export(params).await?)
+            }
             Request::AccountList => {
                 let accounts = self.store(|store| Ok(store.accounts().list()?)).await?;
                 to_result(&accounts.iter().map(summary).collect::<Vec<_>>())
@@ -1520,6 +1547,40 @@ impl Backend {
                     ProgressChange::SetLevel(params.level),
                 )
                 .await
+            }
+            Request::SubclassSet(params) => {
+                let id = self.account_id(params.account).await?;
+                let report = self
+                    .for_account(id, move |store, host| {
+                        let account = existing(store, id)?;
+                        let (class, subclass) = (params.class.as_str(), params.subclass.as_ref());
+                        let subclass = subclass.map(trove_admin::ClassName::as_str);
+                        let online = host.admin_subclass(store, actor, id, (class, subclass))?;
+                        Ok(trove_admin::results::SubclassReport {
+                            account: label(&account),
+                            online,
+                            class: class.to_owned(),
+                            subclass: subclass.map(str::to_owned),
+                        })
+                    })
+                    .await?;
+                to_result(&report)
+            }
+            Request::ProgressionShow(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    let (online, systems) = host.admin_progression(store, id);
+                    Ok(progression_report(account, online, systems))
+                })
+            }
+            Request::ProgressionSet(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    let asked = (params.system.as_str(), params.node.as_str(), params.action);
+                    host.admin_set_progression(store, actor, id, asked)?;
+                    let (online, systems) = host.admin_progression(store, id);
+                    Ok(progression_report(account, online, systems))
+                })
             }
             Request::MasteryGrant(params) => {
                 let id = self.account_id(params.account).await?;
@@ -2702,6 +2763,28 @@ impl AdminBackend for Backend {
         request: Request,
     ) -> Result<Value, AdminError> {
         self.handle_request(actor, request).await
+    }
+}
+
+/// `progression.show`'s report of `account`'s `systems`.
+fn progression_report(
+    account: trove_admin::results::AccountLabel,
+    online: bool,
+    systems: std::collections::BTreeMap<String, trove_world::progression::Status>,
+) -> trove_admin::results::ProgressionReport {
+    let shown =
+        systems.into_iter().map(
+            |(system, status)| trove_admin::results::ProgressionStatusShown {
+                system,
+                claims_paid: status.upgrade_claims.len() + status.unlock_claims.len(),
+                upgrades: status.upgrades,
+                unlocked: status.unlocked,
+            },
+        );
+    trove_admin::results::ProgressionReport {
+        account,
+        online,
+        systems: shown.collect(),
     }
 }
 

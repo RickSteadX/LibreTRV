@@ -182,23 +182,36 @@ impl Instance {
             return Vec::new();
         };
         let (holder, boosts) = (player.entity, player.boosts.clone());
-        let content = Arc::clone(self.content());
         let mut events = Vec::new();
         for (path, end) in boosts.into_iter().filter(|(_, end)| *end > now) {
-            let effect = content.prefabs.get(&path).and_then(|p| p.effect.as_ref());
-            let lasts = effect.and_then(|effect| end_of(&effect.base, true, now));
-            let ran = lasts.map(|lasts| lasts.saturating_duration_since(end));
-            let started = ran.and_then(|ran| now.checked_sub(ran)).unwrap_or(now);
-            let applied = self
-                .sim
-                .apply((holder, holder, None), &path, Via::Applier, started);
-            if let Some(&(Outcome::Added(id) | Outcome::Refreshed(id))) = applied.outcome()
-                && let Some(effect) = self.sim.effects.get_mut(id)
-            {
-                effect.end = effect.end.map(|lasts| lasts.min(end));
-            }
-            events.extend(applied.events);
+            events.extend(self.put_on_until(holder, &path, end, now));
         }
         events
+    }
+
+    /// Puts the effect `path` on `holder` at `now` as an applier's, started as long before as it
+    /// has run to end at `end`, and ending then (module docs): a boost's or a bait's
+    /// (`crate::baits`) put back.
+    pub(crate) fn put_on_until(
+        &mut self,
+        holder: EntityId,
+        path: &str,
+        end: Instant,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let content = Arc::clone(self.content());
+        let effect = content.prefabs.get(path).and_then(|p| p.effect.as_ref());
+        let lasts = effect.and_then(|effect| end_of(&effect.base, true, now));
+        let ran = lasts.map(|lasts| lasts.saturating_duration_since(end));
+        let started = ran.and_then(|ran| now.checked_sub(ran)).unwrap_or(now);
+        let applied = self
+            .sim
+            .apply((holder, holder, None), path, Via::Applier, started);
+        if let Some(&(Outcome::Added(id) | Outcome::Refreshed(id))) = applied.outcome()
+            && let Some(effect) = self.sim.effects.get_mut(id)
+        {
+            effect.end = effect.end.map(|lasts| lasts.min(end));
+        }
+        applied.events
     }
 }

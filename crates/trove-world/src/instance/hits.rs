@@ -1291,6 +1291,11 @@ impl Sim {
             form: struck.hit.form,
             push,
         };
+        // The hit's own `CancelFishing` resets its client: its cast ends at the next look, told
+        // nothing more (`crate::fishing`).
+        if let Some(cast) = (self.players.get_mut(&session)).and_then(|p| p.cast.as_mut()) {
+            cast.hit = true;
+        }
         let from = dealer.at.unwrap_or(struck.feet);
         let died = self.fell(wounded, session, dealer.entity, from);
         out.events.extend(tell(&struck.sessions, hurt, died));

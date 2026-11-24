@@ -40,6 +40,7 @@ use trove_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, 
 use crate::net::{Conn, ConnError, ConnPermit, peer_ip};
 use crate::server::Shared;
 use crate::sessions::{AccountInfo, AsGuard, Assignment, CompleteError, Phase, Session};
+use crate::telemetry::{CallKey, Outcome, Role};
 use crate::token::Token;
 use crate::world::log_end;
 use crate::{printable, protocol, sleep_until_opt, travel, type_name};
@@ -58,28 +59,37 @@ pub(crate) async fn serve(
 }
 
 async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
-    let mut conn = Conn::new(stream, &shared.conn);
+    let mut conn = Conn::new(stream, &shared.conn, shared.telemetry.conn_tally(Role::As));
     debug!("connected");
     let deadline = Instant::now() + shared.timeouts.login;
     let login = tokio::select! {
-        () = shared.shutdown.cancelled() => return,
+        () = shared.shutdown.cancelled() => {
+            conn.end_reason("shutdown");
+            return;
+        }
         login = tokio::time::timeout_at(deadline, login(shared, &mut conn, conn_id)) => login,
     };
     let (session, guard) = match login {
         Err(_) => {
             conn.scrub_last_segment();
+            conn.end_reason("login_timeout");
             info!("login not finished within timeouts.login; closing");
             return;
         }
         Ok(Err(refusal)) => {
             // A refused login may still hold the ticket in the last frame's buffers.
             conn.scrub_last_segment();
+            conn.end_reason("login_refused");
             refusal.log();
+            refusal.count(shared, &mut conn);
             return;
         }
         Ok(Ok(accepted)) => accepted,
     };
     conn.logged_in();
+    if let Some(tally) = conn.tally() {
+        tally.set_session(session.tag, session.started);
+    }
     steady(shared, &mut conn, &session).await;
     conn.log_unparsed();
     drop(guard);
@@ -121,6 +131,18 @@ impl From<ConnError> for Refusal {
 }
 
 impl Refusal {
+    /// Counts the refusal by its variant, never its fields, and closes the login's request as
+    /// refused (`crate::telemetry`); a connection that broke is no refusal.
+    fn count(&self, shared: &Shared, conn: &mut Conn) {
+        if matches!(self, Self::Conn(_)) {
+            return;
+        }
+        shared.telemetry.refused(self);
+        if let Some(tally) = conn.tally() {
+            tally.close_refused(CallKey::message(wire::AuthLogin::TYPE_ID));
+        }
+    }
+
     fn log(&self) {
         match self {
             Self::Conn(error) => log_end(error),
@@ -179,7 +201,11 @@ async fn login(
     }
     let handshake = wire::AuthHandshake::from_raw_owned(first, conn.parse_limits())
         .map_err(Refusal::Malformed)?;
-    if !protocol::version_matches(&handshake.version, &shared.version_check) {
+    let accepted = protocol::version_matches(&handshake.version, &shared.version_check);
+    if let Some(tally) = conn.tally() {
+        tally.client_version(&handshake.version, accepted);
+    }
+    if !accepted {
         let _ = conn.send(&protocol::auth_handshake_rejected()).await;
         return Err(Refusal::Version(printable(&handshake.version)));
     }
@@ -362,19 +388,25 @@ async fn steady(shared: &Arc<Shared>, conn: &mut Conn, session: &Arc<Session>) {
         let awaiting = session.phase() == Phase::AwaitingWorld;
         let step = tokio::select! {
             () = session.cancel.cancelled() => {
+                conn.end_reason("session_ended");
                 debug!("session ended; closing the AS connection");
                 break;
             }
-            () = shared.shutdown.cancelled() => break,
+            () = shared.shutdown.cancelled() => {
+                conn.end_reason("shutdown");
+                break;
+            }
             _ = keepalive.tick() => conn.send(&protocol::keepalive()).await.map(|()| Next::Stay),
             Some(line) = next_line(&mut lines) => conn.send(&line).await.map(|()| Next::Stay),
             Some(frame) = next_line(&mut travel) => conn.send_frame(&frame).await.map(|()| Next::Stay),
             () = sleep_until_opt(idle) => {
+                conn.end_reason("idle_timeout");
                 info!("no data from the client within timeouts.idle; closing");
                 break;
             }
             () = tokio::time::sleep_until(world_deadline), if awaiting => {
                 if session.phase() == Phase::AwaitingWorld {
+                    conn.end_reason("world_login_timeout");
                     shared.registry.end(session, "no world login within timeouts.world_login");
                     break;
                 }
@@ -422,7 +454,10 @@ async fn on_message(
                 conn.send(&protocol::auth_ping_answer(ping.clock.to_f64()))
                     .await?;
             }
-            Err(error) => debug!(%error, "AUTH_PING does not decode; not answered"),
+            Err(error) => {
+                conn.outcome(wire::AuthPing::TYPE_ID, Outcome::Undecodable);
+                debug!(%error, "AUTH_PING does not decode; not answered");
+            }
         },
         wire::AuthLogout::TYPE_ID => {
             let reason = wire::AuthLogout::from_raw_with(&message, limits)
@@ -434,29 +469,56 @@ async fn on_message(
                 reason = protocol::logout_reason(reason),
                 "the client logged out"
             );
+            // Before the session ends: its world connection's end, in either order, is a quit.
+            shared.telemetry.logged_out(session.tag);
+            conn.end_reason(match reason {
+                Some(1) => "logged_out_exit",
+                Some(2) => "logged_out_menu",
+                _ => "logged_out_other",
+            });
             shared.registry.end(session, "the client logged out");
             return Ok(Next::LoggedOut);
         }
         wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
         wire::AuthSessionData::TYPE_ID => {
             match wire::AuthSessionData::from_raw_with(&message, limits) {
-                // Inner messages carry the RESP2 echo, names or chat: only their type is logged.
-                Ok(envelope) => session_data(shared, conn, session, &envelope).await?,
-                Err(error) => debug!(%error, "AUTH_SESSION_DATA does not decode; skipped"),
+                // Inner messages carry the RESP2 echo, names or chat: only their type is logged
+                // and counted.
+                Ok(envelope) => {
+                    let key = CallKey::inner(envelope.inner_type);
+                    if let Some(tally) = conn.tally() {
+                        tally.arrived(key);
+                    }
+                    let mut outcome = Outcome::Handled;
+                    let done = session_data(shared, conn, session, &envelope, &mut outcome).await;
+                    if let Some(tally) = conn.tally() {
+                        tally.count(key, outcome);
+                    }
+                    done?;
+                }
+                Err(error) => {
+                    conn.outcome(wire::AuthSessionData::TYPE_ID, Outcome::Undecodable);
+                    debug!(%error, "AUTH_SESSION_DATA does not decode; skipped");
+                }
             }
         }
-        other => debug!(message = %type_name(other), "message not handled on the AS connection"),
+        other => {
+            conn.outcome(other, Outcome::Unhandled);
+            debug!(message = %type_name(other), "message not handled on the AS connection");
+        }
     }
     Ok(Next::Stay)
 }
 
 /// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
 /// the official AS did (s2b-s7a section 2.6), a chat line answered or relayed ([`crate::chat`]).
+/// How it met the inner goes into `outcome` (`crate::telemetry`).
 async fn session_data(
     shared: &Arc<Shared>,
     conn: &mut Conn,
     session: &Arc<Session>,
     envelope: &wire::AuthSessionData,
+    outcome: &mut Outcome,
 ) -> Result<(), ConnError> {
     match envelope.inner_type {
         Some(wire::ChannelJoin::TYPE_ID) => {
@@ -464,6 +526,7 @@ async fn session_data(
             let channel = match inner {
                 Ok(wire::AuthSessionDataInner::ChannelJoin(join)) => join.channel_name,
                 _ => {
+                    *outcome = Outcome::Undecodable;
                     debug!("channel join does not decode; skipped");
                     return Ok(());
                 }
@@ -499,7 +562,12 @@ async fn session_data(
                 Some(to) => {
                     let _ = travel::change_world(shared, session, to).await;
                 }
-                None => travel::refuse(session, protocol::WORLD_NOT_FOUND),
+                None => {
+                    let atlas = inner == wire::SdAtlasJoin::TYPE_ID;
+                    let key = travel::unserved_join(atlas, &fields);
+                    shared.telemetry.issue("crash_risk", &key);
+                    travel::refuse(session, protocol::WORLD_NOT_FOUND);
+                }
             }
         }
         Some(wire::SdSendChat::TYPE_ID) => {
@@ -507,6 +575,7 @@ async fn session_data(
             let line = match envelope.inner_with(conn.parse_limits()) {
                 Ok(wire::AuthSessionDataInner::SdSendChat(line)) => line,
                 _ => {
+                    *outcome = Outcome::Undecodable;
                     debug!("chat line does not decode; not relayed");
                     return Ok(());
                 }
@@ -521,8 +590,14 @@ async fn session_data(
                 None => crate::chat::relay(shared, conn, session, text, &line.chat.channel).await?,
             }
         }
-        Some(other) => debug!(inner = %type_name(other), "session data not handled"),
-        None => debug!("session data without an inner type"),
+        Some(other) => {
+            *outcome = Outcome::Unhandled;
+            debug!(inner = %type_name(other), "session data not handled");
+        }
+        None => {
+            *outcome = Outcome::Unhandled;
+            debug!("session data without an inner type");
+        }
     }
     Ok(())
 }

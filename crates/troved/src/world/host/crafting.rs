@@ -130,6 +130,7 @@ impl WorldHost {
             Ok(count) => debug!(session = %session, recipe, count, "a craft begins"),
             Err(refusal) => {
                 debug!(session = %session, recipe, %refusal, "a craft refused; nothing answers it");
+                self.count_refused(&refusal);
             }
         }
     }
