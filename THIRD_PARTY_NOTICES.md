@@ -1,7 +1,7 @@
 # Third-party notices
 
 This repository ports code and format knowledge from the MIT-licensed (and one Boost-licensed) projects below, with
-attribution (approved in planning, docs/11-constraints-and-decisions.md, Q4). Each ported file names its source in a
+attribution. Each ported file names its source in a
 header comment. Projects used for knowledge only (no code copied) are listed at the end.
 
 ## NepoOwen/trove-network-client (P1)

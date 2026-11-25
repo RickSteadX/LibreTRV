@@ -116,9 +116,7 @@ pub struct ClientConfig {
     /// The version-check string sent in both handshakes: the profile's `version_check.value`
     /// (`protocol/profiles/<BUILD>.yaml`).
     pub version: String,
-    /// Timeouts.
     pub timeouts: Timeouts,
-    /// Limits.
     pub limits: Limits,
     /// How to answer the server's liveness messages: the AS keepalives and the map-data pings.
     pub keepalive: KeepalivePolicy,

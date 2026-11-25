@@ -1,9 +1,10 @@
 //! The wire forms of class abilities: energy, cooldowns, effects and their modifiers, the hit
-//! events of an effect, and the entities an ability spawns (docs/abilities-plan.md step 7).
+//! events of an effect, and the entities an ability spawns.
 //!
 //! Every form here is the official server's, read off the ice mage's world connections of the
 //! hub-world golden (`20261026T041406Z_hub-world`, from its class switch at 04:21:35 UTC): its
-//! field sets, kinds and counts are in docs/research/abilities-icemage.md sections 3.4 to 3.8, and
+//! field sets, kinds and counts are in docs/research/abilities-icemage.md ("the note") sections 3.4
+//! to 3.8, and
 //! `git show 7d24e254:crates/trove-tools/tests/private_abilities.rs` checked each encoder's shape
 //! against the golden; the counts below are that check's, over the ice mage's window from its
 //! class switch on. The encoders take plain values (ids as `u64`, positions as `[f32; 3]`, paths
@@ -14,13 +15,13 @@
 //!
 //! | Form | Encoder | Fields | Basis |
 //! |---|---|---|---|
-//! | fuel | [`on_fuel_changed`], [`fuel_update`] | `OnFuelChanged (uint type, f32 old, f32 new)`, field 4 230; 0x1CC f1, the pool's map, its entry patched in place (op 2) with the fields the change wrote | FACT the authority's notify `FUN_1406dc030`, mode 3, and the pool entry (ninja design section 2.5); OBSERVED 758 of 758 events in the goldens, the schema's (uint, float) a mis-read, and `ae01 ce01` before every shuriken entry, a 3 to 3 with its time alone, a switch's 0 to 0 with neither |
+//! | fuel | [`on_fuel_changed`], [`fuel_update`] | `OnFuelChanged (uint type, f32 old, f32 new)`, field 4 230; 0x1CC f1, the pool's map, its entry patched in place (op 2) with the fields the change wrote | FACT the authority's notify `FUN_1406dc030`, mode 3, and the pool entry; OBSERVED 758 of 758 events in the goldens, the schema's (uint, float) a mis-read, and `ae01 ce01` before every shuriken entry, a 3 to 3 with its time alone, a switch's 0 to 0 with neither |
 //! | energy set | [`set_combat_energy_local`] | `SetCombatEnergyLocal (int)`, field 4 1 | FACT the authority sends it at each change of the integer (`FUN_1408c2030`, note 3.4); OBSERVED 32 of 32 to the owner, field 4 1 |
 //! | cooldown end | [`super::cooldown_complete`] | `CooldownComplete (path, vfx, sound)`, field 4 137 | FACT 0x112's handler plays the two (`FUN_14065c810`, note 1.1); OBSERVED 40 for the ice mage's items, iceward's 2 with both strings, the other 38 with two empty |
 //! | cooldown entries | [`cooldowns_update`] | 0x112 f2, a string map by item path: op 1 a whole entry {f0 path, f2 duration, f3 vfx and f4 sound when not empty, f5 remaining, f6 charges left, f7 maximum, f8 when set}, op 2 {f5}, op 3; the count the map's size | FACT the entry's fields (`FUN_14065d3e0`, note 3.5); OBSERVED for the ice mage's items 19 op 1, f0 the key in all: after a use 14 {f0 f2 f5 f6 f7} and iceward's 2 with f3 and f4, the class switch's 3 {f0 f2 f4 f5 f6 f7} with f4 empty, which troved leaves out (an op 1 starts from the class's defaults, where f4 is empty; FACT, encoding.md section 3.1); 79 op 2 {f5}; 25 op 3 |
 //! | effects | [`effects_update`] | 0x102 f0, f1 or f2, a big map by effect id in the op-byte form: op 1 {f0 the effect as a prefab reference of that id, over it the effect component's section 0 {f0 holder, f1 source, f5 start}, 0x138's s1 f7, 0xD4 {f1 [`transient`]}, 0x0C {f0 caster, f1 team, f2 the entity it came from} when one is non-zero}, op 2 {f0 a patch of the effect component's f1 and f5}, op 3 | OBSERVED for the ice mage's effects 79 op 1 in updates: 27 in f0 without a source, 52 in f1 (51 with one, 50 `transient`, the passive's bare 0x1D2 without 0x0C), in the 78 with 0x0C {the ice mage, 1, the ice mage}; 27 held from their birth by the impact entities (the lava converter, 0x0C f2 its holder); in all the reference's id the key and f0 the holder; 48 op 2 (f0's {f5}, f1's {f1 f5}), 32 op 3 |
 //! | effect refresh | [`effect_refresh_rpc`] | `ReceiveEffectRPC (i64 effect, "ResetActivationTime", int component index, "\0")`, field 4 129 | OBSERVED 729 of 729 on the ice mage's connection in this form, 633 in the frame of their patch (note 3.6); 48 for its own effects, index 136 |
-//! | a damage modifier's cut | [`on_damage_modified`] | `ReceiveEffectRPC (i64 modifier, "OnDamageModified", int 261, "\0")` on its holder, field 4 129 | OBSERVED 103-463 capture 2026-11-14, 252 of 252 hits the Dreadnought's shields cut; the name INFERRED by its length and index |
+//! | a damage modifier's cut | [`on_damage_modified`] | `ReceiveEffectRPC (i64 modifier, "OnDamageModified", int 261, "\0")` on its holder, field 4 129 | OBSERVED 103-463 capture, 252 of 252 hits the Dreadnought's shields cut; the name INFERRED by its length and index |
 //! | modifiers | [`modifiers_update`] | 0x0E f1, the map of `ModData` by key: op 1 {f0 stat, f1 op, f2 amount, f3 label, f5 flags, each left out at its default, f4 source}, op 3; the count the map's size | OBSERVED 100 of the ice mage's on mobs (`stuneffect`, `icemagebasic`) and on the own player (iceward's four, the icicledrop cast slow): 52 {f0 to f4}, 26 {f0 f1 f3 f4}, 22 {f0 f1 f2 f4}; a mob's `npcmovement` slow {f0 to f5}, f4 −1 and f5 51 (s8-mob-motion section 3.3) |
 //! | an effect's hit | [`effect_damage_received`], [`set_hit_invincibility`] | `DamageReceived (0, attacker, rec+0x38, flags)`, rec+0x38 the attacker when the effect's caster holds it itself, else 0, and while it is 0 `SetHitInvincibility (uint 2)`, both field 4 1 | FACT the 0x138 path sets flags bit 0 and rec+0x38 (`FUN_1406699a0`, note 3.8); OBSERVED 61 such hits (0, P, 0, 1) of the ice mage, each with a `SetHitInvincibility` on its target in the frame; 66 `SetHitInvincibility` in the window, the other 5 in frames without the ice mage's effect hit on their target; (0, X, 0, 3) twice from the `damage_shield` mob affix on the own player (note 4.4) |
 //! | a mob's AI flags | [`mob_ai_flags`] | `WORLD_ENTITY_UPDATE {0: mob, 1: <0x56 {17: flags}>}`, in an update of its own: the word whole, 1 a key's `rotate_off`, 2 a stun, 8 a `norotate` prefab's | FACT `FUN_14079dda0` sets f17's 2 for a stun, replicated (0x56 f17 an int of flags 0xA0 in the component schema); OBSERVED f17 2 at 13 of 20 first hits of the iceshards stun, in the 0x56 delta of the hit's aggro (note 4.1); 1 and 0 at every Titan's `rotate_off` and `rotate_on` (the 103-463 capture of 2026-11-14) |
@@ -88,7 +89,6 @@ const IN_SCHEMA: &str = "the body's fields are in the component schema, of their
 
 /// An id's eight bytes as the schema's int64.
 fn signed(id: u64) -> i64 {
-    // The id's eight bytes as they are.
     id as i64
 }
 
@@ -167,7 +167,7 @@ pub fn fuel_update(
     Ok(entity_update(entity, &[run.bytes()]))
 }
 
-/// 0x1CC whole with `entries`, as an entity's spawn carries its pools (the ninja design's D26).
+/// 0x1CC whole with `entries`, as an entity's spawn carries its pools.
 ///
 /// # Errors
 ///
@@ -259,7 +259,7 @@ fn cooldown_entry(entry: &CooldownEntry<'_>) -> Val {
 /// entries by path in the op-byte form of a string map (module docs). A path takes one change: a
 /// later change of the same path replaces an earlier one.
 #[must_use]
-pub fn cooldowns_delta(changes: &[CooldownChange<'_>], size: u64) -> Delta {
+fn cooldowns_delta(changes: &[CooldownChange<'_>], size: u64) -> Delta {
     let mut delta = Delta::new(COOLDOWNS_COMPONENT).expect(IN_SCHEMA);
     for change in changes {
         match change {
@@ -358,11 +358,11 @@ pub struct EffectAdd<'a> {
     /// 6 of 6); `None` for any other kind.
     pub next_tick: Option<f64>,
     /// A slot swap's s1.f10, the slot type its picker played before it (OBSERVED 18 on
-    /// `shadow_flip_effect_swap`, target/agents/notes/ninja/map-goldens.md section 3); `None`
+    /// `shadow_flip_effect_swap`); `None`
     /// leaves the prefab's.
     pub swapped_from: Option<i64>,
-    /// A grapple's attach's s1.f1, the slot types it holds (OBSERVED 19 alone, 4 of 4 attaches;
-    /// lunarlancer step LL8); empty leaves it out.
+    /// A grapple's attach's s1.f1, the slot types it holds (OBSERVED 19 alone, 4 of 4
+    /// attaches); empty leaves it out.
     pub slot_types: &'a [i64],
     /// Whether 0xD4 f1 carries `transient` (OBSERVED for an applier's effects but iceward's).
     pub transient: bool,
@@ -375,7 +375,7 @@ pub struct EffectAdd<'a> {
 
 /// A copy of an effect refreshed in place: op 2, patching the effect component (OBSERVED: f1 and
 /// f5 in f1's map, f5 alone in f0's; note section 3.6), and a damage over time's s1 hits its
-/// refresh grew, each read into the client's (FACT, Shadow Titans LU3 exe reads row 7; INFERRED
+/// refresh grew, each read into the client's (FACT; INFERRED
 /// that an object in a delta is read in place, as an element is, encoding.md section 3.1).
 /// [`effect_refresh_rpc`] goes with it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -597,7 +597,7 @@ pub struct ModifierEntry<'a> {
 
 /// `ModData` f5's default, the flags of a modifier that sets none (FACT, the class's default 3 in
 /// the component schema).
-pub const DEFAULT_MODIFIER_FLAGS: i64 = 3;
+const DEFAULT_MODIFIER_FLAGS: i64 = 3;
 
 /// A modifier as the map's entry: f0 to f3 and f5 each left out at the class's default (0, 0,
 /// 0.0, empty and 3) and f4 the source, as the official server wrote them (OBSERVED); f6 to f8 stay
@@ -628,7 +628,7 @@ pub fn modifier_entry(entry: &ModifierEntry<'_>) -> Val {
 /// modifiers after it, for a mob's whole sheet and a player's effect mods (OBSERVED); a change of
 /// the player's sheet with its other modifiers goes as [`super::stats_delta_sourced`].
 #[must_use]
-pub fn modifiers_delta(added: &[ModifierEntry<'_>], removed: &[u64], size: u64) -> Delta {
+fn modifiers_delta(added: &[ModifierEntry<'_>], removed: &[u64], size: u64) -> Delta {
     let mut stats = Delta::new(wires::STATS).expect(IN_SCHEMA);
     for key in removed {
         stats.remove_entry(1, *key).expect(IN_SCHEMA);
@@ -743,7 +743,7 @@ pub fn nothing_dealt(dealer: u64, target: u64) -> RawMessage {
 
 /// `ReceiveEffectRPC {0: holder, 1: (i64 modifier, "OnDamageModified", int 261, "\0"), 4: 129}`,
 /// to every client: the damage modifier `modifier` of `holder` scaled a hit (FACT `FUN_1406f89d0`,
-/// `FUN_1406f85c0`; OBSERVED 103-463 capture 2026-11-14, 252 of 252; the name INFERRED).
+/// `FUN_1406f85c0`; OBSERVED 103-463 capture, 252 of 252; the name INFERRED).
 #[must_use]
 pub fn on_damage_modified(holder: u64, modifier: u64) -> RawMessage {
     let rpc = (net_event::ON_DAMAGE_MODIFIED, DAMAGE_MODIFIER_COMPONENT);
@@ -809,7 +809,7 @@ pub struct AbilityEntitySpawn<'a> {
     /// `None` leaves 0x162 out.
     pub capped_at: Option<f64>,
     /// The effects it holds from its birth, each in its map, 0x102 f0 or f1 (OBSERVED: the impact
-    /// entity's lava converter in f1, 27 of 27; the 103-463 capture of 2026-11-14, the
+    /// entity's lava converter in f1, 27 of 27; the 103-463 capture, the
     /// Hydrakken pool's converter in f0, 32 of 32); empty leaves 0x102 out.
     pub effects: &'a [(EffectMap, EffectAdd<'a>)],
     /// Its scale, 0x2E f4 (default 1), which its spawner sets right after the spawn: the icicle
@@ -824,8 +824,8 @@ pub struct AbilityEntitySpawn<'a> {
     pub life: Option<f32>,
     /// Whether a trap cell spawned it, in the trap's form ([`ability_entity_spawn`]).
     pub trap: bool,
-    /// A fishing pole's projectile's gravity, 0x2E f3, or a bobber's 0x206 f8 to f11 (the fishing
-    /// design's section 3.2; G2 for the bobber's); `None` leaves them at the prefab's.
+    /// A fishing pole's projectile's gravity, 0x2E f3, or a bobber's 0x206 f8 to f11; `None` leaves them
+    /// at the prefab's.
     pub fishing: Option<FishingSpawn>,
 }
 
@@ -886,9 +886,8 @@ pub fn ability_entity_spawn(spawn: &AbilityEntitySpawn<'_>) -> Result<Vec<RawMes
     run.push_delta(&transform);
     if let Some(world_time) = spawn.world_time {
         let mut projectile = Delta::new(wires::PROJECTILE)?;
-        // F2 of docs/refactor.md: 0xAE f1 never written by the client, sent by the official
+        // 0xAE f1 never written by the client, sent by the official
         // server in every icicle spawn (OBSERVED, 27 of 27).
-        #[allow(clippy::cast_possible_truncation)]
         projectile.set_observed(0, 1, Val::F32(world_time as f32))?;
         if let Some(life) = spawn.life.filter(|_| spawn.trap) {
             projectile.set(2, Val::F32(life))?;

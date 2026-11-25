@@ -3,11 +3,10 @@
 //! its animation to its end, goes on by its `tr_onloop` ([`gsf::on_loop`]) and loops the last one
 //! it reaches, a chain back to a state it played stopping there (ours). The creature's 0x122 keys
 //! ([`super::TextKey`]) among their text events fire on the authority alone (FACT: the client's
-//! 0x122 registration is `ret 0`, target/agents/notes/chloro/map-exe.md section 6). OBSERVED: the
-//! chloromancer bulb's `spin_begin`, 0.333 s with no key, then its `spin_cycle`, 0.333 s with
-//! `hit_begin` at its start, against the golden's aura 0.365 s after the bulb was full and its
-//! refreshes 0.32 to 0.37 s apart. A creature's root motion moves it, its bones taken without it
-//! ([`Clip::drift`], Shadow Titans step S4).
+//! 0x122 registration is `ret 0`). OBSERVED: the chloromancer bulb's `spin_begin`, 0.333 s with
+//! no key, then its `spin_cycle`, 0.333 s with `hit_begin` at its start, against the golden's
+//! aura 0.365 s after the bulb was full and its refreshes 0.32 to 0.37 s apart. A creature's root
+//! motion moves it, its bones taken without it ([`Clip::drift`]).
 //!
 //! A player's client plays its own animations and troved plays none, so a player's keys come from
 //! what drives them (ours). A shooter's are [`ShotKeys`]: the shot events of its state's cycle in
@@ -108,7 +107,6 @@ impl KeyTimes {
         if cycle.keys.is_empty() || cycle.duration <= 0.0 {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)]
         let loops = (n / cycle.keys.len()) as f32;
         let (time, key) = &cycle.keys[n % cycle.keys.len()];
         Some((start + loops * cycle.duration + time, key))
@@ -205,7 +203,7 @@ impl CreatureKeys {
     }
 
     /// Whether `creature` walks: not when it is one of its own whose set holds no [`MOVE_STATE`],
-    /// as the Shadow Hydrakken's holds its idles alone (ours, from the set; Shadow Titans HK1).
+    /// as the Shadow Hydrakken's holds its idles alone (ours, from the set).
     #[must_use]
     pub fn walks(&self, creature: &str) -> bool {
         !self.still.contains(&prefab_key(creature))
@@ -228,7 +226,7 @@ impl CreatureKeys {
     }
 
     /// Whether `creature`'s `state` was read and the engine runs whole what each of its keys
-    /// applies ([`Readiness::of_chain`]): a timed use's work (Shadow Titans step S2a).
+    /// applies ([`Readiness::of_chain`]): a timed use's work.
     #[must_use]
     pub fn runs(&self, creature: &Prefab, state: &str, prefabs: &Prefabs) -> bool {
         self.get(&creature.path, state).is_some()
@@ -495,8 +493,8 @@ impl MoveKeys {
 
     /// The keys a begin of `path`, an animated use playing `state`, fires, by seconds from its
     /// begin: its state's text keys, each animation of its chain once, in order; else, none read,
-    /// its state's own name at once (ours, the Vanguardian design's D5: a 0x278 names its state's
-    /// name, and keys fire only from animation events, FACT `FUN_1405f3800`).
+    /// its state's own name at once (ours: a 0x278 names its state's name, and keys fire only
+    /// from animation events, FACT `FUN_1405f3800`).
     #[must_use]
     pub fn plan(&self, path: &str, state: &str) -> Vec<(f32, String)> {
         let mut plan = Vec::new();
@@ -618,7 +616,7 @@ fn chain(file: &GrannyFile, sources: &[Source], state: &str) -> Option<Vec<Strin
     let entered = entered.flatten().unwrap_or_default();
     if !entered.is_empty() {
         let files = gsf::state_files(sources, state);
-        let variant = |name: &String| files.iter().find(|(variant, _)| variant == name);
+        let variant = |name: &str| files.iter().find(|(variant, _)| variant == name);
         return entered
             .iter()
             .map(|name| Some(variant(name)?.1.clone()))

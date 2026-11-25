@@ -1,7 +1,6 @@
-//! Fishing on the install's own content (the fishing rig fix): a cast of the Basic Fishing Pole
-//! into water floats its bobber. The engine flies the pole's projectile, its impact is the pole's
-//! explosion and the explosion's ask bears the bobber, so all three must be among the prefabs the
-//! world loads from the install, as no class ability reaches them.
+//! Fishing on the install's own content: a cast of the Basic Fishing Pole into water floats its
+//! bobber. The pole's projectile, its impact explosion and the bobber the explosion asks for must
+//! all be among the prefabs the world loads, as no class ability reaches them.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

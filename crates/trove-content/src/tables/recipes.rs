@@ -1,5 +1,4 @@
-//! The recipe registry: every recipe the client knows, read the way the client reads it
-//! (crafting design section 1).
+//! The recipe registry: every recipe the client knows, read the way the client reads it.
 //!
 //! FACT, the 103-457 exe: the client loads `prefabs/collections/collection_recipe` and, for each
 //! recipe id of each of its groups, `prefabs/recipes/{id}` into a map keyed by that id
@@ -99,7 +98,6 @@ impl RecipeItem {
     /// the count plus or less `steps` times the factor (never below 0), or the count times the
     /// factor to the power `steps`, rounded.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // counts are small
     pub fn needed(&self, steps: u32) -> i64 {
         let (count, steps, factor) = (self.count as f64, f64::from(steps), f64::from(self.factor));
         let needed = match self.op {
@@ -117,7 +115,7 @@ impl RecipeItem {
 /// text (field 1, an object) and its type's own fields after them, numbered from 0 again
 /// (OBSERVED, every node of the install's recipes and 0x1DE components): the sets list their
 /// children in field 0, `recipe` holds its child in field 2. Kept as read, for the evaluator to
-/// test by type (crafting design section 6).
+/// test by type.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Requirement {
     /// The type name, lower-cased (the install spells `PersonalObjective`, `ZoneLevel` and `Stat`

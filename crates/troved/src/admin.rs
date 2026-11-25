@@ -13,7 +13,9 @@
 //!
 //! The world, item, progress, cornerstone and puppet methods go through the world host, so a live
 //! world or a player in one sees the change at once, and an account in no world has it stored for
-//! its next login; each change is audited, naming the account.
+//! its next login; each change is audited, naming the account. `trade.list` asks every world
+//! thread for its trading posts in use; `market.list` and `market.cancel` work on the store, and a
+//! cancel shows the seller its slots at once when it is in a world.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -25,16 +27,18 @@ use trove_admin::results::{
     AccountLabel, AccountSummary, ApplyReport, AuditEntry, ClaimListed, ClassProgress,
     ClassProgressReport, CollectionKindHeld, CollectionListReport, CollectionReport,
     CornerstoneImported, GardenAged, GardenCount, GardenReport, HeldCollectable, HeldItem,
-    ImportStatus, InventoryReport, ItemMatch, ItemMatches, MadeItem, MasteryProgress,
-    MasteryReport, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, SessionInfo,
-    SkillSet, TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
+    ImportStatus, InventoryReport, ItemMatch, ItemMatches, ListingCancelled, ListingReport,
+    MadeItem, MasteryProgress, MasteryReport, ProfileResetReport, ProtectedArea, PuppetStatus,
+    ServerStatus, SessionInfo, SkillSet, TableChanges, WorldProtectionReport, WorldPvpReport,
+    WorldResetReport, WorldSummary,
 };
 use trove_admin::types::mask_identifier;
 use trove_admin::{
     AccountRef, AdminBackend, AdminError, CollectionKindName, ContainerName, ItemSearchKind,
-    Request, Timestamp, WorldRef, to_result,
+    ListingStateName, Request, Timestamp, WorldRef, to_result,
 };
 use trove_content::tables::{PLAYER_METRICS, item_rarity, item_type, player_metric, profession};
+use trove_store::market::{ListFilter, Listing, ListingState, MarketError};
 use trove_store::{
     Account, AccountId, Actor, ApplyMode, ApplyOptions, AuditRecord, ErrorClass, ImportState,
     ProfileTable, Store, StoreError, World, WorldId, WorldKind,
@@ -85,6 +89,11 @@ pub(crate) struct Backend {
 impl Backend {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+
+    /// The live club `club` names, by id or name (`crate::clubs::find`).
+    fn club(&self, club: &str) -> Result<trove_world::clubs::ClubId, AdminError> {
+        crate::clubs::find(&self.shared, club).ok_or_else(|| no_club(club))
     }
 
     /// The local id of the account `account` names ([`resolve_account`]).
@@ -611,6 +620,12 @@ fn actor(peer: trove_admin::Actor) -> Actor {
 /// Maps a store error to an admin error. Store messages name local ids only.
 fn store_error(error: StoreError) -> AdminError {
     match error {
+        StoreError::Market(MarketError::NotFound) => {
+            AdminError::not_found("no listing has that id")
+        }
+        StoreError::Market(MarketError::WrongState | MarketError::Taken) => {
+            AdminError::invalid_state("the listing is not open: it was sold or cancelled already")
+        }
         StoreError::AccountNotFound(id) => {
             AdminError::not_found(format!("account #{id} does not exist"))
         }
@@ -810,13 +825,15 @@ fn status_of(store: &mut Store, account: AccountId) -> Result<ImportStatus, JobE
     })
 }
 
-/// trove-admin's name of `kind`; `None` for the cornerstone kind, which it has no name for.
+/// trove-admin's name of `kind`; `None` for the cornerstone and club kinds, which it has no name
+/// for yet.
 pub(crate) fn admin_kind(kind: WorldKind) -> Option<trove_admin::WorldKind> {
     match kind {
         WorldKind::Hub => Some(trove_admin::WorldKind::Hub),
         WorldKind::Adventure => Some(trove_admin::WorldKind::Adventure),
         WorldKind::Run => Some(trove_admin::WorldKind::Run),
         WorldKind::TowerLobby => Some(trove_admin::WorldKind::TowerLobby),
+        WorldKind::Club | WorldKind::VaultClub => Some(trove_admin::WorldKind::Club),
         // trove-admin has no cornerstone kind yet, and troved never creates such worlds.
         WorldKind::Cornerstone => None,
     }
@@ -829,6 +846,7 @@ fn store_kind(kind: trove_admin::WorldKind) -> WorldKind {
         trove_admin::WorldKind::Adventure => WorldKind::Adventure,
         trove_admin::WorldKind::Run => WorldKind::Run,
         trove_admin::WorldKind::TowerLobby => WorldKind::TowerLobby,
+        trove_admin::WorldKind::Club => WorldKind::Club,
     }
 }
 
@@ -904,6 +922,38 @@ fn object_refusal(id: AccountId, refusal: crate::world::host::ObjectRefusal) -> 
     }
 }
 
+/// The wall clock's Unix milliseconds, as the Marketplace's times are kept.
+fn wall_ms() -> i64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+    })
+}
+
+/// `listing` as `market.list` shows it at `now`, Unix milliseconds: no names, the seller by its
+/// local id.
+fn listing_report(listing: &Listing, now: i64) -> ListingReport {
+    let state = match listing.state {
+        ListingState::Open if listing.expired(now) => ListingStateName::Expired,
+        ListingState::Open => ListingStateName::Open,
+        ListingState::Sold => ListingStateName::Sold,
+        ListingState::Revoked => ListingStateName::Revoked,
+    };
+    let at =
+        |ms: i64| Timestamp::from_unix_seconds(ms.div_euclid(1000)).unwrap_or_else(Timestamp::now);
+    ListingReport {
+        id: listing.id.clone(),
+        seller: admin_account(listing.seller),
+        slot: listing.slot,
+        prefab: listing.prefab.clone(),
+        count: listing.count,
+        price: listing.price,
+        state,
+        listed: at(listing.listed_at),
+        ends: at(listing.ends_at),
+    }
+}
+
 /// troved's world id as the admin protocol's.
 pub(crate) fn admin_world(id: WorldId) -> trove_admin::WorldId {
     trove_admin::WorldId(u64::try_from(id.0).unwrap_or(0))
@@ -934,6 +984,60 @@ pub(crate) fn audit(
     };
     store.audit().record(actor, &record)?;
     Ok(())
+}
+
+/// A live club as `club.list` shows it.
+fn club_summary(club: &trove_world::clubs::Club) -> trove_admin::results::ClubSummary {
+    let invited = |m: &&trove_world::clubs::Member| m.rank == trove_world::clubs::Rank::INVITED;
+    let invites = club.members.values().filter(invited).count();
+    trove_admin::results::ClubSummary {
+        id: u64::try_from(club.id.0).unwrap_or(0),
+        name: club.name.clone(),
+        vault: club.kind == trove_world::clubs::ClubType::Storage,
+        members: u32::try_from(club.members.len() - invites).unwrap_or(u32::MAX),
+        invites: u32::try_from(invites).unwrap_or(u32::MAX),
+        world: admin_world(club.world),
+    }
+}
+
+/// A live club as `club.show` shows it: members by account id and rank, never by name.
+fn club_report(
+    book: &trove_world::clubs::Book,
+    club: &trove_world::clubs::Club,
+) -> trove_admin::results::ClubReport {
+    use trove_admin::results::{ClubMemberRank, ClubRankPermissions};
+    let members = club
+        .members
+        .iter()
+        .map(|(&account, member)| ClubMemberRank {
+            account: trove_admin::AccountId(u64::try_from(account.0).unwrap_or(0)),
+            rank: member.rank.get(),
+        });
+    let ranks = (0..=8u8)
+        .filter_map(trove_world::clubs::Rank::new)
+        .map(|rank| {
+            let setting = &club.ranks[usize::from(rank.get())];
+            let held = club.permissions(book.data(), rank);
+            ClubRankPermissions {
+                rank: rank.get(),
+                name: setting.name.clone(),
+                permissions: held
+                    .iter()
+                    .map(trove_world::clubs::Permission::id)
+                    .collect(),
+                changed: setting.permissions.is_some(),
+            }
+        });
+    trove_admin::results::ClubReport {
+        club: club_summary(club),
+        members: members.collect(),
+        ranks: ranks.collect(),
+    }
+}
+
+/// The refusal of a club request naming no live club.
+fn no_club(club: &str) -> AdminError {
+    AdminError::not_found(format!("no live club {club}"))
 }
 
 /// Where a puppet plays, for its audit rows: local ids only, never its name.
@@ -2118,6 +2222,28 @@ impl Backend {
                 })
             }
             Request::CornerstoneImport(params) => self.import_cornerstone(actor, params).await,
+            Request::ClubList => {
+                let book = self.shared.clubs.read();
+                to_result(&book.clubs().map(club_summary).collect::<Vec<_>>())
+            }
+            Request::ClubShow(params) => {
+                let club = self.club(&params.club)?;
+                let book = self.shared.clubs.read();
+                let found = book.club(club).ok_or_else(|| no_club(&params.club))?;
+                to_result(&club_report(&book, found))
+            }
+            Request::ClubDisband(params) => {
+                let club = self.club(&params.club)?;
+                let summary = {
+                    let book = self.shared.clubs.read();
+                    book.club(club).map(club_summary)
+                };
+                let summary = summary.ok_or_else(|| no_club(&params.club))?;
+                crate::clubs::disband_by_admin(&self.shared, actor, club)
+                    .await
+                    .map_err(AdminError::internal)?;
+                to_result(&summary)
+            }
             Request::GardenList(params) => {
                 let id = self.account_id(params.account).await?;
                 let report = self
@@ -2168,6 +2294,59 @@ impl Backend {
                         profession: name.to_owned(),
                         skill,
                     })
+                })
+            }
+            Request::TradeList => {
+                let mut posts = Vec::new();
+                for host in self.shared.worlds.hosts() {
+                    let report = |_: &mut Store, host: &mut WorldHost| {
+                        Ok(host.trades_report(std::time::Instant::now()))
+                    };
+                    posts.extend(Self::run_on(host, report).await?);
+                }
+                to_result(&posts)
+            }
+            Request::MarketList(params) => {
+                let account = match params.account {
+                    Some(account) => Some(self.account_id(account).await?),
+                    None => None,
+                };
+                let shown = params.state;
+                let state = shown.map(|state| match state {
+                    ListingStateName::Open | ListingStateName::Expired => ListingState::Open,
+                    ListingStateName::Sold => ListingState::Sold,
+                    ListingStateName::Revoked => ListingState::Revoked,
+                });
+                let filter = ListFilter { account, state };
+                let listings = self
+                    .store(move |store| Ok(store.market().all(&filter)?))
+                    .await?;
+                let now = wall_ms();
+                let reports = listings.iter().map(|listing| listing_report(listing, now));
+                let reports = reports.filter(|report| shown.is_none_or(|s| report.state == s));
+                to_result(&reports.collect::<Vec<_>>())
+            }
+            Request::MarketCancel(params) => {
+                let id = params.listing;
+                let listing = self
+                    .store(move |store| Ok(store.market().admin_cancel(actor, &id)?))
+                    .await?;
+                info!(account = %listing.seller, "an admin revoked a listing");
+                // The seller's slots show it revoked at once where its player is; else at its
+                // next entry.
+                let seller = listing.seller;
+                let told = match self.shared.worlds.of_account(seller) {
+                    Some((_, instance)) => {
+                        let tell = move |store: &mut Store, host: &mut WorldHost| {
+                            Ok(host.listings_changed(store, seller))
+                        };
+                        Self::run_on(instance.host.clone(), tell).await?
+                    }
+                    None => false,
+                };
+                to_result(&ListingCancelled {
+                    listing: listing_report(&listing, wall_ms()),
+                    told,
                 })
             }
         }
@@ -2383,6 +2562,7 @@ impl Backend {
                 ("claims", report.claims),
                 ("player_metrics", report.metrics),
                 ("board_scores", report.board_scores),
+                ("market_listings", report.listings),
             ]
             .into_iter()
             .map(|(table, rows)| (table.to_owned(), rows))
@@ -2711,13 +2891,14 @@ impl Backend {
             .worlds
             .all()
             .into_iter()
-            .find(|instance| instance.world.id == world.id)
-            .ok_or_else(|| {
-                AdminError::invalid_state(format!(
-                    "world #{} {:?} is not served",
-                    world.id, world.name
-                ))
-            })?;
+            .find(|instance| instance.world.id == world.id);
+        // A club's world is served on demand, by the world change.
+        if instance.is_none() && !world.kind.is_club() {
+            return Err(AdminError::invalid_state(format!(
+                "world #{} {:?} is not served",
+                world.id, world.name
+            )));
+        }
         let session = self.shared.registry.in_world(account).ok_or_else(|| {
             AdminError::invalid_state(format!("account #{} is not in a world", account.0))
         })?;
@@ -2745,8 +2926,11 @@ impl Backend {
                 )));
             }
         } else {
+            let spawn = instance
+                .as_ref()
+                .map_or([0; 3], |instance| instance.spawn());
             let at = position.unwrap_or_else(|| {
-                let [x, y, z] = instance.spawn().map(|v| v as f32);
+                let [x, y, z] = spawn.map(|v| v as f32);
                 [x + 0.5, y, z + 0.5]
             });
             let told = self
@@ -2846,7 +3030,7 @@ mod tests {
             busy.message,
             "world #2 still has 1 player(s); move them out first (world tp)"
         );
-        // Refusals the catch-all used to call internal errors.
+        // Refusals, not internal errors.
         for (error, code) in [
             (
                 WorldError::UnknownWorldName("x".into()),

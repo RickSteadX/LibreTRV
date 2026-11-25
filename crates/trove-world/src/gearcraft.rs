@@ -1,5 +1,5 @@
-//! Gearcrafting's completion effects (progression design-final 2.5, design-v2 2.2): what a
-//! gearcraft gives, rolled at each item made for the player making it.
+//! Gearcrafting's completion effects: what a gearcraft gives, rolled at each item made for the
+//! player making it.
 //!
 //! FACT, the 103-457 install: each `recipe_gearcrafting_<slot>_<tier>` names three effects in its
 //! field 19 ([`trove_content::tables::Recipe::completion`]): the plain chooser
@@ -16,24 +16,24 @@
 //!   ([`Outcome::Piece`]): that rarity (INFERRED: the leaves differ only there), at loot.yaml's
 //!   crafted or vault stars;
 //! - any other tag is rolled from loot_tags.yaml ([`Outcome::Tag`]): the `progression` tree's
-//!   `gearcrafting_lootbox_oncraft_default`, a Gearcrafter's Vault at times (FACT text, D18).
+//!   `gearcrafting_lootbox_oncraft_default`, a Gearcrafter's Vault at times (FACT text).
 //!
 //! A piece is a loot piece of the leaf's item type that the player's active class wears
 //! ([`crate::gear::check`], its level aside), made by [`crate::drops::piece`].
 //!
-//! The Gearcrafter's Vault's Lucky! piece (`vault_piece`, design-v2 2.3) runs
-//! `effects/gearcrafting/vault/<slot>_chooser_splitter` the same way: its six choosers each pass
-//! at one Gearcrafting tier, `Profession(6, n, n, 2)`, and list power-rank bands up to that
-//! tier's (FACT).
+//! The Gearcrafter's Vault's Lucky! piece (`vault_piece`) runs
+//! `effects/gearcrafting/vault/<slot>_chooser_splitter` the same way: its six choosers each pass at
+//! one Gearcrafting tier, `Profession(6, n, n, 2)`, and list power-rank bands up to that tier's
+//! (FACT).
 //!
-//! A gearcraft item used from the bag (design-final 2.7, [`Registry::use_gearcraft_item`]) runs
-//! the effects [`item_roots`] names: a Pureforged item
-//! (`item/consumable/gearcrafting/vault/<slot>`) its slot's splitter, a crafted gearcraft
-//! consumable its recipe's field 19 (FACT: its own use is `effects/emptyeffect`, so the tree is
-//! troved's, ours). A Pureforged item's `effects/gearcrafting/progression/vault_bonus`, which its
-//! use applies too (FACT), is not run: nothing it gives is known (ours). The item goes and its pieces come together, or nothing changes: a 0x31C item
-//! is then answered `OnBlocked` (ours: officially it was probably used up for nothing,
-//! INFERRED), a 0x10E item refused.
+//! A gearcraft item used from the bag ([`Registry::use_gearcraft_item`]) runs the effects
+//! [`item_roots`] names: a Pureforged item (`item/consumable/gearcrafting/vault/<slot>`) its slot's
+//! splitter, a crafted gearcraft consumable its recipe's field 19 (FACT: its own use is
+//! `effects/emptyeffect`, so the tree is troved's, ours). A Pureforged item's
+//! `effects/gearcrafting/progression/vault_bonus`, which its use applies too (FACT), is not run:
+//! nothing it gives is known (ours). The item goes and its pieces come together, or nothing
+//! changes: a 0x31C item is then answered `OnBlocked` (ours: officially it was probably used up for
+//! nothing, INFERRED), a 0x10E item refused.
 //!
 //! The Gearcrafting level the trees test is the vault route's ([`VaultRoute`], loot.yaml's
 //! `vault.route`), so a route's cap holds for the vault, its items and every enhancer twin alike.
@@ -93,11 +93,11 @@ const VAULT_WEAPONS: [i64; 6] = [
     item_type::WEAPON_MELEE,
 ];
 
-/// Which Gearcrafting tier the trees see (progression design-v2 2.3; loot.yaml `vault.route`).
+/// Which Gearcrafting tier the trees see (loot.yaml `vault.route`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VaultRoute {
-    /// The player's own tier (the official route, the owner's choice of 2026-11-23).
+    /// The player's own tier (the official route).
     #[default]
     Official,
     /// At most [`SHADEWEAVER`]: the vault's best is Shadow, and Radiant comes only from the
@@ -401,9 +401,9 @@ pub fn item_roots(recipes: &RecipeBook, path: &str) -> Option<Vec<String>> {
 }
 
 /// A Gearcrafter's Vault's Lucky! piece for `subject`, whose active class wears by `gear`, drawn
-/// from `seed` (design-v2 2.3): a slot evenly among hat, face and the class's weapon types (ours),
-/// then the first piece its splitter gives ([`made`]), the next slot's when it gives none, and so
-/// round; `None` when no slot's gives one.
+/// from `seed`: a slot evenly among hat, face and the class's weapon types (ours), then the first
+/// piece its splitter gives ([`made`]), the next slot's when it gives none, and so round; `None`
+/// when no slot's gives one.
 pub(crate) fn vault_piece(
     content: &WorldContent,
     (subject, gear): (&Subject, Option<&ClassGear>),

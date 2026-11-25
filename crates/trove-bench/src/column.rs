@@ -1,6 +1,6 @@
 //! A column's folder: the troved.yaml its troved reads, a made-up hub entry, an empty secrets
 //! folder and troved's temp folder, all private to the user. Nothing of a capture, a golden or the
-//! owner's server is in it.
+//! live server is in it.
 
 use std::path::{Path, PathBuf};
 
@@ -81,7 +81,7 @@ impl Column {
 /// knockout so no walker stays dead, info logs as JSON lines (they carry timestamps), room for
 /// every player's three connections from 127.0.0.1, and troved's defaults for the rest. troved
 /// runs in the column's folder, so every path in it is absolute.
-pub fn troved_yaml(column: &Column, spec: &ColumnSpec<'_>) -> Result<String> {
+fn troved_yaml(column: &Column, spec: &ColumnSpec<'_>) -> Result<String> {
     let quoted = |path: &Path| -> Result<String> {
         let text = path
             .to_str()

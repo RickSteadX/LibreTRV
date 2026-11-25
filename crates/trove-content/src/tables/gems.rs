@@ -38,12 +38,12 @@
 //! (FACT, `FUN_14019d330`). What reaching a level costs is its field 0's materials and its field 7
 //! dust and field 11 amber of the gem's first colour, as its field 10 asks (FACT, `FUN_140682c20`),
 //! the colour's dust and amber those of `gem_upgradematerialslist` ([`GemDusts`]); its fields 4 and
-//! 3 are the chance a try succeeds and the chance it goes two levels (INFERRED, gear upgrade design
-//! section 7.4). `gem_insurancedata` lists the boosters the Gems tab offers ([`GemInsurance`]).
+//! 3 are the chance a try succeeds and the chance it goes two levels (INFERRED).
+//! `gem_insurancedata` lists the boosters the Gems tab offers ([`GemInsurance`]).
 //! A record's field 8 says whether a gem at its highest level may go up a tier (FACT,
 //! `FUN_140682660`) and the rarity it takes then, 22 or 27 where it may (INFERRED: the next tier's
-//! prefabs are of that rarity), and its field 9 what that costs, a converter (FACT, gear upgrade
-//! design section 7.5). The records' other fields (repairs, field 4's fields 5 to 9) are left out.
+//! prefabs are of that rarity), and its field 9 what that costs, a converter (FACT). The records'
+//! other fields (repairs, field 4's fields 5 to 9) are left out.
 
 use std::collections::BTreeMap;
 

@@ -1,5 +1,4 @@
-//! The client's rules for an own player, checked on an encoded entity (PLAN.md, milestone A: the
-//! client's FACT rules are tests on every entity troved builds).
+//! The client's rules for an own player, checked on an encoded entity.
 //!
 //! Each rule names the client code it comes from. The stats follow the client's recompute
 //! (`FUN_1408f35b0`, docs/research/protocol-map/alive-and-stats.md section 3), so the maximum health
@@ -16,21 +15,20 @@
 //! | `animation` | loads the animation set 0x52 f0 | `FUN_1405fb140` |
 //! | `bindings` | on a key press reads equipment 0x84 f0 at the key's slot type (53 entries, no bounds check) and uses the item in that global inventory slot; the jump needs slot type 40 bound, the left mouse button slot type 17; 400 + i is ability bar 0x194 slot i | `FUN_1401ff8c0`, `FUN_1407c1c80`, `FUN_1408d5060`, player-build.md section 2 |
 
-use trove_content::binfab::{self, Object, Value};
+use trove_content::binfab::{self, Value};
 
-/// Stat 2, MaxHealth; stat 3, MaxEnergy.
-pub const MAX_HEALTH: usize = 2;
+/// Stat 2, MaxHealth.
+const MAX_HEALTH: usize = 2;
 /// Stat 3, MaxEnergy.
-pub const MAX_ENERGY: usize = 3;
+const MAX_ENERGY: usize = 3;
 /// Entries of the base array after the client's resize.
-pub const STATS: usize = 47;
+const STATS: usize = 47;
 /// The context bit every world but Discovery gives a player (alive-and-stats.md section 3.3).
-pub const HUB_CONTEXT: u32 = 1;
+const HUB_CONTEXT: u32 = 1;
 /// The stats a modifier changes whatever the context (`FUN_140873970`, account-wide stats).
 const ACCOUNT_WIDE: [i64; 14] = [17, 21, 23, 25, 28, 29, 30, 32, 33, 34, 35, 36, 38, 41];
-/// The bound every running stat value is clamped to.
 const CLAMP: f32 = 1e9;
-/// The per-class vectors of 0x14 have one entry per class.
+/// Entries of 0x14's per-class vectors.
 const CLASS_COUNT: usize = 18;
 /// Equipment slot types (the table at `0x141351520`).
 const SLOT_TYPES: usize = 53;
@@ -42,7 +40,7 @@ const BAR_GLOBAL: std::ops::Range<i64> = 400..700;
 /// A rule the entity breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
-    /// The rule's name (module docs).
+    /// The rule's name, as in the module docs' table.
     pub rule: &'static str,
     /// What is wrong, in counts and signs; never a value of the entity.
     pub detail: String,
@@ -50,7 +48,7 @@ pub struct Violation {
 
 /// The stats the client computes from a 0x0E body for world context `world_bits` (1 in the hub):
 /// all 47, or `None` when the body does not parse or has no base array.
-pub fn computed_stats(body: &[u8], world_bits: u32) -> Option<[f32; STATS]> {
+fn computed_stats(body: &[u8], world_bits: u32) -> Option<[f32; STATS]> {
     let doc = binfab::parse_sections(body);
     if !doc.is_complete() {
         return None;
@@ -145,7 +143,7 @@ struct Modifier<'a> {
 
 impl<'a> Modifier<'a> {
     fn read(value: &Value<'a>) -> Option<Self> {
-        let object: &Object<'a> = match value {
+        let object = match value {
             Value::Object(object) => object,
             Value::Sections(sections) => sections.first()?,
             _ => return None,
@@ -180,7 +178,7 @@ impl<'a> Modifier<'a> {
     }
 }
 
-/// Every rule an own player's entity breaks, in the hub (module docs); empty when it keeps them.
+/// Every rule an own player's entity breaks, in the hub; empty when it keeps them.
 pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
     let mut out = Vec::new();
     let mut fail = |rule, detail: String| out.push(Violation { rule, detail });
@@ -212,7 +210,6 @@ pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
     }) {
         fail("providers", "0x0E f3 holds stat providers".into());
     }
-    #[allow(clippy::cast_possible_truncation)]
     let max_health = stats[MAX_HEALTH].trunc() as i64;
     if max_health < 1 {
         fail(
@@ -229,7 +226,6 @@ pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
         None => {}
         Some(Value::Fixed64(bits)) => {
             let current = f64::from_bits(*bits);
-            #[allow(clippy::cast_precision_loss)]
             let fits = current.is_finite() && current > 0.0 && current <= max_health as f64;
             if !fits {
                 fail(
@@ -341,15 +337,12 @@ pub fn check_own_player(entity: &[u8]) -> Vec<Violation> {
 /// Whether an inventory slot object holds an item: its field 0 a pointer that is not null.
 fn slot_is_filled(slot: &Value<'_>) -> bool {
     let object = match slot {
-        Value::Object(object) => object,
-        Value::Sections(sections) => match sections.first() {
-            Some(object) => object,
-            None => return false,
-        },
-        _ => return false,
+        Value::Object(object) => Some(object),
+        Value::Sections(sections) => sections.first(),
+        _ => None,
     };
     matches!(
-        object.get(0),
+        object.and_then(|object| object.get(0)),
         Some(Value::Pointer(
             binfab::Pointer::Entity(_) | binfab::Pointer::Other(_)
         ))

@@ -50,6 +50,10 @@ pub enum RejectReason {
     /// A seed goes only into the player's own lot (crate::garden).
     #[error("a seed goes only into the player's own lot")]
     NotPlantable,
+    /// A club's world, whose policy closes the zone to the editor's rank or the change
+    /// ([`crate::clubs::Book::builds`]).
+    #[error("the club's rank or zone forbids it")]
+    Club,
 }
 
 /// A refused block edit or object placement or removal. It carries the block the position really
@@ -210,6 +214,9 @@ pub enum WorldError {
     /// A cornerstone operation was refused.
     #[error(transparent)]
     Cornerstone(#[from] CornerstoneRejection),
+    /// A trade at a post was refused, or a pickup of a post in use ([`crate::trade`]).
+    #[error(transparent)]
+    Trade(#[from] crate::trade::TradeRefusal),
     /// Persisted edits of a world could not be read; the instance is not loaded.
     #[error("stored edits of world {world}, cell {cell:?}, are unreadable: {source}")]
     CorruptChunkEdits {
@@ -302,7 +309,8 @@ impl WorldError {
             | Self::StaleTransfer { .. }
             | Self::ClassNotOwned(_)
             | Self::EditRejected(_)
-            | Self::Cornerstone(_) => ErrorClass::Refused,
+            | Self::Cornerstone(_)
+            | Self::Trade(_) => ErrorClass::Refused,
             Self::AdminRequired { .. } => ErrorClass::AdminOnly,
             Self::Content(_)
             | Self::InvalidContent(_)

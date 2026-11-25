@@ -70,8 +70,8 @@ pub struct PlayerProfile {
     pub costumes: BTreeMap<i64, String>,
     /// The secondary skins it put on each class, by wire number (0x1AC field 2).
     pub secondary: BTreeMap<i64, Vec<String>>,
-    /// Its Trove mastery as 0x1C4 shows it (docs/gear-plan.md step 9c); `None`, a player without
-    /// mastery, leaves 0x1C4 at the client's defaults.
+    /// Its Trove mastery as 0x1C4 shows it; `None`, a player without mastery, leaves 0x1C4 at the
+    /// client's defaults.
     pub mastery: Option<MasteryShown>,
     /// What its account earned of the collectables, and its all-collections switch
     /// ([`super::PlayerBuilder::owns`]).
@@ -89,24 +89,23 @@ pub struct PlayerProfile {
     /// (docs/research/protocol-map/player-build.md section 1: 400 or more is staff); 0 leaves
     /// both as the entry has them, a player's (OBSERVED: 100).
     pub privilege: i64,
-    /// Its Patron level, the own section's field 26 (shop design section 4.2); 0 when it is no
-    /// Patron.
+    /// Its Patron level, the own section's field 26; 0 when it is no Patron.
     pub patron: i64,
     /// The class abilities its socketed gems swap, by prefab key, each to the item that takes its
-    /// bar slot (`super::PlayerBuilder::layout`, docs/abilities-plan.md step 11).
+    /// bar slot (`super::PlayerBuilder::layout`).
     pub swaps: BTreeMap<String, super::Equippable>,
     /// What its pickers play, by prefab key ([`trove_content::tables::Picker`]): a slot's 0x144.
     pub picks: BTreeMap<String, super::Pick>,
     /// Whether its bar holds its fuel pickers' tier items (`super::PlayerBuilder::with_tiers`): a
-    /// class the engine runs (the ninja design's D8).
+    /// class the engine runs.
     pub tiers: bool,
     /// Its cornerstones as its 0x96 shows them: those standing in its world, and its slots.
     pub cornerstones: HeldCornerstones,
     /// The launcher its conveyance puts on its bar while it rides it, at the slot type the
-    /// conveyance gives it (strike step B3; `crate::world::host::WorldHost::ride`).
+    /// conveyance gives it (`crate::world::host::WorldHost::ride`).
     pub launcher: Option<super::Equippable>,
-    /// The particle mappings the boat it sails adds after its own in 0x1CA (ship step 3,
-    /// [`super::costume::boat_mappings`]); empty off a boat.
+    /// The particle mappings the boat it sails adds after its own in 0x1CA
+    /// ([`super::costume::boat_mappings`]); empty off a boat.
     pub boat: EffectMappings,
     /// Its Shadow Tower floors as the tower window reads them from its 0x272 f0
     /// (`trove_world::tower::Times::shown`): floor, difficulty and best seconds.
@@ -120,14 +119,17 @@ pub struct PlayerProfile {
     /// ([`crate::protocol::wallet_body`]).
     pub wallet: Wallet,
     /// What its account owns of the store, 0xA6 f8: its classes' products, its buy-once keys and
-    /// its Patron while it lasts (shop design section 3.6).
+    /// its Patron while it lasts.
     pub entitlements: BTreeSet<String>,
     /// Whether a flash deal is live, 0xA6 f14, which plays the store button's deal animation
-    /// (FACT; shop design section 6.1).
+    /// (FACT).
     pub flash: bool,
     /// Its account's NPC store purchases by offer key, 0xA6 f15
     /// ([`crate::protocol::npc_purchase_counts`]); none for the client's defaults.
     pub npc_purchases: BTreeMap<String, i64>,
+    /// What its 0x188 shows of its clubs (`protocol::clubs::badge_body`); the default for a player
+    /// in no club, whose 0x188 keeps the client's defaults.
+    pub club_badge: trove_world::clubs::Badge,
     /// The claims its Claims window lists, 0x2E8 f0, each `(seq, element)`
     /// ([`crate::protocol::claim_element`]).
     pub claims: Vec<(u64, trove_entity::Val)>,
@@ -150,10 +152,10 @@ pub struct PlayerProfile {
     /// map).
     pub progression: Vec<(String, crate::protocol::ProgressionShown)>,
     /// Its fuel pools as its 0x1CC holds them (`trove_world::fuel`), which the others' view of it
-    /// shows (the ninja design's D26).
+    /// shows.
     pub fuel: Vec<crate::protocol::FuelEntry>,
     /// The polymorph it wears (`trove_world::Registry::polymorph`): its rig, animation set,
-    /// footsteps and hidden slots while held (the Dracolyte's step DR7).
+    /// footsteps and hidden slots while held.
     pub form: Option<Polymorph>,
 }
 
@@ -242,6 +244,7 @@ impl PlayerProfile {
             entitlements: BTreeSet::new(),
             flash: false,
             npc_purchases: BTreeMap::new(),
+            club_badge: trove_world::clubs::Badge::default(),
             claims: Vec::new(),
             star_bar: None,
             tomes: None,
@@ -330,6 +333,13 @@ impl PlayerProfile {
     #[must_use]
     pub fn with_npc_purchases(mut self, counts: BTreeMap<String, i64>) -> Self {
         self.npc_purchases = counts;
+        self
+    }
+
+    /// This profile with its clubs' badge (see [`PlayerProfile::club_badge`]).
+    #[must_use]
+    pub fn with_club_badge(mut self, badge: trove_world::clubs::Badge) -> Self {
+        self.club_badge = badge;
         self
     }
 

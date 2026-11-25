@@ -1,6 +1,5 @@
 //! Finding items by a few words of their name or prefab, for an admin who grants or equips them
-//! (docs/gear-plan.md step 9a; `trovectl item grant`, `gear grant`, `gem grant`, `puppet act
-//! equip`).
+//! (`trovectl item grant`, `gear grant`, `gem grant`, `puppet act equip`).
 //!
 //! An item matches when every word of the query is found, case aside, in its display name (the
 //! language table's text of its name key, [`WorldContent::names`]), in that name with its
@@ -124,15 +123,12 @@ impl WorldContent {
                 .then_with(|| natural(&a.2.prefab, &b.2.prefab))
         });
         let total = found.len();
-        let found: Vec<FoundItem> = found
+        let items = found
             .into_iter()
             .take(limit)
             .map(|(_, _, item)| item)
             .collect();
-        Found {
-            items: found,
-            total,
-        }
+        Found { items, total }
     }
 }
 
@@ -193,6 +189,7 @@ mod tests {
                 level: 0,
                 rolls: Vec::new(),
                 effects: String::new(),
+                bound: true,
             }),
             ..ItemDef::new(path)
         };
@@ -278,7 +275,6 @@ mod tests {
         assert!(found.items[0].exact);
         // An item without a name is found by its prefab.
         assert_eq!(content.find_items("potion", ItemKind::Any, 10).total, 1);
-        // The kinds.
         assert_eq!(content.find_items("zq", ItemKind::Gem, 10).total, 2);
         assert_eq!(content.find_items("zq", ItemKind::Gear, 10).total, 3);
         assert_eq!(content.find_items("zq", ItemKind::Equipment, 10).total, 3);

@@ -78,7 +78,8 @@ async fn until_event(conn: &mut Client, actor: u64, name: &str) -> Vec<Param> {
     }
 }
 
-/// The health shown by each `SetHealthLocal` of the next hit on `actor`: up to its `DamageReceived`.
+/// The health shown by each `SetHealthLocal` of the next hit on `actor`, up to its
+/// `DamageReceived`.
 async fn healths_of_hit(conn: &mut Client, actor: u64) -> Vec<Vec<Param>> {
     let mut healths = Vec::new();
     loop {
@@ -489,7 +490,7 @@ async fn a_puppet_killed_in_pvp_respawns_by_itself() {
     assert!(dead, "the puppet still lives after twelve abilities");
     until_event(&mut player.world, puppet.entity, "OnPlayerDeath").await;
     // respawn_delay later it asks to respawn, as a client does, and the player sees it live again.
-    let combat = trove_world::data::Data::builtin().tuning().combat.clone();
+    let combat = &trove_world::data::Data::builtin().tuning().combat;
     let died = std::time::Instant::now();
     until_event(&mut player.world, puppet.entity, "OnPlayerResurrect").await;
     assert!(died.elapsed() >= combat.respawn_delay - Duration::from_millis(200));
@@ -607,7 +608,7 @@ struct Stage {
     hub: Option<i64>,
     friend: bool,
     /// The puppet's account with the all-collections switch on, and every collectable's bonuses
-    /// with it (the stage of the class runs written before collections step CE1).
+    /// with it (the stage of the class runs that predate earned collections).
     all_collections: bool,
     prepare: Option<Prepare>,
 }
@@ -1626,7 +1627,7 @@ async fn a_puppet_knight_debuffs_glows_spends_taunts_shields_and_charges() {
         stage.base.0[trove_world::combat::OUTGOING_DAMAGE] = 0.001;
         (stage.hub, stage.friend) = (Some(0), true);
         let players = stage.swapped();
-        // The horse shot's swing, which the swaps add, hits 1/6 s into its animation (D17).
+        // The horse shot's swing, which the swaps add, hits 1/6 s into its animation.
         let horse = players.swing_set(&format!("{KNIGHT}/horse_shot"));
         let horse = horse.map(|(_, set)| {
             let hits = set.variants.iter().flat_map(|v| &v.hits);
@@ -2117,7 +2118,7 @@ async fn a_puppet_solarions_phoenix_follows_dies_to_an_egg_hatches_and_comes_bac
         .iter()
         .filter(|(_, at, _)| apart(*at, here) < 0.5)
         .count();
-    // The 0x13C fires inside its add, before the end (gaps step G1), so its blast at the puppet
+    // The 0x13C fires inside its add, before the end, so its blast at the puppet
     // may come first: one is at the phoenix.
     assert_eq!((at_me, blasts.len()), (2, 3));
     assert!(
@@ -2614,9 +2615,8 @@ async fn a_puppet_lunar_lancer_fills_the_moon_grapples_leaps_and_plays_lunarform
     let teleport = |[x, y, z]: [f32; 3]| PuppetAction::Teleport { x, y, z };
     // The first spawn of `name` in `log`; the entry of the effect `name` that `log` adds to
     // `holder`, and whether it removes `entry`; whether `log` tells fuel 7 at `want`; the form's
-    // head on the puppet's rig at its body's scale, under 1 (glitches step GL3), and its box (0x2A
-    // f0) made 1.5 times the player's; the friends' aura's
-    // +1000 Stability on the friend's stats.
+    // head on the puppet's rig at its body's scale, under 1, and its box (0x2A f0) made 1.5 times
+    // the player's; the friends' aura's +1000 Stability on the friend's stats.
     let born = |log: &[RawMessage], name: &str| {
         let path = Some(format!("{LANCER}/{name}"));
         let mut shown = log.iter().filter_map(reading::parse_object_spawn);
@@ -3191,8 +3191,7 @@ async fn a_puppet_revenant_drains_for_its_spears_heals_by_its_stab_taunts_and_st
         // No regeneration, so that a told health that rises is a heal.
         stage.base.0[trove_world::stats::HEALTH_REGEN] = 0.0;
         let players = stage.players();
-        // Main's swing of the stab at attack speed 1, beside the goldens' 0.73 s apart (the
-        // design's RV7 print).
+        // Main's swing of the stab at attack speed 1, beside the goldens' 0.73 s apart.
         let (_, stab) = players
             .swing_set(&format!("{RV}/basic_melee"))
             .expect("the stab's swing is read");
@@ -3539,7 +3538,7 @@ async fn a_puppet_candy_barbarian_spins_crashes_and_cones_for_candies_and_scoops
     };
     // Faes that neither die nor walk, and hit for 60 (6 times a stat 12 of 10), a few % of the
     // puppet's most as the share once dealt: of three standing 2 apart, one or two reach the
-    // puppet by their swings' shapes (the glitches step ML1).
+    // puppet by their swings' shapes.
     let hitting = ("outgoing: 0.95, ", "outgoing: 10.0, ");
     stage.retune(&[STILL_FAES[0], STILL_FAES[1], hitting], &STILL_TUNING);
     // No health regeneration, so that a told health that rises is a heal, and the energy full
@@ -4002,7 +4001,7 @@ async fn a_puppet_shadow_hunter_marks_blasts_for_whispers_seeks_snares_and_stack
     let (lone, pack) = (faes[0].clone(), &faes[1..]);
 
     // The switch's worn effects as main tells them: the mark pulse's too, where the official tells
-    // it to no one (the design's known difference 3.9 item 7); never the orb trigger.
+    // it to no one (a known difference); never the orb trigger.
     let worn = "dodge_combat_effects_spawner passive_whisper_fuel_removel \
                 seeker_vfx_effect_manager passive_shadowwhispers_effect_aoe";
     for name in worn.split(' ') {
@@ -4635,7 +4634,7 @@ async fn a_puppet_dino_tamer_nets_for_meat_calls_a_dino_and_rides_the_mount() {
 
     // The second net, once the first throw's 4 s have run, on the pack: the faes rooted and under
     // its damage over time, and the spider's death a meat of the puppet's own, picked, one of the
-    // gemmed Dino Tamer's within 20 blocks (the design's D7) and none the watcher's; a dart then
+    // gemmed Dino Tamer's within 20 blocks and none the watcher's; a dart then
     // restarts the middle fae's damage over time.
     let wait = Duration::from_millis(4_200).saturating_sub(thrown.elapsed());
     watched.read_for(world, wait).await;

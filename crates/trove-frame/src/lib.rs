@@ -23,28 +23,25 @@
 //!
 //! # Provenance
 //!
-//! Specification: `docs/research/p1-frame-layer.md` (verified 2026-10-18), whose port guidance
-//! (sections 8 and 9) supersedes P1's quirks. Its behaviour follows prior art P1,
-//! NepoOwen/trove-network-client at commit `aa286acc11c8436e4ac7015558404b04848be644` (MIT,
-//! Copyright (c) 2026 NepoOwen; see `THIRD_PARTY_NOTICES.md`); this is a re-implementation from
-//! that specification: no P1 source is copied, and the crate holds no key material (see
+//! Re-implemented from the specification in `docs/research/p1-frame-layer.md` (its sections 8
+//! and 9 supersede P1's quirks). P1 is NepoOwen/trove-network-client at commit
+//! `aa286acc11c8436e4ac7015558404b04848be644` (MIT, Copyright (c) 2026 NepoOwen; see
+//! `THIRD_PARTY_NOTICES.md`). No P1 source is copied, and the crate holds no key material (see
 //! [`FramingKeys`]).
 //!
-//! Points the specification marks INFERRED or UNVERIFIED, and how they are isolated here:
+//! Unverified points and how they are handled:
 //!
-//! - The 103-455 client contains an optional RSA key exchange that would replace the fixed key
-//!   and IV after connect (UNVERIFIED, believed off by default). It is not implemented: every
-//!   direction starts at the fixed IV, and S2 must confirm that on a real capture.
+//! - The 103-455 client has an optional RSA key exchange that would replace the fixed key and IV
+//!   (UNVERIFIED, believed off by default). Not implemented: every direction starts at the fixed IV.
 //! - That senders sync-flush every chunk and never finish their zlib stream is INFERRED. A
 //!   finished stream is reported as [`Anomaly::ZlibStreamEnded`]; later compressed data is an
 //!   error in strict mode and starts a new stream in lenient mode.
-//! - [`MAX_BODY_LEN`] is P1's 16 MiB cap, a placeholder until S2 has measured real traffic;
+//! - [`MAX_BODY_LEN`] is P1's 16 MiB cap, not measured on real traffic;
 //!   [`FrameConfig::max_body_len`] can only tighten it.
 //! - The official server's zlib level is unknown; [`FrameConfig::deflate_level`] defaults to
 //!   [`DEFAULT_DEFLATE_LEVEL`].
-//! - The research pseudocode only logs misaligned bodies. Strict mode rejects them, as no
-//!   conforming sender produces one; lenient mode decrypts them with OpenSSL semantics and
-//!   records [`Anomaly::Misaligned`].
+//! - Strict mode rejects misaligned bodies, as no conforming sender produces one; lenient mode
+//!   decrypts them with OpenSSL semantics and records [`Anomaly::Misaligned`].
 
 mod cfb;
 mod codec;

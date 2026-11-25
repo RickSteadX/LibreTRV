@@ -1,4 +1,4 @@
-//! `trove-bench compare A B` (design 8.4): run B against run A of the same setup, step by step:
+//! `trove-bench compare A B`: run B against run A of the same setup, step by step:
 //! each summary column's change and whether it counts, and each column's limit in both runs.
 
 use std::collections::BTreeMap;

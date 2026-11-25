@@ -1,5 +1,5 @@
-//! Liquid flow (fishing and liquid flow steps FI1, FI2a and FI2b): troved runs it, and the client draws
-//! the cells it is sent. The rules, each with its evidence:
+//! Liquid flow: troved runs it, and the client draws the cells it is sent. The rules, each with its
+//! evidence:
 //! - The client moves no liquid: its flowing kinds override only their box (FACT `FUN_140559db0`),
 //!   and the official server sent each step as a block change (OBSERVED, 485 flow cells). So each
 //!   tick's steps go out as one [`WorldEvent::BlocksChanged`].
@@ -17,10 +17,10 @@
 //!   (OBSERVED: plasma over water 90 times).
 //! - A changed cell's six neighbours look again a row's step later, reading their neighbours then
 //!   (OBSERVED steps per liquid; INFERRED the late read, which settles to the same cells with fewer
-//!   messages; G6 the steps of lava, milk and balefire and acid's reach).
+//!   messages; UNKNOWN the steps of lava, milk and balefire and acid's reach).
 //! - Flowed cells sit in a layer of their own, never saved, shown over air or over a form of their
 //!   liquid they rank at or above: a liquid cell the world holds is raised or covered, never
-//!   lowered, and shows again where nothing feeds it (ours; G10).
+//!   lowered, and shows again where nothing feeds it (ours).
 //! - Only a disturbance wakes the flow: every change of the world's cells goes out through
 //!   `Instance::tell_changes`, which wakes it (`Instance::wake_changes`), and a cornerstone
 //!   that stands wakes its lot's liquids (`Instance::wake_lot`; OBSERVED, a cornerstone's source
@@ -33,12 +33,12 @@
 //!   show (OBSERVED 103-463: 155 cells in one batch).
 //! - A source shows on, its data word's bit 0 set and every other bit kept, its rotation bits 27
 //!   and 28 too (OBSERVED: every golden source on, 0x18000001 and 0x08000001; ours until a toggle
-//!   is served, G8). A player's press on one is answered by its cell sent again
-//!   (`Instance::press_source`, G7).
+//!   is served). A player's press on one is answered by its cell sent again
+//!   (`Instance::press_source`).
 //! - A cell is open to a flow in the world's bounds, where the world shows air or a liquid that
 //!   does not stand (data/liquids.yaml's `stands`: honey), no object stands and no area is
-//!   protected, in the lot of the cell it flows from or outside every lot as it is (ours; G9, so a
-//!   flow never washes a plant away).
+//!   protected, in the lot of the cell it flows from or outside every lot as it is (ours, so a flow
+//!   never washes a plant away).
 //! - The budget, data/liquids.yaml's `budget` (ours): evaluations and writes a tick, the queue, the
 //!   cells one disturbance lays and the layer's size. A disturbance past the queue's cap is dropped
 //!   and its liquid stands, as world-gen liquid does; the flow's own next looks are never dropped,
@@ -671,7 +671,7 @@ impl Instance {
         shown
     }
 
-    /// `session`'s player pressed the liquid source at `pos` (module docs; G7, INFERRED that the
+    /// `session`'s player pressed the liquid source at `pos` (module docs; INFERRED that the
     /// press is the client's `InteractWithBlock` at its cell, as the toggle runs on the authority
     /// alone, FACT `FUN_1405857b0`): its cell as shown sent to that player again, nothing changed.
     /// `None` where no source shows there, or the player is not here.
@@ -820,7 +820,7 @@ impl Instance {
         );
     }
 
-    /// One look at `pos`, woken by `origin` (module docs, step 3): the cell it wants, written when
+    /// One look at `pos`, woken by `origin` (module docs): the cell it wants, written when
     /// a player would see a change and `may_write`, and a new flowed cell only under its
     /// disturbance's and the layer's caps.
     fn settle(
@@ -900,7 +900,7 @@ impl Instance {
         }
     }
 
-    /// The flowed cell `pos` wants (module docs, steps 1 and 2): none where it may hold none, or
+    /// The flowed cell `pos` wants (module docs): none where it may hold none, or
     /// where the world's own cell there shows.
     fn evaluate(&self, pos: BlockPos, liquids: &Liquids) -> Option<Want> {
         let base = self.flowable(pos, liquids)?;
@@ -964,7 +964,7 @@ impl Instance {
         })
     }
 
-    /// What `liquid` gives the cell at `pos` in the lot `lot` (module docs, step 2): falling from
+    /// What `liquid` gives the cell at `pos` in the lot `lot` (module docs): falling from
     /// above, still between two still sides, flowing from the side, or nothing.
     fn fed(
         &self,

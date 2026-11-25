@@ -1,10 +1,10 @@
 //! trove-admin-gui: a local web page for every admin method of troved, over troved's admin socket
-//! (ours; docs/admin-gui.md).
+//! (docs/admin-gui.md).
 //!
-//! A small HTTP server ([`http`]) serves one page with its script and style, built into the
+//! A small HTTP server (the `http` module) serves one page with its script and style, built into the
 //! binary, and one API call, `POST /api/call`, which takes `{"method", "params", "confirmed"}`,
 //! makes it into a [`trove_admin::Request`] with trove-admin's own decoding and checks
-//! ([`api::build_request`]) and sends it on a connection of its own to the admin socket, as
+//! (`api::build_request`) and sends it on a connection of its own to the admin socket, as
 //! trovectl does: troved audits it and decides by the GUI process's uid whether it may. The
 //! answer is the call's JSON result, which shows a player's health only as a percentage, as
 //! trovectl does. Nothing goes through the database or the game protocol.
@@ -15,9 +15,9 @@
 
 #![warn(missing_docs)]
 
-pub mod api;
+mod api;
 pub mod auth;
-pub mod http;
+mod http;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -34,7 +34,6 @@ use trove_admin::{AdminClient, AdminError, ClientError};
 use crate::auth::Token;
 use crate::http::{Method, Response};
 
-/// The page, its script and its style.
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
@@ -49,7 +48,7 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:8790";
 const MAX_CONNECTIONS: usize = 16;
 
 /// How long one admin call may take (a world's regeneration takes seconds in a debug build).
-pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// How the GUI runs.
 #[derive(Debug, Clone)]
@@ -85,7 +84,6 @@ pub enum StartError {
     Random(#[from] auth::RandomError),
 }
 
-/// What every connection needs.
 #[derive(Debug)]
 struct State {
     socket: PathBuf,
@@ -198,7 +196,7 @@ async fn serve_connection(state: &State, mut stream: TcpStream) {
 const NO_TOKEN: &str = "This page needs the link trove-admin-gui printed when it started \
      (http://.../?token=...). Open that link again.";
 
-/// Answers one request (module docs, [`auth`]).
+/// Answers one request; the access rules are in [`auth`].
 async fn route(state: &State, request: &http::Request) -> Response {
     let host = request.header("host");
     if !auth::host_allowed(host, state.local, state.allow_remote) {

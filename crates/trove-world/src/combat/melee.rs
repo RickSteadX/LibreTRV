@@ -25,7 +25,7 @@ use crate::mobs;
 /// How far from the attacker's axis the bone of its weapon hangs, on the ground plane, in blocks.
 /// Ours: a hand's reach; with it, the boomeranger's swing reaches 3.15 blocks plus the target's
 /// width, where S1's hits reached 3.03 (s8-combat section 3.3).
-pub const HAND_REACH: f32 = 0.5;
+const HAND_REACH: f32 = 0.5;
 
 /// Half the width of a target's body, in blocks (ours, from the mobs' hitbox 0x2A f0 =
 /// [0.5, 1.5, 0.5], s7-spawn-and-chat section 3.4, read as half extents).
@@ -325,7 +325,7 @@ impl MeleeReach {
     /// column, met by the capsule; without a facing or a read swing of a shape on a bone, the
     /// column's rule at the capsule's point nearest `at`.
     #[must_use]
-    pub fn reaches_capsule(
+    pub(crate) fn reaches_capsule(
         &self,
         at: [f32; 3],
         yaw: Option<f32>,
@@ -420,7 +420,6 @@ fn meets(shape: &MeleeShape, anchor: &Anchor, foot: [f32; 3], head: [f32; 3], ra
 
 /// [`BODY_POINTS`] points from `a` to `b`.
 fn body_points(a: [f32; 3], b: [f32; 3]) -> impl Iterator<Item = [f32; 3]> {
-    #[allow(clippy::cast_precision_loss)]
     (0..BODY_POINTS).map(move |k| {
         let f = k as f32 / (BODY_POINTS - 1) as f32;
         [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * f)

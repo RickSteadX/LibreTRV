@@ -1,12 +1,11 @@
-//! The world change end to end (docs/worlds-plan.md step W8, docs/flows.md section 7): a
-//! trove-client in the hub joins the atlas's Novice item, gets `WORLD_TRANSFER` on its world
-//! connection, the old world's connections closed and the new `NM_WORLD_INFO` on the AS, logs in
-//! to the adventure world troved made on that first visit with the session's token and is streamed
-//! its columns; the game menu's hub entry brings it back to the hub the same way. A join of the
-//! atlas's other worlds is refused and the player stays; an admin's `world.tp` moves a player to
-//! another world and to a point in it. A join of a tier above the player's power rank is refused
-//! with the requirements' code (docs/worlds-plan.md step W9). The accounts and the world are made
-//! up; the ground is troved's own.
+//! The world change end to end (docs/flows.md section 7): a trove-client in the hub joins the
+//! atlas's Novice item, gets `WORLD_TRANSFER` on its world connection, the old world's connections
+//! closed and the new `NM_WORLD_INFO` on the AS, logs in to the adventure world troved made on that
+//! first visit with the session's token and is streamed its columns; the game menu's hub entry
+//! brings it back to the hub the same way. A join of the atlas's other worlds is refused and the
+//! player stays; an admin's `world.tp` moves a player to another world and to a point in it. A join
+//! of a tier above the player's power rank is refused with the requirements' code. The accounts and
+//! the world are made up; the ground is troved's own.
 
 mod support;
 

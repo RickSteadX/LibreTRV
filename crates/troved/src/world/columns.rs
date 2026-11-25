@@ -1,17 +1,16 @@
-//! The hub's map columns: what the entry's map data and map streaming send (item 3 of
-//! docs/showcase.md, step W4), read once at startup into trove-world's model of them
-//! ([`trove_world::ColumnSet`], [`trove_world::ColumnTerrain`]; docs/refactor.md step 4.4).
+//! The hub's map columns: what the entry's map data and map streaming send, read once at
+//! startup into trove-world's model of them ([`trove_world::ColumnSet`],
+//! [`trove_world::ColumnTerrain`]).
 //!
-//! The hub's model reads the entry's columns ([`super::content::HubEntry::map_columns`]), in
-//! memory only: each column's cells, with the overrides of its field 3 applied over them as the
-//! client applies them (FACT, docs/research/protocol-map/world.md section 2.2), its shell (header,
-//! fixed parts and records) as captured, and its owner, fields 4 and 5. What lies past them is
-//! `world.map_beyond` ([`MapBeyond`]): by default the hub's plaza as captured and generated
-//! ground behind it (`HubModel::with_plaza`, below); with `captured`, the entry's columns, the
-//! captured columns of `world.map_columns` past them and one generated flat column beyond
-//! (`HubModel::from_entry`, as before world generation). The model is the hub's terrain in
-//! trove-world, with or without streaming, and the one source of every column troved sends and
-//! of the cells a refused block edit puts back (`crate::world::build`).
+//! The hub's model reads the entry's columns ([`super::content::HubEntry::map_columns`]) in memory
+//! only: each column's cells with its field-3 overrides applied as the client applies them (FACT,
+//! docs/research/protocol-map/world.md section 2.2), its shell (header, fixed parts, records) as
+//! captured, and its owner, fields 4 and 5. What lies past them is `world.map_beyond`
+//! ([`MapBeyond`]): by default the captured plaza with generated ground behind it
+//! (`HubModel::with_plaza`); with `captured`, the entry's columns, the captured columns of
+//! `world.map_columns` and one flat column beyond (`HubModel::from_entry`). The model is the one
+//! source of every column troved sends and of the cells a refused block edit puts back
+//! (`crate::world::build`).
 //!
 //! # The ground behind the plaza
 //!
@@ -31,7 +30,7 @@
 //! owned by another id, no cell whose data word has wire bit 30 ([`PROTECTED_CELL_BIT`]) and no
 //! block harder than the tool's power, 300 (section 2.2); the plaza's kind 23 has hardness 500.
 //! The captured entry's columns carry owner 1 with field 5, which protects the hub's centre
-//! (OBSERVED in 49 of the 62 columns of the 2026-10-21 hub capture's entry, each of them also
+//! (OBSERVED in 49 of the 62 columns of the hub capture's entry, each of them also
 //! holding cells with bit 30 or of kind 23; mining.md section 2.4).
 //!
 //! Every column goes out in one of two variants, which the hub's switch picks
@@ -76,7 +75,7 @@ use crate::world::content::{
 };
 
 /// How far around a player map streaming sends columns: trove-world's, which decides what streams
-/// (docs/refactor.md step 5.3), the official circle of 12 columns.
+/// the official circle of 12 columns.
 pub use trove_world::stream::STREAM_RADIUS;
 
 /// What map streaming does (`world.map_stream`, `world.map_stream_radius`): trove-world's settings
@@ -104,7 +103,7 @@ pub struct StreamPacing {
 }
 
 impl StreamPacing {
-    /// The official server's (OBSERVED, the capture of 2026-10-26, its five world entries, the
+    /// The official server's (OBSERVED, a capture's five world entries, the
     /// hub's and the adventure worlds' alike): the first column 6.1 to 6.7 s after `WORLD_READY`,
     /// then a frame of columns about every 0.53 s.
     pub const OFFICIAL: Self = Self {
@@ -135,8 +134,8 @@ pub const HUB_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 2
 pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = HUB_STREAM_BOUNDS;
 
 /// How many map columns along each axis an adventure world's entry sends around its spawn: 8 by
-/// 8, the 64 columns of the official adventure worlds' first map data (OBSERVED, the capture of
-/// 2026-10-26).
+/// 8, the 64 columns of the official adventure worlds' first map data (OBSERVED in a
+/// capture).
 pub const ADVENTURE_ENTRY_EDGE: i32 = 8;
 
 /// The origins of the columns an adventure world's entry sends, for its spawn at the block
@@ -204,7 +203,7 @@ pub enum MapBeyond {
     /// (`generated`, the default; docs/worldgen.md).
     Generated(GenSettings),
     /// The entry's columns, the captured ones of `world.map_columns` past them and the flat column
-    /// beyond, as before world generation (`captured`).
+    /// beyond (`captured`).
     Captured,
 }
 
@@ -349,7 +348,7 @@ impl fmt::Display for ProtectionSummary {
     }
 }
 
-/// The owner of the hub's centre's columns (OBSERVED: 49 of the 62 columns of the 2026-10-21 hub
+/// The owner of the hub's centre's columns (OBSERVED: 49 of the 62 columns of the hub
 /// capture's entry). Every other owner of the goldens names one column, a lot's, its plot's id
 /// (OBSERVED, every plot of the goldens).
 pub(crate) const CENTRE_OWNER: u64 = 1;
@@ -415,7 +414,7 @@ pub(crate) struct OverrideCounts {
 }
 
 impl OverrideCounts {
-    /// What the model leaves out (none observed in the hub capture of 2026-10-21's 993 columns).
+    /// What the model leaves out (none observed in the hub capture's 993 columns).
     pub(crate) fn left_out(&self) -> usize {
         self.outside + self.misaligned
     }
@@ -618,7 +617,7 @@ pub fn open_overrides(overrides: &mut wire::MapdataChunkOverrides) -> usize {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 struct Variants {
@@ -632,7 +631,7 @@ struct Variants {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 impl Variants {
@@ -799,14 +798,10 @@ impl CapturedColumns {
     /// # Errors
     ///
     /// [`CapturedColumnsError::Io`] when the file cannot be read; [`CapturedColumnsError::Format`]
-    /// when it is not a complete `troveps-map-columns/1` file, is larger than 512 MiB, holds more
-    /// than 16,384 columns, or a column line's message is not base64 of a `WORLD_MAP_DATA` at the
-    /// line's origin that parses within 65,536 fields and re-encodes to its own bytes, two
-    /// columns share an origin, an origin is not a multiple of 16, or a column does not inflate
-    /// and decode into the model, or a plot line's message is not base64 of a plot's
-    /// `WORLD_SPAWN_ENTITY`. The reason names the line. Field 4, the column's owner, is kept
-    /// where the file has it (older files do not). A plot that stands elsewhere than its lot's
-    /// edge, or on a lot an earlier one took, is left out and logged.
+    /// when it is not a complete `troveps-map-columns/1` file within the size limits, a column is
+    /// not a `WORLD_MAP_DATA` at its line's 16-aligned origin that decodes into the model, two
+    /// columns share an origin, or a plot line is not a plot's `WORLD_SPAWN_ENTITY`. The reason
+    /// names the line. A misplaced plot is left out and logged rather than refused.
     pub fn load(path: &Path) -> Result<Self, CapturedColumnsError> {
         let bad = |reason: String| CapturedColumnsError::Format {
             path: path.to_path_buf(),
@@ -940,14 +935,14 @@ fn read_plot(record: &PlotLine) -> Result<Result<CapturedPlot, &'static str>, St
 
 /// A column line's message, checked up to its column (which [`decode_all`] decodes).
 fn read_column(line: usize, record: ColumnLine) -> Result<ReadColumn, String> {
-    let bytes = decode_base64(&record.bytes).ok_or("the column's bytes are not base64")?;
-    let message =
-        RawMessage::parse_hinted_with(Bytes::from(bytes.clone()), &wire::HINTS, COLUMN_LIMITS)
-            .map_err(|anomaly| format!("the message does not parse ({anomaly})"))?;
+    let bytes =
+        Bytes::from(decode_base64(&record.bytes).ok_or("the column's bytes are not base64")?);
+    let message = RawMessage::parse_hinted_with(bytes.clone(), &wire::HINTS, COLUMN_LIMITS)
+        .map_err(|anomaly| format!("the message does not parse ({anomaly})"))?;
     if message.type_id != wire::WorldMapData::TYPE_ID {
         return Err("the message is not a WORLD_MAP_DATA".to_owned());
     }
-    if message.encode().ok().as_deref() != Some(bytes.as_slice()) {
+    if message.encode().ok().as_deref() != Some(&bytes[..]) {
         return Err("the message does not re-encode to its own bytes".to_owned());
     }
     let data = typed_column(&message)
@@ -984,10 +979,7 @@ fn decode_all(read: Vec<ReadColumn>) -> Result<Vec<CapturedColumn>, (usize, Stri
             overrides_left_out: counts.left_out(),
         })
     };
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, 8);
-    let per_thread = read.len().div_ceil(threads).max(1);
+    let per_thread = read.len().div_ceil(worker_threads()).max(1);
     let mut parts: Vec<Vec<ReadColumn>> = Vec::new();
     let mut rest = read.into_iter().peekable();
     while rest.peek().is_some() {
@@ -1019,10 +1011,14 @@ fn decode_all(read: Vec<ReadColumn>) -> Result<Vec<CapturedColumn>, (usize, Stri
             }
         }
     }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(columns),
-    }
+    first_error.map_or(Ok(columns), Err)
+}
+
+/// The threads a whole-file decode or encode runs on: as many as the host offers, up to 8.
+fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 8)
 }
 
 /// The hub's map columns as trove-world's model (module docs): the entry's, the captured ones past
@@ -1321,10 +1317,7 @@ pub(crate) fn warm(terrain: &ColumnTerrain, radius: Option<u32>) -> Result<usize
         .flat_map(|&origin| [(origin, false), (origin, true)])
         .chain(ground.into_iter().map(|origin| (origin, false)))
         .collect();
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, 8);
-    let per_thread = jobs.len().div_ceil(threads).max(1);
+    let per_thread = jobs.len().div_ceil(worker_threads()).max(1);
     let results: Vec<Result<usize, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .chunks(per_thread)
@@ -1360,7 +1353,7 @@ pub(crate) fn warm(terrain: &ColumnTerrain, radius: Option<u32>) -> Result<usize
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 pub(crate) struct HubColumns {
@@ -1399,7 +1392,7 @@ impl fmt::Debug for HubColumns {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 type CellColumn = Vec<Option<Cell>>;
@@ -1408,7 +1401,7 @@ type CellColumn = Vec<Option<Cell>>;
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 impl HubColumns {
@@ -1720,19 +1713,13 @@ pub(crate) fn block_entities_at(
         .map(|updates| &updates[..])
 }
 
-/// `messages`, the hub entry's map data, in the variant `open` names, the open one when the hub's
-/// protection is off (module docs): each of the entry's own `WORLD_MAP_DATA` replaced by its
-/// column as `encode` gives it from `terrain`, the hub's model (the hub's own
-/// [`trove_world::Instance::entry_column`]: a lot with its plot's id), with its block-entity
-/// updates of `block_entities` and without the world's edits, which follow at the join
-/// (`crate::world::host::WorldHost::join`); each `MAPDATA_BLOCK_CHANGE` opened in the open variant
-/// (the hub capture's entry has 5); every other message as it is. With generated ground (the
-/// hub's behind its plaza, an adventure world's, a run's or the lobby's pads) every entry origin
-/// goes out from the model, a stub ([`map_stub`]) included, and a block change in
-/// generated ground is left out (module docs, "The ground behind the plaza"); otherwise an origin
-/// the model lacks goes out as captured. A column that does not encode (none does at startup,
-/// `warm`) goes out as captured. The world host makes it for the map-data connections
-/// (`crate::world::host::WorldHost::entry_map_data`).
+/// `messages`, the entry's map data, in the variant `open` names (module docs): each entry
+/// `WORLD_MAP_DATA` replaced by its column as `encode` gives it from `terrain` (e.g.
+/// [`trove_world::Instance::entry_column`]), with its `block_entities` and without the world's
+/// edits, which follow at the join; each `MAPDATA_BLOCK_CHANGE` opened in the open variant; the
+/// rest as it is. With generated ground every entry origin, stubs ([`map_stub`]) included, comes
+/// from the model and a block change in generated ground is left out; otherwise an origin the
+/// model lacks, or a column that does not encode, goes out as captured.
 pub(crate) fn entry_map_data(
     terrain: &ColumnTerrain,
     encode: impl Fn([i32; 2]) -> Option<Result<EncodedColumn, WorldError>>,
@@ -1861,7 +1848,7 @@ pub(crate) fn drop_stubs(messages: &mut Vec<RawMessage>) -> usize {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 const SKY_LIGHT: u16 = 0x0F;
@@ -1871,7 +1858,7 @@ const SKY_LIGHT: u16 = 0x0F;
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 fn encode_flat(flat: &KiwiColumn) -> Result<Vec<u8>, ColumnsError> {
@@ -1887,7 +1874,7 @@ fn encode_flat(flat: &KiwiColumn) -> Result<Vec<u8>, ColumnsError> {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 fn decode_column(message: &RawMessage) -> Option<KiwiColumn> {
@@ -1901,7 +1888,7 @@ fn decode_column(message: &RawMessage) -> Option<KiwiColumn> {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 fn cell_column(column: &KiwiColumn, x: usize, z: usize) -> CellColumn {
@@ -1922,7 +1909,7 @@ fn cell_column(column: &KiwiColumn, x: usize, z: usize) -> CellColumn {
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 fn flat_column(
@@ -1987,7 +1974,7 @@ fn flat_column(
     not(test),
     expect(
         dead_code,
-        reason = "the older path, kept compiled until owner check O7 (docs/refactor.md decision 2)"
+        reason = "the older path, kept compiled until the open plaza is checked in the real client"
     )
 )]
 fn template_fixed(
@@ -3500,7 +3487,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// The text [`captured_path`] gave on the tree before world generation (79e6875).
+    /// The text [`captured_path`] gave before world generation (commit 79e6875).
     const PINNED_TEXT: &str = "4 entry columns, flat layers from 766 of 1024 cell columns of 4 \
         edge columns, flat top 40, 3 chunks with cells, 538 bytes; 2 captured columns past the \
         entry's (1 at the entry's origins left out) | 1 owned columns (3 more with an owner not \
@@ -3514,12 +3501,11 @@ pub(crate) mod tests {
 
     #[test]
     fn the_captured_path_sends_what_it_sent_before_world_generation() {
-        // world.map_beyond: captured builds the model as before world generation came: the
-        // entry's columns, the file's past them and the flat column beyond.
+        // world.map_beyond: captured: the entry's columns, the file's past them, the flat column.
         let mut model = HubModel::from_entry(&pinned_entry()).unwrap();
         model.add_captured(&pinned_file());
         let (digest, text) = captured_path(model);
-        // On the tree before world generation (79e6875): every message byte for byte.
+        // As before world generation (79e6875): every message byte for byte.
         assert_eq!(format!("{digest:016x}"), "3dcd823a689f60a4");
         assert_eq!(text, PINNED_TEXT);
     }
@@ -3637,7 +3623,7 @@ pub(crate) mod tests {
         ));
     }
 
-    /// A pads world's entry goes out as its ground's column (OBSERVED on rig 2, 2026-11-02, the
+    /// A pads world's entry goes out as its ground's column (OBSERVED on rig 2, the
     /// client waited).
     #[test]
     fn a_pads_worlds_entry_goes_out_from_its_ground() {

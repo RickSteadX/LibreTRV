@@ -1,19 +1,14 @@
-//! Server-facing tables extracted from binfabs with the doc §4.5 grammar: the class list, the block
-//! palette, the language strings, the items with what gear needs besides them (the power rank
-//! table, the appearance pools, the gem slots and tiers, the classes' gear and the exe's item enums),
-//! what crafting needs (the recipes, the stations, the professions and the claims), the forges'
-//! upgrade stations and costs, the Loot Collector's yields, the Shadow Tower's floor sets, the
-//! fuel definitions, gardening's plants, fishing's poles, fish, baits and pools, the badges and the
-//! leaderboards, the hourly challenges, the progression systems (the Star Chart among them), and what
-//! every player owns of the collectables.
+//! Server-facing tables read from binfabs with the doc §4.5 grammar: classes, the block palette,
+//! language strings, items and gear, crafting, forges, loot, fuel, gardening, fishing, badges,
+//! leaderboards, the Marketplace, challenges, progression systems and collectables.
 //!
-//! P4 reads these by byte and string scanning (`P4/models/trove/prefab_ally.py:453-504` for language
-//! tables); the structural readings here are this project's own (docs/research/p4-content-formats.md
-//! §4.4-§6 and docs/research/s6-content-census.md §4-§5), checked against build 103-455 by the
-//! install tests.
+//! P4 reads these by byte and string scanning; the structural readings here are this project's own
+//! (docs/research/p4-content-formats.md §4.4-§6, docs/research/s6-content-census.md §4-§5),
+//! checked against build 103-455 by the install tests.
 
 mod abilities;
 mod attacks;
+mod auction;
 mod badges;
 mod catalog;
 mod challenges;
@@ -74,13 +69,14 @@ pub use attacks::{
     DamageParameters, EXPLOSION_COMPONENT, HealingParameters, MELEE_COMPONENT, MINING_DAMAGE_TYPE,
     PROJECTILE_COMPONENT, SHOOTER_COMPONENT,
 };
+pub use auction::{AUCTION_DIR, Auction, MAX_PRICE, Tax};
 pub use badges::{BADGES_PATH, BadgeGroup, BadgeTable, BadgeTier, Goal};
 pub use catalog::{
-    AUGMENT_COMPONENT, Appearance, Booster, COIN_COMPONENT, COLLECTABLE_COMPONENT, CollectionBonus,
-    DECAY_COMPONENT, DecayRule, Equip, Gear, Gem, IDENTITY_COMPONENT, ItemCatalog, ItemDef,
-    LOCKBOX_COMPONENT, Lockbox, MOUNT_DATA_COMPONENT, Modifier, MountAccessory, RandomUnlock,
-    StatRoll, StoreItem, TOME_COMPONENT, TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat,
-    item_def,
+    AUGMENT_COMPONENT, Appearance, Booster, CLUB_CARD_COMPONENT, COIN_COMPONENT,
+    COLLECTABLE_COMPONENT, ClubType, CollectionBonus, DECAY_COMPONENT, DecayRule, Equip, Gear, Gem,
+    IDENTITY_COMPONENT, ItemCatalog, ItemDef, LOCKBOX_COMPONENT, Lockbox, MOUNT_DATA_COMPONENT,
+    Modifier, MountAccessory, RandomUnlock, StatRoll, StoreItem, TOME_COMPONENT, TomeDef,
+    UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
 };
 pub use catalog::{BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT};
 pub use challenges::{
@@ -164,9 +160,9 @@ pub use effects::{SET_ALL, SET_ANY, TagOwner};
 pub use effects::{TRANSMUTE_COMPONENT, Transmutation, Transmute};
 pub use enums::{
     PLAYER_METRICS, SLOT_TYPE_COUNT, appearance_type, collection_type, gem_level_reward,
-    gem_tier_upgrade, gem_upgrade_cost, gem_upgrade_result, item_rarity, item_type, lockbox_rule,
-    player_metric, profession, recipe_item_type, repeat_increase_type, slot_type, upgrade_station,
-    upgrade_type,
+    gem_tier_upgrade, gem_upgrade_cost, gem_upgrade_result, item_category, item_rarity, item_type,
+    lockbox_rule, player_metric, profession, recipe_item_type, repeat_increase_type, slot_type,
+    upgrade_station, upgrade_type,
 };
 pub use fishing::{
     BAIT_COMPONENT, BAITS_DIR, BOBBER_COMPONENT, Bait, CANDIDATES, FISH_CATCH_COMPONENT, FISH_DIR,
@@ -224,7 +220,7 @@ pub use shots::{CreatureShots, SHOT_EVENT, SIDE_SHOT_EVENTS, ShotEvent, ShotTime
 pub use stations::{
     CRAFTING_COMPONENT, Category, INTERACTION_REQUIREMENT_COMPONENT, PROFESSION_DIR,
     PROGRESSION_BENCH_COMPONENT, ProfessionTier, Professions, REFILLER_COMPONENT, Refiller,
-    STATION_COMPONENT, Station, StationBook,
+    STATION_COMPONENT, Station, StationBook, interaction_requirements,
 };
 pub use swing::{
     ChannelRig, ClassChannels, CreatureSwings, MELEE_STATE_FIELD, SAMPLE_RATE, SwingCycle,

@@ -2,24 +2,24 @@
 //! components an update carries.
 //!
 //! [`Body`] writes a component whole: its containers start with the reset or clear (encoding.md
-//! section 3.1). Most of what troved sends in updates changes part of a container instead (F1 of
-//! docs/refactor.md): a [`Delta`] writes those forms, under the same checks, and
-//! [`UpdateBuilder`] frames bodies and deltas into the run an update carries.
+//! section 3.1). Most updates change part of a container instead: a [`Delta`] writes those forms,
+//! under the same checks, and [`UpdateBuilder`] frames bodies and deltas into the run an update
+//! carries.
 
 use trove_content::binfab::{self, DeltaEntry, Field, Object, Value};
-use trove_content::varint::{write_uleb, zigzag};
+use trove_content::varint::zigzag;
 
 use crate::body::{
-    Body, BuildError, Payloads, Val, check, check_elements, check_value, element_tag, tree,
+    Body, BuildError, Payloads, Val, check, check_elements, check_value, element_tag, sent, tree,
+    write_components,
 };
 use crate::schema::{ComponentDef, Expect, FieldDef, FieldType, Schema};
 use crate::wires;
 
 /// The never-sent fields (flag 0x1) [`Delta::set_observed`] takes, by wire, section and number:
-/// the four the official server sends and troved sends after it (F2 of docs/refactor.md). The
-/// client's writer leaves them out (FACT); whether its reader takes them is UNKNOWN until step 4.2
-/// of docs/refactor.md reads the visitor of the component reader `FUN_1408c5f30` (R1), and its
-/// answer lands here.
+/// the ones the official server sends and troved sends after it. The client's writer leaves them
+/// out (FACT); whether its reader takes them is UNKNOWN (the visitor of the component reader
+/// `FUN_1408c5f30` would tell).
 const OBSERVED: [(u64, usize, u64); 7] = [
     // The locomotion state: raw 4 at each start of a mob and 16 at each stop (OBSERVED 2,531 and
     // 2,642 times, docs/research/s8-mob-motion.md section 3.3).
@@ -48,27 +48,21 @@ const OBSERVED: [(u64, usize, u64); 7] = [
 /// a form-A spawn's override list carry it, which the client reads over the component it holds.
 ///
 /// A field the delta leaves out keeps the client's value, and so does every element and entry of a
-/// vector or map the delta does not name (FACT, the readers of
-/// docs/research/protocol-map/encoding.md section 3.1). A delta sets whole values as [`Body`] does
-/// ([`Delta::set`]), a vector's elements by index ([`Delta::set_index`]) and a map's entries by key
-/// or name ([`Delta::insert_entry`], [`Delta::insert_named_entry`] and their patch and remove
-/// twins), checked against the [`Schema`] as [`Body`] is; [`Delta::set_observed`] is the one way
-/// past the never-sent flag.
+/// vector or map the delta does not name (FACT, docs/research/protocol-map/encoding.md section
+/// 3.1). Every change is checked against the [`Schema`] as [`Body`] is; [`Delta::set_observed`] is
+/// the one way past the never-sent flag.
 ///
 /// [`Delta::encode`] leaves out the reset or clear of a container that changes in part. A
 /// vector's element tag carries its count after the change, which the client resizes it to
-/// (FACT). A map's carries a count the client's map reader does not use (FACT); the official
-/// server wrote the map's size after the change there (OBSERVED in the AI state patches,
-/// docs/research/s8-mob-motion.md section 3.3; INFERRED meaning, R2 of docs/refactor.md), and so
-/// does a delta ([`Delta::map_count`]).
+/// (FACT). A map's carries a count the client's reader ignores (FACT); the official server wrote
+/// the map's size after the change (OBSERVED, s8-mob-motion.md section 3.3; meaning INFERRED), and
+/// so does a delta ([`Delta::map_count`]).
 ///
-/// A `map` changes in the token form, `(key << 3) | op` (wire 39). A `bigmap` changes in the
-/// op-byte form, an op byte and then the zigzag key (wire 55), and a `stringmap` in the op-byte
-/// form with the name as its key (wire 63): the client reads a bigmap in both forms (FACT,
-/// `FUN_14091c730`, `FUN_14091c600`; encoding.md section 3.1), and the official server changed
-/// the effects bigmaps of 0x102 in the op-byte form and the cooldowns stringmap of 0x112 in its
-/// own (OBSERVED, every such update on the ice mage's world connection of the hub-world golden,
-/// docs/research/abilities-icemage.md sections 3.5 and 3.6).
+/// A `map` changes in the token form, `(key << 3) | op` (wire 39); a `bigmap` in the op-byte form
+/// (wire 55) and a `stringmap` in the op-byte form keyed by name (wire 63). The client reads a
+/// bigmap in both forms (FACT, `FUN_14091c730`, `FUN_14091c600`); the official server used the
+/// op-byte forms for 0x102's effects and 0x112's cooldowns (OBSERVED, abilities-icemage.md
+/// sections 3.5 and 3.6).
 #[derive(Debug, Clone)]
 pub struct Delta {
     wire: u64,
@@ -350,16 +344,12 @@ impl Delta {
         Ok(self)
     }
 
-    /// Sets field `num` of section `section` whole, a field the client never writes (flag 0x1)
-    /// that the official server sends: the audited way past the never-sent flag (F2 of
-    /// docs/refactor.md), for those fields troved sends after the official server: section 0's
-    /// field 0 of 0x58, 0x76, 0x24 and 0x202, and field 1 of 0xAE and 0x22A. The client's writer
-    /// leaves them out (FACT); whether its reader takes them is UNKNOWN (R1). Every caller says
-    /// which it sets and where the official server sent it.
+    /// Sets field `num` of section `section` whole, a never-sent field (flag 0x1) the official
+    /// server was seen sending: section 0's field 0 of 0x58, 0x76, 0x24 and 0x202, and field 1 of
+    /// 0xAE and 0x22A. Whether the client's reader takes them is UNKNOWN.
     ///
-    /// Every other field is refused ([`BuildError::NotObserved`]): one the client writes goes
-    /// through [`Delta::set`], and a never-sent field the official server was not seen sending is
-    /// not sent. The value is checked against the field's type.
+    /// Every other field is refused ([`BuildError::NotObserved`]); a sent field goes through
+    /// [`Delta::set`].
     pub fn set_observed(
         &mut self,
         section: usize,
@@ -433,7 +423,6 @@ impl Delta {
         binfab::encode_sections(&sections)
     }
 
-    /// Changes entry `key` of the one int-keyed map `num`, replacing an earlier change of the key.
     fn entry(&mut self, num: u64, key: u64, entry: Entry) -> Result<&mut Self, BuildError> {
         let (section, field) = self.section_of(num, is_int_map, "a map entry")?;
         let at = self.at();
@@ -458,8 +447,6 @@ impl Delta {
         Ok(self)
     }
 
-    /// Changes entry `name` of the one string-keyed map `num`, replacing an earlier change of the
-    /// name.
     fn named(&mut self, num: u64, name: &str, entry: Entry) -> Result<&mut Self, BuildError> {
         let (section, field) = self.section_of(num, is_string_map, "a named map entry")?;
         let at = self.at();
@@ -484,10 +471,8 @@ impl Delta {
         Ok(self)
     }
 
-    /// The one section whose field `num` is of a type `fits` takes, with the field: no such
-    /// section is [`BuildError::NoSuchField`], or [`BuildError::WrongType`] (the change being
-    /// `got`) when a section has field `num` of another type; more than one is
-    /// [`BuildError::Ambiguous`].
+    /// The one section whose field `num` has a type `fits` accepts, with the field; `got` names
+    /// the change in a [`BuildError::WrongType`].
     fn section_of(
         &self,
         num: u64,
@@ -522,7 +507,6 @@ impl Delta {
         }
     }
 
-    /// The change of field `num` of section `section`, if it has one.
     fn slot(&mut self, section: usize, num: u64) -> Option<&mut Edit> {
         self.sections[section]
             .iter_mut()
@@ -530,7 +514,6 @@ impl Delta {
             .map(|(_, edit)| edit)
     }
 
-    /// Puts `edit` as the change of field `num` of section `section`, replacing an earlier one.
     fn put(&mut self, section: usize, num: u64, edit: Edit) {
         match self.slot(section, num) {
             Some(slot) => *slot = edit,
@@ -550,7 +533,6 @@ impl Delta {
 }
 
 impl Edit {
-    /// The values the change writes.
     fn values(&self) -> Vec<&Val> {
         match self {
             Self::Whole(value) => vec![value],
@@ -560,8 +542,8 @@ impl Edit {
         }
     }
 
-    /// The change as the binfab tree: a whole value as [`Body`] writes it, a vector or map in
-    /// delta form ([`Delta`]), as the field `expect` describes has it.
+    /// The change as the binfab tree: a whole value as [`Body`] writes it, a container in delta
+    /// form.
     fn as_tree<'a>(&'a self, expect: Expect<'_>, payloads: &'a Payloads<'_>) -> Value<'a> {
         let element = Expect::element(expect.element);
         match self {
@@ -583,14 +565,13 @@ impl Edit {
                 items.sort_by_key(|(key, _)| *key);
                 let named = items.iter().filter(|(_, e)| e.value().is_some()).count();
                 let count = count.unwrap_or(named as u64);
-                let element =
-                    element_tag(items.iter().find_map(|(_, e)| e.value()), expect, payloads);
-                let change = |entry| entry_tree(entry, Expect::element(expect.element), payloads);
+                let tag = element_tag(items.iter().find_map(|(_, e)| e.value()), expect, payloads);
+                let change = |entry| entry_tree(entry, element, payloads);
                 if expect.kind == Some(FieldType::Bigmap) {
-                    // The op-byte form, its key the zigzag of the 64-bit key ([`Delta`]).
+                    // The op-byte form, its key the zigzag of the 64-bit key.
                     Value::IntMapDelta {
                         count,
-                        element,
+                        element: tag,
                         entries: items
                             .into_iter()
                             .map(|(key, entry)| (zigzag(*key as i64), change(entry)))
@@ -599,7 +580,7 @@ impl Edit {
                 } else {
                     Value::MapDelta {
                         count,
-                        element,
+                        element: tag,
                         entries: items
                             .into_iter()
                             .map(|(key, entry)| (*key, change(entry)))
@@ -643,18 +624,6 @@ fn entry_tree<'a>(
     }
 }
 
-/// Refuses a field that never travels (flag 0x1), as [`Body`] does.
-fn sent(field: &FieldDef, at: &str) -> Result<(), BuildError> {
-    if field.never_sent() {
-        return Err(BuildError::NeverSent {
-            at: at.to_owned(),
-            num: field.num,
-        });
-    }
-    Ok(())
-}
-
-/// Whether a field of this type is a vector, which [`Delta::set_index`] changes.
 fn is_vector(kind: FieldType) -> bool {
     matches!(
         kind,
@@ -662,18 +631,14 @@ fn is_vector(kind: FieldType) -> bool {
     )
 }
 
-/// Whether a field of this type is an int-keyed map, whose entries a delta changes (a `bigmap` in
-/// the op-byte form, [`Delta`]).
 fn is_int_map(kind: FieldType) -> bool {
     matches!(kind, FieldType::Map | FieldType::Bigmap)
 }
 
-/// Whether a field of this type is a string-keyed map, whose entries a delta changes by name.
 fn is_string_map(kind: FieldType) -> bool {
     kind == FieldType::Stringmap
 }
 
-/// Whether a field of this type is a map of either key, whose count [`Delta::map_count`] sets.
 fn is_map(kind: FieldType) -> bool {
     is_int_map(kind) || is_string_map(kind)
 }
@@ -688,7 +653,6 @@ pub struct UpdateBuilder {
 }
 
 impl UpdateBuilder {
-    /// A run with no components.
     pub fn new() -> Self {
         Self::default()
     }
@@ -720,11 +684,7 @@ impl UpdateBuilder {
     /// The framed run.
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for (wire, body) in &self.components {
-            write_uleb(*wire, &mut out);
-            write_uleb(body.len() as u64, &mut out);
-            out.extend_from_slice(body);
-        }
+        write_components(&self.components, &mut out);
         out
     }
 }
@@ -735,8 +695,7 @@ mod tests {
     use crate::{Change, ComponentView, EntityBuilder, NamedPatch, Note, Obj, Patch, UpdateView};
     use trove_content::varint;
 
-    // The delta forms troved sent as byte constants before step 2.3 of docs/refactor.md, as
-    // view.rs's tests read them: OBSERVED forms of the official server already in the repository
+    // OBSERVED delta forms of the official server, as view.rs's tests read them
     // (docs/research/s8-mob-motion.md section 3.3, s7-net-events.md section 8), not goldens.
 
     /// 0x84 f2, a vector of 53 varints, element 0 set to 9: the hide mask of a conveyance in
@@ -839,7 +798,7 @@ mod tests {
             })
         );
 
-        // The locomotion state, which the client never writes (F2): the reader reports it.
+        // The locomotion state, which the client never writes: the reader reports it.
         for (state, form) in [(2, MOVING), (8, STANDING)] {
             let mut motion = Delta::new(wires::LOCOMOTION).unwrap();
             motion.set_observed(0, 0, Val::Int(state)).unwrap();
@@ -910,9 +869,8 @@ mod tests {
 
     #[test]
     fn a_births_deltas_are_built_and_read_back() {
-        // The deltas of a form-A spawn (s7-spawn-and-chat.md section 3.2, with made-up values),
-        // which step 4.2 of docs/refactor.md builds: base stats 0 to 2 of 47 over the prefab's,
-        // set in any order.
+        // The deltas of a form-A spawn (s7-spawn-and-chat.md section 3.2, with made-up values):
+        // base stats 0 to 2 of 47 over the prefab's, set in any order.
         let mut stats = Delta::new(wires::STATS).unwrap();
         for (index, value) in [(2, 500.0f32), (0, 6.0), (1, 6.0)] {
             stats.set_index(0, 47, index, Val::F32(value)).unwrap();
@@ -1222,7 +1180,7 @@ mod tests {
             Err(BuildError::BadDelta { num: 2, .. })
         ));
 
-        // `set_observed` takes the two never-sent fields the official server sends, and no other.
+        // `set_observed` takes the never-sent fields the official server sends, and no other.
         for (wire, section, num) in OBSERVED {
             let field = Schema::get().component(wire).unwrap().field(section, num);
             assert!(field.is_some_and(FieldDef::never_sent), "{wire:#x}");

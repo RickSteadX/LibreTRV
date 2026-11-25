@@ -260,12 +260,8 @@ struct Live {
 /// Starts a server over the database at `path` with both players in the hub (sessions 0 and 1).
 fn start(path: &Path, content: Arc<WorldContent>, accounts: Option<[AccountId; 2]>) -> Live {
     let mut store = Store::open(path).unwrap();
-    let mut registry = Registry::new(
-        Arc::clone(&content),
-        Box::new(small_worlds(&content)),
-        options(),
-        crate::common::ids(),
-    );
+    let factory = small_worlds(&content);
+    let mut registry = Registry::new(content, Box::new(factory), options(), crate::common::ids());
     let hub = registry.ensure_hub(&mut store).unwrap();
     let accounts = accounts.unwrap_or_else(|| {
         [("test-glyph-0001", "Alice"), ("test-glyph-0002", "Bob")].map(|(glyph, name)| {
@@ -430,9 +426,9 @@ proptest! {
                     let accepted = pos.is_in(&Model::bounds())
                         && !protected
                         && (lot.is_none() || host == Some(who));
-                    let result = live.registry.edit_block(SessionId(who as u64), pos, block);
-                    prop_assert_eq!(result.is_ok(), accepted, "step {} {:?}: {:?}", step, op, result);
-                    if let Ok(applied) = &result {
+                    let edited = live.registry.edit_block(SessionId(who as u64), pos, block);
+                    prop_assert_eq!(edited.is_ok(), accepted, "step {} {:?}: {:?}", step, op, edited);
+                    if let Ok(applied) = &edited {
                         apply(&mut views, &applied.events);
                         if let Some(change) = applied.change {
                             views[who].insert(change.pos, change.block);
@@ -466,14 +462,14 @@ proptest! {
                         instance.plots().find(|view| view.spec.origin == *origin)
                     });
                     let (claimed, now) = crate::common::claimed_and_risen();
-                    let result = live.registry.claim_plot(
+                    let claim = live.registry.claim_plot(
                         &mut live.store,
                         SessionId(who as u64),
                         id.map_or(EntityId(u64::MAX), |view| view.id),
                         claimed,
                     );
-                    prop_assert_eq!(result.is_ok(), accepted, "step {} {:?}: {:?}", step, op, result);
-                    if let Ok(placed) = &result {
+                    prop_assert_eq!(claim.is_ok(), accepted, "step {} {:?}: {:?}", step, op, claim);
+                    if let Ok(placed) = &claim {
                         apply(&mut views, &placed.events);
                         apply(&mut views, &live.registry.tick(now));
                         model.pick_up(who, true);
@@ -486,18 +482,18 @@ proptest! {
                     }
                 }
                 Op::Save(who) => {
-                    let result = live.registry.save_cornerstone(&mut live.store, SessionId(who as u64));
+                    let saved = live.registry.save_cornerstone(&mut live.store, SessionId(who as u64));
                     let owner = &mut model.owners[who];
-                    prop_assert_eq!(result.is_ok(), owner.placed.is_some());
+                    prop_assert_eq!(saved.is_ok(), owner.placed.is_some());
                     if let Some((_, content, unsaved)) = owner.placed.as_mut() {
                         owner.saved = Some(content.clone());
                         *unsaved = false;
                     }
                 }
                 Op::Remove(who) => {
-                    let result = live.registry.remove_cornerstone(&mut live.store, SessionId(who as u64));
-                    prop_assert_eq!(result.is_ok(), model.owners[who].placed.is_some());
-                    if let Ok(removal) = &result {
+                    let removed = live.registry.remove_cornerstone(&mut live.store, SessionId(who as u64));
+                    prop_assert_eq!(removed.is_ok(), model.owners[who].placed.is_some());
+                    if let Ok(removal) = &removed {
                         apply(&mut views, &removal.events);
                     }
                     model.pick_up(who, true);

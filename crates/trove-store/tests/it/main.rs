@@ -9,4 +9,5 @@ mod merge_policy;
 mod objects;
 mod persistence;
 mod reset;
+mod trading;
 mod worlds;

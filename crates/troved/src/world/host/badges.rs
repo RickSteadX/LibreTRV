@@ -1,22 +1,20 @@
-//! Badges earned by play (badges and leaderboards design sections 3.2 to 3.4): the badges with a
-//! group and rank are owned only once earned, as rows (`super::collections`), even under an
-//! admin's all-collections switch; the tips by all. Each member's tally keeps
-//! per counter the least target of the tiers due next, so that an act reaching one marks it due.
-//! After the think's routing, and at the first think after a join, a due member's groups pay each
-//! tier whose goal is met, lowest rank first ([`WorldHost::pay_badges`]): one
+//! Badges earned by play: the badges with a group and rank are owned only once earned, as rows
+//! (`super::collections`), even under an admin's all-collections switch; the tips by all. Each
+//! member's tally keeps per counter the least target of the tiers due next, so that an act reaching
+//! one marks it due. After the think's routing, and at the first think after a join, a due member's
+//! groups pay each tier whose goal is met, lowest rank first ([`WorldHost::pay_badges`]): one
 //! [`WorldHost::give_claim`] of the tier's rewards, whose commit holds the `badges` mark (each
-//! group's highest rank paid) and the tier's mastery, paid or waiting in the Claims window when
-//! the bag is full, so that a tier pays once. Its frame is `GrantExperience`, `OnCompletedBadge`,
-//! the goods, the claims, then 0x1C4. A goal is a counter's (a Shadow Tower boss's through its
-//! floor set), the souls of a dragon, Paragon levels across classes, classes at a level and power
-//! rank (the subclass badge), a class owned for its entitlement, or a tier of no counter met as
-//! data/metrics.yaml's `badges` says (section 3.3). Those of no counter are checked at the join
-//! and when what they read changes: a Paragon level, a level up or a subclass chosen, a soul or a
-//! recipe item consumed. `badges.grant` pays a tier as a crossing would
-//! ([`WorldHost::grant_badge`]). The New Year dragon's tier is met by earning the mount
-//! (data/metrics.yaml), whose child rule writes the bronze badge's row beside it, outside the
-//! tier's mark (`super::collections`); the tier then pays at the next check, and both writes
-//! hold once.
+//! group's highest rank paid) and the tier's mastery, paid or waiting in the Claims window when the
+//! bag is full, so that a tier pays once. Its frame is `GrantExperience`, `OnCompletedBadge`, the
+//! goods, the claims, then 0x1C4. A goal is a counter's (a Shadow Tower boss's through its floor
+//! set), the souls of a dragon, Paragon levels across classes, classes at a level and power rank
+//! (the subclass badge), a class owned for its entitlement, or a tier of no counter met as
+//! data/metrics.yaml's `badges` says. Those of no counter are checked at the join and when what
+//! they read changes: a Paragon level, a level up or a subclass chosen, a soul or a recipe item
+//! consumed. `badges.grant` pays a tier as a crossing would ([`WorldHost::grant_badge`]). The New
+//! Year dragon's tier is met by earning the mount (data/metrics.yaml), whose child rule writes the
+//! bronze badge's row beside it, outside the tier's mark (`super::collections`); the tier then pays
+//! at the next check, and both writes hold once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -224,7 +222,7 @@ impl WorldHost {
         next.map(|tier| (group.id.clone(), tier.rank))
     }
 
-    /// An admin's `badges.grant` of `account`'s tier of `group` at `rank` (design section 2.7):
+    /// An admin's `badges.grant` of `account`'s tier of `group` at `rank`:
     /// paid and marked as a crossing pays it, under one audit row, or refused.
     ///
     /// # Errors
@@ -278,8 +276,7 @@ impl WorldHost {
         };
         let keys = tier.rewards.iter().filter_map(|id| table.claim_key(id));
         let keys: Vec<String> = keys.map(str::to_owned).collect();
-        // A tier whose own badge, its first reward, has no template pays nothing (design section
-        // 3.1).
+        // A tier whose own badge, its first reward, has no template pays nothing.
         let own = tier.rewards.first().and_then(|id| table.claim_key(id));
         if own.is_none_or(|key| content.claims.get(key).is_none()) {
             debug!(
@@ -308,8 +305,7 @@ impl WorldHost {
             let paid = protocol::mastery_experience(entity, gained, grant.source, how);
             told.insert(0, paid);
         }
-        // One frame: the events, then what the claims give and list, then the mastery (design
-        // section 2.6).
+        // One frame: the events, then what the claims give and list, then the mastery.
         self.end_pass();
         self.pass = Some(BTreeMap::new());
         let events = told.len();

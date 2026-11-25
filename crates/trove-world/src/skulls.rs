@@ -1,4 +1,4 @@
-//! The Cursed Skulls of a Shadow Tower run's rooms (step T5; WIKI ST). An awake room stands a totem
+//! The Cursed Skulls of a Shadow Tower run's rooms (WIKI ST). An awake room stands a totem
 //! ([`Prop::Skulls`], `quest_assault_trigger`: FACT "Cursed Skulls", "Press `[HK:Loot]` to activate
 //! the cursed skulls."; OBSERVED a spawned entity, an interaction's target, in S1) at each of its
 //! quest spots (tag 3) and at its boss spot (tag 4) whose quest has not ended. The Loot key, an
@@ -9,10 +9,10 @@
 //!   same tick (OBSERVED, every official quest's end).
 //! - A room with no living player while a wave runs is a wipe: its mobs go, with no death or kill
 //!   (`Sim::take_away`), and its totem is armed again; a Pinnacle's waits `wipe_after` (OBSERVED
-//!   103-463 capture 2026-11-14, 2 of 2) and raises its dead [`RAISE_AFTER`] later (OBSERVED, the
+//!   103-463 capture, 2 of 2) and raises its dead [`RAISE_AFTER`] later (OBSERVED, the
 //!   wipe's dead).
 //! - The run's clock starts at its first totem's first start and a wipe does not reset it (OBSERVED
-//!   103-463 capture 2026-11-14); a Titan's fall clears the floor in its death's frame (OBSERVED).
+//!   103-463 capture); a Titan's fall clears the floor in its death's frame (OBSERVED).
 //! - Each totem names its quest ([`WorldEvent::QuestShown`]): the client accepts the Loot key or a
 //!   hit only while that quest is there and not started (FACT, `FUN_14082d200`; OBSERVED, 21 of 21
 //!   official totems), and the HUD counts its waves (FACT, `FUN_140820600`); it stays after its end
@@ -38,7 +38,7 @@ use crate::pads::RoomRun;
 use crate::tower::{Difficulty, FloorQuest, RoomKind, TowerData};
 
 /// How long after a Pinnacle's dead player was taken to its room's arrival it lives again
-/// (module docs; OBSERVED 103-463 capture 2026-11-14: 0.08 and 0.12 s).
+/// (module docs; OBSERVED 103-463 capture: 0.08 and 0.12 s).
 pub const RAISE_AFTER: Duration = Duration::from_millis(100);
 
 /// A wave: its mobs' prefabs, one a mob, their role, what each player in its room rolls at the
@@ -127,14 +127,13 @@ impl Skulls {
 
     /// Whether its boss spot brings a Titan: a Pinnacle's.
     #[must_use]
-    pub fn is_pinnacle(&self) -> bool {
+    pub(crate) fn is_pinnacle(&self) -> bool {
         self.boss.iter().any(|wave| wave.titan.is_some())
     }
 
     /// Where the quest of a totem at the spot `at` leaves its rewards (module docs).
     #[must_use]
     pub fn rewards_at(&self, at: [i32; 3]) -> [f32; 3] {
-        #[allow(clippy::cast_precision_loss)]
         let [x, y, z] = at.map(|at| at as f32);
         let [dx, dy, dz] = self.rewards;
         [x + dx, y + dy, z + dz]
@@ -212,13 +211,11 @@ pub(crate) struct WaveLoot {
 /// A totem standing in an awake room.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Totem {
-    /// Its spot.
     pub(crate) at: [i32; 3],
     /// The yaw its spot faces: a boss spot's ([`PlacedDungeon::boss_spot`]), else 0.
     pub(crate) yaw: f32,
     /// Whether it stands at the boss spot (tag 4).
     pub(crate) boss: bool,
-    /// Its prop.
     pub(crate) prop: EntityId,
     /// Its quest's entity.
     pub(crate) quest: EntityId,
@@ -229,11 +226,9 @@ pub(crate) struct Totem {
 /// A totem's wave that runs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Running {
-    /// Which of its waves.
     pub(crate) index: usize,
     /// Its mobs, each with whether its quest told it died.
     pub(crate) mobs: Vec<(EntityId, bool)>,
-    /// Since when.
     pub(crate) since: Instant,
     /// Whether it is a Pinnacle's Titan's.
     pub(crate) titan: bool,

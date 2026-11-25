@@ -59,7 +59,7 @@ pub const GEM_TIER_MAX: u32 = 999;
 pub const GEM_LEVEL_MAX: u32 = 100;
 
 /// Most stats one `gear.grant` or `gem.grant` gives: a piece's primary, light and three
-/// secondaries (docs/gear-plan.md step 9a).
+/// secondaries.
 pub const GIVEN_STATS_MAX: usize = 5;
 
 /// Most experience one `xp.grant` gives: more than takes a class from level 1 to the top
@@ -100,7 +100,7 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 78] = [
+pub const METHODS: [&str; 84] = [
     "status",
     "server.metrics",
     "telemetry.report",
@@ -179,11 +179,18 @@ pub const METHODS: [&str; 78] = [
     "garden.list",
     "garden.age",
     "crafting.skill",
+    "trade.list",
+    "market.list",
+    "market.cancel",
+    "club.list",
+    "club.show",
+    "club.disband",
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 9] = [
+const PARAMLESS: [&str; 11] = [
     "status",
+    "club.list",
     "server.metrics",
     "mob.list",
     "account.list",
@@ -192,6 +199,7 @@ const PARAMLESS: [&str; 9] = [
     "puppet.list",
     "challenge.show",
     "challenge.stop",
+    "trade.list",
 ];
 
 /// One admin request.
@@ -265,8 +273,8 @@ pub enum Request {
     ImportApply(ImportApplyParams),
     /// `import.skip`: mark an account that was never imported as imported, with an empty
     /// profile, so that its next login is local without the first-entrance import (requires
-    /// `confirm: true`). For test accounts and for reaching the local hub before the import
-    /// relay exists; a real import can follow with `import.arm` and `import.apply`. Returns
+    /// `confirm: true`). For test accounts; a real import can follow with `import.arm` and
+    /// `import.apply`. Returns
     /// [`ImportStatus`](crate::results::ImportStatus).
     #[serde(rename = "import.skip")]
     ImportSkip(ImportSkipParams),
@@ -303,7 +311,7 @@ pub enum Request {
     #[serde(rename = "world.areas")]
     WorldAreas(WorldParams),
     /// `world.assign`: send an account's next logins straight to a world, or back to the hub
-    /// with no world, until troved restarts; for tests before the world change exists. Returns
+    /// with no world, until troved restarts; for tests. Returns
     /// [`WorldAssignment`](crate::results::WorldAssignment).
     #[serde(rename = "world.assign")]
     WorldAssign(WorldAssignParams),
@@ -573,7 +581,78 @@ pub enum Request {
     /// [`SkillSet`](crate::results::SkillSet).
     #[serde(rename = "crafting.skill")]
     CraftingSkill(CraftingSkillParams),
+    /// `trade.list`: each trading post in use in a served world, with its listed players and its
+    /// trades; returns a list of [`TradePostReport`](crate::results::TradePostReport).
+    #[serde(rename = "trade.list")]
+    TradeList,
+    /// `market.list`: the Marketplace's listings, of one seller or in one state or all, by
+    /// seller, then slot; returns a list of [`ListingReport`](crate::results::ListingReport).
+    #[serde(rename = "market.list")]
+    MarketList(MarketListParams),
+    /// `market.cancel`: an open listing revoked, so that its seller claims its stack back with
+    /// the fee; refused for a sold or revoked one. Returns a
+    /// [`ListingCancelled`](crate::results::ListingCancelled).
+    #[serde(rename = "market.cancel")]
+    MarketCancel(MarketCancelParams),
+    /// `club.list`: every live club; returns a list of
+    /// [`ClubSummary`](crate::results::ClubSummary).
+    #[serde(rename = "club.list")]
+    ClubList,
+    /// `club.show`: a club's members by account and rank and its ranks' permissions; returns a
+    /// [`ClubReport`](crate::results::ClubReport).
+    #[serde(rename = "club.show")]
+    ClubShow(ClubParams),
+    /// `club.disband`: a club disbanded as its Master would, its members told, its rows and world
+    /// kept in the store; returns the [`ClubSummary`](crate::results::ClubSummary) it had.
+    #[serde(rename = "club.disband")]
+    ClubDisband(ClubParams),
 }
+
+/// Parameters of `club.show` and `club.disband`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClubParams {
+    /// The club, by id or by name (case aside).
+    pub club: String,
+}
+
+/// A listing's state as `market.list` shows it: the stored state, an open listing past its end
+/// shown as expired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListingStateName {
+    /// Up for sale and not ended.
+    Open,
+    /// Open, but ended: its seller claims it back.
+    Expired,
+    /// Bought: its seller claims the pay.
+    Sold,
+    /// Cancelled by an admin: its seller claims it back with its fee.
+    Revoked,
+}
+
+/// Parameters of `market.list`: either filter may be left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketListParams {
+    /// Only this seller's listings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountRef>,
+    /// Only listings in this state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ListingStateName>,
+}
+
+/// Parameters of `market.cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarketCancelParams {
+    /// The listing's id, its 36 characters as `market.list` shows it.
+    pub listing: String,
+}
+
+/// The length of a listing's id (the client's lowercase UUID form).
+pub const LISTING_ID_CHARS: usize = 36;
 
 /// Parameters of `garden.age`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1731,17 +1810,7 @@ impl PuppetAction {
             | Self::Ability {
                 aim: Some([x, y, z]),
                 ..
-            } => {
-                for (axis, value) in [("x", x), ("y", y), ("z", z)] {
-                    if !(value.is_finite() && value.abs() <= PUPPET_COORDINATE_MAX) {
-                        return Err(InvalidValue::new(format!(
-                            "{axis} must be a finite coordinate between -{PUPPET_COORDINATE_MAX} \
-                             and {PUPPET_COORDINATE_MAX}"
-                        )));
-                    }
-                }
-                Ok(())
-            }
+            } => check_position(&[*x, *y, *z]),
             Self::Face { yaw_degrees } if !yaw_degrees.is_finite() => {
                 Err(InvalidValue::new("yaw_degrees must be a finite angle"))
             }
@@ -1975,6 +2044,12 @@ impl Request {
             Self::GardenList(_) => "garden.list",
             Self::GardenAge(_) => "garden.age",
             Self::CraftingSkill(_) => "crafting.skill",
+            Self::TradeList => "trade.list",
+            Self::MarketList(_) => "market.list",
+            Self::MarketCancel(_) => "market.cancel",
+            Self::ClubList => "club.list",
+            Self::ClubShow(_) => "club.show",
+            Self::ClubDisband(_) => "club.disband",
         }
     }
 
@@ -2008,7 +2083,11 @@ impl Request {
             | Self::MetricsShow(_)
             | Self::BadgesList(_)
             | Self::BoardsShow(_)
-            | Self::ChallengeShow => false,
+            | Self::ChallengeShow
+            | Self::TradeList
+            | Self::MarketList(_)
+            | Self::ClubList
+            | Self::ClubShow(_) => false,
             Self::ImportApply(params) => !params.dry_run,
             Self::AccountAllow(_)
             | Self::AccountDeny(_)
@@ -2060,22 +2139,15 @@ impl Request {
             | Self::MobDespawn(_)
             | Self::CornerstoneImport(_)
             | Self::GardenAge(_)
-            | Self::CraftingSkill(_) => true,
+            | Self::CraftingSkill(_)
+            | Self::MarketCancel(_)
+            | Self::ClubDisband(_) => true,
         }
     }
 
-    /// Checks the rules that the parameter types cannot express: `world.reset`, `import.skip`
-    /// and `account.reset_profile` need `confirm: true`, `world.create` takes a name or else a
-    /// tier of an adventure world, at most [`WORLD_TIER_MAX`], labels and prefixes are short
-    /// printable text, `audit.tail` takes 1 to [`AUDIT_TAIL_MAX`] rows, a `puppet.act` action
-    /// keeps to its ranges ([`PuppetAction::check`]), and the item methods' counts, rarities,
-    /// levels and tiers keep to theirs ([`GRANT_MAX`], [`RARITY_MAX`], [`GEAR_LEVEL_MAX`],
-    /// [`GEM_TIER_MAX`], [`GEM_LEVEL_MAX`]), as do the experience and level of `xp.grant` and
-    /// `level.set` ([`XP_GRANT_MAX`], [`CLASS_LEVEL_MAX`]) and of `mastery.grant` and
-    /// `mastery.set` ([`MASTERY_GRANT_MAX`], [`MASTERY_LEVEL_MAX`]) and the amount of
-    /// `wallet.grant` ([`WALLET_GRANT_MAX`] either way, not 0), `store.grant` names a product or
-    /// an entitlement, `cornerstone.import` takes a slot of
-    /// 0 to 3 and a file name of short printable text, and `mob.titan` a floor from 1.
+    /// Checks the rules the parameter types cannot express: the `confirm: true` guards, the
+    /// ranges of counts, levels, tiers and amounts (the `*_MAX` constants), short printable
+    /// labels, and [`PuppetAction::check`].
     ///
     /// # Errors
     ///
@@ -2083,14 +2155,10 @@ impl Request {
     pub fn validate(&self) -> Result<(), AdminError> {
         let checked = match self {
             Self::WorldReset(params) if !params.confirm => {
-                return Err(AdminError::invalid_params(
-                    "world.reset requires \"confirm\": true",
-                ));
+                Err(InvalidValue::new("world.reset requires \"confirm\": true"))
             }
             Self::WorldRegen(params) if !params.confirm => {
-                return Err(AdminError::invalid_params(
-                    "world.regen requires \"confirm\": true",
-                ));
+                Err(InvalidValue::new("world.regen requires \"confirm\": true"))
             }
             Self::WorldPlaceObject(params) if params.rotation.is_some_and(|r| r > 3) => {
                 Err(InvalidValue::new("rotation must be 0 to 3 quarter turns"))
@@ -2116,20 +2184,19 @@ impl Request {
                 )))
             }
             Self::ImportSkip(params) if !params.confirm => {
-                return Err(AdminError::invalid_params(
-                    "import.skip requires \"confirm\": true",
-                ));
+                Err(InvalidValue::new("import.skip requires \"confirm\": true"))
             }
-            Self::AccountResetProfile(params) if !params.confirm => {
-                return Err(AdminError::invalid_params(
-                    "account.reset_profile requires \"confirm\": true",
-                ));
-            }
+            Self::AccountResetProfile(params) if !params.confirm => Err(InvalidValue::new(
+                "account.reset_profile requires \"confirm\": true",
+            )),
             Self::WorldCreate(params)
-                if matches!(params.kind, WorldKind::Run | WorldKind::TowerLobby) =>
+                if matches!(
+                    params.kind,
+                    WorldKind::Run | WorldKind::TowerLobby | WorldKind::Club
+                ) =>
             {
                 Err(InvalidValue::new(
-                    "run and tower_lobby worlds are troved's own",
+                    "run, tower_lobby and club worlds are troved's own",
                 ))
             }
             Self::WorldCreate(params) => match (&params.name, params.tier) {
@@ -2169,6 +2236,17 @@ impl Request {
                 InvalidValue::new(format!("hours must be between 1 and {GARDEN_AGE_MAX}")),
             ),
             Self::CraftingSkill(params) => check_free_text("profession", &params.profession),
+            Self::MarketCancel(params)
+                if params.listing.len() != LISTING_ID_CHARS
+                    || !(params.listing.bytes()).all(|b| b.is_ascii_hexdigit() || b == b'-') =>
+            {
+                Err(InvalidValue::new(format!(
+                    "listing must be a listing's id, {LISTING_ID_CHARS} hex digits and dashes"
+                )))
+            }
+            Self::ClubShow(params) | Self::ClubDisband(params) => {
+                check_free_text("club", &params.club)
+            }
             Self::ChallengeStart(params) => check_free_text("key", &params.key),
             Self::ProgressionSet(params) => check_free_text("system", &params.system)
                 .and_then(|()| check_free_text("node", &params.node)),
@@ -2246,28 +2324,22 @@ impl Request {
             {
                 Err(InvalidValue::new("name a collectable's prefab or a kind"))
             }
-            Self::ItemSearch(params) => {
+            Self::ItemSearch(params)
                 if params
                     .limit
-                    .is_some_and(|limit| !(1..=ITEM_SEARCH_MAX).contains(&limit))
-                {
-                    return Err(AdminError::invalid_params(format!(
-                        "limit must be between 1 and {ITEM_SEARCH_MAX}"
-                    )));
-                }
-                Ok(())
+                    .is_some_and(|limit| !(1..=ITEM_SEARCH_MAX).contains(&limit)) =>
+            {
+                Err(InvalidValue::new(format!(
+                    "limit must be between 1 and {ITEM_SEARCH_MAX}"
+                )))
             }
-            Self::AuditTail(params) => {
-                if !(1..=AUDIT_TAIL_MAX).contains(&params.n) {
-                    return Err(AdminError::invalid_params(format!(
-                        "n must be between 1 and {AUDIT_TAIL_MAX}"
-                    )));
-                }
-                match &params.action_prefix {
-                    Some(prefix) => check_free_text("action prefix", prefix),
-                    None => Ok(()),
-                }
-            }
+            Self::AuditTail(params) if !(1..=AUDIT_TAIL_MAX).contains(&params.n) => Err(
+                InvalidValue::new(format!("n must be between 1 and {AUDIT_TAIL_MAX}")),
+            ),
+            Self::AuditTail(AuditTailParams {
+                action_prefix: Some(prefix),
+                ..
+            }) => check_free_text("action prefix", prefix),
             _ => Ok(()),
         };
         checked.map_err(|invalid| AdminError::invalid_params(invalid.message()))
@@ -2395,8 +2467,8 @@ pub(crate) fn quote_for_message(text: &str) -> String {
     quoted
 }
 
-/// Checks a `world.tp` position: three finite coordinates within [`PUPPET_COORDINATE_MAX`], as a
-/// puppet's teleport.
+/// Checks a point of `world.tp` or `puppet.act`: three finite coordinates within
+/// [`PUPPET_COORDINATE_MAX`] of 0.
 fn check_position(position: &[f32; 3]) -> Result<(), InvalidValue> {
     for (axis, value) in ["x", "y", "z"].into_iter().zip(position) {
         if !(value.is_finite() && value.abs() <= PUPPET_COORDINATE_MAX) {
@@ -2988,6 +3060,32 @@ mod tests {
                 json!({"method": "crafting.skill",
                        "params": {"account": 3, "profession": "gardening", "skill": 150}}),
             ),
+            (Request::TradeList, json!({"method": "trade.list"})),
+            (
+                Request::MarketList(MarketListParams {
+                    account: Some(AccountRef::Id(AccountId(3))),
+                    state: Some(ListingStateName::Expired),
+                }),
+                json!({"method": "market.list", "params": {"account": 3, "state": "expired"}}),
+            ),
+            (
+                Request::MarketCancel(MarketCancelParams {
+                    listing: "0f8fad5b-d9cb-469f-a165-70867728950e".into(),
+                }),
+                json!({"method": "market.cancel",
+                       "params": {"listing": "0f8fad5b-d9cb-469f-a165-70867728950e"}}),
+            ),
+            (Request::ClubList, json!({"method": "club.list"})),
+            (
+                Request::ClubShow(ClubParams { club: "7".into() }),
+                json!({"method": "club.show", "params": {"club": "7"}}),
+            ),
+            (
+                Request::ClubDisband(ClubParams {
+                    club: "Zq Crew".into(),
+                }),
+                json!({"method": "club.disband", "params": {"club": "Zq Crew"}}),
+            ),
         ]
     }
 
@@ -3187,6 +3285,8 @@ mod tests {
             "cornerstone.import",
             "garden.age",
             "crafting.skill",
+            "market.cancel",
+            "club.disband",
         ]
         .into_iter()
         .collect();
@@ -3274,6 +3374,13 @@ mod tests {
             .validate()
         };
         assert!(regen(true).is_ok() && regen(false).is_err());
+        // A listing is named by its whole id.
+        let cancel = |listing: &str| {
+            let listing = listing.to_owned();
+            Request::MarketCancel(MarketCancelParams { listing }).validate()
+        };
+        assert!(cancel("0f8fad5b-d9cb-469f-a165-70867728950e").is_ok());
+        assert!(cancel("0f8fad5b").is_err() && cancel(&"z".repeat(36)).is_err());
         let place = |kit: &str| {
             Request::WorldDungeonPlace(WorldDungeonPlaceParams {
                 world: WorldRef::Id(WorldId(1)),
@@ -3721,7 +3828,7 @@ mod tests {
         }
         assert_eq!(names.len(), 25, "every action is sampled");
 
-        // An ability without a path or an aim is the bar's class ability, as before.
+        // An ability without a path or an aim is the bar's class ability.
         let bare = PuppetAction::Ability {
             path: None,
             aim: None,

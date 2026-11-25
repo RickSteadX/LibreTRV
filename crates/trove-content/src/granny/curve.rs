@@ -145,12 +145,6 @@ const FORMATS: [&str; 19] = [
     "D3I1K8uC8u",
 ];
 
-/// The name of curve format `format`, if it is one.
-#[must_use]
-pub fn format_name(format: u8) -> Option<&'static str> {
-    FORMATS.get(usize::from(format)).copied()
-}
-
 fn inline_reals(object: &Object<'_>, name: &'static str, n: u32) -> Result<Vec<f32>, GrannyError> {
     let field = object.expect(name, Kind::Real32)?;
     if field.member.count.max(1) != n {
@@ -221,7 +215,10 @@ impl Curve {
             Ok(data.file().bytes(f.at, 1)?[0])
         };
         let (format, degree) = (byte(0)?, byte(1)?);
-        let name = format_name(format).ok_or(GrannyError::Curve("unknown curve format"))?;
+        let name = FORMATS
+            .get(usize::from(format))
+            .copied()
+            .ok_or(GrannyError::Curve("unknown curve format"))?;
         if fields[0].member.name[16..] != *name {
             return Err(GrannyError::Curve("curve header names another format"));
         }

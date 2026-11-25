@@ -1,7 +1,7 @@
-//! Fuel pools, the counters some abilities fill and spend, the neon ninja's shurikens first (the
-//! ninja design's section 2). Only the authority writes a pool (FACT), so `Fuel` is troved's
-//! copy, one per instance, by holder and fuel type, with the exe's rules over the install's
-//! definitions ([`trove_content::tables::FuelDefs`]). The rules (FACT but where marked):
+//! Fuel pools, the counters some abilities fill and spend, the neon ninja's shurikens first. Only
+//! the authority writes a pool (FACT), so `Fuel` is troved's copy, one per instance, by holder and
+//! fuel type, with the exe's rules over the install's definitions
+//! ([`trove_content::tables::FuelDefs`]). The rules (FACT but where marked):
 //! - add, min(old + n, max), `FUN_1406db9a0`; spend, −1 to 0, else max(old − n, 0),
 //!   `FUN_1406dbbc0`, `FUN_1406dbb10`; a 0x20C's start `FUN_1406de0e0`; a 0x260's start
 //!   `FUN_1405f2f70`.
@@ -92,7 +92,6 @@ impl Fuel {
         let pool = self.pools.entry((entity, kind)).or_default();
         let old = pool.amount;
         pool.amount = rule(old);
-        #[allow(clippy::float_cmp)]
         let at = (always || pool.amount != old).then_some(now);
         pool.changed = at.or(pool.changed);
         let new = pool.amount;
@@ -106,7 +105,6 @@ impl Fuel {
     }
 
     fn spend(&mut self, pool: (EntityId, u32), n: f32, now: Instant) -> WorldEvent {
-        #[allow(clippy::float_cmp)]
         let reset = n == -1.0;
         self.write(pool, now, false, |old| {
             if reset { 0.0 } else { (old - n).max(0.0) }

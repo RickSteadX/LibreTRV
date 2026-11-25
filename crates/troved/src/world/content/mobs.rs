@@ -1,5 +1,4 @@
-//! The mobs an admin's `!spawn` brings into being, born from the install's prefabs
-//! (docs/refactor.md step 4.2).
+//! The mobs an admin's `!spawn` brings into being, born from the install's prefabs.
 //!
 //! A mob comes into being from the client's own prefab: a form-A `WORLD_SPAWN_ENTITY` names its
 //! asset path, the client builds the entity from `prefabs/<path>.binfab`, and field 1 carries the
@@ -17,8 +16,8 @@
 //! ([`MobPrefab::abilities`]; slot 0 the mob's attack, [`Mob::ability`], for a brain of none),
 //! each under the id given with the override 0x62 {f22 1}, and f1 1; the home block and yaw (0x56
 //! f15, f26), the name where the birth gives one (f4), the level where it tells one (f10, a
-//! Titan's and its summons', Shadow Tower step T7B) and its AI flags where they are not 0 (f17, a
-//! `norotate` prefab's 8, Shadow Titans B3; OBSERVED in the Hydrakken's spawn); the biome tag and
+//! Titan's and its summons') and its AI flags where they are not 0 (f17, a
+//! `norotate` prefab's 8; OBSERVED in the Hydrakken's spawn); the biome tag and
 //! the tags the birth adds (0xD4 f1, [`HUB_TAG`] in the hub); the data's birth stats under the
 //! mob's own told ones ([`trove_world::MobView::told`]: a tiered mob's physical, spell, stability,
 //! stat 12 and any Dark, mob_tiers.yaml; a Titan's and its summons' own numbers), MovementSpeed
@@ -30,8 +29,8 @@
 //! holds another team than [`protocol::MOB_TEAM`] also gets 0x0C f1 the mobs' team (ours: the
 //! greybox hoppet and howlug prefabs hold the players'). The rest is the prefab's; 0x16 and 0x0E
 //! go as deltas, since whole vectors would zero the prefab's other stats and rewrite its 15 empty
-//! slots (OBSERVED). What the 0x62 override and the slot's f1 do is UNKNOWN (R3 of
-//! docs/refactor.md). A zone spawn's mob gets 0x0C f0 its owner and f2 where it came from, f1 the
+//! slots (OBSERVED). What the 0x62 override and the slot's f1 do is UNKNOWN.
+//! A zone spawn's mob gets 0x0C f0 its owner and f2 where it came from, f1 the
 //! mobs' team only where its prefab holds another (OBSERVED 8 of 8 in hub-world: the affix spiders
 //! and bees, the robot boss's copies).
 //!
@@ -43,7 +42,7 @@
 //! encoding.md section 3), so they go through [`Delta::set_observed`]. A Pinnacle's Titan born
 //! fighting, whose birth's frame added the slow ([`protocol::mob_awoke`]), gets
 //! [`MobCatalog::fighting_activation`] at the next tick instead: the slow off and 0x76 in its
-//! attack state (OBSERVED 103-463 capture 2026-11-14, 7 of 8 Titans).
+//! attack state (OBSERVED 103-463 capture, 7 of 8 Titans).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -101,12 +100,12 @@ const MAX_HEALTH_STAT: u64 = 2;
 const MOVEMENT_SPEED_STAT: u64 = 8;
 
 /// The component of the ability entity a birth overrides, and its override: f22 1 (OBSERVED;
-/// what it does is UNKNOWN, R3 of docs/refactor.md). The schema gives 0x62 f22 as an enum
+/// what it does is UNKNOWN). The schema gives 0x62 f22 as an enum
 /// (flag 0x200, default -1) without a meaning.
 const ABILITY_COMPONENT: u64 = 0x62;
 const ABILITY_F22: i64 = 1;
 
-/// The ability slot's f1 (OBSERVED 1; what it does is UNKNOWN, R3 of docs/refactor.md).
+/// The ability slot's f1 (OBSERVED 1; what it does is UNKNOWN).
 const SLOT_F1: i64 = 1;
 
 /// 0xDE f1: the registry index of the behaviour state machine, the component that runs the
@@ -119,7 +118,7 @@ const BEHAVIOUR_INDEX: i64 = (wires::BEHAVIOUR / 2) as i64;
 const STATES: [(u64, &str); 3] = [(1, "idlewander"), (3, "heal"), (6, "return")];
 
 /// A `meleeBoss`'s states, a Titan's, which a birth adds in place of [`STATES`] and the attack
-/// state (FACT `FUN_14074d7d0`; OBSERVED 103-463 capture 2026-11-14: 3 states of names 10, 11 and
+/// state (FACT `FUN_14074d7d0`; OBSERVED 103-463 capture: 3 states of names 10, 11 and
 /// 10 characters long in 6 of 6 Titans' births).
 const BOSS_STATES: [(u64, &str); 3] = [(1, "idlewander"), (2, "meleeattack"), (6, "idlewander")];
 
@@ -137,8 +136,8 @@ const GROUND_F1: i64 = 0;
 /// The activation's 0x76 state key: 1, `idlewander` (OBSERVED).
 const IDLE: i64 = 1;
 
-/// A born-fighting activation's 0x76 state key: 2, the attack state (OBSERVED 103-463 capture
-/// 2026-11-14, the Daughter's).
+/// A born-fighting activation's 0x76 state key: 2, the attack state (OBSERVED 103-463
+/// capture, the Daughter's).
 const FIGHTING: i64 = ATTACK_STATE as i64;
 
 /// A birth and an activation fit the classes of the committed component schema (unit-tested).
@@ -303,12 +302,12 @@ impl MobPrefab {
         let mut transform = Body::new(wires::TRANSFORM)?;
         transform.set(0, Val::Floats(view.position.to_vec()))?;
         // A Titan or its summon, one that tells its level, tells its facing here too where it is
-        // not 0 (OBSERVED 103-463 capture 2026-11-14: eyes 14 of 14, snakes 9 of 17, the
+        // not 0 (OBSERVED 103-463 capture: eyes 14 of 14, snakes 9 of 17, the
         // Hydrakken's yaw π; the Spikebots and the other Titans at 0 without it).
         if view.level.is_some() && view.yaw != 0.0 {
             transform.set(6, Val::Floats(protocol::yaw_quaternion(view.yaw).to_vec()))?;
         }
-        // A thrown one's launch (OBSERVED 103-463 capture 2026-11-14: the Pinata God's minions).
+        // A thrown one's launch (OBSERVED 103-463 capture: the Pinata God's minions).
         if view.velocity != [0.0; 3] {
             transform.set(1, Val::Floats(view.velocity.to_vec()))?;
         }
@@ -346,7 +345,6 @@ impl MobPrefab {
         let most = view.max_health;
         let mut base = data.birth_stats().clone();
         base.extend(view.told.iter().map(|&(stat, value)| (stat as u64, value)));
-        #[allow(clippy::cast_possible_truncation)]
         base.insert(MAX_HEALTH_STAT, most as f32);
         base.insert(MOVEMENT_SPEED_STAT, view.speed);
         for (index, value) in base {
@@ -384,7 +382,7 @@ impl MobPrefab {
             .push_delta(&states);
         if let Some(owner) = view.owner {
             // A zone spawn's mob names its owner in f0, and in f2 where it came from, else its
-            // owner (OBSERVED, the affix summons; the 103-463 capture of 2026-11-14, the
+            // owner (OBSERVED, the affix summons; the 103-463 capture, the
             // Hydrakken's pool snakes their pool), and f1 the mobs' team only where its prefab
             // holds another; the ids' eight bytes as they are.
             let from = view.from.unwrap_or(owner);
@@ -531,7 +529,7 @@ impl MobCatalog {
     }
 
     /// A minion's activation update's field 1: the mobs' without 0x0E (OBSERVED, 12 of 12 plants
-    /// in the chloromancer golden of 2026-10-31).
+    /// in the chloromancer golden).
     #[must_use]
     pub fn minion_activation() -> Vec<u8> {
         build_activation(Slow::Untouched, wires::BEHAVIOUR).expect(FORMS)
@@ -632,9 +630,9 @@ type StatesNamed = &'static [(u64, &'static str)];
 /// `FUN_14074de00` for `immobile`, `FUN_14074daf0` for `meleeBasic`, `FUN_14074eb30` for
 /// `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names). A
 /// `throwerBasic`'s, a flask's floating eye's, are a mob's ([`STATES`] and its `throwattack`, FACT
-/// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion, flask step FE6). A
+/// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion). A
 /// `minionShooter`'s, the Tomb Raiser's pet3's, are `minionMelee`'s with state 2 a `shootattack`
-/// (FACT `FUN_14074ed20`; INFERRED its name, as a firefly's; subclass passives step SP4).
+/// (FACT `FUN_14074ed20`; INFERRED its name, as a firefly's).
 const MINION_STATES: [(&str, u64, StatesNamed); 6] = [
     (
         "turret",
@@ -761,7 +759,7 @@ pub struct MinionBirth<'a> {
 }
 
 /// The override list of a minion's form-A `WORLD_SPAWN_ENTITY`, in the order of the official
-/// plants' births (OBSERVED, 12 of 12 in the chloromancer golden of 2026-10-31): 0x2E {f0, f6},
+/// plants' births (OBSERVED, 12 of 12 in the chloromancer golden): 0x2E {f0, f6},
 /// 0x16's items, 0x56, 0x0C {f0, f1}, 0x0E f0, 0x50, 0xDE f1, 0x162 f5 and 0x76's states; a
 /// walker's 0x2E f1 and 0x02 f22 too (OBSERVED 24 of 24), a dressed one its skin's parts (OBSERVED
 /// 9 of 9), f2 of 0x0C where it came from (OBSERVED 122 of 122), a lure's 0x0A (OBSERVED, G's neon
@@ -910,7 +908,7 @@ pub fn dressed_pieces(
 
 /// The override list of an attached familiar's form-A `WORLD_SPAWN_ENTITY`
 /// ([`trove_content::tables::FamiliarForm::Attached`]), the official's and nothing more (OBSERVED,
-/// 5 of 5 of the Dracolyte's dragon; its step DR4).
+/// 5 of 5 of the Dracolyte's dragon).
 #[must_use]
 pub fn familiar_birth(position: [f32; 3], owner: u64, parts: &[Part]) -> Vec<u8> {
     build_familiar_birth(position, owner, parts).expect(FORMS)
@@ -1678,7 +1676,7 @@ mod tests {
             let ai = root(wires::AI);
             assert!(ai.str(4).is_some(), "{}: a name", mob.name);
             let attacks = ai.items(19).map_or(0, <[_]>::len);
-            // The Sawblade's is empty: it never draws (FACT), nor does a piñata (lootbox LB10).
+            // The Sawblade's is empty: it never draws (FACT), nor does a piñata.
             let own = content.prefabs.get(&mob.prefab);
             let pinata = own.is_some_and(|own| content.lootboxes.pinata_tag(&own.tags).is_some());
             assert!(

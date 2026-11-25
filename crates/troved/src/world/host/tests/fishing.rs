@@ -1,6 +1,6 @@
-//! Fishing through the game actions, the inbox and the world host on a stepped clock (fishing
-//! and liquid flow steps FI6a, FI6b and FI7): a cast with the Basic Fishing Pole into placed
-//! water, its resets and its catch, a cast into flowed water and a pool fished until it empties.
+//! Fishing through the game actions, the inbox and the world host on a stepped clock: a cast with
+//! the Basic Fishing Pole into placed water, its resets and its catch, a cast into flowed water
+//! and a pool fished until it empties.
 
 use super::*;
 
@@ -615,7 +615,7 @@ impl Pond {
 }
 
 /// A cast into flowed water fishes it, and a pool gives its rares until its count runs out and
-/// it is water (the fishing design's sections 3.3 and 4, step FI7). On the real client a cast at
+/// it is water (the fishing design's sections 3.3 and 4). On the real client a cast at
 /// a pool is unsettled (G14): its cast list has no 179.
 #[test]
 fn a_cast_into_flowed_water_and_a_pool_until_it_empties() {

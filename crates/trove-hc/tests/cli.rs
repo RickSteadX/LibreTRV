@@ -1,6 +1,6 @@
 //! The trove-hc binary: the guard runs first, keys load the way troved loads them, and `login`,
 //! `walk` and `class` work end to end against the scripted fake server of trove-client's tests,
-//! which plays the official server's side as the S1 capture shows it.
+//! which plays the official server's side as captures show it.
 //!
 //! Every connection goes to 127.0.0.1. Refusal tests use official and reserved addresses that
 //! the guard refuses before any socket exists. Tests that need the real key material (the

@@ -1,11 +1,10 @@
-//! A player's lockbox open (lootbox design section 2): each OPEN or Use Key of the LOOT BOX
-//! window, `Upgrade (int rule kind)` on the box, which trove-world answers
-//! ([`trove_world::Registry::open_box`]; the encode table's `LockboxRefused` and `LockboxOpened`
-//! rows), with the player's karma ([`KARMA_KEY`]), read at the join and kept with each open that
-//! changes it. A ring box's use (design section 8; [`WorldHost::use_box`]) has no window.
-//! Neither has a boost's (shop design section 6.4), whose time left is kept ([`BOOSTS_KEY`]), a
-//! bait's (`trove_world::baits`), kept across a world change within one login ([`BAIT_KEY`]), nor a
-//! gearcraft item's (progression design-final 2.7).
+//! A player's lockbox open: each OPEN or Use Key of the LOOT BOX window is an
+//! `Upgrade (int rule kind)` on the box, which trove-world answers
+//! ([`trove_world::Registry::open_box`]) with the player's karma ([`KARMA_KEY`]), read at the join
+//! and kept with each open that changes it. A ring box's use ([`WorldHost::use_box`]) has no
+//! window. Neither has a boost's, whose time left is kept ([`BOOSTS_KEY`]), a bait's
+//! (`trove_world::baits`), kept across a world change within one login ([`BAIT_KEY`]), nor a
+//! gearcraft item's.
 
 use std::time::{Instant, SystemTime};
 
@@ -16,11 +15,10 @@ use trove_world::baits::KeptBait;
 use trove_world::lootbox::Karma;
 use trove_world::{InventoryError, WorldEvent};
 
-use super::{Delivery, SessionId, WorldHost};
-use crate::protocol;
+use super::{SessionId, WorldHost};
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's lockbox karma: an
-/// object from the box's path to its count ([`Karma`]; lootbox design section 6).
+/// object from the box's path to its count ([`Karma`]).
 pub(crate) const KARMA_KEY: &str = "lootbox_karma";
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's boosts: an object from
@@ -143,11 +141,7 @@ impl WorldHost {
             Err(error) => {
                 debug!(session = %session, %error, "a consumable's use refused");
                 self.count_refused(&error);
-                let cancel = protocol::cancel_interaction(entity.0, counter);
-                self.deliver_frame(session, vec![cancel.clone()], Delivery::Lossy);
-                for other in self.world_mates(session) {
-                    self.deliver_frame(other, vec![cancel.clone()], Delivery::Lossy);
-                }
+                self.cancel_interaction(session, entity, counter);
             }
         }
     }

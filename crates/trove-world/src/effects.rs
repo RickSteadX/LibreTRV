@@ -14,11 +14,11 @@
 //! - CanApply refuses a held unique, an immunity tag, a running cooldown, failed requirements
 //!   (0x1DE), PvP-only kinds outside PvP and a second slot swap (FACT `FUN_1407a0da0`,
 //!   `FUN_1407a1000`).
-//! - A 0x5C applies its list at each apply, a refresh's too (OBSERVED, step TR2), with s1.f4 to its
+//! - A 0x5C applies its list at each apply, a refresh's too (OBSERVED), with s1.f4 to its
 //!   holder's owner (FACT `FUN_140792a30`); held when s1.f2 is false, it ends with a child its
-//!   s1.f7 lists (FACT census exe section 10), with s1.f6 at the tick after its holder begins an
+//!   s1.f7 lists (FACT), with s1.f6 at the tick after its holder begins an
 //!   item without `NO_INTERACTION_DESPAWN` (FACT `FUN_140793400`); its delay s1.f10 fires at the
-//!   first tick at or past it (FACT `FUN_140792c10`; the end OBSERVED 103-463 capture 2026-11-14:
+//!   first tick at or past it (FACT `FUN_140792c10`; the end OBSERVED 103-463 capture:
 //!   the World Ender's bomb came 1.01 s after its delay's add, its base f4 1 and its s1.f10 1.5, 3
 //!   of 3).
 //! - Not held: a 0x226, one entry by weight (FACT `FUN_140797330`), and a 0x2A6, the effect of one
@@ -34,11 +34,11 @@
 //!   its holder's); a requirement's `Tags` counts a player's bar items too (ours: the exe's test
 //!   reads no bar, but `boomeranger_ability` sits on a bar item alone and its cuts ran in 18 of 18
 //!   triples, OBSERVED).
-//! - A 0x1B4 with s1.f3 goes after each fire, with f6 catches its caster's effects alone (FACT
-//!   census exe section 24); mode 2 fires when a listed effect leaves its holder (FACT
+//! - A 0x1B4 with s1.f3 goes after each fire, with f6 catches its caster's effects alone (FACT);
+//!   mode 2 fires when a listed effect leaves its holder (FACT
 //!   `FUN_1406e6d30`, `FUN_1406e6670`), not at a bulk end (ours).
 //! - A mob's cooldown of a path starts when an apply of base f9 lands (FACT the check, then the
-//!   refresh's start, `FUN_1406c0560`; INFERRED the writer and the others, census section 33).
+//!   refresh's start, `FUN_1406c0560`; INFERRED the writer and the others).
 //! - An effect lasts f4 × f25 seconds, × f7 on a player, a negative one forever, and ends at the
 //!   first tick past its end or at its prefab's 0x142 (FACT `FUN_1406ed5f0`); a heal (0x1D6) heals
 //!   once at the first tick after its add (FACT `FUN_1406e5e90`), and with s1.f8 then forgets its
@@ -62,7 +62,7 @@
 //!   0x27E is told (OBSERVED); a held 0x5C's stats child on a player is not (INFERRED: OBSERVED 11
 //!   of 11 ghost forms), nor a fuel tier's (OBSERVED the Vanguardian's one wear); a `Via::System`
 //!   one tells its mods alone, its refresh its `ResetActivationTime` alone (OBSERVED 0 of 317 in a
-//!   0x102); a mob's self-cast its 0x142 ends is told (OBSERVED 103-463 capture 2026-11-14: the
+//!   0x102); a mob's self-cast its 0x142 ends is told (OBSERVED 103-463 capture: the
 //!   Hydrakken's two magnet auras in f1 from its splitter's tick to their 3 s).
 //! - A class switch ends those of the old bar's items and those whose 0x210 names another class
 //!   (FACT the fields; INFERRED that a held effect's owner is its holder).
@@ -89,7 +89,7 @@ use crate::ability_entities::{life_end, root_of, spawn_effects};
 use crate::cooldowns::{Cooldowns, SILENT, START_SOUND, Started};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Landed, Sim, Vitals};
-use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, MobSheet, SheetChange};
+use crate::mobs::sheet::{FIRST_EFFECT_KEY, MobModifier, SheetChange};
 use crate::motion::Blocks;
 use crate::stats::{MAX_HEALTH, POWER_RANK, Source, StatSheet};
 
@@ -120,12 +120,12 @@ pub(crate) const NO_INTERACTION_DESPAWN: &str = "nointeractiondespawn";
 /// and the trigger, the periodic self-apply and the scale a chloromancer's plant holds from its
 /// birth (OBSERVED: its birth carries no 0x102), and the scale 0x156 it derives from (ours: a told
 /// one's end would shrink the shape a client has, unasked, FACT `FUN_140737490`), and the bare
-/// effect (OBSERVED: the Solarion's `familiar_rebirth_delay` never, in five goldens; its D31), but
+/// effect (OBSERVED: the Solarion's `familiar_rebirth_delay` never, in five goldens), but
 /// one that holds a [`VFX_MODULE`], and the jump trigger (OBSERVED: the Fae Trickster's never, 0 of
-/// 4 switch frames), and the aura, as a held 0x5C (ours: no golden holds one; the Lunar Lancer's
-/// step LL6), and the ride trigger (OBSERVED: the Vanguardian's `divebomb_effect_mount` never; the
-/// Vanguardian's step CF3), and the cooldown watcher (FACT: its start runs on the authority alone;
-/// OBSERVED: none of the Revenant's passive told, 1 of 1; the Revenant's step RV5), and the flask's
+/// 4 switch frames), and the aura, as a held 0x5C (ours: no golden holds one),
+/// and the ride trigger (OBSERVED: the Vanguardian's `divebomb_effect_mount` never),
+/// and the cooldown watcher (FACT: its start runs on the authority alone;
+/// OBSERVED: none of the Revenant's passive told, 1 of 1), and the flask's
 /// spawners, the slot use 0x234, the consume listener 0x1E0 and the player-event one 0x2A2
 /// (OBSERVED hub-world: `flask_auto_use_effect` and `flask_auto_use` 0 times in 7 automatic drinks,
 /// `use_flask_criticalhit` only in its cooldown lifecycles, never a 0x102 add; ours for 0x2A2: a
@@ -138,8 +138,8 @@ pub(crate) const SERVER_ONLY: [u64; 17] = [
     0x1E0, 0x2A2, 0x2A0,
 ];
 
-/// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told as
-/// before the Solarion's step SO2 (INFERRED: D31's untold ones hold none; 10 of the install's,
+/// The VFX module, which names a `.pkfx` particle: a bare effect (0x1D2) holding one is told
+/// (INFERRED: the Solarion's untold ones hold none; 10 of the install's,
 /// Discovery's jump thruster, omnitool beams and vision swaps, do).
 pub(crate) const VFX_MODULE: u64 = 0x21E;
 
@@ -150,8 +150,7 @@ pub(crate) const VFX_MODULE: u64 = 0x21E;
 pub(crate) const TOLD_SHAPE: [u64; 4] = [0x2C, 0x16A, 0x12, 0xD4];
 
 /// Whether `found` holds a kind of [`TOLD_SHAPE`], tags only when one is not [`TRANSIENT`]
-/// (INFERRED: OBSERVED, the Tomb Raiser's 15 splitters and branches held only it, none told;
-/// tombraiser step TR3).
+/// (INFERRED: OBSERVED, the Tomb Raiser's 15 splitters and branches held only it, none told).
 pub(crate) fn shows(found: &Prefab) -> bool {
     let only_transient = found
         .tags
@@ -162,13 +161,13 @@ pub(crate) fn shows(found: &Prefab) -> bool {
 }
 
 /// Attachment effects, which a mob's spawner (0x11A) must hold to be told (module docs): OBSERVED
-/// 103-463 capture 2026-11-14, the Hydrakken's spews 32 of 32 told and the Dreadnought's salvo
+/// 103-463 capture, the Hydrakken's spews 32 of 32 told and the Dreadnought's salvo
 /// pods 24 of 24, the spawners without one 0 of 9; FACT that among the Hydrakken's 0x11As only the
 /// spews hold one.
 const ATTACHMENTS: u64 = 0x16A;
 
 /// How long such a spawner, or a mob's one-shot 0x5C with a told shape, is held: two ticks, as it
-/// goes at the first tick past one and a half (OBSERVED 103-463 capture 2026-11-14: the spews went
+/// goes at the first tick past one and a half (OBSERVED 103-463 capture: the spews went
 /// 0.079 to 0.083 s after their adds, 32 of 32, the Hydrakken's rampage splitter 0.076 s on and
 /// the Dreadnought's blast splitter 0.080 s on, both in f0; the margin ours).
 const TOLD_HOLD: Duration = Duration::from_millis(60);
@@ -181,8 +180,8 @@ const ALREADY_DUE: Duration = Duration::from_nanos(119);
 pub(crate) const ABSORB_REMOVAL: Duration = Duration::from_millis(1);
 
 /// How long past its life a mob's fire holds the damage copy it leaves (module docs): about 0.1 s,
-/// so that the copy goes at the first tick at or past its life and 0.1 s (OBSERVED 103-463 capture
-/// 2026-11-14: the autocannon's 0.05 s copies held 0.162 s, the Sawblade's 0.1 s ones 0.20 s and
+/// so that the copy goes at the first tick at or past its life and 0.1 s (OBSERVED 103-463 capture:
+/// the autocannon's 0.05 s copies held 0.162 s, the Sawblade's 0.1 s ones 0.20 s and
 /// added again at its next fire, 0.243 s apart, and the Dreadnought's 0.1 s fire copies on itself
 /// 0.2 s, about 50). 10 ms under, as the tick ends an effect only past its end (ours).
 const COPY_HOLD: Duration = Duration::from_millis(90);
@@ -249,7 +248,7 @@ impl Via {
     }
 
     /// How what a 0x12C or a 0x108 `applies` comes: built `transient`, as an applier's, with its
-    /// s1.f9, else as a hit's (FACT, census exe section 1).
+    /// s1.f9, else as a hit's (FACT).
     fn of(applies: &Applies) -> Self {
         if applies.transient {
             Self::Applier
@@ -259,8 +258,7 @@ impl Via {
     }
 }
 
-/// The state a kind's own rules keep on a held effect, set at its add (docs/abilities-plan.md
-/// step 5; the module docs).
+/// The state a kind's own rules keep on a held effect, set at its add (the module docs).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KindState {
     /// A damage over time's (0x138) next tick, on the instance's clock: the wire's s1.f7 (OBSERVED
@@ -461,7 +459,7 @@ impl Application {
 pub struct EffectStore {
     effects: BTreeMap<EntityId, Effect>,
     /// The damage over time's hits waiting to land: start hits from adds, end hits from ends,
-    /// which the instance lands where it has its whole self (step 5, `dot`).
+    /// which the instance lands where it has its whole self (`dot`).
     hits: Vec<dot::EffectHit>,
     /// The triggers' fires waiting for the next tick (`trigger`).
     fires: Vec<trigger::Fire>,
@@ -558,9 +556,9 @@ impl Sim {
 
     /// Whether the dead holder of `ask` takes `found` all the same: the hit whose f16 this is just
     /// killed it, and `found` only drops ([`Sim::drops_only`]), so a kill still drops its candy and
-    /// nothing else goes on the corpse or its player (INFERRED, the Candy Barbarian's step CB1: the
+    /// nothing else goes on the corpse or its player (INFERRED: the
     /// exe puts f16 on after the killing damage, FACT `FUN_140765e60`); a trigger's fire on it the
-    /// same (the Shadow Hunter's step SH2).
+    /// same.
     fn takes_dead(&self, ask: Ask, found: &Prefab) -> bool {
         self.effects.just_killed == Some(ask.holder)
             && self.ents.holder.contains_key(&ask.holder)
@@ -713,7 +711,6 @@ impl Sim {
             Condition::PowerRank { low, high, mode } => {
                 let rank = match self.player_of(actor) {
                     Some((_, player)) => player.stats.power_rank(),
-                    #[allow(clippy::cast_possible_truncation)]
                     None => self
                         .ents
                         .stats
@@ -729,7 +726,7 @@ impl Sim {
                 // Over the whole maximum: `FUN_1408c0f70` gives an int (compared as one at
                 // 0x1406e5cc7).
                 let most = player.energy_stats().max_integer();
-                #[allow(clippy::cast_precision_loss)] // whole energies, far below 2^24
+                // Whole energies, far below 2^24: the conversions are exact.
                 let share = player.energy_at(now).integer() as f32 / most as f32;
                 most > 0 && in_band(*mode, *low, *high, share)
             }
@@ -738,7 +735,6 @@ impl Sim {
                 .is_some_and(|(_, player)| modes.contains(&player.mode)),
             Condition::HealthPercent { low, high, mode } => {
                 let vitals = self.ents.vitals.get(&actor);
-                #[allow(clippy::cast_possible_truncation)] // a share, within 0 to 1
                 let share = vitals.map_or(0.0, |vitals| (vitals.now() / vitals.max) as f32);
                 in_band(*mode, *low, *high, share)
             }
@@ -894,13 +890,13 @@ pub(crate) fn mods_source(stats: &StatEffect, holder: EntityId, effect: EntityId
     }
 }
 
-/// Whether the effect `prefab` would pass CanApply on `holder`, a live holder of the instance
-/// at `now` (module docs): its uniqueness, its immunity tags against the holder's, the holder's
+/// Whether the effect `prefab` would pass CanApply on `holder`, a live holder of the instance at
+/// `now` (module docs): its uniqueness, its immunity tags against the holder's, the holder's
 /// cooldown for its path. Its intercepts are not asked, nor is a refresh: the client's 0x10E asks
-/// CanApply alone of each of its f2 effects on the caster (FACT `FUN_140742080`), as step 3's
-/// check does. The caster takes no part in CanApply's checks (FACT, the note's section 3.6); it is
-/// taken for the requirements component 0x1DE, which is not read (UNKNOWN). `false` for a prefab
-/// the content does not hold as an effect, or a holder that is not a live one of the instance.
+/// CanApply alone of each of its f2 effects on the caster (FACT `FUN_140742080`). The caster takes
+/// no part in CanApply's checks (FACT, the note's section 3.6); it is taken for the requirements
+/// component 0x1DE, which is not read (UNKNOWN). `false` for a prefab the content does not hold as
+/// an effect, or a holder that is not a live one of the instance.
 pub(crate) fn can_apply(
     instance: &Instance,
     holder: EntityId,
@@ -970,7 +966,7 @@ impl Sim {
     fn apply_asked(&mut self, ask: Ask, prefab: &str, via: Via, now: Instant) -> Application {
         let mut application = Application::default();
         self.apply_step(ask, prefab, via, now, 0, &mut application);
-        // Step 5: the start hits of the damage over time it added land at once, with what they
+        // The start hits of the damage over time it added land at once, with what they
         // lead to: their events, and the spawns their f16 asks for.
         let landed = self.land_effect_hits(now);
         application.events.extend(landed.events);
@@ -1520,8 +1516,8 @@ impl Sim {
     /// `FUN_1407430e0`; [`crate::flask`]): the drinkable item its bar binds at `slot_type` is used
     /// as its 0x10E runs, with no CanBegin and no animation: one charge consumed, none at 0, then
     /// its f2 effects on as its self-cast's ([`crate::abilities`]). Its use cooldown, the 0x10E f3
-    /// after a `data/tuning.yaml` row, is checked and started only above 0 (ours, the flask design's
-    /// section 4): at every file's 0 none is, as the exe, so the 5 s equip entry of the same path
+    /// after a `data/tuning.yaml` row, is checked and started only above 0 (ours): at
+    /// every file's 0 none is, as the exe, so the 5 s equip entry of the same path
     /// never stops an automatic drink; while a row sets one, that entry holds the drink too.
     fn use_slot(
         &mut self,
@@ -1595,8 +1591,7 @@ impl Sim {
 
     /// The start of `holder`'s cooldown of the path `key`, a player's or nothing, at an apply of
     /// `found` that landed, whose base f9 is above 0 (module docs): for f9 seconds with one charge,
-    /// silent under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add, the bard's
-    /// step BD3).
+    /// silent under [`SILENT`], its owner told (FACT `FUN_14065ccf0`; INFERRED the add).
     fn start_path(&mut self, holder: EntityId, key: &str, found: &Prefab) -> Option<Outgoing> {
         let session = *self.ents.session.get(&holder)?;
         let player = self.players.get_mut(&session)?;
@@ -1608,7 +1603,7 @@ impl Sim {
     /// Who casts what `applies` puts on for `holder`: its owner, or itself without one, else no
     /// one (FACT `FUN_1406c22a0`; [`trove_content::tables::Applies::by_holder`]). A ranked mob,
     /// which a mob's chain bears with its owner's stats, casts in its owner's name while the owner
-    /// is in the world, and no one's after (OBSERVED 103-463 capture 2026-11-14: the Sawblade's
+    /// is in the world, and no one's after (OBSERVED 103-463 capture: the Sawblade's
     /// touch named the Daughter in 6 of 6 hits while she was there and no one in the one after her
     /// removal). A zone summon casts in its own (ours: no capture shows a Spikebot's touch).
     fn cast_by(&self, holder: EntityId, applies: &Applies) -> EntityId {
@@ -1794,8 +1789,7 @@ impl Sim {
         let grows = damage.filter(|_| effect.state.own_rules);
         let grown = grows.map_or_else(Vec::new, |damage| dot::grow(damage, &mut effect.state));
         debug!(holder = %effect.holder, effect = %id, prefab = %effect.prefab, "effect refreshed");
-        // One that never ends, refreshed with no new source or growth, is told as it was
-        // (lunarlancer design D30).
+        // One that never ends, refreshed with no new source or growth, is told as it was (ours).
         let unchanged = was_end.is_none()
             && effect.end.is_none()
             && effect.source == was_source
@@ -1918,7 +1912,7 @@ impl Sim {
             player.stats.transmute(id.0, Some(rule));
             self.follow_max_health(session);
         }
-        // Step 5: a stun's, a damage over time's start.
+        // A stun's, a damage over time's start.
         self.kind_started(id, now, events);
         let player_chain = self.player_of(root_of(&self.ents, ask.caster)).is_some();
         if player_chain || self.ents.brain.contains_key(&ask.caster) {
@@ -2088,7 +2082,7 @@ impl Sim {
                 self.end_effect(child, tell, events);
             }
         }
-        // Step 5: a stun's, a damage over time's end.
+        // A stun's, a damage over time's end.
         self.kind_ended(&effect, told, events);
         let holder = effect.holder;
         if let Some(&session) = self.ents.session.get(&holder)
@@ -2207,7 +2201,6 @@ fn fires_first(prefabs: &Prefabs, effect: &Effect, now: Instant) -> bool {
 /// timers, the Sun Snare mine's trigger among them, arms a trigger or spawn that a single fire
 /// completes.
 pub(crate) fn lives_one_period(found: &trove_content::tables::Effect) -> bool {
-    #[allow(clippy::float_cmp)]
     let once = |timer: &Periodic| !timer.at_once && found.base.duration == timer.period;
     matches!(&found.detail, EffectDetail::Periodic(timer) if once(timer))
 }
@@ -2231,8 +2224,9 @@ impl Instance {
 
     /// The modifier sheet of the mob `mob` ([`crate::mobs::sheet`]); `None` for one the instance
     /// does not keep.
+    #[cfg(test)]
     #[must_use]
-    pub fn mob_sheet(&self, mob: EntityId) -> Option<&MobSheet> {
+    pub(crate) fn mob_sheet(&self, mob: EntityId) -> Option<&crate::mobs::sheet::MobSheet> {
         self.sim.ents.brain.get(&mob).map(|mind| &mind.sheet)
     }
 
@@ -2290,7 +2284,7 @@ impl Sim {
         }
         events.extend(self.end_bulk(silent, false));
         events.extend(self.end_bulk(told, true));
-        // Step 5: a damage over time that expires gives the ticks it still owes before its end
+        // A damage over time that expires gives the ticks it still owes before its end
         // hit.
         self.owe_ticks(&due, now);
         events.extend(self.end_effects(due, true));
@@ -2323,8 +2317,7 @@ impl Sim {
     }
 
     /// Ends, with their removals, the effects `holder` holds that come from `item`
-    /// ([`from_item`]): a toggle's off press's, as any removal (FACT `FUN_140742470`; the
-    /// Solarion's step SO12).
+    /// ([`from_item`]): a toggle's off press's, as any removal (FACT `FUN_140742470`).
     pub(crate) fn end_toggle(&mut self, holder: EntityId, item: i64) -> Vec<Outgoing> {
         let on = self.effects.on(holder);
         let held = on
@@ -2350,7 +2343,7 @@ impl Sim {
 
     /// `session`'s player's quick-slot mode is now `mode` ([`crate::AbilityInput::Mode`]): each
     /// effect it holds whose own 0x1DE asks for a mode, but those its worn items put on, is asked
-    /// again at `now`, and one that fails ends, told, with its children (the Lunar Lancer's D6).
+    /// again at `now`, and one that fails ends, told, with its children (ours).
     pub(crate) fn set_mode(
         &mut self,
         session: SessionId,
@@ -2382,9 +2375,8 @@ impl Sim {
     }
 }
 
-// The follow-ups of docs/abilities-plan.md steps 3 and 4: the stun's check of a begin, which
-// effects come from an ability item, an item's own cast, and what a player who comes later is
-// shown of the effects held ([`show`]).
+// The stun's check of a begin, which effects come from an ability item, an item's own cast, and
+// what a player who comes later is shown of the effects held (`show`).
 
 impl EffectStore {
     /// Whether `holder` holds a stun, an effect whose kind is 0x1E4 (module docs): a stunned
@@ -2401,7 +2393,7 @@ impl EffectStore {
 /// 0x10E's self path ties it (FACT `FUN_1407428b0`, the note's section 4.3): its source is the
 /// item, as with f20 true, or the item is its caster with the source 0
 /// ([`crate::abilities::ITEM_CAST_SOURCE`]), as with f20 false. A class switch ends these for
-/// the items of the bar it leaves (module docs; the plan's rule, ours).
+/// the items of the bar it leaves (module docs; ours).
 pub(crate) fn from_item(effect: &Effect, item: i64) -> bool {
     effect.source == Some(item)
         || (effect.source == Some(crate::abilities::ITEM_CAST_SOURCE)
@@ -2480,8 +2472,7 @@ impl Sim {
 
     /// Applies `prefab` to `holder` as its class prefab's f30 puts it on (INFERRED
     /// `FUN_1406449d0`): as [`Sim::apply_worn`] does, cast by the holder with the source 0
-    /// (OBSERVED: the Fae Trickster's switch frames tell s0 {f0 the player, f1 0}; the bard's
-    /// design D4).
+    /// (OBSERVED: the Fae Trickster's switch frames tell s0 {f0 the player, f1 0}).
     pub(crate) fn apply_class_worn(
         &mut self,
         holder: EntityId,
@@ -2519,13 +2510,13 @@ impl Sim {
         self.apply_asked(ask, prefab, Via::Hit, now)
     }
 
-    /// The mob `id`'s own effects at its birth, before its spawn is told (Shadow Titans steps S3a
-    /// and B5): what its prefab's 0x140 applies, as an ability entity's does (FACT
+    /// The mob `id`'s own effects at its birth, before its spawn is told:
+    /// what its prefab's 0x140 applies, as an ability entity's does (FACT
     /// `FUN_1406be050`), cast by itself, each that the engine runs whole
     /// ([`Readiness::chain_ready`]) on it, once, its health keeping its share of the most they
     /// leave it (ours). Their adds are told to no one, and their mods and that most
-    /// go in its spawn ([`MobView::mods`], [`MobView::health`]; OBSERVED 103-463 capture
-    /// 2026-11-14: the Dreadnought's MaxHealth × 3, 3 of 3, and the snakes' × 0.5, 17 of 17, in the
+    /// go in its spawn ([`MobView::mods`], [`MobView::health`]; OBSERVED 103-463 capture:
+    /// the Dreadnought's MaxHealth × 3, 3 of 3, and the snakes' × 0.5, 17 of 17, in the
     /// spawn's 0x0E f1 with the whole health in 0x02 and no 0x102 entry). What the players are
     /// told after its spawn of the rest they did, and the spawns they asked for.
     ///
@@ -2571,7 +2562,7 @@ impl Sim {
     }
 
     /// Applies `path` to the mob `id`, cast by itself, as [`Sim::apply`] does, its adds on `id`
-    /// told to no one ([`Sim::own_born`], a 0x10E's f2; OBSERVED 103-463 capture 2026-11-14, 0 of
+    /// told to no one ([`Sim::own_born`], a 0x10E's f2; OBSERVED 103-463 capture, 0 of
     /// 2; INFERRED for every mob's 0x10E).
     pub(crate) fn apply_untold(&mut self, id: EntityId, path: &str, now: Instant) -> Application {
         let mut applied = self.apply((id, id, None), path, Via::Applier, now);
@@ -2592,12 +2583,12 @@ impl Sim {
         applied
     }
 
-    /// The `attached` of the mob `id`'s zone spawn's f14 at its birth, after its spawn (Shadow
-    /// Titans steps S3b and B5), each cast by their `caster` (INFERRED) that the engine runs whole
+    /// The `attached` of the mob `id`'s zone spawn's f14 at its birth, after its spawn,
+    /// each cast by their `caster` (INFERRED) that the engine runs whole
     /// as a mob's on it, once, its health keeping its share of the most they leave it (ours):
     /// what the players are told, their adds and mods in its birth's frame, and its health where
     /// it is not its spawn's. Health those effects changed goes with its first transform update, a
-    /// transform period on ([`Sim::born_health`]; OBSERVED 103-463 capture 2026-11-14: the eyes'
+    /// transform period on ([`Sim::born_health`]; OBSERVED 103-463 capture: the eyes'
     /// MaxHealth × 0.2 told in 0x02 about 1.01 s on, 11 of 11).
     pub(crate) fn mob_born(
         &mut self,
@@ -2660,8 +2651,8 @@ impl Sim {
     }
 
     /// The mob `id`'s sheet with `mods` under `key` (`MobSheet::set_effect`): its speed, its most
-    /// ([`MobSheet::most`]) and its health follow, a minion's rise raising its health (INFERRED,
-    /// the Tomb Raiser's D17); `None` for neither.
+    /// ([`crate::mobs::sheet::MobSheet::most`]) and its health follow, a minion's rise raising its health
+    /// (INFERRED); `None` for neither.
     pub(crate) fn set_mob_mods(
         &mut self,
         id: EntityId,
@@ -2695,7 +2686,7 @@ mod show;
 #[cfg(test)]
 mod tests;
 
-// ----- docs/abilities-plan.md step 5: the stun, the damage over time and the shield -----
+// ----- the stun, the damage over time and the shield -----
 mod aura;
 mod dot;
 mod drain;

@@ -1,4 +1,4 @@
-//! The Claims window (rewards design sections 2.1 and 2.6): 0x2E8 f0 holds each claim by its
+//! The Claims window: 0x2E8 f0 holds each claim by its
 //! `seq`, a `polymorphicobject` of f0 its class in lower case and f1 the claim, base section first
 //! (FACT, `FUN_1401910d0`; OBSERVED form); a change names its base fields in f1's first section.
 
@@ -27,7 +27,7 @@ fn time(ms: i64) -> Val {
 
 /// The 0x2E8 element of `row`, a claim of `template`: the template's object with f1 its id, f2
 /// its state and its times, the template's key and its text, with its class; `None` when the
-/// template has no object or it does not fit (the design's guard).
+/// template has no object or it does not fit.
 #[must_use]
 pub fn claim_element(row: &ClaimRow, key: &str, template: &Claim) -> Option<(&'static str, Val)> {
     if template.object.is_empty() {
@@ -73,7 +73,7 @@ pub fn claims_body(claims: &[(u64, Val)]) -> Result<Body, BuildError> {
     Ok(body)
 }
 
-/// An ad-hoc claim of `row` (design section 2.1): a `claimprefab` of `items`, its text `text`,
+/// An ad-hoc claim of `row`: a `claimprefab` of `items`, its text `text`,
 /// with the base fields [`claim_element`] sets, f11 whether it was claimed; `None` when it does
 /// not fit the class.
 #[must_use]
@@ -146,7 +146,7 @@ pub fn delta_update(own: u64, delta: &Delta) -> RawMessage {
 }
 
 /// The delta of a 0x2E8 map of `count`: each `(seq, element)` of `added` added, then each
-/// `(seq, class, fields)` of `changed` with its base `fields` set (design section 2.6).
+/// `(seq, class, fields)` of `changed` with its base `fields` set.
 ///
 /// # Errors
 ///
@@ -198,7 +198,7 @@ pub fn seen_answer(
 }
 
 /// `ClaimSucceeded (id)`, or `ClaimFailed (id, code)` with a `code` (FACT: 1 "requires 2 or more
-/// empty inventory slots", the others "inventory full"; design section 3.3).
+/// empty inventory slots", the others "inventory full").
 #[must_use]
 pub fn claim_answer(own: u64, id: &str, failed: Option<i64>) -> RawMessage {
     let id = Param::Text(Secret::new(id.as_bytes().to_vec()));
@@ -224,7 +224,7 @@ pub fn claim_all_answer(own: u64, claimed: &[String], failed: &[(String, i64)]) 
 }
 
 /// A fresh claim id, 36 characters in UUID version 1 form of the time `now_ms`, its clock sequence
-/// and node random, the node's multicast bit set (RFC 4122 section 4.5; design section 2.1).
+/// and node random, the node's multicast bit set (RFC 4122 section 4.5).
 #[must_use]
 pub fn claim_id(now_ms: i64) -> String {
     // 100 ns since 1582-10-15.

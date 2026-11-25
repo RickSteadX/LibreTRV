@@ -1,0 +1,803 @@
+//! What trades and what lists, from the install's flags and auction files; the Escrow and the one
+//! commit for every move between owners.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use trove_content::Install;
+use trove_content::tables::{
+    Auction, ItemCatalog, ItemDef, Prefab, Prefabs, interaction_requirements, item_rarity,
+};
+use trove_store::{AccountId, ListingState, MovedStack, ObjectId, Store};
+use trove_world::chests::{COMMUNITY_CHESTS, ChestMove};
+use trove_world::inventory::{GearData, ItemData};
+
+use trove_world::market::{ListingAsk, MarketRefusal, PurchaseAsk, Unlistable, listable};
+use trove_world::trade::{
+    CHAOS_TAGS, PostChange, Reason, TRADING_POST, TradeRefusal, TradingData, post_mastery,
+    tradable, transferable,
+};
+use trove_world::{
+    BlockPos, ContainerKind, EntityId, InventoryRequest, ItemStack, Outgoing, Position, Rotation,
+    SessionId, WorldError, WorldEvent,
+};
+
+/// A wall clock for the decay tests: 2023-11-14.
+const NOW: i64 = 1_700_000_000_000;
+
+fn one(def: &ItemDef) -> ItemStack {
+    ItemStack::new(def.path.clone(), 1)
+}
+
+/// The install's flags as the client's tests read them: f14, the rarity rule, the chaos tags, the
+/// auction lists and the trading post's mastery need.
+#[test]
+fn the_install_marks_what_trades_and_what_lists() {
+    let Some(root) = crate::common::install_root() else {
+        return;
+    };
+    let install = Install::open(&root).unwrap();
+    let items = ItemCatalog::load(&install).unwrap();
+    let auction = Auction::load(&install).unwrap();
+    let def = |path: &str| items.get(path).unwrap_or_else(|| panic!("{path}"));
+    let trades = |path: &str| tradable(def(path), &one(def(path)), NOW);
+
+    // f14, not the name: the twin keys, flux, every gem and every currency-bag item.
+    assert!(trades("item/crafting/goldenkey"));
+    assert!(!trades("item/crafting/goldenkey_notrade"));
+    assert!(trades("item/crafting/flux"));
+    let gems = items.items.iter().filter(|d| d.gem.is_some());
+    assert!(gems.clone().count() > 0);
+    assert!(
+        gems.clone().all(|d| !tradable(d, &one(d), NOW)),
+        "a gem trades"
+    );
+    let currencies: Vec<&ItemDef> = items.under("item/currency/").collect();
+    assert!(!currencies.is_empty());
+    assert!(
+        currencies.iter().all(|d| !tradable(d, &one(d), NOW)),
+        "a currency trades"
+    );
+
+    // Rarity: a Radiant1 piece trades, a Stellar1 one does not (the prefab's f11 is 1).
+    let piece = items
+        .items
+        .iter()
+        .find(|d| d.tradable && d.gear.is_some() && d.equip.is_some());
+    let piece = piece.unwrap();
+    let rolled = |rarity| {
+        one(piece).with_data(ItemData::Gear(GearData {
+            rarity,
+            ..GearData::default()
+        }))
+    };
+    assert!(tradable(piece, &rolled(item_rarity::RADIANT1), NOW));
+    assert!(!tradable(piece, &rolled(item_rarity::STELLAR1), NOW));
+
+    // A chaos tag keeps an item out of a trade, not off the market's transferable test.
+    let chaos = |d: &&ItemDef| {
+        let tagged = d
+            .tags
+            .iter()
+            .any(|t| CHAOS_TAGS.iter().any(|c| c.eq_ignore_ascii_case(t)));
+        tagged && transferable(d, &one(d), NOW)
+    };
+    match items.items.iter().find(chaos) {
+        Some(tagged) => assert!(!tradable(tagged, &one(tagged), NOW), "{}", tagged.path),
+        None => eprintln!("no transferable chaos-tagged prefab in this install"),
+    }
+
+    // Listing: the whitelisted Credit Pouch though untradable; not the blacklisted Worldlink
+    // Portal, nor equipment.
+    let lists = |path: &str| listable(items.get(path), &one(def(path)), &auction, NOW);
+    assert!(!def("item/consumable/credits250").tradable);
+    assert_eq!(lists("item/consumable/credits250"), Ok(()));
+    assert_eq!(lists("item/crafting/flux"), Ok(()));
+    assert_eq!(
+        lists("placeable/portal/specific_world"),
+        Err(Unlistable::Blacklisted)
+    );
+    let gear = listable(Some(piece), &rolled(item_rarity::RADIANT1), &auction, NOW);
+    assert_eq!(gear, Err(Unlistable::Equipment));
+    assert_eq!(auction.currencies, ["item/crafting/flux"]);
+
+    let post = interaction_requirements(&install, TRADING_POST).unwrap();
+    assert_eq!(post_mastery(&post), Some(20));
+}
+
+/// The listing fee is the client's curve over the tax file (FACT `FUN_14054c2f0`), and
+/// the cut its 10 % truncated.
+#[test]
+fn the_listing_fee_follows_the_clients_curve() {
+    let install = crate::common::install_root().map(|root| Install::open(&root).unwrap());
+    let tax = match &install {
+        Some(install) => Auction::load(install).unwrap().tax,
+        None => Auction::default().tax,
+    };
+    let max_price = TradingData::builtin().market.max_price;
+    let prices = [
+        1, 1_000, 100_000, 1_000_000, 10_000_000, 20_000_000, max_price,
+    ];
+    let fees = prices.map(|price| tax.fee(price));
+    assert_eq!(fees, [25, 25, 34, 148, 5_470, 32_500, 32_500]);
+    assert_eq!((tax.cut(1_000), tax.cut(1)), (100, 0));
+}
+
+// ----- The Escrow, and one commit for every move between owners -----
+
+use crate::common::{Harness, joined_entity};
+
+const STONE: &str = "item/zq_stone";
+const SCROLL: &str = "item/zq_scroll";
+const POTION: &str = "item/zq_potion";
+const FLUX: &str = "item/zq_flux";
+const BAG: ContainerKind = ContainerKind::Adventure;
+
+/// A file-backed harness whose items are four bag items and whose prefabs hold the community
+/// chest, 16 slots as the install's, and the trading post.
+fn on_file(path: &Path) -> Harness {
+    let item = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items([STONE, SCROLL, POTION, FLUX].map(item).to_vec());
+    let chest = Prefab {
+        path: COMMUNITY_CHESTS[0].to_owned(),
+        slots: Some(16),
+        ..Default::default()
+    };
+    let post = Prefab {
+        path: TRADING_POST.to_owned(),
+        ..Default::default()
+    };
+    let content = Arc::unwrap_or_clone(crate::common::content())
+        .with_items(items)
+        .with_prefabs(Prefabs::from_prefabs([chest, post]));
+    let content = Arc::new(content);
+    let factory = crate::common::flat_worlds(&content.blocks);
+    Harness::with_factory(Store::open(path).unwrap(), content, Box::new(factory))
+}
+
+/// How many of each prefab the stored rows hold.
+fn tally<'a>(rows: impl IntoIterator<Item = (&'a str, u32)>) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for (prefab, count) in rows {
+        *counts.entry(prefab.to_owned()).or_default() += u64::from(count);
+    }
+    counts
+}
+
+/// Every prefab two accounts and a chest hold in the store.
+fn stored(store: &mut Store, accounts: [AccountId; 2], chest: ObjectId) -> BTreeMap<String, u64> {
+    let mut rows = Vec::new();
+    for account in accounts {
+        rows.extend(
+            store
+                .items()
+                .load(account)
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.prefab, row.count)),
+        );
+    }
+    let chest = store.chest_items().load(chest).unwrap();
+    rows.extend(chest.into_iter().map(|row| (row.prefab, row.count)));
+    tally(rows.iter().map(|(prefab, count)| (prefab.as_str(), *count)))
+}
+
+/// Two hazards before one swap: a move noted but not flushed, and an item taken
+/// from a community chest, unflushed. The swap's one commit writes the world's whole unsaved
+/// state, so after a crash (the registry dropped without a flush) each item is with its new
+/// owner alone.
+#[test]
+fn a_move_then_a_trade_before_the_flush_duplicates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let (alice, bob, chest_object, before);
+    {
+        let mut t = on_file(&path);
+        (alice, bob) = (t.account("Alice"), t.account("Bob"));
+        t.join(1, alice);
+        t.join(2, bob);
+        let surface = trove_world::provisional::FLAT_SURFACE_Y;
+        let near = Position::new(40.5, surface as f32 + 1.0, 42.5);
+        for session in [1, 2] {
+            t.registry
+                .move_player(SessionId(session), near, Rotation::default(), [0.0; 3])
+                .unwrap();
+        }
+        let cell = BlockPos::new(40, surface + 1, 40);
+        let placed = t
+            .registry
+            .place_object(&mut t.store, SessionId(1), COMMUNITY_CHESTS[0], cell, 0)
+            .unwrap();
+        let (chest, object) = (placed.object.entity.unwrap(), placed.object.id);
+        chest_object = object;
+        t.registry
+            .grant_items(&mut t.store, alice, &[ItemStack::new(STONE, 1)], &[])
+            .unwrap();
+        t.registry
+            .grant_items(&mut t.store, bob, &[ItemStack::new(SCROLL, 3)], &[])
+            .unwrap();
+        let now = Instant::now();
+        let swap = |from, to| InventoryRequest::Swap {
+            container: BAG,
+            from,
+            to,
+            count: 1,
+        };
+        t.registry
+            .inventory_request(SessionId(1), swap(0, 5), now, 1_000)
+            .unwrap();
+        let deposit = ChestMove::Deposit {
+            from: BAG,
+            at: 0,
+            count: 3,
+            target: None,
+        };
+        t.registry
+            .chest_move(&mut t.store, SessionId(2), chest, deposit, now)
+            .unwrap();
+        t.registry.flush_all(&mut t.store).unwrap();
+        // Noted, not flushed: Alice's stone 5 -> 9, and Bob's scrolls out of the chest.
+        t.registry
+            .inventory_request(SessionId(1), swap(5, 9), now, 1_000)
+            .unwrap();
+        let withdraw = ChestMove::Withdraw {
+            at: 0,
+            count: 3,
+            to: BAG,
+            target: None,
+        };
+        t.registry
+            .chest_move(&mut t.store, SessionId(2), chest, withdraw, now)
+            .unwrap();
+        let live = |t: &Harness| {
+            let mut rows = Vec::new();
+            for session in [1, 2] {
+                let inventory = t.registry.inventory(SessionId(session)).unwrap();
+                rows.extend(
+                    inventory
+                        .items()
+                        .map(|(_, _, s)| (s.item.prefab.clone(), s.count)),
+                );
+            }
+            let chest = t.registry.chest_of(object).unwrap();
+            rows.extend(
+                chest
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .map(|s| (s.item.prefab.clone(), s.count)),
+            );
+            tally(rows.iter().map(|(prefab, count)| (prefab.as_str(), *count)))
+        };
+        before = live(&t);
+        assert_eq!(before, tally([(STONE, 1), (SCROLL, 3)]));
+
+        // The swap: Alice's stone for Bob's three scrolls, in one commit.
+        let (items, ids) = (
+            t.registry.content().items.clone(),
+            t.registry.entity_ids().clone(),
+        );
+        let gave_a = [MovedStack {
+            prefab: STONE.into(),
+            count: 1,
+            data: None,
+        }];
+        let gave_b = [MovedStack {
+            prefab: SCROLL.into(),
+            count: 3,
+            data: None,
+        }];
+        let (changes, _) = t
+            .registry
+            .commit_held(
+                &mut t.store,
+                &[SessionId(1), SessionId(2)],
+                |sides| {
+                    let [a, b] = sides else {
+                        unreachable!("two sides")
+                    };
+                    let mut given_a = a.take(BAG, 9, 1)?;
+                    let mut given_b = b.take(BAG, 0, 3)?;
+                    given_a.merge(a.add(&ItemStack::new(SCROLL, 3), &items, &ids, 0)?);
+                    given_b.merge(b.add(&ItemStack::new(STONE, 1), &items, &ids, 0)?);
+                    Ok(vec![given_a, given_b])
+                },
+                |store, held| {
+                    let gave: [&[MovedStack]; 2] = [&gave_a, &gave_b];
+                    Ok(store
+                        .trades()
+                        .commit(held, [alice, bob], gave)
+                        .map_err(WorldError::from)?)
+                },
+            )
+            .unwrap();
+        assert!(changes.iter().all(|change| change.online));
+        assert_eq!(live(&t), before);
+        // A crash: the registry dropped without a flush.
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(stored(&mut store, [alice, bob], chest_object), before);
+    let slots = |store: &mut Store, account| -> Vec<(u32, u32, String)> {
+        let rows = store.items().load(account).unwrap();
+        rows.into_iter()
+            .map(|row| (row.container, row.slot, row.prefab))
+            .collect()
+    };
+    let bag = BAG.index();
+    assert_eq!(slots(&mut store, alice), [(bag, 0, SCROLL.to_owned())]);
+    assert_eq!(slots(&mut store, bob), [(bag, 0, STONE.to_owned())]);
+    assert!(store.chest_items().load(chest_object).unwrap().is_empty());
+    assert_eq!(store.trades().recent(None, 10).unwrap().len(), 1);
+}
+
+/// What sits in a player's Escrow at a join goes back to its bag first, once; with a full bag it
+/// stays in the Escrow, still once.
+#[test]
+fn an_escrow_goes_back_at_the_next_join() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let escrow = ContainerKind::Escrow;
+    // Puts `count` of the bag's slot 0 into the Escrow, written at once (a test's commit).
+    let offer = |t: &mut Harness, session: u64, count| {
+        let (items, ids) = (
+            t.registry.content().items.clone(),
+            t.registry.entity_ids().clone(),
+        );
+        t.registry
+            .commit_held(
+                &mut t.store,
+                &[SessionId(session)],
+                |sides| Ok(vec![sides[0].into_escrow(BAG, 0, count, &items, &ids)?]),
+                |store, held| {
+                    for rows in held.players {
+                        store
+                            .items()
+                            .write(rows.account, rows.filled, rows.emptied)
+                            .map_err(WorldError::from)?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+    };
+    let alice;
+    {
+        let mut t = on_file(&path);
+        alice = t.account("Alice");
+        t.join(1, alice);
+        t.registry
+            .grant_items(&mut t.store, alice, &[ItemStack::new(SCROLL, 4)], &[])
+            .unwrap();
+        offer(&mut t, 1, 4);
+        let held = t.registry.inventory(SessionId(1)).unwrap();
+        assert_eq!(
+            held.container(escrow).unwrap().get(0).map(|s| s.count),
+            Some(4)
+        );
+        // A crash with the offer in the Escrow.
+    }
+    let in_escrow = |store: &mut Store| -> u32 {
+        let rows = store.items().load(alice).unwrap();
+        rows.iter()
+            .filter(|row| row.container == escrow.index())
+            .map(|row| row.count)
+            .sum()
+    };
+    {
+        let mut t = on_file(&path);
+        assert_eq!(in_escrow(&mut t.store), 4);
+        t.join(1, alice);
+        let held = t.registry.inventory(SessionId(1)).unwrap();
+        assert_eq!(held.count_of(SCROLL), 4);
+        assert_eq!(
+            held.container(BAG).unwrap().get(0).map(|s| s.count),
+            Some(4)
+        );
+        assert!(held.container(escrow).unwrap().get(0).is_none());
+        // Into the Escrow again, then a bag filled to its last slot.
+        offer(&mut t, 1, 4);
+        let full = ItemStack::new(POTION, 150 * 9_999);
+        t.registry
+            .grant_items(&mut t.store, alice, &[full], &[])
+            .unwrap();
+        t.registry.flush_all(&mut t.store).unwrap();
+    }
+    let mut t = on_file(&path);
+    t.join(1, alice);
+    let held = t.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(held.count_of(SCROLL), 4);
+    assert_eq!(
+        held.container(escrow).unwrap().get(0).map(|s| s.count),
+        Some(4)
+    );
+    t.registry.flush_all(&mut t.store).unwrap();
+    assert_eq!(in_escrow(&mut t.store), 4);
+    let scrolls = t.store.items().load(alice).unwrap();
+    let scrolls: u32 = scrolls
+        .iter()
+        .filter(|row| row.prefab == SCROLL)
+        .map(|row| row.count)
+        .sum();
+    assert_eq!(scrolls, 4);
+}
+
+// ----- The trade's session at a post -----
+
+/// Two players near each other in the hub of [`on_file`]'s store, and a trading post the first
+/// placed: their accounts and entities, the post's entity and its cell.
+struct AtPost {
+    t: Harness,
+    accounts: [AccountId; 2],
+    entities: [EntityId; 2],
+    post: EntityId,
+    cell: BlockPos,
+}
+
+fn at_post(path: &Path) -> AtPost {
+    let mut t = on_file(path);
+    let accounts = [t.account("Alice"), t.account("Bob")];
+    let entities = [1, 2].map(|session: u64| {
+        let events = t.join(session, accounts[session as usize - 1]);
+        joined_entity(&events, session)
+    });
+    let surface = trove_world::provisional::FLAT_SURFACE_Y;
+    let near = Position::new(40.5, surface as f32 + 1.0, 42.5);
+    for session in [1, 2] {
+        t.registry
+            .move_player(SessionId(session), near, Rotation::default(), [0.0; 3])
+            .unwrap();
+    }
+    let cell = BlockPos::new(40, surface + 1, 40);
+    let placed = t
+        .registry
+        .place_object(&mut t.store, SessionId(1), TRADING_POST, cell, 0)
+        .unwrap();
+    let post = placed.object.entity.unwrap();
+    AtPost {
+        t,
+        accounts,
+        entities,
+        post,
+        cell,
+    }
+}
+
+/// Every prefab `accounts` hold in the store.
+fn stored_by(store: &mut Store, accounts: &[AccountId]) -> BTreeMap<String, u64> {
+    let mut rows = Vec::new();
+    for &account in accounts {
+        let held = store.items().load(account).unwrap();
+        rows.extend(held.into_iter().map(|row| (row.prefab, row.count)));
+    }
+    tally(rows.iter().map(|(prefab, count)| (prefab.as_str(), *count)))
+}
+
+/// Every prefab both players hold in memory, their Escrows included.
+fn live_by(t: &Harness) -> BTreeMap<String, u64> {
+    let mut rows = Vec::new();
+    for session in [1, 2] {
+        let inventory = t.registry.inventory(SessionId(session)).unwrap();
+        let held = inventory.items();
+        rows.extend(held.map(|(_, _, slot)| (slot.item.prefab.clone(), slot.count)));
+    }
+    tally(rows.iter().map(|(prefab, count)| (prefab.as_str(), *count)))
+}
+
+/// The sessions told a trade end of `reason`, in order.
+fn ended(events: &[Outgoing], reason: Reason) -> Vec<SessionId> {
+    let of = |out: &&Outgoing| matches!(&out.event, WorldEvent::TradeEnded { reason: r, .. } if *r == reason);
+    events.iter().filter(of).map(|out| out.to).collect()
+}
+
+/// Two players at a post trade a stone for 500 flux, the post kept while they do; after a crash
+/// (the registry dropped without a flush) each holds what it received, and each item and the flux
+/// exist once.
+#[test]
+fn a_trade_survives_a_crash_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let (accounts, before);
+    {
+        let at = at_post(&path);
+        let AtPost { mut t, post, .. } = at;
+        accounts = at.accounts;
+        let [alice, bob] = accounts;
+        t.registry
+            .grant_items(&mut t.store, alice, &[ItemStack::new(STONE, 1)], &[])
+            .unwrap();
+        t.registry
+            .grant_items(&mut t.store, bob, &[ItemStack::new(FLUX, 500)], &[])
+            .unwrap();
+        t.registry.flush_all(&mut t.store).unwrap();
+        before = stored_by(&mut t.store, &accounts);
+        let start = Instant::now();
+        for session in [1, 2] {
+            t.registry
+                .use_post(SessionId(session), post, 20, start)
+                .unwrap();
+        }
+        // A post in use stays where it is.
+        let pickup = t
+            .registry
+            .remove_object(&mut t.store, SessionId(1), at.cell, start);
+        assert!(
+            matches!(pickup, Err(WorldError::Trade(TradeRefusal::PostInUse))),
+            "{pickup:?}"
+        );
+        t.registry
+            .initiate_trade(SessionId(1), post, at.entities[1], start)
+            .unwrap();
+        t.registry
+            .escrow_give(SessionId(1), BAG, 0, 1, start)
+            .unwrap();
+        t.registry
+            .escrow_give(SessionId(2), BAG, 0, 500, start)
+            .unwrap();
+        for session in [1, 2] {
+            t.registry.lock_trade(SessionId(session)).unwrap();
+        }
+        let early = t.registry.accept_trade(&mut t.store, SessionId(1), start);
+        assert_eq!(early, Err(TradeRefusal::TooSoon));
+        let later = start + Duration::from_secs(2);
+        t.registry
+            .accept_trade(&mut t.store, SessionId(1), later)
+            .unwrap();
+        let events = t
+            .registry
+            .accept_trade(&mut t.store, SessionId(2), later)
+            .unwrap();
+        assert_eq!(ended(&events, Reason::Done), [SessionId(1), SessionId(2)]);
+        assert!(!t.registry.post_in_use(post));
+        let held = |session| t.registry.inventory(SessionId(session)).unwrap();
+        assert_eq!((held(1).count_of(FLUX), held(1).count_of(STONE)), (500, 0));
+        assert_eq!((held(2).count_of(STONE), held(2).count_of(FLUX)), (1, 0));
+        assert_eq!(live_by(&t), before);
+        assert_eq!(t.store.trades().recent(None, 10).unwrap().len(), 1);
+        // A crash: the registry dropped without a flush.
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(stored_by(&mut store, &accounts), before);
+    let [alice, bob] = accounts;
+    assert_eq!(stored_by(&mut store, &[alice]), tally([(FLUX, 500)]));
+    assert_eq!(stored_by(&mut store, &[bob]), tally([(STONE, 1)]));
+    assert_eq!(store.trades().recent(None, 10).unwrap().len(), 1);
+}
+
+/// An offer goes back to the bag at a cancel, the partner listed again; an offer a full bag keeps
+/// in the Escrow blocks the next post use, and goes back once the bag has room.
+#[test]
+fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    let AtPost {
+        mut t,
+        accounts: [alice, bob],
+        entities,
+        post,
+        ..
+    } = at_post(&path);
+    let world = t.registry.world_of(SessionId(1)).unwrap();
+    let now = Instant::now();
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(SCROLL, 4)], &[])
+        .unwrap();
+    let bag_slot = |t: &Harness, prefab: &str| {
+        let bag = t.registry.inventory(SessionId(1)).unwrap().container(BAG);
+        let slots = bag.unwrap().slots();
+        slots
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|s| s.item.prefab == prefab))
+    };
+    let offer = |t: &mut Harness| {
+        for session in [1, 2] {
+            t.registry
+                .use_post(SessionId(session), post, 20, now)
+                .unwrap();
+        }
+        t.registry
+            .initiate_trade(SessionId(1), post, entities[1], now)
+            .unwrap();
+        let at = bag_slot(t, SCROLL).unwrap();
+        t.registry
+            .escrow_give(SessionId(1), BAG, at, 4, now)
+            .unwrap();
+    };
+    let in_escrow = |t: &Harness| {
+        let held = t.registry.inventory(SessionId(1)).unwrap();
+        let escrow = held.container(ContainerKind::Escrow).unwrap();
+        escrow
+            .slots()
+            .iter()
+            .flatten()
+            .map(|s| s.count)
+            .sum::<u32>()
+    };
+    let before = live_by(&t);
+
+    offer(&mut t);
+    assert_eq!(in_escrow(&t), 4);
+    let events = t.registry.cancel_trade(SessionId(1), now);
+    // Reason 1 to the partner alone, before the entry goes.
+    assert_eq!(ended(&events, Reason::Canceled), [SessionId(2)]);
+    let first = |pick: fn(&WorldEvent) -> bool| events.iter().position(|out| pick(&out.event));
+    let end = first(|e| matches!(e, WorldEvent::TradeEnded { .. })).unwrap();
+    let removal = first(|e| {
+        matches!(
+            e,
+            WorldEvent::TradePost {
+                change: PostChange::Removed { .. },
+                ..
+            }
+        )
+    });
+    assert!(end < removal.unwrap());
+    assert_eq!(in_escrow(&t), 4 - 4);
+    assert!(bag_slot(&t, SCROLL).is_some());
+    let views = t.registry.trade_posts(world);
+    let listed: Vec<SessionId> = views[0].pending.iter().map(|(_, t)| t.session).collect();
+    assert_eq!((listed, views[0].trades.len()), (vec![SessionId(2)], 0));
+    assert_eq!(live_by(&t), before);
+
+    // A full bag: the offer stays in the Escrow at the cancel, and the next use is refused.
+    offer(&mut t);
+    let bag = t.registry.inventory(SessionId(1)).unwrap().container(BAG);
+    let free = bag.unwrap().slots().iter().filter(|s| s.is_none()).count();
+    let potions = u32::try_from(free).unwrap() * 9_999;
+    t.registry
+        .grant_items(&mut t.store, alice, &[ItemStack::new(POTION, potions)], &[])
+        .unwrap();
+    t.registry.cancel_trade(SessionId(1), now);
+    assert_eq!(in_escrow(&t), 4);
+    let refused = t.registry.use_post(SessionId(1), post, 20, now);
+    assert_eq!(refused, Err(TradeRefusal::NoRoom));
+    assert_eq!(in_escrow(&t), 4);
+    let listed = |t: &Harness| {
+        let views = t.registry.trade_posts(world);
+        let mut pending = views.iter().flat_map(|view| &view.pending);
+        pending.any(|(_, trader)| trader.session == SessionId(1))
+    };
+    assert!(!listed(&t));
+
+    // Room again: the next use pours the offer back and lists the player.
+    let at = bag_slot(&t, POTION).unwrap();
+    t.registry
+        .take_items(&mut t.store, alice, BAG, at, 9_999, &[])
+        .unwrap();
+    t.registry.use_post(SessionId(1), post, 20, now).unwrap();
+    assert_eq!(in_escrow(&t), 0);
+    assert!(bag_slot(&t, SCROLL).is_some() && listed(&t));
+    let mut expected = before.clone();
+    expected.insert(POTION.to_owned(), u64::from(potions - 9_999));
+    let live = live_by(&t);
+    assert_eq!(live, expected);
+    // Every item once in the store too, after a flush and a reopen.
+    t.registry.flush_all(&mut t.store).unwrap();
+    drop(t);
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(stored_by(&mut store, &[alice, bob]), live);
+}
+
+// ----- A buy and a claim, each one commit -----
+
+/// The Marketplace's currency in [`on_market`]: a crafting item, as flux is.
+const COIN: &str = "item/zq_coin";
+
+/// [`on_file`]'s store and items, with [`COIN`] the auction files' one currency.
+fn on_market(path: &Path) -> Harness {
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(STONE, "Items"), item(COIN, "Crafting")]);
+    let mut content = Arc::unwrap_or_clone(crate::common::content()).with_items(items);
+    content.auction.currencies = vec![COIN.to_owned()];
+    let content = Arc::new(content);
+    let factory = crate::common::flat_worlds(&content.blocks);
+    Harness::with_factory(Store::open(path).unwrap(), content, Box::new(factory))
+}
+
+/// Alice lists two of her three stones for 1,000 coins and Bob buys them; after a crash (the
+/// registry dropped without a flush) the stones and the coins each exist once, the listing sold.
+/// Her claim of the pay, crashed the same way, pays it once and frees the slot.
+#[test]
+fn a_buy_and_a_claim_survive_a_crash_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("troved.db");
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
+    let start = Instant::now();
+    let (accounts, coins);
+    {
+        let mut t = on_market(&path);
+        accounts = [t.account("Alice"), t.account("Bob")];
+        let [alice, bob] = accounts;
+        t.join(1, alice);
+        t.join(2, bob);
+        t.registry.set_wall_clock(start, NOW);
+        let gifts = [(alice, STONE, 3), (alice, COIN, 100), (bob, COIN, 2_000)];
+        for (account, prefab, count) in gifts {
+            let gift = [ItemStack::new(prefab, count)];
+            t.registry
+                .grant_items(&mut t.store, account, &gift, &[])
+                .unwrap();
+        }
+        t.registry.flush_all(&mut t.store).unwrap();
+        coins = 2_100;
+        let held = t.registry.inventory(SessionId(1)).unwrap();
+        let (from, at, _) = held
+            .items()
+            .find(|(_, _, s)| s.item.prefab == STONE)
+            .unwrap();
+        let ask = ListingAsk {
+            slot: 0,
+            item: Some((from, at)),
+            count: 2,
+            currency: COIN,
+            price: 1_000,
+        };
+        let (listing, _) = t
+            .registry
+            .list_item(&mut t.store, SessionId(1), &ask, 20, ID.to_owned(), start)
+            .unwrap();
+        // The fee of the client's curve for 1,000, kept by the Marketplace until the sale.
+        assert_eq!(listing.fee, 25);
+        let ask = PurchaseAsk {
+            id: ID,
+            currency: COIN,
+            price: 1_000,
+            item: STONE,
+            count: 2,
+        };
+        let shown = start + Duration::from_secs(61);
+        t.registry
+            .buy_listing(&mut t.store, SessionId(2), &ask, 20, None, shown)
+            .unwrap();
+        // A crash: the registry dropped without a flush.
+    }
+    let [alice, bob] = accounts;
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        stored_by(&mut store, &[alice]),
+        tally([(STONE, 1), (COIN, 75)])
+    );
+    assert_eq!(
+        stored_by(&mut store, &[bob]),
+        tally([(STONE, 2), (COIN, 1_000)])
+    );
+    let sold = store.market().get(ID).unwrap().unwrap();
+    // Owed: the price less the 10 % cut, plus the fee back; every coin once.
+    assert_eq!((sold.state, sold.owed), (ListingState::Sold, 925));
+    assert_eq!(75 + 1_000 + 925 + 100, coins);
+    drop(store);
+    {
+        let mut t = on_market(&path);
+        t.join(1, alice);
+        let later = start + Duration::from_secs(120);
+        t.registry.set_wall_clock(start, NOW);
+        t.registry
+            .claim_listing(&mut t.store, SessionId(1), 0, later)
+            .unwrap();
+        let again = t
+            .registry
+            .claim_listing(&mut t.store, SessionId(1), 0, later);
+        assert_eq!(again.unwrap_err(), MarketRefusal::BadSlot);
+        // A crash again.
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(
+        stored_by(&mut store, &[alice]),
+        tally([(STONE, 1), (COIN, 1_000)])
+    );
+    assert_eq!(
+        stored_by(&mut store, &[bob]),
+        tally([(STONE, 2), (COIN, 1_000)])
+    );
+    assert!(store.market().get(ID).unwrap().is_none());
+    assert!(store.market().of_seller(alice).unwrap().is_empty());
+}

@@ -5,8 +5,8 @@
 //!   read-only (`prefabs/blocks/mapping/mapping.binfab`, `prefabs/class/*.binfab`, display names
 //!   from `languages/en/`), through `trove_world::WorldContent::from_install`, which also reads
 //!   the class abilities' uses and the effects and ability entities they reach
-//!   (`trove_content::tables::AbilityUses::load`, docs/abilities-plan.md step 1) and logs their
-//!   counts. troved refuses to start when that fails.
+//!   (`trove_content::tables::AbilityUses::load`) and logs their counts. troved refuses to start
+//!   when that fails.
 //! - [`ContentSource::Placeholder`]: a stand-in for test fixtures and dry runs on an install
 //!   without archives. Its class table lists the 20 class file stems of build 103-455
 //!   (docs/research/s6-content-census.md section 4) without display names, so class numbers mean
@@ -34,7 +34,7 @@ use trove_world::{
 };
 
 /// The language whose display names the class table carries (only logs show them).
-pub const LOCALE: &str = "en";
+pub(crate) const LOCALE: &str = "en";
 
 /// Where the block palette and the class table come from (`world.content`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -92,7 +92,7 @@ pub const PLACEHOLDER_BLOCKS: [&str; 4] = [
 /// The placeholder blocks' materials (block type, flags, value), in the forms the real palette's
 /// colour, textured, glass and metal blocks take (docs/research/s6-content-census.md §5.1), so
 /// that their blocks have map cells (`crate::world::build`).
-pub const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
+pub(crate) const PLACEHOLDER_MATERIALS: [(i64, i64, i64); 4] = [
     (24, 0, 0x80_80_80),
     (10, 0, 1),
     (18, 3, 0x2d_3b_92),
@@ -118,10 +118,6 @@ pub const PLACEHOLDER_OBJECTS: [(&str, &str); 3] = [
 ];
 
 /// The placeholder content (module docs).
-///
-/// # Panics
-///
-/// Never: the tables are constants that build valid catalogs (checked by a unit test).
 #[must_use]
 pub fn placeholder() -> Arc<WorldContent> {
     let classes: Vec<ClassInfo> = PLACEHOLDER_CLASS_STEMS
@@ -219,6 +215,14 @@ fn stand_ins(data: &Data) -> Prefabs {
             ..Prefab::default()
         },
     ];
+    // The club chests, of 0xD8 kinds 1 and 2 (FACT, the install).
+    let club_chests =
+        (trove_world::chests::CLUB_CHESTS.iter().zip(1..)).map(|(path, kind)| Prefab {
+            path: (*path).to_owned(),
+            chest_kind: Some(kind),
+            ..Prefab::default()
+        });
+    let chests = chests.into_iter().chain(club_chests);
     Prefabs::from_prefabs(mobs.chain(chests).chain([firefly_bullet()]))
 }
 

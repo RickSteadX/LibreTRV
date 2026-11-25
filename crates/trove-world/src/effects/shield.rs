@@ -1,11 +1,11 @@
-//! The shield (0x106 s2) in the instance's hit application (docs/abilities-plan.md step 5): each
+//! The shield (0x106 s2) in the instance's hit application: each
 //! shield its holder holds, in id order, clamps and counts the hits it acts on, and one used up
 //! goes. Before them each damage modifier (0x20A) the holder holds, in id order, scales the hits
-//! of the types it lists (Shadow Titans step DN1); one with a capacity is not run (the readiness
+//! of the types it lists; one with a capacity is not run (the readiness
 //! rule). A player's also scale a mob's push on it, its strength by their f3s, its floor by their
-//! f4s, its threshold 0 and its knock-up as it is (FACT `FUN_1406f89d0`; the Revenant's step RV1);
+//! f4s, its threshold 0 and its knock-up as it is (FACT `FUN_1406f89d0`);
 //! a mob takes no push here for them to scale. After them its damage shares (0x32C) move a part
-//! of what is left to their casters (`Sim::land`; knight step KN7).
+//! of what is left to their casters (`Sim::land`).
 
 use std::cmp::Ordering;
 
@@ -115,14 +115,12 @@ fn in_range(shield: &Shield, from: Option<[f32; 3]>, at: [f32; 3]) -> bool {
     };
     let away =
         ((from[0] - at[0]).powi(2) + (from[1] - at[1]).powi(2) + (from[2] - at[2]).powi(2)).sqrt();
-    #[allow(clippy::cast_precision_loss)]
     let (near, far) = (shield.min_distance as f32, shield.max_distance as f32);
     (shield.max_distance <= 0 || away <= far) && (shield.min_distance <= 0 || away > near)
 }
 
 /// `amount` clamped between `low` and `high` (FACT `FUN_14078bbb0`), truncated, at least 0;
 /// with `low` above `high`, `high` (ours).
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn clamp(amount: i64, low: f32, high: f32) -> i64 {
     ((amount as f32).max(low).min(high) as i64).max(0)
 }
@@ -162,7 +160,6 @@ impl EffectStore {
         }
         for (id, modifier) in modifiers {
             // Truncated, as the clamp's (ours).
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let amount = (shielded.amount as f64 * f64::from(modifier.damage)) as i64;
             shielded.amount = amount.max(0);
             let [strength, floor] = shielded.push.unwrap_or([1.0; 2]);
@@ -195,7 +192,6 @@ impl EffectStore {
             }
             // At least s2.f3 of the holder's maximum, where s2.f3 is 0 or more; a share that is
             // not a number (a maximum of 0) is not.
-            #[allow(clippy::cast_precision_loss)]
             let share = shielded.amount as f64 / hit.max_health;
             let reaches = share.partial_cmp(&f64::from(shield.threshold));
             if shield.threshold < 0.0

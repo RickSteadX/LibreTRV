@@ -700,10 +700,9 @@ impl Generator<'_> {
         Ok(match kind {
             FieldKind::Int { ty, .. } => {
                 let ty = format_ident!("{}", ty.as_str());
-                let ty2 = ty.clone();
                 value(
                     quote!(#ty),
-                    Box::new(move |v| quote!(#g1::int_from::<#ty2>(M, #name, #v))),
+                    Box::new(move |v| quote!(#g1::int_from::<#ty>(M, #name, #v))),
                     Box::new(move |v| quote!(#g2::int_raw(*#v, ::core::option::Option::None))),
                     quote!(0),
                 )
@@ -748,15 +747,14 @@ impl Generator<'_> {
                 )
             }
             FieldKind::Blob { codec } => {
-                let codec = codec.clone();
-                let codec2 = codec.clone();
+                let decode_codec = codec.clone();
                 ValueGen {
                     needs_manual_default: true,
                     ..value(
                         quote!(#g::Blob),
-                        Box::new(move |v| quote!(#g1::blob_from(M, #name, #codec, #v))),
+                        Box::new(move |v| quote!(#g1::blob_from(M, #name, #decode_codec, #v))),
                         Box::new(move |v| quote!(#g2::shared_bytes_raw(&#v.bytes))),
-                        quote!(#g::Blob::new(#codec2, #g::Bytes::new())),
+                        quote!(#g::Blob::new(#codec, #g::Bytes::new())),
                     )
                 }
             }

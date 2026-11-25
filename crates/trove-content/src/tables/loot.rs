@@ -114,9 +114,9 @@ pub const DAILY_BONUS_PATH: &str = "prefabs/loot/dailybonus.binfab";
 
 /// The stat rows and claim factors of each weekday's Daily Bonus, [`DAILY_BONUS_PATH`] (FACT,
 /// 103-457: root field 0 holds a day `{0: weekday, Monday 0, ..., 8: effects}`, an effect `{0:
-/// kind, 1: its data}`, a `stats` effect's data the `ModData`s of its field 0, rewards design
-/// section 4.4; a `claim` effect's data `{0: factor, 1: claim key}`, Friday's doubling the
-/// challenge claims, challenges design F16). The days' loot tables alone are not read.
+/// kind, 1: its data}`, a `stats` effect's data the `ModData`s of its field 0; a `claim` effect's
+/// data `{0: factor, 1: claim key}`, Friday's doubling the challenge claims). The days' loot
+/// tables alone are not read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct DailyBonuses {
     /// The stat rows by weekday, the days with any.

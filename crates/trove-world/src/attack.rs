@@ -1,7 +1,7 @@
 //! The blocks a player's attacks and its mount hit ([`crate::Registry::attack_blocks`]).
 //!
 //! The client damages blocks with its own attacks and sends nothing of it (OBSERVED on the rig,
-//! 2026-10-27, gdb on the block-damage manager); in the official capture of 2026-10-26 the server
+//! gdb on the block-damage manager); in an official capture the server
 //! sent 1,064 hits of the player's own attacks while the client sent 16 `DamageBlocks`, all of the
 //! block tool (OBSERVED, counts only). The authority runs the same
 //! hits and tells every player, else the client puts a broken block back 3 s later (FACT,
@@ -118,9 +118,7 @@ pub fn cells(
             // takes the swing's heights, one on the attacker its own.
             let span = if reach.sweep.is_some() {
                 let (low, high) = reach.heights();
-                #[allow(clippy::cast_possible_truncation)]
-                let span = (low.floor() as i32 - 1).max(-8)..=(high.ceil() as i32).min(8);
-                span
+                (low.floor() as i32 - 1).max(-8)..=(high.ceil() as i32).min(8)
             } else if reach.on_bone {
                 -2..=1
             } else {
@@ -131,7 +129,6 @@ pub fn cells(
             cells
                 .into_iter()
                 .filter(|pos| {
-                    #[allow(clippy::cast_precision_loss)]
                     let floor = [pos.x as f32 + 0.5, pos.y as f32, pos.z as f32 + 0.5];
                     reach.reaches(at, *yaw, floor, 0.5, 1.0)
                 })
@@ -248,7 +245,7 @@ fn walked(
 /// in the range and none of the refused flags among the stored word's low bits, wire bits 29 to
 /// 31 (INFERRED: every filter of the install refuses 2, on air and liquids too, which is
 /// mining.md's per-cell protection, wire bit 30). The boat booster, as soft as a plant, is taken by
-/// no converter (the owner's decision, 2026-10-27; ours: no filter tells it apart).
+/// no converter (ours: no filter tells it apart).
 #[must_use]
 pub fn converts(converter: &BlockConverter, kind: u16, data: u32) -> bool {
     filters((converter.hardness, converter.refused_flags), kind, data)
@@ -404,9 +401,11 @@ mod tests {
             shape: MeleeShape::Box { size: [1.0; 3] },
             offset: [0.0, 0.5, 0.0],
             period: 0.1,
+            refused: Vec::new(),
+            allowed: Vec::new(),
         };
         let walk = |seconds| AttackReach::Converter {
-            converter,
+            converter: converter.clone(),
             from: Position::new(0.5, 10.0, 0.5),
             seconds,
             yaw: 0.0,

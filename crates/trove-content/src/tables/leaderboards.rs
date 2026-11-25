@@ -1,5 +1,4 @@
-//! The leaderboards, `prefabs/leaderboard/leaderboards.binfab`: every board with its source
-//! (badges and leaderboards design section 4.1).
+//! The leaderboards, `prefabs/leaderboard/leaderboards.binfab`: every board with its source.
 //!
 //! FACT, the 103-457 file: field 2 the 183 boards `{0: id, 1: name key, 2: icon, 3: source}`. A
 //! source names its class in field 0 and holds the tracker's base in field 1 (`LeaderboardStatus`,
@@ -18,8 +17,7 @@ use crate::{Error, Install};
 /// Where the leaderboards live.
 pub const LEADERBOARDS_PATH: &str = "prefabs/leaderboard/leaderboards.binfab";
 
-/// What a board scores (FACT, the sources' own fields, leaderboards files map section 3); a class
-/// is 0 Knight to 17 Solarion.
+/// What a board scores (FACT, the sources' own fields); a class is 0 Knight to 17 Solarion.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum BoardSource {
     /// `PlayerMetric` or `playermetric`: one `KPlayerMetric`.
@@ -148,7 +146,6 @@ impl LeaderboardTable {
         }
     }
 
-    /// The board `id`.
     #[must_use]
     pub fn get(&self, id: i64) -> Option<&Board> {
         self.boards.get(&id)

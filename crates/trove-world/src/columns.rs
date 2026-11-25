@@ -48,7 +48,7 @@ const CHUNKS: usize = kiwi::COLUMN_CHUNKS;
 const CHUNK_CELLS: usize = kiwi::CHUNK_CELLS;
 
 /// A block entity on a column's cell: the cell's column index and the entity's binfab body.
-pub type CellBody = (u32, Arc<[u8]>);
+pub(crate) type CellBody = (u32, Arc<[u8]>);
 
 /// Wire bit 30 of a cell's data word: the client damages no cell that has it (FACT,
 /// docs/research/protocol-map/mining.md section 2.2, the third gate). Only map data sets it; the
@@ -289,7 +289,7 @@ impl KiwiShell {
     }
 
     /// How many chunks hold records (block entities or entities).
-    pub fn chunks_with_records(&self) -> usize {
+    pub(crate) fn chunks_with_records(&self) -> usize {
         self.chunks
             .iter()
             .filter(|chunk| chunk.tail != kiwi::NO_RECORDS)
@@ -485,7 +485,7 @@ impl ColumnClasses {
     }
 
     /// Whether a cell's kind refuses a walk's step onto it ([`block_kinds::refuses_walk`]).
-    pub(crate) fn refuses_walk(&self) -> bool {
+    pub fn refuses_walk(&self) -> bool {
         self.1
     }
 
@@ -707,7 +707,7 @@ impl ColumnData {
     /// # Errors
     ///
     /// [`WorldError::InvalidContent`] for a cell past the column's height.
-    pub fn set_block_entities(
+    pub(crate) fn set_block_entities(
         &mut self,
         bodies: impl IntoIterator<Item = ((usize, usize, i32), Vec<u8>)>,
     ) -> Result<(), WorldError> {
@@ -716,7 +716,6 @@ impl ColumnData {
             let k = usize::try_from(y / COLUMN_EDGE)
                 .map_err(|_| WorldError::InvalidContent(format!("a block entity at y {y}")))?;
             // Within the column: the conversions are exact.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             chunks
                 .entry(k)
                 .or_default()
@@ -757,7 +756,7 @@ impl ColumnData {
 
     /// The sixteen floats of the fixed part of chunk `k` (0 at the bottom), in the order they
     /// come: the tint fields at the chunk's corners ([`TintField`]). `None` past the column.
-    pub fn chunk_floats(&self, k: usize) -> Option<[f32; 16]> {
+    pub(crate) fn chunk_floats(&self, k: usize) -> Option<[f32; 16]> {
         let fixed = &self.shell.chunks.get(k)?.fixed;
         Some(std::array::from_fn(|i| {
             f32::from_le_bytes([
@@ -780,7 +779,8 @@ impl ColumnData {
     }
 
     /// Whether the column came from a capture ([`ColumnData::from_kiwi`]).
-    pub fn is_captured(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_captured(&self) -> bool {
         self.captured
     }
 
@@ -871,7 +871,7 @@ impl ColumnData {
 
     /// Whether one of the column's cells passes `test`, the cells of chunks without cells
     /// ([`AIR_CELL`]) included.
-    pub fn any_cell(&self, test: impl Fn(Cell) -> bool) -> bool {
+    pub(crate) fn any_cell(&self, test: impl Fn(Cell) -> bool) -> bool {
         self.cells.iter().any(|chunk| match chunk {
             Some(chunk) => chunk.any(&test),
             None => test(AIR_CELL),
@@ -918,7 +918,7 @@ impl ColumnData {
 
     /// [`ColumnData::to_kiwi`] with the block entities `bodies` (column index and body) in place of
     /// any record on their cells (crate::garden).
-    pub fn to_kiwi_with(
+    pub(crate) fn to_kiwi_with(
         &self,
         open: bool,
         baked: &[(u32, Cell)],
@@ -1028,7 +1028,7 @@ impl ColumnData {
     }
 
     /// [`ColumnData::encode`] of [`ColumnData::to_kiwi_with`], failing as that one does.
-    pub fn encode_with(
+    pub(crate) fn encode_with(
         &self,
         open: bool,
         baked: &[(u32, Cell)],
@@ -1577,6 +1577,33 @@ impl ColumnSet {
         })
     }
 
+    /// The columns of a world of flat ground: none of its own, `flat` at every origin, their
+    /// chunks' fixed parts from `template`, and the origins `entry` the entry sends (a club's
+    /// world, [`crate::club_world`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for an entry origin off the grid.
+    pub fn flat_ground(
+        flat: ColumnData,
+        entry: impl IntoIterator<Item = [i32; 2]>,
+        template: ShellTemplate,
+    ) -> Result<Self, WorldError> {
+        let mut origins = BTreeSet::new();
+        for origin in entry {
+            check_origin(origin)?;
+            origins.insert(origin);
+        }
+        Ok(Self {
+            columns: HashMap::new(),
+            entry: origins.into_iter().collect(),
+            beyond: Beyond::Flat(Arc::new(flat)),
+            template,
+            flat: FlatSummary::default(),
+            plaza: None,
+        })
+    }
+
     /// Adds captured columns past the entry's: a column at an origin the set has already is left
     /// out. Returns how many were added and how many left out.
     pub fn add_captured(
@@ -1767,7 +1794,11 @@ impl BaseColumn {
     /// # Errors
     ///
     /// As [`BaseColumn::from_kiwi`].
-    pub fn layered(origin: [i32; 2], solid: impl Fn(i32) -> bool) -> Result<Self, WorldError> {
+    #[cfg(test)]
+    pub(crate) fn layered(
+        origin: [i32; 2],
+        solid: impl Fn(i32) -> bool,
+    ) -> Result<Self, WorldError> {
         let mut base = Self::empty(origin)?;
         let layer = (COLUMN_EDGE * COLUMN_EDGE) as usize;
         for y in 0..COLUMN_HEIGHT {
@@ -1834,7 +1865,7 @@ pub(crate) const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
 
 /// Most bytes of encoded columns a terrain keeps ([`ColumnTerrain::encode_column`]), with the
 /// cells baked into them; ours: some thousands of columns of 2 to 20 KB, every column of the
-/// 2026-10-21 hub capture in both variants (OBSERVED sizes, docs/research/s9-map-columns.md
+/// hub capture in both variants (OBSERVED sizes, docs/research/s9-map-columns.md
 /// section 1).
 pub const ENCODED_COLUMNS_BYTES: usize = 64 << 20;
 
@@ -2335,7 +2366,7 @@ impl ColumnTerrain {
 
     /// [`ColumnTerrain::encode_column`] with the block entities `bodies`
     /// ([`ColumnData::to_kiwi_with`]), failing as that one does.
-    pub fn encode_column_with(
+    pub(crate) fn encode_column_with(
         &self,
         origin: [i32; 2],
         open: bool,

@@ -20,17 +20,17 @@ use super::inventory::whole_item;
 use crate::world::net_event::Param;
 
 /// The kind byte of a loot cube, entity kind 46 (OBSERVED: `5c` on every cube spawn of S1 and of
-/// the capture of 2026-10-26; FACT, the kind's factory `FUN_14076b1b0`).
+/// a later capture; FACT, the kind's factory `FUN_14076b1b0`).
 pub const LOOT_KIND_BYTE: u8 = 0x5c;
 
 /// The client's "+n" notice of items gained (OBSERVED, 48 in S1, 14 in the first adventure world
-/// of 2026-10-26).
+/// capture).
 pub const QUEUED_TEXT: &str = "OnQueuedText";
 
 /// Field 4 of [`QUEUED_TEXT`], the component index the notice belongs to (OBSERVED: 84 on every
 /// one; FACT: the collection `FUN_14076b410` hands the item to the collector's component of index
 /// 0x54).
-pub const QUEUED_TEXT_COMPONENT_ID: u32 = 84;
+const QUEUED_TEXT_COMPONENT_ID: u32 = 84;
 
 /// Section 1 field 1 of a cube: 1.1, as the client sets on a cube it makes (FACT, `FUN_14076aff0`;
 /// OBSERVED on every official cube); its meaning is UNKNOWN.
@@ -66,7 +66,6 @@ fn field(number: u64, value: Value<'_>) -> Field<'_> {
 /// # Errors
 ///
 /// [`BuildError`] when the item's overrides do not fit their components, a bug here.
-#[allow(clippy::cast_possible_wrap)]
 pub fn loot_cube_spawn(
     cube: &LootCube,
     items: &trove_content::tables::ItemCatalog,
@@ -152,7 +151,7 @@ pub fn loot_cube_collected(cube: u64, collector: u64, flight: f32) -> RawMessage
 
 /// `OnQueuedText {0: own, 1: (string text), 4: 84}`: the client's "+n" notice of `items`, each
 /// an item's name key, how many and whether it went to the build bag (OBSERVED, every notice of the
-/// first adventure world of 2026-10-26; FACT, the name key is the prefab's 0x62 field 1).
+/// first adventure world capture; FACT, the name key is the prefab's 0x62 field 1).
 #[must_use]
 pub fn queued_text(own: u64, items: &[(String, u32, bool)]) -> RawMessage {
     let entries = items

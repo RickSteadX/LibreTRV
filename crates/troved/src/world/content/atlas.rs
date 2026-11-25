@@ -1,34 +1,22 @@
 //! The atlas troved serves: the hub's `AtlasPortalService` (component 0x7E6), built from troved's
-//! tiers in place of the captured one (docs/worlds-plan.md step W9;
-//! docs/research/w1-world-change-and-atlas.md section 5).
+//! tiers in place of the captured one (docs/research/w1-world-change-and-atlas.md section 5).
 //!
-//! The client draws the atlas from this service alone and evaluates each item's requirements
-//! itself (FACT, w1 section 5): the atlas window (the install's `ui/atlas.swf`) shows a node per
-//! item key, each node's items as its zone levels, and an item's enter button only when its
-//! requirements pass. troved lists what it serves: the hub, and one type-1 item per zone level,
-//! 0 Novice to 15 Uber 12, each with a `ZoneRankPowerRank` requirement of its level and, from
-//! level 13, a `Stat` requirement of the level's Light ([`ZoneLevel::light_gate`]), so the client
-//! locks every tier above the player's power rank or Light, as troved's own check refuses it
-//! ([`trove_world::Registry::tier_admission`], `crate::travel`). The Shadow Tower's lobby is the
-//! official atlas's `stlobby` item, every field as it holds it but the id ([`LOBBY_ITEM_ID`];
-//! OBSERVED; FACT, the client's lobby join `FUN_14038fda0` looks that key up); the client locks
-//! it below [`LOBBY_LEVEL`]'s power rank, as troved's join refuses it. It is listed whether
-//! troved has a tower or not, and without one its join is refused.
+//! The client draws the atlas from this service alone and checks each item's requirements itself
+//! (FACT, w1 section 5): the window (`ui/atlas.swf`) shows a node per item key, its items as zone
+//! levels, and an enter button only when the requirements pass. troved lists the hub and one
+//! type-1 item per zone level, 0 Novice to 15 Uber 12, each requiring its level's power rank and,
+//! from level 13, its Light ([`ZoneLevel::light_gate`]), so the client locks what troved's own
+//! check refuses ([`trove_world::Registry::tier_admission`], `crate::travel`). The Shadow Tower
+//! lobby is the official `stlobby` item with troved's id ([`LOBBY_ITEM_ID`]; FACT, the client's
+//! lobby join `FUN_14038fda0` looks that key up), locked below [`LOBBY_LEVEL`]'s power rank and
+//! listed even when troved has no tower (its join is then refused).
 //!
-//! Every node of the window has items, those of the worlds troved does not serve too
-//! ([`OTHER_WORLDS`], the tutorial and the geode hub), because a node without one crashes the
-//! client (FACT, docs/research/w1-world-change-and-atlas.md section 7, 2026-11-02): the
-//! window's movie makes every node of its paths selectable and has no way to hide one; selecting
-//! a node empties
-//! the info box and fills it with the items keyed by the node (`FUN_14016a3a0`), and the box's
-//! enter button sends `EnterPortal` with the level it shows, 0 when it shows none
-//! (`AtlasInfoBox.swf`), which the client looks up in the box's items without checking that it
-//! found one (`FUN_140169bc0`): it reads the map's end as an item and calls through garbage. Those
-//! items are the official atlas's, its ids included (OBSERVED, every world connection of the
-//! goldens holds the same 52 items), but for their requirements, which follow troved's rule
-//! below. troved refuses their joins with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound`
-//! (`crate::travel`: no id of a tier or the lobby; the geode hub's and the tutorial's
-//! `SD_JOIN_WORLD` no hub's).
+//! Every node of the window must have items, so the worlds troved does not serve are listed too
+//! ([`OTHER_WORLDS`], the tutorial and the geode hub): the movie makes every node selectable, and
+//! entering one without items crashes the client, which looks the shown level up without checking
+//! it found an item (FACT, w1 section 7, `FUN_140169bc0`). Those items are the official atlas's,
+//! ids included (OBSERVED, the same 52 in every golden), with troved's requirements; their joins
+//! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`).
 //!
 //! | Part | troved's item | Basis |
 //! |---|---|---|
@@ -186,7 +174,8 @@ pub const HUB_DESCRIPTION_KEY: &str = "$prefabs_placeable_portal_hub_trove_item_
 /// Never: every class and field is the schema's (the tests build it).
 #[must_use]
 pub fn atlas_body() -> Vec<u8> {
-    let mut items = vec![item(HUB_NODE, HUB_ITEM_ID, hub_portal())];
+    let hub_portal = hub_form(HUB_ITEM, HUB_NAME_KEY, HUB_DESCRIPTION_KEY, 0);
+    let mut items = vec![item(HUB_NODE, HUB_ITEM_ID, hub_portal)];
     items.extend(
         ZoneLevel::all().map(|tier| item(&node_key(tier), tier_item_id(tier), tier_portal(tier))),
     );
@@ -394,11 +383,6 @@ fn geode_hub() -> Val {
     item("geode", GEODE_HUB_ITEM_ID, portal)
 }
 
-/// The `portaldata` of the hub's item (module docs).
-fn hub_portal() -> ObjectBuilder {
-    hub_form(HUB_ITEM, HUB_NAME_KEY, HUB_DESCRIPTION_KEY, 0)
-}
-
 /// The `portaldata` of an item of level 0 of type `kind` with neither requirements nor portal
 /// keys, the description shown in place of a requirement and `f28` its f28: the hub's form
 /// (OBSERVED: the hub's, the geode hub's and the tutorial's).
@@ -467,19 +451,14 @@ fn power_rank_requirement(tier: ZoneLevel) -> Val {
         .and_then(|r| r.set_in(1, 0, Val::Int(i64::from(tier.get()))))
         .and_then(|r| r.set_in(1, 1, Val::Bool(false)))
         .expect("the requirement's fields");
-    let mut holder = ObjectBuilder::new(POLYMORPHIC).expect("in the schema");
-    holder
-        .set(0, Val::Str(POWER_RANK_REQUIREMENT.to_owned()))
-        .and_then(|h| h.set(1, requirement.into_val()))
-        .expect("the polymorphic object");
-    holder.into_val()
+    polymorphic(POWER_RANK_REQUIREMENT, requirement)
 }
 
 /// `Stat {39, minimum, 0, Min}`, Light of `minimum` or more, as a `polymorphicobject`, the base's
 /// string empty (OBSERVED, the official form of all 16 Light requirements; FACT, the check
 /// `FUN_1408596a0` compares the player's computed stat).
 fn light_requirement(minimum: i64) -> Val {
-    #[allow(clippy::cast_precision_loss)] // at most 10,000
+    // At most 10,000, which an f32 holds exactly.
     let minimum = minimum as f32;
     let mut requirement = ObjectBuilder::new(STAT_REQUIREMENT).expect("in the schema");
     requirement
@@ -489,9 +468,14 @@ fn light_requirement(minimum: i64) -> Val {
         .and_then(|r| r.set_in(1, 2, Val::F32(0.0)))
         .and_then(|r| r.set_in(1, 3, Val::Int(AT_LEAST)))
         .expect("the requirement's fields");
+    polymorphic(STAT_REQUIREMENT, requirement)
+}
+
+/// `requirement`, of the schema class `class`, as a `polymorphicobject`.
+fn polymorphic(class: &str, requirement: ObjectBuilder) -> Val {
     let mut holder = ObjectBuilder::new(POLYMORPHIC).expect("in the schema");
     holder
-        .set(0, Val::Str(STAT_REQUIREMENT.to_owned()))
+        .set(0, Val::Str(class.to_owned()))
         .and_then(|h| h.set(1, requirement.into_val()))
         .expect("the polymorphic object");
     holder.into_val()
@@ -657,7 +641,6 @@ mod tests {
             // its Light.
             let (_, power) = &requirements(portal)[0];
             assert_eq!(power.get(1, 0), Some(&Val::Int(level)));
-            #[allow(clippy::cast_precision_loss)]
             let light = tier.light_gate().map(|light| light as f32);
             assert_eq!(light_asked(portal), light, "{tier}");
             // The fields every official item holds alike.

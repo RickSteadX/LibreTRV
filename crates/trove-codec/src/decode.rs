@@ -35,7 +35,6 @@ use trove_schema::{ConstValue, FieldDef, FieldKind, MessageDef, SchemaSet, Sensi
 use crate::limits::{FieldBudget, ParseLimits};
 use crate::raw::{self, RawField, RawMessage, RawValue};
 use crate::secret::Secret;
-use crate::wire;
 use crate::wire::wires;
 
 /// Depth limit for guessing nested sequences inside unknown fields (adversarial input could nest deeply).
@@ -495,17 +494,8 @@ impl<'s> Decoder<'s> {
     /// The top-level fields whose slots (their own and those of their structs and lists) fit the
     /// budget, charged.
     fn top_level<'f>(&mut self, fields: &'f [RawField]) -> &'f [RawField] {
-        let room = self.budget.remaining();
-        let mut keep = 0;
-        let mut slots = 0usize;
-        for field in fields {
-            let next = slots.saturating_add(field.slots());
-            if next > room {
-                break;
-            }
-            slots = next;
-            keep += 1;
-        }
+        let kept = self.budget.charge_fitting(fields);
+        let keep = kept.len();
         if keep < fields.len() {
             let total: usize = fields.iter().map(RawField::slots).sum();
             let held = if total == fields.len() {
@@ -520,9 +510,7 @@ impl<'s> Decoder<'s> {
                 self.budget.limits().max_fields
             ));
         }
-        // `slots` fits by construction.
-        let _ = self.budget.charge(slots);
-        fields.get(..keep).unwrap_or_default()
+        kept
     }
 
     /// Parses a nested sequence one level below the current one, within the budget: laid out as type
@@ -1212,30 +1200,27 @@ fn write_bytes(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
 fn write_raw(f: &mut fmt::Formatter<'_>, raw: &RawValue) -> fmt::Result {
     match raw {
         RawValue::Bytes(b) => write_bytes(f, b),
-        RawValue::Byte(v) => write!(f, "{v} (wire {})", wire::wires::BYTE),
-        RawValue::F32(v) => write!(f, "{:?} (wire {})", v.to_f32(), wire::wires::F64),
-        RawValue::F64(v) => write!(f, "{:?} (wire {})", v.to_f64(), wire::wires::F64),
+        RawValue::Byte(v) => write!(f, "{v} (wire {})", wires::BYTE),
+        RawValue::F32(v) => write!(f, "{:?} (wire {})", v.to_f32(), wires::F64),
+        RawValue::F64(v) => write!(f, "{:?} (wire {})", v.to_f64(), wires::F64),
         // The text is not shown: without a schema nothing tells whether it is sensitive.
         RawValue::Result(r) => write!(
             f,
             "result {} with <{} bytes> of text (wire {})",
             r.code,
             r.text.len(),
-            wire::wires::BYTES
+            wires::BYTES
         ),
         RawValue::Struct(m) => write!(
             f,
             "struct 0x{:08X} with {} field(s) (wire {})",
             m.type_id,
             m.fields.len(),
-            wire::wires::STRUCT
+            wires::STRUCT
         ),
-        RawValue::List(items) => write!(
-            f,
-            "list of {} item(s) (wire {})",
-            items.len(),
-            wire::wires::LIST
-        ),
+        RawValue::List(items) => {
+            write!(f, "list of {} item(s) (wire {})", items.len(), wires::LIST)
+        }
         other => match other.as_int() {
             Some(v) => write!(f, "{v} (wire {})", other.wire()),
             None => f.write_str("?"),
@@ -1383,46 +1368,39 @@ impl Serialize for HexBytes<'_> {
     }
 }
 
-fn serialize_int<S: Serializer>(value: i128, serializer: S) -> Result<S::Ok, S::Error> {
-    if let Ok(v) = i64::try_from(value) {
-        serializer.serialize_i64(v)
-    } else if let Ok(v) = u64::try_from(value) {
-        serializer.serialize_u64(v)
-    } else {
-        serializer.serialize_str(&value.to_string())
-    }
-}
-
+/// An integer as a JSON number, or as a string when it fits neither i64 nor u64.
 struct JsonInt(i128);
 
 impl Serialize for JsonInt {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_int(self.0, serializer)
+        if let Ok(v) = i64::try_from(self.0) {
+            serializer.serialize_i64(v)
+        } else if let Ok(v) = u64::try_from(self.0) {
+            serializer.serialize_u64(v)
+        } else {
+            serializer.serialize_str(&self.0.to_string())
+        }
     }
 }
 
 /// A double as a JSON number; JSON has none for NaN and the infinities, which become the strings
 /// `"NaN"`, `"inf"` and `"-inf"`.
-fn serialize_f64<S: Serializer>(value: f64, serializer: S) -> Result<S::Ok, S::Error> {
-    if value.is_finite() {
-        serializer.serialize_f64(value)
-    } else {
-        serializer.serialize_str(&format!("{value:?}"))
-    }
-}
-
 struct JsonF64(f64);
 
 impl Serialize for JsonF64 {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_f64(self.0, serializer)
+        if self.0.is_finite() {
+            serializer.serialize_f64(self.0)
+        } else {
+            serializer.serialize_str(&format!("{:?}", self.0))
+        }
     }
 }
 
 impl Serialize for DecodedValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Int(v) => serialize_int(*v, serializer),
+            Self::Int(v) => JsonInt(*v).serialize(serializer),
             Self::Enum { value, name } => {
                 let mut map = serializer.serialize_map(Some(2))?;
                 map.serialize_entry("value", &JsonInt(*value))?;
@@ -1431,8 +1409,8 @@ impl Serialize for DecodedValue {
             }
             Self::Bool(b) => serializer.serialize_bool(*b),
             // Exactly, as a double, like a raw float.
-            Self::F32(v) => serialize_f64(f64::from(*v), serializer),
-            Self::F64(v) => serialize_f64(*v, serializer),
+            Self::F32(v) => JsonF64(f64::from(*v)).serialize(serializer),
+            Self::F64(v) => JsonF64(*v).serialize(serializer),
             Self::Byte(v) => serializer.serialize_u8(*v),
             Self::Result { code, text } => {
                 let mut map = serializer.serialize_map(Some(3))?;

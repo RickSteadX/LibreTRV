@@ -822,7 +822,7 @@ fn caves_and_ore_lie_where_they_belong() {
             places[1] * 20 > ores,
             "tier {tier}: in the walls {places:?}"
         );
-        // Openings: a long way under a hundredth of the land (steps W7b and W7d).
+        // Openings: a long way under a hundredth of the land.
         assert!(openings * 50 < land, "tier {tier}: {openings} of {land}");
         if tier == 0 {
             // A novice world's ore is common, but for the highlands' cinnabar.
@@ -1373,10 +1373,9 @@ fn natural_by_dungeons(g: &AdventureGround) -> ([u32; 3], u32) {
 
 #[test]
 fn nothing_natural_digs_or_grows_inside_a_dungeons_footprint() {
-    // Before the change this seed showed (a), 346 cells of surface ore sunk into the ground
-    // there, and (b), 23,995 cells of caves under it. No seed of seven tried showed (c), a
-    // tree's corner over a footprint: these made-up lairs are wider than any made-up tree, so
-    // the old five-point test caught each. The decorations' count still guards it.
+    // This seed would show surface ore sunk into a footprint and caves under it. A tree's corner
+    // over a footprint shows on no seed tried, as these lairs are wider than any made-up tree;
+    // the decorations' count still guards it.
     let g = decorated(3, 77).with_dungeons(made_up_kits());
     assert!(g.mapped_dungeons().len() >= 10);
     assert_eq!(natural_by_dungeons(&g), ([0; 3], 0));
@@ -2071,7 +2070,7 @@ fn a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_doe
     let wall = sent([x0, dungeon.floor() + 2, z0]);
     assert_eq!((wall.kind, wall.data & 0x00FF_FFFF), (23, 0x70_8090));
     assert!(marked(wall));
-    // A pillar's kit stone and dirt: hard stone and hard dirt (DA5), with the bit.
+    // A pillar's kit stone and dirt: hard stone and hard dirt, with the bit.
     let pillar = [1, 2].map(|up| sent([x0 + 1, dungeon.floor() + 1 + up, z0 + 1]));
     assert_eq!(
         pillar.map(|cell| (cell.kind, marked(cell))),

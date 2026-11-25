@@ -7,6 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::request::ListingStateName;
 use crate::types::{
     Aabb, AccountId, AreaId, ContainerName, ImportState, MergeMode, Timestamp, WorldId, WorldKind,
 };
@@ -873,6 +874,57 @@ pub struct GardenCount {
     pub count: u32,
 }
 
+/// One row of `club.list`; also the result of `club.disband`, the club as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubSummary {
+    /// Local id.
+    pub id: u64,
+    /// Its name.
+    pub name: String,
+    /// Whether it is a vault club (`KClubType` 1), else a club with a world.
+    pub vault: bool,
+    /// Its members, invites aside.
+    pub members: u32,
+    /// The players invited and not yet answering.
+    pub invites: u32,
+    /// Its world.
+    pub world: WorldId,
+}
+
+/// Result of `club.show`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubReport {
+    /// The club.
+    pub club: ClubSummary,
+    /// Its members and invites, by account.
+    pub members: Vec<ClubMemberRank>,
+    /// Ranks 0 to 8 and what each may do.
+    pub ranks: Vec<ClubRankPermissions>,
+}
+
+/// A club member's place: its account and its rank, 1 (Invited) to 8 (Master).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubMemberRank {
+    /// The account.
+    pub account: AccountId,
+    /// `KClubRank`.
+    pub rank: u8,
+}
+
+/// What a club's rank may do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClubRankPermissions {
+    /// `KClubRank`, 0 to 8.
+    pub rank: u8,
+    /// The club's own name for it, if it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its `KClubRankPermissions` ids.
+    pub permissions: Vec<u8>,
+    /// Whether the club changed them from the defaults (data/clubs.yaml).
+    pub changed: bool,
+}
+
 /// Result of `garden.age`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GardenAged {
@@ -893,6 +945,75 @@ pub struct SkillSet {
     pub profession: String,
     /// Its skill now.
     pub skill: u32,
+}
+
+/// One trading post in use, of `trade.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradePostReport {
+    /// The world it stands in.
+    pub world: WorldId,
+    /// The world's name.
+    pub world_name: String,
+    /// The post's entity.
+    pub post: u64,
+    /// How many players are listed at it, waiting for a trade.
+    pub pending: u32,
+    /// Its running trades.
+    pub trades: Vec<TradeReport>,
+}
+
+/// One running trade at a post.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeReport {
+    /// Its key in the post's trades.
+    pub key: i64,
+    /// Its two sides, the one who started it first.
+    pub sides: Vec<TradeSideReport>,
+    /// Whole seconds since an offer or a state last changed.
+    pub idle_s: u64,
+}
+
+/// One side of a trade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeSideReport {
+    /// The player's account.
+    pub account: AccountId,
+    /// `offering`, `locked_in` or `accepted`.
+    pub state: String,
+    /// How many stacks its Escrow holds.
+    pub offered: u32,
+}
+
+/// One Marketplace listing, of `market.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListingReport {
+    /// Its id.
+    pub id: String,
+    /// The seller's account.
+    pub seller: AccountId,
+    /// The seller's listing slot.
+    pub slot: u32,
+    /// The item's prefab.
+    pub prefab: String,
+    /// How many.
+    pub count: u32,
+    /// The total price, in flux.
+    pub price: i64,
+    /// Its state, an open listing past its end shown as expired.
+    pub state: ListingStateName,
+    /// When it was listed.
+    pub listed: Timestamp,
+    /// When it ends.
+    pub ends: Timestamp,
+}
+
+/// Result of `market.cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListingCancelled {
+    /// The listing, revoked.
+    pub listing: ListingReport,
+    /// Whether its seller was in a world and was shown its slots at once.
+    pub told: bool,
 }
 
 /// Result of `player.where`.
@@ -953,7 +1074,7 @@ pub struct WorldResetReport {
     pub world: WorldSummary,
     /// Block edits discarded.
     pub chunk_edits_removed: u64,
-    /// Placed objects discarded (docs/showcase.md step W7); 0 from a troved before it.
+    /// Placed objects discarded; 0 from an older troved that does not report them.
     #[serde(default)]
     pub objects_removed: u64,
 }

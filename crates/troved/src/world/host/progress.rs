@@ -1,4 +1,4 @@
-//! An admin's change of a class's progress (`xp.grant`, `level.set`; docs/gear-plan.md step 9c).
+//! An admin's change of a class's progress (`xp.grant`, `level.set`).
 //!
 //! [`WorldHost::change_progress`] gives a class of an account's player experience
 //! ([`ProgressChange::Gain`], levels gained as a kill's are) or sets its level
@@ -14,23 +14,21 @@
 //! it in `profile_meta`'s `extra` ([`MASTERY_KEY`]); a player joins with it in its own entity's
 //! 0x1C4 (`crate::world::content::MASTERY`, the others' view its level) and its power rank in its
 //! stats (`trove_world::stats::Source::Mastery`). A player in a world gets, as the official
-//! mastery grants came (OBSERVED forms, docs/gear-plan.md step 9c): `GrantExperience` on 0x1C4's
+//! mastery grants came (OBSERVED forms): `GrantExperience` on 0x1C4's
 //! index 226 ([`protocol::mastery_experience`]) when it gained, `ApplyLevelUpEffects` on 226
 //! after a level up ([`protocol::mastery_level_up`], to the others too), then 0x1C4 whole (the
 //! others its level when it changed), then the new stats and power rank. Level 0 is a player
-//! without mastery: 0x1C4 at the client's defaults, no power rank (the owner's decision 6).
+//! without mastery: 0x1C4 at the client's defaults, no power rank.
 //!
-//! Play pays mastery as the files do (progression design-v2 2.7): each collectable a player earns
+//! Play pays mastery as the files do: each collectable a player earns
 //! in play ([`WorldHost::collected_mastery`]), a badge's through `super::badges` alone, each class
 //! level gained in play with its milestones and new level skins ([`WorldHost::class_mastery`]) and
 //! each profession tier a craft passes ([`WorldHost::tier_mastery`]), each told with its source,
 //! detail and name. An admin's grant is told under [`protocol::MASTERY_NO_SOURCE`]; its class
 //! levels and skills pay nothing.
 //!
-//! A level reached for the first time pays its rewards' claims of credits and cubits (shop design
-//! section 7.1, [`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry.
-
-use std::sync::Arc;
+//! A level reached for the first time pays its rewards' claims of credits and cubits
+//! ([`WorldHost::pay_mastery`]); a player's levels before are paid at its next entry.
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, warn};
@@ -69,11 +67,11 @@ pub(crate) const PLAYER_PRIVILEGE: i64 = 100;
 const CLASS_LEVEL_SOURCE: i64 = 8;
 
 /// A class's milestones, each its level and source: ClassLevel20Milestone and ClassLevelMax (FACT,
-/// the client's names), detail the level (ours, design-v2 U16).
+/// the client's names), detail the level (ours).
 const CLASS_MILESTONES: [(u32, i64); 2] = [(20, 9), (MAX_LEVEL, 10)];
 
 /// The mastery source of a profession tier passed: ProfessionTier (FACT, the client's name), detail
-/// the profession (ours, design-v2 U16).
+/// the profession (ours).
 const PROFESSION_TIER_SOURCE: i64 = 11;
 
 /// A player's Trove mastery as the store keeps it ([`MASTERY_KEY`]), made sound when read
@@ -103,9 +101,7 @@ impl StoredMastery {
 pub(crate) struct MasteryMade {
     /// Whether the player was in a world and saw it at once.
     pub(crate) online: bool,
-    /// Its mastery before.
     pub(crate) before: Mastery,
-    /// Its mastery now.
     pub(crate) after: Mastery,
     /// The experience that took it there, 0 when it went down.
     pub(crate) gained: u32,
@@ -128,9 +124,7 @@ pub(crate) struct ProgressMade {
     pub(crate) active: bool,
     /// Whether the player was in a world and saw it at once.
     pub(crate) online: bool,
-    /// The class's progress before.
     pub(crate) before: Progress,
-    /// Its progress now.
     pub(crate) after: Progress,
     /// The experience that took it there, 0 when it went down.
     pub(crate) gained: u32,
@@ -145,7 +139,6 @@ pub(crate) enum ProgressRefusal {
     /// trove-world refused.
     #[error(transparent)]
     World(#[from] WorldError),
-    /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -300,9 +293,7 @@ impl WorldHost {
         }
         self.deliver_frame(session, own, Delivery::Reliable);
         if !seen.is_empty() {
-            for other in self.world_mates(session) {
-                self.deliver_frame(other, seen.clone(), Delivery::Reliable);
-            }
+            self.deliver_to_mates(session, &seen, Delivery::Reliable);
         }
         if level_changed {
             self.keep_look(session);
@@ -391,7 +382,7 @@ impl WorldHost {
 
     /// The grants of Trove mastery the collectables `new` (each `KCollectionType` and key) pay
     /// their player in play (module docs): a style under the helmet's source when the look of gear
-    /// holds it as of the Helmet appearance type (design-v2 D29, INFERRED); a badge pays nothing
+    /// holds it as of the Helmet appearance type (INFERRED); a badge pays nothing
     /// here.
     pub(super) fn collected_mastery(&self, new: &[(i64, String)]) -> Vec<MasteryGrant> {
         let content = self.registry.content();
@@ -414,8 +405,8 @@ impl WorldHost {
 
     /// The grants of Trove mastery its active class's `levels` up to `progress` pay `profile`'s
     /// player in play (module docs): each level gained, the milestones among them, then each level
-    /// skin of the class's that the levels reach and the player had not earned (design-v2 M3,
-    /// INFERRED), as a costume of its multiplier.
+    /// skin of the class's that the levels reach and the player had not earned (INFERRED), as a
+    /// costume of its multiplier.
     pub(super) fn class_mastery(
         &self,
         profile: &PlayerProfile,
@@ -491,7 +482,7 @@ impl WorldHost {
     }
 
     /// Pays `account` the rewards of the mastery levels above the highest paid
-    /// ([`MASTERY_PAID_KEY`]) up to `level` (shop design section 7.1), each claim paid whole, at a
+    /// ([`MASTERY_PAID_KEY`]) up to `level`, each claim paid whole, at a
     /// level gained and at join.
     pub(super) fn pay_mastery(&mut self, store: &mut Store, account: AccountId, level: u32) {
         let Some(catalog) = self.catalog.clone() else {
@@ -503,7 +494,7 @@ impl WorldHost {
         else {
             return;
         };
-        let content = Arc::clone(self.registry.content());
+        let content = self.registry.content();
         let ids = content.mastery.rewards_above(paid, level);
         let keys: Vec<String> = ids.iter().map(|id| format!("{prefix}{id}")).collect();
         let product = catalog.claimed(&content.claims, &keys, Claiming::NoItems);
@@ -576,6 +567,10 @@ impl WorldHost {
             return;
         };
         member.mastery = after;
+        self.market_opened(session, (before.level, after.level));
+        let Some(member) = self.members.get_mut(&session) else {
+            return;
+        };
         if let Some(tally) = member.tally.as_mut() {
             tally.score(super::boards::Source::Mastery, after.total as f64);
         }
@@ -607,9 +602,7 @@ impl WorldHost {
         }
         self.deliver_frame(session, own, Delivery::Reliable);
         if !seen.is_empty() {
-            for other in self.world_mates(session) {
-                self.deliver_frame(other, seen.clone(), Delivery::Reliable);
-            }
+            self.deliver_to_mates(session, &seen, Delivery::Reliable);
         }
         match self.registry.set_mastery(session, after.level) {
             Ok(events) => {

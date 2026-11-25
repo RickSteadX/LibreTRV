@@ -2,37 +2,27 @@
 //! of data/store.yaml ([`StoreData`]), checked against the install's items at load, and the book
 //! that answers `RequestProductList` for each tab.
 //!
-//! A store product that gives only items goes in the form the client checks bag room for (FACT,
+//! A product that gives only items uses the form the client checks bag room for (FACT,
 //! `FUN_140380e40`; design section 2.4): f8 names its entitlement, its own id, which its book's f2
-//! holds with f1 true and one Item grant per prefab. Any other lists its grants in f11, where the
-//! client draws it Owned once every collectable or recipe it grants is in the player's 0x1BC
-//! (FACT, the ownership steps). Its other fields are the class products' ([`super::store`]); a
-//! row's name and description keys are `$StoreProduct_`, its id in small letters or its row's key,
-//! then `_name` or `_description` (OBSERVED). The collectables and recipes of the collection
-//! tables' Store groups are made from the install ([`StoreData::families`]). The New tab lists the
-//! products the data names beside their own tab. A purchase names a product of a book the player
-//! is served ([`Catalog::resolve`], design M1); a product of no tab is in no book, and only an
-//! admin grants it ([`Catalog::product`]). A product with a buy-once key carries it in f14, and is
-//! owned once the account holds the key (FACT, the ownership steps). A coin or an unlocker gives a
-//! class page's product or one of the data ([`Catalog::unlock`]), whose book of conveyances is
-//! built by the class rule ([`super::store::conveyance`]; design section 5.3). A product may give
-//! days of Patron ([`Catalog::patron`]), whose stats the Patron row names
-//! ([`Catalog::patron_stats`]); a row of months is drawn as a Patron tile. The Deals tab is each
-//! player's own ([`DealBook`]), and a purchase there names a deal its list holds. A product with
-//! a window (`from`, `until`) is listed only within it, a sale lowers its prices for its while
-//! ([`Sales`]), and the runtime file of `world.store` adds or replaces rows
-//! ([`StoreData::with_file`]). An admin grants a named list as a product ([`Catalog::list`]).
+//! holds with f1 true and one Item grant per prefab; a product of items with a boost among them
+//! also lists them in f11, where the client's active-boost test reads them (FACT). Any other lists
+//! its grants in f11, drawn Owned once every collectable or recipe it grants is in the player's
+//! 0x1BC; a buy-once key goes in f14 and makes it owned once the account holds the key (FACT, the
+//! ownership steps). Other fields are the class products' ([`super::store`]). Name and description
+//! keys are `$StoreProduct_`, the id in small letters or the row's key, then `_name` or
+//! `_description` (OBSERVED).
 //!
-//! The load check (design section 3.4) leaves out, with a warning naming it, a product of an item
-//! the install lacks or of one troved serves no use of, one of a collectable or a recipe its
-//! players cannot own, and a listed one whose name, description or image the install lacks
-//! ([`WorldContent::shown`], design S6). An item has a use when it opens as a lootbox, is a piñata,
-//! is taken by a box that opens, a recipe, an upgrade or the gem forge, is gear or a gem, unlocks
-//! collectables or draws one when used, or gives a class or a product of the store that passes the
-//! check and gives something, a collectable among it ([`Uses`]). A
-//! grant's target goes on the wire as troved's players own it (design S7). A boost
-//! ([`trove_world::boosts`]) and a fishing bait ([`trove_world::baits`]) have a use, and a product of items with a boost among them lists them
-//! in f11, where the client's active-boost test reads them (FACT, design section 2.4).
+//! A purchase names a product of a book the player is served ([`Catalog::resolve`]); a product of
+//! no tab only an admin grants ([`Catalog::product`], [`Catalog::list`]). A coin or an unlocker
+//! gives a product through the class rule's book of conveyances ([`Catalog::unlock`],
+//! [`super::store::conveyance`]). Patron: [`Catalog::patron`], [`Catalog::patron_stats`]. Deals
+//! are per player ([`DealBook`]), windows and sales govern listing and prices ([`Sales`]), and
+//! `world.store` adds or replaces rows ([`StoreData::with_file`]).
+//!
+//! The load check (design section 3.4) drops, with a warning, a product of an item the install
+//! lacks or troved has no use for ([`Uses`]), of a collectable or recipe players cannot own, or
+//! whose name, description or image the install lacks ([`WorldContent::shown`]). Grant targets go
+//! on the wire as troved's players own them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -82,7 +72,7 @@ const CONVEYANCES: &str = "_CONVEYANCES";
 /// The most products a tab's book lists: the official server's longest book, the Style tab's 157
 /// (OBSERVED, S1). The client draws every tile of a tab in one frame (FACT `FUN_140383690`), and
 /// its watchdog ends the game once a frame has run 20 s (FACT `FUN_1401f7210`, `FUN_1408ade20`):
-/// 670 Style tiles did (OBSERVED, the owner's three crashes of 2026-11-06).
+/// 670 Style tiles did (OBSERVED, three crashes).
 const MOST_LISTED: usize = 157;
 
 /// The collectables a grant names: the collection table, the `KGrantType`, and the
@@ -395,11 +385,7 @@ impl StoreData {
             }
         }
         for row in &self.products {
-            let items = row.items.iter();
-            let items = items.map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
-            let others = row.grants.iter();
-            let others = others.map(|(kind, target)| (*kind, target.clone(), 1));
-            let grants: Vec<_> = items.chain(others).collect();
+            let grants = row_grants(&row.items, &row.grants);
             let home = row.home.clone().or_else(|| row.tab.clone());
             let id = row.id.clone().or_else(|| stack_id(&grants));
             let (Some(id), Some(home)) = (id, home) else {
@@ -451,18 +437,12 @@ impl StoreData {
     /// earlier.
     #[must_use]
     pub(crate) fn lists(&self) -> BTreeMap<String, Product> {
-        let lists = self.entitlements.iter().map(|row| {
-            let items = row.items.iter();
-            let items = items.map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
-            let others = row.grants.iter();
-            let others = others.map(|(kind, target)| (*kind, target.clone(), 1));
-            Product {
-                id: row.id.clone(),
-                grants: items.chain(others).collect(),
-                gives_credits: row.gives_credits,
-                patron_days: row.patron_days,
-                ..Product::default()
-            }
+        let lists = self.entitlements.iter().map(|row| Product {
+            id: row.id.clone(),
+            grants: row_grants(&row.items, &row.grants),
+            gives_credits: row.gives_credits,
+            patron_days: row.patron_days,
+            ..Product::default()
         });
         lists.map(|list| (list.id.clone(), list)).collect()
     }
@@ -519,6 +499,21 @@ impl StoreData {
         }
         products
     }
+}
+
+/// The grants of a row's `items`, each an Item grant of its count, then of its other `grants`, one
+/// each.
+fn row_grants(
+    items: &BTreeMap<String, u32>,
+    grants: &BTreeMap<i64, String>,
+) -> Vec<(i64, String, u32)> {
+    let items = items
+        .iter()
+        .map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
+    let others = grants
+        .iter()
+        .map(|(kind, target)| (*kind, target.clone(), 1));
+    items.chain(others).collect()
 }
 
 /// The stat and the operation of a Patron row's `op` (`add` or `multiply`) of `stat`, by its exe
@@ -639,10 +634,9 @@ impl Product {
 
     /// Its grants, `MTXGrant`s.
     fn grants(&self) -> Result<Vec<Val>, BuildError> {
-        let grants = self.grants.iter().map(|(kind, target, count)| {
-            #[allow(clippy::cast_precision_loss)] // a stack's count
-            grant(*kind, target, *count as f32)
-        });
+        // A stack's count, which an f32 holds exactly.
+        let grants = self.grants.iter();
+        let grants = grants.map(|(kind, target, count)| grant(*kind, target, *count as f32));
         grants.collect()
     }
 
@@ -987,7 +981,7 @@ impl Catalog {
             }
             products.insert(product.id.clone(), product);
         }
-        // A product cut from every book is no longer sold (M1); an admin may still grant it.
+        // A product cut from every book is no longer sold; an admin may still grant it.
         let still = cut(&mut tabs);
         for product in products.values_mut() {
             let tab = product.tab.as_deref();
@@ -1105,7 +1099,7 @@ impl Catalog {
     }
 
     /// The product a purchase of `id` buys, `_DEAL_CONVEYANCE` stripped: one of the book of its tab
-    /// that the player is served then (design M1), or why it is refused ([`PurchaseRefusal`]).
+    /// that the player is served then, or why it is refused ([`PurchaseRefusal`]).
     ///
     /// # Errors
     ///
@@ -1140,7 +1134,7 @@ impl Catalog {
 
     /// What an item gives of the product `id` (design section 5.3): a class page's product,
     /// `_CONVEYANCE` stripped, granting its class, or a product of the data, of the page `page`
-    /// alone for a coin's pick (design M2); `None` for any other.
+    /// alone for a coin's pick; `None` for any other.
     #[must_use]
     pub(crate) fn unlock(&self, id: &str, page: Option<&str>) -> Option<Product> {
         let bare = id.strip_suffix(CONVEYANCE).unwrap_or(id);
@@ -1329,8 +1323,7 @@ mod tests {
         object.get(field).and_then(Value::as_zigzag).unwrap()
     }
 
-    /// The install's Dragons tab sells the three Dragon Coin Boosts, now that they have a use
-    /// (challenges step CH6).
+    /// The install's Dragons tab sells the three Dragon Coin Boosts, which have a use.
     #[test]
     fn the_dragons_book_sells_the_dragon_coin_boosts() {
         let Some((.., catalog)) = install_catalog() else {

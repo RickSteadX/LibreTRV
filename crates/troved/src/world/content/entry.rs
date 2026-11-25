@@ -1,6 +1,5 @@
-//! The hub entry troved serves every player entering a world ([`HubEntry`], docs/refactor.md
-//! step 4.3): the parts of an entry the official server sent, held as a world model, and the
-//! players troved builds into it.
+//! The hub entry troved serves every player entering a world ([`HubEntry`]): the parts of an entry
+//! the official server sent, held as a world model, and the players troved builds into it.
 //!
 //! `trovecap world-entry --without-own-entity` cuts an entry out of a redacted capture into a
 //! `troveps-world-entry/2` file, which [`CapturedEntryContent`] reads. [`HubEntry::new`] holds its
@@ -24,15 +23,15 @@
 //!
 //! # An adventure world's entry
 //!
-//! An adventure world of a tier gets an entry made from the hub's ([`HubEntry::adventure`],
-//! docs/worlds-plan.md step W7): what every world's entry holds stays, the hub's own world goes.
-//! OBSERVED in the capture of 2026-10-26, whose three adventure entries hold the hub entry's kinds
+//! An adventure world of a tier gets an entry made from the hub's ([`HubEntry::adventure`]): what
+//! every world's entry holds stays, the hub's own world goes.
+//! OBSERVED in the adventure capture, whose three adventure entries hold the hub entry's kinds
 //! of message less its entities:
 //!
 //! | Part | The adventure world's entry |
 //! |---|---|
 //! | `WORLD_DATA` | troved's own, the world's definition ([`crate::protocol::WorldDefinition::adventure`]) |
-//! | `WORLD_ZONE_STATE` | the hub's, empty (the official adventure worlds' hold column states, UNKNOWN until W14) |
+//! | `WORLD_ZONE_STATE` | the hub's, empty (the official adventure worlds' hold column states, UNKNOWN) |
 //! | the map data | the column manifest of the entry's columns and a stub of each, which the world's model fills |
 //! | the notices, the permission state | the hub's |
 //! | the own `SetEffectivePrivilegeLevel` | the hub's (OBSERVED: 100 in the hub and in all three adventure worlds), or the player's privilege when an admin set one (`PlayerProfile::privilege`) |
@@ -64,13 +63,13 @@ use super::{
 };
 
 /// The hub's services an adventure world's entry leaves out (OBSERVED: S1's adventure world and
-/// the three of the capture of 2026-10-26 held every service of the hub but these,
+/// the three of the adventure capture held every service of the hub but these,
 /// docs/research/s2b-s7a-login-anatomy.md section 4.2).
 pub const HUB_ONLY_SERVICES: [&str; 2] = ["invasion", "progression"];
 
 /// The fishing service's component, `FishingService` (index 1018; FACT, the schema): field 0 the
 /// chance a lure nibbles before its bite (FACT `FUN_1406d6f70`).
-pub const FISHING_SERVICE: u64 = 0x7F4;
+pub(crate) const FISHING_SERVICE: u64 = 0x7F4;
 
 /// An adventure world's [`FISHING_SERVICE`] body: no nibble, f0 0.0 (OBSERVED in every adventure
 /// world of the goldens; the hubs' are 0.018 to 0.94, which the hub's entry keeps).
@@ -82,7 +81,7 @@ fn adventure_fishing_body() -> Vec<u8> {
 
 /// The net events about the player's own entity that an adventure world's entry keeps from the
 /// hub's: its privilege level (OBSERVED: 100 in the hub and in the three adventure worlds of the
-/// capture of 2026-10-26).
+/// adventure capture).
 const OWN_EVENTS: [&str; 1] = ["SetEffectivePrivilegeLevel"];
 
 /// [`super::START_LEVEL`] as the builder's levels count.
@@ -417,9 +416,13 @@ const CONTESTS: u64 = crate::protocol::CONTESTS_COMPONENT;
 /// The hourly challenge's component, which the entry's `challengeservice` carries.
 const CHALLENGE: u64 = crate::protocol::challenges::CHALLENGE_SERVICE_COMPONENT;
 
+/// The world permissions' component, which the entry's `worldpermissions` service carries (a club's
+/// world's zone records, `crate::protocol::clubs::world_permissions_body`).
+const PERMISSIONS: u64 = crate::protocol::clubs::WORLD_PERMISSIONS;
+
 /// The index in `services` of the first that holds the component `wire` (the contests' 0x2E6, the
-/// hourly challenge's 0x24E), when it takes troved's ([`with_component`], logged once); `None`
-/// when none holds one or it cannot.
+/// hourly challenge's 0x24E, the world permissions' 0xE4), when it takes troved's
+/// ([`with_component`], logged once); `None` when none holds one or it cannot.
 fn service_taking(services: &[Part<ServiceEntity>], wire: u64) -> Option<usize> {
     let holds = |service: &Part<ServiceEntity>| {
         let view = EntityView::parse(&service.part.entity).ok();
@@ -484,8 +487,7 @@ pub struct CapturedPlot {
     /// The path of the sign it shows, its 0x4A f0.
     pub sign: Option<String>,
     /// Whether the capture holds a cornerstone on it (an owner in f5, or a state other than 0):
-    /// troved serves its lot without the build (air from the floor up, the owner's decision of
-    /// 2026-10-31).
+    /// troved serves its lot without the build (air from the floor up).
     pub claimed: bool,
 }
 
@@ -646,6 +648,8 @@ pub struct HubEntry {
     contests: Option<usize>,
     /// The `challengeservice` service's index in `services` ([`service_taking`]).
     challenge: Option<usize>,
+    /// The `worldpermissions` service's index in `services` ([`service_taking`]).
+    permissions: Option<usize>,
     summary: HubEntrySummary,
 }
 
@@ -783,6 +787,7 @@ impl HubEntry {
         let daily_bonus = daily_bonus_days(&parts.services);
         let contests = service_taking(&parts.services, CONTESTS);
         let challenge = service_taking(&parts.services, CHALLENGE);
+        let permissions = service_taking(&parts.services, PERMISSIONS);
         let mut plots = Vec::new();
         for phase in &mut script {
             phase.retain(|slot| {
@@ -830,6 +835,7 @@ impl HubEntry {
             daily_bonus,
             contests,
             challenge,
+            permissions,
             summary,
         })
     }
@@ -859,16 +865,18 @@ impl HubEntry {
         Self::new(&synthetic_file(), Arc::new(players), starter_class)
     }
 
-    /// The entry with a service `name` of entity `id` besides its own (sent nowhere: for tests of
-    /// what the world host looks up among the services).
+    /// The entry with a service `name` of entity `id` besides its own, an empty 0x0 its one
+    /// component (sent nowhere: for tests of what the world host looks up among the services).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_service(mut self, id: u64, name: &str) -> Self {
+        let mut entity = trove_entity::EntityBuilder::new(0x36, id.cast_signed());
+        entity.push_raw(0x0, Vec::new());
         self.services.push(Part {
             part: ServiceEntity {
                 id,
                 name: Some(name.to_owned()),
-                entity: Bytes::new(),
+                entity: entity.assemble().into(),
             },
             subst: Vec::new(),
         });
@@ -907,6 +915,30 @@ impl HubEntry {
         self.daily_bonus = daily_bonus_days(&self.services);
         self.contests = service_taking(&self.services, CONTESTS);
         self.challenge = service_taking(&self.services, CHALLENGE);
+        self.permissions = service_taking(&self.services, PERMISSIONS);
+        self
+    }
+
+    /// The entry with `services` sent after its own services (a club's world's chests,
+    /// `crate::protocol::clubs::club_chest_service`).
+    #[must_use]
+    pub fn with_services(mut self, services: Vec<ServiceEntity>) -> Self {
+        for service in services {
+            self.services.push(Part {
+                part: service,
+                subst: Vec::new(),
+            });
+            let at = Slot::Service(self.services.len() - 1);
+            let phase = &mut self.script[PLAYER_LOADED];
+            let after = phase
+                .iter()
+                .rposition(|slot| matches!(slot, Slot::Service(_)))
+                .map(|last| last + 1)
+                .or_else(|| phase.iter().position(|slot| matches!(slot, Slot::Own)))
+                .unwrap_or(phase.len());
+            phase.insert(after, at);
+            self.summary.services += 1;
+        }
         self
     }
 
@@ -933,8 +965,8 @@ impl HubEntry {
     }
 
     /// The entry without the garden plants' upkeep entities of its spawn burst that stand in the
-    /// lot of one of its plots, which troved serves empty (`HubModel::clear_lots`; the gardening
-    /// design's D11: the hub capture's 60), and how many it left out: an entity holding the
+    /// lot of one of its plots, which troved serves empty (`HubModel::clear_lots`; OBSERVED: the
+    /// hub capture's 60), and how many it left out: an entity holding the
     /// gardening plant component 0x3A2, or one over a prefab `upkeep` takes (the capture's 60 name
     /// no prefab and hold 0x3A2).
     #[must_use]
@@ -1092,6 +1124,9 @@ impl HubEntry {
         let challenge = self
             .challenge
             .and_then(|_| service_taking(&services, CHALLENGE));
+        let permissions = self
+            .permissions
+            .and_then(|_| service_taking(&services, PERMISSIONS));
         Self {
             descriptor: Some(Part {
                 part: descriptor,
@@ -1113,6 +1148,7 @@ impl HubEntry {
             daily_bonus,
             contests,
             challenge,
+            permissions,
             summary,
         }
     }
@@ -1530,7 +1566,6 @@ impl HubEntry {
     /// builder's first), standing on the spawn block, holding nothing.
     fn fallback(&self, entry: &EntryContext) -> PlayerProfile {
         let [x, y, z] = entry.spawn_point;
-        #[allow(clippy::cast_precision_loss)]
         let position = [x as f32 + 0.5, y as f32, z as f32 + 0.5];
         let class = self
             .starter
@@ -1555,8 +1590,9 @@ impl HubEntry {
     }
 
     /// The message of `slot` for the entry `ids` describes, the Daily Bonus service on the
-    /// context's weekday, the service holding a 0x2E6 with the context's contests and the one
-    /// holding a 0x24E with its hourly challenge.
+    /// context's weekday, the service holding a 0x2E6 with the context's contests, the one
+    /// holding a 0x24E with its hourly challenge and the one holding a 0xE4 with its world's zone
+    /// records.
     fn message(
         &self,
         slot: Slot,
@@ -1574,6 +1610,7 @@ impl HubEntry {
                 let troveds = [
                     (self.contests, CONTESTS, &entry.contests),
                     (self.challenge, CHALLENGE, &entry.challenge),
+                    (self.permissions, PERMISSIONS, &entry.world_permissions),
                 ];
                 let mut ours: Option<Part<ServiceEntity>> = None;
                 for (holder, wire, body) in troveds {
@@ -2111,7 +2148,7 @@ mod tests {
             wire::WorldServiceState::TYPE_ID,
             vec![
                 RawField::uint(0, 12),
-                RawField::bytes(1, entity.clone()),
+                RawField::bytes(1, entity),
                 RawField::text(2, "AtlasPortalService"),
             ],
         );
@@ -2522,7 +2559,7 @@ mod tests {
         // The others' entity carries the social id the own entity got at the entry: the local
         // account id of the entry context.
         let at = EntryContext::new(3, "hub", WorldKind::Hub, 7, GLYPH, 77, [63, 91, 64])
-            .with_profile(profile.clone(), ids.embedded.clone());
+            .with_profile(profile, ids.embedded);
         let loaded = hub.player_loaded_messages(&at);
         let own_blob = wire::WorldLocalPlayerLoaded::from_raw(&loaded[0])
             .unwrap()

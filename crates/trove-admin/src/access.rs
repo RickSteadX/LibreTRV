@@ -63,11 +63,6 @@ impl AccessPolicy {
         Ok(Self::new(current_euid()?, admin_gid))
     }
 
-    /// The daemon's uid.
-    pub fn daemon_uid(&self) -> u32 {
-        self.daemon_uid
-    }
-
     /// Decides whether `actor` may use the endpoint.
     pub async fn check(&self, actor: &Actor) -> Access {
         if let Some(access) = self.check_ids(actor) {

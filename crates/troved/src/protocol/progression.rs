@@ -1,4 +1,4 @@
-//! The progression systems on the wire (the subclass and star chart design, section 2.3): the own
+//! The progression systems on the wire: the own
 //! entity's 0x7E8, f1 a string map of each system's `ProgressionStatus` by name, owner only
 //! (FACT form, `protocol/components/p1-103-457.yaml`; the order of its four lists INFERRED from
 //! the authority's offsets: f0 the upgrades held, f1 the open nodes, f2 and f3 the (upgrade,

@@ -104,8 +104,8 @@ pub(crate) enum Chain {
     /// A mob's, but for a mob's bullet: its hits are that mob's while it is in the world, and
     /// none after, and it wears by its f31 alone (`crate::ability_entities`).
     Mob,
-    /// A player's minion, or what one's chain cast: it wears and converts no block (ours, the
-    /// owner's rule; no capture holds a summon's block hit).
+    /// A player's minion, or what one's chain cast: it wears and converts no block (ours;
+    /// no capture holds a summon's block hit).
     Summon,
 }
 

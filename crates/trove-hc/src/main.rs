@@ -9,7 +9,7 @@
 //! trove-hc class --as <addr:port> --account-id <n> [same options] --class N|NAME [--stay SECS]
 //! ```
 //!
-//! The client behaves as the real client did in the S1 capture (see `trove_client::choices`), and
+//! The client behaves as the real client does in captures (see `trove_client::choices`), and
 //! every run ends with the logout notice, a game exit unless `--logout log-off`.
 //!
 //! `walk` sends one `MovementUpdate` per step from where the server put the player, at the real
@@ -18,7 +18,7 @@
 //!
 //! The `--as` address passes the destination guard of `trove_client::guard` before the catalog is
 //! read, a key loaded or a socket opened, as does the world address the server sends: trove-hc
-//! never talks to the official servers (docs/07-test-client.md). The identity is a test account id
+//! never talks to the official servers. The identity is a test account id
 //! with a placeholder email and a locally minted ticket, never a real one; the framing keys come
 //! from the install or a secrets directory, checked against the build profile, and are never
 //! printed.
@@ -206,12 +206,12 @@ async fn main() -> ExitCode {
         }
     };
 
-    let result = match &cli.command {
+    let outcome = match &cli.command {
         Command::Login(args) => run_login(out, name, target, loaded, args).await,
         Command::Walk(args) => run_walk(out, name, target, loaded, args).await,
         Command::Class(args) => run_class(out, name, target, loaded, args).await,
     };
-    match result {
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(()) => ExitCode::FAILURE,
     }
@@ -251,9 +251,9 @@ async fn logged_in(
             return Err(());
         }
     };
-    let result = session.login().await.map(|_| ());
+    let login = session.login().await.map(|_| ());
     out.trace(&session);
-    match result {
+    match login {
         Ok(()) => {
             out.in_game(&session);
             Ok(session)
@@ -273,10 +273,7 @@ async fn run_login(
     args: &LoginArgs,
 ) -> Result<(), ()> {
     let mut session = logged_in(out, name, target, loaded, &args.common).await?;
-    let deadline = Instant::now()
-        .checked_add(Duration::from_secs(args.stay))
-        .unwrap_or_else(Instant::now);
-    let result = print_events_until(out, &mut session, deadline, |_| true).await;
+    let result = print_events_until(out, &mut session, deadline_after(args.stay), |_| true).await;
     finish(out, session, args.common.logout, result).await
 }
 
@@ -303,13 +300,17 @@ async fn run_class(
     let result = async {
         session.switch_class(args.class).await?;
         out.class_sent(session.elapsed_ms(), args.class);
-        let deadline = Instant::now()
-            .checked_add(Duration::from_secs(args.stay))
-            .unwrap_or_else(Instant::now);
-        print_events_until(out, &mut session, deadline, |_| true).await
+        print_events_until(out, &mut session, deadline_after(args.stay), |_| true).await
     }
     .await;
     finish(out, session, args.common.logout, result).await
+}
+
+/// `secs` seconds from now, or now if that does not fit an `Instant`.
+fn deadline_after(secs: u64) -> Instant {
+    Instant::now()
+        .checked_add(Duration::from_secs(secs))
+        .unwrap_or_else(Instant::now)
 }
 
 /// Prints the events `show` picks until `deadline`, answering the server's liveness messages on

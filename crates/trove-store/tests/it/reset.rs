@@ -1,4 +1,4 @@
-//! `Profiles::reset`: the wipe of an account's profile (docs/showcase.md, P3).
+//! `Profiles::reset`: the wipe of an account's profile.
 
 use trove_store::{AccountId, CLASS_COLLECTION, ImportState, RESET_ACTION, StoreError};
 

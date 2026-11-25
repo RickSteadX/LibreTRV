@@ -1,5 +1,5 @@
 //! A player's own inventory requests: the moves its client asks for (docs/research/gear-inventory.md
-//! section 3, docs/gear-plan.md step 5), applied by the authority's rules of [`crate::inventory`]
+//! section 3), applied by the authority's rules of [`crate::inventory`]
 //! and told as [`WorldEvent::InventoryChanged`].
 //!
 //! | Request | Client event | Rules |
@@ -22,7 +22,7 @@ use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::inventory::{ContainerKind, InventoryRefusal, InventoryUpdate, QuickSlotMode};
 use crate::registry::Registry;
 
-/// One of a player's inventory requests (module docs), its containers named by kind and its slots
+/// One of a player's inventory requests, its containers named by kind and its slots
 /// local to them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InventoryRequest {
@@ -96,7 +96,7 @@ pub enum InventoryError {
 }
 
 impl Registry {
-    /// Applies `request` of `session`'s player (module docs) at `now`, `unix_secs` the wall clock's
+    /// Applies `request` of `session`'s player at `now`, `unix_secs` the wall clock's
     /// seconds, which the Deleted list notes for a kept item. Returns the events for the players
     /// present: to the player its [`WorldEvent::InventoryChanged`] with every slot that changed,
     /// to the others the slots of the containers they are shown, when there are any; none when

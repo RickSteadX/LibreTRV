@@ -1,10 +1,9 @@
 //! The generator's fixture schema (`tests/fixtures/gen-fixture/`), generated at build time by `build.rs`
-//! into `OUT_DIR`: every field kind and modifier compiles and round-trips, including those the
-//! protocol's own schema set does not use yet (nested structs, repeated fields, bools, enums, keyword
-//! field names, field names equal to the generated code's own locals, optional envelope payloads, forced
-//! zigzag, doubles, floats, bytes and results, defaults, embedded structs named and unnamed, lists of
-//! every kind, lists of lists, an envelope carrying a top-level type), the set's `HINTS` and its net
-//! events.
+//! into `OUT_DIR`: every field kind and modifier compiles and round-trips (nested structs, repeated
+//! fields, bools, enums, keyword field names, field names equal to the generated code's own locals,
+//! optional envelope payloads, forced zigzag, doubles, floats, bytes and results, defaults, embedded
+//! structs named and unnamed, lists of every kind, lists of lists, an envelope carrying a top-level
+//! type), the set's `HINTS` and its net events.
 
 // Included as a private module, so the generated API the tests do not call would count as dead code.
 #[allow(dead_code)]
@@ -154,7 +153,7 @@ fn defaults_use_the_constants() {
     assert_eq!(e.ratio.to_f64(), 0.0);
     assert_eq!(e.opaque_struct, RawMessage::empty(0));
     assert!(e.numbers.is_empty() && e.grid.is_empty() && e.tagged_list.is_none());
-    // The new kinds without a default start empty; those with one start from it.
+    // Floats, bytes and results without a default start empty; those with one start from it.
     assert_eq!((e.speed.to_bits(), e.level), (0, 0));
     assert_eq!(e.outcome, ResultValue::default());
     assert!(e.speeds.is_empty() && e.outcomes.is_none());
@@ -191,7 +190,7 @@ fn everything_round_trips() {
     assert_eq!(raw.fields.iter().filter(|f| f.num == 12).count(), 2);
     assert_eq!(raw.fields.iter().filter(|f| f.num == 23).count(), 2);
     assert_eq!(raw.fields.last(), Some(&RawField::uint(400, 1)));
-    // The new wires: a double, embedded structs (named and not) and lists.
+    // A double, embedded structs (named and not) and lists.
     let wire = |num: u32| raw.field(num).map(|f| f.wire);
     assert_eq!(
         [16, 18, 19, 20, 22, 24].map(wire),
@@ -275,7 +274,7 @@ fn embedded_struct_errors() {
             .to_string(),
         "EVERYTHING.tagged: TAGGED.name: wire 3 does not carry a length-delimited value"
     );
-    // Wrong wires for each new kind.
+    // Wrong wires for each of these kinds.
     for (num, kind) in [
         (16, "an f64"),
         (18, "an embedded struct"),
@@ -359,8 +358,8 @@ fn debug_masks_sensitive_fields() {
     assert!(absent.contains("private_tag: None"), "{absent}");
     assert!(absent.contains("private_tags: []"), "{absent}");
     assert!(debug.contains("ratio: 0.527"), "{debug}");
-    // The new kinds: numbers print, an unmarked result shows its code and the size of its text, a marked
-    // result one placeholder.
+    // Numbers print, an unmarked result shows its code and the size of its text, a marked result one
+    // placeholder.
     for name in ["Grace", "Heidi", "Ivan", "quiet"] {
         assert!(!debug.contains(name), "{name} in {debug}");
     }
@@ -566,7 +565,7 @@ fn empty_example() {
     );
 }
 
-/// The new kinds on the wire: a float is four bytes on wire 5, a byte one on wire 4, a result its code,
+/// Floats, bytes and results on the wire: a float is four bytes on wire 5, a byte one on wire 4, a result its code,
 /// length and text on wire 6; 0 and 1 of a float, a double or a byte go as wires 0 and 1 (the exe's
 /// rule, bit for bit: negative zero stays wire 5). Only a parse with the set's hints reads them back.
 #[test]

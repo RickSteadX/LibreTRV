@@ -38,13 +38,12 @@
 //! (entity kind 0, [`wires::ENTITY`]): it is projected in an entity of kind 0 only, and another
 //! kind's stays as it came.
 //!
-//! Status: leaving out the fields with bit 0x2 is OBSERVED for every (component, field) that
-//! reaches strangers. That a component whose fields are all owner-only shrinks to its ENDs, the
-//! stub strangers carry, is INFERRED (entities.md section 2). That the real client takes such an
-//! entity is UNKNOWN until two built players meet (R4 of docs/refactor.md).
+//! Leaving out the fields with bit 0x2 is OBSERVED for every (component, field) that reaches
+//! strangers. That an all-owner-only component shrinks to its ENDs is INFERRED (entities.md
+//! section 2); that the real client takes such an entity is UNKNOWN.
 //!
-//! Every body is read with the full grammar first ([`EntityView::parse`], [`ComponentView::parse`]):
-//! bytes the grammar cannot read are an error ([`ReadError`]), never passed on.
+//! Every body is read with the full grammar first: bytes it cannot read are a [`ReadError`], never
+//! passed on.
 
 use trove_content::binfab::{self, Object};
 
@@ -56,8 +55,8 @@ use crate::wires;
 /// docs/research/protocol-map/entities.md section 1: kind 0 is the player class).
 const PLAYER_KIND: u8 = 0;
 
-/// The slot containers whose slots, section 0 field 0 with flag word 0, only the owner gets
-/// (module docs): PersonalChest1 to 4 (0xF2 to 0xF8), CurrencyInventory 0x120, OverflowInventory
+/// The slot containers whose slots, section 0 field 0 with flag word 0, only the owner gets:
+/// PersonalChest1 to 4 (0xF2 to 0xF8), CurrencyInventory 0x120, OverflowInventory
 /// 0x150, BuildInventory 0x192 (the block bag), Deleted 0x2AA, AuctionInventory 0x2CA, GemInventory
 /// 0x2D8, PersonalChest5 0x390 and PersonalChest6 0x82E. For all but 0x2D8 the class's predicate
 /// at vtable +0x218 makes the slots owner-only, and 0x2D8's depends on an argument (FACT,
@@ -67,8 +66,8 @@ pub const PRIVATE_SLOTS: [u64; 12] = [
     0xf2, 0xf4, 0xf6, 0xf8, 0x120, 0x150, 0x192, 0x2aa, 0x2ca, 0x2d8, 0x390, 0x82e,
 ];
 
-/// The entity other players get of the player whose own entity is `entity` (module docs), in the
-/// same framing, `[kind][zigzag id][uleb length][components]`, as `WORLD_PLAYER_FULL_DATA` field 1
+/// The entity other players get of the player whose own entity is `entity`, in the same framing,
+/// `[kind][zigzag id][uleb length][components]`, as `WORLD_PLAYER_FULL_DATA` field 1
 /// carries it deflated.
 ///
 /// # Errors
@@ -97,7 +96,7 @@ pub fn others_view(entity: &[u8]) -> Result<Vec<u8>, ReadError> {
     }))
 }
 
-/// One whole component body of a player's entity as the other players get it (module docs), for a
+/// One whole component body of a player's entity as the other players get it, for a
 /// `WORLD_ENTITY_UPDATE` that rewrites the player's components, such as a class switch. Component
 /// 0 is read as a player's own sections.
 ///
@@ -108,9 +107,8 @@ pub fn others_body(wire: u64, body: &[u8]) -> Result<Vec<u8>, ReadError> {
     Ok(project(&ComponentView::parse(wire, body)?))
 }
 
-/// `component`'s body without the fields only the owner gets: re-encoded from its sections when
-/// one goes, else as it came. A component the schema does not have keeps its sections' ENDs alone
-/// (module docs).
+/// `component`'s body without the fields only the owner gets: re-encoded when one goes, else as
+/// it came. A component the schema does not have keeps its sections' ENDs alone.
 fn project(component: &ComponentView<'_>) -> Vec<u8> {
     let Some(def) = component.def() else {
         let ends: Vec<Object<'_>> = component
@@ -150,10 +148,8 @@ fn project(component: &ComponentView<'_>) -> Vec<u8> {
 }
 
 /// Whether the `rank`-th field numbered `num` of section `section` (0 the first) is one only the
-/// owner gets: its flag word has bit 0x2, or it is the slots of a [`PRIVATE_SLOTS`] container. A
-/// class may list a number more than once, and the client takes a body's fields against its
-/// descriptors in order (FACT, docs/research/protocol-map/encoding.md section 3), as
-/// [`ComponentView`] reads them; a field the section does not list is not.
+/// owner gets. A class may list a number more than once, and the client takes a body's fields
+/// against its descriptors in order (FACT, docs/research/protocol-map/encoding.md section 3).
 fn owner_only(def: &ComponentDef, section: usize, num: u64, rank: usize) -> bool {
     if section == 0 && num == 0 && PRIVATE_SLOTS.contains(&def.wire) {
         return true;
@@ -171,7 +167,6 @@ mod tests {
     use super::*;
     use crate::{Body, EmbeddedEntity, EntityBuilder, Note, Obj, Schema, Val};
 
-    /// The field numbers of each section of a body that reads whole.
     fn numbers(wire: u64, body: &[u8]) -> Vec<Vec<u64>> {
         let view = ComponentView::parse(wire, body).unwrap();
         (0..view.sections().len()).map(|i| view.fields(i)).collect()

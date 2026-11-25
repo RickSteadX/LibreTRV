@@ -1,10 +1,9 @@
 //! Community chests: a placed object's own storage, which every player of its world may use
-//! (docs/gear-plan.md step 16, the owner's decision 9; docs/research/gear-inventory.md section
-//! 4.2).
+//! (docs/research/gear-inventory.md section 4.2).
 //!
 //! The storage belongs to the placed object: the client's chest window shows, and its `GiveTo`
-//! names, the chest entity's `ServiceInventory` (0x822, registry index 1041; OBSERVED on the rig,
-//! 2026-10-27), not the prefab's FlatInventory (0x16, FACT the install), whose size troved keeps
+//! names, the chest entity's `ServiceInventory` (0x822, registry index 1041; OBSERVED on the rig),
+//! not the prefab's FlatInventory (0x16, FACT the install), whose size troved keeps
 //! ([`crate::WorldContent::chest_slots`]). A move is a `GiveTo` naming the object's entity and that
 //! index, or a `TakeFrom` naming it as the source (the parameter layouts are FACT,
 //! crates/troved/src/world/inventory.rs). The client opens it only for a player meeting its 0x1DE
@@ -15,7 +14,19 @@
 //! ([`trove_store::ChestItems`]) and told
 //! ([`WorldEvent::ChestChanged`]); a chest holding items is not taken away. Personal chests are the
 //! player's own containers.
+//!
+//! Club chests: a placed object whose prefab's 0xD8 f0 is 1 (the Club
+//! Chest) or 2 (the Club Officer Chest) is a [`ChestKind::Club`] or [`ChestKind::Officer`] (FACT,
+//! the install; the window's branch `FUN_14026c0c0`). Its storage is its club's, one for each kind
+//! however many are placed, kept per club ([`trove_store::ClubChestItems`]) at the club data's size
+//! ([`crate::clubs::ClubData::chest_size`]); the window shows and the moves name the world service
+//! `clubchest` or `officerchest` and its 0x1A6 (index 211, [`ContainerKind::ClubService`]; FACT
+//! `FUN_14073bdd0`). Only in its club's world, and only for a rank holding ClubChest or OfficerChest
+//! ([`ChestError::Rank`]; the client asks the same, FACT `FUN_14073bcf0`); a move is told to every
+//! player of the world ([`WorldEvent::ClubChestChanged`]). Taking a club chest away keeps what its
+//! club stored. The moves' form is the community chest's with 211 (INFERRED).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +34,7 @@ use std::time::Instant;
 use tracing::warn;
 use trove_store::{ChestRow, ObjectId, Store};
 
+use crate::clubs::{ClubId, Permission};
 use crate::error::WorldError;
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::inventory::{Container, ContainerKind, InventoryRefusal, Slot, row_data, row_item};
@@ -37,6 +49,10 @@ pub enum ChestError {
     /// The rules refuse it: no community chest of its world, out of reach, or the move's own.
     #[error("refused: {0}")]
     Refused(#[from] InventoryRefusal),
+    /// A club chest outside its club's world, or for a player whose rank there lacks the chest's
+    /// permission (ClubChest, OfficerChest).
+    #[error("the player's club rank does not open this chest")]
+    Rank,
     /// The chest could not be read from the store.
     #[error(transparent)]
     Store(#[from] trove_store::StoreError),
@@ -47,10 +63,84 @@ pub const COMMUNITY_CHESTS: [&str; 1] = ["placeable/chest_community_interactive"
 
 /// Whether the placed object of prefab `path` is a community chest.
 #[must_use]
-pub fn is_community_chest(path: &str) -> bool {
+pub(crate) fn is_community_chest(path: &str) -> bool {
     COMMUNITY_CHESTS
         .iter()
         .any(|chest| chest.eq_ignore_ascii_case(path))
+}
+
+/// The club chests' interactives (FACT, the install), whose kind their 0xD8 gives
+/// ([`ChestKind::of_number`]).
+pub const CLUB_CHESTS: [&str; 2] = [
+    "placeable/chest_club_interactive",
+    "placeable/chest_club_officer_interactive",
+];
+
+/// What a placed chest is, its prefab's 0xD8 f0 (FACT, the install: 0, 1 and 2 on the three chest
+/// interactives; [`crate::WorldContent::chest_kind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ChestKind {
+    /// 0: a community chest, its own storage.
+    Community,
+    /// 1: a Club Chest, its club's storage.
+    Club,
+    /// 2: a Club Officer Chest, its club's officers' storage.
+    Officer,
+}
+
+impl ChestKind {
+    /// A club's two, the Club Chest's and the officers'.
+    pub(crate) const CLUBS: [Self; 2] = [Self::Club, Self::Officer];
+
+    /// The kind of 0xD8 f0 `number`.
+    #[must_use]
+    pub fn of_number(number: i64) -> Option<Self> {
+        match number {
+            0 => Some(Self::Community),
+            1 => Some(Self::Club),
+            2 => Some(Self::Officer),
+            _ => None,
+        }
+    }
+
+    /// The club permission that opens it; `None` for a community chest.
+    #[must_use]
+    pub fn permission(self) -> Option<Permission> {
+        match self {
+            Self::Community => None,
+            Self::Club => Some(Permission::ClubChest),
+            Self::Officer => Some(Permission::OfficerChest),
+        }
+    }
+
+    /// The world service the client's window shows it in, for a club's (FACT `FUN_14073bdd0`).
+    #[must_use]
+    pub fn service(self) -> Option<&'static str> {
+        match self {
+            Self::Community => None,
+            Self::Club => Some("clubchest"),
+            Self::Officer => Some("officerchest"),
+        }
+    }
+}
+
+/// Whose storage a chest shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Storage {
+    /// A community chest's own.
+    Placed(ObjectId),
+    /// A club's chest of a kind, the officer chest's with `officer`.
+    Club { club: ClubId, officer: bool },
+}
+
+impl Storage {
+    /// The store's name for it ([`trove_store::Held`]).
+    pub(crate) fn stored(self) -> trove_store::ChestStorage {
+        match self {
+            Self::Placed(object) => trove_store::ChestStorage::Placed(object),
+            Self::Club { club, officer } => trove_store::ChestStorage::Club { club, officer },
+        }
+    }
 }
 
 /// A move into or out of a community chest.
@@ -82,17 +172,29 @@ pub enum ChestMove {
     },
 }
 
-/// The chests the registry has loaded, and the slots it has yet to write.
+/// A chest's slots not yet written, as the store writes them ([`Chests::unsaved_of`]).
+#[derive(Debug)]
+pub(crate) struct UnsavedChest {
+    /// Whose storage.
+    pub(crate) key: Storage,
+    /// What the filled slots hold.
+    pub(crate) filled: Vec<ChestRow>,
+    /// The emptied slots.
+    pub(crate) emptied: Vec<u32>,
+}
+
+/// The chests the registry has loaded, community and club, and the slots it has yet to write.
 #[derive(Debug, Default)]
 pub(crate) struct Chests {
-    held: BTreeMap<ObjectId, Container>,
-    unsaved: BTreeMap<ObjectId, BTreeSet<usize>>,
-    /// How many slots each holds.
+    held: BTreeMap<Storage, Container>,
+    unsaved: BTreeMap<Storage, BTreeSet<usize>>,
+    /// How many slots a community chest holds.
     slots: usize,
 }
 
 impl Chests {
-    /// No chest loaded yet, each of `slots` slots ([`crate::WorldContent::chest_slots`]).
+    /// No chest loaded yet, a community chest of `slots` slots
+    /// ([`crate::WorldContent::chest_slots`]).
     pub(crate) fn new(slots: usize) -> Self {
         Self {
             slots,
@@ -100,43 +202,52 @@ impl Chests {
         }
     }
 
-    /// The chest of `object`, loaded from the store the first time.
+    /// The storage of `key`, of `slots` slots, loaded from the store the first time.
     fn load(
         &mut self,
         store: &mut Store,
-        object: ObjectId,
+        key: Storage,
+        slots: usize,
         ids: &crate::events::EntityIds,
         tiers: &trove_content::tables::GemTiers,
     ) -> Result<&mut Container, trove_store::StoreError> {
-        if let std::collections::btree_map::Entry::Vacant(vacant) = self.held.entry(object) {
-            let mut chest = Container::new(ContainerKind::Service, self.slots);
-            for row in store.chest_items().load(object)? {
-                let Ok(at) = usize::try_from(row.slot) else {
-                    continue;
-                };
-                let item = chest
-                    .valid(at)
-                    .then(|| row_item(&row.prefab, row.data.as_ref(), ids));
-                match item.flatten() {
-                    Some((item, _)) => chest.put(
-                        at,
-                        Some(Slot {
-                            item,
-                            count: row.count,
-                        }),
-                    ),
-                    None => {
-                        warn!(object = %object, slot = row.slot, "a chest's stored slot does not read; left in the store")
-                    }
+        let vacant = match self.held.entry(key) {
+            Entry::Occupied(held) => return Ok(held.into_mut()),
+            Entry::Vacant(vacant) => vacant,
+        };
+        let (kind, rows) = match key {
+            Storage::Placed(object) => (ContainerKind::Service, store.chest_items().load(object)?),
+            Storage::Club { club, officer } => (
+                ContainerKind::ClubService,
+                store.club_chest_items().load(club, officer)?,
+            ),
+        };
+        let mut chest = Container::new(kind, slots);
+        for row in rows {
+            let Ok(at) = usize::try_from(row.slot) else {
+                continue;
+            };
+            let item = chest
+                .valid(at)
+                .then(|| row_item(&row.prefab, row.data.as_ref(), ids));
+            match item.flatten() {
+                Some((item, _)) => chest.put(
+                    at,
+                    Some(Slot {
+                        item,
+                        count: row.count,
+                    }),
+                ),
+                None => {
+                    warn!(chest = ?key, slot = row.slot, "a chest's stored slot does not read; left in the store")
                 }
             }
-            chest.settle(tiers);
-            vacant.insert(chest);
         }
-        Ok(self.held.get_mut(&object).expect("inserted above"))
+        chest.settle(tiers);
+        Ok(vacant.insert(chest))
     }
 
-    /// Loads the chest of `object` from the store (its world's load).
+    /// Loads the community chest of `object` from the store (its world's load).
     pub(crate) fn preload(
         &mut self,
         store: &mut Store,
@@ -144,12 +255,57 @@ impl Chests {
         ids: &crate::events::EntityIds,
         tiers: &trove_content::tables::GemTiers,
     ) -> Result<(), trove_store::StoreError> {
-        self.load(store, object, ids, tiers).map(|_| ())
+        let slots = self.slots;
+        (self.load(store, Storage::Placed(object), slots, ids, tiers)).map(|_| ())
     }
 
-    /// The chest of `object` as loaded, if it is.
+    /// The community chest of `object` as loaded, if it is.
     pub(crate) fn held(&self, object: ObjectId) -> Option<&Container> {
-        self.held.get(&object)
+        self.held.get(&Storage::Placed(object))
+    }
+
+    /// The store's rows of `slots` of the loaded chest of `object`: what the filled ones hold and
+    /// the emptied ones; `None` for a chest not loaded.
+    fn rows_of(&self, key: Storage, slots: &BTreeSet<usize>) -> Option<UnsavedChest> {
+        let chest = self.held.get(&key)?;
+        let mut filled = Vec::new();
+        let mut emptied = Vec::new();
+        for &at in slots {
+            let Ok(slot) = u32::try_from(at) else {
+                continue;
+            };
+            match chest.get(at) {
+                Some(held) => filled.push(ChestRow {
+                    slot,
+                    prefab: held.item.prefab.clone(),
+                    count: held.count,
+                    data: row_data(&held.item, None).flatten(),
+                }),
+                None => emptied.push(slot),
+            }
+        }
+        Some(UnsavedChest {
+            key,
+            filled,
+            emptied,
+        })
+    }
+
+    /// The unsaved slots of the storage among `keys` (what a world's players reach: its placed
+    /// community chests and its club's two), as the store writes them: what a move between owners
+    /// writes with it ([`crate::Registry::commit_held`]).
+    pub(crate) fn unsaved_of(&self, keys: impl IntoIterator<Item = Storage>) -> Vec<UnsavedChest> {
+        keys.into_iter()
+            .filter_map(|key| self.rows_of(key, self.unsaved.get(&key)?))
+            .collect()
+    }
+
+    /// Forgets the unsaved slots of `written`'s chests, which the store holds now: nothing
+    /// changed them since [`Chests::unsaved_of`] read them.
+    pub(crate) fn mark_written(&mut self, written: &[UnsavedChest]) {
+        for chest in written {
+            self.unsaved.remove(&chest.key);
+        }
     }
 
     /// Writes the slots not yet written; what fails stays unsaved. Returns how many chests it
@@ -158,31 +314,24 @@ impl Chests {
         let mut written = 0;
         let mut failure = None;
         let pending = std::mem::take(&mut self.unsaved);
-        for (object, slots) in pending {
-            let Some(chest) = self.held.get(&object) else {
+        for (key, slots) in pending {
+            let Some(UnsavedChest {
+                filled, emptied, ..
+            }) = self.rows_of(key, &slots)
+            else {
                 continue;
             };
-            let mut filled = Vec::new();
-            let mut emptied = Vec::new();
-            for &at in &slots {
-                let Ok(slot) = u32::try_from(at) else {
-                    continue;
-                };
-                match chest.get(at) {
-                    Some(held) => filled.push(ChestRow {
-                        slot,
-                        prefab: held.item.prefab.clone(),
-                        count: held.count,
-                        data: row_data(&held.item, None).flatten(),
-                    }),
-                    None => emptied.push(slot),
+            let wrote = match key {
+                Storage::Placed(object) => store.chest_items().write(object, &filled, &emptied),
+                Storage::Club { club, officer } => {
+                    (store.club_chest_items()).write(club, officer, &filled, &emptied)
                 }
-            }
-            match store.chest_items().write(object, &filled, &emptied) {
+            };
+            match wrote {
                 Ok(()) => written += 1,
                 Err(error) => {
-                    warn!(object = %object, %error, "writing a chest failed; it stays unsaved");
-                    self.unsaved.entry(object).or_default().extend(slots);
+                    warn!(chest = ?key, %error, "writing a chest failed; it stays unsaved");
+                    self.unsaved.entry(key).or_default().extend(slots);
                     failure.get_or_insert(WorldError::from(error));
                 }
             }
@@ -190,22 +339,87 @@ impl Chests {
         (written, failure)
     }
 
-    /// Forgets the chest of `object`, taken away.
+    /// Forgets the community chest of `object`, taken away.
     pub(crate) fn forget(&mut self, object: ObjectId) {
-        self.held.remove(&object);
-        self.unsaved.remove(&object);
+        self.held.remove(&Storage::Placed(object));
+        self.unsaved.remove(&Storage::Placed(object));
+    }
+
+    /// Forgets `club`'s chests, written first, its world unloaded: the next load of its world,
+    /// maybe on another thread, reads them from the store. Returns the first write error; the
+    /// chests stay held then.
+    pub(crate) fn release_club(
+        &mut self,
+        store: &mut Store,
+        club: ClubId,
+    ) -> Result<(), WorldError> {
+        if let (_, Some(error)) = self.flush(store) {
+            return Err(error);
+        }
+        self.held
+            .retain(|key, _| !matches!(key, Storage::Club { club: of, .. } if *of == club));
+        Ok(())
     }
 }
 
+/// A chest a move or a look names: its object, where it stands, and whose storage it shows.
+struct Named {
+    cell: crate::geom::BlockPos,
+    kind: ChestKind,
+    key: Storage,
+    slots: usize,
+}
+
 impl Registry {
-    /// `session`'s player moves items into or out of the community chest shown as `chest`,
-    /// at `now`, within tuning.yaml's loot `chest_reach`
-    /// ([`WorldEvent::ChestChanged`]); written at the next flush.
+    /// The chest shown as `chest` in `session`'s player's world: a community chest, or a club's
+    /// in its club's world for a rank that opens it (module docs).
+    fn named_chest(&self, session: SessionId, chest: EntityId) -> Result<Named, ChestError> {
+        let world = self.world_of(session).ok_or(ChestError::NotInWorld)?;
+        let instance = self.instance(world).ok_or(ChestError::NotInWorld)?;
+        let content = instance.content();
+        let (object, cell, kind) = (instance.objects())
+            .find(|view| view.entity == Some(chest))
+            .and_then(|view| Some((view.id, view.cell, content.chest_kind(&view.path)?)))
+            .ok_or(InventoryRefusal::NoAccess)?;
+        let Some(permission) = kind.permission() else {
+            let (key, slots) = (Storage::Placed(object), self.chests.slots);
+            return Ok(Named {
+                cell,
+                kind,
+                key,
+                slots,
+            });
+        };
+        let account = instance
+            .player(session)
+            .ok_or(ChestError::NotInWorld)?
+            .account;
+        let club = instance.club().ok_or(ChestError::Rank)?;
+        let standing = instance.club_standing(account);
+        if !standing.is_some_and(|standing| standing.has(permission)) {
+            return Err(ChestError::Rank);
+        }
+        let club_kind = instance.club_kind().ok_or(ChestError::Rank)?;
+        let officer = kind == ChestKind::Officer;
+        Ok(Named {
+            cell,
+            kind,
+            key: Storage::Club { club, officer },
+            slots: content.data.clubs().chest_size(club_kind),
+        })
+    }
+
+    /// `session`'s player moves items into or out of the chest shown as `chest`, at `now`, within
+    /// tuning.yaml's loot `chest_reach`: a community chest's own storage
+    /// ([`WorldEvent::ChestChanged`] to the players holding its column) or its club's
+    /// ([`WorldEvent::ClubChestChanged`] to every player of the world); written at the next
+    /// flush.
     ///
     /// # Errors
     ///
-    /// [`ChestError::NotInWorld`] for a player in no world, [`ChestError::Refused`] with the
-    /// refusal, [`ChestError::Store`] when the chest cannot be read; nothing changed then.
+    /// [`ChestError::NotInWorld`] for a player in no world, [`ChestError::Rank`] for a club chest
+    /// its rank does not open, [`ChestError::Refused`] with the refusal, [`ChestError::Store`] when
+    /// the chest cannot be read; nothing changed then.
     pub fn chest_move(
         &mut self,
         store: &mut Store,
@@ -214,32 +428,29 @@ impl Registry {
         request: ChestMove,
         _now: Instant,
     ) -> Result<Vec<Outgoing>, ChestError> {
+        let named = self.named_chest(session, chest)?;
         let world = self.world_of(session).ok_or(ChestError::NotInWorld)?;
         let instance = self.instance(world).ok_or(ChestError::NotInWorld)?;
         let content = Arc::clone(instance.content());
         let ids = instance.ids().clone();
-        let (object, cell) = instance
-            .objects()
-            .find(|view| view.entity == Some(chest) && is_community_chest(&view.path))
-            .map(|view| (view.id, view.cell))
-            .ok_or(InventoryRefusal::NoAccess)?;
         let standing = instance
             .player(session)
             .ok_or(ChestError::NotInWorld)?
             .position;
-        let centre = crate::geom::Position::centre_of(cell);
+        let centre = crate::geom::Position::centre_of(named.cell);
         if standing.distance_squared(centre).sqrt()
             > f64::from(content.data.tuning().loot.chest_reach)
         {
             return Err(InventoryRefusal::NoAccess.into());
         }
+        let club = named.kind.permission().is_some();
         let sessions: Vec<SessionId> = instance
             .sessions()
-            .filter(|other| instance.has_column(*other, cell))
+            .filter(|other| club || instance.has_column(*other, named.cell))
             .collect();
         let mut chests = std::mem::take(&mut self.chests);
         let moved = (|| -> Result<_, ChestError> {
-            let container = chests.load(store, object, &ids, &content.gem_tiers)?;
+            let container = chests.load(store, named.key, named.slots, &ids, &content.gem_tiers)?;
             let player = self.player_mut(session).ok_or(ChestError::NotInWorld)?;
             let account = player.account;
             let (update, change) = match request {
@@ -274,7 +485,7 @@ impl Registry {
             };
             chests
                 .unsaved
-                .entry(object)
+                .entry(named.key)
                 .or_default()
                 .extend(change.slots.iter().map(|(at, _)| *at));
             Ok((account, update, change))
@@ -283,7 +494,14 @@ impl Registry {
         let (account, update, change) = moved?;
         self.note_inventory(account, &update, None);
         let mut events = self.gear_outcome(session, update, &[]);
-        let event = WorldEvent::ChestChanged { chest, change };
+        let event = if club {
+            WorldEvent::ClubChestChanged {
+                kind: named.kind,
+                change,
+            }
+        } else {
+            WorldEvent::ChestChanged { chest, change }
+        };
         events.extend(
             sessions
                 .into_iter()
@@ -300,34 +518,54 @@ impl Registry {
         self.chests.held(object)
     }
 
-    /// The slots of the community chest shown as `chest` in `session`'s player's world, loaded
-    /// from the store the first time (for its spawn's ServiceInventory); `None` for an entity that
-    /// is no community chest there.
+    /// The kind of the chest shown as `chest` in `session`'s player's world and its slots, loaded
+    /// from the store the first time (for the window's ServiceInventory); `None` for an entity
+    /// that is no chest there, or a club chest the player's rank does not open (module docs).
     ///
     /// # Errors
     ///
-    /// [`WorldError::UnknownSession`] for a player in no world, [`WorldError::Store`] when the
-    /// chest cannot be read.
+    /// [`WorldError::Store`] when the chest cannot be read.
     pub fn chest(
         &mut self,
         store: &mut Store,
         session: SessionId,
         chest: EntityId,
-    ) -> Result<Option<Container>, WorldError> {
-        let instance = self.located_mut(session)?;
-        let (ids, content) = (instance.ids().clone(), Arc::clone(instance.content()));
-        let Some(object) = instance
-            .objects()
-            .find(|view| view.entity == Some(chest) && is_community_chest(&view.path))
-            .map(|view| view.id)
-        else {
+    ) -> Result<Option<(ChestKind, Container)>, WorldError> {
+        let Ok(named) = self.named_chest(session, chest) else {
             return Ok(None);
         };
-        Ok(Some(
-            self.chests
-                .load(store, object, &ids, &content.gem_tiers)
-                .map_err(WorldError::from)?
-                .clone(),
-        ))
+        let instance = self.located_mut(session)?;
+        let (ids, content) = (instance.ids().clone(), Arc::clone(instance.content()));
+        let held = (self.chests)
+            .load(store, named.key, named.slots, &ids, &content.gem_tiers)
+            .map_err(WorldError::from)?;
+        Ok(Some((named.kind, held.clone())))
+    }
+
+    /// Whether `session`'s player's rank in its world's club opens a club chest of `kind` there
+    /// (module docs); `false` for a community chest's kind and outside a club's world.
+    #[must_use]
+    pub fn opens_club_chest(&self, session: SessionId, kind: ChestKind) -> bool {
+        let Some(permission) = kind.permission() else {
+            return false;
+        };
+        let Some(instance) = self
+            .world_of(session)
+            .and_then(|world| self.instance(world))
+        else {
+            return false;
+        };
+        (instance.player(session))
+            .and_then(|player| instance.club_standing(player.account))
+            .is_some_and(|standing| standing.has(permission))
+    }
+
+    /// The kind of the chest shown as `chest` in `session`'s player's world, whatever its rank;
+    /// `None` for an entity that is no chest there.
+    #[must_use]
+    pub fn chest_kind(&self, session: SessionId, chest: EntityId) -> Option<ChestKind> {
+        let instance = self.instance(self.world_of(session)?)?;
+        let view = instance.objects().find(|view| view.entity == Some(chest))?;
+        instance.content().chest_kind(&view.path)
     }
 }

@@ -1,11 +1,12 @@
-//! A player's energy, the globe its abilities spend (docs/abilities-plan.md step 2;
-//! docs/research/abilities-icemage.md section 3.4).
+//! A player's energy, the globe its abilities spend
+//! (docs/research/abilities-icemage.md section 3.4).
 //!
-//! The client keeps current energy as a float in the health component, at +0x108, wire 0x02
-//! field 5, which only the owner gets (FACT). Its health tick regenerates it on every side, but
-//! only the authority spends it: the set `FUN_1408c2030` returns at once off role 0, and on the
-//! authority it tells the owner each new whole number with `SetCombatEnergyLocal (int)` (FACT,
-//! note section 3.4). [`Energy`] is troved's copy, the authority's, with the exe's rules (FACT):
+//! The client keeps current energy as a float in the health component, at +0x108, wire 0x02 field
+//! 5, which only the owner gets (FACT). Its health tick regenerates it on every side, but only the
+//! authority spends it: the set `FUN_1408c2030` returns at once off role 0, and on the authority it
+//! tells the owner each new whole number with `SetCombatEnergyLocal (int)` (FACT, the icemage
+//! research's section 3.4). [`Energy`] is troved's copy, the authority's, with the exe's rules
+//! (FACT):
 //! - Regeneration ([`Energy::regenerate`], `FUN_1408c2810`): while alive, dt × stat 5 × 0.1 a
 //!   second, clamped to [−75, stat 3]; it reports nothing, since the client regenerates by itself
 //!   (FACT: it does not go through the set). troved adds it lazily from the elapsed time (ours).
@@ -72,7 +73,6 @@ impl EnergyStats {
     /// The integer maximum a set clamps to: stat 3 as the stats' integer getter gives it,
     /// floor(v + 0.5) (FACT, `FUN_1408c0f00` through `FUN_1408f2590`).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn max_integer(self) -> i32 {
         (self.max + 0.5).floor() as i32
     }
@@ -148,7 +148,6 @@ impl Energy {
     /// The whole number every check and spend reads: the value truncated toward zero (FACT,
     /// `FUN_1408c0d20`).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn integer(&self) -> i32 {
         self.value as i32
     }
@@ -167,7 +166,6 @@ impl Energy {
                 * f64::from(stats.regen)
                 * f64::from(REGEN_SCALE)
         });
-        #[allow(clippy::cast_possible_truncation)]
         let mut value = (f64::from(self.value) + gained) as f32;
         // The exe's order: the floor first, then the maximum.
         if value <= integer_value(MIN_ENERGY) {
@@ -197,7 +195,6 @@ impl Energy {
         match rule {
             EnergyRule::AboveZero => {
                 if cost > 0.0 && self.integer() > 0 {
-                    #[allow(clippy::cast_possible_truncation)]
                     let left = (integer_value(self.integer()) - cost) as i32;
                     Spend::Paid(self.set(left, stats))
                 } else if cost <= 0.0 {
@@ -243,7 +240,6 @@ impl Energy {
     /// above 0 and a value above 0, the whole number over the old maximum times the new one, at
     /// least 1, truncated, is set. The new whole number when it changed; nothing otherwise.
     #[must_use = "a changed whole number goes to the owner as SetCombatEnergyLocal"]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn rescale(&mut self, old_max: f32, stats: EnergyStats) -> Option<i32> {
         if !(old_max > 0.0 && self.value > 0.0) {
             return None;
@@ -259,13 +255,11 @@ impl Energy {
 }
 
 /// A 0x10E's cost as the exe takes it, truncated toward zero (FACT, `FUN_1407b7620`).
-#[allow(clippy::cast_possible_truncation)]
 fn whole_cost(cost: f32) -> i32 {
     cost as i32
 }
 
 /// `value` as the exe stores it, a float.
-#[allow(clippy::cast_precision_loss)]
 fn integer_value(value: i32) -> f32 {
     value as f32
 }

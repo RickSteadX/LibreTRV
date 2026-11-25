@@ -1,8 +1,8 @@
-//! A Shadow Tower floor's vault and its lock (step T8; WIKI ST: after the Titan, a vault the
+//! A Shadow Tower floor's vault and its lock (WIKI ST: after the Titan, a vault the
 //! difficulty's key opens). A floor's run's last room leaves it at its clear where a room leaves its
 //! chest ([`Prop::Vault`]), locked for the players present then, its members. The lock is the
-//! client's own interaction (FACT, `LockComponent` 0x172, exe read 9; OBSERVED once, boom's
-//! Everdark vault):
+//! client's own interaction (FACT, `LockComponent` 0x172, exe read 9; OBSERVED once, an Everdark
+//! vault):
 //!
 //! - It takes its prefab's key, the Delve Shadowkey, and its difficulty's old key
 //!   (shadow_tower.yaml's `keys`), and shows its difficulty's sign. The client offers a key it holds
@@ -16,7 +16,7 @@
 //!   opening with nothing, the key kept.
 //! - Each member opens it once; nobody else can. Members are accounts: one who comes back to the
 //!   world is shown by its new entity (ours).
-//! - Through, the member is told its floor's souls (step T8b), which the host gives at the vault on
+//! - Through, the member is told its floor's souls, which the host gives at the vault on
 //!   their first opening of the week for the floor and difficulty ([`Souls`]).
 
 use std::collections::BTreeMap;
@@ -39,8 +39,8 @@ use crate::tower::{Difficulty, TowerData};
 /// item's name, {1} its count, shown for the souls).
 pub const EARNED: &str = "$ShadowTower_EarnedRewardFormat";
 
-/// The weeks a player was given a floor's souls at its vault (step T8b; WIKI, the Titans' pages:
-/// "for the first time each week"; the owner's Q4): by floor, from 1, and difficulty, when the week
+/// The weeks a player was given a floor's souls at its vault (WIKI, the Titans' pages:
+/// "for the first time each week"): by floor, from 1, and difficulty, when the week
 /// of the last ends ([`crate::tower::week_end`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Souls(BTreeMap<usize, [i64; 3]>);
@@ -58,7 +58,7 @@ impl Souls {
     }
 }
 
-/// A vault's lock as the client holds it: its 0x172 and its sign (module docs).
+/// A vault's lock as the client holds it: its 0x172 and its sign.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Lock {
     /// The keys it takes, each giving `loot` (f12).
@@ -126,9 +126,10 @@ impl VaultKit {
 /// The items a vault's lock takes at any difficulty: its prefab's key and the tower data's.
 pub(crate) fn keys(content: &WorldContent) -> Vec<String> {
     let vault = content.prefabs.get(content.data.prop_prefab(Prop::Vault));
-    let keys = vault.map(|vault| vault.keys.clone()).unwrap_or_default();
-    keys.into_iter()
-        .chain(TowerData::builtin().keys.clone())
+    let own = vault
+        .into_iter()
+        .flat_map(|vault| vault.keys.iter().cloned());
+    own.chain(TowerData::builtin().keys.iter().cloned())
         .collect()
 }
 
@@ -198,7 +199,7 @@ impl Instance {
     }
 
     /// The player of `session`, who just came, takes its account's place among each vault's
-    /// members, by its new entity (module docs).
+    /// members, by its new entity.
     pub(crate) fn rejoin_vaults(&mut self, session: SessionId) {
         let Some(player) = self.sim.players.get(&session) else {
             return;
@@ -288,7 +289,7 @@ impl Instance {
         ended.map(|opening| opening.ended = true).is_some()
     }
 
-    /// The vaults' openings due by `now` (module docs): shown, through with the key taken, or
+    /// The vaults' openings due by `now`: shown, through with the key taken, or
     /// ended. Each changed lock is told to every player present, then each opener's loot item.
     pub(crate) fn tick_locks(&mut self, now: Instant) -> (Vec<Outgoing>, Vec<Opened>) {
         let (mut told, mut through) = (Vec::new(), Vec::new());

@@ -1,12 +1,11 @@
-//! Map streaming as decisions (docs/refactor.md step 5.3): which map columns each player of a world
-//! made of them holds, which go to it next as it moves, and which go to it again after a
-//! protection switch. troved moved this here from its world host.
+//! Map streaming as decisions: which map columns each player of a world made of them holds, which
+//! go to it next as it moves, and which go to it again after a protection switch.
 //!
 //! A world of map columns that keeps column views ([`crate::InstanceConfig::column_views`]) keeps a
 //! view for each player receiving them ([`crate::PlayerSeed::columns`]).
 //! [`crate::Registry::columns_due`] forgets the held columns outside the circle around the player's
 //! column ([`within_reach`]) and names those inside it it does not hold, nearest first, within the
-//! budget the caller gives (OBSERVED, the hub capture of 2026-10-21: a circle of 12 columns,
+//! budget the caller gives (OBSERVED, the hub capture: a circle of 12 columns,
 //! docs/research/protocol-map/world.md section 2.4). A protection switch queues every held column
 //! again ([`crate::Registry::resend_due`]); the client asks for a column it lacks while it holds
 //! the four beside it (`WORLD_COLUMN_REQUEST`, FACT). The caller keeps the flow control, and a
@@ -213,9 +212,6 @@ impl ColumnViews {
             return Vec::new();
         };
         let mut due = Vec::new();
-        if budget == 0 {
-            return due;
-        }
         while due.len() < budget {
             let Some(origin) = view.resend.pop() else {
                 break;

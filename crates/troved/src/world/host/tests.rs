@@ -425,7 +425,7 @@ fn map_frames_reach_only_the_players_map_data_connection() {
     );
     // A puppet has no map-data connection: nothing goes anywhere.
     f.host
-        .send_map(SessionId(2), vec![change.clone()], Delivery::Reliable);
+        .send_map(SessionId(2), vec![change], Delivery::Reliable);
     assert!(drain(&mut to_bob).is_empty());
     // A client that stops reading: what does not fit waits; once what waits passes the byte
     // limit, the lossy frames are dropped, and then the map-data connection closes.
@@ -527,7 +527,7 @@ fn streaming_waits_after_the_join_then_sends_a_batch_a_period() {
     let second = streamed(drain_frames(&mut map));
     assert_eq!(second.len(), pacing.batch);
     assert!(second.iter().all(|column| !first.contains(column)));
-    // The official pace: six seconds, about half a second, 25 columns (the capture of 2026-10-26).
+    // The official pace: six seconds, about half a second, 25 columns.
     assert_eq!(
         StreamPacing::OFFICIAL,
         StreamPacing {
@@ -865,7 +865,7 @@ fn players_see_each_others_built_entity() {
     let (alice, bob, carol) = (f.account("Alice"), f.account("Bob"), f.account("Carol"));
     let (mut to_alice, _) = f.join(1, alice, 41);
     let (mut to_bob, direct) = f.join(2, bob, 42);
-    // A new player holds its starter class's weapon alone (the owner, 2026-11-23).
+    // A new player holds its starter class's weapon alone.
     let weapons = |f: &Fixture| -> Vec<(usize, String)> {
         let held = f.host.registry().inventory(SessionId(1)).unwrap();
         let gear = held.container(ContainerKind::Class).unwrap().slots().iter();
@@ -1015,7 +1015,7 @@ fn players_see_each_others_built_entity() {
     assert_eq!(weapons(&f), [weapon(3), weapon(39)]);
     // A switch back to the knight goes the same way, with fresh ids for its abilities again.
     let switch = f.host.switch_class(&mut f.store, SessionId(1), 0).unwrap();
-    let mut again = joined.clone();
+    let mut again = joined;
     again[..2].copy_from_slice(&[first + 2, first + 3]);
     assert_eq!(switch.ids.embedded, again);
     let told = drain(&mut to_bob);
@@ -1187,7 +1187,7 @@ fn loot_cubes_show_fly_go_and_are_noticed_as_the_official_ones() {
         ..cube.clone()
     };
     let spawned = f.host.encode(
-        &WorldEvent::LootSpawned(drop.clone()),
+        &WorldEvent::LootSpawned(drop),
         SessionId(1),
         &Default::default(),
         None,
@@ -1359,7 +1359,7 @@ fn a_members_first_vault_of_the_week_drops_its_souls_and_a_second_that_week_none
     assert_eq!(open(&mut f), (true, 6));
 }
 
-/// The own 0x272 holds the week's clears with their times (OBSERVED 103-463 capture 2026-11-14).
+/// The own 0x272 holds the week's clears with their times (OBSERVED, 103-463 capture).
 #[test]
 fn the_own_tower_record_holds_the_weeks_clears_with_their_times() {
     use trove_entity::{ComponentView, EntityView, Obj, Val};
@@ -1431,7 +1431,7 @@ fn the_own_tower_record_holds_the_weeks_clears_with_their_times() {
     assert_eq!(record(&mut f, 2).1, after);
 }
 
-/// Shadow Tower step T10: a key mold placed lists its own categories, made up, then the recipe of
+/// A key mold placed lists its own categories, made up, then the recipe of
 /// the tower's Hard key, made up, under the tower's collection name (shadow_tower.yaml's `molds`).
 #[test]
 fn a_placed_key_mold_lists_the_old_keys_recipes_beside_its_own() {
@@ -1772,7 +1772,7 @@ fn an_outbox_is_bounded_and_closes_on_what_must_not_be_missed() {
     assert!(gate.tick(SessionId(1), &still).is_some());
 }
 
-/// Also covers the half-full ordering and the joining of frames up to the frame budget.
+/// Past half an outbox, what follows waits in order; frames join up to the frame budget.
 #[test]
 fn an_arrival_a_departure_or_a_class_change_past_half_an_outbox_waits_and_cuts_nothing_off() {
     // Alice reads nothing; Bob's movement fills half her outbox, then waits.
@@ -2231,7 +2231,7 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
     let (phoenix, bytes) = run(born("minionMelee", None));
     let order: Vec<u64> = phoenix.iter().map(|form| form.0).collect();
     assert_eq!(order, [0x2E, 0x56, 0x0C, 0x0E, 0x02, 0x50, 0xDE, 0x25C]);
-    // Its spawner's tags follow 0x0C (the Solarion's step SO9).
+    // Its spawner's tags follow 0x0C.
     let WorldEvent::MinionSpawned(mut lootless) = born("minionMelee", None) else {
         unreachable!()
     };
@@ -2260,7 +2260,7 @@ fn a_walkers_birth_activation_and_states_go_out_on_its_brains_component() {
     assert_eq!(wires(state("meleeBasic", MobState::Idle)), [0x76]);
     // A phoenix that lost its target idles with no target told.
     assert_eq!(wires(state("minionMelee", MobState::Idle)), [0x56, 0x25C]);
-    // One that goes to its owner changes its state alone (the Tomb Raiser's step TR10).
+    // One that goes to its owner changes its state alone.
     assert_eq!(wires(state("minionMelee", MobState::Follow)), [0x25C]);
 }
 
@@ -3319,7 +3319,7 @@ fn crafting_content(
         ),
     ]);
     let recipes = content.recipes.iter().cloned().chain(more);
-    content.recipes = RecipeBook::from_recipes(recipes.collect::<Vec<_>>());
+    content.recipes = RecipeBook::from_recipes(recipes);
     let mage = Claim {
         grants: vec!["PLAYERCLASS_ICESAGE".into()],
         ..Claim::default()
@@ -3889,8 +3889,8 @@ fn an_unlocker_a_product_and_a_claim_each_give_their_collectables_once() {
 
     const MOUNT_ITEM: &str = "item/mount/zq_mount";
     const UNLOCKER: &str = "item/unlocker/zq_wings";
-    // A product of wings, sold as its unlocker alone: before, a product of what every player
-    // owned gave nothing, so its unlocker had no use.
+    // A product of wings, sold as its unlocker alone; a product of what every player owns
+    // would give nothing.
     const STORE: &str = "
 boxes: []
 products:
@@ -4063,8 +4063,7 @@ fn mastery_grant(
 }
 
 /// A mount used from the bag and a Helmet style the Loot Collector takes pay the files' mastery,
-/// each told with its source on 0x1C4 (progression design-v2 2.7); the mount an admin grants pays
-/// none.
+/// each told with its source on 0x1C4; the mount an admin grants pays none.
 #[test]
 fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins_none() {
     use crate::world::content::{PlayerBuilder, SYNTHETIC_MARK, Style};
@@ -4134,7 +4133,7 @@ fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins
     ];
     let style = Style {
         appearance: Appearance {
-            blueprint: helm.clone(),
+            blueprint: helm,
             name_key: String::new(),
             description_key: String::new(),
             appearance_type: appearance_type::HELMET,
@@ -4198,7 +4197,7 @@ fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins
 
 /// A fish at the Loot Collector pays its `_ver1` rule (and a trophy's warp seeds), joins the Fish
 /// collection, 0x1BC field 13, and pays the Fish source's mastery the first time its species comes;
-/// an admin's fish is a fresh one, and a held-back fish is refused (fishing step FI4).
+/// an admin's fish is a fresh one, and a held-back fish is refused.
 #[test]
 fn a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays_mastery_once() {
     use crate::world::content::PlayerBuilder;
@@ -4796,7 +4795,7 @@ fn a_costume_changes_the_skin_in_place_for_everyone_and_is_stored() {
 }
 
 /// A kill that takes a class up a level is stored and shown, and pays the level's mastery; at 20
-/// also its milestone's and the level skin's it reaches (progression design-v2 2.7).
+/// also its milestone's and the level skin's it reaches.
 #[test]
 fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
     use crate::world::classes::CLASS_NUMBERS;
@@ -5016,7 +5015,7 @@ fn a_level_up_unlocks_its_ability_as_a_new_item_and_keeps_every_other_id() {
     drain(&mut to_bob);
     let before = f.host.own_ids(EntityId(41)).embedded;
     // An Other is heard where the bar binds it: the dodge at 20, the locked fourth and a block from
-    // the bag at none, the fourth at 18 once unlocked (gunslinger step GS4).
+    // the bag at none, the fourth at 18 once unlocked.
     let slots = ["ability_dodge", "abilities/zq/fourth", "placeable/block/zq"];
     let slots = slots.map(|path| f.host.bar_slot_type(SessionId(1), path));
     assert_eq!(slots, [Some(20), None, None]);
@@ -5503,7 +5502,7 @@ fn every_player_has_health_from_its_entry_on() {
 #[test]
 fn every_player_has_the_power_rank_of_its_class_level() {
     // troved's base power rank is 0, as officially; the class level gives 15 a level, and this
-    // content's items and collectables give none (gear step 7).
+    // content's items and collectables give none.
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     f.join(1, alice, 41);
@@ -6136,7 +6135,7 @@ fn a_probe_reaches_its_player_alone_in_front_of_it() {
     assert_eq!(f.host.probe(alice, probe), None);
 }
 
-// ----- placed objects (W7) ---------------------------------------------------------------
+// ----- placed objects ---------------------------------------------------------------
 
 /// The placeholder's crafting station item, the prefab its object is spawned from, and its
 /// decoration item, spawned from itself.
@@ -6720,16 +6719,21 @@ fn without_owner(message: &RawMessage) -> RawMessage {
 /// The cell at block `pos` of the column a `WORLD_MAP_DATA` carries: the edits inside a
 /// column the host sends are in its cells.
 fn column_cell(message: &RawMessage, pos: [i32; 3]) -> Option<Cell> {
-    let data = wire::WorldMapData::from_raw(&without_owner(message)).ok()?;
-    let inflated = trove_content::kiwi::inflate_column(&data.column).ok()?;
-    let column = trove_content::kiwi::KiwiColumn::decode(&inflated).ok()?;
+    let ((ox, oz), column) = decoded_column(message)?;
     let [x, y, z] = pos;
-    let (ox, oz) = (data.x.unwrap_or(0), data.z.unwrap_or(0));
     column.cell(
         usize::try_from(x - ox).ok()?,
         usize::try_from(y).ok()?,
         usize::try_from(z - oz).ok()?,
     )
+}
+
+/// The origin and the decoded column of a `WORLD_MAP_DATA`.
+fn decoded_column(message: &RawMessage) -> Option<((i32, i32), trove_content::kiwi::KiwiColumn)> {
+    let map_data = wire::WorldMapData::from_raw(&without_owner(message)).ok()?;
+    let inflated = trove_content::kiwi::inflate_column(&map_data.column).ok()?;
+    let column = trove_content::kiwi::KiwiColumn::decode(&inflated).ok()?;
+    Some(((map_data.x.unwrap_or(0), map_data.z.unwrap_or(0)), column))
 }
 
 /// The column at `origin` as the hub's instance of `f` sends it, in the variant `open` names.
@@ -7047,7 +7051,7 @@ fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
     f.host
         .set_protection(&mut f.store, Actor::server(), hub, false, None)
         .unwrap();
-    let bob_entry = f.host.entry_map_data(hub, EntityId(42), entry.clone());
+    let bob_entry = f.host.entry_map_data(hub, EntityId(42), entry);
     assert!(bob_entry.iter().all(|message| message.field(4).is_none()));
     f.host.entry_map_data_sent(hub, EntityId(43), false);
     let joined = |f: &mut Fixture, session: u64, name: &str| {
@@ -7289,8 +7293,8 @@ fn fourth_ability_fixture() -> Fixture {
     Fixture::with_hub_entry(Arc::new(entry::hub(players, None)), None, 500)
 }
 
-/// The Dino Tamer's step DT5. A listed class's 0x12A passive P that level 3 unlocks, in place of
-/// a stand-in P0 that level takes away, is worn from a level set to 3 and taken off at 2.
+/// A listed class's 0x12A passive P that level 3 unlocks, in place of a stand-in P0 that level
+/// takes away, is worn from a level set to 3 and taken off at 2.
 #[test]
 fn a_passive_its_level_unlocks_is_worn_from_the_level_up_and_off_below_it() {
     use crate::world::content::PlayerBuilder;
@@ -7366,9 +7370,9 @@ fn a_passive_its_level_unlocks_is_worn_from_the_level_up_and_off_below_it() {
     assert!(set(&mut f, 2).is_empty());
 }
 
-/// A subclass from the Subclasses window (the subclass and star chart design, SC1): checked when it
-/// arrives with nothing sent or changed, then answered, shown in 0x14 f8 and the stats, kept over a
-/// relog, refused for a class not owned, and named by each class switch.
+/// A subclass from the Subclasses window: checked when it arrives with nothing sent or changed,
+/// then answered, shown in 0x14 f8 and the stats, kept over a relog, refused for a class not owned,
+/// and named by each class switch.
 #[test]
 fn a_subclass_is_chosen_answered_stored_and_named_at_each_switch() {
     use crate::world::content::testing::{built, entry};
@@ -7481,9 +7485,9 @@ fn a_subclass_is_chosen_answered_stored_and_named_at_each_switch() {
     assert_eq!(light_of(&f), 15.0);
 }
 
-/// The subclass's passive on the bar (the subclass and star chart design, SC2): at its own slot,
-/// bound at slot type 34, worn to every player of the world; a `SetSubclass` replaces that slot
-/// alone, and the passive's tier follows the subclass's own power rank.
+/// The subclass's passive on the bar: at its own slot, bound at slot type 34, worn to every player
+/// of the world; a `SetSubclass` replaces that slot alone, and the passive's tier follows the
+/// subclass's own power rank.
 #[test]
 fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
     use crate::world::content::PlayerBuilder;
@@ -7695,11 +7699,11 @@ fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
     assert!(worn.contains(&prefab_key(KN_CHOOSER)), "{worn:?}");
 }
 
-/// The star chart's requests (the subclass and star chart design, SC4), on a made-up copy of its
-/// Cubesly path under the install's names: the first touch makes the status with its three
-/// roots, keys unlock a major star and pay its claim, spheres light the stars each after its
-/// parent, the Minor Star of Light puts its 50 Light on, a relog keeps it all, and one key
-/// refunds the chart, its spheres back, its effects ended and its paths kept.
+/// The star chart's requests, on a made-up copy of its Cubesly path under the install's names: the
+/// first touch makes the status with its three roots, keys unlock a major star and pay its claim,
+/// spheres light the stars each after its parent, the Minor Star of Light puts its 50 Light on, a
+/// relog keeps it all, and one key refunds the chart, its spheres back, its effects ended and its
+/// paths kept.
 #[test]
 fn the_star_chart_unlocks_upgrades_and_refunds_through_its_requests() {
     use crate::world::classes::CLASS_NUMBERS;
@@ -8521,7 +8525,7 @@ fn a_community_chest_is_shared_and_shown_with_what_it_holds() {
     assert_eq!(drain(&mut to_bob), [cancel]);
 }
 
-/// A one-room lair kit for every biome: a 9 × 9 floor, its boss in the middle (W13's tests).
+/// A one-room lair kit for every biome: a 9 × 9 floor, its boss in the middle.
 pub(crate) fn one_room_kits() -> trove_world::dungeons::Kits {
     let (kit, source) = one_room("room", 4);
     let biomes = trove_world::worlds::Biome::ALL.to_vec();
@@ -8864,7 +8868,7 @@ fn a_community_chest_is_used_through_the_chest_service() {
     f.host
         .world_interaction(&mut f.store, SessionId(2), i64::try_from(chest).unwrap(), 9);
     assert_eq!(service_slots(&drain(&mut to_bob)).len(), 1);
-    let held = f
+    let (_, held) = f
         .host
         .registry
         .chest(&mut f.store, SessionId(2), EntityId(chest))
@@ -9223,7 +9227,7 @@ fn a_swing_on_a_bone_sweeps_the_variant_the_client_plays() {
     );
     assert_eq!(
         swept(&melee(&mut f, b"abilities/zq/swing", ms(1300))),
-        Some(right.clone())
+        Some(right)
     );
     // A pause past the right swing's 0.8 s: the cycle starts again on the left.
     assert_eq!(
@@ -9234,7 +9238,7 @@ fn a_swing_on_a_bone_sweeps_the_variant_the_client_plays() {
     melee(&mut f, b"abilities/zq/arc", ms(2400));
     assert_eq!(
         swept(&melee(&mut f, b"abilities/zq/swing", ms(2600))),
-        Some(left.clone())
+        Some(left)
     );
     // A held attack's plan: the client's swings at its attack speed (troved's players' 100: at
     // speed 1), each variant's hit at its window's end, the next swing at its end (no
@@ -9292,7 +9296,7 @@ fn a_swing_on_a_bone_sweeps_the_variant_the_client_plays() {
     drain(&mut to_alice);
 }
 
-// ----- the ability engine through the inbox (docs/abilities-plan.md step 8) ----------------------
+// ----- the ability engine through the inbox ----------------------
 
 /// A self-cast costing 10 with a cooldown of 0.5 s, its ready VFX and sound made up.
 fn engine_cast(path: &str) -> trove_content::tables::AbilityUse {
@@ -10575,7 +10579,7 @@ fn an_engine_hit_that_wears_blocks_out_takes_them_away_and_tells_them_whole() {
     let starter = u64::from(crate::world::content::STARTER_BLOCK_COUNT);
     assert_eq!(held.count_of(PLAZA_ITEM), starter);
     // A blast that wears out 1,331 blocks in one tick, as `item/testbomb` broke some 1,300 in the
-    // hub (2026-10-31), reaches its hitter in frames of at most FRAME_MESSAGES, both connections open.
+    // hub, reaches its hitter in frames of at most FRAME_MESSAGES, both connections open.
     let mut f = Fixture::new();
     let alice = f.account("Alice");
     let (mut to_alice, _) = f.join(1, alice, 41);
@@ -10980,8 +10984,8 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     assert!(told.contains(&protocol::cancel_interaction(41, 3)) && told.contains(&ready));
     let told = tap(&mut f, HULL_CANNON, 4, t0 + Duration::from_millis(600));
     assert_eq!(shells(&told).len(), 1);
-    // Strike step B3 in flight: a flying mount's launcher joins her bar at take-off under a fresh
-    // id and leaves at landing, and a worn 0x5A of kind 2 (the Vanguardian's CF3) hears both.
+    // In flight: a flying mount's launcher joins her bar at take-off under a fresh
+    // id and leaves at landing, and a worn 0x5A of kind 2 hears both.
     let (rides, child) = ("abilities/zq/rides", "abilities/zq/rides_child");
     let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|path, content| {
         let effect = |path, components, detail| effect_prefab(path, components, -1.0, detail);
@@ -11095,7 +11099,7 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     let entries = bound(&components[1].1).unwrap().entries;
     assert_eq!(entries, [(29, Change::Update(Val::Int(-1)))]);
     assert_eq!(components[2].1, protocol::conveyance_body(0, None));
-    // Glitches step GL4: Touchdown's landing in its client's order. A glide's fold before its
+    // Touchdown's landing in its client's order. A glide's fold before its
     // landing move waits for the ground, so that the block trigger it laid runs.
     let path = |name: &str| prefab_key(&format!("abilities/zq/gl4_{name}"));
     let (mut f, mut to_alice, _, _, _) = engine_fixture_with(|worn, content| {
@@ -11204,7 +11208,7 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     let t = told.iter().position(|(added, _)| prefab("t", added));
     let gone = told.iter().position(|(_, gone)| gone.contains(b));
     assert!(t.is_some() && t < gone, "{told:?}");
-    // Ship step 2: a swimmer's liquid state and water's effect go to her and to Bob, layer by
+    // A swimmer's liquid state and water's effect go to her and to Bob, layer by
     // layer, and no gravity.
     // Water's effect under the exe's path, made up but for its component and tag.
     let water = Prefab {
@@ -11265,11 +11269,11 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
         );
         assert_eq!(removed, [*effect]);
         let transforms = deltas(&told, 41, 0x2E);
-        let gravity = |body: &Vec<u8>| ComponentView::parse_delta(0x2E, body).unwrap().get(0, 3);
+        let gravity = |body: &[u8]| ComponentView::parse_delta(0x2E, body).unwrap().get(0, 3);
         assert!(transforms.iter().all(|body| gravity(body).is_none()));
     }
-    // Ship step 3 and strike step B5: a galleon tramples nothing and its 18 particle mappings ride
-    // with it, a costume's before them; a dragon's destroyer breaks the dirt its box overlaps.
+    // A galleon tramples nothing and its 18 particle mappings ride with it, a costume's before
+    // them; a dragon's destroyer breaks the dirt its box overlaps.
     const HARVESTER: &str = "abilities/zq/harvester";
     const DESTROYER: &str = "abilities/zq/destroyer";
     const TUFT: &str = "placeable/block/natural/zq_tuft";
@@ -11304,6 +11308,8 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
                 shape: MeleeShape::Box { size: [1.0; 3] },
                 offset: [0.0, y, 0.0],
                 period: 1.0 / 60.0,
+                refused: Vec::new(),
+                allowed: Vec::new(),
             }),
             ..Prefab::default()
         };
@@ -11479,7 +11485,7 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     assert_eq!((added.entries.len(), added.count), (12, own + 12));
 }
 
-// ----- pickers (Boomeranger step A1) -------------------------------------------------------------
+// ----- pickers -------------------------------------------------------------
 
 /// A strike of `flat` + 2 x the stat, of damage type 0.
 fn strikes(flat: i64) -> trove_content::tables::DamageInfo {
@@ -12295,8 +12301,8 @@ fn a_pickers_picks_fire_swing_and_key_what_the_engine_runs_by_the_ids_they_play(
     client.begin(&mut f, picker, 4, "abilities/zq/basic");
     assert!(drain(&mut to_alice).contains(&cancelled(4)));
     assert!(drain(&mut to_bob).is_empty());
-    // Boomeranger steps A6 to A8b, the keys: a swing's plan holds the keys a 0x278 names, worn or
-    // not; what a key throws from a ring goes to everyone; a familiar's slot hide is told.
+    // The keys: a swing's plan holds the keys a 0x278 names, worn or not; what a key throws from a
+    // ring goes to everyone; a familiar's slot hide is told.
     let (mut f, _to_alice, mut to_bob) = picker_fixture();
     let alice = SessionId(1);
     let keys = |f: &mut Fixture| {
@@ -12367,7 +12373,7 @@ fn a_pickers_picks_fire_swing_and_key_what_the_engine_runs_by_the_ids_they_play(
         .filter(|m| m.type_id == wire::WorldEntityPosition::TYPE_ID)
         .filter_map(|m| u64::try_from(m.field(0)?.value.as_int()?).ok());
     assert_eq!(gone.collect::<Vec<_>>(), [fairy]);
-    // Boomeranger step A2, a blade's picks: the begin swings as the blade with the blade's damage
+    // A blade's picks: the begin swings as the blade with the blade's damage
     // until the blade comes off, a `VerifySlot` of another slot or a stun's deadline cancels it.
     let (mut f, mut to_alice, mut to_bob, mut client) = armed(1, false);
     let (alice, weapon_slot) = (SessionId(1), 700 + 16 * 6 + 3);
@@ -12431,7 +12437,7 @@ fn a_pickers_picks_fire_swing_and_key_what_the_engine_runs_by_the_ids_they_play(
     assert!(drain(&mut to_alice).contains(&cancelled(4)));
     assert_eq!(inbox.take_stopped(), [4]);
     // An admin taking the blade cancels too: the client cancels its own at the removal and sends
-    // no end, so nothing else would stop the swings (rig run R1).
+    // no end, so nothing else would stop the swings.
     let account = f.host.members.get(&alice).unwrap().account;
     client.begin(&mut f, picker, 5, "abilities/zq/basic");
     f.host
@@ -12509,8 +12515,8 @@ fn bare_picker_kit_swung(
     let mut class = built::knight();
     let on_bar = |path: &str, slot| (1, built::item(path, Some(slot)));
     class.abilities = vec![on_bar(BARE_PICKER, 17), on_bar(BARE_SWORD, 18)];
-    // Its skin dresses a pet's skeleton, as a dracolyte skin its dragon's (step DR4), and a
-    // transform body with a small head, as a lunar lancer skin (glitches step GL3).
+    // Its skin dresses a pet's skeleton, as a dracolyte skin its dragon's, and a
+    // transform body with a small head, as a lunar lancer skin.
     for skin in class.skins.values_mut() {
         let part = |model: &str, point: &str| trove_content::tables::SkinPart {
             model: model.to_owned(),
@@ -12958,8 +12964,8 @@ fn a_fuel_pick_or_a_swords_list_spends_strikes_and_cools_as_its_data_says() {
     }
     assert_eq!(hits, [(300, 1)]);
     assert!(!drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 40)));
-    // The Lunar Lancer's step LL3: the sword's own 0x12A list is worn while it is on the bar, its
-    // hits carry its tags to a trigger, and a picker {f1 5} cools itself and the cast it plays.
+    // The sword's own 0x12A list is worn while it is on the bar, its hits carry its tags to a
+    // trigger, and a picker {f1 5} cools itself and the cast it plays.
     const PASSIVE: &str = "abilities/zq/passive";
     const WORN: &str = "abilities/zq/sword_worn";
     const STILL: &str = "abilities/zq/no_regen";
@@ -13119,8 +13125,8 @@ fn a_fuel_pick_or_a_swords_list_spends_strikes_and_cools_as_its_data_says() {
     assert!(drain(&mut to_alice).contains(&protocol::set_combat_energy_local(41, 41)));
 }
 
-/// The made-up kit of the neon ninja's step NN4 beside the bare picker: two items the picker may
-/// be swapped to, at 23 and 19, and self-casts that swap it to them.
+/// The made-up kit beside the bare picker: two items the picker may be swapped to, at 23 and 19,
+/// and self-casts that swap it to them.
 const SWAP_BLADES: &str = "abilities/zq/blades";
 const SWAP_THROW: &str = "abilities/zq/throw";
 const SWAP_MARK: &str = "abilities/zq/mark";
@@ -13246,7 +13252,7 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_or_its_parent_goes() {
     let cancel = protocol::cancel_interaction(41, 6);
     assert!(!drain(&mut to_alice).contains(&cancel) && !drain(&mut to_bob).contains(&cancel));
     assert_eq!(inbox.take_stopped(), [6]);
-    // The 0x12E's CanApply (glitches step GL5): while the flip's swap holds, the mark's, of f6
+    // The 0x12E's CanApply: while the flip's swap holds, the mark's, of f6
     // false, is refused, its begin cancelled with no patch to 23, both begun before one think and
     // one after the other. Between the two, the picker's begin ends the flip's swap, so the second
     // flip lays it anew.
@@ -13275,8 +13281,8 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_or_its_parent_goes() {
             assert_eq!(f1_changes(&told, 41).1.len(), 1);
         }
     }
-    // Tombraiser step TR11's review, as ghost form: a click on the icon of a swap's held parent
-    // mid-use ends both, the picker back to 18 and the swinging use cancelled for both players.
+    // A ghost form: a click on the icon of a swap's held parent mid-use ends both, the picker back
+    // to 18 and the swinging use cancelled for both players.
     const GHOST: &str = "abilities/zq/ghost";
     const GHOST_FORM: &str = "abilities/zq/ghost_form";
     const GHOST_SWAP: &str = "abilities/zq/ghost_swap";
@@ -13356,8 +13362,8 @@ fn a_slot_swap_lays_its_slot_over_the_picker_until_it_or_its_parent_goes() {
     let cancel = protocol::cancel_interaction(41, 2);
     assert!(told.contains(&cancel) && seen.contains(&cancel));
     assert_eq!(inbox.take_stopped(), [2]);
-    // The neon ninja's step NN6: a fuel picker a swap lays over the bare picker plays the tier its
-    // fuel reaches, its owner told `SetActiveInteractable` after each `OnFuelChanged`.
+    // A fuel picker a swap lays over the bare picker plays the tier its fuel reaches, its owner
+    // told `SetActiveInteractable` after each `OnFuelChanged`.
     const THROW: &str = "abilities/zq/throw";
     const TIER_A: &str = "abilities/zq/throw_1";
     const TIER_B: &str = "abilities/zq/throw_2";
@@ -13941,8 +13947,8 @@ fn a_charged_throw_or_shot_fires_the_tier_its_hold_reached() {
             assert!(drain(&mut to_alice).contains(&protocol::cancel_interaction(41, 2)));
         }
     }
-    // The gunslinger's step GS5: a worn trigger's slot swap over a charging shot releases it, and
-    // the free charge the swap lays fires the full tier, spending nothing.
+    // A worn trigger's slot swap over a charging shot releases it, and the free charge the swap
+    // lays fires the full tier, spending nothing.
     const PICK: &str = "abilities/zq/charge";
     const SHOT: &str = "abilities/zq/charge_shot";
     const FREE: &str = "abilities/zq/full_charge";
@@ -14337,7 +14343,6 @@ fn a_held_channel_ticks_from_its_start_event_until_its_end_and_hits_what_its_sha
     told.extend(drain(&mut to_alice));
     // Each landing fills 1, the mob behind's once it walked into the shape too.
     assert_eq!(hits(&told, ahead), 4);
-    #[allow(clippy::cast_precision_loss)]
     let landed = (hits(&told, ahead) + hits(&told, behind)) as f32;
     let mut worn: BTreeMap<[i32; 3], usize> = BTreeMap::new();
     for (pos, ..) in damaged(&mut f, 1) {
@@ -14567,8 +14572,8 @@ fn a_familiar_comes_in_the_switchs_frame_and_a_minion_drops_its_dressed_pieces()
     assert!(names(&told).iter().any(|name| name == "OnPlayerResurrect"));
     assert_eq!(about(&told, dragon), 0);
     drain(&mut to_alice);
-    // Piratelord step PC4, its pieces: a minion's lost parts drop the pieces its owner's skin
-    // dressed it with, and a minion of another skeleton or a mob is told as its prefab's rig has it.
+    // The pieces: a minion's lost parts drop the pieces its owner's skin dressed it with, and a
+    // minion of another skeleton or a mob is told as its prefab's rig has it.
     let (f, _, _) = bare_picker_kit(Vec::new(), Vec::new());
     let part = |attach: &str, piece| PartEntry {
         attach: attach.to_owned(),
@@ -15355,7 +15360,7 @@ fn a_polymorph_tells_its_rig_and_set_at_its_start_and_the_class_s_at_its_end() {
     let seen = drain(&mut to_bob);
     assert_eq!(deltas(&seen, 41, 0x50).len(), 1, "no second rig");
     assert_eq!(deltas(&seen, 41, 0xb8).len(), 1);
-    // Glitches step GL3 (the Lunar Lancer's huge head): a form dressed with another body keeps
+    // The Lunar Lancer's huge head: a form dressed with another body keeps
     // the class's rig and draws the head at that body's scale, with 0x178; the Dracolyte's tells none.
     let (moon, dragon) = ("abilities/zq/moonform", "abilities/zq/dragonform");
     let form = |path: &str, skeleton: &str, costume: &str| {
@@ -15641,7 +15646,6 @@ fn a_patrons_kill_gives_the_rows_experience_boost() {
     let patron = kill(1, alice, &mut to_alice);
     let plain = kill(2, bob, &mut to_bob);
     let factor = 1.0 + f64::from(data.patron.stats["add"]["ExperienceBoost"]) / 100.0;
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     let boosted = (plain as f64 * factor).round() as i64;
     assert!(plain > 0);
     assert_eq!(patron, boosted);
@@ -15661,7 +15665,7 @@ fn deals_told(frame: &[RawMessage]) -> (Vec<String>, Vec<String>, Vec<f32>) {
         let [Param::Text(blob)] = params.as_slice() else {
             panic!("{params:?}");
         };
-        blob.expose().to_vec()
+        blob.expose().clone()
     });
     let [expirations, book] = <[Vec<u8>; 2]>::try_from(blobs.collect::<Vec<_>>()).unwrap();
     let (expirations, book) = (
@@ -16127,7 +16131,7 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
 
 /// A Lure used from the bag puts its bait on, with all its uses, a second replacing it, and the
 /// bait stays through a world change of the same login; every player owns the Basic Fishing Pole,
-/// which stands on the bar's slot 27; the store's MORE tab sells the Lure (fishing step FI5).
+/// which stands on the bar's slot 27; the store's MORE tab sells the Lure.
 #[test]
 fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
     use crate::world::classes::CLASS_NUMBERS;
@@ -16189,15 +16193,11 @@ fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
     content.fishing.baits.insert(BAIT.into(), keys);
     // The synthetic collectables, the Basic Fishing Pole among the poles.
     let collections = COLLECTION_KINDS.iter().map(|kind| {
-        let mut paths: Vec<String> = (1..=2)
-            .map(|n| format!("{}/{SYNTHETIC_MARK}_{n}", kind.dir))
-            .collect();
-        if kind.kind == 11 {
-            paths.push(POLE.into());
-        }
+        let pole = (kind.kind == 11).then(|| POLE.to_owned());
+        let paths = (1..=2).map(|n| format!("{}/{SYNTHETIC_MARK}_{n}", kind.dir));
         let slot_type = Some(kind.slot_type);
         paths
-            .into_iter()
+            .chain(pole)
             .map(|path| Equippable { path, slot_type })
             .collect()
     });
@@ -16315,12 +16315,11 @@ fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
     assert_eq!(prices.collect::<Vec<_>>(), [("TWC", 10), ("TWP", 100)]);
 }
 
-/// A Pureforged item used from the bag runs its slot's vault splitter for its player as it
-/// stands (progression step LP9): a knight at Brightforge gets `OnConsumed` and the update that
-/// takes the item and adds a Radiant 3 melee weapon at loot.yaml's vault stars; an ice mage, whose
-/// class wears no melee weapon, gets `OnBlocked (false, "")` and keeps it. A crafted box without
-/// 0x31C, whose recipe's field 19 is that splitter, gives the knight the update alone and the ice
-/// mage the interaction's cancel.
+/// A Pureforged item used from the bag runs its slot's vault splitter for its player as it stands:
+/// a knight at Brightforge gets `OnConsumed` and the update that takes the item and adds a Radiant
+/// 3 melee weapon at loot.yaml's vault stars; an ice mage, whose class wears no melee weapon, gets
+/// `OnBlocked (false, "")` and keeps it. A crafted box without 0x31C, whose recipe's field 19 is
+/// that splitter, gives the knight the update alone and the ice mage the interaction's cancel.
 #[test]
 fn a_pureforged_item_gives_its_piece_or_is_blocked_and_kept() {
     use trove_content::tables::{
@@ -16396,6 +16395,7 @@ fn a_pureforged_item_gives_its_piece_or_is_blocked_and_kept() {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(SWORD)
     };
@@ -16677,8 +16677,8 @@ fn a_fuel_pool_tells_everyone_each_change_and_a_newcomer_its_pools() {
         0xae, 0x01, 0xce, 0x01, 0xae, 0x02, 0x14, 0x1e, 0x24, 0x1e, 0x08, 0x1e, 0x1e,
     ];
     assert_eq!(deltas(&frame, 41, 0x1CC), [entries.to_vec()]);
-    // The knight's step KN3 (the design's D5): a switch tells the reset of a type whose definition's
-    // f4 holds 1, drops a pool of the f1 map without it silently, and leaves the f0 map's.
+    // A switch tells the reset of a type whose definition's f4 holds 1, drops a pool of the f1 map
+    // without it silently, and leaves the f0 map's.
     // A new player's first two bar items cast a 0x20C {4, +3} and one {3, +1}.
     let bar = new_bar();
     let fuel = |path, kind, amount| {
@@ -16736,9 +16736,9 @@ fn a_fuel_pool_tells_everyone_each_change_and_a_newcomer_its_pools() {
     }
 }
 
-// ----- gardening (the gardening design) ----------------------------------------------------
+// ----- gardening ----------------------------------------------------------------------------
 
-/// A seed's body as the install's seeds carry it, `{0: 0, 1: 1.0, 3: its path}` (R1).
+/// A seed's body as the install's seeds carry it, `{0: 0, 1: 1.0, 3: its path}`.
 fn seed_body(path: &str) -> Vec<u8> {
     use trove_content::binfab::{Field, Object, Value, encode_sections};
     let field = |number, value| Field { number, value };
@@ -16748,7 +16748,7 @@ fn seed_body(path: &str) -> Vec<u8> {
     encode_sections(&[Object { fields }])
 }
 
-/// The seeds `seeds` as the install's plant items place them (R1).
+/// The seeds `seeds` as the install's plant items place them.
 fn seeds(seeds: &[&str]) -> trove_content::tables::Plants {
     let plant = |path: &&str| trove_content::tables::PlantItem {
         path: (*path).to_owned(),
@@ -16940,15 +16940,12 @@ fn a_seed_is_planted_in_the_own_lot_given_back_and_kept_with_the_cornerstone() {
     let shown = planted(&mut f, 1);
     assert_eq!(shown[&cabbage], (62, Some(seed_body(qubbage))));
     assert!(!shown.contains_key(&spore));
-    let column = instance_column(&f, (96, 64), false);
-    let data = wire::WorldMapData::from_raw(&without_owner(&column)).unwrap();
-    let inflated = trove_content::kiwi::inflate_column(&data.column).unwrap();
-    let column = trove_content::kiwi::KiwiColumn::decode(&inflated).unwrap();
+    let (_, column) = decoded_column(&instance_column(&f, (96, 64), false)).unwrap();
     let (pos, body) = ([4, 9, 2], seed_body(qubbage));
     let record = trove_content::kiwi::BlockEntityRecord { pos, body };
     assert_eq!(column.chunks[2].records().unwrap().block_entities, [record]);
 
-    // Today's troved reads each element of the save's fixtures column as a fixture, which needs
+    // troved reads each element of the save's fixtures column as a fixture, which needs
     // a path, a cell and a turn, and drops what is none (`fixtures_of`): it keeps the station
     // and drops the cabbage's sprout.
     let saved = f.store.cornerstones().latest(alice, 0).unwrap().unwrap();
@@ -17049,10 +17046,7 @@ fn a_sprout_grows_under_a_roof_on_the_wall_clock_and_catches_up_at_a_claim() {
     );
     let model = |kind| (kind, Some(PLANT_BODY.to_vec()));
     assert_eq!((&shown[&tuft], &shown[&candy]), (&model(8), &model(34)));
-    let column = instance_column(&f, (96, 64), false);
-    let data = wire::WorldMapData::from_raw(&without_owner(&column)).unwrap();
-    let inflated = trove_content::kiwi::inflate_column(&data.column).unwrap();
-    let column = trove_content::kiwi::KiwiColumn::decode(&inflated).unwrap();
+    let (_, column) = decoded_column(&instance_column(&f, (96, 64), false)).unwrap();
     let records = column.chunks[2].records().unwrap().block_entities;
     for pos in [[10, 9, 6], [12, 9, 6]] {
         let body = PLANT_BODY.to_vec();
@@ -17103,9 +17097,8 @@ fn a_sprout_grows_under_a_roof_on_the_wall_clock_and_catches_up_at_a_claim() {
 /// The made-up upkeep interactive of the gardening tests' plants.
 const UPKEEP: &str = "plant/meta/zq_upkeep";
 
-/// A garden plant item's body (R8) in the install's form (the gardening design's map-files
-/// section 4.3): [`UPKEEP`], −1 and no plant, then 0, shared, a time as a double, no tag, 0 and
-/// 0.0 extra seconds.
+/// A garden plant item's body in the install's form: [`UPKEEP`], −1 and no plant, then 0,
+/// shared, a time as a double, no tag, 0 and 0.0 extra seconds.
 fn plant_template() -> Vec<u8> {
     use trove_content::binfab::{Field, Object, Value, encode_sections};
     let field = |number, value| Field { number, value };
@@ -17125,7 +17118,7 @@ fn plant_template() -> Vec<u8> {
     encode_sections(&[Object { fields: s0 }, Object { fields: s1 }])
 }
 
-/// A garden plant's body (R8) as troved shows it, in the goldens' forms: [`UPKEEP`], its entity
+/// A garden plant's body as troved shows it, in the goldens' forms: [`UPKEEP`], its entity
 /// and plant, then the grow start, shared, the stamp, the tag and count (`tag`) and the extra
 /// seconds.
 fn plant_body(entity: u64, plant: &str, times: [i64; 2], tag: (&str, u64)) -> Vec<u8> {
@@ -18312,7 +18305,7 @@ fn a_heap_gives_compost_a_bobble_pod_breaks_for_seeds_and_the_last_alchemy_recip
     );
 
     // The alchemy recipe items: the 16th learnt teaches its own, the 17th the badge's too.
-    let mut known = |f: &mut Fixture, tome: &String| {
+    let mut known = |f: &mut Fixture, tome: &str| {
         let (item, _) = give(f, &format!("item/recipe/{tome}"));
         drain(&mut to_alice);
         f.host
@@ -19246,7 +19239,7 @@ fn a_full_tome_pays_its_claim_and_a_legendary_one_sleeps_until_the_week_turns() 
     chest(&mut f);
     // Field 4 of both tome events: the own 0x66's, 51.
     let component = Some(51);
-    let asleep = Val::List(vec![Val::Str(path.clone())]);
+    let asleep = Val::List(vec![Val::Str(path)]);
     let filled = (
         "ApplyLootEffects".to_owned(),
         vec![Param::Uint(0)],
@@ -19760,8 +19753,8 @@ fn open_heap(f: &mut Fixture, account: AccountId, session: u64) {
     opened.unwrap();
 }
 
-/// Badges and leaderboards step BL1: a player's kills and box opens are counted in memory and
-/// written every 15 s (data/metrics.yaml), and at its leave.
+/// A player's kills and box opens are counted in memory and written every 15 s (data/metrics.yaml),
+/// and at its leave.
 #[test]
 fn counters_are_written_every_15_s_and_at_the_leave() {
     let mut f = heap_fixture();
@@ -20910,7 +20903,7 @@ fn a_contest_pays_its_tiers_once_after_the_week_and_never_back() {
     assert!(scores.iter().all(|s| s.board != 10019), "{scores:?}");
 }
 
-// ----- the flask (the flask design, step FE2) ----------------------------------------------
+// ----- the flask ----------------------------------------------------------------
 
 /// Q drinks the chosen flask, quick presses each drink, the count is kept over a rejoin and a
 /// station fills it; another vial's choice greys Q for its 5 s, and so does a class switch. The
@@ -21161,7 +21154,7 @@ fn a_flask_drinks_on_q_keeps_its_charges_and_fills_at_a_station() {
     );
 }
 
-// ----- the emblems in the flask (the flask design, step FE5) -------------------------------
+// ----- the emblems in the flask -------------------------------------------------
 
 /// An emblem goes into the flask by 0x22E's `Equip (key, index)`: kept, shown on the bar and in
 /// 0x22E, counted for power rank, and the vial greys for its 5 s; the checks refuse a key in the
@@ -21353,10 +21346,9 @@ fn an_emblem_put_in_the_flask_is_kept_shown_and_counted() {
         .place_emblem(&mut f.store, alice_session, 1, Some(NOCONSUME))
         .unwrap();
     let told = drain(&mut to_alice);
-    let update = told.iter().find(|m| {
-        let wires: Vec<u64> = update_components(m).iter().map(|c| c.0).collect();
-        wires.contains(&FLASK_USER)
-    });
+    let update = told
+        .iter()
+        .find(|m| update_components(m).iter().any(|c| c.0 == FLASK_USER));
     let components = update_components(update.expect("an update with 0x22E"));
     let wires: Vec<u64> = components.iter().map(|c| c.0).collect();
     let at = |wire| wires.iter().position(|w| *w == wire).unwrap();
@@ -21502,10 +21494,10 @@ const TUESDAY_14: i64 = 1_795_528_800_000;
 const DRAGON_COIN: &str = "item/crafting/dragoncoin";
 const DRAGON_CACHE: &str = "item/lootbox/dragon/generic_lesser2";
 
-/// Challenges steps CH3 and CH4's host: an entry whose `challengeservice` is
-/// [`CHALLENGE_SERVICE`], the one challenge `highlands_quest` of three tiers and its claims as the
-/// install's (5 Dragon Coins a day, then 1 coin, a cache, a cache), doubled on Fridays, a mastery
-/// track to level 11, a store catalog, and the players in a zone-8 adventure world.
+/// The challenge tests' host: an entry whose `challengeservice` is [`CHALLENGE_SERVICE`], the one
+/// challenge `highlands_quest` of three tiers and its claims as the install's (5 Dragon Coins a
+/// day, then 1 coin, a cache, a cache), doubled on Fridays, a mastery track to level 11, a store
+/// catalog, and the players in a zone-8 adventure world.
 fn challenge_fixture() -> Fixture {
     challenge_fixture_with(&[])
 }
@@ -21714,7 +21706,7 @@ fn service_run(body: &[u8]) -> (f32, String, i64) {
     }
 }
 
-/// Challenges step CH3: a run starts at 14:00 and ends at 14:20, told to each player in the world
+/// A run starts at 14:00 and ends at 14:20, told to each player in the world
 /// as its entry shows it, and neither writes anything.
 #[test]
 fn a_challenge_starts_and_ends_on_the_clock() {
@@ -21807,7 +21799,7 @@ fn a_challenge_starts_and_ends_on_the_clock() {
     assert_eq!(stored_challenges(&mut f, alice), None);
 }
 
-/// Challenges step CH3: the client's first ack of a run's alert sets f6 to the run's key, stored
+/// The client's first ack of a run's alert sets f6 to the run's key, stored
 /// and told; the next gets nothing (FACT, `FUN_140639670`).
 #[test]
 fn the_alert_ack_sets_f6_once() {
@@ -21932,9 +21924,9 @@ fn held(f: &mut Fixture, account: AccountId, prefab: &str) -> u32 {
         .sum()
 }
 
-/// Challenges step CH4: Highlands lairs in a zone-8 world during the Highlands hour score the
-/// table's 3 points (9 in a bonus class); the first tier pays its coin and the day's 5 in one
-/// frame, the next no daily claim; another biome and a chest after 14:20 score nothing.
+/// Highlands lairs in a zone-8 world during the Highlands hour score the table's 3 points (9 in a
+/// bonus class); the first tier pays its coin and the day's 5 in one frame, the next no daily
+/// claim; another biome and a chest after 14:20 score nothing.
 #[test]
 fn a_dungeon_in_the_hours_biome_pays_each_tier_once() {
     use trove_codec::Secret;
@@ -22079,9 +22071,8 @@ fn a_dungeon_in_the_hours_biome_pays_each_tier_once() {
     assert_eq!(stored_progress(&mut f), (Some(3), Some(6)));
 }
 
-/// Challenges step CH4: on a Friday each claim of the first tier is paid twice (2 + 10 Dragon
-/// Coins), three times for a Patron (FACT, dailybonus.binfab's factor 2.0 and "3x for a
-/// Patron"; G5, G6).
+/// On a Friday each claim of the first tier is paid twice (2 + 10 Dragon Coins), three times for a
+/// Patron (FACT, dailybonus.binfab's factor 2.0 and "3x for a Patron").
 #[test]
 fn friday_doubles_the_challenge_claims_and_a_patron_triples_them() {
     use crate::world::content::Cost;
@@ -22124,7 +22115,7 @@ fn friday_doubles_the_challenge_claims_and_a_patron_triples_them() {
     assert_eq!(held(&mut f, bob, DRAGON_COIN), 18);
 }
 
-/// Challenges step CH5: at 14:30, between runs, an admin starts `candy_quest` for 5 minutes. The
+/// At 14:30, between runs, an admin starts `candy_quest` for 5 minutes. The
 /// world's players get its start at the next tick, a world made after it shows it at the entry,
 /// and `challenge.show` names it; the stop ends it in both, and at 14:36 none is on.
 #[test]
@@ -22217,7 +22208,7 @@ fn an_admin_start_runs_a_challenge_now_and_stop_ends_it() {
     assert_eq!(audited.len(), 2);
 }
 
-/// Challenges step CH6: a used Dragon Coin Boost of 8 coins doubles a claim's 5 coins to 10 and
+/// A used Dragon Coin Boost of 8 coins doubles a claim's 5 coins to 10 and
 /// counts 5, gives only the 3 left of the next one and ends with them, and the claim after it pays
 /// its own 5; every receipt is the template's.
 #[test]
@@ -22347,4 +22338,647 @@ fn a_dragon_coin_doubler_doubles_claimed_coins_until_its_count_runs_out() {
     assert_eq!(claim(&mut f, &mut to_alice), (23, receipt, vec![], vec![]));
 }
 
+/// A trade at a placed trading post, as the client reads it: both players listed with
+/// `PendingPlayerAdded` ahead of the post's delta, the post kept while in use, the trade's
+/// insertion naming both at state 0, an offer the partner sees in the giver's Escrow, the swap
+/// ended with `TradeTerminated (key, 0)` to both and the bags swapped; then a leave mid-trade ends
+/// it on the partner's client, reason 1, before the leaver's despawn, its offer back in its stored
+/// bag.
+#[test]
+fn a_trade_at_a_post_is_told_as_the_client_reads_it() {
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    use trove_entity::{Change, ComponentView, Val};
+    use trove_world::trade::TRADING_POST;
+
+    use crate::world::inventory::EscrowMove;
+
+    const STONE: &str = "item/zq_stone";
+    const FLUX: &str = "item/crafting/flux";
+    const POST_ITEM: &str = "placeable/tradingpost";
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = [
+        (STONE, "Items"),
+        (FLUX, "Crafting"),
+        (POST_ITEM, "Building"),
+    ];
+    let items = ItemCatalog::from_items(items.map(|(path, category)| item(path, category)).into());
+    let pairs = (tables::PLACEHOLDER_OBJECTS.iter().copied())
+        .chain([(POST_ITEM, TRADING_POST)])
+        .map(|(item, spawn)| (item.to_owned(), spawn.to_owned()));
+    let content = Arc::unwrap_or_clone(tables::placeholder())
+        .with_items(items)
+        .with_objects(trove_world::ObjectCatalog::from_pairs(pairs));
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    f.step(2, [40.0, 0.0, 2.0]);
+    let now = Instant::now();
+    let cell = [f.spawn[0] as i32 + 41, 85, f.spawn[2] as i32];
+    let gifts = [
+        (alice, ItemStack::new(POST_ITEM, 1)),
+        (alice, ItemStack::new(STONE, 1)),
+        (bob, ItemStack::new(FLUX, 500)),
+    ];
+    for (account, stack) in gifts {
+        let grant = "inventory.grant";
+        (f.host)
+            .grant_items(
+                &mut f.store,
+                Actor::server(),
+                grant,
+                account,
+                &[stack],
+                "test",
+            )
+            .unwrap();
+    }
+    drain(&mut to_alice);
+    (f.host).build(
+        &mut f.store,
+        SessionId(1),
+        place_object(POST_ITEM, cell, 0),
+        now,
+    );
+    let (spawns, _) = objects_in(&drain(&mut to_alice));
+    assert_eq!(spawns[0].asset_path.as_deref(), Some(TRADING_POST));
+    let post = spawns[0].entity;
+    drain(&mut to_bob);
+
+    // The post's net events, field 4 30, by name.
+    let on_post = |messages: &[RawMessage], name: &str| -> Vec<Vec<Param>> {
+        let events = messages
+            .iter()
+            .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok());
+        events
+            .filter(|e| e.entity_id == post && e.event_name == name && e.event_constant == Some(30))
+            .map(|e| net_event::parse_params(&e.params.bytes).unwrap())
+            .collect()
+    };
+    // The post's 0x3C deltas of s1 `num`, entry by entry.
+    let entries = |messages: &[RawMessage], num: u64| -> Vec<(u64, Change)> {
+        let updates = messages.iter().filter(|m| {
+            m.type_id == wire::WorldEntityUpdate::TYPE_ID
+                && m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(post))
+        });
+        let bodies = updates
+            .flat_map(update_components)
+            .filter(|(w, _)| *w == 0x3C);
+        let patches = bodies.filter_map(|(_, body)| {
+            ComponentView::parse_delta(0x3C, &body)
+                .unwrap()
+                .patch(1, num)
+        });
+        patches.flat_map(|patch| patch.entries).collect()
+    };
+    let sides = |change: &Change| -> Vec<(Option<Val>, Option<Val>)> {
+        let Change::Replace(Val::Obj(trade)) = change else {
+            panic!("an insertion: {change:?}");
+        };
+        let Some(Val::List(sides)) = trade.get(0, 0) else {
+            panic!("its sides");
+        };
+        let side = |side: &Val| match side {
+            Val::Obj(side) => (side.get(0, 0).cloned(), side.get(0, 2).cloned()),
+            _ => panic!("a side"),
+        };
+        sides.iter().map(side).collect()
+    };
+    let slot_of = |f: &Fixture, session: u64, prefab: &str| {
+        let held = f.host.registry().inventory(SessionId(session)).unwrap();
+        let mut items = held.items();
+        let (kind, at, _) = items
+            .find(|(_, _, slot)| slot.item.prefab == prefab)
+            .unwrap();
+        (kind, at)
+    };
+    let terminated = |messages: &[RawMessage]| on_post(messages, net_event::TRADE_TERMINATED);
+
+    // Both use the post: each listing reaches both, PendingPlayerAdded ahead of its delta, and
+    // no interaction is cancelled.
+    let subject = i64::try_from(post).unwrap();
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), subject, 7);
+    f.host
+        .world_interaction(&mut f.store, SessionId(2), subject, 8);
+    let seen = drain(&mut to_bob);
+    let added = on_post(&seen, net_event::PENDING_PLAYER_ADDED);
+    assert_eq!(added, [vec![Param::Int64(41)], vec![Param::Int64(42)]]);
+    assert_eq!(entries(&seen, 0).len(), 2);
+    assert!(
+        !names(&seen)
+            .iter()
+            .any(|name| name == "CancelInteractionRPC")
+    );
+    drain(&mut to_alice);
+
+    // Its owner's pick-up is refused while players are at it.
+    f.host.build(
+        &mut f.store,
+        SessionId(1),
+        BuildRequest::Destroy { pos: cell },
+        now,
+    );
+    assert!(objects_in(&drain(&mut to_bob)).1.is_empty());
+    assert!(f.host.registry().post_in_use(EntityId(post)));
+    drain(&mut to_alice);
+
+    // Alice picks Bob: both leave the list, and the trade's insertion names both at state 0.
+    f.host
+        .initiate_trade(SessionId(1), Some(EntityId(post)), EntityId(42), now);
+    let seen = drain(&mut to_bob);
+    assert_eq!(on_post(&seen, net_event::PENDING_PLAYER_REMOVED).len(), 2);
+    let started = entries(&seen, 1);
+    assert_eq!(started.len(), 1);
+    let both_open = vec![
+        (Some(Val::I64(41)), Some(Val::Int(0))),
+        (Some(Val::I64(42)), Some(Val::Int(0))),
+    ];
+    assert_eq!(sides(&started[0].1), both_open);
+    let key = started[0].0;
+    drain(&mut to_alice);
+
+    // Each offers; Bob sees Alice's stone in her Escrow (0xE2), as the client's window reads it.
+    let (from, at) = slot_of(&f, 1, STONE);
+    let offer = EscrowMove::In { from, at, count: 1 };
+    f.host.escrow_move(SessionId(1), offer, now).unwrap();
+    let escrow_of = |messages: &[RawMessage], entity: u64| {
+        messages
+            .iter()
+            .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+            .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(i128::from(entity)))
+            .flat_map(update_components)
+            .any(|(wire, _)| wire == 0xE2)
+    };
+    assert!(escrow_of(&drain(&mut to_bob), 41));
+    let (from, at) = slot_of(&f, 2, FLUX);
+    let offer = EscrowMove::In {
+        from,
+        at,
+        count: 500,
+    };
+    f.host.escrow_move(SessionId(2), offer, now).unwrap();
+    for session in [1, 2] {
+        f.host.lock_trade(SessionId(session));
+    }
+    let later = now + Duration::from_secs(2);
+    // trovectl's `trade list`: both accounts, locked in, one stack offered each.
+    let report = f.host.trades_report(later);
+    let [post_shown] = report.as_slice() else {
+        panic!("{report:?}");
+    };
+    assert_eq!((post_shown.post, post_shown.pending), (post, 0));
+    let sides: Vec<(u64, &str, u32)> = (post_shown.trades.iter())
+        .flat_map(|trade| &trade.sides)
+        .map(|side| (side.account.0, side.state.as_str(), side.offered))
+        .collect();
+    let id = |account: AccountId| u64::try_from(account.0).unwrap();
+    assert_eq!(
+        sides,
+        [(id(alice), "locked_in", 1), (id(bob), "locked_in", 1)]
+    );
+    f.host
+        .accept_trade(&mut f.store, SessionId(1), later)
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    f.host
+        .accept_trade(&mut f.store, SessionId(2), later)
+        .unwrap();
+    let done = vec![vec![Param::Int(i64::try_from(key).unwrap()), Param::Int(0)]];
+    assert_eq!(terminated(&drain(&mut to_alice)), done);
+    assert_eq!(terminated(&drain(&mut to_bob)), done);
+    let held = |f: &Fixture, session: u64, prefab: &str| {
+        f.host
+            .registry()
+            .inventory(SessionId(session))
+            .unwrap()
+            .count_of(prefab)
+    };
+    assert_eq!((held(&f, 1, FLUX), held(&f, 1, STONE)), (500, 0));
+    assert_eq!((held(&f, 2, STONE), held(&f, 2, FLUX)), (1, 0));
+    assert!(!f.host.registry().post_in_use(EntityId(post)));
+
+    // A second trade, Bob offering the stone; Bob leaves mid-trade. Alice is told the end,
+    // reason 1, in a frame before Bob's despawn, and Bob's stored bag holds the stone again.
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), subject, 9);
+    f.host
+        .world_interaction(&mut f.store, SessionId(2), subject, 10);
+    f.host.initiate_trade(SessionId(1), None, EntityId(42), now);
+    let (from, at) = slot_of(&f, 2, STONE);
+    let offer = EscrowMove::In { from, at, count: 1 };
+    f.host.escrow_move(SessionId(2), offer, now).unwrap();
+    drain(&mut to_alice);
+    f.host.leave(&mut f.store, SessionId(2));
+    let frames = drain_frames(&mut to_alice);
+    let ended = frames
+        .iter()
+        .position(|frame| !terminated(frame).is_empty());
+    let removed = protocol::player_removed(42);
+    let gone = frames.iter().position(|frame| frame.contains(&removed));
+    let (Some(ended), Some(gone)) = (ended, gone) else {
+        panic!("the end and the despawn: {ended:?} {gone:?}");
+    };
+    assert!(
+        ended < gone,
+        "the end at frame {ended}, the despawn at {gone}"
+    );
+    let reason = terminated(&frames[ended]).concat();
+    assert_eq!(reason.get(1), Some(&Param::Int(1)));
+    let rows = f.store.items().load(bob).unwrap();
+    let escrow = trove_world::inventory::ContainerKind::Escrow.index();
+    assert!(
+        rows.iter()
+            .any(|row| row.prefab == STONE && row.container != escrow)
+    );
+    assert!(rows.iter().all(|row| row.container != escrow));
+}
+
+/// A listing on the Marketplace: its fee taken and its slot told to its seller; another player's
+/// search finds it only once it has stood a minute, not under an Item Type it is not of, and under
+/// its own with no item named; each answer names the asker's account value, as its entry's
+/// `WORLD_PERMISSION_STATE` f0 does.
+#[test]
+fn a_listing_shows_to_others_after_a_minute() {
+    use trove_content::tables::{ItemCatalog, ItemDef};
+    use trove_entity::{ComponentView, ObjectBuilder, Val};
+
+    use crate::world::net_event::AddListing;
+
+    const STONE: &str = "item/zq_stone";
+    const FLUX: &str = "item/crafting/flux";
+    const START: i64 = 1_793_793_600_000;
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = ItemCatalog::from_items(vec![item(STONE, "Items"), item(FLUX, "Crafting")]);
+    let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
+    content.auction.currencies = vec![FLUX.to_owned()];
+    content.auction.categories = (vec![2, 4], vec![0, 1, 2, 3, 4]);
+    // A mastery track up to 20, the Marketplace's need.
+    content.mastery = trove_content::tables::MasteryTable {
+        deltas: vec![10; 21],
+        level_rewards: vec![Vec::new(); 21],
+        ..Default::default()
+    };
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    master(&mut f, alice, 20);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    for stack in [ItemStack::new(STONE, 3), ItemStack::new(FLUX, 100)] {
+        let grant = "inventory.grant";
+        (f.host)
+            .grant_items(
+                &mut f.store,
+                Actor::server(),
+                grant,
+                alice,
+                &[stack],
+                "test",
+            )
+            .unwrap();
+    }
+    f.host.registry.set_wall_clock(Instant::now(), START);
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+
+    // Alice lists two stones for 1,000 flux: the fee of the client's curve, 25, is taken, and
+    // her slot 0 holds the listing her answer names.
+    let held = |f: &Fixture, prefab: &str| {
+        let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
+        inventory.count_of(prefab)
+    };
+    let (from, at) = {
+        let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
+        let mut found = inventory.items().filter(|(_, _, s)| s.item.prefab == STONE);
+        let (kind, at, _) = found.next().unwrap();
+        (kind, at)
+    };
+    let asked = AddListing {
+        request: 5,
+        slot: 0,
+        container: i64::from(from.index()),
+        item_slot: i64::try_from(at).unwrap(),
+        count: 2,
+        currency: FLUX.to_owned(),
+        price: 1_000,
+    };
+    (f.host)
+        .add_listing(&mut f.store, SessionId(1), &asked, Instant::now())
+        .unwrap();
+    assert_eq!((held(&f, STONE), held(&f, FLUX)), (1, 75));
+    let told = drain(&mut to_alice);
+    let success = told
+        .iter()
+        .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok())
+        .find(|event| event.event_name == "OnAddListingSuccess")
+        .unwrap();
+    let params = net_event::parse_params(&success.params.bytes).unwrap();
+    let [Param::Int64(5), Param::Text(id), Param::Text(item)] = &params[..] else {
+        panic!("OnAddListingSuccess (req, id, item): {params:?}");
+    };
+    let id = String::from_utf8(id.expose().clone()).unwrap();
+    assert_eq!((id.len(), item.expose().as_slice()), (36, STONE.as_bytes()));
+    let slot_0 = told
+        .iter()
+        .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+        .filter(|m| m.field(0).and_then(|f| f.value.as_int()) == Some(41))
+        .flat_map(update_components)
+        .filter(|(wire, _)| *wire == 0x290)
+        .find_map(|(_, body)| {
+            let Some(Val::List(slots)) = ComponentView::parse_delta(0x290, &body).ok()?.get(0, 0)
+            else {
+                return None;
+            };
+            match slots.first() {
+                Some(Val::Obj(slot)) => slot.get(0, 0).cloned(),
+                _ => None,
+            }
+        });
+    assert_eq!(slot_0, Some(Val::Str(id.clone())));
+
+    // Bob's searches: the filter's f2 the currency, f1 the Item Type, f8 the items.
+    let mut search = |f: &mut Fixture, at: i64, category: &str, items: &[&str]| {
+        f.host.registry.set_wall_clock(Instant::now(), START + at);
+        let mut filter = ObjectBuilder::new("class_14054a0f0").unwrap();
+        filter.set(1, Val::Str(category.to_owned())).unwrap();
+        filter.set(2, Val::Str(FLUX.to_owned())).unwrap();
+        let items = items
+            .iter()
+            .map(|item| Val::Str((*item).to_owned()))
+            .collect();
+        filter.set(8, Val::List(items)).unwrap();
+        (f.host).search(
+            &mut f.store,
+            SessionId(2),
+            9,
+            &filter.encode(),
+            Instant::now(),
+        );
+        let answers: Vec<_> = (drain(&mut to_bob).iter())
+            .filter_map(|m| wire::WorldMarketListings::from_raw(m).ok())
+            .collect();
+        let [answer] = &answers[..] else {
+            panic!("one answer: {answers:?}");
+        };
+        assert_eq!((answer.unknown_0, answer.unknown_1), (Some(9), Some(bob.0)));
+        let blob: &[u8] = &answer.listings;
+        let count = u32::from_le_bytes(blob[..4].try_into().unwrap());
+        let found = blob.windows(id.len()).any(|w| w == id.as_bytes());
+        (count, found)
+    };
+    assert_eq!(search(&mut f, 30_000, "", &[STONE]), (0, false));
+    assert_eq!(search(&mut f, 61_000, "", &[STONE]), (1, true));
+    assert_eq!(search(&mut f, 61_000, "Building", &[STONE]), (0, false));
+    assert_eq!(search(&mut f, 61_000, "Items", &[]), (1, true));
+}
+
+/// A sale on the Marketplace, in the harness's one world (it holds no second): the buyer's flux
+/// falls by the price and it holds the stack, both in the store at once, so that a host gone
+/// without a flush loses and doubles nothing; a second buy of it is refused; the seller is told in
+/// one frame, its slot sold; its claim pays the price less the cut plus the fee, once; a bought
+/// Credit Pouch is its credits in the wallet, in the same commit, and no pouch in the bag.
+#[test]
+fn a_sale_moves_the_flux_and_the_item_once() {
+    use trove_content::tables::{ItemCatalog, ItemDef, StoreItem};
+    use trove_entity::{ComponentView, Val};
+
+    use super::market::Sold;
+    use crate::world::classes::CLASS_NUMBERS;
+    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::net_event::{AddListing, PurchaseListing, SlotAsk};
+    use trove_store::market::ListingState;
+    use trove_world::market::MarketRefusal;
+
+    const STONE: &str = "item/zq_stone";
+    const FLUX: &str = "item/crafting/flux";
+    const POUCH: &str = "item/consumable/credits250";
+    const START: i64 = 1_793_793_600_000;
+    let item = |path: &str, category: &str| ItemDef {
+        category: category.into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let pouch = ItemDef {
+        tradable: false,
+        store_item: Some(StoreItem::Unlocker {
+            category: "PATRON".into(),
+            product: "TRADABLE_CREDITS_250_CONVEYANCE".into(),
+        }),
+        ..item(POUCH, "Items")
+    };
+    let items = vec![item(STONE, "Items"), item(FLUX, "Crafting"), pouch];
+    let mut content =
+        Arc::unwrap_or_clone(tables::placeholder()).with_items(ItemCatalog::from_items(items));
+    content.auction.currencies = vec![FLUX.to_owned()];
+    content.auction.whitelist = vec![POUCH.to_owned()];
+    content.mastery = trove_content::tables::MasteryTable {
+        deltas: vec![10; 21],
+        level_rewards: vec![Vec::new(); 21],
+        ..Default::default()
+    };
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let players = PlayerBuilder::synthetic();
+    let catalog = Catalog::load(
+        classes,
+        StoreData::builtin(),
+        f.host.registry().content(),
+        &players,
+    );
+    f.host.set_catalog(Arc::new(catalog.unwrap()));
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    master(&mut f, alice, 20);
+    master(&mut f, bob, 20);
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    let gifts = [
+        (alice, ItemStack::new(STONE, 3)),
+        (alice, ItemStack::new(POUCH, 1)),
+        (alice, ItemStack::new(FLUX, 100)),
+        (bob, ItemStack::new(FLUX, 2_000)),
+    ];
+    for (account, stack) in gifts {
+        let grant = "inventory.grant";
+        (f.host)
+            .grant_items(
+                &mut f.store,
+                Actor::server(),
+                grant,
+                account,
+                &[stack],
+                "test",
+            )
+            .unwrap();
+    }
+    f.host.registry.set_wall_clock(Instant::now(), START);
+    let credits = f.store.wallets().get(bob).unwrap().credits;
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+
+    let held = |f: &Fixture, session: u64, prefab: &str| {
+        let inventory = f.host.registry().inventory(SessionId(session)).unwrap();
+        inventory.count_of(prefab)
+    };
+    // What the store holds, which a host gone without a flush would load again.
+    let stored = |f: &mut Fixture, account: AccountId, prefab: &str| -> u64 {
+        let rows = f.store.items().load(account).unwrap();
+        let rows = rows.into_iter().filter(|row| row.prefab == prefab);
+        rows.map(|row| u64::from(row.count)).sum()
+    };
+    let answer = |told: &[RawMessage], name: &str| {
+        let event = (told.iter())
+            .filter_map(|m| wire::WorldNetEvent::from_raw(m).ok())
+            .find(|event| event.event_name == name);
+        net_event::parse_params(&event.unwrap().params.bytes).unwrap()
+    };
+    let text = |param: &Param| match param {
+        Param::Text(text) => String::from_utf8(text.expose().clone()).unwrap(),
+        other => panic!("a text: {other:?}"),
+    };
+    let list = |f: &mut Fixture, to_alice: &mut OutboxReader, slot, prefab: &str, count, price| {
+        let (from, at) = {
+            let inventory = f.host.registry().inventory(SessionId(1)).unwrap();
+            let mut found = inventory
+                .items()
+                .filter(|(_, _, s)| s.item.prefab == prefab);
+            let (kind, at, _) = found.next().unwrap();
+            (kind, at)
+        };
+        let asked = AddListing {
+            request: 5,
+            slot,
+            container: i64::from(from.index()),
+            item_slot: i64::try_from(at).unwrap(),
+            count,
+            currency: FLUX.to_owned(),
+            price,
+        };
+        (f.host)
+            .add_listing(&mut f.store, SessionId(1), &asked, Instant::now())
+            .unwrap();
+        text(&answer(&drain(to_alice), "OnAddListingSuccess")[1])
+    };
+    let stone = list(&mut f, &mut to_alice, 0, STONE, 2, 1_000);
+    let pouch = list(&mut f, &mut to_alice, 1, POUCH, 1, 500);
+    // Each listing's fee of the client's curve, 25.
+    assert_eq!(held(&f, 1, FLUX), 50);
+    f.host
+        .registry
+        .set_wall_clock(Instant::now(), START + 61_000);
+
+    // Bob buys the stones: 1,000 flux off, the two stones on, in the store as in play.
+    let buy = |f: &mut Fixture, id: &str, item: &str, count, price| {
+        let asked = PurchaseListing {
+            request: 8,
+            id: id.to_owned(),
+            currency: FLUX.to_owned(),
+            price,
+            item: item.to_owned(),
+            count,
+        };
+        (f.host).buy_listing(&mut f.store, SessionId(2), &asked, Instant::now())
+    };
+    let sold = buy(&mut f, &stone, STONE, 2, 1_000).unwrap();
+    assert_eq!(
+        sold,
+        Some(Sold {
+            seller: alice,
+            id: stone.clone()
+        })
+    );
+    let told = drain(&mut to_bob);
+    let bought = answer(&told, "OnPurchaseListingSuccess");
+    assert_eq!(
+        (&bought[0], text(&bought[1])),
+        (&Param::Int64(8), stone.clone())
+    );
+    assert_eq!((held(&f, 2, STONE), held(&f, 2, FLUX)), (2, 1_000));
+    assert_eq!(
+        (stored(&mut f, bob, STONE), stored(&mut f, bob, FLUX)),
+        (2, 1_000)
+    );
+    assert_eq!(
+        (stored(&mut f, alice, STONE), stored(&mut f, alice, FLUX)),
+        (1, 50)
+    );
+    let listing = f.store.market().get(&stone).unwrap().unwrap();
+    // Owed: the price, less the 10 % cut, plus the fee back.
+    assert_eq!((listing.state, listing.owed), (ListingState::Sold, 925));
+    // A second buy of it moves nothing.
+    let again = buy(&mut f, &stone, STONE, 2, 1_000);
+    assert_eq!(again, Err(MarketRefusal::Unavailable));
+    assert_eq!(
+        (stored(&mut f, bob, STONE), stored(&mut f, bob, FLUX)),
+        (2, 1_000)
+    );
+    drain(&mut to_bob);
+    drain(&mut to_alice);
+
+    // Alice is told in one frame: her slot 0 sold, and OnListingPurchased.
+    f.host.listing_sold(&mut f.store, alice, &stone);
+    let frames = drain_frames(&mut to_alice);
+    let [frame] = &frames[..] else {
+        panic!("one frame: {frames:?}");
+    };
+    assert_eq!(text(&answer(frame, "OnListingPurchased")[0]), stone);
+    let slot_0 = frame
+        .iter()
+        .filter(|m| m.type_id == wire::WorldEntityUpdate::TYPE_ID)
+        .flat_map(update_components)
+        .filter(|(wire, _)| *wire == 0x290)
+        .find_map(|(_, body)| {
+            let Some(Val::List(slots)) = ComponentView::parse_delta(0x290, &body).ok()?.get(0, 0)
+            else {
+                return None;
+            };
+            match slots.first() {
+                Some(Val::Obj(slot)) => Some((slot.get(0, 6).cloned(), slot.get(0, 11).cloned())),
+                _ => None,
+            }
+        });
+    assert_eq!(slot_0, Some((Some(Val::Bool(true)), Some(Val::Int(925)))));
+
+    // Her claim pays the 925 once, and frees the slot.
+    let claim = (SlotAsk::Claim, 7, 0);
+    (f.host)
+        .listing_slot(&mut f.store, SessionId(1), claim, Instant::now())
+        .unwrap();
+    let claimed = answer(&drain(&mut to_alice), "OnClaimListingSuccess");
+    assert_eq!(claimed[2], Param::Int(925));
+    assert_eq!((held(&f, 1, FLUX), stored(&mut f, alice, FLUX)), (975, 975));
+    assert_eq!(f.store.market().get(&stone).unwrap(), None);
+    let twice = (f.host).listing_slot(&mut f.store, SessionId(1), claim, Instant::now());
+    assert_eq!(twice, Err(MarketRefusal::BadSlot));
+    assert_eq!(stored(&mut f, alice, FLUX), 975);
+
+    // The Credit Pouch: 250 credits in Bob's wallet, its 0xA6 with the answer, no pouch.
+    buy(&mut f, &pouch, POUCH, 1, 500).unwrap();
+    let frames = drain_frames(&mut to_bob);
+    let answered = frames.iter().find(|frame| {
+        (frame.iter()).any(|m| {
+            wire::WorldNetEvent::from_raw(m)
+                .is_ok_and(|event| event.event_name == "OnPurchaseListingSuccess")
+        })
+    });
+    let wallet_told = answered.unwrap().iter().any(|m| {
+        m.type_id == wire::WorldEntityUpdate::TYPE_ID
+            && update_components(m).iter().any(|(wire, _)| *wire == 0xA6)
+    });
+    assert!(wallet_told);
+    assert_eq!(f.store.wallets().get(bob).unwrap().credits, credits + 250);
+    assert_eq!((held(&f, 2, POUCH), stored(&mut f, bob, POUCH)), (0, 0));
+    assert_eq!((held(&f, 2, FLUX), stored(&mut f, bob, FLUX)), (500, 500));
+}
+
+mod clubs;
 mod fishing;

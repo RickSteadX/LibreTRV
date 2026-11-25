@@ -11,9 +11,8 @@
 //! - At its birth its 0x162 takes away the oldest of the others past its cap within its radius,
 //!   the cap raised by each f4 tag its owner holds (FACT `FUN_1406f4960`, census exe section 7).
 //! - A hostile hit lands nothing on it (OBSERVED: 41 mob swings took nothing of a plant), but the
-//!   mob side's on one the mobs fight does ([`Sim::fought`]; INFERRED, the Solarion's step SO8: 1
-//!   decoy of 99 killed by a mob; the
-//!   exe's f6 a hit's knockback, FACT `FUN_1408c1170`), within its 0x02 clamp (FACT
+//!   mob side's on one the mobs fight does ([`Sim::fought`]; INFERRED: 1 decoy of 99 killed by a
+//!   mob; the exe's f6 a hit's knockback, FACT `FUN_1408c1170`), within its 0x02 clamp (FACT
 //!   `FUN_1408c1350`, `FUN_1408bfb90`); dead, it goes [`DEATH_LINGER`] later (OBSERVED S1).
 //! - Its activation goes out at its first tick (OBSERVED 12 of 12 in the frame after its birth). A
 //!   player who comes later is not shown it (left out).
@@ -274,7 +273,7 @@ impl Sim {
         };
         let behaviour = prefab.behaviour.clone().unwrap_or(Behaviour::DEFAULT);
         let brain = behaviour.class.clone();
-        let mut minion = super::Minion::new(behaviour, home, items.first().map(|(id, _)| *id));
+        let mut minion = Minion::new(behaviour, home, items.first().map(|(id, _)| *id));
         let mods = walker::mods_told(id, &self.content, &folded, &mut self.ids);
         minion.sheet = MobSheet::minion(sheet[MOVEMENT_SPEED], &mods);
         if walks {
@@ -324,7 +323,7 @@ impl Sim {
             stats,
             start: prefab.area_cap.is_some().then_some(now),
             health: whole.then_some(max),
-            tags: spawn.tags.clone(),
+            tags: spawn.tags,
         };
         debug!(entity = %id, prefab = %prefab.path, "minion spawned");
         let event = WorldEvent::MinionSpawned(view);
@@ -499,8 +498,8 @@ impl Sim {
             },
             None => WorldEvent::MinionActivated { minion: id },
         };
-        let told = self.ents.told.get(&id).cloned().unwrap_or_default();
-        self.to_told(&told, &event)
+        let told = self.ents.told.get(&id).map_or(&[][..], Vec::as_slice);
+        self.to_told(told, &event)
     }
 
     /// Plays `state` on the minion `id` from `now` (module docs); nothing on another holder.

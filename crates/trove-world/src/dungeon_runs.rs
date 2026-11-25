@@ -1,6 +1,5 @@
-//! Dungeons come alive (docs/worlds-plan.md step W11): the mobs of a dungeon a player comes near,
-//! its boss, and the chest and completion portal its boss leaves. All of it is ours until a
-//! capture shows a dungeon's run (docs/worlds-plan.md section 4, steps 3 and 4).
+//! Dungeons come alive: the mobs of a dungeon a player comes near, its boss, and the chest and
+//! completion portal its boss leaves. All of it is ours until a capture shows a dungeon's run.
 //!
 //! A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
 //! ([`crate::AdventureGround::dungeons_covering`]), standing its boss ([`boss_of`]), elites and
@@ -13,12 +12,12 @@
 //!   its removal 74 ms after the last); bullets meet its prefab's box (`sweep::Aabb`, FACT kind 2,
 //!   mask 209).
 //! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) pair in order of height (ours: 100 of
-//!   the owner's 172 assembled layouts hold exactly two, OBSERVED; INFERRED the pairing, the PS4
+//!   the 172 assembled layouts hold exactly two, OBSERVED; INFERRED the pairing, the PS4
 //!   stub's "teleporter pair").
 //! - A completion portal is the "Dungeon Exit Portal": "Press `[HK:Loot]` to teleport to the start
 //!   of this dungeon" (FACT, the install's text for its sign), to the dungeon's start
 //!   ([`start_of`]).
-//! - A Shadow Tower room ([`crate::pads::RoomRun`], step T4) wakes with its floor's mobs and its
+//! - A Shadow Tower room ([`crate::pads::RoomRun`]) wakes with its floor's mobs and its
 //!   Cursed Skulls ([`crate::skulls`]), and is cleared with its boss spot's quest: a shadow chest
 //!   ([`Prop::ShadowChest`]), a floor's last room its vault ([`crate::locks`]), the run's floor
 //!   cleared at its last room ([`crate::WorldEvent::FloorCleared`]).
@@ -35,7 +34,7 @@ use crate::worlds::Biome;
 
 /// How long after their births a dungeon's mobs are activated (OBSERVED: 40 ms after `!spawn`'s
 /// official births, docs/flows.md section 4).
-pub const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
+pub(crate) const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 
 /// A cleared dungeon's prop; its prefab is biomes.yaml's
 /// ([`crate::data::Data::prop_prefab`]).
@@ -66,7 +65,7 @@ impl Prop {
 
     /// The biome of a dungeon's boss chest; `None` for any other prop (a Shadow Tower room's).
     #[must_use]
-    pub const fn chest_biome(self) -> Option<Biome> {
+    pub(crate) const fn chest_biome(self) -> Option<Biome> {
         match self {
             Self::Chest(biome, _) => Some(biome),
             _ => None,
@@ -75,7 +74,7 @@ impl Prop {
 
     /// The row of biomes.yaml's props that places it, for a chest ([`ChestRole`]).
     #[must_use]
-    pub const fn chest_role(self) -> Option<ChestRole> {
+    pub(crate) const fn chest_role(self) -> Option<ChestRole> {
         match self {
             Self::Chest(_, KitClass::Recipe) => Some(ChestRole::Recipe),
             Self::Chest(_, KitClass::Large) => Some(ChestRole::Large),
@@ -89,7 +88,7 @@ impl Prop {
 }
 
 /// The row of biomes.yaml's props that placed a chest, `props.chests` or its own, which troved's
-/// rewards of play go by (rewards design section 2.5): a lair and a Shadow Tower room's quest
+/// rewards of play go by: a lair and a Shadow Tower room's quest
 /// place the same prefab, so the prefab cannot tell them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -283,7 +282,6 @@ pub(crate) struct Runs {
 /// The centre of the block cell `at`, on its floor: where a mob or prop of a spot stands.
 #[must_use]
 pub fn stand(at: [i32; 3]) -> [f32; 3] {
-    #[allow(clippy::cast_precision_loss)]
     [at[0] as f32 + 0.5, at[1] as f32, at[2] as f32 + 0.5]
 }
 
@@ -376,7 +374,7 @@ mod tests {
         // None: no boss.
         assert_eq!(Roster::of(&dungeon(&[(1, [0, 1, 0])]), caps()).boss, None);
         // The Dreadnought's arena's tags: one stationary target, on the boss spot's column at its
-        // own height (Shadow Titans steps DN4 and T5).
+        // own height.
         let arena = dungeon(&[(63, [0, 0, 1]), (4, [0, 2, 0]), (63, [0, 3, 0])]);
         assert_eq!(arena.stationary_targets(), [[100.5, 73.0, -49.5]]);
     }

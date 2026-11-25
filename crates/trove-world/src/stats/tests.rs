@@ -198,10 +198,7 @@ fn a_source_s_modifiers_are_replaced_under_fresh_keys_and_the_others_keep_theirs
     assert_eq!((change.removed.as_slice(), change.size), (&[1, 2][..], 1));
     // Two changes merged as one delta: a key added then removed is not sent.
     let mut merged = sheet.set(Source::Bonuses, vec![power_rank_modifier(5, "a")]);
-    merge(
-        &mut merged,
-        sheet.set(Source::Bonuses, vec![power_rank_modifier(6, "b")]),
-    );
+    merged.merge(sheet.set(Source::Bonuses, vec![power_rank_modifier(6, "b")]));
     assert_eq!(merged.removed, Vec::<u64>::new());
     assert_eq!(
         merged.added.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
@@ -341,6 +338,7 @@ fn an_equipped_item_adds_its_stats_and_power_rank_under_its_slot_s_name() {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new("equipment/zq_sword")
     };

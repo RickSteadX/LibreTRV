@@ -1,17 +1,17 @@
-//! The combat-event trigger (0x12C; FACT `FUN_140656ae0`, `FUN_140655ec0`, `FUN_140654cb0`,
-//! census exe section 1). Its holder's events queue a fire ([`Heard`]), and the fires go at the
-//! next tick (FACT: the trigger's own tick fires what its listeners queued; OBSERVED: a bloom's
-//! burst came one frame after the heal that filled it, S1). A fire whose holder's cooldown for its
-//! effect's path runs, whose effect CanApply refuses on its target, or whose draw from the
-//! instance's dice passes f5 does nothing (FACT). Its effect goes on its holder, or with s2.f6
-//! false on the event's other side ([`trove_content::tables::Applies`]). The sources of the events:
+//! The combat-event trigger (0x12C; FACT `FUN_140656ae0`, `FUN_140655ec0`, `FUN_140654cb0`). Its
+//! holder's events queue a fire ([`Heard`]), and the fires go at the next tick (FACT: the trigger's
+//! own tick fires what its listeners queued; OBSERVED: a bloom's burst came one frame after the
+//! heal that filled it, S1). A fire whose holder's cooldown for its effect's path runs, whose
+//! effect CanApply refuses on its target, or whose draw from the instance's dice passes f5 does
+//! nothing (FACT). Its effect goes on its holder, or with s2.f6 false on the event's other side
+//! ([`trove_content::tables::Applies`]). The sources of the events:
 //! - A hit it deals with f16's tag and none of f30's among the hit's prefab tags (INFERRED: a hit
-//!   carries its bullet's tags or its effect's), with f13 a critical one (FACT census exe section
-//!   1), with f26 one of damage type f27, a type 4 taken as its dealer's class's (FACT
+//!   carries its bullet's tags or its effect's), with f13 a critical one (FACT), with
+//!   f26 one of damage type f27, a type 4 taken as its dealer's class's (FACT
 //!   `FUN_140655720`, `FUN_140765e60`), with f28 one that leaves its victim at or below f7 × its
 //!   most (FACT `FUN_140655720`). A minion's or an ability entity's hit is its chain's player's
-//!   too, f26's as f1's (the Solarion's step SO9, INFERRED; the exe gives a minion's hit to the
-//!   minion alone, `FUN_14076e410`, `FUN_1408c1460`: docs/backlog.md).
+//!   too, f26's as f1's (INFERRED; the exe gives a minion's hit to the
+//!   minion alone, `FUN_14076e410`, `FUN_1408c1460`).
 //! - A hit it lives through crossing f7 × its most (f3, FACT `FUN_1406554e0`; a death save's too,
 //!   INFERRED), any hit of at least 1 it lives through (f0, FACT the same), with f8 one whose
 //!   attacker has a brain (FACT the same and `FUN_1408d9450`), with f35 one that leaves it at or
@@ -31,9 +31,9 @@
 //! - With f23 above 1 only every f23rd event queues a fire (FACT `FUN_1406561e0`; INFERRED that a
 //!   refresh keeps the count).
 //! - A fire on a target dead but still placed takes its drops alone (`Sim::takes_dead`; INFERRED,
-//!   the Shadow Hunter's step SH2: the exe's fire path, `FUN_140656050`, `FUN_140654cb0`,
+//!   the exe's fire path, `FUN_140656050`, `FUN_140654cb0`,
 //!   `FUN_1406bbd80` and `FUN_1406c16c0`, checks no target alive, so how long the authority keeps
-//!   a corpse decides: docs/backlog.md); a `RandomVelocity` throw starts from its holder, a `Basic`
+//!   a corpse decides); a `RandomVelocity` throw starts from its holder, a `Basic`
 //!   spawn at the effect's holder (INFERRED from S1's one Mini Bloom seed, its 0x11A on the victim
 //!   by s2.f6 false, born at its player and naming it as its parent; the counter-case for the next
 //!   exe read is `npcdeath_explosion_spawner`); a player holder's cooldown of f4 seconds starts
@@ -148,7 +148,6 @@ pub(crate) enum Heard<'a> {
 
 /// The share `share` of `max` as the exe takes it for f3, f28 and f35: of the integer most,
 /// truncated to an int64 (FACT `FUN_1406554e0`, `FUN_140655720`: the most is an int64 there).
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn threshold(max: f64, share: f64) -> f64 {
     ((max as i64) as f64 * share) as i64 as f64
 }
@@ -310,7 +309,6 @@ impl Sim {
     /// `holder`'s whole energy set, changed, to `energy` of its integer maximum `most`, heard as
     /// its share, 0 at a maximum of 0 (FACT `FUN_1408c2030`; module docs).
     pub(crate) fn hear_energy(&mut self, holder: EntityId, energy: i32, most: i32) {
-        #[allow(clippy::cast_precision_loss)]
         let share = if most == 0 {
             0.0
         } else {

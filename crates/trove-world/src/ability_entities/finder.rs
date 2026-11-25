@@ -1,5 +1,5 @@
 //! The entity finder 0x1B0: the targets an ability or an effect picks about its caster
-//! (docs/abilities-plan.md step 6; docs/research/abilities-icemage.md, "the note" below, section
+//! (docs/research/abilities-icemage.md, "the note" below, section
 //! 4.3). It is no kin of [`crate::finder`], which finds items by name for admins.
 //!
 //! FACT, the authority's code (`FUN_1406c6ce0` → `FUN_1406c6350`): candidates come from the
@@ -30,15 +30,14 @@
 //!   ([`trove_content::tables::COMPONENT_NAMES`]; FACT `FUN_1406c5a40`) and `preventfiltertag`
 //!   (FACT `0x1406c2960`); a stationary target passes only `HasTag` of no owner test, and no
 //!   filter passes every one. FACT the class names and the tag tests; INFERRED the other classes'
-//!   meaning (the Shadow Hunter's D8 for `hostilevalidtarget`), ours the sides.
+//!   meaning, ours the sides.
 //! - Sort: [`RANDOM`] with the instance's dice ([`crate::combat`]), [`NONE`] the source's order,
 //!   [`ENTITY_TYPE`] by the world entity type's place in its list (a player 0, a body or fuse 39, a
 //!   stationary target 40, any other 44; FACT `EntityType`'s comparator `0x1406c9e20`, a stable
 //!   merge, −1 for a type not listed).
 //! - Count: f0 after the filter and sort, every candidate for another f0 of 0 or below (FACT f0
 //!   (+0x68), the cut's place and 0, `FUN_1406c6350`); every candidate for an owner test, −f0 for
-//!   a negative f0 under [`RANDOM`] (ours on OBSERVED, the Tomb Raiser's D14, the Shadow Hunter's
-//!   D4). Every class is named whatever its case ([`finder_class`]).
+//!   a negative f0 under [`RANDOM`] (ours on OBSERVED). Every class is named whatever its case ([`finder_class`]).
 //!
 //! A stationary target ([`STATIONARY_TARGET`], world type 40) is a server entity no client is told
 //! of ([`crate::dungeons::PlacedDungeon::stationary_targets`]; ours). `hostile_in` is the same
@@ -81,7 +80,7 @@ pub const HOSTILE: &str = "Hostile";
 pub const HURTABLE: &str = "Hurtable";
 
 /// The filter class of the candidates hostile to the caster and hurtable by it (FACT, the install:
-/// the Shadow Seekers' gate; INFERRED its meaning, the Shadow Hunter's D8).
+/// the Shadow Seekers' gate; INFERRED its meaning).
 pub const HOSTILE_VALID_TARGET: &str = "hostilevalidtarget";
 
 /// The filter class of the candidates on the caster's side (FACT, the install: the knight's;
@@ -154,8 +153,7 @@ pub(crate) fn find_leaving(
             "a finder's sort the engine does not run; kept in order"
         ),
     }
-    // An owner-tested one takes all it finds (the Tomb Raiser's D14), a random one of a negative
-    // count as many as it says (the Shadow Hunter's D4).
+    // An owner-tested one takes all it finds, a random one of a negative count as many as it says.
     let count = match finder.count {
         count if count < 0 && sort == Some(RANDOM) => count.saturating_neg(),
         count => count,
@@ -167,8 +165,7 @@ pub(crate) fn find_leaving(
     found
 }
 
-/// Whether `finder` finds anyone about `caster` at `now`: a `finder` gate's draw (module docs;
-/// Shadow Titans step DN5).
+/// Whether `finder` finds anyone about `caster` at `now`: a `finder` gate's draw (module docs).
 pub(crate) fn finds(sim: &Sim, caster: EntityId, finder: &Finder, now: Instant) -> bool {
     !candidates(sim, caster, finder, Leaves::Chain, now).is_empty()
 }
@@ -252,7 +249,7 @@ fn candidates(
         .filter(|target| passes(&finder.filter, sim, target, by))
         .map(|target| target.entity);
     // The stationary targets in the shape's box about the source, edge in (module docs).
-    let centre: [f32; 3] = cells::turned(finder.offset, yaw);
+    let centre = cells::turned(finder.offset, yaw);
     let half = match finder.shape {
         Some(MeleeShape::Box { size }) => size.map(|axis| axis / 2.0),
         other => [other.map_or(-1.0, |shape| shape.extent()); 3],
@@ -384,7 +381,6 @@ fn marked(filter: &Filter, sim: &Sim, id: EntityId) -> bool {
 /// Shuffles `found` with `dice` (Fisher and Yates).
 fn shuffle(found: &mut [EntityId], dice: &mut Dice) {
     for last in (1..found.len()).rev() {
-        #[allow(clippy::cast_possible_truncation)]
         let pick = (dice.roll() % (last as u64 + 1)) as usize;
         found.swap(last, pick);
     }

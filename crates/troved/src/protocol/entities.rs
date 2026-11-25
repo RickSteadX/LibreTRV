@@ -6,7 +6,7 @@
 //!
 //! Component bodies are built with trove-entity against the component schema
 //! (protocol/components/p1-103-457.yaml): whole with `Body`, in part with `Delta`, framed for
-//! `WORLD_ENTITY_UPDATE` field 1 with `UpdateBuilder` (step 2.3 of docs/refactor.md). Every body
+//! `WORLD_ENTITY_UPDATE` field 1 with `UpdateBuilder`. Every body
 //! here has a fixed shape whatever the builder's input, so a refusal of the schema is a bug here,
 //! which the tests catch (`builders_reproduce_the_observed_bytes`).
 
@@ -46,7 +46,7 @@ pub use trove_entity::wires::QUICK_SLOT as QUICK_SLOT_COMPONENT;
 
 /// The answer to `SetMode`: `WORLD_ENTITY_UPDATE {0: player, 1: 5e 03 10 <zigzag mode> 1e}`, field 1
 /// the mode the player switched to (OBSERVED in 12 of 12, s7-net-events section 10), to the others
-/// too (R7 of docs/refactor.md, UNKNOWN).
+/// too (UNKNOWN).
 #[must_use]
 pub fn build_mode_update(player: u64, mode: i64) -> RawMessage {
     let mut quick_slots = Body::new(wires::QUICK_SLOT).expect(IN_SCHEMA);
@@ -120,7 +120,7 @@ pub fn transform_update(
 /// (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5 and s1-gameplay-messages section
 /// 12.1; the redacted goldens hold `78 9c` there because redaction compressed the streams again
 /// after masking the names). The entity the others get of a built player is some 2.5 to 4.2 KB
-/// (docs/status.md, step 2.4) and deflates to a fraction of that.
+/// and deflates to a fraction of that.
 #[must_use]
 pub fn zlib_unfinished(data: &[u8]) -> Vec<u8> {
     use flate2::{Compress, Compression, FlushCompress};
@@ -229,7 +229,7 @@ const BOUNDS_COMPONENT: u64 = 0x2a;
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x2E {4: scale}, 0x0A {4: {1: radius, 2: height}}, 0x2A
 /// {0: bounds}>}`: what a scale by health changed of the entity's drawn size, each part it has
-/// (OBSERVED: every plant's growth, 56 of 56, in the chloromancer golden of 2026-10-31; the
+/// (OBSERVED: every plant's growth, 56 of 56, in the chloromancer golden; the
 /// capsule's f1 and f2 alone).
 #[must_use]
 pub fn scale_update(
@@ -469,9 +469,8 @@ pub fn bullet_spawn_of(spawn: &BulletSpawn<'_>) -> RawMessage {
         .returner
         .map_or(wires::PROJECTILE, |_| wires::RETURNER);
     let mut projectile = Delta::new(wire).expect(IN_SCHEMA);
-    // F2 of docs/refactor.md: the client never writes 0xAE f1 (flag 0x1); the official server
+    // The client never writes 0xAE f1 (flag 0x1); the official server
     // sent the world time there in every bullet spawn (OBSERVED, trove_entity's OBSERVED list).
-    #[allow(clippy::cast_possible_truncation)]
     projectile
         .set_observed(0, 1, Val::F32(spawn.world_time as f32))
         .and_then(|p| p.set_in(0, 2, Val::F32(spawn.lifetime.as_secs_f32())))
@@ -643,7 +642,7 @@ pub const PLACED_OBJECT_COMPONENT: u64 = 0x134;
 
 /// A station's open portal's spawn ([`placed_object_spawn`]) with 0x134 over its prefab's, as the
 /// exe's fill writes it (FACT, `FUN_140563a80`): the floor set, difficulty, levels and opener's
-/// name, which the client reads into its prompt (FACT; the order INFERRED, U4).
+/// name, which the client reads into its prompt (FACT; the order INFERRED).
 ///
 /// # Errors
 ///
@@ -754,7 +753,7 @@ pub const NO_RIDE_REASON: i64 = 2;
 /// [`NO_RIDE_REASON`] while a no-ride holds, 0 once none does, to the player's own client, which
 /// dismounts while one is set (FACT `FUN_140771e20`): an element delta, the form the equipment's
 /// field 2 takes (OBSERVED, s7-net-events section 8), its four elements alone; the official form
-/// is unseen (OBSERVED 0 of 667 0xA2 bodies; the Dino Tamer's step DT6).
+/// is unseen (OBSERVED 0 of 667 0xA2 bodies).
 #[must_use]
 pub fn no_ride_update(player: u64, reason: i64) -> RawMessage {
     let mut mount = Delta::new(wires::CONVEYANCE).expect(IN_SCHEMA);
@@ -774,11 +773,11 @@ const RIG_COMPONENT: u64 = 0x50;
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: <0x50 rig> <0x84 hide> <0x202 {0: state}>}` to the
 /// others: the fisher's state, which their copies follow (FACT `FUN_1406d4880`; OBSERVED 1, 2, 3
-/// and 0 on an observer, the fishing design's section 1.2), at a cast's begin and its reset with
+/// and 0 on an observer), at a cast's begin and its reset with
 /// what the authority changes of its look there (FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED
 /// in this order): `rig`, the rig's delta of the pole at `AP_pole` and the weapon's parts off, or
-/// back, and `hide`, the weapon's hide element (4 set while it fishes). G11: the cast's 0x24
-/// `{0: 16}` is not sent.
+/// back, and `hide`, the weapon's hide element (4 set while it fishes). The cast's 0x24
+/// `{0: 16}` is not sent (ours).
 #[must_use]
 pub fn fishing_state_update(
     player: u64,
@@ -814,7 +813,7 @@ pub fn hide_mask_component(mask: i64) -> Vec<u8> {
 /// 33, and the hat's and face's too, FACT `FUN_1407c1db0`). Callers keep to the 53 slots; one past
 /// them takes the last's rather than fail.
 #[must_use]
-pub fn slot_hide_component(slot: u64, mask: i64) -> Vec<u8> {
+fn slot_hide_component(slot: u64, mask: i64) -> Vec<u8> {
     let mut equipment = Delta::new(wires::EQUIPMENT).expect(IN_SCHEMA);
     equipment
         .set_index(
@@ -932,7 +931,7 @@ pub fn ground_update(own: u64, kind: i64) -> RawMessage {
 
 /// `WORLD_ENTITY_UPDATE {0: player, 1: 0x26 {0: effect, 1: kind, 2: data}}` with the fields that
 /// went from `was` to `now`: the player's liquid state, to it and the others (OBSERVED, the ship
-/// capture of 2026-11-01).
+/// capture).
 #[must_use]
 pub fn liquid_update(player: u64, was: Liquid, now: Liquid) -> RawMessage {
     let mut ground = Body::new(wires::GROUND).expect(IN_SCHEMA);
@@ -1020,9 +1019,9 @@ pub use trove_entity::wires::LOCOMOTION as MOB_MOTION_COMPONENT;
 #[must_use]
 pub fn mob_motion_component(state: i64) -> Vec<u8> {
     let mut locomotion = Delta::new(wires::LOCOMOTION).expect(IN_SCHEMA);
-    // F2 of docs/refactor.md: the client never writes the locomotion state (flag 0x1), and the
+    // The client never writes the locomotion state (flag 0x1), and the
     // official server sent it at every start and stop of a mob (OBSERVED, above); the client's
-    // reader takes it in a mob's updates (FACT, R1 of docs/refactor.md, settled 2026-10-23).
+    // reader takes it in a mob's updates (FACT).
     locomotion
         .set_observed(0, 0, Val::Int(state))
         .expect(IN_SCHEMA);
@@ -1046,13 +1045,12 @@ pub fn mob_locomotion(yaw: f32, look: f32, velocity: [f32; 3]) -> i64 {
     let against = (look - yaw).rem_euclid(std::f32::consts::TAU);
     let eighths = ((against + std::f32::consts::FRAC_PI_2) / std::f32::consts::FRAC_PI_4).round();
     // An angle in [0, 2π) gives 2 to 10 eighths; the modulo keeps 0 to 7.
-    #[allow(clippy::cast_possible_truncation)]
     (eighths as i64).rem_euclid(8)
 }
 
 /// The locomotion state ([`MOB_MOTION_COMPONENT`] section 0 field 0) the movement keys of a
 /// player's `SetInput` select: 8 standing, else 2 forward (bit 0), 6 back (bit 1), 4 for bit 2, 0
-/// for bit 3 and their diagonals (OBSERVED, 4,105 updates of the hub capture of 2026-10-21,
+/// for bit 3 and their diagonals (OBSERVED, 4,105 updates of the hub capture,
 /// s7-net-events.md section 3.5; the formula is the client's, `FUN_140778750`).
 #[must_use]
 pub fn locomotion_state(keys: i64) -> i64 {
@@ -1214,9 +1212,9 @@ fn cast_slow(ability: u64, factor: Option<f32>) -> Delta {
 /// is UNKNOWN).
 fn behaviour(wire: u64, key: i64, patched: &[u64], states: u64) -> Delta {
     let mut behaviour = Delta::new(wire).expect(IN_SCHEMA);
-    // F2 of docs/refactor.md: the client never writes the state's key (flag 0x1), and the official
+    // The client never writes the state's key (flag 0x1), and the official
     // server sent it in every state change (OBSERVED, above); the client's reader takes it in a
-    // mob's updates (FACT, R1 of docs/refactor.md, settled 2026-10-23).
+    // mob's updates (FACT).
     behaviour
         .set_observed(0, 0, Val::Int(key))
         .expect(IN_SCHEMA);
@@ -1288,7 +1286,7 @@ fn brain_state(entity: u64, wire: u64, states: u64, state: MobState) -> RawMessa
 }
 
 /// `WORLD_ENTITY_UPDATE {0: mob, 1: ...}`: a Pinnacle's Titan's first update, in its birth's frame
-/// (OBSERVED 103-463 capture 2026-11-14, 8 of 8 births): 0x56 {f6 its floor's `search` where the
+/// (OBSERVED 103-463 capture, 8 of 8 births): 0x56 {f6 its floor's `search` where the
 /// floor sets one, f8 the player it took, f18 whether it took one}, with one the slow and 0x76 in
 /// its attack state.
 #[must_use]
@@ -1319,7 +1317,7 @@ pub const TURRET_IDLE: u64 = 1;
 pub const TURRET_SHOOT: u64 = 2;
 
 /// `WORLD_ENTITY_UPDATE {0: minion, 1: ...}` of a turret minion's target (OBSERVED, the plants of
-/// the chloromancer golden of 2026-10-31): 0x56 f8 the target and f18 whether it has one, then
+/// the chloromancer golden): 0x56 f8 the target and f18 whether it has one, then
 /// 0x76 in its state, [`TURRET_SHOOT`] with one, else [`TURRET_IDLE`].
 #[must_use]
 pub fn minion_target(entity: u64, target: Option<u64>) -> RawMessage {
@@ -1340,7 +1338,7 @@ pub fn minion_target(entity: u64, target: Option<u64>) -> RawMessage {
 }
 
 /// `WORLD_ENTITY_UPDATE {0: entity, 1: <0x2E {6: facing}>}`: a turn of what stands, beside its
-/// `SetRotationLocal` (OBSERVED, the plants of the chloromancer golden of 2026-10-31).
+/// `SetRotationLocal` (OBSERVED, the plants of the chloromancer golden).
 #[must_use]
 pub fn facing_update(entity: u64, yaw: f32) -> RawMessage {
     let mut transform = Delta::new(wires::TRANSFORM).expect(IN_SCHEMA);
@@ -1397,7 +1395,7 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
 
 /// `WORLD_SPAWN_ENTITY` of a dungeon's prop of prefab `asset` (data/biomes.yaml) at `position`:
 /// its transform, and for a chest its tags and its health, as S1's (OBSERVED), without which a
-/// chest is dead to the client (FACT, its 0x02 field 22; OBSERVED on rig 2, 2026-10-27). A Cursed
+/// chest is dead to the client (FACT, its 0x02 field 22; OBSERVED on the real client). A Cursed
 /// Skulls totem names its `quest` in 0x166 s1 f0, which the client needs (FACT, `FUN_14082d350`;
 /// OBSERVED, 21 of 21).
 ///
@@ -1486,7 +1484,7 @@ pub fn lock_update(vault: u64, lock: &Lock, begun: &[f64]) -> RawMessage {
 /// The element tag of a vector of int64s, wire 6 (FACT, encoding.md section 3.1).
 const INT64_ELEMENT: trove_content::binfab::Element = trove_content::binfab::Element::Scalar(6);
 
-/// A vault's 0x172 (FACT, exe reads 8 and 9; OBSERVED, boom): f4 its members, f10 those opening it
+/// A vault's 0x172 (FACT; OBSERVED, boom): f4 its members, f10 those opening it
 /// with their begins, f11 those through and, `whole`, f12 its keys, each giving its loot item (the
 /// client reads f0 alone). f4 goes as the official server sent it, its policy's f1 alone over the
 /// prefab's `Reserved`, written here: the schema holds no class for it, so trove-entity could not

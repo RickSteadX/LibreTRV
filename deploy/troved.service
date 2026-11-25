@@ -1,4 +1,4 @@
-# troved.service: TrovePS private Trove server (docs/05 §4 deployment and hardening).
+# troved.service: TrovePS private Trove server.
 #
 # Template: replace @INSTALL@ with the absolute path of the game install (its Games/Trove/Live
 # directory) and install the result, e.g.

@@ -1,5 +1,5 @@
-//! What lies under an adventure world's ground and on it (docs/worldgen.md section 8,
-//! docs/worlds-plan.md steps W6, W7b and W7d): caves and ore.
+//! What lies under an adventure world's ground and on it (docs/worldgen.md section 8):
+//! caves and ore.
 //!
 //! - **Caves** are tunnels where two fields of 3D value noise both lie near 0 (`CaveField`),
 //!   sampled on a [`CAVE_STEP`] lattice, in cave regions ([`CAVE_REGION_LEVEL`],
@@ -14,8 +14,6 @@
 //!
 //! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.6 to 10 % of
 //! the land biomes' ground, mostly at light 0; ore cells number 0.006 to 0.018 per block column.
-//! After the owner's playtest of 2026-10-26 troved's caves come a quarter as often and bigger, and
-//! its ore more often.
 //!
 //! [`BiomeGen::caves`]: crate::worlds::BiomeGen::caves
 //! [`BiomeGen::ores`]: crate::worlds::BiomeGen::ores
@@ -38,29 +36,29 @@ pub const CAVE_STEP: i32 = 4;
 
 /// How far under the surface caves reach, in blocks (ours; OBSERVED, the official covered air
 /// lies at the ninetieth percentile 22 to 48 blocks under the surface).
-pub const CAVE_DEPTH: i32 = 44;
+pub(crate) const CAVE_DEPTH: i32 = 44;
 
 /// The lowest cave cell (ours): two blocks above the floor's four layers.
-pub const CAVE_FLOOR: i32 = 6;
+pub(crate) const CAVE_FLOOR: i32 = 6;
 
 /// The longest wavelength of the noise that marks the cave regions, in blocks (ours).
-pub const CAVE_REGION_WAVE: f64 = 224.0;
+pub(crate) const CAVE_REGION_WAVE: f64 = 224.0;
 
 /// The noise level above which a cave region lies (ours, set so that the regions take 12 to 17 %
-/// of the land, measured on four worlds: caves come a quarter as often as before step W7b and
-/// bigger, the owner's call after the playtest of 2026-10-26).
+/// of the land, measured on four worlds: fewer caves and
+/// bigger ones).
 pub const CAVE_REGION_LEVEL: f64 = 0.27;
 
 /// Over how much of the noise a region's caves narrow to nothing at its edge (ours).
-pub const CAVE_REGION_EDGE: f64 = 0.08;
+pub(crate) const CAVE_REGION_EDGE: f64 = 0.08;
 
 /// How much wider caves run inside their regions than a biome's radius gives (ours): fewer caves,
 /// bigger ones.
-pub const CAVE_SIZE: f64 = 1.9;
+pub(crate) const CAVE_SIZE: f64 = 1.9;
 
 /// The lowest surface caves run under, and over how many blocks above it they grow to their
 /// width (ours): none under the plains by the sea.
-pub const CAVE_MIN_HEIGHT: i32 = super::SEA_LEVEL + 12;
+pub(crate) const CAVE_MIN_HEIGHT: i32 = super::SEA_LEVEL + 12;
 
 /// The caves' roof under flat ground, in blocks (ours): no cave runs less deep there, so that a
 /// tunnel that only nears a flat surface carves nothing.
@@ -77,58 +75,57 @@ pub const CAVE_SLOPE_SPAN: i32 = 2;
 
 /// The deepest a cave's opening drops from its column's surface, in blocks (ours): a column whose
 /// cells would open deeper keeps a lintel over the rest, as thick as the excess, at least
-/// [`CAVE_LINTEL`] and at most the roof, so that a mouth is walked into, never fallen into (the
-/// owner's playtests of 2026-10-26).
-pub const CAVE_MOUTH_DROP: i32 = 6;
+/// [`CAVE_LINTEL`] and at most the roof, so that a mouth is walked into, never fallen into.
+pub(crate) const CAVE_MOUTH_DROP: i32 = 6;
 
 /// The most block columns a mouth opens (ours): openings joined beyond this make none.
-pub const CAVE_MOUTH_SPAN: usize = 400;
+pub(crate) const CAVE_MOUTH_SPAN: usize = 400;
 
 /// The thinnest lintel over a mouth and the thinnest roof, in blocks (ours): a thinner one would
 /// float where the columns around it open.
-pub const CAVE_LINTEL: i32 = 3;
+pub(crate) const CAVE_LINTEL: i32 = 3;
 
 /// The thickest sheet of ground between a cave's cells above and below that the cave carves
 /// through, in blocks (ours): the fields leave such sheets inside a hall, where they float.
-pub const CAVE_SHEET: i32 = 3;
+pub(crate) const CAVE_SHEET: i32 = 3;
 
 /// How deep under a column's surface beside an opening a cave makes its top a pillar, when
 /// nothing uphill holds it, in blocks (ours): the roof and the deepest opening.
-pub const CAVE_PILLAR_REACH: i32 = CAVE_ROOF + CAVE_MOUTH_DROP;
+pub(crate) const CAVE_PILLAR_REACH: i32 = CAVE_ROOF + CAVE_MOUTH_DROP;
 
 /// The shallowest a cave's opening is, in blocks (ours): a column whose cells would open less
 /// deep keeps them, so that a tunnel that only grazes the hillside leaves no dent in it.
-pub const CAVE_MOUTH_LEAST: i32 = 3;
+pub(crate) const CAVE_MOUTH_LEAST: i32 = 3;
 
 /// The lattice of the ore clusters' spots, in blocks (ours).
-pub const ORE_STEP: i32 = 12;
+pub(crate) const ORE_STEP: i32 = 12;
 
 /// How deep under the surface a cluster's spot lies at most, in blocks (ours; OBSERVED, the
 /// official land biomes' ore lies at a median 14 to 30 blocks down, at the ninetieth percentile
 /// 21 to 60).
-pub const ORE_DEPTH: i32 = 48;
+pub(crate) const ORE_DEPTH: i32 = 48;
 
 /// The lattice of the surface clusters' spots, in blocks (ours, set near the official worlds'
 /// 0.4 to 1.3 surface clusters per 1,000 block columns, OBSERVED).
-pub const SURFACE_ORE_STEP: i32 = 28;
+pub(crate) const SURFACE_ORE_STEP: i32 = 28;
 
 /// How far above the surface a surface cluster's cells reach at most (its centre at most a block
 /// up, its radius under three; OBSERVED, the official ones reach a median 1 to 2 blocks above
 /// the ground, at the ninetieth percentile 3 to 4).
-pub const SURFACE_ORE_REACH: i32 = 4;
+pub(crate) const SURFACE_ORE_REACH: i32 = 4;
 
 /// The chance of a wall spot in a cave region holding a patch of ore on the caves' walls (ours;
 /// OBSERVED, the official worlds' cave walls hold a fifth to a third of their ore, in clusters of
 /// a median 3 cells, at the ninetieth percentile 12 to 19, bigger than the buried ones).
-pub const CAVE_ORE_CHANCE: f64 = 0.6;
+pub(crate) const CAVE_ORE_CHANCE: f64 = 0.6;
 
 /// How far past a tunnel's radius its wall reaches, as a factor of the radius (ours): a wall
 /// patch's cells are ore only there.
-pub const CAVE_WALL: f64 = 1.2;
+pub(crate) const CAVE_WALL: f64 = 1.2;
 
 /// Covered air: a carved cell, no block and no light (OBSERVED: light 0 in 89 % of the official
 /// caves' cells).
-pub const CAVE_AIR: Cell = Cell {
+pub(crate) const CAVE_AIR: Cell = Cell {
     kind: 0,
     data: 0,
     light: 0,
@@ -180,30 +177,30 @@ pub const ORE_MODELS: [(u32, &str); 34] = [
 /// FACT, its item's and a quest's texts; the official worlds above Novice hold value 4 as single
 /// cells mixed into 2.4 to 3.9 % of their ore clusters, OBSERVED, and the client's metrics count
 /// "GoldenSouls Mined" beside the mined ores, FACT).
-pub const GOLDEN_SOUL: u32 = 4;
+pub(crate) const GOLDEN_SOUL: u32 = 4;
 
 /// The somber soul's ore, value 7 (FACT, the model `ore_darksoul_face`; the install's Somber Soul,
 /// item `crafting/darksoul`, is "found in ore veins in the Cursed Vale biome", found "rarely when
 /// mining ores", FACT, its item's and its guide's texts; no golden holds the biome).
-pub const SOMBER_SOUL: u32 = 7;
+pub(crate) const SOMBER_SOUL: u32 = 7;
 
-/// The chance that an ore cluster above Novice holds a soul (the owner's, "about 2 % per node";
+/// The chance that an ore cluster above Novice holds a soul (ours;
 /// OBSERVED, 2.4 to 3.9 % of the official clusters above Novice, 1 of 3,777 in three Novice
 /// worlds).
 pub const SOUL_CHANCE: f64 = 0.02;
 
-/// The chance of each further soul beside the last one in a cluster (the owner's, "every further
-/// soul ore has a 50 % chance": a chain; OBSERVED, 3 of the 46 official clusters with a soul hold
+/// The chance of each further soul beside the last one in a cluster (ours, a
+/// chain; OBSERVED, 3 of the 46 official clusters with a soul hold
 /// two, none more).
 pub const SOUL_CHAIN: f64 = 0.5;
 
 /// The most souls a cluster holds (ours): the chain stops there, where one cluster with a soul in
 /// 32 would run on.
-pub const SOUL_MOST: usize = 6;
+pub(crate) const SOUL_MOST: usize = 6;
 
 /// The name of the ore model of value `value`.
 #[must_use]
-pub fn ore_name(value: u32) -> Option<&'static str> {
+pub(crate) fn ore_name(value: u32) -> Option<&'static str> {
     ORE_MODELS
         .iter()
         .find(|&&(at, _)| at == value)
@@ -212,7 +209,7 @@ pub fn ore_name(value: u32) -> Option<&'static str> {
 
 /// The ore cell of value `value`.
 #[must_use]
-pub const fn ore_cell(value: u32) -> Cell {
+pub(crate) const fn ore_cell(value: u32) -> Cell {
     Cell {
         kind: ORE_KIND,
         data: value,

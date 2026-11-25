@@ -1,8 +1,7 @@
-//! Watering, growing and harvesting by hand and by riding (the gardening design's sections 5
-//! and 6).
+//! Watering, growing and harvesting by hand and by riding.
 //!
 //! A watering can's or the Insta-Grower's use is a hold, begun as a key's is
-//! (`crate::world::actions`; the gardening design's U5): troved answers its begin with nothing,
+//! (`crate::world::actions`): troved answers its begin with nothing,
 //! and once its item's hold time (0x3AE or 0x1C6 s1 f0) and tuning.yaml's
 //! `gardening.hold_slack_ms` have passed, or its client ends it after the hold time, the item does
 //! its work ([`trove_world::Registry::finish_hold`]) and one is taken when the can is used up
@@ -24,7 +23,7 @@
 //! tuning.yaml's `gardening.max_sweep_steps` boxes), so a fast rider skips no plant.
 //!
 //! The Loot key on a ready plant of the player's own lot names its upkeep entity in a
-//! `BeginOrQueueInteraction` (INFERRED, the gardening design's section 6), which harvests it
+//! `BeginOrQueueInteraction` (INFERRED), which harvests it
 //! ([`trove_world::Registry::harvest`]) with no answer but the plant's change and its loot.
 
 use std::time::{Duration, Instant};
@@ -44,7 +43,6 @@ use super::{SessionId, WorldHost};
 pub(super) struct Hold {
     /// The item held, as its begin named it.
     item: EntityId,
-    /// Its interaction.
     counter: i64,
     /// When its item's hold time is over.
     full: Instant,
@@ -162,8 +160,7 @@ impl WorldHost {
             return;
         };
         let path = slot.item.prefab.clone();
-        let content = std::sync::Arc::clone(self.registry.content());
-        let used_up = (content.items.get(&path))
+        let used_up = (self.registry.content().items.get(&path))
             .is_some_and(|def| def.watering.is_none_or(|can| can.used_up));
         let Some(events) = self.registry.finish_hold(session, &path, now) else {
             return;

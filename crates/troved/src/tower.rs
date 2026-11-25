@@ -1,4 +1,4 @@
-//! The way into the Shadow Tower (Shadow Tower steps T3 to T12A3, `trove_world::tower`). The
+//! The way into the Shadow Tower (`trove_world::tower`). The
 //! atlas's `stlobby` item leads to its lobby, a world made on its first visit and kept
 //! (`crate::travel`). Each of its stations is a switchable portal's cell under its closed object,
 //! where the client opens its own tower window; its OPEN sends `OpenPortal` (FACT). The asks are
@@ -18,12 +18,12 @@
 //!   portal reach, or `InteractWithBlock` at its cell, takes the player into its run free, a
 //!   member or while it has fewer than `party` members (WIKI: one pays, at most 8 go in).
 //!
-//! A station stands open until its run's world ends (the owner's Q1): `linger` after its last
+//! A station stands open until its run's world ends: `linger` after its last
 //! player left, or after its opening when nobody went in. `!floor N` of an admin opens floor N at
 //! the nearest closed station within reach at its difficulty, past the floor and rank checks
 //! (the window shows a floor above the player's Power Rank locked, FACT); any other player's is
 //! refused. The checks' order and the texts' use are ours. A run's Pinnacle stands a station
-//! too (step T12A3), whose opening takes any difficulty; the window's LOBBY there is the atlas's
+//! too, whose opening takes any difficulty; the window's LOBBY there is the atlas's
 //! join of `stlobby` (FACT).
 
 use std::collections::BTreeSet;
@@ -171,7 +171,7 @@ async fn open(
         levels: level.levels,
         opener: String::new(),
         members: BTreeSet::new(),
-        closed: station.closed.clone(),
+        closed: station.closed,
     };
     let begun = shared
         .host_of(account)
@@ -209,7 +209,7 @@ async fn open(
     } else {
         Err(text(NO_FLUX))
     };
-    let (run, path) = (opened.as_ref().ok().copied(), station.open.clone());
+    let (run, path) = (opened.as_ref().ok().copied(), station.open);
     let stands = move |store: &mut _, host: &mut crate::world::host::WorldHost| {
         host.open_portal(store, world, cell, run, &path);
     };
@@ -257,7 +257,7 @@ async fn stored_arrivals(shared: &Shared) -> Vec<TowerArrival> {
 
 const NO_TOWER: &str = "This server has no Shadow Tower.";
 
-/// `!dungeon` of `account`'s admin (the owner's Q2): into a run of one room of the tower's kit
+/// `!dungeon` of `account`'s admin: into a run of one room of the tower's kit
 /// `kit` at `difficulty`, free and past every lock ([`Tower::kit_run`]); without a kit of the
 /// tower, the kits' names. The outcome for the log, and the answer.
 pub(crate) async fn dungeon_line(
@@ -306,7 +306,7 @@ pub(crate) enum ArrivalLine {
     Drop(String),
 }
 
-/// `!arrival` of `account`'s admin (the owner's Q2): a mark ([`Tower::mark`], off the async
+/// `!arrival` of `account`'s admin: a mark ([`Tower::mark`], off the async
 /// runtime) is stored, audited as the server naming the account, and acts on later runs. The
 /// outcome for the log, and the answer.
 pub(crate) async fn arrival_line(

@@ -1,4 +1,4 @@
-//! What a run does (design section 5): the profiles' columns of worlds and their ladders of
+//! What a run does: the profiles' columns of worlds and their ladders of
 //! players, the windows each step takes, where a ladder goes after a step's outcome, the points
 //! pre-explore hops over, and the CPU split the smoke's calibration step recommends.
 
@@ -14,7 +14,7 @@ pub const LOGIN_RATE: usize = 8;
 /// The smoke's step of 1 world whose CPU calibrates the split.
 pub const CALIBRATION: usize = 16;
 /// The most explorers a world has.
-pub const EXPLORERS: usize = 4;
+const EXPLORERS: usize = 4;
 /// The pre-explore grid's spacing in blocks, and how far past the disc its points go. Points
 /// 256 apart leave no spot farther than 181 blocks from one, under the stream reach of 192 with
 /// room for whole columns; within the disc's radius plus 300 they reach every column a walker
@@ -34,18 +34,16 @@ pub enum Profile {
     Smoke,
     /// 1, 4 and 16 tier worlds and 16 flat ones, up to 256 players, in about 40 minutes.
     Standard,
-    /// 1 to 16 tier worlds and 16 and 64 flat ones, up to 512 players, in up to 3 hours: only on
-    /// the owner's word.
+    /// 1 to 16 tier worlds and 16 and 64 flat ones, up to 512 players, in up to 3 hours: only with
+    /// `--yes`.
     Large,
-    /// 1, 2, 4 and 8 tier worlds, each rising to 64 players (the owner, 2026-11-12: "smooth
-    /// support of up to 64 players per world"), up to 512, in about an hour; for the whole
-    /// machine's split.
+    /// 1, 2, 4 and 8 tier worlds, each rising to 64 players, up to 512, in about an hour; for the
+    /// whole machine's split.
     #[value(name = "worlds64")]
     #[serde(rename = "worlds64")]
     Worlds64,
-    /// 1 tier world from 16 players up until a step fails (the owner, 2026-11-12: "Stress test
-    /// single world until fail"), with one step halfway back, its players on rays to the world's
-    /// edge ([`Profile::walk`]); for the whole machine's split.
+    /// 1 tier world from 16 players up until a step fails, with one step halfway back, its players
+    /// on rays to the world's edge ([`Profile::walk`]); for the whole machine's split.
     #[value(name = "world1")]
     #[serde(rename = "world1")]
     World1,
@@ -99,7 +97,7 @@ pub struct Windows {
 impl Windows {
     /// How long a step adding `new` players may take: their ramp, the longest warm-up and the
     /// steady window, and the column's end after it.
-    pub fn step_time(&self, new: usize) -> Duration {
+    fn step_time(&self, new: usize) -> Duration {
         let ramp = Duration::from_secs(new.div_ceil(LOGIN_RATE) as u64);
         ramp + self.warmup.1 + self.steady + self.baseline + COLUMN_END
     }
@@ -111,9 +109,8 @@ impl Windows {
 }
 
 impl Profile {
-    /// How its players walk: world1's rays from the spawn at three times the base speed (the
-    /// owner, 2026-11-12: "They should ray from spawn in all directions spread evenly until they
-    /// hit the world edge (sea of regret). Triple the movement speed."), the others' disc.
+    /// How its players walk: world1's rays from the spawn at three times the base speed, the
+    /// others' disc.
     pub fn walk(self) -> crate::walker::Walk {
         let walk = crate::walker::Walk::default();
         match self {
@@ -126,7 +123,7 @@ impl Profile {
         }
     }
 
-    /// Its windows (design 5.3).
+    /// Its windows.
     pub fn windows(self) -> Windows {
         let s = Duration::from_secs;
         match self {

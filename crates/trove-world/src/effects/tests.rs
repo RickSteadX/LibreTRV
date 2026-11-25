@@ -47,7 +47,7 @@ fn unique(mut prefab: Prefab) -> Prefab {
 }
 
 /// `prefab` refreshable (f6), with `own_caster` by its own caster alone (f18): its re-apply
-/// refreshes a held copy rather than adding one (gaps step G4).
+/// refreshes a held copy rather than adding one.
 fn refreshable(mut prefab: Prefab, own_caster: bool) -> Prefab {
     prefab.refreshes.refreshable = true;
     prefab.refreshes.own_caster = own_caster;
@@ -233,7 +233,6 @@ impl Rig {
         self.view().effects()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn apply(
         &mut self,
         holder: EntityId,
@@ -938,7 +937,7 @@ fn the_iceshards_chain_stuns_once_ever_turns_the_third_hit_into_the_explosion_an
         ]
     );
     // The server-only kinds are told nothing: the stun's and the snare's adds and their mods go
-    // out, the stun's `stuneffect` and its AI bit with it (step 5).
+    // out, the stun's `stuneffect` and its AI bit with it.
     let told: Vec<&str> = to(&first.events, 2)
         .into_iter()
         .map(|event| match event {
@@ -1041,7 +1040,7 @@ fn a_holder_immune_to_the_explosion_spawner_gets_no_spawn() {
     let mut rig = Rig::new(shard_chain());
     let alice = rig.join(1);
     let pinata = rig.mob(1);
-    // The holder's tag stands in an effect it holds (a mob's own tags are step 6's test).
+    // The holder's tag stands in an effect it holds.
     rig.apply(pinata, alice, None, "abilities/test/pinata", Via::Hit, 0);
     for n in 1..=3 {
         let third = rig.apply(pinata, alice, Some(n), SPAWNER, Via::Hit, n as u64 * 100);
@@ -1463,7 +1462,7 @@ fn an_ability_entity_holds_effects_once_told_and_its_0x11a_asks_for_its_spawn() 
     let mut rig = Rig::new([spawner(BLAST), bare(MARK, NEVER), haste]);
     let alice = rig.join(1);
     rig.join(2);
-    // Step 6's impact entity: an id of the registry's counter, neither a player nor a mob.
+    // The impact entity: an id of the registry's counter, neither a player nor a mob.
     let impact = rig.instance().ids().next();
     assert_eq!(
         rig.apply(impact, alice, Some(7), BLAST, Via::Applier, 0)
@@ -1651,7 +1650,7 @@ fn a_world_change_drops_the_players_effects_and_its_next_world_takes_its_stats_w
     );
 }
 
-// ----- intercepts at a removal, and class-bound effects (the Solarion's step SO1) -----
+// ----- intercepts at a removal, and class-bound effects -----
 
 /// The prefabs of the adds among `events` to `session`.
 fn adds_to(events: &[Outgoing], session: u64) -> Vec<&str> {
@@ -1791,7 +1790,7 @@ fn an_effects_events_carry_its_start_on_the_instances_clock_and_its_casters_team
     assert_eq!(rig.effects().get(id).unwrap().start, rig.at(2_500));
 }
 
-// ----- the heal (the chloromancer's step C1) -----
+// ----- the heal -----
 
 #[test]
 fn each_heal_heals_once_up_to_the_most_by_its_caster_and_goes_at_the_next_tick() {
@@ -1852,7 +1851,7 @@ fn each_heal_heals_once_up_to_the_most_by_its_caster_and_goes_at_the_next_tick()
     assert_eq!(gone, ids);
 }
 
-// ----- timers, requirements, held effects (the chloromancer's step C2) -----
+// ----- timers, requirements, held effects -----
 
 /// A heal (0x1D6) of `share` of its target's most.
 fn heal(path: &str, share: f32) -> Prefab {
@@ -1931,7 +1930,7 @@ fn adds_at(ms: u64, events: &[Outgoing]) -> Vec<(u64, EntityId, String, EffectMa
         .collect()
 }
 
-/// The Dracolyte's step DR5: a `setnone` gate holds on a holder without its tag and not on one
+/// A `setnone` gate holds on a holder without its tag and not on one
 /// with it; one over a class not read never holds.
 #[test]
 fn a_setnone_gate_holds_while_its_holder_lacks_its_tag_and_never_over_a_class_not_read() {
@@ -2067,7 +2066,6 @@ fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
     });
     let [x, z] = untagged.expect("a biome's zone east of the spawn");
     let y = rig.view().player(SessionId(2)).unwrap().position.y;
-    #[allow(clippy::cast_precision_loss)] // a block column
     let there = Position::new(x as f32 + 0.5, y, z as f32 + 0.5);
     let registry = &mut rig.registry;
     (registry.move_player(SessionId(2), there, Rotation::default(), [0.0; 3])).unwrap();
@@ -2146,7 +2144,7 @@ fn a_0x5c_delays_its_list_for_any_caster_applies_it_at_each_refresh_and_ends_by_
     assert!(!rig.held(alice).contains(&m));
     rig.tick_timers(120);
     assert!(rig.held(alice).contains(&m));
-    // A second fire 0.04 s after the first adds a copy (f6 0; gaps step G4) and still gains.
+    // A second fire 0.04 s after the first adds a copy (f6 0) and still gains.
     let first = on(&mut rig, "h", 200);
     let again = on(&mut rig, "h", 240);
     assert_ne!(added(again.outcome()), added(first.outcome()));
@@ -2423,8 +2421,7 @@ fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tic
         healed += heals(&rig.tick_timers(ms), mob);
     }
     assert_eq!(healed, 0);
-    // The taunt's finder has found the mob when its add returns (its state: the design names this
-    // check).
+    // The taunt's finder has found the mob when its add returns.
     let applied = rig.apply(alice, alice, None, &path("taunt"), Via::Hit, 6_020);
     let turned = rig.effects().get(added(applied.outcome())).unwrap();
     assert_eq!(turned.state.turned, Some(vec![mob]));
@@ -2492,7 +2489,7 @@ fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_each_0x220_sets_its_
         Some(&Outcome::Refused(Refusal::Immune("testfull".into())))
     );
     // A second 0x220 sets the time anew in place of the first one's, as the first did in place
-    // of the 0x142's 10 s (piratelord step PC2).
+    // of the 0x142's 10 s.
     rig.apply(plant, alice, None, LATER, Via::Applier, 1_000);
     let gone = |events: &[Outgoing]| {
         to(events, 1).iter().any(|event| {
@@ -2506,10 +2503,10 @@ fn a_held_0x5c_without_an_icon_is_silent_its_tag_counts_and_each_0x220_sets_its_
     assert!(rig.held(plant).is_empty());
 }
 
-// ----- triggers (the chloromancer's step C3) -----
+// ----- triggers -----
 
 /// A server-only kind is told when its prefab also holds what the players see, a particle effect
-/// here, and not otherwise (Boomeranger step A8b).
+/// here, and not otherwise.
 #[test]
 fn a_server_only_effect_is_told_by_its_prefabs_shape() {
     const SILENT: &str = "abilities/test/silent";

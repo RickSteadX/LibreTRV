@@ -118,6 +118,7 @@ mod boards;
 mod challenges;
 pub(crate) use challenges::ChallengeRefusal;
 mod claims;
+mod clubs;
 pub(crate) use claims::{AdHoc, Gift, GiftRefusal};
 mod contests;
 pub(crate) use contests::Contests;
@@ -137,6 +138,7 @@ mod forge;
 mod garden;
 mod lootbox;
 mod mapdata;
+mod market;
 mod merchants;
 mod new_player;
 mod outbox;
@@ -147,6 +149,7 @@ mod star_bar;
 mod subclass;
 mod tally;
 mod tomes;
+mod trade;
 mod unlocks;
 mod usage;
 mod wallet;
@@ -161,6 +164,7 @@ use encode::Via;
 pub(crate) use encode::class_switch_update;
 pub(crate) use forge::UpgradeItem;
 pub(crate) use mapdata::MapStream;
+pub(crate) use market::Sold;
 pub(crate) use outbox::{
     Delivery, Lane, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox,
     outbox,
@@ -180,7 +184,7 @@ pub(crate) const MAX_SPEED: f32 = 512.0;
 
 /// How often the others get a moving player's transform: about once a second, as the official
 /// server sent a moving player's 0x2E every 1.06 s (OBSERVED, docs/research/s7-net-events.md
-/// section 3.5); one with every `MovementUpdate` rubber-banded a puppet (2026-10-23).
+/// section 3.5); one with every `MovementUpdate` rubber-banded a puppet.
 pub(crate) const TRANSFORM_PERIOD: std::time::Duration = std::time::Duration::from_millis(1050);
 
 /// How far, in blocks, a player may stand from where the others' clients carry it (its last
@@ -201,7 +205,6 @@ pub(crate) struct Tick {
 }
 
 impl Tick {
-    /// When its `MovementUpdate` arrived.
     pub(crate) fn arrived(&self) -> Instant {
         self.arrived
     }
@@ -282,7 +285,7 @@ pub(crate) struct Join {
 }
 
 /// What the adventure world of a tier is made of besides its tier, seed and recipe
-/// (docs/worldgen.md sections 6 to 8, docs/worlds-plan.md step W7): the fixed parts of its
+/// (docs/worldgen.md sections 6 to 8): the fixed parts of its
 /// columns' chunks, the decorations its ground grows, and how far its columns stream.
 #[derive(Clone)]
 pub(crate) struct AdventureGrounds {
@@ -347,6 +350,52 @@ impl AdventureGrounds {
     }
 }
 
+/// The setup of a club's world `spec`, made with the template of `version`
+/// ([`trove_world::club_world`]): its flat ground streamed as an adventure
+/// world's within `config`'s settings, no residents, dungeons or traps; a vault club's world with
+/// data/clubs.yaml's `vault_objects` placed and every block protected, as the Shadow Tower's lobby
+/// is (WIKI: a vault club's world is not modifiable).
+fn club_setup(
+    content: &WorldContent,
+    adventure: &AdventureGrounds,
+    config: &trove_world::InstanceConfig,
+    spec: &WorldSpec<'_>,
+    version: u32,
+) -> Result<InstanceSetup, WorldError> {
+    let data = content.data.clubs();
+    let template = trove_world::club_world::ClubTemplate::of(data, version)?;
+    let column = template.spawn_column();
+    let ground = template.column(&adventure.template)?;
+    let entry = columns::adventure_entry(column);
+    let set = ColumnSet::flat_ground(ground, entry, adventure.template.clone())?;
+    let mut config = config.clone();
+    let (min, max) = trove_world::club_world::BOUNDS;
+    config.bounds = Aabb::from_corners(min, max);
+    config.column_views = true;
+    config.stream = Some(adventure.stream);
+    let vault = spec.kind == WorldKind::VaultClub;
+    let initial_protection = if vault {
+        vec![InitialArea {
+            bounds: config.bounds,
+            label: format!("a {} world", spec.kind),
+        }]
+    } else {
+        Vec::new()
+    };
+    let initial_objects = if vault {
+        template.objects(&data.vault_objects)
+    } else {
+        Vec::new()
+    };
+    let terrain = ColumnTerrain::from_set(set, &content.blocks, column)?;
+    Ok(InstanceSetup {
+        config,
+        generator: Box::new(adventure.pooled(terrain)),
+        initial_protection,
+        initial_objects,
+    })
+}
+
 /// What a host is made of and set up with (`crate::server`): the store thread's, and each world
 /// thread's, which [`HostRecipe::build`] makes alike. Cheap to clone.
 #[derive(Clone)]
@@ -374,8 +423,10 @@ pub(crate) struct HostRecipe {
     /// The worlds troved serves, which `crate::world::WorldManager` keeps
     /// ([`trove_world::Registry::share_served`]).
     pub(crate) served: trove_world::ServedWorlds,
-    /// The hourly challenges' schedule, built once at the start (challenges design section 3.3),
-    /// and the admin's hold on it, one cell for every host (section 3.9).
+    /// The club book, shared with `crate::clubs` ([`WorldHost::set_clubs`]).
+    pub(crate) clubs: trove_world::clubs::SharedClubs,
+    /// The hourly challenges' schedule, built once at the start, and the admin's hold on it, one
+    /// cell for every host.
     pub(crate) schedule: Arc<Schedule>,
     pub(crate) challenge_override: Arc<Mutex<Override>>,
     /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
@@ -415,6 +466,7 @@ impl HostRecipe {
         host.set_schedule(Arc::clone(&self.schedule));
         host.share_challenge_override(Arc::clone(&self.challenge_override));
         host.set_telemetry(Arc::clone(&self.telemetry));
+        host.set_clubs(Arc::clone(&self.clubs));
         Ok(host)
     }
 }
@@ -467,6 +519,9 @@ pub(crate) struct HostedWorld {
     /// For a run's world, its floor's zone level, which its entry's definition gives
     /// (`crate::protocol::WorldDefinition::tower`).
     pub(crate) level: Option<ZoneLevel>,
+    /// The world services its entry adds to the hub's: a club's world's chests
+    /// ([`WorldHost::club_chest_services`]).
+    pub(crate) services: Vec<crate::world::content::ServiceEntity>,
 }
 
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's chosen collectables:
@@ -607,10 +662,9 @@ pub(crate) struct Listeners {
 }
 
 /// A player's attack, as its game connection reports it (module docs): trove-world's
-/// ([`trove_world::Strike`], docs/refactor.md step 5.2).
+/// ([`trove_world::Strike`]).
 pub(crate) use trove_world::Strike;
 
-/// A player in a world, as the host tracks it.
 /// A player's last melee swing on a bone ([`WorldHost::melee_of`]).
 #[derive(Debug, Clone, PartialEq)]
 struct LastSwing {
@@ -634,6 +688,7 @@ impl LastSwing {
 /// The attack speed stat, `AttackSpeed` (FACT, the stat names of `FUN_140873600`).
 const ATTACK_SPEED: usize = 15;
 
+/// A player in a world, as the host tracks it.
 struct Member {
     account: AccountId,
     entity: EntityId,
@@ -730,8 +785,7 @@ struct Member {
     /// Its look as its own client and the others were last told it (`crate::world::content`'s look
     /// of gear): what an equip's look is told against ([`WorldHost::keep_look`]).
     look: Option<Look>,
-    /// Its Trove mastery, as the store keeps it (`progress::MASTERY_KEY`; docs/gear-plan.md step
-    /// 9c).
+    /// Its Trove mastery, as the store keeps it (`progress::MASTERY_KEY`).
     mastery: trove_world::progress::Mastery,
     /// Its loot-all rarity, as the store keeps it ([`LOOT_RARITY_KEY`]): `Loot (0)` takes gear
     /// from it up.
@@ -755,7 +809,7 @@ struct Member {
     /// Its New Player Rewards' days (`new_player::NEW_PLAYER_KEY`); `None` when the schedule does
     /// not run or the stored days did not read, its window then shut.
     new_player: Option<protocol::LoginDays>,
-    /// Whether its account holds hidden waiting claims (rewards design section 2.1), which its
+    /// Whether its account holds hidden waiting claims, which its
     /// chests retry until they pay ([`WorldHost::pay_hidden`]).
     hidden: bool,
     /// The community chest whose window it opened last ([`WorldHost::world_interaction`]): the
@@ -791,6 +845,8 @@ struct Member {
     /// Its account's NPC store purchases by offer key, as the store keeps them (`merchants`'
     /// [`merchants::NPC_PURCHASES_KEY`]).
     npc_purchases: BTreeMap<String, i64>,
+    /// What its own Marketplace slots were told (`market`).
+    market: market::MarketView,
 }
 
 /// The connections a [`Member`]'s lanes feed, as its logs name them ([`Member::note`]).
@@ -943,6 +999,8 @@ pub(crate) struct WorldHost {
     /// `None` while it is off ([`WorldHost::merge_telemetry`]).
     telemetry: Arc<crate::telemetry::Telemetry>,
     tally: Option<crate::telemetry::book::HostTally>,
+    /// The club book (`crate::clubs`), which 0x188 shows; none before [`WorldHost::set_clubs`].
+    clubs: Option<trove_world::clubs::SharedClubs>,
     /// The last think's phases (inbox, worlds, route, flush) and the engine events it routed,
     /// for a slow think's sample ([`WorldHost::after_think`]).
     last_think: ([std::time::Duration; 4], usize),
@@ -1020,10 +1078,10 @@ pub(crate) enum GemRequest {
 const CHEST_SERVICE: &str = "gmworldinventory";
 
 /// Whether a placed object of prefab `path` is a chest whose window the client opens: the
-/// personal chest (FACT, the install's one prefab with 0xF0) or a community chest
+/// personal chest (FACT, the install's one prefab with 0xF0), a community chest or a club's
 /// (`trove_world::chests`).
-fn is_chest(path: &str) -> bool {
-    path.eq_ignore_ascii_case(PERSONAL_CHEST) || trove_world::chests::is_community_chest(path)
+fn is_chest(content: &trove_world::WorldContent, path: &str) -> bool {
+    path.eq_ignore_ascii_case(PERSONAL_CHEST) || content.chest_kind(path).is_some()
 }
 
 /// The personal chest's prefab (FACT, the install: the only prefab with component 0xF0, which
@@ -1031,7 +1089,6 @@ fn is_chest(path: &str) -> bool {
 const PERSONAL_CHEST: &str = "placeable/chest_personal_basic_interactive";
 
 /// How far `at` is from the middle of `cell`, in blocks.
-#[allow(clippy::cast_precision_loss)]
 fn away(cell: BlockPos, at: Position) -> f32 {
     let [x, y, z] = cell.to_array().map(|at| at as f32 + 0.5);
     ((x - at.x).powi(2) + (y - at.y).powi(2) + (z - at.z).powi(2)).sqrt()
@@ -1156,33 +1213,18 @@ fn hub_name(store: &mut Store) -> Result<String, StoreError> {
 }
 
 impl WorldHost {
-    /// Sets the worlds up: the hub (created on first start, with its protected centre defined
-    /// once, both audited as the server), then every other world of the store, loaded now so that
-    /// a world whose saved edits cannot be read is found at startup. Such a world is reported with
-    /// no spawn and is not served; the hub must load.
+    /// Sets the worlds up: the hub (created on first start, its protected centre defined once,
+    /// both audited as the server), then every other world of the store, loaded now so that one
+    /// whose saved edits cannot be read is found at startup (reported with no spawn, not served;
+    /// the hub must load).
     ///
-    /// The worlds run with `world_content`'s blocks, objects and classes. Players see each other,
-    /// and each other's class switches, as the hub entry `entry` builds them (the `encode`
-    /// module's docs). Movement reaches the players within `interest_radius` blocks, or everyone in
-    /// the world with `None`, as the official server replicates players at any distance
-    /// (s1-gameplay-messages section 3.5). With `map`, the hub's terrain is the entry's columns',
-    /// its plots the entry's ([`HubEntry::plots`]), and with its settings they are streamed (the
-    /// `mapdata` module's docs). With
-    /// `starter_class` (the hub entry's), classes are owned: a player owns the starter from its
-    /// first join and switches only to classes it owns ([`RegistryOptions::starter_class`]).
-    ///
-    /// Every entity id the worlds hand out comes from `ids`, trove-world's one counter of them
-    /// ([`Registry::new`]): the placed objects' and those the host draws for its mobs and for a
-    /// class switch's new entities ([`Registry::next_entity_id`]). troved keeps a clone of it to
-    /// hand each player its ids at the world login.
-    ///
-    /// An adventure world of a tier is made of `adventure` and its tier, seed and recipe: its
-    /// ground behind a model of map columns, in bounds of [`columns::ADVENTURE_STREAM_BOUNDS`],
-    /// its columns streamed as players walk and each player's held columns kept
-    /// ([`AdventureGrounds::terrain`]); its entry's columns are encoded once when it loads
-    /// ([`WorldHost::warm_adventure`]). An adventure world without a tier stays flat.
+    /// Movement reaches the players within `interest_radius` blocks, or everyone with `None`, as
+    /// the official server replicates players at any distance (s1-gameplay-messages section 3.5).
+    /// With `map`, the hub's terrain is the entry's columns' (the `mapdata` module's docs); with
+    /// `starter_class`, classes are owned ([`RegistryOptions::starter_class`]). Every entity id
+    /// comes from `ids`, trove-world's one counter ([`Registry::new`]).
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the host's parts, each a separate input
     pub(crate) fn start(
         store: &mut Store,
         world_content: Arc<WorldContent>,
@@ -1212,7 +1254,7 @@ impl WorldHost {
     /// [`WorldHost::start`] without a world loaded: a world thread's host before its world
     /// ([`WorldHost::serve_world`] and the other `serve_` methods), and the store thread's, which
     /// serves no world (`crate::store_actor`).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the host's parts, each a separate input
     pub(crate) fn empty(
         store: &mut Store,
         world_content: Arc<WorldContent>,
@@ -1255,9 +1297,10 @@ impl WorldHost {
                 })
             }
         };
-        // An adventure world of a tier is generated (docs/worlds-plan.md step W7); a run's world
+        // An adventure world of a tier is generated; a run's world
         // is its rooms on their pads, and the Shadow Tower's lobby the tower's lobby with its
-        // objects, each streamed as an adventure world, every block protected.
+        // objects, each streamed as an adventure world, every block protected; a club's world is
+        // its template's flat ground, streamed alike ([`club_setup`]).
         let content = Arc::clone(&world_content);
         let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
             let tower = adventure.tower.as_ref();
@@ -1284,6 +1327,15 @@ impl WorldHost {
                         .map(|tower| tower.lobby_objects().to_vec())
                         .unwrap_or_default(),
                 });
+            }
+            if let Some(version) = spec.club_template.filter(|_| spec.kind.is_club()) {
+                return club_setup(
+                    &content,
+                    &adventure,
+                    &tiered.adventure.config,
+                    spec,
+                    version,
+                );
             }
             let Some(world) = spec.tier.filter(|_| spec.kind == WorldKind::Adventure) else {
                 return factory.setup(spec);
@@ -1313,7 +1365,7 @@ impl WorldHost {
                 .filter_map(|(wire, class)| Some((class, usize::try_from(wire).ok()?)))
                 .collect(),
         );
-        // A 0x210's class check names a class by its wire number (the Dracolyte's step DR9).
+        // A 0x210's class check names a class by its wire number.
         let unnumbered: Vec<&str> = (registry.content().prefabs.iter())
             .filter(|prefab| {
                 let class = prefab.owner_check.and_then(|check| check.class);
@@ -1375,13 +1427,15 @@ impl WorldHost {
             challenge_runs: HashMap::new(),
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
+            clubs: None,
             last_think: Default::default(),
             columns_at_copy: 0,
         };
         Ok(host)
     }
 
-    /// The worlds [`WorldHost::start`] loads: the hub, then every other world of the store; with
+    /// The worlds [`WorldHost::start`] loads: the hub, then every other world of the store but the
+    /// clubs' (served on demand) and the runs' (deleted); with
     /// `warm`, the entries' columns of the adventure worlds encoded ([`WorldHost::warm_adventure`]),
     /// which a world thread does when it loads its own ([`WorldHost::serve_world`]).
     pub(crate) fn load_all(
@@ -1399,6 +1453,11 @@ impl WorldHost {
                 if let Err(error) = store.worlds().delete(Actor::server(), world.id) {
                     warn!(world = %world.id, %error, "a run's world left from before stays");
                 }
+                continue;
+            }
+            // A club's world is served on demand, on its first entry, so that
+            // every club ever made does not cost a thread and a port at boot.
+            if world.kind.is_club() {
                 continue;
             }
             if world.tier.is_some() || world.kind == WorldKind::TowerLobby {
@@ -1436,6 +1495,7 @@ impl WorldHost {
                 spawn,
                 dungeon_map,
                 level: None,
+                services: Vec::new(),
             });
         }
         for world in tier_worlds.into_iter().filter(|_| warm) {
@@ -1568,7 +1628,7 @@ impl WorldHost {
     }
 
     /// [`WorldHost::join`], the players present left unbuilt ([`Direct::Arrival`]): building
-    /// their entities took the world's thread about 3 ms a player (2026-11-12 benchmark: a join
+    /// their entities took the world's thread about 3 ms a player (a benchmark: a join
     /// held a world of 64 for about 0.4 s), so the game connection builds them off it, before it
     /// sends anything of its outbox.
     pub(crate) fn join_deferred(
@@ -1726,6 +1786,7 @@ impl WorldHost {
                 progression,
                 merchant: None,
                 npc_purchases,
+                market: market::MarketView::default(),
             },
         );
         self.keep_look(join.session);
@@ -1738,7 +1799,7 @@ impl WorldHost {
             .filter_map(|(class, p)| Some((self.classes.wire(class)?, p)))
             .collect();
         self.count_paragon(join.session, &progress, true);
-        // The boards of stored values start from them (design section 2.2).
+        // The boards of stored values start from them.
         self.score(join.session, boards::Source::Mastery, mastery.total as f64);
         self.follow_class(join.session);
         // The spawn, built after the join, shows them; the badges and contests are checked at the
@@ -1765,6 +1826,9 @@ impl WorldHost {
         direct.extend(self.route(boosted, Some(join.session)));
         let counts = self.doublers_at_join(store, join.session, join.account);
         direct.extend(counts.into_iter().map(Direct::Message));
+        // Its own Marketplace slots, which the own entity holds at the client's defaults.
+        let listings = self.market_at_join(store, join.session, now);
+        direct.extend(listings.into_iter().map(Direct::Message));
         let baited = self.resume_bait(store, join.session, now);
         direct.extend(self.route(baited, Some(join.session)));
         let velocities = self.velocities_for(join.session, join.world);
@@ -1774,6 +1838,9 @@ impl WorldHost {
             Ok(shown) => direct.extend(self.route(shown, Some(join.session))),
             Err(error) => debug!(session = %join.session, %error, "no objects shown at the join"),
         }
+        // The hub's trading posts in use, after the entry that spawned them (`trade`).
+        let posts = self.posts_at_join(join.session);
+        direct.extend(posts.into_iter().map(Direct::Message));
         // The entry's map data holds none of the world's edits: they follow it.
         if self
             .members
@@ -1848,6 +1915,7 @@ impl WorldHost {
             });
         entitlements.extend(keys.iter().filter_map(|key| content::class_product(key)));
         let at = view.position;
+        let member = self.members.get(&session);
         Some(
             PlayerProfile::new(view.name.unwrap_or_default(), active, [at.x, at.y, at.z])
                 .with_owned(owned)
@@ -1855,26 +1923,22 @@ impl WorldHost {
                 .with_progress(self.wire_progress(session))
                 .with_subclasses(self.wire_subclasses(session))
                 .with_selected(
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.selected.clone())
                         .unwrap_or_default(),
                 )
                 .with_emblems(
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.emblems.clone())
                         .unwrap_or_default(),
                 )
                 .with_collected(
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.collected.clone())
                         .unwrap_or_default(),
                 )
                 .with_recipes(
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.recipes.clone())
                         .unwrap_or_default(),
                 )
@@ -1893,59 +1957,32 @@ impl WorldHost {
                         .unwrap_or_default(),
                 )
                 .with_styles(
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.styles.clone())
                         .unwrap_or_default(),
                 )
-                .with_weapon_hidden(
-                    self.members
-                        .get(&session)
-                        .map_or(0, |member| member.weapon_hidden),
-                )
+                .with_weapon_hidden(member.map_or(0, |member| member.weapon_hidden))
                 .with_costumes(
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.costumes.clone())
                         .unwrap_or_default(),
-                    self.members
-                        .get(&session)
+                    member
                         .map(|member| member.secondary.clone())
                         .unwrap_or_default(),
                 )
-                .with_mastery(
-                    self.members
-                        .get(&session)
-                        .and_then(|member| self.shown_mastery(member.mastery)),
-                )
-                .with_loot_all_rarity(
-                    self.members
-                        .get(&session)
-                        .map_or(0, |member| member.loot_rarity),
-                )
-                .with_privilege(
-                    self.members
-                        .get(&session)
-                        .map_or(0, |member| member.privilege),
-                )
+                .with_mastery(member.and_then(|member| self.shown_mastery(member.mastery)))
+                .with_loot_all_rarity(member.map_or(0, |member| member.loot_rarity))
+                .with_privilege(member.map_or(0, |member| member.privilege))
                 .with_patron(self.patron_level(session))
                 .with_flash(self.flash)
                 .with_swaps(self.swap_ins(session))
                 .with_tiers(self.engine_class(session))
                 .with_picks(self.shown_picks(session))
                 .with_cornerstones(self.held_cornerstones(store, view.account))
-                .with_launcher(
-                    self.members
-                        .get(&session)
-                        .and_then(|member| member.launcher.clone()),
-                )
-                .with_boat(
-                    self.members
-                        .get(&session)
-                        .map(|member| member.boat.clone())
-                        .unwrap_or_default(),
-                )
-                .with_form(self.registry.polymorph(session)),
+                .with_launcher(member.and_then(|member| member.launcher.clone()))
+                .with_boat(member.map(|member| member.boat.clone()).unwrap_or_default())
+                .with_form(self.registry.polymorph(session))
+                .with_club_badge(self.club_badge(view.account)),
         )
     }
 
@@ -2007,14 +2044,14 @@ impl WorldHost {
     /// `session`'s player began an interaction `counter` with the world entity `subject`
     /// (`BeginOrQueueInteraction` with an empty path, `crate::world::actions`), or the use of its
     /// key `subject`: a key a vault within reach takes stands ([`Registry::use_key`]), a personal
-    /// or community chest's stands, its window the client's (gear plan step 16), as does a crafting
+    /// or community chest's stands, its window the client's, as does a crafting
     /// station's ([`WorldHost::station_at`]), a refiller's fills its flask and health
     /// ([`Registry::refill`]), a progression bench's stands, its window the client's
     /// (`progression`), as does the store of a merchant data/merchants.yaml names (`merchants`), a
     /// plot's is a claim (the `plots` module), a ready
     /// garden plant's upkeep entity's in its own lot its harvest (`garden`), and anything else
-    /// troved does not serve is cancelled, for the player and those shown it, as the connection
-    /// cancelled it before (`CancelInteractionRPC (counter)`).
+    /// troved does not serve is cancelled, for the player and those shown it
+    /// (`CancelInteractionRPC (counter)`).
     pub(crate) fn world_interaction(
         &mut self,
         store: &mut Store,
@@ -2040,6 +2077,15 @@ impl WorldHost {
             self.route(events, None);
             return;
         }
+        // A trading post lists the player, its window the client's (`trade`); a refused use is
+        // cancelled.
+        if let Some(post) = self.trading_post_at(session, subject) {
+            if !self.use_post(session, post) {
+                self.cancel_interaction(session, entity, counter);
+            }
+            return;
+        }
+        let content = self.registry.content();
         let chest = self
             .registry
             .world_of(session)
@@ -2049,20 +2095,21 @@ impl WorldHost {
                     .objects()
                     .find(|object| {
                         object.entity.map(|e| i64::try_from(e.0).unwrap_or(-1)) == Some(subject)
-                            && is_chest(&object.path)
+                            && is_chest(content, &object.path)
                     })
                     .map(|object| (object.entity, object.path.clone()))
             });
         if let Some((chest, path)) = chest {
             trace!(session = %session, "a chest's window opened");
-            if let Some(chest) = chest.filter(|_| trove_world::chests::is_community_chest(&path)) {
+            let storage = self.registry.content().chest_kind(&path).is_some();
+            if let Some(chest) = chest.filter(|_| storage) {
                 self.show_open_chest(store, session, chest);
             }
             return;
         }
         // A station's window is the client's too, where troved serves it (`crafting`), a
         // progression bench's where the install defines its system (a bench of another, the
-        // giantlands', is cancelled as before); a refiller fills (the Rejuvenation Station,
+        // giantlands', is cancelled); a refiller fills (the Rejuvenation Station,
         // `trove_world::flask`).
         let station = self.station_at(session, subject);
         let systems = &self.registry.content().progression;
@@ -2099,16 +2146,19 @@ impl WorldHost {
                 None => self.tower_portal(session, named),
             }
         }
+        self.cancel_interaction(session, entity, counter);
+    }
+
+    /// `CancelInteractionRPC (counter)` of `session`'s player `entity`, to it and the others.
+    fn cancel_interaction(&mut self, session: SessionId, entity: EntityId, counter: i64) {
         let cancel = protocol::cancel_interaction(entity.0, counter);
         self.deliver_frame(session, vec![cancel.clone()], Delivery::Lossy);
-        for other in self.world_mates(session) {
-            self.deliver_frame(other, vec![cancel.clone()], Delivery::Lossy);
-        }
+        self.deliver_to_mates(session, &[cancel], Delivery::Lossy);
     }
 
     /// The id of the world's `gmworldinventory` service entity, whose `ServiceInventory` (0x822)
     /// the client's community chest window shows and its `GiveTo` and `TakeFrom` name (OBSERVED
-    /// on the rig, 2026-10-27: `GiveTo (35, ..., 1041, ...)`, 35 that service's id in the hub's
+    /// on the rig: `GiveTo (35, ..., 1041, ...)`, 35 that service's id in the hub's
     /// entry); `None` when the entry has no such service.
     fn chest_service(&self) -> Option<u64> {
         self.entry
@@ -2117,23 +2167,29 @@ impl WorldHost {
             .map(|service| service.id)
     }
 
-    /// Remembers `chest` as the community chest `session`'s player has open and shows it its
-    /// slots in the chest service's `ServiceInventory` ([`WorldHost::chest_service`]; ours: one
-    /// service shows the chest each player opened, which the store keeps per placed chest).
+    /// Remembers `chest` as the chest `session`'s player has open and shows it its slots: a
+    /// community chest's in the chest service's `ServiceInventory` ([`WorldHost::chest_service`];
+    /// ours: one service shows the chest each player opened, which the store keeps per placed
+    /// chest), a club's in its club's service ([`WorldHost::show_club_chest`]), for a rank that
+    /// opens it.
     fn show_open_chest(&mut self, store: &mut Store, session: SessionId, chest: EntityId) {
-        let Some(service) = self.chest_service() else {
+        let shown = self.registry.chest(store, session, chest);
+        if let Err(error) = &shown {
+            warn!(session = %session, %error, "a chest could not be read");
+        }
+        // Only a chest shown is open: one its rank does not open is shown nothing, now or later.
+        let shown = shown.ok().flatten();
+        if let Some(member) = self.members.get_mut(&session) {
+            member.open_chest = shown.as_ref().map(|_| chest);
+        }
+        let Some((kind, held)) = shown else {
             return;
         };
-        if let Some(member) = self.members.get_mut(&session) {
-            member.open_chest = Some(chest);
+        if kind != trove_world::chests::ChestKind::Community {
+            return self.show_club_chest(session, kind, &held);
         }
-        let held = match self.registry.chest(store, session, chest) {
-            Ok(Some(held)) => held,
-            Ok(None) => return,
-            Err(error) => {
-                warn!(session = %session, %error, "a community chest could not be read");
-                return;
-            }
+        let Some(service) = self.chest_service() else {
+            return;
         };
         match protocol::service_inventory(service, &held, &self.registry.content().items) {
             Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
@@ -2157,14 +2213,13 @@ impl WorldHost {
         request: trove_world::chests::ChestMove,
         now: Instant,
     ) -> Result<(), trove_world::chests::ChestError> {
-        // A move naming the chest service goes to the chest the player has open.
-        let chest = match self.chest_service() {
-            Some(service) if service == chest.0 => self
-                .members
-                .get(&session)
+        // A move naming a chest service goes to the chest of its kind the player has open.
+        let chest = match self.chest_service_kind(session, chest.0) {
+            Some(kind) => (self.members.get(&session))
                 .and_then(|member| member.open_chest)
+                .filter(|open| self.registry.chest_kind(session, *open) == Some(kind))
                 .ok_or(trove_world::InventoryRefusal::NoAccess)?,
-            _ => chest,
+            None => chest,
         };
         let events = self
             .registry
@@ -2226,8 +2281,7 @@ impl WorldHost {
         }
     }
 
-    /// The store's catalogue, whose claims the players' mastery and dungeon chests pay (shop
-    /// design section 7).
+    /// The store's catalogue, whose claims the players' mastery and dungeon chests pay.
     pub(crate) fn set_catalog(&mut self, catalog: Arc<Catalog>) {
         self.catalog = Some(catalog);
     }
@@ -2236,6 +2290,49 @@ impl WorldHost {
     pub(crate) fn set_telemetry(&mut self, telemetry: Arc<crate::telemetry::Telemetry>) {
         self.tally = telemetry.host_tally();
         self.telemetry = telemetry;
+    }
+
+    /// Shows the clubs of `clubs` in the players' 0x188 ([`WorldHost::club_badge`]), and names
+    /// each club's world by them ([`trove_world::Registry::share_clubs`]).
+    pub(crate) fn set_clubs(&mut self, clubs: trove_world::clubs::SharedClubs) {
+        self.registry.share_clubs(Arc::clone(&clubs));
+        self.clubs = Some(clubs);
+    }
+
+    /// What `account`'s 0x188 shows of its clubs now: nothing without a club book.
+    pub(crate) fn club_badge(&self, account: AccountId) -> trove_world::clubs::Badge {
+        let Some(clubs) = &self.clubs else {
+            return trove_world::clubs::Badge::default();
+        };
+        let book = clubs
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        book.badge(account)
+    }
+
+    /// `account`'s 0x188 changed to `badge` (`crate::clubs`): its own client gets every field, the
+    /// players who see it f0 and f1.
+    pub(crate) fn club_badge_changed(
+        &mut self,
+        account: AccountId,
+        badge: &trove_world::clubs::Badge,
+    ) {
+        let Some(session) = self.session_of_account(account) else {
+            return;
+        };
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return;
+        };
+        let deltas = protocol::clubs::badge_delta(badge, true)
+            .and_then(|own| Ok((own, protocol::clubs::badge_delta(badge, false)?)));
+        let (own, others) = match deltas {
+            Ok(deltas) => deltas,
+            Err(error) => return warn!(%error, "a club badge could not be built"),
+        };
+        let own = protocol::delta_update(entity, &own);
+        self.deliver_frame(session, vec![own], Delivery::Reliable);
+        let others = protocol::delta_update(entity, &others);
+        self.deliver_to_mates(session, &[others], Delivery::Reliable);
     }
 
     /// Counts a refusal the host made, by its type and variant, for the telemetry. A new
@@ -2371,7 +2468,7 @@ impl WorldHost {
 
     /// `InteractWithBlock` of `session`'s player at `cell` (`crate::world::game`): an entry at an
     /// open station there, the client's tower window its own; at a liquid source its cell sent
-    /// again, nothing changed ([`Registry::press_source`]; G7, INFERRED that the press is this
+    /// again, nothing changed ([`Registry::press_source`]; INFERRED that the press is this
     /// message); else nothing.
     pub(crate) fn use_station(&mut self, session: SessionId, cell: BlockPos) {
         let world = self.registry.world_of(session);
@@ -2561,7 +2658,7 @@ impl WorldHost {
     /// its bar: a live ability whose item left the usable bar is cancelled as a gem's removal
     /// cancels it ([`WorldHost::follow_gems`]), what it wears follows the bar
     /// ([`Registry::wear`]), its swaps in turn ([`WorldHost::follow_swaps`]); the Dino Tamer's
-    /// level-3 passive and the Boomeranger's bomb (the Dino Tamer's step DT5).
+    /// level-3 passive and the Boomeranger's bomb.
     pub(super) fn follow_level(&mut self, store: &mut Store, session: SessionId) {
         let now = Instant::now();
         if let Some(bar) = self.usable_bar(session) {
@@ -2576,8 +2673,8 @@ impl WorldHost {
         self.subclass_badges_due(session);
     }
 
-    /// After a change of `session`'s player's gems from `before` (docs/abilities-plan.md step 11,
-    /// in place): each item a swap, or its removal, puts on the bar gets a fresh id
+    /// After a change of `session`'s player's gems from `before`: each item a swap, or its
+    /// removal, puts on the bar gets a fresh id
     /// ([`HubEntry::renewed_roles`]), a live ability whose item left the bar is cancelled, sending
     /// nothing, as the clients cancel theirs at the removal ([`Registry::cancel_gone`]), the bar
     /// and its bindings change in place for the player and the others
@@ -2595,7 +2692,7 @@ impl WorldHost {
 
     /// After the engine added or ended an effect on `session`'s player: its slot swaps follow
     /// ([`WorldHost::follow_slot_swaps`]); when that changed its swaps ([`Member::swaps`]; a held
-    /// 0x282, Empowered Growth's, chloromancer step C9), its bar changes as a gem's change does
+    /// 0x282, Empowered Growth's), its bar changes as a gem's change does
     /// ([`WorldHost::follow_gems`]).
     fn follow_swaps(&mut self, store: &mut Store, session: SessionId) {
         self.follow_slot_swaps(store, session);
@@ -2645,11 +2742,11 @@ impl WorldHost {
     /// anew, the owner told by the bar's patch, the others by its touch. The picked use of what a
     /// new swap's picker played before it then ends (FACT `FUN_1407a1880`, its start's end of the
     /// f10 item's use), and so does that of what a swap that went played (FACT `FUN_1407a0e10`:
-    /// the picker back, then that interaction ended), both by troved's cancel (the ninja design's
-    /// K6), which tells nothing of a use a begin already interrupted, such as the cast that
+    /// the picker back, then that interaction ended), both by troved's cancel, which tells
+    /// nothing of a use a begin already interrupted, such as the cast that
     /// applied the swap. A charged shooter's use runs on instead: the client's local end of it
-    /// sends its shot, which fires it as a release (FACT `FUN_140764390`; the gunslinger design's
-    /// D8). A swap with f2 cancels nothing at its end: a begin of what it plays gave the picker
+    /// sends its shot, which fires it as a release (FACT `FUN_140764390`). A swap with f2
+    /// cancels nothing at its end: a begin of what it plays gave the picker
     /// back, and the exe ends it only after that item's cancel.
     fn follow_slot_swaps(&mut self, store: &mut Store, session: SessionId) {
         let Some(member) = self.members.get(&session) else {
@@ -2697,7 +2794,7 @@ impl WorldHost {
     }
 
     /// After the engine added or ended an effect on `session`'s player: when that changed the
-    /// polymorph it wears ([`Member::form`]; the Dracolyte's step DR7), its look changes in place
+    /// polymorph it wears ([`Member::form`]), its look changes in place
     /// for the player and the others ([`HubEntry::changes`]: 0x52, 0x50, whole on another
     /// skeleton, 0xB8, and 0x178 whole when the body it is dressed with changes; its hides go
     /// with the effect, `trove_world`'s `SlotHidden`), and the end of the one it wore ends its use
@@ -2750,7 +2847,7 @@ impl WorldHost {
         self.laid(session, picks, &self.held_swaps(session))
     }
 
-    /// `picks` with the slot swaps `held` laid over them (the ninja design's D7): the picker of
+    /// `picks` with the slot swaps `held` laid over them: the picker of
     /// each swap's slot type plays what the newest swap names, unless a begin gave it back, while
     /// `session`'s player's bar holds an item of that slot type (FACT `FUN_1407a1300` needs it).
     fn laid(
@@ -2776,7 +2873,7 @@ impl WorldHost {
     /// plays.
     fn lays(&self, session: SessionId, swap: &HeldSwap) -> bool {
         let abilities = &self.registry.content().abilities;
-        let plays = |path: &String| {
+        let plays = |path: &str| {
             abilities.get(path).and_then(|ability| ability.slot_type) == Some(swap.plays)
         };
         let bar = self.usable_bar(session).unwrap_or_default();
@@ -2790,8 +2887,8 @@ impl WorldHost {
         self.unswapped(self.session_of_entity(holder)?, swap.picker)
     }
 
-    /// What `session`'s player's picker of slot type `picker` plays with no slot swap laid over
-    /// (D7), which a swap saves as its f10 (FACT `FUN_1407a1300` saves the picker's f0); `None`
+    /// What `session`'s player's picker of slot type `picker` plays with no slot swap laid over,
+    /// which a swap saves as its f10 (FACT `FUN_1407a1300` saves the picker's f0); `None`
     /// for no such picker, or for a class not in [`actions::ENGINE_CLASSES`], whose pickers no
     /// swap moves.
     fn unswapped(&self, session: SessionId, picker: i64) -> Option<i64> {
@@ -2867,6 +2964,10 @@ impl WorldHost {
     /// Takes a player out of its world (its connection ended). Saves happen as trove-world does
     /// them on leave; a failed write stays pending for the next flush.
     pub(crate) fn leave(&mut self, store: &mut Store, session: SessionId) {
+        // Its trade ends first, on the partner's client before the leaver's entity and Escrow go,
+        // and its offer is back in its bag before its rows are written (`trade`).
+        let ended = self.registry.leave_posts(session, Instant::now());
+        self.route(ended, None);
         self.keep_boosts(store, session, Instant::now());
         self.keep_bait(store, session, Instant::now());
         self.keep_flask(store, session);
@@ -3219,8 +3320,7 @@ impl WorldHost {
 
     /// The slot type at which `session`'s player's usable bar binds `path`
     /// ([`crate::world::content::PlayerBuilder::usable_slot_type`]): an Other's
-    /// ([`AbilityInput::Other`]), `None` off the bar or at 0 or below (FACT `FUN_140654f20`; the
-    /// gunslinger design's D24).
+    /// ([`AbilityInput::Other`]), `None` off the bar or at 0 or below (FACT `FUN_140654f20`).
     pub(crate) fn bar_slot_type(&self, session: SessionId, path: &str) -> Option<i64> {
         let world = self.registry.world_of(session)?;
         let view = self.registry.instance(world)?.player(session)?;
@@ -3252,8 +3352,8 @@ impl WorldHost {
     /// What `session`'s player's pickers play with `kept` their last, as the worn 0x224s write it
     /// on the authority (FACT `FUN_1406cc050`), for a class the engine runs alone: each picker of
     /// its active class plays the variant its bound weapon lists; with no weapon or no match it
-    /// plays what it played, at first its prefab's, as a bare picker of the class's list does
-    /// (neon ninja step NN3). Another class's stay for its return.
+    /// plays what it played, at first its prefab's, as a bare picker of the class's list does.
+    /// Another class's stay for its return.
     fn picks_now(
         &self,
         session: SessionId,
@@ -3476,7 +3576,7 @@ impl WorldHost {
     }
 
     /// `session`'s player's swings and strike of the use `counter`, which the engine cancelled,
-    /// stop, a pick's or a bare melee's (knight step KN4).
+    /// stop, a pick's or a bare melee's.
     fn stop_cancelled_swings(&mut self, session: SessionId, player: EntityId, counter: i64) {
         let Some(member) = self.members.get_mut(&session) else {
             return;
@@ -3492,8 +3592,8 @@ impl WorldHost {
     /// The class abilities that `session`'s player's socketed gems and held effects swap
     /// ([`Registry::swaps`]), each by its prefab key to the item that takes its bar slot, with that
     /// item's slot type ([`PlayerProfile::swaps`]): for a class in [`actions::ENGINE_CLASSES`]
-    /// alone, every other keeping its bar (docs/abilities-plan.md step 11), and none whose item the
-    /// engine cannot run, which stays off the bar until it can (Boomeranger step A9).
+    /// alone, every other keeping its bar, and none whose item the
+    /// engine cannot run, which stays off the bar until it can.
     fn swap_ins(&self, session: SessionId) -> BTreeMap<String, Equippable> {
         if !self.engine_class(session) {
             return BTreeMap::new();
@@ -3515,13 +3615,12 @@ impl WorldHost {
     }
 
     /// The items `session`'s player wears ([`Registry::wear`]): those of its bar
-    /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`];
-    /// chloromancer step C9), whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one
+    /// ([`WorldHost::usable_bar`]), then its socketed class gems ([`Registry::class_gems`]),
+    /// whose use is a 0x12A, or a 0x6C or a drinkable flask's 0x10E with one
     /// beside it, or a 0x9A the engine can run (a vial or an emblem by each ready effect of its
     /// list, `trove_world::flask::in_flask`), each by its id and path, then the class's own f30
-    /// ([`CLASS_WORN`]; the bard's step BD2), then its held progression upgrades
-    /// (`progression`), for a class in [`actions::ENGINE_CLASSES`]; none otherwise
-    /// (docs/abilities-plan.md step 8).
+    /// ([`CLASS_WORN`]), then its held progression upgrades
+    /// (`progression`), for a class in [`actions::ENGINE_CLASSES`]; none otherwise.
     fn worn(&self, session: SessionId) -> Vec<(u64, String)> {
         let Some(class) = self.engine_class_key(session) else {
             return Vec::new();
@@ -3731,7 +3830,7 @@ impl WorldHost {
         self.switch_to(store, session, class, wire, &InventoryUpdate::default())
     }
 
-    /// A class bought in the store (docs/showcase.md P6): the class of file stem `key` is granted
+    /// A class bought in the store: the class of file stem `key` is granted
     /// to the player of `session` with its starter weapon in its empty weapon slot
     /// ([`Registry::grant_class`]) and made active, the others told and the ids reported as for a
     /// switch ([`WorldHost::switch_class`]), the weapon's slot in the switch's own update. `None`
@@ -3813,8 +3912,8 @@ impl WorldHost {
         let before_ids = self.own_ids(entity);
         let events = self.registry.switch_class(store, session, class)?;
         // Its fuel resets go before its update, as in the official switch frame, where both share
-        // one frame (OBSERVED; the ninja design's D5); the separate frame is ours. An attached
-        // familiar goes or comes after them in that frame (OBSERVED; the Dracolyte's step DR4).
+        // one frame (OBSERVED); the separate frame is ours. An attached
+        // familiar goes or comes after them in that frame (OBSERVED).
         let (fuel, events) = events.into_iter().partition(|out| {
             matches!(
                 out.event,
@@ -3918,10 +4017,10 @@ impl WorldHost {
             .get(class)
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
-        // docs/abilities-plan.md step 8: what was pending completes at every switch that changed
+        // What was pending completes at every switch that changed
         // the class, an engine class's slots start (`actions::ENGINE_CLASSES`; the subclass's
         // slot 34 too in the exe, FACT `FUN_140647c70`, but troved leaves its lone passive out,
-        // ours, docs/backlog.md), and the worn items' effects follow the new bar.
+        // ours), and the worn items' effects follow the new bar.
         if changed {
             let slots = if actions::ENGINE_CLASSES.contains(&key.as_str()) {
                 let (level, swaps) = (self.level(session), self.swap_ins(session));
@@ -3978,7 +4077,8 @@ impl WorldHost {
     /// players, runs the abilities, effects and bullets of the engine, which never become
     /// [`Strike`]s, and regrows worn blocks; the run's rooms it cleared open their next portals
     /// ([`Registry::open_next_portals`]), the Patrons that ended end
-    /// ([`WorldHost::expire_patrons`]), the Star Bars whose day ended start anew
+    /// ([`WorldHost::expire_patrons`]), the Marketplace slots of a listing that ended are told
+    /// again ([`WorldHost::follow_listings`]), the Star Bars whose day ended start anew
     /// ([`WorldHost::new_star_days`]) and the Daily Bonuses theirs
     /// ([`WorldHost::new_bonus_days`]), the hourly challenge's start or end is told
     /// ([`WorldHost::follow_challenges`]), the items that decayed go ([`Registry::decay`]), and a
@@ -4014,6 +4114,7 @@ impl WorldHost {
         self.pay_badges(store);
         self.pay_contests(store, now);
         self.expire_patrons(store, now);
+        self.follow_listings(store, now);
         self.new_star_days(now);
         self.new_bonus_days(now);
         self.follow_challenges(now);
@@ -4095,7 +4196,7 @@ impl WorldHost {
     /// only when its item is that ability, unlocked, on its bar, a thrower of that prefab the
     /// player holds, or what the conveyance it rides attaches ([`WorldHost::rides`]), else
     /// `CancelInteractionRPC (counter)` to the player alone, troved's own refusal
-    /// (docs/abilities-plan.md, "troved never refuses what the client allows on its own");
+    /// ("troved never refuses what the client allows on its own");
     /// a throw after its take ([`WorldHost::take_thrown`]), made only when the engine awaits it
     /// ([`Registry::awaits_throw`]); a picker's begin as what it plays
     /// ([`WorldHost::picked_begin`]), a `VerifySlot` of another slot cancelling it
@@ -4186,7 +4287,7 @@ impl WorldHost {
                 trace!(session = %session, "a begin of an item neither unlocked on the bar, a held thrower nor the ridden conveyance's; cancelled");
                 let cancel = protocol::cancel_interaction(entity.0, *counter);
                 self.deliver_frame(session, vec![cancel], Delivery::Reliable);
-                // An engine-run melee's swings and strike stop with it (knight step KN4).
+                // An engine-run melee's swings and strike stop with it.
                 if let Some(member) = self.members.get(&session) {
                     member.inbox.stop_swings(*counter);
                 }
@@ -4225,7 +4326,7 @@ impl WorldHost {
     }
 
     /// The poles `session`'s player's account owns, when `item` of `pole` is its bar's slot-27
-    /// pole (the fishing design's section 3.2): their liquids are what its casts fish (FACT
+    /// pole: their liquids are what its casts fish (FACT
     /// `FUN_1406d3800`); `None` for another item.
     fn pole_begin(&self, session: SessionId, item: u64, pole: &str) -> Option<Vec<String>> {
         let slot = self.bar_slot_type(session, pole);
@@ -4243,7 +4344,7 @@ impl WorldHost {
     /// The tier the item RPC of `session`'s player's picked use `counter` names, `item`, when the
     /// client plays another than troved picked: a tier of the same fuel picker whose threshold its
     /// stored pool reaches, which the use then plays from its first shot, its begin queued or not
-    /// (the ninja design's D13; "troved never refuses what the client allows on its own"); `None`
+    /// ("troved never refuses what the client allows on its own"); `None`
     /// for any other, which keeps troved's pick. It comes with the use's counter alone
     /// (`crate::world::actions`).
     fn retiered(&self, session: SessionId, counter: i64, item: u64) -> Option<String> {
@@ -4296,8 +4397,8 @@ impl WorldHost {
                 .is_some_and(|(.., slot)| prefab_key(&slot.item.prefab) == prefab_key(path))
     }
 
-    /// Whether `path` is what the conveyance `session`'s player rides attaches (0xA0 f4, strike
-    /// step B3; [`WorldHost::ridden`]).
+    /// Whether `path` is what the conveyance `session`'s player rides attaches (0xA0 f4;
+    /// [`WorldHost::ridden`]).
     fn rides(&self, store: &mut Store, session: SessionId, path: &str) -> bool {
         let path = prefab_key(path);
         let ridden = self.ridden(store, session);
@@ -4455,8 +4556,7 @@ impl WorldHost {
     /// world events joined in frames, then its map messages, so that a lot's garden plants' upkeep
     /// entities, up to tuning.yaml's `gardening.max_plants_per_lot` at a claim, a pick-up or an
     /// Insta-Grower's use, take few of its outbox's frames (docs/research/client-crashes.md; the
-    /// official server sent them in their block change's frame, the gardening design's section
-    /// 11).
+    /// official server sent them in their block change's frame).
     fn route_joined(&mut self, events: Vec<Outgoing>) {
         self.end_pass();
         self.pass = Some(BTreeMap::new());
@@ -4534,9 +4634,8 @@ impl WorldHost {
                 fuel_type: if engine { damage.fuel_type } else { 0 },
                 ..damage
             });
-        // An engine-run melee's own hit puts on its f16 and f20 (knight step KN1), and a hit
-        // override held for its slot type swaps it (step KN2); its hits carry its item's tags
-        // (the Lunar Lancer's step LL3).
+        // An engine-run melee's own hit puts on its f16 and f20, and a hit
+        // override held for its slot type swaps it; its hits carry its item's tags.
         let content = Arc::clone(self.registry.content());
         let ability = path
             .filter(|_| engine)
@@ -4569,8 +4668,7 @@ impl WorldHost {
 
     /// Whether an attack of `ability` in `session`'s player's interaction `counter` is an engine-run
     /// 0x6C's, of a class the engine runs, that the engine does not run as swings: its begin
-    /// refused or cancelled before the game connection's swings heard, it strikes nothing (knight
-    /// step KN4).
+    /// refused or cancelled before the game connection's swings heard, it strikes nothing.
     pub(crate) fn unrun_melee(
         &self,
         session: SessionId,
@@ -4891,9 +4989,7 @@ impl WorldHost {
         }
         if !changes.others.is_empty() {
             let update = class_switch_update(entity.0, changes.others);
-            for other in self.world_mates(session) {
-                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
-            }
+            self.deliver_to_mates(session, &[update], Delivery::Reliable);
         }
     }
 
@@ -4915,6 +5011,13 @@ impl WorldHost {
             .map(|(other, _)| other)
             .filter(|other| *other != session && self.shown_to(entity, *other))
             .collect()
+    }
+
+    /// Queues `frame` for each of `session`'s player's world mates ([`WorldHost::world_mates`]).
+    fn deliver_to_mates(&mut self, session: SessionId, frame: &[RawMessage], delivery: Delivery) {
+        for mate in self.world_mates(session) {
+            self.deliver_frame(mate, frame.to_vec(), delivery);
+        }
     }
 
     // ----- the look of gear (crate::world::content's look) ----------------------------------
@@ -5014,7 +5117,7 @@ impl WorldHost {
         let converters = conveyance
             .iter()
             .flat_map(|conveyance| &conveyance.riding_abilities)
-            .filter_map(|path| content.prefabs.get(path)?.converter)
+            .filter_map(|path| content.prefabs.get(path)?.converter.clone())
             .collect();
         let tenders = garden::tenders(conveyance.as_ref(), &content.prefabs);
         let boat = conveyance
@@ -5150,9 +5253,7 @@ impl WorldHost {
         };
         let update = class_switch_update(entity.0, vec![(0x50, rig)]);
         self.deliver_frame(session, vec![update.clone()], Delivery::Reliable);
-        for other in self.world_mates(session) {
-            self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
-        }
+        self.deliver_to_mates(session, &[update], Delivery::Reliable);
     }
 
     /// `session`'s player put the style `name` over its gear (`Equip (0, name)` from its
@@ -5238,9 +5339,7 @@ impl WorldHost {
         }
         if !changes.others.is_empty() {
             let update = class_switch_update(entity.0, changes.others);
-            for other in self.world_mates(session) {
-                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
-            }
+            self.deliver_to_mates(session, &[update], Delivery::Reliable);
         }
         debug!(account = %account, on, item_type, "a style changed");
         Ok(())
@@ -5339,9 +5438,7 @@ impl WorldHost {
         }
         if !changes.others.is_empty() {
             let update = class_switch_update(entity.0, changes.others);
-            for other in self.world_mates(session) {
-                self.deliver_frame(other, vec![update.clone()], Delivery::Reliable);
-            }
+            self.deliver_to_mates(session, &[update], Delivery::Reliable);
         }
         debug!(account = %account, on, "a costume changed");
         Ok(())
@@ -5369,7 +5466,7 @@ impl WorldHost {
         let profile = store.profile().load(account).ok()?;
         let extra = profile.meta.and_then(|row| row.value.extra);
         match extra.as_ref().and_then(|extra| extra.get(key)) {
-            Some(value) => serde_json::from_value(value.clone()).ok(),
+            Some(value) => serde::Deserialize::deserialize(value).ok(),
             None => Some(T::default()),
         }
     }
@@ -5379,11 +5476,11 @@ impl WorldHost {
         self.stored_extra(store, account, CLEARS_KEY)
     }
 
-    /// Keeps each floor that `events` tell a player it cleared (step T9), at the wall clock, and
-    /// its time (step T12A1) with its floor set's board (`boards`), and counts its boss's kills
+    /// Keeps each floor that `events` tell a player it cleared, at the wall clock, and
+    /// its time with its floor set's board (`boards`), and counts its boss's kills
     /// (`tally`); its own client is told the clear (`OnFloorSetCompleted`, with its
     /// floor's `clear_list`) and its own 0x272 goes again after it, for the Pinnacle's tower
-    /// window (step T12A3).
+    /// window.
     fn keep_clears(&mut self, store: &mut Store, events: &[Outgoing]) {
         let mut cleared = Vec::new();
         for outgoing in events {
@@ -5439,7 +5536,7 @@ impl WorldHost {
         self.count_floors(&cleared);
     }
 
-    /// What the tower window reads of `account`'s clears (step T12A1, [`Times::shown`]) of the
+    /// What the tower window reads of `account`'s clears ([`Times::shown`]) of the
     /// host's tower's floors (the built-in data's without one, troved's tests): an account of
     /// `admin.chat_accounts` has every floor but the last at every difficulty too, so all open
     /// (ours, as `!floor`'s rule).
@@ -5456,8 +5553,8 @@ impl WorldHost {
         times.shown(&clears, floors, open, crate::tower::now_ms())
     }
 
-    /// Gives each player through a vault among `vaults` its floor's souls at `now` (step T8b; the
-    /// owner's Q4), on its first opening of the week for that floor and difficulty, which the
+    /// Gives each player through a vault among `vaults` its floor's souls at `now`,
+    /// on its first opening of the week for that floor and difficulty, which the
     /// store keeps ([`SOULS_KEY`]): dropped at the vault, theirs, each with the install's reward
     /// line, {0} its name and {1} its count.
     fn give_souls(&mut self, store: &mut Store, vaults: Vec<Outgoing>, now: Instant) {
@@ -5546,13 +5643,11 @@ impl WorldHost {
         profile
             .meta
             .and_then(|row| row.value.extra)
-            .and_then(|extra| extra.get(COLLECTIONS_KEY).cloned())
-            .and_then(|chosen| chosen.as_object().cloned())
-            .map(|chosen| {
-                chosen
-                    .into_iter()
-                    .filter_map(|(kind, key)| Some((kind.parse().ok()?, key.as_str()?.to_owned())))
-                    .collect()
+            .and_then(|extra| {
+                let chosen = extra.get(COLLECTIONS_KEY)?.as_object()?.iter();
+                let chosen = chosen
+                    .filter_map(|(kind, key)| Some((kind.parse().ok()?, key.as_str()?.to_owned())));
+                Some(chosen.collect())
             })
             .unwrap_or_default()
     }
@@ -5664,7 +5759,7 @@ impl WorldHost {
     /// [`Registry::hit_objects`]). Every player of the world is shown the hits, and what they wore
     /// out goes: a block as the block tool takes one away ([`WorldHost::take_block`]), an object
     /// as its break does ([`WorldHost::break_object`]).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the request's fields, its world, session and clock
     fn damage(
         &mut self,
         store: &mut Store,
@@ -5689,7 +5784,7 @@ impl WorldHost {
             }
             Err(error) => debug!(session = %session, %error, "the block tool's hits not taken"),
         }
-        // The objects' part after the blocks', as the world's wear kept them before step 5.4.
+        // The objects' part after the blocks', as the world's wear kept them.
         match self
             .registry
             .hit_objects(session, &reached, self.tool, takes_any, now)
@@ -5983,7 +6078,7 @@ impl WorldHost {
     /// the item names, through trove-world's guard, one of the item taken from the build bag
     /// ([`Registry::place_held_object`]); every player of the world is shown it (route). A refused
     /// one gives the placer the cell back, as a refused block does.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the request's fields, its world, session and clock
     fn place_object(
         &mut self,
         store: &mut Store,
@@ -6253,10 +6348,13 @@ impl WorldHost {
     /// world connection of `newcomer`, which are returned for its join to send. An event about a
     /// player reaches only the players it is shown to ([`WorldHost::shown_to`]: the hidden-puppet
     /// rule, a delivery policy). After the events, each recipient gets one update per holder of the
-    /// fuel pools they changed, as the official frame ends with the holder's update (OBSERVED; the
-    /// ninja design's section 2.5), and then each holder's fuel pickers follow
-    /// ([`WorldHost::follow_fuel_picks`]).
+    /// fuel pools they changed, as the official frame ends with the holder's update (OBSERVED),
+    /// and then each holder's fuel pickers follow
+    /// ([`WorldHost::follow_fuel_picks`]). Before the events go the trade ends that a removal of a
+    /// post or a player queued ([`WorldHost::send_trade_ends`]).
     fn route(&mut self, events: Vec<Outgoing>, newcomer: Option<SessionId>) -> Vec<Direct> {
+        // The trade ends a removal made go first, before its despawns (`trade`).
+        self.send_trade_ends();
         let mut direct = Vec::new();
         // Each player's arrival, built once for all it goes to.
         let mut arrivals: HashMap<EntityId, Option<RawMessage>> = HashMap::new();
@@ -6310,13 +6408,12 @@ impl WorldHost {
             {
                 let held = fuel.entry((to, entity.0)).or_default();
                 let entry = held.entry(kind).or_insert_with(|| self.fuel_entry(kind));
-                #[allow(clippy::float_cmp)]
                 let changed = old != new;
                 entry.amount = changed.then_some(new).or(entry.amount);
                 entry.at = at.map(|at| self.world_time_at(to, at)).or(entry.at);
                 written.extend(at.map(|at| (entity.0, at)));
             }
-            // A quiet drop's entry goes back to 0 (the knight design's D5).
+            // A quiet drop's entry goes back to 0.
             if let WorldEvent::FuelDropped { entity, kind, .. } = event {
                 let held = fuel.entry((to, entity.0)).or_default();
                 let entry = held.entry(kind).or_insert_with(|| self.fuel_entry(kind));
@@ -6387,8 +6484,8 @@ impl WorldHost {
 
     /// After `session`'s player's fuel changed at `at`: each fuel picker on its bar whose pick
     /// changed tells its owner the tier it plays, or "" for none, after the event (FACT
-    /// `FUN_1406dd2c0`, mode 1; the ninja design's D4), and the picked use of what it played
-    /// before ends as its end would, with no `CancelInteractionRPC` (D27; FACT, the exe releases
+    /// `FUN_1406dd2c0`, mode 1), and the picked use of what it played
+    /// before ends as its end would, with no `CancelInteractionRPC` (FACT, the exe releases
     /// that use), its client stopping at the event; a pick that does not swing outlives its use's
     /// end here, and the engine drops a second end. For a class in [`actions::ENGINE_CLASSES`]
     /// alone.
@@ -6436,7 +6533,7 @@ impl WorldHost {
     /// Logs `session`'s player's power rank and its stats as its client computes them, each as a
     /// whole number (`trove_world::stats::StatSheet::integer`), the stats the base and the
     /// modifiers leave at 0 and its maximum health (stat 2) left out: for the check against the
-    /// client's HUD and character sheet (docs/gear-plan.md step 7).
+    /// client's HUD and character sheet.
     fn log_stats(&self, session: SessionId) {
         let Some(stats) = self.registry.stats(session) else {
             return;

@@ -28,7 +28,7 @@ pub mod walker;
 
 use std::net::Ipv4Addr;
 
-/// The bench troved's address: loopback, which the owner's troved never binds.
+/// The bench troved's address: loopback, which the live server never binds.
 pub const ADDRESS: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 /// The world ports a run may take from the first one.
 pub const WORLD_PORTS: u16 = 100;
@@ -40,7 +40,7 @@ const _: () = {
 };
 
 /// The bench troved's ports on [`ADDRESS`], by default 26560 for the AS and 26601 to 26700 for
-/// the worlds: below the ephemeral range, apart from the owner's 6560 and 37001 up.
+/// the worlds: below the ephemeral range, apart from the live server's 6560 and 37001 up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ports {
     /// The AS port.

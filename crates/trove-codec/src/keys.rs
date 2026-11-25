@@ -15,6 +15,7 @@ use trove_schema::{Framing, KeyLocation, KeySource, Profile};
 use zeroize::{Zeroize, Zeroizing};
 
 /// AES-128 key and IV of the frame layer.
+#[derive(Clone)]
 pub struct FramingKeyMaterial {
     /// The AES-128 key.
     pub key: [u8; 16],
@@ -53,15 +54,6 @@ impl FramingKeyMaterial {
             });
         }
         Ok(())
-    }
-}
-
-impl Clone for FramingKeyMaterial {
-    fn clone(&self) -> Self {
-        Self {
-            key: self.key,
-            iv: self.iv,
-        }
     }
 }
 
@@ -194,13 +186,8 @@ pub fn load_framing_keys(
 ) -> Result<FramingKeyMaterial, KeyError> {
     let install_dir = install_dir.as_ref();
     let mut key = read_location("key", &profile.framing.key, install_dir)?;
-    let mut iv = match read_location("iv", &profile.framing.iv, install_dir) {
-        Ok(iv) => iv,
-        Err(err) => {
-            key.zeroize();
-            return Err(err);
-        }
-    };
+    let mut iv =
+        read_location("iv", &profile.framing.iv, install_dir).inspect_err(|_| key.zeroize())?;
     let material = FramingKeyMaterial::new(key, iv);
     key.zeroize();
     iv.zeroize();

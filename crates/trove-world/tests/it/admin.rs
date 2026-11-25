@@ -1,4 +1,4 @@
-//! R5 and MVP 2: the hub's protected centre, admin protect, unprotect and reset on a live
+//! The hub's protected centre, admin protect, unprotect and reset on a live
 //! instance, and the audit rows they leave.
 
 use std::time::Instant;
@@ -65,7 +65,7 @@ fn fresh_registry() -> trove_world::Registry {
 
 #[test]
 fn a_hub_created_without_its_centre_gets_it_once() {
-    // A hub as troved created it before it hosted this crate: no protected area.
+    // A hub stored without a protected area, as an older troved created it.
     let mut store = trove_store::Store::open_in_memory().unwrap();
     let hub = store
         .worlds()

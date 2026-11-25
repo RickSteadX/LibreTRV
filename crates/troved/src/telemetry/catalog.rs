@@ -507,7 +507,7 @@ mod tests {
         assert_eq!(catalog.client_messages.len(), 56);
         assert_eq!(catalog.expects("LogFps"), Expects::None);
         assert_eq!(catalog.expects("GetListingsInternal"), Expects::Answer);
-        assert_eq!(catalog.expects("AcceptOffer"), Expects::Unknown);
+        assert_eq!(catalog.expects("AcceptOffer"), Expects::None);
         for ask in ["Ping", "Loot", "ReceiveItemRPCFromClient/Upgrade"] {
             assert!(catalog.reply(ask).is_some(), "{ask}");
         }
@@ -614,7 +614,7 @@ mod tests {
                 }
             }
         }
-        // The 31 of 60788402 and the slots' own.
+        // A floor, so that a scan that finds no enum fails.
         assert!(found.len() >= 32, "{found:?}");
         assert_eq!(
             missing,

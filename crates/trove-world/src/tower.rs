@@ -1,7 +1,7 @@
 //! The Shadow Tower: six floors, one Titan each, and a floor's plan of rooms (WIKI: three
 //! dungeons, then the Titan's room, the Pinnacle). data/shadow_tower.yaml holds what no install
 //! file holds ([`TowerData`]); floor_sets.binfab each floor's flux, levels and world tags by
-//! difficulty ([`FloorSets`]). The rooms are the owner's kits: the dungeons a pool of them, each
+//! difficulty ([`FloorSets`]). The rooms are kits: the dungeons a pool of them, each
 //! Pinnacle and the lobby a folder of pieces read rooted at one
 //! ([`trove_content::dungeon::load_rooted`]). A plan's draws are ours. The lobby's and the
 //! Pinnacles' stations ([`Station`]) open portals ([`Portal`]) that the registry keeps while their
@@ -191,8 +191,8 @@ impl TitanStats {
     /// The numbers of a mob of `prefab` at `level`: its row's, its health and stat 12 grown from
     /// its row's level to `level` as an ordinary mob's grow in `tiers` (mob_tiers.yaml: health
     /// times health(`level`) over health(row level), stat 12 times outgoing(`level`) over
-    /// outgoing(row level); ours, INFERRED, the owner's Q3 "as the tiers do", light and gems step
-    /// LG6). At its row's level both ratios are 1, so the OBSERVED row holds exactly. `None` for a
+    /// outgoing(row level); ours, INFERRED).
+    /// At its row's level both ratios are 1, so the OBSERVED row holds exactly. `None` for a
     /// prefab without a row.
     #[must_use]
     pub fn at(&self, tiers: &MobTiers, prefab: &str, level: u8) -> Option<MobNumbers> {
@@ -204,7 +204,6 @@ impl TitanStats {
         let mut stats = self.shared.clone();
         stats.extend(&row.more);
         stats.insert(crate::combat::STABILITY, row.stability);
-        #[allow(clippy::cast_possible_truncation)] // a Titan's stat 12, far inside f32
         let outgoing = (f64::from(row.outgoing) * outgoing) as f32;
         stats.insert(crate::combat::OUTGOING_DAMAGE, outgoing);
         Some(MobNumbers {
@@ -223,7 +222,7 @@ pub struct Vault {
     pub answer_ms: u64,
 }
 
-/// How a run's elites drop its key's fragments (step T10): at `chance` percent, `counts` of each
+/// How a run's elites drop its key's fragments: at `chance` percent, `counts` of each
 /// ingredient of the recipe that makes the run's key ([`TowerData::with_recipes`]).
 #[allow(missing_docs)] // shadow_tower.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -355,21 +354,19 @@ impl TowerData {
     /// time, no floor type or one without mobs, a `titan_stats` stat past the sheet, or a
     /// `summons_leave_after` below 0.
     pub fn parse(text: &str) -> Result<Self, DataError> {
-        let refused = |what: String| DataError(format!("shadow_tower.yaml: {what}"));
+        let refused = |what: &str| DataError(format!("shadow_tower.yaml: {what}"));
         let data: Self =
-            serde_norway::from_str(text).map_err(|error| refused(error.to_string()))?;
+            serde_norway::from_str(text).map_err(|error| refused(&error.to_string()))?;
         if data.linger == 0 {
             // The run watch would end a run before its opener got there.
-            return Err(refused("linger is 0".to_owned()));
+            return Err(refused("linger is 0"));
         }
         if Duration::try_from_secs_f32(data.wipe_after).is_err() {
-            return Err(refused("wipe_after is no time".to_owned()));
+            return Err(refused("wipe_after is no time"));
         }
         let types = &data.floor_types;
         if types.is_empty() || types.iter().any(|kind| kind.mobs.is_empty()) {
-            return Err(refused(
-                "a floor type has no mobs, or there is none".to_owned(),
-            ));
+            return Err(refused("a floor type has no mobs, or there is none"));
         }
         let numbers = &data.titan_stats;
         let rows = numbers.rows.values();
@@ -377,17 +374,17 @@ impl TowerData {
             .flat_map(|row| row.more.keys())
             .chain(numbers.shared.keys());
         if indices.any(|&stat| stat >= crate::stats::STAT_COUNT) {
-            return Err(refused("a titan_stats stat is past the sheet".to_owned()));
+            return Err(refused("a titan_stats stat is past the sheet"));
         }
         if Duration::try_from_secs_f64(data.summons_leave_after).is_err() {
-            return Err(refused("summons_leave_after is not 0 or more".to_owned()));
+            return Err(refused("summons_leave_after is not 0 or more"));
         }
         Ok(data)
     }
 
     /// Whether `prefab` is a floor's Titan.
     #[must_use]
-    pub fn is_titan(&self, prefab: &str) -> bool {
+    pub(crate) fn is_titan(&self, prefab: &str) -> bool {
         self.floors.iter().any(|floor| floor.titan == prefab)
     }
 
@@ -802,7 +799,7 @@ pub fn week_end(now: i64) -> i64 {
     crate::crafting::next_reset(WEEKLY, now).unwrap_or_default()
 }
 
-/// The floors a player cleared (step T9; WIKI, the Pinata God's page: a floor opens once the one
+/// The floors a player cleared (WIKI, the Pinata God's page: a floor opens once the one
 /// below was cleared "in the current week on an equal or greater difficulty"): by floor, from 1,
 /// and difficulty, when the week of its last clear ends ([`week_end`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -829,9 +826,9 @@ impl Clears {
     }
 }
 
-/// A station's portal, opening or open (step T12A2; ours, in memory only): the run it opens on,
+/// A station's portal, opening or open (ours, in memory only): the run it opens on,
 /// what the open object's 0x134 carries (FACT, the exe's fill `FUN_140563a80`), the accounts that
-/// went in, and the closed prefab it turns back to once its run's world ends (the owner's Q1).
+/// went in, and the closed prefab it turns back to once its run's world ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Portal {
     /// The run's world; `None` while it opens.
@@ -850,7 +847,7 @@ pub struct Portal {
     pub closed: String,
 }
 
-/// The best times of a player's floor clears (step T12A1, ours), beside its [`Clears`]: by floor,
+/// The best times of a player's floor clears (ours), beside its [`Clears`]: by floor,
 /// from 1, and difficulty, when the week of the clear ends ([`week_end`]) and its best seconds
 /// that week.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

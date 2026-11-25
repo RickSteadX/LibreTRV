@@ -66,20 +66,20 @@ pub fn auth_resp2(followup: u64, constant: u64) -> RawMessage {
 /// `NM_RECV_LOGIN` field 2, the same string in both S1 logins (OBSERVED, s2b-s7a section 2.5).
 /// INFERRED: a cluster or realm name; troved sends the official one, since the client may show or
 /// key on it.
-pub const CLUSTER_NAME: &str = "trove-pc-live-us";
+const CLUSTER_NAME: &str = "trove-pc-live-us";
 
 /// `NM_REQUEST_NAME` field 0, 3 in both S1 logins (OBSERVED); meaning UNKNOWN.
-pub const REQUEST_NAME_VALUE: u32 = 3;
+const REQUEST_NAME_VALUE: u32 = 3;
 
 /// `NM_WORLD_INFO` field 3, `"*"` in all three S1 assignments (OBSERVED); meaning UNKNOWN.
-pub const WORLD_INFO_FIELD_3: &str = "*";
+const WORLD_INFO_FIELD_3: &str = "*";
 
 /// `NM_WORLD_INFO` field 6, -1 in the hub and absent in the adventure world (OBSERVED); meaning
 /// UNKNOWN.
-pub const WORLD_INFO_HUB_FIELD_6: i32 = -1;
+const WORLD_INFO_HUB_FIELD_6: i32 = -1;
 
 /// `NM_WORLD_INFO` field 7, 32 in all three S1 assignments (OBSERVED); perhaps a capacity.
-pub const WORLD_INFO_FIELD_7: u32 = 32;
+const WORLD_INFO_FIELD_7: u32 = 32;
 
 /// Prefix of a world's chat channel, followed by the world id: `$Channel_World#-81498` in S1
 /// (OBSERVED, s2b-s7a section 3.2). It is also the channel's class key, without the `#`.
@@ -113,20 +113,23 @@ pub struct WorldInfo {
 
 /// `NM_WORLD_INFO` field 4 for a world kind: 10 for the hub, 12 for an adventure world
 /// (INFERRED from S1's pair and from `WORLD_TRANSFER`, s2b-s7a sections 3.1 and 6), and for the
-/// Shadow Tower's worlds (ours: the client knows type 12 works); `None`, and the field left out,
-/// for a kind S1 did not show.
+/// Shadow Tower's worlds (ours: the client knows type 12 works), 11 Home for a club's world and
+/// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; no capture shows
+/// one); `None`, and the field left out, for the cornerstone kind, which no player enters.
 #[must_use]
 pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
     match kind {
         WorldKind::Hub => Some(10),
         WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby => Some(12),
-        _ => None,
+        WorldKind::Club => Some(11),
+        WorldKind::VaultClub => Some(15),
+        WorldKind::Cornerstone => None,
     }
 }
 
 /// The world address as one `<host>:<port>` string: S1 shows `trove-pc-live-eu-game-5.trovegame.com:37041`
-/// (OBSERVED). An IP literal is troved's default (`world.public_world_address`); whether the real
-/// client takes one is S4's question, with a hosts-mapped `trovegame.com` name as the fallback.
+/// (OBSERVED). An IP literal is troved's default (`world.public_world_address`), with a hosts-mapped
+/// `trovegame.com` name as the fallback.
 /// An IPv6 literal goes in brackets (INFERRED, the usual notation; S1 shows none).
 #[must_use]
 pub fn world_address(host: &str, port: u16) -> String {
@@ -201,8 +204,8 @@ pub struct LoginNotices<'a> {
 /// OBSERVED forms and order. Left out, since troved has nothing to put in them: `NM_USERNAME`'s
 /// field 1 (an integer of the account), the system chat line after `NM_WORLD_INFO`, the word
 /// list `0x0836B4C2` and the social list `0x09CE8109`. Which of these messages the client needs
-/// before it opens the world connection is S4's question; the first candidates are
-/// `NM_WORLD_INFO` and the two channel joins.
+/// before it opens the world connection is UNKNOWN; the likeliest are `NM_WORLD_INFO` and the
+/// two channel joins.
 #[must_use]
 pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
     let LoginNotices {

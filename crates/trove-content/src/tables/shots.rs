@@ -79,7 +79,7 @@ impl CreatureShots {
             let Some((skeleton, set)) = &creature.rig else {
                 continue;
             };
-            let shooters: Vec<(&String, &super::Shooter)> = creature
+            let shooters: Vec<_> = creature
                 .sequences
                 .iter()
                 .flat_map(|sequence| &sequence.abilities)

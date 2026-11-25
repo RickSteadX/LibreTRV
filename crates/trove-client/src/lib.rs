@@ -54,10 +54,10 @@ mod event;
 pub mod guard;
 mod identity;
 mod machine;
-mod names;
 mod session;
 mod trace;
 
+pub use choices::msgs::type_name;
 pub use choices::{
     KeepalivePolicy, Logout, Movement, NetEvent, NetParam, Transform, Vec3, WorldAddress,
 };
@@ -66,7 +66,6 @@ pub use error::ClientError;
 pub use event::{CellChange, ColumnBlob, Event};
 pub use guard::{CheckedAddr, CheckedTarget, GuardError, Host};
 pub use identity::{IdentityError, TestIdentity, is_placeholder_email, placeholder_email};
-pub use names::type_name;
 pub use session::{CloseSummary, Flow, Flows, Session, Traffic};
 pub use trace::{Conn, FrameKind, MessageRecord, Stage, StageRecord, Trace};
 pub use trove_frame::FramingKeys;

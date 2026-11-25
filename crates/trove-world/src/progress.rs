@@ -21,14 +21,14 @@ use trove_content::tables::MasteryTable;
 pub const MAX_LEVEL: u32 = 30;
 
 /// The experience that takes a class from level `l` to `l + 1`, at index `l`; index 0 is unused
-/// (FACT, module docs).
+/// (FACT).
 pub const XP_TO_NEXT: [u32; MAX_LEVEL as usize] = [
     0, 20, 40, 120, 300, 450, 1_155, 1_500, 2_900, 3_200, 8_110, 13_300, 18_900, 24_570, 34_320,
     44_440, 55_440, 83_160, 118_800, 165_000, 327_600, 354_900, 573_300, 614_250, 826_875, 945_000,
     1_215_000, 1_485_000, 2_295_000, 2_907_000,
 ];
 
-/// The experience of one Paragon level at the cap: the table's last step (module docs).
+/// The experience of one Paragon level at the cap: the table's last step.
 pub const PARAGON_XP: u32 = XP_TO_NEXT[MAX_LEVEL as usize - 1];
 
 /// A class's progress: its level and the experience gathered in it.
@@ -39,7 +39,7 @@ pub struct Progress {
     /// The experience into this level, below [`Progress::to_next`]; at [`MAX_LEVEL`], into the
     /// next Paragon level, below [`PARAGON_XP`].
     pub xp: u32,
-    /// The Paragon levels gathered at [`MAX_LEVEL`] (module docs); 0 below it.
+    /// The Paragon levels gathered at [`MAX_LEVEL`]; 0 below it.
     pub paragon: u32,
 }
 
@@ -106,7 +106,7 @@ impl Progress {
     }
 
     /// This progress after `amount` more experience, and how many class levels it gained.
-    /// Experience at [`MAX_LEVEL`] fills Paragon levels (module docs).
+    /// Experience at [`MAX_LEVEL`] fills Paragon levels.
     #[must_use]
     pub fn gain(self, amount: u32) -> (Self, u32) {
         let mut progress = self;
@@ -162,10 +162,10 @@ impl Progress {
     }
 }
 
-/// A player's Trove mastery (docs/gear-plan.md step 9c; [`MasteryTable`], the install's track):
+/// A player's Trove mastery ([`MasteryTable`], the install's track):
 /// its level, the experience into it and the experience gathered in all (0x1C4 fields 1, 3 and 5,
 /// OBSERVED forms). Level 0 is a player without mastery, troved's default: the client's
-/// constructor default, no 0x1C4 values and no mastery power rank (the owner's decision 6).
+/// constructor default, no 0x1C4 values and no mastery power rank.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mastery {
     /// 0 to the track's highest level.

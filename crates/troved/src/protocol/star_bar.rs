@@ -1,4 +1,4 @@
-//! The Star Bar (rewards design section 4.1): the own entity's 0x148, f0 the stars now, f2 the
+//! The Star Bar: the own entity's 0x148, f0 the stars now, f2 the
 //! stars a fill takes, f4 the shown amount's factor, f5 the claim the next fill pays and f6 the
 //! fills done today (FACT fields; OBSERVED form at 14 of 14 entries; f7 left out, UNKNOWN).
 

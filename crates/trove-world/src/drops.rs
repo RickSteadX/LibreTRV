@@ -1,17 +1,17 @@
-//! What a broken block, a mob or a chest gives (docs/worlds-plan.md section 5, the loot seam):
+//! What a broken block, a mob or a chest gives (the loot seam):
 //! the worlds' drop tables, which hand their stacks to [`crate::Registry::drop_loot`] with the
 //! breaker or the killer as the owner.
 //!
-//! A chest gives each of its looters its own loot pieces ([`crate::gear::is_loot`]; `of_chest`,
-//! progression design-final 2.2): its 0x4E f7 of them ([`piece_count`]: 2 on a lair chest, 3 on a
+//! A chest gives each of its looters its own loot pieces ([`crate::gear::is_loot`]; `of_chest`):
+//! its 0x4E f7 of them ([`piece_count`]: 2 on a lair chest, 3 on a
 //! dungeon chest, FACT; OBSERVED 21 of 21 small-chest rolls held 2), each its rarity drawn from
 //! data/loot.yaml's row of the zone level, its stars from `gear.stars`, and a hat, a face or one
 //! of the looter's class's weapon types, evenly (OBSERVED: the weapons that fell were the
 //! looter's class's; ours the even pick), made by [`piece`].
 //!
 //! A made piece, a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its rarity and stars,
-//! no pearls, and a look drawn from its item type's loot pool (progression design-final 2.2's Look
-//! row: FACT the pools, ours that a made piece draws one), so the Loot Collector can collect its
+//! no pearls, and a look drawn from its item type's loot pool (FACT the pools, ours that a made
+//! piece draws one), so the Loot Collector can collect its
 //! style.
 //!
 //! A broken block ([`block_item`], docs/research/drops.md) gives its breaker the item the client's
@@ -53,10 +53,10 @@ use crate::loot::ItemStack;
 use trove_content::tables::{ItemCatalog, ItemDef, LootSpec};
 
 /// The somber soul ore's item (FACT, module docs).
-pub const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
+const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
 
 /// The golden soul ore's item (INFERRED, module docs).
-pub const GOLDEN_SOUL_ITEM: &str = "item/crafting/goldensoul";
+const GOLDEN_SOUL_ITEM: &str = "item/crafting/goldensoul";
 
 /// The kinds that give the primal of their colour (FACT, the mask 0x10_01A0_0000 of
 /// `FUN_1405AD570`), and dirt of [`COLOUR_DIRT`].
@@ -65,13 +65,11 @@ const COLOUR_KINDS: [u16; 4] = [21, 23, 24, 36];
 /// Dirt (kind 1) of this value gives the primal of its colour too (FACT, as [`COLOUR_KINDS`]).
 const COLOUR_DIRT: u32 = 19;
 
-/// How many pieces a source of 0x4E `loot` gives one looter, drawn from `seed` (progression
-/// design-final 2.2): its f7 at 1 or more, else one at the chance f7 × loot.yaml's
-/// `gear.mob_scale`.
+/// How many pieces a source of 0x4E `loot` gives one looter, drawn from `seed`: its f7 at 1 or
+/// more, else one at the chance f7 × loot.yaml's `gear.mob_scale`.
 #[must_use]
 pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
     if loot.count >= 1.0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small count
         return loot.count as u32;
     }
     u32::from(Dice(seed).unit() < loot.count * gear.mob_scale)
@@ -112,8 +110,8 @@ pub(crate) fn wears(wearer: &Wearer) -> impl Fn(&ItemDef) -> bool + '_ {
 /// that is no gear or a rarity it cannot take.
 #[must_use]
 pub fn piece(
-    content: &crate::content::WorldContent,
-    def: &trove_content::tables::ItemDef,
+    content: &WorldContent,
+    def: &ItemDef,
     rarity: i64,
     stars: i64,
     seed: u64,
@@ -129,7 +127,7 @@ pub fn piece(
         .map_or(&[][..], Vec::as_slice);
     let tuning = &content.data.tuning().gear;
     let gear = crate::gear::make(def, &spec, looks, seed, tuning).ok()?;
-    Some(ItemStack::new(def.path.clone(), 1).with_data(crate::inventory::ItemData::Gear(gear)))
+    Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(gear)))
 }
 
 /// The item a broken block whose cell is `cell` gives (module docs, the rule's steps 1 to 4): a

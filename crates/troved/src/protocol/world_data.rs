@@ -24,6 +24,7 @@
 //! | world | f13 | the cell-seed mode | FACT |
 //! | world | f14, f15 | the zone level, the spawn column | FACT; INFERRED for f15 |
 //! | world | f25 | the zone level a requirement of the world takes, the tier | FACT; OBSERVED the tier |
+//! | world | f17 | a club's world's club, left out elsewhere | FACT |
 //! | world | f8 | the scenario | FACT |
 //! | scenario | f2, f3, f5, f7, f12 | the zones, the ring split, the hex size, the noise scale, the jitter | FACT |
 //! | scenario | f10, f19 | the world mode, the display key | OBSERVED |
@@ -34,7 +35,7 @@
 //!
 //! An adventure world of a tier gets its definition from its recipe
 //! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
-//! the capture of 2026-10-26, three worlds of levels 0, 3 and 12): its name key
+//! a capture of three worlds of levels 0, 3 and 12): its name key
 //! `<the level's key> $AdventureWorld`, the scenario's name `adventureportal_zonelevel_<level>`,
 //! the display key `$AdventureWorld`, mode 12, the level in f14 and f25 and the spawn's `y` -1.
 //!
@@ -42,12 +43,18 @@
 //! ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
 //! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
 //! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
-//! biome, whose official values are UNKNOWN. The Pinnacle's own zone name (design section 2 row
-//! 5) is in docs/backlog.md.
+//! biome, whose official values are UNKNOWN.
+//!
+//! A club's world ([`WorldDefinition::club`]) names its club in f17,
+//! which the client's club checks compare (FACT); its mode is its world type, 11 Home or 15
+//! Storage for a vault club's (FACT, the exe's world types). Its name and display are the install's
+//! texts with the club's name (FACT keys), its scenario name ours, its grid and its one zone of the
+//! template's biome ours ([`trove_world::club_world`]), its level 0 (no capture shows one).
 
 use trove_codec::{Message, RawMessage};
 use trove_entity::{ObjectBuilder, Val};
 use trove_store::WorldKind;
+use trove_world::club_world::ClubTemplate;
 use trove_world::worlds::{Recipe, TierWorld, ZoneLevel};
 use trove_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
 
@@ -94,6 +101,10 @@ pub const LOBBY_SCENARIO: (&str, &str) = (
 /// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
 pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
 
+/// The scenario name of a club's world, world definition f10 and the world change's portal key
+/// (ours: the install has no club world).
+pub const CLUB_SCENARIO: &str = "club_world";
+
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
 
@@ -118,6 +129,8 @@ pub struct WorldDefinition {
     /// f25: the zone level a requirement takes when its by-world flag is set (FACT
     /// `FUN_140858ac0`); OBSERVED the tier in a world of a tier, [`NO_ZONE_LEVEL`] in the hub.
     pub requirement_level: i32,
+    /// f17: a club's world's club, 0 for none (and left out).
+    pub club: i64,
     /// f8: the scenario.
     pub scenario: Scenario,
 }
@@ -209,6 +222,7 @@ impl WorldDefinition {
             level,
             spawn: [spawn[0], -1, spawn[1]],
             requirement_level: level,
+            club: 0,
             scenario: Scenario {
                 display: ADVENTURE_DISPLAY.to_owned(),
                 mode: ADVENTURE_MODE,
@@ -263,6 +277,7 @@ impl WorldDefinition {
             level: level.unwrap_or(NO_ZONE_LEVEL),
             spawn: [spawn[0], -1, spawn[1]],
             requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
+            club: 0,
             scenario: Scenario {
                 display: TOWER_DISPLAY.to_owned(),
                 mode: ADVENTURE_MODE,
@@ -274,6 +289,58 @@ impl WorldDefinition {
                 zones: vec![zone],
             },
         })
+    }
+
+    /// The definition of the world of the club `club`, whose id on the wire is `id`, made of
+    /// `template`, of world type `mode`, named `name` and shown as `display`, with its spawn's
+    /// column at `spawn` (module docs).
+    #[must_use]
+    pub fn club(
+        id: i64,
+        club: i64,
+        mode: i32,
+        (name, display): (String, String),
+        template: &ClubTemplate,
+        spawn: [i32; 2],
+    ) -> Self {
+        let look = &template.biome.row().look;
+        let zone = Zone {
+            rule: template.zone(),
+            name: look.objective.clone(),
+            biome: format!("biome/{}", template.biome),
+            level: 0,
+            lighting: look.lighting.clone(),
+            music: look.music.clone(),
+            colour: look.colour,
+            sprite: look.sprite,
+            on_map: true,
+            effects: look.weather.clone().unwrap_or_default(),
+            tags: Vec::new(),
+            key: format!("club/{}", template.biome),
+            two_levels: false,
+        };
+        let layout = template.layout();
+        Self {
+            id,
+            name,
+            scenario_name: CLUB_SCENARIO.to_owned(),
+            // The club's id, as the store's world row holds it (ours).
+            seed: u32::try_from(club).unwrap_or_default(),
+            cell_seeds: layout.cell_seeds,
+            level: 0,
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: 0,
+            club,
+            scenario: Scenario {
+                display,
+                mode,
+                hex_size: layout.hex_size,
+                jitter_factor: layout.jitter_factor,
+                noise_scale: layout.noise_scale,
+                ring_random: layout.ring_random,
+                zones: vec![zone],
+            },
+        }
     }
 
     /// The layout the client computes from this definition, for [`trove_world::zones::ZoneLayout`]
@@ -323,6 +390,9 @@ impl WorldDefinition {
             .expect(IN_SCHEMA)
             .set(25, Val::Int(i64::from(self.requirement_level)))
             .expect(IN_SCHEMA);
+        if self.club != 0 {
+            world.set(17, Val::I64(self.club)).expect(IN_SCHEMA);
+        }
         world.encode()
     }
 }

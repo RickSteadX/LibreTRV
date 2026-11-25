@@ -1,8 +1,7 @@
 //! The consume listener (0x1E0, [`UseTrigger`](trove_content::tables::UseTrigger)), the
 //! player-event listener (0x2A2, [`PlayerEvent`]) and the random listener effect (0x2A6), every
 //! emblem's "on flask use", the Quester's Vial's charge back and the Chaos and Vanguard Vials'
-//! random emblem effect (the flask design's section 3; its exe.md sections 5, 9 and 10). FACT but
-//! where marked:
+//! random emblem effect. FACT but where marked:
 //! - A consume of its holder's item ([`Sim::consume`], Q's and a 0x234's alike) is heard by each
 //!   0x1E0 its holder holds whose s2.f3 is set and whose s2.f4 is the item's item type, in the
 //!   consume's call (`FUN_1407453e0`'s listener loop, `FUN_1406e7530`): before the drink's own
@@ -22,7 +21,7 @@
 //!   (`unique`) an entry whose path the holder holds as an effect, a worn emblem's listener, weighs
 //!   nothing (`FUN_1406bf0c0`). A missing entry, the install's `use_flask_beserk`, keeps its
 //!   weight and gives nothing when drawn. An entry whose chain the engine does not run weighs
-//!   nothing too (ours; none of the install's since flask step FE6), so that a draw gives a
+//!   nothing too (ours; none of the install's), so that a draw gives a
 //!   working effect.
 
 use std::sync::Arc;
@@ -177,8 +176,8 @@ impl Sim {
     ) -> Option<String> {
         let content = Arc::clone(&self.content);
         let prefabs = &content.prefabs;
-        let weighs = |path: &String| {
-            let held = random.unique && self.effects.on(holder).any(|held| held.prefab == *path);
+        let weighs = |path: &str| {
+            let held = random.unique && self.effects.on(holder).any(|held| held.prefab == path);
             let unrun =
                 prefabs.get(path).is_some() && !Readiness::of_chain(path, prefabs).chain_ready();
             !held && !unrun

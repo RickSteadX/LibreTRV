@@ -16,7 +16,7 @@ use trove_admin::{
 /// sends one, and this server refuses one that does not say `"confirmed": true`. `world.reset`,
 /// `world.regen`, `account.reset_profile` and `import.skip` also need their own `confirm`
 /// parameter, which trove-admin checks.
-pub const DESTRUCTIVE: [&str; 12] = [
+pub const DESTRUCTIVE: [&str; 13] = [
     "account.reset_profile",
     "account.deny",
     "import.skip",
@@ -29,6 +29,7 @@ pub const DESTRUCTIVE: [&str; 12] = [
     "puppet.remove",
     "mob.despawn",
     "boards.clear",
+    "club.disband",
 ];
 
 /// One call from the page.

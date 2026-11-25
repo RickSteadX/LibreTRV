@@ -8,8 +8,8 @@ Kept current as the work lands.
 
 - [status.md](status.md): what is built, what tested it, and what the real client has shown.
 - [flows.md](flows.md): the login and the game messages as troved and trove-client speak them, step by step.
-- [backlog.md](backlog.md): everything that waits, on the owner, on evidence or on other work, with its reason.
-- [decisions.md](decisions.md): the owner's decisions that still hold from the finished gear, worlds, showcase and
+- [backlog.md](backlog.md): everything that waits, on evidence or on other work, with its reason.
+- [decisions.md](decisions.md): the decisions that still hold from the finished gear, worlds, showcase and
   refactor plans.
 - [abilities-plan.md](abilities-plan.md): the class abilities engine and how each class was built on it.
 - [worldgen.md](worldgen.md): world generation behind the hub's plaza.
@@ -23,12 +23,12 @@ Kept current as the work lands.
 Claims in these files are marked FACT (read in the exe or verified on this machine), OBSERVED (seen in a capture),
 INFERRED or UNKNOWN.
 
-## The plan of 2026-10-18
+## The original plan
 
 Two files of the plan written before any code stay, because PLAN.md links them:
 [04-architecture-options.md](04-architecture-options.md) (architectures A, B and C) and
 [06-protocol-versioning.md](06-protocol-versioning.md) (how a client patch maps to a protocol profile). The brief is
-`git show 68052cb:PLAN.md`. [refactor.md](refactor.md) is a stub: the October 2026 refactor is complete.
+`git show 68052cb:PLAN.md`. [refactor.md](refactor.md) is a stub.
 
 ## Removed docs
 
@@ -36,13 +36,13 @@ Code and docs cite these files by name and section. Each is whole in `git show 7
 
 Removed:
 
-- `docs/00-overview.md` to `docs/12-research-sources.md`, all but 04 and 06 (the plan of 2026-10-18, cited as
+- `docs/00-overview.md` to `docs/12-research-sources.md`, all but 04 and 06 (the original plan, cited as
   "docs/NN §N")
 - `docs/gear-plan.md`, `docs/worlds-plan.md` and `docs/showcase.md` (the step logs of the gear, worlds and showcase
   work, cited by step: gear step N, worlds W1 to W14, showcase W1 to W7 and P1 to P7). Their decisions are in
   [decisions.md](decisions.md), their capture requests in [backlog.md](backlog.md), and the golden facts only they
   held in research/gear-inventory.md section 9 and research/w3-world-data-and-content.md section 11
-- `docs/handoff/reversing-engineer-protocol-map.md` (the 2026-10-21 brief for the protocol map)
+- `docs/handoff/reversing-engineer-protocol-map.md` (the brief for the protocol map)
 - `docs/research/wire-decode-connection-world.md`, `docs/research/wire-decode-gameplay-systems.md`
 - `docs/research/showcase-step0.md`
 - `docs/research/protocol-map/codec-proposal.md`, `docs/research/protocol-map/schema-proposal.diff`

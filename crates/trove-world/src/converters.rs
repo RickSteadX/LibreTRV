@@ -1,5 +1,5 @@
-//! What a block converter in its `TransformerPrefab` mode does to the world's cells (Shadow Titans
-//! step S1b; `trove_content::tables::converter`). Each act the effects queued ([`crate::effects`])
+//! What a block converter in its `TransformerPrefab` mode does to the world's cells
+//! (`trove_content::tables::converter`). Each act the effects queued ([`crate::effects`])
 //! puts its block in each cell its shape meets about its holder (`cells::overlaps`) that its
 //! `Supported` filter takes, when it holds one ([`block_kinds::supported`]), its kinds let in (FACT
 //! `FUN_140624200`) and whose stored flags hold none its `Flags` refuses, while its holder lives
@@ -10,7 +10,7 @@
 //! or a protected area holds is not taken (ours).
 //!
 //! A liquid's cells wake the one liquid flow ([`crate::flow`]) as their holder's patch, by its row
-//! of data/liquids.yaml (OBSERVED 103-463 capture 2026-11-14: an isolated Hydrakken pool's 12 cells
+//! of data/liquids.yaml (OBSERVED, 103-463 capture: an isolated Hydrakken pool's 12 cells
 //! grew to 26 in 1.5 s; two pools side by side to about 48 over 5 s; flowing acid's bits 27 to 31
 //! zero), and the cells the patch flowed go back with its first cells that do (OBSERVED: every cell
 //! of a patch, the flowed ones too, 155, in one batch 12 s and a tick on).
@@ -54,14 +54,17 @@ pub(crate) struct Revert {
 }
 
 /// The world type of `kind`'s worlds in the exe's table (FACT, `0x1413455C0`: 10 Hub, 11 Home,
-/// 12 Adventure): a run and the tower's lobby are served as adventure worlds (`WORLD_DATA` mode
-/// 12), and a cornerstone world is a player's own (INFERRED; never an instance), so a piñata, of
-/// "Hub and Club worlds" and Home in its 0x1DE, may be thrown there.
+/// 12 Adventure, 15 Storage): a run and the tower's lobby are served as adventure worlds
+/// (`WORLD_DATA` mode 12); a club's world is Home, the type the files' club rules name (FACT:
+/// fishing refuses it, `$FishFail_InClubWorld`), and a vault club's Storage; a
+/// cornerstone world is a player's own (INFERRED; never an instance). So a piñata, of "Hub and Club
+/// worlds" and Home in its 0x1DE, may be thrown in a club's world.
 pub(crate) fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub => 10,
-        WorldKind::Cornerstone => 11,
+        WorldKind::Cornerstone | WorldKind::Club => 11,
         WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby => 12,
+        WorldKind::VaultClub => 15,
     }
 }
 
@@ -91,9 +94,11 @@ impl Instance {
                 events.extend(self.tell_patch(put, act.holder));
             }
         }
-        let present: Vec<SessionId> = self.sim.players.keys().copied().filter(|_| laid).collect();
-        for session in present {
-            events.extend(self.follow_touches(session, now));
+        if laid {
+            let present: Vec<SessionId> = self.sim.players.keys().copied().collect();
+            for session in present {
+                events.extend(self.follow_touches(session, now));
+            }
         }
         events
     }
@@ -206,10 +211,11 @@ impl Instance {
         }
         let mut seen = HashSet::new();
         back.retain(|&pos| seen.insert(pos) && self.is_generated(pos));
-        let changes = back.into_iter().map(|pos| BlockChange {
-            pos,
-            block: self.block_at(pos),
-        });
-        changes.collect()
+        back.into_iter()
+            .map(|pos| BlockChange {
+                pos,
+                block: self.block_at(pos),
+            })
+            .collect()
     }
 }

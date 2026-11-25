@@ -451,6 +451,7 @@ fn equipment(path: &str, kind: i64, slot: i64) -> ItemDef {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(path)
     }
@@ -848,10 +849,9 @@ fn vault_open(route: VaultRoute, skill: u32) -> (Option<(i64, i64, bool)>, u64, 
 }
 
 /// The Gearcrafter's Vault's Lucky! piece follows the opener's Gearcrafting tier and power rank
-/// through loot.yaml's route (progression step LP2): official, Brightforge at 2,000 gives a
-/// Radiant 3 to 5 hat, face or staff at the vault stars; souls caps the same opener at Shadow 3
-/// to 5; Novice gives Epic. A tier no chooser passes gets no piece, and the open gives the
-/// uncommon's draw instead, its box used.
+/// through loot.yaml's route: official, Brightforge at 2,000 gives a Radiant 3 to 5 hat, face or
+/// staff at the vault stars; souls caps the same opener at Shadow 3 to 5; Novice gives Epic. A
+/// tier no chooser passes gets no piece, and the open gives the uncommon's draw instead.
 #[test]
 fn a_gearcrafters_vaults_lucky_piece_follows_gearcrafting_and_power_rank_through_its_route() {
     let stars = Data::builtin().loot().gear.vault_stars;
@@ -879,12 +879,11 @@ fn a_gearcrafters_vaults_lucky_piece_follows_gearcrafting_and_power_rank_through
 /// The Shadowy Market, the Shadow Tower lobby's soul vendor (FACT, the lobby kit's records).
 pub const SHADOWY_MARKET: &str = "placeable/vendor/shadowshard_01_interactive";
 
-/// The two routes on the install (design-v2 2.3): an ice mage at power rank 2,000 and
-/// Brightforge gets a Radiant 3 to 5 piece from the vault's hat splitter, a Shadow 3 to 5 one
-/// through route B's cap. Route B's only Radiant source is then the Shadowy Market, which the
-/// Shadow Tower lobby places (the tower test pins that with the owner's kits): it lists both soul
-/// trades with no unlock (field 5 0, FACT), and a craft there turns 8 Penta-Forged Shadow Souls
-/// into a Forged Radiant Soul and 8 of those into a Forged Stellar Soul.
+/// The two routes on the install: an ice mage at power rank 2,000 and Brightforge gets a Radiant
+/// 3 to 5 piece from the vault's hat splitter, a Shadow 3 to 5 one through route B's cap. Route
+/// B's only Radiant source is then the Shadowy Market in the Shadow Tower lobby: it lists both
+/// soul trades with no unlock (field 5 0, FACT), and a craft there turns 8 Penta-Forged Shadow
+/// Souls into a Forged Radiant Soul and 8 of those into a Forged Stellar Soul.
 #[test]
 fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up_souls() {
     let Some(root) = crate::common::install_root() else {
@@ -893,7 +892,7 @@ fn the_installs_vault_caps_at_shadow_on_route_b_and_its_shadowy_market_trades_up
     let install = trove_content::Install::open(root).unwrap();
     let content = Arc::new(trove_world::WorldContent::from_install(&install, "en").unwrap());
     // The Pureforged Hat's use runs that splitter, the crafted Radiant hat's box its recipe's
-    // three roots (progression step LP9).
+    // three roots.
     let hat = gearcraft::item_roots(&content.recipes, "item/consumable/gearcrafting/vault/hat");
     let hat = hat.unwrap();
     assert_eq!(hat, ["effects/gearcrafting/vault/hat_chooser_splitter"]);

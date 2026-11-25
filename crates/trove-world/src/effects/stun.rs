@@ -1,4 +1,4 @@
-//! The stun (0x1E4) on its holder (docs/abilities-plan.md step 5): its own mod, `stuneffect`, on
+//! The stun (0x1E4) on its holder: its own mod, `stuneffect`, on
 //! the holder's stats or sheet, and on a mob its mind stopped ([`crate::mobs`]) with its AI flags
 //! told, the stun's bit in them.
 

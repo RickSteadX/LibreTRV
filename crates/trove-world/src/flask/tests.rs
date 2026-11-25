@@ -306,7 +306,7 @@ fn the_death_defying_vial_drinks_at_a_save_then_waits_its_data_cooldown() {
     assert!(saved(&told) && rearmed(&told));
     assert_eq!(spends(&told), [(3.0, 2.0)]);
     assert!(close(rig.health(), 0.5), "{}", rig.health());
-    // The owner's trial of 60 s, as data: the drink starts it, and Q shows it.
+    // A trial of 60 s, as data: the drink starts it, and Q shows it.
     let mut rig = Rig::new(vec![vial(&worn)], prefabs(), &[(VIAL, 60.0)]);
     rig.wear(0);
     rig.tick(5_200);

@@ -800,11 +800,10 @@ impl<'a> Field<'a> {
 pub(crate) mod tests {
     use super::*;
 
-    /// Builds a file of stored sections: `sections[i]` (data, fixups as (offset, section,
-    /// offset)), root type and root object.
     /// A section's data and its fixups (offset, target section, target offset).
     pub(crate) type Section = (Vec<u8>, Vec<(u32, u32, u32)>);
 
+    /// Builds a file of stored sections with this root type and root object.
     pub(crate) fn build(sections: &[Section], root_type: Ref, root: Ref) -> Vec<u8> {
         let count = sections.len();
         let header = SECTION_TABLE + count * SECTION_HEADER;

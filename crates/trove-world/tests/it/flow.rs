@@ -1,15 +1,14 @@
-//! Liquid flow (fishing and liquid flow steps FI1 and FI2a): water let in by a broken bank falls,
-//! then runs sideways down to level 1, and drains when the bank is mended; a breached lake keeps to
-//! the flow's budget; a sponge takes a flowed cell, and its source; a cornerstone picked up takes
-//! its lot's. On the made-up hub columns of [`crate::columns`], stone up to y 20, but the last
-//! test's, on the plotted flat ground.
+//! Liquid flow: water let in by a broken bank falls, then runs sideways down to level 1, and
+//! drains when the bank is mended; a breached lake keeps to the flow's budget; a sponge takes a
+//! flowed cell, and its source; a cornerstone picked up takes its lot's. On the made-up hub
+//! columns of [`crate::columns`], stone up to y 20, except the last test on plotted flat ground.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::kiwi::Cell;
 use trove_content::tables::PaletteEntry;
-use trove_store::{Store, WorldKind};
+use trove_store::Store;
 use trove_world::abilities::AbilityInput;
 use trove_world::ability_entities::ShotHit;
 use trove_world::data::Data;
@@ -17,7 +16,7 @@ use trove_world::flow::FlowCounts;
 use trove_world::mobs::TICK;
 use trove_world::{
     Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, ContainerKind, Position, Rotation,
-    SessionId, WorldContent, WorldEvent, WorldFactory, WorldSpec,
+    SessionId, WorldContent, WorldEvent,
 };
 
 use crate::columns::{cell_in, decoded, terrain};
@@ -55,14 +54,7 @@ fn water_content(liquids: Option<&str>) -> Arc<WorldContent> {
 
 /// A harness of `content` whose hub stands on the made-up columns, Alice in it.
 fn harness_of(content: Arc<WorldContent>) -> Harness {
-    let flat = flat_worlds(&content.blocks);
-    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
-        let mut setup = flat.setup(spec)?;
-        if spec.kind == WorldKind::Hub {
-            setup.generator = Box::new(terrain());
-        }
-        Ok(setup)
-    });
+    let factory = hub_on(&content.blocks, terrain());
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
     let alice = t.account("Alice");
     t.join(1, alice);

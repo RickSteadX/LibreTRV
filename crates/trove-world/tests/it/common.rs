@@ -9,11 +9,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use trove_content::tables::{BlockPalette, ClassInfo, DamageInfo, PaletteEntry, Prefabs};
-use trove_store::{AccountId, Actor, Store, WorldId};
+use trove_store::{AccountId, Actor, Store, WorldId, WorldKind};
 use trove_world::{
-    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, CornerstonePlacement, EditApplied,
-    EntityId, EntityIds, FlatWorlds, Instance, Outgoing, PlayerSeed, PlotSpec, Registry,
-    RegistryOptions, SessionId, WorldContent, WorldError, WorldEvent, WorldFactory,
+    Block, BlockCatalog, BlockId, BlockPos, ClassCatalog, ColumnTerrain, CornerstonePlacement,
+    EditApplied, EntityId, EntityIds, FlatWorlds, Instance, Outgoing, PlayerSeed, PlotSpec,
+    Registry, RegistryOptions, SessionId, WorldContent, WorldError, WorldEvent, WorldFactory,
+    WorldSpec,
 };
 
 /// The 20 class file stems of build 103-455 (docs/research/s6-content-census.md §4).
@@ -54,9 +55,7 @@ pub const PALETTE_PATHS: [&str; 8] = [
 
 /// The plaza block FlatWorlds picks (first `color/` entry).
 pub const BLUE: Block = Block::Palette(BlockId(0));
-/// Another colour block.
 pub const RED: Block = Block::Palette(BlockId(1));
-/// A glass block.
 pub const GLASS: Block = Block::Palette(BlockId(2));
 /// The ground block FlatWorlds picks (first `textured/` entry).
 pub const STONE: Block = Block::Palette(BlockId(3));
@@ -70,11 +69,9 @@ pub const SURFACE: i32 = trove_world::provisional::FLAT_SURFACE_Y;
 /// The hub's protected centre in the layout these tests use: the plaza around the origin.
 pub const HUB_CENTRE: ([i32; 3], [i32; 3]) = ([-16, 0, -16], [16, 255, 16]);
 
-/// The default factory with the hub moved to the layout these tests are written for: its plaza,
-/// spawn and protected centre around the origin, on ground whose top layer is [`SURFACE`]. The
-/// default hub sits at the official hub's spawn instead (`provisional::HUB_SPAWN_COLUMN`, checked
-/// in the terrain module's own tests and in `hub_layout`); the behaviour tested here does not
-/// depend on where the plaza is.
+/// The default factory with the hub's plaza, spawn and protected centre moved around the origin,
+/// on ground whose top layer is [`SURFACE`]. The real default sits at the official hub's spawn
+/// (checked in `hub_layout`); nothing tested here depends on where the plaza is.
 pub fn flat_worlds(blocks: &BlockCatalog) -> FlatWorlds {
     let mut worlds = FlatWorlds::new(blocks).unwrap();
     worlds.hub.terrain.centre = [0, 0];
@@ -82,6 +79,18 @@ pub fn flat_worlds(blocks: &BlockCatalog) -> FlatWorlds {
     let (min, max) = HUB_CENTRE;
     worlds.hub.initial_protection[0].bounds = trove_store::Aabb::from_corners(min, max);
     worlds
+}
+
+/// [`flat_worlds`] whose hub stands on `terrain`.
+pub fn hub_on(blocks: &BlockCatalog, terrain: ColumnTerrain) -> Box<dyn WorldFactory> {
+    let flat = flat_worlds(blocks);
+    Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        if spec.kind == WorldKind::Hub {
+            setup.generator = Box::new(terrain.clone());
+        }
+        Ok(setup)
+    })
 }
 
 /// Longer than any claim's reply on the built-in timing: the tallest build's 150 layer steps,
@@ -396,7 +405,7 @@ pub fn tuning() -> &'static trove_world::data::Tuning {
 }
 
 /// The content of `install` with crowding off for the zone spawns' mobs of `prefab`, so that a
-/// test watches each one alone (Shadow Titans step PG6).
+/// test watches each one alone.
 pub fn uncrowded(install: &trove_content::Install, prefab: &str) -> Arc<WorldContent> {
     let mut content = WorldContent::from_install(install, "en").unwrap();
     let kind = content.data.by_prefab(prefab).unwrap();

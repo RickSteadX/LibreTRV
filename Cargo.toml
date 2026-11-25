@@ -83,7 +83,7 @@ unsafe_code = "forbid"
 dbg_macro = "warn"
 todo = "warn"
 
-# Full debug info made each dev build folder 30 to 145 GB (2026-10-31); line tables keep file:line in panics and
+# Full debug info made each dev build folder 30 to 145 GB; line tables keep file:line in panics and
 # backtraces.
 [profile.dev]
 debug = "line-tables-only"

@@ -1,5 +1,4 @@
-//! Crafting: a player's craft, checked and run by the server on its tick (crafting design
-//! sections 3 and 4).
+//! Crafting: a player's craft, checked and run by the server on its tick.
 //!
 //! The client's `BeginCrafting (recipe, count, station)` ([`Registry::begin_craft`]) is checked as
 //! the client's own CanCraft checks it (FACT, `FUN_140757520`), the station as its usable check
@@ -8,15 +7,15 @@
 //! - An item takes its recipe's seconds over CraftingSpeed × 0.01, at least 1 ([`CRAFTING_SPEED`],
 //!   FACT `FUN_1407578d0`; all 8 golden crafts fit it), and its ingredients when it is made, not at
 //!   the start (OBSERVED 8 of 8), from [`ContainerKind::CRAFTING`].
-//! - The batch ends at an item it cannot make (INFERRED, U3), at `Interrupt` and at a leave, the
-//!   items made kept and nothing refunded; each profession item adds 1 to its skill (OBSERVED once,
-//!   U11; [`Crafting::skills`]), and the tiers a skill passes pay mastery
+//! - The batch ends at an item it cannot make (INFERRED), at `Interrupt` and at a leave, the
+//!   items made kept and nothing refunded; each profession item adds 1 to its skill (OBSERVED once;
+//!   [`Crafting::skills`]), and the tiers a skill passes pay mastery
 //!   ([`CraftProgress::tiers`]).
 //! - A gearcraft's item runs its recipe's completion effects for the player as it stands
 //!   ([`crate::gearcraft`]): a piece they give goes into the bag in place of the recipe's results
-//!   (progression D3 (a)), and what their other tags roll beside them; with no piece the results
+//!   (ours), and what their other tags roll beside them; with no piece the results
 //!   are as any recipe's.
-//! - What troved delivers (design section 4): prefab results; auto-donation items (`auto_*`),
+//! - What troved delivers: prefab results; auto-donation items (`auto_*`),
 //!   consumed as they are given (OBSERVED: never put in a bag; UNKNOWN what they grant); and what
 //!   the host gives (a collectable, a recipe, a claim of classes or recipes), which the request
 //!   says the player lacks ([`CraftRequest::lacks`]), one it has giving nothing. A recipe with a
@@ -123,7 +122,7 @@ pub struct CraftProgress {
     /// The history of a recipe with a reset kind, by its kind, when items were made.
     pub histories: BTreeMap<i64, History>,
     /// The profession of each tier the items made took the skill past ([`profession`]); the host
-    /// pays each a profession tier's mastery (progression design-v2 2.7).
+    /// pays each a profession tier's mastery.
     pub tiers: Vec<i64>,
     /// How it ended, once it has.
     pub end: Option<CraftEnd>,
@@ -267,7 +266,6 @@ struct Batch {
 
 impl Batch {
     /// The items due at `now`: all of them when an item takes no time.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // below `count`
     fn due(&self, now: Instant) -> u32 {
         if self.seconds <= 0.0 {
             return self.count;
@@ -362,8 +360,7 @@ pub fn next_reset(kind: i64, now: i64) -> Option<i64> {
 }
 
 /// The weekday of the game day counting at `now` (Unix milliseconds), Monday 0: the days since
-/// Monday 1970-01-05 11:00 UTC, mod 7 (rewards design section 2.4; FACT that 0x228 f0 counts
-/// Monday as 0).
+/// Monday 1970-01-05 11:00 UTC, mod 7 (FACT that 0x228 f0 counts Monday as 0).
 #[must_use]
 pub fn weekday(now: i64) -> i64 {
     (now - 4 * DAY - RESET_TIME).div_euclid(DAY).rem_euclid(7)
@@ -470,6 +467,7 @@ impl Registry {
             world: instance.sim.world_type,
             lacks,
             mastery,
+            club: instance.club_standing(player.account),
         }))
     }
 

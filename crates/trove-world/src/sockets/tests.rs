@@ -71,29 +71,21 @@ fn the_check_refuses_as_the_client_does_in_its_order() {
 fn a_power_the_player_has_is_refused_unless_its_own_gem_is_replaced() {
     let empowered = slot(100, 999, 1, 1);
     let swap = gem(vec![1], -1, &["abilities/gems/zq_swap"]);
-    let held = "abilities/gems/zq_swap".to_owned();
-    let other = "abilities/gems/zq_other".to_owned();
-    assert_eq!(check(&empowered, &swap, 110, 7, 5, &[&other], &[]), Ok(()));
+    let held = "abilities/gems/zq_swap";
+    let other = "abilities/gems/zq_other";
+    assert_eq!(check(&empowered, &swap, 110, 7, 5, &[other], &[]), Ok(()));
     assert_eq!(
-        check(&empowered, &swap, 110, 7, 5, &[&other, &held], &[]),
+        check(&empowered, &swap, 110, 7, 5, &[other, held], &[]),
         Err(SocketRefusal::DuplicatePower)
     );
     // Replacing the gem that gives it.
     assert_eq!(
-        check(
-            &empowered,
-            &swap,
-            110,
-            7,
-            5,
-            &[&held],
-            std::slice::from_ref(&held)
-        ),
+        check(&empowered, &swap, 110, 7, 5, &[held], &[held.to_owned()]),
         Ok(())
     );
     // A plain gem has no power to repeat.
     assert_eq!(
-        check(&empowered, &gem(vec![1], -1, &[]), 110, 7, 5, &[&held], &[]),
+        check(&empowered, &gem(vec![1], -1, &[]), 110, 7, 5, &[held], &[]),
         Ok(())
     );
 }

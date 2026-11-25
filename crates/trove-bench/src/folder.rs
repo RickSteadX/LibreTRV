@@ -30,7 +30,7 @@ pub fn lock_path(root: &Path) -> PathBuf {
 }
 
 /// The short commit of the tree in the current folder, and whether it has changes. Reads only,
-/// and never takes the index's lock, which another session's commit may need.
+/// and never takes the index's lock, which a concurrent commit may need.
 pub fn commit() -> (String, bool) {
     let git = |args: &[&str]| {
         let out = Command::new("git").args(args).output().ok();

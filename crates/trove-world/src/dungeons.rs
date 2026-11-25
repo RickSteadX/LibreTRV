@@ -1,4 +1,4 @@
-//! Dungeons (docs/worlds-plan.md step W11, docs/research/w11-dungeons.md): kits of pieces joined
+//! Dungeons (docs/research/w11-dungeons.md): kits of pieces joined
 //! plug to socket, assembled by the client's generator's rules and placed in adventure worlds.
 //!
 //! # The assembler
@@ -27,6 +27,7 @@ use trove_content::dungeon::{
     COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, KitPiece, PieceCell, PieceCells, PieceShape,
     PieceSwitch, TRAP_KINDS, load_piece_cells,
 };
+use trove_content::kiwi::Cell;
 
 use crate::block_kinds;
 use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, SOLID_LIGHT};
@@ -78,7 +79,7 @@ impl Bounds {
     /// 128 × 256 × 128 (FACT), its root's plug at the middle of its floor plan, 64 either side
     /// inclusive. The client puts the plug at (64, 100, 64) in that box, 100 down and 156 up
     /// (FACT, `FUN_140528540`, `FUN_140529ee0`, `FUN_1407e6780`); troved puts it 96 above the
-    /// bottom (ours), so that a Shadow Tower pad's box fits the world's 256 cells. The owner's kits
+    /// bottom (ours), so that a Shadow Tower pad's box fits the world's 256 cells. The kits
     /// reach 86 below their root's plug (frozenmines).
     #[must_use]
     pub const fn of(kind: KitKind) -> Self {
@@ -119,7 +120,7 @@ pub struct FilePieces {
 
 impl FilePieces {
     /// The cells kept at most, in cells (16 bytes each), before the cache starts over (ours).
-    pub const BUDGET: usize = 16_000_000;
+    const BUDGET: usize = 16_000_000;
 
     /// A source reading within `limits`.
     #[must_use]
@@ -284,7 +285,6 @@ impl Draws {
     }
 
     /// In `[0, 1)`.
-    #[allow(clippy::cast_precision_loss)]
     fn unit(&mut self) -> f64 {
         (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
@@ -313,16 +313,10 @@ struct Assembly<'a> {
     placed: Vec<Placed>,
     /// The placed pieces' collision volumes, half open, and the placement each belongs to.
     volumes: Vec<([i32; 3], [i32; 3], usize)>,
-    queries: u32,
-    gave_up: bool,
     stats: AssemblyStats,
 }
 
 impl Assembly<'_> {
-    fn shape(&self, piece: usize) -> &PieceShape {
-        &self.kit.pieces[piece].shape
-    }
-
     /// The candidates of a socket of `number`, in the order they are tried.
     fn candidates(&mut self, number: u8) -> Vec<usize> {
         let room = self.placed.len() < MAX_PIECES;
@@ -371,9 +365,9 @@ impl Assembly<'_> {
 
     /// Whether `placed` fits: inside the bounds, none of its collision volumes on a placed one.
     fn fits(&mut self, placed: &Placed) -> bool {
-        self.queries += 1;
-        if self.queries > MAX_QUERIES {
-            self.gave_up = true;
+        self.stats.queries += 1;
+        if self.stats.queries > MAX_QUERIES {
+            self.stats.gave_up = true;
             return false;
         }
         let shape = &self.kit.pieces[placed.piece].shape;
@@ -395,8 +389,8 @@ impl Assembly<'_> {
 
     fn place(&mut self, placed: Placed) {
         let index = self.placed.len();
-        let shape = Arc::clone(&self.kit.pieces[placed.piece].shape);
-        for (a, b) in Self::volumes(&shape, &placed) {
+        let kit = self.kit;
+        for (a, b) in Self::volumes(&kit.pieces[placed.piece].shape, &placed) {
             self.volumes.push((a, b, index));
         }
         self.used[placed.piece] += 1;
@@ -418,10 +412,10 @@ impl Assembly<'_> {
             self.stats.unanswered += 1;
         }
         for piece in candidates {
-            if self.gave_up {
+            if self.stats.gave_up {
                 return false;
             }
-            let plug = self.shape(piece).plug;
+            let plug = self.kit.pieces[piece].shape.plug;
             let turns = (facing + inverse(plug.turns)) & 3;
             let p = turn(plug.pos, turns);
             let placed = Placed {
@@ -443,7 +437,8 @@ impl Assembly<'_> {
     }
 
     fn fill_sockets(&mut self, placed: &Placed) -> bool {
-        let sockets: Vec<Joint> = self.shape(placed.piece).sockets.clone();
+        let kit = self.kit;
+        let sockets = &kit.pieces[placed.piece].shape.sockets;
         sockets.iter().all(|socket| {
             self.fill(
                 socket.number,
@@ -474,25 +469,17 @@ pub fn assemble_with_stats(kit: &Kit, seed: u64) -> (Option<Layout>, AssemblySta
         used: vec![0; kit.pieces.len()],
         placed: Vec::new(),
         volumes: Vec::new(),
-        queries: 0,
-        gave_up: false,
         stats: AssemblyStats::default(),
     };
     // The root's facing, drawn (FACT: the client draws 0 to 3 when it is given none).
     let facing = u8::try_from(assembly.draws.next() % 4).unwrap_or(0);
     let found = assembly.fill(0, [0, 0, 0], facing);
-    let stats = AssemblyStats {
-        queries: assembly.queries,
-        gave_up: assembly.gave_up,
-        ..assembly.stats
+    let stats = assembly.stats;
+    let layout = Layout {
+        placed: assembly.placed,
+        queries: stats.queries,
     };
-    (
-        found.then_some(Layout {
-            placed: assembly.placed,
-            queries: assembly.queries,
-        }),
-        stats,
-    )
+    (found.then_some(layout), stats)
 }
 
 /// What a kit is in the game (docs/worldgen.md section 9): it chooses the draw a kit enters. The
@@ -508,7 +495,7 @@ pub enum KitClass {
     Crowd,
     /// A large dungeon: any other kit of `world.dungeons`.
     Large,
-    /// An outpost, never drawn (the owner's Q4).
+    /// An outpost, never drawn.
     Outpost,
     /// A shrine of no known use, never drawn.
     #[serde(rename = "none")]
@@ -529,7 +516,7 @@ pub enum OutOfDraw {
     PieceMissing,
     /// A five-star kit, holding [`MASTER_QUEST`]: troved has no five-star mode.
     FiveStar,
-    /// data/kits.yaml leaves it out by the owner's decision.
+    /// data/kits.yaml leaves it out.
     Owner,
     /// A developer's copy, by data/kits.yaml's patterns.
     Test,
@@ -538,7 +525,7 @@ pub enum OutOfDraw {
     /// An exact copy of a kit an earlier source holds.
     Copy,
     /// A kit the Shadow Tower places itself (data/shadow_tower.yaml: its rooms, Pinnacles and
-    /// lobby); the owner, 2026-11-23: none stands in an adventure world. Tested first, listed last
+    /// lobby), none of which stands in an adventure world. Tested first, listed last
     /// so that the other reasons keep their bytes in [`Kits::digest`].
     Tower,
 }
@@ -1056,7 +1043,7 @@ impl PlacedDungeon {
     /// This dungeon with its floor ([`PlacedDungeon::floor`]) at `floor`, its root's plug one cell
     /// above it. Its footprints, in x and z only, stay.
     #[must_use]
-    pub fn with_floor(self, floor: i32) -> Self {
+    pub(crate) fn with_floor(self, floor: i32) -> Self {
         let [x, _, z] = self.origin;
         Self {
             origin: [x, floor + 1, z],
@@ -1067,7 +1054,7 @@ impl PlacedDungeon {
     /// This dungeon with the ground easing back from its floor over `ramp` blocks around its
     /// footprints ([`PlacedDungeon::ramp`]).
     #[must_use]
-    pub fn with_ramp(self, ramp: i32) -> Self {
+    pub(crate) fn with_ramp(self, ramp: i32) -> Self {
         Self { ramp, ..self }
     }
 
@@ -1132,8 +1119,8 @@ impl PlacedDungeon {
     }
 
     /// Its first boss spot (tag 4) in the world, in placing order, and the yaw it faces: its tag's
-    /// quarter turns plus its piece's, each turning +z as [`turn`] does (0 faces +z, 1 +x; step
-    /// T7, INFERRED: the one reading under which the four Pinnacle kits' Titans face their rooms).
+    /// quarter turns plus its piece's, each turning +z as [`turn`] does (0 faces +z, 1 +x;
+    /// INFERRED: the one reading under which the four Pinnacle kits' Titans face their rooms).
     #[must_use]
     pub fn boss_spot(&self) -> Option<([i32; 3], f32)> {
         let tags = self.layout.placed.iter().flat_map(|placed| {
@@ -1171,9 +1158,9 @@ impl PlacedDungeon {
     /// Where its stationary targets stand ([`crate::ability_entities::finder`]): one a part that
     /// holds a [`STATIONARY_TAG`] cell, at the centre of its such cell on the column of the part's
     /// boss spot, else of its first, at the cell's own height (ours: the Dreadnought's arena holds
-    /// two, both at its centre, FACT; one keeps one bomb, Shadow Titans step DN4). OBSERVED 103-463
-    /// capture 2026-11-14: its 3 reticles stood on the boss spot's column, 1 over its floor, and
-    /// its 4 leaps landed there (Shadow Titans T5; INFERRED the kit's cell from the chest's).
+    /// two, both at its centre, FACT; one keeps one bomb). OBSERVED 103-463
+    /// capture: its 3 reticles stood on the boss spot's column, 1 over its floor, and
+    /// its 4 leaps landed there (INFERRED the kit's cell from the chest's).
     #[must_use]
     pub fn stationary_targets(&self) -> Vec<[f32; 3]> {
         let parts = self.layout.placed.iter().enumerate();
@@ -1253,7 +1240,7 @@ impl PlacedDungeon {
     pub fn switches(
         &self,
         source: &dyn PieceSource,
-    ) -> Result<Vec<([i32; 3], trove_content::kiwi::Cell, PieceSwitch)>, WorldError> {
+    ) -> Result<Vec<([i32; 3], Cell, PieceSwitch)>, WorldError> {
         let mut switches = Vec::new();
         for placed in &self.layout.placed {
             for switch in &source.cells(&self.kit.pieces[placed.piece].shape)?.switches {
@@ -1281,8 +1268,7 @@ impl PlacedDungeon {
         source: &dyn PieceSource,
         on_ground: bool,
     ) -> Result<DungeonCells, WorldError> {
-        let mut columns: HashMap<(i32, i32), HashMap<i32, Option<trove_content::kiwi::Cell>>> =
-            HashMap::new();
+        let mut columns: HashMap<(i32, i32), HashMap<i32, Option<Cell>>> = HashMap::new();
         let mut records: HashMap<[i32; 3], Vec<u8>> = HashMap::new();
         let mut parts: HashMap<[i32; 3], usize> = HashMap::new();
         let mut spots: Vec<[i32; 3]> = Vec::new();
@@ -1386,11 +1372,11 @@ fn rising<T>(cells: impl IntoIterator<Item = (i32, T)>) -> Vec<(i32, T)> {
 /// with the bit, and the boxes' plain dirt and stone never carry it; what the official Shadow
 /// Tower writes is UNKNOWN.
 ///
-/// Its quarter turn, wire bits 27 and 28, turns with its piece (INFERRED from the captured lairs,
-/// the traps research of 2026-11-02). Small spikes (value 0) are written hard, as the official
-/// dungeons' are (OBSERVED; the owner's choice of 2026-11-02), and a switched trap starts on:
-/// being off is a state of the running world, not of a piece ([`block_kinds::SWITCHED_TRAPS`]).
-fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> trove_content::kiwi::Cell {
+/// Its quarter turn, wire bits 27 and 28, turns with its piece (INFERRED from the captured lairs).
+/// Small spikes (value 0) are written hard, as the official dungeons' are (OBSERVED), and a
+/// switched trap starts on: being off is a state of the running world, not of a piece
+/// ([`block_kinds::SWITCHED_TRAPS`]).
+fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> Cell {
     let kind = match cell.kind {
         21 | 24 => HARD_PLAZA_KIND,
         1 if hardened => HARD_DIRT_KIND,
@@ -1405,7 +1391,7 @@ fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> trove_content::kiw
     if block_kinds::SWITCHED_TRAPS.contains(&kind) {
         data &= !block_kinds::SWITCHED_OFF;
     }
-    trove_content::kiwi::Cell {
+    Cell {
         kind,
         data: data | NO_ITEM_CELL_BIT,
         light: SOLID_LIGHT,
@@ -1413,7 +1399,7 @@ fn world_cell(cell: &PieceCell, turns: u8, hardened: bool) -> trove_content::kiw
 }
 
 /// A block column of a dungeon's cells, rising: `Some` a block, `None` a carve's air.
-type CellColumn = Vec<(i32, Option<trove_content::kiwi::Cell>)>;
+type CellColumn = Vec<(i32, Option<Cell>)>;
 
 /// A block column of the block entities a dungeon's cells carry, rising: height and body.
 type RecordColumn = Vec<(i32, Vec<u8>)>;
@@ -1436,7 +1422,7 @@ impl DungeonCells {
 
     /// The cells of the block column `(x, z)`: `Some` a block, `None` air.
     #[must_use]
-    pub fn column(&self, x: i32, z: i32) -> &[(i32, Option<trove_content::kiwi::Cell>)] {
+    pub fn column(&self, x: i32, z: i32) -> &[(i32, Option<Cell>)] {
         self.columns.get(&(x, z)).map_or(&[], Vec::as_slice)
     }
 
@@ -1447,12 +1433,7 @@ impl DungeonCells {
     }
 
     /// `cell` standing at `at` with its block entity `record` ([`crate::pads::Pads::with_stations`]).
-    pub(crate) fn stand(
-        &mut self,
-        [x, y, z]: [i32; 3],
-        cell: trove_content::kiwi::Cell,
-        record: Vec<u8>,
-    ) {
+    pub(crate) fn stand(&mut self, [x, y, z]: [i32; 3], cell: Cell, record: Vec<u8>) {
         let column = self.columns.entry((x, z)).or_default();
         column.retain(|(at, _)| *at != y);
         column.push((y, Some(cell)));
@@ -1465,7 +1446,7 @@ impl DungeonCells {
 
     /// The cell at `(x, y, z)`, if the dungeon holds one there.
     #[must_use]
-    pub fn at(&self, x: i32, y: i32, z: i32) -> Option<Option<trove_content::kiwi::Cell>> {
+    pub fn at(&self, x: i32, y: i32, z: i32) -> Option<Option<Cell>> {
         let column = self.column(x, z);
         column
             .binary_search_by_key(&y, |(at, _)| *at)
@@ -1491,9 +1472,7 @@ impl DungeonCells {
         use std::mem::size_of;
         // A map's slot: its key, its vector and a control byte.
         let slot = size_of::<(i32, i32)>() + size_of::<Vec<()>>() + 1;
-        let rows = |column: &CellColumn| {
-            column.capacity() * size_of::<(i32, Option<trove_content::kiwi::Cell>)>()
-        };
+        let rows = |column: &CellColumn| column.capacity() * size_of::<(i32, Option<Cell>)>();
         let records = |column: &RecordColumn| {
             let bodies: usize = column.iter().map(|(_, body)| body.capacity()).sum();
             column.capacity() * size_of::<(i32, Vec<u8>)>() + bodies
@@ -1530,7 +1509,7 @@ pub const OWN_LAIRS: [(&str, &[Biome]); 2] = [
 
 /// How far in front of an own lair its boss stands, and how far around it its mobs, in blocks
 /// past its footprint (ours).
-pub const OWN_LAIR_REACH: i32 = 3;
+const OWN_LAIR_REACH: i32 = 3;
 
 /// One of troved's own lairs from `blueprint`: its plug at the middle of its lowest layer; the
 /// boss and the completion portal on the ground in front of it, four mobs on the ground around
@@ -1539,7 +1518,7 @@ pub const OWN_LAIR_REACH: i32 = 3;
 /// # Errors
 ///
 /// [`WorldError::InvalidContent`] when the blueprint holds no cell.
-pub fn own_lair(
+fn own_lair(
     name: &str,
     path: &str,
     blueprint: &trove_content::Blueprint,
@@ -1614,10 +1593,10 @@ pub fn own_lairs(install: &trove_content::Install) -> Kits {
     let mut source = MemoryPieces::new();
     let mut kits = Vec::new();
     for (path, biomes) in OWN_LAIRS {
-        let Ok(data) = install.read(path) else {
+        let Ok(bytes) = install.read(path) else {
             continue;
         };
-        let Ok(blueprint) = trove_content::blueprint::decode(&data) else {
+        let Ok(blueprint) = trove_content::blueprint::decode(&bytes) else {
             continue;
         };
         let name = path

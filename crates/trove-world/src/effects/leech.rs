@@ -1,12 +1,11 @@
-//! The leech (0x232; FACT `FUN_1406eceb0`, the Tomb Raiser's map-exe section 4 and step TR9): a
-//! landing its holder deals that takes health heals the holder int(its damage × s1.f3), the damage
-//! as dealt, before the target's health caps it, told as any heal ([`Sim::heal`]); with s1.f2 its
-//! one use spent, it heals no more until it ends or is refreshed (INFERRED: a vampiric gem's every
-//! critical hit arms the next hit, its text says), and without it heals every landing. It hears
-//! only a landing the exe names its holder the attacker of: no effect hit on another holder, so no
-//! damage over time's tick on a foe, but its holder's own (INFERRED from `FUN_1406699a0`'s +0x38;
-//! the Revenant's design, 2.1). A leech the f20 of a pass of hits adds, or refreshes from
-//! spent, hears that pass's landings after it, in order (INFERRED, the design's D9: troved puts f20
+//! The leech (0x232; FACT `FUN_1406eceb0`): a landing its holder deals that takes health heals the
+//! holder int(its damage × s1.f3), the damage as dealt, before the target's health caps it, told as
+//! any heal ([`Sim::heal`]); with s1.f2 its one use spent, it heals no more until it ends or is
+//! refreshed (INFERRED: a vampiric gem's every critical hit arms the next hit, its text says), and
+//! without it heals every landing. It hears only a landing the exe names its holder the attacker
+//! of: no effect hit on another holder, so no damage over time's tick on a foe, but its holder's
+//! own (INFERRED from `FUN_1406699a0`'s +0x38). A leech the f20 of a pass of hits adds, or
+//! refreshes from spent, hears that pass's landings after it, in order (INFERRED: troved puts f20
 //! on after the landings, the exe before the hit), so a beam's tick leeches its first landing; one
 //! unspent when the pass began heard them already (`Sim::land_all`). Readiness keeps off a leech of
 //! energy or of a cooldown ([`trove_content::tables::Leech::unread`]).
@@ -54,7 +53,6 @@ impl Sim {
             if let Some(held) = self.effects.get_mut(id) {
                 held.state.leeched = once;
             }
-            #[allow(clippy::cast_possible_truncation)]
             let health = (taken * f64::from(share)) as i64;
             if health >= 1 {
                 let heal = HealingParameters {

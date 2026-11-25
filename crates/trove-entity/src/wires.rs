@@ -39,12 +39,12 @@ pub const RESPAWN_GATE: u64 = 0x36;
 /// Mob AI (brain): f8 the target, f15 the home block, f26 the yaw.
 pub const AI: u64 = 0x56;
 /// Locomotion and emote animation: section 0 f0 the locomotion state, which the client never
-/// writes and troved sends (F2 of docs/refactor.md).
+/// writes and troved sends.
 pub const LOCOMOTION: u64 = 0x58;
 /// Hotbar mode and quick slots: f1 the mode.
 pub const QUICK_SLOT: u64 = 0x5E;
 /// Mob behaviour state machine: section 0 f0 the state's key (never written by the client, sent by
-/// troved, F2), section 1 f0 the states.
+/// troved), section 1 f0 the states.
 pub const BEHAVIOUR: u64 = 0x76;
 /// `minionMelee`'s behaviour state machine, the phoenix's: as [`BEHAVIOUR`].
 pub const MINION_BEHAVIOUR: u64 = 0x25C;
@@ -54,7 +54,7 @@ pub const EQUIPMENT: u64 = 0x84;
 pub const CONVEYANCE: u64 = 0xA2;
 /// Cash store (MTX): f2 the credits balance; the store's events travel on it.
 pub const STORE: u64 = 0xA6;
-/// Projectile: f1 the world time of its spawn (never written by the client, sent by troved, F2),
+/// Projectile: f1 the world time of its spawn (never written by the client, sent by troved),
 /// f2 its lifetime in seconds.
 pub const PROJECTILE: u64 = 0xAE;
 

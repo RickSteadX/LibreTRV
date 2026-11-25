@@ -15,9 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-
 use std::time::Duration;
-use trove_world::AdventureGround;
 
 use anyhow::{Result, ensure};
 use serde::Serialize;
@@ -29,6 +27,7 @@ use trove_client::{
     ClientConfig, ClientError, Event, FramingKeys, Logout, NetEvent, NetParam, Session,
     TestIdentity, Traffic, Vec3,
 };
+use trove_world::AdventureGround;
 use trove_world::stream::{STREAM_RADIUS, stream_offsets, within_reach};
 
 use crate::walker::{Walk, Walker, tag_of};
@@ -229,7 +228,7 @@ pub struct Swarm {
 impl Swarm {
     /// Seats the plan's players, none logged in yet, and starts the sampler's thread and the
     /// ticker. Call it on the runtime the players are to run on. Refuses a target that is not
-    /// loopback, or the owner's AS port 6560.
+    /// loopback, or the live server's AS port 6560.
     pub fn new(plan: Plan) -> Result<Self> {
         let target = plan.target;
         ensure!(
@@ -535,8 +534,7 @@ impl<'a> Player<'a> {
     }
 
     fn numbers(&self) -> MutexGuard<'a, Numbers> {
-        let seat: &'a Seat = self.seat;
-        lock(&seat.numbers)
+        lock(&self.seat.numbers)
     }
 
     /// Walks until the swarm stops: a `MovementUpdate` on its schedule, with the cadence a world

@@ -1,7 +1,7 @@
 //! Cornerstone lots in an adventure world's ground (docs/worldgen.md section 10): the map columns
 //! its plots stand on ([`crate::PlotSpec`]), each a pit filled with the cornerstone base. The
-//! counts are the goldens' adventure worlds' (seven worlds, 144 lots, 82 plots on them,
-//! 2026-11-01), per zone.
+//! counts are the goldens' adventure worlds' (seven worlds, 144 lots, 82 plots on them),
+//! per zone.
 //!
 //! - A map column is a lot by a draw of its own and its zone's share, biomes.yaml's (OBSERVED: each
 //!   zone's `cornerstones` layer fills some 9 % in the starting zones, 0.9 to 2.4 % in the biomes,

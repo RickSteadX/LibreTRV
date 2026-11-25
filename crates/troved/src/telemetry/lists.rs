@@ -1,6 +1,6 @@
 //! The longest lists troved built for the client, counted by the encoders that hold their
-//! length anyway, one compare each: a store tab's products, the own entity's claims and a
-//! leaderboard's rows. The client draws a long list in one frame, and 670 Style tiles ran its
+//! length anyway, one compare each: a store tab's products, the own entity's claims, a
+//! leaderboard's rows and a Marketplace search's records. The client draws a long list in one frame, and 670 Style tiles ran its
 //! frame past its watchdog (docs/research/client-crashes.md section 9), so the element count is
 //! the risk, not the frame's bytes.
 //!
@@ -20,10 +20,12 @@ pub(crate) enum List {
     Claims,
     /// `WORLD_LEADERBOARD_ENTRIES`: a leaderboard's rows.
     LeaderboardRows,
+    /// `WORLD_MARKET_LISTINGS`: the records of one Marketplace search.
+    MarketListings,
 }
 
 /// How many lists are counted.
-pub(crate) const LISTS: usize = 3;
+pub(crate) const LISTS: usize = 4;
 
 impl List {
     /// The list as the report names it: the message that carries it.
@@ -32,11 +34,17 @@ impl List {
             Self::ProductBook => "HandleProductBookResponse",
             Self::Claims => "claims (0x2E8)",
             Self::LeaderboardRows => "WORLD_LEADERBOARD_ENTRIES",
+            Self::MarketListings => "WORLD_MARKET_LISTINGS",
         }
     }
 }
 
-const ALL: [List; LISTS] = [List::ProductBook, List::Claims, List::LeaderboardRows];
+const ALL: [List; LISTS] = [
+    List::ProductBook,
+    List::Claims,
+    List::LeaderboardRows,
+    List::MarketListings,
+];
 
 static LONGEST: [AtomicU64; LISTS] = [const { AtomicU64::new(0) }; LISTS];
 static OVER: [AtomicU64; LISTS] = [const { AtomicU64::new(0) }; LISTS];

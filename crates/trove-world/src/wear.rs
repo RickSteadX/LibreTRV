@@ -1,5 +1,5 @@
-//! The wear of damaged blocks, per world (docs/refactor.md step 5.2 moved it here from troved),
-//! and the hits of the block tool that cause it (step 5.4).
+//! The wear of damaged blocks, per world,
+//! and the hits of the block tool that cause it.
 //!
 //! The registry decides every hit of the block tool as the client does (FACT,
 //! docs/research/protocol-map/mining.md sections 1 and 2; [`crate::Registry::hit_blocks`]): it

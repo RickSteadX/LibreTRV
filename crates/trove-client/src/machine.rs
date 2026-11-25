@@ -12,12 +12,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
-use bytes::Bytes;
 use tokio::time::Instant;
 use trove_codec::{FieldsError, Message, RawMessage, RawValue, Secret, TypedError};
 use trove_frame::Flag;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::choices::msgs::type_name;
 use crate::choices::{
     self, ClassReply, HeldSlot, IN_GAME_NEEDS_LOCAL_PLAYER, KeepalivePolicy, LoginFinished, Logout,
     Movement, NetEvent, Outgoing, SendFraming, Vec3, WorldAddress, WorldAssignment, msgs,
@@ -26,7 +26,6 @@ use crate::config::{ClientConfig, Limits};
 use crate::error::ClientError;
 use crate::event::Event;
 use crate::identity::TestIdentity;
-use crate::names::type_name;
 use crate::trace::{Conn, FrameKind, MessageRecord, Stage, Trace};
 
 /// A message to seal on a connection.
@@ -397,13 +396,13 @@ impl Machine {
         self.progress(now);
     }
 
-    /// A message arrived. `bytes` is the whole message, header included.
+    /// A message arrived. `len` is the whole message's length, header included.
     pub(crate) fn message(
         &mut self,
         conn: Conn,
         flag: Flag,
         raw: &RawMessage,
-        bytes: &Bytes,
+        len: usize,
         now: Instant,
     ) -> Result<(), ClientError> {
         if !self.in_game() {
@@ -415,12 +414,12 @@ impl Machine {
                     limit: self.limits.max_login_messages,
                 });
             }
-            self.record_received(conn, raw.type_id, bytes.len(), flag, now);
+            self.record_received(conn, raw.type_id, len, flag, now);
         }
         match conn {
-            Conn::As => self.on_as(raw, bytes, now)?,
-            Conn::World => self.on_world(raw, bytes, now)?,
-            Conn::MapData => self.on_mapdata(raw, bytes, now)?,
+            Conn::As => self.on_as(raw, len, now)?,
+            Conn::World => self.on_world(raw, len, now)?,
+            Conn::MapData => self.on_mapdata(raw, len, now)?,
         }
         self.progress(now);
         Ok(())
@@ -597,7 +596,7 @@ impl Machine {
 
     // ----- per-connection handlers ---------------------------------------------------------------
 
-    fn on_as(&mut self, raw: &RawMessage, bytes: &Bytes, now: Instant) -> Result<(), ClientError> {
+    fn on_as(&mut self, raw: &RawMessage, len: usize, now: Instant) -> Result<(), ClientError> {
         let id = raw.type_id;
         // The official server challenges on world connections only (login §5); one on the AS
         // connection is just as foreign to troved, so it ends the session too.
@@ -636,7 +635,7 @@ impl Machine {
                 }
             }
         } else if id == msgs::NetNm::TYPE_ID {
-            self.on_nm(raw, bytes.len())?;
+            self.on_nm(raw, len)?;
         } else if id == msgs::NetKeepalive::TYPE_ID {
             self.on_keepalive(Conn::As, now);
         } else if id == msgs::AuthPing::TYPE_ID {
@@ -646,7 +645,7 @@ impl Machine {
                 });
             }
         } else {
-            self.other(Conn::As, raw, bytes.len());
+            self.other(Conn::As, raw, len);
         }
         Ok(())
     }
@@ -765,12 +764,7 @@ impl Machine {
         Ok(())
     }
 
-    fn on_world(
-        &mut self,
-        raw: &RawMessage,
-        bytes: &Bytes,
-        now: Instant,
-    ) -> Result<(), ClientError> {
+    fn on_world(&mut self, raw: &RawMessage, len: usize, now: Instant) -> Result<(), ClientError> {
         let id = raw.type_id;
         if choices::is_xc_challenge(id) {
             return Err(ClientError::XcChallenge { conn: Conn::World });
@@ -823,7 +817,7 @@ impl Machine {
                 self.world_data = Some(raw.clone());
                 self.ready_at = Some(crate::session::deadline_after(now, self.ready_delay));
             }
-            self.other(Conn::World, raw, bytes.len());
+            self.other(Conn::World, raw, len);
         } else if id == msgs::WorldLocalPlayerLoaded::TYPE_ID {
             match choices::local_player_entity(raw) {
                 Some(entity) => {
@@ -837,13 +831,13 @@ impl Machine {
                     "WORLD_LOCAL_PLAYER_LOADED without a non-zero wire-3 field 0 was ignored, as P1 does",
                 ),
             }
-            self.other(Conn::World, raw, bytes.len());
+            self.other(Conn::World, raw, len);
         } else if id == msgs::WorldTransfer::TYPE_ID {
             self.on_transfer(raw);
         } else if id == msgs::NetKeepalive::TYPE_ID {
             self.on_keepalive(Conn::World, now);
         } else {
-            self.content(Conn::World, raw, bytes.len());
+            self.content(Conn::World, raw, len);
         }
         Ok(())
     }
@@ -904,7 +898,7 @@ impl Machine {
     fn on_mapdata(
         &mut self,
         raw: &RawMessage,
-        bytes: &Bytes,
+        len: usize,
         now: Instant,
     ) -> Result<(), ClientError> {
         let id = raw.type_id;
@@ -920,11 +914,11 @@ impl Machine {
             self.ack_ack = true;
         } else if id == msgs::WorldMapData::TYPE_ID {
             self.map_data_seen = true;
-            self.map_message(raw, bytes.len());
+            self.map_message(raw, len);
         } else if id == msgs::MapdataColumnNotice::TYPE_ID
             || id == msgs::MapdataBlockChange::TYPE_ID
         {
-            self.map_message(raw, bytes.len());
+            self.map_message(raw, len);
         } else if id == msgs::MapdataColumnManifest::TYPE_ID {
             if self.manifest.is_none() {
                 match msgs::MapdataColumnManifest::from_raw(raw) {
@@ -940,7 +934,7 @@ impl Machine {
                     Err(_) => self.note("a MAPDATA_COLUMN_MANIFEST did not read as its struct"),
                 }
             }
-            self.other(Conn::MapData, raw, bytes.len());
+            self.other(Conn::MapData, raw, len);
         } else if id == msgs::MapdataPing::TYPE_ID {
             let answered = self.keepalive == KeepalivePolicy::Ping;
             if answered {
@@ -956,7 +950,7 @@ impl Machine {
         } else if id == msgs::NetKeepalive::TYPE_ID {
             self.on_keepalive(Conn::MapData, now);
         } else {
-            self.other(Conn::MapData, raw, bytes.len());
+            self.other(Conn::MapData, raw, len);
         }
         Ok(())
     }
@@ -1370,25 +1364,18 @@ mod tests {
         )
     }
 
-    fn msg(type_id: u32, fields: Vec<RawField>) -> (RawMessage, Bytes) {
-        let raw = RawMessage { type_id, fields };
-        let bytes = Bytes::from(raw.encode().expect("encodes"));
-        (raw, bytes)
-    }
-
     fn feed(
         m: &mut Machine,
         conn: Conn,
         type_id: u32,
         fields: Vec<RawField>,
     ) -> Result<(), ClientError> {
-        let (raw, bytes) = msg(type_id, fields);
-        m.message(conn, Flag::Plain, &raw, &bytes, Instant::now())
+        feed_raw(m, conn, RawMessage { type_id, fields })
     }
 
     fn feed_raw(m: &mut Machine, conn: Conn, raw: RawMessage) -> Result<(), ClientError> {
-        let bytes = Bytes::from(raw.encode().expect("encodes"));
-        m.message(conn, Flag::Plain, &raw, &bytes, Instant::now())
+        let len = raw.encode().expect("encodes").len();
+        m.message(conn, Flag::Plain, &raw, len, Instant::now())
     }
 
     /// Drains the queued sends as `(conn, framing, type id)`.

@@ -1,4 +1,4 @@
-# The tables behind the install's lockbox loot tags (trove_world::lootbox; lootbox design section 4). The install gives
+# The tables behind the install's lockbox loot tags (trove_world::lootbox). The install gives
 # each box its rules and one loot tag per tier (0x1E2 s1 f1 to f3); the contents and odds were the server's and no file
 # holds them (FACT). A box whose rule reaches a tier with no table here is refused: "There was a problem unlocking this
 # lockbox."
@@ -10,12 +10,12 @@
 # {item}, a piece it rolls at the prefab's rarity, or gear {vault: true}, the Gearcrafter's Vault's piece by the
 # opener's class, power rank and Gearcrafting tier (loot.yaml vault), with otherwise, the table drawn when the vault
 # has no piece for the opener; or table, a table it draws from in turn; n, a stack's amount [lo, hi], its source in
-# the row's comment, left out the owner's defaults (amounts).
+# the row's comment, left out the defaults (amounts).
 
 # The tiers' shares where a rule reaches more than one: the odds string's, on 9 of 9 tiered boxes.
 split: {src: FACT, common: 86, uncommon: 13, rare: 1}
 
-# The owner's defaults by kind and tier (Q3). A material is a stackable item, neither a lockbox nor a collectable's
+# The defaults by kind and tier. A material is a stackable item, neither a lockbox nor a collectable's
 # unlock (0x1BE), of the category Crafting, Currency or Geode.
 amounts:
   src: ours
@@ -29,7 +29,7 @@ amounts:
 # or M alike (INFERRED), of each of the colour's elements; without _nodust each element's dust too, and its sparks from
 # the colour's `sparks` tier on (FACT, the boxes' text). The gems take `split.gem`, the dust and sparks `split.dust`,
 # each row of a share alike; a dust row gives `dust`'s amount of the highest tier at or below N, the material default
-# below 5 (progression D25). A tier with no plain gem closes its tag: the cosmic tiers 49 to 52 have only concentrated
+# below 5. A tier with no plain gem closes its tag: the cosmic tiers 49 to 52 have only concentrated
 # gems (FACT).
 gem_tiers:
   src: OBSERVED  # the rows: tier2_generic gave red_t2, tier9_generic yellow_t9_concat3, _t8_concat4; their shares ours
@@ -47,7 +47,7 @@ gem_tiers:
     generic: {elements: [fire, water, air], sparks: 10}   # "Can not contain Cosmic Gems."
     opal: {elements: [cosmic], sparks: 52}
 
-# The ring boxes (0x31C; lootbox design section 8): the entity a box's use spawns carries the tag ring<Rarity><Stat>
+# The ring boxes (0x31C): the entity a box's use spawns carries the tag ring<Rarity><Stat>
 # (FACT), and the box gives a generated ring, sent whole as every official ring came (OBSERVED, S1: 12 of 12), of the
 # stat's KItemType, at the box's own rarity (INFERRED, its 0x62 field 9) unless the word's row names one, and at `level`.
 # Its look is the word's blueprint (FACT, the install's blueprints/equipment/ring files); its names
@@ -70,7 +70,7 @@ rings:
     # S1: 5 of 5 stellar_magic rings were Stellar2 (15), the box Stellar1; the other stats INFERRED alike.
     Stellar: {src: OBSERVED, name: 16, rarity: 15, blueprint: "equipment/ring/ring_stellar{level}_{stat}.blueprint"}
 
-# The piñatas (lootbox design section 8), by their creature's first tag the rule names (FACT, npc/pinata_<x> 0xD4): a
+# The piñatas, by their creature's first tag the rule names (FACT, npc/pinata_<x> 0xD4): a
 # throw of one of the tag's items bears it where the item's own world types allow (FACT, 0x1DE WorldType: Home, Storage,
 # Hub; troved serves the hub and the cornerstone worlds, as Home); it breaks after 20 hits of 1 (FACT, 0x0E MaxHealth 20
 # and 0x02 f24 1; OBSERVED 29 of 29) and drops for "the person who throws it and 7 other random people nearby" (FACT,
@@ -78,8 +78,8 @@ rings:
 # the odds string; OBSERVED on Starglint and Clubit piñatas, S1: the thrower's commons came x10 and x100, 21 each in 21
 # throws, the others' x10; INFERRED for these). Each row, one of the string's groups, is its own roll (INFERRED, "will
 # not add up to 100%"): p its percent chance, then its item, piece or one row of its table; n the amount of what it
-# draws, else one. Items: the install's whose throw bears the creature (FACT), but item/ringbox, a ring box (design
-# section 8, out). Rows: the odds string's (FACT); its "2 Mount: X" read as the mount item named "Mount: X", its "2"
+# draws, else one. Items: the install's whose throw bears the creature (FACT), but item/ringbox, a ring box
+# (left out). Rows: the odds string's (FACT); its "2 Mount: X" read as the mount item named "Mount: X", its "2"
 # UNKNOWN; the Crystal styles, unnamed, left out.
 pinatas:
   src: FACT
@@ -201,7 +201,7 @@ pinatas:
         - {p: 10, table: pinata_shamrockin_rares}
         - {p: 25, table: pinata_shamrockin_styles}
         - {p: 100, table: pinata_summer_common, n: [100, 100]}
-    # Starglint Pinatas (rewards design D18): no odds in their text (FACT), so what 21 throws dropped (OBSERVED, S1): the
+    # Starglint Pinatas: no odds in their text (FACT), so what 21 throws dropped (OBSERVED, S1): the
     # others' commons x10, the thrower's x10 and x100, and a style for the thrower 9 in 21, for the others 4 in 147;
     # the chances ours, the others' 5 as the styled pinatas' above, the thrower's 40 with it about 9 in 21.
     starbarpinata:
@@ -213,7 +213,7 @@ pinatas:
       thrower:
         - {p: 40, table: pinata_starbar_styles, src: ours}
         - {p: 100, table: pinata_starbar_common, n: [100, 100]}
-    # Bobble Pods (gardening design section 8): the tag of all nine pods its explosion's 0x226 draws
+    # Bobble Pods: the tag of all nine pods its explosion's 0x226 draws
     # (FACT); the eight hat pods also carry its _hat tag (FACT), and give their "Rare for Bobble Pods spawned with
     # Hats - 6%" (FACT, the install's odds string), the Ridable Bobble Pod mount's unlocker, to every player who rolls
     # (INFERRED).
@@ -298,12 +298,12 @@ tables:
       - {p: 25, table: chaos_featured_current}              # "Current Item of the Week"
       - {p: 65, table: chaos_featured_previous}             # "A Previous Item of the Week"
       - {p: 10, table: chaos_chaotic}
-  # The weekly item, fixed (Q1): the Chaos Mega-Core, featured for weeks in 2026.
+  # The weekly item, fixed: the Chaos Mega-Core, featured for weeks in 2026.
   chaos_featured_current:
     src: DOC-COMMUNITY
     rows:
       - {p: 100, item: item/lootbox/chaos_megacore}
-  # Previous weekly items (Q1), the document's named five, uniform.
+  # Previous weekly items, the document's named five, uniform.
   chaos_featured_previous:
     src: DOC-COMMUNITY
     rows:
@@ -746,8 +746,8 @@ tables:
       - {p: 1, item: item/crafting/drillbit}
       - {p: 1, item: item/pinata_crystal_notrade}
       - {p: 1, item: item/egg/bronze, n: [1, 1]}           # one, as the Silver Companion Egg (INFERRED)
-  # Gearcrafter's Vault (gearcrafting): its common and uncommon tiers weigh the 27 OBSERVED opens, no gear among them
-  # (progression design-final 2.6), the uncommon adding Tempered Block Element ("Found rarely in Gearcrafter's
+  # Gearcrafter's Vault (gearcrafting): its common and uncommon tiers weigh the 27 OBSERVED opens, no gear among them,
+  # the uncommon adding Tempered Block Element ("Found rarely in Gearcrafter's
   # Vaults", FACT text; its weight ours).
   lockbox_gearcrafting_common:
     src: OBSERVED
@@ -766,7 +766,7 @@ tables:
       - {p: 27, table: lockbox_gearcrafting_common}
       - {p: 1, item: item/crafting/gearcrafting/tempered_block_element, n: [1, 1], src: ours}
   # Its Rare, "Lucky!": "Rarely contains Equipment based on your CURRENT CLASS, POWER RANK, and GEARCRAFTING SKILL"
-  # (FACT text, the box), rolled at the open (design-v2 2.3); with no piece for the opener, an uncommon's draw (ours).
+  # (FACT text, the box), rolled at the open; with no piece for the opener, an uncommon's draw (ours).
   lockbox_gearcrafting_rare:
     src: FACT
     rows: [{p: 1, gear: {vault: true, otherwise: lockbox_gearcrafting_uncommon}}]
@@ -897,7 +897,7 @@ tables:
       - {p: 30, item: item/wings/dark}
       - {p: 30, item: item/dragon/egg/qbthulhu_notrade_fragment, src: WIKI}
       - {p: 10, item: item/dragon/egg/infineon_notrade, src: WIKI}
-  # Light and Dark Chaos Vaults (chaosvault_light, _dark): a Chaos Chest's common / a past weekly item (Q1) / the (dark)
+  # Light and Dark Chaos Vaults (chaosvault_light, _dark): a Chaos Chest's common / a past weekly item / the (dark)
   # pegasus wings or a Lightspear (Darkshield) egg fragment, and, very rarely, the pegasus (FACT text).
   lockbox_chaosvault_light_common: {src: DOC-COMMUNITY, rows: [{p: 1, table: chaoschest_commonitems}]}
   lockbox_chaosvault_light_uncommon: {src: FACT, rows: [{p: 1, table: chaos_featured_previous}]}
@@ -1314,7 +1314,7 @@ tables:
       - {p: 1, item: item/recipe/crafting_seed_tome_gardening_nitro_glitterine}
       - {p: 1, item: item/recipe/crafting_seed_tome_gardening_primordialflame}
       - {p: 1, item: item/recipe/crafting_seed_tome_gardening_wallflower}
-  # The Compost Heaps (gardening design section 7): Concentrated Compost "commonly", Alchemy Plant
+  # The Compost Heaps: Concentrated Compost "commonly", Alchemy Plant
   # Seed Recipes "or other goodies", the Quality heap's Moonlight Temper and the Superior heap's
   # Cookie Musk (FACT, their texts); each tier's items and amounts WIKI (ts:goinggreen/composting),
   # its rows alike (ours), the tiers the global split (INFERRED, the heaps have no odds).

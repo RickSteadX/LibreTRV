@@ -1,5 +1,4 @@
-//! Held items: what each player holds in its containers, one row per filled slot
-//! (docs/gear-plan.md, step 3).
+//! Held items: what each player holds in its containers, one row per filled slot.
 //!
 //! A row names its container by the component's registry index (203 the bag, 224 the class
 //! inventory, ...), the slot in it (for the gem inventory, the gem slot's id
@@ -12,20 +11,21 @@
 //! The import's `inventory` table stays the import's. Gameplay writes are not audited;
 //! [`crate::Profiles::reset`] snapshots the rows with the rest of the profile and removes them.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Store;
 use crate::accounts;
-use crate::encoding::{self, json_column, json_param};
+use crate::encoding::{json_column, json_param};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
+use crate::profile::map_account_fk;
 
 /// Longest prefab path an item may name, in bytes (the column's check).
 pub const MAX_ITEM_PREFAB: usize = 256;
 
-/// One filled slot (module docs).
+/// One filled slot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ItemRow {
     /// The container's registry index.
@@ -46,15 +46,17 @@ fn check(row: &ItemRow) -> Result<()> {
             "an item's container must not be 0".into(),
         ));
     }
-    if row.prefab.is_empty()
-        || row.prefab.len() > MAX_ITEM_PREFAB
-        || row.prefab.chars().any(char::is_control)
-    {
+    check_stack(&row.prefab, row.count)
+}
+
+/// Refuses a prefab the column cannot hold and an empty stack.
+fn check_stack(prefab: &str, count: u32) -> Result<()> {
+    if prefab.is_empty() || prefab.len() > MAX_ITEM_PREFAB || prefab.chars().any(char::is_control) {
         return Err(StoreError::InvalidInput(format!(
             "an item's prefab must be 1 to {MAX_ITEM_PREFAB} bytes without control characters"
         )));
     }
-    if row.count == 0 {
+    if count == 0 {
         return Err(StoreError::InvalidInput(
             "an item's count must be at least 1".into(),
         ));
@@ -110,13 +112,7 @@ pub(crate) fn write(
                 row.count,
                 json_param(row.data.as_ref()),
             ])
-            .map_err(|err| {
-                if encoding::is_foreign_key_violation(&err) {
-                    StoreError::AccountNotFound(account)
-                } else {
-                    err.into()
-                }
-            })?;
+            .map_err(|err| map_account_fk(err, account))?;
     }
     let mut delete = conn.prepare_cached(
         "DELETE FROM items WHERE account_id = ?1 AND container = ?2 AND slot = ?3",
@@ -178,6 +174,15 @@ pub struct ChestRow {
     pub data: Option<Value>,
 }
 
+fn chest_row_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChestRow> {
+    Ok(ChestRow {
+        slot: row.get(0)?,
+        prefab: row.get(1)?,
+        count: row.get(2)?,
+        data: json_column(row, 3)?,
+    })
+}
+
 /// What placed objects hold in their own storage; obtained from [`Store::chest_items`].
 pub struct ChestItems<'s> {
     pub(crate) store: &'s mut Store,
@@ -198,14 +203,7 @@ impl ChestItems<'_> {
              WHERE object_id = ?1 ORDER BY slot",
         )?;
         let rows = statement
-            .query_map([object], |row| {
-                Ok(ChestRow {
-                    slot: row.get(0)?,
-                    prefab: row.get(1)?,
-                    count: row.get(2)?,
-                    data: json_column(row, 3)?,
-                })
-            })?
+            .query_map([object], chest_row_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -222,43 +220,141 @@ impl ChestItems<'_> {
         filled: &[ChestRow],
         emptied: &[u32],
     ) -> Result<()> {
-        for row in filled {
-            check(&ItemRow {
-                container: 11,
-                slot: row.slot,
-                prefab: row.prefab.clone(),
-                count: row.count,
-                data: None,
-            })?;
-        }
         let tx = self.store.conn.transaction()?;
-        if crate::objects::get(&tx, object)?.is_none() {
-            return Err(StoreError::ObjectNotFound(object));
-        }
-        {
-            let mut upsert = tx.prepare_cached(
-                "INSERT INTO chest_items (object_id, slot, prefab, count, data_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (object_id, slot) DO UPDATE SET
-                     prefab = excluded.prefab, count = excluded.count,
-                     data_json = excluded.data_json",
-            )?;
-            for row in filled {
-                upsert.execute(params![
-                    object,
-                    row.slot,
-                    row.prefab,
-                    row.count,
-                    json_param(row.data.as_ref()),
-                ])?;
-            }
-            let mut delete =
-                tx.prepare_cached("DELETE FROM chest_items WHERE object_id = ?1 AND slot = ?2")?;
-            for slot in emptied {
-                delete.execute(params![object, slot])?;
-            }
-        }
+        write_chest(&tx, object, filled, emptied)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Writes `object`'s slots as [`ChestItems::write`] says, in the caller's transaction, which an
+/// error must roll back.
+pub(crate) fn write_chest(
+    conn: &Connection,
+    object: crate::ObjectId,
+    filled: &[ChestRow],
+    emptied: &[u32],
+) -> Result<()> {
+    for row in filled {
+        check_stack(&row.prefab, row.count)?;
+    }
+    if crate::objects::get(conn, object)?.is_none() {
+        return Err(StoreError::ObjectNotFound(object));
+    }
+    let mut upsert = conn.prepare_cached(
+        "INSERT INTO chest_items (object_id, slot, prefab, count, data_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (object_id, slot) DO UPDATE SET
+             prefab = excluded.prefab, count = excluded.count,
+             data_json = excluded.data_json",
+    )?;
+    for row in filled {
+        upsert.execute(params![
+            object,
+            row.slot,
+            row.prefab,
+            row.count,
+            json_param(row.data.as_ref()),
+        ])?;
+    }
+    let mut delete =
+        conn.prepare_cached("DELETE FROM chest_items WHERE object_id = ?1 AND slot = ?2")?;
+    for slot in emptied {
+        delete.execute(params![object, slot])?;
+    }
+    Ok(())
+}
+
+/// What clubs' chests hold (schema version 21): each club's Club Chest and its officer chest, one
+/// storage each whatever chests of it are placed; obtained from [`Store::club_chest_items`]. A
+/// disbanded club's rows stay (the store never destroys a deposited item).
+pub struct ClubChestItems<'s> {
+    pub(crate) store: &'s mut Store,
+}
+
+impl ClubChestItems<'_> {
+    /// Every item `club`'s chest holds (its officer chest with `officer`), by slot.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ClubNotFound`].
+    pub fn load(&self, club: crate::ClubId, officer: bool) -> Result<Vec<ChestRow>> {
+        known_club(&self.store.conn, club)?;
+        let mut statement = self.store.conn.prepare_cached(
+            "SELECT slot, prefab, count, data_json FROM club_chest_items
+             WHERE club_id = ?1 AND officer = ?2 ORDER BY slot",
+        )?;
+        let rows = statement
+            .query_map(params![club, officer], chest_row_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// A gameplay write of some of the slots of `club`'s chest (its officer chest with
+    /// `officer`), in one transaction, all or none, as [`ChestItems::write`] writes a placed
+    /// chest's.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ClubNotFound`], [`StoreError::InvalidInput`] for a row out of range.
+    pub fn write(
+        &mut self,
+        club: crate::ClubId,
+        officer: bool,
+        filled: &[ChestRow],
+        emptied: &[u32],
+    ) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        write_club_chest(&tx, club, officer, filled, emptied)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// [`StoreError::ClubNotFound`] unless `club` has a row, live or disbanded.
+fn known_club(conn: &Connection, club: crate::ClubId) -> Result<()> {
+    let found: Option<i64> = conn
+        .prepare_cached("SELECT 1 FROM clubs WHERE id = ?1")?
+        .query_row([club], |row| row.get(0))
+        .optional()?;
+    found.map(|_| ()).ok_or(StoreError::ClubNotFound(club))
+}
+
+/// Writes `club`'s chest's slots (its officer chest's with `officer`) as
+/// [`ClubChestItems::write`] says, in the caller's transaction, which an error must roll back.
+pub(crate) fn write_club_chest(
+    conn: &Connection,
+    club: crate::ClubId,
+    officer: bool,
+    filled: &[ChestRow],
+    emptied: &[u32],
+) -> Result<()> {
+    for row in filled {
+        check_stack(&row.prefab, row.count)?;
+    }
+    known_club(conn, club)?;
+    let mut upsert = conn.prepare_cached(
+        "INSERT INTO club_chest_items (club_id, officer, slot, prefab, count, data_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (club_id, officer, slot) DO UPDATE SET
+             prefab = excluded.prefab, count = excluded.count,
+             data_json = excluded.data_json",
+    )?;
+    for row in filled {
+        upsert.execute(params![
+            club,
+            officer,
+            row.slot,
+            row.prefab,
+            row.count,
+            json_param(row.data.as_ref()),
+        ])?;
+    }
+    let mut delete = conn.prepare_cached(
+        "DELETE FROM club_chest_items WHERE club_id = ?1 AND officer = ?2 AND slot = ?3",
+    )?;
+    for slot in emptied {
+        delete.execute(params![club, officer, slot])?;
+    }
+    Ok(())
 }

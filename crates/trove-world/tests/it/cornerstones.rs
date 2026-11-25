@@ -1,4 +1,4 @@
-//! MVP 3: cornerstone placement, editing and saving.
+//! Cornerstone placement, editing and saving.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};

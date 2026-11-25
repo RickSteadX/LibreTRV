@@ -1,5 +1,5 @@
-//! Loot: what falls for a player, and how it reaches the player (the gear plan's seam with the
-//! worlds work, docs/gear-plan.md steps 8b-2 and 13; docs/research/gear-inventory.md section 5).
+//! Loot: what falls for a player, and how it reaches the player
+//! (docs/research/gear-inventory.md section 5).
 //!
 //! Worlds' drop tables (`trove_world::drops`) decide what a mob, a boss, a chest, an ore or a plant
 //! gives and to whom, as a [`LootDrop`] of [`ItemStack`]s, and hand it to [`Registry::drop_loot`].
@@ -7,10 +7,9 @@
 //! one player who may collect it (FACT, `FUN_14076af20`). A stack that collects itself goes into
 //! the inventory at once and its cube flies to the owner (OBSERVED, section 5.5;
 //! [`WorldEvent::LootCollected`]); gear, gems and a stack without room wait
-//! ([`WorldEvent::LootSpawned`]) until looted ([`Registry::loot`] within [`LOOT_REACH`]; FACT,
-//! `FUN_1408ce690`; OBSERVED only in count, 57 of S1's 667, 11 of them the own player's, looted
-//! 1.75 to 11.75 s after their spawn, INFERRED which wait) or for `lifetime`. A broken block's item
-//! comes with no cube ([`Registry::credit_loot`]), a stack without room lost (FACT,
+//! ([`WorldEvent::LootSpawned`]) until looted ([`Registry::loot`] within [`LOOT_REACH`]; FACT
+//! `FUN_1408ce690`; which items wait is INFERRED) or for `lifetime`. A broken block's item comes
+//! with no cube ([`Registry::credit_loot`]), a stack without room lost (FACT,
 //! docs/research/drops.md).
 
 use std::collections::BTreeMap;
@@ -74,11 +73,11 @@ impl ItemStack {
 /// Loot for one player, falling at one place.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LootDrop {
-    /// The player it is for, who must be in the world it falls in. From gear step 13 it is the
+    /// The player it is for, who must be in the world it falls in. It is the
     /// cubes' owner, the one player who may collect them (the cube's field 2, FACT,
     /// `FUN_14076af20`).
     pub owner: SessionId,
-    /// Where it falls: from step 13, where its cubes appear. Unused until then.
+    /// Where it falls: where its cubes appear.
     pub at: Position,
     /// The items, in the order they fall.
     pub items: Vec<ItemStack>,
@@ -136,7 +135,7 @@ pub struct LootCube {
     pub sound: String,
 }
 
-/// A cube waiting for its owner's `Loot` (module docs).
+/// A cube waiting for its owner's `Loot`.
 #[derive(Clone, Debug)]
 struct Waiting {
     cube: LootCube,
@@ -285,7 +284,6 @@ impl LootClock {
 /// `(dx, 1, dz)` scaled to 11 blocks a second.
 pub(crate) fn toss(cube: EntityId) -> [f32; 3] {
     // A golden-ratio turn per id spreads the directions of cubes that fall together.
-    #[allow(clippy::cast_precision_loss)]
     let turn = (cube.0 % 1024) as f32 * 2.399_963;
     let (dz, dx) = turn.sin_cos();
     let scale = CUBE_TOSS_SPEED / 2.0f32.sqrt();
@@ -293,7 +291,7 @@ pub(crate) fn toss(cube: EntityId) -> [f32; 3] {
 }
 
 /// What a drop or a pick-up did.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LootOutcome {
     /// For the players present: to every one, [`WorldEvent::LootCollected`] for each stack that
     /// went in at once, [`WorldEvent::LootSpawned`] for each cube that waits and
@@ -316,20 +314,8 @@ pub struct LootOutcome {
     pub waiting: Vec<LootCube>,
 }
 
-impl LootOutcome {
-    fn empty() -> Self {
-        Self {
-            events: Vec::new(),
-            given: Vec::new(),
-            left: Vec::new(),
-            cubes: Vec::new(),
-            waiting: Vec::new(),
-        }
-    }
-}
-
-/// Whether the item `def` waits for its owner's `Loot` rather than collect itself (module docs:
-/// gear and gems; INFERRED).
+/// Whether the item `def` waits for its owner's `Loot` rather than collect itself: gear and gems
+/// (INFERRED).
 fn waits(def: &ItemDef) -> bool {
     def.gear.is_some() || def.gem.is_some()
 }
@@ -341,7 +327,6 @@ fn rarity_of(cube: &LootCube, def: &ItemDef) -> i64 {
 
 /// The flight time of a cube at `at` to a player standing at `standing`: the distance over
 /// [`CUBE_FLIGHT_SPEED`].
-#[allow(clippy::cast_possible_truncation)]
 pub(crate) fn flight(standing: Position, at: Position) -> f32 {
     (standing.distance_squared(at).sqrt() as f32) / CUBE_FLIGHT_SPEED
 }
@@ -374,7 +359,7 @@ pub enum LootPick {
 }
 
 impl Registry {
-    /// Gives `drop` to its owner in `world` at `now` (module docs): a stack that collects itself
+    /// Gives `drop` to its owner in `world` at `now`: a stack that collects itself
     /// goes into the inventory, the rest waits as cubes for [`Registry::loot`]; a stack never fails
     /// the call but goes to [`LootOutcome::left`].
     ///
@@ -407,7 +392,7 @@ impl Registry {
     }
 
     /// Gives `items` to the player of `owner` in `world` at `now` as [`Registry::drop_loot`]
-    /// does, with no cube (module docs): a broken block's item, whose cube the client draws. Each
+    /// does, with no cube: a broken block's item, whose cube the client draws. Each
     /// stack goes into the inventory in turn, all of it or nothing, and joins the owner's notice;
     /// one without room is lost and logged, reported in [`LootOutcome::left`].
     ///
@@ -435,7 +420,7 @@ impl Registry {
         (at, counted): (Option<Position>, bool),
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        let mut outcome = LootOutcome::empty();
+        let mut outcome = LootOutcome::default();
         let wall = self.wall_ms(now);
         let (account, update) = {
             let instance = self
@@ -570,7 +555,7 @@ impl Registry {
         pick: LootPick,
         now: Instant,
     ) -> Result<LootOutcome, WorldError> {
-        let mut outcome = LootOutcome::empty();
+        let mut outcome = LootOutcome::default();
         let wall = self.wall_ms(now);
         let (account, update, gained) = {
             let instance = self.located_mut(session)?;

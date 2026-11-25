@@ -7,10 +7,10 @@
 //! `framing-p1.yaml` with `trove_codec::load_framing_keys_from_secrets` and check it against the
 //! profile's digests. Key bytes are never printed; only where they came from is reported.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
-use trove_codec::{FramingKeyMaterial, load_framing_keys, load_framing_keys_from_secrets};
+use trove_codec::{load_framing_keys, load_framing_keys_from_secrets};
 use trove_content::BuildFingerprint;
 use trove_frame::FramingKeys;
 use trove_schema::{Catalog, Profile};
@@ -67,7 +67,7 @@ pub fn load(args: &KeyArgs<'_>) -> Result<Loaded> {
         .with_context(|| format!("loading the protocol catalog {}", args.protocol.display()))?;
     let profile = select_profile(&catalog, args)?.clone();
     let (material, source) = if let Some(dir) = args.secrets {
-        let path: PathBuf = dir.join(KEYS_FILE);
+        let path = dir.join(KEYS_FILE);
         let material = load_framing_keys_from_secrets(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         material.verify(&profile.framing).with_context(|| {
@@ -91,14 +91,10 @@ pub fn load(args: &KeyArgs<'_>) -> Result<Loaded> {
         bail!("no key source");
     };
     Ok(Loaded {
-        keys: keys_of(&material),
+        keys: FramingKeys::new(material.key, material.iv),
         profile,
         source,
     })
-}
-
-fn keys_of(material: &FramingKeyMaterial) -> FramingKeys {
-    FramingKeys::new(material.key, material.iv)
 }
 
 fn select_profile<'c>(catalog: &'c Catalog, args: &KeyArgs<'_>) -> Result<&'c Profile> {

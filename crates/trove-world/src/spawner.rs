@@ -1,7 +1,6 @@
-//! The mobs of an adventure world's open ground (docs/worlds-plan.md steps W12 and W13b): each
+//! The mobs of an adventure world's open ground: each
 //! map column gets its residents once, when it is first made for the world, and keeps them while
-//! the world is loaded. The owner's rule of 2026-10-27, which replaced W12's density around each
-//! player.
+//! the world is loaded.
 //!
 //! A column's residents ([`populate`]) are drawn from the world's seed and the column alone, when
 //! it first lies in a living player's stream circle; a killed one is gone for good, across restarts
@@ -28,19 +27,19 @@ use crate::worlds::Biome;
 /// The share of a world's land columns that hold a group of mobs. Ours, from the official worlds:
 /// spawners stood in 2 to 6 % of their columns, one or two to a column, and about as many mobs
 /// again lived away from any spawner, about 0.08 to 0.12 mobs a column in all (OBSERVED, six
-/// adventure connections of three goldens, worlds-plan W13b).
-pub const GROUP_SHARE: f32 = 0.06;
+/// adventure connections of three goldens).
+const GROUP_SHARE: f32 = 0.06;
 
 /// The most mobs of one group (OBSERVED: one or two spawners to a column, one mob to a spawner).
-pub const GROUP_MAX: u32 = 2;
+const GROUP_MAX: u32 = 2;
 
 /// No mob lives this near the world's spawn point on the ground plane, in blocks (ours:
 /// a roster mob's 0x56 f6 and a margin, so that a player who arrives or respawns there
-/// is out of a mob's aggro; the owner's rule of 2026-10-27).
+/// is out of a mob's aggro).
 pub const SPAWN_CLEAR: f32 = 20.0;
 
 /// How many spots a group's mob tries in its column before it is left out (ours).
-pub const SPOT_TRIES: usize = 6;
+const SPOT_TRIES: usize = 6;
 
 /// One resident of a column: where it lives and what it is.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,11 +90,6 @@ pub fn populate(
         return Vec::new();
     }
     // The group's count, then where it gathers: a spot of the column with room around it.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
     let count = 1 + ((draws.unit() * GROUP_MAX as f32) as u32).min(GROUP_MAX - 1);
     let edge = COLUMN_EDGE;
     let mut residents = Vec::new();
@@ -104,7 +98,6 @@ pub fn populate(
             let x = origin[0] + draws.below(edge);
             let z = origin[1] + draws.below(edge);
             let y = ground.floor(x, z)?;
-            #[allow(clippy::cast_precision_loss)]
             let away = (x as f32 + 0.5 - spawn[0]).hypot(z as f32 + 0.5 - spawn[2]);
             let free = !residents
                 .iter()
@@ -124,11 +117,6 @@ pub fn populate(
         if choices.is_empty() {
             continue;
         }
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
         let kind = choices[((draws.unit() * choices.len() as f32) as usize).min(choices.len() - 1)];
         let yaw = draws.unit() * std::f32::consts::TAU - std::f32::consts::PI;
         residents.push(Resident { kind, home, yaw });
@@ -234,13 +222,11 @@ impl Draws {
     }
 
     /// The next draw in `[0, 1)`.
-    #[allow(clippy::cast_precision_loss)]
     fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
 
     /// The next draw in `0..n`, for `n` of at least 1.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     fn below(&mut self, n: i32) -> i32 {
         (self.next() % u64::from(n.max(1).cast_unsigned())) as i32
     }
@@ -289,7 +275,6 @@ mod tests {
             mobs += residents.len();
         }
         // About the share of columns, about two a group.
-        #[allow(clippy::cast_precision_loss)]
         let share = groups as f32 / columns as f32;
         assert!((share - GROUP_SHARE).abs() < 0.04, "{share}");
         assert!(
@@ -315,7 +300,6 @@ mod tests {
             let land = [i % 20 * 16, i / 20 * 16];
             assert!(populate(3, land, &Flat, FAR, Data::builtin(), &none).is_empty());
             // The spawn in the column's middle clears it all.
-            #[allow(clippy::cast_precision_loss)]
             let spawn = [land[0] as f32 + 8.0, 11.0, land[1] as f32 + 8.0];
             assert!(populate(3, land, &Flat, spawn, Data::builtin(), &all).is_empty());
         }

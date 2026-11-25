@@ -142,7 +142,7 @@ CHAT_MESSAGE:
 CLUB_COMMAND:
   id: '0x0D949377'
   direction: c2s
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -153,7 +153,7 @@ CLUB_COMMAND:
 CLUB_INVITE_ACCEPT:
   id: '0x0E207D9A'
   direction: c2s
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -165,7 +165,7 @@ CLUB_INVITE_ACCEPT:
 CLUB_INVITE_DECLINE:
   id: '0x0FF1D710'
   direction: c2s
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -174,17 +174,19 @@ CLUB_INVITE_DECLINE:
   notes: 'Name proposed from the client''s code (INFERRED: FUN_140233ca0 sends it {f0 club, f1 player} for the other answer,
     and FUN_140236da0 sends one for every pending invite at once). The direction is from the client''s code: the client
     builds it (FACT).'
-CLUB_PLAYER_REMOVED:
+CLUB_STATE:
   id: '0x0FCCE279'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
     exe_hits: 10
     exe: {ctor: '0x14096b010', vtable: '0x14116bce0', struct_vtable: '0x14116c740', schema_builder: '0x14097ce30', handlers: ['0x1402357c0'], builders: []}
-  notes: 'Name proposed from the client''s code (INFERRED: handler string $Club_LocalPlayerRemoved). The direction is from the
-    client''s code: the client registers a receive handler for it (FACT).'
+  notes: 'The club state (FACT FUN_1402357c0, read 2026-11-25 for the clubs run): {0 club id, 1 the Club object as a blob,
+    2 removed}. The client registers its handler on the AS session service with NM_ACCOUNT_ID''s (FACT FUN_140236af0), so it
+    comes as a NET_NM inner on the AS (INFERRED). Named CLUB_PLAYER_REMOVED before, from its handler''s string
+    $Club_LocalPlayerRemoved; no other club reply message exists (FACT).'
 DO_NOT_DISTURB:
   id: '0x07E0E2BF'
   direction: both

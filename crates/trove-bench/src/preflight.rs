@@ -15,8 +15,8 @@ pub const MIN_MEMORY: u64 = 12 << 30;
 pub const MIN_DISK: u64 = 20 << 30;
 /// System CPU pressure, some avg60 in percent, from which a run waits: a build or dev-checks runs.
 pub const MAX_CPU_PRESSURE: f64 = 20.0;
-/// The owner's AS port, and the first of their world ports, which go up without a limit.
-pub const OWNER_PORTS: (u16, u16) = (6_560, 37_001);
+/// The live server's AS port, and the first of its world ports, which go up without a limit.
+const LIVE_PORTS: (u16, u16) = (6_560, 37_001);
 
 /// The game or a troved running beside the bench: its name and cgroup, nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +43,7 @@ pub struct Facts {
     pub memory_available: u64,
     /// System CPU pressure, some avg60, in percent.
     pub cpu_pressure: f64,
-    /// The bench's ports that do not bind on [`ADDRESS`]. The owner's, which [`judge`] refuses
+    /// The bench's ports that do not bind on [`ADDRESS`]. The live server's, which [`judge`] refuses
     /// anyway, are never probed.
     pub ports_taken: Vec<u16>,
     /// The logical CPUs online.
@@ -72,10 +72,10 @@ impl Facts {
             build: None,
         };
         let temp = std::env::temp_dir();
-        let (owner_as, owner_worlds) = OWNER_PORTS;
+        let (live_as, live_worlds) = LIVE_PORTS;
         let probed = ports
             .all()
-            .filter(|&port| port != owner_as && port < owner_worlds);
+            .filter(|&port| port != live_as && port < live_worlds);
         Self {
             root_fs: fs_type(&mountinfo, &root),
             temp: (!temp.as_os_str().is_empty()).then(|| resolve(&temp)),
@@ -149,13 +149,13 @@ pub fn judge(facts: &Facts, ports: Ports, split: Split, refuse_if_busy: bool) ->
             facts.cpu_pressure
         ));
     }
-    let (owner_as, owner_worlds) = OWNER_PORTS;
+    let (live_as, live_worlds) = LIVE_PORTS;
     if let Some(port) = ports
         .all()
-        .find(|port| *port == owner_as || *port >= owner_worlds)
+        .find(|port| *port == live_as || *port >= live_worlds)
     {
         refuse.push(format!(
-            "port {port} is the owner's troved's ({owner_as}, {owner_worlds} up)"
+            "port {port} is the owner's troved's ({live_as}, {live_worlds} up)"
         ));
     }
     if !facts.ports_taken.is_empty() {

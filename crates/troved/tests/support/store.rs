@@ -1,8 +1,8 @@
 //! The store's events as trove-client sends them and readers for what troved answers, with the
 //! products of the class page troved builds from its class table; and a synthetic product-book
 //! file (`troveps-product-books/1`) in the format `trovecap product-books` writes, with made-up
-//! products and currencies, which troved still loads but no longer answers from (docs/refactor.md
-//! step 4.1). Nothing here comes from a capture.
+//! products and currencies, which troved still loads but no longer answers from.
+//! Nothing here comes from a capture.
 
 use std::path::{Path, PathBuf};
 
@@ -88,7 +88,7 @@ fn tag(product: &'static str, stem: &'static str) -> Value<'static> {
 
 /// The synthetic class page: icemage at 1800 and Active, knight without a price and VisibleOnly,
 /// the starter at 900, and a bundle at 3000.
-pub fn class_book() -> Vec<u8> {
+fn class_book() -> Vec<u8> {
     binfab::encode_sections(&[Object {
         fields: vec![
             field(0, Value::Bytes(CLASS_PAGE.as_bytes())),

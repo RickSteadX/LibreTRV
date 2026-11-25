@@ -82,7 +82,7 @@ mod tests {
                 &cipher,
             );
         }
-        let mut buf = cipher.clone();
+        let mut buf = cipher;
         let mut dec = CfbDecryptor::new(&key, &iv);
         let (a, b) = buf.split_at_mut(7);
         dec.decrypt(a);

@@ -1,5 +1,5 @@
-//! An account's collections end to end (docs/gear-plan.md step 14; the owner, 2026-11-23): a new
-//! account's 0x1BC lists only what the game gives every player; an admin's `collection.grant`
+//! An account's collections end to end: a new account's 0x1BC lists only what the game gives
+//! every player; an admin's `collection.grant`
 //! reaches the player at once and is stored, so the next entry holds it too; `collection.remove`
 //! deletes it, a default cannot be removed, and a prefab troved does not give is refused. An
 //! admin's all-collections switch (`account.collections`) owns every collectable at once, power

@@ -1,13 +1,13 @@
-//! The periodic self-apply (0x13C; FACT `FUN_140705870`, `FUN_140705690`, census exe section 22):
-//! it applies its s1.f0 to its holder with its own source, cast and mapped as its s1 says
+//! The periodic self-apply (0x13C; FACT `FUN_140705870`, `FUN_140705690`): it applies its s1.f0 to
+//! its holder with its own source, cast and mapped as its s1 says
 //! ([`trove_content::tables::Applies`]), in map f0 or through a 0x5C in f1 (OBSERVED S1). It fires
 //! one period after its add, or with s2.f2 inside its add (FACT `FUN_1407055b0`, `FUN_140705630`;
 //! inside a 0x5C list INFERRED), then at the first tick at or past each period after the tick it
 //! fired on (OBSERVED: a plant's heals 0.36 s apart at the 0.33 s period, golden C); a holder with
 //! a brain fires only with s2.f1 (ours), and one failing its own 0x1DE skips the fire (FACT).
 //!
-//! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section 6) fires
-//! at its add, or s2.f6 seconds later, then on the same rule; each fire runs its finder
+//! The periodic spawner (0x108; FACT `FUN_1405fcc90`, `FUN_1405fc500`) fires at its add, or s2.f6
+//! seconds later, then on the same rule; each fire runs its finder
 //! ([`crate::ability_entities::finder`]) or its own shape at its holder or bone (FACT
 //! `FUN_1405fc160`), its s1.f0 going on each found as its child, an aura ending when it no longer
 //! finds its holder (`aura`). A fire by its own shape leaves a copy held alone (ours; OBSERVED a

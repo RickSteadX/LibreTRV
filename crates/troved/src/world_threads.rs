@@ -1,5 +1,4 @@
-//! Each served world on a thread of its own (the owner, 2026-11-12: "dedicate its own thread for
-//! each world"), so that a crowded world holds up no other.
+//! Each served world on a thread of its own, so that a crowded world holds up no other.
 //!
 //! A world thread (`troved-world-<n>`, [`crate::store_actor`]) has a connection of its own to the
 //! database, which WAL lets read while another writes, and a world host that holds its world
@@ -7,8 +6,7 @@
 //! thread that runs it ([`WorldThreads::make`]); the world connections send its jobs and
 //! movement there ([`crate::world::Instance::host`]). The store thread keeps a host of its own for
 //! what concerns no served world: an account in none, and the worlds' rows. With the store in
-//! memory, which has no second connection, every world runs on the store thread, in one host, as
-//! before.
+//! memory, which has no second connection, every world runs on the store thread, in one host.
 //!
 //! A player that changes world leaves its old world on that world's thread and joins the new one
 //! on another, so the join waits for the leave: the account's [`Seats`] seat is taken at the join

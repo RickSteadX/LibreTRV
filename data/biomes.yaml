@@ -28,7 +28,7 @@ biomes:
     boss: boss_peaceful                              # ours
     dungeon_mob: spider                              # ours
     lots: 0.024                                      # OBSERVED: 3 of 124 map columns, outside the start
-    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe), the owner's Q5 stand-in
+    dungeons: {lairs: [0.82, 0.13, 0.03, 0.02, 0, 0], recipe: 0, large: 0.07}   # OBSERVED the Lost Isles' (13 path hexes, 34 holding, 0 of 38 recipe); ours, as a stand-in
   undead:
     open_ground: [skeleton, skeleton_knight, skeleton_noble]   # ours
     boss: boss_undead                                # ours

@@ -11,10 +11,9 @@
 //!
 //! A puppet is hidden by default: the real players of its world are not told of it, so a test
 //! never shows them a player entity troved builds (the others' view of it,
-//! [`crate::world::content::HubEntry::others_entity`]: a built player's projected own entity,
-//! which the real client showed at owner check O1 of docs/refactor.md). A visible one is shown and
-//! moves for them like another player, under its `puppet.add` name when given, else its account's
-//! display name, with the ability ids troved gives it as it gives a client's own entity.
+//! [`crate::world::content::HubEntry::others_entity`]). A visible one is shown and moves for them
+//! like another player, under its `puppet.add` name when given, else its account's display name,
+//! with the ability ids troved gives it as it gives a client's own entity.
 //!
 //! Its chat lines (`say`) go to the real players it is shown to on their AS connections
 //! ([`crate::sessions::Session::post_line`]) as a player's line ([`protocol::player_line`]); on the
@@ -89,7 +88,7 @@ const CLOSE_IN: f32 = 1.8;
 
 /// A following puppet that stands sets off again only when its target is this much further than
 /// [`CLOSE_IN`], in blocks; ours: a small step of the target is not followed, as a player would
-/// not (the owner saw a puppet rubber-band at each small step, 2026-10-23).
+/// not.
 const FOLLOW_SLACK: f32 = 1.2;
 
 /// A fighting puppet that stands walks to its mob again when the mob is this much further than
@@ -114,14 +113,14 @@ const AIM_AHEAD: f32 = 5.0;
 
 /// How far a puppet's charge (a 0x78 of movement 0) moves it each [`RUSH_PERIOD`] after its End,
 /// in blocks, a `MovementUpdate` each; ours, 15 blocks a second, as no capture shows a charge's
-/// pace yet (the knight's step KN9).
+/// pace yet.
 const RUSH_STRIDE: f32 = 1.5;
 
 /// How often a puppet's charge moves it ([`RUSH_STRIDE`]); ours.
 const RUSH_PERIOD: Duration = Duration::from_millis(100);
 
 /// How long a ridden use waits for its copy's first move ([`Puppet::ride`]): a grapple's 0.5 s for
-/// its origin and 1 s for its bite (lunarlancer step LL8), and a tick; ours.
+/// its origin and 1 s for its bite, and a tick; ours.
 const RIDE_WAIT: Duration = Duration::from_millis(1_600);
 
 /// How many still polls of its copy end a ride ([`Puppet::ride`]); ours.
@@ -131,7 +130,7 @@ const RIDE_REST: u32 = 4;
 const RIDE_LONGEST: Duration = Duration::from_secs(6);
 
 /// How long a puppet holds a channel's key (0x184) used by path before its End; ours, clear of the
-/// Dracolyte's flame ticks at either rate (0.25 s and 0.2 s from 0.2 s, its step DR11).
+/// Dracolyte's flame ticks at either rate (0.25 s and 0.2 s from 0.2 s).
 const CHANNEL_HOLD: Duration = Duration::from_millis(1_100);
 
 /// The barrel of a shooter's `SetProjectileOrigin` (OBSERVED: 2 in 116 of 116 of the ice mage's,
@@ -158,8 +157,8 @@ const FORWARD: i64 = 1;
 
 /// The key of the basic attack held down, bit 4 of `SetInput`'s keys: the official server relayed
 /// it to the others with the attacker's input, rising with each relayed `BeginInteraction` of a
-/// held attack (58 of 58) and falling mostly with its `EndInteraction` (OBSERVED in capture c1 of
-/// 2026-10-23, s7-net-events section 3.5); the others' clients swing the attacker from it.
+/// held attack (58 of 58) and falling mostly with its `EndInteraction` (OBSERVED in capture c1,
+/// s7-net-events section 3.5); the others' clients swing the attacker from it.
 const ATTACK_KEY: i64 = 16;
 
 /// How often a dead puppet asks to respawn once it may; ours.
@@ -1003,7 +1002,7 @@ enum UseRpc {
     /// A thrower's (0x72): `SetAimDirectionAndFire (vec3f aim)`.
     Throw { direction: [f32; 3] },
     /// A charged throw's (0x2F8): a thrower's on its own component, once the key has been held
-    /// `hold` (the Dino Tamer's step DT7).
+    /// `hold`.
     ChargedThrow { direction: [f32; 3], hold: Duration },
     /// A fan's (0x2FC): `SetProjectileOrigin` as a shot's, on its own component.
     Fan {
@@ -1016,40 +1015,38 @@ enum UseRpc {
         direction: [f32; 3],
     },
     /// A charged shooter's (0xBE): `SetProjectileOrigin (vec3f origin, vec3f direction)` (FACT
-    /// `FUN_1406432c0`), once the key has been held `hold` (gunslinger step GS7).
+    /// `FUN_1406432c0`), once the key has been held `hold`.
     Charged {
         origin: [f32; 3],
         direction: [f32; 3],
         hold: Duration,
     },
     /// A channel's (0x184): none, its key held `hold` before the End (FACT, no 0x184 function
-    /// sends; the Dracolyte's step DR11).
+    /// sends).
     Held { hold: Duration },
     /// A familiar breath's (0x198): `SetProjectileOriginAndFire (vec3f origin, vec3f direction)`
-    /// (FACT `FUN_140658dc0`, the Dracolyte's step DR11).
+    /// (FACT `FUN_140658dc0`).
     Breath {
         origin: [f32; 3],
         direction: [f32; 3],
     },
     /// A charge's (a 0x78 of movement 0): `SetPositionTarget (vec3f target, vec3f position)` on
-    /// the dash (FACT `FUN_14075cb10`, mode 2), its line then walked ([`Puppet::rush`]; the
-    /// knight's step KN9).
+    /// the dash (FACT `FUN_14075cb10`, mode 2), its line then walked ([`Puppet::rush`]).
     Rush {
         target: [f32; 3],
         position: [f32; 3],
     },
     /// A blink's (0xE6): `SetDirection (vec3f direction)` on 115 (FACT `FUN_1407a4550`), its own
-    /// move then made to where the world's blink put it ([`Puppet::blink`]; faetrickster step FT6).
+    /// move then made to where the world's blink put it ([`Puppet::blink`]).
     Blink { direction: [f32; 3] },
     /// A grapple's (0x27C): `SetProjectileOrigin (vec3f origin, vec3f direction)` on 318 in its
-    /// release's frame (OBSERVED 3 of 3), then the pull ridden ([`Puppet::ride`]; lunarlancer step
-    /// LL10).
+    /// release's frame (OBSERVED 3 of 3), then the pull ridden ([`Puppet::ride`]).
     Grapple {
         origin: [f32; 3],
         direction: [f32; 3],
     },
     /// A leap's (a 0x78 of movement 2): a charge's `SetPositionTarget` alone (FACT
-    /// `FUN_14075c820`), then the flight ridden ([`Puppet::ride`]; lunarlancer step LL10).
+    /// `FUN_14075c820`), then the flight ridden ([`Puppet::ride`]).
     Leap {
         target: [f32; 3],
         position: [f32; 3],
@@ -1158,8 +1155,8 @@ impl Routing {
     }
 
     /// Hands the world its jump numbered `jump` at `now` as the game connection hands a client's
-    /// `BeginJumpWithId`: the inputs alone, the puppet relaying the jump itself (faetrickster step
-    /// FT6, the world's jump triggers).
+    /// `BeginJumpWithId`: the inputs alone, the puppet relaying the jump itself (the world's
+    /// jump triggers).
     fn jumped(
         &mut self,
         (host, session): (&WorldHandle, SessionId),
@@ -1678,7 +1675,7 @@ impl Puppet {
         let shared = Arc::clone(&self.shared);
         let content = &shared.world_content;
         // Its bar as it is now: a held swap may have put another item on it (the Bard's Crystal
-        // Pop, step BD7).
+        // Pop).
         let session = self.session;
         if let Ok(Some(bar)) = self
             .host
@@ -1754,7 +1751,7 @@ impl Puppet {
     }
 
     /// Rides a grapple's pull or a leap's flight as its own client moves itself, telling nothing
-    /// (lunarlancer steps LL7 and LL9), then tells where it stands.
+    /// then tells where it stands.
     async fn ride(&mut self) {
         let session = self.session;
         let (start, mut at, mut rest) = (Instant::now(), self.pilot.walker.position, 0);
@@ -1906,9 +1903,9 @@ impl Puppet {
         // The new class's abilities have new ids: a swing shown under the old one ends.
         self.end_shown();
         self.bar = bar.unwrap_or_default();
-        // Its health's share of the class's maximum at its level (the knight's step KN9), read at
-        // the join and here alone: a level set or gear that moves the maximum without a switch
-        // leaves the share against the old one.
+        // Its health's share of the class's maximum at its level, read at the join and here
+        // alone: a level set or gear that moves the maximum without a switch leaves the share
+        // against the old one.
         if let Some(max_health) = max_health {
             lock(&self.view).max_health = max_health;
         }
@@ -1965,7 +1962,6 @@ impl Puppet {
         self.relay_as(frame, host::Delivery::Lossy);
     }
 
-    /// [`Puppet::relay`] with the delivery `delivery`.
     fn relay_as(&self, frame: Vec<RawMessage>, delivery: host::Delivery) {
         if !self.visible {
             return;

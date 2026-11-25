@@ -1,12 +1,8 @@
 //! Terrain generation.
 //!
-//! The terrain shape is ours to design: no terrain-shaping or biome-placement rule ships with the
-//! client (H13, docs/research/s6-content-census.md §7), and MVP 2 accepts flat terrain
-//! (docs/03-investigation-answers.md §2.8). A generator is a pure function from a position to the
-//! base block there; an instance shows the generated base overlaid with persisted edits and placed
-//! cornerstones. Only edits are stored, so a generator must be deterministic: the same parameters
-//! give the same block at every position on every run, or stored edits would land on different
-//! terrain after a restart.
+//! The terrain shape is ours: no terrain-shaping or biome-placement rule ships with the client
+//! (H13, docs/research/s6-content-census.md §7). Only edits are stored, so a generator must be
+//! deterministic, or stored edits would land on different terrain after a restart.
 
 use crate::block::{Block, BlockCatalog, BlockId};
 use crate::error::WorldError;

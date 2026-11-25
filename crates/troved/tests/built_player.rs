@@ -1,14 +1,13 @@
-//! The built player end to end (docs/refactor.md step 3.5): troved builds each player's own
-//! entity into the hub entry, here the synthetic builder's made-up classes with the knight as the
+//! The built player end to end: troved builds each player's own entity into the hub entry, here
+//! the synthetic builder's made-up classes with the knight as the
 //! starter class, and trove-client logs in, switches class and buys one. A tap between them reads
 //! what troved sends. The own entity in `WORLD_LOCAL_PLAYER_LOADED` field 2 keeps the client's
 //! rules for an own player, the 130 components in the official order and the starter class, and
 //! trove-client sees its containers in it: the bag, and the class inventory with every class's
-//! starter weapon (docs/gear-plan.md step 4); a class the player does not own is refused until it
-//! is bought, and a bought class rebuilds the player as a switch does, the class inventory kept
-//! and the weapon binding moved to the new class's; a switch gives the switcher and the others
-//! the same class components, the others without what only the owner gets. Every value is made
-//! up.
+//! starter weapon; a class the player does not own is refused until it is bought, and a bought
+//! class rebuilds the player as a switch does, the class inventory kept and the weapon binding
+//! moved to the new class's; a switch gives the switcher and the others the same class
+//! components, the others without what only the owner gets. Every value is made up.
 
 mod support;
 
@@ -249,7 +248,7 @@ async fn a_built_player_enters_with_its_own_entity_and_the_rules_hold() {
         "the client's own position"
     );
     // trove-client sees its bag, 150 empty slots, and its class inventory: the starter class's
-    // weapon alone, at its class's weapon slot and bound (the owner, 2026-11-23).
+    // weapon alone, at its class's weapon slot and bound.
     let bag = session.own_container(0x196).expect("the bag");
     assert_eq!(bag.len(), 150);
     assert!(bag.iter().all(|slot| slot.item.is_none()));

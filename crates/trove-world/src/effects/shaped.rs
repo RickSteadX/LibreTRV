@@ -1,10 +1,10 @@
-//! The shaped hit (0x2FE; Shadow Titans step DN2): at its add, which only the server makes (FACT
+//! The shaped hit (0x2FE): at its add, which only the server makes (FACT
 //! `FUN_140668e50`: its caster of role 0 or 1), each entity its finder picks about its caster takes
 //! its hit once (FACT `FUN_140668ac0`), pushed away from the caster (FACT: no direction), then its
 //! f16, then its f20 once on its caster's chain's root (INFERRED, as a bullet's). A mob's lands as its
 //! swing does, in the direct form, rolling nothing (INFERRED: `FUN_140765e60` through its 0x6A), a
-//! player's rolls as its blasts and bullets do, which land through that call too (FACT; the
-//! Revenant's step RV2); one of damage type −1 lands nothing but its f16 and f20, and one the
+//! player's rolls as its blasts and bullets do, which land through that call too (FACT);
+//! one of damage type −1 lands nothing but its f16 and f20, and one the
 //! landing refuses, or a classless caster's type 4, nothing at all (ours, as a blast's).
 //! Then its block part wears each cell its shape meets about its caster's feet plus its offset,
 //! turned with it, that its filter takes, once, by f0's f31 at f0's power (FACT `FUN_1406688c0`),

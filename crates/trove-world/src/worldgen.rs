@@ -79,13 +79,13 @@ pub const SEAM_SMOOTHING: i32 = 4;
 pub const DEPTH_CELLS: usize = 9;
 
 /// The depths below the ground the deep cell is taken over.
-pub const DEEP_DEPTHS: RangeInclusive<i32> = 9..=30;
+const DEEP_DEPTHS: RangeInclusive<i32> = 9..=30;
 
 /// The bottom layers, `y` 0 to 3, each with a cell of its own in the recipe.
 pub const BOTTOM_CELLS: usize = 4;
 
 /// The heights above the ground the air cell is taken over.
-pub const AIR_HEIGHTS: RangeInclusive<i32> = 1..=8;
+const AIR_HEIGHTS: RangeInclusive<i32> = 1..=8;
 
 /// The small decorations the edge's ground is found under: grass tufts, bushes, flowers and reeds
 /// (FACT: the kinds of hardness 100 and maximum health 1, [`crate::block_kinds`];
@@ -780,7 +780,7 @@ impl Recipe {
 
     /// How many of the bottom layers hold: up to the highest `y` from 0 to 3 whose cell differs
     /// from the deep one.
-    pub fn bottom_layers(&self) -> i32 {
+    fn bottom_layers(&self) -> i32 {
         (0i32..)
             .zip(self.bottom)
             .filter(|&(_, cell)| cell != self.deep)

@@ -573,12 +573,13 @@ async fn enter(
                     world.weekday(),
                     world.contests_body(std::time::Instant::now()),
                     world.challenge_service(session),
+                    world.world_permissions(session),
                 );
                 (present, profile, world.inbox(session), day)
             })
         })
         .await;
-    let (present, profile, inbox, (weekday, contests, challenge)) = match joined {
+    let (present, profile, inbox, (weekday, contests, challenge, permissions)) = match joined {
         Ok(Ok(joined)) => joined,
         Ok(Err(error)) => {
             refused(player, &error);
@@ -624,6 +625,7 @@ async fn enter(
     context.weekday = Some(weekday);
     context.contests = contests;
     context.challenge = challenge;
+    context.world_permissions = permissions;
     conn.send_all(
         &player
             .instance
@@ -631,6 +633,10 @@ async fn enter(
             .player_loaded_messages(&context),
     )
     .await?;
+    // The local player exists now: its clubs go on the AS.
+    if let Some(session) = player.shared.registry.in_world(player.account) {
+        crate::clubs::entered_world(shared, &session);
+    }
     conn.send_all(&present).await?;
     // An admin's world.tp to a place in this world.
     if let Some(at) = player.login.take_arrival() {
@@ -722,6 +728,14 @@ async fn net_event(
         consume_event(player, entry, item, &name).await;
         return Ok(());
     }
+    if let Some((card, club)) = club_card_name(&event) {
+        if entry.joined {
+            crate::clubs::create(player.shared, &player.login, Some(card), &club).await;
+        } else {
+            trace!("a Club Card's name before the player entered its world; ignored");
+        }
+        return Ok(());
+    }
     if let Some((item, locked)) = deconstruct_lock(&event) {
         lock_event(player, entry, item, locked).await;
         return Ok(());
@@ -742,6 +756,13 @@ async fn net_event(
         net_event::SET_CLASS => set_class(player, conn, entry, &event, &name).await,
         net_event::SET_SUBCLASS if event.event_constant == Some(net_event::SET_CLASS_CONSTANT) => {
             set_subclass(player, conn, entry, &event, &name).await
+        }
+        club if event.event_constant == Some(net_event::CLUB_COMPONENT_ID)
+            && (net_event::CLUB_EVENTS.contains(&club)
+                || net_event::CLUB_EVENTS_UNSERVED.contains(&club)) =>
+        {
+            club_event(player, entry, &event, &name).await;
+            Ok(())
         }
         asked
             if event.event_constant == Some(net_event::PROGRESSION_COMPONENT_ID)
@@ -917,6 +938,42 @@ async fn net_event(
             _ = host.post_world(move |store, world| world.challenge_alert_seen(store, session));
             Ok(())
         }
+        trade
+            if entry.joined
+                && event.event_constant == Some(net_event::ESCROW_COMPONENT_ID)
+                && net_event::TRADE_EVENTS.contains(&trade) =>
+        {
+            trade_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        market
+            if entry.joined
+                && event.event_constant == Some(net_event::MARKET_COMPONENT_ID)
+                && net_event::MARKET_EVENTS.contains(&market) =>
+        {
+            market_event(player, entry, &event, &name).await;
+            Ok(())
+        }
+        // The schema gives `PendingPlayerAdded` both ways: one naming the player's own entity on
+        // a post is a use of it (the client probably never sends it).
+        net_event::PENDING_PLAYER_ADDED
+            if entry.joined && event.event_constant == Some(net_event::TRADE_POST_COMPONENT_ID) =>
+        {
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let own = params.first().and_then(net_event::Param::as_i64);
+            if own.and_then(|own| u64::try_from(own).ok()) == Some(player.entity.0) {
+                let (session, post) = (player.session, event.entity_id);
+                _ = (player.instance.host)
+                    .post_world(move |_, world| world.post_used(session, post));
+            } else {
+                note_event(
+                    entry,
+                    &name,
+                    "a PendingPlayerAdded not naming the player; ignored",
+                );
+            }
+            Ok(())
+        }
         slot if net_event::CORNERSTONE_EVENTS.contains(&slot) => {
             cornerstone_event(player, entry, &event, &name).await;
             Ok(())
@@ -929,8 +986,8 @@ async fn net_event(
 }
 
 /// The one answer to a burst of the Claims window's looks, [`super::EQUIP_ANSWER_DELAY`] after its
-/// first (OBSERVED: 92 to 166 ms; design section 3.2), done by the world host
-/// ([`host::WorldHost::claims_seen`]) without holding this connection.
+/// first (OBSERVED: 92 to 166 ms), done by the world host ([`host::WorldHost::claims_seen`])
+/// without holding this connection.
 fn answer_looks(player: &Player<'_>, entry: &mut Entry) {
     let (session, looks) = (player.session, std::mem::take(&mut entry.looks));
     entry.looks_due = None;
@@ -1367,6 +1424,16 @@ async fn inventory_event(
             }
             return;
         }
+        Ok(inventory::Asked::Escrow { request }) => {
+            // An offer's change empties or fills a bag slot a tooltip may show (section 8 of
+            // docs/research/client-crashes.md): answered later, as an equip is.
+            let session = player.session;
+            answer_later(player, name, move |_, world| {
+                world.escrow_move(session, request, std::time::Instant::now())
+            })
+            .await;
+            return;
+        }
         Ok(inventory::Asked::Expansion) => {
             note_event(
                 entry,
@@ -1403,8 +1470,8 @@ async fn inventory_event(
     }
 }
 
-/// A request of the crafting window on the own crafting component (crafting design section 3):
-/// `BeginCrafting`, `Interrupt` and `PurchaseFeaturedCraftable` go to the world host.
+/// A request of the crafting window on the own crafting component: `BeginCrafting`, `Interrupt`
+/// and `PurchaseFeaturedCraftable` go to the world host.
 async fn crafting_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1511,6 +1578,128 @@ fn merchant_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNet
     });
 }
 
+/// A trade request on the own Escrow ([`net_event::TRADE_EVENTS`]): `AcceptOffer`, which may swap
+/// the offers, is answered as [`answer_later`] answers; the others are done by the world host at
+/// once, without holding this connection.
+async fn trade_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    let session = player.session;
+    let host = &player.instance.host;
+    match event.event_name.as_str() {
+        net_event::INITIATE_TRADE => {
+            // (post, other), FACT; or (other), the protocol map's form, at the player's post.
+            let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+            let ids: Option<Vec<EntityId>> = (params.iter())
+                .map(|param| Some(EntityId(u64::try_from(param.as_i64()?).ok()?)))
+                .collect();
+            let (post, other) = match ids.as_deref() {
+                Some(&[post, other]) => (Some(post), other),
+                Some(&[other]) => (None, other),
+                _ => {
+                    note_event(entry, name, "InitiateTrade in another layout; ignored");
+                    return;
+                }
+            };
+            _ = host.post_world(move |_, world| {
+                world.initiate_trade(session, post, other, std::time::Instant::now());
+            });
+        }
+        net_event::LOCK_INVENTORY => {
+            _ = host.post_world(move |_, world| world.lock_trade(session));
+        }
+        net_event::CANCEL_TRADE => {
+            _ = host.post_world(move |_, world| {
+                world.cancel_trade(session, std::time::Instant::now());
+            });
+        }
+        _ => {
+            answer_later(player, name, move |store, world| {
+                world.accept_trade(store, session, std::time::Instant::now())
+            })
+            .await;
+        }
+    }
+}
+
+/// A Marketplace request on the own 0x290 ([`net_event::MARKET_EVENTS`]): a listing, a buy, a
+/// cancel and a claim, which empty or fill a bag slot, are answered as [`answer_later`] answers;
+/// the reads and the saved filters are done by the world host at once, without holding this
+/// connection. A buy's seller is told in the world it is in, if any.
+async fn market_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let Some(ask) = net_event::market_ask(&event.event_name, &params) else {
+        note_event(
+            entry,
+            name,
+            "a Marketplace request in another layout; ignored",
+        );
+        return;
+    };
+    let (session, host) = (player.session, &player.instance.host);
+    let now = std::time::Instant::now;
+    match ask {
+        net_event::MarketAsk::AddListing(asked) => {
+            answer_later(player, name, move |store, world| {
+                world.add_listing(store, session, &asked, now())
+            })
+            .await;
+        }
+        net_event::MarketAsk::Purchase(asked) => {
+            let sold = done_later(player, name, move |store, world| {
+                world.buy_listing(store, session, &asked, now())
+            });
+            if let Ok(Some(Some(host::Sold { seller, id }))) = sold.await
+                && let Some((_, instance)) = player.shared.worlds.of_account(seller)
+            {
+                _ = (instance.host).post_world(move |store, world| {
+                    world.listing_sold(store, seller, &id);
+                });
+            }
+        }
+        net_event::MarketAsk::Slot {
+            kind,
+            request,
+            slot,
+        } => {
+            answer_later(player, name, move |store, world| {
+                world.listing_slot(store, session, (kind, request, slot), now())
+            })
+            .await;
+        }
+        net_event::MarketAsk::GetListings { request, filter } => {
+            _ = host.post_world(move |store, world| {
+                world.search(store, session, request, &filter, now());
+            });
+        }
+        net_event::MarketAsk::Details {
+            request,
+            item,
+            currency,
+        } => {
+            _ = host.post_world(move |store, world| {
+                world.listing_details(store, session, request, (&item, &currency), now());
+            });
+        }
+        net_event::MarketAsk::SearchFilters(filter) => {
+            let field = protocol::SEARCH_FILTERS_FIELD;
+            _ = host.post_world(move |_, world| world.set_market_filter(session, field, &filter));
+        }
+        net_event::MarketAsk::SellFilters(filter) => {
+            let field = protocol::SELL_FILTERS_FIELD;
+            _ = host.post_world(move |_, world| world.set_market_filter(session, field, &filter));
+        }
+    }
+}
+
 /// A request the world host carries out (`job`) no sooner than [`super::EQUIP_ANSWER_DELAY`] after
 /// it arrived: an answer in the frame of the client's tooltip crashed the real client
 /// (docs/research/client-crashes.md section 8).
@@ -1519,24 +1708,35 @@ where
     E: std::fmt::Display + std::fmt::Debug + Send + 'static,
     F: FnOnce(&mut trove_store::Store, &mut host::WorldHost) -> Result<(), E> + Send + 'static,
 {
+    done_later(player, name, job).await.err()
+}
+
+/// [`answer_later`], with what the job returns when it is done: `Ok(None)` when the world host
+/// is gone.
+async fn done_later<T, E, F>(player: &Player<'_>, name: &str, job: F) -> Result<Option<T>, E>
+where
+    T: Send + 'static,
+    E: std::fmt::Display + std::fmt::Debug + Send + 'static,
+    F: FnOnce(&mut trove_store::Store, &mut host::WorldHost) -> Result<T, E> + Send + 'static,
+{
     tokio::time::sleep(super::EQUIP_ANSWER_DELAY).await;
     match player.instance.host.call_world(job).await {
-        Ok(Ok(())) => None,
+        Ok(Ok(done)) => Ok(Some(done)),
         Ok(Err(refusal)) => {
             refused(player, &refusal);
             debug!(%refusal, "{name} refused");
-            Some(refusal)
+            Err(refusal)
         }
         Err(gone) => {
             debug!(%gone, "{name} not done");
-            None
+            Ok(None)
         }
     }
 }
 
-/// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the own 0x126
-/// (gear upgrade design section 3.1), done by the world host as [`answer_later`] answers (OBSERVED,
-/// 0.103 s officially); `PreviewUpgradeItem` is answered at once.
+/// A forge window's `UpgradeItem (slot, container, type, station, booster, arg)` on the own 0x126,
+/// done by the world host as [`answer_later`] answers (OBSERVED, 0.103 s officially);
+/// `PreviewUpgradeItem` is answered at once.
 async fn forge_event(
     player: &Player<'_>,
     entry: &mut Entry,
@@ -1685,9 +1885,9 @@ async fn cornerstone_event(
     }
 }
 
-/// The item a recipe item's `Consume` names (crafting design section 5): of the bare event on
-/// the collectable component, the entity that sends it, the item (FACT, `FUN_140249cd0`); of
-/// the RPC in `ReceiveItemRPCFromClient`'s wrapping, its item (OBSERVED for the dragon souls).
+/// The item a recipe item's `Consume` names: of the bare event on the collectable component, the
+/// entity that sends it, the item (FACT, `FUN_140249cd0`); of the RPC in
+/// `ReceiveItemRPCFromClient`'s wrapping, its item (OBSERVED for the dragon souls).
 fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
     let collectable = net_event::COLLECTABLE_COMPONENT_ID;
     match event.event_name.as_str() {
@@ -1706,9 +1906,51 @@ fn consumed_item(event: &wire::WorldNetEvent) -> Option<i64> {
     }
 }
 
+/// The card and the name typed of a Club Card's `Consume (string name, i64, i64)` on its 0x19E
+/// ([`net_event::CLUB_CARD_COMPONENT_ID`]): in `ReceiveItemRPCFromClient`'s wrapping, its item;
+/// as a bare event with that field 4, the entity that sends it (FACT the send, `FUN_1402308f0`;
+/// UNKNOWN which of the two arrives).
+fn club_card_name(event: &wire::WorldNetEvent) -> Option<(i64, String)> {
+    let card = net_event::CLUB_CARD_COMPONENT_ID;
+    let (item, values) =
+        if event.event_name == net_event::CONSUME && event.event_constant == Some(card) {
+            let params = net_event::parse_params(&event.params.bytes).ok()?;
+            (i64::try_from(event.entity_id).ok()?, params)
+        } else {
+            item_rpc(event, net_event::CONSUME, card)?
+        };
+    let name = std::str::from_utf8(values.first()?.as_text()?).ok()?;
+    Some((item, name.trim_end_matches('\0').to_owned()))
+}
+
+/// A club window event on the own 0x188 ([`net_event::club_event`]), done by the club service
+/// (`crate::clubs::window_event`); one troved does not serve is noted.
+async fn club_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "a club event before the player entered its world; ignored");
+        return;
+    }
+    if net_event::CLUB_EVENTS_UNSERVED.contains(&event.event_name.as_str()) {
+        return note_event(
+            entry,
+            name,
+            "a club event troved does not serve (clubs); ignored",
+        );
+    }
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    match net_event::club_event(&event.event_name, &params) {
+        Some(asked) => crate::clubs::window_event(player.shared, &player.login, asked).await,
+        None => note_event(entry, name, "a club event in another layout; ignored"),
+    }
+}
+
 /// The item and the lock of a Loot Collector row's `SetDeconstructLocked (bool)` in
-/// `ReceiveItemRPCFromClient`'s wrapping on the identity component (lc/design-lc-final.md section
-/// 6): locked for any value but 0.
+/// `ReceiveItemRPCFromClient`'s wrapping on the identity component: locked for any value but 0.
 fn deconstruct_lock(event: &wire::WorldNetEvent) -> Option<(i64, bool)> {
     let lock = net_event::SET_DECONSTRUCT_LOCKED;
     let (item, values) = item_rpc(event, lock, net_event::IDENTITY_COMPONENT_ID)?;
@@ -1781,7 +2023,7 @@ async fn lock_event(player: &Player<'_>, entry: &Entry, item: i64, locked: bool)
 
 /// A LOOT BOX window's open ([`lockbox_open`]), done by the world host
 /// ([`host::WorldHost::open_box`]) as [`answer_later`] answers, as an open takes the box the
-/// tooltip may show (OBSERVED 0.074 to 0.193 s officially, lootbox design section 2).
+/// tooltip may show (OBSERVED 0.074 to 0.193 s officially).
 async fn open_event(player: &Player<'_>, entry: &Entry, (item, container, kind): (i64, u32, i64)) {
     let name = net_event::UPGRADE;
     if !entry.joined {
@@ -2045,7 +2287,7 @@ async fn unequip(
             put_costume(player, entry, skin, false).await;
         }
         (Some(kind), Some(key)) if entry.joined => {
-            let (session, key) = (player.session, key.to_owned());
+            let session = player.session;
             let done = player
                 .instance
                 .host
@@ -2424,14 +2666,18 @@ async fn buy(
     }
 }
 
+/// Whether this connection sees the event `name` for the first time, among the first
+/// [`EVENT_NAMES_AT_INFO`] names, which are logged at info level.
+fn first_seen(entry: &mut Entry, name: &str) -> bool {
+    entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned())
+}
+
 /// Logs an ignored net event by name: at info level the first time this connection sees the
 /// name (for at most [`EVENT_NAMES_AT_INFO`] names), at debug afterwards, and counts it ignored
 /// for the telemetry, with `what`. Parameters are never logged: they can hold player names.
 fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
     entry.outcome = Outcome::Ignored(what);
-    let first =
-        entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned());
-    if first {
+    if first_seen(entry, name) {
         info!(event = %name, "{what} (logged once per name)");
     } else {
         debug!(event = %name, "{what}");
@@ -2443,9 +2689,7 @@ fn note_event(entry: &mut Entry, name: &str, what: &'static str) {
 /// the log shows its form (`SetAimDirection`, for one); the telemetry counts it unhandled.
 fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
     entry.outcome = Outcome::Unhandled;
-    let first =
-        entry.events_seen.len() < EVENT_NAMES_AT_INFO && entry.events_seen.insert(name.to_owned());
-    if first {
+    if first_seen(entry, name) {
         let kinds = net_event::describe_kinds(params);
         info!(
             event = %name,

@@ -83,7 +83,7 @@
 //!   `FUN_140672ef0`).
 //! - A leap 0x78 jumps at its end, slamming where it lands (`Sim::leap_slam`; FACT `FUN_14075c400`,
 //!   `FUN_14075a930`, `FUN_14075c980`, `FUN_14075d820`; INFERRED the slam at once), its end heard
-//!   after its slam (FACT R2).
+//!   after its slam (FACT).
 //!
 //! Research, "the note" below: docs/research/abilities-icemage.md, sections 3.2 to 3.7. No counter,
 //! path, position, energy or stat value goes to a log.
@@ -124,8 +124,7 @@ pub(crate) const QUEUE_DEADLINE: Duration = Duration::from_millis(200);
 
 /// The source, section 0 f1, a 0x10E with f20 false stores on its effects: 0, its caster (0x0C
 /// f0) being the item (FACT `FUN_1407428b0` → `FUN_1406c20d0 (target, effect, item, 0, 0, 0)`,
-/// note section 4.3); the item as caster is ours for the self path, whose exe caster is −1
-/// (docs/backlog.md).
+/// note section 4.3); the item as caster is ours for the self path, whose exe caster is −1.
 pub(crate) const ITEM_CAST_SOURCE: i64 = 0;
 
 /// The item id of a class's own entry in what a player wears ([`Registry::wear`]): no item, its
@@ -135,8 +134,7 @@ pub const CLASS_WORN: u64 = 0;
 
 /// The item id of a held progression upgrade in what a player wears ([`Registry::wear`]): no
 /// item, its path [`crate::progression::worn_path`], whose effects it puts on as the class's own
-/// are (ours: the exe's upgrade source is UNKNOWN; the subclass and star chart design section
-/// 2.3).
+/// are (ours: the exe's upgrade source is UNKNOWN).
 pub const PROGRESSION_WORN: u64 = u64::MAX;
 
 /// The source, section 0 f1, a 0x10E's finder cast with f20 true stores on its effects: −1, its
@@ -167,7 +165,7 @@ pub(crate) const THROWN_LABEL: &str = "thrown";
 const THROWN_FLAGS: i64 = 0x33;
 
 /// The flags of a teleport's slow, labelled [`CHARGE_LABEL`] (OBSERVED f5 51 in the goldens'
-/// dashes, the ninja design's section 3.7).
+/// dashes).
 const CHARGE_FLAGS: i64 = 0x33;
 
 /// The longest a melee's slow outlives its end (ours: a guard; the longest real swing-out is
@@ -275,7 +273,7 @@ pub enum AbilityInput {
     },
     /// The item RPC `SetProjectileOrigin` of a charged shooter (95): a Shot, but a repeat of the
     /// last one's counter draws and fires nothing, as its client fires a use once (FACT
-    /// `FUN_1406422e0`; the gunslinger design's D27). A counter of 0, sent while the client's
+    /// `FUN_1406422e0`). A counter of 0, sent while the client's
     /// combat input is off the item, always draws.
     ChargedShot {
         /// The RPC's counter.
@@ -305,8 +303,7 @@ pub enum AbilityInput {
     /// The item RPC `SetProjectileOrigin` of a fan or a multishot: as a Shot, with one draw and one
     /// bullet per transform of `path`'s data, a multishot's of the row its owner's pool of its
     /// fuel meets as it arrives, then that row's spend of the pool where its volley runs, whether
-    /// its bullets fire or not (FACT `FUN_14067e4f0`; INFERRED one RPC a volley, the Solarion
-    /// design's D24).
+    /// its bullets fire or not (FACT `FUN_14067e4f0`; INFERRED one RPC a volley).
     FanShot {
         /// The item's entity id, as the RPC names it.
         item: u64,
@@ -365,7 +362,7 @@ pub enum AbilityInput {
         seed: u64,
     },
     /// troved's switch of the picked use `counter`, before its first shot, to `item` at `path`, a
-    /// tier of the same fuel picker its client plays (the neon ninja's D13), queued as that use's
+    /// tier of the same fuel picker its client plays, queued as that use's
     /// item RPCs are, so that it stays ahead of the shot it came with; troved fills in `path`, and
     /// an empty one switches nothing.
     Retier {
@@ -377,16 +374,15 @@ pub enum AbilityInput {
         path: String,
     },
     /// `BeginJumpWithId`: its player's jump, whose start each held 0x388 hears at once
-    /// (`Sim::hear_jump`; faetrickster step FT3) and which cuts its player's held grapple short
+    /// (`Sim::hear_jump`) and which cuts its player's held grapple short
     /// (`Player::jump_cuts`). troved has no jump check (the exe's asks the jump provider,
     /// `FUN_140764330`).
     Jumped,
     /// Its player rides as its client told troved (`SetClientMounted`, `EnableWingsMovement`,
-    /// `DisableWingsMovement`), which each held 0x5A hears at once (`Sim::hear_ride`; the
-    /// Vanguardian's step CF3).
+    /// `DisableWingsMovement`), which each held 0x5A hears at once (`Sim::hear_ride`).
     Rode(Ride),
     /// `SetMode`: its player's quick-slot mode, 0 adventure and 1 build, which the conditions
-    /// `quickslotmode` ask (`Sim::set_mode`; the Lunar Lancer's step LL2).
+    /// `quickslotmode` ask (`Sim::set_mode`).
     Mode(i64),
     /// A fishing pole's begin, end or item RPC ([`crate::fishing::FishInput`]): the world host
     /// hands it to the fishing ([`crate::Registry::fish`]), never to the interaction.
@@ -399,7 +395,7 @@ pub enum AbilityInput {
         /// The item's prefab path, as the client names it (empty for a world interactive).
         path: String,
         /// The slot type at which its player's bar binds it, which troved fills in; `None` off the
-        /// bar or at 0 or below (FACT `FUN_140654f20`; the gunslinger design's D24).
+        /// bar or at 0 or below (FACT `FUN_140654f20`).
         slot_type: Option<i64>,
     },
 }
@@ -437,7 +433,7 @@ pub struct PickedBy {
     pub path: String,
     /// The fuel picker it played through, whose f2 cooldown holds the begin and starts with it
     /// (FACT `FUN_1406dcce0`, `FUN_1406dd860`) and whose slot type the begin is heard at, as the
-    /// client began it (the neon ninja's step NN6); `None` for another pick.
+    /// client began it; `None` for another pick.
     pub fuel: Option<String>,
 }
 
@@ -522,7 +518,7 @@ pub enum RunningKind {
         thrown: bool,
         /// What its projectile's hits do, from its begin.
         hit: ShotHit,
-        /// When it ended unthrown, where a 0x2F8's hold stops (the Dino Tamer's D3).
+        /// When it ended unthrown, where a 0x2F8's hold stops.
         released: Option<Instant>,
     },
     /// A teleport 0x78.
@@ -1030,7 +1026,7 @@ pub(crate) enum Handed {
         slot_type: Option<i64>,
     },
     /// A spend's set of its owner's whole energy to `energy` of its integer maximum `most`, which
-    /// its triggers hear ([`crate::effects::Heard::Energy`]; the Solarion's step SO4).
+    /// its triggers hear ([`crate::effects::Heard::Energy`]).
     Energy {
         /// The player's entity.
         owner: EntityId,
@@ -1062,7 +1058,7 @@ pub(crate) enum Handed {
         item: u64,
     },
     /// Any end of a live ability whose begin its owner's triggers heard at `slot_type`, which their
-    /// f20 hears (`Sim::hear_end`; the Dracolyte's step DR3).
+    /// f20 hears (`Sim::hear_end`).
     Ended {
         /// The player's entity.
         owner: EntityId,
@@ -1078,8 +1074,7 @@ pub(crate) enum Fly {
     Moved,
     /// The tick.
     Tick,
-    /// A later begin of its player, which its client sends only once it stopped (INFERRED, the
-    /// gunslinger design's D11).
+    /// A later begin of its player, which its client sends only once it stopped (INFERRED).
     Begin,
 }
 
@@ -1269,7 +1264,6 @@ fn charges(charges: i64) -> i32 {
 }
 
 /// The cost of `throw`, f11 through `ability`'s `useCost`.
-#[allow(clippy::cast_possible_truncation)]
 fn throw_cost(ability: &AbilityUse, throw: &Thrower) -> f32 {
     throw.cost_with(&ability.modifiers) as f32
 }
@@ -1508,7 +1502,7 @@ impl Player {
     fn begin_input(&mut self, scene: &mut Scene<'_>, mut begin: Begin) {
         let abilities = scene.abilities;
         // A thrown creature the engine cannot run runs as a piñata, its chain unread, or is
-        // cancelled (lootbox step LB10).
+        // cancelled.
         let ability = abilities.get(&begin.path);
         // A flask is judged by its use alone (`crate::flask`).
         let ready = ability.is_some_and(|ability| {
@@ -1635,7 +1629,6 @@ impl Player {
             UseKind::Shooter(shooter)
             | UseKind::Fan(Fan { shooter, .. })
             | UseKind::Multishot(Multishot { shooter, .. }) => {
-                #[allow(clippy::cast_precision_loss)]
                 let cost = shooter.cost as f32;
                 self.energy(now).may_begin(cost, EnergyRule::AboveZero)
             }
@@ -1645,37 +1638,31 @@ impl Player {
             UseKind::Charged(charged) => self
                 .energy(now)
                 .may_begin(charged.cost(), EnergyRule::AboveZero),
-            #[allow(clippy::cast_precision_loss)]
             UseKind::BlastLeap(leap) => self
                 .energy(now)
                 .may_begin(leap.cost as f32, EnergyRule::AboveZero),
             UseKind::SelfCast(cast) => {
-                #[allow(clippy::cast_possible_truncation)]
                 let cost = cast.cost_with(&ability.modifiers) as f32;
                 self.energy(now).may_begin(cost, EnergyRule::NotBelowZero)
             }
             UseKind::Thrower(throw) => self
                 .energy(now)
                 .may_begin(throw_cost(ability, throw), EnergyRule::AboveZero),
-            #[allow(clippy::cast_precision_loss)]
             UseKind::Dash(Dash { cost, .. })
             | UseKind::Rush(Rush { cost, .. })
             | UseKind::Leap(LeapUse { cost, .. })
             | UseKind::Blink(Blink { cost, .. }) => self
                 .energy(now)
                 .may_begin(*cost as f32, EnergyRule::AboveZero),
-            #[allow(clippy::cast_precision_loss)]
             UseKind::Melee(melee) => self
                 .energy(now)
                 .may_begin(melee.cost as f32, melee_rule(melee)),
             // Above 0 for a cost of 1 or more alone (FACT `FUN_1406e2340`).
-            #[allow(clippy::cast_precision_loss)]
             UseKind::Grapple(Grapple { cost, .. }) => {
                 let energy = self.energy(now);
                 *cost < 1 || energy.may_begin(*cost as f32, EnergyRule::AboveZero)
             }
             // Not below 0 with a cost, and never tagged `no dodge` (FACT `FUN_140672b70`).
-            #[allow(clippy::cast_precision_loss)]
             UseKind::Animated(Animated { cost, .. }) => {
                 let energy = self.energy(now);
                 !scene.asked.no_dodge && energy.may_begin(*cost as f32, EnergyRule::NotBelowZero)
@@ -1704,10 +1691,9 @@ impl Player {
         };
         let picker = begin.picker.as_ref();
         // Its picker's cooldown and own requirements hold it too.
-        let holds =
-            |path: &String| !self.cooldowns().ready(path) || scene.asked.unmet.contains(path);
+        let holds = |path: &str| !self.cooldowns().ready(path) || scene.asked.unmet.contains(path);
         let held = picker
-            .is_some_and(|picker| holds(&picker.path) || picker.fuel.as_ref().is_some_and(holds));
+            .is_some_and(|picker| holds(&picker.path) || picker.fuel.as_deref().is_some_and(holds));
         if held || !self.may_begin(scene, ability, begin.item) {
             return false;
         }
@@ -1789,7 +1775,6 @@ impl Player {
             // A toggle's off press pays, starts and applies nothing (FACT `FUN_140742d50`).
             UseKind::SelfCast(_) if off => RunningKind::SelfCast { off: true },
             UseKind::SelfCast(cast) => {
-                #[allow(clippy::cast_possible_truncation)]
                 let cost = cast.cost_with(&ability.modifiers) as f32;
                 self.spend(scene, cost, EnergyRule::NotBelowZero);
                 let strings = (cast.cooldown_vfx.as_str(), cast.cooldown_sound.as_str());
@@ -1843,10 +1828,9 @@ impl Player {
                 hit: begin.hit,
                 cooldown: Some(f64::from(launcher.cooldown)),
             },
-            // Its f5 at the begin alone, where the exe spends it at each swing start (the
-            // knight's D6: no listed loop has one).
+            // Its f5 at the begin alone, where the exe spends it at each swing start (no listed
+            // loop has one).
             UseKind::Melee(melee) => {
-                #[allow(clippy::cast_precision_loss)]
                 self.spend(scene, melee.cost as f32, melee_rule(melee));
                 let max = charges(melee.charges);
                 self.start_cooldown(scene, path, melee.cooldown, ("", ""), max);
@@ -1860,7 +1844,6 @@ impl Player {
             }
             // Its blast waits for f6 (FACT `FUN_14061fea0`; module docs).
             UseKind::BlastLeap(leap) => {
-                #[allow(clippy::cast_precision_loss)]
                 self.spend(scene, leap.cost as f32, leap_rule(leap));
                 self.start_cooldown(scene, path, f64::from(leap.cooldown), ("", ""), 1);
                 self.set_cast(scene, begin.item, leap.cast_modifiers.clone());
@@ -1919,7 +1902,6 @@ impl Player {
             // Its f3 and f5, and its keys from now (FACT `FUN_140672ef0`; module docs).
             UseKind::Animated(animated) => {
                 if animated.cost != 0 {
-                    #[allow(clippy::cast_precision_loss)]
                     self.spend(scene, animated.cost as f32, EnergyRule::NotBelowZero);
                 }
                 let strings = (
@@ -2014,7 +1996,7 @@ impl Player {
 
     /// Cancels the live ability through its kind's OnCancel, sending no cancel (module docs):
     /// its counter when one was live, its cast modifiers or slow removed, its end heard, and a
-    /// toggle's off press done as at its end (INFERRED, the Solarion design's D25). An ended
+    /// toggle's off press done as at its end (INFERRED). An ended
     /// ability stays.
     fn cancel_live(&mut self, scene: &mut Scene<'_>) -> Option<i64> {
         let running = self
@@ -2287,7 +2269,6 @@ impl Player {
         let from = self.position.to_array();
         let way = [0, 1, 2].map(|k| target[k] - from[k]);
         let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
-        #[allow(clippy::cast_precision_loss)]
         let cost = dash.cost as f32;
         if length <= NO_JUMP || !self.spend(scene, cost, EnergyRule::AboveZero) {
             return;
@@ -2312,7 +2293,6 @@ impl Player {
         let at = self.position.to_array();
         let way = [0, 1, 2].map(|k| target[k] - at[k]);
         let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
-        #[allow(clippy::cast_precision_loss)]
         let cost = rush.cost as f32;
         if length <= NO_JUMP || !self.spend(scene, cost, EnergyRule::AboveZero) {
             return;
@@ -2347,7 +2327,6 @@ impl Player {
         let at = self.position.to_array();
         let way = target.map_or([0.0; 3], |target| [0, 1, 2].map(|k| target[k] - at[k]));
         let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
-        #[allow(clippy::cast_precision_loss)]
         let cost = leap.cost as f32;
         let owner = self.entity;
         if length <= NO_JUMP || !self.spend(scene, cost, EnergyRule::AboveZero) {
@@ -2439,7 +2418,7 @@ impl Player {
     }
 
     /// The running grapple's miss when due (module docs): no origin within [`GRAPPLE_WAIT`] of its
-    /// release (INFERRED the end, the Lunar Lancer design's section 2.8), or no hold within f15 of
+    /// release (INFERRED the end), or no hold within f15 of
     /// its fire (FACT `FUN_1406e40d0`).
     fn grapple_due(&mut self, scene: &mut Scene<'_>) {
         let Some(running) = self.interaction().live() else {
@@ -2540,7 +2519,6 @@ impl Player {
             };
             scene.handed.push(Handed::Blast(Box::new(spawn)));
         }
-        #[allow(clippy::cast_precision_loss)]
         let cost = grapple.cost as f32;
         if self.death.is_none() {
             self.spend(scene, cost, rule);
@@ -2622,7 +2600,6 @@ impl Player {
             ) => {
                 let shot = *shots;
                 *shots = shots.saturating_add(1);
-                #[allow(clippy::cast_precision_loss)]
                 let cost = *cost as f32;
                 let (path, hit, cooldown) = (running.path.clone(), *hit, *cooldown);
                 let item = running.item;
@@ -2662,7 +2639,6 @@ impl Player {
             ) if path == running.path => {
                 let shot = *shots;
                 *shots = shots.saturating_add(1);
-                #[allow(clippy::cast_precision_loss)]
                 let cost = *cost as f32;
                 let (hit, item, owner) = (*hit, running.item, self.entity);
                 if self.spend(scene, cost, EnergyRule::AboveZero) {
@@ -2704,7 +2680,7 @@ impl Player {
             ) if !*thrown => {
                 *thrown = true;
                 let (path, hit, item) = (running.path.clone(), *hit, running.item);
-                // A 0x2F8's hold, to the earlier of its throw and its end (the Dino Tamer's D3).
+                // A 0x2F8's hold, to the earlier of its throw and its end.
                 let until = released.map_or(arrived, |released| released.min(arrived));
                 let held = until.saturating_duration_since(running.start).as_secs_f32();
                 let abilities = scene.abilities;
@@ -2812,7 +2788,7 @@ impl Player {
                 }
                 self.end_now(scene, counter, None);
             }
-            // Its first, also after its end (the Fae Trickster design's D5): paid, its decoy and
+            // Its first, also after its end: paid, its decoy and
             // move handed off, its f6 started (FACT `FUN_1407a4990`); a refused spend does nothing.
             (ItemRpc::Blink(sent), RunningKind::Blink { blinked }) if !*blinked => {
                 *blinked = true;
@@ -2830,7 +2806,6 @@ impl Player {
                     trace!(session = %scene.owner, "a blink of no direction; dropped");
                     return;
                 };
-                #[allow(clippy::cast_precision_loss)]
                 let cost = blink.cost as f32;
                 if !self.spend(scene, cost, EnergyRule::AboveZero) {
                     debug!(session = %scene.owner, "a blink the owner's energy cannot pay; not run");
@@ -3369,7 +3344,6 @@ impl Instance {
                     slot_type,
                 } => {
                     self.sim.despawn_at_begin(owner, &item);
-                    // None is heard at 0 or below (the gunslinger design's D24).
                     if let Some(slot_type) = slot_type.filter(|&t| t > 0) {
                         self.sim.hear(owner, Heard::Began(slot_type));
                         self.sim.give_back_swaps(owner, slot_type);
@@ -3583,7 +3557,6 @@ impl Instance {
             return Vec::new();
         };
         let held = now.saturating_duration_since(running.start).as_secs_f32();
-        #[allow(clippy::cast_precision_loss)]
         let due = |n: u32| start + channel.period * n as f32;
         let moments: Vec<f32> = (*ticked..).map(due).take_while(|&at| at <= held).collect();
         let entity = player.entity;
@@ -3817,7 +3790,7 @@ impl Instance {
 
     /// What the text key `key` of `holder`'s animation applies to it, by the keys it wears
     /// ([`crate::effects`]), each as a hit at `now`, cast by it (ours: the exe's fire is server-only
-    /// code, xreads X7): what they tell, then their spawns'.
+    /// code): what they tell, then their spawns'.
     pub(crate) fn text_key(&mut self, holder: EntityId, key: &str, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         for worn in self.sim.worn_keys(holder) {
@@ -3891,8 +3864,8 @@ impl Instance {
 
     /// Puts on `session`'s player, at `now`, the effects of the worn items `put` picks (FACT
     /// `FUN_1406cfa10`; `Sim::apply_worn`), and for [`CLASS_WORN`] its f30's ready ones with the
-    /// source 0 (`Sim::apply_class_worn`), as for [`PROGRESSION_WORN`] its upgrade's ready ones. Without `cools` a slot cooldown 0x322 among them starts
-    /// nothing: a respawn's (OBSERVED c1, 1 of 1: no flask `CooldownComplete` after it, while
+    /// source 0 (`Sim::apply_class_worn`), as for [`PROGRESSION_WORN`] its upgrade's ready ones.
+    /// Without `cools` a slot cooldown 0x322 among them starts nothing: a respawn's (OBSERVED c1, 1 of 1: no flask `CooldownComplete` after it, while
     /// that session's class switch gave the flask's 5 s; INFERRED for the install's two other
     /// 0x322, the Crimefighter's and the Solarion's, which no worn list names).
     pub(crate) fn put_on_worn(
@@ -3915,8 +3888,8 @@ impl Instance {
         }
         let mut events = Vec::new();
         // An item wears its whole list, but a flask or an emblem whose list holds a listener the
-        // engine does not run yet wears each effect whose own chain is ready (the flask design's
-        // section 2), as a class's own; the content's load names those left off.
+        // engine does not run yet wears each effect whose own chain is ready, as a class's own;
+        // the content's load names those left off.
         let ready = |path: &str| Readiness::of_chain(path, &content.prefabs).chain_ready();
         self.sim.quiet_slots = !cools;
         for on in worn.iter_mut().filter(|on| put(on)) {
@@ -4023,7 +3996,7 @@ impl Registry {
 
     /// Whether `session`'s player's interaction `counter` runs as a 0x6C's swings, ended or not
     /// ([`Interaction::swings`]): troved strikes an engine-run melee only then, not for a begin the
-    /// engine refused or cancelled before the game connection heard (knight step KN4). False for
+    /// engine refused or cancelled before the game connection heard. False for
     /// a player in no world.
     #[must_use]
     pub fn swings(&self, session: SessionId, counter: i64) -> bool {
@@ -4051,7 +4024,7 @@ impl Registry {
     }
 
     /// After an item left `session`'s player's bar, `kept` the ids of the items it may still
-    /// begin (troved's, at a gem's swap; docs/abilities-plan.md step 11): its live ability cancelled
+    /// begin (troved's, at a gem's swap): its live ability cancelled
     /// when its item is not kept, sending no cancel, and each queued begin of an item not kept
     /// cancelled to the owner ([`CancelTo::Owner`]). What that tells whom at `now`; nothing for a
     /// player in no world.

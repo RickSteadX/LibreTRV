@@ -1,6 +1,5 @@
-//! Placed objects (docs/showcase.md W7): the guard and the cell's occupancy, every player told,
-//! removal by the owner or an admin, the admin's audit rows, a restart and an admin reset, and a
-//! world's initial objects.
+//! Placed objects: the guard and the cell's occupancy, every player told, removal by the owner or
+//! an admin, the admin's audit rows, a restart and an admin reset, and a world's initial objects.
 
 use std::time::Instant;
 

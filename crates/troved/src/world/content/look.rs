@@ -1,5 +1,5 @@
-//! What a player's gear looks like on its model, and the styles over it (docs/gear-plan.md step
-//! 9; docs/research/gear-items.md sections 3 and 4): the rig's parts (0x50 field 1), the head's
+//! What a player's gear looks like on its model, and the styles over it
+//! (docs/research/gear-items.md sections 3 and 4): the rig's parts (0x50 field 1), the head's
 //! hat and face (0xDC), the face a helmet hides (0x84 field 2) and the styles (0x1B6).
 //!
 //! | What | How | Basis |
@@ -37,18 +37,18 @@ use super::PlayerProfile;
 use crate::protocol::LookDelta;
 
 /// The head, component 0xDC.
-pub const HEAD: u64 = 0xdc;
+pub(crate) const HEAD: u64 = 0xdc;
 /// The rig, component 0x50.
-pub const RIG: u64 = 0x50;
+pub(crate) const RIG: u64 = 0x50;
 /// The styles, component 0x1B6 (`EquipmentAppearanceUser`).
-pub const STYLES: u64 = 0x1b6;
+pub(crate) const STYLES: u64 = 0x1b6;
 /// The entries of a class's styles (0x1B6 field 0's element, field 0): one per item type (FACT:
 /// the authority writes the style at its item type, `FUN_1406cda20`; OBSERVED 31 in every
 /// player's).
 pub const STYLE_SLOTS: usize = 31;
 /// The hide bits of an equipment slot that keep its look off (FACT, `FUN_1407c0850` tests
 /// `& 0x1ffff`).
-pub const HIDE_BITS: i64 = 0x1ffff;
+pub(crate) const HIDE_BITS: i64 = 0x1ffff;
 /// The bit a helmet sets in the face's element of 0x84 field 2 (FACT, `FUN_1407c3fb0`; OBSERVED).
 pub const HELMET_HIDES_FACE: i64 = 8;
 /// The bit the authority sets in the weapon's element of 0x84 field 2 while its player fishes,
@@ -636,7 +636,6 @@ impl Part {
         if !self.effects.is_empty() {
             obj.put(0, 2, Val::Str(self.effects.clone()));
         }
-        #[allow(clippy::float_cmp)]
         if self.scale != 1.0 {
             obj.put(0, 3, Val::F32(self.scale));
         }
@@ -786,7 +785,7 @@ impl Look {
 /// # Errors
 ///
 /// [`BuildError`] when the body does not fit the client's class, a bug here.
-pub fn styles_body(profile: &PlayerProfile) -> Result<Body, BuildError> {
+pub(crate) fn styles_body(profile: &PlayerProfile) -> Result<Body, BuildError> {
     let mut body = Body::new(STYLES)?;
     body.set(
         0,
@@ -824,7 +823,7 @@ fn class_styles(profile: &PlayerProfile, class: usize) -> Val {
 /// # Errors
 ///
 /// [`BuildError`] when the delta does not fit the client's class, a bug here.
-pub fn styles_change(
+pub(crate) fn styles_change(
     before: &PlayerProfile,
     after: &PlayerProfile,
 ) -> Result<Option<Vec<u8>>, BuildError> {

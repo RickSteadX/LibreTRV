@@ -323,8 +323,8 @@ impl Swings {
     }
 
     /// This table with the swings too of `abilities` as the class `stem` plays them, abilities
-    /// its class prefab does not name (what a swap puts on its bar: the knight's horse shot, step
-    /// KN9); a class the install lacks reads nothing.
+    /// its class prefab does not name (what a swap puts on its bar: the knight's horse shot);
+    /// a class the install lacks reads nothing.
     #[must_use]
     pub fn with_more<'a>(
         self,
@@ -445,13 +445,13 @@ impl Swings {
     }
 }
 
-/// The swing of each walking creature's brain ability, by (creature, ability) ([`super::prefab_key`]
-/// of each): the first animation of the ability's state in the creature's set, and its bone's path
-/// (module docs), the feet's where its skeleton lacks the bone, as a chicken's `AP_damage` (FACT, the
-/// install), and its second bone's ([`super::BrainSwing::second`]); a channel's
-/// ([`super::ChannelUse`]) as a swing, its state's and its bone's (Shadow Titans step PG1). A
-/// swing whose state the set lacks is kept as absent: its 0x6C plays nothing and never hits (FACT
-/// `FUN_14076dda0`; the glitches step GL11).
+/// The swing of each walking creature's brain ability, by (creature, ability)
+/// ([`super::prefab_key`] of each): the first animation of the ability's state in the creature's
+/// set, and its bone's path (module docs), the feet's where its skeleton lacks the bone, as a
+/// chicken's `AP_damage` (FACT, the install), and its second bone's
+/// ([`super::BrainSwing::second`]); a channel's ([`super::ChannelUse`]) as a swing, its state's
+/// and its bone's. A swing whose state the set lacks is kept as absent: its 0x6C plays nothing and
+/// never hits (FACT `FUN_14076dda0`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreatureSwings {
     by: BTreeMap<(String, String), SwingPath>,
@@ -852,7 +852,7 @@ fn centered(animation: &Animation) -> Vec<SwingSample> {
 
 /// The path of bone `index` under `animation` (module docs).
 #[must_use]
-pub fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -> Vec<SwingSample> {
+pub(super) fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -> Vec<SwingSample> {
     paths(skeleton, animation, &[index])
         .pop()
         .unwrap_or_default()
@@ -861,7 +861,7 @@ pub fn sample(skeleton: &Skeleton, animation: &Animation, index: usize) -> Vec<S
 /// The paths of the bones `indices` under `animation`, in their order (module docs). Each step
 /// poses once, for all of them, only them and their ancestors.
 #[must_use]
-pub fn paths(
+pub(super) fn paths(
     skeleton: &Skeleton,
     animation: &Animation,
     indices: &[usize],
@@ -1052,11 +1052,10 @@ mod tests {
         assert!(SwingCycle::of(&paths, &odd).is_none());
     }
 
-    /// Install-gated (`TROVE_INSTALL`), the Candy Barbarian's step CB4: the abilities whose melee
-    /// names a second bone (field 20) are printed and pinned: Swirlwind and its prestige spin, both
-    /// the candy barbarian's (listed since its step CB5), so no other listed class's swings
-    /// change. Printed too: whether its skeleton holds that bone, and how far from the feet each
-    /// pass's anchors and far end reach in its window.
+    /// Install-gated (`TROVE_INSTALL`): the abilities whose melee names a second bone (field 20)
+    /// are pinned: Swirlwind and its prestige spin, both the candy barbarian's. Also prints whether
+    /// its skeleton holds that bone, and how far from the feet each pass's anchors and far end
+    /// reach in its window.
     #[test]
     fn the_class_swings_second_bones_are_printed() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -1172,7 +1171,7 @@ mod tests {
         assert!(smash[0].hits().all(|at| (at - 0.8).abs() < 1e-3));
         // The class gem's horse shot, which a swap puts on the knight's bar, hits once 0.17 s into
         // `charge_instant` at speed 1, read when its class is listed (FACT, its animation's `hit`
-        // event; the knight's step KN9, D17).
+        // event).
         assert!(swings.get("abilities/knight/horse_shot").is_empty());
         let more = Swings::default().with_more(&install, "knight", ["abilities/knight/horse_shot"]);
         let horse = more.get("abilities/knight/horse_shot");
@@ -1205,7 +1204,7 @@ mod tests {
             .collect();
         eprintln!("at the attack speed: {scaled:?}");
         // Where a melee's slow comes off after its end: each variant's next-swing point at speed
-        // 1, its `interruptible`, else its end (troved's `VariantSwing::of`; the gaps step G2).
+        // 1, its `interruptible`, else its end (troved's `VariantSwing::of`).
         let points = |ability: &str| -> Vec<String> {
             let point = |p: &SwingPath| p.interruptible().unwrap_or(p.duration);
             let paths = swings.get(ability).iter();

@@ -22,6 +22,7 @@
 //! | 0x172 lock | 12 its keys, f0 of each | [`Prefab::keys`] |
 //! | 0x1DE requirements, 0x220 set removal, 0x162 cap, 0x122 text keys | 0 and 1 the conditions, 2; 0 seconds; 0, 1, 3, 6; 0 its keys | [`Requirements`], [`Prefab::sets_removal`], [`AreaCap`], [`TextKey`] |
 //! | 0x2A bounds, 0x0A rigid body, 0x16 slots | 0; 4 a capsule, a box or a compound's shapes, 11 mask, 12 group; 0's count | [`Prefab::bounds`], [`RigidBody`], [`Prefab::slots`] |
+//! | 0xD8 chest | s1 0 its kind | [`Prefab::chest_kind`] |
 //! | 0x56 brain, 0xDE behaviour host | 19 sequences; 0 the behaviour | [`Sequence`], [`Behaviour`] |
 //! | 0x19A attached | 0 the owner's bone | [`Prefab::attached`], [`Prefab::familiar_form`] |
 //! | 0xBA shooter use, 0x6C melee, 0x11E brain use, 0x10E self-cast | s1; its volume; 0's class, s1 1; s1 | [`super::Shooter`], [`super::MeleeVolume`], [`Prefab::brain_use`], [`Prefab::brain_shape`], [`super::SelfCast`] |
@@ -72,27 +73,26 @@ pub const APPLY_EFFECTS_COMPONENT: u64 = 0x5C;
 pub const INTERCEPT_COMPONENT: u64 = 0x1B4;
 /// The effect that spawns prefabs (index 141; the note's section 2.1).
 pub const SPAWN_PREFABS_COMPONENT: u64 = 0x11A;
-/// The effect that applies one of its entries by weight (index 275; census exe section 28).
+/// The effect that applies one of its entries by weight (index 275).
 pub const RANDOM_EFFECT_COMPONENT: u64 = 0x226;
 /// The random listener effect: 0x226's start with its own pick, which applies the picked
-/// listener's effect once (index 339; FACT `FUN_140797620`, `FUN_140797330`; the flask design's
-/// exe.md section 9): [`EffectDetail::RandomListener`], the Chaos and Vanguard Vials'.
+/// listener's effect once (index 339; FACT `FUN_140797620`, `FUN_140797330`):
+/// [`EffectDetail::RandomListener`], the Chaos and Vanguard Vials'.
 pub const RANDOM_LISTENER_COMPONENT: u64 = 0x2A6;
 /// The consume listener, `InventoryEventEffectSpawner` (index 240; FACT `FUN_1406e7530`,
 /// `FUN_1406e7480`, `FUN_1406e75a0`): [`UseTrigger`], every emblem's "on flask use".
 pub const USE_TRIGGER_COMPONENT: u64 = 0x1E0;
-/// The player-event listener (index 337; FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`;
-/// the flask design's exe.md sections 5 and 10): [`PlayerEvent`], the Quester's and Conjurer's
-/// Vials' charge back.
+/// The player-event listener (index 337; FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`):
+/// [`PlayerEvent`], the Quester's and Conjurer's Vials' charge back.
 pub const PLAYER_EVENT_COMPONENT: u64 = 0x2A2;
 /// The forced use, a timed stat set that uses its holder's item at a slot type again and again
-/// (index 280; FACT `FUN_14061ec80`, `FUN_14061eb00`; exe.md section 10):
+/// (index 280; FACT `FUN_14061ec80`, `FUN_14061eb00`):
 /// [`EffectDetail::ForcedUse`], the Berserker Emblem's frenzy.
 pub const FORCED_USE_COMPONENT: u64 = 0x230;
-/// The damage reflect (index 336; FACT `FUN_1406ed420`, `FUN_140733eb0`; exe.md section 10):
+/// The damage reflect (index 336; FACT `FUN_1406ed420`, `FUN_140733eb0`):
 /// [`Reflect`], the Damage Reflection Emblem's.
 pub const REFLECT_COMPONENT: u64 = 0x2A0;
-/// The effect that drops pickups, by the 0x4E beside it (index 234; the design's section 2.10).
+/// The effect that drops pickups, by the 0x4E beside it (index 234).
 pub const DROP_COMPONENT: u64 = 0x1D4;
 /// A drop's numbers, on a 0x1D4's prefab; on a mob, server-only data of its own (FACT, the schema).
 pub const DROP_TABLE_COMPONENT: u64 = 0x4E;
@@ -100,152 +100,142 @@ pub const DROP_TABLE_COMPONENT: u64 = 0x4E;
 pub const PICKUP_COMPONENT: u64 = 0x1D8;
 /// The effect that scales its holder while held (index 171; FACT `FUN_140736f10`, `FUN_140737100`).
 pub const RESIZE_COMPONENT: u64 = 0x156;
-/// The claim modifier, `ClaimModifier` (index 461; FACT `FUN_1405d4810`, `FUN_14063e540`,
-/// target/agents/notes/challenges/exe-ch6.md): [`EffectDetail::ClaimModifier`], the Dragon Coin
-/// Boosts'.
+/// The claim modifier, `ClaimModifier` (index 461; FACT `FUN_1405d4810`, `FUN_14063e540`):
+/// [`EffectDetail::ClaimModifier`], the Dragon Coin Boosts'.
 pub const CLAIM_MODIFIER_COMPONENT: u64 = 0x39A;
 /// The bare effect, its base alone (index 233; the note's section 2.1: the ice mage's passive).
 pub const BARE_EFFECT_COMPONENT: u64 = 0x1D2;
-/// The heal (index 235; FACT `FUN_1406e5e90`, target/agents/notes/census/exe.md section 9).
+/// The heal (index 235; FACT `FUN_1406e5e90`).
 pub const HEAL_COMPONENT: u64 = 0x1D6;
 /// The ability swap (index 321; FACT, the install: the class gems' effects, the note's section 2).
 pub const SWAP_COMPONENT: u64 = 0x282;
 /// The slot swap (index 151; FACT, the install: it names slot types, [`EffectDetail::SlotSwap`]).
 pub const SLOT_SWAP_COMPONENT: u64 = 0x12E;
-/// The fuel change, a pool's add or spend at its start (index 262; FACT `FUN_1406de0e0`, the ninja
-/// design's section 2.1).
+/// The fuel change, a pool's add or spend at its start (index 262; FACT `FUN_1406de0e0`).
 pub const FUEL_CHANGE_COMPONENT: u64 = 0x20C;
 /// The renew, which restarts its holder's held effects of its list (index 228; FACT
 /// `FUN_140734f40`, [`Renew`]).
 pub const RENEW_COMPONENT: u64 = 0x1C8;
 /// The removal, which ends some of its holder's held effects and is not held itself (index 379;
-/// FACT `FUN_14069b650`, census exe section 21; [`Remove`]).
+/// FACT `FUN_14069b650`; [`Remove`]).
 pub const REMOVE_COMPONENT: u64 = 0x2F6;
 /// The fuel tiers, effects its holder's pool of one fuel type puts on by tier (index 231; FACT
 /// `FUN_1406df160`, `FUN_1406dea80`; [`FuelTiers`]).
 pub const FUEL_TIERS_COMPONENT: u64 = 0x1CE;
 /// The fuel upgrades a minion holds on one of its own pools (index 263; FACT `FUN_1406e0480`,
-/// `FUN_1406e01a0`, the Tomb Raiser's step TR8): not an effect ([`FuelUpgrades`]).
+/// `FUN_1406e01a0`): not an effect ([`FuelUpgrades`]).
 pub const FUEL_UPGRADES_COMPONENT: u64 = 0x20E;
 /// The slow fall: while it is held, its holder's own client lets it fall no faster than |s1.f0|
-/// blocks a second (index 252; FACT `FUN_140740b20`, `FUN_140775ce0`; the gunslinger design's
-/// section 2.1).
+/// blocks a second (index 252; FACT `FUN_140740b20`, `FUN_140775ce0`).
 pub const SLOW_FALL_COMPONENT: u64 = 0x1F8;
-/// What a worn picker holds (index 274; FACT `FUN_1406cc050`, target/agents/notes/boom/map-exe.md
-/// section 1): an effect with no effect base, one section, so not one of [`EFFECT_COMPONENTS`].
+/// What a worn picker holds (index 274; FACT `FUN_1406cc050`): an effect with
+/// no effect base, one section, so not one of [`EFFECT_COMPONENTS`].
 pub const EQUIPMENT_ABILITY_COMPONENT: u64 = 0x224;
-/// The cooldown change (index 278; FACT `FUN_1406f7ca0`, target/agents/notes/census/exe.md section
-/// 19).
+/// The cooldown change (index 278; FACT `FUN_1406f7ca0`).
 pub const COOLDOWN_CHANGE_COMPONENT: u64 = 0x22C;
-/// The periodic self-apply (index 158; FACT `FUN_140705870`, `FUN_140705690`,
-/// target/agents/notes/census/exe.md section 22).
+/// The periodic self-apply (index 158; FACT `FUN_140705870`, `FUN_140705690`).
 pub const PERIODIC_COMPONENT: u64 = 0x13C;
-/// The combat-event trigger (index 150; FACT `FUN_140655ec0`, census exe section 1).
+/// The combat-event trigger (index 150; FACT `FUN_140655ec0`).
 pub const TRIGGER_COMPONENT: u64 = 0x12C;
 /// The jump trigger, on the 0x12C's base: a jump of its holder applies its s1 (index 452; FACT
-/// `FUN_140687030`, `FUN_1406c16c0`; faetrickster step FT3).
+/// `FUN_140687030`, `FUN_1406c16c0`).
 pub const JUMP_TRIGGER_COMPONENT: u64 = 0x388;
 /// The ride trigger, on the 0x12C's base: while its holder rides as its s2 asks, its s1 is held
-/// (index 45; FACT `FUN_1406fa050`, `FUN_1406f9f20`, `FUN_1406f9e70`; the Vanguardian's step CF3).
+/// (index 45; FACT `FUN_1406fa050`, `FUN_1406f9f20`, `FUN_1406f9e70`).
 pub const RIDE_TRIGGER_COMPONENT: u64 = 0x5A;
 /// The block trigger: a change of the block under its holder's feet or at its body applies the
-/// entries that match it (index 392; FACT ctor `0x14062bea0`, `FUN_14062c830`; the Vanguardian's
-/// step CF4).
+/// entries that match it (index 392; FACT ctor `0x14062bea0`, `FUN_14062c830`).
 pub const BLOCK_TRIGGER_COMPONENT: u64 = 0x310;
 /// The block id a 0x310 reads off the ground, and at a body out of any liquid (ours), which its
 /// last ids start at (FACT `0x14062bea0`).
 pub const NO_BLOCK: u16 = 0xFFFF;
 /// The periodic spawner, which applies its effect to what its finder picks (index 132; FACT
-/// `FUN_1405fc500`, census exe section 6).
+/// `FUN_1405fc500`).
 pub const PULSE_COMPONENT: u64 = 0x108;
 /// The pull, which moves its holder toward the entity its 0x0C f0 names, or down, on the
 /// holder's own client, the authority's for a mob (index 287; FACT `FUN_1406f3e80`,
-/// `FUN_1406f3910`; Shadow Titans step HK6).
+/// `FUN_1406f3910`).
 pub const PULL_COMPONENT: u64 = 0x23E;
 /// The damage modifier, a listener on its holder's hits (index 261; FACT `FUN_1406f89d0`,
-/// `FUN_1406f88b0`; Shadow Titans step DN1).
+/// `FUN_1406f88b0`).
 pub const DAMAGE_MODIFIER_COMPONENT: u64 = 0x20A;
 /// The shaped hit: at its start, on the server alone, its finder's targets take its hit once each
-/// (index 383; FACT `FUN_140668e50`, `FUN_140668ac0`; Shadow Titans step DN2).
+/// (index 383; FACT `FUN_140668e50`, `FUN_140668ac0`).
 pub const SHAPED_HIT_COMPONENT: u64 = 0x2FE;
 /// The spawner that applies its effect to its holder once, at its start (FACT `FUN_140703910`;
-/// the inline `onetimeeffectspawner`, by its layout, INFERRED; Shadow Titans step HK3).
+/// the inline `onetimeeffectspawner`, by its layout, INFERRED).
 const ONE_TIME_COMPONENT: u64 = 0x236;
-/// The slot cooldown, one-shot at its start (index 401; FACT `FUN_14079c9f0`, `FUN_14079c840`;
-/// solarion step SO5): [`SlotCooldown`].
+/// The slot cooldown, one-shot at its start (index 401; FACT `FUN_14079c9f0`, `FUN_14079c840`):
+/// [`SlotCooldown`].
 pub const SLOT_COOLDOWN_COMPONENT: u64 = 0x322;
 /// The immunity: while held, no hit takes anything of its holder (index 189; FACT
-/// `FUN_1406e7e20`, `FUN_1406e7e70`, `FUN_1408bfb90`; solarion step SO5):
+/// `FUN_1406e7e20`, `FUN_1406e7e70`, `FUN_1408bfb90`):
 /// [`EffectDetail::Immunity`].
 pub const IMMUNITY_COMPONENT: u64 = 0x17A;
 /// The stat transmutation: while held, the stats of the item its holder wears at a slot type
-/// count as other stats (FACT ctor `0x1407b47a0`, `FUN_1407b4a10`; bard step BD1): [`Transmute`].
+/// count as other stats (FACT ctor `0x1407b47a0`, `FUN_1407b4a10`): [`Transmute`].
 pub const TRANSMUTE_COMPONENT: u64 = 0x3E6;
-/// The energy set (index 1004; FACT `FUN_1405df1a0`, `FUN_1405df250`; lunarlancer step LL1):
+/// The energy set (index 1004; FACT `FUN_1405df1a0`, `FUN_1405df250`):
 /// [`SetEnergy`].
 pub const ENERGY_SET_COMPONENT: u64 = 0x7D8;
-/// The aura (FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`; lunarlancer step LL6):
+/// The aura (FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`):
 /// [`Aura`].
 pub const AURA_COMPONENT: u64 = 0x240;
-/// The energy VFX (FACT `FUN_1405d72b0`, `FUN_1405d7500`; lunarlancer step LL2): the client draws
+/// The energy VFX (FACT `FUN_1405d72b0`, `FUN_1405d7500`): the client draws
 /// its tiers from the energy it is told, and the authority runs its s1.f0 alone.
 pub const ENERGY_VFX_COMPONENT: u64 = 0x7DA;
 /// The grapple's attach, written inline as [`GRAPPLE_ATTACHED_EFFECT`] (FACT ctor `0x1406e0900`,
-/// `FUN_1406e0bc0`, `FUN_1406e0e30`; lunarlancer step LL8): [`EffectDetail::GrappleAttach`].
+/// `FUN_1406e0bc0`, `FUN_1406e0e30`): [`EffectDetail::GrappleAttach`].
 pub const GRAPPLE_ATTACH_COMPONENT: u64 = 0x27E;
-/// The cooldown watcher (index 344; FACT ctor `0x14065d590`; the Revenant's step RV5):
+/// The cooldown watcher (index 344; FACT ctor `0x14065d590`):
 /// [`EffectDetail::CooldownWatch`].
 pub const COOLDOWN_WATCH_COMPONENT: u64 = 0x2B0;
-/// The death-save block (index 354; FACT ctor `0x14066f630`; the Revenant's step RV5):
+/// The death-save block (index 354; FACT ctor `0x14066f630`):
 /// [`EffectDetail::SaveBlock`].
 pub const SAVE_BLOCK_COMPONENT: u64 = 0x2C4;
 /// The slot use, `TriggerInteractableEffect` (index 282; FACT `FUN_1407b5340` → `FUN_1407430e0`):
 /// [`EffectDetail::UseSlot`], the Death-Defying Vial's automatic drink.
 pub const USE_SLOT_COMPONENT: u64 = 0x234;
-/// The no-ride (index 384; FACT `FUN_14066f9b0`, `FUN_14066fa30`; the Dino Tamer's step DT6): while
+/// The no-ride (index 384; FACT `FUN_14066f9b0`, `FUN_14066fa30`): while
 /// held, its player rides and glides on nothing; its s1 f0, the authority's, says whether it rode
 /// at its start. Read as [`EffectDetail::Other`].
 pub const NO_RIDE_COMPONENT: u64 = 0x300;
 /// The inline class of [`GRAPPLE_ATTACH_COMPONENT`] (OBSERVED 4 of 4 attaches: told as it).
 pub const GRAPPLE_ATTACHED_EFFECT: &str = "grappleattachedeffect";
-/// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`, census exe
-/// section 18): one field, no effect base, so not one of [`EFFECT_COMPONENTS`].
+/// The removal time a 0x5C's child sets on its holder (index 272; FACT `FUN_1406ed7f0`): one
+/// field, no effect base, so not one of [`EFFECT_COMPONENTS`].
 pub const SET_REMOVAL_COMPONENT: u64 = 0x220;
-/// The cap on how many of a kind stand near each other (index 177; FACT `FUN_1406f4960`, census
-/// exe section 7).
+/// The cap on how many of a kind stand near each other (index 177; FACT `FUN_1406f4960`).
 pub const AREA_CAP_COMPONENT: u64 = 0x162;
 /// The pulses of a standing shape's hits (index 290, the exe's `beamdamage`; FACT `FUN_140611760`,
-/// `FUN_1406110b0`, target/agents/notes/boom/xreads.md X1).
+/// `FUN_1406110b0`).
 pub const BEAM_COMPONENT: u64 = 0x244;
 /// The area that applies an effect to the hostiles in its shape (index 172; FACT `FUN_1406e4fd0`,
 /// `FUN_1406e4ec0`, `FUN_1406e4e10`): one section, no effect base.
 pub const AREA_EFFECT_COMPONENT: u64 = 0x158;
-/// The scale by health (index 350; FACT `FUN_14072cfe0`, target/agents/notes/chloro/map-exe.md
-/// section 4).
+/// The scale by health (index 350; FACT `FUN_14072cfe0`).
 pub const SCALE_COMPONENT: u64 = 0x2BC;
-/// The played animation (index 349; FACT `FUN_1405fba90`, map-exe section 6): it removes itself at
-/// its start.
+/// The played animation (index 349; FACT `FUN_1405fba90`): it removes itself at its start.
 pub const ANIMATION_COMPONENT: u64 = 0x2BA;
 /// The hide of a slot type (FACT `FUN_1406cf2d0`, xreads X5), held as an effect.
 pub const SLOT_HIDE_COMPONENT: u64 = 0x298;
-/// The polymorph (index 213; FACT `FUN_14072afc0`, the Dracolyte's step DR7): [`Polymorph`].
+/// The polymorph (index 213; FACT `FUN_14072afc0`): [`Polymorph`].
 pub const POLYMORPH_COMPONENT: u64 = 0x1AA;
-/// The drain (index 303; FACT `FUN_140674200`, census exe section 11; the Dracolyte's step DR10):
-/// [`Drain`].
+/// The drain (index 303; FACT `FUN_140674200`): [`Drain`].
 pub const DRAIN_COMPONENT: u64 = 0x25E;
-/// The hit override (index 315; FACT `FUN_140734b00`, `FUN_1406f51d0`, knight step KN2):
+/// The hit override (index 315; FACT `FUN_140734b00`, `FUN_1406f51d0`):
 /// [`HitOverride`].
 pub const HIT_OVERRIDE_COMPONENT: u64 = 0x276;
-/// The taunt (index 331; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`, knight step
-/// KN6): [`Taunt`].
+/// The taunt (index 331; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`):
+/// [`Taunt`].
 pub const TAUNT_COMPONENT: u64 = 0x296;
-/// The damage share (index 406; FACT `FUN_14069abc0`, `FUN_14069ae20`, knight step KN7):
+/// The damage share (index 406; FACT `FUN_14069abc0`, `FUN_14069ae20`):
 /// [`Redirect`].
 pub const REDIRECT_COMPONENT: u64 = 0x32C;
-/// The absorb (index 304; FACT `FUN_1405f2e20`, `FUN_1405f2f70`, the Tomb Raiser's step TR7):
+/// The absorb (index 304; FACT `FUN_1405f2e20`, `FUN_1405f2f70`):
 /// [`Absorb`].
 pub const ABSORB_COMPONENT: u64 = 0x260;
-/// The leech (index 281; FACT `FUN_1406ecab0`, `FUN_1406eceb0`, the Tomb Raiser's step TR9):
+/// The leech (index 281; FACT `FUN_1406ecab0`, `FUN_1406eceb0`):
 /// [`Leech`].
 pub const LEECH_COMPONENT: u64 = 0x232;
 /// The effect entity's own component (index 130), empty: an effect whose prefab holds it and
@@ -256,20 +246,20 @@ pub const REMOVABLE_COMPONENT: u64 = 0x104;
 pub const FUEL_POOLS_COMPONENT: u64 = 0x1CC;
 /// The same hide for its holder's life, beside what else its holder is (FACT `FUN_1406cee90`, X5;
 /// [`HolderHide`]): not one of [`EFFECT_COMPONENTS`], and run on a 0x5C that is not held alone,
-/// which lives for no time, and on an ability entity (the Lunar Lancer's step LL5).
+/// which lives for no time, and on an ability entity.
 pub const HOLDER_HIDE_COMPONENT: u64 = 0x216;
 /// The 0x2BA mode that asks its holder's animation graph for its node (FACT `FUN_1405fab00`).
 pub const GRAPH_MODE: i64 = 1;
 /// The 0x2BA mode that plays its animation by name on its holder, which the client does (FACT
-/// `FUN_1405fab80`, no role check): the jubilant song's dance (the bard's step BD3).
+/// `FUN_1405fab80`, no role check): the jubilant song's dance.
 pub const NAMED_MODE: i64 = 0;
-/// The effects a creature's text keys apply (index 145; FACT `FUN_1405f38c0`, map-exe section 6).
+/// The effects a creature's text keys apply (index 145; FACT `FUN_1405f38c0`).
 pub const TEXT_KEYS_COMPONENT: u64 = 0x122;
 /// The text keys a player wears (s1 f0, as [`TEXT_KEYS_COMPONENT`]'s s0 f0; FACT `FUN_1405f3800`).
 pub const PLAYER_KEYS_COMPONENT: u64 = 0x278;
 /// How a brain uses an ability of its sequences (index 143): a `polymorphicobject` (FACT, the
 /// schema) whose class names it (`Shoot`, `Throw`, `AreaPhysics`, `finder`, `NoTarget` in the
-/// install, on NPC abilities alone; what each decides UNKNOWN, census exe section 4).
+/// install, on NPC abilities alone; what each decides UNKNOWN).
 pub const BRAIN_USE_COMPONENT: u64 = 0x11E;
 /// The transform; field 3 is its gravity (INFERRED: −24 on the ice mage's icicle, 0 on its
 /// bullets, the default −10 elsewhere; the note's section 4.2).
@@ -344,7 +334,7 @@ impl Prefabs {
 
     /// Whether a 0x278 of the table names the animation text key `text` (ASCII case ignored): a
     /// player's swing plans those keys whatever it wears at its begin, the key's moment judging
-    /// what it applies (the bard's step BD3).
+    /// what it applies.
     #[must_use]
     pub fn names_player_key(&self, text: &str) -> bool {
         self.player_keys.contains(&text.to_ascii_lowercase())
@@ -379,7 +369,7 @@ impl Prefabs {
         held.nth(index.parse::<usize>().ok()?).flatten()
     }
 
-    /// What the turret minion `creature` uses when it throws its own (piratelord step PC3): its
+    /// What the turret minion `creature` uses when it throws its own: its
     /// first sequence's first ability, a brain's 0x72 whose `Throw` names no spawner
     /// ([`Prefab::throws`]); `None` for a mob, any other brain or use.
     #[must_use]
@@ -433,7 +423,7 @@ impl Prefabs {
     }
 
     /// [`Prefabs::reach`] of a mob's chain, which stops at a creature an [`NPC_RANKED`] impact
-    /// bears too (Shadow Titans step LU1).
+    /// bears too.
     #[must_use]
     pub fn reach_mob<'a>(&'a self, start: impl IntoIterator<Item = &'a str>) -> Reach<'a> {
         self.reach_by(start, true, false)
@@ -574,8 +564,7 @@ pub struct Prefab {
     /// That effect's base's [`Refreshes`].
     pub refreshes: Refreshes,
     /// That effect's base's f9: for how many seconds an add of it refuses the next on its holder
-    /// (FACT CanApply `FUN_1406bffa0` reads the path's cooldown; INFERRED that the add starts it,
-    /// census section 33).
+    /// (FACT CanApply `FUN_1406bffa0` reads the path's cooldown; INFERRED that the add starts it).
     pub apply_cooldown: f32,
     /// Every `DamageParameters` it holds ([`DAMAGE_PARAMETERS`], in that list's order), with the
     /// component and field each sits in.
@@ -620,7 +609,7 @@ pub struct Prefab {
     /// 0x02 f22: its health (default −1, which the client takes for dead).
     pub health: Option<f64>,
     /// 0x02 f6 (default false): hostile hits can hit it, so a player's minion of it is the mobs'
-    /// (INFERRED, the Solarion design's D19: 1 on the phoenix and the decoy, 0 on the plants; in
+    /// (INFERRED: 1 on the phoenix and the decoy, 0 on the plants; in
     /// the exe a hit's knockback moves its holder, FACT `FUN_1408bfb90`, `FUN_1408c1170`).
     pub hittable: bool,
     /// 0x02 f15, f24 and f25: what a hit takes of it.
@@ -634,8 +623,7 @@ pub struct Prefab {
     pub world_health: bool,
     /// 0x0E f0: its stats by stat type, stat 2 its MaxHealth ([`Prefab::max_health`]).
     pub stats: Option<Vec<f32>>,
-    /// A 0x4E that names no item (f0 0, f5 empty): it drops nothing (INFERRED, the Dino Tamer's
-    /// step DT1).
+    /// A 0x4E that names no item (f0 0, f5 empty): it drops nothing (INFERRED).
     pub empty_table: bool,
     /// Its 0x4E's gear rule, a chest's or a mob's.
     pub loot: Option<LootSpec>,
@@ -677,8 +665,7 @@ pub struct Prefab {
     pub name: Option<String>,
     /// 0x50 f0 and 0x52 f0: its skeleton and its animation set, under `models/`.
     pub rig: Option<(String, String)>,
-    /// 0x19A f0: the owner's bone the client puts it on every frame (FACT `FUN_1406d3080`; the
-    /// Dracolyte's step DR4).
+    /// 0x19A f0: the owner's bone the client puts it on every frame (FACT `FUN_1406d3080`).
     pub attached: Option<String>,
     /// 0x1B2 f0: its parts that come off as its health falls, with their rig pieces.
     pub parts: Vec<super::PartEntry>,
@@ -688,6 +675,9 @@ pub struct Prefab {
     pub behaviour: Option<Behaviour>,
     /// 0x16 f0: how many slots it holds, a mob's ability slots or a chest's.
     pub slots: Option<usize>,
+    /// 0xD8 f0: the kind of chest it is, 0 a community chest, 1 a club's, 2 a club's officers'
+    /// (FACT, the install's three chest interactives; the window's branch `FUN_14026c0c0`).
+    pub chest_kind: Option<i64>,
     /// 0xBA s1: its use, a shooter's.
     pub shooter: Option<super::Shooter>,
     /// 0x11E f0's class: how a brain uses it ([`BRAIN_USE_COMPONENT`]).
@@ -749,7 +739,7 @@ impl Requirements {
     }
 }
 
-/// The cap 0x162 (FACT `FUN_1406f4960`, census exe section 7): at its entity's birth, while
+/// The cap 0x162 (FACT `FUN_1406f4960`): at its entity's birth, while
 /// `count` (raised by its f4 tags its owner holds) or more others that match stand within
 /// `radius`, the oldest goes; f2 has no reader.
 #[derive(Debug, Clone, PartialEq)]
@@ -763,7 +753,7 @@ pub struct AreaCap {
     /// Field 6: those holding this tag match; empty, those of the same prefab.
     pub tag: String,
     /// Field 4's `ModifierTag`s, each `{f0 tag, f1 int}`: the int is added to the cap while the
-    /// owner holds the tag (FACT, census exe section 7; the flask minions' `flaskEffectMultiminion`,
+    /// owner holds the tag (FACT; the flask minions' `flaskEffectMultiminion`,
     /// which the Vial of Minion Multiplication's worn effect holds).
     pub raised: Vec<(String, i64)>,
 }
@@ -801,7 +791,7 @@ pub enum Condition {
     Always,
     /// `setnone`: none of f0's conditions holds (INFERRED from its name and the Spit Fire nova's
     /// "not on cooldown" gate, as troved reads an item's `setnone` requirement,
-    /// `trove_world::requirements`; the Dracolyte's step DR5). Read when all of them are
+    /// `trove_world::requirements`). Read when all of them are
     /// ([`Condition::is_read`]); one over a class not read never holds (ours).
     SetNone(Vec<Condition>),
     /// `setall`: every one of f0's conditions holds, none holding too (FACT `FUN_14083ad50`). Read
@@ -1179,7 +1169,7 @@ impl Behaviour {
 
     /// Whether it walks: a chicken's `meleeBasic`, a phoenix's `minionMelee` (FACT `FUN_14074daf0`,
     /// `FUN_14074eb30`), a flask's floating eye's [`Behaviour::THROWER`], a mob's brain on a
-    /// player's minion (flask step FE6), or a [`Behaviour::MINION_SHOOTER`].
+    /// player's minion, or a [`Behaviour::MINION_SHOOTER`].
     #[must_use]
     pub fn walks(&self) -> bool {
         self.is("meleeBasic") || self.follows_owner() || self.is(Self::THROWER)
@@ -1382,6 +1372,10 @@ impl Prefab {
             behaviour: first_of(BEHAVIOUR_HOST)
                 .and_then(|object| object.get(0)?.as_object().map(Behaviour::read)),
             slots: first_of(ABILITY_SLOTS).map(|object| object.items(0).map_or(0, <[_]>::len)),
+            chest_kind: doc(CHEST_COMPONENT).map(|doc| {
+                let own = doc.sections.get(1).cloned().unwrap_or_default();
+                whole(&own, 0).unwrap_or(0)
+            }),
             shooter: doc(super::SHOOTER_USE)
                 .map(|doc| super::Shooter::read(doc.sections.get(1).unwrap_or(&Object::default()))),
             brain_shape: brain_use
@@ -1446,7 +1440,7 @@ impl Prefab {
 
     /// Whether its 0x1DE asks for a tag only an out-of-scope root gives
     /// ([`super::OUT_OF_SCOPE_TAGS`]): no player holds it, so the effect store never applies it
-    /// (FACT `FUN_1407354b0` needs all its conditions; the Dracolyte's step DR5).
+    /// (FACT `FUN_1407354b0` needs all its conditions).
     #[must_use]
     pub fn out_of_scope(&self) -> bool {
         let conditions = self.requirements.iter().flat_map(|r| &r.conditions);
@@ -1462,7 +1456,7 @@ impl Prefab {
         tags.any(out)
     }
 
-    /// Its form as a familiar's NPC (the Dracolyte's step DR4): a creature with a brain follows
+    /// Its form as a familiar's NPC: a creature with a brain follows
     /// its player (the fairy), one with 0x19A and neither a brain nor health rides its player's
     /// bone; `None` for neither.
     #[must_use]
@@ -1506,7 +1500,7 @@ impl Prefab {
     }
 
     /// What it lists, when it is an inline 0x5C: a spawn list with no time of its own, whose list
-    /// is what lands (bard step BD6).
+    /// is what lands.
     #[must_use]
     pub fn inline_list(&self) -> Option<&[String]> {
         match &self.effect.as_ref()?.detail {
@@ -1593,7 +1587,7 @@ impl Prefab {
 
     /// Whether a spawn of it is a body: health and no brain, and an inline 0x12C that fires at its
     /// death (FACT, the install: the bard's crystal, the Battle Royale bear trap, the turret mines;
-    /// ours, that it stands as a fuse does, `trove_world::ability_entities`; the bard's step BD4).
+    /// ours, that it stands as a fuse does, `trove_world::ability_entities`).
     #[must_use]
     pub fn is_body(&self) -> bool {
         self.health.is_some()
@@ -1603,8 +1597,7 @@ impl Prefab {
                 .any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.on_death))
     }
 
-    /// Whether a spawn of it is a fuse: a body with an inline 0x13C too (OBSERVED, the bombs;
-    /// strike step B4).
+    /// Whether a spawn of it is a fuse: a body with an inline 0x13C too (OBSERVED, the bombs).
     #[must_use]
     pub fn is_fuse(&self) -> bool {
         self.is_body()
@@ -1620,7 +1613,7 @@ impl Prefab {
     }
 
     /// The entries of its 0x2A6, none for any other prefab: its draw leaves out one whose chain the
-    /// engine does not run (ours, the flask design's section 3), so a readiness walk judges each
+    /// engine does not run (ours), so a readiness walk judges each
     /// apart ([`Prefabs::reach`]).
     #[must_use]
     pub fn drawn_apart(&self) -> &[(String, f32)] {
@@ -1835,6 +1828,8 @@ const RIGID_BODY: u64 = 0x0A;
 const TEAM: u64 = 0x0C;
 const STATS: u64 = 0x0E;
 const ABILITY_SLOTS: u64 = 0x16;
+/// An interactive chest's kind (0xD8, [`Prefab::chest_kind`]).
+const CHEST_COMPONENT: u64 = 0xD8;
 const BOUNDS: u64 = 0x2A;
 const LOCK: u64 = 0x172;
 pub(super) const BRAIN: u64 = 0x56;
@@ -1879,7 +1874,6 @@ pub struct HitClamp {
 impl HitClamp {
     /// What a hit of `amount` takes of a holder of `max` health.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn taken(&self, amount: f64, max: f64) -> f64 {
         if self.share >= 0.0 {
             return max * f64::from(self.share);
@@ -2179,7 +2173,6 @@ impl Effect {
                 on_magic_find: boolean(section(2), 0, false),
                 on_dungeon_done: boolean(section(2), 1, false),
                 cooldown: double(section(2), 2).unwrap_or(0.0),
-                #[allow(clippy::cast_possible_truncation)]
                 chance: double(section(2), 3).map_or(1.0, |chance| chance as f32),
             }),
             FORCED_USE_COMPONENT => EffectDetail::ForcedUse {
@@ -2416,7 +2409,7 @@ impl Refreshes {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectBase {
     /// Field 3 (default true): false refuses it in a PvP world (FACT CanApply `FUN_1406bbe00`
-    /// while `FUN_14092d550` is set; piratelord step PC2).
+    /// while `FUN_14092d550` is set).
     pub world_check: bool,
     /// Field 4: the duration in seconds; negative never ends (default −3.4 × 10³⁸).
     pub duration: f32,
@@ -2661,7 +2654,7 @@ pub enum EffectDetail {
     Other,
 }
 
-/// The 0x39A's s1 (FACT, target/agents/notes/challenges/exe-ch6.md): while it is held, a claim paid
+/// The 0x39A's s1 (FACT): while it is held, a claim paid
 /// to its holder gives each of `items` it holds times its factor, the extra at most what `coins`
 /// leaves, counted in s1 f2; at `coins` given the effect ends. Below 1, `coins` sets no limit.
 #[derive(Debug, Clone, PartialEq)]
@@ -2722,23 +2715,21 @@ pub struct SetEnergy {
 impl SetEnergy {
     /// The energy its start sets, `start` cast as the exe casts it.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn at_start(&self) -> i32 {
         self.start as i32
     }
 
     /// The energy its end sets, `end` cast so.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn at_end(&self) -> i32 {
         self.end as i32
     }
 }
 
-/// The 0x240 (s1; FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`, map-exe section 4): a
+/// The 0x240 (s1; FACT `FUN_140600970`, `FUN_140600b60`, `FUN_140600ae0`): a
 /// held 0x5C of its f0 to f3 whose CanApply refuses a new copy beside a held one of its prefab, and
 /// which ends when its source goes. Its f4 is not read as blocks (every install aura holds 1), nor
-/// f1 (all 1) or f5: its reach is the 0x108 that applied it (the Lunar Lancer's D21).
+/// f1 (all 1) or f5: its reach is the 0x108 that applied it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Aura {
     /// Fields 0, 2 (default false: held, ours; the 0x5C's is true) and 3 (default true).
@@ -2757,7 +2748,7 @@ impl Aura {
     }
 }
 
-/// The 0x276 (s1; FACT `FUN_140734b00`, `FUN_1406f51d0`, census exe section 12): while held, a
+/// The 0x276 (s1; FACT `FUN_140734b00`, `FUN_1406f51d0`): while held, a
 /// strike of its holder's item of slot type `slot_type` deals `hit` in place of its own, keeping
 /// the item's damage type where `hit`'s is 4. Its hit's f16 and f20 are reached as every hit's.
 #[derive(Debug, Clone, PartialEq)]
@@ -2768,7 +2759,7 @@ pub struct HitOverride {
     pub hit: DamageParameters,
 }
 
-/// The 0x296 (s1; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`, map-exe section 2): at
+/// The 0x296 (s1; FACT `FUN_1407a2840`, `FUN_1407a2780`, `FUN_1407a2ba0`): at
 /// each tick it is held, its holder's brain takes the taunter as its target where that is a valid
 /// one, or with a finder of its own, which runs about the taunter every second, each mind it found
 /// takes the holder; at its end the holder's target is cleared. Without a finder it does nothing
@@ -2784,11 +2775,11 @@ impl Taunt {
     /// The taunter its caster, 0x0C f0 (the default).
     pub const OWNER: i64 = 0;
     /// The taunter its parent, 0x0C f1: on the install a minion's swing's alone, whose caster is
-    /// the minion, which troved takes (INFERRED, the Dino Tamer's step DT1).
+    /// the minion, which troved takes (INFERRED).
     pub const PARENT: i64 = 1;
 }
 
-/// The 0x23E (s1; FACT `FUN_1406f3e80`, `FUN_1406f3910`, the Hydrakken's map-exe section 3): at
+/// The 0x23E (s1; FACT `FUN_1406f3e80`, `FUN_1406f3910`): at
 /// each tick it moves its holder, unless tagged [`Pull::IMMUNE`], toward its caster, 0x0C f0, by
 /// min(d − `inner`, `speed` × clamp(age ÷ `ramp`, 0, 1) × dt) while `inner` ≤ d ≤ `outer`, d
 /// between their positions, and with no caster it removes itself. On a player its client does it;
@@ -2820,7 +2811,7 @@ impl Pull {
     }
 }
 
-/// The 0x32C (s1; FACT `FUN_14069abc0`, `FUN_14069ae20`, map-exe section 1): each hit on its
+/// The 0x32C (s1; FACT `FUN_14069abc0`, `FUN_14069ae20`): each hit on its
 /// holder not itself a share gives round(its amount × `health`) to the effect's caster, present
 /// and alive, as a fresh hit through the caster's own damage apply, after the holder's
 /// IncomingDamageMod and shields; no range check.
@@ -2840,7 +2831,7 @@ impl Redirect {
     }
 }
 
-/// The 0x260 (s1; FACT `FUN_1405f2e20`, `FUN_1405f2f70`, the Tomb Raiser's map-exe section 1): at
+/// The 0x260 (s1; FACT `FUN_1405f2e20`, `FUN_1405f2f70`): at
 /// its start its receiver, where it holds [`FUEL_POOLS_COMPONENT`], gains `amount` of its pool of
 /// `kind` through the clamped add; then its holder goes 0.001 s later with `removes`, else the
 /// absorb alone ends. Its f3 and f4 are VFX the clients play.
@@ -2857,7 +2848,7 @@ pub struct Absorb {
     pub removes: bool,
 }
 
-/// The 0x232 (s1; FACT `FUN_1406eceb0`, the Tomb Raiser's map-exe section 4): each hit its holder
+/// The 0x232 (s1; FACT `FUN_1406eceb0`): each hit its holder
 /// deals that takes health heals the holder int(its damage × `health`), heal type 5, and with
 /// `once` only the first, the leech spent until it ends; without, every one. Its f5 and f6 are VFX
 /// the clients play, its f7 UNKNOWN.
@@ -2882,7 +2873,7 @@ impl Leech {
     }
 }
 
-/// The 0x226 (s1; FACT `FUN_140797330`, `FUN_140797040`, census exe section 28): the authority picks
+/// The 0x226 (s1; FACT `FUN_140797330`, `FUN_140797040`): the authority picks
 /// one entry by weight and applies it to the holder; no client draws.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RandomEffect {
@@ -2922,8 +2913,7 @@ impl RandomEffect {
     }
 }
 
-/// The 0x1E0 (FACT `FUN_1406e7530`, `FUN_1406e7480`, `FUN_1406e75a0`; the flask design's exe.md
-/// sections 5 and 9): when its holder consumes an item of item type `item_type` and `on_consume`
+/// The 0x1E0 (FACT `FUN_1406e7530`, `FUN_1406e7480`, `FUN_1406e75a0`): when its holder consumes an item of item type `item_type` and `on_consume`
 /// is set, it applies `applies` in that call, unless its own cooldown, keyed by its own path, runs,
 /// CanApply refuses the effect or a draw in [0, 1] passes `chance`; an apply that made an effect
 /// starts that cooldown, one charge, with no strings. Every s2 field is read.
@@ -2941,8 +2931,7 @@ pub struct UseTrigger {
     pub item_type: i64,
 }
 
-/// The 0x2A2 (FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`; the flask design's exe.md
-/// sections 5 and 10): at an event of its player holder that s2 names, it applies `applies` to
+/// The 0x2A2 (FACT `FUN_1407c91f0`, `FUN_1407c9420`, `FUN_1407c9560`): at an event of its player holder that s2 names, it applies `applies` to
 /// it, unless its own cooldown, keyed by its own path, runs, CanApply refuses the effect or a draw
 /// in [0, 1] passes `chance`; an apply that made an effect starts that cooldown, one charge, with
 /// no strings, as the 0x1E0 ([`UseTrigger`]). The exe queues the holders an event names and
@@ -2966,9 +2955,9 @@ pub struct PlayerEvent {
     pub chance: f32,
 }
 
-/// The 0x2A0 (s1; FACT `FUN_1406ed420`, `FUN_1406ed480`, `FUN_140733eb0`; the flask design's
-/// exe.md section 10): while held it hears each damage its holder takes, and unless the hit is a
-/// reflected one (the event's +0x8C) or its attacker holds a tag of `spared_tags`, deals the
+/// The 0x2A0 (s1; FACT `FUN_1406ed420`, `FUN_1406ed480`, `FUN_140733eb0`): while held it hears
+/// each damage its holder takes, and unless the hit is a reflected one (the event's +0x8C) or its
+/// attacker holds a tag of `spared_tags`, deals the
 /// attacker `share` × the damage taken, truncated, as a hit of the holder's of the same damage
 /// type, marked reflected (INFERRED: the flag the same +0x8C), and plays its two FX.
 #[derive(Debug, Clone, PartialEq)]
@@ -2993,7 +2982,7 @@ impl Reflect {
     }
 }
 
-/// The 0x4E beside a 0x1D4 (server-only fields, FACT the schema; the design's section 2.10): cubes
+/// The 0x4E beside a 0x1D4 (server-only fields, FACT the schema): cubes
 /// of a pickup item for each player near.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PickupDrop {
@@ -3003,11 +2992,10 @@ pub struct PickupDrop {
     pub item: String,
     /// Field 18: the sound its cubes carry.
     pub sound: String,
-    /// Field 19: how near a player must stand, in blocks (the only reach-like field; ours,
-    /// INFERRED, the design's D8).
+    /// Field 19: how near a player must stand, in blocks (the only reach-like field; INFERRED).
     pub reach: f32,
-    /// Field 14: its cubes are for its caster's player alone (INFERRED, the Candy Barbarian's
-    /// step CB1: the `_personal` drops, OBSERVED 2 of 2 subclass candies).
+    /// Field 14: its cubes are for its caster's player alone (INFERRED: the
+    /// `_personal` drops, OBSERVED 2 of 2 subclass candies).
     pub personal: bool,
     /// Field 25: a loot table of the server's, by name (a gearcraft leaf's
     /// `gearcrafting_crafted_<slot>_<class>` or `gearcrafting_vault_<slot>_<class>`; FACT values,
@@ -3046,8 +3034,7 @@ impl PickupDrop {
     }
 }
 
-/// A 0x4E's gear rule, a chest's or a mob's (FACT the fields and values; INFERRED their reading,
-/// progression design-final 2.1 and 2.2).
+/// A 0x4E's gear rule, a chest's or a mob's (FACT the fields and values; INFERRED their reading).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LootSpec {
     /// Field 7: at 1 or more, how many gear pieces each player near gets (2 on a lair chest, 3 on
@@ -3115,7 +3102,7 @@ pub const POLYMORPH_HIDES: ([i64; 2], i64) = ([4, 5], 2);
 /// flags these when the use's +0xD8 is set, INFERRED a class bar's use).
 pub const POLYMORPH_FREE_USE_SLOTS: [i64; 11] = [1, 2, 3, 17, 18, 19, 23, 24, 39, 51, 52];
 
-/// The 0x1AA (s1; FACT `FUN_14072afc0`, `FUN_14072b450`; the Dracolyte's step DR7): while held,
+/// The 0x1AA (s1; FACT `FUN_14072afc0`, `FUN_14072b450`): while held,
 /// its player wears this rig and animation set, its footsteps' kind, and with f5 its hat and face
 /// hidden ([`POLYMORPH_HIDES`]); its end gives the class's back and ends the use in progress.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -3171,13 +3158,12 @@ impl Polymorph {
 /// The tag that keeps its holder from a [`Drain`] (FACT `FUN_140674200`).
 pub const NO_DRAIN: &str = "nodrain";
 
-/// The 0x25E (s1; FACT `FUN_140674200`, `FUN_1406745d0`, `FUN_140674020`, census exe section 11;
-/// the Dracolyte's step DR10, the Tomb Raiser's TR4): at its start and every f1 seconds on, unless
-/// its holder is tagged [`NO_DRAIN`], its holder loses f2 + f7 × its most health, killed
-/// (`FUN_1408c0b30 (4, 7)`) when that would leave it under 1, and f3 + f8 × its whole most energy,
-/// into debt; before each, with f4 it ends at health under 1 (not read: that is a dead minion), with
-/// f5 at energy under 1, taking nothing. Its four handlers are not read (nothing sends them,
-/// INFERRED).
+/// The 0x25E (s1; FACT `FUN_140674200`, `FUN_1406745d0`, `FUN_140674020`): at its start and
+/// every f1 seconds on, unless its holder is tagged [`NO_DRAIN`], its holder loses f2 + f7 × its
+/// most health, killed (`FUN_1408c0b30 (4, 7)`) when that would leave it under 1, and f3 + f8 ×
+/// its whole most energy, into debt; before each, with f4 it ends at health under 1 (not read:
+/// that is a dead minion), with f5 at energy under 1, taking nothing. Its four handlers are not
+/// read (nothing sends them, INFERRED).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Drain {
     /// Field 1 (default 1): seconds between its ticks.
@@ -3204,8 +3190,8 @@ impl Drain {
         }
     }
 
-    /// Whether it takes health, which troved takes of a minion or a body alone (ours, the Tomb
-    /// Raiser design's D7: no listed chain drains a player's or a mob's health).
+    /// Whether it takes health, which troved takes of a minion or a body alone (ours: no
+    /// listed chain drains a player's or a mob's health).
     #[must_use]
     pub fn takes_health(&self) -> bool {
         self.health != 0 || self.health_share != 0.0
@@ -3219,7 +3205,6 @@ impl Drain {
 
     /// What a tick takes of a holder of `most` whole energy, truncated (FACT `FUN_140674200`).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn taken_energy(&self, most: i32) -> i32 {
         (self.energy.0 as f32 + most as f32 * self.energy.1) as i32
     }
@@ -3227,7 +3212,6 @@ impl Drain {
     /// What a tick takes of a holder of `most` health.
     #[must_use]
     pub fn taken(&self, most: f64) -> f64 {
-        #[allow(clippy::cast_precision_loss)]
         let flat = self.health as f64;
         flat + f64::from(self.health_share) * most
     }
@@ -3241,11 +3225,11 @@ pub struct Renew {
     /// Field 0: the effects it restarts ([`prefab_key`]).
     pub effects: Vec<String>,
     /// Field 1: the match also takes its source (the solarion's alone; refused by
-    /// [`super::Readiness`], the ninja design's D24).
+    /// [`super::Readiness`]).
     pub by_source: bool,
 }
 
-/// The 0x2F6 (s1; FACT `FUN_14069b650`, census exe section 21): at its start, on the authority
+/// The 0x2F6 (s1; FACT `FUN_14069b650`): at its start, on the authority
 /// alone, its holder's first held effect of each of `paths` and every one it holds carrying one of
 /// `tags` end; then it removes itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -3256,7 +3240,7 @@ pub struct Remove {
     pub tags: Vec<String>,
 }
 
-/// The 0x12E (s1; FACT, target/agents/notes/step11/map-exe.md section 4): it rebinds nothing, but
+/// The 0x12E (s1; FACT): it rebinds nothing, but
 /// while held the 0x144 picker bound at its holder's slot type `picker` plays `plays`, the old value
 /// kept in its f10 (`FUN_1407a1300`). The install's 13 write f8 19 (AbilitySwap2) or 23
 /// (AbilitySwap3) and f9 17 (BasicAbility) or 1 (FACT, the install).
@@ -3273,10 +3257,9 @@ pub struct SlotSwap {
     pub ends_mid_use: bool,
 }
 
-/// The 0x1CE (s1; FACT `FUN_1406dea80`, `FUN_1406deda0`, `FUN_1406ded30`, the ninja design's
-/// section 2.4): at its start and at each change of its holder's pool of its type, the tiers whose
-/// level the change crosses go on. The client draws its s1.f3 effects itself (FACT
-/// `FUN_1402514c0`).
+/// The 0x1CE (s1; FACT `FUN_1406dea80`, `FUN_1406deda0`, `FUN_1406ded30`): at its start and at
+/// each change of its holder's pool of its type, the tiers whose level the change crosses go on.
+/// The client draws its s1.f3 effects itself (FACT `FUN_1402514c0`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FuelTiers {
     /// Field 0: the fuel type.
@@ -3292,7 +3275,7 @@ pub struct FuelTiers {
     pub ends_tiers: bool,
 }
 
-/// The 0x20E (FACT `FUN_1406e0480`, `FUN_1406e01a0`, the Tomb Raiser's map-exe section 9): on its
+/// The 0x20E (FACT `FUN_1406e0480`, `FUN_1406e01a0`): on its
 /// holder's own pool of `kind`, each upgrade whose level the pool reaches applies once and stays
 /// while its holder lives, on the authority alone. f2, the start level, is 0 in every install
 /// prefab and not read; an upgrade's skin f2 and its sounds and VFX f4 to f6 every client plays.
@@ -3500,8 +3483,8 @@ pub struct Shield {
     /// Field 7 (default −1): FACT `FUN_14078bd40` sets s2.f9 to now + it at each clamp; INFERRED,
     /// the spacing of the hit sound (s2.f0).
     pub field_7: f32,
-    /// Field 8 (default true): it goes after [`Shield::uses`] hits (the note's section 2.1:
-    /// iceward's false, it stays; plan step 5).
+    /// Field 8 (default true): it goes after [`Shield::uses`] hits
+    /// (iceward's false, it stays).
     pub consumed: bool,
     /// Field 11: a clamped hit's energy damage is zeroed too (FACT `FUN_14078bbb0`, the record's
     /// `+0x84`).
@@ -3624,7 +3607,7 @@ pub struct DamageOverTime {
     /// start (FACT `FUN_140669c90`).
     pub growth: f32,
     /// Field 13: it is refused outside a PvP world (INFERRED: the install's two holders are the
-    /// `_pvp` twins of PvE ones; the Revenant's step RV3).
+    /// `_pvp` twins of PvE ones).
     pub pvp_only: bool,
 }
 
@@ -3633,7 +3616,6 @@ impl DamageOverTime {
     /// so far: [`Self::growth`] × `hit`'s values added to `grown`'s f12, and to its f32 in float,
     /// truncated (FACT `FUN_140669c90`).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
     pub fn grow(&self, hit: &DamageInfo, grown: &DamageInfo) -> DamageInfo {
         DamageInfo {
             factor: grown.factor + self.growth * hit.factor,
@@ -3643,13 +3625,12 @@ impl DamageOverTime {
     }
 }
 
-/// The effects 0x5C applies (s1; FACT `FUN_140792c10`, `FUN_140792900`, census exe section 10).
+/// The effects 0x5C applies (s1; FACT `FUN_140792c10`, `FUN_140792900`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ApplyEffects {
     /// Field 0: the effects it applies, in order.
     pub effects: Vec<String>,
-    /// Field 7: a held one ends when a child of one of these paths ends (FACT census exe section
-    /// 10).
+    /// Field 7: a held one ends when a child of one of these paths ends (FACT).
     pub field_7: Vec<String>,
     /// Not field 2 (default true, gone once it applied): it is held, as any effect.
     pub held: bool,
@@ -3663,15 +3644,14 @@ pub struct ApplyEffects {
     pub ends_at_begin: bool,
     /// Field 10: how many seconds after its add it applies its list (FACT `FUN_140792c10`), or at
     /// its end if that comes first: the official server applied the World Ender's at its base's
-    /// end, 1 s, not this 1.5 (OBSERVED 103-463 capture 2026-11-14, 3 of 3).
+    /// end, 1 s, not this 1.5 (OBSERVED 103-463 capture, 3 of 3).
     pub delay: f64,
     /// Its base's HUD icon, s0 f16: a held one with an icon is told (INFERRED: Empowered Growth's
     /// is, the gatling's full spawner without one is not).
     pub icon: String,
 }
 
-/// The periodic self-apply of 0x13C (FACT `FUN_140705870`, `FUN_140705690`, census exe section
-/// 22).
+/// The periodic self-apply of 0x13C (FACT `FUN_140705870`, `FUN_140705690`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Periodic {
     /// s1: what it applies to its holder.
@@ -3685,7 +3665,7 @@ pub struct Periodic {
     pub at_once: bool,
 }
 
-/// The scale by health of 0x2BC (FACT `FUN_14072cfe0`, `FUN_14072cf00`; map-exe section 4): its
+/// The scale by health of 0x2BC (FACT `FUN_14072cfe0`, `FUN_14072cf00`): its
 /// holder's health share, mapped from `share` onto `scale`, is the factor of its drawn size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrowthScale {
@@ -3765,7 +3745,7 @@ impl BlockEntry {
 }
 
 /// What a 0x12C, a 0x108 or a 0x13C applies, their one s1 (FACT, its visitor `FUN_1406c1860`;
-/// census exe sections 1 and 6; the schema gives 0x13C's s1 the same four fields, types, flags and
+/// the schema gives 0x13C's s1 the same four fields, types, flags and
 /// defaults).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Applies {
@@ -3791,10 +3771,10 @@ impl Applies {
     }
 }
 
-/// The trigger's events the engine does not run, by field (FACT, census exe section 1): all but
+/// The trigger's events the engine does not run, by field (FACT): all but
 /// f0, f1, f2, f3, f8, f9, f10, f13, f14, f15, f17, f26, f28 and f35, f14's removal f21, run as
 /// f20, and f33 and f34 as shares, and f37, a lethal hit its armor takes, which is never heard:
-/// troved gives no player armor (FACT `FUN_1408bfb90`; the Revenant's step RV5).
+/// troved gives no player armor (FACT `FUN_1408bfb90`).
 const UNRUN_EVENTS: [u64; 7] = [11, 12, 18, 32, 36, 38, 39];
 
 /// A jump's start, the one phase of 0x388's s2 f0 that fires (FACT, its names `0x1413576c0`).
@@ -3803,24 +3783,22 @@ pub const JUMP_STARTED: i64 = 0;
 /// How near f9's death must be, in blocks, 3D (FACT `FUN_140655a20`: distance² under 400).
 pub const NEAR_DEATH_REACH: f32 = 20.0;
 
-/// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`, census exe
-/// section 1), each field at the schema's default when left out.
+/// The combat-event trigger of 0x12C (s2; FACT `FUN_140655ec0`, `FUN_140654cb0`),
+/// each field at the schema's default when left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trigger {
     /// s1: what it applies.
     pub applies: Applies,
-    /// Field 0: a hit of at least 1 its holder lives through, but a spike's (FACT `FUN_1406554e0`;
-    /// knight step KN5).
+    /// Field 0: a hit of at least 1 its holder lives through, but a spike's (FACT `FUN_1406554e0`).
     pub on_taken: bool,
     /// Field 8: such a hit whose attacker has a brain, a mob or a minion, a bullet's its owner one
-    /// step up (FACT `FUN_1406554e0`, `FUN_1408d9450`; the Candy Barbarian's step CB2).
+    /// step up (FACT `FUN_1406554e0`, `FUN_1408d9450`).
     pub on_taken_by_brain: bool,
     /// Field 1: its holder deals damage.
     pub on_dealt: bool,
     /// Field 2: its holder dies (FACT `FUN_14066c0c0`, the killing hit).
     pub on_death: bool,
-    /// Field 13: its holder deals a critical hit (FACT census exe section 1; the Tomb Raiser's
-    /// step TR9).
+    /// Field 13: its holder deals a critical hit (FACT).
     pub on_critical: bool,
     /// Field 9: a creature hostile to its holder dies within [`NEAR_DEATH_REACH`] of it, whoever
     /// killed it (FACT `FUN_140655a20`).
@@ -3874,7 +3852,7 @@ pub struct Trigger {
     pub on_begin: i64,
     /// Field 20: what it applied ends at any end of its holder's use of that item, as the 0x6A
     /// end calls its listener slots 4 and 5 at each (FACT `FUN_1407647e0`, `FUN_140654e70`); so
-    /// with f21, the removal at the item's end (FACT census exe section 1; the Solarion's D11).
+    /// with f21, the removal at the item's end (FACT).
     pub removes_at_end: bool,
     /// Field 33 (default −1): at 0 or more, a set of its player holder's whole energy fires it
     /// when the new share of the integer maximum is at or below it (FACT `FUN_140655980`,
@@ -3984,8 +3962,8 @@ impl Trigger {
     }
 }
 
-/// The periodic spawner of 0x108 (s2; FACT `FUN_1405fcc90`, `FUN_1405fc500`, census exe section
-/// 6). Its targets are its own prefab's finder's ([`Prefab::finder`]), or without one the hostiles
+/// The periodic spawner of 0x108 (s2; FACT `FUN_1405fcc90`, `FUN_1405fc500`).
+/// Its targets are its own prefab's finder's ([`Prefab::finder`]), or without one the hostiles
 /// in its own shape, f2 (FACT `FUN_1405fc160`, `FUN_1406c2360`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pulse {
@@ -4002,29 +3980,28 @@ pub struct Pulse {
     /// Field 3: it applies to its holder instead, once, when it found any.
     pub at_holder: bool,
     /// Field 4: its finder keeps its holder among the candidates (FACT `FUN_1405fc500`, the byte
-    /// +0xA38; the Solarion's design section 1.1).
+    /// +0xA38).
     pub keeps_holder: bool,
     /// Field 6 (default 0): seconds to its first fire; at its start when 0 or less.
     pub delay: f64,
 }
 
 impl Pulse {
-    /// Whether its shape sits at a bone or an offset, which the engine runs on a mob alone, posed
-    /// (Shadow Titans steps S2b and DN3).
+    /// Whether its shape sits at a bone or an offset, which the engine runs on a mob alone, posed.
     #[must_use]
     pub fn sits_aside(&self) -> bool {
         self.offset != [0.0; 3] || !self.bone.is_empty()
     }
 }
 
-/// The intercept of 0x1B4 (s1). FACT census exe section 24 and `FUN_1406e6670`, its fire (the
-/// Solarion's step SO1): f3 makes it go after each fire, applied or not, and f6 catch only its own
+/// The intercept of 0x1B4 (s1). FACT `FUN_1406e6670`, its fire:
+/// f3 makes it go after each fire, applied or not, and f6 catch only its own
 /// caster's effects; the ice mage's counters (`iceshards_npc_intercept_*`) write both, its stun
 /// immunity neither.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Intercept {
-    /// Field 2: the mode: 0, 1 and 5 catch an effect at its add, only 1 blocking it (plan step
-    /// 4), and 2 at its removal from the holder (FACT `FUN_1406e6d30`).
+    /// Field 2: the mode: 0, 1 and 5 catch an effect at its add, only 1 blocking it,
+    /// and 2 at its removal from the holder (FACT `FUN_1406e6d30`).
     pub mode: i64,
     /// Field 3: the intercept goes after each fire.
     pub removes: bool,
@@ -4121,8 +4098,7 @@ pub struct SpawnPrefabs {
     /// The bools of fields 3, 9 and 12 (default true) and 13, 19 and 20 (default false), in that
     /// order. f20 refuses it outside a PvP world (FACT `FUN_1407951b0`). f9 is whether its spawns
     /// drop loot (FACT, `FUN_1407954b0`'s help texts in field order, which name f12 the team and
-    /// f13 the owner's prefab; the engine's team of f9 and stats of f12 are INFERRED, the
-    /// Solarion's step SO9).
+    /// f13 the owner's prefab; the engine's team of f9 and stats of f12 are INFERRED).
     pub flags: [bool; 6],
 }
 
@@ -4204,7 +4180,7 @@ impl SpawnPrefabs {
 pub const NPC_ZONE: i64 = 2;
 
 /// The spawn type `NpcRanked` (the same enum): a creature a mob's 0x146 bears of it is a mob of
-/// its own too ([`Prefabs::reach_mob`]; Shadow Titans step LU1); a player's stays its minion.
+/// its own too ([`Prefabs::reach_mob`]); a player's stays its minion.
 pub const NPC_RANKED: i64 = 1;
 
 /// The 0x11A place that spawns at its holder (FACT, the install: the ice mage's two explosion
@@ -4277,7 +4253,7 @@ impl ThrowTarget {
     }
 
     /// Whether the engine runs it: at the brain's target (`NpcTarget`, FACT `FUN_1406c7480`), by
-    /// the arc rule 1 or 2 (Shadow Titans step HK2; no Titan holds f6 0, FACT).
+    /// the arc rule 1 or 2 (no Titan holds f6 0, FACT).
     #[must_use]
     pub fn runs(&self) -> bool {
         self.finder.eq_ignore_ascii_case("NpcTarget") && matches!(self.arc, 1 | 2)
@@ -4286,7 +4262,7 @@ impl ThrowTarget {
 
 /// The numbers of a 0x11A's `RandomVelocity` place, f15.f1 (FACT: its visitor `FUN_14086e6c0`
 /// reads f4's f0 a vec3 and f1 and f2 vec2s; INFERRED their meanings from Mini Bloom's, which fit
-/// S1's one seed at a factor of 1.2; chloromancer design section 2.5).
+/// S1's one seed at a factor of 1.2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RandomVelocity {
     /// f3: where the spawn starts from the holder's feet.
@@ -4680,7 +4656,7 @@ impl Explosion {
 
 /// The effects 0x140 applies when its entity spawns (FACT `FUN_1406be050`). An ability item's own
 /// 0x140 lands on the item, not its player (FACT), so it does nothing and the engine runs none; its
-/// readiness still passes (Faerie Dance's; the Fae Trickster design's D10).
+/// readiness still passes (Faerie Dance's).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AtSpawn {
     /// Field 0: effects written inline, each a `polymorphicobject`.
@@ -4747,7 +4723,7 @@ const INLINE_MARK: char = '#';
 /// Hydrakken's pool's 0x236 and 0x226, FACT the schema's `SpawnRandomEffect.EffectEntry`; the
 /// Moon Pistol's 0x11A, INFERRED from its fields, [`super::RANKED_INLINE_CLASS`]; the spawn list's
 /// 0x5C, FACT its s1 fields 0 to 12 in the 53 the engine loads (57 in the dump), INFERRED the
-/// class, bard step BD6).
+/// class).
 const INLINE_COMPONENTS: [(&str, u64); 8] = [
     ("spawneffectseffect", APPLY_EFFECTS_COMPONENT),
     ("combateventeffectspawner", TRIGGER_COMPONENT),
@@ -4826,8 +4802,8 @@ impl Spawner {
 /// cut to its count.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finder {
-    /// f0 (default 1): how many it keeps; negative for all (plan step 6), but under a `Random`
-    /// sort as many (the Shadow Hunter's step SH2).
+    /// f0 (default 1): how many it keeps; negative for all, but under a `Random`
+    /// sort as many.
     pub count: i64,
     /// f1's class: where candidates come from (`Chunk`, `Physics`).
     pub source: String,
@@ -4893,9 +4869,9 @@ impl Finder {
         }
     }
 
-    /// The class of it the engine does not run whole (ours; Shadow Titans step DN4): a `Chunk`
+    /// The class of it the engine does not run whole (ours): a `Chunk`
     /// taking a type but [`CANDIDATE_TYPES`], [`SERVER_ENTITY`] and [`CHUNK_ENTITY`], or a
-    /// [`HAS_COMPONENT`] naming one not in [`COMPONENT_NAMES`] (piratelord step PC1).
+    /// [`HAS_COMPONENT`] naming one not in [`COMPONENT_NAMES`].
     #[must_use]
     pub fn unrun(&self) -> Option<&'static str> {
         let known = |kind: &i64| {
@@ -5053,7 +5029,7 @@ pub const CANDIDATE_TYPES: [i64; 2] = [0, 44];
 pub const SERVER_ENTITY: i64 = 40;
 
 /// The world entity type `ChunkEntity` (FACT, the same table): in troved the bodies and fuses
-/// ([`Prefab::is_body`]) alone (ours, the bard's step BD5).
+/// ([`Prefab::is_body`]) alone (ours).
 pub const CHUNK_ENTITY: i64 = 39;
 
 /// The filter class of the candidates whose tags hold its tag (FACT `FUN_1406c5b10`).
@@ -5068,7 +5044,7 @@ pub const HAS_COMPONENT: &str = "HasComponent";
 
 /// The component names a [`HAS_COMPONENT`] reads, each with its kind (ours: the client registers
 /// its components with an empty name, FACT `FUN_1408eb0a0`; INFERRED from the one install user,
-/// the Pirate Captain's Doubloon, piratelord step PC1). A name not here leaves its finder unrun
+/// the Pirate Captain's Doubloon). A name not here leaves its finder unrun
 /// ([`Finder::unrun`]).
 pub const COMPONENT_NAMES: [(&str, u64); 1] = [("fuelupgrade", FUEL_UPGRADES_COMPONENT)];
 
@@ -5532,7 +5508,7 @@ pub(super) mod tests {
         assert!(on_hit.on_critical && on_hit.every == 2);
         assert!(on_hit.unread.is_empty());
         assert_eq!(trigger.reaches(), ["abilities/zq/seed"]);
-        // The Solarion's step SO4: f21 removes as f20, and f33 and f34 are energy shares.
+        // f21 removes as f20, and f33 and f34 are energy shares.
         let shares = vec![int(14, 1), int(21, 1), real(33, 0.0), real(34, 0.5)];
         let wings = read(vec![(
             TRIGGER_COMPONENT,
@@ -5548,7 +5524,7 @@ pub(super) mod tests {
         let shares = (wings.energy_at_most, wings.energy_at_least);
         assert_eq!(shares, (Some(0.0), Some(0.5)));
         assert!(wings.removes_at_end && wings.unread.is_empty());
-        // Subclass passives step SP3: f22 gates every hit and death event, f1's and f17's too, and
+        // f22 gates every hit and death event, f1's and f17's too, and
         // is unread beside a heal's (f15); f16 beside f3 alone is unread.
         let gated = |s2: Vec<_>| {
             let s1 = vec![string(0, "abilities/zq/meat")];
@@ -5574,7 +5550,7 @@ pub(super) mod tests {
                 .unread
                 .is_empty()
         );
-        // Subclass passives step SP1: f26 hears f27's damage type, none at its default −1, and f35
+        // f26 hears f27's damage type, none at its default −1, and f35
         // a low holder.
         let typed = |s2: Vec<_>| {
             let s1 = vec![string(0, "abilities/zq/burn")];
@@ -5969,7 +5945,7 @@ pub(super) mod tests {
         };
         assert_eq!(inline.class, "spawneffectseffect");
         assert_eq!(inline.effects, ["abilities/zq/puddle"]);
-        // A 0x5C of its own, held and on its holder's owner (bard step BD6).
+        // A 0x5C of its own, held and on its holder's owner.
         let held = inline.prefab.as_ref().and_then(|held| held.effect.as_ref());
         let Some(EffectDetail::Apply(list)) = held.map(|held| &held.detail) else {
             panic!("{inline:?}");
@@ -6051,7 +6027,7 @@ pub(super) mod tests {
             }
         );
         assert_eq!(finder.filters().collect::<Vec<_>>(), ["Hostile", "Zqable"]);
-        // Kind 0 finds no one, but a `Chunk` whose f1 takes its type 0 anywhere (step TR12).
+        // Kind 0 finds no one, but a `Chunk` whose f1 takes its type 0 anywhere.
         let blind = Finder {
             shape: None,
             ..finder.clone()

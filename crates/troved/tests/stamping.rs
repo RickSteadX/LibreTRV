@@ -1,8 +1,8 @@
-//! Blueprint stamps end to end (docs/showcase.md steps W6 and W7): an admin's `!stamp` of a
-//! synthetic blueprint, its `!unstamp` and a second stamp, which outlives a restart (a player who
-//! enters again is sent its blocks and its object, while `!unstamp` has nothing to take back), with
-//! the chat replies and the audit rows; and without blueprints or rights nothing is stamped. Blocks
-//! come from the placeholder palette; the blueprint is built here.
+//! Blueprint stamps end to end: an admin's `!stamp` of a synthetic blueprint, its `!unstamp` and a
+//! second stamp, which outlives a restart (a player who enters again is sent its blocks and its
+//! object, while `!unstamp` has nothing to take back), with the chat replies and the audit rows;
+//! and without blueprints or rights nothing is stamped. Blocks come from the placeholder palette;
+//! the blueprint is built here.
 
 mod support;
 

@@ -1,16 +1,14 @@
-//! Item upgrades at the forges (gear upgrade design sections 3 to 6).
+//! Item upgrades at the forges.
 //!
 //! Every forge window sends one request, `UpgradeItem (slot, container, type, station, booster,
-//! arg)`, and applies nothing itself (FACT, map-exe section 1). [`Registry::upgrade_item`] redoes
-//! the client's check in its order (FACT,
-//! `FUN_1406ebbf0`), then takes the cost and puts the new values in the item's slot in one
-//! transaction ([`Inventory::replace_data`]); a refusal changes and sends nothing (ours: no refusal
-//! answer is OBSERVED). A piece with no stats has them rolled at its first upgrade (OBSERVED, 775
-//! of 775 official pieces carried rolled values; design section 3.9); a gem's upgrade is answered
-//! first with
-//! `OnUpgradeFinished` (OBSERVED S1). The gear window's preview ([`Registry::preview_upgrade`]) is
-//! the item as the upgrade would make it, carried in the player's own 0x126 (FACT, `FUN_140336a90`;
-//! the answer's form INFERRED, design section 3.6).
+//! arg)`, and applies nothing itself (FACT). [`Registry::upgrade_item`] redoes the client's check
+//! in its order (FACT, `FUN_1406ebbf0`), then takes the cost and puts the new values in the item's
+//! slot in one transaction ([`Inventory::replace_data`]); a refusal changes and sends nothing
+//! (ours: no refusal answer is OBSERVED). A piece with no stats has them rolled at its first
+//! upgrade (OBSERVED, 775 of 775 official pieces carried rolled values); a gem's upgrade is
+//! answered first with `OnUpgradeFinished` (OBSERVED S1). The gear window's preview
+//! ([`Registry::preview_upgrade`]) is the item as the upgrade would make it, carried in the
+//! player's own 0x126 (FACT, `FUN_140336a90`; the answer's form INFERRED).
 
 mod auras;
 mod data;
@@ -178,8 +176,8 @@ impl Registry {
     }
 
     /// `PreviewUpgradeItem` of `session`'s player for the types that roll nothing (FACT,
-    /// `FUN_140337e20`; design section 3.6): the item as [`Registry::upgrade_item`] would make it,
-    /// held by the window until [`Registry::clear_stored_item`].
+    /// `FUN_140337e20`): the item as [`Registry::upgrade_item`] would make it, held by the window
+    /// until [`Registry::clear_stored_item`].
     ///
     /// # Errors
     ///
@@ -232,10 +230,10 @@ impl Registry {
     }
 
     /// What an upgrade of `session`'s player's item in slot `at` of `kind`, `update`, tells the
-    /// players present (design section 3.4): as a change of its gems does, the stats and power
-    /// rank of a worn piece rebuilt in place, and its look with them (an aura's particles); but a
-    /// worn piece the active class may no longer wear is unbound, as the authority checks it again
-    /// (FACT, `FUN_14078a8c0` → `FUN_1407c0fe0`, which rebuilds the look too).
+    /// players present: as a change of its gems does, the stats and power rank of a worn piece
+    /// rebuilt in place, and its look with them (an aura's particles); but a worn piece the active
+    /// class may no longer wear is unbound, as the authority checks it again (FACT, `FUN_14078a8c0`
+    /// → `FUN_1407c0fe0`, which rebuilds the look too).
     fn forge_outcome(
         &mut self,
         session: SessionId,
@@ -289,9 +287,8 @@ fn offer<'a>(
     Ok(Some(offer))
 }
 
-/// The container and local slot a request names (design section 3.1): a global slot with
-/// [`PLAYER_INVENTORY`], else a slot of the container of that registry index as the store numbers
-/// it ([`local_slot`]).
+/// The container and local slot a request names: a global slot with [`PLAYER_INVENTORY`], else a
+/// slot of the container of that registry index as the store numbers it ([`local_slot`]).
 fn resolve(slot: i64, container: i64) -> Option<(ContainerKind, usize)> {
     if container == PLAYER_INVENTORY {
         return resolve_global(slot);
@@ -338,10 +335,9 @@ fn checked<'a, 'c>(
 }
 
 /// Whether the request's booster is the one its type takes (check step 6; FACT, the gem window's
-/// fixed options; design section 3.3): a focus for Improve Stat, the Chaos Spark for Reroll Stat,
-/// the Chaos Flare for Move Boost, none or one the Gems tab offers for it (`gem_insurancedata`) for
-/// a gem's level-up, one it offers that is the tier's converter for its tier-up, none for the
-/// others.
+/// fixed options): a focus for Improve Stat, the Chaos Spark for Reroll Stat, the Chaos Flare for
+/// Move Boost, none or one the Gems tab offers for it (`gem_insurancedata`) for a gem's level-up,
+/// one it offers that is the tier's converter for its tier-up, none for the others.
 fn fits(request: &UpgradeRequest<'_>, data: &ItemData, content: &WorldContent) -> bool {
     let insured = content
         .gem_insurance
@@ -407,7 +403,7 @@ fn allows(
 
 /// `request`'s upgrade, which the item allows ([`allows`]), done to its values, its draws from the
 /// request's seed; the result a gem's answer carries, a level-up's own ([`gems::level`]), else
-/// Success (INFERRED, design section 3.4).
+/// Success (INFERRED).
 fn apply(
     data: &mut ItemData,
     def: &ItemDef,

@@ -403,6 +403,7 @@ macro_rules! string_conversions {
         }
     };
 }
+pub(crate) use string_conversions;
 
 /// A world name: 1–64 ASCII letters, digits, `-` or `_`, starting with a letter so that it can
 /// never be mistaken for an id.
@@ -697,7 +698,7 @@ impl CollectionKindName {
     }
 }
 
-impl std::str::FromStr for CollectionKindName {
+impl FromStr for CollectionKindName {
     type Err = InvalidValue;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -708,8 +709,8 @@ impl std::str::FromStr for CollectionKindName {
     }
 }
 
-impl std::fmt::Display for CollectionKindName {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for CollectionKindName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -1320,11 +1321,6 @@ impl Timestamp {
             .ok()
             .map(Self)
     }
-
-    /// Whole seconds since the Unix epoch.
-    pub fn unix_seconds(self) -> i64 {
-        self.0.unix_timestamp()
-    }
 }
 
 impl fmt::Display for Timestamp {
@@ -1399,14 +1395,6 @@ impl Aabb {
     pub fn max(&self) -> [i32; 3] {
         self.max
     }
-
-    /// Whether a block position lies inside the box.
-    pub fn contains(&self, point: [i32; 3]) -> bool {
-        point
-            .iter()
-            .zip(self.min.iter().zip(&self.max))
-            .all(|(p, (lo, hi))| lo <= p && p <= hi)
-    }
 }
 
 impl fmt::Display for Aabb {
@@ -1429,6 +1417,8 @@ pub enum WorldKind {
     Run,
     /// The Shadow Tower's lobby, which troved makes.
     TowerLobby,
+    /// A club's world, of a club or a vault club, which its club makes.
+    Club,
 }
 
 impl WorldKind {
@@ -1439,6 +1429,7 @@ impl WorldKind {
             Self::Adventure => "adventure",
             Self::Run => "run",
             Self::TowerLobby => "tower_lobby",
+            Self::Club => "club",
         }
     }
 }
@@ -1717,7 +1708,6 @@ mod tests {
         let shifted: Timestamp =
             serde_json::from_value(json!("2001-09-09T03:46:40+02:00")).unwrap();
         assert_eq!(shifted, ts);
-        assert_eq!(shifted.unix_seconds(), 1_000_000_000);
         assert!(serde_json::from_value::<Timestamp>(json!(1_000_000_000)).is_err());
         assert!(serde_json::from_value::<Timestamp>(json!("yesterday")).is_err());
 
@@ -1737,18 +1727,14 @@ mod tests {
         );
         let before = SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(60);
         assert_eq!(
-            Timestamp::from_system_time(before).unwrap().unix_seconds(),
-            -60
+            Timestamp::from_system_time(before),
+            Timestamp::from_unix_seconds(-60)
         );
     }
 
     #[test]
     fn aabb_rules() {
         let aabb = Aabb::new([-8, 0, -8], [8, 64, 8]).unwrap();
-        assert!(aabb.contains([0, 10, 0]));
-        assert!(aabb.contains([-8, 0, 8]));
-        assert!(!aabb.contains([9, 10, 0]));
-        assert!(!aabb.contains([0, -1, 0]));
         assert_eq!(aabb.to_string(), "-8,0,-8..8,64,8");
         assert!(Aabb::new([0, 0, 1], [0, 0, 0]).is_err());
         assert!(Aabb::new([3, 3, 3], [3, 3, 3]).is_ok());

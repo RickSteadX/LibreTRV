@@ -14,7 +14,7 @@ shadowchest:
   - {difficulty: 0, gear: [Relic, Relic], items: {item/crafting/shadowshard: [3, 5]}}
   - {difficulty: 1, gear: [Shadow1, Shadow2], items: {item/lootbox/shadow: [1, 1]}}
   - {difficulty: 2, gear: [Shadow3, Shadow5], items: {item/lootbox/shadow: [1, 1]}}
-# Owner Q2 (lootbox design): dungeon and lair chests, and the vaults' loot items, drop a Chaos Chest, its found
+# Ours: dungeon and lair chests, and the vaults' loot items, drop a Chaos Chest, its found
 # OBSERVED (c1, hub-world: a lair chest's death gave the tradeless chest and this ApplyEffects); OBSERVED 19 %: 4 of
 # 21 small-chest rolls.
 chaoschestdrop:
@@ -22,15 +22,15 @@ chaoschestdrop:
     items: {item/lootbox/chaoschest_notrade: [1, 1]}
     found: {particles: Particles/character_common_chaoschest_acquire_01.pkfx, sound: Play_ui_magic_find,
             text: $ChaosChestDrop}
-  # Shop Q2: and a Credit Pouch (250 credits on use, FACT), ours 5 %.
+  # And a Credit Pouch (250 credits on use, FACT), ours 5 %.
   - chance: 5
     items: {item/consumable/credits250_noauction: [1, 1]}
-# Astral Echoes, the Celestial's currency for the star chart's spheres (subclass and star chart design section 2.4):
+# Astral Echoes, the Celestial's currency for the star chart's spheres:
 # FACT text "obtained from Dungeon Chests", the tag on every dungeon and lair chest prefab (68 holders, 0xD4); ours
-# the 20 to 30, with no OBSERVED basis (backlog: count a capture's chest echoes).
+# the 20 to 30, with no OBSERVED basis.
 astralechoesdrop: [{items: {item/currency/progression/progression_essence: [20, 30]}}]
-# A lair's and a dungeon's chest (progression design-v2 2.4, design-final 2.4 and 3.2): each prefab carries raredrop,
-# chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); the owner, 2026-11-23: no
+# A lair's and a dungeon's chest: each prefab carries raredrop,
+# chaoschestdrop and the three fluxrock tags, beside lairchest or dungeonchest (FACT 0xD4); ours: no
 # Glim and no Radiant Cache from chests.
 lairchest:
   - {zones: [4, 15], items: {item/lootbox/gearcrafting: [1, 3]}}  # FACT text "Uber (4) or higher"; OBSERVED 1 to 3
@@ -44,7 +44,7 @@ dungeonchest:
 fluxrockcommon: [{chance: 25, items: {item/fluxrock_01: [1, 1]}}]
 fluxrockuncommon: [{chance: 10, items: {item/fluxrock_02: [1, 1]}}]
 fluxrockrare: [{chance: 3, items: {item/fluxrock_03: [1, 1]}}]
-# A mob's drops (progression design-v2 2.5, design-final 2.3 and 3.2), rolled for its killer and each player near
+# A mob's drops, rolled for its killer and each player near
 # it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
 # chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The
 # tags FACT (the install's 0xD4 on 839 mobs and the families'); one no served mob carries is a load warning. A new
@@ -60,7 +60,7 @@ fae: [{chance: 8, items: {item/crafting/faeriedust: [1, 1]}}]
 raredrop:
   - {zones: [8, 15], chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}
   - {zones: [8, 15], chance: 1, gem_box: [1, 1]}
-# A gearcraft's progression leaf (trove_world::gearcraft; progression D18): FACT text that crafting at the
+# A gearcraft's progression leaf (trove_world::gearcraft): FACT text that crafting at the
 # Gearcrafting Forge sometimes gives a Gearcrafter's Vault; ours the 5 %.
 gearcrafting_lootbox_oncraft_default: [{chance: 5, items: {item/lootbox/gearcrafting: [1, 1]}}]
 # WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
@@ -94,7 +94,7 @@ shadowtitan_dreadnought_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_
 moontitan_luna_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_luna: [1, 1]}}]
 hydrasnektrophy: [{chance: 5, items: {placeable/deco/trophy_hydrasnek: [1, 1]}}]
 #
-# Gardening's harvests (trove_world::garden; the gardening design's section 6, its D6): a garden plant's harvest
+# Gardening's harvests (trove_world::garden): a garden plant's harvest
 # tag, then its plant item's 0xD4 tags, and a grown resource plant's break tag (FACT names, the install's rows).
 # Each vegetable: WIKI its produce and count (ts:goinggreen/plants); the tomato's OBSERVED (49 cubes: 7 to 9); ours its
 # decoration at 2 % (the OBSERVED tomato rate, 1 in 49) and Organic Refuse at 50 % (FACT text "harvesting plants", no

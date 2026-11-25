@@ -2,12 +2,13 @@
 //!
 //! An instance's persisted edit layer and a cornerstone's blocks can only be changed with a permit,
 //! and the only way to get one is through this module: [`authorize_block`] for a single block
-//! (inside the world's bounds, outside every protected area, and in a plot's column only as the
-//! client's policy lets it, [`plot_allows`]), [`authorize_stamp`] for each block of an admin's
-//! blueprint stamp (the same, with every plot's column refused) and [`authorize_plot`] for claiming
-//! a plot (a free plot whose band overlaps no protected area). The permit types have private
-//! fields, so no other module can make one. Placed objects pass the same checks
-//! ([`authorize_object`]) before they are placed or taken away.
+//! (inside the world's bounds, outside every protected area, in a plot's column only as the
+//! client's policy lets it, [`plot_allows`], and in a club's world only as its ranks and zones let
+//! it, [`ClubAccess`]), [`authorize_stamp`] for each block of an admin's blueprint stamp (the same,
+//! with every plot's column refused) and [`authorize_plot`] for claiming a plot (a free plot whose
+//! band overlaps no protected area). The permit types have private fields, so no other module can
+//! make one. Placed objects pass the same checks ([`authorize_object`]) before they are placed or
+//! taken away.
 //!
 //! Three writes need no permit, because none places a new block: restoring persisted edits when
 //! an instance loads (they passed the checks when they were made; an area protected later stops
@@ -17,6 +18,9 @@
 
 use trove_content::tables::MINING_DAMAGE_TYPE;
 use trove_store::{Aabb, AccountId, AreaId};
+
+use crate::clubs::{ClubId, SharedClubs};
+use crate::zones::ZoneLayout;
 
 use crate::cornerstone::{PlacedCornerstone, Plot, PlotSpec, PlotState, Plots};
 use crate::error::{CornerstoneRejection, RejectReason};
@@ -62,6 +66,41 @@ pub(crate) struct Rules<'a> {
     pub(crate) bounds: &'a Aabb,
     pub(crate) areas: &'a [Protection],
     pub(crate) plots: &'a Plots,
+    /// For a club's world, its club's building rights.
+    pub(crate) club: Option<ClubAccess<'a>>,
+}
+
+/// A club's world's building rights: the club, troved's one club book, which holds its ranks'
+/// permissions and its zones, and the world's zone grid.
+#[derive(Clone, Copy)]
+pub(crate) struct ClubAccess<'a> {
+    pub(crate) club: ClubId,
+    pub(crate) book: &'a SharedClubs,
+    pub(crate) zones: &'a ZoneLayout,
+}
+
+impl ClubAccess<'_> {
+    /// The key of the zone `pos` is in: the hex of its block column's centre on the zone grid, as
+    /// the client finds it (FACT `FUN_140953170`, the Voronoi cell, and `FUN_14088a4a0`, the key).
+    pub(crate) fn zone_of(&self, pos: BlockPos) -> u32 {
+        // Block columns, far below 2^24.
+        let (x, z) = (pos.x as f32 + 0.5, pos.z as f32 + 0.5);
+        self.zones.cell_at(x, z).key()
+    }
+
+    /// Whether `editor` may make a change of `cause` at `pos` ([`crate::clubs::Book::builds`]).
+    /// The book is read for this lookup alone.
+    pub(crate) fn allows(&self, editor: AccountId, pos: BlockPos, cause: EditCause) -> bool {
+        let damage_type = match cause {
+            EditCause::Place => PLACE_DAMAGE_TYPE,
+            EditCause::Damage(damage_type) => damage_type,
+        };
+        let book = self
+            .book
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        book.builds(self.club, editor, self.zone_of(pos), damage_type)
+    }
 }
 
 /// Proof that a block position passed [`authorize_block`] for an editor.
@@ -123,6 +162,12 @@ pub(crate) fn authorize_block(
         return Err(RejectReason::Protected(area.id));
     }
     let target = match rules.plots.at(pos) {
+        None if rules
+            .club
+            .is_some_and(|club| !club.allows(editor, pos, cause)) =>
+        {
+            return Err(RejectReason::Club);
+        }
         None => EditTarget::World,
         Some(plot) if !plot_allows(plot, |c| c.owner() == editor, pos, cause) => {
             return Err(RejectReason::Lot(plot.id));
@@ -301,7 +346,7 @@ mod tests {
             let bounds = full();
             let plots = Plots::default();
             let areas = [protected.clone()];
-            let rules = Rules { bounds: &bounds, areas: &areas, plots: &plots };
+            let rules = Rules { bounds: &bounds, areas: &areas, plots: &plots, club: None };
             let result = authorize_block(&rules, AccountId(1), pos, EditCause::Place).map(|permit| permit.target());
             if protected.bounds.contains(pos.x, pos.y, pos.z) {
                 prop_assert_eq!(result, Err(RejectReason::Protected(AreaId(1))));

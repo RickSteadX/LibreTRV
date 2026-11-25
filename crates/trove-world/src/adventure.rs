@@ -1,4 +1,4 @@
-//! The ground of an adventure world (docs/worldgen.md section 6, docs/worlds-plan.md step W4):
+//! The ground of an adventure world (docs/worldgen.md section 6):
 //! every map column generated, a pure function of the world of a tier ([`TierWorld`]) and the
 //! position. The zone the client's own layout gives a block column ([`crate::zones`]) decides its
 //! ground, so the map, which draws the same zones, and the ground agree at every block
@@ -20,8 +20,8 @@
 //! 8. With its lots ([`AdventureGround::with_lots`], [`lots`]), cornerstone lots.
 //!
 //! The biomes' grass, dirt and stone are the install's natural blocks (FACT); the sea level, water,
-//! sand's depth and floor are the official worlds' (OBSERVED, the captures of 2026-10-19,
-//! 2026-10-23 and 2026-10-26); the heights are ours, and a heightmap has no overhang, which the
+//! sand's depth and floor are the official worlds' (OBSERVED, three official
+//! captures); the heights are ours, and a heightmap has no overhang, which the
 //! official worlds have (OBSERVED, the two-level biome's upper level over its lower one). The
 //! ground is the same on every run and machine, as the hub's (`crate::worldgen`): integer hashing
 //! (splitmix64) and `f64` operations each exact under IEEE 754; a change bumps
@@ -49,7 +49,8 @@ pub mod underground;
 
 pub use decorations::{Decoration, Decorations, Growth, PLANT_BODY, Plant};
 pub use lots::{LOT_BASE, LOT_DEPTH};
-pub use underground::{CAVE_AIR, ORE_KIND, ore_cell, ore_name};
+pub use underground::ORE_KIND;
+pub(crate) use underground::{CAVE_AIR, ore_cell, ore_name};
 
 use underground::{
     CAVE_DEPTH, CAVE_FLOOR, CAVE_LINTEL, CAVE_MIN_HEIGHT, CAVE_MOUTH_DROP, CAVE_MOUTH_LEAST,
@@ -68,10 +69,10 @@ pub const DECOR_GRID: i32 = 24;
 
 /// How far a decoration's spot keeps from its square's sides, in blocks (ours): two spots lie at
 /// least twice that apart.
-pub const DECOR_MARGIN: i32 = 4;
+pub(crate) const DECOR_MARGIN: i32 = 4;
 
 /// The highest water cell of the sea (OBSERVED: the top water cell of the official seas lies at
-/// `y` 60 in S1's Novice world and in two worlds of the capture of 2026-10-26).
+/// `y` 60 in S1's Novice world and in two worlds of another capture).
 pub const SEA_LEVEL: i32 = 60;
 
 /// How far from a zone's border the fields of its two sides blend, in blocks on each side, on
@@ -86,22 +87,22 @@ pub const PLATEAU_RAMP: f64 = 24.0;
 
 /// Octaves of a biome's noise: wavelengths λ, λ/2 and λ/4, weights 1, 1/2 and 1/4 (ours, the hub
 /// ground's).
-pub const OCTAVES: u32 = 3;
+pub(crate) const OCTAVES: u32 = 3;
 
 /// The lowest ground: four blocks above the floor's four layers (ours).
-pub const MIN_GROUND: i32 = 8;
+pub(crate) const MIN_GROUND: i32 = 8;
 
 /// The highest ground (ours, the hub ground's, below the column's 256 so that the air above
 /// shows).
-pub const MAX_GROUND: i32 = 240;
+pub(crate) const MAX_GROUND: i32 = 240;
 
 /// The soil's mean depth: the first stone lies this many blocks below the surface, give or take
 /// [`SOIL_SPREAD`] (ours; OBSERVED, the official land biomes' first stone lies a median 7 or 8
 /// blocks below their surface, 4 or 5 at the tenth percentile and 10 or 11 at the ninetieth).
-pub const SOIL_DEPTH: i32 = 7;
+pub(crate) const SOIL_DEPTH: i32 = 7;
 
 /// How far the soil's depth wanders from [`SOIL_DEPTH`], in blocks (ours).
-pub const SOIL_SPREAD: f64 = 2.0;
+pub(crate) const SOIL_SPREAD: f64 = 2.0;
 
 /// The longest wavelength of the soil depth's noise, in blocks (ours).
 const SOIL_WAVELENGTH: f64 = 48.0;
@@ -130,14 +131,14 @@ pub const BEDROCK: Cell = solid(15, 0);
 
 /// The layer on the bedrock, kind 35 value 0 (OBSERVED: at `y` 3 where the bedrock reaches `y`
 /// 2, at `y` 2 elsewhere; stone above).
-pub const FLOOR_TOP: Cell = solid(35, 0);
+pub(crate) const FLOOR_TOP: Cell = solid(35, 0);
 
 /// Sand, kind 20 value 1 (`natural/piratesand`, the install's only sand item, FACT): the sea's
 /// floor and the shore.
 pub const SAND: Cell = solid(20, 1);
 
-/// The sand's depth (OBSERVED: 2 blocks of sand on the sea floor of the capture of 2026-10-26).
-pub const SAND_DEPTH: i32 = 2;
+/// The sand's depth (OBSERVED: 2 blocks of sand on a captured sea floor).
+pub(crate) const SAND_DEPTH: i32 = 2;
 
 /// Water's kind (FACT, the install's `gameplay/water`, type 19).
 pub const WATER_KIND: u16 = 19;
@@ -145,8 +146,8 @@ pub const WATER_KIND: u16 = 19;
 /// The light of the top water cell (OBSERVED: 11 in 94 % of the official sea's top water cells).
 pub const WATER_LIGHT: u16 = 11;
 
-/// The light each water cell below the top loses (OBSERVED: 11, 7, 3 and then 0 down the sea of
-/// the capture of 2026-10-26).
+/// The light each water cell below the top loses (OBSERVED: 11, 7, 3 and then 0 down a captured
+/// sea).
 pub const WATER_FADE: u16 = 4;
 
 /// The value of the water under the sea's top cell (FACT, the install's `gameplay/deepwater`, type
@@ -157,7 +158,7 @@ pub const DEEP_WATER: u32 = 16;
 /// The water cell `depth` blocks below the sea's top: value 0 at the top and [`DEEP_WATER`] under
 /// it, the light of [`WATER_LIGHT`] less [`WATER_FADE`] per block. OBSERVED, by depth under each
 /// column's top water cell, in every world read: S1's conn 254, conns 710, 723 and 727 of
-/// 2026-10-26 and the Drowned World of 2026-11-01 hold 16 in 1,418, 3,702, 2,172, 1,303,835 and
+/// another capture and the Drowned World hold 16 in 1,418, 3,702, 2,172, 1,303,835 and
 /// 8,096,109 cells under the top, against 0, 0, 0, 0 and 2 of 0; their top cells 0 in 90 to 99 %.
 #[must_use]
 pub fn water(depth: i32) -> Cell {
@@ -1834,7 +1835,7 @@ impl AdventureGround {
 
     /// The cell at `(x, y, z)` under or at the surface of the column `profile`: the cave's air,
     /// the ore or the ground's cell.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the column, its noise and three cluster lists at a cell
     fn under(
         profile: &Profile,
         samples: &mut Samples<'_>,

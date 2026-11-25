@@ -1,9 +1,9 @@
-//! The weekday Daily Bonus (rewards design section 4.4): the day's `stats` rows of the install's
+//! The weekday Daily Bonus: the day's `stats` rows of the install's
 //! `prefabs/loot/dailybonus` given to every player as [`Granted::DailyBonus`], labelled
 //! [`DAILY_BONUS_LABEL`], twice for a Patron. A player gets the day's at its join; one in a world
 //! at 11:00 UTC gets the new day's at the tick, [`TURNS_PER_TICK`] players a tick, since each
 //! restat goes to everyone in its world (docs/research/client-crashes.md). The entry's Daily Bonus
-//! service shows the day (`EntryContext::weekday`) at each world entry only (D22).
+//! service shows the day (`EntryContext::weekday`) at each world entry only.
 
 use std::time::Instant;
 
@@ -47,11 +47,10 @@ impl WorldHost {
         .collect()
     }
 
-    /// How many times the claim `key` is given today, a Patron's for `patron` (challenges design
-    /// section 3.7): the day's factor `f` of the key (FACT, Friday's `claim` effects of 2.0), or
-    /// `1 + (f - 1) × PATRON_FACTOR` for a Patron (FACT text "2x, 3x for a Patron"), rounded and
-    /// at least once. Each copy is its own receipt (G5, G6: the exe was checked and the grant is
-    /// server-only, the claims component's grant slot a `return 0` in the client).
+    /// How many times the claim `key` is given today, a Patron's for `patron`: the day's factor `f`
+    /// of the key (FACT, Friday's `claim` effects of 2.0), or `1 + (f - 1) × PATRON_FACTOR` for a
+    /// Patron (FACT text "2x, 3x for a Patron"), rounded and at least once. Each copy is its own
+    /// receipt: the grant is server-only (the client's claims grant slot is a `return 0`).
     pub(super) fn claim_copies(&self, key: &str, patron: bool) -> usize {
         let factor = (self.registry.content().daily_bonus).claim_factor(self.weekday(), key);
         let factor = if patron {

@@ -1,5 +1,5 @@
 //! The badges, `prefabs/meta/badges.binfab`: each group's tiers, their goals and the rewards they
-//! pay, with each tier's badge prefab (badges and leaderboards design section 3.1).
+//! pay, with each tier's badge prefab.
 //!
 //! FACT, the 103-457 file: field 0 the rewards `{0: id, 1: name key, 2: claim key}`, field 1 the
 //! groups `{0: id, 1: tiers}`. A tier is `{0: rank, 2: reward ids, 3: status}`, its rank a
@@ -246,7 +246,7 @@ mod tests {
         let install = Install::open(root).unwrap();
         let catalog = ItemCatalog::load(&install).unwrap();
         let table = BadgeTable::load(&install, &catalog).unwrap();
-        // FACT, 103-457 (badges and leaderboards design bl0): 42 groups, 214 tiers, 13 classes.
+        // FACT, 103-457: 42 groups, 214 tiers, 13 classes.
         let tiers: Vec<_> = table.groups.iter().flat_map(|g| &g.tiers).collect();
         let classes: BTreeSet<_> = tiers.iter().map(|t| t.class.to_lowercase()).collect();
         let counts = (table.groups.len(), tiers.len(), classes.len());

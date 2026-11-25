@@ -1,12 +1,12 @@
-//! The contests (badges and leaderboards design section 4.6): data/leaderboards.yaml's on boards
-//! troved tracks, listed at each world entry in the `leaderboardcontest` service's 0x2E6 and paid
-//! while `leaderboards.contests` is on. A period pays `grace_s` after it ends, if it ends after
-//! `contests_since` (the first start with contests on, kept in the store) and within `keep_weeks`:
-//! each player on its world thread, one a think, after its join or the grace, a ranking read once
-//! a host and the marks once a join. Its tiers earned by the REWARDS panel's rule (FACT
-//! `FUN_14034a350`: the score at least the tier's, the tier's rank below 1 or the shown rank
-//! within it) go in one `give_claim`, each claim's text the board, rank and score, the period
-//! marked paid ([`PAID_KEY`]) in that commit; none earned, the mark alone.
+//! The contests: data/leaderboards.yaml's on boards troved tracks, listed at each world entry in
+//! the `leaderboardcontest` service's 0x2E6 and paid while `leaderboards.contests` is on. A period
+//! pays `grace_s` after it ends, if it ends after `contests_since` (the first start with contests
+//! on, kept in the store) and within `keep_weeks`: each player on its world thread, one a think,
+//! after its join or the grace, a ranking read once a host and the marks once a join. Its tiers
+//! earned by the REWARDS panel's rule (FACT `FUN_14034a350`: the score at least the tier's, the
+//! tier's rank below 1 or the shown rank within it) go in one `give_claim`, each claim's text the
+//! board, rank and score, the period marked paid ([`PAID_KEY`]) in that commit; none earned, the
+//! mark alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -148,8 +148,8 @@ impl WorldHost {
         self.contests = contests.zip(since.ok().flatten());
     }
 
-    /// Makes this host the one that removes the scores of old periods, now and at each crossing
-    /// (design section 2.3): the store thread's, which owns no world.
+    /// Makes this host the one that removes the scores of old periods, now and at each crossing:
+    /// the store thread's, which owns no world.
     pub(crate) fn prune_board_scores(&mut self, store: &mut Store) {
         self.prunes_boards = true;
         self.prune_boards(store, self.registry.wall_ms(Instant::now()));
@@ -292,7 +292,7 @@ impl WorldHost {
     }
 
     /// The ranking of contest board `board` in its period that ended at `ends`, read once: an
-    /// ended period is frozen (design section 2.3); `None`, logged, when it did not read.
+    /// ended period is frozen; `None`, logged, when it did not read.
     fn contest_ranking(
         &mut self,
         store: &mut Store,

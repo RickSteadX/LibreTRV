@@ -1,0 +1,58 @@
+# Clubs and club worlds. The ranks and permission ids are the 103-457 exe's
+# (FACT KClubRank 0x141351E20, KClubRankPermissions 0x141361E00); everything marked ours is troved's guess where
+# only a capture of the official server could tell.
+
+# FACT: five club tiles (clubs.swf NumClubs) and "more than four clubs ... primary club".
+clubs_most: 5
+# ours (WIKI 04/07/15: 750 then; 103-457's cap UNKNOWN).
+members_most: 750
+# FACT: the Club Card's prompt takes 30 characters (FUN_140230a30) and the rule [A-Za-z0-9 ] (0x141351bd0).
+name_most: 30
+# ours: a MOTD's length.
+motd_most: 200
+# ours: seconds between two invites of one player to one club, counted from the earlier invite
+# ($ClubCommand_Invite_Cooldown). A decline starts none: the client declines pending invites itself when its club
+# cache is torn down (FACT FUN_140236da0, when UNKNOWN).
+invite_cooldown_s: 10
+# ours: seconds between two changes of the primary club (0x188 f2).
+primary_cooldown_s: 0
+# The rank new members get (FACT: the client counts rank > 2 a member; ours: Member, not Initiate).
+joined_rank: 3
+# ours: the lowest rank a demotion reaches (clubs.swf's grid edits ranks 3 to 8, FACT).
+demote_floor: 3
+
+# Each rank's permissions until a club changes them (not in the files; ours, after the tooltips and WIKI
+# 11/14/17). Names are KClubRankPermissions'. A rank lists only its own additions: each rank also holds every
+# permission of the ranks below it from Member up. Master (President) holds `all`: the 24 named permissions, never
+# the deprecated ids 1, 20, 22, 24.
+ranks:
+  0: []   # Nonmember
+  1: []   # Invited
+  2: [ClubChatSpeak, ClubChatListen]   # Initiate: no path gives this rank (joined_rank and demote_floor are 3); kept for a stored row
+  3: [Modify, ZoneRestrictLow, ClubChatSpeak, ClubChatListen, Craft, ClubChest, FixtureInteract, Gardening]
+  4: [Bomb, ZoneRestrictHigh, Invite]   # Captain
+  5: [Kick, Promote, Demote, Blocklist]   # Manager (Enforcer)
+  6: [OfficerChest, AccessControl, EditMOTD, Terraform, FixtureAddRemove, FixturePurchaseUpgrade, ControlNPC]
+  7: [EditPermissions, PresidentialCandidate]   # Leader (VP)
+  8: all   # Master (President)
+
+# Club chests (WIKI Club Chest, Vault Club: 40 slots, 15 more in a vault club; the files give no size).
+chest_slots: 40
+vault_chest_bonus: 15
+
+# A club's world (the install holds none; every value ours). Flat ground as the adventure plan's, the
+# adventure worlds' streamed bounds, a hex grid of the adventure recipes' size with no jitter (zones = hexes for
+# zone rights), every zone the look of `biome` (a data/biomes.yaml row: the hub's meadows), spawn at the centre
+# column's top, level 0, no residents, dungeons or traps. `template` is written into each new club world's row;
+# a world keeps the template it was made with, so a later change never moves an existing club's builds.
+world:
+  biome: peaceful
+  rings: 2
+  linger_s: 300
+  template: 1
+# A vault club's world (WIKI: not modifiable): the same ground, every zone's mask 0, and these protected
+# objects around the spawn (ours: offsets in blocks from the spawn column).
+vault_objects:
+  - {prefab: placeable/chest_club_interactive, at: [-3, 0, 2]}
+  - {prefab: placeable/chest_club_officer_interactive, at: [3, 0, 2]}
+  - {prefab: placeable/chest_personal_basic_interactive, at: [0, 0, 3]}

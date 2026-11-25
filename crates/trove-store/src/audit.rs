@@ -3,8 +3,8 @@
 //! Every admin-initiated mutation and every import transition writes one row in the same
 //! transaction as the change it describes. SQLite triggers reject `UPDATE`, `DELETE` and inserts
 //! that reuse an existing id (`INSERT OR REPLACE`), so rows can only be appended. Targets name
-//! local ids (`account:3`, `world:1`);
-//! notes may carry a masked Glyph id but never a full one, an email, a ticket or a token.
+//! local ids (`account:3`, `world:1`); notes may carry a masked Glyph id but never a full one, an
+//! email, a ticket or a token.
 
 use std::fmt;
 

@@ -269,7 +269,7 @@ fn presence_decides_inside_the_birth_what_flies_what_blasts_and_what_an_ally_tak
     let cases: [(&[u64], bool, bool); 4] = [
         (&[0xAE], true, false),
         (&[0xB2], false, true),
-        // As today: what flies does not blast.
+        // What flies does not blast.
         (&[0xAE, 0xB2], true, false),
         (&[], false, false),
     ];

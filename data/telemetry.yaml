@@ -2,19 +2,20 @@
 # Built into troved; every name is checked when it loads against the schema set exe-103-457
 # (SIGNATURES and the message types), troved's own event names and `observed_names:`, and a row
 # naming none of them is skipped with a warning. Markers: FACT (the exe), OBSERVED (a capture),
-# INFERRED, ours (a rule troved makes). Source: the telemetry research of 2026-11-24 (calls).
+# INFERRED, ours (a rule troved makes).
 schema_set: exe-103-457
 
 # Client net-event names the schema set lacks (OBSERVED, the S7 catalogue).
 observed_names: [Ping, Loot, Equip, LogFps]
 
-# Feature area by WORLD_NET_EVENT field 4, the handling component (protocol-map components.md).
+# Feature area by WORLD_NET_EVENT field 4, the handling component (docs/research/protocol-map/components.md).
 # A component not listed falls back to `named_areas:`, then to `c<n>`.
 areas:
-  {8: inventory, 10: classes, 18: movement, 28: movement, 44: emotes, 47: hotbar, 49: loot_collector,
+  {8: inventory, 10: classes, 18: movement, 28: movement, 30: trade, 44: emotes, 47: hotbar, 49: loot_collector,
   50: building, 53: abilities, 60: abilities, 61: crafting, 66: equipment, 69: building, 81: mounts,
   83: store, 84: diagnostics, 109: store, 110: head, 113: trade, 115: abilities, 121: chests, 129: effects,
-  138: worlds, 147: forge, 162: abilities, 214: costumes, 219: appearance, 222: collections, 248: broadcasts,
+  138: worlds, 147: forge, 162: abilities, 196: clubs, 214: costumes, 219: appearance, 222: collections,
+  248: broadcasts,
   256: abilities, 266: loot_collector, 270: shops, 273: abilities, 285: objectives, 292: pvp, 294: wings,
   296: challenges, 317: portals, 328: market, 343: worlds, 361: forge, 362: leaderboards, 372: claims,
   376: invites, 398: effects, 413: groups, 419: clubs, 424: rewards, 430: modules, 436: inventory,
@@ -126,9 +127,9 @@ client_messages:
   CHANNEL_JOIN: {id: '0x0EC85F8C', conn: as}
   CHAT_CHANNEL_LIST_REQUEST: {id: '0x0F10B6B5', conn: unknown}
   CHAT_MESSAGE: {id: '0x08380FE1', conn: world}
-  CLUB_COMMAND: {id: '0x0D949377', conn: unknown}
-  CLUB_INVITE_ACCEPT: {id: '0x0E207D9A', conn: unknown}
-  CLUB_INVITE_DECLINE: {id: '0x0FF1D710', conn: unknown}
+  CLUB_COMMAND: {id: '0x0D949377', conn: as}
+  CLUB_INVITE_ACCEPT: {id: '0x0E207D9A', conn: as}
+  CLUB_INVITE_DECLINE: {id: '0x0FF1D710', conn: as}
   DO_NOT_DISTURB: {id: '0x07E0E2BF', conn: unknown}
   EXE_008C7CE0: {id: '0x008C7CE0', conn: unknown}
   EXE_0396F19F: {id: '0x0396F19F', conn: unknown}
@@ -187,11 +188,11 @@ answer_messages:
   WORLD_MARKET_LISTINGS: '0x0D001259'
   NET_KEEPALIVE: '0x024ECA24'
 
-# Requests the client waits on (calls.md section 4.2): the answers that close one (net-event names,
+# Requests the client waits on: the answers that close one (net-event names,
 # `ReceiveItemRPC/<inner>` for an item RPC answer by its param 1, or message types), the answers
 # troved sends on a refusal (`refused:`), and the late and never bounds in ms. A refusal the
 # dispatch records while handling the request closes it as refused too. never_ms is 30000 unless
-# given (ours: the client keeps no deadline in game, FACT calls.md 4.1); the login stages have the
+# given (ours: the client keeps no deadline in game, FACT); the login stages have the
 # client's 120 s stage clock (FACT). Bounds marked ours only decide what counts as late.
 # `shared: true` where an answer's name also goes to this client about other players (FACT,
 # protocol/events.rs: `ReceiveItemRPC` relays the others' aims, leaps and dashes): such an answer
@@ -226,19 +227,24 @@ replies:
   - {ask: GetLeaderboardFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
   - {ask: GetLeaderboardRadiusInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
   - {ask: GetLeaderboardRadiusFriendsInternal, answers: [WORLD_LEADERBOARD_ENTRIES], late_ms: 2000, src: ours}
-  - {ask: GetListingsInternal, answers: [WORLD_MARKET_LISTINGS], late_ms: 2000, src: "OBSERVED 8 of 9 answered"}
-  - {ask: SetDefaultSearchFilters, answers: [WORLD_MARKET_LISTINGS], late_ms: 2000, src: "OBSERVED 17 of 17 answered"}
+  - {ask: GetListingsInternal, answers: [WORLD_MARKET_LISTINGS, OnGetListingsFailure], late_ms: 2000, src: "OBSERVED 10 of 10 answered, 211-352 ms"}
+  - {ask: AddListingInternal, answers: [OnAddListingSuccess, OnAddListingFailure], late_ms: 2000, src: ours}
+  - {ask: GetSpecificListingDetailsInternal, answers: [OnGetSpecificListingDetailsSuccess], late_ms: 2000, src: ours}
+  - {ask: PurchaseListingInternal, answers: [OnPurchaseListingSuccess, OnPurchaseListingFailure], late_ms: 2000, src: ours}
+  - {ask: CancelListingInternal, answers: [OnCancelListingSuccess, OnCancelListingFailure], late_ms: 2000, src: ours}
+  - {ask: ClaimListingInternal, answers: [OnClaimListingSuccess, OnClaimListingFailure], late_ms: 2000, src: ours}
+  - {ask: ClaimExpiredListingInternal, answers: [OnClaimExpiredListingSuccess, OnClaimExpiredListingFailure], late_ms: 2000, src: ours}
 
-# Calls that need no answer (OBSERVED or FACT: no reply, calls.md 4.2): never counted unanswered
+# Calls that need no answer (OBSERVED or FACT: no reply): never counted unanswered
 # when ignored.
 silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassSortOption, ClearStoredItem,
   NotifyFinished, SetHasSeenChallengeAlert, LogBandwidth, LogFps, LogMemory, FinishPing, FinishTeleport,
   SetInput, BeginJumpWithId, EndJumpWithId, DisableWingsMovement, EndOrQueueInteraction, ResyncRNG,
-  WORLD_XC_RESPONSE, MAPDATA_PING, AUTH_LOGOUT]
+  WORLD_XC_RESPONSE, MAPDATA_PING, AUTH_LOGOUT, InitiateTrade, LockInventory, AcceptOffer, CancelTrade,
+  SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount]
 
 # Calls the official server answered that troved does not (OBSERVED S1, S7): listed first.
-officially_answered: [GetListingsInternal, SetDefaultSearchFilters, ResetUpgradeSlot, SD_SET_PRESENCE,
-  SD_SET_LANGUAGE]
+officially_answered: [ResetUpgradeSlot, SD_SET_PRESENCE, SD_SET_LANGUAGE]
 
 # Refusal class by type: admission, cost, ownership, cooldown, misuse or data_miss. Keys are the
 # last two segments of the type's path, so same-named types stay apart; a variant's row overrides
@@ -281,13 +287,14 @@ refusals:
   inventory::InventoryRefusal: ownership
   rows::RowRefusal: ownership
   error::RejectReason: misuse
+  error::RejectReason::Club: ownership
   mobs::MobRefusal: data_miss
   admin::ObjectRefusal: misuse
   admin::SwitchRefusal: misuse
   admin::PickupRefusal: misuse
   admin::StampRefusal: misuse
   admin::PlaceRefusal: misuse
-  # Error types the refusal sites also meet (TM3a): an inventory move's, a chest's, a world's.
+  # Error types the refusal sites also meet: an inventory move's, a chest's, a world's.
   moves::InventoryError: ownership
   moves::InventoryError::NotInWorld: admission
   chests::ChestError: ownership
@@ -301,7 +308,7 @@ refusals:
   # `OnUpgradeFinished (0)`: most often the key or the price the bag lacks (INFERRED).
   lootbox::OpenRefusal: ownership
   lootbox::OpenRefusal::NotOpened: cost
-  # The subclass and star chart work's (d2998eef): a subclass pick, a progression request, a merchant buy.
+  # A subclass pick, a progression request, a merchant buy.
   subclass::SubclassRefusal: ownership
   subclass::SubclassRefusal::UnknownClass: data_miss
   subclass::SubclassRefusal::Locked: admission
@@ -324,8 +331,50 @@ refusals:
   merchants::Refusal::NoStore: admission
   merchants::Refusal::NoOffer: data_miss
   merchants::Refusal::NotPlain: data_miss
-  # An admin's challenge start (challenges step CH5): a key not in the rotation or minutes out of range.
+  # An admin's challenge start: a key not in the rotation or minutes out of range.
   challenges::ChallengeRefusal: misuse
+  # A trade at a post: a request out of turn, a gate, an item that may not go.
+  trade::TradeRefusal: misuse
+  trade::TradeRefusal::LowMastery: admission
+  trade::TradeRefusal::NotTradable: ownership
+  trade::TradeRefusal::EscrowFull: ownership
+  trade::TradeRefusal::NoRoom: ownership
+  trade::TradeRefusal::TooSoon: cooldown
+  trade::TradeRefusal::PostInUse: admission
+  trade::TradeRefusal::Store: admission
+  trade::TradeRefusal::Refused: ownership
+  # The Marketplace: a slot, item, count or price out of turn or range, a
+  # listing gone, taken first or not sold (all misuse), a gate, an item that may not list, a fee or
+  # price not held, no room, a store failure.
+  market::MarketRefusal: misuse
+  market::MarketRefusal::LowMastery: admission
+  market::MarketRefusal::Unlistable: ownership
+  market::MarketRefusal::CannotAfford: cost
+  market::MarketRefusal::CannotAffordFee: cost
+  market::MarketRefusal::NoRoom: ownership
+  market::MarketRefusal::Store: admission
+  # A club request the club book refused: most are a rank's or a place's; a request
+  # troved does not serve is a data miss, as the subclass run's is.
+  clubs::ClubRefusal: ownership
+  clubs::ClubRefusal::NoSuchClub: data_miss
+  clubs::ClubRefusal::TargetNotFound: data_miss
+  clubs::ClubRefusal::Unsupported: data_miss
+  clubs::ClubRefusal::TargetOffline: admission
+  clubs::ClubRefusal::ClubFull: admission
+  clubs::ClubRefusal::TooManyClubs: admission
+  clubs::ClubRefusal::TargetTooManyClubs: admission
+  clubs::ClubRefusal::NeedPrimary: admission
+  clubs::ClubRefusal::TargetNeedsPrimary: admission
+  clubs::ClubRefusal::Blocked: admission
+  clubs::ClubRefusal::Cooldown: cooldown
+  clubs::ClubRefusal::PrimaryCooldown: cooldown
+  clubs::ClubRefusal::NameTaken: misuse
+  clubs::ClubRefusal::BadName: misuse
+  clubs::ClubRefusal::BadRank: misuse
+  clubs::ClubRefusal::AlreadyRank: misuse
+  clubs::ClubRefusal::BadPermission: misuse
+  clubs::ClubRefusal::NoCard: cost
+  clubs::ClubRefusal::NotClubWorld: misuse
 
 # The class of a note_event reason (troved's own words) by a phrase it contains, first row first:
 # layout, refused or by_design; any other reason is plain ignored. A layout miss is also a desync.

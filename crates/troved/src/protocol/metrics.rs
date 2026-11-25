@@ -1,4 +1,4 @@
-//! A player's counters (badges and leaderboards design section 2.1): the own entity's 0x1F2, f0
+//! A player's counters: the own entity's 0x1F2, f0
 //! an array of its values indexed by `KPlayerMetric`, 147 long (FACT, the client resizes it to
 //! that at construction and after a read), from which the client works out its badges' progress
 //! and its statistics. f1, per class, is left empty (its index meaning UNKNOWN). The own 0x258

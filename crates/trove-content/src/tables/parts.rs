@@ -1,4 +1,4 @@
-//! A creature's parts that come off as its health falls (0x1B2, Shadow Titans step PG2): its f0, a
+//! A creature's parts that come off as its health falls (0x1B2): its f0, a
 //! list of `PartEntry` {f0 the attach point, f1 the model once lost, f2 the share, f3 a sound}
 //! (FACT class `0x14021dfa0`), each read with the piece its rig 0x50 hangs there, the
 //! `PartAttachment` of 0x50 f1 whose f1 is that attach point (FACT `FUN_14077daa0`, which returns

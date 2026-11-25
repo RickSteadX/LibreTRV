@@ -1,10 +1,10 @@
-//! The ground of a world made for one run (Shadow Tower step T2): its rooms on pads, and air
+//! The ground of a world made for one run: its rooms on pads, and air
 //! everywhere else. Room `i`'s root plug stands on pad `i`, in a row along x; a pad is a dungeon's
 //! box ([`Bounds::of`], FACT) rounded up to whole map columns, so no two rooms share a column, its
 //! plug as high above `y` 0 as the box reaches below it, so the whole box lies in the world's
 //! cells. A room's cells are its placed dungeon's ([`PlacedDungeon::cells`]), and the world places
 //! its objects ([`PlacedDungeon::objects`]). The pads are ours. A Shadow Tower run's rooms come
-//! with how each runs ([`RoomRun`], step T4), and its lobby with its stations ([`Station`]).
+//! with how each runs ([`RoomRun`]), and its lobby with its stations ([`Station`]).
 
 use std::fmt;
 use std::sync::Arc;
@@ -32,11 +32,11 @@ pub const PAD: i32 = {
 /// How a Shadow Tower run's room runs ([`crate::dungeon_runs`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoomRun {
-    /// Where its players arrive and come back, and the previous room's next portal leads (step
-    /// T12B): its kit's [`TowerArrival`], else beside the teleporter end (tag 7, INFERRED the
-    /// owner's purple portals) of a quiet part, with no tag 1, 3 or 4, or of the part with its exit
+    /// Where its players arrive and come back, and the previous room's next portal leads:
+    /// its kit's [`TowerArrival`], else beside the teleporter end (tag 7, INFERRED the
+    /// purple portals) of a quiet part, with no tag 1, 3 or 4, or of the part with its exit
     /// spot or next portal, the nearest the developers' spawn point if several (WIKI LDC, DC101;
-    /// OBSERVED: 22 of the owner's 24 kits have one), else its exit.
+    /// OBSERVED: 22 of the 24 kits have one), else its exit.
     pub arrival: [f32; 3],
     /// Where its completion portals lead, and its chest stands without a boss spot: its exit spot
     /// (tag 11), else beside its next portal, else its arrival.
@@ -54,7 +54,7 @@ pub struct RoomRun {
     pub next: Option<(ObjectSpec, String)>,
 }
 
-/// A lobby's station (Shadow Tower step T12A2): a switchable portal's cell, standing with its
+/// A lobby's station: a switchable portal's cell, standing with its
 /// record under an object of its closed prefab, and the prefab of its open form (FACT, the exe's
 /// block 77: the client opens its tower window there).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +127,7 @@ impl Pads {
 
     /// These rooms with the switchable portals of room `from` and those after it standing as cells
     /// with their records, each under an object of its closed prefab ([`Station`]), as a lobby's
-    /// and a run's Pinnacle's (step T12A3); the other rooms and adventure worlds' dungeons leave
+    /// and a run's Pinnacle's; the other rooms and adventure worlds' dungeons leave
     /// them out.
     ///
     /// # Errors
@@ -188,7 +188,7 @@ impl Pads {
 
     /// These rooms at `difficulty` of `tower`'s data ([`Pads::difficulty`]), whose members' damage
     /// takes the difficulty's class bonus ([`Pads::class_bonus`]); alone, as an admin's run of a
-    /// kit (the owner's Q2), its clear clears no floor and leaves no vault.
+    /// kit, its clear clears no floor and leaves no vault.
     #[must_use]
     pub fn at_difficulty(self, difficulty: Difficulty, tower: &TowerData) -> Self {
         let class_bonus = tower.class_bonus[difficulty as usize].clone();
@@ -206,7 +206,7 @@ impl Pads {
     }
 
     /// The factor on the damage of a member of a run at a difficulty ([`Pads::at_difficulty`])
-    /// whose class `sharing` of its players have, themselves among them (step T11; WIKI ST): 1 plus
+    /// whose class `sharing` of its players have, themselves among them (WIKI ST): 1 plus
     /// its difficulty's percent, 1 past the data's list and outside such a run.
     #[must_use]
     pub fn class_bonus(&self, sharing: usize) -> f32 {
@@ -317,7 +317,6 @@ impl Pads {
 
     /// The pad of the run's room that holds `x`.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn room_at(&self, x: f32) -> Option<usize> {
         let pad = usize::try_from((x.floor() as i32).div_euclid(PAD)).ok()?;
         (pad < self.runs.len()).then_some(pad)
@@ -348,7 +347,6 @@ impl Pads {
     /// else in the last part whose box holds it. `Err` names that part's piece when the room places
     /// it more than once, since a mark takes its first ([`Pads::with_runs`]).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn mark(
         &self,
         at: [f32; 3],
@@ -387,7 +385,6 @@ impl Pads {
 
     /// The block column `spawn` stands in.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn spawn_column(&self) -> [i32; 2] {
         let [x, _, z] = self.spawn();
         [x.floor() as i32, z.floor() as i32]
@@ -409,7 +406,6 @@ impl Pads {
     /// # Errors
     ///
     /// [`WorldError::InvalidContent`] as [`ColumnData::generated`] gives it.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     pub fn column(
         &self,
         origin: [i32; 2],

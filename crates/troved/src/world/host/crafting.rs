@@ -1,5 +1,5 @@
-//! A player's craft (crafting design section 3): the crafting window's requests, the station they
-//! name, and what the player is told and the store keeps.
+//! A player's craft: the crafting window's requests, the station they name, and what the player
+//! is told and the store keeps.
 //!
 //! The client opens a station's window itself (FACT `FUN_14026e5a0`) and the official server
 //! answered the interaction with nothing (OBSERVED), so a station's interaction stays unanswered,
@@ -9,8 +9,7 @@
 //! hub entry, by its own 0x98 and 0x7A where it carries them inline (the entry's form B, whose
 //! lists can differ from the install's: the featured bench) and by its prefab otherwise (form A).
 //! A forge or a Loot Collector is found alike by its 0x124, and the client opens its window too
-//! (FACT `FUN_140252690`; gear upgrade design section 2), where troved serves it
-//! ([`serves`]).
+//! (FACT `FUN_140252690`), where troved serves it ([`serves`]).
 //! trove-world checks the craft and runs it on its tick ([`trove_world::Registry::begin_craft`]);
 //! a refusal answers nothing, as the client has no message for one (FACT), and is logged by its
 //! reason.
@@ -19,7 +18,7 @@
 //! tick that made items (their containers' deltas with 0x7A's), and its end, a completed craft's
 //! led by `$Crafting_Complete` ([`protocol::crafting_update`]). `Interrupt ()` ends the craft
 //! after the items due ([`trove_world::Registry::interrupt_craft`]). `PurchaseFeaturedCraftable`
-//! buys nothing, its price and the official answer being UNKNOWN (U18), and is answered with
+//! buys nothing, its price and the official answer being UNKNOWN, and is answered with
 //! 0x7A's field 17 cleared, which the client set itself and would otherwise wait on (FACT
 //! `FUN_1407576e0`).
 
@@ -226,9 +225,8 @@ impl WorldHost {
         }
     }
 
-    /// `account`'s skill in `profession` set to `skill` by `actor` (`crafting.skill`, the
-    /// progression design's lp2 form): stored, audited and told at once in 0x7A field 13; returns
-    /// whether it was in a world.
+    /// `account`'s skill in `profession` set to `skill` by `actor` (`crafting.skill`): stored,
+    /// audited and told at once in 0x7A field 13; returns whether it was in a world.
     pub(crate) fn set_crafting_skill(
         &mut self,
         store: &mut Store,

@@ -1,4 +1,4 @@
-//! MVP 5: two players see each other and each other's movement; nothing crosses instances (model.rs's
+//! Two players see each other and each other's movement; nothing crosses instances (model.rs's
 //! proptests check that over random ops).
 
 use trove_store::WorldKind;

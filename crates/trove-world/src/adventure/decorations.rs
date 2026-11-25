@@ -1,9 +1,9 @@
-//! What grows on an adventure world's ground (docs/worldgen.md section 7, docs/worlds-plan.md step
-//! W5): trees, plants and rocks, each one of the install's environment blueprints
+//! What grows on an adventure world's ground (docs/worldgen.md section 7):
+//! trees, plants and rocks, each one of the install's environment blueprints
 //! (`blueprints/e_*.blueprint`), written into the map columns as the cells of its voxels.
 //!
-//! The official worlds write their trees so (OBSERVED, the captures of 2026-10-19, 2026-10-23 and
-//! 2026-10-26, counts only): the cells above their ground are mostly of kind 21, and 99.8 % of
+//! The official worlds write their trees so (OBSERVED, three official captures,
+//! counts only): the cells above their ground are mostly of kind 21, and 99.8 % of
 //! the kind-21 cells above S1's highlands hold a colour some `e_` blueprint's voxel has, read as
 //! [`voxel_cell`] reads
 //! it; [`Growth`] lists the blueprints and densities. A decoration keeps the voxels of
@@ -113,7 +113,7 @@ impl Decoration {
     /// The decoration of the blueprint `blueprint`, named `name`: the cells of its voxels of
     /// [`KEPT_TYPES`] ([`voxel_cell`]), at their origin-relative positions.
     #[must_use]
-    pub fn from_blueprint(name: impl Into<String>, blueprint: &Blueprint) -> Self {
+    pub(crate) fn from_blueprint(name: impl Into<String>, blueprint: &Blueprint) -> Self {
         Self::new(
             name,
             blueprint

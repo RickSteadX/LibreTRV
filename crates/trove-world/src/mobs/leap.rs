@@ -1,9 +1,9 @@
-//! A mob's leap (Shadow Titans step DN5): its brain's use of a dash 0x78 of movement type 2
+//! A mob's leap: its brain's use of a dash 0x78 of movement type 2
 //! ([`LeapUse`]; FACT `FUN_14075cd50`, `FUN_14075a930`, `FUN_14075d820`, `FUN_14075bfc0` but where
 //! marked).
 //!
 //! - Its begin plays f13 and puts f4 on its MovementSpeed ([`CHARGE_LABEL`]), its aim told to no
-//!   one (OBSERVED 103-463 capture 2026-11-14: no `SetPositionTarget` in 4 of 4 leaps).
+//!   one (OBSERVED 103-463 capture: no `SetPositionTarget` in 4 of 4 leaps).
 //! - At `leap` it takes its gate finder's first find (asm `0x14075ab83`); within [`NO_JUMP`] it
 //!   lands at once with no hit (asm `0x14075b418`), else it lobs at f20 (`FUN_140886900`,
 //!   `FUN_1408865d0`), with none found rising at f21 (FACT, exe reads row 12); its players are told
@@ -41,7 +41,7 @@ pub(super) const LEAP_LONGEST: f32 = 5.0;
 /// The lob rule of a leap: the high arc (FACT ctor `FUN_140759e10`: +0x12A8 = 2).
 const HIGH_ARC: i64 = 2;
 
-/// Where a leap's use stands, by the state it plays (module docs).
+/// Where a leap's use stands, by the state it plays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Leg {
     /// f13, until its `leap` event.
@@ -125,8 +125,7 @@ impl Sim {
         self.box_centre(found, now).or_else(|| self.at(found, now))
     }
 
-    /// The jump of the mob `id`'s leap of `slot`, its item, ability and 0x78, at `now` (module
-    /// docs).
+    /// The jump of the mob `id`'s leap of `slot`, its item, ability and 0x78, at `now`.
     fn jump(
         &mut self,
         blocks: &Blocks,
@@ -186,8 +185,7 @@ impl Sim {
         events
     }
 
-    /// The mob `id`'s leap's hit of `leap` at `now` over `blocks`, which ends its use (module
-    /// docs).
+    /// The mob `id`'s leap's hit of `leap` at `now` over `blocks`, which ends its use.
     fn slam(
         &mut self,
         blocks: &Blocks,

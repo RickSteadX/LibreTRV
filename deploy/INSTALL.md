@@ -103,7 +103,7 @@ sudo nft -f /etc/nftables.d/troved.nft
 
 The sysctl file reserves 6560 and 37001-37999, so the kernel never uses them as ephemeral source ports for outbound connections. Linux takes those from 32768-60999 by default, which overlaps the world range: without the reservation, another program can hold a world port for an outbound connection, and troved then serves that world on the next free port.
 
-The table accepts TCP 6560 and 37001-37099 from loopback, the LAN and `@FRIEND_ADDR@`, and drops every other connection attempt to those ports. Packets of established connections pass first, so replies to this host's own outbound connections are never caught by the port filter. It never accepts anything another firewall drops. If ufw, firewalld or your own nftables ruleset blocks inbound traffic, open those ports there for the LAN and the friend as well. Use `127.0.0.1` as `@FRIEND_ADDR@` until there is a friend address (it merges into the loopback range). To load the table at boot, include `/etc/nftables.d/troved.nft` from the ruleset your firewall service loads, for example an `include` line in `/etc/nftables.conf` for `nftables.service`. troved has no limit on worlds: each takes the lowest free port from `world.port_base` up, so 37001-37999 serves 999 worlds at once. Keep the range in sync with `world.port_base`, and widen it if more worlds run at once.
+The table accepts TCP 6560 and 37001-37999 from loopback, the LAN and `@FRIEND_ADDR@`, and drops every other connection attempt to those ports. Packets of established connections pass first, so replies to this host's own outbound connections are never caught by the port filter. It never accepts anything another firewall drops. If ufw, firewalld or your own nftables ruleset blocks inbound traffic, open those ports there for the LAN and the friend as well. Use `127.0.0.1` as `@FRIEND_ADDR@` until there is a friend address (it merges into the loopback range). To load the table at boot, include `/etc/nftables.d/troved.nft` from the ruleset your firewall service loads, for example an `include` line in `/etc/nftables.conf` for `nftables.service`. troved has no limit on worlds: each takes the lowest free port from `world.port_base` up, so 37001-37999 serves 999 worlds at once. Keep the range in sync with `world.port_base`, and widen it if more worlds run at once.
 
 ## 7. First accounts
 
@@ -118,15 +118,15 @@ trovectl account list
 
 `account pending` shows the refused logins with masked Glyph ids and a token for each. `allow-pending` allows the account behind a token. `trovectl account allow <glyph-account-id> --name <display name>` does the same when you already know the id; keep that id out of chats, issues and commit messages. `trovectl --help` lists every verb. trovectl needs membership in `troved-admin` (or root), and `--socket` or `TROVED_ADMIN_SOCK` points it at another socket.
 
-An allowed account's first entrance runs through the relay import (docs/03 §2.6 and §2.7). Before that login, fill `relay.upstream_as` from the S1 endpoint table and install `deploy/relay-import.conf` as its header describes. Remove the drop-in again when the import is done. Re-imports are admin-only: `trovectl import arm <account>`, one normal login, then `trovectl import apply <account>`.
+An allowed account's first entrance runs through the relay import. Before that login, fill `relay.upstream_as` from a capture's endpoint table and install `deploy/relay-import.conf` as its header describes. Remove the drop-in again when the import is done. Re-imports are admin-only: `trovectl import arm <account>`, one normal login, then `trovectl import apply <account>`.
 
-The current troved build has no relay yet: it refuses a first entrance and logs why. For a test account, or to reach the hub before the relay exists (spike S4), `trovectl import skip <account> --yes` marks the account imported with an empty profile; a real import can follow later through `import arm` and `import apply`, whose merge policy keeps what was played locally in between.
+troved has no relay yet: it refuses a first entrance and logs why. For a test account, or to reach the hub without the relay, `trovectl import skip <account> --yes` marks the account imported with an empty profile; a real import can follow later through `import arm` and `import apply`, whose merge policy keeps what was played locally in between.
 
 troved builds every player from the install's class files and its own records, into the hub entry of `world.entry_content`; a new player owns one starter class, `world.starter_class` (the knight by default). `trovectl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. troved refuses it while the account is online. The account's next login starts from the starter class again.
 
 troved keeps its telemetry (client calls it left unanswered, potential issues, what players use; nothing that names a player, an account or an address) in `/var/lib/troved/telemetry`, one file a day, kept 30 days (`telemetry` in troved.yaml). `trovectl telemetry summary` reads it, and `trovectl telemetry export -o telemetry.json` writes the last week as one file to hand on.
 
-No timeout needs changing for S4. troved never drops a client for saying nothing (`timeouts.idle` is 0): the game client may send nothing at all once logged in. A client that vanished is found through TCP after `timeouts.dead_peer` (60 s). docs/flows.md section 6 lists what S4 checks.
+No timeout needs changing for the real client. troved never drops a client for saying nothing (`timeouts.idle` is 0): the game client may send nothing at all once logged in. A client that vanished is found through TCP after `timeouts.dead_peer` (60 s).
 
 ## 8. The friend
 
@@ -150,7 +150,7 @@ Over WireGuard, with this host at, say, `10.66.0.1` on `wg0` and the friend at `
 
 4. The friend runs `tools/redirect.sh on 10.0.1.12`. Their packets reach `10.0.1.12` through the tunnel and troved answers them there.
 
-Then allow the friend's account as in step 7. Importing the friend's profile through the relay would log their account in to the official servers from this host's public IP; docs/09-milestones.md places that in phase 2.
+Then allow the friend's account as in step 7. Importing the friend's profile through the relay would log their account in to the official servers from this host's public IP, so it is left for later.
 
 ## 9. Switching redirection
 
@@ -163,7 +163,7 @@ dns/README.md explains how Proton picks up `/etc/hosts` and how to check every n
 ## 10. Updates and game patches
 
 - New troved build: rebuild, `sudo install` the binaries again, `sudo systemctl restart troved`.
-- After a Steam patch, run `sudo troved check-config --config /etc/troved/troved.yaml`. troved matches the client build to a protocol profile by manifest version and exe hash (docs/06). Without a profile for the manifest version it uses the newest profile and warns; the warning says how to add the profile. If the patch moved the key and IV, troved finds them by their digests and warns too.
+- After a Steam patch, run `sudo troved check-config --config /etc/troved/troved.yaml`. troved matches the client build to a protocol profile by manifest version and exe hash. Without a profile for the manifest version it uses the newest profile and warns; the warning says how to add the profile. If the patch moved the key and IV, troved finds them by their digests and warns too.
 - Updated protocol files: copy `protocol/` to `/usr/local/share/troveps/protocol` again and restart.
 
 ## Optional: an automatic backstop for raw captures

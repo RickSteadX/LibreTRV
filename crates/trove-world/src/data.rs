@@ -3,7 +3,8 @@
 //! (a tiered mob's strength by zone level, role and prefab, [`MobTiers`]), traps.yaml (the trap
 //! blocks), loot.yaml (what loot gives, [`LootRules`]), liquids.yaml (how each liquid flows,
 //! [`crate::flow::Liquids`]), fishing.yaml (what fishing needs beyond the install,
-//! [`crate::fishing::FishingData`]) and kits.yaml (what a dungeon kit is, [`KitData`]). Each value's
+//! [`crate::fishing::FishingData`]), clubs.yaml (clubs' numbers, rank defaults and world,
+//! [`crate::clubs::ClubData`]) and kits.yaml (what a dungeon kit is, [`KitData`]). Each value's
 //! source is the comment beside it there, not here.
 //!
 //! [`Data::builtin`] is the copy built into the binary, the one the server and the tests read;
@@ -211,23 +212,7 @@ impl PrefabFactors {
 
 /// Whether `text` fits `pattern`, each `*` of which stands for any text, ASCII case ignored.
 fn glob(pattern: &str, text: &str) -> bool {
-    let (pattern, text) = (pattern.to_ascii_lowercase(), text.to_ascii_lowercase());
-    let mut parts = pattern.split('*');
-    let first = parts.next().unwrap_or_default();
-    let Some(mut rest) = text.strip_prefix(first) else {
-        return false;
-    };
-    let parts: Vec<&str> = parts.collect();
-    let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
-    };
-    for part in middle {
-        match rest.find(part) {
-            Some(at) => rest = &rest[at + part.len()..],
-            None => return false,
-        }
-    }
-    rest.ends_with(last)
+    matches(&pattern.to_ascii_lowercase(), &text.to_ascii_lowercase())
 }
 
 fn one() -> f64 {
@@ -354,10 +339,10 @@ pub struct BossMoves {
 pub struct Ai {
     #[serde(rename = "wake_ms", deserialize_with = "millis")]
     pub wake: Duration,
-    /// A Pinnacle's Titan's `wake` (Shadow Titans B2).
+    /// A Pinnacle's Titan's `wake`.
     #[serde(rename = "titan_wake_ms", deserialize_with = "millis")]
     pub titan_wake: Duration,
-    /// A Titan's summon's `wake` (Shadow Titans B5).
+    /// A Titan's summon's `wake`.
     #[serde(rename = "summon_wake_ms", deserialize_with = "millis")]
     pub summon_wake: Duration,
     #[serde(rename = "wander_think_ms", deserialize_with = "millis")]
@@ -382,7 +367,7 @@ pub struct Ai {
     pub transform_period: Duration,
     #[serde(rename = "steer_period_ms", deserialize_with = "millis")]
     pub steer_period: Duration,
-    /// A Titan's `steer_period` (a `meleeBoss`'s; Shadow Titans B2).
+    /// A Titan's `steer_period` (a `meleeBoss`'s).
     #[serde(rename = "titan_steer_period_ms", deserialize_with = "millis")]
     pub titan_steer_period: Duration,
     pub steer_angle: f32,
@@ -412,8 +397,9 @@ impl Ai {
 
     /// This mind chasing at `blocks` a second, its MovementSpeed set to match, and walking at that
     /// times its walking slow.
+    #[cfg(test)]
     #[must_use]
-    pub fn chasing_at(mut self, blocks: f32) -> Self {
+    pub(crate) fn chasing_at(mut self, blocks: f32) -> Self {
         self.speed = blocks * 10.0;
         self.walk_speed = blocks * self.walk_slow;
         self
@@ -422,7 +408,7 @@ impl Ai {
     /// This mind of MovementSpeed `speed`, chasing at [`Ai::chase_speed`] and walking at that
     /// times its walking slow.
     #[must_use]
-    pub fn at_speed(mut self, speed: f32) -> Self {
+    pub(crate) fn at_speed(mut self, speed: f32) -> Self {
         self.speed = speed;
         self.walk_speed = self.chase_speed() * self.walk_slow;
         self
@@ -540,7 +526,7 @@ pub struct Loot {
     pub pickup_toss_out: f32,
 }
 
-/// Experience (tuning.yaml's `xp`; progression design-v2 2.6): `kill` and `lair` hold one amount
+/// Experience (tuning.yaml's `xp`): `kill` and `lair` hold one amount
 /// for each zone level.
 #[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -572,7 +558,6 @@ impl Xp {
         if official <= 0.0 {
             return 0;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let amount = (official / self.slowdown).round().min(f64::from(u32::MAX)) as u32;
         amount.max(1)
     }
@@ -590,7 +575,7 @@ impl Xp {
     }
 }
 
-/// Trove mastery (tuning.yaml's `mastery`; progression design-v2 2.7): every grant of play is the
+/// Trove mastery (tuning.yaml's `mastery`): every grant of play is the
 /// files' points divided by `slowdown` (`trove_content::tables::MasteryTable::grant`).
 #[allow(missing_docs)] // tuning.yaml's keys
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -897,8 +882,7 @@ pub struct LootRules {
     pub vault: LootVault,
 }
 
-/// loot.yaml's `near`: each player near a source gets its own loot (progression design-final
-/// 2.1).
+/// loot.yaml's `near`: each player near a source gets its own loot.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LootNear {
@@ -908,7 +892,7 @@ pub struct LootNear {
     pub reach: f32,
 }
 
-/// Where a row of loot.yaml comes from: PLAN.md's markers, the wiki's two sources and ours.
+/// Where a row of loot.yaml comes from: an evidence marker, one of the wiki's two sources, or ours.
 #[allow(missing_docs)] // the markers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub enum Marker {
@@ -1102,6 +1086,7 @@ pub struct Data {
     mob_tiers: MobTiers,
     liquids: crate::flow::Liquids,
     fishing: crate::fishing::FishingData,
+    clubs: crate::clubs::ClubData,
     traps: BTreeMap<u16, Trap>,
     trap_shared: TrapShared,
     loot: LootRules,
@@ -1171,6 +1156,7 @@ const LOOT_YAML: &str = include_str!("../../../data/loot.yaml");
 const MOB_TIERS_YAML: &str = include_str!("../../../data/mob_tiers.yaml");
 const LIQUIDS_YAML: &str = include_str!("../../../data/liquids.yaml");
 const FISHING_YAML: &str = include_str!("../../../data/fishing.yaml");
+const CLUBS_YAML: &str = include_str!("../../../data/clubs.yaml");
 
 impl Data {
     /// The data files built into the binary.
@@ -1187,7 +1173,7 @@ impl Data {
     }
 
     /// The data of the four files' texts, with the built-in loot.yaml, mob_tiers.yaml,
-    /// liquids.yaml and fishing.yaml.
+    /// liquids.yaml, fishing.yaml and clubs.yaml.
     ///
     /// # Errors
     ///
@@ -1262,6 +1248,7 @@ impl Data {
             mob_tiers: MobTiers::parse(MOB_TIERS_YAML)?,
             liquids: crate::flow::Liquids::parse(LIQUIDS_YAML)?,
             fishing: crate::fishing::FishingData::parse(FISHING_YAML)?,
+            clubs: crate::clubs::ClubData::parse(CLUBS_YAML)?,
             traps: traps.kinds,
             trap_shared: traps.shared,
             loot: read("loot.yaml", LOOT_YAML)?,
@@ -1511,6 +1498,11 @@ impl Data {
         Ok(self)
     }
 
+    /// Clubs' numbers, rank defaults and world (clubs.yaml).
+    pub fn clubs(&self) -> &crate::clubs::ClubData {
+        &self.clubs
+    }
+
     /// What fishing needs beyond the install (fishing.yaml).
     #[must_use]
     pub fn fishing(&self) -> &crate::fishing::FishingData {
@@ -1525,7 +1517,7 @@ impl Data {
 
     /// The Gearcrafter's Vault's route ([`VaultRoute`], loot.yaml `vault.route`).
     #[must_use]
-    pub fn vault_route(&self) -> VaultRoute {
+    pub(crate) fn vault_route(&self) -> VaultRoute {
         self.loot.vault.route
     }
 
@@ -1567,17 +1559,17 @@ impl Data {
 
     /// What every trap that shoots or drops shares (traps.yaml's `shared`).
     #[must_use]
-    pub fn trap_shared(&self) -> &TrapShared {
+    pub(crate) fn trap_shared(&self) -> &TrapShared {
         &self.trap_shared
     }
 
     /// troved's base stats of a player when no base-stats file is given: the client's constructor
     /// array ([`crate::stats::client_base_stats`]) with tuning.yaml's player base stats over it.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)] // below STAT_COUNT, checked at the load
     pub fn player_base_stats(&self) -> [f32; STAT_COUNT] {
         let mut base = crate::stats::client_base_stats();
         for (&stat, &value) in &self.tuning.player.base_stats {
+            // Below STAT_COUNT, checked at the load.
             base[stat as usize] = value;
         }
         base
@@ -1777,7 +1769,7 @@ impl KitData {
 
     /// Why the kit `name` is left out, if it is.
     #[must_use]
-    pub fn left_out_of(&self, name: &str) -> Option<OutOfDraw> {
+    pub(crate) fn left_out_of(&self, name: &str) -> Option<OutOfDraw> {
         let row = self
             .left_out
             .iter()
@@ -1796,7 +1788,7 @@ impl KitData {
     /// The biome the kit `name`, of `biome` by its folder or name, stands in: `event_biomes`'
     /// where that names it.
     #[must_use]
-    pub fn event_biome(&self, name: &str, biome: Option<Biome>) -> Option<Biome> {
+    pub(crate) fn event_biome(&self, name: &str, biome: Option<Biome>) -> Option<Biome> {
         match self.event_biomes.get(name) {
             Some(EventBiome::In(biome)) => Some(*biome),
             Some(EventBiome::Nowhere) => None,
@@ -1958,6 +1950,18 @@ mod tests {
             .for_each(|weight| *weight = 0);
         let refused = Data::clone(data).with_loot(none).unwrap_err();
         assert_eq!(refused.0, "loot.yaml: gear.stars: weights that sum to 0");
+        // clubs.yaml: the Master's `all` is the 24 named permissions, never a deprecated id.
+        use crate::clubs::{ClubData, Permissions, Rank};
+        let master = data.clubs().default_permissions(Rank::MASTER);
+        assert_eq!((master, master.iter().count()), (Permissions::ALL, 24));
+        assert!(
+            [1, 20, 22, 24]
+                .iter()
+                .all(|id| master.bits() & (1 << id) == 0)
+        );
+        let typo = CLUBS_YAML.replacen("Gardening]", "Gardenin]", 1);
+        let refused = ClubData::parse(&typo).unwrap_err();
+        assert_eq!(refused.0, "clubs.yaml: ranks.3: Gardenin is no permission");
         let kits = KitData::builtin();
         assert_eq!(
             kits.class_of("shrine/luminopolis/outpost/redjinja"),

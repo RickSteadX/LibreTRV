@@ -83,8 +83,7 @@ fn yaml_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
 }
 
 pub(crate) fn is_screaming_snake(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+    name.starts_with(|c: char| c.is_ascii_uppercase())
         && name
             .chars()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
@@ -93,8 +92,7 @@ pub(crate) fn is_screaming_snake(name: &str) -> bool {
 }
 
 pub(crate) fn is_snake(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+    name.starts_with(|c: char| c.is_ascii_lowercase())
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
@@ -103,8 +101,7 @@ pub(crate) fn is_snake(name: &str) -> bool {
 }
 
 fn is_upper_camel(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_uppercase())
+    name.starts_with(|c: char| c.is_ascii_uppercase())
         && name.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
@@ -508,10 +505,10 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
             "free_text applies to string fields marked personal only",
         );
     }
-    let const_value = match &doc.const_value {
-        Some(value) => build_const(value, &kind, file, &format!("{key}.const"), issues),
-        None => None,
-    };
+    let const_value = doc
+        .const_value
+        .as_ref()
+        .and_then(|value| build_const(value, &kind, file, &format!("{key}.const"), issues));
     // A default is what an absent field holds, so a field that may be absent in another way takes none.
     if doc.default.is_some() {
         if doc.const_value.is_some() {
@@ -532,10 +529,10 @@ fn build_field(doc: &FieldDoc, file: &Path, key: &str, issues: &mut Issues) -> O
             issues.push(file, key, "a repeated field takes no default");
         }
     }
-    let default = match &doc.default {
-        Some(value) => build_default(value, &kind, file, &format!("{key}.default"), issues),
-        None => None,
-    };
+    let default = doc
+        .default
+        .as_ref()
+        .and_then(|value| build_default(value, &kind, file, &format!("{key}.default"), issues));
     if issues.0.len() != before {
         return None;
     }
@@ -1005,7 +1002,7 @@ fn build_net_event(
                 .filter_map(|(at, word)| {
                     let kind = ParamKind::parse(word);
                     if kind.is_none() {
-                        let words: Vec<&str> = ParamKind::ALL.map(ParamKind::as_str).to_vec();
+                        let words = ParamKind::ALL.map(ParamKind::as_str);
                         issues.push(
                             file,
                             format!("{key}[{at}]"),
@@ -1697,8 +1694,9 @@ pub(crate) fn load_catalog(root: &Path) -> Result<LoadedCatalog, LoadError> {
             path: schemas_dir.clone(),
             source,
         })?;
-        if entry.path().is_dir() {
-            set_dirs.push(entry.path());
+        let path = entry.path();
+        if path.is_dir() {
+            set_dirs.push(path);
         }
     }
     set_dirs.sort();

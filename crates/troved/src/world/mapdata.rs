@@ -7,24 +7,22 @@
 //! single use, compared in constant time) and answers `WORLD_POST_LOGIN_ACK_ACK {0: 1}` at once.
 //! The hub entry's map data ([`super::content::HubEntry::map_data_messages`]) follows
 //! [`crate::protocol::MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent
-//! `WORLD_DATA` ([`crate::sessions::WorldGrant::world_data_sent`]). For the hub with columns of
-//! its own, the connection asks the world host for it on the store thread
-//! ([`super::host::WorldHost::entry_map_data`]): the entry's columns as the hub's model encodes
-//! them in the variant its protection switch puts in force, which trove-world records for the
-//! player's join (docs/refactor.md step 5.3). It waits for that at most [`ENTRY_MAP_DATA_WAIT`]: a
-//! store thread busy with a long job (risk R8 of docs/refactor.md) does not hold the login up, the
-//! entry goes out as captured, the protected variant, and the host learns so behind that job
-//! ([`super::host::WorldHost::entry_map_data_sent`]), so the player's join still sends its columns
-//! again when the switch is off. That is the official order:
-//! in all three S1 world logins the ack-ack came in the same millisecond as the client's
-//! acknowledgement, `WORLD_DATA` 0.1 to 0.2 s later, and the first map batch 1.2 to 1.4 s after
-//! that, with the client's `WORLD_READY` behind it (OBSERVED,
-//! docs/research/s2b-s7a-login-anatomy.md section 4.1). The connection then lives as long as the
-//! player's world connection ([`crate::protocol::MAP_DATA_LIFETIME`], OBSERVED). troved sends no
-//! keepalive on it, as the official server sends none; it pings the client with
-//! [`crate::protocol::mapdata_ping`] (first after `timeouts.mapdata_first_ping`, then every
-//! `timeouts.mapdata_ping`), and the client echoes each ping (OBSERVED,
-//! docs/research/s1-capture-results.md section 4.2).
+//! `WORLD_DATA` ([`crate::sessions::WorldGrant::world_data_sent`]), as the official server did:
+//! ack-ack at once, `WORLD_DATA` 0.1 to 0.2 s later, the first map batch 1.2 to 1.4 s after that
+//! (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 4.1).
+//!
+//! For a hub with columns of its own the world host encodes the entry's columns in the variant
+//! its protection switch puts in force ([`super::host::WorldHost::entry_map_data`]). The wait is
+//! bounded by [`ENTRY_MAP_DATA_WAIT`] so a busy store thread cannot hold the login up: past it the
+//! captured (protected) entry goes out and the host is told
+//! ([`super::host::WorldHost::entry_map_data_sent`]), so the join resends the columns when the
+//! switch is off.
+//!
+//! The connection lives as long as the player's world connection
+//! ([`crate::protocol::MAP_DATA_LIFETIME`], OBSERVED). No keepalive, as the official server sends
+//! none; it pings with [`crate::protocol::mapdata_ping`] (first after
+//! `timeouts.mapdata_first_ping`, then every `timeouts.mapdata_ping`) and the client echoes each
+//! ping (OBSERVED, docs/research/s1-capture-results.md section 4.2).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -71,12 +69,12 @@ pub(super) async fn serve(
     };
     // The frame carried the login-finished token and the nonce.
     conn.scrub_last_segment();
-    let result = shared
+    let login = shared
         .registry
         .mapdata_login(glyph, instance.world.id, nonce, token);
     nonce.zeroize();
     token.zeroize();
-    let grant = match result {
+    let grant = match login {
         Ok(grant) => grant,
         Err(reason) => {
             conn.end_reason("login_refused");
@@ -289,7 +287,7 @@ struct Pings {
     /// an echo answers the oldest; a round trip longer than the ping period still reads right.
     outstanding: VecDeque<Instant>,
     /// How long the last echo took.
-    round_trip: Option<std::time::Duration>,
+    round_trip: Option<Duration>,
 }
 
 impl Pings {
@@ -298,7 +296,6 @@ impl Pings {
         self.sent(Instant::now())
     }
 
-    /// [`Pings::next`], sent at `at`.
     fn sent(&mut self, at: Instant) -> RawMessage {
         if self.outstanding.len() == PINGS_OUTSTANDING {
             self.outstanding.pop_front();
@@ -312,7 +309,6 @@ impl Pings {
         self.echoed_at(Instant::now())
     }
 
-    /// [`Pings::echoed`], echoed at `at`.
     fn echoed_at(&mut self, at: Instant) -> Option<Duration> {
         let sent = self.outstanding.pop_front()?;
         self.round_trip = Some(at.saturating_duration_since(sent));
@@ -346,21 +342,15 @@ mod tests {
         // A 1.0 s round trip with pings every 0.527 s: two pings are out when the first echo
         // comes back, and each echo answers the oldest.
         let start = Instant::now();
-        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let at = |ms| start + Duration::from_millis(ms);
         let mut pings = Pings::default();
         pings.sent(at(0));
         pings.sent(at(527));
         pings.echoed_at(at(1000));
-        assert_eq!(
-            pings.round_trip,
-            Some(std::time::Duration::from_millis(1000))
-        );
+        assert_eq!(pings.round_trip, Some(Duration::from_millis(1000)));
         pings.sent(at(1054));
         pings.echoed_at(at(1527));
-        assert_eq!(
-            pings.round_trip,
-            Some(std::time::Duration::from_millis(1000))
-        );
+        assert_eq!(pings.round_trip, Some(Duration::from_millis(1000)));
         // The queue is bounded: a client that never echoes costs nothing.
         for n in 0..100 {
             pings.sent(at(2000 + n));

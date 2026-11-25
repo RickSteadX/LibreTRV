@@ -1,5 +1,5 @@
-//! A player's stats and power rank (docs/gear-plan.md step 7, the seam with the worlds work;
-//! docs/research/gear-items.md sections 7 and 8).
+//! A player's stats and power rank
+//! (docs/research/gear-items.md sections 7 and 8).
 //!
 //! The client computes a player's stats from its stats component 0x0E: a base array of
 //! [`STAT_COUNT`] values (field 0), the modifiers the authority writes (field 1, a map), applied by
@@ -22,11 +22,11 @@
 //! | [`Source::Gems`] | `GEM_USER_STATS` | each gem in the active class's twelve gem slots: its 0x82 field 1, then one power rank modifier of their gem power ranks' sum, 0 without gems ([`gem_modifiers`], [`crate::sockets::gem_power_rank`]) | `FUN_140690ef0`, `FUN_140692290` |
 //! | [`Source::Bonuses`] | each collectable's own (`<collectable>_<stat>`, `<collectable>_powerrank`) | what the host grants beyond the world's knowledge: troved's collection bonuses ([`collection_modifiers`]) | `FUN_14064dfe0` |
 //! | [`Source::Chosen`] | the slot type's name (`Flask`, `Pet`, ...) | the collectables the player chose for its bar: their 0x82 field 1 and power rank key ([`chosen_modifiers`], the host's, [`Granted::Chosen`]) | gear-items.md section 6.1 |
-//! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level and the stat records of its levels, summed: health, damage, Magic Find and the named levels' flasks, mining and crafting speed ([`mastery_modifiers`]; step 9c, progression design-v2 2.7) | `FUN_1406f6200`, `FUN_1406f63c0`, `FUN_1406f68e0` |
-//! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`], docs/abilities-plan.md step 3), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
+//! | [`Source::Mastery`] | `metamods` | the power rank of the player's Trove mastery level and the stat records of its levels, summed: health, damage, Magic Find and the named levels' flasks, mining and crafting speed ([`mastery_modifiers`]; progression design-v2 2.7) | `FUN_1406f6200`, `FUN_1406f63c0`, `FUN_1406f68e0` |
+//! | [`Source::Cast`] | the install's own, `thrown` | a summon's cast modifiers (0x16E f12) from its begin to its end or cancel ([`crate::abilities`]), and a thrower's slow from its begin to its throw | `FUN_14079f120`, `FUN_1407aab30` |
 //! | [`Source::Patron`] | the host's (troved: the entitlement, `TROVE_PATRON`) | what the account's Patron adds and multiplies while it lasts ([`Granted::Patron`]; shop design section 4.3) | the character sheet calls a Multiply of MagicFind or BattleFactor the Patron Multiplier, `FUN_1402fce30` |
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]; rewards design section 4.4) | `FUN_140662a30` |
-//! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`], docs/abilities-plan.md step 4), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
+//! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`]), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
 //! The rest of the rules:
 //! - A held stat transmutation (0x3E6) adds untold copies ([`transmuted`],
@@ -85,7 +85,7 @@ pub const ENERGY_REGEN: usize = 5;
 
 /// The cooldowns' rate stat, `CooldownSpeed`: a cooldown runs at it × 0.01, so 100 is the base
 /// rate (FACT, the stat names of `FUN_140873600`, `FUN_14065ce70`; [`crate::cooldowns`]).
-pub const COOLDOWN_SPEED: usize = 18;
+pub(crate) const COOLDOWN_SPEED: usize = 18;
 
 /// The crafting rate stat, `CraftingSpeed`: an item takes its recipe's seconds over it × 0.01, at
 /// least 1 (FACT, the stat names of `FUN_140873600`, `FUN_1407578d0`; [`crate::crafting`]).
@@ -115,7 +115,7 @@ pub const NAMES: [&str; STAT_COUNT] = [
 
 /// The gem dust saving stat, `GemEfficiency`: a gem level's dust and amber cost less its percent
 /// (FACT, `FUN_140682c20`; [`crate::forge`]).
-pub const GEM_EFFICIENCY: usize = 33;
+pub(crate) const GEM_EFFICIENCY: usize = 33;
 
 /// The Trove mastery's label (FACT, the 0x1C4 class's vtable name, `FUN_140227100`; OBSERVED on
 /// the official entities).
@@ -132,7 +132,7 @@ pub const SUBCLASS_LABEL: &str = "subclassmods";
 pub const GEM_LABEL: &str = "GEM_USER_STATS";
 
 /// A power rank modifier's flags (FACT, `FUN_1408142c0`).
-pub const POWER_RANK_FLAGS: i64 = 0x33;
+const POWER_RANK_FLAGS: i64 = 0x33;
 
 /// The context bit of an owned active class, and the flag that makes a modifier need it: the
 /// collection bonuses carry it (FACT, `FUN_140645890`, `FUN_14064dfe0`).
@@ -191,7 +191,7 @@ pub enum Source {
     /// `Pet`, ...): their 0x82 field 1 and their power rank key's (FACT, docs/research/
     /// gear-items.md section 6.1); the host gives them ([`Granted::Chosen`]).
     Chosen,
-    /// The Trove mastery (docs/gear-plan.md step 9c).
+    /// The Trove mastery.
     Mastery,
     /// The gems socketed in the active class's twelve gem slots ([`GEM_LABEL`]).
     Gems,
@@ -201,26 +201,25 @@ pub enum Source {
     Patron,
     /// The day's Daily Bonus stat rows; the host gives them ([`Granted::DailyBonus`]).
     DailyBonus,
-    // docs/abilities-plan.md step 3, the interaction:
+    // The interaction:
     /// A summon's cast modifiers (0x16E f12) while it casts, under its item's entity id: the
     /// authority adds them at the begin with the item as source and removes them at the end or
     /// the cancel (FACT `FUN_14079f120`, note section 4.2; [`crate::abilities`]); a thrower's slow
     /// the same way, until its throw.
     Cast(u64),
-    /// The 0x110 or 0x106 mods of the effect of this id while it holds ([`crate::effects`];
-    /// docs/abilities-plan.md step 4), each with a source entity (the effect, or the holder), so
-    /// never merged ([`Source::merges`]). Its changes go out as
-    /// [`crate::WorldEvent::EffectStatsChanged`], and a restat leaves them alone.
+    /// The 0x110 or 0x106 mods of the effect of this id while it holds ([`crate::effects`]),
+    /// each with a source entity (the effect, or the holder), so never merged
+    /// ([`Source::merges`]). Its changes go out as [`crate::WorldEvent::EffectStatsChanged`],
+    /// and a restat leaves them alone.
     Effect(u64),
 }
 
 impl Source {
-    /// Whether the authority's adder merges this source's modifiers ([`merged`]): it merges only
-    /// a modifier without a source entity (f4 −1; FACT `FUN_1408f17e0`), as every one of the
-    /// class, subclass, gear, gems, bonuses, chosen, mastery, armor, Patron and Daily Bonus sources is, and never an
-    /// effect's, whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`; the note's
-    /// section 3.6), nor a summon's cast modifiers, whose source is the item (FACT
-    /// `FUN_14079f120`). Every variant is named, so a new one decides how it merges.
+    /// Whether the authority's adder merges this source's modifiers ([`merged`]): only a modifier
+    /// without a source entity (f4 −1; FACT `FUN_1408f17e0`), as every source's is but an
+    /// effect's, whose f4 names the effect or its holder (FACT `FUN_1408f1fe0`), and a summon's
+    /// cast modifiers, whose source is the item (FACT `FUN_14079f120`). Every variant is named,
+    /// so a new one decides how it merges.
     #[must_use]
     pub fn merges(self) -> bool {
         match self {
@@ -260,8 +259,8 @@ impl StatChange {
         self.removed.is_empty() && self.added.is_empty() && self.context.is_none()
     }
 
-    /// This change followed by `later`.
-    fn merge(&mut self, later: Self) {
+    /// This change followed by `later` ([`StatChange`]'s order: removals, then additions).
+    pub(crate) fn merge(&mut self, later: Self) {
         for key in later.removed {
             if let Some(at) = self.added.iter().position(|(added, _)| *added == key) {
                 self.added.remove(at);
@@ -292,7 +291,7 @@ pub struct StatSheet {
 
 impl StatSheet {
     /// The context mask's class default (FACT, the schema's default of 0x0E field 5).
-    pub const DEFAULT_CONTEXT: i64 = 0x33;
+    const DEFAULT_CONTEXT: i64 = 0x33;
 
     /// A sheet of `base` with no modifier and the default context.
     #[must_use]
@@ -474,9 +473,8 @@ impl StatSheet {
     }
 
     /// Stat `stat` recomputed over `base` as [`StatSheet::value`] does, in f64 and with no bound:
-    /// the server's own number, a mob's most health (ours; OBSERVED 103-463 capture 2026-11-14:
-    /// the Hard Dreadnought's 0x02 f22 was its MaxHealth × 3, 1,737,150,000, past the client's
-    /// bound).
+    /// the server's own number, a mob's most health (ours; OBSERVED 103-463 capture: the Hard
+    /// Dreadnought's 0x02 f22 was its MaxHealth × 3, 1,737,150,000, past the client's bound).
     #[must_use]
     pub fn unbounded(&self, stat: usize, base: f64) -> f64 {
         self.recompute(stat, base)
@@ -532,7 +530,7 @@ impl StatSheet {
 
     /// Whether an effect's modifiers ([`Source::Effect`]) bear on `stat` and hold it at 0 or below.
     #[must_use]
-    pub fn held_down(&self, stat: usize) -> bool {
+    pub(crate) fn held_down(&self, stat: usize) -> bool {
         let on = |key: &u64| (self.modifiers.get(key)).is_some_and(|m| m.stat == stat as i64);
         let by_effects = self
             .sources
@@ -550,7 +548,6 @@ impl StatSheet {
     /// Stat `stat` as the client's integer getter gives it: `floor(v + 0.5)` (FACT,
     /// `FUN_1408f2590`).
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub fn integer(&self, stat: usize) -> i64 {
         (self.value(stat) + 0.5).floor() as i64
     }
@@ -591,8 +588,7 @@ impl StatSheet {
     }
 
     /// The source whose modifier the sheet holds under `key`, if it holds one: a host writes a
-    /// cast's modifiers with their item as source ([`Source::Cast`], docs/abilities-plan.md step
-    /// 3).
+    /// cast's modifiers with their item as source ([`Source::Cast`]).
     #[must_use]
     pub fn source_of(&self, key: u64) -> Option<Source> {
         self.sources
@@ -732,7 +728,6 @@ pub fn context(owned: bool) -> i64 {
 /// 0x33}` (FACT, `FUN_1408142c0`).
 #[must_use]
 pub fn power_rank_modifier(amount: i64, label: &str) -> Modifier {
-    #[allow(clippy::cast_precision_loss)]
     let amount = amount as f32;
     Modifier {
         stat: POWER_RANK as i64,
@@ -787,7 +782,6 @@ pub fn subclass_modifiers(gear: &ClassGear, level: u32) -> Vec<Modifier> {
 /// rarity's power rank `base`; `n` the sum of its rolls' boosts, twice the number of rolls for a
 /// ring; `p = base × (1 + 0.0375 n)`; `k` its level; `round(max(p × (1 + 0.06 k), p + k))`.
 #[must_use]
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub fn gear_power_rank(base: i64, rolls: &[StatRoll], ring: bool, level: i64) -> i64 {
     let n = if ring {
         2 * rolls.len() as i64
@@ -914,11 +908,6 @@ fn gem_source(content: &WorldContent, block: usize, inventory: &Inventory) -> Ve
         _ => &[],
     });
     gem_modifiers(stats, power_rank)
-}
-
-/// Merges `later` into `change` ([`StatChange`]'s order: removals, then additions).
-pub(crate) fn merge(change: &mut StatChange, later: StatChange) {
-    change.merge(later);
 }
 
 /// Which sources a restat recomputes ([`Registry::restat`]); the armor follows every restat.
@@ -1082,7 +1071,7 @@ impl Registry {
             size: player.stats.modifiers().len(),
             ..StatChange::default()
         };
-        merge(&mut change, player.stats.set(Source::Mastery, modifiers));
+        change.merge(player.stats.set(Source::Mastery, modifiers));
         let after = player.stats.power_rank();
         if change.is_empty() {
             return Ok(Vec::new());
@@ -1102,15 +1091,19 @@ impl Registry {
     #[must_use]
     pub fn class_power_rank(&self, session: SessionId, class: ClassId) -> Option<i64> {
         let player = self.player(session)?;
-        let unbound = (class == player.class).then(|| player.unbound.clone());
+        let none = BTreeSet::new();
+        let unbound = if class == player.class {
+            &player.unbound
+        } else {
+            &none
+        };
         let mut sheet = player.stats.clone();
         let mut sources = vec![
             (Source::Class, self.class_source(class, &player.progress)),
             (Source::Subclass, Vec::new()),
             (Source::Gems, self.gem_source(class, &player.inventory)),
         ];
-        let unbound = unbound.unwrap_or_default();
-        sources.extend(self.equipment_sources(class, &player.inventory, &unbound));
+        sources.extend(self.equipment_sources(class, &player.inventory, unbound));
         for (source, modifiers) in sources {
             sheet.set(source, modifiers);
         }
@@ -1236,9 +1229,9 @@ impl Registry {
     }
 
     /// The stats of a player joining with `base` and `bonuses` as its class `class` with the
-    /// subclasses `subclasses`, at the levels of `progress`, holding `inventory`, its class's gear bound but for the slot types of
-    /// `unbound`. Its active class is owned: a join takes an owned class or the starter, and
-    /// without a starter class every class is available
+    /// subclasses `subclasses`, at the levels of `progress`, holding `inventory`, its class's gear
+    /// bound but for the slot types of `unbound`. Its active class counts as owned: a join takes
+    /// an owned class or the starter, and without a starter class every class is available
     /// ([`crate::RegistryOptions::starter_class`]).
     pub(crate) fn joining_stats(
         &self,
@@ -1330,12 +1323,12 @@ impl Registry {
             ..StatChange::default()
         };
         for (source, modifiers) in sources {
-            merge(&mut change, player.stats.set(source, modifiers));
+            change.merge(player.stats.set(source, modifiers));
         }
         let (gems, gains) = rebuild_gems(&content, block, &mut player.inventory, &mut player.stats);
-        merge(&mut change, gems);
+        change.merge(gems);
         let armor = armor_modifiers(gear.as_ref(), &player.stats, weapon);
-        merge(&mut change, player.stats.set(Source::Armor, armor));
+        change.merge(player.stats.set(Source::Armor, armor));
         let after = player.stats.power_rank();
         instance.sim.follow_max_health(session);
         (change, (after != before).then_some(after), gains)
@@ -1451,10 +1444,10 @@ impl Registry {
     /// The contract for worlds' admission: read it when a player joins or transfers to a world
     /// whose tier asks for a power rank, and again on [`crate::WorldEvent::PowerRankChanged`],
     /// which follows every change: a class switch or a level up, a change of the active class's
-    /// gear, a class granted, a Trove mastery level ([`Registry::set_mastery`], step 9c). It is
+    /// gear, a class granted, a Trove mastery level ([`Registry::set_mastery`]). It is
     /// the base's stat 25 ([`crate::PlayerSeed::with_base_power_rank`], 0 in troved) and the sum
     /// of the power rank modifiers the sheet holds for what the player has (module docs), the
-    /// mastery's among them ([`Source::Mastery`]: step 9c's term, from the mastery track).
+    /// mastery's among them ([`Source::Mastery`], from the mastery track).
     #[must_use]
     pub fn power_rank(&self, session: SessionId) -> Option<i64> {
         self.stats(session).map(StatSheet::power_rank)

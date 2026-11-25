@@ -1,6 +1,6 @@
-# A tiered mob's strength by its zone level, its role and its prefab (trove_world::mobs::TierStats; light and gems
-# design sections 1.3 and 3.3). Each value with its source: FACT (exe or install 103-457), OBSERVED (the goldens,
-# game-wide values only), WIKI (fandom, its era), INFERRED or ours. No file or exe table holds any of it (FACT: the
+# A tiered mob's strength by its zone level, its role and its prefab (trove_world::mobs::TierStats).
+# Each value with its source: FACT (exe or install 103-457), OBSERVED (the goldens, game-wide values only),
+# WIKI (fandom, its era), INFERRED or ours. No file or exe table holds any of it (FACT: the
 # only modifier scaling of mobs is Delve depth); the goldens hold the official births at zone levels 0, 3, 5 and 12.
 #
 # A mob's health (stat 2, MaxHealth) = its level's health x (its prefab's health + its role's health_add); its stat
@@ -46,7 +46,7 @@ levels:
 
 # A role's factors (trove_world::mobs::MobRole): what it adds to its prefab's health factor and what it multiplies its
 # stat 12 by. OBSERVED, each the birth's value over the level's ordinary mob's, the same at every level where it was
-# seen (files-mobs 3). Which spawn gets which role is troved's (trove_world::mobs::MobRole); the official server's
+# seen. Which spawn gets which role is troved's (trove_world::mobs::MobRole); the official server's
 # table was not found (UNKNOWN, a capture settles its source).
 roles:
   normal: {health_add: 0, damage: 1, source: "OBSERVED: an ordinary resident, about 170 births at 0, 3, 5 and 12"}

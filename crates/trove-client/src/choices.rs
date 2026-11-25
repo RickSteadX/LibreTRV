@@ -48,7 +48,7 @@
 //! | world | `WORLD_LOCAL_PLAYER_LOADED` field 0 (wire 3, non-zero) is the own entity, field 2 its whole state with the own position | game §3.4, §12 |
 //! | world | in game once `WORLD_READY` went out and the own entity is known | INFERRED (see [`IN_GAME_NEEDS_LOCAL_PLAYER`]) |
 //! | world, mapdata | no keepalive is expected or answered there | capture §4.2 |
-//! | any | `WORLD_XC_CHALLENGE` ends the session: our server never challenges | docs/03 §2.5, task brief |
+//! | any | `WORLD_XC_CHALLENGE` ends the session: our server never challenges | login §5 |
 //! | world | movement: the `MovementUpdate` net event (position, velocity, clock, interval), field 4 = 28 | game §3.1 (see [`NetEvent::movement_update`]) |
 //! | world | class switch: `SetClass (int class, uint 0)`, field 4 = 10; the replies `PlayInitSound`, `OnClassChangeComplete`, `OnSubclassChangeComplete` | game §4 (see [`class_reply`]) |
 //! | world | interactions and item RPCs, field 4 of an RPC the item's container | s7-net-events §7.1, §9.1 (see [`NetEvent::begin_interaction`], [`NetEvent::item_rpc`]) |
@@ -68,12 +68,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use flate2::{Decompress, FlushDecompress, Status};
 use serde::{Serialize, Serializer};
-use trove_codec::{Message, ParseLimits, RawField, RawMessage, RawValue};
+use trove_codec::{Message, RawField, RawMessage, RawValue};
 use trove_entity::{ComponentView, EntityView, UpdateView, Val};
 use trove_frame::Flag;
 use zeroize::Zeroize;
 
-use crate::config::Limits;
 use crate::event::{CellChange, ColumnBlob, Event};
 use crate::guard::{Host, is_host_name};
 use crate::identity::TestIdentity;
@@ -96,20 +95,18 @@ pub use trove_codec::generated::exe_103_457 as msgs;
 /// ends the session with a limit error naming the limit, which [`Limits`] can raise.
 /// `ParseLimits::PRE_AUTH`, meant for troved's side of a login, would refuse ordinary server
 /// traffic, so this client uses it nowhere.
+///
+/// [`Limits`]: crate::Limits
+/// [`Limits::max_fields_per_message`]: crate::Limits::max_fields_per_message
 pub const MAX_FIELDS_PER_MESSAGE: usize = 1 << 20;
 
 /// Most levels of nested field sequences, structs and lists read below a server message's body:
 /// the default of [`Limits::max_nesting_depth`], trove-codec's `ParseLimits::max_depth`. INFERRED:
 /// the deepest this client reads is a `NET_NM` inner body, one level down; the rest is headroom for
 /// the wire-23 structs and wire-31 lists inside it (game §8.2).
+///
+/// [`Limits::max_nesting_depth`]: crate::Limits::max_nesting_depth
 pub const MAX_NESTING_DEPTH: usize = 8;
-
-/// The parse limits of the readers below when they are called without any: those of the default
-/// [`Limits`]. The session applies its configured ones.
-#[must_use]
-pub fn default_parse_limits() -> ParseLimits {
-    Limits::default().parse_limits()
-}
 
 // ---------------------------------------------------------------------------------------------
 // Frames of outgoing messages
@@ -306,8 +303,13 @@ fn int_value(field: &RawField) -> Option<i128> {
 #[must_use]
 pub fn resp1_token(resp1: &RawMessage) -> Option<i64> {
     let field = resp1.fields.iter().find(|f| f.num == 0)?;
-    match field.value {
-        // P1 stores the token as i64, so a wire-3 value above i64::MAX wraps (msg §3.1).
+    token_value(&field.value)
+}
+
+/// A token of any integer wire as P1 stores it, an `i64`: a wire-3 value above `i64::MAX` wraps
+/// (msg §3.1).
+fn token_value(value: &RawValue) -> Option<i64> {
+    match *value {
         RawValue::Varint(v) => Some(v as i64),
         RawValue::Zigzag(v) => Some(v),
         RawValue::Zero => Some(0),
@@ -435,9 +437,20 @@ pub fn atlas_join(item_id: i32, account_id: u64, level: i32, other_world: bool) 
 /// w1 section 3.2). Built from its fields: the typed form asks for a field 2 the atlas leaves out.
 #[must_use]
 pub fn hub_join() -> RawMessage {
-    let fields = [RawField::uint(0, 2)];
+    join_world(&[RawField::uint(0, 2)])
+}
+
+/// `AUTH_SESSION_DATA` carrying `SD_JOIN_WORLD {0: 4, 2: world}`, the club window's ENTER CLUB
+/// into the club's world `world`, its id on the wire (FACT `FUN_14030c970`).
+#[must_use]
+pub fn club_join(world: i64) -> RawMessage {
+    join_world(&[RawField::uint(0, 4), RawField::int(2, world)])
+}
+
+/// `AUTH_SESSION_DATA` carrying `SD_JOIN_WORLD` built from its fields.
+fn join_world(fields: &[RawField]) -> RawMessage {
     msgs::AuthSessionData {
-        body: trove_codec::EnvelopePayload::from_fields(&fields),
+        body: trove_codec::EnvelopePayload::from_fields(fields),
         inner_type: Some(msgs::SdJoinWorld::TYPE_ID),
         ..Default::default()
     }
@@ -602,7 +615,7 @@ pub fn world_login(identity: &TestIdentity, resp1_token: i64, nonce: i32) -> Raw
 pub enum LoginFinished {
     /// Field 0, a result, carries a code other than 0: the 103-457 client's handler of the message
     /// (`FUN_14043b5d0`) takes its failure branch on it, which raises `$GSRejectedLogin`, and reads
-    /// nothing else of the field (FACT, docs/refactor.md step 1.6). P1's refusal `00 00` reads as
+    /// nothing else of the field (FACT). P1's refusal `00 00` reads as
     /// code 1. The official failure was not seen in S1.
     Refused,
     /// Anything else, including a missing field 0, the official success form `{1: token}`. The
@@ -634,13 +647,7 @@ pub fn login_finished(msg: &RawMessage) -> LoginFinished {
         .iter()
         .rev()
         .find(|f| f.num == 1)
-        .and_then(|f| match f.value {
-            RawValue::Varint(v) => Some(v as i64),
-            RawValue::Zigzag(v) => Some(v),
-            RawValue::Zero => Some(0),
-            RawValue::One => Some(1),
-            _ => None,
-        })
+        .and_then(|f| token_value(&f.value))
         .unwrap_or(0);
     LoginFinished::Accepted { token }
 }
@@ -833,9 +840,9 @@ pub const IN_GAME_NEEDS_LOCAL_PLAYER: bool = true;
 // ---------------------------------------------------------------------------------------------
 
 /// `WORLD_XC_CHALLENGE` ends the session with a clear error, on whichever connection it comes.
-/// The official server challenges every world connection (login §5); our server never does
-/// (docs/03-investigation-answers.md §2.5), so a challenge means the client is not talking to our
-/// troved. This client never answers or emulates one.
+/// The official server challenges every world connection (login §5); our server never does, so a
+/// challenge means the client is not talking to our troved. This client never answers or
+/// emulates one.
 #[must_use]
 pub fn is_xc_challenge(type_id: u32) -> bool {
     type_id == msgs::WorldXcChallenge::TYPE_ID
@@ -947,16 +954,13 @@ pub const AS_CLOSE_BEFORE_ASSIGNMENT_IS_REFUSAL: bool = true;
 /// A 3-vector of `f32`.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct Vec3 {
-    /// X.
     pub x: f32,
-    /// Y, up (game §7).
+    /// Up (game §7).
     pub y: f32,
-    /// Z.
     pub z: f32,
 }
 
 impl Vec3 {
-    /// A vector.
     #[must_use]
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
@@ -1243,6 +1247,8 @@ pub fn player_entity(msg: &RawMessage) -> Option<u64> {
 /// stream is inflated within `max_inflated` bytes ([`Limits::max_inflated_len`]); the official
 /// entities are about 500 KB. `None` when it does not inflate within that or holds no readable
 /// transform.
+///
+/// [`Limits::max_inflated_len`]: crate::Limits::max_inflated_len
 #[must_use]
 pub fn player_position(msg: &RawMessage, max_inflated: usize) -> Option<Vec3> {
     let stream = msg.field(1)?.value.as_bytes()?;
@@ -2096,9 +2102,7 @@ mod tests {
         assert_eq!(update_active_class(&negative), Some(-1));
 
         // Field 2 behind the vectors before it: the whole component, as a built player's entity
-        // and the switcher's own update carry it, and a delta that changes a level first. The
-        // reader before step 6.1 of docs/refactor.md stopped at the first vector and read no
-        // class from either.
+        // and the switcher's own update carry it, and a delta that changes a level first.
         let mut progress = Body::new(CLASS_COMPONENT).expect("in the schema");
         progress
             .set(0, Val::List(vec![Val::Int(1); 18]))

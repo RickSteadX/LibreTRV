@@ -1,4 +1,4 @@
-//! New Player Rewards (rewards design section 4.5): the own entity's 0x350, f0 one
+//! New Player Rewards: the own entity's 0x350, f0 one
 //! `PlayerLoginRewardsState` per login schedule and f1 true (FACT fields, the entry's visitor
 //! `FUN_140813170`; OBSERVED form at 14 of 14 entries). The client opens its window at its second
 //! `OnLoginBonus` of a run while a day unlocked waits, and sends `NotifyOpenedUI` once it shows.

@@ -1,5 +1,5 @@
-//! TinyMT64, the generator of the owner's predicted shots (docs/abilities-plan.md step 2;
-//! docs/research/abilities-icemage.md section 3.7).
+//! TinyMT64, the generator of the owner's predicted shots
+//! (docs/research/abilities-icemage.md section 3.7).
 //!
 //! A shot of the own client is predicted: its shooter spawns the bullet at once with the next
 //! draw of a TinyMT64 as its id, and the authority draws from its own copy for the bullet it

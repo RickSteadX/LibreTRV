@@ -1,7 +1,7 @@
-//! Schema set exe-103-457 (docs/refactor.md step 1.4) against the FACT record it was written from: every
-//! type and field of the exe seed with the exe's kind, every net event of it, and the types and kinds it
-//! adds to or changes from p1-103-455. The seed is protocol/seeds/exe-103-457/kinds.txt, the cut of
-//! messages.json and netevents.json (`git show 7d24e254:protocol/seeds/exe-103-457/<file>`) read here.
+//! Schema set exe-103-457 against the FACT record it was written from: every type and field of the
+//! exe seed with the exe's kind, every net event of it, and the types and kinds it adds to or changes
+//! from p1-103-455. The seed, protocol/seeds/exe-103-457/kinds.txt, is cut from messages.json and
+//! netevents.json (`git show 7d24e254:protocol/seeds/exe-103-457/<file>`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -190,7 +190,7 @@ fn set_loads_with_every_registered_type() {
 
 /// Every field of the seed is in its type's message with a kind that reads the exe's kind, but one:
 /// SD_ATLAS_JOIN 9, a String in the exe, keeps p1-103-455's bytes, since the one value S1 shows is not
-/// UTF-8, which a typed string refuses (OBSERVED; docs/refactor.md, finding of step 1.5).
+/// UTF-8, which a typed string refuses (OBSERVED).
 #[test]
 fn every_seed_field_has_the_exe_kind() {
     let catalog = catalog();
@@ -228,9 +228,8 @@ fn every_seed_field_has_the_exe_kind() {
     assert_eq!(kept_bytes, 1, "SD_ATLAS_JOIN 9 is bytes, the one exception");
 }
 
-/// The marks of the types p1-103-455 does not name follow the policy the owner approved
-/// (docs/refactor.md, decision 7): text, raw bytes and results personal, everything else none, except
-/// the column bytes of WORLD_ZONE_STATE's elements.
+/// The marks of the types p1-103-455 does not name follow one policy: text, raw bytes and results
+/// personal, everything else none, except the column bytes of WORLD_ZONE_STATE's elements.
 #[test]
 fn the_new_types_are_marked_by_the_policy() {
     let catalog = catalog();
@@ -309,7 +308,7 @@ fn no_exe_name_collides() {
     assert_eq!(rust_names.len(), 429);
 }
 
-/// The kinds of schema-proposal.md Part B that step 1.4 decides.
+/// The kinds of schema-proposal.md Part B that exe-103-457 decides.
 #[test]
 fn part_b_kinds() {
     let catalog = catalog();
@@ -398,9 +397,10 @@ fn sd_atlas_join_fields() {
 }
 
 /// Where p1-103-455 reads a field otherwise than the exe, the set takes the exe's kind and keeps the
-/// mark: the six tightenings of schema-proposal.md Part A, two of the three fields the 1.3 export
+/// mark: the six tightenings of schema-proposal.md Part A, two of the three fields the exe export
 /// found (the third, SD_ATLAS_JOIN 9, keeps p1-103-455's bytes), and the integer widths of
-/// WORLD_LEADERBOARD_ENTRIES 0 to 4, so that its 64-bit request and board ids read.
+/// WORLD_LEADERBOARD_ENTRIES 0 to 4, so that its 64-bit request and board ids read, and of
+/// WORLD_MARKET_LISTINGS 0 and 1, its 64-bit request and account ids.
 #[test]
 fn kinds_follow_the_exe() {
     let catalog = catalog();
@@ -420,6 +420,8 @@ fn kinds_follow_the_exe() {
         ("WORLD_LEADERBOARD_ENTRIES", 2, int(IntType::I64)),
         ("WORLD_LEADERBOARD_ENTRIES", 3, int(IntType::I64)),
         ("WORLD_LEADERBOARD_ENTRIES", 4, int(IntType::I32)),
+        ("WORLD_MARKET_LISTINGS", 0, int(IntType::I64)),
+        ("WORLD_MARKET_LISTINGS", 1, int(IntType::I64)),
     ] {
         let (ours, theirs) = (field(set, message, num), field(base, message, num));
         assert_eq!(ours.kind, kind, "{message} {num}");
@@ -576,10 +578,10 @@ fn param_word(word: &str) -> &'static str {
 
 /// `netevents.yaml` holds every name of the net-event seed, 437 (the unnamed senders give no name),
 /// `OnFloorSetCompleted` and `OnCompletedBadge`, which the seed lacks (OBSERVED from the server, the
-/// 103-463 capture and the goldens), with
-/// the parameter lists of its handlers and senders; `component` where one component handles the event
-/// (its wire id halved, the registry index) or, for an event the client only sends, where the S7
-/// catalogue shows field 4 (OBSERVED); the owners of the others in the notes. Three have the exe's
+/// 103-463 capture and the goldens), with the parameter lists of its handlers and senders;
+/// `component` where one component handles the event (its wire id halved, the registry index) or,
+/// for an event the client only sends, where the S7 catalogue shows field 4 (OBSERVED); the owners
+/// of the others in the notes. Three have the exe's
 /// own read (`spikes/protomap/export_schema.py`): `DetachPart` two strings where the seed has one and
 /// no handler, `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int
 /// and two bools where the seed's handler has none; the four leaderboard requests are sent on 0x2D4
@@ -729,7 +731,7 @@ fn net_events() {
     }
     // troved's own field-4 literals (crates/troved/src/world/net_event.rs): where the set gives a
     // component it is troved's, the value S7 showed on the wire; the one event the exe does not
-    // handle keeps its literal (docs/refactor.md steps 1.7 and 1.9).
+    // handle keeps its literal.
     let component = |name: &str| set.net_event(name).expect(name).component;
     for (name, literal) in [
         ("FinishPing", 84),

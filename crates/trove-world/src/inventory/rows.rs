@@ -77,8 +77,8 @@ pub fn row_of(
     })
 }
 
-/// What a row keeps of `item` beside its prefab, with `trashed`, the Deleted list's note of it
-/// (module docs): its data, none for a plain item, or the wrapped form when it keeps more; `None`
+/// What a row keeps of `item` beside its prefab, with `trashed`, the Deleted list's note of it:
+/// its data, none for a plain item, or the wrapped form when it keeps more; `None`
 /// when a note or a status does not become JSON.
 pub(crate) fn row_data(item: &Item, trashed: Option<Trashed>) -> Option<Option<Value>> {
     let data = match &item.data {
@@ -116,7 +116,7 @@ pub(crate) fn row_item(
     ids: &EntityIds,
 ) -> Option<(Item, Option<Trashed>)> {
     fn read<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
-        serde_json::from_value(value.clone()).ok()
+        T::deserialize(value).ok()
     }
     let wrapped = |value: &Value| WRAPPED.iter().any(|key| value.get(key).is_some());
     let (data, trashed, locked, decay) = match data {

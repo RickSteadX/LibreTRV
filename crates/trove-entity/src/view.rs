@@ -4,12 +4,12 @@
 //! makes of it ([`ComponentView::get`]), a container changed in part as a [`Patch`]. [`EntityView`]
 //! frames an entity, [`UpdateView`] a bare run of delta components (FACT,
 //! docs/research/protocol-map/entities.md sections 4 and 8), [`ObjectView`] one object of a nested
-//! class; [`embedded`] lists the entities a value embeds, and [`plot_lot`] reads a plot's lot.
+//! class; [`plot_lot`] reads a plot's lot.
 //!
 //! The reader takes what came and says what it did not expect ([`Note`]): a component the schema
 //! does not have, a section or field the class does not have and a value the field's type does
-//! not take are read by their wire types, and a field the client never writes (flag 0x1, two of
-//! which troved sends: F2 of docs/refactor.md) by its type. Only bytes the grammar cannot read are
+//! not take are read by their wire types, and a field the client never writes (flag 0x1, some of
+//! which troved sends) by its type. Only bytes the grammar cannot read are
 //! an error ([`ReadError`]). A reader that needs only some components of an entity or a run takes
 //! [`EntityView::parse_lenient`] or [`UpdateView::parse_lenient`]: the framing must still parse,
 //! but a body the grammar cannot read fails only itself ([`Note::Unread`]).
@@ -25,10 +25,6 @@ use crate::body::{EmbeddedEntity, Obj, Val};
 use crate::schema::{
     ClassDef, ComponentDef, Expect, FieldDef, FieldType, POLYMORPHIC, Schema, container_element,
 };
-
-/// Embedded entities are searched for further embedded entities this deep, as trovecap's scan and
-/// the profile template follow them.
-const MAX_EMBED_DEPTH: usize = 8;
 
 /// Why bytes cannot be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -74,7 +70,7 @@ pub enum Note {
         num: u64,
     },
     /// A field the client never writes (flag 0x1), read by its type: whether the client's reader
-    /// takes it is UNKNOWN (F2 of docs/refactor.md).
+    /// takes it is UNKNOWN.
     NeverSent {
         /// The section.
         section: usize,
@@ -229,10 +225,7 @@ impl<'a> ComponentView<'a> {
 
     /// The numbers of the fields section `section` holds, in body order.
     pub fn fields(&self, section: usize) -> Vec<u64> {
-        self.sections
-            .get(section)
-            .map(|object| object.fields.iter().map(|f| f.number).collect())
-            .unwrap_or_default()
+        field_numbers(&self.sections, section)
     }
 
     /// Field `num` of section `section` as its type reads it (by its wire type when the schema
@@ -276,27 +269,14 @@ impl<'a> ComponentView<'a> {
         &self.notes
     }
 
-    /// The entities the body embeds anywhere, as [`embedded`] lists them.
-    pub fn embedded(&self) -> Vec<EmbeddedEntity> {
-        let mut out = Vec::new();
-        for field in self.sections.iter().flat_map(|s| &s.fields) {
-            in_tree(&field.value, 0, &mut out);
-        }
-        out
-    }
-
-    /// The first field `num` of section `section` and what the schema expects of it.
     fn lookup(&self, section: usize, num: u64) -> Option<(&Value<'a>, Expect<'static>)> {
         lookup(self.defs(), &self.sections, section, num)
     }
 
-    /// The one section that holds field `num`: in the schema, or for a field it does not know in
-    /// the body.
     fn section_of(&self, num: u64) -> Option<usize> {
         section_of(self.defs(), &self.sections, num)
     }
 
-    /// The notes of the body, in body order.
     fn check(&self) -> Vec<Note> {
         let mut notes = Vec::new();
         if self.def.is_none() {
@@ -376,10 +356,7 @@ impl<'a> ObjectView<'a> {
 
     /// The numbers of the fields section `section` holds, in object order.
     pub fn fields(&self, section: usize) -> Vec<u64> {
-        self.sections
-            .get(section)
-            .map(|object| object.fields.iter().map(|f| f.number).collect())
-            .unwrap_or_default()
+        field_numbers(&self.sections, section)
     }
 
     /// Field `num` of section `section` as its type reads it, as [`ComponentView::get`] does.
@@ -413,6 +390,14 @@ impl<'a> ObjectView<'a> {
     fn defs(&self) -> Option<&'static [Vec<FieldDef>]> {
         self.def.map(|def| def.sections.as_slice())
     }
+}
+
+/// The numbers of the fields section `section` of `sections` holds, in order.
+fn field_numbers(sections: &[Object<'_>], section: usize) -> Vec<u64> {
+    sections
+        .get(section)
+        .map(|object| object.fields.iter().map(|f| f.number).collect())
+        .unwrap_or_default()
 }
 
 /// The first field `num` of section `section` of `sections` and what `defs`, the class's
@@ -630,14 +615,6 @@ impl<'a> UpdateView<'a> {
     }
 }
 
-/// The entities `value` embeds, depth first in document order: each before the ones its own
-/// components embed, which are searched eight entities deep, as trovecap's scan follows them.
-pub fn embedded(value: &Val) -> Vec<EmbeddedEntity> {
-    let mut out = Vec::new();
-    in_val(value, &mut out);
-    out
-}
-
 /// The lot a plot's cornerstone component (0x92) puts it on, as its origin `(x, z)`, floor and
 /// facing: its `CornerstoneInfo` (s1 f0) f1 `(x, 0, z)`, f2 and f3, a number it lacks 0
 /// (OBSERVED, the official plot spawns). troved's captured plots and `trovecap cornerstone` read
@@ -664,76 +641,6 @@ pub fn plot_lot(plot: &ComponentView<'_>) -> Result<([i32; 2], i32, u8), &'stati
         Some((origin, int(2)?, u8::try_from(int(3)?).ok()?))
     });
     lot.ok_or("its 0x92 holds no lot")
-}
-
-fn in_val(value: &Val, out: &mut Vec<EmbeddedEntity>) {
-    match value {
-        Val::Entity(entity) => push_entity(entity.clone(), 0, out),
-        Val::Obj(obj) => {
-            for (_, value) in obj.sections.iter().flatten() {
-                in_val(value, out);
-            }
-        }
-        Val::List(items) => items.iter().for_each(|item| in_val(item, out)),
-        Val::Map(entries) => entries.iter().for_each(|(_, item)| in_val(item, out)),
-        Val::StrMap(entries) => entries.iter().for_each(|(_, item)| in_val(item, out)),
-        _ => {}
-    }
-}
-
-fn in_tree(value: &Value<'_>, depth: usize, out: &mut Vec<EmbeddedEntity>) {
-    if let Value::Pointer(Pointer::Entity(entity)) = value {
-        push_entity(owned(entity), depth, out);
-        return;
-    }
-    for child in children(value) {
-        in_tree(child, depth, out);
-    }
-}
-
-/// Lists `entity`, then the entities its components embed; a body that does not parse whole is
-/// not searched.
-fn push_entity(entity: EmbeddedEntity, depth: usize, out: &mut Vec<EmbeddedEntity>) {
-    let mut nested = Vec::new();
-    if depth < MAX_EMBED_DEPTH {
-        for (_, body) in &entity.components {
-            let doc = binfab::parse_sections(body);
-            if doc.is_complete() {
-                for field in doc.sections.iter().flat_map(|s| &s.fields) {
-                    in_tree(&field.value, depth + 1, &mut nested);
-                }
-            }
-        }
-    }
-    out.push(entity);
-    out.extend(nested);
-}
-
-/// The values a composite holds, in document order.
-fn children<'v, 'a>(value: &'v Value<'a>) -> Vec<&'v Value<'a>> {
-    match value {
-        Value::FixedArray { items, .. } | Value::Vector { items, .. } => items.iter().collect(),
-        Value::Tagged { object, .. } | Value::Object(object) => {
-            object.fields.iter().map(|f| &f.value).collect()
-        }
-        Value::Sections(sections) => sections
-            .iter()
-            .flat_map(|s| &s.fields)
-            .map(|f| &f.value)
-            .collect(),
-        Value::Map { entries, .. } | Value::IntMap { entries, .. } => {
-            entries.iter().map(|(_, v)| v).collect()
-        }
-        Value::StringMap { entries, .. } => entries.iter().map(|(_, v)| v).collect(),
-        Value::VectorDelta { entries, .. } => entries.iter().map(|(_, v)| v).collect(),
-        Value::MapDelta { entries, .. } | Value::IntMapDelta { entries, .. } => {
-            entries.iter().filter_map(|(_, e)| e.value()).collect()
-        }
-        Value::StringMapDelta { entries, .. } => {
-            entries.iter().filter_map(|(_, e)| e.value()).collect()
-        }
-        _ => Vec::new(),
-    }
 }
 
 fn owned(entity: &binfab::Entity<&[u8]>) -> EmbeddedEntity {
@@ -770,7 +677,7 @@ fn frame_run(run: &[u8]) -> Result<Vec<(u64, &[u8])>, Failure> {
     Ok(out)
 }
 
-/// A uleb at `*pos` in its shortest form.
+/// A uleb at `*pos`, refused unless in its shortest form.
 fn uleb(data: &[u8], pos: &mut usize) -> Result<u64, Failure> {
     let at = *pos;
     let fail = |kind| Failure { offset: at, kind };
@@ -799,10 +706,7 @@ struct Flags {
 /// (`flags.unreadable`).
 fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val> {
     use FieldType as T;
-    if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
-        flags.mistyped = true;
-        return read(value, Expect::default(), flags);
-    }
+    let expect = fitting(expect, value, flags);
     let kind = expect.kind;
     let element = Expect::element(expect.element);
     let val = match value {
@@ -868,6 +772,16 @@ fn read(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Val>
         | Value::StringMapDelta { .. } => return unreadable(flags),
     };
     Some(val)
+}
+
+/// `expect` when `value` fits it, else nothing expected (`flags.mistyped`): the value is read by
+/// its wire type.
+fn fitting<'s>(expect: Expect<'s>, value: &Value<'_>, flags: &mut Flags) -> Expect<'s> {
+    if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
+        flags.mistyped = true;
+        return Expect::default();
+    }
+    expect
 }
 
 fn unreadable<T>(flags: &mut Flags) -> Option<T> {
@@ -1071,13 +985,7 @@ impl Ranks {
 
 /// A container in delta form as a [`Patch`], its elements read as `expect`'s element.
 fn patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Patch> {
-    let expect =
-        if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
-            flags.mistyped = true;
-            Expect::default()
-        } else {
-            expect
-        };
+    let expect = fitting(expect, value, flags);
     let element = Expect::element(expect.element);
     let (count, keyed): (u64, Vec<(u64, &DeltaEntry<'_>)>) = match value {
         Value::VectorDelta { count, entries, .. } => {
@@ -1124,13 +1032,7 @@ fn patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<Pat
 
 /// A string-keyed map in delta form as a [`NamedPatch`], its entries read as `expect`'s element.
 fn named_patch(value: &Value<'_>, expect: Expect<'_>, flags: &mut Flags) -> Option<NamedPatch> {
-    let expect =
-        if expect.kind.is_some_and(|kind| !fits(kind, value)) || !element_fits(expect, value) {
-            flags.mistyped = true;
-            Expect::default()
-        } else {
-            expect
-        };
+    let expect = fitting(expect, value, flags);
     let element = Expect::element(expect.element);
     let Value::StringMapDelta { count, entries, .. } = value else {
         return None;
@@ -1179,23 +1081,26 @@ fn prefab(payload: &[u8]) -> Option<Val> {
         return None;
     };
     let path = std::str::from_utf8(path).ok()?;
-    let overrides = frame_run(rest)
-        .ok()?
-        .into_iter()
-        .map(|(wire, body)| (wire, body.to_vec()))
-        .collect();
-    Some(Val::prefab_with(path, id, overrides))
+    Some(Val::prefab_with(path, id, owned_run(rest)?))
 }
 
 /// A [`Val::Patch`] of a payload `01 00 [component*]`.
 fn in_place(payload: &[u8]) -> Option<Val> {
     let rest = payload.strip_prefix(&[0x01, 0x00])?;
-    let changes = frame_run(rest)
-        .ok()?
-        .into_iter()
-        .map(|(wire, body)| (wire, body.to_vec()))
-        .collect();
-    Some(Val::Patch { changes })
+    Some(Val::Patch {
+        changes: owned_run(rest)?,
+    })
+}
+
+/// The components of a bare run ([`frame_run`]), their bodies owned.
+fn owned_run(run: &[u8]) -> Option<Vec<(u64, Vec<u8>)>> {
+    let components = frame_run(run).ok()?;
+    Some(
+        components
+            .into_iter()
+            .map(|(wire, body)| (wire, body.to_vec()))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -1203,23 +1108,22 @@ mod tests {
     use super::*;
     use crate::{Body, BuildError, EntityBuilder, ObjectBuilder, wires};
 
-    // The delta forms troved sends today, copied from crates/troved/src/protocol/, where steps
-    // 2.2 and 2.3 replace them: OBSERVED forms of the official server already in the repository
+    // Delta forms troved sends: OBSERVED forms of the official server
     // (docs/research/s8-mob-motion.md section 3.3, s7-net-events.md section 3.3), not goldens.
 
-    /// `HIDE_MASK_VECTOR`: 0x84 f2, a vector of 53 varints, index 0; `hide_mask_component` adds
-    /// the zigzag mask, `08` and END.
+    /// 0x84 f2, a vector of 53 varints, index 0; `hide_mask_component` adds the zigzag mask, `08`
+    /// and END.
     const HIDE_MASK_VECTOR: [u8; 5] = [0xbe, 0x02, 0xd0, 0x06, 0x04];
-    /// `SLOW_ON`: 0x0E f1, modifier 0 added, the `npcmovement` slow (×0.3 on stat 8).
+    /// 0x0E f1, modifier 0 added, the `npcmovement` slow (×0.3 on stat 8).
     const SLOW_ON: [u8; 41] = [
         0xce, 0x01, 0xae, 0x01, 0x02, 0x00, 0x10, 0x10, 0x08, 0x24, 0x9a, 0x99, 0x99, 0x3e, 0x38,
         0x0b, b'n', b'p', b'c', b'm', b'o', b'v', b'e', b'm', b'e', b'n', b't', 0x46, 0xff, 0xff,
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x50, 0x66, 0x1e, 0x08, 0x1e,
     ];
-    /// `SLOW_OFF`: modifier 0 removed.
+    /// Modifier 0 removed.
     const SLOW_OFF: [u8; 6] = [0xce, 0x01, 0x2e, 0x06, 0x08, 0x1e];
-    /// `AI_IDLE`, `AI_CHASE`, `AI_RETURN`, `AI_DEAD`: 0x76 with the state's key in section 0 and
-    /// the patch of the states' entries in section 1.
+    /// 0x76 with the state's key in section 0 and the patch of the states' entries in section 1:
+    /// idle, chase, return, dead.
     const AI_IDLE: [u8; 4] = [0x00, 0x02, 0x1e, 0x1e];
     const AI_CHASE: [u8; 13] = [
         0x00, 0x04, 0x1e, 0x4e, 0xae, 0x04, 0x24, 0xae, 0x01, 0x1e, 0x1e, 0x08, 0x1e,
@@ -1368,9 +1272,7 @@ mod tests {
         bar.set(
             0,
             Val::List(vec![Val::Obj(
-                Obj::new()
-                    .with(0, Val::Entity(inner.clone()))
-                    .with(1, Val::Int(1)),
+                Obj::new().with(0, Val::Entity(inner)).with(1, Val::Int(1)),
             )]),
         )
         .unwrap();
@@ -1379,10 +1281,7 @@ mod tests {
             id: 500,
             components: vec![(wires::ABILITY_BAR, bar.encode())],
         };
-        let pointer = reads_back(0x126, &[(0, 0, Val::Entity(outer.clone()))]);
-        let view = ComponentView::parse(0x126, &pointer).unwrap();
-        assert_eq!(view.embedded(), [outer.clone(), inner.clone()]);
-        assert_eq!(embedded(&view.get(0, 0).unwrap()), [outer, inner]);
+        reads_back(0x126, &[(0, 0, Val::Entity(outer))]);
 
         // The ability bar's slots have no class: their fields read by wire type; a slot of two
         // sections reads as one.
@@ -1648,8 +1547,8 @@ mod tests {
 
     #[test]
     fn unknown_components_and_never_sent_fields_are_reported() {
-        // F2: the locomotion state and the AI state's key are never written by the client (flag
-        // 0x1), and troved sends both: Body refuses them, the reader reads and reports them.
+        // The locomotion state and the AI state's key are never written by the client (flag 0x1),
+        // and troved sends both: Body refuses them, the reader reads and reports them.
         let motion =
             ComponentView::parse_delta(wires::LOCOMOTION, &[0x00, 0x10, 0x1e, 0x1e]).unwrap();
         assert_eq!(motion.get(0, 0), Some(Val::Int(8)));

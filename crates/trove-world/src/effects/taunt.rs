@@ -1,11 +1,11 @@
-//! The taunt (0x296) on its holder (knight step KN6; FACT `FUN_1407a2840`, `FUN_1407a2780`,
+//! The taunt (0x296) on its holder (FACT `FUN_1407a2840`, `FUN_1407a2780`,
 //! `FUN_1407a2ba0`): at each tick a mob holds one, its chase takes the taunt's caster wherever that
 //! is a valid target, one the mobs may take ([`crate::mobs`]); the newest held whose caster is
 //! valid wins (INFERRED: the last to run). Its end clears the mob's target, so that it picks anew
 //! by its own rule, unless another taunt still holds it. On a player it does nothing. One naming
-//! its parent (f3 1) is a minion's swing's, whose caster is the minion (the Dino Tamer's step DT1).
+//! its parent (f3 1) is a minion's swing's, whose caster is the minion.
 //!
-//! One with a finder of its own (the Solarion's step SO7; FACT the same functions) runs it about
+//! One with a finder of its own (FACT the same functions) runs it about
 //! its caster at its add and every [`FIND_PERIOD`] after, and keeps the minds found, the mobs and
 //! the walking minions ([`crate::ability_entities`]'s walker). At each tick each of them takes the
 //! taunt's holder as its target where that is a valid one for it, the newest such taunt winning,
@@ -23,7 +23,7 @@ use crate::events::EntityId;
 use crate::instance::Sim;
 
 /// How often a taunt's finder runs anew (FACT `FUN_1407a2840`, its period at +0x6C0).
-pub const FIND_PERIOD: Duration = Duration::from_secs(1);
+pub(crate) const FIND_PERIOD: Duration = Duration::from_secs(1);
 
 impl Sim {
     /// The taunter each mob chases at this tick, of those `quarry` holds (`Sim::quarry`): the

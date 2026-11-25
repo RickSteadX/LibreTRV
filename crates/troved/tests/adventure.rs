@@ -1,4 +1,4 @@
-//! An adventure world of a tier served end to end (docs/worlds-plan.md step W7): an admin makes the
+//! An adventure world of a tier served end to end: an admin makes the
 //! Novice world (`world.create` with a tier) and sends an account's logins there
 //! (`world.assign`), and a trove-client logs in: the assignment names the world as an adventure
 //! world, `WORLD_DATA` carries the world's definition from its recipe, the column manifest lists

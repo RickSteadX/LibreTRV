@@ -1,4 +1,4 @@
-//! The one-time profile import and the admin-only re-import (docs/03-investigation-answers.md §2.7).
+//! The one-time profile import and the admin-only re-import.
 //!
 //! # State machine
 //!

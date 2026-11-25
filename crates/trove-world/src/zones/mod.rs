@@ -3,8 +3,8 @@
 //!
 //! The client works out which zone every position lies in by itself, from the world definition's
 //! seed and its scenario's zone list, and its world map draws those zones. Adventure-world terrain
-//! made from the zone this layout gives each block column therefore agrees with the map everywhere
-//! (docs/worlds-plan.md, step W1). A position belongs to the hex ([`Hex`]) whose jittered site
+//! made from the zone this layout gives each block column therefore agrees with the map everywhere.
+//! A position belongs to the hex ([`Hex`]) whose jittered site
 //! ([`CellSeeds`]) is nearest ([`ZoneLayout::cell_at`]; the client's Voronoi test `FUN_140953170`,
 //! `FUN_140951bc0`, picks the same except on a border, INFERRED, w2 section 4.1), and a hex takes
 //! its zone by the first rule of [`ZoneLayout::zone_of`] (`FUN_140947320`): fixed, scattered, ring,

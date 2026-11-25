@@ -1,4 +1,4 @@
-//! Map streaming as the registry decides it (docs/refactor.md step 5.3): the columns each player
+//! Map streaming as the registry decides it: the columns each player
 //! of a hub made of map columns holds, those due as it moves, those that go again after a
 //! protection switch, the entry's variant checked at the join, and the placed objects that follow
 //! their columns. The columns are the made-up ones of `columns.rs`; nothing comes from a capture.

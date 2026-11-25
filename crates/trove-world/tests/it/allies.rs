@@ -160,7 +160,7 @@ fn an_ally_comes_beside_its_player_keeps_its_pace_stops_and_catches_up() {
 }
 
 /// A player in the air is followed on the ground under it, and its ally is put beside it only once
-/// it stands on the ground again (the owner, 2026-10-30).
+/// it stands on the ground again.
 #[test]
 fn an_ally_walks_on_the_ground_under_a_flying_player_and_catches_up_once_it_lands() {
     let mut t = Harness::new();

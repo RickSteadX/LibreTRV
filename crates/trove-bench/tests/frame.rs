@@ -2,7 +2,7 @@
 //! and hub entry pass troved's own checks and listen on 127.0.0.2 only, troved's unit command
 //! line carries every cap, the read-back refuses a made-up cgroup folder whose cpuset or idle
 //! weight is off or whose slice is not directly under the user manager, and the preflight refuses
-//! a run folder in memory and the owner's AS port.
+//! a run folder in memory and the live server's AS port.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -167,8 +167,8 @@ fn a_column_is_written_for_troved_and_its_unit_runs_only_inside_the_caps() {
         "{off:?}"
     );
 
-    // The preflight takes a quiet machine, and refuses a run folder on a tmpfs and the owner's
-    // AS port; a port someone holds does not bind.
+    // The preflight takes a quiet machine, and refuses a run folder on a tmpfs and the live
+    // server's AS port; a port someone holds does not bind.
     let mountinfo = "22 1 0:21 / / rw - btrfs /dev/nvme0n1p2 rw\n\
                      35 22 0:31 / /home/someone/ram rw,nosuid - tmpfs tmpfs rw\n";
     let facts_at = |root: &str| Facts {

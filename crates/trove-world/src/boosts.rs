@@ -1,8 +1,8 @@
-//! Timed boosts (shop design section 6.4): a consumable (0x31C) whose use spawns a stat effect
+//! Timed boosts: a consumable (0x31C) whose use spawns a stat effect
 //! (0x110) of a positive duration with an ExperienceBoost modifier ([`boost`]), on 103-457 the
 //! Double Experience Potion's `effects/effect_xp_boost`, 3,600 s of stat 21 MultiplySum 1.0 (FACT),
 //! or a claim modifier (0x39A) of a positive duration, the Dragon Coin Boosts'
-//! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT; challenges design CH6). The client's
+//! `effects/effect_dragoncoin_double_*`, 72 h to 30 d (FACT). The client's
 //! active-boost test takes both alike: an item with 0x62 f23 and a 0x31C whose effect its player
 //! holds (FACT `FUN_1407be580`). What a held claim modifier gives is the host's
 //! ([`Registry::claim_modifiers`], [`Registry::end_boost`]).
@@ -76,13 +76,20 @@ impl Registry {
     /// overflow; `None` for another item or one it does not hold.
     #[must_use]
     pub fn boost_of(&self, session: SessionId, item: i64) -> Option<String> {
+        let def = self.kept_item_def(session, item)?;
+        Some(boost(&self.content().prefabs, def)?.path.clone())
+    }
+
+    /// The definition of the item `item` that `session`'s player holds out of the Deleted list and
+    /// the overflow; `None` for one it does not hold there.
+    pub(crate) fn kept_item_def(&self, session: SessionId, item: i64) -> Option<&ItemDef> {
         let player = self.player(session)?;
         let id = EntityId(u64::try_from(item).ok()?);
         let (bag, _, slot) = player.inventory.find(id)?;
-        let kept = !matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow);
-        let content = self.content();
-        let def = content.items.get(&slot.item.prefab).filter(|_| kept)?;
-        Some(boost(&content.prefabs, def)?.path.clone())
+        if matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow) {
+            return None;
+        }
+        self.content().items.get(&slot.item.prefab)
     }
 
     /// Whether `session`'s player runs at `now` a boost of the kind the item at `prefab` gives: a

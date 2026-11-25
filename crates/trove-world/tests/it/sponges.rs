@@ -1,4 +1,4 @@
-//! A thrown sponge's pick-up (gardening step GD8): made-up forms of the Water Sponge's at the
+//! A thrown sponge's pick-up: made-up forms of the Water Sponge's at the
 //! install's paths, its shell stopping on liquids and its pop's 0x1A0 taking water, flowing water
 //! and kind 179 as water, in an adventure world of generated ground (`AdventureGround`), with its
 //! sea.
@@ -223,7 +223,7 @@ fn a_sponge_thrown_into_water_takes_its_top_block_into_the_build_bag_and_at_dry_
     let pos = [surface.x, surface.y, surface.z];
     assert_eq!(cell_in(&decoded(&sent.column), origin, pos), Some(AIR_CELL));
 
-    // Meanwhile the sea's hole fills again from the water round it (crate::flow, step FI2a).
+    // Meanwhile the sea's hole fills again from the water round it (crate::flow).
     let dry = BlockPos::new(x + 3, plateau, z + 1);
     let events = throw(&mut t, over(dry), 3, now + Duration::from_secs(2));
     let refilled = |session| -> Vec<BlockPos> {

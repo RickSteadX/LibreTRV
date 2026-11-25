@@ -1,6 +1,6 @@
-//! A progression system's rules (subclass and star chart design section 2.3) on a made-up chart:
-//! a root held from creation, a major star its keys unlock, and two minor stars in a chain that
-//! open with it and are upgraded by spheres, each after its tree parent.
+//! A progression system's rules on a made-up chart: a root held from creation, a major star its
+//! keys unlock, and two minor stars in a chain that open with it and are upgraded by spheres, each
+//! after its tree parent.
 
 use std::collections::BTreeMap;
 
@@ -92,7 +92,6 @@ fn chart() -> ProgressionSystem {
     }
 }
 
-/// A player's bag.
 struct Bag(BTreeMap<&'static str, i64>);
 
 impl Holder for Bag {

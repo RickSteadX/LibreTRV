@@ -384,8 +384,8 @@ pub fn select_profile(
     };
     if profile.schema_set != protocol::SCHEMA_SET {
         return Err(StartupError::SchemaSet {
-            build: profile.build.clone(),
-            set: profile.schema_set.clone(),
+            build: profile.build,
+            set: profile.schema_set,
         });
     }
     if catalog.is_none() {
@@ -491,7 +491,7 @@ pub fn load_keys(
 /// # Errors
 ///
 /// [`StartupError::Content`].
-pub fn load_world_content(config: &Config) -> Result<Arc<WorldContent>, StartupError> {
+pub(crate) fn load_world_content(config: &Config) -> Result<Arc<WorldContent>, StartupError> {
     let content = config.world.content;
     tables::load(content, &config.install.path).map_err(|error| StartupError::Content {
         content,
@@ -504,7 +504,9 @@ pub fn load_world_content(config: &Config) -> Result<Arc<WorldContent>, StartupE
 /// # Errors
 ///
 /// [`StartupError::EntryContent`].
-pub fn load_entry_content(config: &Config) -> Result<Arc<CapturedEntryContent>, StartupError> {
+pub(crate) fn load_entry_content(
+    config: &Config,
+) -> Result<Arc<CapturedEntryContent>, StartupError> {
     CapturedEntryContent::load(&config.world.entry_content)
         .map(Arc::new)
         .map_err(StartupError::EntryContent)
@@ -570,7 +572,7 @@ pub fn load_hub_entry(
 
 /// Step 6: the mobs an admin's `!spawn` brings into being, born from the prefabs of `content`
 /// ([`MobCatalog::of`]); `None` on the placeholder content, whose stand-in prefabs no birth can
-/// be built over (R11 of docs/refactor.md).
+/// be built over.
 #[must_use]
 pub fn load_mobs(config: &Config, content: &WorldContent) -> Option<Arc<MobCatalog>> {
     (config.world.content != ContentSource::Placeholder)
@@ -815,7 +817,9 @@ fn mob_names(mobs: &MobCatalog) -> String {
 /// # Errors
 ///
 /// [`StartupError::SpawnTemplates`].
-pub fn load_spawn_templates(config: &Config) -> Result<Option<Arc<SpawnTemplates>>, StartupError> {
+pub(crate) fn load_spawn_templates(
+    config: &Config,
+) -> Result<Option<Arc<SpawnTemplates>>, StartupError> {
     config
         .world
         .spawn_templates
@@ -833,7 +837,9 @@ pub fn load_spawn_templates(config: &Config) -> Result<Option<Arc<SpawnTemplates
 /// # Errors
 ///
 /// [`StartupError::ProductBooks`].
-pub fn load_product_books(config: &Config) -> Result<Option<Arc<ProductBooks>>, StartupError> {
+pub(crate) fn load_product_books(
+    config: &Config,
+) -> Result<Option<Arc<ProductBooks>>, StartupError> {
     config
         .world
         .product_books
@@ -870,7 +876,9 @@ pub fn load_store(config: &Config) -> Result<Option<Arc<StoreData>>, StartupErro
 /// # Errors
 ///
 /// [`StartupError::MapColumns`].
-pub fn load_map_columns(config: &Config) -> Result<Option<Arc<CapturedColumns>>, StartupError> {
+pub(crate) fn load_map_columns(
+    config: &Config,
+) -> Result<Option<Arc<CapturedColumns>>, StartupError> {
     config
         .world
         .map_columns
@@ -1416,7 +1424,7 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
                     base_stats_source(&config),
                     config.world.starter_class
                 );
-                // Whether the file's CraftingSpeed is troved's 100 (shop design S3), not its value.
+                // Whether the file's CraftingSpeed is troved's 100, not its value.
                 if config.world.base_stats.is_some() {
                     let speed = hub_entry.players().stats().0[trove_world::stats::CRAFTING_SPEED];
                     let normal = (speed - 100.0).abs() < f32::EPSILON;

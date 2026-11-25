@@ -1,7 +1,7 @@
 //! SQLite persistence for troved: the account allow-list, imported profiles and their local
-//! progress, players' held items, the shop's wallets, cornerstones, worlds and protected areas,
-//! chunk edits, placed objects, and the append-only audit log
-//! (docs/03-investigation-answers.md §2.7, docs/05-recommended-architecture.md).
+//! progress, players' held items, the shop's wallets, player trades and the Marketplace,
+//! cornerstones, worlds and protected areas, chunk edits, placed objects, and the append-only
+//! audit log.
 //!
 //! # Ownership and concurrency
 //!
@@ -12,8 +12,9 @@
 //! returning, a multi-statement change in one `BEGIN IMMEDIATE` transaction with its audit row.
 //!
 //! Operations are grouped behind short-lived handles: [`Store::accounts`], [`Store::profile`],
-//! [`Store::items`], [`Store::wallets`], [`Store::import`], [`Store::cornerstones`],
-//! [`Store::worlds`], [`Store::chunk_edits`], [`Store::objects`] and [`Store::audit`].
+//! [`Store::items`], [`Store::wallets`], [`Store::trades`], [`Store::market`],
+//! [`Store::import`], [`Store::cornerstones`], [`Store::worlds`], [`Store::clubs`],
+//! [`Store::chunk_edits`], [`Store::objects`] and [`Store::audit`].
 //!
 //! # Import policy
 //!
@@ -139,17 +140,20 @@ pub mod accounts;
 pub mod audit;
 pub mod chunks;
 pub mod claims;
+pub mod clubs;
 pub mod cornerstones;
 mod encoding;
 mod error;
 mod ids;
 pub mod import;
 pub mod items;
+pub mod market;
 pub mod metrics;
 mod migrate;
 pub mod objects;
 pub mod profile;
 pub mod shop;
+pub mod trades;
 mod ts;
 pub mod worlds;
 
@@ -157,16 +161,23 @@ pub use accounts::{Account, Accounts, mask_glyph_id};
 pub use audit::{Actor, Audit, AuditEntry, AuditRecord};
 pub use chunks::{ChunkEdit, ChunkEdits};
 pub use claims::{ClaimRow, ClaimWrite, Claims};
+pub use clubs::{
+    CLUB_NAME_MAX, ClubChange, ClubRecord, ClubRow, Clubs, MemberRow, NewClub, RankRow, ZoneRow,
+};
 pub use cornerstones::{
     Cornerstone, CornerstoneRevision, Cornerstones, SLOT_NAME_MAX, StagedCornerstone,
 };
 pub use error::{ErrorClass, Result, StoreError};
-pub use ids::{AccountId, AreaId, ObjectId, WorldId};
+pub use ids::{AccountId, AreaId, ClubId, ObjectId, WorldId};
 pub use import::{
     ApplyMode, ApplyOptions, ApplyReport, Import, ImportAction, ImportKind, ImportState,
     ProfileTable, StagedRow, TableCounts,
 };
-pub use items::{ChestItems, ChestRow, ItemRow, Items, MAX_ITEM_PREFAB};
+pub use items::{ChestItems, ChestRow, ClubChestItems, ItemRow, Items, MAX_ITEM_PREFAB};
+pub use market::{
+    Expect, LISTING_SLOTS, ListFilter, Listing, ListingState, MARKET_CANCEL_ACTION, MARKET_REASON,
+    MAX_LISTING_COUNT, MAX_LISTING_PRICE, Market, MarketError, Query, Reclaim,
+};
 pub use metrics::{Metrics, Ranked, Score, Standing};
 pub use objects::{MAX_OBJECT_PATH, NewObject, OBJECT_ROTATIONS, PlacedObject, PlacedObjects};
 pub use profile::{
@@ -177,6 +188,9 @@ pub use profile::{
 pub use shop::{
     BALANCE_MAX, CLAIM_REASON, Currency, ITEM_REASON, PURCHASE_REASON, Purchase,
     STORE_GRANT_ACTION, Timed, WALLET_GRANT_ACTION, Wallet, Wallets,
+};
+pub use trades::{
+    ChestStorage, Held, HeldChest, HeldRows, MovedStack, TRADE_ACTION, TradeEntry, Trades,
 };
 pub use worlds::{
     Aabb, InvalidAabb, MAX_TIER, NewWorld, PlacedDungeonRow, ProtectedArea, TowerArrival, World,
@@ -194,7 +208,6 @@ pub struct StoreOptions {
     pub cornerstone_revisions_kept: NonZeroU32,
 }
 
-/// Default for [`StoreOptions::cornerstone_revisions_kept`] (evaluated at compile time).
 const DEFAULT_CORNERSTONE_REVISIONS_KEPT: NonZeroU32 = NonZeroU32::new(20).unwrap();
 
 impl Default for StoreOptions {
@@ -315,6 +328,21 @@ impl Store {
         ChestItems { store: self }
     }
 
+    /// Finished player trades and the held item state they write ([`trades`]).
+    pub fn trades(&mut self) -> Trades<'_> {
+        Trades { store: self }
+    }
+
+    /// The Marketplace's listings ([`market`]).
+    pub fn market(&mut self) -> Market<'_> {
+        Market { store: self }
+    }
+
+    /// What clubs' chests hold ([`ClubChestItems`]).
+    pub fn club_chest_items(&mut self) -> ClubChestItems<'_> {
+        ClubChestItems { store: self }
+    }
+
     /// The import state machine.
     pub fn import(&mut self) -> Import<'_> {
         Import { store: self }
@@ -328,6 +356,11 @@ impl Store {
     /// Worlds and protected areas.
     pub fn worlds(&mut self) -> Worlds<'_> {
         Worlds { store: self }
+    }
+
+    /// Clubs, their members, ranks and blocklists ([`clubs`]).
+    pub fn clubs(&mut self) -> Clubs<'_> {
+        Clubs { store: self }
     }
 
     /// Persisted chunk edits.
@@ -435,7 +468,7 @@ mod tests {
         let err = "nope".parse::<WorldKind>().unwrap_err();
         assert_eq!(
             err.to_string(),
-            r#"unknown world kind "nope"; expected one of: hub, adventure, cornerstone, run, tower_lobby"#
+            r#"unknown world kind "nope"; expected one of: hub, adventure, cornerstone, run, tower_lobby, club, vault_club"#
         );
     }
 }

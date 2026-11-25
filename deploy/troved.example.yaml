@@ -1,4 +1,4 @@
-# troved.example.yaml: example configuration for troved (docs/05 §4). Every key is shown with its
+# troved.example.yaml: example configuration for troved. Every key is shown with its
 # default or an example value. Install as /etc/troved/troved.yaml, owned root:troved, mode 0640:
 #   sudo install -m 0640 -o root -g troved deploy/troved.example.yaml /etc/troved/troved.yaml
 # troved runs under ProtectHome=tmpfs: it can read nothing under /home except the game install
@@ -35,8 +35,8 @@ world:
   # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
   # player must reach it, including the client on this host, so use the LAN or WireGuard address
   # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com
-  # host name; whether the real client takes an IP literal is spike S4's question. If it does not,
-  # use a trovegame.com name that the hosts block (dns/) points at this address.
+  # host name; if the client does not take an IP literal, use a trovegame.com name that the hosts
+  # block (dns/) points at this address.
   public_world_address: 10.0.1.12
   # Where the block palette and the class table of the worlds come from: `install` reads them from
   # install.path (read-only; troved refuses to start if it cannot). `placeholder` is a built-in
@@ -48,8 +48,8 @@ world:
   # --without-own-entity` cut from a redacted capture (docs/runbooks/S4-real-client.md). troved
   # replays it to every player entering a world, with the player's entity id, world id and Glyph
   # account id put in, and builds each player's own entity into it from the install's class files
-  # and its own records; nothing of a captured profile reaches a player. The file is cut from the
-  # owner's capture, so keep it readable by troved's user only (trovecap writes it 0600 into a
+  # and its own records; nothing of a captured profile reaches a player. The file is cut from a
+  # private capture, so keep it readable by troved's user only (trovecap writes it 0600 into a
   # 0700 directory). `troved check-config` loads it and prints its counts.
   entry_content: /var/lib/troved/hub.world-shared.jsonl
   # The class a new player owns and starts in, a class file stem (knight, gunslinger, icemage,
@@ -60,15 +60,13 @@ world:
   # file `trovecap base-stats` cut from a redacted capture: the one array the official server gave
   # every player. Without it troved uses its own, which differs from the official one in 18 stats
   # (maximum health, the regenerations, critical chance and damage, movement speed, jump, magic
-  # find, lasermancy and others; docs/gear-plan.md step 8a). The file comes from a private
-  # capture: keep it 0600 as trovecap writes it.
+  # find, lasermancy and others). The file comes from a private capture: keep it 0600 as trovecap
+  # writes it.
   # base_stats: /var/lib/troved/hub-world.base-stats.jsonl
-  # The spawn templates that `trovecap spawn-templates` cut from a redacted capture. troved no
-  # longer copies them: an admin's `!spawn` (admin.chat_accounts) builds each mob's birth from its
-  # prefab in the install, with or without this key. A file named here is still loaded and
-  # checked, so that a configuration naming it keeps starting, and the key goes in a later version
-  # (docs/refactor.md step 4.2); leave it out. The file comes from a private capture: keep it 0600
-  # as trovecap writes it.
+  # Deprecated, leave it out: the spawn templates `trovecap spawn-templates` cut from a redacted
+  # capture. An admin's `!spawn` (admin.chat_accounts) builds each mob's birth from its prefab in
+  # the install; a file named here is still loaded and checked so that old configurations start.
+  # It comes from a private capture: keep it 0600 as trovecap writes it.
   # spawn_templates: /var/lib/troved/s1.spawn-templates.jsonl
   # A folder of dungeon kits (docs/research/w11-dungeons.md): subfolders each holding a `.dungeon`
   # file and its piece blueprints. The adventure worlds place the kits of their biomes. troved reads
@@ -94,13 +92,11 @@ world:
   # Snowfest trees and the Shadows Eve pumpkin lairs, stand only while it is listed here.
   # Left out, none is.
   # live_events: [snowfest]
-  # The product books that `trovecap product-books` cut from a redacted capture. troved no longer
-  # answers from them: the store sells the class page troved builds from its class table, with or
-  # without this key, and a purchase grants the class, makes it active and is answered as the
-  # official class coin's grant was. A file named here is still loaded and checked, so that a
-  # configuration naming it keeps starting, and the key goes in a later version (docs/refactor.md
-  # step 4.1); leave it out. The file comes from a private capture: keep it 0600 as trovecap
-  # writes it.
+  # Deprecated, leave it out: the product books `trovecap product-books` cut from a redacted
+  # capture. The store sells the class page troved builds from its class table, and a purchase
+  # grants the class, makes it active and is answered as the official class coin's grant was; a
+  # file named here is still loaded and checked so that old configurations start. It comes from a
+  # private capture: keep it 0600 as trovecap writes it.
   # product_books: /var/lib/troved/s1.product-books.jsonl
   # A store file of data/store.yaml's form, read at start: its boxes, products and named lists
   # (entitlements, which `trovectl store grant ACCOUNT --entitlement ID` gives) replace those of
@@ -129,7 +125,7 @@ world:
   # What lies past the hub's plaza (docs/worldgen.md). `generated`, the default, keeps the plaza
   # as captured (the protected columns around the spawn) and generates rolling ground behind it,
   # its layers copied from the plaza's edge. `captured` sends the entry's columns, those of
-  # map_columns past them and flat ground beyond, as troved did before. Startup and
+  # map_columns past them and flat ground beyond. Startup and
   # `troved check-config` print what the plaza holds, by counts.
   # map_beyond: generated
   # The seed of the generated ground, an integer, 0 by default. Another seed gives other hills,
@@ -137,7 +133,7 @@ world:
   # map_seed: 0
   # What a hit that takes a player to 0 does. `experimental`, the default: the player dies, its
   # death screen shows, and a few seconds later its key brings it back at the spawn (untried on
-  # the real client). `off`: a knockout instead, whole again at the spawn, as troved did before.
+  # the real client). `off`: a knockout instead, whole again at the spawn.
   # player_death: experimental
 
 leaderboards:
@@ -148,7 +144,7 @@ leaderboards:
 
 telemetry:
   # troved's own record of the client calls it leaves unanswered, its potential issues (refusals,
-  # errors, panics, dropped work) and what players use, for the owner: counts and bounded samples
+  # errors, panics, dropped work) and what players use, for the operator: counts and bounded samples
   # only, never an address, a ticket, an account, a name, chat or a profile value. One JSON line
   # per write in a daily file (mode 0600), never the database; read with `trovectl telemetry`.
   # Off, troved counts nothing and writes no file.
@@ -197,11 +193,11 @@ access:
     # - 10.66.0.2/32          # the friend's WireGuard address
 
 relay:
-  # Official AuthServer endpoints for the one-time import relay (docs/03 §2.6). Literal IP:port
+  # Official AuthServer endpoints for the one-time import relay. Literal IP:port
   # only, never hostnames: while redirection is on, the AuthServer names resolve to troved itself.
-  # Copy them from the S1 endpoint table (endpoints.md) and allow them in systemd with
+  # Copy them from a capture's endpoint table (endpoints.md) and allow them in systemd with
   # deploy/relay-import.conf while an import is armed. Empty disables the relay: no import can run.
-  # The current troved build has no relay yet: it ignores this list (with a warning when it is not
+  # troved has no relay yet: it ignores this list (with a warning when it is not
   # empty) and refuses a first entrance; `trovectl import skip <account> --yes` lets a test account
   # in with an empty profile.
   upstream_as: []
@@ -230,7 +226,7 @@ logging:
   format: text
 
 golden:
-  # Redacted golden sessions for replay tests (docs/06): metadata in the repo under
+  # Redacted golden sessions for replay tests: metadata in the repo under
   # captures/golden/, data here. Group troved-admin may add files (deploy/tmpfiles.d/troved.conf).
   dir: /var/lib/troved/golden
 

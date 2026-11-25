@@ -1,7 +1,7 @@
-//! The hourly challenge (challenges design sections 3.5 and 3.7): the world service
+//! The hourly challenge: the world service
 //! `challengeservice`'s 0x24E, whose f2 is the run on now, and the own entity's 0x250, the
-//! player's statuses and the run they play (FACT fields, exe.md sections 2 and 3; OBSERVED forms,
-//! goldens.md sections 2 and 3). Other players' 0x250 stays END (OBSERVED, 245 of 245).
+//! player's statuses and the run they play (FACT fields; OBSERVED forms in the
+//! goldens). Other players' 0x250 stays END (OBSERVED, 245 of 245).
 //!
 //! 0x250 f0 is an objectarray of `polymorphicobject`s in the category `ChallengeStatus`, each
 //! `{0: "quest", 1: the status}` ([`QUEST_STATUS`]). A status changes in place: its delta is the
@@ -46,7 +46,7 @@ pub struct StatusShown {
     pub level: i64,
 }
 
-/// The own 0x250 at an entry (design section 3.5); f7 is left out (ours, G7).
+/// The own 0x250 at an entry; f7 is left out (ours).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChallengesShown {
     /// f0: the statuses, in first-play order.
@@ -78,7 +78,7 @@ pub struct RunShown {
 }
 
 /// The f0 element of `status`: `{0: "quest", 1: the status}`, the status with its class's two
-/// sections, the second empty (OBSERVED form, goldens.md section 3.3).
+/// sections, the second empty (OBSERVED form).
 fn status_record(status: &StatusShown) -> Result<Val, BuildError> {
     let mut held = ObjectBuilder::new(QUEST_STATUS)?;
     held.set_in(0, 0, Val::Str(status.key.clone()))?;
@@ -123,7 +123,7 @@ pub fn challenges_body(shown: &ChallengesShown) -> Result<Body, BuildError> {
 }
 
 /// The 0x24E body of `run`, or of no run: f2 `{0: -1.0, 1: -1.0, 2: "", 5: -1}`, the 29 bytes of
-/// every idle entry (OBSERVED, goldens.md section 2.1).
+/// every idle entry (OBSERVED).
 #[must_use]
 pub fn service_body(run: Option<&RunShown>) -> Vec<u8> {
     let (start_world, lasts_s, key, start_ms) = match run {
@@ -142,7 +142,7 @@ pub fn service_body(run: Option<&RunShown>) -> Vec<u8> {
 
 /// The service entity `service`'s update to `run`: `WORLD_ENTITY_UPDATE {0: service, 1: the whole
 /// 0x24E}` (OBSERVED, 48 B at a start and the idle bytes at an end; the `dungeon_marks` and
-/// `world_health` form; G12: a service whose id an entry swapped is not followed).
+/// `world_health` form; a service whose id an entry swapped is not followed).
 #[must_use]
 pub fn service_update(service: u64, run: Option<&RunShown>) -> RawMessage {
     let mut update = UpdateBuilder::new();
@@ -162,7 +162,7 @@ pub fn status_at(index: u64, count: u64, status: &StatusShown) -> Result<Delta, 
 }
 
 /// The own 0x250 delta of the status at `index` of f0 after a gain, whose count is then `count`,
-/// with f5 when `daily_left` is given (a tier's, design section 3.7, or a day rolled).
+/// with f5 when `daily_left` is given (a tier's, or a day rolled).
 ///
 /// # Errors
 ///
@@ -267,7 +267,7 @@ pub fn daily_bonus_granted(own: u64) -> RawMessage {
 /// gained)·00), 4: 129}`: what the claim modifier `effect` the own entity `own` holds gave so far,
 /// its s1 f2 (FACT, the authority's sender `FUN_1405d4b80` sends it on the effect's channel, the
 /// client's reader `FUN_1405d4ac0`; ours the form, the one every official effect RPC has; a
-/// Dragon Coin Boost's count, challenges step CH6, G15).
+/// Dragon Coin Boost's count).
 #[must_use]
 pub fn quantity_gained(own: u64, effect: u64, gained: i64) -> RawMessage {
     let rpc = (SET_QUANTITY_GAINED, CLAIM_MODIFIER_COMPONENT);

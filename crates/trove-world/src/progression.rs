@@ -44,7 +44,7 @@ use trove_content::tables::{
 
 use crate::{Registry, SessionId};
 
-/// The path a held upgrade `node` of `system` is worn under (module docs).
+/// The path a held upgrade `node` of `system` is worn under.
 #[must_use]
 pub fn worn_path(system: &str, node: &str) -> String {
     format!("{system}/{node}")
@@ -69,7 +69,7 @@ pub trait Holder {
     /// How many of the item `prefab` (relative to `prefabs/`) it holds.
     fn count(&self, prefab: &str) -> i64;
 
-    /// Whether it meets `requirement`, a class other than `progression` and the sets (module docs).
+    /// Whether it meets `requirement`, a class other than `progression` and the sets.
     fn meets(&self, requirement: &Requirement) -> bool;
 }
 
@@ -141,9 +141,9 @@ pub enum Refusal {
     Parent,
     /// A downgrade of an upgrade not held.
     NotHeld,
-    /// A client's `Downgrade` (module docs).
+    /// A client's `Downgrade`.
     Downgrade,
-    /// A `ResetSystem` (module docs).
+    /// A `ResetSystem`.
     Reset,
     /// A refund that would change nothing: the creation roots alone held (ours).
     Nothing,
@@ -167,7 +167,7 @@ pub struct Change {
 }
 
 impl Status {
-    /// A new status of `system`: its creation roots held (module docs).
+    /// A new status of `system`: its creation roots held.
     #[must_use]
     pub fn new(system: &ProgressionSystem) -> Self {
         Self {
@@ -197,7 +197,7 @@ impl Status {
     }
 
     /// Its open nodes of `system` as 0x7E8 f1 lists them: those it unlocked in order, then the
-    /// others open (roots and free ones, module docs) by id.
+    /// others open (roots and free ones) by id.
     #[must_use]
     pub fn shown_open(&self, system: &ProgressionSystem, holder: &dyn Holder) -> Vec<String> {
         let mut open = self.open(system, holder);
@@ -211,7 +211,7 @@ impl Status {
         shown
     }
 
-    /// The nodes of `system` open to it (module docs).
+    /// The nodes of `system` open to it.
     #[must_use]
     pub fn open<'s>(
         &self,
@@ -236,7 +236,7 @@ impl Status {
         }
     }
 
-    /// An `UnlockNode` of `id` (module docs).
+    /// An `UnlockNode` of `id`.
     ///
     /// # Errors
     ///
@@ -272,7 +272,7 @@ impl Status {
         })
     }
 
-    /// An `Upgrade` of `id` (module docs).
+    /// An `Upgrade` of `id`.
     ///
     /// # Errors
     ///
@@ -322,7 +322,7 @@ impl Status {
     }
 
     /// The authority's forced downgrade of `id`: it and every held upgrade under it end, their
-    /// costs given back (module docs).
+    /// costs given back.
     ///
     /// # Errors
     ///
@@ -338,7 +338,7 @@ impl Status {
         Ok(change)
     }
 
-    /// A client's `Downgrade`, always refused (module docs).
+    /// A client's `Downgrade`, always refused.
     ///
     /// # Errors
     ///
@@ -351,7 +351,7 @@ impl Status {
         Err(Refusal::Downgrade)
     }
 
-    /// A `ResetSystem`, always refused (module docs).
+    /// A `ResetSystem`, always refused.
     ///
     /// # Errors
     ///
@@ -360,7 +360,7 @@ impl Status {
         Err(Refusal::Reset)
     }
 
-    /// A `RefundSystem` (module docs); the request's `free` flag is not the client's to set.
+    /// A `RefundSystem`; the request's `free` flag is not the client's to set.
     ///
     /// # Errors
     ///
@@ -441,7 +441,7 @@ impl Status {
         change.end.push(id.to_owned());
     }
 
-    /// Whether `requirement` holds, `open` the open nodes (module docs); `None` always holds.
+    /// Whether `requirement` holds, `open` the open nodes; `None` always holds.
     fn passes(
         &self,
         system: &ProgressionSystem,

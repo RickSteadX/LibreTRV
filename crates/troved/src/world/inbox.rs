@@ -1,13 +1,12 @@
 //! A player's ability inbox: the ability inputs of its game connection, in the order they came,
-//! for the world host to hand trove-world (docs/abilities-plan.md, "Ability input is lossless and
-//! ordered", and step 8).
+//! for the world host to hand trove-world.
 //!
 //! The connection pushes each input with its arrival ([`Inbox::push`]) and posts a drain under
 //! its relay bound (`crate::world::actions`); the world host drains every inbox again at each
 //! world tick ([`super::host::WorldHost::think`]). A post the bound drops loses nothing: its inputs
 //! wait for the next drain. Past [`INBOX_CAPACITY`] waiting inputs an input is dropped and
 //! counted, but a quick-slot mode, the world's state, not an act: the latest waits in the place of
-//! any older one (ours; the Lunar Lancer's step LL2).
+//! any older one (ours).
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

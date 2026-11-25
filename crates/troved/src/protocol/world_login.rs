@@ -62,7 +62,7 @@ pub const WORLD_LOGIN_REFUSED_CODE: i64 = 1;
 /// `WORLD_LOGIN_FINISHED` for a refused world login: field 0 a result with code
 /// [`WORLD_LOGIN_REFUSED_CODE`] and no text, and token 0; troved then closes the connection.
 ///
-/// FACT (docs/refactor.md step 1.6): the 103-457 client's handler, `FUN_14043b5d0`, reads only the
+/// FACT: the 103-457 client's handler, `FUN_14043b5d0`, reads only the
 /// code, and any but 0 raises `$GSRejectedLogin` (code 0 goes on, OBSERVED: the official success
 /// form); that the real client shows it is UNVERIFIED.
 #[must_use]

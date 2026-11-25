@@ -1,11 +1,10 @@
-//! Adventure worlds of a tier: their zone levels and the recipes troved makes them from
-//! (docs/worlds-plan.md step W3).
+//! Adventure worlds of a tier: their zone levels and the recipes troved makes them from.
 //!
 //! A tier is a zone level ([`ZoneLevel`]), 0 Novice to 15 Uber 12: the power rank and the Light the
 //! atlas asks of a player, the level's name and its recommended levels (FACT, the exe's tables,
 //! docs/research/w1-world-change-and-atlas.md section 4). There is one adventure world per tier,
-//! made on first need and kept until an admin makes it anew (the owner's choice;
-//! [`crate::Registry::tier_world`], [`crate::Registry::admin_regenerate`]).
+//! made on first need and kept until an admin makes it anew
+//! ([`crate::Registry::tier_world`], [`crate::Registry::admin_regenerate`]).
 //! A world is its [`TierWorld`], and a [`Recipe`] is troved's own: the sea's ring from
 //! [`EDGE_RING`], the starting region of [`START_OBJECTIVE`] around [`Recipe::spawn`], and a
 //! weighted zone for each of the tier's biomes ([`biomes_of`]); the names and assets are the game's
@@ -135,7 +134,6 @@ impl ZoneLevel {
     ///
     /// [`TierRefusal::PowerRank`] when the power rank falls short, else [`TierRefusal::Light`]
     /// when the Light does.
-    #[allow(clippy::cast_precision_loss)]
     pub fn admits(self, power_rank: i64, light: f32) -> Result<(), TierRefusal> {
         if power_rank < self.power_rank() {
             return Err(TierRefusal::PowerRank {
@@ -165,7 +163,7 @@ impl ZoneLevel {
     /// The lowest class level the level is recommended for: the first number of
     /// [`ZoneLevel::recommended_levels`] ("12-14" gives 12, "30+" 30).
     #[must_use]
-    pub fn lowest_recommended(self) -> u32 {
+    fn lowest_recommended(self) -> u32 {
         let text = self.recommended_levels();
         let digits = text.split(|c: char| !c.is_ascii_digit()).next();
         digits.and_then(|digits| digits.parse().ok()).unwrap_or(1)
@@ -416,24 +414,23 @@ pub const START_OBJECTIVE: &str = "$Objective_JourneysBeginning";
 
 /// The starting zone's tags (OBSERVED, the tags an official starting zone carries,
 /// research/w2-zone-layout-and-map.md section 2).
-pub const START_TAGS: [&str; 2] = ["startingzone", "peaceful"];
+const START_TAGS: [&str; 2] = ["startingzone", "peaceful"];
 
 /// The hex size of a recipe's grid in blocks, x and z (ours).
-const HEX_SIZE: [f32; 2] = [128.0, 128.0];
+pub(crate) const HEX_SIZE: [f32; 2] = [128.0, 128.0];
 
 /// The jitter factor of its cells' sites (ours).
 const JITTER_FACTOR: f32 = 0.8;
 
 /// The scale of its weighted zones' noise (ours).
-const NOISE_SCALE: [f32; 2] = [256.0, 256.0];
+pub(crate) const NOISE_SCALE: [f32; 2] = [256.0, 256.0];
 
 /// A biome zone's weight (ours: the tier's biomes alike; from version 2 the first and the last
 /// take one less and one more, [`Recipe::of`]).
 const BIOME_WEIGHT: i32 = 2;
 
 /// The tier's biomes in the newest recipes, in the order a recipe lists them (ours): those of
-/// version 2 but the radiant ruins, which belong to the Radiant Ruins world alone (the owner's
-/// choice of 2026-10-26).
+/// version 2 but the radiant ruins, which belong to the Radiant Ruins world alone.
 #[must_use]
 pub fn biomes_of(tier: ZoneLevel) -> &'static [Biome] {
     use Biome as B;
@@ -466,8 +463,8 @@ pub fn biomes_of(tier: ZoneLevel) -> &'static [Biome] {
 
 /// The tier's biomes in the recipes of version 2: the classic four at Novice; each tier after
 /// Master every land biome but the peaceful hills, whose ground the starting region keeps; and
-/// from Uber 9 (tier 12) the two-level biome too, as the official Uber 9 world of the capture of
-/// 2026-10-26 holds it (OBSERVED, the only world read that does).
+/// from Uber 9 (tier 12) the two-level biome too, as the official Uber 9 world of a capture
+/// holds it (OBSERVED, the only world read that does).
 fn biomes_of_version_2(tier: ZoneLevel) -> &'static [Biome] {
     use Biome as B;
     match tier.get() {

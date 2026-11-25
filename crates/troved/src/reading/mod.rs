@@ -189,6 +189,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
         level: world.int(14)?,
         spawn: world.ints(15)?,
         requirement_level: world.int(25)?,
+        club: world.int64(17)?,
         scenario: Scenario {
             display: scenario.text(19)?,
             mode: scenario.int(10)?,
@@ -634,7 +635,7 @@ pub fn parse_action_update(message: &RawMessage) -> Option<ActionUpdate> {
 /// entity, its position and its velocity; `None` for an update that does not lead with a transform
 /// holding a position, a velocity and a rotation, the moving mob's form.
 #[must_use]
-pub fn parse_mob_position(message: &RawMessage) -> Option<(u64, [f32; 3], [f32; 3])> {
+pub(crate) fn parse_mob_position(message: &RawMessage) -> Option<(u64, [f32; 3], [f32; 3])> {
     let (entity, update) = read_entity_update(message)?;
     let transform = leading(&update, wires::TRANSFORM)?;
     let position = transform_vec3(transform, 0)?;

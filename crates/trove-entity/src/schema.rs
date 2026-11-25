@@ -22,17 +22,16 @@ use trove_content::binfab;
 use crate::body::{Obj, Val};
 use crate::wires;
 
-/// The schema file, as committed.
 const SCHEMA_YAML: &str = include_str!("../../../protocol/components/p1-103-457.yaml");
 
 /// The format line the schema file must carry.
 pub const FORMAT: &str = "troveps-components/1";
 
 /// Flag bit: the field is never written (FACT).
-pub const FLAG_NEVER_SENT: u32 = 0x1;
+pub(crate) const FLAG_NEVER_SENT: u32 = 0x1;
 /// Flag bit: only the owner gets the field (INFERRED, the reader mask; OBSERVED on the own entity
 /// against other players').
-pub const FLAG_OWNER_ONLY: u32 = 0x2;
+pub(crate) const FLAG_OWNER_ONLY: u32 = 0x2;
 
 static SCHEMA: LazyLock<Schema> =
     LazyLock::new(|| Schema::parse(SCHEMA_YAML).expect("the committed component schema parses"));
@@ -109,11 +108,10 @@ impl FieldDef {
         self.flags & FLAG_OWNER_ONLY != 0
     }
 
-    /// The value the client holds for the field when a body or object leaves it out, as a reader
-    /// gives it: the constructor's default where the schema writes one, and the empty value of a
-    /// string, a container or an object, which the constructors start empty (FACT, the string
-    /// and container constructors the schema's types name); `None` otherwise, and for a default
-    /// that does not fit the field's type.
+    /// The value the client holds for the field when a body or object leaves it out: the
+    /// constructor's default where the schema writes one, else the empty value of a string,
+    /// container or object (FACT, their constructors start empty); `None` otherwise, and for a
+    /// default that does not fit the field's type.
     pub fn default_val(&self) -> Option<Val> {
         use FieldType as T;
         let Some(value) = &self.default else {

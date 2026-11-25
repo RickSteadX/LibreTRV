@@ -1,8 +1,7 @@
 //! The systemd user units a run makes, all named `troveps-bench-...` and all in the
 //! `troveps_bench.slice` slice at idle CPU weight: troved's service, bound to the driver's scope,
 //! after its check-config; their caps read back from their cgroups and /proc before any login;
-//! and their stop by recorded name only, never by pid or pattern (the kill-scripts incident of
-//! 2026-10-27).
+//! and their stop by recorded name only, never by pid or pattern.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -32,8 +31,7 @@ pub enum Split {
     /// troved on cores 6 and 7, the players on core 5.
     #[serde(rename = "4+2")]
     FourTwo,
-    /// troved on cores 0 to 5, the players on cores 6 and 7, all 16 logical CPUs (the owner,
-    /// 2026-11-12: "It can use the current machine with no limitations").
+    /// troved on cores 0 to 5, the players on cores 6 and 7, all 16 logical CPUs.
     #[serde(rename = "12+4")]
     Machine,
     /// troved on core 6 and half of core 7, the players on core 5 and the other half of core 7.

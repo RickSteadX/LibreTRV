@@ -44,12 +44,6 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-fn sha256_hex(path: &Path) -> String {
-    trove_content::fingerprint::sha256_file(path)
-        .unwrap()
-        .to_string()
-}
-
 struct Fixture {
     dir: TempDir,
     live: PathBuf,
@@ -138,7 +132,8 @@ framing:
   status: inferred
 ",
             schema_set = troved::protocol::SCHEMA_SET,
-            exe = sha256_hex(&self.live.join("Trove_x64.exe")),
+            exe =
+                trove_content::fingerprint::sha256_file(&self.live.join("Trove_x64.exe")).unwrap(),
             key = material.key_sha256(),
             iv = material.iv_sha256(),
         );

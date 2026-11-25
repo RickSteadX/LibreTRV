@@ -1,13 +1,13 @@
-//! The values the gear and gem grants take (`gear.grant`, `gem.grant`; docs/gear-plan.md step
-//! 9a): stats by name, with or without an amount, the kinds of gear a random piece is drawn from,
-//! a gem's element, size and ability, and the rarities by name.
+//! The values the gear and gem grants take (`gear.grant`, `gem.grant`): stats by name, with or
+//! without an amount, the kinds of gear a random piece is drawn from, a gem's element, size and
+//! ability, and the rarities by name.
 
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::InvalidValue;
+use crate::types::{InvalidValue, string_conversions};
 
 /// A stat a piece of gear or a gem rolls, by troved's name of it (after the game's words; the
 /// stat numbers are the exe's, docs/research/gear-items.md section 7).
@@ -412,27 +412,7 @@ impl GemAbility {
     }
 }
 
-impl TryFrom<String> for GemAbility {
-    type Error = InvalidValue;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl From<GemAbility> for String {
-    fn from(value: GemAbility) -> Self {
-        value.0
-    }
-}
-
-impl FromStr for GemAbility {
-    type Err = InvalidValue;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Self::new(text)
-    }
-}
+string_conversions!(GemAbility);
 
 impl fmt::Display for GemAbility {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

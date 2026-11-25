@@ -1,14 +1,14 @@
-//! Pickups (0x1D4 with its 0x4E; the item's 0x1D8; the design's section 2.10): a drop gives each
-//! player near its f0 loot cubes of its item, every player told of all in one frame (OBSERVED: 40
-//! for 8 players in the hub), at the middle of the holder's block (OBSERVED 45 of 45), tossed up at
-//! every cube's speed, up to tuning.yaml's `loot.pickup_toss_out` to the side.
+//! Pickups (0x1D4 with its 0x4E; the item's 0x1D8): a drop gives each player near its f0 loot cubes
+//! of its item, every player told of all in one frame (OBSERVED: 40 for 8 players in the hub), at
+//! the middle of the holder's block (OBSERVED 45 of 45), tossed up at every cube's speed, up to
+//! tuning.yaml's `loot.pickup_toss_out` to the side.
 //!
-//! Near is in play and within its f19 of the holder, ours by the design's D8: of the hub's batch,
-//! extrapolated by last velocity, the farthest of the 5 placed players with cubes stood about 44.5
-//! blocks off, and past reach the nearest without about 46.5. Three within reach got none, why is
-//! UNKNOWN (each last told 4.9 s or more before, the others under 3 s). A personal drop (f14) is
-//! for one player, the one at its caster's chain's root, if near; else for none (INFERRED, the
-//! Candy Barbarian's step CB1: OBSERVED for a player's own drop, 2 of 2).
+//! Near is in play and within its f19 of the holder, ours: of the hub's batch, extrapolated by last
+//! velocity, the farthest of the 5 placed players with cubes stood about 44.5 blocks off, and past
+//! reach the nearest without about 46.5. Three within reach got none, why is UNKNOWN (each last
+//! told 4.9 s or more before, the others under 3 s). A personal drop (f14) is for one player, the
+//! one at its caster's chain's root, if near; else for none (INFERRED; OBSERVED for a player's own
+//! drop, 2 of 2).
 //!
 //! The server picks up, with no `Loot` (OBSERVED, 0 on the own set): tuning.yaml's
 //! `loot.pickup_after_ms` on, each cube flies to its player wherever it stands, as a looted cube

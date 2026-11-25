@@ -1,7 +1,6 @@
-//! A player's Light in the registry (light and gems design section 2): the sheet's stat 39 sums
-//! every source's own modifiers, a gem dragon's Gem Gain scales its colour's gems' power rank but
-//! not their Light (section 4), and a tier of level 13 or more admits only a player whose Light
-//! reaches its minimum. The rows are data/gear_values.yaml's; the rest is made up.
+//! A player's Light in the registry: the sheet's stat 39 sums every source's own modifiers, a gem
+//! dragon's Gem Gain scales its colour's gems' power rank but not their Light, and a tier of level
+//! 13 or more admits only a player whose Light reaches its minimum. The rows are data/gear_values.yaml's; the rest is made up.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -61,6 +60,7 @@ fn harness() -> Harness {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         name_key: "$prefabs_loot_hat_zq_name".into(),
         ..ItemDef::new(HAT)

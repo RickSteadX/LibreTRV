@@ -1,4 +1,4 @@
-//! The storage half of MVP criterion 3: everything survives closing and reopening the database.
+//! Everything survives closing and reopening the database.
 
 use serde_json::json;
 use trove_store::{Aabb, AuditRecord, ImportState, NewWorld, Store, WorldKind};

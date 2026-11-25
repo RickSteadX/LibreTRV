@@ -1,17 +1,13 @@
 //! What the server sends while a player enters a world, and what troved builds for the world
 //! besides: the hub entry, the players, the mobs and the store's class page.
 //!
-//! S1 showed far more (docs/research/s2b-s7a-login-anatomy.md sections 4 and 5): a world object in
-//! `WORLD_DATA`, a burst of about 350 spawns, 26 to 28 world services, 64 map columns, and the
-//! own entity of about 500 KB in `WORLD_LOCAL_PLAYER_LOADED` field 2. `trovecap world-entry
-//! --without-own-entity` cuts such an entry out of a redacted capture without the own entity
-//! (format `troveps-world-entry/2`, read by [`CapturedEntryContent`]). [`HubEntry`] holds its parts
-//! as a world model, typed where the schema set describes them (docs/refactor.md step 4.3), and
-//! gives every player the entry with troved's own values put in and its own entity as
-//! [`PlayerBuilder`] builds it from the game's data and troved's records ([`PlayerProfile`],
-//! [`OwnIds`]; PLAN.md, milestone A). troved serves it through [`crate::ServerBuilder::hub_entry`];
-//! its tests serve [`HubEntry::synthetic`]: a synthetic shared entry, and players built from
-//! made-up class bodies without an install.
+//! A real entry (S1, docs/research/s2b-s7a-login-anatomy.md sections 4 and 5) holds a world object
+//! in `WORLD_DATA`, about 350 spawns, 26 to 28 world services, 64 map columns and an own entity of
+//! about 500 KB in `WORLD_LOCAL_PLAYER_LOADED` field 2. `trovecap world-entry
+//! --without-own-entity` cuts one out of a redacted capture (format `troveps-world-entry/2`, read
+//! by [`CapturedEntryContent`]). [`HubEntry`] holds its parts as a world model and gives every
+//! player the entry with troved's values put in and an own entity built by [`PlayerBuilder`]
+//! ([`PlayerProfile`], [`OwnIds`]). Tests use [`HubEntry::synthetic`], which needs no install.
 //!
 //! The hub entry's atlas is troved's own ([`atlas_body`]). [`MobCatalog`] builds the births of the
 //! mobs an admin's `!spawn` brings into being, and [`ClassPage`] and [`Catalog`] are the store.
@@ -139,13 +135,13 @@ pub struct EntryContext {
     /// (challenges design section 3.5); `None`, the captured one, for an entry rendered outside a
     /// world host.
     pub challenge: Option<Vec<u8>>,
+    /// The `worldpermissions` service's 0xE4, a club's world's zone records built at the entry
+    /// (clubs design section 3.6); `None`, the captured one, in any other world.
+    pub world_permissions: Option<Vec<u8>>,
 }
 
 impl EntryContext {
-    /// A context for an entry into world `world_id` (named `world_name`, of kind `world_kind`)
-    /// of the player of local account `account_id` and Glyph account `glyph_account_id`, with
-    /// entity id `entity_id`, appearing at `spawn_point`; no profile yet.
-    #[allow(clippy::too_many_arguments)]
+    /// A context without a profile yet.
     #[must_use]
     pub fn new(
         world_id: i64,
@@ -170,6 +166,7 @@ impl EntryContext {
             weekday: None,
             contests: None,
             challenge: None,
+            world_permissions: None,
         }
     }
 
@@ -215,8 +212,7 @@ impl fmt::Debug for EntryContext {
     }
 }
 
-/// Synthetic hub entries and builders for the tests of other modules: built players of made-up
-/// class bodies.
+/// Synthetic hub entries and players of made-up class bodies, for other modules' tests.
 #[cfg(test)]
 pub(crate) mod testing {
     pub(crate) use super::built::testing as built;

@@ -1,4 +1,4 @@
-//! A step's numbers and the rules that judge them (design sections 5.5 and 6). A [`Summary`] is
+//! A step's numbers and the rules that judge them. A [`Summary`] is
 //! what a window measured: the difference of two of the sampler's snapshots, with the worst
 //! gauges of its seconds. [`judge`] gives its outcome: pass, fail or no data, or, apart from
 //! troved's limit, invalid (the load generator was the limit) or contended (the machine was
@@ -17,13 +17,13 @@ use crate::sampler::{Clients, Snapshot};
 /// The run ends with less memory available than this, ...
 pub const MIN_MEMORY: u64 = 6 << 30;
 /// ... with the system's memory pressure, some avg10 in percent, over this, ...
-pub const MAX_MEMORY_PRESSURE: f64 = 20.0;
+const MAX_MEMORY_PRESSURE: f64 = 20.0;
 /// ... with less disk free in the run's folder, ...
 pub const MIN_DISK: u64 = 10 << 30;
 /// ... with troved's log over this, ...
-pub const MAX_LOG: u64 = 1 << 30;
+const MAX_LOG: u64 = 1 << 30;
 /// ... or with troved's `status` unanswered this long, in nanoseconds.
-pub const MAX_SILENCE: u64 = 10_000_000_000;
+const MAX_SILENCE: u64 = 10_000_000_000;
 
 /// What a window measured. Times are in nanoseconds, shares from 0 to 1, memory in bytes; a
 /// count is the window's, a gauge its end's, or with "largest" or "least" the worst of its

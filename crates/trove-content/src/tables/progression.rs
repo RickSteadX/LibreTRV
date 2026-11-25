@@ -31,7 +31,7 @@ use serde::Serialize;
 use super::catalog::{Modifier, int, objects, strings, text};
 use super::recipes::Requirement;
 use super::upgrades::{Material, materials};
-use crate::binfab::{self, Field, Object, Value};
+use crate::binfab::{self, Object, Value};
 use crate::{Error, Install};
 
 /// The folder of the systems.
@@ -290,7 +290,10 @@ impl ProgressionSystems {
 /// A node's fields over all its sections.
 fn merged<'a>(value: &Value<'a>) -> Option<Object<'a>> {
     let sections = value.as_sections()?;
-    let fields: Vec<Field<'a>> = sections.iter().flat_map(|s| s.fields.clone()).collect();
+    let fields = sections
+        .iter()
+        .flat_map(|s| s.fields.iter().cloned())
+        .collect();
     Some(Object { fields })
 }
 

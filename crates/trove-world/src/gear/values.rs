@@ -1,7 +1,6 @@
 //! data/gear_values.yaml: the official values of new gear rolls, by rarity, class of piece and
-//! stat (light and gems design sections 3.1 and 3.2), each row naming its source. A row fixes a
-//! new roll's 0-star and 5-star values ([`super::range`]); a roll without one takes tuning.yaml's
-//! ours ranges.
+//! stat, each row naming its source. A row fixes a new roll's 0-star and 5-star values
+//! ([`super::range`]); a roll without one takes tuning.yaml's ours ranges.
 
 use std::sync::LazyLock;
 

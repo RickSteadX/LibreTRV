@@ -1,5 +1,5 @@
-//! Placed objects (docs/showcase.md, step W7): placing, listing and removing, one object per cell,
-//! the audit row of admin actions written with the objects, and the world reset.
+//! Placed objects: placing, listing and removing, one object per cell, the audit row of admin
+//! actions written with the objects, and the world reset.
 
 use trove_store::{
     AccountId, AuditRecord, NewObject, NewWorld, ObjectId, StoreError, WorldId, WorldKind,
@@ -227,12 +227,12 @@ fn objects_survive_a_reopen() {
             .unwrap();
     }
     let mut store = trove_store::Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 18);
+    assert_eq!(store.schema_version().unwrap(), 22);
     assert_eq!(store.objects().list(hub).unwrap(), [placed]);
 }
 
-/// What a community chest holds (docs/gear-plan.md step 16): written and read back by slot, a
-/// chest that holds items is not removed, an emptied one is, and a world's reset discards both.
+/// What a community chest holds: written and read back by slot, a chest that holds items is not
+/// removed, an emptied one is, and a world's reset discards both.
 #[test]
 fn a_chests_items_are_kept_and_a_chest_that_holds_any_stays() {
     use trove_store::ChestRow;

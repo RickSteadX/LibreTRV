@@ -1,4 +1,4 @@
-//! Dungeons in an adventure world's ground (docs/worlds-plan.md step W11, docs/worldgen.md
+//! Dungeons in an adventure world's ground (docs/worldgen.md
 //! section 9): where they stand and how the ground makes room for them. All of it is ours.
 //!
 //! Each hex of the layout whose zone is a biome's, outside the starting region, holds a list of
@@ -41,7 +41,7 @@ pub const CLEAR_MARGIN: i32 = 3;
 pub const FLOOR_RING: [i32; 2] = [2, 4];
 
 /// The blocks between the points read along each side of that ring (ours: few enough samples).
-pub const FLOOR_STEP: i32 = 4;
+pub(crate) const FLOOR_STEP: i32 = 4;
 
 /// The fewest blocks over which the ground around a dungeon's footprints eases back from its floor
 /// to the natural ground ([`PlacedDungeon::ramp`]; ours: a lair's 16-block `site_spread` then
@@ -239,7 +239,6 @@ impl CellsMemo {
 }
 
 /// The top 53 bits of `word` as a fraction, exact in an f64.
-#[allow(clippy::cast_precision_loss)]
 fn unit(word: u64) -> f64 {
     (word >> 11) as f64 / (1u64 << 53) as f64
 }

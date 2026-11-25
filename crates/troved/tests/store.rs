@@ -1,17 +1,16 @@
-//! The store's class page end to end (docs/showcase.md P6): trove-client sessions send the store
-//! events with `send_net_event`; a tap between them and troved reads what troved answers. The
-//! class page is the one troved builds from its class table (docs/refactor.md step 4.1); the
-//! harness is also given a synthetic product-book file (support::store), which troved loads and
-//! does not answer from. troved serves the harness's synthetic entry here, with every class
-//! available: a bought class gets the grant's events and the update of the buyer's own entity, its
-//! class rebuilt as after a switch, and the watcher gets the switch's components. What the rebuilt
-//! player holds is docs/refactor.md step 3.5's test. An admin's credits reach the player's 0xA6 at
-//! once and at its next entry (shop step SH3), and buy a store product (shop step SH4); an admin's
-//! grant of a pack gives its class unswitched, its items and its credits (shop step SH5), and so
-//! does a named list of the store file (shop step SH14); a class coin gives the class it picks,
-//! and nothing of another page (shop step SH6); a mastery level pays its rewards' credits and
-//! cubits once (shop step SH7). The Claims window lists a waiting claim of the store's, and its look
-//! marks it seen (rewards step RW1).
+//! The store's class page end to end: trove-client sessions send the store events with
+//! `send_net_event`; a tap between them and troved reads what troved answers. The class page is
+//! the one troved builds from its class table; the harness is also given a synthetic product-book
+//! file (support::store), which troved loads and does not answer from. troved serves the
+//! harness's synthetic entry here, with every class available: a bought class gets the grant's
+//! events and the update of the buyer's own entity, its class rebuilt as after a switch, and the
+//! watcher gets the switch's components.
+//!
+//! An admin's credits reach the player's 0xA6 at once and at its next entry, and buy a store
+//! product; an admin's grant of a pack gives its class unswitched, its items and its credits, and
+//! so does a named list of the store file; a class coin gives the class it picks, and nothing of
+//! another page; a mastery level pays its rewards' credits and cubits once. The Claims window
+//! lists a waiting claim of the store's, and its look marks it seen.
 
 mod support;
 

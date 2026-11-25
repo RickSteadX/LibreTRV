@@ -1,10 +1,9 @@
-//! How the official server brought mobs into being ([`SpawnTemplates`]), which an admin's
-//! `!spawn` replayed until troved came to build the births itself from the install's prefabs
-//! (`super::mobs`, docs/refactor.md step 4.2). troved still loads and checks a template file
+//! How the official server brought mobs into being ([`SpawnTemplates`]). troved builds the births
+//! itself from the install's prefabs (`super::mobs`); it still loads and checks the template file
 //! `world.spawn_templates` names, and renders templates only in the test that compares the built
-//! births with the captured ones; the file goes after owner check O5.
+//! births with the captured ones.
 
-// Rendering has no caller but that test since step 4.2.
+// Rendering has no caller but that test.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::BTreeMap;
@@ -19,7 +18,7 @@ use super::captured::{decode_base64, parse_line};
 use super::lines::{FileError, JsonLines, open};
 
 /// The format name in the file's `meta` record.
-pub const FORMAT: &str = "troveps-spawn-templates/1";
+pub(crate) const FORMAT: &str = "troveps-spawn-templates/1";
 
 /// Largest template file read. One template is a few hundred bytes (S1's npc births: 166 to 402
 /// bytes of overrides, a 60-byte activation).

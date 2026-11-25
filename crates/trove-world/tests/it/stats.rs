@@ -1,4 +1,4 @@
-//! A player's stats in the registry (docs/gear-plan.md step 7): the sources a join gathers, and
+//! A player's stats in the registry: the sources a join gathers, and
 //! what a change of the class's gear and a class switch change. Every value is made up; the level
 //! up's change is in `combat.rs`.
 
@@ -56,6 +56,7 @@ fn harness() -> Harness {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(SWORD)
     };
@@ -367,8 +368,8 @@ fn a_mastery_level_adds_its_power_rank_at_the_join_and_when_set() {
     assert_eq!(t.registry.power_rank(SessionId(1)), Some(15));
 }
 
-/// A mastery level's stat records beside its power rank (progression design-v2 2.7): from mastery 1
-/// to 10 a player gains nine levels' health and damage and the flask a named level gives.
+/// A mastery level's stat records beside its power rank: from mastery 1 to
+/// 10 a player gains nine levels' health and damage and the flask a named level gives.
 #[test]
 fn a_mastery_level_adds_its_health_damage_and_named_stats() {
     use trove_content::tables::{MasteryReward, MasteryTable, reward_kind};
@@ -453,7 +454,7 @@ fn a_mastery_level_adds_its_health_damage_and_named_stats() {
     );
 }
 
-/// The host's sources (docs/gear-plan.md step 14): the collectables a player chose and the
+/// The host's sources: the collectables a player chose and the
 /// collection bonuses of what it owns change its stats and power rank, every player told.
 #[test]
 fn the_hosts_chosen_collectables_and_bonuses_change_the_power_rank() {
@@ -507,7 +508,7 @@ fn the_hosts_chosen_collectables_and_bonuses_change_the_power_rank() {
 
 /// A knight with the Solarion as its subclass: the Solarion's subclass Light rows summed under
 /// `subclassmods`, and 15 power rank for each subclass level with rows, by the Solarion's own
-/// level (the subclass and star chart design, section 1.1).
+/// level.
 #[test]
 fn a_solarion_subclass_adds_its_summed_light_and_power_rank_by_its_own_level() {
     use trove_world::Progress;

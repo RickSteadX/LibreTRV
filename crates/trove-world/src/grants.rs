@@ -1,15 +1,27 @@
-//! The server's own changes of a player's items (docs/gear-plan.md step 6): an admin's grants and
-//! removals, and what an account holds.
+//! The server's own changes of a player's items: an admin's grants and removals, and what an
+//! account holds.
 //!
-//! Each goes through the inventory's rules ([`crate::inventory`]) wherever the account's items
-//! are. For a player in a world, its live inventory changes: the player is told every slot that
-//! changed and the other players of its world the slots of the containers they are shown
+//! Each goes through the inventory's rules ([`crate::inventory`]) wherever the account's items are.
+//! For a player in a world, its live inventory changes: the player is told every slot that changed
+//! and the other players of its world the slots of the containers they are shown
 //! ([`WorldEvent::InventoryChanged`]), its stats follow a change of its class's gear
-//! ([`crate::stats`]), and the change is written at the next flush. For an account
-//! in no world, its stored items are loaded as a join loads them, a new account's starter items
-//! placed first ([`crate::PlayerSeed::starter_items`]), and the change is written at once, or at
-//! the next flush when that fails. Who asked, and the audit row, are the caller's. Items that
-//! decay go the same way ([`Registry::decay`]).
+//! ([`crate::stats`]), and the change is written at the next flush. For an account in no world, its
+//! stored items are loaded as a join loads them, a new account's starter items placed first
+//! ([`crate::PlayerSeed::starter_items`]), and the change is written at once, or at the next flush
+//! when that fails. Who asked, and the audit row, are the caller's. Items that decay go the same
+//! way ([`Registry::decay`]).
+//!
+//! [`Registry::commit_held`] is the one commit for every move that crosses owners: a trade's swap,
+//! and the Marketplace's listings, buys, cancels and claims. Play's own moves reach the store
+//! lazily, at the flush, and the flush writes community chests and players in separate
+//! transactions, so a commit of only the changed rows would duplicate an item after a crash in two
+//! ways: a move noted but not flushed, then a trade of the moved item, leaves it in its old slot in
+//! the store and with the partner too; and an item taken from a community chest, unflushed, then
+//! traded away, stays in the chest's stored slot and with the partner (or, the other way round, an
+//! item put into a chest stays in its giver's stored bag). So `commit_held` writes the world's
+//! whole unsaved item state, every member's unsaved rows and every unsaved chest slot of its
+//! chests, with the change over them, in the one transaction its caller's store call opens
+//! ([`trove_store::Held`]); memory changes only after that commits.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,8 +34,10 @@ use crate::inventory::{
 };
 use crate::loot::ItemStack;
 use crate::registry::Registry;
+use std::collections::BTreeMap;
+
 use trove_content::tables::Material;
-use trove_store::{AccountId, ItemRow, Store};
+use trove_store::{AccountId, Held, HeldChest, HeldRows, ItemRow, Store};
 
 /// What a grant or a removal changed.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +57,20 @@ pub type Given<'a> = (
     &'a [ItemStack],
     &'a [(ContainerKind, usize, ItemStack)],
 );
+
+/// A session's inventory as a [`Registry::commit_held`] change tries it.
+struct Tried {
+    session: SessionId,
+    account: AccountId,
+    inventory: Inventory,
+}
+
+/// An account's rows a [`Registry::commit_held`] writes.
+struct AccountRows {
+    account: AccountId,
+    filled: Vec<ItemRow>,
+    emptied: Vec<(u32, u32)>,
+}
 
 /// Why a grant or a removal changed nothing.
 #[derive(Debug, thiserror::Error)]
@@ -222,6 +250,182 @@ impl Registry {
             Ok(update)
         };
         self.change_items(store, account, starter, exchange, |store, _| commit(store))
+    }
+
+    /// Applies `change` to the live inventories of `sessions` (players in one world), one update
+    /// per session in their order, then calls `commit` with the world's held state: every member's
+    /// unsaved rows (but an unchanged member's the store refused at the last flush) and every
+    /// unsaved chest slot of the world, with the updates' rows over the changed sessions' (module
+    /// docs). Only when `commit` succeeds are the changed inventories assigned, the written
+    /// accounts' unsaved slots (their quick slots stay noted) and the written chest slots cleared,
+    /// and each changed player told ([`Registry::grant_items`]). Nothing between the commit and the
+    /// assignment may panic.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::UnknownSession`] for a session in no world, or in another world than the
+    /// first's, or named twice; [`WorldError::InvalidContent`] when `change` gives another count
+    /// of updates; `change`'s and `commit`'s errors. Nothing changes then.
+    pub fn commit_held<T>(
+        &mut self,
+        store: &mut Store,
+        sessions: &[SessionId],
+        change: impl FnOnce(&mut [&mut Inventory]) -> Result<Vec<InventoryUpdate>, GrantError>,
+        commit: impl FnOnce(&mut Store, &Held<'_>) -> Result<T, GrantError>,
+    ) -> Result<(Vec<HeldChange>, T), GrantError> {
+        let first = sessions.first().copied();
+        let world = first
+            .and_then(|session| self.world_of(session))
+            .ok_or(WorldError::UnknownSession(first.unwrap_or(SessionId(0))))?;
+        let instance = self
+            .instance(world)
+            .ok_or(WorldError::UnknownWorld(world))?;
+        let mut tried: Vec<Tried> = Vec::new();
+        for &session in sessions {
+            let account = instance.player(session).map(|view| view.account);
+            let named = tried.iter().any(|side| side.session == session);
+            match (account, self.inventory(session)) {
+                (Some(account), Some(inventory)) if !named => tried.push(Tried {
+                    session,
+                    account,
+                    inventory: inventory.clone(),
+                }),
+                _ => return Err(WorldError::UnknownSession(session).into()),
+            }
+        }
+        let members: Vec<AccountId> = instance.players().map(|(_, view)| view.account).collect();
+        // Every storage its players reach: its placed community chests and its club's two.
+        let club = instance.club().into_iter().flat_map(|club| {
+            [false, true].map(|officer| crate::chests::Storage::Club { club, officer })
+        });
+        let storage: Vec<crate::chests::Storage> = instance
+            .objects()
+            .filter(|object| crate::chests::is_community_chest(&object.path))
+            .map(|object| crate::chests::Storage::Placed(object.id))
+            .chain(club)
+            .collect();
+        let updates = {
+            let mut sides: Vec<&mut Inventory> =
+                tried.iter_mut().map(|side| &mut side.inventory).collect();
+            change(&mut sides)?
+        };
+        if updates.len() != tried.len() {
+            let counts = (updates.len(), tried.len());
+            let why = format!(
+                "commit_held: {} updates for {} sessions",
+                counts.0, counts.1
+            );
+            return Err(WorldError::InvalidContent(why).into());
+        }
+        let changed: Vec<(AccountId, &InventoryUpdate)> = tried
+            .iter()
+            .map(|side| side.account)
+            .zip(&updates)
+            .collect();
+        let rows = self.held_rows(&members, &changed);
+        let chests = self.chests.unsaved_of(storage);
+        let players: Vec<HeldRows<'_>> = rows
+            .iter()
+            .map(|rows| HeldRows {
+                account: rows.account,
+                filled: &rows.filled,
+                emptied: &rows.emptied,
+            })
+            .collect();
+        let chest_rows: Vec<HeldChest<'_>> = chests
+            .iter()
+            .map(|chest| HeldChest {
+                storage: chest.key.stored(),
+                filled: &chest.filled,
+                emptied: &chest.emptied,
+            })
+            .collect();
+        let held = Held {
+            players: &players,
+            chests: &chest_rows,
+        };
+        let committed = commit(store, &held)?;
+        // Committed: from here to the assignment nothing may fail.
+        if let Some(instance) = self.instance_mut(world) {
+            for side in &mut tried {
+                if let Some(player) = instance.player_mut(side.session) {
+                    std::mem::swap(&mut player.inventory, &mut side.inventory);
+                }
+            }
+        }
+        for written in &rows {
+            self.mark_slots_written(written.account);
+        }
+        self.chests.mark_written(&chests);
+        let mut outcome = Vec::with_capacity(updates.len());
+        for (side, update) in tried.iter().zip(updates) {
+            let quick_slots = self
+                .inventory(side.session)
+                .filter(|_| !update.quick_slots.is_empty())
+                .map(Inventory::quick_slots_json);
+            if let Some(quick_slots) = quick_slots {
+                self.note_quick_slots(side.account, quick_slots);
+            }
+            let events = self.gear_outcome(side.session, update.clone(), &[]);
+            outcome.push(HeldChange {
+                online: true,
+                update,
+                events,
+            });
+        }
+        Ok((outcome, committed))
+    }
+
+    /// The rows [`Registry::commit_held`] writes: each of `members`' unsaved slots, with each
+    /// `changed` account's update over its own. An unchanged member whose slots the store refused
+    /// at the last flush is left to the flush, logged, so that one bad row does not fail every
+    /// move between owners of its world.
+    fn held_rows(
+        &self,
+        members: &[AccountId],
+        changed: &[(AccountId, &InventoryUpdate)],
+    ) -> Vec<AccountRows> {
+        let named = |account: &AccountId| changed.iter().any(|(of, _)| of == account);
+        let writable = |account: &&AccountId| {
+            let refused = !named(account) && self.slots_refused(**account);
+            if refused {
+                tracing::warn!(account = %account, "a member's unsaved items were refused at the last flush; a move between owners leaves them to the flush");
+            }
+            !refused
+        };
+        let mut slots: BTreeMap<AccountId, BTreeMap<(u32, u32), Option<ItemRow>>> = members
+            .iter()
+            .filter(writable)
+            .filter_map(|account| Some((*account, self.unsaved_slots(*account)?.clone())))
+            .collect();
+        for (account, update) in changed {
+            let (filled, emptied) = update.rows();
+            let rows = slots.entry(*account).or_default();
+            for row in filled {
+                rows.insert((row.container, row.slot), Some(row));
+            }
+            for slot in emptied {
+                rows.insert(slot, None);
+            }
+        }
+        slots
+            .into_iter()
+            .filter(|(_, rows)| !rows.is_empty())
+            .map(|(account, rows)| {
+                let mut written = AccountRows {
+                    account,
+                    filled: Vec::new(),
+                    emptied: Vec::new(),
+                };
+                for (slot, row) in rows {
+                    match row {
+                        Some(row) => written.filled.push(row),
+                        None => written.emptied.push(slot),
+                    }
+                }
+                written
+            })
+            .collect()
     }
 
     /// What `account`'s player holds: its live inventory in a world, else its stored items as a

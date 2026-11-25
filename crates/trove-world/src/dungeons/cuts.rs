@@ -1,5 +1,5 @@
 //! Captured lairs and the kits they were cut from (docs/worldgen.md section 9; OBSERVED to link
-//! each of the owner's cut lairs to its kit). A lair of `world.lairs` holds pieces of its kit,
+//! each of the cut lairs to its kit). A lair of `world.lairs` holds pieces of its kit,
 //! each turned a quarter turn and moved, among the ground cut with it. A cell's key is its kind's
 //! class (data/kits.yaml `cut_lairs.same`) and its colour; a piece's plugs, sockets, tags and
 //! carves are none of its cells. A piece of `piece_cells` cells whose keys the lair could hold at

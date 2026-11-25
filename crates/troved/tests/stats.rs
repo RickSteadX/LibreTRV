@@ -1,10 +1,10 @@
-//! A player's stats end to end (docs/gear-plan.md step 7): trove-client logs in, and its own
-//! entity's stats component 0x0E carries the base, the modifiers of its class level, its weapon
-//! and the collection bonus of a dragon it earned, and the context of an owned class, from which
-//! it computes the power rank and stats troved holds; before it earned the dragon, its power rank
-//! lacked the dragon's. An admin takes the weapon from its class slot, and a delta of 0x0E
-//! removes the weapon's modifiers by their keys. The class levels, items and bonus are made up;
-//! the players are the synthetic builder's.
+//! A player's stats end to end: trove-client logs in, and its own entity's stats component 0x0E
+//! carries the base, the modifiers of its class level, its weapon and the collection bonus of a
+//! dragon it earned, and the context of an owned class, from which it computes the power rank and
+//! stats troved holds; before it earned the dragon, its power rank lacked the dragon's. An admin
+//! takes the weapon from its class slot, and a delta of 0x0E removes the weapon's modifiers by
+//! their keys. The class levels, items and bonus are made up; the players are the synthetic
+//! builder's.
 
 mod support;
 
@@ -55,8 +55,8 @@ fn modifier(stat: i64, op: i64, amount: f32, label: &str, flags: i64) -> Modifie
 
 /// The placeholder content with: the synthetic builder's blocks, and its weapons as common gear
 /// that adds 12 to stat 0; its second mount, which no player owns until it earns it ([`dragon()`]),
-/// as a dragon of 500 health and the `Dragon` key; every class's first level 30 % more health; a table of 1 for a common piece
-/// and 30 for a dragon.
+/// as a dragon of 500 health and the `Dragon` key; every class's first level 30 % more health; a
+/// table of 1 for a common piece and 30 for a dragon.
 fn content() -> Arc<WorldContent> {
     let mut items: Vec<ItemDef> = PlayerBuilder::synthetic()
         .starter_items(None)
@@ -84,6 +84,7 @@ fn content() -> Arc<WorldContent> {
                     level: 0,
                     rolls: Vec::new(),
                     effects: String::new(),
+                    bound: true,
                 }),
                 ..ItemDef::new(&stack.prefab)
             }

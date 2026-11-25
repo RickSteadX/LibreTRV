@@ -1,10 +1,10 @@
 # The Shadow Tower: what no install file holds (trove_world::tower). Each floor's flux, levels and world tags
-# by difficulty are floor_sets.binfab's. Each row's source is the comment beside it: WIKI (the fandom pages the
-# owner saved, ST the Shadow Tower's, else the Titan's), FACT (the install or the exe), OBSERVED (the owner's
-# kits), INFERRED, the owner, or ours. Names are in full, since a boss's word differs between items, prefabs
+# by difficulty are floor_sets.binfab's. Each row's source is the comment beside it: WIKI (saved fandom pages, ST
+# the Shadow Tower's, else the Titan's), FACT (the install or the exe), OBSERVED (the saved kits), INFERRED or
+# ours. Names are in full, since a boss's word differs between items, prefabs
 # and tags. Per difficulty the lists run Normal, Hard, Ultra.
-rooms: 3                       # WIKI ST: 3 sets of arenas or dungeons before the Titan's room; the owner: dungeons
-linger: 60                     # ours: a run's world goes this many seconds after its last player leaves, or after its opening if nobody comes; the owner: its station stands open until then
+rooms: 3                       # WIKI ST: 3 sets of arenas or dungeons before the Titan's room; ours: dungeons
+linger: 60                     # ours: a run's world goes this many seconds after its last player leaves, or after its opening if nobody comes, and its station stands open until then
 party: 8                       # WIKI ST: at most 8 players in a Shadow Tower
 flux: item/crafting/flux       # FACT: the entry cost the client's Shadow Tower component names (the exe)
 wave_reach: 3                  # ours: a wave's mobs stand on the free cells this many blocks or fewer around its Cursed Skulls
@@ -13,8 +13,8 @@ wipe_after: 4.7                # OBSERVED 103-463 capture 2026-11-14 (4.65 and 4
 # WIKI ST, WEB P831: by difficulty, the percent a member's damage gains when their class is alone in the run, then
 # when it is one of two; none for three or more, nor on Normal.
 class_bonus: [[], [50, 25], [50, 25]]
-lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the owner's lobby kit, one piece
-# FACT: the stations' open portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the owner's lobby has 5 of each.
+lobby: {kit: shadowtower_lobby, root: e_st_lobby_00}   # OBSERVED: the saved lobby kit, one piece
+# FACT: the stations' open portals' prefabs and texts, Normal, Hard, Ultra; OBSERVED: the lobby kit has 5 of each.
 # Ours: a station's difficulty is its open prefab's here (OBSERVED: its record's base item agrees for all 15).
 portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeable/portal/shadowtower_battlefloors_hard_interactive,
           placeable/portal/shadowtower_battlefloors_ultra_interactive]
@@ -22,9 +22,9 @@ portals: [placeable/portal/shadowtower_battlefloors_normal_interactive, placeabl
 next: {closed: placeable/portal/arena_shadow_tower_next_closed_interactive, open: placeable/portal/arena_shadow_tower_next_interactive}
 left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeon Reset Switch, of the later tower (WEB S69)
 spawn_height: 62   # WIKI LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
-# OBSERVED: the owner's 19 Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. They stand in no
-# adventure world's draw (the owner, 2026-11-23); the owner's Q8, that there a kit's barricades open when the elites
-# at its quest spots die (trove_world::traps), holds for one an admin places by name.
+# OBSERVED: the 19 saved Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. They stand in no
+# adventure world's draw (ours); the rule that there a kit's barricades open when the elites at its quest spots
+# die (trove_world::traps) holds for one an admin places by name.
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
        shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,
@@ -67,7 +67,7 @@ molds: {prefabs: [placeable/crafting/shadowtower_shadowkey_interactive, placeabl
 # WIKI: one Titan a floor, floors 1 to 6 in order. set: floor_sets' boss scenario. pinnacle: the Titan's room, a
 # kit folder without a .dungeon file and its root piece (OBSERVED: no trap or gate in them; INFERRED from the
 # names which Titan's). loot: the vault's item (FACT names). souls: by difficulty, what a member's first
-# opening of the week of the vault drops (WIKI; the owner's Q4). A Titan's phases are its prefab's 0x270 (FACT).
+# opening of the week of the vault drops (WIKI; ours). A Titan's phases are its prefab's 0x270 (FACT).
 # Every Titan walks at mobs.yaml's MovementSpeed 68, 6.8 blocks a second (OBSERVED 103-463 capture 2026-11-14: all
 # six births told 68, and each walking Titan chased at 6.80).
 # search: the Titan's 0x56 f6 in place of its prefab's, which its birth's frame tells; it takes a target within
@@ -132,7 +132,7 @@ floors:
 # stats by index. At another level, Normal's (4 to 8) or Ultra's (11 to 12), health and outgoing grow from the row's
 # level as an ordinary mob's do in data/mob_tiers.yaml: health x health(level) / health(row level), outgoing x
 # outgoing(level) / outgoing(row level), so a Normal Spike Walker of level 4 has about 6 M and an Ultra one of level
-# 12 about 6.2 G (ours, INFERRED; the owner's Q3 "as the tiers do"; light and gems step LG6) until a Normal or Ultra
+# 12 about 6.2 G (ours, INFERRED) until a Normal or Ultra
 # run is captured. A buff of a prefab's own (the Dreadnought's MaxHealth x 3, the Hydrakken's x 3 at shadowTower12,
 # the snake's x 0.5; FACT, their prefabs) and a summon's stats effect go on top, as built.
 titan_stats:
@@ -154,7 +154,7 @@ titan_stats:
     npc/shadowtitan/pinatagod_minion_pinfae_shadow: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
     npc/shadowtitan/pinatagod_minion_pinfae_winter: {level: 9, health: 21275000, outgoing: 1100.0, stability: 21409.88}  # OBSERVED 103-463 capture 2026-11-14
     npc/shadowtitan/hydra_snake: {level: 10, health: 33750000, outgoing: 1700.0, stability: 21409.9}    # OBSERVED 103-463 capture 2026-11-14: 17 births
-summons_leave_after: 1.0   # seconds after a Titan's death that its live summons go, with what they cast, with no death or experience; ours, inside the OBSERVED 0.60 to 1.18 s (103-463 capture 2026-11-14: 5 of 5 live summons of the Prophet, the Hydrakken and the Daughter; the owner's Q4)
+summons_leave_after: 1.0   # seconds after a Titan's death that its live summons go, with what they cast, with no death or experience; ours, inside the OBSERVED 0.60 to 1.18 s (103-463 capture 2026-11-14: 5 of 5 live summons of the Prophet, the Hydrakken and the Daughter)
 crowding: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the earlier others' fights stay as built
 # The Titans' abilities whose keys the official server plays otherwise than troved's rule (trove_world::mobs's
 # `played`), by ability prefab: skip, the keys that never fire; fire_at_0, its keys at 0 s fire though a draw began
@@ -173,8 +173,8 @@ ability_keys:
 # any other's walk plays at speed 1 (ours) until its set's factor is read.
 walk_rates:
   npc/shadowtitan/spikewalker: 0.6   # FACT, its set: its walk at 0.6 x its Movement Rate; OBSERVED 103-463 capture 2026-11-14: footstep pairs 0.327 s apart at 6.8 (56 keys); INFERRED the rate is the chase speed
-titan_marker: true   # the owner (Shadow Titans DN Q1): a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
-# The owner (Q2): kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
+titan_marker: true   # ours: a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
+# Ours: kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
 # which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block
 # list (`arrivals:`, then one `  - {kit: ..., piece: ..., cell: [x, y, z]}` line each) takes the place of the [].
 arrivals: []

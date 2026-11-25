@@ -1,4 +1,4 @@
-//! The pull (0x23E) on a mob (the Vanguardian's step CF1; FACT `FUN_1406f3e80`, `FUN_1406f3910`):
+//! The pull (0x23E) on a mob (FACT `FUN_1406f3e80`, `FUN_1406f3910`):
 //! at each tick each pull a mob holds gives it a velocity toward the pull's caster, 0x0C f0, of
 //! `speed` × clamp(age ÷ `ramp`, 0, 1), its age from its add or its last refresh (INFERRED), while
 //! `inner` ≤ d ≤ `outer`, d between their positions; one tagged [`Pull::IMMUNE`] is not moved.

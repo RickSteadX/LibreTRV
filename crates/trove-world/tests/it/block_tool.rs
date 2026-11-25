@@ -1,7 +1,6 @@
-//! The block tool's hits as the registry decides them (docs/refactor.md step 5.4): the client's
-//! gates, the maximum health of a block's kind, what a hit wears out, a placed object's wear for
-//! its owner or an admin, the last hit of a block taken away, and an explosion's falloff through
-//! the same gates and tally. troved turns these events into messages; the tests read the events.
+//! The block tool's hits as the registry decides them: the client's gates, the maximum health of
+//! a block's kind, what a hit wears out, a placed object's wear for its owner or an admin, the
+//! last hit of a block taken away, and an explosion's falloff through the same gates and tally.
 //! The columns are the made-up ones of `columns.rs`: stone up to height 20, of variant 2 (600 to
 //! wear, mining.md section 2.1), with a plaza cell of kind 23 and wire bit 30 at local (1, 20, 1)
 //! of each, every column owned by entity 1.
@@ -16,7 +15,7 @@ use trove_content::tables::{
     Prefab, Prefabs, SELF_CAST_USE, SelfCast, SpawnPrefabs, UseKind, prefab_key,
 };
 
-use trove_store::{Aabb, Store, WorldKind};
+use trove_store::{Aabb, Store};
 use trove_world::abilities::AbilityInput;
 use trove_world::ability_entities::ShotHit;
 use trove_world::block_kinds::Primal;
@@ -26,7 +25,7 @@ use trove_world::wear::BlockTool;
 use trove_world::{
     Block, BlockCatalog, BlockChange, BlockKey, BlockPos, ContainerKind, EntityId, Inventory,
     MobAttack, NO_ITEM_CELL_BIT, Outgoing, PlayerSeed, Position, Ranged, Rotation, SessionId,
-    ToolHits, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec,
+    ToolHits, WorldContent, WorldError, WorldEvent,
 };
 
 use crate::columns::{terrain, terrain_with};
@@ -58,14 +57,7 @@ fn harness_of(
     terrain: trove_world::ColumnTerrain,
     content: Arc<trove_world::WorldContent>,
 ) -> Harness {
-    let flat = flat_worlds(&content.blocks);
-    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
-        let mut setup = flat.setup(spec)?;
-        if spec.kind == WorldKind::Hub {
-            setup.generator = Box::new(terrain.clone());
-        }
-        Ok(setup)
-    });
+    let factory = hub_on(&content.blocks, terrain);
     Harness::with_factory(Store::open_in_memory().unwrap(), content, factory)
 }
 

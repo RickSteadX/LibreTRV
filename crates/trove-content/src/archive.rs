@@ -2,9 +2,7 @@
 // commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb, MIT License, Copyright (c) 2026-Present Aallyn Reed:
 // utils/archive_parser.py (TFIndex.get_files_list, TFArchive.content, TroveFile.content) and
 // models/trove/prefab_ally.py (read_archive_content, _load_index, find_index_entry). See
-// THIRD_PARTY_NOTICES.md. Format restated in docs/research/p4-content-formats.md §1; the directory walk,
-// grouped scans and the byte-bounded cache follow this project's own census script, now removed
-// (`git show 7d24e254:spikes/content_census.py`).
+// THIRD_PARTY_NOTICES.md. Format restated in docs/research/p4-content-formats.md §1.
 
 //! The client's archive tree.
 //!
@@ -529,8 +527,7 @@ impl Install {
     }
 
     /// Entries whose path matches a glob, in path order. Matching ignores case and `*` also
-    /// crosses `/` (as with `fnmatch` in the removed census script,
-    /// `git show 7d24e254:spikes/content_census.py`); `**` works as well.
+    /// crosses `/` (as with Python's `fnmatch`); `**` works as well.
     pub fn entries(&self, pattern: &str) -> Result<impl Iterator<Item = &Entry>, Error> {
         let matcher = GlobBuilder::new(pattern)
             .case_insensitive(true)
@@ -818,13 +815,13 @@ impl<'a> Iterator for Scan<'a> {
                 }
             }
         }
-        let result = match &self.current {
+        let extracted = match &self.current {
             Some((_, Some(data))) => install.extract(data, entry, archive),
             _ => Err(Error::ArchiveUnavailable {
                 archive: archive.path(),
             }),
         };
-        Some((entry, result))
+        Some((entry, extracted))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -853,13 +850,8 @@ fn archive_path(dir: &str, number: u32) -> String {
 
 /// Orders like comparing the ASCII-lowercased strings.
 fn cmp_ignore_ascii_case(a: &str, b: &str) -> std::cmp::Ordering {
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        let (x, y) = (x.to_ascii_lowercase(), y.to_ascii_lowercase());
-        if x != y {
-            return x.cmp(&y);
-        }
-    }
-    a.len().cmp(&b.len())
+    let a = a.bytes().map(|byte| byte.to_ascii_lowercase());
+    a.cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 /// Lookup key: `\` to `/`, no leading `./` or `/`, ASCII-lowercase.
@@ -894,14 +886,14 @@ fn walk(root: &Path) -> Result<Vec<DirListing>, Error> {
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((abs, rel)) = stack.pop() {
         let mut listing = DirListing {
-            abs: abs.clone(),
-            rel: rel.clone(),
+            abs,
+            rel,
             has_index: false,
             archives: BTreeMap::new(),
         };
         let mut subdirs = Vec::new();
-        for item in fs::read_dir(&abs).map_err(Error::io(&abs))? {
-            let item = item.map_err(Error::io(&abs))?;
+        for item in fs::read_dir(&listing.abs).map_err(Error::io(&listing.abs))? {
+            let item = item.map_err(Error::io(&listing.abs))?;
             let path = item.path();
             let Ok(name) = item.file_name().into_string() else {
                 tracing::warn!(path = %path.display(), "skipping a file name that is not UTF-8");
@@ -931,8 +923,8 @@ fn walk(root: &Path) -> Result<Vec<DirListing>, Error> {
         }
         subdirs.sort_unstable();
         for name in subdirs.into_iter().rev() {
-            let child_rel = join(&rel, &name);
-            stack.push((abs.join(&name), child_rel));
+            let child_rel = join(&listing.rel, &name);
+            stack.push((listing.abs.join(&name), child_rel));
         }
         out.push(listing);
     }

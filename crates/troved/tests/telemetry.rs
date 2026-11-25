@@ -1,8 +1,8 @@
-//! troved's telemetry end to end (telemetry steps TM1 on): its book reads the worlds' numbers on
-//! its own timer and `telemetry.report` sums a window of it; with telemetry off the method says
-//! so. Every client call counts once by its kind, with how troved met it, its shape and, for a
-//! request the client waits on, its answer time; and play shows in the usage by feature, world and
-//! session. Every value is made up.
+//! troved's telemetry end to end: its book reads the worlds' numbers on its own timer and
+//! `telemetry.report` sums a window of it; with telemetry off the method says so. Every client call
+//! counts once by its kind, with how troved met it, its shape and, for a request the client waits
+//! on, its answer time; and play shows in the usage by feature, world and session. Every value is
+//! made up.
 
 mod support;
 
@@ -263,7 +263,7 @@ async fn unanswered_calls_count_once_per_kind_with_their_shape_and_an_answered_r
 /// `net_event`): a name sent with another falls to `unhandled`.
 fn guard(name: &str) -> Option<u32> {
     use net_event as e;
-    let guarded: [(&[&str], u32); 9] = [
+    let guarded: [(&[&str], u32); 12] = [
         (&[e::OPEN_PORTAL], e::OPEN_PORTAL_COMPONENT),
         (&e::CRAFTING_EVENTS, e::CRAFTING_COMPONENT_ID),
         (&e::FORGE_EVENTS, e::FORGE_COMPONENT_ID),
@@ -279,6 +279,9 @@ fn guard(name: &str) -> Option<u32> {
             e::LEADERBOARDS_COMPONENT_ID,
         ),
         (&[e::CONSUME], e::COLLECTABLE_COMPONENT_ID),
+        (&e::MARKET_EVENTS, e::MARKET_COMPONENT_ID),
+        (&e::CLUB_EVENTS, e::CLUB_COMPONENT_ID),
+        (&e::CLUB_EVENTS_UNSERVED, e::CLUB_COMPONENT_ID),
     ];
     guarded
         .iter()

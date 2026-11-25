@@ -9,7 +9,8 @@
 //! | 1 | 0 again | its `KShape` ([`super::melee`]; a box's f3 is its whole size, as the trampled plants fit, docs/research/strikes.md section 9) |
 //! | 1 | 1 | its offset from the rider's feet |
 //! | 3 | 1, 2 | the action, class `Destroyer` (its two numbers UNKNOWN, not read), and its period |
-//! | 3 | 3 | world types, INFERRED those it refuses: 11 and 17 (harvester), or 0, 1, 10, 12, 13, 14, 20, 100 and 17 (docs/research/strikes.md section 9); not read |
+//! | 3 | 3 | the world types it never acts in (FACT `FUN_140623930`, the 0x1F4 as it enters a world): 11 and 17 for the harvester, 0, 1, 10, 12, 13, 14, 20, 100 and 17 for the bulldozer's, the steampunk bull's and the rocket drill's destroyers (OBSERVED the install), so those break blocks only in club worlds (11) and vault clubs' (15) |
+//! | 3 | 5 | the world types it acts in, any when empty (FACT, the same; empty in every `Destroyer` of the install, OBSERVED) |
 //!
 //! `All`'s second f0 lists its clauses, each the sections of a class object whose fields follow
 //! its class name and parameters: `Hardness` (f0 to f1) and `Flags` (f0 the flags a cell must
@@ -27,7 +28,7 @@
 //! `Supported` filter alone (the Spike Walker's four, FACT) or an `All`, which takes a cell every
 //! clause takes, of `Supported`, one `BlockType` (f0 the kinds it lets in, any when empty or left
 //! out, f1 those it refuses; FACT `FUN_140623ee0`, `FUN_140624200`; the Hydrakken's acid) and one
-//! `Flags` as the `Destroyer`'s (Fireborn's ice, without `Supported`; the Dracolyte's step DR3),
+//! `Flags` as the `Destroyer`'s (Fireborn's ice, without `Supported`),
 //! each class name in any case (28 other transformers write `blocktype` or `Blocktype`, FACT the
 //! install; INFERRED that the exe's factory ignores case). Not one that lets in kind 179, which the
 //! exe judges by an inner kind troved does not keep, nor with what the engine does not run: a cap
@@ -42,7 +43,7 @@ use crate::binfab::{Document, Object, Value};
 pub const BLOCK_CONVERTER: u64 = 0x1F4;
 
 /// A block converter in its `Destroyer` mode (module docs).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlockConverter {
     /// The block hardness it takes, lowest and highest, both included.
     pub hardness: [u32; 2],
@@ -54,6 +55,10 @@ pub struct BlockConverter {
     pub offset: [f32; 3],
     /// How often it acts, in seconds.
     pub period: f32,
+    /// The action's f3: the world types it never acts in.
+    pub refused: Vec<i64>,
+    /// The action's f5: the world types it acts in, any when empty.
+    pub allowed: Vec<i64>,
 }
 
 /// A `Shape` target's block part (module docs): a `Destroyer`'s, or a shaped hit's
@@ -122,6 +127,8 @@ pub(super) fn read(doc: &Document<'_>) -> Option<BlockConverter> {
         shape: part.shape,
         offset: part.offset,
         period,
+        refused: wholes(action, 3),
+        allowed: wholes(action, 5),
     })
 }
 

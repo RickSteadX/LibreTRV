@@ -10,14 +10,13 @@ use std::time::Instant;
 use trove_content::kiwi::Cell;
 use trove_content::tables::{ItemCatalog, ItemDef};
 
-use trove_store::{Store, WorldKind};
+use trove_store::Store;
 use trove_world::attack::AttackReach;
 use trove_world::block_kinds::Primal;
 use trove_world::inventory::ContainerKind;
 use trove_world::wear::BlockTool;
 use trove_world::{
     Block, BlockPos, EntityId, Position, Rotation, SessionId, WorldContent, WorldEvent,
-    WorldFactory, WorldSpec,
 };
 
 use crate::columns::terrain_with;
@@ -57,21 +56,14 @@ fn harness() -> Harness {
     };
     let terrain = terrain_with(&[([4, 21, 5], tuft), ([8, 20, 4], dirt)]);
     let base = content();
-    let blocks = base.blocks.clone();
     let items = ItemCatalog::from_items(vec![ItemDef {
         category: "Blocks".into(),
         stackable: true,
         ..ItemDef::new(DIRT_ITEM)
     }]);
-    let content = Arc::new(WorldContent::new(blocks, base.classes.clone()).with_items(items));
-    let flat = flat_worlds(&content.blocks);
-    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
-        let mut setup = flat.setup(spec)?;
-        if spec.kind == WorldKind::Hub {
-            setup.generator = Box::new(terrain.clone());
-        }
-        Ok(setup)
-    });
+    let content = WorldContent::new(base.blocks.clone(), base.classes.clone()).with_items(items);
+    let content = Arc::new(content);
+    let factory = hub_on(&content.blocks, terrain);
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, factory);
     let alice = t.account("Alice");
     assert_eq!(joined_entity(&t.join(1, alice), 1), EntityId(1));
@@ -166,7 +158,7 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
     }
     let last = t
         .registry
-        .attack_blocks(SessionId(1), shot.clone(), SHOT, now)
+        .attack_blocks(SessionId(1), shot, SHOT, now)
         .unwrap();
     assert_eq!(hits(&last.events), [(DIRT, 10, 200)]);
     assert_eq!(last.worn_out, [DIRT]);

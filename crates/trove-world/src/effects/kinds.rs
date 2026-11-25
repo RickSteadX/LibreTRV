@@ -1,23 +1,22 @@
-//! Where the kinds' own rules meet the store (docs/abilities-plan.md step 5): the state each kind
-//! keeps on a held effect, and the start and end of a stun ([`super::stun`]) and of a damage over
-//! time ([`super::dot`]) at the store's add and end, a taunt's end ([`super::taunt`]), those of
-//! fuel tiers, which follow their pool's changes too, and those of an energy set (0x7D8), each a
-//! set of its player holder's energy, told to it when the whole number changed and heard by its
-//! triggers then, its start's heard always (ours, the Lunar Lancer's D29: a switch back in at 0
-//! energy ends a form left on), its end at a bulk end, a class switch's, a death's or a leave's,
-//! setting nothing (ours, D28: a class switch leaves the next class its energy), and of a
-//! grapple's attach (0x27E), which holds its owner's grapple (`Sim::hold_grapple`), and the starts
-//! of a ride trigger (0x5A) and a block trigger (0x310), their fires at their adds
-//! (`super::trigger`). A cooldown watcher (0x2B0) on a player hears, at the effects' next tick,
-//! its add while the cooldown of its key runs, no charge and time left, and each start of it,
-//! which apply its s1 through CanApply, cast as s1 says, its child, and each completion, which
-//! ends its children, told, in the order the cooldowns went (FACT `FUN_14065dae0`,
-//! `FUN_14065c660`, `FUN_14065d930`, the listener slots `0x14065d830` and `0x14065d7b0`; the key
-//! compared as [`prefab_key`]s, the exe's without case; the Revenant's step RV5); a mob's hears
+//! Where the kinds' own rules meet the store: the state each kind keeps on a held effect, and the
+//! start and end of a stun ([`super::stun`]) and of a damage over time ([`super::dot`]) at the
+//! store's add and end, a taunt's end ([`super::taunt`]), those of fuel tiers, which follow their
+//! pool's changes too, and those of an energy set (0x7D8), each a set of its player holder's
+//! energy, told to it when the whole number changed and heard by its triggers then, its start's
+//! heard always (ours: a switch back in at 0 energy ends a form left on), its end at a bulk end, a
+//! class switch's, a death's or a leave's, setting nothing (ours: a class switch leaves the next
+//! class its energy), and of a grapple's attach (0x27E), which holds its owner's grapple
+//! (`Sim::hold_grapple`), and the starts of a ride trigger (0x5A) and a block trigger (0x310),
+//! their fires at their adds (`super::trigger`). A cooldown watcher (0x2B0) on a player hears, at
+//! the effects' next tick, its add while the cooldown of its key runs, no charge and time left, and
+//! each start of it, which apply its s1 through CanApply, cast as s1 says, its child, and each
+//! completion, which ends its children, told, in the order the cooldowns went (FACT
+//! `FUN_14065dae0`, `FUN_14065c660`, `FUN_14065d930`, the listener slots `0x14065d830` and
+//! `0x14065d7b0`; the key compared as [`prefab_key`]s, the exe's without case); a mob's hears
 //! nothing (FACT: it needs 0x112). A shield ([`super::shield`]) needs no start of its own beyond
 //! its state: it acts in the instance's hit application, as a death-save block (0x2C4) does in
 //! `Sim::wound`. A player's first no-ride (0x300) and the end of its last tell it
-//! [`WorldEvent::RideBlocked`], which troved keeps its rides to (the Dino Tamer's step DT6).
+//! [`WorldEvent::RideBlocked`], which troved keeps its rides to.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -187,7 +186,7 @@ impl Sim {
     /// A begin of `holder`'s item of `slot_type`: each slot swap it holds that plays that slot type
     /// with its f2 gives the picker back (module docs).
     pub(crate) fn give_back_swaps(&mut self, holder: EntityId, slot_type: i64) {
-        let gives_back = |prefab: &String| {
+        let gives_back = |prefab: &str| {
             let swap = self.content.prefabs.get(prefab).and_then(Prefab::slot_swap);
             swap.is_some_and(|swap| swap.ends_at_begin && swap.plays == slot_type)
         };
@@ -216,7 +215,7 @@ impl Sim {
         {
             return;
         }
-        let ends = |prefab: &String| {
+        let ends = |prefab: &str| {
             let found = self.content.prefabs.get(prefab);
             matches!(found.and_then(|found| Some(&found.effect.as_ref()?.detail)),
                 Some(EffectDetail::Apply(list)) if list.ends_at_begin)
@@ -332,7 +331,7 @@ impl Sim {
         }
     }
 
-    /// The held fuel tiers `id` applied again at `now` (ours, the Lunar Lancer's D19): what its
+    /// The held fuel tiers `id` applied again at `now` (ours): what its
     /// tiers put on comes off and its start runs again, so that the tier its pool meets goes on
     /// fresh.
     pub(super) fn restart_tiers(&mut self, id: EntityId, now: Instant, events: &mut Vec<Outgoing>) {
@@ -355,7 +354,7 @@ impl Sim {
     /// Whether `holder` holds fuel tiers with s1.f4 one of whose tiers is on, so that it begins
     /// nothing (FACT `FUN_1406deda0`; until the tier comes off, INFERRED).
     pub(crate) fn tiers_hold(&self, holder: EntityId) -> bool {
-        let holds = |prefab: &String| {
+        let holds = |prefab: &str| {
             let tiers = (self.content.prefabs.get(prefab)).and_then(Prefab::fuel_tiers);
             tiers.is_some_and(|tiers| tiers.holds_begins)
         };

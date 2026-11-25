@@ -1,11 +1,11 @@
 //! Threads that make generated ground ahead of the world threads.
 //!
 //! A column of generated ground takes 2 to 3 ms to make and encode in a release build (troved's
-//! load benchmark, 2026-11-12). Made inside the movement update that streamed it, a batch of new
-//! columns held up every other player of the world for tens of milliseconds. With a pool on its
-//! terrain ([`crate::ColumnTerrain::attach_pool`]) the stream sends only the columns already made
-//! and has the pool make the others ([`crate::ColumnTerrain::warm`]); without one, as in tests,
-//! a column is made when it is sent.
+//! load benchmark). Made inside the movement update that streamed it, a batch of new columns held
+//! up every other player of the world for tens of milliseconds. With a pool on its terrain
+//! ([`crate::ColumnTerrain::attach_pool`]) the stream sends only the columns already made and has
+//! the pool make the others ([`crate::ColumnTerrain::warm`]); without one, as in tests, a column is
+//! made when it is sent.
 //!
 //! The pool is shared by every world. Its jobs run in the order they came; a job that panics is
 //! dropped and the thread goes on. The threads end once the pool is dropped and the queue is

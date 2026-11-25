@@ -122,6 +122,20 @@ pub(super) enum Subst {
     Account(u32),
 }
 
+impl Subst {
+    /// The number of the field it fills in.
+    fn field(self) -> u32 {
+        match self {
+            Self::Entity(num)
+            | Self::EntityHeader(num)
+            | Self::EntityFixed64(num, _)
+            | Self::World(num)
+            | Self::WorldFixed64(num, _)
+            | Self::Account(num) => num,
+        }
+    }
+}
+
 /// One message as captured, and the fields to fill in.
 #[derive(Clone)]
 pub(super) struct Captured {
@@ -163,8 +177,8 @@ pub(super) const PLAYER_LOADED: usize = 2;
 /// ([`super::HubEntry`]). The account ids of `WORLD_PERMISSION_STATE` become the player's social
 /// id: the client XORs each access level with both and opens the marketplace, trading and the
 /// chests at 1 to 3 (FACT, `FUN_1404ec930`, `FUN_140935800`, `FUN_140935760`; OBSERVED the same id
-/// in both). troved refuses a `/1` file, which holds the owner's whole profile, and describes a
-/// file by counts only.
+/// in both). troved refuses a `/1` file, which holds the captured player's whole profile, and
+/// describes a file by counts only.
 pub struct CapturedEntryContent {
     phases: [Vec<Captured>; 3],
     /// In a `/2` file, the position in the `player_loaded` phase of the own
@@ -250,12 +264,8 @@ impl CapturedEntryContent {
     /// # Errors
     ///
     /// [`CapturedError::Io`] when the file cannot be read; [`CapturedError::Format`] when it is
-    /// not a complete `troveps-world-entry/1` or `/2` file, is larger than 16 MiB, a message does
-    /// not parse within 4096 fields and 8 levels or re-encode to its own bytes, the messages hold
-    /// more than 65,536 fields together, a substitution names a field the message does not have,
-    /// the entry lacks `WORLD_DATA` or the own `WORLD_LOCAL_PLAYER_LOADED`, or (in a `/2` file)
-    /// the meta record does not name `"built"` as the own entity's source, or the own-entity line
-    /// is not marked `"built"`, marked twice, or still holds field 2.
+    /// not a complete, well-formed `troveps-world-entry/1` or `/2` file within the size and field
+    /// limits, or a `/2` file's own entity is not marked `"built"` exactly once without field 2.
     pub fn load(path: &Path) -> Result<Self, CapturedError> {
         Self::read(open(path, MAX_FILE)?, path)
     }
@@ -337,10 +347,10 @@ impl CapturedEntryContent {
             "player_loaded" => PLAYER_LOADED,
             _ => return Err("unknown phase".to_owned()),
         };
-        let bytes = decode_base64(&record.bytes).ok_or("the message is not valid base64")?;
-        let message =
-            RawMessage::parse_hinted_with(Bytes::from(bytes.clone()), &wire::HINTS, MESSAGE_LIMITS)
-                .map_err(|anomaly| format!("the message does not parse ({anomaly})"))?;
+        let bytes =
+            Bytes::from(decode_base64(&record.bytes).ok_or("the message is not valid base64")?);
+        let message = RawMessage::parse_hinted_with(bytes.clone(), &wire::HINTS, MESSAGE_LIMITS)
+            .map_err(|anomaly| format!("the message does not parse ({anomaly})"))?;
         self.fields += message.slots();
         if self.fields > MAX_FIELDS {
             return Err(format!(
@@ -353,7 +363,7 @@ impl CapturedEntryContent {
                 message.type_id
             ));
         }
-        if message.encode().ok().as_deref() != Some(bytes.as_slice()) {
+        if message.encode().ok().as_deref() != Some(&bytes[..]) {
             return Err(format!(
                 "message 0x{:08X} does not re-encode to its own bytes",
                 message.type_id
@@ -469,7 +479,7 @@ impl CapturedEntryContent {
     /// (`MAPDATA_COLUMN_MANIFEST`) lists but the phase does not carry, from `columns`, or with
     /// `stub` a stub the hub's model fills (`crate::world::columns::map_stub`), and says how many;
     /// the client waits for every listed column (OBSERVED: with two of 64 missing it stayed at 96
-    /// %, 2026-10-22).
+    /// %).
     pub(crate) fn fill_manifest(
         &mut self,
         columns: Option<&crate::world::columns::CapturedColumns>,
@@ -485,7 +495,7 @@ impl CapturedEntryContent {
             (int(0), int(1))
         };
         let phase = &self.phases[MAP_DATA];
-        let mut carried: std::collections::HashSet<(i32, i32)> = phase
+        let mut carried: HashSet<(i32, i32)> = phase
             .iter()
             .map(|c| &c.message)
             .filter(|m| m.type_id == wire::WorldMapData::TYPE_ID)
@@ -499,13 +509,8 @@ impl CapturedEntryContent {
         let listed: Vec<(i32, i32)> = phase
             .iter()
             .filter_map(|c| wire::MapdataColumnManifest::from_raw(&c.message).ok())
-            .flat_map(|manifest| {
-                manifest
-                    .columns
-                    .iter()
-                    .map(|c| (c.x.unwrap_or(0), c.z.unwrap_or(0)))
-                    .collect::<Vec<_>>()
-            })
+            .flat_map(|manifest| manifest.columns)
+            .map(|c| (c.x.unwrap_or(0), c.z.unwrap_or(0)))
             .collect();
         let mut fill = ManifestFill::default();
         for wanted in listed {
@@ -691,14 +696,7 @@ impl Ids {
     /// Fills in one field. [`CapturedEntryContent::load`] checked that the field is there and of
     /// the right wire, so a mismatch leaves the message as captured.
     fn fill(&self, message: &mut RawMessage, subst: Subst) {
-        let num = match subst {
-            Subst::Entity(num)
-            | Subst::EntityHeader(num)
-            | Subst::EntityFixed64(num, _)
-            | Subst::World(num)
-            | Subst::WorldFixed64(num, _)
-            | Subst::Account(num) => num,
-        };
+        let num = subst.field();
         let Some(field) = message.fields.iter_mut().find(|f| f.num == num) else {
             return;
         };
@@ -739,13 +737,7 @@ fn same_wire(old: &RawValue, value: i128) -> Option<RawValue> {
 
 /// The entity id the capture holds where `subst` points, checking the field is there and fits.
 fn captured_entity(message: &RawMessage, subst: Subst) -> Result<Option<u64>, &'static str> {
-    let (Subst::Entity(num)
-    | Subst::EntityHeader(num)
-    | Subst::EntityFixed64(num, _)
-    | Subst::World(num)
-    | Subst::WorldFixed64(num, _)
-    | Subst::Account(num)) = subst;
-    let value = &message.field(num).ok_or("no such field")?.value;
+    let value = &message.field(subst.field()).ok_or("no such field")?.value;
     match subst {
         Subst::Entity(_) => value
             .as_int()
@@ -1207,8 +1199,7 @@ mod tests {
             let error = load(&lines).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
         };
-        // The former `trovecap profile-template` form ("profile-template", its line marked
-        // "template") went with docs/refactor.md step 4.3, and any other source or marking with it.
+        // Any source or marking but "built" is refused, "profile-template" and "template" too.
         refused(
             shared_sample("profile-template", "template"),
             "does not name \"built\" as the own entity's source",

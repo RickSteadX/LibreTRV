@@ -457,7 +457,7 @@ fn effects() -> Prefabs {
         shards_bullet(),
         crash_icicle(),
         Prefab {
-            // Refreshable by its own caster (f6, f18), as a refresh needs since gaps step G4.
+            // Refreshable by its own caster (f6, f18), as a refresh needs.
             refreshes: trove_content::tables::Refreshes {
                 refreshable: true,
                 most: 0,
@@ -1187,7 +1187,7 @@ fn a_begin_that_passes_its_check_waits_behind_a_queued_begin() {
 }
 
 /// troved's Retier of a use whose begin is queued waits with it, so the shot behind both fires the
-/// item it switched to (the neon ninja's D13).
+/// item it switched to.
 #[test]
 fn a_retier_behind_a_queued_begin_waits_with_it_and_its_shot_fires_the_new_item() {
     let mut rig = Rig::new(100.0);
@@ -2354,8 +2354,7 @@ fn a_held_apply_with_f6_and_its_child_end_at_the_tick_after_a_begin_of_an_untagg
         });
         effects.collect()
     };
-    // The cast puts the cloak and its stats child on, the child told by its mods alone (the Tomb
-    // Raiser's step TR3).
+    // The cast puts the cloak and its stats child on, the child told by its mods alone.
     let cloak = effects(&rig.begin(10, CLOAK_ITEM, 1, CLOAK), false);
     assert_eq!(cloak.len(), 1);
     let held = rig.registry.instance(rig.hub).unwrap().effects();

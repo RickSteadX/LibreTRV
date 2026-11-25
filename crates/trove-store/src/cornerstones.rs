@@ -20,8 +20,9 @@ use tracing::debug;
 use crate::Store;
 use crate::audit::{self, Actor, AuditRecord};
 use crate::encoding::{self, json_column, json_param};
-use crate::error::{Result, StoreError};
+use crate::error::Result;
 use crate::ids::AccountId;
+use crate::profile::map_account_fk;
 use crate::ts::{self, Ts};
 
 /// Longest slot name, in characters (the column's check).
@@ -80,14 +81,6 @@ fn cornerstone_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Cornerstone
     })
 }
 
-fn account_error(err: rusqlite::Error, account: AccountId) -> StoreError {
-    if encoding::is_foreign_key_violation(&err) {
-        StoreError::AccountNotFound(account)
-    } else {
-        err.into()
-    }
-}
-
 /// The newest revision of an account's cornerstone in `slot`, or in any slot for `None`.
 pub(crate) fn latest(
     conn: &Connection,
@@ -124,7 +117,7 @@ pub(crate) fn insert_revision(
             params![account, slot, voxel_blob, json_param(fixtures), Ts(ts::now())],
             |row| row.get(0),
         )
-        .map_err(|err| account_error(err, account))?;
+        .map_err(|err| map_account_fk(err, account))?;
     if let Some(keep) = keep {
         let pruned = conn.execute(
             "DELETE FROM cornerstones WHERE account_id = ?1 AND slot = ?2 AND revision NOT IN (
@@ -278,7 +271,7 @@ impl Cornerstones<'_> {
                 params![account, slot],
             ),
         }
-        .map_err(|err| account_error(err, account))?;
+        .map_err(|err| map_account_fk(err, account))?;
         Ok(())
     }
 }

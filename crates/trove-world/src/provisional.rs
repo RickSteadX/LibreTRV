@@ -36,7 +36,7 @@ pub const DEFAULT_CHUNK_EDGE: u32 = 16;
 pub const FIRST_ENTITY_ID: u64 = 1;
 
 /// Radius, in blocks, within which a player's movement reaches other players of the same
-/// instance. Ours: the official server replicates players at any distance (S1, module docs).
+/// instance. Ours: the official server replicates players at any distance (S1).
 pub const DEFAULT_INTEREST_RADIUS: f32 = 128.0;
 
 /// How far, in blocks, a player position may lie outside the world's bounds (falling below the
@@ -55,7 +55,7 @@ pub const HUB_BOUNDS: ([i32; 3], [i32; 3]) = ([-256, 0, -256], [255, 255, 255]);
 /// Adventure world bounds, inclusive. Ours; the real worlds are larger and streamed by map column.
 pub const ADVENTURE_BOUNDS: ([i32; 3], [i32; 3]) = ([-1024, 0, -1024], [1023, 255, 1023]);
 
-/// Top layer of the flat ground (inclusive) of adventure worlds. Ours: PLAN.md MVP 2 accepts flat
+/// Top layer of the flat ground (inclusive) of adventure worlds. Ours: flat
 /// terrain (docs/03-investigation-answers.md §2.8; H13 says no terrain rules ship client-side, so
 /// the generator is ours: docs/research/s6-content-census.md §7).
 pub const FLAT_SURFACE_Y: i32 = 31;
@@ -78,8 +78,7 @@ pub const HUB_SURFACE_Y: i32 = 84;
 pub const HUB_PLAZA_RADIUS: u32 = 16;
 
 /// The hub's protected centre: the plaza's footprint around [`HUB_SPAWN_COLUMN`], over the whole
-/// height of the hub. Admins change it with `trovectl world protect|unprotect`. Ours (PLAN.md MVP
-/// 2).
+/// height of the hub. Admins change it with `trovectl world protect|unprotect`. Ours.
 pub const HUB_PROTECTED_CENTRE: ([i32; 3], [i32; 3]) = ([47, 0, 48], [79, 255, 80]);
 
 /// Palette path prefixes tried, in order, for the flat ground layer. Ours: any palette entry works;

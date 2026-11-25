@@ -1,5 +1,5 @@
 //! Placed objects: decorations, crafting stations and the other placeables that are entities
-//! rather than blocks (docs/showcase.md, step W7).
+//! rather than blocks.
 //!
 //! An object stands on one block cell, which it occupies: no block may be placed there and no
 //! other object, and an object is placed only on a cell that holds air ([`RejectReason::Occupied`];
@@ -104,7 +104,7 @@ pub struct ObjectItem {
     pub spawn: String,
 }
 
-/// Which held items place objects, and what from (module docs).
+/// Which held items place objects, and what from.
 #[derive(Clone, Debug, Default)]
 pub struct ObjectCatalog {
     /// ASCII-lowercased item path to the item.
@@ -112,7 +112,7 @@ pub struct ObjectCatalog {
 }
 
 impl ObjectCatalog {
-    /// The object items among `items` (module docs): those that place no block of `blocks` and
+    /// The object items among `items`: those that place no block of `blocks` and
     /// whose material is an anchor type or names a prefab, each spawned from
     /// `PlaceableItem::spawn_path`, kept only when `exists` says that prefab is in the install
     /// (it is given the path relative to `prefabs/`) and the path fits an object's.

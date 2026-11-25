@@ -4,7 +4,7 @@ The ground behind the hub's plaza (sections 1 to 5) and the adventure worlds' gr
 dungeons and lots (sections 6 to 10): the facts troved's generators rest on and what the official worlds hold, per
 biome. The generators' design is in their module docs (`trove_world::worldgen`, `trove_world::adventure` and its
 modules; fuller text: `git show 7d24e254:crates/trove-world/src/worldgen.rs` and `adventure.rs`). The design study
-of 2026-10-23 and the cost and test notes are whole in `git show 7d24e254:docs/worldgen.md`. Markers as in the docs.
+and the cost and test notes are whole in `git show 7d24e254:docs/worldgen.md`. Markers as in the docs.
 
 ## 1. The boundary
 
@@ -47,10 +47,10 @@ from the plaza's edge (M5, M6). A change to the algorithm bumps the version in t
 - The tint: a fixed part's first sixteen floats are two fields at the chunk's 8 corners, first one field, then
   the other, corner `4 bx + 2 by + bz` (OBSERVED: neighbouring captured chunks hold the same values where they
   meet, M12), which the client takes into the chunk's look (FACT, research/protocol-map/world.md section 2.4).
-  Copied, they broke the tint into squares at chunk edges (owner check O7 again, 2026-10-23, OBSERVED on a
+  Copied, they broke the tint into squares at chunk edges (OBSERVED on a
   screenshot); a generated chunk takes them from `TintField`, which meets the plaza's corners.
 - The biome look: a terrain kind's data word is a variant the client indexes (FACT, mining.md 2.1, health per
-  variant), and the install's `placeable/block/natural/` items name one per biome (FACT, read 2026-10-23),
+  variant), and the install's `placeable/block/natural/` items name one per biome (FACT),
   grass/dirt/stone: highlands 0/0/0, undead 1/1/1, peaceful 2/2/2, fae 4/3/3, dragon 5/4/4, frontier 6/5/5,
   candy 7/6/7, radiant 9/8/9, dino 12/10/15; tundra has stone 6 and snow (kind 100). The names match the exe's
   18 `biome_*` world types. The hub's generated ground copies the hub's own words.
@@ -65,12 +65,11 @@ trove-world's `worldgen` module and `ColumnSet::with_plaza`, and troved's `HubMo
 ## 4. Tests
 
 Synthetic: trove-world's `worldgen` and `columns` tests (the plaza, determinism, the seam, the recipe, one blob in
-both variants) and troved's `tests/map_stream.rs`. The owner's walk past the plaza's wall is check O7 in
-[backlog.md](backlog.md).
+both variants) and troved's `tests/map_stream.rs`.
 
 ## 5. Unknowns and measurements
 
-Results, run by hand on 2026-10-23 on the owner's hub capture (`private_plaza_measurements`, now in
+Results, run by hand on a hub capture (`private_plaza_measurements`, now in
 `git show 7d24e254:crates/troved/src/world/columns.rs`; counts, heights and kinds only, OBSERVED):
 
 - M1: the entry's 64 columns are 51 owned with protected cells and 13 neither; of the map-column file's
@@ -91,14 +90,14 @@ Results, run by hand on 2026-10-23 on the owner's hub capture (`private_plaza_me
 - M9: none of the entry's 5 block changes lies in generated ground; 519 of its 892 block-entity updates
   do and are left out; 107 of the 385 spawned entities stand there and are left out (72 name no cell).
 - M10: every chunk height has one fixed part's colour and word among the plaza's chunks.
-- M12 (2026-10-23): the plaza's chunks agree at every shared corner, side by side 1,840 of 1,840 and
+- M12: the plaza's chunks agree at every shared corner, side by side 1,840 of 1,840 and
   stacked 1,020 of 1,020, and the generated side of all 672 plaza faces against generated ground agrees
   too. Over all 14,896 chunks of the hub capture: 99.6 % of the sideways pairs agree, every stacked one;
   both fields spread over 0 to 1 (median 0.50 and 0.52), change 0.02 to 0.03 per corner sideways and up
   to 0.24 between two heights.
 - Cost (release): the model in 0.07 s, the 693 columns within 192 blocks of the spawn encoded in 0.09 s.
 
-- U1, answered by the client's code (2026-10-23, research/protocol-map/world.md section 2.4): a chunk's
+- U1, answered by the client's code (research/protocol-map/world.md section 2.4): a chunk's
   fixed part is two groups of eight floats and a colour copied into the chunk's look, a byte that picks
   the default cells of a chunk without cells, a word and the cell count, which is only tested for zero;
   none of it decides whether a chunk is drawn (INFERRED), so copied fixed parts read like captured ones.
@@ -117,14 +116,14 @@ Results, run by hand on 2026-10-23 on the owner's hub capture (`private_plaza_me
 - M11, not run yet (U4), water only: in S1's adventure-world columns (conn 255), kind-19 cells, their data words by
   count, light nibbles and the kinds below; kind 20's data words.
 
-Decisions, built with their defaults (2026-10-23; the owner can change them): D1, the cut at column edges, not
+Decisions, built with their defaults: D1, the cut at column edges, not
 at the wall's foot; D2, the captured surroundings stay as `map_beyond: captured`; D3, the relief (16 blocks up
 and down, hills about 100 blocks apart, 48 blocks of gentle ground next to the wall); D4, no water and the hub's
 own look; D5, old edits behind the plaza stay.
 
 ## 6. The adventure ground
 
-Built on 2026-10-26 for adventure worlds (step W4 of `docs/worlds-plan.md`): `trove_world::adventure`,
+Built for adventure worlds: `trove_world::adventure`,
 whose `AdventureGround` makes every map column of a world of a tier, and `ColumnSet::adventure`, which puts it
 behind a `ColumnTerrain` as the hub's generated ground is (section 3). The ground is a pure function of the world's
 tier, seed and recipe version and the position; its profile id is `adventure/1 tier=... seed=... recipe=...`.
@@ -137,8 +136,7 @@ the biome its ground. The map draws the same zones (w2 section 5), so the ground
 that cell's zone's: parity by construction.
 
 - **Height**: each biome has a field, its base plus its relief times three octaves of value noise of its
-  wavelength (the hub ground's noise, section 2), the rolling ground, plus its hills (since step W7d,
-  `adventure::Hills`): where a slower noise of their own passes a level they rise over the rolling ground to
+  wavelength (the hub ground's noise, section 2), the rolling ground, plus its hills (`adventure::Hills`): where a slower noise of their own passes a level they rise over the rolling ground to
   their height, ridges rise along their crests where a third noise lies near 0, and where a cliff noise runs high
   they step in terraces of 12 blocks, each ending in a cliff of 9; where the hills' noise falls as far below the
   level's negative, dells sink, smoothly. Each noise is seeded by the world and the biome. The fields of the cells near
@@ -164,7 +162,7 @@ that cell's zone's: parity by construction.
 The biome table (ours, but for the cells, which are the install's natural blocks of each biome, FACT, section 2;
 the official surfaces are OBSERVED, below). Base, relief and wavelength are the rolling ground's; the hills'
 height, dells' depth, wavelength, level, rise (the noise past the level over which they reach their height),
-ridges' height and cliffs' share (the cliff noise's level lies 0.4 less this) are step W7d's, every terrace 12
+ridges' height and cliffs' share (the cliff noise's level lies 0.4 less this) are the hills', every terrace 12
 blocks:
 
 | Biome | Base | Relief | Wavelength | Hills: height, dells, wavelength, level, rise, ridges, cliffs | Surface, soil, stone |
@@ -183,10 +181,10 @@ blocks:
 | sundered uplands, upper / lower | 129 / 66 | 3 / 3 | 96 / 72 | none | grass 9, stone 17, stone 17 / stone 17 |
 
 The rolling ground's relief over its wavelength stays small, so its steps are a block or none; the hills' flanks
-step two blocks and more here and there and their terraces end in cliffs. Before step W7d the ground was the
+step two blocks and more here and there and their terraces end in cliffs. Before the hills the ground was the
 rolling field alone, its relief 3 to 18: troved's surfaces spread 8 to 17 blocks from their tenth percentile to
 their ninetieth, their highest 10 to 27 above the median, with no step over two blocks, where the official
-worlds' spread 7 to 41 and peak 24 to 95 above it, with cliffs; the owner's playtest found the ground too flat.
+worlds' spread 7 to 41 and peak 24 to 95 above it, with cliffs.
 Measured with a scratch probe on troved's own ground (six worlds of tiers 0 to 15, every sixth block column of
 each, land only), as the private measurement reads the official ones, the surfaces' tenth percentile, median,
 ninetieth and highest, and the steps between neighbours of a block or none and of nine or more:
@@ -209,7 +207,7 @@ border is steeper than two blocks (the unit tests), the cliffs of the hills eith
 ### What the official worlds hold
 
 OBSERVED with the env-gated `crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand
-on 2026-10-26 on S1, c1 and the capture of 2026-10-26, counts and heights only. Per biome, the zones of one biome
+on S1, c1 and the capture of 2026-10-26, counts and heights only. Per biome, the zones of one biome
 path together; the surface is a column's highest cell of a ground kind or water:
 
 - Surfaces: the highlands of three worlds lie at a median of 99 to 108 (tenth percentile 92 or 93, ninetieth 115 to
@@ -221,7 +219,7 @@ path together; the surface is a column's highest cell of a ground kind or water:
   candy ground has the install's candy stone instead.
 - Steps between neighbouring surfaces: one block or none at 92 to 98 % of the pairs, two or fewer at 95 to 99 %,
   nine or more (cliffs) at 0.4 to 1.7 %; 4.0 % in the two-level biome. The surfaces per biome, the tenth
-  percentile, median, ninetieth and highest, are in the table above (rerun on 2026-10-26 for step W7d; the
+  percentile, median, ninetieth and highest, are in the table above (the
   zones of value-1 grass in two captures are a hub's, not the cursed vale's).
 - The sea: its water's top lies at y 60 in three worlds; the capture's sea is 20 blocks deep at the median (14
   at the tenth percentile, 41 at the ninetieth), on sand two deep (97 % of its floor). Its top water cells hold
@@ -243,7 +241,7 @@ their shapes. The client's alternate biomes (zone f20) stay unused, as in the of
 
 ## 7. Trees, plants and decorations
 
-Built on 2026-10-26 (step W5 of `docs/worlds-plan.md`): `trove_world::adventure::decorations`. What grows
+Code: `trove_world::adventure::decorations`. What grows
 on an adventure world's ground is the install's environment blueprints (`blueprints/e_*.blueprint`), written into
 the map columns as their voxels' cells, as the official worlds write their trees.
 
@@ -254,7 +252,7 @@ section 1).
 ### What the official worlds hold
 
 OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/trove-tools/tests/private_ground.rs`
-(`TROVEPS_PRIVATE_GOLDEN` and `TROVE_INSTALL`), run by hand on 2026-10-26 on S1, c1 and the capture of
+(`TROVEPS_PRIVATE_GOLDEN` and `TROVE_INSTALL`), run by hand on S1, c1 and the capture of
 2026-10-26, counts only:
 
 - Above the ground lie mostly kind-21 cells: 574,400 of S1's highlands' cells above their surfaces, then kinds 6
@@ -306,8 +304,7 @@ kept are whole: their model cells carry their block entities as the new capture'
 
 ## 8. Caves and ore
 
-Built on 2026-10-26 (step W6 of `docs/worlds-plan.md`), reworked the same day after the owner's
-playtests (steps W7b and W7d): `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`.
+Code: `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`.
 Under an adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves'
 walls and on the ground, some with souls mixed in.
 
@@ -329,7 +326,7 @@ in most biomes"; Primordial Flame (fire) "found within Shapestone, Formicite, an
 and the Dragonfire Peaks"; Glacial Shard (ice) "only within Permafrost zones"; Crystallized Cloud (sky) "only in
 the Sky Realms".
 
-The souls (FACT, step W7d): of the install's twelve `item/crafting/*soul*` items, two come from ore. The Somber
+The souls (FACT): of the install's twelve `item/crafting/*soul*` items, two come from ore. The Somber
 Soul (`crafting/darksoul`) is "found in ore veins in the Cursed Vale biome", "rarely when mining ores" (its item's
 and its guide's texts), and its model is value 7's. The Golden Soul (`crafting/goldensoul`) is "found rarely
 within ore nodes in most biomes", and "can appear rarely in any ore vein in Trovian adventure worlds" (a quest's
@@ -341,7 +338,7 @@ is the golden soul's ore is INFERRED: no install table ties an ore value to an i
 value 4 as the texts place the golden soul (below).
 
 OBSERVED with the env-gated `private_underground_of_the_official_worlds` in
-`crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand on 2026-10-26 on S1, c1 and
+`crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand on S1, c1 and
 the capture of 2026-10-26, counts and depths only; the adventure worlds of zone levels 0, 0, 3, 5 and 12, per
 biome, a depth counted from the column's highest ground cell:
 
@@ -352,7 +349,7 @@ biome, a depth counted from the column's highest ground cell:
   (value 9) in one world's second highlands (5 %) and its spires (35 %). In the worlds of levels 3, 5 and 12,
   63 to 75 % common, 4 to 30 % uncommon, up to 15 % rare, 1 to 28 % fire, up to 2 % star; the tundra adds 7 %
   ice, the two-level biome 4 % of value 29 and 8 % of value 30. No ore cell carries a block entity.
-- **Souls** (a scratch probe, step W7d, the ore's 6-connected clusters of whole worlds): value 4 lies in 2.4 to
+- **Souls** (a scratch probe, the ore's 6-connected clusters of whole worlds): value 4 lies in 2.4 to
   3.9 % of the clusters of three worlds above Novice (14 of 574, 16 of 412 and 15 of 560), mixed into a cluster
   of other ore in 43 of 46 cases, one cell in each but for three clusters with two; in the three Novice worlds
   one cluster of 3,777 holds it. Value 7 shows nowhere: no golden holds the cursed vale.
@@ -362,7 +359,7 @@ biome, a depth counted from the column's highest ground cell:
   of its cells. Caves, 6-connected covered air of 8 cells or more, number 3.2 to 11.6 per 10,000 block columns,
   and 47 to 100 % of them open to the sky: one of their cells lies beside or under a cell above its column's
   ground.
-- **Where the ore lies** (the same measurement since step W7b, which counts the ore above the surface too):
+- **Where the ore lies** (the same measurement, which counts the ore above the surface too):
   0.006 to 0.018 ore cells per block column in all; in the land biomes 9 to 37 % of them stand on the ground
   (above its highest ground cell), 15 to 40 % line the caves' walls (beside covered air) and 45 to 57 % lie
   buried. Per 1,000 block columns, 0.35 to 1.65 clusters stand on the ground, of a median 1 to 4 cells, reaching a
@@ -390,7 +387,7 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   at 0.5, recipe lairs drawn among the lairs): Frontier, Candy and Dragon (but its empty share) have their own,
   from the Shadows Eve weeks, Highlands its lairs, mostly from Novice, and its recipe share, from those weeks,
   Peaceful the Lost Isles', Tundra its recipe share, and Novice Highlands has no large dungeon. The kit is
-  one of its biome's: those of the owner's folder `world.dungeons`, each in the biome its name says, and of the
+  one of its biome's: those of the folder `world.dungeons` names, each in the biome its name says, and of the
   dungeon archive, or troved's own lairs from the install's blueprints without either, and the captured lairs of
   `world.lairs`, each in the biome its name's first word says (outposts in none), held by its own box. A hex draws its
   designs without repeats, a design first, then one of its variations. Each is assembled with a seed of the hex (up
@@ -413,7 +410,7 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   the lair's rarest colours (data/kits.yaml `cut_lairs`); the lair is then drawn as a variation of that kit's
   design, of its class, and left out or an event's as that kit is, and the log names each match. The kits are the
   work of the game's developers and of the players and builders the archive's CONTRIBUTORS.md credits; troved reads
-  them from the owner's folder and never redistributes them.
+  them from the configured folder and never redistributes them.
 - It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each stands
   in its zone. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
   (below) reaches the spawn's plateau, or one past the world's height holds none.
@@ -437,7 +434,7 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   Every cell keeps its voxel's fourth byte in wire bits 24 to 28, its quarter turn turned with its piece; a voxel an
   entity record stands on (a trap, decoration or plant) stands with the record as its block entity, beside the
   plants' in the chunk, but stations, NPCs, signs, portals and LEDs (kinds 5, 7, 61, 76, 77, 94) are left out with
-  theirs (the owner's choice), as are the unnamed kinds 66, 72 and 82 until a capture shows them drawn; small spikes
+  theirs, as are the unnamed kinds 66, 72 and 82 until a capture shows them drawn; small spikes
   are hard (value 8) and turrets on.
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex, each of its class's
   type (FACT: a lair 2, a recipe lair 3, a crowd lair 5, a large dungeon 1): a lair's, a recipe lair's or a crowd
@@ -446,7 +443,7 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   (biomes.yaml `props.chests`): a recipe lair's `chest_quest_recipe`, whose loot tags have no rows yet, so it gives
   troved's one gear piece.
 
-With the owner's kits, 170 of the 173 kits that read assemble. With the owner's three folders, all 37 cut lairs of a
+With the private kits, 170 of the 173 kits that read assemble. With the three private folders, all 37 cut lairs of a
 biome match a kit (OBSERVED: each the kit it was cut from), 3 of them recipe lairs, 4 Shadows Eve pumpkins and one
 the crowd lair, in 7.5 s unoptimised, and the Novice, Adept, Master and Uber 2 worlds of the private test hold 95,
 105, 84 and 74 dungeons in those rings, where they held 37, 39 and 40 with `world.dungeons` alone before the rows

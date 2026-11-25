@@ -75,12 +75,12 @@ pub(crate) struct WorldNet {
 /// A world listener could not be bound.
 #[derive(Debug, thiserror::Error)]
 #[error("cannot listen on {addr}: {source}")]
-pub struct BindError {
+pub(crate) struct BindError {
     /// The address.
-    pub addr: SocketAddr,
+    pub(crate) addr: SocketAddr,
     /// The error.
     #[source]
-    pub source: io::Error,
+    pub(crate) source: io::Error,
 }
 
 /// The listeners of one instance, bound before the instance starts.
@@ -113,6 +113,11 @@ pub(crate) struct Instance {
     /// The world's portal key, its `WORLD_DATA` f10, which a world change's `WORLD_TRANSFER`
     /// names (OBSERVED, docs/research/w1-world-change-and-atlas.md section 2); empty without one.
     pub(crate) portal_key: String,
+    /// For a club's world, its club (`crate::clubs`).
+    pub(crate) club: Option<trove_world::clubs::ClubId>,
+    /// The services its entry adds to the hub's: a club's world's chests
+    /// (`WorldHost::club_chest_services`), kept for its entry made anew ([`Instance::reshow_club`]).
+    services: Vec<content::ServiceEntity>,
     /// Cancelled when the world stops being served ([`WorldManager::stop`]), and at shutdown.
     stop: CancellationToken,
     /// Its listeners' accept tasks.
@@ -163,9 +168,34 @@ impl Instance {
         spawn: [i32; 3],
         dungeon_map: Option<&[u8]>,
     ) {
-        *lock(&self.entry) = adventure_entry(&shared.hub_entry, world, spawn, dungeon_map, None);
+        *lock(&self.entry) =
+            adventure_entry(&shared.hub_entry, world, spawn, dungeon_map, None, None);
         *lock(&self.spawn) = spawn;
     }
+
+    /// A club's world's entry made anew with its club as the book holds it now (after a rename:
+    /// its name and display, `crate::clubs::world_shown`); the players who enter from now on get
+    /// it. Nothing for another world.
+    pub(crate) fn reshow_club(&self, shared: &Shared) {
+        let Some(club) = crate::clubs::world_shown(shared, &self.world) else {
+            return;
+        };
+        let (hub, spawn) = (&shared.hub_entry, self.spawn());
+        let entry = adventure_entry(hub, &self.world, spawn, None, None, Some(&club));
+        *lock(&self.entry) = with_services(entry, &self.services);
+    }
+}
+
+/// `entry` with `services` sent after its own: a club's world's chest services
+/// (`WorldHost::club_chest_services`).
+fn with_services(
+    entry: Arc<content::HubEntry>,
+    services: &[content::ServiceEntity],
+) -> Arc<content::HubEntry> {
+    if services.is_empty() {
+        return entry;
+    }
+    Arc::new((*entry).clone().with_services(services.to_vec()))
 }
 
 /// The running instances.
@@ -354,17 +384,22 @@ impl WorldManager {
             world,
             dungeon_map,
             level,
+            services,
             ..
         } = hosted;
+        let club = crate::clubs::world_shown(shared, &world);
         let entry = adventure_entry(
             &shared.hub_entry,
             &world,
             spawn,
             dungeon_map.as_deref(),
             level,
+            club.as_ref(),
         );
+        let entry = with_services(entry, &services);
         let columns = (shared.hub_columns && world.kind == WorldKind::Hub)
             || world.tier.is_some()
+            || world.kind.is_club()
             || matches!(world.kind, WorldKind::Run | WorldKind::TowerLobby);
         let portal_key = entry
             .descriptor()
@@ -381,6 +416,8 @@ impl WorldManager {
             entry: Mutex::new(entry),
             columns,
             portal_key,
+            club: club.map(|club| club.club),
+            services,
             stop: shared.shutdown.child_token(),
             accepts: Mutex::new(Vec::new()),
             host: thread.host.clone(),
@@ -442,18 +479,29 @@ impl WorldManager {
 /// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier, the
 /// entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with its world's
 /// definition and the columns around the spawn; for the Shadow Tower's worlds the same with the
-/// tower's definition; for any other world, `hub` itself.
+/// tower's definition, and for a club's world, shown as `club` says, its club's; for any other
+/// world, `hub` itself.
 pub(crate) fn adventure_entry(
     hub: &Arc<content::HubEntry>,
     world: &World,
     spawn: [i32; 3],
     dungeon_map: Option<&[u8]>,
     level: Option<ZoneLevel>,
+    club: Option<&crate::clubs::WorldShown>,
 ) -> Arc<content::HubEntry> {
     let id = crate::protocol::wire_world_id(world.id.0);
     let column = [spawn[0], spawn[2]];
-    let definition = match trove_world::worlds::TierWorld::of_row(world) {
-        Some(tier_world) => match tier_world.recipe() {
+    let tier = trove_world::worlds::TierWorld::of_row(world);
+    let definition = match (club, tier) {
+        (Some(club), _) => crate::protocol::WorldDefinition::club(
+            id,
+            club.club.0,
+            club.mode,
+            (club.name.clone(), club.display.clone()),
+            &club.template,
+            column,
+        ),
+        (None, Some(tier_world)) => match tier_world.recipe() {
             Ok(recipe) => {
                 crate::protocol::WorldDefinition::adventure(id, &tier_world, &recipe, column)
             }
@@ -463,10 +511,12 @@ pub(crate) fn adventure_entry(
                 return Arc::clone(hub);
             }
         },
-        None => match crate::protocol::WorldDefinition::tower(id, world.kind, column, level) {
-            Some(definition) => definition,
-            None => return Arc::clone(hub),
-        },
+        (None, None) => {
+            match crate::protocol::WorldDefinition::tower(id, world.kind, column, level) {
+                Some(definition) => definition,
+                None => return Arc::clone(hub),
+            }
+        }
     };
     let descriptor = wire::WorldData {
         world_id: Some(id),

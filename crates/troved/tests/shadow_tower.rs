@@ -1,18 +1,18 @@
-//! The way into the Shadow Tower end to end (Shadow Tower steps T3 to T12A3): the atlas's lobby
-//! item lands a player of the lobby's power rank in the lobby, served once, and refuses one below
-//! it. The lobby's stations stand closed though the store held them open; the window's OPEN of a
-//! floor not open to a player, or without its flux, opens nothing; at the Hard station it takes
-//! floor 3's Hard flux once from a player who cleared floors 1 and 2 on Hard, who stays, and opens
-//! it there; a second OPEN takes nothing. A player's Loot key at the open portal, and a later
-//! one's `InteractWithBlock` at its cell, take them into the run free; once they have left, the
-//! run ends and the station stands closed again, its Loot key moving nobody, as does a floor nobody
-//! went into after its linger. An admin's `!floor` opens past the clears and the Power Rank.
-//! In the first room the first in is shown its next portal closed; its Loot key starts the Cursed
-//! Skulls, the mini bosses' first, whose two waves an admin takes away, then the boss spot's (step
-//! T5); once those are done the closed portal goes and the open one comes, and the Loot key there
-//! teleports the player on (step T4). In a run of a Pinnacle alone its station opens the next
-//! floor at a difficulty its prefabs do not name, and the window's LOBBY leads back (step T12A3).
-//! The kits, the floor sets, the flux, the linger and the power rank's mastery are made up.
+//! The way into the Shadow Tower end to end: the atlas's lobby item lands a player of the lobby's
+//! power rank in the lobby, served once, and refuses one below it. The lobby's stations stand
+//! closed though the store held them open; the window's OPEN of a floor not open to a player, or
+//! without its flux, opens nothing; at the Hard station it takes floor 3's Hard flux once from a
+//! player who cleared floors 1 and 2 on Hard, who stays, and opens it there; a second OPEN takes
+//! nothing. A player's Loot key at the open portal, and a later one's `InteractWithBlock` at its
+//! cell, take them into the run free; once they have left, the run ends and the station stands
+//! closed again, its Loot key moving nobody, as does a floor nobody went into after its linger. An
+//! admin's `!floor` opens past the clears and the Power Rank. In the first room the first in is
+//! shown its next portal closed; its Loot key starts the Cursed Skulls, the mini bosses' first,
+//! whose two waves an admin takes away, then the boss spot's; once those are done the closed portal
+//! goes and the open one comes, and the Loot key there teleports the player on. In a run of a
+//! Pinnacle alone its station opens the next floor at a difficulty its prefabs do not name, and the
+//! window's LOBBY leads back. The kits, the floor sets, the flux, the linger and the power rank's
+//! mastery are made up.
 
 mod support;
 
@@ -66,8 +66,8 @@ const ARENA: [&str; 2] = [
     "placeable/portal/zq_arena_shut",
 ];
 
-/// The built-in tower data's tower of one made-up room, its runs of `rooms` dungeons lingering 10
-/// s, with its Normal, Hard and [`ARENA`] stations.
+/// The built-in tower data's tower of one made-up room, its runs of `rooms` dungeons lingering
+/// 10 s, with its Normal, Hard and [`ARENA`] stations.
 fn tower(rooms: usize) -> Arc<Tower> {
     let data = TowerData {
         linger: 10,
@@ -327,7 +327,7 @@ async fn flux_of(admin: &mut trove_admin::AdminClient, account: u64) -> i64 {
     i64::from(flux.map(|slot| slot.count).sum::<u32>())
 }
 
-/// Floors 1 to 5 cleared on Hard this week in T9's form, in `store` for `account`.
+/// Floors 1 to 5 cleared on Hard this week, in `store` for `account`.
 fn cleared(store: &mut trove_store::Store, account: trove_store::AccountId) {
     let mut clears = Clears::default();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -348,8 +348,7 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
     let stored = Arc::clone(&tower);
     let alice_id = Arc::new(std::sync::OnceLock::new());
     let kept = Arc::clone(&alice_id);
-    // The lobby as the owner's store held it before step T12A2, its stations open; Alice's
-    // clears in T9's form.
+    // The lobby as an older store held it, its stations open, and Alice's clears.
     let prepare = move |store: &mut trove_store::Store| {
         let admin = trove_store::Actor::Admin { uid: 0, pid: 1 };
         let alice = store
@@ -523,7 +522,7 @@ async fn a_station_opens_its_floor_for_its_flux_until_the_run_ends_and_players_g
             .is_err()
     );
 
-    // A floor nobody goes into stands open until its run's linger is over (the owner's Q1).
+    // A floor nobody goes into stands open until its run's linger is over.
     open(&mut first, normal_cell, 0, Difficulty::Normal).await;
     shown(&mut first, normal, 1).await;
     shown(&mut first, CLOSED[0], 1).await;

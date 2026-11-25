@@ -1,14 +1,12 @@
 //! World operations troved can carry out without a wire message for them: block edits, plus a few
-//! reads of the live world state. Cornerstones past the claim stay trove-world's (their open
-//! questions are in docs/backlog.md). The world change the client takes is
-//! `crate::travel`'s (docs/flows.md section 7).
+//! reads of the live world state. The world change the client takes is `crate::travel`'s
+//! (docs/flows.md section 7).
 //!
-//! Each operation runs trove-world's own path through the world host on the store thread, with
-//! the same checks, persistence and replication events a client message will trigger (events
-//! without a wire form are dropped, as `world::host::WorldHost::encode` lists). The wire binding
-//! then only decodes a message into one of these calls and encodes its result. Until then tests
-//! and tools use them through [`crate::RunningServer::world_ops`]. Players are named by local
-//! account id, worlds by local world id.
+//! Each operation runs trove-world's own path through the world host, with the same checks,
+//! persistence and replication events a client message triggers (events without a wire form are
+//! dropped, as `world::host::WorldHost::encode` lists). Tests and tools use them through
+//! [`crate::RunningServer::world_ops`]. Players are named by local account id, worlds by local
+//! world id.
 
 use trove_codec::RawMessage;
 use trove_store::{AccountId, Store, WorldId};
@@ -182,7 +180,6 @@ impl WorldOps {
     pub async fn class_of(&self, account: i64) -> Result<PlayerClass, WorldOpError> {
         let host = self.shared.host_of(AccountId(account));
         Self::on(host, move |_, host| {
-            let not_in_world = WorldOpError::NotInWorld(account);
             let session = host
                 .session_of_account(AccountId(account))
                 .ok_or(WorldOpError::NotInWorld(account))?;
@@ -191,7 +188,7 @@ impl WorldOps {
                 .world_of(session)
                 .and_then(|world| registry.instance(world))
                 .and_then(|instance| instance.player(session))
-                .ok_or(not_in_world)?
+                .ok_or(WorldOpError::NotInWorld(account))?
                 .class;
             let key = registry
                 .content()

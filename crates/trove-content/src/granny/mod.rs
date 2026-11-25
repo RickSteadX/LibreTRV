@@ -10,7 +10,7 @@
 //!
 //! Install files are untrusted input: every size is capped by [`Limits`], every read is bounds
 //! checked, nothing panics on bad data, and anything the module docs do not describe is an error.
-//! OBSERVED 2026-10-27: all 4,015 `models/*.gr2` entries parse (2,493 Oodle 1, 1,506 BitKnit, 16
+//! OBSERVED: all 4,015 `models/*.gr2` entries parse (2,493 Oodle 1, 1,506 BitKnit, 16
 //! mixed stored and BitKnit), and all 3,408 animations decode.
 
 pub mod anim;
@@ -392,7 +392,7 @@ mod install_tests {
     use crate::Install;
 
     /// A quarter of the install's `.gr2` files (every fourth, to keep debug test runs short)
-    /// parse, and their animations and skeletons read. OBSERVED 2026-10-27 over all of them:
+    /// parse, and their animations and skeletons read. OBSERVED over all of them:
     /// 4,015 files, 3,408 animations (563,367 curves), 607 skeletons, no failure.
     #[test]
     fn every_model_file_of_the_install_reads() {

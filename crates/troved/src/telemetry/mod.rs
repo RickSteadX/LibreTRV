@@ -1,5 +1,5 @@
 //! Telemetry: what troved records of the client calls it leaves unanswered, its potential issues
-//! and what players use, for the owner's own troved (the owner, 2026-11-24). Nothing of it goes
+//! and what players use. Nothing of it goes
 //! on the wire, so the client sees no difference.
 //!
 //! Every count ends in one book, keyed by troved's own words and the game's names, never a

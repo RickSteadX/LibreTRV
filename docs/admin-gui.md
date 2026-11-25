@@ -1,6 +1,6 @@
 # Admin GUI
 
-`trove-admin-gui` is a local web page for every admin method of troved (ours, 2026-10-27). It talks to troved
+`trove-admin-gui` is a local web page for every admin method of troved (ours). It talks to troved
 only through the admin socket, as trovectl does, so every change is checked, refused or audited by troved in the same
 way. It never opens the database or speaks the game protocol.
 

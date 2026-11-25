@@ -1,4 +1,4 @@
-# The hourly challenges troved runs (target/agents/notes/challenges/design.md). The challenges, their tiers, goals,
+# The hourly challenges troved runs. The challenges, their tiers, goals,
 # claims and biomes are the install's prefabs/challenge/challenge.binfab; this file says when they run and how a
 # dungeon scores. src per row: FACT | OBSERVED | WIKI | INFERRED | ours.
 # A run starts every period_s, starts_s past the hour, and lasts lasts_s: FACT $ActivityChallengeDescEmpty "20

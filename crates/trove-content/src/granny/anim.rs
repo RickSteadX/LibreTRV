@@ -131,7 +131,10 @@ impl Skeleton {
             let local = animation
                 .and_then(|a| a.tracks.iter().find(|track| track.name == bone.name))
                 .map_or_else(
-                    || Matrix::from_transform(&bone.rest),
+                    || {
+                        let rest = &bone.rest;
+                        Matrix::compose(rest.position, rest.orientation, rest.scale_shear)
+                    },
                     |track| track.matrix(t),
                 );
             let m = match bone.parent.and_then(|p| world.get(p)) {
@@ -275,10 +278,6 @@ impl Matrix {
         }
         m.0[3] = [position[0], position[1], position[2], 1.0];
         m
-    }
-
-    fn from_transform(t: &Transform) -> Self {
-        Self::compose(t.position, t.orientation, t.scale_shear)
     }
 
     /// `self · other`.

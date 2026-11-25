@@ -1,4 +1,4 @@
-//! The store (docs/showcase.md P6).
+//! The store.
 //!
 //! The store's events travel on the player's component 0xA6 (field 4 = 83) and carry their data as
 //! one text parameter holding a binfab object (OBSERVED, docs/research/showcase-store.md): an
@@ -47,7 +47,7 @@ pub fn wallet_body(wallet: &Wallet, held: &BTreeSet<String>) -> Result<Body, Bui
 
 /// 0xA6 with field 8, the `CommerceEntitlementSet` the client finds an owned product's keys in,
 /// holding `held` whole: each by the hash of its id (FACT, `FUN_140533ae0`), with one instance of
-/// count 1 and no time window (OBSERVED form, shop design section 3.6).
+/// count 1 and no time window (OBSERVED form).
 ///
 /// # Errors
 ///
@@ -85,7 +85,7 @@ pub fn wallet_update(entity: u64, wallet: &Wallet) -> Result<RawMessage, BuildEr
 }
 
 /// The own entity `entity`'s update to whether a flash deal is `live`, 0xA6 field 14, which plays
-/// the store button's deal animation (FACT, `FUN_140351210`; shop design section 6.1).
+/// the store button's deal animation (FACT, `FUN_140351210`).
 ///
 /// # Errors
 ///
@@ -99,7 +99,7 @@ pub fn deal_update(entity: u64, live: bool) -> Result<RawMessage, BuildError> {
 }
 
 /// `HandleMTXScheduledEvent ()`, on which an open store asks for its page again (FACT,
-/// `LAB_1402a2e10`; shop design section 6.2).
+/// `LAB_1402a2e10`).
 #[must_use]
 pub fn scheduled_event(own: u64) -> RawMessage {
     let name = crate::world::shop::HANDLE_MTX_SCHEDULED_EVENT;
@@ -112,7 +112,7 @@ pub const BONUS_COMPONENT_ID: u32 = 109;
 
 /// `HandlePatronLevelChange (int level)` on the own entity's 0xDA (FACT, `FUN_14026e880`; that it
 /// goes on the own entity INFERRED, 0xDA being one of its components): the player's Patron level
-/// is now `level` (shop design section 4.2).
+/// is now `level`.
 #[must_use]
 pub fn patron_level_change(own: u64, level: i64) -> RawMessage {
     let name = crate::world::shop::HANDLE_PATRON_LEVEL_CHANGE;
@@ -146,7 +146,7 @@ pub fn product_book_response(own: u64, book: Vec<u8>) -> RawMessage {
 }
 
 /// `HandleDealsExpirations(expirations)`, which comes before the Deals tab's book in its frame
-/// (OBSERVED, 12 of 12; shop design section 6.1).
+/// (OBSERVED, 12 of 12).
 #[must_use]
 pub fn deals_expirations(own: u64, expirations: Vec<u8>) -> RawMessage {
     store_event(

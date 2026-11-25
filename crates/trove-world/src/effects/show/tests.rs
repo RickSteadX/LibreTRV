@@ -52,7 +52,7 @@ fn prefabs() -> [Prefab; 3] {
             holder_is_source: true,
         }),
     );
-    // Refreshable (f6), as a refresh needs since gaps step G4.
+    // Refreshable (f6), as a refresh needs.
     snare.refreshes.refreshable = true;
     let ward = prefab(
         WARD,

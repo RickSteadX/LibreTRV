@@ -38,6 +38,7 @@ mod stats;
 mod streaming;
 mod switches;
 mod tower;
+mod trading;
 mod transfer;
 mod traps;
 mod worlds;

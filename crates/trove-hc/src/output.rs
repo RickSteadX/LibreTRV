@@ -51,6 +51,15 @@ impl Out {
         }
     }
 
+    /// `value` as a JSON object with `kind` added.
+    fn tagged_line(&self, kind: &str, value: &impl serde::Serialize) {
+        let mut value = serde_json::to_value(value).unwrap_or(Value::Null);
+        if let Value::Object(map) = &mut value {
+            map.insert("kind".to_owned(), Value::from(kind));
+        }
+        self.line(&value);
+    }
+
     /// The run's start: destination, build, key source.
     pub fn start(&self, command: &str, target: &CheckedTarget, profile: &Profile, keys: KeySource) {
         let addrs: Vec<String> = target.addrs().iter().map(ToString::to_string).collect();
@@ -86,11 +95,7 @@ impl Out {
     /// One stage record.
     pub fn stage(&self, record: &StageRecord) {
         if self.json {
-            let mut value = serde_json::to_value(record).unwrap_or(Value::Null);
-            if let Value::Object(map) = &mut value {
-                map.insert("kind".to_owned(), Value::from("stage"));
-            }
-            self.line(&value);
+            self.tagged_line("stage", record);
             return;
         }
         let ms = |v: Option<u64>| v.map_or_else(|| "-".to_owned(), |v| format!("{v} ms"));
@@ -228,11 +233,7 @@ impl Out {
     /// The session was closed.
     pub fn closed(&self, summary: &CloseSummary) {
         if self.json {
-            let mut value = serde_json::to_value(summary).unwrap_or(Value::Null);
-            if let Value::Object(map) = &mut value {
-                map.insert("kind".to_owned(), Value::from("closed"));
-            }
-            self.line(&value);
+            self.tagged_line("closed", summary);
         } else {
             outln!(
                 "closed after {} ms ({}{})",

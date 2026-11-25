@@ -2232,6 +2232,7 @@ components:
   - wire: 0x17c
     index: 190
     registration: client
+    reading: "the client's club cache: Club objects at +0x148 that only CLUB_STATE fills (FACT `FUN_1402357c0`, `FUN_1400f5a50`); never sent"
     sections:
       - - {num: 0, type: "bigmap", flags: 0xa0, element: {type: "object", class: "ClubUpkeepModifiers"}}
   - wire: 0x17e
@@ -2300,12 +2301,12 @@ components:
   - wire: 0x188
     index: 196
     registration: client
-    reading: "club membership"
+    reading: "club membership: the primary club and the club order"
     sections:
-      - - {num: 0, type: "string", flags: 0x80, meaning: "string, net flags 0x80 (UNKNOWN)"}
-        - {num: 1, type: "int64", flags: 0x100, default: 0, meaning: "primary club id (INFERRED)"}
+      - - {num: 0, type: "string", flags: 0x80, meaning: "the line under the player's name on its nameplate, `\\n<f0>` (FACT `FUN_1403976d0`); INFERRED the primary club's name (OBSERVED beside f1 on 177 strangers)"}
+        - {num: 1, type: "int64", flags: 0x100, default: 0, meaning: "the primary club id (OBSERVED beside f0)"}
         - {num: 2, type: "object", flags: 0x102, class: "timepoint", meaning: "timepoint, owner only; INFERRED when the primary club may change again (INFERRED `FUN_140178a80`)"}
-        - {num: 3, type: "array", flags: 0x102, element: {type: "int64"}, meaning: "array, owner only; INFERRED the club ids (INFERRED)"}
+        - {num: 3, type: "array", flags: 0x102, element: {type: "int64"}, meaning: "owner only: the club ids in the player's order, which the club chats' numbers follow (FACT `FUN_140649bf0`)"}
   - wire: 0x18a
     index: 197
     registration: client
@@ -8292,6 +8293,60 @@ classes:
       - - {num: 0, type: "string", flags: 0x0, meaning: "the item's prefab path"}
         - {num: 1, type: "int", flags: 0x0, default: 0, meaning: "how many"}
         - {num: 2, type: "float", flags: 0x20, default: 1.0}
+  # Hand-written, like class_14094d980 below (clubs step CL2): a club as CLUB_STATE field 1 carries it, the
+  # client's club cache (0x17C) holds it and the club window reads it. Constructor 0x14058cd80 (0xEE8 bytes),
+  # vtable 0x1410f8b90, visitor 0x140591d30, read from the message by FUN_140591870 with the reflection
+  # reader FUN_14091f030 after a reset to the defaults (FACT; target/agents/notes/clubs/exe.md section 2.1).
+  # The arrays' element tags are the second argument of FUN_140100740 in the constructor. Fields of flags 0x3
+  # are listed, never written.
+  "Club":
+    sections:
+      - - {num: 0, type: "int64", flags: 0x0, meaning: "the club id (FACT `FUN_1405902b0`, every lookup)"}
+        - {num: 1, type: "string", flags: 0x0, meaning: "the club's name, looked up without case (FACT `FUN_140233970`)"}
+        - {num: 2, type: "string", flags: 0x0, meaning: "the message of the day (FACT `FUN_1404c24f0`)"}
+        - {num: 3, type: "array", flags: 0x0, element: {type: "int64"}, meaning: "the club's world ids; [0] is the world the club window enters (FACT `FUN_140590810`, `FUN_14030c970`)"}
+        - {num: 4, type: "bigmap", flags: 0x0, element: {type: "object", class: "ClubMember"}, meaning: "the members and invites, keyed by the account id the own player entity holds at +0x530: the client drops a club whose keys lack its own (FACT `FUN_1402357c0`); INFERRED that id is the social id of 0x00 s1 f3"}
+        - {num: 5, type: "map", flags: 0xa0, element: {type: "object", class: "class_14058cad0"}, meaning: "UNKNOWN"}
+        - {num: 6, type: "int", flags: 0xa0, default: 0, meaning: "UNKNOWN"}
+        - {num: 7, type: "object", flags: 0x0, class: "class_140597910", meaning: "UNKNOWN; INFERRED the fixtures' and upkeep state"}
+        - {num: 8, type: "array", flags: 0x0, element: {type: "string"}, meaning: "INFERRED the world text ids: the client reads at most 5 (FACT `FUN_140590860`)"}
+        - {num: 9, type: "int", flags: 0x3, default: -1, meaning: "never sent"}
+        - {num: 10, type: "map", flags: 0x0, element: {type: "object", class: "ClubRankName"}, meaning: "custom rank names by rank; a rank without one shows its `$ClubRank_*` key (FACT `FUN_14058f220`)"}
+        - {num: 11, type: "objectarray", flags: 0x0, element: {type: "object", class: "RankPermissions"}, meaning: "each rank's permissions, **indexed by a member's rank with no bounds check**: always ranks 0 to 8 (FACT `FUN_140590ac0`, `FUN_14058f3a0`)"}
+        - {num: 12, type: "map", flags: 0x0, element: {type: "object", class: "class_14058cc60"}, meaning: "UNKNOWN"}
+        - {num: 13, type: "enum", flags: 0x0, default: -1, meaning: "UNKNOWN; the window shows the name otherwise when it is 1 (FACT); INFERRED the club type, 1 a vault club"}
+        - {num: 14, type: "int64", flags: 0x0, default: 0, meaning: "UNKNOWN"}
+        - {num: 15, type: "int", flags: 0x80, default: 0, meaning: "INFERRED the club's experience (`setXPbar`)"}
+        - {num: 16, type: "int", flags: 0x80, default: 0, meaning: "the club level (FACT, `clubLevel`)"}
+        - {num: 18, type: "map", flags: 0xa0, element: {type: "object", class: "class_14058c8b0"}, meaning: "UNKNOWN"}
+        - {num: 19, type: "array", flags: 0x0, element: {type: "int64"}, meaning: "UNKNOWN"}
+        - {num: 20, type: "objectarray", flags: 0x0, element: {type: "object", class: "NpcInfo"}, meaning: "INFERRED the club adventure NPCs"}
+        - {num: 21, type: "int", flags: 0xa0, default: 0, meaning: "INFERRED the experience to the next level (`setXPbar`)"}
+        - {num: 23, type: "int", flags: 0x0, default: 0, meaning: "the clubits balance (FACT, `clubitsBalance`)"}
+        - {num: 24, type: "objectarray", flags: 0x0, element: {type: "object"}, meaning: "UNKNOWN; each element is itself an objectarray (FACT the element constructor 0x1408b6f90)"}
+        - {num: 25, type: "bool", flags: 0xa0, default: true, meaning: "UNKNOWN (FACT `FUN_14058e940` gives 100000 when set, else INT_MAX)"}
+        - {num: 26, type: "object", flags: 0x3, class: "timepoint", meaning: "never sent"}
+        - {num: 27, type: "bool", flags: 0x0, default: false, meaning: "UNKNOWN"}
+  # Hand-written, like Club above: Club f4's element, a member or an invite (rank 1). Constructor
+  # 0x14059e7d0, vtable 0x1410fa2e8, visitor 0x14059ee90; the exe gives it no name.
+  "ClubMember":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0, meaning: "the player's name (FACT `/club list`)"}
+        - {num: 1, type: "enum", flags: 0x0, default: 1, meaning: "the rank, `KClubRank` 0 to 8 (FACT `0x141351E20`); rank 1 is an invite (FACT `FUN_140232c70`)"}
+        - {num: 2, type: "int64", flags: 0x0, default: 0, meaning: "INFERRED the member's account id, as Club f4's key"}
+        - {num: 4, type: "int", flags: 0x80, default: 0, meaning: "flags: bit 0 online (FACT `/club list`), bit 2 every permission (FACT `FUN_140590ac0`)"}
+        - {num: 5, type: "int64", flags: 0x0, meaning: "the last time online, printed as a date (FACT `FUN_14059ee10`)"}
+        - {num: 8, type: "bool", flags: 0x0, default: true, meaning: "whether the member joins the club chat (FACT `willJoinChat`, `SetJoinChat`)"}
+        - {num: 9, type: "string", flags: 0x80, meaning: "UNKNOWN"}
+        - {num: 10, type: "int64", flags: 0x3, meaning: "never sent"}
+        - {num: 11, type: "int64", flags: 0x3, meaning: "never sent"}
+        - {num: 12, type: "int", flags: 0x0, default: 0, meaning: "UNKNOWN"}
+        - {num: 13, type: "int64", flags: 0x3, meaning: "never sent"}
+        - {num: 14, type: "int", flags: 0x0, default: 0, meaning: "UNKNOWN"}
+  # Hand-written, like Club above: Club f10's element, a rank's custom name. Constructor 0x14058fd90.
+  "ClubRankName":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0, meaning: "the rank's name (FACT `FUN_14058f220`)"}
   "ClubUpkeepModifiers":
     sections:
       - - {num: 0, type: "objectarray", flags: 0x0, element: {type: "object", class: "UpkeepModifier"}}
@@ -8953,6 +9008,16 @@ classes:
         - {num: 15, type: "enum", flags: 0x0, default: 0}
         - {num: 16, type: "objectarray", flags: 0x0, element: {type: "object", class: "Collectable"}}
         - {num: 17, type: "object", flags: 0x0, class: "polymorphicobject"}
+  # Hand-written, like Club above: Club f20's element (FACT, the exe's name). Constructor 0x14058d880, vtable
+  # 0x1410f8920, visitor 0x140592380.
+  "NpcInfo":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0}
+        - {num: 1, type: "object", flags: 0x0, class: "timepoint"}
+        - {num: 2, type: "float", flags: 0x0, default: 3.40282346639e+38}
+        - {num: 3, type: "float", flags: 0x0, default: 0.0}
+        - {num: 4, type: "object", flags: 0x0, class: "timepoint"}
+        - {num: 5, type: "float", flags: 0x0, default: 0.0}
   "ObjectiveCompletion":
     sections:
       - - {num: 0, type: "uint64", flags: 0x0, default: 0}
@@ -9144,6 +9209,11 @@ classes:
     sections:
       - - {num: 0, type: "int64", flags: 0x0, default: -1}
         - {num: 1, type: "enum", flags: 0x0, default: 0}
+  # Hand-written, like Club above: Club f11's element, one rank's permissions (FACT, the exe's name).
+  # Constructor 0x14058da50, vtable 0x1410f8870, visitor 0x1407cd5d0.
+  "RankPermissions":
+    sections:
+      - - {num: 0, type: "array", flags: 0x0, element: {type: "int"}, meaning: "the rank's `KClubRankPermissions` ids (FACT `0x141361E00`)"}
   "RewardCrate.RewardWithQuantity":
     sections:
       - - {num: 0, type: "string", flags: 0x0}
@@ -9581,6 +9651,61 @@ classes:
   "class_14054a580":
     sections:
       - - {num: 0, type: "string", flags: 0x0}
+  # Hand-written, like Club above: the unnamed classes inside Club, by their constructors (FACT, the
+  # visitors named; meanings UNKNOWN). Club f18's element, visitor 0x140591bf0.
+  "class_14058c8b0":
+    sections:
+      - - {num: 0, type: "int", flags: 0x0, default: 0}
+        - {num: 1, type: "int", flags: 0x0, default: 0}
+        - {num: 2, type: "string", flags: 0x0}
+        - {num: 3, type: "object", flags: 0x0, class: "timepoint"}
+        - {num: 4, type: "int", flags: 0x0, default: 0}
+        - {num: 5, type: "enum", flags: 0x0, default: 0}
+  # Club f5's element, visitor 0x1407cf180.
+  "class_14058cad0":
+    sections:
+      - - {num: 0, type: "int", flags: 0x0, default: 0}
+        - {num: 1, type: "int64", flags: 0x0, default: 0}
+        - {num: 2, type: "string", flags: 0x0}
+        - {num: 3, type: "int", flags: 0x0, default: 0}
+  # Club f12's element, visitor 0x14086e600.
+  "class_14058cc60":
+    sections:
+      - - {num: 0, type: "int", flags: 0x0, default: 0}
+        - {num: 1, type: "int", flags: 0x0, default: 0}
+        - {num: 2, type: "int", flags: 0x0, default: 0}
+  # Club f7, visitor 0x1405990f0 (INFERRED the fixtures' and upkeep state).
+  "class_140597910":
+    sections:
+      - - {num: 0, type: "bigmap", flags: 0x0, element: {type: "object", class: "class_14059ab70"}}
+        - {num: 1, type: "int64", flags: 0x3, default: 0}
+        - {num: 2, type: "int64", flags: 0x3, default: 0}
+        - {num: 3, type: "bigmap", flags: 0x0, element: {type: "object", class: "class_140597b20"}}
+        - {num: 4, type: "map", flags: 0x0, element: {type: "object", class: "class_140597c10"}}
+        - {num: 5, type: "int", flags: 0x3, default: 0}
+  # class_140597910 f3's element, visitor 0x140599230.
+  "class_140597b20":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0}
+        - {num: 1, type: "int", flags: 0x3, default: 0}
+  # class_140597910 f4's element, visitor 0x1405992d0.
+  "class_140597c10":
+    sections:
+      - - {num: 0, type: "string", flags: 0x0}
+        - {num: 1, type: "string", flags: 0x3}
+        - {num: 2, type: "int", flags: 0x3, default: 0}
+  # class_140597910 f0's element, visitor 0x14059e0b0.
+  "class_14059ab70":
+    sections:
+      - - {num: 1, type: "enum", flags: 0x0, default: 0}
+        - {num: 2, type: "int64", flags: 0x0, default: 0}
+        - {num: 3, type: "int64", flags: 0x0, default: 0}
+        - {num: 4, type: "int64", flags: 0x0, default: 0}
+        - {num: 5, type: "int", flags: 0x0, default: -1}
+        - {num: 7, type: "uint", flags: 0x0, default: 0}
+        - {num: 8, type: "int", flags: 0x0, default: 0}
+        - {num: 9, type: "int", flags: 0x3, default: 0}
+        - {num: 10, type: "int", flags: 0x3, default: 0}
   "class_1405bf310":
     sections:
       - - {num: 0, type: "int", flags: 0x20, default: 0}

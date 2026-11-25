@@ -11,7 +11,7 @@
 //!   hit once a projectile.
 //! - A 0x22A's body (`FUN_1406318b0`, `FUN_140631920`, `FUN_140631850`): hit when hostile
 //!   (OBSERVED: a melee boomerang's pass shows no hit), turned by its f11; its owner stops it once
-//!   turned (FACT `FUN_1408bde30`: its f18 is of type 0, no shape, X2).
+//!   turned (FACT `FUN_1408bde30`: its f18 is of type 0, no shape).
 //! - A block (`FUN_140785650`): worn when the hit's f31 is above 0 ([`crate::wear`], stat 14,
 //!   `FUN_140765c00`), never by a summon's; pierced by f7 bit 0 (the world flag `FUN_14092d550`
 //!   taken as clear, ours) or a plant's hardness (`FUN_1407842c0`); else a 0x22A turns

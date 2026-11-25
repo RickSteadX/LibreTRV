@@ -9,8 +9,7 @@
 # worlds64, 1 to 8 worlds of up to 64 players each, about 25 minutes, and world1, one world up from
 # 64 players until a step fails, each with --split 12+4 (the whole machine).
 # At absolute nice 19 and with room for 65,536 open files it builds troved and trove-bench into
-# target/agents/bench (never target/agents/main, which the owner's server restarts from), runs
-# `trove-bench check`, which starts nothing, and runs the sweep in a scope of its own in
+# target/agents/bench, runs `trove-bench check`, which starts nothing, and runs the sweep in a scope of its own in
 # troveps_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
 # troved runs in a unit of its own on the others. A flag takes its value as the next word, and
 # --troved is bench.sh's own.

@@ -6,7 +6,7 @@
 //! default the example file shows. `limits` and `timeouts` are troved's own tunables (connection
 //! safety, keepalive cadence, dead-peer detection), also documented in the example file.
 //!
-//! troved builds every player itself (docs/refactor.md step 3.2), so the `world` keys of the
+//! troved builds every player itself, so the `world` keys of the
 //! other player sources are gone: a file that still has one is refused with its name
 //! ([`REMOVED_WORLD_KEYS`]). So is `world.map_unload` ([`REMOVED_STREAM_KEYS`]), since map
 //! streaming forgets the columns that leave its circle as the official server does.
@@ -75,7 +75,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct TelemetryConfig {
-    /// On by default (the owner, 2026-11-24); off, troved counts nothing and writes no file.
+    /// On by default; off, troved counts nothing and writes no file.
     pub enabled: bool,
     /// Where the files go; `telemetry` beside `store.db_path` by default.
     pub dir: Option<PathBuf>,
@@ -104,7 +104,7 @@ impl Default for TelemetryConfig {
 #[serde(deny_unknown_fields)]
 pub struct LeaderboardsConfig {
     /// Whether the weekly contests of data/leaderboards.yaml are listed and pay their rewards:
-    /// on by default (the owner, 2026-11-21); off, the contests' window is empty.
+    /// on by default; off, the contests' window is empty.
     #[serde(default = "default_contests")]
     pub contests: bool,
 }
@@ -116,7 +116,7 @@ impl Default for LeaderboardsConfig {
 }
 
 /// The `world` keys of the player sources that went when troved came to build every player
-/// itself (docs/refactor.md step 3.2); [`Config::parse`] names each one a file still has.
+/// itself; [`Config::parse`] names each one a file still has.
 pub const REMOVED_WORLD_KEYS: [&str; 4] = [
     "player",
     "profile_template",
@@ -185,7 +185,7 @@ pub struct WorldConfig {
     #[serde(default)]
     pub base_stats: Option<PathBuf>,
     /// A spawn template file written by `trovecap spawn-templates` ([`crate::SpawnTemplates`]):
-    /// read and checked, but no longer used (docs/refactor.md step 4.2).
+    /// read and checked, but no longer used.
     #[serde(default)]
     pub spawn_templates: Option<PathBuf>,
     /// A folder of dungeon kits (docs/research/w11-dungeons.md): its subfolders, each a
@@ -527,7 +527,6 @@ fn default_admin_socket() -> PathBuf {
     PathBuf::from(trove_admin::DEFAULT_SOCKET_PATH)
 }
 
-#[allow(clippy::unnecessary_wraps)] // serde needs the field's type
 fn default_admin_group() -> Option<String> {
     Some("troved-admin".to_owned())
 }
@@ -787,16 +786,7 @@ impl Config {
             );
         }
         let address = &self.world.public_world_address;
-        if address.parse::<IpAddr>().is_err() {
-            warnings.push(
-                "world.public_world_address",
-                format!(
-                    "{address} is a host name: the client resolves it itself, so it must resolve \
-                     to this server on every player's machine (a hosts entry, dns/)"
-                ),
-            );
-        }
-        if let Ok(ip) = self.world.public_world_address.parse::<IpAddr>() {
+        if let Ok(ip) = address.parse::<IpAddr>() {
             let listened = self
                 .listen
                 .world
@@ -817,6 +807,14 @@ impl Config {
                     "a loopback address only works for a client on this host",
                 );
             }
+        } else {
+            warnings.push(
+                "world.public_world_address",
+                format!(
+                    "{address} is a host name: the client resolves it itself, so it must resolve \
+                     to this server on every player's machine (a hosts entry, dns/)"
+                ),
+            );
         }
         if self.world.map_seed != 0 && self.world.map_beyond == MapBeyondKind::Captured {
             warnings.push(
@@ -1688,7 +1686,7 @@ admin:
 
     #[test]
     fn the_removed_player_keys_are_refused_by_name() {
-        // The built players' file of before docs/refactor.md step 3.2: the one key named.
+        // The built players' file of before troved built every player itself: the one key named.
         let built = format!("{MINIMAL}  player: built\n  starter_class: bard\n");
         let error = parse(&built).unwrap_err();
         assert!(matches!(error, ConfigError::Parse { .. }), "{error}");

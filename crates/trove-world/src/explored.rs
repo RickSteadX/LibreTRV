@@ -1,19 +1,19 @@
-//! The world map's fog: which parts of an adventure world a player has seen (docs/worlds-plan.md
-//! step W11, the map's dungeon markers).
+//! The world map's fog: which parts of an adventure world a player has seen, and so which
+//! dungeon markers the map draws.
 //!
 //! FACT, the client's code: `WORLD_ZONE_STATE` (0x087837A2, handler `0x1404ec560` →
 //! `FUN_140527620`) fills a set at +0x2B8, per region of 1,024 × 1,024 blocks (`FUN_140935740`) 32
 //! bytes, a bit per cell of 64 × 64 blocks (`FUN_140935700`): bit `(15 − dz / 64) × 16 + dx / 64`,
 //! bit `i & 7` of byte `i >> 3` (`FUN_140935690`). The map draws its fog from it (`FUN_1402a8d60`)
-//! and a `worldmapdungeon` only where its bit is set (`FUN_14052cf50` → `FUN_1405275a0`). OBSERVED,
-//! the capture of 2026-10-26: an adventure entry holds every region seen, then one message per
+//! and a `worldmapdungeon` only where its bit is set (`FUN_14052cf50` → `FUN_1405275a0`). OBSERVED
+//! in a capture: an adventure entry holds every region seen, then one message per
 //! change; a cell was set within 100 to 200 blocks of its centre. Ours: [`EXPLORE_REACH`], kept per
 //! account while the world is loaded.
 
 use std::collections::BTreeMap;
 
 /// A map cell's edge, in blocks (FACT, module docs).
-pub const CELL: i32 = 64;
+pub(crate) const CELL: i32 = 64;
 
 /// A region's edge, in blocks (FACT, module docs).
 pub const REGION: i32 = 1024;
@@ -34,7 +34,7 @@ pub struct Region {
 /// The bit of the cell that holds the block column (`x`, `z`) in its region, and the region's
 /// corner (FACT, module docs).
 #[must_use]
-pub fn bit_of(x: i32, z: i32) -> ([i32; 2], usize) {
+pub(crate) fn bit_of(x: i32, z: i32) -> ([i32; 2], usize) {
     let origin = [x & !(REGION - 1), z & !(REGION - 1)];
     let (dx, dz) = (x - origin[0], z - origin[1]);
     let index = (15 - dz / CELL) * 16 + dx / CELL;
@@ -51,19 +51,15 @@ impl Explored {
     /// Marks the cells within [`EXPLORE_REACH`] of `at` as seen; returns each region that changed,
     /// whole.
     pub fn reveal(&mut self, at: [f32; 3]) -> Vec<Region> {
-        #[allow(clippy::cast_possible_truncation)]
         let (px, pz) = (at[0].floor() as i32, at[2].floor() as i32);
-        let reach = EXPLORE_REACH;
-        #[allow(clippy::cast_possible_truncation)]
-        let cells = (reach as i32) / CELL + 1;
+        let cells = (EXPLORE_REACH as i32) / CELL + 1;
         let (cx, cz) = (px.div_euclid(CELL), pz.div_euclid(CELL));
         let mut changed: Vec<[i32; 2]> = Vec::new();
         for gx in cx - cells..=cx + cells {
             for gz in cz - cells..=cz + cells {
                 let (x, z) = (gx * CELL, gz * CELL);
-                #[allow(clippy::cast_precision_loss)]
                 let (mx, mz) = (x as f32 + 32.0, z as f32 + 32.0);
-                if (mx - at[0]).hypot(mz - at[2]) > reach {
+                if (mx - at[0]).hypot(mz - at[2]) > EXPLORE_REACH {
                     continue;
                 }
                 let (origin, index) = bit_of(x, z);

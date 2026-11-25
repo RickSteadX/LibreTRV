@@ -150,7 +150,7 @@ pub struct MessageRecord {
     pub frame: FrameKind,
 }
 
-fn hex_id<S: Serializer>(id: &u32, s: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn hex_id<S: Serializer>(id: &u32, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&format!("0x{id:08X}"))
 }
 
@@ -210,12 +210,6 @@ impl StageRecord {
     #[must_use]
     pub fn is_done(&self) -> bool {
         self.finished_ms.is_some() && self.error.is_none()
-    }
-
-    /// Labels of the sent records, in order (for assertions).
-    #[must_use]
-    pub fn sent_labels(&self) -> Vec<String> {
-        self.sent.iter().map(MessageRecord::label).collect()
     }
 
     /// Labels of the received records, in order (for assertions).

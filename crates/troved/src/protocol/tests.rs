@@ -23,7 +23,7 @@ fn walk_slow() -> f32 {
     trove_world::data::Data::builtin().tuning().ai.walk_slow
 }
 
-// The byte constants the builders wrote before step 2.3 of docs/refactor.md built their bodies
+// The byte constants the builders wrote before they built their bodies
 // with trove-entity, kept as fixtures: OBSERVED forms of the official server already in the
 // repository (s1-gameplay-messages sections 3.2 and 12.3, s7-net-events section 8,
 // s8-mob-motion section 3.3), not goldens.
@@ -82,7 +82,8 @@ fn run_of(update: &RawMessage) -> Vec<u8> {
     update.field(1).unwrap().value.as_bytes().unwrap().to_vec()
 }
 
-/// `[uleb type][uleb body length][body]`, as the builders framed a component before step 2.3.
+/// `[uleb type][uleb body length][body]`, as the builders framed a component before they used
+/// trove-entity.
 fn framed_as_before(kind: u64, body: &[u8]) -> Vec<u8> {
     let mut out = Writer::with_capacity(body.len() + 4);
     out.varint(kind).length_delimited(body);
@@ -90,14 +91,14 @@ fn framed_as_before(kind: u64, body: &[u8]) -> Vec<u8> {
 }
 
 /// A body of `prefix`, the zigzag `value` and `suffix`, as the builders wrote their scalar
-/// fields before step 2.3.
+/// fields before they used trove-entity.
 fn zigzag_between(prefix: &[u8], value: i64, suffix: &[u8]) -> Vec<u8> {
     let mut body = Writer::with_capacity(prefix.len() + suffix.len() + 10);
     body.bytes(prefix).zigzag(value).bytes(suffix);
     body.into_vec()
 }
 
-/// The transform as `transform_component` wrote it before step 2.3: the old tokens with the
+/// The transform as `transform_component` wrote it before trove-entity: the old tokens with the
 /// values' little-endian bytes between them.
 fn transform_as_before(
     position: [f32; 3],
@@ -120,7 +121,7 @@ fn transform_as_before(
 
 #[test]
 fn builders_reproduce_the_observed_bytes() {
-    // The builders' outputs at commit 1ba4ff7, before step 2.3 of docs/refactor.md, for inputs
+    // The builders' outputs at commit 1ba4ff7, for inputs
     // whose bytes do not hang on the platform's sine: every component builder and the
     // messages around them.
     let (p, v) = ([63.5f32, 85.0, 64.5], [0.5f32, -9.8, 0.0]);
@@ -412,7 +413,7 @@ fn builders_reproduce_the_observed_bytes() {
 
 #[test]
 fn the_component_ids_keep_their_values() {
-    // The wire ids this module named before step 2.3 of docs/refactor.md, now trove-entity's.
+    // The wire ids this module once named, now trove-entity's.
     assert_eq!(
         [
             QUICK_SLOT_COMPONENT,
@@ -715,6 +716,17 @@ fn world_ids_are_negative_on_the_wire() {
     assert_eq!(world_kind_number(WorldKind::Hub), Some(10));
     assert_eq!(world_kind_number(WorldKind::Adventure), Some(12));
     assert_eq!(world_kind_number(WorldKind::Cornerstone), None);
+}
+
+#[test]
+fn every_entered_kind_has_a_wire_number() {
+    // A world players enter must name its type in NM_WORLD_INFO f4.
+    for &kind in WorldKind::ALL {
+        let entered = kind != WorldKind::Cornerstone;
+        assert_eq!(world_kind_number(kind).is_some(), entered, "{kind}");
+    }
+    assert_eq!(world_kind_number(WorldKind::Club), Some(11));
+    assert_eq!(world_kind_number(WorldKind::VaultClub), Some(15));
 }
 
 #[test]
@@ -1219,7 +1231,7 @@ fn mobs_are_born_in_form_a_activated_and_removed() {
         spawn.field(1).unwrap().value.as_bytes().unwrap(),
         &overrides
     );
-    let below = object_spawn(70_000, "npc/x", overrides.clone(), [-0.5, 85.0, -20.0]);
+    let below = object_spawn(70_000, "npc/x", overrides, [-0.5, 85.0, -20.0]);
     let cells: Vec<(u32, u8)> = below.fields[3..].iter().map(|f| (f.num, f.wire)).collect();
     assert_eq!(cells, [(3, 2), (4, 3), (5, 2)], "negative cells as zigzag");
 
@@ -1258,7 +1270,7 @@ fn mobs_are_born_in_form_a_activated_and_removed() {
     assert_eq!(parse_object_spawn(&gone), None);
 }
 
-/// Shadow Tower step T12A2: a station's open portal spawns with its 0x134 over its prefab's, as
+/// A station's open portal spawns with its 0x134 over its prefab's, as
 /// the exe's fill writes it: the floor set, floor 0, the difficulty, the levels and the opener.
 #[test]
 fn an_open_station_spawns_with_its_portals_floor_difficulty_levels_and_opener() {
@@ -1436,7 +1448,7 @@ fn a_players_death_and_respawn_events_have_the_stubs_forms() {
         event_parts(&on_player_resurrect(41)),
         ("OnPlayerResurrect".to_owned(), 41, None, vec![])
     );
-    // A Pinnacle's death, which the server raises, ends 4.0 (OBSERVED 103-463 capture 2026-11-14).
+    // A Pinnacle's death, which the server raises, ends 4.0 (OBSERVED 103-463 capture).
     let raised = event_parts(&player_dying_effects(41, [0.6, 0.0, 0.8], true)).3;
     assert_eq!(raised[3], Param::F32(4.0));
     assert_eq!(
@@ -1754,7 +1766,6 @@ fn a_mobs_locomotion_state_is_where_it_looks_against_its_facing() {
     // for, `state × 45° − 90°` (FUN_140778750).
     for yaw in [-PI, -1.0, 0.3, FRAC_PI_2, 3.0] {
         for state in 0..8i64 {
-            #[allow(clippy::cast_precision_loss)]
             let a = (state as f32).mul_add(PI / 4.0, -FRAC_PI_2);
             assert_eq!(
                 mob_locomotion(yaw, yaw + a, walking),
@@ -1809,6 +1820,7 @@ fn made_up_world() -> WorldDefinition {
         level: 2,
         spawn: [12, -1, -30],
         requirement_level: 2,
+        club: 0,
         scenario: Scenario {
             display: "$Zq_world".to_owned(),
             mode: ADVENTURE_MODE,
@@ -1981,7 +1993,7 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
     let world = TierWorld::new(ZoneLevel::new(12).unwrap(), 0x8000_0007);
     let recipe = world.recipe().unwrap();
     let definition = WorldDefinition::adventure(wire_world_id(9), &world, &recipe, [3, -4]);
-    // The official worlds' forms (OBSERVED, the capture of 2026-10-26).
+    // The official worlds' forms (OBSERVED).
     assert_eq!(definition.name, "$ZoneLevel_Uber_9 $AdventureWorld");
     assert_eq!(definition.scenario_name, "adventureportal_zonelevel_12");
     assert_eq!(definition.scenario.display, ADVENTURE_DISPLAY);
@@ -1997,7 +2009,7 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
         assert_eq!(made.level, 12);
         assert_eq!(made.two_levels, zone.biome == Biome::Giantlands);
         // The map's colour, sprite and label, and the music, are the biome's; the sea's zones
-        // stay off the map's labels and sprites (step W7c).
+        // stay off the map's labels and sprites.
         assert_eq!(made.colour, zone.biome.row().look.colour);
         assert_eq!(made.sprite, zone.biome.row().look.sprite);
         assert_eq!(made.music, zone.biome.row().look.music);
@@ -2295,7 +2307,11 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     let blob = quest.field(1).unwrap().value.as_bytes().unwrap();
     let entity = trove_entity::EntityView::parse(blob).unwrap();
     assert_eq!((entity.kind(), entity.id()), (0x4e, quest_id.cast_signed()));
-    let wires: Vec<u64> = entity.components().iter().map(|c| c.wire()).collect();
+    let wires: Vec<u64> = entity
+        .components()
+        .iter()
+        .map(trove_entity::ComponentView::wire)
+        .collect();
     assert_eq!(wires, [0x00, 0x2e, 0xc0, 0xee, 0x0c, 0xd4]);
     let assault = entity.component(0xee).unwrap();
     let trigger = Some(Val::Str("quest_assault_trigger".into()));
@@ -2344,7 +2360,7 @@ fn a_dungeons_props_spawn_in_the_official_form() {
     assert_eq!(field(&ended[0].1, 0xc0, 0, 12), Some(Val::Bool(true)));
     assert_eq!(field(&ended[0].1, 0xee, 1, 1), Some(Val::Int(-1)));
 
-    // A floor's vault (step T8), as boom's Everdark vault spawned (OBSERVED): its health 1, its
+    // A floor's vault, as boom's Everdark vault spawned (OBSERVED): its health 1, its
     // sign, and its lock with its keys and f4's members, `ae 04 ae 01 3e 16 00 04 <id> 08 1e 1e`.
     let member = trove_world::EntityId(278_607);
     let id = hex(&member.0.to_le_bytes());
@@ -2408,7 +2424,7 @@ fn a_totems_quest_shows_its_region_its_waves_kills_and_end_as_the_official_serve
     let centre = Val::Floats(vec![-1752.0, 134.0, 341.0]);
     let region_of = Obj::new().with(2, Val::Int(2)).with(3, centre);
     assert_eq!(region, Some(Val::Obj(region_of)));
-    // A Pinnacle's (OBSERVED 103-463 capture 2026-11-14): its floor's text, s1 f2 128, no circle,
+    // A Pinnacle's (OBSERVED 103-463 capture): its floor's text, s1 f2 128, no circle,
     // and a box of its floor's size over the arena, from the floor under the totem up.
     let titan = trove_world::tower::FloorQuest {
         text: "$Quest_zq".into(),
@@ -2496,7 +2512,7 @@ fn the_zone_state_is_the_official_form() {
     assert_eq!(&bytes[at + 4..at + 4 + expected.len()], expected.as_slice());
 }
 
-/// A mob's bullet as troved's own mob form wrote it before docs/abilities-plan.md step 7
+/// A mob's bullet as troved's own mob form wrote it before troved
 /// generalised it to players' bullets: the whole message.
 const MOB_BULLET: &str = "9c 00 00 00 70 a1 31 0c 03 fa a2 04 0e 59 2e 2f 0c 34 00 00 85 42 66 66 ab \
     42 00 00 60 c0 1c 34 00 00 d8 41 66 66 66 bf 00 00 10 42 6c 44 00 00 00 00 6d 4e 97 3e 00 00 \
@@ -2646,7 +2662,7 @@ fn a_returners_spawn_holds_0x22a_with_its_turn_and_its_turn_tells_one_update_and
 }
 
 /// 0xA6 f15's element is written in the form a store catalog's limits map holds in the hub entry
-/// (OBSERVED, the Celestial's `NPCStoreCatalog` f1 in a /dev/shm copy, forms only:
+/// (OBSERVED, the Celestial's `NPCStoreCatalog` f1, forms only:
 /// `fe 01 ae 0d 00 00 (01 <len> <key> 00 <zigzag limit> 1e)×13 04 00`). This is a synthetic copy
 /// of that form for one key, under f15's own field key.
 #[test]

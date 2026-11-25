@@ -1,16 +1,10 @@
-//! What an instance's hit and effects cascade reads and writes: its entity ids and dice, its
-//! content, the zone level and the spawn a hit reads, the world type and ground a condition reads,
-//! the PvP and deaths switches, and today's holdings, its players, effects, entity stores and the
-//! chests broken since the registry last dropped their loot ([`Sim::broken`]). A player is its
-//! entry in the player store, keyed by session, plus its entity's stores (`entities.rs`):
-//! [`Sim::add_player`] and [`Sim::take_player`] alone add and take one; [`Sim::player_of`] and
-//! [`Sim::health`] read both, and [`Sim::at`], [`Sim::yaw`], [`Sim::scale_of`] and
-//! [`Sim::combat_stats`] any kind.
+//! What an instance's hit and effects cascade reads and writes ([`Sim`]).
 //!
-//! The cascade's methods are [`Sim`]'s, in the modules they belong to: the hits' in `hits`, the
-//! effects' in [`crate::effects`], the ability entities' in [`crate::ability_entities`] and the
-//! mobs' tick in `crate::instance`. Those that reach the world's blocks take them as a [`Blocks`],
-//! which borrows the instance's block fields alone, so that the sim changes beside them.
+//! A player is its entry in the player store, keyed by session, plus its entity's stores
+//! (`entities.rs`); only [`Sim::add_player`] and [`Sim::take_player`] add or take one. The
+//! cascade's methods live in the modules they belong to (`hits`, [`crate::effects`],
+//! [`crate::ability_entities`], `crate::instance`). Those that reach the world's blocks take a
+//! [`Blocks`], which borrows only the instance's block fields so the sim can change beside them.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,14 +29,13 @@ use crate::terrain::TerrainGenerator;
 use crate::wear::BlockWear;
 use crate::worlds::ZoneRecipe;
 
-/// What the hit and effects cascade reads and writes (module docs).
+/// What the hit and effects cascade reads and writes.
 pub(crate) struct Sim {
     /// The registry's entity ids.
     pub(crate) ids: EntityIds,
     /// The dice of the engine's hits, an effect's, a bullet's and an explosion's, and of the
     /// finder's random sort (ours: one per instance, seeded as the registry's; [`crate::combat`]).
     pub(crate) dice: Dice,
-    /// The world's content.
     pub(crate) content: Arc<WorldContent>,
     /// The world's zone level, its adventure ground's tier (0 off one): its spawns' level and its
     /// clears' experience's; a kill's reads where it fell (a Shadow Tower room's floor's).
@@ -70,7 +63,7 @@ pub(crate) struct Sim {
     /// ([`Sim::class_number`]): the registry's ([`crate::Registry::set_class_blocks`]), which it
     /// sets on every instance it holds and on each it opens.
     pub(crate) class_numbers: BTreeMap<ClassId, usize>,
-    /// Its players, in session order: the player store (module docs).
+    /// The player store, in session order.
     pub(crate) players: BTreeMap<SessionId, Player>,
     /// The effects its players, mobs and ability entities hold ([`crate::effects`]).
     pub(crate) effects: EffectStore,
@@ -186,7 +179,6 @@ impl Sim {
     /// The zone of the adventure ground at `at`; `None` off one.
     pub(crate) fn zone_at(&self, at: [f32; 3]) -> Option<&ZoneRecipe> {
         let ground = self.ground.as_deref()?;
-        #[allow(clippy::cast_possible_truncation)] // a block column
         let zone = ground.zone_at(at[0].floor() as i32, at[2].floor() as i32)?;
         ground.recipe().zones.get(zone)
     }
@@ -310,7 +302,6 @@ impl Sim {
         prefab.and_then(|prefab| prefab.scale).unwrap_or(1.0) * self.size_factor(id)
     }
 
-    /// The prefab `id` was born of, if any.
     pub(crate) fn prefab_of(&self, id: EntityId) -> Option<&Prefab> {
         let spawned = self.ents.spawned.get(&id)?;
         self.content.prefabs.get(&spawned.prefab)
@@ -321,7 +312,6 @@ impl Sim {
         reach.scaled(self.scale_of(id))
     }
 
-    /// Which way `id` faces, when it does.
     pub(crate) fn yaw(&self, id: EntityId) -> Option<f32> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(player.rotation.yaw);
@@ -332,11 +322,9 @@ impl Sim {
         self.ents.place.get(&id).and_then(|place| place.yaw)
     }
 
-    /// The stats of `id`, which it hits with and is hit by: a player's sheet, a mob's with its
-    /// sheet's PhysicalDamage, SpellDamage, IncomingDamageMod (Shadow Titans steps S3a, S2b and
-    /// WP1) and OutgoingDamageMod (knight step KN1), a minion's so too (the Tomb Raiser's step
-    /// TR7), a fuse's; another ability entity hands on none. A dealer's hit adds its class bonus
-    /// ([`Sim::class_bonus`]).
+    /// The stats `id` hits with and is hit by: a player's sheet; a mob's, a minion's or a fuse's
+    /// with its sheet's damage stats and mods; none for another ability entity. A dealer's hit
+    /// adds its class bonus ([`Sim::class_bonus`]).
     pub(crate) fn combat_stats(&self, id: EntityId) -> Option<CombatStats> {
         if let Some((_, player)) = self.player_of(id) {
             return Some(CombatStats::of(&player.stats));
@@ -371,7 +359,7 @@ impl Sim {
             .map_or(1.0, |pads| pads.class_bonus(sharing))
     }
 
-    /// The health of `session`'s player: its vitals and its regeneration clock.
+    /// The vitals and regeneration clock of `session`'s player.
     pub(crate) fn health(&self, session: SessionId) -> Option<Health> {
         let player = self.players.get(&session)?;
         let vitals = self.ents.vitals.get(&player.entity)?;
@@ -405,7 +393,7 @@ impl Sim {
 
     /// Takes the mobs `mobs` away at `now` as a `!despawn` does, with the mobs they own (0x0C f0),
     /// theirs too, and first what all of them cast, so nothing in flight lands later: no death
-    /// and no kill, every player present told of each removal (step T7: a room's wipe and a
+    /// and no kill, every player present told of each removal (a room's wipe and a
     /// dead Titan's live summons, one removal per entity).
     pub(crate) fn take_away(&mut self, mobs: Vec<EntityId>, now: Instant) -> Vec<Outgoing> {
         let mobs = self.and_owned(mobs);

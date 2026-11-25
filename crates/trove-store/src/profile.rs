@@ -1,8 +1,8 @@
 //! Imported and locally played profile data: characters (one per class), inventory, collections,
-//! account-level profile metadata, and pre-import snapshots; the held items of
-//! [`crate::items`] belong to the profile too (its loads, snapshots, hashes and reset), as do the
-//! wallet and entitlements of [`crate::shop`], the claims of [`crate::claims`] and the counters and
-//! scores of [`crate::metrics`] to its snapshots, hashes and reset.
+//! account-level profile metadata, and pre-import snapshots. The held items of [`crate::items`]
+//! belong to the profile too (its loads, snapshots, hashes and reset), as do the wallet and
+//! entitlements of [`crate::shop`], the claims of [`crate::claims`] and the counters and scores of
+//! [`crate::metrics`] to its snapshots, hashes and reset.
 //!
 //! Every live profile row carries `modified_locally`. Gameplay writes go through the
 //! `upsert_*_local` functions, which set it; rows written by an import have it cleared. The
@@ -25,14 +25,16 @@ use crate::encoding::{self, json_column, json_param};
 use crate::error::{Result, StoreError};
 use crate::ids::AccountId;
 use crate::items::{self, ItemRow};
+use crate::market;
 use crate::metrics;
 use crate::shop;
 use crate::ts::{self, Ts};
 
 /// Version of the canonical profile JSON used for snapshots and profile hashes: 2 since it holds
 /// the held items, 3 since its cornerstone names its slot, 4 since it holds the wallet and the
-/// account's entitlements, 5 since it holds its claims, 6 since it holds its counters and scores.
-const CANONICAL_FORMAT: u32 = 6;
+/// account's entitlements, 5 since it holds its claims, 6 since it holds its counters and scores, 7
+/// since it holds its market listings.
+const CANONICAL_FORMAT: u32 = 7;
 
 /// Progress of one class.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -358,9 +360,9 @@ fn tracked_value<T: Serialize>(row: &Tracked<T>) -> Result<Value> {
     Ok(value)
 }
 
-/// Canonical JSON of the account's live profile rows, its wallet and entitlements, plus a
-/// reference to its latest cornerstone revision in any slot (revision, slot, size, SHA-256 and
-/// fixtures; voxels are versioned in `cornerstones`).
+/// Canonical JSON of the account's live profile rows, its wallet, entitlements, claims, counters,
+/// scores and market listings, plus a reference to its latest cornerstone revision in any slot
+/// (revision, slot, size, SHA-256 and fixtures; voxels are versioned in `cornerstones`).
 pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<String> {
     let profile = load(conn, account)?;
     let cornerstone = cornerstones::latest(conn, account, None)?;
@@ -370,7 +372,15 @@ pub(crate) fn canonical_json(conn: &Connection, account: AccountId) -> Result<St
     );
     let claims = claims::load(conn, account)?;
     let counters = metrics::canonical(conn, account)?;
-    canonical_json_of(&profile, cornerstone.as_ref(), shop, &claims, counters)
+    let listings = market::seller_json(conn, account)?;
+    canonical_json_of(
+        &profile,
+        cornerstone.as_ref(),
+        shop,
+        &claims,
+        counters,
+        listings,
+    )
 }
 
 fn canonical_json_of(
@@ -379,6 +389,7 @@ fn canonical_json_of(
     (wallet, entitlements): (shop::Wallet, Value),
     claims: &[ClaimRow],
     (metrics, board_scores): (Value, Value),
+    market_listings: Value,
 ) -> Result<String> {
     let rows = |values: Result<Vec<Value>>| values.map(Value::Array);
     let value = json!({
@@ -402,6 +413,7 @@ fn canonical_json_of(
             .map_err(|err| StoreError::Corrupt(format!("a claim row does not serialise: {err}")))?,
         "metrics": metrics,
         "board_scores": board_scores,
+        "market_listings": market_listings,
     });
     Ok(encoding::canonical_json(&value))
 }
@@ -440,7 +452,7 @@ pub struct Profiles<'s> {
 }
 
 /// The collection kind owned classes are kept under: one row per class, its key the class file
-/// stem (e.g. `gunslinger`), written when a class is granted (docs/showcase.md, P3 and P6).
+/// stem (e.g. `gunslinger`), written when a class is granted.
 pub const CLASS_COLLECTION: &str = "class";
 
 /// The collection kind unlocked recipes are kept under: one row per recipe a player unlocked,
@@ -448,7 +460,7 @@ pub const CLASS_COLLECTION: &str = "class";
 pub const RECIPE_COLLECTION: &str = "recipe";
 
 /// The collection kind earned badges are kept under: one row per badge tier a player earned, its
-/// key the badge prefab (badges and leaderboards design section 3.2).
+/// key the badge prefab.
 pub const BADGE_COLLECTION: &str = "badge";
 
 /// The audit action of [`Profiles::reset`].
@@ -491,6 +503,8 @@ pub struct ResetReport {
     pub metrics: u64,
     /// Rows removed from `board_scores`.
     pub board_scores: u64,
+    /// Rows removed from `market_listings`: its listings, whatever their state.
+    pub listings: u64,
     /// Hex SHA-256 of the canonical profile before the reset (the snapshot's).
     pub before_hash: String,
     /// Hex SHA-256 of the canonical profile after it (the latest cornerstone revision only).
@@ -510,6 +524,7 @@ impl ResetReport {
             + self.claims
             + self.metrics
             + self.board_scores
+            + self.listings
     }
 }
 
@@ -519,7 +534,7 @@ impl std::fmt::Display for ResetReport {
             f,
             "snapshot {}; removed characters {}, inventory {}, collections {}, profile_meta {}, \
              items {}, wallets {}, account_entitlements {}, claims {}, player_metrics {}, \
-             board_scores {}",
+             board_scores {}, market_listings {}",
             self.snapshot,
             self.characters,
             self.inventory,
@@ -530,7 +545,8 @@ impl std::fmt::Display for ResetReport {
             self.entitlements,
             self.claims,
             self.metrics,
-            self.board_scores
+            self.board_scores,
+            self.listings
         )
     }
 }
@@ -739,9 +755,9 @@ impl Profiles<'_> {
     /// Wipes the account's profile in one transaction: snapshots it into `profile_snapshots`
     /// (reason `before account.reset_profile`), deletes its characters, inventory, collections
     /// (owned classes included), profile metadata, held items, wallet (each balance closed by a
-    /// ledger row), entitlements, claims, counters and scores, and writes an
+    /// ledger row), entitlements, claims, counters, scores and market listings, and writes an
     /// `account.reset_profile` audit row with the hashes before and after. Cornerstones, the
-    /// import state and the ledger are kept.
+    /// import state, the ledger and the trade and market logs are kept.
     ///
     /// The store cannot tell whether the account is playing; troved refuses the reset while it
     /// has a live session, so that no in-memory state is written back over it.
@@ -752,7 +768,7 @@ impl Profiles<'_> {
         let before_hash = encoding::sha256_hex(before_json.as_bytes());
         let reason = format!("before {RESET_ACTION}");
         let snapshot = insert_snapshot(&tx, account, &reason, &before_json)?;
-        let mut removed = [0u64; 8];
+        let mut removed = [0u64; 9];
         for (count, table) in removed.iter_mut().zip([
             "characters",
             "inventory",
@@ -762,6 +778,7 @@ impl Profiles<'_> {
             "claims",
             "player_metrics",
             "board_scores",
+            "market_listings",
         ]) {
             let deleted = tx.execute(
                 &format!("DELETE FROM {table} WHERE account_id = ?1"),
@@ -770,7 +787,7 @@ impl Profiles<'_> {
             *count = u64::try_from(deleted).unwrap_or(u64::MAX);
         }
         let [characters, inventory, collections, profile_meta, items, ..] = removed;
-        let [.., claims, metrics, board_scores] = removed;
+        let [.., claims, metrics, board_scores, listings] = removed;
         let (wallets, entitlements) = shop::close(&tx, account, RESET_ACTION)?;
         let report = ResetReport {
             snapshot,
@@ -784,6 +801,7 @@ impl Profiles<'_> {
             claims,
             metrics,
             board_scores,
+            listings,
             before_hash,
             after_hash: hash(&tx, account)?,
         };

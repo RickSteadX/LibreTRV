@@ -1,7 +1,7 @@
-//! The hourly challenge in the worlds (challenges design sections 3.3 to 3.7): the run the shared
-//! [`Schedule`] gives a hub or an adventure world, told to its players at their entry and live at
-//! its start and end, and each player's statuses, kept in its profile's `extra`
-//! ([`CHALLENGES_KEY`]) and cached on its member from the join.
+//! The hourly challenge in the worlds: the run the shared [`Schedule`] gives a hub or an adventure
+//! world, told to its players at their entry and live at its start and end, and each player's
+//! statuses, kept in its profile's `extra` ([`CHALLENGES_KEY`]) and cached on its member from the
+//! join.
 //!
 //! A dungeon chest of the run's biome scores for everyone it credits
 //! ([`WorldHost::challenge_chests`]); each tier reached pays its claim, and the day's bonus while
@@ -9,15 +9,15 @@
 //!
 //! Each world's players were last told one run, the world's [`Told`]: set at the first join, moved
 //! only by [`WorldHost::follow_challenges`] at the tick, dropped with the world, so a joiner never
-//! gets a second start (S8). A run's start and end, and a new game day, are worked out in memory
+//! gets a second start. A run's start and end, and a new game day, are worked out in memory
 //! from the stored record (the reading rules of [`Challenger`]) and never written: a player's
-//! record is written only at a gain, a tier and an alert seen (design section 3.4, M2; G14: a
-//! player who leaves without one keeps its old f4 and f6 stored). Only players of Trove mastery
+//! record is written only at a gain, a tier and an alert seen (a player who leaves without one
+//! keeps its old f4 and f6 stored). Only players of Trove mastery
 //! [`Schedule::min_mastery`] and up take part (FACT, `FUN_140638860`).
 //!
-//! An admin can start a run now, stop the one on, and show them (design section 3.9): the hold
-//! is one [`Override`] cell every host shares, which [`WorldHost::run_in`] reads first, so each
-//! world's next [`WorldHost::follow_challenges`] tells the change as it tells the clock's.
+//! An admin can start a run now, stop the one on, and show them: the hold is one [`Override`] cell
+//! every host shares, which [`WorldHost::run_in`] reads first, so each world's next
+//! [`WorldHost::follow_challenges`] tells the change as it tells the clock's.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -55,14 +55,14 @@ struct Status {
     run: i64,
 }
 
-/// A player's challenges as its own 0x250 holds them (design section 3.4): the record the store
-/// keeps, and what is worked out from it in memory.
+/// A player's challenges as its own 0x250 holds them: the record the store keeps, and what is
+/// worked out from it in memory.
 ///
 /// The reading rules: a stored `run` other than the running run's id resets the running key's
 /// status to level 1, progress 0 (made at the end of the statuses when missing), and `seen` to ""
 /// (FACT, `FUN_140638860`), and so does a status last reset for another run (ours, [`Status`]'s
-/// `run`); a day whose end passed starts anew with one daily bonus (OBSERVED f5
-/// 1 in all 14 entries; G7); a run's end clears what the player played (FACT, `FUN_1406387b0`).
+/// `run`); a day whose end passed starts anew with one daily bonus (OBSERVED f5 1 in all 14
+/// entries); a run's end clears what the player played (FACT, `FUN_1406387b0`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Challenger {
@@ -76,15 +76,15 @@ pub(crate) struct Challenger {
     day_ends: i64,
     /// f5 on that day.
     daily_left: i64,
-    /// f3: the key it plays now, worked out at each entry and start (F12).
+    /// f3: the key it plays now, worked out at each entry and start.
     #[serde(skip)]
     key: String,
-    /// f1: the bonus classes of the run it plays, drawn from its account and the run (G9).
+    /// f1: the bonus classes of the run it plays, drawn from its account and the run.
     #[serde(skip)]
     bonus: Vec<i64>,
 }
 
-/// Why an admin's `challenge.start` was refused (design section 3.9).
+/// Why an admin's `challenge.start` was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ChallengeRefusal {
     /// The key is not one of the built rotation's, which it names.
@@ -117,9 +117,9 @@ impl Challenger {
         true
     }
 
-    /// Takes part in `run`, whose challenge has `levels` levels, with the bonus classes `bonus`
-    /// (F7): its record and the key's status reset for it unless they already are, then playing
-    /// it unless its status is done.
+    /// Takes part in `run`, whose challenge has `levels` levels, with the bonus classes `bonus`:
+    /// its record and the key's status reset for it unless they already are, then playing it unless
+    /// its status is done.
     fn begin(&mut self, run: &Run, levels: usize, bonus: Vec<i64>) -> Began {
         let found =
             (self.statuses.iter()).position(|status| status.key.eq_ignore_ascii_case(&run.key));
@@ -252,12 +252,12 @@ impl Challenger {
     }
 }
 
-/// What a world's players were last told of the hourly challenge (design section 3.5).
+/// What a world's players were last told of the hourly challenge.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Told {
     /// The run, `None` between runs.
     run: Option<Run>,
-    /// Its clock's anchor count then ([`crate::world::actions::WorldClock::anchors`]; G11).
+    /// Its clock's anchor count then ([`crate::world::actions::WorldClock::anchors`]).
     anchors: u64,
 }
 
@@ -279,7 +279,7 @@ impl WorldHost {
     }
 
     /// The run on at `wall` in `world` by the admin's hold, else the shared schedule: its tier's
-    /// in an adventure world, the hub's in the hub, none in any other (ours, G10: the Shadow
+    /// in an adventure world, the hub's in the hub, none in any other (ours: the Shadow
     /// Tower's lobby and runs and the cornerstone worlds show the idle service).
     fn run_in(&self, world: WorldId, wall: i64) -> Option<Run> {
         let world = self.registry.instance(world)?.world();
@@ -309,7 +309,7 @@ impl WorldHost {
         }
     }
 
-    /// The service update of `world`'s run `run` (G12); `None` when the entry holds no
+    /// The service update of `world`'s run `run`; `None` when the entry holds no
     /// `challengeservice`.
     fn service_update(
         &self,
@@ -327,7 +327,7 @@ impl WorldHost {
     }
 
     /// The bonus classes `account`'s player draws for the run `run`: [`Schedule::bonus_classes`]
-    /// distinct ones among the classes troved serves, the same at each draw (ours, G9; the exe
+    /// distinct ones among the classes troved serves, the same at each draw (ours; the exe
     /// draws among class ids 0 to 17 less a list not read).
     fn bonus_classes(&self, account: AccountId, run: i64) -> Vec<i64> {
         let mut pool: Vec<i64> = self.classes.iter().map(|(wire, _)| wire).collect();
@@ -417,8 +417,8 @@ impl WorldHost {
     /// Each world's run against what its players were told (module docs): at a change, the old
     /// run's end and the new one's start for each of them, in memory, one frame each, its own
     /// delta first, then the service update; the service again when the world's clock was set
-    /// anew under a run (G11); then each player whose game day ended gets its new daily bonus,
-    /// told and not written. Nothing is stored.
+    /// anew under a run; then each player whose game day ended gets its new daily bonus, told and
+    /// not written. Nothing is stored.
     pub(super) fn follow_challenges(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let worlds: Vec<WorldId> = self.challenge_runs.keys().copied().collect();
@@ -518,7 +518,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's client saw the challenge alert (F13): while it plays a run whose
+    /// `session`'s player's client saw the challenge alert: while it plays a run whose
     /// alert it had not seen, f6 is the run's key, stored and told; otherwise nothing, and no
     /// error (OBSERVED: no answer while they were equal).
     pub(crate) fn challenge_alert_seen(&mut self, store: &mut Store, session: SessionId) {
@@ -554,8 +554,8 @@ impl WorldHost {
         }
     }
 
-    /// The hourly challenge's points of the dungeon chests broken (design section 3.6): a chest
-    /// of a role data/challenges.yaml counts, of one of the run's biomes, in a world running it,
+    /// The hourly challenge's points of the dungeon chests broken: a chest of a role
+    /// data/challenges.yaml counts, of one of the run's biomes, in a world running it,
     /// worth its tier's points, scores for each player it credits.
     pub(super) fn challenge_chests(&mut self, store: &mut Store, chests: &[BrokenChest]) {
         let wall = self.registry.wall_ms(Instant::now());
@@ -667,13 +667,13 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player reached `tier` of the challenge `key` (FACT, `FUN_1406392b0`; design
-    /// section 3.7), its record then `after`, the status at `at`: in one frame, `OnLevelCompleted
+    /// `session`'s player reached `tier` of the challenge `key` (FACT, `FUN_1406392b0`), its
+    /// record then `after`, the status at `at`: in one frame, `OnLevelCompleted
     /// (key, level)`, the day's bonus claim while one is left and the tier's claim, each as many
     /// times as the day gives it ([`WorldHost::claim_copies`]), committed with `after` as their
     /// mark; `OnDailyBonusGranted ()` when the day's was paid; the goods, the receipts and the
-    /// status with f5; then one `$ChallengeRewardFormat` line per claim (G13; the order after the
-    /// event is ours, G8). Counts Challenges Completed. A give refused for any reason but room
+    /// status with f5; then one `$ChallengeRewardFormat` line per claim (the order after
+    /// the event ours). Counts Challenges Completed. A give refused for any reason but room
     /// commits nothing and gives `None`.
     fn tier_reached(
         &mut self,
@@ -728,9 +728,8 @@ impl WorldHost {
         self.challenge_runs.remove(&world);
     }
 
-    /// `challenge.show` (design section 3.9): the runs on now, each with the hub and the zone
-    /// levels it runs in, whether an admin's start or stop holds, the next scheduled start and
-    /// the rotation.
+    /// `challenge.show`: the runs on now, each with the hub and the zone levels it runs in, whether
+    /// an admin's start or stop holds, the next scheduled start and the rotation.
     pub(crate) fn challenge_report(&self) -> ChallengeReport {
         let wall = self.registry.wall_ms(Instant::now());
         let held = self.held().clone();
@@ -768,11 +767,11 @@ impl WorldHost {
         }
     }
 
-    /// `challenge.start` by `actor` (design section 3.9): the rotation's `key` runs from now for
-    /// `minutes` (a scheduled run's length without them) in every hub and adventure world, a
-    /// fresh run that resets each player's status of it; audited. One that ends inside a scheduled
-    /// window hands back to the scheduled run, another run id, so a player's status of its key
-    /// resets again and its tiers can pay a second time that hour (an admin's doing only).
+    /// `challenge.start` by `actor`: the rotation's `key` runs from now for `minutes` (a scheduled
+    /// run's length without them) in every hub and adventure world, a fresh run that resets each
+    /// player's status of it; audited. One that ends inside a scheduled window hands back to the
+    /// scheduled run, another run id, so a player's status of its key resets again and its tiers
+    /// can pay a second time that hour (an admin's doing only).
     pub(crate) fn start_challenge(
         &mut self,
         store: &mut Store,
@@ -803,8 +802,8 @@ impl WorldHost {
         Ok(self.challenge_report())
     }
 
-    /// `challenge.stop` by `actor` (design section 3.9): an admin's run ended, and a scheduled
-    /// run on now kept off until its own end; audited.
+    /// `challenge.stop` by `actor`: an admin's run ended, and a scheduled run on now kept off until
+    /// its own end; audited.
     pub(crate) fn stop_challenge(&mut self, store: &mut Store, actor: Actor) -> ChallengeReport {
         let wall = self.registry.wall_ms(Instant::now());
         *self.held() = match self.schedule.window_ends(wall) {
@@ -840,9 +839,8 @@ fn status_update(
 
 /// The system lines of a tier's claims `keys` (each key once per copy) of the tier named by the
 /// name key `tier`: per claim and item, `$ChallengeRewardFormat` with {0} the item's name, {1} its
-/// count over the copies and {2} the challenge's name (G13). The `extra` count of an item the
-/// Dragon Coin Boosts added is shared over its lines by their counts, so they add up to what was
-/// paid.
+/// count over the copies and {2} the challenge's name. The `extra` count of an item the Dragon
+/// Coin Boosts added is shared over its lines by their counts, so they add up to what was paid.
 fn reward_lines(
     content: &WorldContent,
     keys: &[String],

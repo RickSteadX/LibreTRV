@@ -1,4 +1,4 @@
-//! The tome bars (rewards design section 5.2): the own entity's 0x66, f0 the charge of the tome
+//! The tome bars: the own entity's 0x66, f0 the charge of the tome
 //! on the bar, f2 the week its cooling tomes belong to, f3 those tomes and f4 the auto-use item's
 //! charge (FACT fields, `FUN_1407af2b0`; OBSERVED form at 14 of 14 entries). The client divides
 //! a charge by the tome's own 0x284 f0, so no cap goes with it (FACT).

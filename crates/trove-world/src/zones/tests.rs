@@ -1,7 +1,5 @@
 //! Tests of the zone layout on made-up scenarios. The layout's agreement with an official world
-//! is `the_port_gives_every_cell_the_zone_the_client_gave_it` in
-//! crates/trove-world/tests/it/map_parity.rs; the golden check was the env-gated
-//! `git show 7d24e254:crates/trove-tools/tests/private_zones.rs`.
+//! is `the_port_gives_every_cell_the_zone_the_client_gave_it` in tests/it/map_parity.rs.
 
 use super::*;
 

@@ -1143,7 +1143,7 @@ fn non_canonical_nested_sequences_are_counted() {
     assert_eq!(report.non_canonical, 0);
 }
 
-/// The ticket-only scope (the owner's policy of 2026-10-23) takes the ticket away, its signature
+/// The ticket-only scope takes the ticket away, its signature
 /// and `<token>` wherever they appear, and nothing else: account ids, the email, session tokens
 /// and every message without a ticket travel as they were; the placeholder ticket carries a
 /// placeholder identity, and the login's own account id field stays.
@@ -1199,7 +1199,7 @@ fn the_ticket_only_scope_removes_the_ticket_and_nothing_else() {
     assert_eq!(login.account_id, ACCOUNT_ID);
 }
 
-/// The ticket-and-account-ids scope (trove-contrib's policy of 2026-10-27) takes the ticket away as
+/// The ticket-and-account-ids scope takes the ticket away as
 /// the ticket-only scope does, and replaces the account id with its pseudonym wherever it travels:
 /// the marked fields, the placeholder ticket and its decimal text (padded to the same length, so it
 /// reads as the pseudonym). The email, session tokens and other secrets stay.

@@ -1,4 +1,4 @@
-//! Admin blueprint stamps (docs/showcase.md W6): every block through the guard, one audit row,
+//! Admin blueprint stamps: every block through the guard, one audit row,
 //! the changed blocks for every player, taking a stamp back, and persistence like any edit.
 
 use trove_store::{Aabb, Store, WorldId};

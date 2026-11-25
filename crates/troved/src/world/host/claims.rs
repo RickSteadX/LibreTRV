@@ -1,4 +1,4 @@
-//! A player's Claims window (rewards design section 3): the claims it lists at its entry
+//! A player's Claims window: the claims it lists at its entry
 //! ([`WorldHost::listed_claims`]), the answer to its look at them ([`WorldHost::claims_seen`]),
 //! its CLAIM and CLAIM ALL ([`WorldHost::claim`], [`WorldHost::claim_all`]), an admin's gift
 //! ([`WorldHost::give_gift`]) and a reward of play, paid or waiting ([`WorldHost::give_claim`]).
@@ -20,14 +20,14 @@ use super::{Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{Claiming, Cost, GRANT_ITEM, Product, PurchaseRefusal, RewardsData};
 
-/// An ad-hoc claim's items and text, its row's `adhoc` (design section 2.3).
+/// An ad-hoc claim's items and text, its row's `adhoc`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AdHoc {
     pub(crate) items: Vec<(String, u32)>,
     pub(crate) text: String,
 }
 
-/// What an admin gives (design section 2.7).
+/// What an admin gives.
 pub(crate) enum Gift {
     /// A template's claim, by its key.
     Template(String),
@@ -38,19 +38,16 @@ pub(crate) enum Gift {
 /// Why [`WorldHost::give_gift`] gave nothing.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum GiftRefusal {
-    /// No template of the key.
     #[error("no claim template of that key")]
     NoTemplate,
     /// A template whose requirement level the window would hide it by (FACT f12).
     #[error("the window hides that template behind its requirement")]
     Hidden,
-    /// A claim that does not fit the client's class (the design's guard).
+    /// A claim that does not fit the client's class (ours).
     #[error("that claim does not fit the client's class")]
     Guarded,
-    /// An ad-hoc item the game does not have.
     #[error("the game has no item with that prefab")]
     NoItem,
-    /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -73,7 +70,7 @@ pub(crate) struct Reward<'a> {
     pub(crate) text: Option<&'a [String]>,
 }
 
-/// What [`WorldHost::give_claim`] gave, for its caller's frame (design section 2.6).
+/// What [`WorldHost::give_claim`] gave, for its caller's frame.
 pub(crate) struct Gave {
     /// The goods' own update.
     pub(crate) update: Option<RawMessage>,
@@ -103,9 +100,8 @@ pub(super) struct Listed {
 }
 
 impl WorldHost {
-    /// What `account`'s window lists at an entry whose login began at `started` (design section
-    /// 3.1): its waiting claims, oldest first, then those claimed since, newest first, at most
-    /// [`CLAIMS_KEPT`].
+    /// What `account`'s window lists at an entry whose login began at `started`: its waiting
+    /// claims, oldest first, then those claimed since, newest first, at most [`CLAIMS_KEPT`].
     pub(super) fn listed_claims(
         &self,
         store: &mut Store,
@@ -133,8 +129,8 @@ impl WorldHost {
         listed.take(CLAIMS_KEPT).collect()
     }
 
-    /// `session`'s window looked at its claims `looks` times in one burst (`ClientSeenAll`, design
-    /// section 3.2): the unseen claims it lists are marked seen, and the client is told in one
+    /// `session`'s window looked at its claims `looks` times in one burst (`ClientSeenAll`): the
+    /// unseen claims it lists are marked seen, and the client is told in one
     /// frame.
     ///
     /// # Errors
@@ -173,6 +169,18 @@ impl WorldHost {
     }
 }
 
+/// `account`'s waiting claims that ended by `now` set Expired, kept in `taken`.
+fn expire_claims(store: &mut Store, account: AccountId, now: i64, taken: &mut Taken) {
+    let expired = store.claims().expire(account, now);
+    let expired = expired.inspect_err(|error| warn!(%error, "claims did not expire"));
+    let expired = expired.unwrap_or_default();
+    if !expired.is_empty() {
+        let rows = store.claims().list(account).unwrap_or_default();
+        let rows = rows.into_iter().filter(|row| expired.contains(&row.seq));
+        taken.rows.extend(rows);
+    }
+}
+
 impl WorldHost {
     /// `row` as its window lists it; `None`, logged, when it does not fit its class.
     pub(super) fn listed(&self, row: &ClaimRow) -> Option<Listed> {
@@ -198,8 +206,8 @@ impl WorldHost {
         })
     }
 
-    /// A new waiting claim of the template `key` given at `now`, its expiry the template's
-    /// (design section 3.5); `None` without the template.
+    /// A new waiting claim of the template `key` given at `now`, its expiry the template's; `None`
+    /// without the template.
     pub(super) fn waiting(&self, key: &str, now: i64) -> Option<ClaimRow> {
         let template = self.registry.content().claims.get(key)?;
         let expires_at = match (template.expires_in, template.expiry) {
@@ -214,7 +222,7 @@ impl WorldHost {
         })
     }
 
-    /// A reward of play to `account` (design section 2.2): the claims of `keys` as `claiming`
+    /// A reward of play to `account`: the claims of `keys` as `claiming`
     /// gives them, paid at once or waiting, with `marks`; the caller tells [`Gave`].
     ///
     /// # Errors
@@ -237,7 +245,7 @@ impl WorldHost {
     }
 
     /// [`WorldHost::give_claim`] of `reward`, a row's text kept in its `adhoc` as
-    /// `{"text": [...]}` (design section 2.5).
+    /// `{"text": [...]}`.
     ///
     /// # Errors
     ///
@@ -352,7 +360,7 @@ impl WorldHost {
         delta.ok().filter(|_| !added.is_empty())
     }
 
-    /// Pays `account`'s hidden waiting claims, oldest first, while they fit (design section 2.1),
+    /// Pays `account`'s hidden waiting claims, oldest first, while they fit,
     /// each set Claimed in the commit that gives it; none is listed. Returns their goods' updates,
     /// what the Dragon Coin Boosts added to them, and whether one is left to retry: it did not
     /// fit, or was refused.
@@ -413,7 +421,7 @@ impl WorldHost {
         }
     }
 
-    /// An admin's gift to `account` (design sections 2.7 and 3.6): a claim that waits, listed at
+    /// An admin's gift to `account`: a claim that waits, listed at
     /// once in the window of its player in a world, with the client's toast; whether it is in one.
     ///
     /// # Errors
@@ -482,7 +490,7 @@ impl WorldHost {
         Ok(true)
     }
 
-    /// `session`'s player's CLAIM of its claim `id` (design section 3.3), answered in one frame:
+    /// `session`'s player's CLAIM of its claim `id`, answered in one frame:
     /// a waiting claim its window lists is paid, a repeat succeeds again, and any other gets
     /// `ClaimFailed`.
     pub(crate) fn claim(&mut self, store: &mut Store, session: SessionId, id: &str) {
@@ -491,7 +499,7 @@ impl WorldHost {
         };
         let now = self.registry.wall_ms(Instant::now());
         let mut taken = Taken::default();
-        self.expire_claims(store, account, now, &mut taken);
+        expire_claims(store, account, now, &mut taken);
         let failed = match store.claims().get(account, id) {
             Ok(Some(row)) if row.state == CLAIMED => None,
             Ok(Some(row)) => self.take(store, session, row, now, &mut taken).err(),
@@ -506,7 +514,7 @@ impl WorldHost {
         self.tell_taken(session, taken, answer);
     }
 
-    /// `session`'s player's CLAIM ALL (design section 3.4): its window's waiting claims, oldest
+    /// `session`'s player's CLAIM ALL: its window's waiting claims, oldest
     /// first, each paid as [`WorldHost::claim`] pays it, up to the data's limit at a press.
     pub(crate) fn claim_all(&mut self, store: &mut Store, session: SessionId) {
         let limits = &RewardsData::builtin().claims;
@@ -523,7 +531,7 @@ impl WorldHost {
         member.claimed_all = Some(at);
         let now = self.registry.wall_ms(at);
         let mut taken = Taken::default();
-        self.expire_claims(store, account, now, &mut taken);
+        expire_claims(store, account, now, &mut taken);
         let rows = store.claims().list(account).unwrap_or_else(|error| {
             warn!(%error, "a player's claims did not read; none claimed");
             Vec::new()
@@ -554,19 +562,7 @@ impl WorldHost {
         member.is_some_and(|member| member.claims.iter().any(|claim| Some(claim.key) == key))
     }
 
-    /// `account`'s waiting claims that ended by `now` set Expired, kept in `taken`.
-    fn expire_claims(&self, store: &mut Store, account: AccountId, now: i64, taken: &mut Taken) {
-        let expired = store.claims().expire(account, now);
-        let expired = expired.inspect_err(|error| warn!(%error, "claims did not expire"));
-        let expired = expired.unwrap_or_default();
-        if !expired.is_empty() {
-            let rows = store.claims().list(account).unwrap_or_default();
-            let rows = rows.into_iter().filter(|row| expired.contains(&row.seq));
-            taken.rows.extend(rows);
-        }
-    }
-
-    /// Pays `session`'s waiting claim `row` as of `now` (design section 3.3), kept in `taken`;
+    /// Pays `session`'s waiting claim `row` as of `now`, kept in `taken`;
     /// else the code of its `ClaimFailed`.
     fn take(
         &mut self,

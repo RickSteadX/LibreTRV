@@ -1,8 +1,7 @@
 //! The class abilities' uses and the prefabs they reach, read from the user's own install and
 //! skipped when it is absent (CI has none), as `tests/install.rs` does. The ice mage's figures are
-//! those of docs/research/abilities-icemage.md ("the note"), sections 2 and 4, which come from
-//! build 103-457. These tests were checked on 103-455 and 103-459, which give the same figures;
-//! they run only on the builds of [`BUILDS`], the note's among them.
+//! those of docs/research/abilities-icemage.md ("the note"), sections 2 and 4; the tests run only
+//! on the builds of [`BUILDS`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,9 +13,8 @@ use trove_content::tables::{
 };
 use trove_content::{Install, tables};
 
-/// The builds these tests run on: the note's 103-457, whose figures they hold, and the two
-/// installs they were checked on, 2026-10-28 (the repository's 103-455 copy and the owner's Steam
-/// install, by then 103-459).
+/// The builds these tests run on: the note's 103-457, whose figures they hold, and 103-455 and
+/// 103-459, which they were checked on.
 const BUILDS: [&str; 3] = [
     "STABLE-103-455-A-339046",
     "STABLE-103-457-A-339204",
@@ -495,7 +493,7 @@ fn the_conveyances_block_converters_read_their_filters_shapes_and_periods() {
     let (_, _, prefabs) = require_tables!();
     let converter = |name: &str| {
         let path = format!("abilities/equipment/{name}");
-        prefabs.get(&path).unwrap().converter
+        prefabs.get(&path).unwrap().converter.clone()
     };
     let read = |name| {
         let read = converter(name).unwrap();
@@ -519,6 +517,13 @@ fn the_conveyances_block_converters_read_their_filters_shapes_and_periods() {
         read("mount_block_destroyer_drill"),
         ([0, 500], 2, drill, [0.0, 0.7, 0.0])
     );
+    // The world types each never acts in: the harvester club worlds and delves, the destroyers
+    // every type but club worlds and vault clubs' (clubs design F22).
+    let refused = |name| converter(name).unwrap().refused;
+    assert_eq!(refused("mount_block_harvester"), [11, 17]);
+    let destroyers = [0, 1, 10, 12, 13, 14, 20, 100, 17];
+    assert_eq!(refused("mount_block_destroyer"), destroyers);
+    assert_eq!(refused("mount_block_destroyer_drill"), destroyers);
     // A clause it does not read, a mode it does not run: they stay off.
     assert_eq!(converter("mount_block_garden_withered"), None);
     assert_eq!(converter("mount_block_water_ice"), None);
@@ -648,11 +653,11 @@ fn three_ice_mage_prefabs_are_dead() {
 
 /// The engine-ready abilities: the listed ones and the ready use items and gems no class lists add
 /// up to the ready count, the ice mage's bar runs, and the Gunslinger's, the Lunar Lancer's and the
-/// Dracolyte's uses read the fields troved plays (plan step 1 and the classes' steps).
+/// Dracolyte's uses read the fields troved plays.
 #[test]
 fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     let (install, uses, effects) = require_tables!();
-    // The ready use items and gems no class lists (strike step B2, chloromancer step C9).
+    // The ready use items and gems no class lists.
     let listed: BTreeSet<&str> = uses
         .classes()
         .flat_map(|class| uses.class_abilities(class))
@@ -672,8 +677,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .count();
     let ready_listed = listed.iter().filter(|path| uses.engine_ready(path)).count();
     assert_eq!(ready_listed + use_items, uses.engine_ready_count());
-    // Each class's subclass passive is read, a lone 0x12A at slot type 34, and all 18 run
-    // (subclass step SC2, subclass passives steps SP1 to SP4).
+    // Each class's subclass passive is read, a lone 0x12A at slot type 34, and all 18 run.
     let passives: Vec<(&str, &str)> = uses.subclass_passives().collect();
     assert_eq!(passives.len(), 18);
     let mut inert = Vec::new();
@@ -686,8 +690,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         }
     }
     assert!(inert.is_empty(), "{inert:?}");
-    // Subclass passives step SP1: the ready items whose chain holds a trigger of f26 or f35 are
-    // the three passives; the other users are no item's (prestige rings, an orphan).
+    // The ready items whose chain holds a trigger of f26 or f35 are the three passives; the other
+    // users are no item's (prestige rings, an orphan).
     let reads_sp1 = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
         Some(EffectDetail::Trigger(trigger)) => trigger.on_dealt_type.is_some() || trigger.on_low,
         _ => false,
@@ -737,10 +741,10 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         })
         .collect();
     assert_eq!(speeds, [95.0, 97.0, 100.0, 105.0, 110.0, 120.0, 125.0]);
-    // Subclass passives step SP2: the 18 `Basic` places with a start velocity all run, and the
-    // one ready item reaching one is the Pirate Lord's passive. The others are the lucky pets',
-    // two crafting items', and mobs' (the mantas' own and the Amperium Punchbot's key), which are
-    // no item's; Flakbeard's and the briefcase thrower's stay out on their auras' class.
+    // The 18 `Basic` places with a start velocity all run, and the one ready item reaching one is
+    // the Pirate Lord's passive. The others are the lucky pets', two crafting items', and mobs'
+    // (the mantas' own and the Amperium Punchbot's key), which are no item's; Flakbeard's and the
+    // briefcase thrower's stay out on their auras' class.
     let started = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
         Some(EffectDetail::Spawn(spawn)) => {
             spawn.place.eq_ignore_ascii_case(tables::BASIC) && spawn.launch.is_some()
@@ -763,10 +767,10 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .map(|held| held.path.as_str())
         .collect();
     assert_eq!(sp2_items, [subclass("pirate_lord/pirate_lord")]);
-    // Subclass passives step SP3: the ready items whose chain holds a trigger of f17, or of f22
-    // beside a hit event, are the Tomb Raiser's passive (since step SP4) and the 24 all-class
-    // Explosive Epilogue and Pyrodisc large gems, which troved does not socket
-    // (`Registry::class_gems`). The puppy pets' bone procs stay out on their ally effect.
+    // The ready items whose chain holds a trigger of f17, or of f22 beside a hit event, are the
+    // Tomb Raiser's passive and the 24 all-class Explosive Epilogue and Pyrodisc large gems, which
+    // troved does not socket (`Registry::class_gems`). The puppy pets' bone procs stay out on their
+    // ally effect.
     let reads_sp3 = |prefab: &&Prefab| match prefab.effect.as_ref().map(|e| &e.detail) {
         Some(EffectDetail::Trigger(t)) => {
             let hits = t.on_taken
@@ -813,10 +817,9 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         _ => false,
     };
     assert_eq!(effects.iter().filter(near_blocked).count(), 0);
-    // Subclass passives step SP4: the ready items whose chain reaches a `minionShooter` are the
-    // Tomb Raiser's passive (pet3) and the Fae Trickster's prestige Mobilize, a swap-in that only
-    // a prestige root swaps onto the bar, which no held item reaches; the Pirate Lord's prestige
-    // cannoneer is no item's.
+    // The ready items whose chain reaches a `minionShooter` are the Tomb Raiser's passive (pet3)
+    // and the Fae Trickster's prestige Mobilize, a swap-in that only a prestige root swaps onto the
+    // bar, which no held item reaches; the Pirate Lord's prestige cannoneer is no item's.
     let shoots = |prefab: &&Prefab| {
         (prefab.behaviour.as_ref()).is_some_and(|b| b.is(tables::Behaviour::MINION_SHOOTER))
     };
@@ -860,8 +863,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
             .any(|path| path == mods.path.as_str())
     );
     assert!(!uses.engine_ready(&mods.path));
-    // The gunslinger's charged shots by key: percent, speed and energy, after f8 (gunslinger step
-    // GS2).
+    // The gunslinger's charged shots by key: percent, speed and energy, after f8.
     let charged = |name: &str| {
         let path = format!("abilities/gunslinger/revamp/{name}");
         let Some(UseKind::Charged(charged)) = uses.get(&path).map(|held| &held.kind) else {
@@ -883,7 +885,7 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     free[1].1 = 50.0;
     assert_eq!(charged("charge_shot_full_charge"), (0.0, free));
     // Lucky Shot's proc blocked by four tags, its execute at 35 % and its dodge's removal of
-    // both slow falls (gunslinger step GS4).
+    // both slow falls.
     let detail = |name: &str| {
         let path = format!("abilities/gunslinger/revamp/{name}");
         let effect = effects.get(&path).and_then(|found| found.effect.as_ref());
@@ -915,10 +917,9 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     ];
     let falls = falls.map(|name| format!("abilities/gunslinger/revamp/{name}"));
     assert!(remove.paths == falls && remove.tags.is_empty());
-    // With its swap, f16 false beside f2, the passive is ready (gunslinger step GS5).
+    // With its swap, f16 false beside f2, the passive is ready.
     assert!(uses.engine_ready("abilities/gunslinger/revamp/passive_instant_charge_shot"));
-    // Blast Jump's leap is ready; the lunar lancer's, with f18 and a gain, is too since its step
-    // LL1 (gunslinger step GS6).
+    // Blast Jump's leap is ready; the lunar lancer's, with f18 and a gain, is too.
     let leap = |path: &str| match uses.get(path).map(|held| &held.kind) {
         Some(UseKind::BlastLeap(leap)) => leap.clone(),
         other => panic!("{path}: {other:?}"),
@@ -941,8 +942,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     assert!(matches!(read, Some(UseKind::BlastLeap(leap)) if !leap.unknown()));
     assert!(uses.get(bounce).is_none());
     assert!(uses.len() > 100, "{} abilities", uses.len());
-    // A player's held channel (the Dracolyte's step DR1): both flames are ready and start at their
-    // state's `start_fire` on their own rig, the buffed one on the dragon's.
+    // A player's held channel: both flames are ready and start at their state's `start_fire` on
+    // their own rig, the buffed one on the dragon's.
     let channels = tables::ClassChannels::load(install, uses, effects).expect("channels");
     for (name, set) in [
         ("basic_attack_normal", "dracolyte.gsf"),
@@ -957,8 +958,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         let start = channel.start(posed);
         assert!(start.is_some(), "{name}: no start event on {set}");
     }
-    // Fireborn (the Dracolyte's step DR3): its triggers' f20 reads, so it is ready, and the
-    // converter they apply reads its filter.
+    // Fireborn: its triggers' f20 reads, so it is ready, and the converter they apply reads its
+    // filter.
     let passive = "abilities/dracolyte/passive_master_buff";
     assert!(uses.engine_ready(passive), "{:?}", uses.readiness(passive));
     let ice = effects.get("abilities/dracolyte/passive_effect_convert_ice");
@@ -974,8 +975,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         own.chain(prefab.inline_details())
     });
     assert!(details.any(|detail| matches!(detail, EffectDetail::Trigger(t) if t.removes_at_end)));
-    // Spit Fire (the Dracolyte's step DR5): its breath reads two tiers and is ready, its shot's
-    // prestige nova cut from its chain by its tag.
+    // Spit Fire: its breath reads two tiers and is ready, its shot's prestige nova cut from its
+    // chain by its tag.
     let spit = uses.get("abilities/dracolyte/dragon").expect("Spit Fire");
     let UseKind::Breath(breath) = &spit.kind else {
         panic!("{}: no 0x198", spit.path)
@@ -1009,13 +1010,12 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .filter(|path| uses.engine_ready(path))
         .collect();
     // Spit Fire and the prestige ring's copy, which only that ring's swap puts on a bar, the
-    // install's breaths; since the Tomb Raiser's step TR9 its beams and their prestige copy too,
-    // whose leeches `setnone` gates by zone (its class listed since TR12), and since the
-    // Revenant's step RV1 its stab, Bash and gem Bash, whose leeches of every hit are gated so,
-    // and since its step RV5 its passive, whose spawner `setnone` gates by its cooldown's tag;
-    // since candybarbarian step CB1 the unlisted Shadow Hunter's passive, its drop personal; and
-    // since piratelord step PC2 the unlisted First Mate and its gem's, whose upgrades tag the
-    // owner unless `setnone` finds the turret's own `cannon_track_upgrades`.
+    // install's breaths; the Tomb Raiser's beams and their prestige copy too, whose leeches
+    // `setnone` gates by zone; the Revenant's stab, Bash and gem Bash, whose leeches of every hit
+    // are gated so, and its passive, whose spawner `setnone` gates by its cooldown's tag; the
+    // unlisted Shadow Hunter's passive, its drop personal; and the unlisted First Mate and its
+    // gem's, whose upgrades tag the owner unless `setnone` finds the turret's own
+    // `cannon_track_upgrades`.
     let nova = "abilities/mods_02/dracolyte/primaryability_nova_ability";
     let setnone_gated = [
         "abilities/mods_02/tombraiser/basicattack_360_ability",
@@ -1038,9 +1038,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
         .map(|held| held.path.as_str())
         .collect();
     assert_eq!(breaths, ready[..2]);
-    // Avatar of Flame (the Dracolyte's step DR7): its polymorph reads, so it is ready; of the
-    // install's polymorphs the engine runs, its own, the dino tamer's mount's and the Lunar
-    // Lancer's two.
+    // Avatar of Flame: its polymorph reads, so it is ready; of the install's polymorphs the engine
+    // runs, its own, the dino tamer's mount's and the Lunar Lancer's two.
     let avatar = "abilities/dracolyte/dragonman";
     assert!(uses.engine_ready(avatar), "{:?}", uses.readiness(avatar));
     let runs = |prefab: &&Prefab| prefab.polymorph().is_some_and(|form| !form.unread);
@@ -1064,8 +1063,8 @@ fn the_ready_count_adds_up_and_the_class_uses_read_their_fields() {
     let mount = "abilities/dinotamer/dinomount_effect_polymorph";
     assert_eq!(paths, [mount, own, lancer, revamp]);
     assert!(form.contains(&(own, Some(&dragon))));
-    // The gem's minion (the Dracolyte's step DR10): its walker's channel and its drain run, so
-    // `idol_bomb2` is ready, and its flame starts at its state's `start_fire` on the dragon rig.
+    // The gem's minion: its walker's channel and its drain run, so `idol_bomb2` is ready, and its
+    // flame starts at its state's `start_fire` on the dragon rig.
     let gem = "abilities/dracolyte/idol_bomb2";
     assert!(uses.engine_ready(gem), "{:?}", uses.readiness(gem));
     let minion = "abilities/dracolyte/idol_bomb2_effect_minion";
@@ -1105,8 +1104,8 @@ fn brain_uses(effects: &Prefabs) -> BTreeSet<&str> {
         .collect()
 }
 
-/// The Tomb Raiser's step TR1: the passive's skeleton gate reads `setall[WorldType, fuel]` and the
-/// beams' leeches `ZoneTag`, and the urn's overstuffed mark waits on a tag no ability gives.
+/// The Tomb Raiser: the passive's skeleton gate reads `setall[WorldType, fuel]` and the beams'
+/// leeches `ZoneTag`, and the urn's overstuffed mark waits on a tag no ability gives.
 #[test]
 fn the_chain_conditions_read() {
     let (_, uses, effects) = require_tables!();
@@ -1144,8 +1143,8 @@ fn the_chain_conditions_read() {
     assert!(tagging.is_empty(), "{tagging:?}");
 }
 
-/// The Tomb Raiser's step TR2: ghost form ends by its s1.f7 and Bonetourage's splitter waits its
-/// s1.f10; no ready brain use reaches a held list, whose refresh would apply it again.
+/// The Tomb Raiser's ghost form ends by its s1.f7 and Bonetourage's splitter waits its s1.f10; no
+/// ready brain use reaches a held list, whose refresh would apply it again.
 #[test]
 fn delays_and_f7_ends_read_and_no_ready_brain_use_holds_a_list() {
     let (_, _, effects) = require_tables!();
@@ -1169,8 +1168,8 @@ fn delays_and_f7_ends_read_and_no_ready_brain_use_holds_a_list() {
     assert!(mob_held.is_empty(), "{mob_held:?}");
 }
 
-/// The Tomb Raiser's step TR4: ghost form's drain takes 5 energy each 0.1 s and ends at under 1,
-/// and readiness lets it and keeps no drain off.
+/// The Tomb Raiser's ghost form's drain takes 5 energy each 0.1 s and ends at under 1, and
+/// readiness lets it and keeps no drain off.
 #[test]
 fn energy_drains_read_and_readiness_keeps_no_drain_off() {
     let (_, uses, effects) = require_tables!();
@@ -1191,13 +1190,13 @@ fn energy_drains_read_and_readiness_keeps_no_drain_off() {
         .filter_map(|held| uses.readiness(&held.path).cloned());
     let unread = items.chain(brain).flat_map(|ready| ready.unread);
     let held_back: BTreeSet<String> = unread.filter(|path| drain_of(path).is_some()).collect();
-    // None: the frenzy's, whose finder tests its owner in a set, is read since step TR5.
+    // None: the frenzy's, whose finder tests its owner in a set, is read.
     assert!(held_back.is_empty(), "{held_back:?}");
 }
 
-/// The Tomb Raiser's step TR5: its finders read their trees, its recount and its golem's absorb
-/// test their owner, its find-owner finders take the players anywhere, and a 0x108 reads s2.f4.
-/// No ready brain use's 0x108 finds a friend.
+/// The Tomb Raiser's finders read their trees, its recount and its golem's absorb test their owner,
+/// its find-owner finders take the players anywhere, and a 0x108 reads s2.f4. No ready brain use's
+/// 0x108 finds a friend.
 #[test]
 fn finder_trees_and_the_holders_s2_f4_read() {
     let (_, _, effects) = require_tables!();
@@ -1277,8 +1276,8 @@ fn finder_trees_and_the_holders_s2_f4_read() {
     }
 }
 
-/// The Solarion's step SO6: the sort `EntityType` is read with its list, and the Solarion gem's
-/// finder's alone holds it.
+/// The Solarion: the sort `EntityType` is read with its list, and the Solarion gem's finder's alone
+/// holds it.
 #[test]
 fn the_entity_type_sort_reads_its_list() {
     let (_, _, effects) = require_tables!();
@@ -1291,8 +1290,8 @@ fn the_entity_type_sort_reads_its_list() {
     assert_eq!(holders[0].finder.as_ref().expect(gem).sort_types, [44, 0]);
 }
 
-/// The Solarion's step SO7, read from the install: the taunts with a finder of their own, Solar
-/// Flare's and an August 2022 NPC's, the flare's of its caster (f3 0) finding the phoenix.
+/// The Solarion, read from the install: the taunts with a finder of their own, Solar Flare's and an
+/// August 2022 NPC's, the flare's of its caster (f3 0) finding the phoenix.
 #[test]
 fn the_taunts_with_a_finder_read() {
     let (_, _, effects) = require_tables!();
@@ -1330,11 +1329,11 @@ fn the_taunts_with_a_finder_read() {
     );
 }
 
-/// The Solarion's step SO8: a minion whose 0x02 f6 is set is fought by the mobs unless it or its
-/// at-spawn effects hold `noaggro` or `nottargetable`, as troved's `Sim::fought` reads it: the
-/// neon ninja's decoy, the Dracolyte's gem minion and the Tomb Raiser's skeleton are; the
-/// Chloromancer's plant, the Boomeranger's phoenix, the golem and the banshee are not (as lures
-/// the golem and the banshee are fought anyway since piratelord step PC5).
+/// A minion whose 0x02 f6 is set is fought by the mobs unless it or its at-spawn effects hold
+/// `noaggro` or `nottargetable`, as troved's `Sim::fought` reads it: the neon ninja's decoy, the
+/// Dracolyte's gem minion and the Tomb Raiser's skeleton are; the Chloromancer's plant, the
+/// Boomeranger's phoenix, the golem and the banshee are not (as lures the golem and the banshee are
+/// fought anyway).
 #[test]
 fn the_minions_of_0x02_f6_are_fought_unless_their_tags_say_not() {
     let (_, _, effects) = require_tables!();
@@ -1371,8 +1370,8 @@ fn the_minions_of_0x02_f6_are_fought_unless_their_tags_say_not() {
     }
 }
 
-/// The Solarion's step SO9, read from the install: the minions only a player's 0x11A of f9 false
-/// spawns are born `noloot`, and the phoenix is one.
+/// Read from the install: the minions only a player's 0x11A of f9 false spawns are born `noloot`,
+/// and the phoenix is one.
 #[test]
 fn the_minions_of_f9_false_drop_nothing() {
     let (_, uses, effects) = require_tables!();
@@ -1404,8 +1403,8 @@ fn the_minions_of_f9_false_drop_nothing() {
     );
 }
 
-/// The Solarion's step SO11, read from the install: its basic attack is the one 0x7E0, a 0xBA's
-/// fields of fuel 15 spending 0 over the dump's four rows {spend, threshold, yaws}.
+/// The Solarion, read from the install: its basic attack is the one 0x7E0, a 0xBA's fields of fuel
+/// 15 spending 0 over the dump's four rows {spend, threshold, yaws}.
 #[test]
 fn the_multishot_reads_its_rows() {
     let (_, uses, _) = require_tables!();
@@ -1444,10 +1443,9 @@ fn the_multishot_reads_its_rows() {
     assert_eq!(read, (15, 0.0, 40.0, false));
 }
 
-/// The Solarion's step SO12, read from the install: the toggles (0x10E f17) are the dinotamer's
-/// two, whose off press waits 2 s (f18), the Solarion's two and the spirit tank's, so no class
-/// listed before the Solarion holds one; the Solarion's two run, the spirit tank's since its
-/// step RV2, and the Dino Tamer's since its step DT6 (listed since DT7).
+/// Read from the install: the toggles (0x10E f17) are the dinotamer's two, whose off press waits 2
+/// s (f18), the Solarion's two and the spirit tank's, so no class listed before the Solarion holds
+/// one; the Solarion's two run, the spirit tank's, and the Dino Tamer's.
 #[test]
 fn the_toggles_are_the_five_self_casts_and_all_five_run() {
     let (_, uses, _) = require_tables!();
@@ -1468,8 +1466,8 @@ fn the_toggles_are_the_five_self_casts_and_all_five_run() {
     let ready: Vec<&str> = (toggles.iter().map(|(path, _)| *path))
         .filter(|path| uses.engine_ready(path))
         .collect();
-    // The Revenant's Spears since its step RV2 (listed since RV7), its shaped hit's block part read;
-    // the Dino Tamer's two mounts since its step DT6, their no-ride run.
+    // The Revenant's Spears, its shaped hit's block part read; the Dino Tamer's two mounts, their
+    // no-ride run.
     let want = [
         "abilities/dinotamer/dinomount",
         "abilities/dinotamer/dinomount_dinotime",
@@ -1480,9 +1478,9 @@ fn the_toggles_are_the_five_self_casts_and_all_five_run() {
     assert_eq!(ready, want);
 }
 
-/// The Solarion's step SO13, read from the install: a damage over time a player's chain casts
-/// now takes its s1.f8 mods and s1.f11 growth, and the Solarion's three, its minions' among them,
-/// each give their holder ×0.975 PhysicalDamage and grow 2 % a refresh.
+/// The Solarion, read from the install: a damage over time a player's chain casts takes its
+/// s1.f8 mods and s1.f11 growth, and the Solarion's three, its minions' among them, each give their
+/// holder ×0.975 PhysicalDamage and grow 2 % a refresh.
 #[test]
 fn a_players_damage_over_time_takes_its_mods_and_the_solarions_three_lower_damage() {
     let (_, uses, effects) = require_tables!();
@@ -1538,8 +1536,8 @@ fn the_trap_blocks_prefabs_run_whole() {
     }
 }
 
-/// The fuses run by their data (strike B4): a bag's big bomb on the engine, and the Boomeranger's
-/// bomb, whose chain runs while its own f24 keeps it off until its class's step.
+/// The fuses run by their data: a bag's big bomb on the engine, and the Boomeranger's bomb, whose
+/// chain runs while its own f24 keeps it off.
 #[test]
 fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
     let (install, uses, prefabs) = require_tables!();
@@ -1616,8 +1614,7 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
         ((1, Some(1)), (5, Some(1)))
     );
     // The fuses on the mob side that an ability reaches are the Dracolyte's two idols, each taking
-    // 1 a hit (the Dracolyte's step DR8), and the Fae Trickster subclass passive's nine bomb tiers
-    // (subclass step SC2).
+    // 1 a hit, and the Fae Trickster subclass passive's nine bomb tiers.
     let reached: BTreeSet<String> = (uses.iter())
         .flat_map(|held| prefabs.reach(held.reaches()).prefabs)
         .filter(|prefab| prefab.on_mob_side())
@@ -1639,7 +1636,7 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
     );
 }
 
-/// The Boomeranger's two bullets are 0x22A by their data (Boomeranger step A4).
+/// The Boomeranger's two bullets are 0x22A by their data.
 #[test]
 fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance() {
     let (install, uses, _) = require_tables!();
@@ -1719,7 +1716,7 @@ fn the_boomerangs_are_returners_with_a_second_hit_and_a_turn_at_their_distance()
 }
 
 /// `boomeranger_ability`, a bar item's alone, is the only tag of a bar item a gate asks for: the
-/// bar's tags in a requirement's `Tags` reach this one cut and no other (Boomeranger step A3).
+/// bar's tags in a requirement's `Tags` reach this one cut and no other.
 #[test]
 fn the_bow_triples_cuts_read_their_fields_and_their_gates_tag_alone_sits_on_a_bar() {
     let (install, uses, _) = require_tables!();
@@ -1764,7 +1761,7 @@ fn the_bow_triples_cuts_read_their_fields_and_their_gates_tag_alone_sits_on_a_ba
     );
 }
 
-/// Boomeranger step A7, read from the install: the third swing's key throws one cyclone from a
+/// The Boomeranger, read from the install: the third swing's key throws one cyclone from a
 /// ring, its pulses and cap as the prefabs write them.
 #[test]
 fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
@@ -1798,9 +1795,9 @@ fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
     assert!(uses.engine_ready(&revamp("passive_dummy")));
 }
 
-/// Boomeranger step A8b, read from the install: Final Fairy's trigger, its payload's hide and the
-/// familiar on the bar; the passive and the familiar run whole; a minion's 0x216 runs (piratelord
-/// step PC2), so First Mate's turret does not keep it from the engine.
+/// The Boomeranger, read from the install: Final Fairy's trigger, its payload's hide and the
+/// familiar on the bar; the passive and the familiar run whole; a minion's 0x216 runs, so
+/// First Mate's turret does not keep it from the engine.
 #[test]
 fn final_fairy_and_the_familiar_read_and_run_whole() {
     let (_, uses, prefabs) = require_tables!();
@@ -1834,7 +1831,7 @@ fn final_fairy_and_the_familiar_read_and_run_whole() {
     assert!(uses.engine_ready("abilities/piratelord/cannon"));
 }
 
-/// Boomeranger step A6, read from the install: a bow hold's shots play the state's cycle, which
+/// The Boomeranger, read from the install: a bow hold's shots play the state's cycle, which
 /// closes on the key its cuts wear; the third swing alone holds the key the cyclone wears, at
 /// 0.5 s; and both weapons' slows read.
 #[test]
@@ -1906,7 +1903,7 @@ fn the_boomerangers_keys_are_its_animations_and_its_weapons_slow() {
     }
 }
 
-/// The catalog's throwers and launchers, wherever they sit, are use items (strike B2 and B3).
+/// The catalog's throwers and launchers, wherever they sit, are use items.
 #[test]
 fn the_catalogs_throwers_and_launchers_are_use_items() {
     let (install, uses, _) = require_tables!();
@@ -2282,9 +2279,8 @@ fn the_chloromancers_plants_are_creatures_that_start_at_1_of_100_and_grow_and_ca
     );
 }
 
-/// The bard's step BD3, its first step: its three swings, read as troved reads a listed class's
-/// swapped swings, each play the three animations, whose hit falls with the `melee_0N` key of
-/// Bardsong's basic window.
+/// The bard's three swings, read as troved reads a listed class's swapped swings, each play the
+/// three animations, whose hit falls with the `melee_0N` key of Bardsong's basic window.
 #[test]
 fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
     let (install, _, _) = require_tables!();
@@ -2305,9 +2301,9 @@ fn the_bards_swings_carry_their_hits_and_their_melee_keys() {
     }
 }
 
-/// Glitches step GL3, read from the install: the Lunar Lancer's transform is the one skin body
-/// whose head parts draw at another scale than their own (FACT `FUN_14073e820`: a part at a head
-/// point takes its body's head scale).
+/// Read from the install: the Lunar Lancer's transform is the one skin body whose head parts draw
+/// at another scale than their own (FACT `FUN_14073e820`: a part at a head point takes its body's
+/// head scale).
 #[test]
 fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
     let (install, ..) = require_tables!();
@@ -2335,9 +2331,9 @@ fn the_lunar_lancers_transform_alone_draws_its_head_at_another_scale() {
     assert_eq!(redrawn.keys().collect::<Vec<_>>(), [transform]);
 }
 
-/// Piratelord step PC4, read from the install: every skin that dresses the Pirate Captain's decoy
-/// skeleton, the level skins and the costumes, hangs a part at each attach point of both decoys'
-/// 0x1B2, so troved finds each lost part's piece in the dressing of its birth.
+/// Read from the install: every skin that dresses the Pirate Captain's decoy skeleton, the level
+/// skins and the costumes, hangs a part at each attach point of both decoys' 0x1B2, so troved finds
+/// each lost part's piece in the dressing of its birth.
 #[test]
 fn every_skin_dressing_the_pirate_decoys_hangs_a_piece_on_each_of_their_parts() {
     let (install, _, prefabs) = require_tables!();

@@ -1,8 +1,7 @@
-//! `server.metrics` end to end (benchmark steps BM1 and BM2): the hub's world thread counts a
-//! client's movement ticks with their waits and its thinks with their lateness, labels each job by the
-//! function it was written in, and reading its numbers queues no job, while `world.list` queues
-//! one a call; each world counts what its players were sent and holds in their outboxes. Every
-//! value is made up.
+//! `server.metrics` end to end: the hub's world thread counts a client's movement ticks with
+//! their waits and its thinks with their lateness, labels each job by the function it was written
+//! in, and reading its numbers queues no job, while `world.list` queues one a call; each world
+//! counts what its players were sent and holds in their outboxes. Every value is made up.
 
 mod support;
 

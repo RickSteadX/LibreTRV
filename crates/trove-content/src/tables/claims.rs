@@ -1,5 +1,5 @@
 //! The claims, `prefabs/claim/*.binfab`: what a claim key grants, as a recipe's claim result
-//! names it (crafting design section 4).
+//! names it.
 //!
 //! OBSERVED, the 103-457 install: 22 files, each a string map in its root field 0 from the claim
 //! key to the claim. A claim's first section holds its own object, whose field 0 names its type
@@ -11,8 +11,7 @@
 //! `PLAYERCLASS_BARD`); a `ClaimPoints` gives the cubits of field 0 after it, the raw int (its texts
 //! name that amount, `$meta_rewardId_11_description` "500 Cubits"); a `ClaimPrefab` lists its
 //! items in field 0 of the object, each a prefab and a count; a `ClaimCompound` lists claims in
-//! field 0 of the object, each its type, its text, then its own fields (`quest_star_bar`). These
-//! are kept.
+//! field 0 of the object, each its type, its text, then its own fields (`quest_star_bar`).
 
 use std::collections::BTreeMap;
 
@@ -44,7 +43,7 @@ pub struct Claim {
     /// The claim as the client reads it, every section, base first ([`template_claim`]); empty
     /// for a template not of that form.
     pub object: Vec<u8>,
-    /// Its base section's f11: whether the install pays it at once (rewards design section 2.2).
+    /// Its base section's f11: whether the install pays it at once.
     pub auto: bool,
     /// The template's f0, the seconds until it expires: 0 for none, -1 never (INFERRED).
     pub expires_in: i64,
@@ -231,8 +230,8 @@ impl Claims {
 pub const STAR_BAR_PATH: &str = "prefabs/quest/questhistory.binfab";
 
 /// The claims the Star Bar's fills pay, field 0 of [`STAR_BAR_PATH`] (FACT, 103-457: five
-/// `StarBarFillReward`s `{0: claim, 1: Patron claim}`, `quest_star_bar` to `_5`; rewards design
-/// section 4.1). Its field 1, the quests' claim limits, is not read.
+/// `StarBarFillReward`s `{0: claim, 1: Patron claim}`, `quest_star_bar` to `_5`). Its field 1,
+/// the quests' claim limits, is not read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct StarBarTiers {
     /// Each fill's claim and its Patron claim, in order.
@@ -282,8 +281,7 @@ impl StarBarTiers {
 pub const NEW_PLAYER_PATH: &str = "prefabs/dailylogin/newplayer.binfab";
 
 /// A daily login schedule (FACT, 103-457 [`NEW_PLAYER_PATH`]: f0 whether it runs, f1 its
-/// `KLoginRewardType`, `NewPlayer` 0, f2 each day's claim and f3 its Patron claim; rewards design
-/// section 4.5).
+/// `KLoginRewardType`, `NewPlayer` 0, f2 each day's claim and f3 its Patron claim).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LoginSchedule {
     /// Whether it runs; the client opens no window for one that does not.
@@ -345,7 +343,7 @@ mod tests {
         let install = Install::open(root).unwrap();
         let claims = Claims::load(&install).unwrap();
         let english = LanguageTable::load(&install, "en").unwrap();
-        // FACT, 103-457: the mastery claims of cubits give what their texts say (shop design S14).
+        // FACT, 103-457: the mastery claims of cubits give what their texts say.
         let mut cubits = 0;
         for id in 1..=1_000 {
             let Some(claim) = claims.get(&format!("meta_rewardId_{id}")) else {
@@ -365,20 +363,20 @@ mod tests {
         let flux = ("item/crafting/flux".to_owned(), 500);
         let dragonite = ("item/crafting/dragondiamond".to_owned(), 1);
         assert_eq!((bar.points, &bar.items[..]), (500, &[flux, dragonite][..]));
-        // A leaflet's waits a day (rewards design section 3.5); a tome's pays at once.
+        // A leaflet's waits a day; a tome's pays at once.
         let leaflet = claims.get("leaflet_depths_chocolatealgae").unwrap();
         assert_eq!((leaflet.auto, leaflet.expires_in), (false, 86_400));
         assert!(claims.get("tome_flux").unwrap().auto);
         let tiers = StarBarTiers::load(&install).unwrap();
         assert_eq!(tiers.tiers.len(), 5);
-        // The weekdays' stat rows: Wednesday's GemEfficiency +10, Saturday's two (section 4.4).
+        // The weekdays' stat rows: Wednesday's GemEfficiency +10, Saturday's two.
         let bonuses = crate::tables::DailyBonuses::load(&install).unwrap();
         let days = bonuses.stats.iter().map(|(day, rows)| (*day, rows.len()));
         assert_eq!(days.collect::<Vec<_>>(), [(2, 1), (3, 1), (5, 2), (6, 1)]);
         assert_eq!((bonuses.on(2)[0].stat, bonuses.on(2)[0].amount), (33, 10.0));
         assert_eq!(tiers.next(4, true), Some("quest_star_bar_patron_5"));
         // The seven New Player days, the first of cubits alone, 1,000 by the raw int the mastery
-        // texts confirm (section 4.5).
+        // texts confirm.
         let days = LoginSchedule::load(&install).unwrap().unwrap();
         assert_eq!((days.enabled, days.id, days.days.len()), (true, 0, 7));
         assert_eq!(days.patron[6], "newplayer_patronbonus_dayseven");
@@ -387,7 +385,7 @@ mod tests {
             (first.points, first.items.len(), first.auto),
             (1_000, 0, true)
         );
-        // The tomes' and a leaflet's fills (0x284, rewards design section 5.1).
+        // The tomes' and a leaflet's fills (0x284).
         let tome = |path: &str| {
             let prefab = install.read(&format!("prefabs/{path}.binfab")).unwrap();
             let tome = crate::tables::item_def(path, &prefab)
@@ -412,7 +410,7 @@ mod tests {
             wanted.map(|(n, l, k)| (n, l, k.to_owned()))
         );
         assert!(claims.get("tome_flux").is_some());
-        // A leaflet is food for the Edible slot, so any class equips it (rewards design rw8).
+        // A leaflet is food for the Edible slot, so any class equips it.
         let prefab = install.read(&format!("prefabs/{leaflet}.binfab")).unwrap();
         let def = crate::tables::item_def(leaflet, &prefab).unwrap();
         let equip = def.equip.map(|equip| (equip.slot_type, equip.class));

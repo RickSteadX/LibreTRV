@@ -1,4 +1,4 @@
-//! The forges' tables (gear upgrade design sections 1 to 3; FACT, the 103-457 exe and install).
+//! The forges' tables (FACT, the 103-457 exe and install).
 //!
 //! An upgrade station's 0x124 field 0 is its [`upgrade_station`] kind, which names the window the
 //! client opens (`FUN_140252690`), and field 1 a list by [`upgrade_type`] of `MaterialCost {0
@@ -86,7 +86,6 @@ pub struct ItemUpgrades {
 }
 
 impl Default for ItemUpgrades {
-    /// No costs, and no rarity to step from.
     fn default() -> Self {
         Self {
             costs: BTreeMap::new(),

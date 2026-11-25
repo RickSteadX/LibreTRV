@@ -2,11 +2,10 @@
 //!
 //! Every state change returns the events it causes as [`Outgoing`] values, and troved encodes each
 //! one for the session it names. An event never names a session of another instance, and the code
-//! that makes it decides who receives it (the table of recipients is in
-//! `git show 7d24e254:crates/trove-world/src/events.rs`). The acting player learns the outcome of
-//! its own edit, move or class switch from the return value, not from an event. An effect's refresh
-//! tells its `ResetActivationTime` to a player holder alone (INFERRED, troved's host splits it),
-//! and alone of one the server put on a player (OBSERVED, gaps step G3).
+//! that makes it decides who receives it. The acting player learns the outcome of its own edit,
+//! move or class switch from the return value, not from an event. An effect's refresh tells its
+//! `ResetActivationTime` to a player holder alone (INFERRED, troved's host splits it), and alone of
+//! one the server put on a player (OBSERVED).
 //!
 //! Every entity id the registry hands out comes from one counter, [`EntityIds`]: players who join
 //! without an id of the host's, placed objects, spawned mobs and their abilities, and whatever the
@@ -55,11 +54,10 @@ impl fmt::Display for EntityId {
 
 /// The one counter of entity ids a registry hands out ([`crate::Registry::new`]), each once.
 ///
-/// A clone shares the counter, so a host can draw ids where the registry does not run: troved
-/// gives each player its id, and those of the entities its own entity embeds, at the world login,
-/// before the player enters. The counter starts above every id the host gives
-/// entities of its own (troved: above every id its hub entry uses) and does not run out in
-/// practice: it holds 2^64 ids.
+/// A clone shares the counter, so a host can draw ids where the registry does not run: troved gives
+/// each player its id, and those of the entities its own entity embeds, at the world login, before
+/// the player enters. The counter starts above every id the host gives entities of its own (troved:
+/// above every id its hub entry uses) and does not run out in practice: it holds 2^64 ids.
 #[derive(Clone, Debug)]
 pub struct EntityIds(Arc<AtomicU64>);
 
@@ -205,8 +203,8 @@ pub enum WorldEvent {
     },
     /// Blocks changed, in position order.
     BlocksChanged(Vec<BlockChange>),
-    /// Garden plants' bodies changed in place (crate::garden), each with its state (R10) when
-    /// that changed.
+    /// Garden plants' bodies changed in place (crate::garden), each with its state when that
+    /// changed.
     PlantsChanged(Vec<(BlockPos, Option<u32>)>),
     /// Garden plants were watered (crate::garden): their bodies changed, and their data words
     /// with the state, which each has when it changed.
@@ -390,7 +388,7 @@ pub enum WorldEvent {
     },
     /// A mob came into being, as it was born: at its birth, or for a player who comes later.
     MobSpawned(MobView),
-    /// The mob may act now: troved sends its activation (docs/refactor.md step 5.2).
+    /// The mob may act now: troved sends its activation.
     MobActivated {
         /// The mob.
         mob: EntityId,
@@ -398,7 +396,7 @@ pub enum WorldEvent {
         /// walking slow goes off, and it stays in its attack state.
         fighting: bool,
     },
-    /// A Pinnacle's Titan's first update, in its birth's frame (`crate::mobs`; Shadow Titans B2):
+    /// A Pinnacle's Titan's first update, in its birth's frame (`crate::mobs`):
     /// its floor's search radius, where the floor sets one, and the player it took, if any. Its
     /// activation follows at the next tick.
     MobAwoke {
@@ -438,8 +436,8 @@ pub enum WorldEvent {
         yaw: f32,
     },
     /// Where a mob is now, its place alone: while its played state's root motion drives it, which
-    /// its client plays itself, and where that drive ends (crate::mobs's `played`, Shadow Titans
-    /// step T1). A client that misses it is put right by the mob's next move.
+    /// its client plays itself, and where that drive ends (crate::mobs's `played`). A
+    /// client that misses it is put right by the mob's next move.
     MobPlaced {
         /// The mob.
         mob: EntityId,
@@ -456,8 +454,8 @@ pub enum WorldEvent {
         velocity: [f32; 3],
     },
     /// The push of a mob's crowd, or its pulls' pull, changed its velocity while it moves on
-    /// (crate::mobs, Shadow Titans step PG6, the Vanguardian's step CF1). A client that misses it
-    /// is put right by the mob's next [`WorldEvent::MobPosition`].
+    /// (crate::mobs). A client that misses it is put right by the mob's next
+    /// [`WorldEvent::MobPosition`].
     MobPushed {
         /// The mob.
         mob: EntityId,
@@ -501,8 +499,7 @@ pub enum WorldEvent {
         /// ([`crate::mobs::sheet`]): the map's count, as it stood when the change was told.
         size: usize,
     },
-    /// A mob's leap jumped at `velocity` (`SetLeapVelocity`, FACT `FUN_14075c980`; Shadow Titans
-    /// step DN5).
+    /// A mob's leap jumped at `velocity` (`SetLeapVelocity`, FACT `FUN_14075c980`).
     MobLeapt {
         /// The mob.
         mob: EntityId,
@@ -533,16 +530,16 @@ pub enum WorldEvent {
         target: EntityId,
         /// The ability slot it uses (0, its basic attack, but for a boss's moves).
         slot: u8,
-        /// What its first use of the slot touches of the slot's item (Shadow Titans B3).
+        /// What its first use of the slot touches of the slot's item.
         touch: Option<crate::mobs::SlotTouch>,
     },
     /// A Titan's drawn ability cooled, in the walkers' form: `CooldownComplete`, the ability's
-    /// path with two empty strings, where its prefab holds 0x112 (Shadow Titans B3; OBSERVED
-    /// 103-463 capture 2026-11-14: the Spike Walker's Spikebots, the Hydrakken's snakes, 36 of the
+    /// path with two empty strings, where its prefab holds 0x112 (OBSERVED
+    /// 103-463 capture: the Spike Walker's Spikebots, the Hydrakken's snakes, 36 of the
     /// Dreadnought's; its cleave's and its salvo's came not, UNKNOWN why). An effect's apply
     /// cooldown on it ([`crate::effects`]) goes so too at its end, with the cooldown sound (the
     /// same capture: the Dreadnought's `immunity_medium_spawn` 10.00 to 10.04 s after each of its
-    /// shields' adds, 9 of 9; Shadow Titans T5).
+    /// shields' adds, 9 of 9).
     MobCooled {
         /// The mob.
         mob: EntityId,
@@ -551,7 +548,7 @@ pub enum WorldEvent {
         /// Whether it is an effect's apply cooldown.
         effect: bool,
         /// Whether that effect's prefab is tagged `silentcooldown`, so its end has no sound (FACT
-        /// the start's choice, `FUN_14065ccf0`; INFERRED the end's; the Shadow Hunter's step SH1).
+        /// the start's choice, `FUN_14065ccf0`; INFERRED the end's).
         silent: bool,
     },
     /// The mob is home and whole again.
@@ -569,8 +566,8 @@ pub enum WorldEvent {
         /// Its health.
         health: f64,
     },
-    /// Parts of a mob, or since piratelord step PC4 a player's minion, came off (crate::mobs, step
-    /// PG2): after the tick's hits or a strike's that took its health below their shares, at its
+    /// Parts of a mob, or a player's minion, came off (crate::mobs): after the tick's
+    /// hits or a strike's that took its health below their shares, at its
     /// first tick below them or after its death; or, for a player who comes later, all a mob lost.
     MobPartsLost {
         /// The mob, or the minion.
@@ -617,7 +614,7 @@ pub enum WorldEvent {
         /// Where a mob that was moving when it died stopped; `None` for one that stood, or lives.
         stopped: Option<[f32; 3]>,
         /// How its `DamageReceived` names it: a strike's, or an effect's with
-        /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
+        /// `SetHitInvincibility`.
         form: crate::combat::HitForm,
         /// The player whose minion `attacker` is, or whose minion's effect applied the effect that
         /// hit, whose client shows the number (OBSERVED: 24 of 24 plant bullets and 28 of the
@@ -659,7 +656,7 @@ pub enum WorldEvent {
         /// When a lethal hit left it at 1 by the death save, which this is ([`crate::combat`]).
         saved: Option<Instant>,
         /// How its `DamageReceived` names it: a swing's, a bullet's, or an effect's with
-        /// `SetHitInvincibility` (docs/abilities-plan.md step 5).
+        /// `SetHitInvincibility`.
         form: crate::combat::HitForm,
         /// The velocity a mob's hit pushes it with, its own included
         /// ([`crate::combat::knockback`]), when it does.
@@ -782,7 +779,7 @@ pub enum WorldEvent {
     /// (`crate::ability_entities`): the hitter's client, whose prediction reached the block's
     /// maximum, writes air there itself, so the authority takes the block away from its own tally
     /// (docs/research/protocol-map/mining.md section 1.3). troved's take of a worn-out block with
-    /// `tool` does it (abilities plan step 8).
+    /// `tool` does it.
     BlockWornOut {
         /// The block.
         pos: BlockPos,
@@ -859,6 +856,14 @@ pub enum WorldEvent {
         /// Its changed slots.
         change: crate::inventory::InventoryChange,
     },
+    /// A club chest's slots changed, its club's storage of `kind` ([`crate::chests`]), which every
+    /// chest of that kind in the club's world shows.
+    ClubChestChanged {
+        /// Which of the club's chests.
+        kind: crate::chests::ChestKind,
+        /// Its changed slots.
+        change: crate::inventory::InventoryChange,
+    },
     /// A player's ally came into being beside it, or a familiar on its bone ([`crate::allies`]).
     AllySpawned(crate::allies::AllyView),
     /// An ally set off, turned, changed its pace, stopped or was put back beside its player at
@@ -885,8 +890,7 @@ pub enum WorldEvent {
         position: [f32; 3],
     },
     /// `player`'s first held no-ride (0x300) came, `on`, or its last went: while one holds, it
-    /// rides and glides on nothing (FACT `FUN_14066f9b0`, `FUN_14066fa30`; the Dino Tamer's step
-    /// DT6).
+    /// rides and glides on nothing (FACT `FUN_14066f9b0`, `FUN_14066fa30`).
     RideBlocked {
         /// The player.
         player: EntityId,
@@ -907,8 +911,8 @@ pub enum WorldEvent {
     /// `collects_itself` false), or a drop's that the server picks up ([`crate::effects`]): it
     /// appears tossed up, holding its item, and stays.
     LootSpawned(crate::loot::LootCube),
-    /// A waiting cube was looted or a drop's picked up: it flies to `collector` over `flight` seconds, then goes
-    /// ([`WorldEvent::LootGone`]).
+    /// A waiting cube was looted or a drop's picked up: it flies to `collector` over `flight`
+    /// seconds, then goes ([`WorldEvent::LootGone`]).
     LootPickedUp {
         /// The cube.
         cube: EntityId,
@@ -1066,7 +1070,7 @@ pub enum WorldEvent {
         /// Its power rank now.
         power_rank: i64,
     },
-    // ----- docs/abilities-plan.md step 3: the interaction ([`crate::abilities`]) -----
+    // ----- The interaction ([`crate::abilities`]) -----
     /// A player's ability started on the engine: the others see `BeginInteraction (item)` (FACT,
     /// mode 2, docs/research/abilities-icemage.md section 3.2); its owner gets nothing.
     InteractionStarted {
@@ -1093,7 +1097,7 @@ pub enum WorldEvent {
         position: [f32; 3],
     },
     /// A player's leap 0x78 jumped at `velocity`: the others' copies of its item are told it
-    /// (`SetLeapVelocity`; FACT `FUN_14075c980`, mode 2; the Lunar Lancer's step LL7).
+    /// (`SetLeapVelocity`; FACT `FUN_14075c980`, mode 2).
     DashLeapt {
         /// The player entity.
         player: EntityId,
@@ -1139,7 +1143,7 @@ pub enum WorldEvent {
     },
     /// A player's reel landed a catch, whose drop went out ahead: `SpawnedLoot (int rarity)` on
     /// 0x202 (257), to its owner alone, whose client plays `Play_fishing_catch_<rarity>` (FACT
-    /// `FUN_1406d43e0`; G3 its frame; [`crate::fishing`]).
+    /// `FUN_1406d43e0`; [`crate::fishing`]).
     FishCaught {
         /// The player entity.
         player: EntityId,
@@ -1176,7 +1180,7 @@ pub enum WorldEvent {
         at: Option<Instant>,
     },
     /// A fuel pool a class switch dropped with no event ([`crate::fuel`]): its 0x1CC entry back to
-    /// 0, to every player present (OBSERVED, the knight design's D5).
+    /// 0, to every player present (OBSERVED).
     FuelDropped {
         /// The pool's holder.
         entity: EntityId,
@@ -1193,9 +1197,9 @@ pub enum WorldEvent {
         /// The entry after the start.
         started: crate::cooldowns::Started,
     },
-    /// A cooldown effect changed a player's running cooldown (0x22C), the tick wrapped what it
-    /// left at 0, or a charge was spent on a live entry: a 0x112 op 2 of `remaining`, and of
-    /// `charges` at a wrap or a spend (OBSERVED, the owner's sync; design A3).
+    /// A cooldown effect changed a player's running cooldown (0x22C), the tick wrapped what it left
+    /// at 0, or a charge was spent on a live entry: a 0x112 op 2 of `remaining`, and of `charges`
+    /// at a wrap or a spend (OBSERVED).
     CooldownChanged {
         /// The player entity.
         player: EntityId,
@@ -1214,11 +1218,11 @@ pub enum WorldEvent {
         /// The completion.
         completion: crate::cooldowns::Completion,
     },
-    // Step 4 of docs/abilities-plan.md: effects ([`crate::effects`]).
-    /// An effect was added to `holder` ([`crate::effects`]): what the 0x102 add carries (the note's
-    /// section 3.6), its map, its id, its prefab and the wire id of its effect component, its
-    /// section 0 f1 and f5, its caster and the caster's team (0x0C f0 and f1), its 0xD4
-    /// `transient`, and its kind's fields.
+    // ----- Effects ([`crate::effects`]) -----
+    /// An effect was added to `holder` ([`crate::effects`]): what the 0x102 add carries
+    /// (docs/research/abilities-icemage.md section 3.6), its map, its id, its prefab and the wire
+    /// id of its effect component, its section 0 f1 and f5, its caster and the caster's team (0x0C
+    /// f0 and f1), its 0xD4 `transient`, and its kind's fields.
     EffectAdded {
         /// The holder, section 0 f0.
         holder: EntityId,
@@ -1242,7 +1246,7 @@ pub enum WorldEvent {
         /// Whether 0xD4 f1 carries `transient`.
         transient: bool,
         /// A damage over time's next tick on the instance's clock, s1.f7 in the world clock's
-        /// seconds; `None` for any other kind or until step 5 sets it.
+        /// seconds; `None` for any other kind.
         next_tick: Option<Instant>,
         /// The entity it came from, 0x0C f2: the holder for an effect an ability entity holds
         /// from its birth (OBSERVED the lava converter on Ice Crash's impact entity, 27 of 27,
@@ -1251,9 +1255,10 @@ pub enum WorldEvent {
         from: EntityId,
     },
     /// A held effect was refreshed in place: the 0x102 patch of its effect component, to every
-    /// player present, and `ResetActivationTime` with the component's index (the note's section
-    /// 3.6), an effect RPC of mode 1, which goes on a player holder to that player's session
-    /// alone and on any other holder to everyone (INFERRED, the note's section 3.1).
+    /// player present, and `ResetActivationTime` with the component's index
+    /// (docs/research/abilities-icemage.md section 3.6), an effect RPC of mode 1, which goes on a
+    /// player holder to that player's session alone and on any other holder to everyone (INFERRED,
+    /// docs/research/abilities-icemage.md section 3.1).
     EffectRefreshed {
         /// The holder.
         holder: EntityId,
@@ -1271,11 +1276,11 @@ pub enum WorldEvent {
         /// host has turned it ([`crate::effects`]).
         start: Instant,
         /// The hits of a damage over time the refresh grew, in the patch to everyone (FACT, exe
-        /// reads of Shadow Titans step LU3, row 7).
+        /// reads).
         grown: Vec<GrownHit>,
         /// Whether the patch goes: false for one told by its mods alone
         /// ([`crate::effects::Via::System`]), whose refresh is its `ResetActivationTime` alone, to
-        /// its player holder (OBSERVED 0 of 124 with a 0x102; gaps step G3).
+        /// its player holder (OBSERVED 0 of 124 with a 0x102).
         patch: bool,
     },
     /// A held effect ended: the 0x102 removal from its map.
@@ -1309,7 +1314,7 @@ pub enum WorldEvent {
         /// What changed.
         change: crate::mobs::sheet::SheetChange,
     },
-    // ----- docs/abilities-plan.md step 5: stun, damage over time and the shield -----
+    // ----- Stun, damage over time and the shield -----
     /// A hit took no health ([`crate::combat`]): only `OnDamageDealt (target, 0)` to its attacker's
     /// player alone (FACT, docs/research/abilities-icemage.md section 3.8); a hit of 0 on today's
     /// path stays a hit of 0.
@@ -1321,7 +1326,7 @@ pub enum WorldEvent {
     },
     /// A damage modifier (0x20A) that shows it scaled a hit on its holder, before the hit's own
     /// events: its effect RPC `OnDamageModified` on the holder, to every client, which plays its
-    /// particles and sound (FACT `FUN_1406f89d0`, mode 3; Shadow Titans steps DN1 and T5).
+    /// particles and sound (FACT `FUN_1406f89d0`, mode 3).
     DamageModified {
         /// Its holder, whose hit it scaled.
         holder: EntityId,
@@ -1333,19 +1338,19 @@ pub enum WorldEvent {
     /// and the next use's begin (`crate::mobs`'s `played`): its AI's 0x56 f17 (+0x3a0) as it now
     /// stands, a word of flags (`Brain::ai_flags`): bit 0 a key's `rotate_off`, bit 1 the stun
     /// (FACT `FUN_14079dda0`: `|= 2`, replicated; OBSERVED f17 2 at 13 of 20 first hits of the
-    /// iceshards stun, 3 at one, the note's section 4.1), bit 3 a `norotate` prefab's, which its
-    /// birth tells (OBSERVED 103-463 capture 2026-11-14: 1 and 0 at the keys in every Titan's uses,
-    /// 8 in the Hydrakken's spawn; its 9 at activation UNKNOWN). For step 8: the official server
-    /// sent the stun's f17 in the same 0x56 delta as the first hit's aggro (13 of 20), so where
-    /// this comes in one frame with a provoking [`WorldEvent::MobHit`]'s chase, the encoder merges
-    /// the two into one 0x56 delta rather than send two.
+    /// iceshards stun, 3 at one, docs/research/abilities-icemage.md section 4.1), bit 3 a
+    /// `norotate` prefab's, which its birth tells (OBSERVED 103-463 capture: 1 and 0 at the keys in
+    /// every Titan's uses, 8 in the Hydrakken's spawn; its 9 at activation UNKNOWN). The official
+    /// server sent the stun's f17 in the same 0x56 delta as the first hit's aggro (13 of 20), so
+    /// where this comes in one frame with a provoking [`WorldEvent::MobHit`]'s chase, the encoder
+    /// merges the two into one 0x56 delta rather than send two.
     MobAiFlags {
         /// The mob.
         mob: EntityId,
         /// 0x56 f17.
         flags: i64,
     },
-    // ----- docs/abilities-plan.md step 6: bullets and ability entities -----
+    // ----- Bullets and ability entities -----
     /// A player's or a mob's bullet was fired (`Instance::fire`, `Sim::mob_shot`,
     /// [`crate::ability_entities`]): a form-A spawn of its prefab with the owner in field 6 and the
     /// draw in field 7, whose own client re-keys its prediction of that id (FACT `FUN_1404ebb50`,
@@ -1386,11 +1391,11 @@ pub enum WorldEvent {
         /// A 0x22A's spawn's own; `None` for a 0xAE.
         returner: Option<crate::ability_entities::ReturnerSpawn>,
         /// Whether it flies; one that does not, a blast leap's explosion, spawns with 0x2E f0 and
-        /// 0x0C alone beside 0x28 (OBSERVED 1, the gunslinger design's section 3.4).
+        /// 0x0C alone beside 0x28 (OBSERVED once).
         flies: bool,
     },
     /// A 0x22A turned ([`crate::ability_entities`]): one update of it, no velocity, as the client
-    /// flies the same turn itself (FACT `FUN_1406319e0`; OBSERVED 75 of 75, the new capture N).
+    /// flies the same turn itself (FACT `FUN_1406319e0`; OBSERVED 75 of 75, capture N).
     BulletTurned {
         /// The bullet.
         bullet: EntityId,
@@ -1415,7 +1420,7 @@ pub enum WorldEvent {
         minion: EntityId,
     },
     /// A walking minion's activation, at its first tick: a mob's, its brain's state component's
-    /// (OBSERVED 24 of 24 walkers, the new capture).
+    /// (OBSERVED 24 of 24 walkers).
     WalkerActivated {
         /// The minion.
         minion: EntityId,
@@ -1520,6 +1525,36 @@ pub enum WorldEvent {
         player: EntityId,
         /// The histories, empty, with their next timepoints.
         histories: std::collections::BTreeMap<i64, crate::History>,
+    },
+    /// A trading post's pending players or running trades changed ([`crate::trade`]): to every
+    /// player of its world, the post's 0x3C delta (and `PendingPlayerAdded` or
+    /// `PendingPlayerRemoved` on the post for a pending player).
+    TradePost {
+        /// The post's entity.
+        post: EntityId,
+        /// What changed.
+        change: crate::trade::PostChange,
+    },
+    /// A trade at a post ended ([`crate::trade`]): `TradeTerminated (key, reason)` on the post, to
+    /// each side it is told to, always while the post still stands. Its entry's removal follows as
+    /// a [`WorldEvent::TradePost`].
+    TradeEnded {
+        /// The post's entity.
+        post: EntityId,
+        /// The trade's key in the post's map.
+        key: i64,
+        /// Why, the code the client shows.
+        reason: crate::trade::Reason,
+        /// Why a swap failed, for the telemetry; `None` for any other end.
+        cause: Option<crate::trade::TradeRefusal>,
+    },
+    /// The post a player's Escrow names changed ([`crate::trade`]): its own 0xE2 s1.0, to the
+    /// player alone.
+    EscrowPost {
+        /// The player entity.
+        player: EntityId,
+        /// The post, `None` for none (0 on the wire).
+        post: Option<EntityId>,
     },
 }
 

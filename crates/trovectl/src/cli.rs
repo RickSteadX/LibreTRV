@@ -197,6 +197,15 @@ pub enum Command {
     /// Set a player's crafting skill.
     #[command(subcommand)]
     Crafting(CraftingCommand),
+    /// List, show or disband clubs.
+    #[command(subcommand)]
+    Club(ClubCommand),
+    /// List the trades running at trading posts.
+    #[command(subcommand)]
+    Trade(TradeCommand),
+    /// List the Marketplace's listings, or cancel one.
+    #[command(subcommand)]
+    Market(MarketCommand),
     /// Read the audit log.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -627,6 +636,24 @@ pub enum GardenCommand {
     },
 }
 
+/// `club` verbs. A club is named by its id or else its name, case aside.
+#[derive(Debug, Subcommand)]
+pub enum ClubCommand {
+    /// Every live club: its members, invites and world.
+    List,
+    /// A club's members by account and rank, and what each rank may do.
+    Show {
+        /// The club's id, or else its name.
+        club: String,
+    },
+    /// Disband a club as its Master would: its members are told, and its rows and its world stay
+    /// in the store.
+    Disband {
+        /// The club's id, or else its name.
+        club: String,
+    },
+}
+
 /// `crafting` verbs.
 #[derive(Debug, Subcommand)]
 pub enum CraftingCommand {
@@ -641,6 +668,47 @@ pub enum CraftingCommand {
         /// The skill.
         skill: u32,
     },
+}
+
+/// `trade` verbs.
+#[derive(Debug, Subcommand)]
+pub enum TradeCommand {
+    /// Each trading post in use: how many players wait at it, and each trade's two accounts,
+    /// their states, the stacks each offers and the seconds since the last change. It only reads.
+    List,
+}
+
+/// `market` verbs.
+#[derive(Debug, Subcommand)]
+pub enum MarketCommand {
+    /// The listings, by seller, then slot; it only reads.
+    List {
+        /// Only this seller's: local account id, or else its display name.
+        #[arg(long, value_parser = quiet::<AccountRef>())]
+        account: Option<AccountRef>,
+        /// Only listings in this state (an open listing past its end is expired).
+        #[arg(long)]
+        state: Option<ListingStateArg>,
+    },
+    /// Cancel an open listing: its seller claims the stack back from the slot, with the fee.
+    /// A sold or cancelled listing is refused.
+    Cancel {
+        /// The listing's id, as `market list` shows it.
+        listing: String,
+    },
+}
+
+/// A listing's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ListingStateArg {
+    /// Up for sale.
+    Open,
+    /// Ended unsold.
+    Expired,
+    /// Bought.
+    Sold,
+    /// Cancelled by an admin.
+    Revoked,
 }
 
 /// `mastery` verbs.
@@ -1499,7 +1567,7 @@ pub enum TelemetryCommand {
         window: TelemetryWindow,
         /// Write it to FILE (mode 0600) instead of printing it.
         #[arg(short = 'o', long = "output", value_name = "FILE")]
-        output: Option<std::path::PathBuf>,
+        output: Option<PathBuf>,
     },
 }
 

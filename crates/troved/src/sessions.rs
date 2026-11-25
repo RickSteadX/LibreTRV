@@ -21,7 +21,7 @@
 //! the new login proceeds, and once it is accepted its session replaces the older one, whose
 //! connections close.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 use trove_codec::RawMessage;
 use trove_store::{AccountId, WorldId, mask_glyph_id};
+use trove_world::clubs::ClubId;
 use zeroize::Zeroizing;
 
 use crate::net::lock;
@@ -80,9 +81,10 @@ pub(crate) struct Session {
     pub(crate) cancel: CancellationToken,
     /// Lines from elsewhere in troved for this session's client, which its AS connection sends
     /// ([`Session::post_line`]).
-    lines: Lines,
-    /// What a world change sends on its AS connection, frame by frame ([`Session::post_travel`]).
-    travel: Travel,
+    lines: AsQueue<RawMessage>,
+    /// What a world change sends on its AS connection, frame by frame ([`Session::post_travel`]),
+    /// kept apart from the lines so that chat lines never crowd out a world assignment.
+    travel: AsQueue<Vec<RawMessage>>,
     /// Where an admin's `world.tp` puts the player once it enters its next world.
     arrival: Mutex<Option<[f32; 3]>>,
     /// Whether its client has loaded its world ([`Session::set_loaded`]).
@@ -90,6 +92,10 @@ pub(crate) struct Session {
     /// The global chat channels its client joined, at most [`MAX_CHANNELS`] (their names hold
     /// the player's name: never logged).
     channels: Mutex<Vec<String>>,
+    /// The club chat channels its client was joined to, each with the club's name it was joined
+    /// under (`crate::clubs`), kept apart from the global ones and not counted in
+    /// [`MAX_CHANNELS`].
+    club_channels: Mutex<BTreeMap<ClubId, String>>,
     state: Mutex<State>,
 }
 
@@ -110,37 +116,20 @@ pub(crate) const LINES_WAITING: usize = 16;
 /// ours: a change sends two, a refusal one.
 pub(crate) const TRAVEL_WAITING: usize = 8;
 
-/// A session's queue of world-change frames for its AS connection, like [`Lines`] but kept apart,
-/// so that chat lines never crowd out a world assignment.
-struct Travel {
-    tx: mpsc::Sender<Vec<RawMessage>>,
-    rx: Mutex<Option<mpsc::Receiver<Vec<RawMessage>>>>,
-}
-
-impl Travel {
-    fn new() -> Self {
-        let (tx, rx) = mpsc::channel(TRAVEL_WAITING);
-        Self {
-            tx,
-            rx: Mutex::new(Some(rx)),
-        }
-    }
-}
-
 /// Most global chat channels a session keeps ([`Session::join_channel`]); ours (S1's client
 /// joined one per login).
 pub(crate) const MAX_CHANNELS: usize = 4;
 
-/// A session's queue of lines for its AS connection: the sending side, and the receiving side
-/// until the AS connection takes it.
-struct Lines {
-    tx: mpsc::Sender<RawMessage>,
-    rx: Mutex<Option<mpsc::Receiver<RawMessage>>>,
+/// A session's queue for its AS connection: the sending side, and the receiving side until the
+/// AS connection takes it.
+struct AsQueue<T> {
+    tx: mpsc::Sender<T>,
+    rx: Mutex<Option<mpsc::Receiver<T>>>,
 }
 
-impl Lines {
-    fn new() -> Self {
-        let (tx, rx) = mpsc::channel(LINES_WAITING);
+impl<T> AsQueue<T> {
+    fn new(capacity: usize) -> Self {
+        let (tx, rx) = mpsc::channel(capacity);
         Self {
             tx,
             rx: Mutex::new(Some(rx)),
@@ -237,7 +226,7 @@ impl Session {
 
     /// Whether its client has loaded the world it is in: set at its first `MovementUpdate` after
     /// it entered, cleared at each world login and world change; an admin's `world.tp` waits for
-    /// it, as a change while the client loads made it quit (OBSERVED on rig 2, 2026-10-27).
+    /// it, as a change while the client loads made it quit (OBSERVED).
     pub(crate) fn set_loaded(&self, loaded: bool) {
         self.loaded.store(loaded, Ordering::Release);
     }
@@ -296,6 +285,21 @@ impl Session {
             .iter()
             .find(|joined| channel_language(joined) == language)
             .cloned()
+    }
+
+    /// Notes that its client was joined to `club`'s chat channel under the club's name `shown`.
+    pub(crate) fn join_club_channel(&self, club: ClubId, shown: &str) {
+        lock(&self.club_channels).insert(club, shown.to_owned());
+    }
+
+    /// Notes that its client is out of `club`'s chat channel.
+    pub(crate) fn leave_club_channel(&self, club: ClubId) {
+        lock(&self.club_channels).remove(&club);
+    }
+
+    /// The club chat channels its client was joined to, each with the name it was joined under.
+    pub(crate) fn club_channels(&self) -> BTreeMap<ClubId, String> {
+        lock(&self.club_channels).clone()
     }
 }
 
@@ -545,11 +549,12 @@ impl Registry {
             started: SystemTime::now(),
             tag: random_tag(),
             cancel: CancellationToken::new(),
-            lines: Lines::new(),
-            travel: Travel::new(),
+            lines: AsQueue::new(LINES_WAITING),
+            travel: AsQueue::new(TRAVEL_WAITING),
             arrival: Mutex::new(None),
             loaded: AtomicBool::new(false),
             channels: Mutex::new(Vec::new()),
+            club_channels: Mutex::new(BTreeMap::new()),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
                 resp1: Some(resp1),

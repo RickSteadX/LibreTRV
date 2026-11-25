@@ -173,13 +173,13 @@ fn entry_lines(
     let mut object = vec![0x04];
     object.extend(WORLD.to_le_bytes());
     object.extend(b"\x04$Hub");
-    let data = RawMessage {
+    let world_data = RawMessage {
         type_id: wire::WorldData::TYPE_ID,
         fields: vec![RawField::int(0, WORLD), RawField::bytes(1, object)],
     };
     lines.push(message_line(
         "world_data",
-        &data,
+        &world_data,
         r#"{"field":0,"kind":"world"},{"field":1,"kind":"world_fixed64","at":1}"#,
     ));
     for spawn in spawns {
@@ -209,7 +209,7 @@ fn entry_lines(
 
 /// The `column` line of a captured ground column at `ground` on `(x, z)`, as `trovecap
 /// map-columns` writes it (no field 4).
-pub fn captured_line(x: i32, z: i32, ground: usize) -> String {
+fn captured_line(x: i32, z: i32, ground: usize) -> String {
     let message = troved::protocol::map_column(x, z, ground_blob(ground), None, false);
     format!(
         r#"{{"type":"column","x":{x},"z":{z},"bytes":"{}"}}"#,

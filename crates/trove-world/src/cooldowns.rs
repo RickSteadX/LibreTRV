@@ -1,5 +1,5 @@
-//! A player's ability cooldowns (docs/abilities-plan.md step 2;
-//! docs/research/abilities-icemage.md section 3.5).
+//! A player's ability cooldowns
+//! (docs/research/abilities-icemage.md section 3.5).
 //!
 //! The client's component 0x112 (registry index 137, the owner's alone) holds in field 2 a map
 //! from an item's prefab path to an entry, and runs the same code on the authority and on the own
@@ -28,12 +28,10 @@
 //!   `equip_flask_cooldown_5` every vial and emblem wears, which the switch puts on again (FACT
 //!   `FUN_14064e6f0`; [`crate::flask`]), not its own (a flask's own is 0, FACT, the install);
 //!   every switch `CooldownComplete` carried two empty strings (OBSERVED, 8 of 8 across the
-//!   hub-world and S1 goldens; INFERRED, note open question 11: the subclass slot's second pass
-//!   clears the strings), so troved writes empty strings ([`Cooldowns::start_switch`]).
+//!   hub-world and S1 goldens; INFERRED: the subclass slot's second pass clears the strings), so troved writes empty strings ([`Cooldowns::start_switch`]).
 //! - A switch away completes what is pending (OBSERVED: iceward's came 0.124 s after the next
 //!   `SetClass`; by what code is UNKNOWN), with empty strings too (INFERRED;
-//!   [`Cooldowns::switch_away`]), before the entered
-//!   class's starts (ours). Completions come in path order (ours).
+//!   [`Cooldowns::switch_away`]), before the entered class's starts (ours). Completions come in path order (ours).
 //! - Each spend and completion is kept for the player's cooldown watchers (0x2B0), heard at the
 //!   effects' next tick (`Watched`; FACT the 0x112 listener list at +0x180, slots 1 and 3).
 
@@ -359,8 +357,12 @@ impl Cooldowns {
     pub fn switch_away(&mut self) -> Vec<Completion> {
         self.clear_strings();
         let completed: Vec<Completion> = std::mem::take(&mut self.entries)
-            .iter()
-            .map(|(path, entry)| completion(path, entry))
+            .into_iter()
+            .map(|(path, entry)| Completion {
+                path,
+                vfx: entry.vfx,
+                sound: entry.sound,
+            })
             .collect();
         self.watch_completed(&completed);
         completed

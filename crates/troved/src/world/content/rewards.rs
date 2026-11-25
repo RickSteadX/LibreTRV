@@ -1,5 +1,4 @@
-//! data/rewards.yaml: the numbers of the rewards of play the install lacks (rewards design
-//! section 6).
+//! data/rewards.yaml: the numbers of the rewards of play the install lacks.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -65,7 +64,7 @@ impl RewardsData {
     ///
     /// # Panics
     ///
-    /// Never: the claims' tests read it.
+    /// If the built-in file does not parse; the claims' tests read it.
     pub fn builtin() -> &'static Self {
         static BUILTIN: LazyLock<RewardsData> =
             LazyLock::new(|| RewardsData::parse(REWARDS_YAML).expect("built-in rewards data"));

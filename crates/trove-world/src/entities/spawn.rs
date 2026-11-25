@@ -121,9 +121,8 @@ impl Entities {
         match birth {
             Birth::Mob { seed, view, born } => {
                 if let Some(prefab) = &seed.prefab {
-                    let path = prefab.path.clone();
                     let spawned = Spawned {
-                        prefab: path,
+                        prefab: prefab.path.clone(),
                         born,
                         trap: false,
                         mask: None,
@@ -291,7 +290,7 @@ impl Entities {
                     self.fall.insert(id, Fall::new(prefab, spawn));
                 }
                 // One that neither flies nor blasts goes at its spawner's f8 where that is set, in
-                // place of its 0x142 (OBSERVED 103-463 capture 2026-11-14: the Dreadnought's burns
+                // place of its 0x142 (OBSERVED 103-463 capture: the Dreadnought's burns
                 // at their f8's 30 s against their 0x142's 20, 8 of 8, its ring at its f8's 10
                 // against 15, 3 of 3; the first-timer reading of the exe does not hold, why
                 // UNKNOWN), else a mob's chain's at its held end, a blast that stays among them.

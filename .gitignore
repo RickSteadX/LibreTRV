@@ -35,3 +35,6 @@ GlyphClient.*.log
 __pycache__/
 *.pyc
 .venv/
+
+# Personal notes moved out of the code; local only
+/notes/

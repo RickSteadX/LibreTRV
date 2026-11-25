@@ -1,5 +1,5 @@
-//! Piñatas (lootboxes step LB10): a throw bears one where its item may be used, which breaks after
-//! its hits and drops its rolls for its thrower and those near it. Made-up prefabs and rolls; the
+//! Piñatas: a throw bears one where its item may be used, which breaks after its hits and drops
+//! its rolls for its thrower and those near it. Made-up prefabs and rolls; the
 //! creature stands at the roster's Spring Piñata path, the roster being built in.
 
 use std::collections::BTreeSet;
@@ -114,7 +114,7 @@ fn pinata_content() -> Arc<trove_world::WorldContent> {
     let book = LootboxBook::load(&items, &GemTiers::default(), &data);
     let prefabs = Prefabs::from_prefabs([bullet, creature.clone()]);
     let uses = AbilityUses::from_uses([thrower]).with_readiness(&prefabs);
-    let mut content = (*content()).clone().with_prefabs(prefabs.clone());
+    let mut content = Arc::unwrap_or_clone(content()).with_prefabs(prefabs.clone());
     let roster = content
         .data
         .roster()

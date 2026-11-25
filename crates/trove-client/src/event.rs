@@ -6,11 +6,7 @@ use bytes::Bytes;
 use serde::{Serialize, Serializer};
 
 use crate::choices::Vec3;
-use crate::trace::Conn;
-
-fn hex_id<S: Serializer>(id: &u32, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_str(&format!("0x{id:08X}"))
-}
+use crate::trace::{Conn, hex_id};
 
 /// Something the server sent, read as far as the client understands it.
 ///
@@ -253,13 +249,12 @@ impl Serialize for ColumnBlob {
     }
 }
 
-/// One entry of a `MAPDATA_CHUNK_OVERRIDES`: list 0 to 3 at the same position. What lists 1 to 3
-/// mean is hypothesis H-A (docs/showcase.md); the client reports them as sent.
+/// One entry of a `MAPDATA_CHUNK_OVERRIDES`: list 0 to 3 at the same position, reported as sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CellChange {
     /// List 0: the cell's index in the chunk, `y·256 + z·16 + x`.
     pub cell: u32,
-    /// List 1: the kind (H-A).
+    /// List 1: the kind (INFERRED).
     pub kind: u32,
     /// List 2: the whole data word (FACT for 103-457, docs/research/protocol-map/world.md section
     /// 2.2; the name is older).

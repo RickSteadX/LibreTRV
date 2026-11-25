@@ -14,7 +14,7 @@
 //! level (`subclasslevel`), so one tier holds at a time (FACT, the install; `FUN_140859800`,
 //! `FUN_140859750`). The player keeps them, worked out again at each restat and at its join, and
 //! the passive is worn anew when a gate of its chain comes to hold or stops holding (ours: when
-//! the official server picks the tier again is UNKNOWN, docs/backlog.md).
+//! the official server picks the tier again is UNKNOWN).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

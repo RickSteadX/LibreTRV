@@ -1,19 +1,15 @@
-//! A thrown sponge's pick-up (gardening step GD8, the gardening design's D16): its throw's impact
-//! holds a 0x1A0 ([`Sponge`]), whose entity, at its first tick, asks the world to take each cell
-//! within f0 of where it stands that holds one of its liquids or a kind it takes as one
-//! (`crate::ability_entities`). Where its thrower may edit, as for a placement, and the cell is
-//! not protected ([`PROTECTED_CELL_BIT`]), the cell becomes air as the world's edit or the lot's, a
-//! flowed cell leaving the flow's layer (`crate::flow`), the tick's cells in one block change to
-//! every player present, which wakes the flow there, and the thrower gets one block of
-//! the liquid's item for each into its build bag with no cube (`crate::Registry::credit_loot`):
-//! the client palette's item of the liquid's kind at value 0 (`placeable/block/gameplay/water`
-//! for 19, FACT the install). Its shell stops on a liquid's top (0xAE f21), so it takes the top.
+//! A thrown sponge's pick-up (gardening design D16). Its impact holds a 0x1A0 ([`Sponge`]); at
+//! its first tick the entity asks the world to take each cell within f0 that holds one of its
+//! liquids. Where the thrower may edit and the cell is not protected ([`PROTECTED_CELL_BIT`]),
+//! the cell becomes air in one block change (which wakes the flow there) and the thrower gets one
+//! block of the liquid's item per cell into its build bag, with no cube: the palette's item of
+//! the liquid's kind at value 0 (`placeable/block/gameplay/water` for 19, FACT the install). Its
+//! shell stops on a liquid's top (0xAE f21), so it takes the top.
 //!
 //! WIKI: a sponge yields "only in an area the player is allowed to edit"; the protected bit, the
-//! radius in blocks and one block a cell are INFERRED (U18). Thrown at dry ground, or where its
-//! thrower may not edit, it is used up for nothing (ours: the wiki's sponge coming back from a
-//! restricted zone is not built, as its 0x4E's use is UNKNOWN). Only placed water stands where
-//! troved's players reach today: the adventure worlds' generated sea lies past their bounds.
+//! radius and one block per cell are INFERRED (U18). On dry ground, or where the thrower may not
+//! edit, it is used up for nothing (the wiki's sponge returning from a restricted zone is not
+//! built: its 0x4E's use is UNKNOWN).
 
 use trove_content::kiwi::Cell;
 use trove_content::tables::{MeleeShape, Sponge};
@@ -26,7 +22,7 @@ use crate::events::{BlockChange, Outgoing, SessionId};
 use crate::guard::{self, EditCause};
 use crate::loot::ItemStack;
 
-/// A sponge's ask (module docs): its thrower, where it stands and its 0x1A0.
+/// A sponge's ask: its thrower, where it stands and its 0x1A0.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Soak {
     pub(crate) thrower: SessionId,
@@ -35,8 +31,8 @@ pub(crate) struct Soak {
 }
 
 impl Instance {
-    /// The sponges' asks since the last tick taken up (module docs): the block change for every
-    /// player present, and the blocks each thrower gets.
+    /// Takes up the sponges' asks since the last tick: the block change for every player present,
+    /// and the blocks each thrower gets.
     pub(crate) fn soak(&mut self) -> (Vec<Outgoing>, Vec<(SessionId, Vec<ItemStack>)>) {
         let (mut changes, mut given) = (Vec::new(), Vec::new());
         for soak in std::mem::take(&mut self.sim.soaks) {
@@ -59,9 +55,9 @@ impl Instance {
                 let Some(permit) = permit.ok().filter(|_| data & PROTECTED_CELL_BIT == 0) else {
                     continue;
                 };
-                // A flowed cell goes from the flow's layer (crate::flow); the world's own is
-                // written, not edited (`Instance::edit`): generated water is no block, so its
-                // change to air would be none there. A flowed cell over it goes with it.
+                // Generated water is no block, so the world's own cell is written rather than
+                // edited (`Instance::edit`), or its change to air would be lost. A flowed cell over
+                // it leaves the flow's layer with it.
                 let base = self.blocks().base_cell(pos, self.is_open());
                 let own =
                     base.is_some_and(|base| soak.sponge.liquid_of(i64::from(base.kind)).is_some());

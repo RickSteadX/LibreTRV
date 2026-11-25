@@ -13,10 +13,10 @@
 //! `MAX_SPAWN_DEPTH`, an instance at `MAX_ENTITIES`. The sources of the rules:
 //! - A 0xAE projectile is swept in 1/30 s steps ([`sweep`]) and rests at its stopping contact, an
 //!   impact born there (FACT `FUN_140784670`); a 0xB2 explosion hits once, nearest first, then
-//!   wears blocks by the exe's falloff, a mob's chain's of f4 0 staying (FACT; Shadow Titans L9).
+//!   wears blocks by the exe's falloff, a mob's chain's of f4 0 staying (FACT).
 //! - A 0x140 makes the entity an effect holder, an ability entity in f1 born at it (FACT
 //!   `FUN_1406be050`); in a mob's chain it is told to no one, its hits kept (OBSERVED 103-463
-//!   capture 2026-11-14: none of the Dreadnought's 24 salvo bursts was told; its hit FACT data,
+//!   capture: none of the Dreadnought's 24 salvo bursts was told; its hit FACT data,
 //!   none seen in 2 chances).
 //! - A fuse stands where its projectile rests and goes a tick after its 0x12C's spawn, as a dead
 //!   minion (OBSERVED, docs/research/strikes.md section 8); a mob-side one a player's chain casts
@@ -112,8 +112,7 @@ const CLONE_TAG: &str = "clone";
 pub(crate) const UNTURNED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The range of the share of the way from straight up to the line at which a `ThrowTarget` throws
-/// at a target out of its reach (FACT `FUN_14086cc20` → `FUN_140905dc0(0.3, 0.7)`, Shadow Titans
-/// HK exe-reads row 3).
+/// at a target out of its reach (FACT `FUN_14086cc20` → `FUN_140905dc0(0.3, 0.7)`).
 const OUT_OF_REACH: [f32; 2] = [0.3, 0.7];
 
 /// A projectile's step, in seconds: 1/30 s (FACT `FUN_140787340`, `FUN_140786340`: steps of 1/30
@@ -129,8 +128,8 @@ pub(crate) const STEP_SECONDS: f32 = 1.0 / 30.0;
 pub(crate) const FIRE_SPACING: Duration = Duration::from_millis(100);
 
 /// The most shots a player fires within [`FIRE_SPACING`]: the shot events of one pass of the
-/// shot loop, 5, 6 and 7 (FACT `FUN_14078df20`), a fan's or a multishot's whole volley each (the
-/// Solarion design's 2.11). Its worst case is three volleys of the largest row, 21 bullets per
+/// shot loop, 5, 6 and 7 (FACT `FUN_14078df20`), a fan's or a multishot's whole volley each.
+/// Its worst case is three volleys of the largest row, 21 bullets per
 /// 0.1 s on 103-457, each one frame to every watcher: 21 frames per 0.1 s, well inside a
 /// watcher's 512-frame outbox (troved's `OUTBOX_MESSAGES`), and the real client's fastest is one
 /// volley per 0.223 s (OBSERVED), about 31 bullets a second.
@@ -187,7 +186,7 @@ pub(crate) const BASIC_PLACE: &str = trove_content::tables::BASIC;
 
 /// The entity kind of an item or an effect prefab, which a 0x11A list may name but which is no
 /// entity to spawn (FACT `FUN_140794040` queues it as any path; INFERRED that with no holder
-/// nothing comes of it; the Solarion's D8). An object that holds an effect, the Dreadnought's
+/// nothing comes of it). An object that holds an effect, the Dreadnought's
 /// World Ender mark, is spawned as before.
 const EFFECT_KIND: u8 = 0x36;
 
@@ -214,13 +213,13 @@ pub(crate) const MAX_BLAST_CELLS: i64 = 68_922;
 pub(crate) const SEARCH_HALVINGS: u32 = 24;
 
 /// How many seconds past its spawn's f11 a zone spawn's mob stays unhurt (module docs): 0.1
-/// (OBSERVED 103-463 capture 2026-11-14: the spawn's 0x102 entry, INFERRED f11's 0.5 s unhurt,
+/// (OBSERVED 103-463 capture: the spawn's 0x102 entry, INFERRED f11's 0.5 s unhurt,
 /// went 0.56 to 0.61 s after the birth, eyes 14 of 14, and no minion took damage before 0.644 s,
 /// 91 of 91; INFERRED the hold a mob's damage copies have past their lives, `effects`'s).
 const UNHURT_HOLD: f64 = 0.1;
 
 /// The world yaws a Titan's zone spawn's mob may face at its birth, in 0x2E f6 and 0x56 f26
-/// (OBSERVED 103-463 capture 2026-11-14: 0°, 90° and 180°, never 270°, 152 of 152 minion births,
+/// (OBSERVED 103-463 capture: 0°, 90° and 180°, never 270°, 152 of 152 minion births,
 /// the Pinata God's 25, 40 and 26 times, its place the posed bone's). Which one is UNKNOWN; ours,
 /// in turn by how many summons the world holds, so each comes as often.
 const SUMMON_TURNS: [f32; 3] = [0.0, std::f32::consts::FRAC_PI_2, -std::f32::consts::PI];
@@ -370,11 +369,11 @@ pub(crate) fn life_end(prefab: &Prefab, born: Instant) -> Option<Instant> {
 
 /// When an entity of `prefab` born at `born` with no end of its own goes, cast in a mob's chain:
 /// at the end of the last finite effect its 0x140 puts on it at its birth, of `prefabs`; one held
-/// for good counts for nothing (ours, INFERRED: an effect's expiry is server code, FACT stub; the
-/// Daughter's L9). Its own timed class counts for nothing: the World Ender's reticle, of base f4
-/// 1, stood until its player left (OBSERVED 103-463 capture 2026-11-14, 3 of 3 lived 20 to 82 s;
-/// Shadow Titans T5). An inline 0x5C has no time of its own: what it lists counts (the Daughter's
-/// meteor geyser; bard step BD6). `None` for none.
+/// for good counts for nothing (ours, INFERRED: an effect's expiry is server code, FACT stub).
+/// Its own timed class counts for nothing: the World Ender's reticle, of base f4
+/// 1, stood until its player left (OBSERVED 103-463 capture, 3 of 3 lived 20 to 82 s).
+/// An inline 0x5C has no time of its own: what it lists counts (the Daughter's
+/// meteor geyser). `None` for none.
 pub(crate) fn held_end(prefab: &Prefab, prefabs: &Prefabs, born: Instant) -> Option<Instant> {
     let lasts = |held: &Prefab| {
         let base = &held.effect.as_ref()?.base;
@@ -413,8 +412,7 @@ pub enum ShotHit {
     Full,
     /// Its damage and its block wear alone, no f16, f20 or fuel (`contact::landed`, `Sim::fire`),
     /// no impact (`Sim::fly`) and no birth effects (`Sim::spawn_at`): every class's basic shot
-    /// until its class step (the owner, docs/abilities-plan.md step 8), and a mob's bullet on
-    /// today's path (`Sim::mob_shot`).
+    /// until its class is built, and a mob's bullet (`Sim::mob_shot`).
     DamageOnly,
 }
 
@@ -494,7 +492,7 @@ pub struct AbilityEntityView {
     /// Its team.
     pub team: i64,
     /// The entity it came from, 0x0C f2; `None` leaves it out (OBSERVED: the explosions, section
-    /// 3.7; a spawner's entities and their impacts, the 103-463 capture of 2026-11-14's tears and
+    /// 3.7; a spawner's entities and their impacts, the 103-463 capture's tears and
     /// blasts, 40 of 40 each).
     pub parent: Option<EntityId>,
     /// Whether it flies (a projectile, 0xAE), whose start goes in 0xAE f1.
@@ -540,7 +538,7 @@ pub struct BirthEffect {
     pub effect: EntityId,
     /// The map it is in: f1 for what its 0x140 lists (OBSERVED: the impact entity's lava
     /// converter, 27 of 27), f0 for what a 0x236 there puts on as a hit's (OBSERVED 103-463
-    /// capture 2026-11-14: the Hydrakken pool's converter, 32 of 32).
+    /// capture: the Hydrakken pool's converter, 32 of 32).
     pub map: EffectMap,
     /// Its prefab, short form.
     pub prefab: String,
@@ -739,7 +737,7 @@ pub(crate) fn pulled_back(blocks: &Blocks, axis: [f32; 3], bone: [f32; 3]) -> [f
 
 /// What the 0x140 `at_spawn` applies, in order: each inline of a class the engine runs, a
 /// `ranked` creature's [`RANKED_INLINE_CLASS`] too, its own effect, or its list when it is none
-/// (one read as an effect applies its list itself; bard step BD6), then the paths of f1.
+/// (one read as an effect applies its list itself), then the paths of f1.
 pub(crate) fn spawn_effects(at_spawn: &AtSpawn, ranked: bool) -> Vec<&String> {
     let inline = at_spawn.inline.iter().filter(|inline| {
         let class = inline.class.as_str();
@@ -847,7 +845,7 @@ impl Sim {
     }
 
     /// Whether `id` is a live body or fuse ([`Prefab::is_body`]): an ability entity born with
-    /// vitals, no mob and no minion, its health left (the bard's step BD5).
+    /// vitals, no mob and no minion, its health left.
     pub(crate) fn is_body(&self, id: EntityId) -> bool {
         let ents = &self.ents;
         ents.spawned.contains_key(&id)
@@ -918,8 +916,8 @@ impl Sim {
         }
     }
 
-    /// Whether what the chain rooted at `root`, a mob's when `mob`, casts hurts `target` (the
-    /// owner's rule, 2026-10-29): by the sides of the chains' roots, never by team (ours), one
+    /// Whether what the chain rooted at `root`, a mob's when `mob`, casts hurts `target`:
+    /// by the sides of the chains' roots, never by team (ours), one
     /// chain's own entities friends (FACT `FUN_140784200`).
     pub(crate) fn hostile(&self, (root, mob): (EntityId, bool), target: EntityId) -> bool {
         if self.ents.prop.contains_key(&target) {
@@ -1032,7 +1030,7 @@ impl Sim {
         let MobAttack::Ranged(ranged) = mind.ai.attack() else {
             return Vec::new();
         };
-        // Led as every non-player's shot (the glitches step ML5).
+        // Led as every non-player's shot.
         let speed = velocity.iter().map(|axis| axis * axis).sum::<f32>().sqrt();
         let aimed = self.shot_aim(mob, from, (ranged.lead, ranged.speed), now);
         let velocity = aimed.map_or(velocity, |way| way.map(|axis| axis * speed));
@@ -1171,7 +1169,7 @@ impl Sim {
                 pierce: None,
             },
             // Its hook at f0 for f1 from the client's origin brought within √10 of its owner's
-            // middle (FACT `FUN_1406e2980`, `FUN_1406e3ee0`; ours the middle, the design's D15).
+            // middle (FACT `FUN_1406e2980`, `FUN_1406e3ee0`; ours the middle).
             Some(UseKind::Grapple(grapple)) => {
                 let way = [0, 1, 2].map(|k| origin[k] - bone[k]);
                 let length = way.iter().map(|k| k * k).sum::<f32>().sqrt();
@@ -1250,7 +1248,7 @@ impl Sim {
     }
 
     /// Where `player`'s throw along `aim`, arrived at `arrived`, leaves over `blocks`, as its client
-    /// throws it (FACT `FUN_140765830`, `FUN_1409004b0`; OBSERVED on the rig, 2026-10-31,
+    /// throws it (FACT `FUN_140765830`, `FUN_1409004b0`; OBSERVED on the rig,
     /// docs/research/strikes.md section 6): its class's throw bone ([`THROW_STILL_SPEED`],
     /// [`THROW_CARRY`]).
     pub(crate) fn throw_origin(
@@ -1526,14 +1524,14 @@ impl Sim {
             Some(rest) if zone || content.prefabs.get(&impact.prefab).is_some_and(stands) => rest,
             _ => at,
         };
-        // A player's throw's piñata, which the world bears (lootbox step LB10).
+        // A player's throw's piñata, which the world bears.
         if let Some(pinata) = self.pinata_of(&impact.prefab, walk.caster) {
             let (born_at, pinata) = ((at, yaw.unwrap_or(0.0)), (impact.prefab.as_str(), pinata));
             return self.pinata_born(walk.blocks, pinata, walk.caster, born_at, walk.now);
         }
         if zone {
-            // A zone mob owned by the projectile's caster, as its f3 says (Shadow Titans step HK5),
-            // or a mob's ranked one, which takes its f7 (step LU1).
+            // A zone mob owned by the projectile's caster, as its f3 says,
+            // or a mob's ranked one, which takes its f7.
             let mut born = SpawnPrefabs::default();
             born.flags[0] = impact.owned[0];
             (born.spawn_type, born.stats) = (impact.spawn_type, impact.stats.clone());
@@ -1544,7 +1542,7 @@ impl Sim {
         }
         // A trap's impact is a trap's, with its projectile's team, its prefab's; a mob's chain's is
         // that chain's (module docs). It names what its projectile came from (OBSERVED 103-463
-        // capture 2026-11-14: the Prophet's 40 tear blasts named it, as their tears did; the
+        // capture: the Prophet's 40 tear blasts named it, as their tears did; the
         // icicle's impact entity, of an icicle that names none, names none, abilities-icemage
         // section 3.7; INFERRED the rule).
         let spawned = self.ents.spawned.get(&walk.id);
@@ -1584,7 +1582,7 @@ impl Sim {
             return Vec::new();
         };
         let (at, yaw) = (place.at, place.yaw.unwrap_or(0.0));
-        // A mob's chain's that does not remove itself stays (module docs; Shadow Titans L9).
+        // A mob's chain's that does not remove itself stays (module docs).
         let stays = spawned.mob() && !explosion.removes;
         let turned = cells::turned(explosion.offset, yaw);
         let anchor = [0, 1, 2].map(|axis| at[axis] + turned[axis]);
@@ -1696,9 +1694,8 @@ impl Sim {
             );
             return Vec::new();
         };
-        // A mob's bullet, and its own use (`uses`), hits as its mob's swing, on today's path,
-        // rolling nothing, and what its chain casts in its form too, on the engine's path, a blast
-        // pushing from where it stands, a beam along its forward; a trap's entity as a trap, in
+        // A mob's bullet, and its own use (`uses`), hits as its mob's swing, rolling nothing, and
+        // what its chain casts in its form too, a blast pushing from where it stands, a beam along its forward; a trap's entity as a trap, in
         // the effect form of no source, but a blast in the direct form naming itself (module docs).
         let swing = (self.ents.projectile.get(&entity))
             .is_some_and(|flight| flight.swing.is_some())
@@ -1880,7 +1877,7 @@ impl Sim {
             // A `Ring`'s first entry heads its holder's way (FACT `FUN_14086c630`).
             let start = facing.unwrap_or(0.0);
             let gap = TAU / spawn.prefabs.len().max(1) as f32;
-            // A `ThrowTarget`'s entries, one a prefab it lists at most (the Dreadnought's C17).
+            // A `ThrowTarget`'s entries, one a prefab it lists at most.
             let most = spawn.prefabs.len();
             let throws = (spawn.throw.as_deref())
                 .map(|throw| self.throws_at(blocks, throw, (request.caster, at), most, now));
@@ -1933,7 +1930,7 @@ impl Sim {
                 let scatter = spawn.scatter.as_deref();
                 let scattered = scatter.map(|scatter| self.scattered(blocks, at, scatter));
                 let (from, yaw) = scattered.map_or((from, yaw), |cell| (cell, Some(0.0)));
-                // A player's chain's piñata, a Bobble Pod's (gardening step GD7).
+                // A player's chain's piñata, a Bobble Pod's.
                 if let Some(pinata) = self.pinata_of(prefab, caster) {
                     let (born, at) = ((prefab.as_str(), pinata), (from, yaw.unwrap_or(0.0)));
                     events.extend(self.pinata_born(blocks, born, caster, at, now));
@@ -1980,7 +1977,7 @@ impl Sim {
         now: Instant,
     ) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
-        // A Titan's summons count apart from the world's other mobs (the owner's PG Q2).
+        // A Titan's summons count apart from the world's other mobs.
         let tower = crate::tower::TowerData::builtin();
         let cast = self.ents.spawned.get(&caster);
         let summoned = cast.is_some_and(|cast| tower.is_titan(&cast.prefab));
@@ -2002,7 +1999,7 @@ impl Sim {
             return Vec::new();
         };
         // A caster that tells its level, a Titan, bears its mobs at it, and they tell it too, a
-        // ranked creature −1 (Shadow Tower step T7B); any other caster's are at the world's.
+        // ranked creature −1; any other caster's are at the world's.
         let told = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.level);
         let told = told.and_then(|level| u8::try_from(level).ok());
         let level = told.unwrap_or_else(|| u8::try_from(self.level).unwrap_or(u8::MAX));
@@ -2021,7 +2018,7 @@ impl Sim {
         seed.level = told.map(|level| if ranked { -1 } else { i32::from(level) });
         // A Titan's summon wakes to take its target the tick after its activation and draws at
         // the next (crate::mobs). One of a zone spawn faces a quarter turn, a ranked one its
-        // projectile's heading (OBSERVED 103-463 capture 2026-11-14: the pistol's and the
+        // projectile's heading (OBSERVED 103-463 capture: the pistol's and the
         // Sawblade's f26; module docs).
         if summoned {
             seed.ai.wake = content.data.tuning().ai.summon_wake;
@@ -2033,7 +2030,7 @@ impl Sim {
         };
         seed.tags.extend(spawn.tags.iter().cloned());
         // A Titan's zone summon carries its world tags too, those of its tags a floor set names
-        // (FACT names; OBSERVED 103-463 capture 2026-11-14 by length: snakes, Spikebots, eyes and
+        // (FACT names; OBSERVED 103-463 capture by length: snakes, Spikebots, eyes and
         // Pinata minions; none on the ranked pistol and Sawblade).
         if summoned && !ranked {
             let levels = content.floor_sets.sets.iter().flat_map(|set| &set.levels);
@@ -2052,7 +2049,7 @@ impl Sim {
             self.ranked(&mut seed, &spawn.stats, caster);
         }
         // One its 0x210 refuses is born and goes at the next tick, with no death (OBSERVED
-        // 103-463 capture 2026-11-14: 2 pool snakes born 42.5 and 43 from the Hydrakken went
+        // 103-463 capture: 2 pool snakes born 42.5 and 43 from the Hydrakken went
         // 0.041 s on); one whose owner has left the world is not born (ours, as an entity's).
         let owner = (own.as_deref()).zip(seed.owner);
         let refused = owner.is_some_and(|(own, owner)| !self.owner_keeps(own, owner, at, now));
@@ -2064,11 +2061,10 @@ impl Sim {
             debug!(prefab, "a mob's 0x210 refused its birth");
             return Vec::new();
         }
-        // A crowding Titan's summons crowd too (Shadow Titans step PG6).
+        // A crowding Titan's summons crowd too.
         let crowding = &crate::tower::TowerData::builtin().crowding;
         let crowds = cast.is_some_and(|cast| crowding.contains(&cast.prefab));
         seed.crowds = crowds && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
-        #[allow(clippy::cast_possible_truncation)]
         let home = at.map(|axis| axis.floor() as i32);
         let view = self.born(blocks, &seed, at, home, yaw, now);
         // Where it stands, unless that is in the blocks: it falls from there (module docs).
@@ -2096,7 +2092,7 @@ impl Sim {
 
     /// The piñata `pinata` of the creature `prefab` thrown by `caster`, born at `at` facing `yaw`
     /// at `now` over `blocks` as a mob's ranked impact bears one ([`Sim::zone_born`]), of no owner,
-    /// so that every player's hits take it (lootbox step LB10).
+    /// so that every player's hits take it.
     fn pinata_born(
         &mut self,
         blocks: &Blocks,
@@ -2191,10 +2187,10 @@ impl Sim {
         })
     }
 
-    /// `seed` of a creature a mob's ranked impact bears (Shadow Titans step LU1,
-    /// ours, rank −1's meaning UNKNOWN): its own 0x0E's MaxHealth and MovementSpeed, one of 0 or
-    /// less never walking (step HK1), and the stats `listed` of `caster`'s over its sheet, which
-    /// its birth tells (OBSERVED 103-463 capture 2026-11-14: the Moon Pistol's and the Sawblade's
+    /// `seed` of a creature a mob's ranked impact bears
+    /// (ours, rank −1's meaning UNKNOWN): its own 0x0E's MaxHealth and MovementSpeed, one of 0 or
+    /// less never walking, and the stats `listed` of `caster`'s over its sheet, which
+    /// its birth tells (OBSERVED 103-463 capture: the Moon Pistol's and the Sawblade's
     /// told her PhysicalDamage, SpellDamage, stats 12, 45 and 46).
     fn ranked(&self, seed: &mut MobSeed, listed: &[i64], caster: EntityId) {
         let own = seed.prefab.as_ref().and_then(|own| own.stats.clone());
@@ -2219,7 +2215,7 @@ impl Sim {
     }
 
     /// Whether 0x210's check keeps `prefab` at `at` by the mob or player `owner` at `now`
-    /// ([`trove_content::tables::OwnerCheck`]; Shadow Titans step LU1): its class against a
+    /// ([`trove_content::tables::OwnerCheck`]): its class against a
     /// player's of a client's number alone (ours: a mob's chain's, unset in every Titan's, stays
     /// unread).
     fn owner_keeps(&self, prefab: &Prefab, owner: EntityId, at: [f32; 3], now: Instant) -> bool {
@@ -2266,7 +2262,6 @@ impl Sim {
         let (sin, cos) = (TAU * self.dice.unit()).sin_cos();
         let off = if low < high { radius } else { 0.0 };
         let offset = [sin * off, 0.0, cos * off];
-        #[allow(clippy::cast_possible_truncation)]
         let [x, mut y, z] = [0, 1, 2].map(|k| (at[k] + offset[k]).floor() as i32);
         while blocks.solid([x, y, z]) && y < COLUMN_HEIGHT {
             y += 1;
@@ -2275,7 +2270,6 @@ impl Sim {
         if let Some(floor) = below.filter(|_| scatter.drops) {
             y = floor + 1;
         }
-        #[allow(clippy::cast_precision_loss)]
         [x as f32 + 0.5, y as f32, z as f32 + 0.5]
     }
 
@@ -2309,8 +2303,6 @@ impl Sim {
         let lobs = lob::lobs(from, aim, moving, throw.speed, throw.gravity);
         let picked = lob::pick(blocks, from, &lobs, (throw.speed, throw.gravity), throw.arc);
         // None picked, any of them; none at all, between straight up and the line (FACT).
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        #[allow(clippy::cast_precision_loss)]
         let way = if let Some((_, _, way)) = picked {
             way
         } else if let Some(last) = lobs.len().checked_sub(1) {
@@ -2377,8 +2369,7 @@ impl Sim {
             debug!(prefab = %spawn.prefab, depth, "too many ability entities; not spawned");
             return Vec::new();
         }
-        // A mob's or a player's holder of 0x210 goes at its birth as its check says (steps LU1
-        // and the Dracolyte's DR9).
+        // A mob's or a player's holder of 0x210 goes at its birth as its check says.
         let mob = self.ents.of_mob(&spawn);
         let player = self.ents.session.contains_key(&spawn.caster);
         if (mob || player) && !self.owner_keeps(prefab, spawn.caster, spawn.position, now) {
@@ -2499,8 +2490,7 @@ impl Sim {
     /// The effects at spawn (0x140) of the new entity `id` of `prefab`, cast by `caster`, `depth`
     /// spawns deep over `blocks` (module docs): what the players are told of them beside its
     /// spawn, and the spawns they ask for. An ability entity it lists is born at it, as its
-    /// caster's (FACT `FUN_1406be050`; Shadow Titans step DN1), told to no one in a mob's chain
-    /// (step T5).
+    /// caster's (FACT `FUN_1406be050`), told to no one in a mob's chain.
     fn birth_effects(
         &mut self,
         blocks: &Blocks,
@@ -2673,12 +2663,10 @@ fn spare_of(id: EntityId) -> Option<i64> {
     i64::try_from(id.0.saturating_add(1)).ok()
 }
 
-/// The point `along` (0 to 1) of the way from `a` to `b`.
 fn lerp(a: [f32; 3], b: [f32; 3], along: f32) -> [f32; 3] {
     [0, 1, 2].map(|axis| a[axis] + (b[axis] - a[axis]) * along)
 }
 
-/// The distance between `a` and `b`.
 pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()

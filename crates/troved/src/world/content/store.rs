@@ -1,5 +1,4 @@
-//! The store's class page, built from troved's class table (docs/refactor.md step 4.1), and the
-//! store's other answers.
+//! The store's class page, built from troved's class table, and the store's other answers.
 //!
 //! The official server answers `RequestProductList(category)` with `HandleProductBookResponse`,
 //! whose text parameter is one binfab `MTXMetadataBook` (FACT, the handler `FUN_1407bf0c0`,
@@ -8,8 +7,7 @@
 //! the class page from troved's class table: one product and one entitlement per class with a wire
 //! number, each object checked against its class in the component schema
 //! ([`trove_entity::ObjectBuilder`]). A class product holds, in the forms of S1's class book
-//! (OBSERVED, read in place on 2026-10-23; the store's constants, the same for every player, not
-//! the account's):
+//! (OBSERVED, read in place; the store's constants, the same for every player, not the account's):
 //!
 //! | Field | Value |
 //! |---|---|
@@ -29,11 +27,11 @@
 //! 3). What else S1's class products held the page leaves out: the fields that are the same in
 //! every product of S1's page or empty in its class products (showcase-store.md section 3); the
 //! env-gated comparison of `crates/troved/tests/private_store.rs` prints that they hold the
-//! client's default anyway. f8 went in on 2026-10-23: without it owner check O4 found the buy
-//! dialog with "Don't buy" alone and the class window empty (OBSERVED), and the store UI takes, per
-//! product, whether it is owned and whether it can be bought (KiwiAPI's notes on the store SWF;
-//! not read here), which the client works out from what a product grants (INFERRED: f8 names the
-//! entitlements; S1's class packs list each one they grant).
+//! client's default anyway. Without f8 the client showed the buy dialog with "Don't buy" alone and
+//! the class window empty (OBSERVED), and the store UI takes, per product, whether it is owned and
+//! whether it can be bought (KiwiAPI's notes on the store SWF; not read here), which the client
+//! works out from what a product grants (INFERRED: f8 names the entitlements; S1's class packs list
+//! each one they grant).
 //!
 //! A class's entitlement is `MTXEntitlement {f0 the product id, f1 false, f2 [MTXGrant {f0 6
 //! PlayerClass, f1 the class's name in the exe's class enum (`IceMage`), f2 1.0, f3 ""}]}`
@@ -43,7 +41,7 @@
 //!
 //! The page is the same for every player and marks nothing as owned: S1's seven class books did
 //! not change across the class coin's grant (OBSERVED, showcase-store.md section 4), and the
-//! client learns what it owns from its own entity (INFERRED, capture shot D14). Another category
+//! client learns what it owns from its own entity (INFERRED). Another category
 //! gets an empty book ([`empty_book`]). A purchase is answered with an `MTXPurchaseUpdate` in one
 //! of S1's two forms ([`purchase_granted`], [`purchase_refused`] with its [`PurchaseRefusal`]).
 
@@ -145,7 +143,7 @@ pub fn product_name(stem: &str) -> String {
 }
 
 /// The id of the class product of the class of file stem `stem`, which 0xA6 f8 holds while its
-/// class is owned (shop design section 3.6); `None` for a stem the exe's class enum does not name.
+/// class is owned; `None` for a stem the exe's class enum does not name.
 #[must_use]
 pub fn class_product(stem: &str) -> Option<String> {
     classes::enum_name(stem).map(|_| format!("{PRODUCT_PREFIX}{}", product_name(stem)))
@@ -699,7 +697,7 @@ mod tests {
         );
     }
 
-    /// A purchase update as products.rs wrote it with the binfab tree before step 4.1: f0, f1 a
+    /// A purchase update as products.rs wrote it with the binfab tree: f0, f1 a
     /// price, f2 and f3 two varints, f5 the transaction.
     fn update_before(
         product: &[u8],
@@ -801,8 +799,7 @@ mod tests {
         let page = page();
         let (mut keys, mut same_case, mut images) = (0, 0, 0);
         let (mut missing, mut no_image) = (Vec::new(), Vec::new());
-        // And the store's products, data/store.yaml's every row with the collectables' pictures
-        // (shop design section 3.4).
+        // And the store's products, data/store.yaml's every row with the collectables' pictures.
         let data = super::super::StoreData::builtin();
         let store = data.products().into_iter().map(|product| {
             let [name_key, description_key] = product.keys;

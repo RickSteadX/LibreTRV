@@ -417,8 +417,7 @@ fn a_shooter_runs_into_range_and_shoots_on_its_period() {
 
 #[test]
 fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
-    // The owner's check of 2026-10-25: a firefly that circled its target all the time drifted
-    // out of its range and ran back in, again and again.
+    // Circling all the time would drift it out of its range and back in, again and again.
     let start = Instant::now();
     let mut brain = shooter([0.5, 85.0, 0.5], start);
     let player = [10.5, 85.0, 0.5];
@@ -457,7 +456,7 @@ fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
         .filter(|act| matches!(act, Act::Swing { .. }))
         .count();
     assert!((29..=31).contains(&shots), "{shots}");
-    // The client moves a mob along its facing (module docs): moving, it faces its
+    // The client moves a mob along its facing: moving, it faces its
     // way, and it walks only once it told the players so (it ran at the aggro, the chase's
     // pace). It looks at its target all the while.
     let mut running = true;
@@ -482,9 +481,8 @@ fn a_shooter_in_range_never_runs_at_a_target_that_stands_still() {
         }
     }
     // It shoots on its way, as the official firefly did: it stops only to stand, a tactic it
-    // picks at most every 6 s, never for a shot (the owner's check of the build that stopped
-    // at each shot and set off after it: the firefly turned sideways in its shots and at
-    // times showed no model after them). So some bullets leave it on the move.
+    // picks at most every 6 s, never for a shot (stopping at each shot turns the client's model
+    // sideways). So some bullets leave it on the move.
     let stops = acts
         .iter()
         .filter(|act| matches!(act, Act::Move { velocity, .. } if ground_speed(*velocity) == 0.0))
@@ -587,10 +585,10 @@ fn each_shot_slows_a_shooter_for_a_while_and_its_slows_go_out_as_they_stand() {
 
 #[test]
 fn a_shooter_keeps_its_course_a_moment_after_its_chase_begins() {
-    // The real client turns a shooter's model and upper body to its target only at a
-    // locomotion change it receives once its `shootattack` state is on; a firefly that circled
-    // in its aggro's frame flew sideways until its next change (seen with a debugger,
-    // 2026-10-25). So its first move waits engage, in range or out of it, aggro or provoked.
+    // The client turns a shooter's model and upper body to its target only at a locomotion
+    // change it receives once its `shootattack` state is on; a move in its aggro's frame flies it
+    // sideways until the next change. So its first move waits `engage`, in range or out of it,
+    // aggro or provoked.
     for player in [[10.5, 85.0, 0.5], [13.0, 85.0, 0.5]] {
         let start = Instant::now();
         let mut brain = shooter([0.5, 85.0, 0.5], start);
@@ -683,7 +681,7 @@ fn a_near_target_is_backed_away_from_now_and_then() {
         let mut brain = Brain::new(EntityId(MOB.0 + n), [0.5, 85.0, 0.5], 0.0, &seed, start);
         let acts = run(&mut brain, start + ai().wake, 1.0, &[(PLAYER, player)]);
         // Its first move, which it makes looking at the player: backing away, it looks behind
-        // it, which the client shows as walking backwards facing the player (module docs).
+        // it, which the client shows as walking backwards facing the player.
         let first = acts.iter().find_map(|(_, act)| match act {
             Act::Move {
                 yaw,
@@ -708,7 +706,7 @@ fn a_near_target_is_backed_away_from_now_and_then() {
     );
 }
 
-/// Shadow Titans step WP6a: a thrower's back-off lasts 2 s at most while its target stays near,
+/// A thrower's back-off lasts 2 s at most while its target stays near,
 /// then it picks again (FACT `FUN_14061b180`).
 #[test]
 fn a_throwers_back_off_ends_after_two_seconds_and_it_picks_again() {
@@ -960,7 +958,7 @@ fn titan_draws(lasts: Duration, seconds: f32) -> Vec<Duration> {
 #[test]
 fn a_titans_draw_timer_runs_on_through_its_uses() {
     // A use of 5.4 s outlasts two periods: the timer came due at 2 and 4 with it running, and the
-    // draw waits for the third, 6 s after the last (OBSERVED 103-463 capture 2026-11-14).
+    // draw waits for the third, 6 s after the last (OBSERVED 103-463 capture).
     let long = titan_draws(Duration::from_millis(5_400), 13.0);
     let gaps: Vec<Duration> = long.windows(2).map(|two| two[1] - two[0]).collect();
     assert_eq!(gaps, [Duration::from_secs(6); 2], "{long:?}");
@@ -1157,7 +1155,7 @@ fn mobs_wander_their_own_ways() {
     assert_eq!(first(MOB), first(MOB));
 }
 
-// ----- docs/abilities-plan.md step 5: stuns and roots -----
+// ----- Stuns and roots -----
 
 /// The times of `brain`'s swings and hits on `PLAYER` in `acts`.
 fn swings_and_hits(acts: &[(Duration, Act)]) -> (Vec<Duration>, Vec<Duration>) {

@@ -1,6 +1,5 @@
-// Port of `harvest_strings` from this project's own census script, now removed
-// (`git show 7d24e254:spikes/content_census.py`; documented in
-// docs/research/s6-content-census.md §1), which refines P4's desync-proof scan (AallynReed/
+// Port of `harvest_strings` from this project's content census (docs/research/s6-content-census.md
+// §1), which refines P4's desync-proof scan (AallynReed/
 // BetterTroveTools, MIT, commit 2f9e1a853dc3392aca22ee8a6c75b05c16f340fb: utils/binfab_reader.py
 // harvest_strings). See THIRD_PARTY_NOTICES.md.
 

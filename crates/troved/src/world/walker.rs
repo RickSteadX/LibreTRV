@@ -920,9 +920,7 @@ mod tests {
                 12.0,
                 true,
             );
-            // troved's puppet of before was corrected by up to 4.4 blocks here, three times by a
-            // jump, and one that never told its facing is 11 blocks off; this one about 0.01. The
-            // client draws a correction of 0.1 blocks as a slide of 8 ms.
+            // The client draws a correction of 0.1 blocks as a slide of 8 ms.
             assert!(outcome.correction < 0.1, "radius {radius}: {outcome:?}");
             assert!(outcome.drawn < 0.1, "radius {radius}: {outcome:?}");
         }

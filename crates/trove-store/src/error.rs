@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use crate::audit::Actor;
-use crate::ids::{AccountId, AreaId, ObjectId, WorldId};
+use crate::ids::{AccountId, AreaId, ClubId, ObjectId, WorldId};
 use crate::import::{ImportAction, ImportState};
+use crate::market::MarketError;
 use crate::shop::Currency;
 
 /// Result alias used throughout the crate.
@@ -70,6 +71,15 @@ pub enum StoreError {
     #[error("a world named {0:?} already exists")]
     WorldNameTaken(String),
 
+    /// No live club has this id.
+    #[error("club {0} not found")]
+    ClubNotFound(ClubId),
+
+    /// A live club holds the name already (names are unique without regard to case; the name
+    /// itself is player data and stays out of the error).
+    #[error("a live club holds that name already")]
+    ClubNameTaken,
+
     /// No protected area has this id.
     #[error("protected area {0} not found")]
     AreaNotFound(AreaId),
@@ -129,6 +139,11 @@ pub enum StoreError {
         currency: Currency,
     },
 
+    /// A Marketplace listing is missing, taken or not in the state the call needs
+    /// ([`crate::Market`]).
+    #[error(transparent)]
+    Market(#[from] MarketError),
+
     /// The rows handed to `stage` (or found in staging) are not a valid profile.
     #[error("invalid staging set: {0}")]
     InvalidStaging(String),
@@ -170,15 +185,19 @@ impl StoreError {
             Self::AccountNotFound(_)
             | Self::WorldNotFound(_)
             | Self::AreaNotFound(_)
-            | Self::ObjectNotFound(_) => ErrorClass::NotFound,
+            | Self::ClubNotFound(_)
+            | Self::ObjectNotFound(_)
+            | Self::Market(MarketError::NotFound) => ErrorClass::NotFound,
             Self::InvalidInput(_) => ErrorClass::Invalid,
             Self::WorldNameTaken(_)
+            | Self::ClubNameTaken
             | Self::ObjectHoldsItems(_)
             | Self::ObjectCellTaken { .. }
             | Self::InvalidTransition { .. }
             | Self::InsufficientFunds { .. }
             | Self::BalanceOutOfRange { .. }
-            | Self::InvalidStaging(_) => ErrorClass::Refused,
+            | Self::InvalidStaging(_)
+            | Self::Market(MarketError::Taken | MarketError::WrongState) => ErrorClass::Refused,
             Self::AdminRequired { .. } => ErrorClass::AdminOnly,
             Self::Sqlite(_)
             | Self::CreateFile { .. }

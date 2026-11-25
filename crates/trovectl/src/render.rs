@@ -7,15 +7,17 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
+use trove_admin::ListingStateName;
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport,
-    CollectionListReport, CollectionReport, CornerstoneImported, DungeonList, DungeonPlaced,
-    DungeonSummary, Given, HeldItem, Histogram, ImportStatus, InventoryReport, ItemMatch,
-    ItemMatches, MadeItem, MasteryProgress, MasteryReport, MessageCount, Metrics, ObjectPlaced,
-    OutboxCounts, PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus,
-    TelemetryReport, WorldAssignment, WorldProtectionReport, WorldPvpReport, WorldRegenReport,
-    WorldResetReport, WorldSummary, WorldTravel, ZoneReport,
+    AccountSummary, ApplyReport, AuditEntry, ClassProgress, ClassProgressReport, ClubReport,
+    ClubSummary, CollectionListReport, CollectionReport, CornerstoneImported, DungeonList,
+    DungeonPlaced, DungeonSummary, Given, HeldItem, Histogram, ImportStatus, InventoryReport,
+    ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport, MessageCount, Metrics,
+    ObjectPlaced, OutboxCounts, PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus,
+    ServerStatus, TelemetryReport, WorldAssignment, WorldProtectionReport, WorldPvpReport,
+    WorldRegenReport, WorldResetReport, WorldSummary, WorldTravel, ZoneReport,
 };
+use trove_admin::results::{ListingCancelled, ListingReport, TradePostReport};
 
 /// Message names `puppet status` lists, most received first.
 const TOP_RECEIVED: usize = 15;
@@ -63,6 +65,19 @@ fn or_dash(value: Option<impl ToString>) -> String {
 
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+/// When the player sees a change: now when online, else at its next login.
+fn when_seen(online: bool) -> &'static str {
+    if online {
+        "its player sees it now"
+    } else {
+        "stored for its next login"
+    }
 }
 
 /// `3d 4h 5m`, `4h 5m 6s`, `5m 6s` or `6s`.
@@ -677,17 +692,69 @@ pub(crate) fn worlds(out: &mut dyn Write, worlds: &[WorldSummary]) -> io::Result
             world.id.to_string(),
             world.name.clone(),
             world.kind.to_string(),
-            world
-                .tier
-                .map_or_else(|| "-".to_owned(), |tier| tier.to_string()),
+            or_dash(world.tier),
             world.seed.to_string(),
             world.areas.to_string(),
             world.players.to_string(),
-            if world.pvp { "on" } else { "off" }.to_owned(),
-            if world.protection { "on" } else { "off" }.to_owned(),
+            on_off(world.pvp).to_owned(),
+            on_off(world.protection).to_owned(),
         ]);
     }
     table.write(out)
+}
+
+/// `club list`.
+pub(crate) fn clubs(out: &mut dyn Write, clubs: &[ClubSummary]) -> io::Result<()> {
+    if clubs.is_empty() {
+        return writeln!(out, "no clubs");
+    }
+    let mut table =
+        Table::new(["ID", "NAME", "KIND", "MEMBERS", "INVITES", "WORLD"]).right_aligned(&[3, 4, 5]);
+    for club in clubs {
+        table.row([
+            club.id.to_string(),
+            club.name.clone(),
+            if club.vault { "vault" } else { "world" }.to_owned(),
+            club.members.to_string(),
+            club.invites.to_string(),
+            club.world.to_string(),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `club show`.
+pub(crate) fn club(out: &mut dyn Write, report: &ClubReport) -> io::Result<()> {
+    clubs(out, std::slice::from_ref(&report.club))?;
+    let mut members = Table::new(["ACCOUNT", "RANK"]).right_aligned(&[1]);
+    for member in &report.members {
+        members.row([member.account.to_string(), member.rank.to_string()]);
+    }
+    members.write(out)?;
+    let mut ranks = Table::new(["RANK", "NAME", "CHANGED", "PERMISSIONS"]);
+    for rank in &report.ranks {
+        let permissions = rank.permissions.iter().map(u8::to_string);
+        ranks.row([
+            rank.rank.to_string(),
+            or_dash(rank.name.as_deref()),
+            yes_no(rank.changed).to_owned(),
+            permissions.collect::<Vec<_>>().join(","),
+        ]);
+    }
+    ranks.write(out)
+}
+
+/// `club disband`.
+pub(crate) fn club_disbanded(out: &mut dyn Write, club: &ClubSummary) -> io::Result<()> {
+    writeln!(
+        out,
+        "disbanded club {} {} ({} members, {} invites told; its world {} kept)",
+        club.id,
+        clean(&club.name),
+        club.members,
+        club.invites,
+        club.world
+    )
 }
 
 /// `world create`.
@@ -819,11 +886,7 @@ pub(crate) fn subclass(
         clean(&report.account.to_string()),
         clean(&report.class),
         clean(report.subclass.as_deref().unwrap_or("none")),
-        if report.online {
-            "its player sees it now"
-        } else {
-            "stored for its next login"
-        }
+        when_seen(report.online)
     )
 }
 
@@ -832,11 +895,7 @@ pub(crate) fn progression(
     out: &mut dyn Write,
     report: &trove_admin::results::ProgressionReport,
 ) -> io::Result<()> {
-    let seen = if report.online {
-        "its player sees it now"
-    } else {
-        "stored for its next login"
-    };
+    let seen = when_seen(report.online);
     let account = clean(&report.account.to_string());
     if report.systems.is_empty() {
         return writeln!(out, "account {account}: no progression status; {seen}");
@@ -975,7 +1034,7 @@ pub(crate) fn world_pvp(out: &mut dyn Write, report: &WorldPvpReport) -> io::Res
     writeln!(
         out,
         "PvP {} in world {} {}{}",
-        if report.world.pvp { "on" } else { "off" },
+        on_off(report.world.pvp),
         report.world.id,
         clean(&report.world.name),
         if report.changed { "" } else { " (unchanged)" }
@@ -990,7 +1049,7 @@ pub(crate) fn world_protection(
     writeln!(
         out,
         "protection {} in world {} {}: {}{}",
-        if report.world.protection { "on" } else { "off" },
+        on_off(report.world.protection),
         report.world.id,
         clean(&report.world.name),
         if report.world.protection {
@@ -1154,6 +1213,110 @@ pub(crate) fn puppets(out: &mut dyn Write, puppets: &[PuppetStatus]) -> io::Resu
     table.write(out)
 }
 
+/// `trade list`: one row per side of each trade, the one who started it first, and one per post
+/// in use without a trade.
+pub(crate) fn trades(out: &mut dyn Write, posts: &[TradePostReport]) -> io::Result<()> {
+    if posts.is_empty() {
+        return writeln!(out, "no trading post in use");
+    }
+    let mut table = Table::new([
+        "WORLD", "POST", "WAITING", "TRADE", "ACCOUNT", "STATE", "OFFERED", "IDLE",
+    ])
+    .right_aligned(&[1, 2, 3, 6]);
+    for post in posts {
+        let place = [
+            post.world_name.clone(),
+            post.post.to_string(),
+            post.pending.to_string(),
+        ];
+        if post.trades.is_empty() {
+            let [world, entity, waiting] = place.clone();
+            let dash = || "-".to_owned();
+            table.row([
+                world,
+                entity,
+                waiting,
+                dash(),
+                dash(),
+                dash(),
+                dash(),
+                dash(),
+            ]);
+        }
+        for trade in &post.trades {
+            for side in &trade.sides {
+                let [world, entity, waiting] = place.clone();
+                table.row([
+                    world,
+                    entity,
+                    waiting,
+                    trade.key.to_string(),
+                    side.account.to_string(),
+                    side.state.clone(),
+                    side.offered.to_string(),
+                    duration(trade.idle_s),
+                ]);
+            }
+        }
+    }
+    table.write(out)
+}
+
+fn listing_state(state: ListingStateName) -> &'static str {
+    match state {
+        ListingStateName::Open => "open",
+        ListingStateName::Expired => "expired",
+        ListingStateName::Sold => "sold",
+        ListingStateName::Revoked => "revoked",
+    }
+}
+
+/// `market list`.
+pub(crate) fn listings(out: &mut dyn Write, listings: &[ListingReport]) -> io::Result<()> {
+    if listings.is_empty() {
+        return writeln!(out, "no listings");
+    }
+    let mut table = Table::new([
+        "ID", "SELLER", "SLOT", "COUNT", "ITEM", "PRICE", "STATE", "LISTED", "ENDS",
+    ])
+    .right_aligned(&[1, 2, 3, 5]);
+    for listing in listings {
+        table.row([
+            listing.id.clone(),
+            listing.seller.to_string(),
+            listing.slot.to_string(),
+            listing.count.to_string(),
+            listing.prefab.clone(),
+            listing.price.to_string(),
+            listing_state(listing.state).to_owned(),
+            listing.listed.to_string(),
+            listing.ends.to_string(),
+        ]);
+    }
+    table.write(out)
+}
+
+/// `market cancel`.
+pub(crate) fn listing_cancelled(out: &mut dyn Write, done: &ListingCancelled) -> io::Result<()> {
+    let listing = &done.listing;
+    writeln!(
+        out,
+        "listing {} of seller {} revoked: {} x{} at {} flux; the seller claims it back from slot {} \
+         with its fee{}",
+        clean(&listing.id),
+        listing.seller,
+        clean(&listing.prefab),
+        listing.count,
+        listing.price,
+        listing.slot,
+        if done.told {
+            " (shown at once)"
+        } else {
+            " (shown at its next entry)"
+        },
+    )
+}
+
 /// `audit tail`.
 pub(crate) fn audit(out: &mut dyn Write, entries: &[AuditEntry]) -> io::Result<()> {
     if entries.is_empty() {
@@ -1183,9 +1346,7 @@ fn slots(out: &mut dyn Write, slots: &[HeldItem]) -> io::Result<()> {
             slot.container.to_string(),
             slot.slot.to_string(),
             slot.count.to_string(),
-            slot.prefab
-                .as_deref()
-                .map_or_else(|| "(empty)".to_owned(), clean),
+            slot.prefab.as_deref().unwrap_or("(empty)").to_owned(),
         ]);
     }
     table.write(out)
@@ -1201,11 +1362,7 @@ pub(crate) fn items_changed(out: &mut dyn Write, report: &InventoryReport) -> io
         "changed {} slot(s) of account {}; {}",
         report.slots.len(),
         clean(&report.account.to_string()),
-        if report.online {
-            "its player sees it now"
-        } else {
-            "stored for its next login"
-        }
+        when_seen(report.online)
     )?;
     slots(out, &report.slots)
 }
@@ -1220,11 +1377,7 @@ pub(crate) fn wallet(
     } else {
         "given"
     };
-    let seen = if report.online {
-        "its player sees it now"
-    } else {
-        "stored for its next login"
-    };
+    let seen = when_seen(report.online);
     let account = clean(&report.account.to_string());
     let currency = match report.currency {
         trove_admin::CurrencyName::Credits => "credits",
@@ -1242,11 +1395,7 @@ pub(crate) fn store_grant(
     out: &mut dyn Write,
     report: &trove_admin::results::StoreGrantReport,
 ) -> io::Result<()> {
-    let seen = if report.online {
-        "its player sees it now"
-    } else {
-        "stored for its next login"
-    };
+    let seen = when_seen(report.online);
     let given = report.product.as_deref().or(report.entitlement.as_deref());
     let account = clean(&report.account.to_string());
     let given = clean(given.unwrap_or_default());
@@ -1272,11 +1421,7 @@ pub(crate) fn class_progress(out: &mut dyn Write, report: &ClassProgressReport) 
         shown(&report.before),
         shown(&report.after),
         report.gained,
-        if report.online {
-            "its player sees it now"
-        } else {
-            "stored for its next login"
-        }
+        when_seen(report.online)
     )
 }
 
@@ -1292,11 +1437,7 @@ pub(crate) fn collections_changed(
         "account {}: {} collectable(s) changed{standing}; {}",
         clean(&report.account.to_string()),
         report.changed.len(),
-        if report.online {
-            "its player sees it now"
-        } else {
-            "stored for its next login"
-        }
+        when_seen(report.online)
     )?;
     for key in &report.changed {
         writeln!(out, "  {}", clean(key))?;
@@ -1353,11 +1494,7 @@ pub(crate) fn mastery(out: &mut dyn Write, report: &MasteryReport) -> io::Result
         shown(&report.after),
         report.gained,
         report.power_rank,
-        if report.online {
-            "its player sees it now"
-        } else {
-            "stored for its next login"
-        }
+        when_seen(report.online)
     )
 }
 
@@ -1415,8 +1552,7 @@ pub(crate) fn item_matches(out: &mut dyn Write, found: &ItemMatches) -> io::Resu
     }
     let mut table = Table::new(["NAME", "RARITY", "TYPE", "PREFAB"]);
     for item in &found.matches {
-        let [name, rarity, kind, prefab] = item_cells(item);
-        table.row([name, rarity, kind, prefab]);
+        table.row(item_cells(item));
     }
     table.write(out)?;
     let shown = found.matches.len();
@@ -1452,7 +1588,7 @@ fn item_cells(item: &ItemMatch) -> [String; 4] {
         &item.item_type
     };
     [
-        item.name.clone().unwrap_or_else(|| "-".to_owned()),
+        or_dash(item.name.as_deref()),
         item.rarity_name.clone(),
         if kind.is_empty() { "-" } else { kind }.to_owned(),
         item.prefab.clone(),

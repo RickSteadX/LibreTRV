@@ -93,6 +93,7 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
     steady(shared, &mut conn, &session).await;
     conn.log_unparsed();
     drop(guard);
+    crate::clubs::logged_out(shared, &session);
 }
 
 /// What the store says about the account of a login.
@@ -547,6 +548,35 @@ async fn session_data(
             }
         }
         Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
+        Some(
+            wire::ClubCommand::TYPE_ID
+            | wire::ClubInviteAccept::TYPE_ID
+            | wire::ClubInviteDecline::TYPE_ID,
+        ) => {
+            // A club request (`crate::clubs`); its text holds names: never logged.
+            match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::ClubCommand(asked)) => {
+                    let rest = asked
+                        .rest
+                        .as_ref()
+                        .map_or("", |rest| rest.expose().as_str());
+                    let word = asked.word.unwrap_or_default();
+                    crate::clubs::command(shared, session, word, rest).await;
+                }
+                Ok(wire::AuthSessionDataInner::ClubInviteAccept(answer)) => {
+                    let fields = [answer.unknown_0, answer.unknown_1];
+                    crate::clubs::invite_answer(shared, session, true, fields).await;
+                }
+                Ok(wire::AuthSessionDataInner::ClubInviteDecline(answer)) => {
+                    let fields = [answer.unknown_0, answer.unknown_1];
+                    crate::clubs::invite_answer(shared, session, false, fields).await;
+                }
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("a club request does not decode; skipped");
+                }
+            }
+        }
         Some(inner @ (wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID)) => {
             // The atlas's join: a world change (crate::travel). Its fields are read raw, and only
             // the item's id (SD_ATLAS_JOIN) or kind (SD_JOIN_WORLD); the account and location
@@ -555,7 +585,7 @@ async fn session_data(
             let to = if inner == wire::SdAtlasJoin::TYPE_ID {
                 travel::atlas_destination(&fields)
             } else {
-                travel::join_destination(&fields)
+                travel::join_destination(&fields, |world| travel::club_of_wire_world(shared, world))
             };
             info!(session = session.id, to = ?to, "world change requested from the atlas");
             match to {

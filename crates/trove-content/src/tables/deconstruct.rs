@@ -1,6 +1,6 @@
-//! The Loot Collector's yields (lc/design-lc-final.md section 4; FACT, the 103-457 exe and
-//! install). The client previews them from these tables and never asks the server, so troved
-//! reads the same ones and gives what the window showed.
+//! The Loot Collector's yields (FACT, the 103-457 exe and install). The client previews them from
+//! these tables and never asks the server, so troved reads the same ones and gives what the window
+//! showed.
 //!
 //! `prefabs/crafting/deconstruct` routes an item to a rule table by station kind
 //! ([`upgrade_station`]): its root field 0 by item type, field 1 by collection type and field 2 by
@@ -162,7 +162,7 @@ impl DeconstructBook {
     /// What `item` gives at a station of `kind`, per unit, in rule order (module docs).
     #[must_use]
     pub fn yields(&self, item: &Deconstructable<'_>, kind: i64) -> Vec<Material> {
-        let rules = self.table(item, kind).map_or(&[][..], Vec::as_slice);
+        let rules = self.table(item, kind).unwrap_or_default();
         let mut out: Vec<Material> = Vec::new();
         for rule in rules {
             if !rule.tags.iter().all(|tag| item.tags.contains(tag)) {
@@ -186,8 +186,8 @@ impl DeconstructBook {
     }
 
     /// The rules `item` is looked up in at `kind` (module docs).
-    fn table(&self, item: &Deconstructable<'_>, kind: i64) -> Option<&Vec<YieldRule>> {
-        let loaded = |table: &String| self.tables.get(table);
+    fn table(&self, item: &Deconstructable<'_>, kind: i64) -> Option<&[YieldRule]> {
+        let loaded = |table: &str| self.tables.get(table).map(Vec::as_slice);
         let at = |routes: &[(i64, i64, String)], key, kind| {
             let mut routes = routes
                 .iter()

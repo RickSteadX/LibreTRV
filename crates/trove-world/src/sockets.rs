@@ -1,4 +1,4 @@
-//! Socketing gems (docs/gear-plan.md step 11; docs/research/gear-items.md sections 5.1 to 5.4).
+//! Socketing gems (docs/research/gear-items.md sections 5.1 to 5.4).
 //!
 //! The gem inventory holds each class's twelve gem slots ([`crate::inventory::gem_slot`]); the
 //! slots' definitions are `prefabs/gems/meta/gem_gemuserinfo`'s
@@ -6,10 +6,9 @@
 //! The gem window asks with two events on the gems component 0x2D6 (FACT, `FUN_140691dc0`,
 //! `FUN_140692aa0`): `Equip`, checked as the client does ([`check`], `FUN_140691180`), moved
 //! (`FUN_14074b710`) and the gem stats recomputed (`FUN_140690ef0`, with each gem's Gem Gain,
-//! [`gem_gain`])
-//! ([`crate::Registry::socket_gem`]); and `Unequip`, which with `keep` moves the gem to the bag and
-//! without it destroys it (FACT, `FUN_140692aa0`), charging nothing (the owner's decision 5,
-//! [`crate::Registry::unsocket_gem`]). The gem stats are [`crate::stats::Source::Gems`]
+//! [`gem_gain`]) ([`crate::Registry::socket_gem`]); and `Unequip`, which with `keep` moves the gem to the bag and
+//! without it destroys it (FACT, `FUN_140692aa0`), charging nothing
+//! ([`crate::Registry::unsocket_gem`]). The gem stats are [`crate::stats::Source::Gems`]
 //! ([`gem_power_rank`]); their augments' swaps are [`crate::Registry::swaps`] and
 //! [`crate::Registry::class_gems`], the slot swaps [`crate::Registry::slot_swaps`].
 
@@ -96,7 +95,7 @@ pub fn check(
     tier: i64,
     class: i64,
     level: i64,
-    held: &[&String],
+    held: &[&str],
     replaced: &[String],
 ) -> Result<(), SocketRefusal> {
     if level < slot.unlock_level {
@@ -108,7 +107,10 @@ pub fn check(
     if slot.colour != -1 && !gem.colours.contains(&slot.colour) {
         return Err(SocketRefusal::WrongColour);
     }
-    let duplicate = gem.augments.iter().any(|augment| held.contains(&augment));
+    let duplicate = gem
+        .augments
+        .iter()
+        .any(|augment| held.contains(&augment.as_str()));
     let same = !replaced.is_empty() && gem.augments.iter().all(|a| replaced.contains(a));
     if duplicate && !same {
         return Err(SocketRefusal::DuplicatePower);
@@ -130,13 +132,10 @@ pub fn check(
 /// step ([`crate::inventory::GemRoll::ups`]), `PR[1] + (PR[2] − PR[1]) × the float` (a negative
 /// float `PR[3]` instead), the running sum truncated after each roll; the whole times `gain` + 1,
 /// truncated (`FUN_140682bd0`: 0x2D2 field 10, the gem's Gem Gain, [`gem_gain`]). `rolls`
-/// holds each roll's list. OBSERVED on the rig
-/// (2026-10-27, gdb at
-/// `FUN_1407ddde0`): the record's keys sit at +0x68, +0x98, +0xC8, +0xF8 and +0x128 as fields 4,
-/// 0, 1, 2 and 3, and a tier-3 gem of three rolls and one float of 1.0 counted 21, `PR[1] +
-/// (PR[2] − PR[1])`, as the gem window showed.
+/// holds each roll's list. OBSERVED on the rig (gdb at `FUN_1407ddde0`): the record's keys sit
+/// at +0x68, +0x98, +0xC8, +0xF8 and +0x128 as fields 4, 0, 1, 2 and 3, and a tier-3 gem of three
+/// rolls and one float of 1.0 counted 21, `PR[1] + (PR[2] − PR[1])`, as the gem window showed.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub fn gem_power_rank(tier: &GemTier, ranks: &PowerRankTable, rolls: &[&[f32]], gain: f32) -> i64 {
     let pr = |n: usize| ranks.get(tier.power_rank_keys[n]) as i32;
     let mut sum: i32 = 0;
@@ -315,8 +314,9 @@ impl Registry {
             .find(|(at, _)| *at == index)
             .map(|(_, item)| augments(item, &content).to_vec())
             .unwrap_or_default();
-        let held_augments: Vec<&String> = socketed(&player.inventory, block)
+        let held_augments: Vec<&str> = socketed(&player.inventory, block)
             .flat_map(|(_, item)| augments(item, &content))
+            .map(String::as_str)
             .collect();
         check(slot, gem, tier, class, level, &held_augments, &replaced)?;
         let target = gem_slot(block, index).ok_or(SocketRefusal::NoSlot)?;
@@ -333,7 +333,7 @@ impl Registry {
     }
 
     /// `Unequip (gem slot, gem entity, keep, target slot)`: the gem `gem` in gem slot
-    /// `index` goes to the bag, `target` when free, at no cost (the owner's decision 5), or without
+    /// `index` goes to the bag, `target` when free, at no cost, or without
     /// `keep` is destroyed.
     ///
     /// # Errors
@@ -390,10 +390,10 @@ impl Registry {
         Ok(self.gem_outcome(session, update, false))
     }
 
-    /// The ability swaps of `session`'s player, which troved puts on the bar
-    /// (docs/abilities-plan.md step 11): the 0x282 pairs ([`EffectDetail::Swap`]) of the augments
+    /// The ability swaps of `session`'s player, which troved puts on the bar:
+    /// the 0x282 pairs ([`EffectDetail::Swap`]) of the augments
     /// of the gems socketed in its active class's slots, in slot order, then those of the effects
-    /// it holds, in id order (Empowered Growth's, chloromancer step C9), each pair once (a worn gem
+    /// it holds, in id order (Empowered Growth's), each pair once (a worn gem
     /// holds its own too); none for a player in no world.
     #[must_use]
     pub fn swaps(&self, session: SessionId) -> Vec<Swap> {
@@ -428,7 +428,7 @@ impl Registry {
     }
 
     /// The slot swaps (0x12E, [`trove_content::tables::SlotSwap`]) `session`'s player holds, in id
-    /// order, so the newest last (the neon ninja's step NN4); none for a player in no world.
+    /// order, so the newest last; none for a player in no world.
     #[must_use]
     pub fn slot_swaps(&self, session: SessionId) -> Vec<HeldSwap> {
         let Ok((_, instance)) = self.located(session) else {
@@ -452,8 +452,8 @@ impl Registry {
         .collect()
     }
 
-    /// The polymorph `session`'s player wears ([`trove_content::tables::Polymorph`], the
-    /// Dracolyte's step DR7), whose look troved tells; none for a player in no world.
+    /// The polymorph `session`'s player wears ([`trove_content::tables::Polymorph`]),
+    /// whose look troved tells; none for a player in no world.
     #[must_use]
     pub fn polymorph(&self, session: SessionId) -> Option<Polymorph> {
         let (_, instance) = self.located(session).ok()?;
@@ -462,8 +462,8 @@ impl Registry {
     }
 
     /// The class gems socketed in `session`'s player's active class's slots, those bound to it
-    /// (0x2D2 f2), each by its id and prefab, in slot order: items it wears ([`Registry::wear`],
-    /// chloromancer step C9; the all-class gems wait until each is checked); none for a player in
+    /// (0x2D2 f2), each by its id and prefab, in slot order: items it wears ([`Registry::wear`];
+    /// the all-class gems wait until each is checked); none for a player in
     /// no world.
     #[must_use]
     pub fn class_gems(&self, session: SessionId) -> Vec<(u64, String)> {

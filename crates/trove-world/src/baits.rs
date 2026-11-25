@@ -1,5 +1,4 @@
-//! Fishing bait (fishing and liquid flow step FI5; the design,
-//! target/agents/notes/fishing/design.md section 3.4): a consumable (0x31C) whose use spawns a bait
+//! Fishing bait: a consumable (0x31C) whose use spawns a bait
 //! effect, one holding 0x7F2 ([`bait`]), on 103-457 the Lure's `effects/fishingbait/bait_default`:
 //! 7,200 s, 100 uses, rarity key 0, trophy key 0, speed key 3 (FACT, the install). Without one a
 //! catch is a boot (FACT, the tutorial's text; `crate::fishing`).
@@ -10,8 +9,8 @@
 //! base's time with nothing run: 0x7F2 is read as [`EffectDetail::Other`], and the client shows its
 //! icon (s0 f16) from the add. The player keeps [`HeldBait`]: its keys and uses from the install's
 //! [`trove_content::tables::FishingBook`] and when it ends. It ends at its last use (the reel's),
-//! at its end, or at logout (WIKI: the regular Lure lasts until disconnect; ours for the others,
-//! G12): the host keeps it across world changes within one login ([`Registry::kept_bait`],
+//! at its end, or at logout (WIKI: the regular Lure lasts until disconnect; ours for the others):
+//! the host keeps it across world changes within one login ([`Registry::kept_bait`],
 //! [`Registry::resume_bait`]), and a respawn puts back what the death ended, as boosts do
 //! (`crate::boosts`).
 //!
@@ -27,7 +26,7 @@ use trove_content::tables::{BAIT_COMPONENT, Bait, ItemDef, Prefab, Prefabs, pref
 use crate::effects::{Outcome, Via};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Player};
-use crate::inventory::{ContainerKind, InventoryRefusal};
+use crate::inventory::InventoryRefusal;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 
@@ -84,12 +83,8 @@ impl Registry {
     /// not hold.
     #[must_use]
     pub fn bait_of(&self, session: SessionId, item: i64) -> Option<String> {
-        let player = self.player(session)?;
-        let id = EntityId(u64::try_from(item).ok()?);
-        let (bag, _, slot) = player.inventory.find(id)?;
-        let kept = !matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow);
+        let def = self.kept_item_def(session, item)?;
         let content = self.content();
-        let def = content.items.get(&slot.item.prefab).filter(|_| kept)?;
         let effect = bait(&content.prefabs, def)?;
         content.fishing.bait(&effect.path)?;
         Some(effect.path.clone())

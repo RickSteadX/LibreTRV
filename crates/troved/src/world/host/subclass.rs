@@ -1,5 +1,4 @@
-//! A player's subclasses on the wire (the subclass and star chart design, sections 2.1 and 4;
-//! trove-world's [`trove_world::subclass`] keeps the rules).
+//! A player's subclasses on the wire; trove-world's [`trove_world::subclass`] keeps the rules.
 //!
 //! The Subclasses window sends `SetSubclass (int class, int subclass, bool force)` on 0x14 (field 4
 //! = 10; FACT, `FUN_140643da0`), the class the active one and the force false. The game connection
@@ -10,7 +9,7 @@
 //! `OnSubclassChangeComplete (subclass)`, then the own update of what changed (0x14 with f8, and
 //! for the active class the bar's subclass slot under a fresh id with its 0x84 binding at slot type
 //! 34). Its stats go to every player of the world as a restat's do, then the passive's effects as
-//! a worn item's (the subclass and star chart design, section 2.2).
+//! a worn item's.
 //! A class switch names the new class's subclass in its reply ([`super::ClassSwitch::subclass`]).
 
 use std::collections::BTreeMap;
@@ -201,7 +200,6 @@ impl WorldHost {
         Ok((of(class)?, of(sub)?))
     }
 
-    /// The account of `session`'s player.
     fn account_of(&self, session: SessionId) -> Result<AccountId, SubclassRefused> {
         let member = self.members.get(&session);
         let account = member.map(|member| member.account);
@@ -248,9 +246,7 @@ impl WorldHost {
         let changes = changes.unwrap_or_default();
         if !changes.others.is_empty() {
             let seen = class_switch_update(entity.0, changes.others);
-            for mate in self.world_mates(session) {
-                self.deliver_frame(mate, vec![seen.clone()], Delivery::Reliable);
-            }
+            self.deliver_to_mates(session, &[seen], Delivery::Reliable);
         }
         if changes.own.is_empty() {
             return Vec::new();

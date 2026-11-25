@@ -1,4 +1,4 @@
-//! MVP 4: every class is available and switchable; switches replicate and persist.
+//! Every class is available and switchable; switches replicate and persist.
 
 use std::sync::Arc;
 
@@ -36,8 +36,7 @@ fn switch_through_every_class(t: &mut Harness, fuels: &[u32]) {
             .switch_class(&mut t.store, SessionId(1), class)
             .unwrap();
         // Every player gets the switcher's new stats when the classes' records differ (the
-        // install's do; `stats.rs`) and its fuel resets (the ninja design's D5), the others the
-        // switch itself first.
+        // install's do) and its fuel resets; the others get the switch itself first.
         let restated = |event: &WorldEvent| match event {
             WorldEvent::StatsChanged { player, .. } => *player == alice_entity,
             WorldEvent::FuelChanged { entity, .. } => *entity == alice_entity,
@@ -105,21 +104,24 @@ fn every_class_of_the_install_is_switchable() {
     };
     let install = Install::open(&root).unwrap();
     let content = Arc::new(WorldContent::from_install(&install, "en").unwrap());
-    // Every aura data/forge.yaml lists has its files in the install (gear upgrade step F8).
+    // Every aura data/forge.yaml lists has its files in the install.
     let auras = &trove_world::forge::ForgeData::builtin().auras;
     let listed = (auras.weapon.len(), auras.hat.len());
     assert_eq!(content.auras.counts(), listed);
+    // The club chests' kinds, as their 0xD8 gives them.
+    use trove_world::chests::{CLUB_CHESTS, ChestKind};
+    let kinds = CLUB_CHESTS.map(|path| content.chest_kind(path));
+    assert_eq!(kinds, [Some(ChestKind::Club), Some(ChestKind::Officer)]);
     let version = read_manifest_version(&root.join(MANIFEST_FILE_NAME)).unwrap();
     if version == "STABLE-103-455-A-339046" {
         // docs/research/s6-content-census.md §4 and §5.1.
         assert_eq!(content.classes.len(), 20);
         assert_eq!(content.blocks.palette_len(), 329);
-        // The block items beyond the palette (docs/research/s9-map-columns.md section 12), then
-        // the seeds, and the resource plants, small plants and decorations they grow into (the
-        // gardening design's section 3), and the garden plants with a period (section 4), then
-        // the fishing pools (fishing and liquid flow step FI7).
+        // The block items beyond the palette (docs/research/s9-map-columns.md section 12), the
+        // seeds, the resource plants, small plants and decorations they grow into, the garden
+        // plants with a period, then the fishing pools.
         assert_eq!(content.blocks.len(), 329 + 159 + 158 + 131 + 72 + 33);
-        // The items that place objects, and what from (section 14).
+        // The items that place objects, and what from (s9-map-columns.md section 14).
         assert_eq!(content.objects.len(), 5_114);
         let spawn = |item: &str| content.objects.item(item).map(|item| item.spawn.as_str());
         assert_eq!(
@@ -184,8 +186,7 @@ fn every_class_of_the_install_is_switchable() {
     // Every block names a material, and the held items name their blocks: a palette path its
     // own entry (or, for a path the palette has twice, the one with the item's material), a block
     // item beyond the palette its new entry, a seed its sprout, a fishing pool its cell; a block a
-    // sprout grows into, which carries a body, none (the gardening design's section 3); objects
-    // and other placeables none.
+    // sprout grows into, which carries a body, none; objects and other placeables none.
     for entry in content.blocks.iter() {
         assert!(
             content.blocks.material(entry.id).is_some(),
@@ -223,8 +224,8 @@ fn every_class_of_the_install_is_switchable() {
         ground.key.path
     );
     let mut t = Harness::with_factory(Store::open_in_memory().unwrap(), content, Box::new(flat));
-    // The types whose fuel definition holds 1 (the ninja design's section 1.1, FACT; the goldens'
-    // switch frames hold exactly these, OBSERVED).
+    // The types whose fuel definition holds 1 (FACT; the goldens' switch frames hold exactly
+    // these, OBSERVED).
     switch_through_every_class(&mut t, &[1, 2, 6, 8, 10, 14, 15]);
 }
 

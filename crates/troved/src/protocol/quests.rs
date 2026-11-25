@@ -35,11 +35,11 @@ const CONTROLLER: u64 = 0xc0;
 const REGION_SHAPE: i64 = 2;
 
 /// A Pinnacle's region's shape: 5, a box from the cell f9 f0 to the cell f9 f1 (OBSERVED 103-463
-/// capture 2026-11-14, 6 of 6; FACT, shapes 4 to 6 are the box between f0 and f1,
+/// capture, 6 of 6; FACT, shapes 4 to 6 are the box between f0 and f1,
 /// `FUN_14082c280`).
 const BOX_SHAPE: i64 = 5;
 
-/// A Pinnacle's quest's s1 f2 in place of [`RADIUS`] (OBSERVED 103-463 capture 2026-11-14, 6 of
+/// A Pinnacle's quest's s1 f2 in place of [`RADIUS`] (OBSERVED 103-463 capture, 6 of
 /// 6).
 const PINNACLE_RADIUS: f32 = 128.0;
 
@@ -71,7 +71,7 @@ const IN_SCHEMA: &str = "the quest's fields are in the component schema, of thei
 /// `WORLD_SPAWN_ENTITY {0: quest, 1: entity, 3/4/5: cell}`: the quest of the totem at the cell
 /// `at`, of the prefab `trigger`, with its `waves`' mobs' prefabs, not started, its parts in the
 /// official order (ours what is left out: the client's check reads none, FACT `FUN_14082d200`); a
-/// Pinnacle's region a box over its arena (OBSERVED 103-463 capture 2026-11-14, 6 of 6).
+/// Pinnacle's region a box over its arena (OBSERVED 103-463 capture, 6 of 6).
 #[must_use]
 pub fn quest_spawn(
     quest: u64,
@@ -92,7 +92,6 @@ pub fn quest_spawn(
             },
         ],
     }]);
-    #[allow(clippy::cast_precision_loss)]
     let position = at.map(|v| v as f32);
     let item = |mob: &String| Val::Obj(Obj::new().with(0, Val::Str(mob.clone())));
     let waves = waves.iter().zip(0..).map(|(mobs, index)| {

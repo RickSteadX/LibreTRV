@@ -1,5 +1,5 @@
-//! MVP 2 and 5: edits outside the protected centre replicate; edits inside are refused; edits are
-//! written in batches.
+//! Edits outside the protected centre replicate; edits inside are refused; edits are written in
+//! batches.
 
 use std::time::{Duration, Instant};
 

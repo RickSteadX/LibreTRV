@@ -1,20 +1,19 @@
-//! Allies: the pet a player chose, which follows it about (docs/gear-plan.md step 15,
-//! docs/research/gear-items.md section 6.3).
+//! Allies: the pet a player chose, which follows it about
+//! (docs/research/gear-items.md section 6.3).
 //!
 //! The host chooses a player's ally (troved: the collections window's `Equip (3, key)`) and names
 //! its NPC prefab, `collections/pet/<name>_npc` (FACT, the ally collectable's 0x9A field 0);
 //! [`crate::Registry::set_ally`] brings it into being beside its player, under a new id, and every
 //! player of the world is told ([`WorldEvent::AllySpawned`]). A new choice, or none, takes the old
 //! one away ([`WorldEvent::AllyGone`]), and so does its player's leaving the world. Allies never
-//! fight or get hit: they follow and give their stats (the owner, 2026-10-30). The sources of the
-//! rules:
+//! fight or get hit: they follow and give their stats. The sources of the rules:
 //! - A client moves an ally no faster than stat 8 over 10, which every ally NPC prefab holds at 0
 //!   (FACT, `FUN_140775c10`, the install); the official server moved them as mobs at their [`Pace`]
 //!   (OBSERVED in S1 and the hub-world golden), and troved's follow by data/tuning.yaml's `allies`
 //!   ([`WorldEvent::AllyMoved`]).
 //! - A familiar follows from a 0x9A on its player's bar (FACT `FUN_140753be0`), comes at the tick
 //!   after, its 0.04 s fitting the official 0.1 s (OBSERVED 4 of 4), and hides under a held 0x298
-//!   (INFERRED: the exe's hide flags remove no NPC in what was read, xreads X5; the 200 s fit); an
+//!   (INFERRED: the exe's hide flags remove no NPC in what was read; the 200 s fit); an
 //!   attached one ([`FamiliarForm::Attached`]) never moves and stays through its player's death
 //!   (OBSERVED, 9 lives; the death INFERRED).
 //! - An ally lives on its instance's component stores (`entities.rs`), in its players' session
@@ -23,7 +22,7 @@
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
-use trove_content::tables::FamiliarForm;
+use trove_content::tables::{FamiliarForm, Prefab};
 
 use crate::data::Data;
 use crate::entities::{Birth, Place};
@@ -206,8 +205,9 @@ impl Sim {
             .filter(|(_, p)| p.familiar.wanted.is_some() || p.familiar.standing.is_some())
             .map(|(session, _)| *session)
             .collect();
-        let each = asked.into_iter();
-        each.flat_map(|session| self.keep_familiar(session, false, now))
+        asked
+            .into_iter()
+            .flat_map(|session| self.keep_familiar(session, false, now))
             .collect()
     }
 
@@ -233,16 +233,17 @@ impl Sim {
         }
         let form = |npc: &str| {
             let prefab = self.content.prefabs.get(npc);
-            prefab
-                .and_then(|prefab| prefab.familiar_form())
-                .unwrap_or_default()
+            prefab.and_then(Prefab::familiar_form).unwrap_or_default()
         };
         let rides = |npc: &str| form(npc) == FamiliarForm::Attached;
         let mut either = stands.iter().map(|(_, npc)| npc).chain(&wanted);
         if attached_only && !either.any(|npc| rides(npc)) {
             return Vec::new();
         }
-        let new = wanted.map(|npc| ((self.ids.next(), npc.clone()), form(&npc)));
+        let new = wanted.map(|npc| {
+            let form = form(&npc);
+            ((self.ids.next(), npc), form)
+        });
         let Some(player) = self.players.get_mut(&session) else {
             return Vec::new();
         };

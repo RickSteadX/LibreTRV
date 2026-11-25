@@ -12,6 +12,9 @@
 //!   collectable the host gives and it does not lack ([`crate::CraftRequest::lacks`]);
 //! - `permission` holds for the default record's bits, 0x107 (INFERRED, components.md 0xE4, the
 //!   bits every official player had; 120 of the install's 214 stations ask for one);
+//! - `clubpermission N` holds when the player's rank in the club of the world it stands in holds
+//!   permission N, `clubmember` when that rank is above Initiate; both fail outside a club's world
+//!   (FACT `FUN_140857bd0`, `FUN_14083b6b0`, `FUN_14064b9b0`; clubs design section 3.9);
 //! - `tags` and `personalobjective` never hold; what the latter's fields 2 and 3 mean is UNKNOWN
 //!   (field 3 is 1 in the 10 January Renewus recipes), so those may be refused wrongly.
 //!
@@ -24,6 +27,7 @@ use std::sync::Mutex;
 use tracing::debug;
 use trove_content::tables::{Collectable, Param, RecipeItem, Requirement, recipe_item_type};
 
+use crate::clubs::{Permission, Rank, Standing};
 use crate::content::WorldContent;
 use crate::instance::Player;
 use crate::worlds::ZoneRecipe;
@@ -45,6 +49,8 @@ pub(crate) struct Subject<'a> {
     pub(crate) lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
     /// Its Trove mastery level, the host's.
     pub(crate) mastery: u32,
+    /// Its place in the club of the club's world it is in; `None` in any other world.
+    pub(crate) club: Option<Standing>,
 }
 
 impl Subject<'_> {
@@ -54,11 +60,6 @@ impl Subject<'_> {
     }
 
     /// Whether it meets `node` (module docs).
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_precision_loss,
-        clippy::cast_sign_loss
-    )] // indexes, levels and power ranks, far below 2^52
     pub(crate) fn meets(&self, node: &Requirement) -> bool {
         let mut children = node.children.iter();
         match node.kind.as_str() {
@@ -110,19 +111,24 @@ impl Subject<'_> {
             "tags" | "personalobjective" => false,
             "permission" => int(node, 0).is_some_and(|bits| bits & !DEFAULT_PERMISSIONS == 0),
             "worldtype" => world_allows(std::slice::from_ref(node), self.world),
-            "clubpermission" => false,
+            "clubpermission" => int(node, 0)
+                .and_then(|id| Permission::from_id(u8::try_from(id).ok()?))
+                .is_some_and(|p| self.club.is_some_and(|standing| standing.has(p))),
+            "clubmember" => self
+                .club
+                .is_some_and(|standing| standing.rank >= Rank::MEMBER),
             _ => unknown(node),
         }
     }
 
     /// Whether it holds `collectable`: the host gives it, and it does not lack it (module docs).
     fn holds(&self, collectable: &Collectable) -> bool {
-        let result = RecipeItem {
+        let item = RecipeItem {
             collectable: collectable.clone(),
             kind: recipe_item_type::COLLECTABLE,
             ..RecipeItem::default()
         };
-        (self.lacks)(&result) == Some(false)
+        (self.lacks)(&item) == Some(false)
     }
 }
 
@@ -162,7 +168,6 @@ fn int(node: &Requirement, at: u64) -> Option<i64> {
 /// Whether `value` is within the bounds of `node`'s fields `at` and `at + 1` by the mode of field
 /// `at + 2` (module docs).
 fn bounded(node: &Requirement, at: u64, value: f64) -> bool {
-    #[allow(clippy::cast_precision_loss)] // the install's bounds are small
     let bound = |at| match node.param(at)? {
         Param::Int(bound) => Some(*bound as f64),
         Param::Float(bound) => Some(f64::from(*bound)),

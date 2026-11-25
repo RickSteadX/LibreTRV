@@ -13,6 +13,7 @@
 //!
 //! The server side checks what it receives as it goes (frames, flags, fields) and panics with a
 //! description when the client deviates; the test then fails when it joins the server task.
+// Each test binary uses its own subset of this shared module.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;

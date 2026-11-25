@@ -23,7 +23,7 @@ use crate::loot::ItemStack;
 use crate::worldgen::mix;
 use crate::worlds::ZoneLevel;
 
-/// One roll of a tag (module docs).
+/// One roll of a tag.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roll {
@@ -104,7 +104,7 @@ fn always() -> f32 {
     100.0
 }
 
-/// Where rolls are drawn (module docs): the loot item's difficulty, the zone level, how many
+/// Where rolls are drawn: the loot item's difficulty, the zone level, how many
 /// loot pieces a roll's gear gives, and who wears them.
 #[derive(Clone, Copy)]
 pub struct RollAt<'a> {
@@ -179,7 +179,7 @@ impl LootTags {
         self.0.get(tag).map_or(&[], Vec::as_slice)
     }
 
-    /// What `tags` give `at`, drawn from `seed` (module docs): the tags' rolls in turn, a tag the
+    /// What `tags` give `at`, drawn from `seed`: the tags' rolls in turn, a tag the
     /// file lacks giving nothing.
     #[must_use]
     pub fn roll(
@@ -193,7 +193,7 @@ impl LootTags {
         Self::roll_each(rolls, at, seed, content)
     }
 
-    /// What `rolls` give `at`, drawn from `seed` (module docs), in turn.
+    /// What `rolls` give `at`, drawn from `seed`, in turn.
     #[must_use]
     pub fn roll_each<'a>(
         rolls: impl IntoIterator<Item = &'a Roll>,
@@ -216,7 +216,6 @@ impl LootTags {
         let rolls = rolls.filter(holds);
         let mut drawn = Drawn::default();
         for roll in rolls {
-            #[allow(clippy::cast_precision_loss)] // below 10,000
             if draw(10_000) as f32 >= roll.chance * 100.0 {
                 continue;
             }
@@ -238,7 +237,7 @@ impl LootTags {
             for (item, &counts) in &roll.items {
                 drawn
                     .items
-                    .push(ItemStack::new(item.clone(), between(&mut draw, counts)));
+                    .push(ItemStack::new(item, between(&mut draw, counts)));
             }
             let gem_box = content.data.loot().gem_boxes.get(&at.zone);
             if let (Some(counts), Some(gem_box)) = (roll.gem_box, gem_box) {

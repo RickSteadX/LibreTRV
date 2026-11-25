@@ -105,8 +105,8 @@ pub struct KiwiColumn {
     /// [`KiwiColumn::reserved`] as one `u64` and stores it as the column's owner, which
     /// `WORLD_MAP_DATA` fields 4 and 5 override (docs/research/protocol-map/world.md section 2.4).
     /// OBSERVED: 0 in most columns; 1 in most columns of a world entry, which also carry field 4;
-    /// otherwise values from about 5,000 to 350,000 (INFERRED: entity ids). The name is the one this
-    /// module gave it before the reader was known.
+    /// otherwise values from about 5,000 to 350,000 (INFERRED: entity ids). Named before the
+    /// client's reader was known.
     pub stamp: u32,
     /// The high half of the owner ([`KiwiColumn::stamp`]). OBSERVED: always 0.
     pub reserved: u32,
@@ -287,7 +287,7 @@ impl ChunkRecords {
 #[derive(Clone, PartialEq, Eq)]
 pub struct BlockEntityRecord {
     /// x, y, z (zigzag varints on the wire), the cell's within the chunk, 0 to 15 each (OBSERVED:
-    /// every block entity of the capture of 2026-10-26, each on a cell of the chunk).
+    /// every block entity of a capture, each on a cell of the chunk).
     pub pos: [i32; 3],
     /// The body, a binfab object (the client reads it with the reflection reader).
     pub body: Vec<u8>,

@@ -29,10 +29,9 @@
 //! `parse_fields`, `from_raw`, `decode`, `Redactor::apply`, ...) use. [`ParseLimits::PRE_AUTH`] is
 //! the strict preset for input that arrives before a peer has authenticated.
 //!
-//! Verified here: the counting and the bounds above (property tests in this crate count every
-//! field slot the parsers allocate). INFERRED: the numbers of [`ParseLimits::PRE_AUTH`], derived
-//! from the schema set's login messages (prior art P1, see the preset), not from a capture; spike
-//! S2b checks the real login messages against them.
+//! The property tests count every field slot the parsers allocate. The numbers of
+//! [`ParseLimits::PRE_AUTH`] are INFERRED from the schema set's login messages (prior art P1), not
+//! from a capture.
 
 use bytes::Bytes;
 
@@ -154,6 +153,25 @@ impl FieldBudget {
         }
         self.used += slots;
         Ok(())
+    }
+
+    /// Charges the longest prefix of `fields` whose slots (their own and those of their structs and
+    /// lists) fit, and returns it.
+    pub(crate) fn charge_fitting<'f>(&mut self, fields: &'f [RawField]) -> &'f [RawField] {
+        let room = self.remaining();
+        let mut keep = 0;
+        let mut slots = 0usize;
+        for field in fields {
+            let next = slots.saturating_add(field.slots());
+            if next > room {
+                break;
+            }
+            slots = next;
+            keep += 1;
+        }
+        // `slots` fits by construction.
+        self.used += slots;
+        fields.get(..keep).unwrap_or_default()
     }
 
     /// Whether what lies one level below the current one may be read: a nested sequence, or the

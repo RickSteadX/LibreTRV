@@ -9,7 +9,7 @@
 //! ([`super::palette`]). Every palette entry has an item prefab at `prefabs/<path>.binfab` with a
 //! 0x64 material, equal to the entry's own fields in 294 of 329.
 //!
-//! Most block items in a player's inventory are not palette entries: the S1 owner's own entity
+//! Most block items in a player's inventory are not palette entries: the S1 capture's player entity
 //! names 9 `placeable/block/` paths and none is a palette path, and the material of the 7 with a
 //! colour-block material matches no palette entry (OBSERVED, counts only). A server that places a
 //! held block therefore takes the material from the item prefab, not from the palette.

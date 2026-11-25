@@ -270,8 +270,8 @@ fn profile_lookups() {
 }
 
 /// The 103-457 profile, which the real client patched to on 2026-10-21, resolves to schema set
-/// exe-103-457 since step 1.6 of docs/refactor.md, by its exe digest and its version check; that
-/// set names every id the exe registers, so the profile's registry lists none unnamed.
+/// exe-103-457 by its exe digest and its version check; that set names every id the exe registers,
+/// so the profile's registry lists none unnamed.
 #[test]
 fn the_457_profile_resolves_to_exe_103_457() {
     let catalog = catalog();

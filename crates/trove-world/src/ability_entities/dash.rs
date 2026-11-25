@@ -1,4 +1,4 @@
-//! A player's teleport's hits on its way (the neon ninja's Stasis Blade, its step NN10; FACT
+//! A player's teleport's hits on its way (the neon ninja's Stasis Blade; FACT
 //! `FUN_14075cf80`, `FUN_14075b990`, `FUN_14075b790`). At its end ([`crate::abilities`]) the line
 //! runs from where the authority had the player to where it lands. Each hostile body within
 //! [`DASH_RADIUS`] of it is hit once with the dash's f1, its f16 on each as a hit's, and
@@ -11,6 +11,7 @@
 //! and sweeps its box to the first block ([`crate::motion::blink_stop`]), hitting nothing.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Instant;
 
 use trove_content::tables::{MeleeShape, Rush, UseKind};
@@ -23,7 +24,7 @@ use crate::instance::Sim;
 use crate::motion::{Blocks, PLAYER_BOUNDS, blink_stop};
 
 /// The radius of a teleport's way, in blocks: its path query is a capsule of 1.0 about it (FACT
-/// `FUN_14075cf80` → `FUN_14090ca10`, `FUN_140f56830`; the ninja's exe check X3).
+/// `FUN_14075cf80` → `FUN_14090ca10`, `FUN_140f56830`).
 pub(crate) const DASH_RADIUS: f32 = 1.0;
 
 /// A leap's slam wears blocks when its f3 is under this (FACT `FUN_14075bc40`: `f3 < 15`).
@@ -40,7 +41,7 @@ impl Sim {
         (from, to): ([f32; 3], [f32; 3]),
         now: Instant,
     ) -> Vec<Outgoing> {
-        let content = std::sync::Arc::clone(&self.content);
+        let content = Arc::clone(&self.content);
         let Some(UseKind::Dash(dash)) = content.abilities.get(path).map(|use_| &use_.kind) else {
             return Vec::new();
         };
@@ -70,7 +71,7 @@ impl Sim {
         direction: [f32; 3],
         now: Instant,
     ) -> (Vec<Outgoing>, Option<[f32; 3]>) {
-        let content = std::sync::Arc::clone(&self.content);
+        let content = Arc::clone(&self.content);
         let ability = content.abilities.get(path);
         let (Some(ability), Some(feet)) = (ability, self.at(owner, now)) else {
             return (Vec::new(), None);
@@ -158,7 +159,7 @@ impl Sim {
         path: &str,
         now: Instant,
     ) -> Vec<Outgoing> {
-        let content = std::sync::Arc::clone(&self.content);
+        let content = Arc::clone(&self.content);
         let Some(UseKind::Leap(leap)) = content.abilities.get(path).map(|use_| &use_.kind) else {
             return Vec::new();
         };
@@ -192,7 +193,6 @@ impl Sim {
     }
 }
 
-/// `feet` raised by `lift`.
 fn lifted([x, y, z]: [f32; 3], lift: f32) -> [f32; 3] {
     [x, y + lift, z]
 }

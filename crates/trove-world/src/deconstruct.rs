@@ -1,4 +1,4 @@
-//! The Loot Collector (lc/design-lc-final.md): the tag set and level an item's yield is looked
+//! The Loot Collector: the tag set and level an item's yield is looked
 //! up by ([`subject`], the yield itself `trove_content::tables::DeconstructBook::yields`), whether
 //! its window shows the item locked until its player unlocks it ([`lock_default`]), and the
 //! collect ([`Registry::deconstruct`]). They read the item as the client sees it: troved's own
@@ -43,8 +43,7 @@ const LISTED: [ContainerKind; 4] = [
     ContainerKind::Geode,
 ];
 
-/// A collected item's record, 0x214's `DeconstructRecord` (FACT; OBSERVED form,
-/// lc/design-lc-final.md section 7).
+/// A collected item's record, 0x214's `DeconstructRecord` (FACT; the form OBSERVED).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeconstructRecord {
     /// The item as it was, under a new id (OBSERVED 22 of 22).
@@ -68,10 +67,12 @@ pub type RecordChange = (u64, Option<DeconstructRecord>);
 #[derive(Debug, Clone, Default)]
 pub struct SharedLogs(Arc<Mutex<BTreeMap<AccountId, Records>>>);
 
-fn lock_logs(logs: &SharedLogs) -> std::sync::MutexGuard<'_, BTreeMap<AccountId, Records>> {
-    logs.0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+impl SharedLogs {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<AccountId, Records>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// An account's records by key, the keys counting up while troved runs, so a row the window still
@@ -322,7 +323,7 @@ impl Registry {
             let mut tried = inventory.clone();
             let at = i64::try_from(now).unwrap_or(0);
             let restored = record.map(|record| restore(&mut tried, record, &content, (&ids, at)));
-            let Some(Ok(change)) = restored else {
+            let Some(Some(change)) = restored else {
                 continue;
             };
             inventory = tried;
@@ -349,17 +350,18 @@ impl Registry {
         account: AccountId,
         now: u64,
     ) -> Vec<(u64, DeconstructRecord)> {
-        let mut logs = lock_logs(&self.logs);
+        let mut logs = self.logs.lock();
         let Some(log) = logs.get_mut(&account) else {
             return Vec::new();
         };
         log.prune(now);
-        log.held.clone().into_iter().collect()
+        let held = log.held.iter();
+        held.map(|(&key, record)| (key, record.clone())).collect()
     }
 
     /// `account`'s records, taken out until [`Registry::told`] puts them back.
     fn take_log(&self, account: AccountId) -> Records {
-        lock_logs(&self.logs).remove(&account).unwrap_or_default()
+        self.logs.lock().remove(&account).unwrap_or_default()
     }
 
     /// Puts `account`'s `log` and its player's `inventory` back after a collect or a Buy Back of
@@ -373,7 +375,7 @@ impl Registry {
         (log, changes): (Records, Vec<RecordChange>),
     ) -> Vec<Outgoing> {
         let held = log.held.len();
-        lock_logs(&self.logs).insert(account, log);
+        self.logs.lock().insert(account, log);
         let Some(player) = self.player_mut(session) else {
             return Vec::new();
         };
@@ -509,7 +511,7 @@ fn restore(
     record: &DeconstructRecord,
     content: &WorldContent,
     (ids, now): (&EntityIds, i64),
-) -> Result<InventoryUpdate, ()> {
+) -> Option<InventoryUpdate> {
     let count = i64::from(record.count);
     let cost: Vec<Material> = record
         .yields
@@ -519,11 +521,11 @@ fn restore(
             count: material.count.saturating_mul(count),
         })
         .collect();
-    let mut update = take(inventory, &cost, content).map_err(|_| ())?;
+    let mut update = take(inventory, &cost, content).ok()?;
     let item = &record.item;
     let stack = ItemStack::new(item.prefab.clone(), record.count).with_data(item.data.clone());
     let stack = stack.with_decay(item.decay.clone());
     let added = inventory.add(&stack, &content.items, ids, now);
-    update.merge(added.map_err(|_| ())?);
-    Ok(update)
+    update.merge(added.ok()?);
+    Some(update)
 }

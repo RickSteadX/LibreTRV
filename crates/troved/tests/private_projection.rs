@@ -1,7 +1,7 @@
-//! The owner-only projection (`trove_entity::others_view`, docs/refactor.md step 2.4) against the
-//! census, on the real files: the component stubs `trovecap entity-census` cut from strangers'
-//! entities (`troveps-component-stubs/1`) and the shared hub entry (`troveps-world-entry/2`) that
-//! troved builds its players into.
+//! The owner-only projection (`trove_entity::others_view`) against the census, on the real files:
+//! the component stubs `trovecap entity-census` cut from strangers' entities
+//! (`troveps-component-stubs/1`) and the shared hub entry (`troveps-world-entry/2`) that troved
+//! builds its players into.
 //!
 //! The files come from private captures and stay outside the repository: the test runs only when
 //! `TROVEPS_PRIVATE_STUBS` and `TROVEPS_PRIVATE_SHARED` name them and a Trove install is at hand

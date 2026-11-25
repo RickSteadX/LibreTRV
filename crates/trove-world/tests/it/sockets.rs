@@ -1,6 +1,6 @@
-//! Socketing gems in the registry (docs/gear-plan.md step 11): the client's checks redone, the
-//! move into the active class's gem slot and back to the bag, the `GEM_USER_STATS` modifiers and
-//! the gem power rank told to every player. Every value is made up.
+//! Socketing gems in the registry: the client's checks redone, the move into the active class's
+//! gem slot and back to the bag, the `GEM_USER_STATS` modifiers and the gem power rank told to
+//! every player. Every value is made up.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

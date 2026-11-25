@@ -1,6 +1,6 @@
-//! A dungeon comes alive (docs/worlds-plan.md step W11, `trove_world::dungeon_runs`): a player
-//! near wakes its boss and mobs, the boss's death leaves a chest and a completion portal, and a
-//! dungeon nobody is near sleeps; a cleared one wakes without its boss. Made-up kits.
+//! A dungeon comes alive (`trove_world::dungeon_runs`): a player near wakes its boss and mobs, the
+//! boss's death leaves a chest and a completion portal, and a dungeon nobody is near sleeps; a
+//! cleared one wakes without its boss. Made-up kits.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -179,7 +179,7 @@ fn content_with_chest() -> Arc<trove_world::WorldContent> {
         ..Default::default()
     };
     let prefabs = trove_content::tables::Prefabs::from_prefabs([chest]);
-    Arc::new((*content()).clone().with_prefabs(prefabs))
+    Arc::new(Arc::unwrap_or_clone(content()).with_prefabs(prefabs))
 }
 
 const FIREBALL: &str = "abilities/environment/trap_fireball_bullet";
@@ -199,7 +199,7 @@ fn content_with_fireball() -> Arc<trove_world::WorldContent> {
         ..Default::default()
     };
     let prefabs = Prefabs::from_prefabs([fireball]);
-    Arc::new((*content()).clone().with_prefabs(prefabs))
+    Arc::new(Arc::unwrap_or_clone(content()).with_prefabs(prefabs))
 }
 
 const SHOOTER: &str = "abilities/test/shooter";
@@ -269,6 +269,7 @@ fn content_for_shots(size: f32, health: f32) -> Arc<trove_world::WorldContent> {
             level: 0,
             rolls,
             effects: String::new(),
+            bound: true,
         }),
         name_key: "$prefabs_loot_hat_zq_name".into(),
         equip: Some(Equip {
@@ -279,7 +280,7 @@ fn content_for_shots(size: f32, health: f32) -> Arc<trove_world::WorldContent> {
         }),
         ..ItemDef::new("equipment/zq_hat")
     };
-    let content = (*content()).clone().with_prefabs(prefabs);
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(prefabs);
     let items = ItemCatalog::from_items(vec![hat]);
     Arc::new(content.with_abilities(uses).with_items(items))
 }
@@ -645,7 +646,7 @@ fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() 
 fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
     use trove_world::mobs::{BossPlan, MobKind, MobRole};
     let data = trove_world::data::Data::builtin();
-    let mut content = (*content_with_chest()).clone();
+    let mut content = Arc::unwrap_or_clone(content_with_chest());
     let plan = Arc::new(BossPlan {
         sequences: Vec::new(),
         action: 2.0,
@@ -1183,7 +1184,7 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
     let prefabs = Prefabs::from_prefabs([bomb, blast, noaggro]);
     let uses = AbilityUses::from_uses([charm]).with_readiness(&prefabs);
     // No mob of the open ground walks down the room's edge into her hit window.
-    let content = without_open_ground((*content()).clone()).with_prefabs(prefabs);
+    let content = without_open_ground(Arc::unwrap_or_clone(content())).with_prefabs(prefabs);
     let mut t = harness_with(
         Store::open_in_memory().unwrap(),
         Arc::new(content.with_abilities(uses)),
@@ -1314,7 +1315,7 @@ fn a_falling_trap_warns_as_the_player_walks_under_it_and_drops_its_bomb_a_second
         gravity: Some(-20.0),
         ..Default::default()
     };
-    let content = (*content()).clone();
+    let content = Arc::unwrap_or_clone(content());
     let content = Arc::new(content.with_prefabs(Prefabs::from_prefabs([bomb])));
     let mut t = harness_with(Store::open_in_memory().unwrap(), content);
     let adept = ZoneLevel::new(1).unwrap();
@@ -1766,7 +1767,7 @@ fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of
 
 /// A lair chest broken at zone level 8 gives each player near it in its dungeon its own two
 /// pieces, which its own class wears, and its own roll of the chest's tags with its find; one past
-/// the chest's reach gets nothing (progression design-v2 2.1, design-final 2.2).
+/// the chest's reach gets nothing.
 #[test]
 fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_and_tag_roll() {
     use trove_content::tables::{ClassGear, Equip, Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
@@ -1801,6 +1802,7 @@ fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_an
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(path)
     };
@@ -1828,9 +1830,7 @@ fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_an
         ("knight".into(), wears(item_type::WEAPON_MELEE)),
         ("icemage".into(), wears(item_type::WEAPON_STAFF)),
     ];
-    let content = (*content())
-        .clone()
-        .with_prefabs(Prefabs::from_prefabs([chest]));
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs([chest]));
     let content = content.with_items(ItemCatalog::from_items(items));
     let content = content.with_class_gear(class_gear.into_iter().collect());
     let content = Arc::new(content.with_loot_tags(tags.unwrap()));
@@ -1926,8 +1926,7 @@ fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_an
 
 /// A large dungeon's boss at zone level 8 leaves the large chest, which gives each player near it
 /// three pieces and data/loot_tags.yaml's `dungeonchest` rows, Gearcrafter's Vaults and the zone's
-/// gem box, and no Glim; a lair's chest at zone 3 gives neither a vault nor a gem box
-/// (progression design-v2 2.4, design-final 2.4).
+/// gem box, and no Glim; a lair's chest at zone 3 gives neither a vault nor a gem box.
 #[test]
 fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lairs_none() {
     use trove_content::tables::{Equip, Gear, ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
@@ -1969,6 +1968,7 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new("equipment/zq_hat")
     };
@@ -1978,9 +1978,7 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
         ..ItemDef::new(path)
     };
     let items = vec![hat, stack(VAULT), stack(&gem_box), stack(GLIM)];
-    let content = (*content())
-        .clone()
-        .with_prefabs(Prefabs::from_prefabs(chests));
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs(chests));
     let content = Arc::new(content.with_items(ItemCatalog::from_items(items)));
     // What each player of `entities` got of the chest Alice breaks: its pieces, then each
     // stack's count by prefab.
@@ -2064,10 +2062,10 @@ fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lair
     }
 }
 
-/// A dead mob settles once (progression design-v2 2.1 and 2.5): its killer gets the kill and its
-/// own roll of the mob's tags wherever it stands, each other player within the mob's 0x4E f19 its
-/// own roll and no kill; a `noloot` mob gives nothing, and a mob that carries `lairchest`, as a
-/// world boss does, gives each player near the lair chest's vaults.
+/// A dead mob settles once: its killer gets the kill and its own roll of the mob's tags wherever
+/// it stands, each other player within the mob's 0x4E f19 its own roll and no kill; a `noloot` mob
+/// gives nothing, and a mob that carries `lairchest`, as a world boss does, gives each player near
+/// the lair chest's vaults.
 #[test]
 fn a_dead_mob_gives_its_killer_the_kill_and_each_player_near_its_own_glim() {
     use trove_content::tables::{ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
@@ -2279,9 +2277,8 @@ fn a_dead_mob_gives_its_killer_the_kill_and_each_player_near_its_own_glim() {
     }
 }
 
-/// Experience by tier (progression design-v2 2.6) in a zone level 12 world, with Alice's class at
-/// level 22, which counts zone level 8, the highest it is recommended for, and Bob's and Carol's
-/// at 30, which count 12. A kill pays its killer wherever it stands, and the kill, then each
+/// Experience by tier in a zone level 12 world, with Alice's class at level 22, which counts zone
+/// level 8, the highest it is recommended for, and Bob's and Carol's at 30, which count 12. A kill pays its killer wherever it stands, and the kill, then each
 /// player near its own grant; a lair's boss pays the three its kill, and its clear pays Alice and
 /// Bob, who stand in the lair, and not Carol 20 blocks outside it. Uncapped clears pay Alice
 /// zone 12's, and at a slowdown of 1 the amounts are the file's rows.
@@ -2366,7 +2363,7 @@ fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_c
 /// A zone level 12 world of the made-up lairs, with [`content_for_shots`]' shooters and `data`,
 /// and Alice, Bob and Carol in it, every class of Alice's at level 22 and of the others' at 30.
 fn xp_world(data: Arc<trove_world::data::Data>) -> (Harness, [EntityId; 3]) {
-    let mut content = (*content_for_shots(1.0, 3.0)).clone();
+    let mut content = Arc::unwrap_or_clone(content_for_shots(1.0, 3.0));
     content.data = data;
     let mut t = harness_of(Store::open_in_memory().unwrap(), Arc::new(content), kits);
     let zone = ZoneLevel::new(12).unwrap();
@@ -2866,7 +2863,6 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
         .unwrap();
-    #[allow(clippy::cast_precision_loss)]
     let floor = Position::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
     t.registry
         .move_player(SessionId(1), floor, Rotation::default(), [0.0; 3])

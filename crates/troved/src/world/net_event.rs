@@ -19,7 +19,9 @@
 //! `ReceiveEffectRPC` the value the hub-world golden showed.
 
 use trove_codec::generated::exe_103_457::net_events;
-use trove_content::tables::{COIN_COMPONENT, LOCKBOX_COMPONENT, UNLOCKER_COMPONENT};
+use trove_content::tables::{
+    CLUB_CARD_COMPONENT, COIN_COMPONENT, LOCKBOX_COMPONENT, UNLOCKER_COMPONENT,
+};
 
 pub use trove_codec::netevent::{
     Kind, MAX_LIST_DEPTH, MAX_PARAMS, MAX_PARAMS_IN_ALL, Param, ParamsError, describe_kinds,
@@ -70,7 +72,7 @@ pub const SET_SUBCLASS: &str = "SetSubclass";
 /// The class and subclass of a `SetSubclass`: its first two parameters, integers of any kind; the
 /// force flag after them is the authority's own and is not read (ours).
 #[must_use]
-pub fn set_subclass_classes(params: &[Param]) -> Option<(i64, i64)> {
+pub(crate) fn set_subclass_classes(params: &[Param]) -> Option<(i64, i64)> {
     match params {
         [class, subclass, ..] => Some((class.as_i64()?, subclass.as_i64()?)),
         _ => None,
@@ -109,7 +111,7 @@ pub const MOVEMENT_CONSTANT: u32 = component(MOVEMENT_UPDATE);
 /// The class number of a `SetClass` event: its first parameter, an integer (P1 writes
 /// `int class, uint 0`; msg §3.2); INFERRED: any integer kind is taken and the second ignored.
 #[must_use]
-pub fn set_class_number(params: &[Param]) -> Option<i64> {
+pub(crate) fn set_class_number(params: &[Param]) -> Option<i64> {
     params.first()?.as_i64()
 }
 
@@ -174,54 +176,51 @@ pub const FINISH_PING: &str = "FinishPing";
 /// Field 4 of `Ping` and `FinishPing`, and of the client's telemetry events (OBSERVED). The value
 /// S7 showed: exe-103-457 has no `Ping` (only S7 shows the name), and gives `FinishPing` the same
 /// 84.
-pub const PING_COMPONENT: u32 = 84;
+pub(crate) const PING_COMPONENT: u32 = 84;
 
 /// The server's world clock, `(f64 seconds)`, every 60 s on the world service entity (OBSERVED,
 /// s7-net-events section 5.2).
-pub const RECEIVE_WORLD_TIME_SYNCHRONIZATION: &str = "ReceiveWorldTimeSynchronization";
+pub(crate) const RECEIVE_WORLD_TIME_SYNCHRONIZATION: &str = "ReceiveWorldTimeSynchronization";
 /// Field 4 of `ReceiveWorldTimeSynchronization`: 359, the set's component of it.
-pub const WORLD_TIME_COMPONENT: u32 = component(RECEIVE_WORLD_TIME_SYNCHRONIZATION);
+pub(crate) const WORLD_TIME_COMPONENT: u32 = component(RECEIVE_WORLD_TIME_SYNCHRONIZATION);
 
 /// The client's facing and keys, `(f32 0.0, f32 yaw, int keys, f32 1.0, f32 0.0)`, about every
 /// 0.25 s (OBSERVED, s7-net-events section 5.3).
 pub const SET_INPUT: &str = "SetInput";
-/// Field 4 of `SetInput`: 18, the set's component of it (OBSERVED in S7's catalogue, since the
-/// client only sends it).
-pub const SET_INPUT_COMPONENT: u32 = component(SET_INPUT);
 /// How the others see a player's facing, `(quaternion)` (OBSERVED).
 pub const SET_ROTATION_LOCAL: &str = "SetRotationLocal";
 /// Field 4 of `SetRotationLocal` and `SetVelocity`: 23, the transform component 0x2E, the set's
 /// component of both.
-pub const TRANSFORM_COMPONENT_ID: u32 = component(SET_ROTATION_LOCAL);
+pub(crate) const TRANSFORM_COMPONENT_ID: u32 = component(SET_ROTATION_LOCAL);
 /// How the others see an entity's velocity, `(vec3f)`, on the transform component; the server
 /// moves mobs with it (OBSERVED, docs/research/s7-spawn-and-chat.md section 4.2).
 pub const SET_VELOCITY: &str = "SetVelocity";
 /// A mob uses the item in one of its ability slots, `(uint slot)`, no field 4: how a mob's attack
 /// shows (OBSERVED, s7-spawn-and-chat section 4.2, s7-net-events section 14).
-pub const USE_ITEM_IN_SLOT: &str = "UseItemInSlot";
+pub(crate) const USE_ITEM_IN_SLOT: &str = "UseItemInSlot";
 /// An entity's health after a hit, `(i64)`, on the health component (OBSERVED,
 /// docs/research/s8-combat.md section 4.1).
 pub const SET_HEALTH_LOCAL: &str = "SetHealthLocal";
 /// An entity was hit, `(int, i64 attacker, i64 source, int)`, on the health component (OBSERVED).
 pub const DAMAGE_RECEIVED: &str = "DamageReceived";
 /// A mob dies, `(uint 2, vec3f facing, f32 1.0, f32 4.0)` (OBSERVED, s8-combat section 5).
-pub const PLAY_DYING_EFFECTS: &str = "PlayDyingEffects";
+pub(crate) const PLAY_DYING_EFFECTS: &str = "PlayDyingEffects";
 /// A mob's part came off, `(string attach point, string sound)` (FACT `FUN_1407046d0`; OBSERVED).
-pub const DETACH_PART: &str = "DetachPart";
+pub(crate) const DETACH_PART: &str = "DetachPart";
 /// Field 4 of `DetachPart`: 217, the part loss component 0x1B2, the set's component of it.
 pub const PARTS_COMPONENT: u32 = component(DETACH_PART);
 /// The number over a target, to the attacker, `(i64, i64, i64 amount, int kind)` (OBSERVED).
-pub const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
+pub(crate) const QUEUE_COMBAT_TEXT: &str = "QueueCombatText";
 /// The damage a dealer did, to the dealer's player, `(i64 target, i64 amount)` (OBSERVED).
-pub const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
+pub(crate) const ON_DAMAGE_DEALT: &str = "OnDamageDealt";
 /// Sent with every hit on a player, `()` (OBSERVED, docs/research/s8-mob-attacks.md section 4.1).
 pub const CANCEL_FISHING: &str = "CancelFishing";
 /// A player's bobber floats, `(int64 bobber)`, on the fisher's 0x202 to every player present
 /// (FACT `FUN_1406d4640`; OBSERVED on an observer; the fishing design's section 3.2).
-pub const SPAWNED_LURE: &str = "SpawnedLure";
+pub(crate) const SPAWNED_LURE: &str = "SpawnedLure";
 /// A player's reel landed a catch, `(int rarity)`, on 0x202 to its owner, whose client plays the
 /// catch's sound by it (FACT `FUN_1406d43e0`; the fishing design's section 3.3).
-pub const SPAWNED_LOOT: &str = "SpawnedLoot";
+pub(crate) const SPAWNED_LOOT: &str = "SpawnedLoot";
 /// The item RPC of a pole's press, `(bool casting)` in its payload, on 0x200 (FACT
 /// `FUN_1406d5cb0`): true at a cast, false at a reel.
 pub const SET_CLIENT_CASTING: &str = "SetClientCasting";
@@ -229,27 +228,27 @@ pub const SET_CLIENT_CASTING: &str = "SetClientCasting";
 /// [`SET_CLIENT_CASTING`].
 pub const POLE_COMPONENT: u32 = component(SET_CLIENT_CASTING);
 /// A hit a damage modifier (0x20A) scaled, its effect RPC on its holder, to every client (FACT
-/// `FUN_1406f89d0`, mode 3; Shadow Titans steps DN1 and T5).
-pub const ON_DAMAGE_MODIFIED: &str = "OnDamageModified";
+/// `FUN_1406f89d0`, mode 3).
+pub(crate) const ON_DAMAGE_MODIFIED: &str = "OnDamageModified";
 /// A knockback, `(vec3f velocity)` added to the entity's, on the transform component (FACT,
 /// `FUN_1408f8d60`; OBSERVED, s8-mob-attacks section 4.1).
-pub const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
+pub(crate) const ADD_EXTERNAL_VELOCITY_LOCAL: &str = "AddExternalVelocityLocal";
 /// The authority's energy of a player, `(int energy)`, to its owner on the health component
 /// (FACT, the sender `FUN_1408c2030`; OBSERVED, docs/research/abilities-icemage.md section 3.4).
-pub const SET_COMBAT_ENERGY_LOCAL: &str = "SetCombatEnergyLocal";
+pub(crate) const SET_COMBAT_ENERGY_LOCAL: &str = "SetCombatEnergyLocal";
 /// A fuel pool's change, `(uint type, f32 old, f32 new)`, to every client (FACT, the sender
 /// `FUN_1406dc030`; OBSERVED 758 of 758 in the goldens; ninja design section 2.5).
-pub const ON_FUEL_CHANGED: &str = "OnFuelChanged";
+pub(crate) const ON_FUEL_CHANGED: &str = "OnFuelChanged";
 /// Field 4 of `OnFuelChanged`: 230, the fuel component 0x1CC (OBSERVED 758 of 758; the set gives
 /// the event none).
-pub const FUEL_COMPONENT_ID: u32 = 230;
+pub(crate) const FUEL_COMPONENT_ID: u32 = 230;
 /// The hit window after an effect's hit, `(uint 2)`, on the health component (FACT, the handler
 /// `FUN_1408c2380`; OBSERVED, abilities-icemage.md section 3.8).
-pub const SET_HIT_INVINCIBILITY: &str = "SetHitInvincibility";
+pub(crate) const SET_HIT_INVINCIBILITY: &str = "SetHitInvincibility";
 /// An effect's RPC from the server, `(i64 effect, string rpc, int component index, string
 /// payload)`, field 4 the effects component 0x102's index; a refresh is `ResetActivationTime`
 /// (the signature FACT, exe-103-457; OBSERVED, abilities-icemage.md section 3.6).
-pub const RECEIVE_EFFECT_RPC: &str = "ReceiveEffectRPC";
+pub(crate) const RECEIVE_EFFECT_RPC: &str = "ReceiveEffectRPC";
 
 // ----- collections (crate::world::content::COLLECTION_KINDS) ------------------------------------
 
@@ -260,18 +259,18 @@ pub const RECEIVE_EFFECT_RPC: &str = "ReceiveEffectRPC";
 pub const EQUIP: &str = "Equip";
 /// The client took a collectable off, `(int KCollectionType, string key)`, on 0x1BC (FACT, the
 /// component's net events); for kind 0, a style.
-pub const UNEQUIP: &str = "Unequip";
+pub(crate) const UNEQUIP: &str = "Unequip";
 /// A style put on, `(string name)`, on the styles component 0x1B6 (FACT, `FUN_1406cdbb0`).
-pub const EQUIP_APPEARANCE_SERVER: &str = "EquipAppearanceServer";
+pub(crate) const EQUIP_APPEARANCE_SERVER: &str = "EquipAppearanceServer";
 /// A style taken off, `(string name)`, on 0x1B6 (FACT, `FUN_1406ce460`: the client sends it for
 /// the collections window's removal of a style).
-pub const UNEQUIP_APPEARANCE_SERVER: &str = "UnequipAppearanceServer";
+pub(crate) const UNEQUIP_APPEARANCE_SERVER: &str = "UnequipAppearanceServer";
 /// A costume or a secondary skin put on, `(string name)`, on the costume component 0x1AC (FACT,
 /// `FUN_140728aa0` sends it from the client).
-pub const EQUIP_SKIN: &str = "EquipSkin";
+pub(crate) const EQUIP_SKIN: &str = "EquipSkin";
 /// A costume or a secondary skin taken off, `(string name)`, on 0x1AC (FACT, the component's net
 /// events).
-pub const UNEQUIP_SKIN: &str = "UnequipSkin";
+pub(crate) const UNEQUIP_SKIN: &str = "UnequipSkin";
 
 // ----- loot (trove_world::loot) -----------------------------------------------------------------
 
@@ -281,7 +280,7 @@ pub const UNEQUIP_SKIN: &str = "UnequipSkin";
 pub const LOOT: &str = "Loot";
 /// The client's loot-all rarity, `(int rarity)`: `Loot (0)` takes gear only from it up, and the
 /// player's own section field 28 keeps it (FACT, `FUN_1408d0b30`).
-pub const SET_MIN_LOOT_ALL_RARITY: &str = "SetMinLootAllRarity";
+pub(crate) const SET_MIN_LOOT_ALL_RARITY: &str = "SetMinLootAllRarity";
 
 // ----- the Shadow Tower's stations (crate::tower) ------------------------------------------------
 
@@ -292,64 +291,64 @@ pub const OPEN_PORTAL: &str = "OpenPortal";
 pub const OPEN_PORTAL_COMPONENT: u32 = component(OPEN_PORTAL);
 /// The client's use of a block, `(vec3i cell)`, without field 4: at a station the client opens
 /// its tower window itself (FACT, `FUN_1408cf860`).
-pub const INTERACT_WITH_BLOCK: &str = "InteractWithBlock";
+pub(crate) const INTERACT_WITH_BLOCK: &str = "InteractWithBlock";
 /// A floor's clear, `(int floor − 1, int difficulty, f32 seconds, list[int])`, on the own player
-/// (OBSERVED 103-463 capture 2026-11-14, 6 of 6; FACT, the 0x272 handler `FUN_14029fa30` names
+/// (OBSERVED 103-463 capture, 6 of 6; FACT, the 0x272 handler `FUN_14029fa30` names
 /// it beside `$ShadowTower_BossDefeated`).
-pub const ON_FLOOR_SET_COMPLETED: &str = "OnFloorSetCompleted";
+pub(crate) const ON_FLOOR_SET_COMPLETED: &str = "OnFloorSetCompleted";
 /// Its field 4: 313, the Shadow Tower record 0x272 (OBSERVED).
-pub const FLOOR_SET_COMPLETED_COMPONENT: u32 = component(ON_FLOOR_SET_COMPLETED);
+pub(crate) const FLOOR_SET_COMPLETED_COMPONENT: u32 = component(ON_FLOOR_SET_COMPLETED);
 
 /// A quest's end, `(vec3f)` where its rewards are: the client plays the completion's sound and a
 /// particle there for its players inside the quest's region (FACT, QuestController client slots
 /// 21, 28 and 26, `FUN_1403c7180`; trove_world::skulls).
-pub const QUEST_REWARDS_GRANTED: &str = "QuestRewardsGranted";
+pub(crate) const QUEST_REWARDS_GRANTED: &str = "QuestRewardsGranted";
 /// Its field 4: 96, the quest controller 0xC0 (OBSERVED, S1 and boom; the set gives the event no
 /// component, FACT).
-pub const QUEST_CONTROLLER_COMPONENT: u32 = 96;
+pub(crate) const QUEST_CONTROLLER_COMPONENT: u32 = 96;
 
 // ----- class levels and experience (trove_world::progress) -------------------------------------
 
 /// Experience a player's active class gained, `(int amount)`, on the class progression 0x14: the
 /// client shows "+n XP" (FACT, `FUN_14021bf00`; OBSERVED on the killer in S1's kill frames,
 /// docs/research/s8-combat.md section 4).
-pub const GRANT_EXPERIENCE: &str = "GrantExperience";
+pub(crate) const GRANT_EXPERIENCE: &str = "GrantExperience";
 /// A player's class went up a level, `(int level, uint prestige)`, on the class progression: every
 /// client plays the level-up particles from level 2 on (FACT, `FUN_14021b220`; OBSERVED on other
 /// players in S1, docs/research/s7-net-events.md section 4).
-pub const APPLY_LEVEL_UP_EFFECTS: &str = "ApplyLevelUpEffects";
+pub(crate) const APPLY_LEVEL_UP_EFFECTS: &str = "ApplyLevelUpEffects";
 /// Field 4 of both: 10, the class progression 0x14, the set's component of them.
-pub const CLASS_PROGRESS_COMPONENT: u32 = component(GRANT_EXPERIENCE);
+pub(crate) const CLASS_PROGRESS_COMPONENT: u32 = component(GRANT_EXPERIENCE);
 /// Field 4 of the Trove mastery's `GrantExperience (int points, int source, int detail, string
 /// name)` and `ApplyLevelUpEffects (int level, uint 0)`: 226, the registry index of the mastery
 /// 0x1C4 (FACT: its client class takes both, `FUN_14025f9a0`, the four parameters read by
 /// `FUN_14013e2d0`; OBSERVED: the official server's mastery grants and level ups carried 226, the
-/// geode track's 432, in the goldens of 2026-10). Docs/gear-plan.md step 9c.
-pub const MASTERY_COMPONENT: u32 = 226;
+/// geode track's 432, in the goldens).
+pub(crate) const MASTERY_COMPONENT: u32 = 226;
 
 // ----- a player's death and respawn (docs/research/ps4-stub.md section 4) ----------------------
 
 /// A player's death begins, `()`, on the health component: first in the PS4 server stub's death
 /// capture (INFERRED for PC; the name and its component FACT).
-pub const ON_DEATH_SAVE: &str = "OnDeathSave";
+pub(crate) const ON_DEATH_SAVE: &str = "OnDeathSave";
 /// The death screen shown or put away, `(bool)`, on the death screen component 0x2B4: shown only
 /// while the player's health is 0 or below (FACT, the handler `FUN_140241990`).
-pub const SHOW_DEATH_UI: &str = "ShowDeathUI";
+pub(crate) const SHOW_DEATH_UI: &str = "ShowDeathUI";
 /// Field 4 of `ShowDeathUI`: 346, the death screen 0x2B4, the set's component of it.
-pub const DEATH_SCREEN_COMPONENT: u32 = component(SHOW_DEATH_UI);
+pub(crate) const DEATH_SCREEN_COMPONENT: u32 = component(SHOW_DEATH_UI);
 /// A player died, `()`, no field 4: the own client turns its respawn keys on (FACT, slot 0x208 of
 /// the player entity's vtable, `FUN_140491270`, `FUN_140241510`).
-pub const ON_PLAYER_DEATH: &str = "OnPlayerDeath";
+pub(crate) const ON_PLAYER_DEATH: &str = "OnPlayerDeath";
 /// A dead player lives again, `()`, no field 4: every client puts the player's death effects
 /// away, and the own client its death screen and respawn keys (FACT, slot 0x210, `FUN_1404912e0`,
 /// `FUN_1402416f0`).
-pub const ON_PLAYER_RESURRECT: &str = "OnPlayerResurrect";
+pub(crate) const ON_PLAYER_RESURRECT: &str = "OnPlayerResurrect";
 /// The client asks to respawn, `()`: its death screen's key sends it once the respawn gate 0x36 is
 /// open (FACT, `FUN_140241930`, the gate `FUN_140741390`, the sender `FUN_140492400`).
 pub const REQUEST_IMMEDIATE_RESPAWN: &str = "RequestImmediateRespawn";
 /// The client asks to end one of its player's effects, `(i64 effect)`: a click on its icon, sent
 /// at most every 0.2 s (FACT `FUN_1406c0dd0`).
-pub const USER_REQUEST_REMOVE_EFFECT: &str = "UserRequestRemoveEffect";
+pub(crate) const USER_REQUEST_REMOVE_EFFECT: &str = "UserRequestRemoveEffect";
 /// An item RPC from the client, `(i64 item, string rpc, int component, i64 counter, string
 /// payload)`, field 4 the container of the item (OBSERVED, s7-net-events section 9.1).
 ///
@@ -357,69 +356,69 @@ pub const USER_REQUEST_REMOVE_EFFECT: &str = "UserRequestRemoveEffect";
 pub const RECEIVE_ITEM_RPC_FROM_CLIENT: &str = "ReceiveItemRPCFromClient";
 /// The item RPC of a shot: `(vec3f origin, vec3f direction[, int])` in its payload (OBSERVED,
 /// s8-combat section 3.4).
-pub const SET_PROJECTILE_ORIGIN: &str = "SetProjectileOrigin";
+pub(crate) const SET_PROJECTILE_ORIGIN: &str = "SetProjectileOrigin";
 /// The item RPC of a block placed, `(vec3 block, vec3, int, int)` in its payload, on the item's
 /// placement component (OBSERVED, s7-net-events section 9.1; FACT layout,
 /// docs/research/wire-decode-server-features.md section 1.1).
-pub const SET_PLACEMENT: &str = "SetPlacement";
+pub(crate) const SET_PLACEMENT: &str = "SetPlacement";
 /// The item RPC of blocks hit by the block tool, `(list[vec3])` in its payload (OBSERVED).
-pub const DAMAGE_BLOCKS: &str = "DamageBlocks";
+pub(crate) const DAMAGE_BLOCKS: &str = "DamageBlocks";
 /// The item RPC of a block the block tool took away, `(vec3)` in its payload (OBSERVED).
-pub const CONFIRM_BLOCK_DESTRUCTION: &str = "ConfirmBlockDestruction";
+pub(crate) const CONFIRM_BLOCK_DESTRUCTION: &str = "ConfirmBlockDestruction";
 /// The item RPC of the block the block tool aims at, `(vec3)` in its payload; no answer
 /// (OBSERVED).
-pub const SET_TARGET: &str = "SetTarget";
+pub(crate) const SET_TARGET: &str = "SetTarget";
 /// The item RPC of a summon's aim, `(vec3f horizontal direction, vec3f target point)` in its
 /// payload, on 0x16E (FACT, its handler `FUN_14079efd0`; OBSERVED 56 for the ice mage's 28
 /// icicledrops, docs/research/abilities-icemage.md section 3.3).
-pub const SET_DIRECTION: &str = "SetDirection";
+pub(crate) const SET_DIRECTION: &str = "SetDirection";
 /// The blink 0xE6's index, on which its `SetDirection (vec3f direction)` comes, one vector where a
-/// summon's has two (FACT `FUN_1407a4550`; the Fae Trickster's step FT4).
-pub const BLINK_COMPONENT: i64 = 115;
+/// summon's has two (FACT `FUN_1407a4550`).
+pub(crate) const BLINK_COMPONENT: i64 = 115;
 /// The item RPC of a throw, `(vec3f aim)` in its payload, on 0x72, field 4 the container (OBSERVED,
 /// s7-net-events section 9.1; FACT `FUN_1407aaa60`).
-pub const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";
+pub(crate) const SET_AIM_DIRECTION_AND_FIRE: &str = "SetAimDirectionAndFire";
 /// The item RPC the others get of a launcher's shot, `(vec3f aim)` in its payload, on 0x222, whose
 /// index [`LAUNCHER_COMPONENT`] is (FACT `FUN_14065a870`; OBSERVED, docs/research/strikes.md
 /// section 7).
-pub const SET_AIM_DIRECTION: &str = "SetAimDirection";
+pub(crate) const SET_AIM_DIRECTION: &str = "SetAimDirection";
 /// The item RPCs of a leap, on 0x78: `(vec3f target, vec3f start)` that its copy faces and leaves
 /// from, and `(vec3f velocity)` it jumps at (FACT `FUN_14075cb10`, `FUN_14075c980`).
-pub const SET_POSITION_TARGET: &str = "SetPositionTarget";
+pub(crate) const SET_POSITION_TARGET: &str = "SetPositionTarget";
 /// See [`SET_POSITION_TARGET`].
-pub const SET_LEAP_VELOCITY: &str = "SetLeapVelocity";
+pub(crate) const SET_LEAP_VELOCITY: &str = "SetLeapVelocity";
 /// The leap 0x78's index, which its item RPCs carry: 60, the set's component of both.
-pub const LEAP_COMPONENT: u32 = component(SET_LEAP_VELOCITY);
+pub(crate) const LEAP_COMPONENT: u32 = component(SET_LEAP_VELOCITY);
 /// The ability slots 0x16's index, 0x16 ÷ 2: field 4 of a mob's item RPCs (`protocol::leap_aim`).
-pub const MOB_SLOTS_COMPONENT_ID: u32 = 11;
+pub(crate) const MOB_SLOTS_COMPONENT_ID: u32 = 11;
 /// The item RPC of a picker's use, `(int slot)` in its payload, on 0x144, whose index
 /// [`PICKER_COMPONENT`] is (FACT `FUN_1406e57e0`; OBSERVED, docs/research/s8-combat.md section 3.3).
-pub const VERIFY_SLOT: &str = "VerifySlot";
+pub(crate) const VERIFY_SLOT: &str = "VerifySlot";
 /// The picker 0x144's index, which `VerifySlot` carries (OBSERVED).
-pub const PICKER_COMPONENT: i64 = 162;
+pub(crate) const PICKER_COMPONENT: i64 = 162;
 /// The item RPC of a fuel picker's pick, `(string the tier item's path, "" for none)` in its
 /// payload, on 0x1D0, whose index [`FUEL_PICK_COMPONENT`] is, to its owner (FACT `FUN_1406dd2c0`,
 /// `FUN_1406dd730`).
-pub const SET_ACTIVE_INTERACTABLE: &str = "SetActiveInteractable";
+pub(crate) const SET_ACTIVE_INTERACTABLE: &str = "SetActiveInteractable";
 /// The fuel picker 0x1D0's index.
-pub const FUEL_PICK_COMPONENT: i64 = 232;
+pub(crate) const FUEL_PICK_COMPONENT: i64 = 232;
 /// The launcher 0x222's index, which its item RPCs carry (FACT, its slot table).
-pub const LAUNCHER_COMPONENT: i64 = 273;
+pub(crate) const LAUNCHER_COMPONENT: i64 = 273;
 /// The charged shooter 0xBE's index, on which its `SetProjectileOrigin` comes (FACT, its slot 8
 /// returns 0x5F).
-pub const CHARGED_COMPONENT: i64 = 95;
+pub(crate) const CHARGED_COMPONENT: i64 = 95;
 /// The item RPC of a familiar breath's press, `(vec3f origin, vec3f direction)` in its payload, on
 /// 0x198, whose index [`BREATH_COMPONENT`] is (FACT `FUN_140658dc0`, `FUN_140658c50`; the schema
 /// lists one vec3f, an extraction gap).
-pub const SET_PROJECTILE_ORIGIN_AND_FIRE: &str = "SetProjectileOriginAndFire";
+pub(crate) const SET_PROJECTILE_ORIGIN_AND_FIRE: &str = "SetProjectileOriginAndFire";
 /// The familiar breath 0x198's index (FACT, the Dracolyte design's section 1).
-pub const BREATH_COMPONENT: i64 = 204;
+pub(crate) const BREATH_COMPONENT: i64 = 204;
 /// The fan 0x2FC's index, on which its `SetProjectileOrigin` comes (FACT `FUN_140697970`; OBSERVED
 /// 21 of 21).
-pub const FAN_COMPONENT: i64 = 382;
+pub(crate) const FAN_COMPONENT: i64 = 382;
 /// The multishot shooter 0x7E0's index, on which its `SetProjectileOrigin` comes (FACT, its slot
 /// 8 returns 0x3F0).
-pub const MULTISHOT_COMPONENT: i64 = 1008;
+pub(crate) const MULTISHOT_COMPONENT: i64 = 1008;
 /// The item the player removes blocks with: its interaction carries `DamageBlocks`,
 /// `ConfirmBlockDestruction` and `SetTarget` (OBSERVED, s7-net-events section 7.1).
 pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";
@@ -427,9 +426,6 @@ pub const DELETE_BLOCK_ITEM: &str = "ability_delete_block";
 /// The quick-slot mode, `(int mode)`: 1 when the player enters build mode, 0 when it leaves
 /// (`KQuickSlotMode`: 0 Adventure, 1 Build, 2 PVP, 3 Discovery; OBSERVED, s7-net-events section 10).
 pub const SET_MODE: &str = "SetMode";
-/// Field 4 of `SetMode` and `SetQuickSlot`: 47, the quick-slot component 0x5E, the set's
-/// component of both.
-pub const QUICK_SLOT_COMPONENT_ID: u32 = component(SET_MODE);
 
 /// A jump, `(i64 jump counter)`, no field 4, sent with a `DisableWingsMovement` and relayed to
 /// the others under the same names (OBSERVED, s7-net-events section 6).
@@ -441,27 +437,22 @@ pub const DISABLE_WINGS_MOVEMENT: &str = "DisableWingsMovement";
 /// Gliding starts, `()` (OBSERVED).
 pub const ENABLE_WINGS_MOVEMENT: &str = "EnableWingsMovement";
 /// Field 4 of the two wing events: component 0x24C, the set's component of both.
-pub const WINGS_COMPONENT: u32 = component(DISABLE_WINGS_MOVEMENT);
+pub(crate) const WINGS_COMPONENT: u32 = component(DISABLE_WINGS_MOVEMENT);
 
 /// Mounting and dismounting a conveyance, `(uint 2 or 0, int slot)` (OBSERVED, s7-net-events
 /// section 8).
 pub const SET_CLIENT_MOUNTED: &str = "SetClientMounted";
-/// Field 4 of `SetClientMounted`: 81, the conveyance component 0xA2, the set's component of it.
-pub const CONVEYANCE_COMPONENT_ID: u32 = component(SET_CLIENT_MOUNTED);
 /// Hiding or showing the held equipment, `(int 0, uint 2 or 0, int reason)` (OBSERVED).
 pub const HIDE_EQUIPMENT_SLOT: &str = "HideEquipmentSlot";
 /// `EquipItem (int global slot)`: the player chose the item in that inventory slot; the authority
 /// binds it in the equipment component 0x84 (FACT, `FUN_1407c13f0`).
-pub const EQUIP_ITEM: &str = "EquipItem";
+pub(crate) const EQUIP_ITEM: &str = "EquipItem";
 /// `UnequipItem (int global slot)`: the player takes the piece in that slot off where it is; the
 /// authority unbinds it (FACT, `FUN_1407c37f0`).
-pub const UNEQUIP_ITEM: &str = "UnequipItem";
+pub(crate) const UNEQUIP_ITEM: &str = "UnequipItem";
 /// `UnequipAndRemove (int global slot)`: the player takes the piece in that slot off into its
 /// bag (FACT, `FUN_1407c33e0`).
-pub const UNEQUIP_AND_REMOVE: &str = "UnequipAndRemove";
-/// Field 4 of `HideEquipmentSlot`: the equipment component 0x84, the set's component of it (and
-/// of `EquipItem`).
-pub const EQUIPMENT_COMPONENT_ID: u32 = component(HIDE_EQUIPMENT_SLOT);
+pub(crate) const UNEQUIP_AND_REMOVE: &str = "UnequipAndRemove";
 /// A cooldown ended, `(string path, string vfx, string sound)`: the ready VFX and sound, empty
 /// for the conveyances (OBSERVED, s7-net-events section 8; docs/research/abilities-icemage.md
 /// section 3.5).
@@ -469,18 +460,18 @@ pub const COOLDOWN_COMPLETE: &str = "CooldownComplete";
 /// Field 4 of `CooldownComplete`: the cooldown component 0x112. The value S7 showed: the set gives
 /// the event no component, although 0x112's slot 21 handles it (FACT, `FUN_14065c810`;
 /// abilities-icemage.md section 1.1).
-pub const COOLDOWN_COMPONENT_ID: u32 = 137;
+pub(crate) const COOLDOWN_COMPONENT_ID: u32 = 137;
 /// Field 4 of `ReceiveEffectRPC`: the effects component 0x102's index, 129. The set gives the
 /// event no component, so this is the value the official server sent (OBSERVED: every
 /// `ReceiveEffectRPC` on the ice mage's hub-world connection; abilities-icemage.md section 3.6).
-pub const EFFECTS_COMPONENT_ID: u32 = 129;
+pub(crate) const EFFECTS_COMPONENT_ID: u32 = 129;
 /// A find told to the finder's own client, `(string particles, string sound, string text)`
 /// (OBSERVED: c1's and hub-world's Chaos Chest and Astral Echoes drops).
-pub const APPLY_EFFECTS: &str = "ApplyEffects";
+pub(crate) const APPLY_EFFECTS: &str = "ApplyEffects";
 /// Field 4 of `ApplyEffects`: the effect application component 0x31E's index, 399, whose
 /// handler it is (FACT, `FUN_140145540`); the set has no such event, so this is the value the
 /// official server sent (OBSERVED).
-pub const APPLY_EFFECTS_COMPONENT_ID: u32 = 399;
+pub(crate) const APPLY_EFFECTS_COMPONENT_ID: u32 = 399;
 
 /// The client begins an interaction, `(i64 subject, i64 counter, string path)`, no field 4
 /// (OBSERVED, s7-net-events section 7).
@@ -501,30 +492,30 @@ pub const FINISH_TELEPORT: &str = "FinishTeleport";
 
 /// The claim's effect on a plot, `()` (OBSERVED, every claim of the goldens; FACT
 /// `FUN_140756b00`, docs/research/wire-decode-server-features.md section 2).
-pub const PLAY_CLAIM_EFFECT: &str = "PlayClaimEffect";
+pub(crate) const PLAY_CLAIM_EFFECT: &str = "PlayClaimEffect";
 /// A plot's lights on or off, `(uint)`, true 2 and false 0 (OBSERVED; FACT `FUN_140756dd0`).
-pub const SET_LIGHTING_ENABLED: &str = "SetLightingEnabled";
+pub(crate) const SET_LIGHTING_ENABLED: &str = "SetLightingEnabled";
 /// A step of a plot's lights, `(uint on, int chunk)`, true 2 and false 0 (OBSERVED; FACT
 /// `FUN_140756cf0`).
-pub const UPDATE_LIGHTING: &str = "UpdateLighting";
+pub(crate) const UPDATE_LIGHTING: &str = "UpdateLighting";
 /// Field 4 of the plot's three events: 73, the cornerstone component 0x92, the set's component of
 /// each.
-pub const PLOT_COMPONENT_ID: u32 = component(PLAY_CLAIM_EFFECT);
+pub(crate) const PLOT_COMPONENT_ID: u32 = component(PLAY_CLAIM_EFFECT);
 
 /// The cornerstone window's rename of a slot, `(int slot, string name)` (FACT, `FUN_140756200`).
-pub const SET_CORNERSTONE_NAME: &str = "SetCornerstoneName";
+pub(crate) const SET_CORNERSTONE_NAME: &str = "SetCornerstoneName";
 /// The cornerstone window's choice of a slot, `(uint slot)`; the client clears its own 0x96 f4
 /// (it may switch) before it sends it (FACT, `FUN_140756340`).
-pub const SET_CURRENT_SLOT: &str = "SetCurrentSlot";
+pub(crate) const SET_CURRENT_SLOT: &str = "SetCurrentSlot";
 /// A slot cleared from the cornerstone window or `/clearcornerstone`, `(int slot)` (FACT,
 /// `FUN_140755f40`).
-pub const CLEAR_CORNERSTONE: &str = "ClearCornerstone";
+pub(crate) const CLEAR_CORNERSTONE: &str = "ClearCornerstone";
 /// The damage setting from the options or `/cornerstonedamageable`, `(bool)` (FACT,
 /// `FUN_14023f310`).
-pub const SET_CAN_DAMAGE: &str = "SetCanDamage";
+pub(crate) const SET_CAN_DAMAGE: &str = "SetCanDamage";
 /// The four slot events of the own 0x96 (`crate::world::game`). The set gives them no component
 /// and no golden holds one, so they are known by name alone.
-pub const CORNERSTONE_EVENTS: [&str; 4] = [
+pub(crate) const CORNERSTONE_EVENTS: [&str; 4] = [
     SET_CORNERSTONE_NAME,
     SET_CURRENT_SLOT,
     CLEAR_CORNERSTONE,
@@ -534,7 +525,7 @@ pub const CORNERSTONE_EVENTS: [&str; 4] = [
 /// A cornerstone slot event, read ([`slot_event`]). Slots count from 0, as 0x96 f1's keys and f2
 /// do (INFERRED).
 #[derive(Clone, PartialEq, Eq)]
-pub enum SlotEvent {
+pub(crate) enum SlotEvent {
     /// `SetCornerstoneName`: the slot and its new name, which a player chose.
     Rename(i64, String),
     /// `SetCurrentSlot`.
@@ -549,7 +540,7 @@ pub enum SlotEvent {
 /// unsigned value, true when it is not 0. `None` for any other name or layout, and for a name
 /// that is not UTF-8.
 #[must_use]
-pub fn slot_event(name: &str, params: &[Param]) -> Option<SlotEvent> {
+pub(crate) fn slot_event(name: &str, params: &[Param]) -> Option<SlotEvent> {
     match (name, params) {
         (SET_CORNERSTONE_NAME, [slot, Param::Text(text)]) => {
             let text = std::str::from_utf8(text.expose()).ok()?;
@@ -562,28 +553,189 @@ pub fn slot_event(name: &str, params: &[Param]) -> Option<SlotEvent> {
     }
 }
 
+/// The club component 0x188's index, 196, field 4 of the club window's events (FACT, their
+/// sender `FUN_14064a130`; the set gives most of them no component, and `Invite` and `Leave` are
+/// other components' names too).
+pub const CLUB_COMPONENT_ID: u32 = (crate::protocol::clubs::CLUB_COMPONENT / 2) as u32;
+/// The Club Card component 0x19E's index, 207, field 4 of the card's [`CONSUME`]
+/// `(string name, i64, i64)`, which the card's name prompt sends through the item RPC path
+/// (FACT, `FUN_1402306c0`, `FUN_1402308f0`; G4 the wrapping).
+pub const CLUB_CARD_COMPONENT_ID: u32 = (CLUB_CARD_COMPONENT / 2) as u32;
+/// `(i64 club)`: the club put last in the player's order; the invite prompt's accept sends it
+/// after `CLUB_INVITE_ACCEPT` (FACT, `FUN_140233ca0`).
+pub(crate) const ADD_TO_DISPLAY_PRIORITY_LIST: &str = "AddToDisplayPriorityList";
+/// `(i64 club)`: the club moved one place up in the player's order.
+pub(crate) const INCREASE_CLUB_DISPLAY_PRIORITY: &str = "IncreaseClubDisplayPriority";
+/// `(i64 club, string player)`.
+pub(crate) const INVITE: &str = "Invite";
+/// `(i64 club, i64 member)`, the member by the account id of the club object's f4 (INFERRED).
+pub(crate) const KICK_MEMBER: &str = "KickMember";
+/// `(i64 club)`.
+pub(crate) const LEAVE: &str = "Leave";
+/// `(i64 club)`, after the client's own `$Club_DisbandConfirm`.
+pub(crate) const DISBAND: &str = "Disband";
+/// `(i64 club, string name)`, sent for the Master alone (FACT, `FUN_14022ca20`).
+pub(crate) const RENAME: &str = "Rename";
+/// `(i64 club, string)`: the club made primary, 0 for none (`/club removeprimary`); the string is
+/// UNKNOWN and not read.
+pub(crate) const MAKE_PRIMARY_BY_ID: &str = "MakePrimaryById";
+/// `(i64 club, i64 member, int rank)`, the new rank (INFERRED).
+pub(crate) const PROMOTE_MEMBER: &str = "PromoteMember";
+/// `(i64 club, i64 member, int rank)`, the new rank (INFERRED).
+pub(crate) const DEMOTE_MEMBER: &str = "DemoteMember";
+/// `(i64 club, string message)`.
+pub(crate) const SET_MOTD: &str = "SetMOTD";
+/// `(i64 club, bool)`.
+pub(crate) const SET_JOIN_CHAT: &str = "SetJoinChat";
+/// `(i64 club, int rank, int permission, bool)`, the permission grid's box.
+pub(crate) const SET_RANK_PERMISSION: &str = "SetRankPermission";
+/// `(i64 club, int rank)`: the rank's default permissions again.
+pub(crate) const RESET_RANK_PERMISSION: &str = "ResetRankPermission";
+/// `(i64 club, uint zone, int mask, string level)`: `/zonerestrict` on the zone at the player's feet,
+/// the mask the client's own word for the level gives (FACT `FUN_14022d220`: `member` 0x40,
+/// `architect` 0x01, `officer` 0x80, `nobody` 0x80000000; the level's text is not read).
+pub(crate) const RESTRICT_ZONE: &str = "RestrictZone";
+/// `(i64 club, uint zone, bool)`: `/club setzonedamageable` on the zone at the player's feet (FACT
+/// `FUN_140484da0`, `FUN_14022eb80`).
+pub(crate) const SET_ZONE_DAMAGEABLE: &str = "SetZoneDamageable";
+/// The club window's events troved serves (`club_event`).
+pub const CLUB_EVENTS: [&str; 16] = [
+    ADD_TO_DISPLAY_PRIORITY_LIST,
+    INCREASE_CLUB_DISPLAY_PRIORITY,
+    INVITE,
+    KICK_MEMBER,
+    LEAVE,
+    DISBAND,
+    RENAME,
+    MAKE_PRIMARY_BY_ID,
+    PROMOTE_MEMBER,
+    DEMOTE_MEMBER,
+    SET_MOTD,
+    SET_JOIN_CHAT,
+    SET_RANK_PERMISSION,
+    RESET_RANK_PERMISSION,
+    RESTRICT_ZONE,
+    SET_ZONE_DAMAGEABLE,
+];
+/// The club window's events troved does not serve, each noted (clubs design section 3.7: the
+/// zones by account, terraforming (`/club resetzone` too, FACT `FUN_140483c10`), Club HQ, the
+/// fixtures' autopay and the world text wait on their forms).
+pub const CLUB_EVENTS_UNSERVED: [&str; 7] = [
+    "SetWorldTextId",
+    "SetZoneRestrictType",
+    "SetZoneRestrictPlayer",
+    "TerraformZone",
+    "SetAllowInClubHQ",
+    "RequestClubHQOptOutStatus",
+    "SetFixtureAutoPayEnabled",
+];
+
+/// A club window event, read ([`club_event`]): the club first, ids as sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ClubEvent {
+    /// [`ADD_TO_DISPLAY_PRIORITY_LIST`].
+    ShowLast(i64),
+    /// [`INCREASE_CLUB_DISPLAY_PRIORITY`].
+    ShowEarlier(i64),
+    /// [`INVITE`]: the player's name.
+    Invite(i64, String),
+    /// [`KICK_MEMBER`].
+    Kick(i64, i64),
+    /// [`LEAVE`].
+    Leave(i64),
+    /// [`DISBAND`].
+    Disband(i64),
+    /// [`RENAME`].
+    Rename(i64, String),
+    /// [`MAKE_PRIMARY_BY_ID`].
+    MakePrimary(i64),
+    /// [`PROMOTE_MEMBER`]: the member and the new rank.
+    Promote(i64, i64, i64),
+    /// [`DEMOTE_MEMBER`]: the member and the new rank.
+    Demote(i64, i64, i64),
+    /// [`SET_MOTD`].
+    SetMotd(i64, String),
+    /// [`SET_JOIN_CHAT`].
+    SetJoinChat(i64, bool),
+    /// [`SET_RANK_PERMISSION`]: the rank, the permission and whether it is granted.
+    SetRankPermission(i64, i64, i64, bool),
+    /// [`RESET_RANK_PERMISSION`]: the rank.
+    ResetRankPermission(i64, i64),
+    /// [`RESTRICT_ZONE`]: the zone's key and the mask, their 32 bits as sent.
+    RestrictZone(i64, u32, u32),
+    /// [`SET_ZONE_DAMAGEABLE`]: the zone's key and whether it is damageable.
+    SetZoneDamageable(i64, u32, bool),
+}
+
+/// The club window event `name` with `params`, in the forms of [`CLUB_EVENTS`]; a bool is any
+/// unsigned value, true when it is not 0, and a string UTF-8. `None` for any other name or
+/// layout.
+#[must_use]
+pub(crate) fn club_event(name: &str, params: &[Param]) -> Option<ClubEvent> {
+    let text = |param: &Param| Some(std::str::from_utf8(param.as_text()?).ok()?.to_owned());
+    let on = |param: &Param| Some(param.as_i64()? != 0);
+    // A `uint` or an `int` as its 32 bits, whichever sign it came with.
+    let bits = |param: &Param| Some(param.as_i64()? as u32);
+    Some(match (name, params) {
+        (ADD_TO_DISPLAY_PRIORITY_LIST, [club]) => ClubEvent::ShowLast(club.as_i64()?),
+        (INCREASE_CLUB_DISPLAY_PRIORITY, [club]) => ClubEvent::ShowEarlier(club.as_i64()?),
+        (INVITE, [club, player]) => ClubEvent::Invite(club.as_i64()?, text(player)?),
+        (KICK_MEMBER, [club, member]) => ClubEvent::Kick(club.as_i64()?, member.as_i64()?),
+        (LEAVE, [club]) => ClubEvent::Leave(club.as_i64()?),
+        (DISBAND, [club]) => ClubEvent::Disband(club.as_i64()?),
+        (RENAME, [club, name]) => ClubEvent::Rename(club.as_i64()?, text(name)?),
+        (MAKE_PRIMARY_BY_ID, [club, _]) => ClubEvent::MakePrimary(club.as_i64()?),
+        (PROMOTE_MEMBER | DEMOTE_MEMBER, [club, member, rank]) => {
+            let (club, member, rank) = (club.as_i64()?, member.as_i64()?, rank.as_i64()?);
+            if name == PROMOTE_MEMBER {
+                ClubEvent::Promote(club, member, rank)
+            } else {
+                ClubEvent::Demote(club, member, rank)
+            }
+        }
+        (SET_MOTD, [club, motd]) => ClubEvent::SetMotd(club.as_i64()?, text(motd)?),
+        (SET_JOIN_CHAT, [club, join]) => ClubEvent::SetJoinChat(club.as_i64()?, on(join)?),
+        (SET_RANK_PERMISSION, [club, rank, permission, grant]) => ClubEvent::SetRankPermission(
+            club.as_i64()?,
+            rank.as_i64()?,
+            permission.as_i64()?,
+            on(grant)?,
+        ),
+        (RESET_RANK_PERMISSION, [club, rank]) => {
+            ClubEvent::ResetRankPermission(club.as_i64()?, rank.as_i64()?)
+        }
+        (RESTRICT_ZONE, [club, zone, mask, _]) => {
+            ClubEvent::RestrictZone(club.as_i64()?, bits(zone)?, bits(mask)?)
+        }
+        (SET_ZONE_DAMAGEABLE, [club, zone, damageable]) => {
+            ClubEvent::SetZoneDamageable(club.as_i64()?, bits(zone)?, on(damageable)?)
+        }
+        _ => return None,
+    })
+}
+
 /// An emote, `(int emote)`: the client sends it when its player emotes and shows the others' with
 /// the animation the number names (FACT, the locomotion component's handler `FUN_140777150` and
 /// its name table `FUN_1405c0c50`); the official server relayed it to the others (OBSERVED, rare,
 /// s7-net-events section 14).
-pub const START_EMOTE: &str = "StartEmote";
+pub(crate) const START_EMOTE: &str = "StartEmote";
 /// Field 4 of `StartEmote`: 44, the locomotion component 0x58, the set's component of it.
-pub const EMOTE_COMPONENT_ID: u32 = component(START_EMOTE);
+pub(crate) const EMOTE_COMPONENT_ID: u32 = component(START_EMOTE);
 
 /// The client reseeds its shot generator, `(i64 seed)`, on the combat input 0x6A (FACT, its sender
 /// `FUN_1402772e0` and the authority's handler `FUN_140767070`; no golden holds one,
 /// docs/research/abilities-icemage.md section 3.7).
-pub const RESYNC_RNG: &str = "ResyncRNG";
+pub(crate) const RESYNC_RNG: &str = "ResyncRNG";
 
 /// The crafting window's request to craft, `(string recipe, int count, i64 station)`, on the own
 /// crafting component (FACT, the signature; OBSERVED 8 of 8: the recipe's file name and the
 /// station's entity id; crafting design section 3.2).
-pub const BEGIN_CRAFTING: &str = "BeginCrafting";
+pub(crate) const BEGIN_CRAFTING: &str = "BeginCrafting";
 /// The crafting window's cancel, `()` (FACT). The name is generic, so it is the crafting
 /// component's only with [`CRAFTING_COMPONENT_ID`].
-pub const INTERRUPT: &str = "Interrupt";
+pub(crate) const INTERRUPT: &str = "Interrupt";
 /// The featured bench's purchase, `(string recipe)` (FACT, `FUN_1407576e0`).
-pub const PURCHASE_FEATURED_CRAFTABLE: &str = "PurchaseFeaturedCraftable";
+pub(crate) const PURCHASE_FEATURED_CRAFTABLE: &str = "PurchaseFeaturedCraftable";
 /// Field 4 of the crafting events: 61, the crafting component 0x7A, the set's component of
 /// `BeginCrafting` (OBSERVED 8 of 8).
 pub const CRAFTING_COMPONENT_ID: u32 = component(BEGIN_CRAFTING);
@@ -593,10 +745,10 @@ pub const CRAFTING_EVENTS: [&str; 3] = [BEGIN_CRAFTING, INTERRUPT, PURCHASE_FEAT
 /// The forge windows' request, `(int slot, int container, int type, i64 station, string booster,
 /// int arg)` on the own 0x126 (FACT, its sender `FUN_140252c80`; OBSERVED in S1 with field 4 147;
 /// gear upgrade design section 3.1); the Ring Polisher's other form stays unhandled.
-pub const UPGRADE_ITEM: &str = "UpgradeItem";
+pub(crate) const UPGRADE_ITEM: &str = "UpgradeItem";
 /// The gear window's request for a preview, `(int slot, int container, int type, string
 /// booster)` on the own 0x126 (FACT, its sender `FUN_140252bb0` in the same vtable).
-pub const PREVIEW_UPGRADE_ITEM: &str = "PreviewUpgradeItem";
+pub(crate) const PREVIEW_UPGRADE_ITEM: &str = "PreviewUpgradeItem";
 /// The forge window's clear of its stored preview, `()` on the own 0x126 (FACT).
 pub const CLEAR_STORED_ITEM: &str = "ClearStoredItem";
 /// Field 4 of the forge events: 147, the own 0x126, the set's component of
@@ -606,91 +758,91 @@ pub const FORGE_COMPONENT_ID: u32 = component(CLEAR_STORED_ITEM);
 pub const FORGE_EVENTS: [&str; 3] = [UPGRADE_ITEM, PREVIEW_UPGRADE_ITEM, CLEAR_STORED_ITEM];
 /// The answer to a gem's upgrade, `(int result)`, an item RPC on the gem's 0x2D2 (FACT, its
 /// handler; OBSERVED S1 as `(int 2)`).
-pub const ON_UPGRADE_FINISHED: &str = "OnUpgradeFinished";
+pub(crate) const ON_UPGRADE_FINISHED: &str = "OnUpgradeFinished";
 /// The gem component 0x2D2's index, 361, the set's component of [`ON_UPGRADE_FINISHED`].
-pub const GEM_COMPONENT_ID: u32 = component(ON_UPGRADE_FINISHED);
+pub(crate) const GEM_COMPONENT_ID: u32 = component(ON_UPGRADE_FINISHED);
 /// A LOOT BOX window's open, `(int rule kind)` in `ReceiveItemRPCFromClient`'s wrapping on the
 /// box's 0x1E2, field 4 the box's container (FACT, `FUN_14025cdb0`; OBSERVED 44 of 44), answered
 /// with [`ON_UPGRADE_FINISHED`] on the same component (lootbox design section 2).
-pub const UPGRADE: &str = "Upgrade";
+pub(crate) const UPGRADE: &str = "Upgrade";
 /// The lockbox component's index, 241, half its id ([`LOCKBOX_COMPONENT`]), the component of
 /// [`UPGRADE`] (FACT; the set's `Upgrade` is another component's).
-pub const LOCKBOX_COMPONENT_ID: u32 = (LOCKBOX_COMPONENT / 2) as u32;
+pub(crate) const LOCKBOX_COMPONENT_ID: u32 = (LOCKBOX_COMPONENT / 2) as u32;
 
 /// The Loot Collector window's request, `(list<int> global slot, list<int> count, i64 station)`
 /// on the own 0x214 (FACT, `FUN_140326870`; OBSERVED 22 of 22 with field 4 266).
-pub const DECONSTRUCT: &str = "Deconstruct";
+pub(crate) const DECONSTRUCT: &str = "Deconstruct";
 /// The answer when items were not collected, `(int collected, bool unknown, bool full)` on the
 /// own 0x214 (FACT, its handler `FUN_140249380`).
-pub const ON_DECONSTRUCT_FAILED: &str = "OnDeconstructFailed";
+pub(crate) const ON_DECONSTRUCT_FAILED: &str = "OnDeconstructFailed";
 /// Field 4 of the Loot Collector's events: 266, the own 0x214.
 pub const DECONSTRUCT_COMPONENT_ID: u32 = component(DECONSTRUCT);
 /// What the window sends when a row is locked, `(int global slot)` on the own 0x214 (FACT,
 /// `FUN_14066d7f0`; INFERRED a quest's hook), taken with no answer (ours).
-pub const ON_ITEM_LOCKED: &str = "OnItemLocked";
+pub(crate) const ON_ITEM_LOCKED: &str = "OnItemLocked";
 /// The window's Buy Back, `(list<int> record key, list<int> count, i64 station)` on the own 0x214
 /// (FACT, `FUN_14066d260`).
-pub const BUY_BACK: &str = "BuyBack";
+pub(crate) const BUY_BACK: &str = "BuyBack";
 /// The answer when records were not bought back, `(int bought)` on the own 0x214 (FACT, its
 /// handler `FUN_1402494b0`).
-pub const ON_BUY_BACK_FAILED: &str = "OnBuyBackFailed";
+pub(crate) const ON_BUY_BACK_FAILED: &str = "OnBuyBackFailed";
 /// The Claims window's look, `()` on the own 0x2E8, once per claim it lists (FACT,
 /// `FUN_14063d760`; OBSERVED), answered by [`CLAIMS_SEEN_COMPLETED`] each (rewards design 3.2).
 pub const CLIENT_SEEN_ALL: &str = "ClientSeenAll";
 /// The answer to [`CLIENT_SEEN_ALL`], `()` (FACT).
 pub const CLAIMS_SEEN_COMPLETED: &str = "ClaimsSeenCompleted";
 /// A claim's CLAIM, `(string id)` (FACT), answered by [`CLAIM_SUCCEEDED`] or [`CLAIM_FAILED`].
-pub const CLIENT_CLAIMED: &str = "ClientClaimed";
+pub(crate) const CLIENT_CLAIMED: &str = "ClientClaimed";
 /// The window's CLAIM ALL, `()` (FACT), answered by [`CLAIM_ALL_COMPLETED`].
-pub const CLIENT_CLAIMED_ALL: &str = "ClientClaimedAll";
+pub(crate) const CLIENT_CLAIMED_ALL: &str = "ClientClaimedAll";
 /// `(string id)` on the own 0x2E8 (FACT).
-pub const CLAIM_SUCCEEDED: &str = "ClaimSucceeded";
+pub(crate) const CLAIM_SUCCEEDED: &str = "ClaimSucceeded";
 /// `(string id, int code)` on the own 0x2E8 (FACT).
-pub const CLAIM_FAILED: &str = "ClaimFailed";
+pub(crate) const CLAIM_FAILED: &str = "ClaimFailed";
 /// `(list[string] claimed, list[string] failed, list[int] codes)` on the own 0x2E8 (FACT).
-pub const CLAIM_ALL_COMPLETED: &str = "ClaimAllCompleted";
+pub(crate) const CLAIM_ALL_COMPLETED: &str = "ClaimAllCompleted";
 /// Field 4 of the claims' events: 372, the own 0x2E8.
 pub const CLAIMS_COMPONENT_ID: u32 = component(CLIENT_SEEN_ALL);
 /// A Star Bar fill, `()` on the own 0x148: the client's sound, particle and full bar; it grants
 /// nothing (FACT; rewards design section 4.3).
-pub const GRANT_STAR_BAR_REWARDS: &str = "GrantStarBarRewards";
+pub(crate) const GRANT_STAR_BAR_REWARDS: &str = "GrantStarBarRewards";
 /// Field 4 of [`GRANT_STAR_BAR_REWARDS`]: 164, the own 0x148.
-pub const STAR_BAR_COMPONENT_ID: u32 = component(GRANT_STAR_BAR_REWARDS);
+pub(crate) const STAR_BAR_COMPONENT_ID: u32 = component(GRANT_STAR_BAR_REWARDS);
 /// A full tome's fill, `(bool auto_use)` on the own 0x66: the client's particle, sound and "{0}
 /// has activated!" (FACT, `FUN_14029f210`; OBSERVED once, `(uint 0)`; rewards design 5.4).
-pub const APPLY_LOOT_EFFECTS: &str = "ApplyLootEffects";
+pub(crate) const APPLY_LOOT_EFFECTS: &str = "ApplyLootEffects";
 /// A chest's charge lost to a tome asleep, `()` on the own 0x66: "Your Tome is no longer gaining
 /// charge" (FACT, `FUN_14029f6d0`; its trigger INFERRED).
-pub const TOME_XP_NAG: &str = "TomeXPNag";
+pub(crate) const TOME_XP_NAG: &str = "TomeXPNag";
 /// Field 4 of the tome events: 51, the own 0x66, which the set gives [`TOME_XP_NAG`] alone.
-pub const TOMES_COMPONENT_ID: u32 = component(TOME_XP_NAG);
+pub(crate) const TOMES_COMPONENT_ID: u32 = component(TOME_XP_NAG);
 /// A world entry's login moment, `()` on the own 0xDA: the client's first of a run opens the
 /// Welcome screen (FACT, `FUN_14026e790`; rewards design section 4.4).
-pub const ON_LOGIN_BONUS: &str = "OnLoginBonus";
+pub(crate) const ON_LOGIN_BONUS: &str = "OnLoginBonus";
 /// A badge tier the player earned, `(string group, int rank)`, on the own 0x252: its client plays
 /// the badge's sound and particle and "Badge Acquired!" (FACT, `FUN_140604230`; OBSERVED form, 5
 /// of 5 unlocks in the goldens; badges and leaderboards design section 3.4).
-pub const ON_COMPLETED_BADGE: &str = "OnCompletedBadge";
+pub(crate) const ON_COMPLETED_BADGE: &str = "OnCompletedBadge";
 /// Field 4 of [`ON_COMPLETED_BADGE`]: 297, the own 0x252.
-pub const BADGES_COMPONENT_ID: u32 = component(ON_COMPLETED_BADGE);
+pub(crate) const BADGES_COMPONENT_ID: u32 = component(ON_COMPLETED_BADGE);
 /// Field 4 of [`ON_LOGIN_BONUS`]: 109, the own 0xDA.
-pub const LOGIN_BONUS_COMPONENT_ID: u32 = component(ON_LOGIN_BONUS);
+pub(crate) const LOGIN_BONUS_COMPONENT_ID: u32 = component(ON_LOGIN_BONUS);
 /// The challenge alert shown, `()` on the own 0x250, sent at every fill of the challenge box: the
 /// authority sets f6 to f3 when they differ (FACT, `FUN_140639670`; OBSERVED five, unanswered).
-pub const SET_HAS_SEEN_CHALLENGE_ALERT: &str = "SetHasSeenChallengeAlert";
+pub(crate) const SET_HAS_SEEN_CHALLENGE_ALERT: &str = "SetHasSeenChallengeAlert";
 /// A challenge tier reached, `(string key, int level)` on the own 0x250: the client's sound, rumble
 /// and particles (FACT, the authority's writer `FUN_1406392b0`, the client's reader `FUN_140212740`).
-pub const ON_LEVEL_COMPLETED: &str = "OnLevelCompleted";
+pub(crate) const ON_LEVEL_COMPLETED: &str = "OnLevelCompleted";
 /// A tier's daily claim paid, `()` on the own 0x250 (FACT, `FUN_140639090`; the client does
 /// nothing with it).
-pub const ON_DAILY_BONUS_GRANTED: &str = "OnDailyBonusGranted";
+pub(crate) const ON_DAILY_BONUS_GRANTED: &str = "OnDailyBonusGranted";
 /// Field 4 of the challenge events: 296, the own 0x250 (FACT, its registry index; 0x24C handles
 /// the same names and has no fields).
-pub const CHALLENGES_COMPONENT_ID: u32 = 296;
+pub(crate) const CHALLENGES_COMPONENT_ID: u32 = 296;
 /// What a claim modifier (0x39A, index 461) gave so far, `(float)`, an effect RPC of its effect
 /// to the holder, `ReceiveEffectRPC` with field 4 129: the client sets its s1 f2 (FACT, the
 /// authority's sender `FUN_1405d4b80`, the client's reader `FUN_1405d4ac0`).
-pub const SET_QUANTITY_GAINED: &str = "SetQuantityGained";
+pub(crate) const SET_QUANTITY_GAINED: &str = "SetQuantityGained";
 /// The New Player Rewards window shown, `()` on the own 0x350: its days unlocked claimed (FACT,
 /// `FUN_1406995d0`; rewards design section 4.5).
 pub const NOTIFY_OPENED_UI: &str = "NotifyOpenedUI";
@@ -701,16 +853,16 @@ pub const LOGIN_REWARDS_COMPONENT_ID: u32 = component(NOTIFY_OPENED_UI);
 /// A leaderboard's page, `(i64 board, int first, int last, i64 request)` on the own 0x2D4 (FACT,
 /// `FUN_14025a090`), answered with `WORLD_LEADERBOARD_ENTRIES` (badges and leaderboards design
 /// section 4.3).
-pub const GET_LEADERBOARD: &str = "GetLeaderboardInternal";
+pub(crate) const GET_LEADERBOARD: &str = "GetLeaderboardInternal";
 /// The rows around the player, `(i64 board, int radius, i64 request)` (FACT, `FUN_14025a3d0`),
 /// which a board's opening asks first.
-pub const GET_LEADERBOARD_RADIUS: &str = "GetLeaderboardRadiusInternal";
+pub(crate) const GET_LEADERBOARD_RADIUS: &str = "GetLeaderboardRadiusInternal";
 /// The rows of the player's friends, `(i64 board, list[i64] ids, i64 request)` (FACT,
 /// `FUN_14025a200`).
-pub const GET_LEADERBOARD_FRIENDS: &str = "GetLeaderboardFriendsInternal";
+pub(crate) const GET_LEADERBOARD_FRIENDS: &str = "GetLeaderboardFriendsInternal";
 /// The same with the friends' count first, `(i64 board, int count, list[i64] ids, i64 request)`
 /// (FACT, `FUN_14025a590`).
-pub const GET_LEADERBOARD_RADIUS_FRIENDS: &str = "GetLeaderboardRadiusFriendsInternal";
+pub(crate) const GET_LEADERBOARD_RADIUS_FRIENDS: &str = "GetLeaderboardRadiusFriendsInternal";
 /// A board ticked Favorite, `(i64 board)` (FACT, the authority's `FUN_1406900e0`).
 pub const ADD_FAVORITE: &str = "AddFavorite";
 /// A board's Favorite unticked, `(i64 board)` (FACT).
@@ -725,9 +877,224 @@ pub const BOARD_REQUESTS: [&str; 4] = [
     GET_LEADERBOARD_RADIUS_FRIENDS,
 ];
 
+/// A trade's start with a player listed at the same trading post, `(i64 post, i64 other)` on the
+/// own Escrow 0xE2 (FACT, its reader `FUN_14026aa90`, the authority's `FUN_1406d01b0`; the
+/// protocol map's one int64 is wrong); trading design section 3.4.
+pub(crate) const INITIATE_TRADE: &str = "InitiateTrade";
+/// LOCK IN, `()` on the own 0xE2 (FACT, `FUN_1407b3ba0`).
+pub(crate) const LOCK_INVENTORY: &str = "LockInventory";
+/// ACCEPT, `()` on the own 0xE2 (FACT, `FUN_1407b2a60`).
+pub(crate) const ACCEPT_OFFER: &str = "AcceptOffer";
+/// The trade window closed or opened again, `()` on the own 0xE2 (FACT, `FUN_1407b2f30`).
+pub(crate) const CANCEL_TRADE: &str = "CancelTrade";
+/// Field 4 of the trade's requests: 113, the own Escrow 0xE2.
+pub(crate) const ESCROW_COMPONENT_ID: u32 = component(INITIATE_TRADE);
+/// The trade's requests (`crate::world::game`), each with [`ESCROW_COMPONENT_ID`].
+pub(crate) const TRADE_EVENTS: [&str; 4] =
+    [INITIATE_TRADE, LOCK_INVENTORY, ACCEPT_OFFER, CANCEL_TRADE];
+/// A player listed at a trading post, `(i64 player)` on the post's 0x3C, to every player near it
+/// (FACT, `FUN_1407b40f0`; OBSERVED 5 of 5 with field 4 30); the schema gives it both ways, so a
+/// client-sent one naming its own player is taken as a use of the post (G18).
+pub(crate) const PENDING_PLAYER_ADDED: &str = "PendingPlayerAdded";
+/// A player off a post's list, `(i64 player)` on the post's 0x3C (FACT; OBSERVED 5 of 5).
+pub(crate) const PENDING_PLAYER_REMOVED: &str = "PendingPlayerRemoved";
+/// A trade's end, `(int key, int reason)` on the post's 0x3C (FACT, its reader `FUN_140780470`;
+/// the protocol map's one int is wrong): reason 0 done, 1 cancelled, any other failed.
+pub(crate) const TRADE_TERMINATED: &str = "TradeTerminated";
+/// Field 4 of the trading post's events: 30, the post's 0x3C.
+pub(crate) const TRADE_POST_COMPONENT_ID: u32 = component(PENDING_PLAYER_ADDED);
+
+/// The Marketplace's requests on the own 0x290, each with a fresh `i64` request id first that its
+/// answer echoes (FACT, their senders; trading design F23). `AddListingInternal (req, listing
+/// slot, container index, item slot, quantity, string currency, price)`.
+pub(crate) const ADD_LISTING: &str = "AddListingInternal";
+/// `(req, string listing id, string currency, int price, string item, int quantity)`.
+pub(crate) const PURCHASE_LISTING: &str = "PurchaseListingInternal";
+/// `(req, int listing slot)`.
+pub(crate) const CANCEL_LISTING: &str = "CancelListingInternal";
+/// `(req, int listing slot)`: a sold listing's pay.
+pub(crate) const CLAIM_LISTING: &str = "ClaimListingInternal";
+/// `(req, int listing slot)`: an expired listing's item back.
+pub(crate) const CLAIM_EXPIRED_LISTING: &str = "ClaimExpiredListingInternal";
+/// `(req, string binfab filter)`, answered by `WORLD_MARKET_LISTINGS` (`crate::protocol`'s
+/// `market_listings`).
+pub(crate) const GET_LISTINGS: &str = "GetListingsInternal";
+/// `(req, string item, string currency)`: the sell tab's price comparison (FACT, `FUN_140205be0`;
+/// the protocol map's `(int64, string)` is wrong).
+pub(crate) const GET_LISTING_DETAILS: &str = "GetSpecificListingDetailsInternal";
+/// `(string binfab filter)`, which the client also keeps in its own 0x290 f1.
+pub(crate) const SET_SEARCH_FILTERS: &str = "SetDefaultSearchFilters";
+/// `(string binfab filter)`, which the client also keeps in its own 0x290 f3.
+pub(crate) const SET_SELL_FILTERS: &str = "SetDefaultSellFilters";
+/// A seller's listing bought, `(string listing id)`, to the seller (FACT, `FUN_140206340`).
+pub(crate) const LISTING_PURCHASED: &str = "OnListingPurchased";
+/// Field 4 of the Marketplace's requests and answers: 328, the own 0x290.
+pub const MARKET_COMPONENT_ID: u32 = component(LISTING_PURCHASED);
+
+/// The Marketplace's requests troved reads (`crate::world::game`, `market_ask`), each with
+/// [`MARKET_COMPONENT_ID`].
+pub const MARKET_EVENTS: [&str; 9] = [
+    ADD_LISTING,
+    PURCHASE_LISTING,
+    CANCEL_LISTING,
+    CLAIM_LISTING,
+    CLAIM_EXPIRED_LISTING,
+    GET_LISTINGS,
+    GET_LISTING_DETAILS,
+    SET_SEARCH_FILTERS,
+    SET_SELL_FILTERS,
+];
+
+/// A Marketplace request, read ([`market_ask`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MarketAsk {
+    /// `AddListingInternal`.
+    AddListing(AddListing),
+    /// `PurchaseListingInternal`.
+    Purchase(PurchaseListing),
+    /// `CancelListingInternal`, `ClaimListingInternal` or `ClaimExpiredListingInternal (req,
+    /// listing slot)`.
+    Slot {
+        /// Which of the three.
+        kind: SlotAsk,
+        /// The client's id of the request.
+        request: i64,
+        /// The listing slot.
+        slot: i64,
+    },
+    /// `GetListingsInternal (req, filter)`: the filter's binfab, as it came.
+    GetListings {
+        /// The client's id of the request.
+        request: i64,
+        /// The filter object's bytes.
+        filter: Vec<u8>,
+    },
+    /// `GetSpecificListingDetailsInternal (req, item, currency)`.
+    Details {
+        /// The client's id of the request.
+        request: i64,
+        /// The item's path.
+        item: String,
+        /// The currency's path.
+        currency: String,
+    },
+    /// `SetDefaultSearchFilters (filter)`: the filter's binfab.
+    SearchFilters(Vec<u8>),
+    /// `SetDefaultSellFilters (filter)`: the filter's binfab.
+    SellFilters(Vec<u8>),
+}
+
+/// `AddListingInternal (req, listing slot, container index, item slot, quantity, currency,
+/// price)` (FACT, `FUN_140204820`), its numbers as they came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AddListing {
+    /// The client's id of the request.
+    pub request: i64,
+    /// The listing slot.
+    pub slot: i64,
+    /// The item's container index (G1: a container's own index with its local slot, or 8 with a
+    /// global slot).
+    pub container: i64,
+    /// The item's slot.
+    pub item_slot: i64,
+    /// How many.
+    pub count: i64,
+    /// The currency's item path.
+    pub currency: String,
+    /// The total price.
+    pub price: i64,
+}
+
+/// `PurchaseListingInternal (req, listing id, currency, price, item, quantity)` (FACT, its sender;
+/// design F23): the listing as the buyer's search record showed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PurchaseListing {
+    /// The client's id of the request.
+    pub request: i64,
+    /// The listing's id.
+    pub id: String,
+    /// The currency's item path.
+    pub currency: String,
+    /// The total price.
+    pub price: i64,
+    /// The item's path.
+    pub item: String,
+    /// How many.
+    pub count: i64,
+}
+
+/// A Marketplace request that names one of the seller's own listing slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotAsk {
+    /// `CancelListingInternal`: an open listing taken down, its stack back.
+    Cancel,
+    /// `ClaimListingInternal`: a sold listing's pay.
+    Claim,
+    /// `ClaimExpiredListingInternal`: an expired or revoked listing's stack back.
+    ClaimExpired,
+}
+
+/// The Marketplace request `name` with `params`, in the layouts of [`MARKET_EVENTS`]; `None` for
+/// any other.
+#[must_use]
+pub(crate) fn market_ask(name: &str, params: &[Param]) -> Option<MarketAsk> {
+    let bytes = |param: &Param| match param {
+        Param::Text(text) => Some(text.expose().clone()),
+        _ => None,
+    };
+    let text = |param: &Param| String::from_utf8(bytes(param)?).ok();
+    Some(match (name, params) {
+        (ADD_LISTING, [request, slot, container, item_slot, count, currency, price]) => {
+            MarketAsk::AddListing(AddListing {
+                request: request.as_i64()?,
+                slot: slot.as_i64()?,
+                container: container.as_i64()?,
+                item_slot: item_slot.as_i64()?,
+                count: count.as_i64()?,
+                currency: text(currency)?,
+                price: price.as_i64()?,
+            })
+        }
+        (PURCHASE_LISTING, [request, id, currency, price, item, count]) => {
+            MarketAsk::Purchase(PurchaseListing {
+                request: request.as_i64()?,
+                id: text(id)?,
+                currency: text(currency)?,
+                price: price.as_i64()?,
+                item: text(item)?,
+                count: count.as_i64()?,
+            })
+        }
+        (CANCEL_LISTING | CLAIM_LISTING | CLAIM_EXPIRED_LISTING, [request, slot]) => {
+            let kind = match name {
+                CANCEL_LISTING => SlotAsk::Cancel,
+                CLAIM_LISTING => SlotAsk::Claim,
+                _ => SlotAsk::ClaimExpired,
+            };
+            MarketAsk::Slot {
+                kind,
+                request: request.as_i64()?,
+                slot: slot.as_i64()?,
+            }
+        }
+        (GET_LISTINGS, [request, filter]) => MarketAsk::GetListings {
+            request: request.as_i64()?,
+            filter: bytes(filter)?,
+        },
+        (GET_LISTING_DETAILS, [request, item, currency]) => MarketAsk::Details {
+            request: request.as_i64()?,
+            item: text(item)?,
+            currency: text(currency)?,
+        },
+        (SET_SEARCH_FILTERS, [filter]) => MarketAsk::SearchFilters(bytes(filter)?),
+        (SET_SELL_FILTERS, [filter]) => MarketAsk::SellFilters(bytes(filter)?),
+        _ => return None,
+    })
+}
+
 /// What a leaderboard request asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BoardAsk {
+pub(crate) enum BoardAsk {
     /// The positions `first` to `last`, from 1.
     Page(i32, i32),
     /// The positions within the radius of the player's.
@@ -738,7 +1105,7 @@ pub enum BoardAsk {
 
 /// A leaderboard request: its board, what it asks and its id.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardRequest {
+pub(crate) struct BoardRequest {
     /// The board; the Shadow Tower's are negative.
     pub board: i64,
     /// What it asks for.
@@ -750,7 +1117,7 @@ pub struct BoardRequest {
 /// The leaderboard request `name` with `params`, in the forms of [`BOARD_REQUESTS`]; `None` for
 /// any other.
 #[must_use]
-pub fn board_request(name: &str, params: &[Param]) -> Option<BoardRequest> {
+pub(crate) fn board_request(name: &str, params: &[Param]) -> Option<BoardRequest> {
     let int = |param: &Param| i32::try_from(param.as_i64()?).ok();
     let (board, ask, request) = match (name, params) {
         (GET_LEADERBOARD, [board, first, last, request]) => {
@@ -775,25 +1142,25 @@ pub fn board_request(name: &str, params: &[Param]) -> Option<BoardRequest> {
 
 /// The progression window's first look at a system, `(string system)` on the own 0x7E8 (FACT,
 /// its sender `FUN_1405e5570`; `crate::world::host`'s `progression` module).
-pub const TOUCH_PROGRESSION_SYSTEM: &str = "TouchProgressionSystem";
+pub(crate) const TOUCH_PROGRESSION_SYSTEM: &str = "TouchProgressionSystem";
 /// A node's unlock for its cost, `(string system, string node)` (FACT, `FUN_1405e57b0`).
-pub const UNLOCK_NODE: &str = "UnlockNode";
+pub(crate) const UNLOCK_NODE: &str = "UnlockNode";
 /// A node's upgrade, `(string system, string node)`: the same name as the lockbox's [`UPGRADE`],
 /// told apart by field 4 (FACT, `FUN_1405e5d00`).
-pub const PROGRESSION_UPGRADE: &str = UPGRADE;
+pub(crate) const PROGRESSION_UPGRADE: &str = UPGRADE;
 /// A node's downgrade, `(string system, string node, bool force)` (FACT, `FUN_1405e3d90`).
-pub const DOWNGRADE: &str = "Downgrade";
+pub(crate) const DOWNGRADE: &str = "Downgrade";
 /// The window's refund, `(string system, bool free)` (FACT, `FUN_1405e4c40`).
-pub const REFUND_SYSTEM: &str = "RefundSystem";
+pub(crate) const REFUND_SYSTEM: &str = "RefundSystem";
 /// The window's reset, `(string system)` (FACT, `FUN_1405e5350`).
-pub const RESET_SYSTEM: &str = "ResetSystem";
+pub(crate) const RESET_SYSTEM: &str = "ResetSystem";
 /// The authority's one answer, `()`: the window redraws (FACT, `FUN_1405e29b0`).
-pub const CLIENT_REFRESH_PROGRESSION_UI: &str = "ClientRefreshProgressionUI";
+pub(crate) const CLIENT_REFRESH_PROGRESSION_UI: &str = "ClientRefreshProgressionUI";
 /// Field 4 of the progression events: 1012, the own 0x7E8.
-pub const PROGRESSION_COMPONENT_ID: u32 = component(TOUCH_PROGRESSION_SYSTEM);
+pub(crate) const PROGRESSION_COMPONENT_ID: u32 = component(TOUCH_PROGRESSION_SYSTEM);
 /// The progression window's requests (`crate::world::game`), each with
 /// [`PROGRESSION_COMPONENT_ID`].
-pub const PROGRESSION_EVENTS: [&str; 6] = [
+pub(crate) const PROGRESSION_EVENTS: [&str; 6] = [
     TOUCH_PROGRESSION_SYSTEM,
     UNLOCK_NODE,
     PROGRESSION_UPGRADE,
@@ -804,7 +1171,7 @@ pub const PROGRESSION_EVENTS: [&str; 6] = [
 
 /// What a progression request asks of its system.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProgressionAsk {
+pub(crate) enum ProgressionAsk {
     /// [`TOUCH_PROGRESSION_SYSTEM`].
     Touch,
     /// [`UNLOCK_NODE`] of the node.
@@ -822,7 +1189,10 @@ pub enum ProgressionAsk {
 /// The progression request `name` with `params`, its system and what it asks, in the forms of
 /// [`PROGRESSION_EVENTS`] (the flags after the strings not read); `None` for any other.
 #[must_use]
-pub fn progression_request(name: &str, params: &[Param]) -> Option<(String, ProgressionAsk)> {
+pub(crate) fn progression_request(
+    name: &str,
+    params: &[Param],
+) -> Option<(String, ProgressionAsk)> {
     let text = |param: &Param| match param {
         Param::Text(text) => std::str::from_utf8(text.expose()).ok().map(str::to_owned),
         _ => None,
@@ -842,21 +1212,21 @@ pub fn progression_request(name: &str, params: &[Param]) -> Option<(String, Prog
 /// An NPC store's buy, `(uint catalog, uint offer)` on the player's own 0x21C (FACT, its sender
 /// `FUN_14017a6c0` and the authority's `FUN_140700140`; the set's single uint is the extractor's
 /// miss; `crate::world::host`'s `merchants` module).
-pub const PURCHASE: &str = "Purchase";
+pub(crate) const PURCHASE: &str = "Purchase";
 /// The store window closed or its player walked away, `()` on the same component (FACT,
 /// `FUN_1406ffd60`); nothing answers it.
-pub const NOTIFY_FINISHED: &str = "NotifyFinished";
+pub(crate) const NOTIFY_FINISHED: &str = "NotifyFinished";
 /// The authority's answer to every [`PURCHASE`], `(uint offer, bool ok)` (FACT, `FUN_140700140`);
 /// the set gives it no component, so it goes on [`MERCHANT_COMPONENT_ID`] as its request came.
-pub const ON_PURCHASE_COMPLETED: &str = "OnPurchaseCompleted";
+pub(crate) const ON_PURCHASE_COMPLETED: &str = "OnPurchaseCompleted";
 /// Field 4 of the NPC store's events: 270, the player's own 0x21C.
-pub const MERCHANT_COMPONENT_ID: u32 = component(PURCHASE);
+pub(crate) const MERCHANT_COMPONENT_ID: u32 = component(PURCHASE);
 /// The NPC store's requests (`crate::world::game`), each with [`MERCHANT_COMPONENT_ID`].
-pub const MERCHANT_EVENTS: [&str; 2] = [PURCHASE, NOTIFY_FINISHED];
+pub(crate) const MERCHANT_EVENTS: [&str; 2] = [PURCHASE, NOTIFY_FINISHED];
 
 /// The catalog and offer of a [`PURCHASE`], integers of any kind; `None` in another layout.
 #[must_use]
-pub fn purchase_offer(params: &[Param]) -> Option<(u64, u64)> {
+pub(crate) fn purchase_offer(params: &[Param]) -> Option<(u64, u64)> {
     match params {
         [catalog, offer] => Some((
             u64::try_from(catalog.as_i64()?).ok()?,
@@ -870,9 +1240,9 @@ pub fn purchase_offer(params: &[Param]) -> Option<(u64, u64)> {
 pub const DECONSTRUCT_EVENTS: [&str; 3] = [DECONSTRUCT, BUY_BACK, ON_ITEM_LOCKED];
 /// An item's Loot Collector lock its player set, `(bool)` in `ReceiveItemRPCFromClient`'s
 /// wrapping on the item's 0x62 (FACT, `FUN_140769280`; OBSERVED 1 of 1 as `(uint 0)`).
-pub const SET_DECONSTRUCT_LOCKED: &str = "SetDeconstructLocked";
+pub(crate) const SET_DECONSTRUCT_LOCKED: &str = "SetDeconstructLocked";
 /// The identity component 0x62's index, 49, the component of [`SET_DECONSTRUCT_LOCKED`].
-pub const IDENTITY_COMPONENT_ID: u32 = component(SET_DECONSTRUCT_LOCKED);
+pub(crate) const IDENTITY_COMPONENT_ID: u32 = component(SET_DECONSTRUCT_LOCKED);
 
 /// A recipe item learnt, `(i64, i64)` on its collectable component (FACT, `FUN_140249cd0`; the
 /// values are UNKNOWN), or the RPC of that name in `ReceiveItemRPCFromClient`'s wrapping
@@ -880,28 +1250,28 @@ pub const IDENTITY_COMPONENT_ID: u32 = component(SET_DECONSTRUCT_LOCKED);
 pub const CONSUME: &str = "Consume";
 /// The answer to [`CONSUME`], `(i64, uint)`: the client plays its effect and sound and, for a
 /// second value of 0, shows its collection prompt (FACT, `FUN_140237640`).
-pub const ON_CONSUMED: &str = "OnConsumed";
+pub(crate) const ON_CONSUMED: &str = "OnConsumed";
 /// What a stash drew, `(string, int)` on its collectable component, which the prompt of the
 /// [`ON_CONSUMED`] after it shows (FACT the handler, lootbox map-exe section 7; the order
 /// INFERRED).
-pub const SET_RANDOM_COLLECTABLE_NAME: &str = "SetRandomCollectableName";
+pub(crate) const SET_RANDOM_COLLECTABLE_NAME: &str = "SetRandomCollectableName";
 /// The collectable component 0x1BE's index, field 4 of [`CONSUME`] (FACT, `FUN_140249cd0`). The
 /// set's `Consume` is another component's.
 pub const COLLECTABLE_COMPONENT_ID: u32 = 223;
 /// A 0x31C item's use refused, `(bool already applied, string reason)` (FACT, `FUN_140674630`).
-pub const ON_BLOCKED: &str = "OnBlocked";
+pub(crate) const ON_BLOCKED: &str = "OnBlocked";
 /// The consumable component 0x31C's index, field 4 of a ring box's [`ON_CONSUMED`] (OBSERVED 5 of
 /// 5, S1).
-pub const CONSUMABLE_COMPONENT_ID: u32 = 398;
+pub(crate) const CONSUMABLE_COMPONENT_ID: u32 = 398;
 /// A coin's pick of its store page, `(string product)`, or an unlocker's grant, `()`, in
 /// `ReceiveItemRPCFromClient`'s wrapping on the item's coin or unlocker component (FACT,
 /// `FUN_14023eea0`, `FUN_14028deb0`; OBSERVED S1's class coin), answered with `OnGrantComplete`
 /// (shop design section 5.3).
-pub const GRANT: &str = "Grant";
+pub(crate) const GRANT: &str = "Grant";
 /// The coin component's index, 254, half its id ([`COIN_COMPONENT`]).
-pub const COIN_COMPONENT_ID: u32 = (COIN_COMPONENT / 2) as u32;
+pub(crate) const COIN_COMPONENT_ID: u32 = (COIN_COMPONENT / 2) as u32;
 /// The unlocker component's index, 310, half its id ([`UNLOCKER_COMPONENT`]).
-pub const UNLOCKER_COMPONENT_ID: u32 = (UNLOCKER_COMPONENT / 2) as u32;
+pub(crate) const UNLOCKER_COMPONENT_ID: u32 = (UNLOCKER_COMPONENT / 2) as u32;
 
 /// The client events `crate::world::actions` answers, relays or takes without an answer.
 pub const ACTION_EVENTS: [&str; 18] = [
@@ -967,8 +1337,7 @@ mod tests {
 
     #[test]
     fn field_4_components_are_the_sets() {
-        // The constants taken from exe-103-457, each the literal troved had before (S7's
-        // catalogue), so the wire did not change.
+        // The constants taken from exe-103-457 match S7's catalogue.
         let generated = [
             (SET_CLASS, SET_CLASS_CONSTANT, 10),
             (MOVEMENT_UPDATE, MOVEMENT_CONSTANT, 28),
@@ -978,12 +1347,12 @@ mod tests {
                 WORLD_TIME_COMPONENT,
                 359,
             ),
-            (SET_INPUT, SET_INPUT_COMPONENT, 18),
+            (SET_INPUT, component(SET_INPUT), 18),
             (DISABLE_WINGS_MOVEMENT, WINGS_COMPONENT, 294),
-            (HIDE_EQUIPMENT_SLOT, EQUIPMENT_COMPONENT_ID, 66),
+            (HIDE_EQUIPMENT_SLOT, component(HIDE_EQUIPMENT_SLOT), 66),
             (SET_ROTATION_LOCAL, TRANSFORM_COMPONENT_ID, 23),
-            (SET_MODE, QUICK_SLOT_COMPONENT_ID, 47),
-            (SET_CLIENT_MOUNTED, CONVEYANCE_COMPONENT_ID, 81),
+            (SET_MODE, component(SET_MODE), 47),
+            (SET_CLIENT_MOUNTED, component(SET_CLIENT_MOUNTED), 81),
         ];
         for (name, constant, literal) in generated {
             assert_eq!(net_events::component(name), Some(literal), "{name}");
@@ -1008,7 +1377,7 @@ mod tests {
         );
         assert_eq!(
             net_events::component(EQUIP_ITEM),
-            Some(EQUIPMENT_COMPONENT_ID)
+            Some(component(HIDE_EQUIPMENT_SLOT))
         );
         assert_eq!(
             net_events::component(SET_VELOCITY),
@@ -1016,7 +1385,7 @@ mod tests {
         );
         assert_eq!(
             net_events::component("SetQuickSlot"),
-            Some(QUICK_SLOT_COMPONENT_ID)
+            Some(component(SET_MODE))
         );
         // The events the set gives no component, which keep the values S7 or a golden showed.
         for name in [PING, COOLDOWN_COMPLETE, RECEIVE_EFFECT_RPC, APPLY_EFFECTS] {

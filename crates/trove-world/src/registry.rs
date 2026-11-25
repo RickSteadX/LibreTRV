@@ -9,7 +9,7 @@
 //!
 //! It also holds each player's health ([`Registry::player_health`]) and keeps each loaded world's
 //! PvP and protection switches in force as the store holds them ([`Registry::set_pvp`],
-//! [`Registry::set_protection`]). The simulation runs here too (docs/refactor.md step 5.2): spawned
+//! [`Registry::set_protection`]). The simulation runs here too: spawned
 //! mobs ([`Registry::spawn_mobs`], [`crate::mobs`]), the hits of a strike
 //! ([`Registry::strike`], [`crate::combat`]), and the tick that moves the mobs, lands their
 //! swings, heals hurt players and regrows worn blocks ([`Registry::tick`], [`crate::wear`]).
@@ -81,6 +81,9 @@ pub struct WorldSpec<'a> {
     pub placed: &'a [trove_store::PlacedDungeonRow],
     /// For a run's world, its rooms on their pads ([`Registry::open_run`]).
     pub pads: Option<&'a Arc<Pads>>,
+    /// For a club's world, the version of the template it was made with
+    /// ([`crate::club_world::ClubTemplate`]).
+    pub club_template: Option<u32>,
 }
 
 impl<'a> WorldSpec<'a> {
@@ -94,6 +97,17 @@ impl<'a> WorldSpec<'a> {
             tier: None,
             placed: &[],
             pads: None,
+            club_template: None,
+        }
+    }
+
+    /// The stored world `row`, with no dungeon placed: its tier's world or its club template.
+    #[must_use]
+    pub fn of_row(row: &'a World) -> Self {
+        Self {
+            tier: TierWorld::of_row(row),
+            club_template: row.recipe.filter(|_| row.kind.is_club()),
+            ..Self::new(&row.name, row.kind, row.seed)
         }
     }
 
@@ -284,8 +298,8 @@ pub struct PlayerSeed {
     pub inventory: Inventory,
     /// What a new player holds: at a join of an account with no stored item at all, each stack
     /// goes into its container's slot, when that is empty, under a new id (troved: the starter
-    /// class's weapon in its class inventory slot and the generic blocks in the build bag, the
-    /// owner's decision 2). None by [`PlayerSeed::new`].
+    /// class's weapon in its class inventory slot and the generic blocks in the build bag).
+    /// None by [`PlayerSeed::new`].
     pub starter_items: Vec<(ContainerKind, usize, ItemStack)>,
     /// Whether the player's client still has to load the world it joins: until the host says it
     /// has ([`Registry::client_loaded`]), no mob fights it (troved: true for a real client, which
@@ -438,7 +452,6 @@ impl PlayerSeed {
     /// power rank is that and the power rank modifiers of what it has ([`Registry::power_rank`]).
     /// Officially, and in troved, the base is 0.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn with_base_power_rank(mut self, base: i64) -> Self {
         self.base_stats[POWER_RANK] = base as f32;
         self
@@ -624,8 +637,8 @@ pub struct ObjectsRemoved {
     pub events: Vec<Outgoing>,
 }
 
-/// Most blocks one [`Registry::admin_stamp`] places; ours (docs/showcase.md W6). The castle of the
-/// owner's check, `e_f_castle_01`, has 38,292 voxels; 7 of the 966 `e_` blueprints of 103-455 have
+/// Most blocks one [`Registry::admin_stamp`] places; ours. The castle
+/// `e_f_castle_01` has 38,292 voxels; 7 of the 966 `e_` blueprints of 103-455 have
 /// more than this.
 pub const MAX_STAMP_CELLS: usize = 65_536;
 
@@ -711,6 +724,8 @@ pub struct FlushReport {
 struct UnsavedItems {
     slots: BTreeMap<(u32, u32), Option<ItemRow>>,
     quick_slots: Option<Value>,
+    /// Whether the store refused the slots' last write ([`Registry::write_items`]).
+    refused: bool,
 }
 
 /// Writes `value` into `account`'s profile `extra` under `key` (the quick slots'
@@ -791,8 +806,15 @@ pub struct Registry {
     pub(crate) logs: crate::deconstruct::SharedLogs,
     /// The worlds troved serves, in this registry or another ([`Registry::share_served`]).
     served: ServedWorlds,
+    /// The club book, which names each club's world ([`Registry::share_clubs`]).
+    clubs: Option<crate::clubs::SharedClubs>,
     /// What players did that the host counts and no event carries ([`Registry::take_acts`]).
     acts: Vec<(SessionId, Act)>,
+    /// Each world's trading posts in use ([`crate::trade`]).
+    pub(crate) posts: BTreeMap<WorldId, crate::trade::Posts>,
+    /// The trade ends a removal of a post or a player made, for the host to send as a frame of
+    /// their own before the removal's ([`Registry::take_trade_ends`]).
+    pub(crate) trade_ends: Vec<Outgoing>,
 }
 
 /// A player's act that the host counts (badges and leaderboards design section 2.1) and no event
@@ -880,7 +902,7 @@ impl Drop for Registry {
 }
 
 /// Whether `world` is past `lifetime` from its making at the Unix second `now`: only a hub or an
-/// adventure world expires; the Shadow Tower's lobby and runs do not (the owner, 2026-11-03).
+/// adventure world expires; the Shadow Tower's lobby and runs do not.
 /// `None` keeps every world.
 pub fn world_expired(world: &World, lifetime: Option<std::time::Duration>, now: i64) -> bool {
     let Some(lifetime) = lifetime else {
@@ -967,7 +989,7 @@ fn store_initial_objects(
 
 /// Puts back, in one placing, each of `world`'s initial objects `objects` that
 /// [`store_initial_objects`] keeps whose cell holds no stored object or one of another path (ours:
-/// the lobby's stations stand closed at every load, Shadow Tower step T12A2).
+/// the lobby's stations stand closed at every load).
 fn restore_initial_objects(
     store: &mut Store,
     world: WorldId,
@@ -1087,7 +1109,10 @@ impl Registry {
             portals: BTreeMap::new(),
             logs: crate::deconstruct::SharedLogs::default(),
             served: ServedWorlds::default(),
+            clubs: None,
             acts: Vec::new(),
+            posts: BTreeMap::new(),
+            trade_ends: Vec::new(),
         }
     }
 
@@ -1098,8 +1123,9 @@ impl Registry {
         &self.content
     }
 
-    /// The counter every entity id comes from ([`EntityIds`]).
-    pub(crate) fn entity_ids(&self) -> &EntityIds {
+    /// The counter every entity id comes from ([`EntityIds`]): a [`Registry::commit_held`] change
+    /// that adds items takes their ids from it.
+    pub fn entity_ids(&self) -> &EntityIds {
         &self.ids
     }
 
@@ -1151,9 +1177,46 @@ impl Registry {
     }
 
     /// A player goes into the run's world `run` loaded here through a portal of another
-    /// registry's lobby ([`Registry::join_portal`]): it gets a fresh `linger`.
+    /// registry's lobby ([`Registry::join_portal`]), or into the club's world `run`: it gets a
+    /// fresh `linger`.
     pub fn keep_run(&mut self, run: WorldId) {
         self.vacant.remove(&run);
+    }
+
+    /// Reads which club each club's world is of from `clubs`, troved's one club book.
+    pub fn share_clubs(&mut self, clubs: crate::clubs::SharedClubs) {
+        self.clubs = Some(clubs);
+    }
+
+    /// What the club's world `row` builds by: its live club, the book and its template's zone
+    /// grid; `None` for any other world, or one whose club or template is gone (it then keeps the
+    /// rules of a world of no club, as its definition, naming no club, tells the client).
+    fn club_world_rights(&self, row: &World) -> Option<crate::instance::ClubWorld> {
+        if !row.kind.is_club() {
+            return None;
+        }
+        let book = self.clubs.as_ref()?;
+        let club = self.club_of_world(row.id)?;
+        let data = self.content.data.clubs();
+        let template = crate::club_world::ClubTemplate::of(data, row.recipe.unwrap_or_default());
+        let template = template
+            .inspect_err(
+                |error| warn!(world = %row.id, %error, "a club's world without its template"),
+            )
+            .ok()?;
+        Some(crate::instance::ClubWorld {
+            club,
+            book: Arc::clone(book),
+            zones: template.zone_grid(club),
+            chests: [self.ids.next(), self.ids.next()],
+        })
+    }
+
+    /// The live club whose world `world` is.
+    fn club_of_world(&self, world: WorldId) -> Option<crate::clubs::ClubId> {
+        let book = self.clubs.as_ref()?.read();
+        let book = book.unwrap_or_else(std::sync::PoisonError::into_inner);
+        book.club_of_world(world)
     }
 
     /// Makes `hub` the hub logins and the way home go to, loaded here or not: troved runs each
@@ -1234,6 +1297,14 @@ impl Registry {
     /// The acts noted since the last call, in order ([`Act`]).
     pub fn take_acts(&mut self) -> Vec<(SessionId, Act)> {
         std::mem::take(&mut self.acts)
+    }
+
+    /// The trade ends that a removal of a post or a player made since the last call: a leave, a
+    /// world change, a cornerstone picked up or moved, an admin's removal or reset
+    /// ([`crate::trade`]). The host sends them as a frame of their own before the removal's
+    /// events, since the client's trade window reads its post with no null check (F32).
+    pub fn take_trade_ends(&mut self) -> Vec<Outgoing> {
+        std::mem::take(&mut self.trade_ends)
     }
 
     /// The dungeons cleared in every world since the last call, by world, kit name and class:
@@ -1368,10 +1439,7 @@ impl Registry {
         if protected_before || !store.worlds().protected_areas(world.id)?.is_empty() {
             return Ok(());
         }
-        let setup = self.factory.setup(&WorldSpec {
-            tier: TierWorld::of_row(world),
-            ..WorldSpec::new(&world.name, world.kind, world.seed)
-        })?;
+        let setup = self.factory.setup(&WorldSpec::of_row(world))?;
         let actor = self.options.server;
         for area in &setup.initial_protection {
             let id = store
@@ -1408,7 +1476,9 @@ impl Registry {
         spec: &WorldSpec<'_>,
         setup: &InstanceSetup,
     ) -> Result<World, WorldError> {
-        if spec.kind == WorldKind::Cornerstone {
+        // A club's world comes with its club (trove_store::Clubs::create), and is loaded by
+        // Registry::club_world.
+        if spec.kind == WorldKind::Cornerstone || spec.kind.is_club() {
             return Err(WorldError::InvalidConfig(format!(
                 "{} worlds are not run as instances",
                 spec.kind
@@ -1697,15 +1767,13 @@ impl Registry {
                 kind: row.kind,
             });
         }
-        let tier = TierWorld::of_row(&row);
-        if let Some(tier) = tier {
+        if let Some(tier) = TierWorld::of_row(&row) {
             tier.recipe()?;
         }
         let placed = store.worlds().placed_dungeons(world)?;
         let setup = self.factory.setup(&WorldSpec {
-            tier,
             placed: &placed,
-            ..WorldSpec::new(&row.name, row.kind, row.seed)
+            ..WorldSpec::of_row(&row)
         })?;
         self.open(store, row, setup)
     }
@@ -1720,6 +1788,7 @@ impl Registry {
         setup: InstanceSetup,
     ) -> Result<(), WorldError> {
         let world = row.id;
+        let club = self.club_world_rights(&row);
         if !setup.initial_objects.is_empty() {
             if store.objects().list(world)?.is_empty() {
                 store_initial_objects(store, world, &setup.initial_objects)?;
@@ -1738,6 +1807,7 @@ impl Registry {
         )?;
         instance.set_deaths(self.deaths);
         instance.set_class_numbers(self.class_blocks.clone());
+        instance.set_club(club);
         // Its community chests' storage, which their spawns show (crate::chests).
         let chests: Vec<ObjectId> = instance
             .objects()
@@ -1772,6 +1842,83 @@ impl Registry {
         };
         self.load(store, world)?;
         Ok(world)
+    }
+
+    /// The world of the live club `club` ([`WorldKind::Club`] or [`WorldKind::VaultClub`], made
+    /// with the club), loaded: its template's ground ([`crate::club_world`]), and at its first
+    /// load the template's protected areas, once, as a hub's.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidConfig`] for a club the book does not hold, else as
+    /// [`Registry::load`].
+    pub fn club_world(
+        &mut self,
+        store: &mut Store,
+        club: crate::clubs::ClubId,
+    ) -> Result<WorldId, WorldError> {
+        let world = {
+            let book = self.clubs.as_ref().map(|clubs| {
+                clubs
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            book.and_then(|book| book.club(club).map(|club| club.world))
+        }
+        .ok_or_else(|| WorldError::InvalidConfig(format!("club {} is not live", club.0)))?;
+        let row = store
+            .worlds()
+            .get(world)?
+            .ok_or(WorldError::UnknownWorld(world))?;
+        if !row.kind.is_club() {
+            return Err(WorldError::InvalidConfig(format!(
+                "world {world} is a {} world, not a club's",
+                row.kind
+            )));
+        }
+        if !self.instances.contains_key(&world) {
+            self.define_initial_areas_once(store, &row)?;
+        }
+        self.load(store, world)?;
+        Ok(world)
+    }
+
+    /// Unloads the club worlds that have had no player for `linger` at `now`, counted as a run's
+    /// world's ([`Registry::end_idle_runs`]), and at once those of a club no longer live: their
+    /// edits written, their rows kept. Returns them.
+    pub fn end_idle_clubs(
+        &mut self,
+        store: &mut Store,
+        now: Instant,
+        linger: std::time::Duration,
+    ) -> Vec<WorldId> {
+        let mut idle = Vec::new();
+        for (&world, instance) in &self.instances {
+            if !instance.kind().is_club() {
+                continue;
+            }
+            let since = *self.vacant.entry(world).or_insert(now);
+            if instance.player_count() > 0 {
+                self.vacant.remove(&world);
+            } else {
+                idle.push((world, now.saturating_duration_since(since) >= linger));
+            }
+        }
+        let mut ended = Vec::new();
+        for (world, lingered) in idle {
+            if !lingered && self.club_of_world(world).is_some() {
+                continue;
+            }
+            match self.unload(store, world) {
+                Ok(_) => {
+                    self.vacant.remove(&world);
+                    info!(world = %world, "a club's world unloaded: nobody is in it");
+                    ended.push(world);
+                }
+                Err(error) => warn!(world = %world, %error, "a club's world stays loaded"),
+            }
+        }
+        ended
     }
 
     /// Makes a world for one run of `pads` and loads it: a [`WorldKind::Run`] named `<label>-<n>`,
@@ -1875,6 +2022,8 @@ impl Registry {
     fn drop_world(&mut self, store: &mut Store, world: WorldId) {
         self.vacant.remove(&world);
         self.initial_objects.remove(&world);
+        // No player is left, so no post is in use (Registry::leave ended its trades).
+        self.posts.remove(&world);
         if let Some(instance) = self.instances.remove(&world) {
             for object in instance.objects() {
                 self.chests.forget(object.id);
@@ -1904,8 +2053,13 @@ impl Registry {
             });
         }
         instance.flush(store)?;
+        // Its club's chests are written and let go: its next load reads them (crate::chests).
+        if let Some(club) = instance.club() {
+            self.chests.release_club(store, club)?;
+        }
         self.instances.remove(&world);
         self.initial_objects.remove(&world);
+        self.posts.remove(&world);
         info!(world = %world, "instance unloaded");
         Ok(true)
     }
@@ -2105,9 +2259,12 @@ impl Registry {
         let swept = inventory.decay(&self.content.items, &self.ids, now, Sweep::Join);
         let quick_slots = (!swept.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
         self.note_inventory(seed.account, &swept, quick_slots);
+        // An offer a crash or a full bag left goes back first (trading design section 3.3); a
+        // stack that does not fit stays in the Escrow, harmless while no trade is open.
+        let (poured, _) = inventory.pour_escrow(&self.content.items, &self.ids, now);
+        self.note_inventory(seed.account, &poured, None);
         let mut base = seed.base_stats;
         let health = &mut base[crate::stats::MAX_HEALTH];
-        #[allow(clippy::cast_possible_truncation)]
         let named = seed.max_health.map(|max| max as f32);
         match named {
             Some(max) => *health = max,
@@ -2150,7 +2307,7 @@ impl Registry {
             .instances
             .get_mut(&world)
             .ok_or(WorldError::UnknownWorld(world))?;
-        let events = instance.join(
+        let mut events = instance.join(
             session,
             Arrival {
                 account: seed.account,
@@ -2170,7 +2327,6 @@ impl Registry {
             },
         )?;
         self.sessions.insert(session, world);
-        let mut events = events;
         events.extend(self.follow_subclass(session, Instant::now()));
         Ok(events)
     }
@@ -2199,6 +2355,10 @@ impl Registry {
         if self.cornerstone_hosts.get(&account) != Some(&world) {
             return None;
         }
+        // Its posts' trades end before its fixtures go (crate::trade, F32).
+        let fixture = |object: &ObjectView| object.is_fixture() && object.owner == Some(account);
+        let ends = self.end_posts_where(world, Instant::now(), fixture);
+        self.trade_ends.extend(ends);
         self.cornerstone_hosts.remove(&account);
         let (cornerstone, events) = self
             .instances
@@ -2238,6 +2398,10 @@ impl Registry {
         let world = self
             .world_of(session)
             .ok_or(WorldError::UnknownSession(session))?;
+        // Its trade ends first, its offer back in its bag before its rows are written; the host
+        // sends the end before the despawn (crate::trade, F32).
+        let ends = self.leave_posts(session, Instant::now());
+        self.trade_ends.extend(ends);
         let (mut player, mut events) = self
             .instances
             .get_mut(&world)
@@ -2360,13 +2524,14 @@ impl Registry {
         self.located_mut(session)?.client_loaded(session)
     }
 
-    /// A player switches class. Every class of the catalog is available (MVP 4). The class is
-    /// stored first (`profile_meta.active_class_id`, keeping the row's other fields), then the
-    /// others are told; if the store fails nothing changes. The switch drops the player's
-    /// interaction and ends, with their removals, the effects that come from an item of a
-    /// self-cast the engine began on it ([`crate::abilities`]), and resets the fuel pools a switch
-    /// resets and drops the others of 0x1CC's f1 map ([`crate::fuel`]). The caller then calls
-    /// [`Registry::switch_cooldowns`] and [`Registry::wear`].
+    /// A player switches class: to an owned one when [`RegistryOptions::starter_class`] is set,
+    /// else to any class of the catalog. The class is stored first (`profile_meta.active_class_id`,
+    /// keeping the row's other fields), then the others are told; if the store fails nothing
+    /// changes. The switch drops the player's interaction and ends, with their removals, the
+    /// effects that come from an item of a self-cast the engine began on it
+    /// ([`crate::abilities`]), and resets the fuel pools a switch resets and drops the others of
+    /// 0x1CC's f1 map ([`crate::fuel`]). The caller then calls [`Registry::switch_cooldowns`] and
+    /// [`Registry::wear`].
     pub fn switch_class(
         &mut self,
         store: &mut Store,
@@ -2392,16 +2557,14 @@ impl Registry {
         persist_class(store, account, class)?;
         let instance = self.located_mut(session)?;
         let mut events = instance.set_class(session, class)?;
-        // The ninja design's section 2.2: the pools its definitions name go back to 0, stamped by
+        // The pools its definitions name go back to 0 (ninja design 2.2), stamped by
         // the wall clock, as the switch takes no `now` (ours; a pool at 0 waits on no clock).
         let entity = instance.player_state(session).map(|player| player.entity);
         let fuel = entity.map(|entity| instance.sim.switch_fuel(entity, Instant::now()));
         events.extend(fuel.unwrap_or_default());
-        // docs/abilities-plan.md steps 3 and 4: the switch drops the interaction and ends the
-        // effects of the self-casts' items it began.
+        // The switch drops the interaction and ends the effects of the self-casts' items it began.
         events.extend(self.leave_class(session));
-        // The new class's gear is bound but for what it may not wear, as the switch's 0x84 shows
-        // it.
+        // The new class's gear is bound but for what it may not wear, as the switch's 0x84 shows.
         let unbound = self.unwearable_of(session);
         if let Some(player) = self.player_mut(session) {
             player.unbound = unbound;
@@ -2651,6 +2814,15 @@ impl Registry {
         let id = instance
             .check_object_removal(account, cell)
             .map_err(|reason| instance.object_rejection(cell, reason))?;
+        // A post in use stays until its trades end (crate::trade, F32).
+        let entity = instance.object(id).and_then(|object| object.entity);
+        if entity.is_some_and(|post| self.post_in_use(post)) {
+            return Err(crate::trade::TradeRefusal::PostInUse.into());
+        }
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownSession(session))?;
         let item = match instance.fixture_item(id) {
             Some(item) => item,
             None => {
@@ -2754,11 +2926,15 @@ impl Registry {
 
     /// What map streaming sends the player of `session` now ([`crate::stream`]): the columns due,
     /// nearest first, at most `budget` ([`crate::WorldEvent::ColumnsDue`]), then their objects; a
-    /// `budget` of 0 sends none and keeps it unsettled.
+    /// `budget` of 0 sends none and keeps it unsettled. A trade or listing of the player's at a
+    /// placed post whose column it no longer holds is cancelled then (`crate::trade`, G21).
     pub fn columns_due(&mut self, session: SessionId, budget: usize) -> Vec<Outgoing> {
-        self.located_mut(session)
+        let mut events = self
+            .located_mut(session)
             .map(|instance| instance.columns_due(session, budget))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        events.extend(self.leave_posts_out_of_view(session, Instant::now()));
+        events
     }
 
     // ----- spawned mobs (crate::mobs) -----
@@ -2853,7 +3029,7 @@ impl Registry {
     /// [`Registry::strike`] of an engine-run melee `melee`: each mob and player it lands on takes
     /// its hit's f16 and the attacker its f20 once, as an engine's hit
     /// ([`crate::ability_entities`]), and a hit override the attacker holds for its slot type
-    /// deals its own hit in place of the item's (knight step KN2).
+    /// deals its own hit in place of the item's.
     ///
     /// # Errors
     ///
@@ -3246,7 +3422,6 @@ impl Registry {
             let item = self.content.prefabs.get(&opened.loot);
             let tags = item.map(|item| item.tags.as_slice()).unwrap_or_default();
             // Its loot item's 0x4E f7 pieces, 7 (FACT), one without.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a small count
             let pieces = item
                 .and_then(|item| item.loot)
                 .map_or(1, |loot| loot.count as u32);
@@ -3296,8 +3471,7 @@ impl Registry {
         swap(store, world, instance, cell, path)
     }
 
-    /// The portal, opening or open, of the station at `cell` of `world` (Shadow Tower step
-    /// T12A2).
+    /// The portal, opening or open, of the station at `cell` of `world`.
     #[must_use]
     pub fn portal(&self, world: WorldId, cell: BlockPos) -> Option<&Portal> {
         self.portals.get(&(world, cell))
@@ -3372,7 +3546,7 @@ impl Registry {
         Some((run, room))
     }
 
-    /// The open portals whose run's world is gone close (the owner's Q1): each goes, its object
+    /// The open portals whose run's world is gone close: each goes, its object
     /// swapped back for its station's closed prefab ([`Registry::swap_object`]); so does one whose
     /// own world, a Pinnacle's run, ended.
     pub fn close_portals(&mut self, store: &mut Store) -> Vec<Outgoing> {
@@ -3559,8 +3733,8 @@ impl Registry {
 
     /// The restats of the players `events` tell of a level up of their own
     /// ([`Registry::restat_levels`], each once): the levels a kill made outside a strike gave, an
-    /// effect's hit's (docs/abilities-plan.md step 5) or a bullet's or an explosion's (step 6;
-    /// [`crate::ability_entities`]), at the tick or at an ability input, restatted after the events
+    /// effect's hit's or a bullet's or an explosion's
+    /// ([`crate::ability_entities`]), at the tick or at an ability input, restatted after the events
     /// as a strike's are.
     pub(crate) fn restat_level_ups(&mut self, events: &[Outgoing]) -> Vec<Outgoing> {
         let told: BTreeSet<SessionId> = events
@@ -4069,6 +4243,14 @@ impl Registry {
         } else {
             None
         };
+        // Its posts' trades end before its fixtures go (crate::trade, F32).
+        let fixture = |object: &ObjectView| object.is_fixture() && object.owner == Some(owner);
+        let ends = self.end_posts_where(world, Instant::now(), fixture);
+        self.trade_ends.extend(ends);
+        let instance = self
+            .instances
+            .get_mut(&world)
+            .ok_or(WorldError::UnknownSession(session))?;
         let (taken, events) = instance
             .take_cornerstone(owner, false)
             .ok_or(CornerstoneRejection::NotPlaced)?;
@@ -4265,10 +4447,12 @@ impl Registry {
             .get(&decision.to)
             .ok_or(WorldError::UnknownWorld(decision.to))?
             .check_admission(session, account)?;
-        // docs/abilities-plan.md step 3: the interaction is dropped and its cast modifiers
-        // removed before the stats carry over; the old world's players see the player go, so the
-        // stats change is not sent.
+        // The interaction is dropped and its cast modifiers removed before the stats carry over;
+        // the old world's players see the player go, so the stats change is not sent.
         let _ = self.drop_interaction(session);
+        // Its trade ends before its inventory goes along, its offer back in its bag (crate::trade).
+        let ends = self.leave_posts(session, Instant::now());
+        self.trade_ends.extend(ends);
         let (_, instance) = self.located(session)?;
         let player = instance
             .player_state(session)
@@ -4445,6 +4629,39 @@ impl Registry {
         }
     }
 
+    /// `account`'s slots noted and not yet written, by container and slot, `None` once emptied.
+    pub(crate) fn unsaved_slots(
+        &self,
+        account: AccountId,
+    ) -> Option<&BTreeMap<(u32, u32), Option<ItemRow>>> {
+        self.unsaved_items
+            .get(&account)
+            .map(|unsaved| &unsaved.slots)
+            .filter(|slots| !slots.is_empty())
+    }
+
+    /// Whether the store refused `account`'s noted slots at their last write: a row it keeps
+    /// refusing would fail every [`Registry::commit_held`] that names them.
+    pub(crate) fn slots_refused(&self, account: AccountId) -> bool {
+        (self.unsaved_items.get(&account)).is_some_and(|unsaved| unsaved.refused)
+    }
+
+    /// Forgets `account`'s noted slots, which another write stored ([`Registry::commit_held`]);
+    /// its noted quick slots stay.
+    pub(crate) fn mark_slots_written(&mut self, account: AccountId) {
+        if let Some(unsaved) = self.unsaved_items.get_mut(&account) {
+            unsaved.slots.clear();
+            if unsaved.quick_slots.is_none() {
+                self.unsaved_items.remove(&account);
+            }
+        }
+    }
+
+    /// Notes `account`'s quick slots, as the store keeps them, for the next write.
+    pub(crate) fn note_quick_slots(&mut self, account: AccountId, quick_slots: Value) {
+        self.unsaved_items.entry(account).or_default().quick_slots = Some(quick_slots);
+    }
+
     /// Writes `account`'s unsaved inventory changes and returns the slots written; what fails
     /// stays unsaved for the next attempt.
     pub(crate) fn write_items(
@@ -4465,8 +4682,12 @@ impl Registry {
                     None => emptied.push(*slot),
                 }
             }
-            store.items().write(account, &filled, &emptied)?;
+            if let Err(error) = store.items().write(account, &filled, &emptied) {
+                unsaved.refused = true;
+                return Err(error.into());
+            }
             unsaved.slots.clear();
+            unsaved.refused = false;
         }
         if let Some(quick_slots) = unsaved.quick_slots.clone() {
             write_extra(store, account, QUICK_SLOTS_KEY, quick_slots)?;
@@ -4803,6 +5024,10 @@ impl Registry {
         for id in &stored {
             self.chests.forget(*id);
         }
+        // The posts' trades end before they go (crate::trade, F32).
+        let ends =
+            self.end_posts_where(world, Instant::now(), |object| present.contains(&object.id));
+        self.trade_ends.extend(ends);
         let instance = self
             .instances
             .get_mut(&world)
@@ -4837,6 +5062,9 @@ impl Registry {
         require_admin(actor, "world.reset")?;
         let removed = store.worlds().reset(actor, world)?;
         let mut events = Vec::new();
+        // The posts' trades end before they go (crate::trade, F32).
+        let ends = self.end_posts_where(world, Instant::now(), |object| !object.is_fixture());
+        self.trade_ends.extend(ends);
         if let Some(instance) = self.instances.get_mut(&world) {
             // The chests went with their objects, what they held with them.
             for object in instance.objects() {
@@ -4956,6 +5184,7 @@ mod tests {
                 level: 0,
                 rolls: Vec::new(),
                 effects: String::new(),
+                bound: true,
             }),
             ..ItemDef::new("equipment/zq_hat")
         };
@@ -5004,7 +5233,7 @@ mod tests {
     }
 
     /// An open portal takes its members back in, and a newcomer while it has fewer than `party`
-    /// (step T12A2; WIKI: at most 8 go in).
+    /// (WIKI: at most 8 go in).
     #[test]
     fn an_open_portal_takes_its_members_back_and_newcomers_up_to_its_party() {
         let mut store = Store::open_in_memory().unwrap();

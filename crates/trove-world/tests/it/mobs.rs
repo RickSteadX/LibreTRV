@@ -1,6 +1,5 @@
-//! Spawned mobs (docs/refactor.md step 5.2): births beside a player with ids from the registry's
-//! counter, their activations, what a player who comes later is shown of them, their removal and
-//! the bound per world. troved turns these events into messages; the tests read the events.
+//! Spawned mobs: births beside a player with ids from the registry's counter, their activations,
+//! what a player who comes later is shown of them, their removal and the bound per world.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -323,7 +322,7 @@ fn a_hurt_mob_that_gave_up_is_whole_again_at_home() {
 
 #[test]
 fn mobs_that_chase_one_player_stand_apart_around_it() {
-    // Owner check O5 of 2026-10-23: five mobs after one player bunched into one spot.
+    // Five mobs chasing one player stand apart, not bunched into one spot.
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
@@ -432,8 +431,7 @@ fn a_fighting_shooters_slows_reach_a_later_arrival_as_they_stand() {
     );
 }
 
-// ----- the install's Shadow Titans: install-gated (`TROVE_INSTALL`), they pin the 103-463
-// capture match of 2026-11-14 -----
+// ----- the install's Shadow Titans, matched to the 103-463 capture (needs `TROVE_INSTALL`) -----
 
 /// The install, or `None` (the test skips) without `TROVE_INSTALL`.
 fn installed() -> Option<trove_content::Install> {
@@ -526,7 +524,7 @@ fn round(t: &mut Harness, [x, y, z]: [f32; 3], away: f32, angle: f32, speed: f32
     put(t, 1, at, [speed * angle.cos(), 0.0, -speed * angle.sin()]);
 }
 
-/// Slots and times (step W2): the Spike Walker's stomps and curl 2 : 2 : 1 whole, its big curl at
+/// Slots and times: the Spike Walker's stomps and curl 2 : 2 : 1 whole, its big curl at
 /// 45 %, its combo at 35 %, its curl from 15 off and a stomp at once 9.5 past its right front foot.
 #[test]
 fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
@@ -545,9 +543,9 @@ fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
         let mut seed = titan_seed(&content, 1, Difficulty::Normal);
         seed.health = Some(seed.max_health * share);
         (seed.swing.health_share, seed.swing.factor) = (0.0, 0.0);
-        // Nor do its uses on the engine (W5b), so that Alice lives through the draws.
+        // Nor do its uses on the engine, so that Alice lives through the draws.
         with_stats(&mut seed, &[(trove_world::combat::PHYSICAL_DAMAGE, 0.0)]);
-        // Nor its Spikebots, whose touch hurts (S3b): none is drawn.
+        // Nor its Spikebots, whose touch hurts: none is drawn.
         let mut plan = (**seed.plan.as_ref().unwrap()).clone();
         let out: &[usize] = if curls { &[5] } else { &[5, 6, 7] };
         for &index in out {
@@ -571,8 +569,8 @@ fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
         uses
     };
     let full = fight(1.0, [0.0, 3.9], 1000, true);
-    // But 6 s after a curl: its use lasts its s1 f0, 5 s (S2a), and its timer, due twice in it,
-    // comes due a third time (Shadow Titans B2).
+    // But 6 s after a curl: its use lasts its s1 f0, 5 s, and its timer, due twice in it,
+    // comes due a third time.
     let gap = |slot| if slot == 4 { 6.0 } else { 2.0 };
     assert!(
         full.windows(2)
@@ -612,7 +610,7 @@ fn a_titan_draws_its_sequences_by_health_gate_and_timer() {
     );
 }
 
-/// Steps W5b and B1: a Hard Spike Walker's birth numbers (OBSERVED 103-463 capture 2026-11-14), its
+/// A Hard Spike Walker's birth numbers (OBSERVED 103-463 capture), its
 /// left stomp on Bob by its posed foot for 10,890 (OBSERVED), not Carol, and its stamp's wear.
 #[test]
 fn a_titans_stomps_and_stamp_hit_on_the_engine_where_their_bones_land() {
@@ -722,7 +720,7 @@ fn a_titans_stomps_and_stamp_hit_on_the_engine_where_their_bones_land() {
     );
 }
 
-/// Slots (step W3): the Daughter at 79 % sheathes her sword first (phase 0 to 1 at once, 0x270),
+/// Slots: the Daughter at 79 % sheathes her sword first (phase 0 to 1 at once, 0x270),
 /// then uses only her pistols (phase 2); whole, only her swords.
 #[test]
 fn a_titans_phase_moves_on_by_its_health_then_by_its_transitions_use() {
@@ -788,8 +786,8 @@ fn a_titans_phase_moves_on_by_its_health_then_by_its_transitions_use() {
     assert!(whole.iter().all(|used| swords.contains(used)), "{whole:?}");
 }
 
-/// Steps S1a and T1: a walking Spike Walker's footsteps at its feet's keys and rest pose, gone 2 s
-/// on (OBSERVED 103-463 capture 2026-11-14), and its stamp's yaw held from 0.3 s to 3.333 s.
+/// A walking Spike Walker's footsteps at its feet's keys and rest pose, gone 2 s
+/// on (OBSERVED 103-463 capture), and its stamp's yaw held from 0.3 s to 3.333 s.
 #[test]
 fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() {
     use trove_world::mobs::angle_between;
@@ -857,7 +855,7 @@ fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() 
     let (off, [x, _, z], [vx, _, vz]) = course.unwrap();
     let (sin, cos) = vx.atan2(vz).sin_cos();
     // Each foot's key in its walk, its side (+ its left) and how far ahead of the Titan's middle
-    // it stood (OBSERVED 103-463 capture 2026-11-14: ±3.29 aside, 0.20 or −1.11 ahead).
+    // it stood (OBSERVED 103-463 capture: ±3.29 aside, 0.20 or −1.11 ahead).
     let feet = [
         (0.5, -1.0, 0.20),
         (0.667, 1.0, -1.11),
@@ -934,7 +932,7 @@ fn a_titans_walk_spawns_its_footsteps_at_its_feet_and_its_stamp_holds_its_yaw() 
     assert!(within(3.333 + 2.0 * tick, 3.7).all(|(_, off)| off < 0.3));
 }
 
-/// Step S1b: a Spike Walker's stamp lays spikes in the 6 × 3 cells of its wedge but over a trench
+/// A Spike Walker's stamp lays spikes in the 6 × 3 cells of its wedge but over a trench
 /// and stomped cells, for good, hurting for 5 %; a stomp's or step's cell is air again 60 s on.
 #[test]
 fn a_titans_stamp_lays_its_patch_for_good_and_its_steps_spikes_go_back() {
@@ -1051,7 +1049,7 @@ fn a_titans_stamp_lays_its_patch_for_good_and_its_steps_spikes_go_back() {
     assert!(back.1.contains(&(pos, Block::Air)), "{back:?}");
 }
 
-/// Step S2a: a Spike Walker's curl stands it from 0.067 s to 1.3 s past the use's end and holds
+/// A Spike Walker's curl stands it from 0.067 s to 1.3 s past the use's end and holds
 /// its yaw to 1.333 s past it; a Dreadnought's stomp cools from its end, 10.5 s apart at least.
 #[test]
 fn a_titans_curl_stands_through_its_end_state_and_a_timed_use_cools_from_its_end() {
@@ -1157,7 +1155,7 @@ fn a_titans_curl_stands_through_its_end_state_and_a_timed_use_cools_from_its_end
     );
 }
 
-/// Step S2b: a Spike Walker's curl pulse hits Bob 5 aside and Dave 7 above once, 3 s in, 5 × PD,
+/// A Spike Walker's curl pulse hits Bob 5 aside and Dave 7 above once, 3 s in, 5 × PD,
 /// never Carol 7 aside; Alice's shot takes a tenth in the curl and all after it.
 #[test]
 fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
@@ -1271,7 +1269,7 @@ fn a_titans_curl_takes_a_tenth_and_its_pulse_hits_once_within_its_reach() {
     }
 }
 
-/// Step S3b: a Spike Walker's 4 Spikebots, born at its posed abdomen at a fifth of the roster mob's
+/// A Spike Walker's 4 Spikebots, born at its posed abdomen at a fifth of the roster mob's
 /// health, chase at 1.5 ×, hurt by touch for 5.5 %, give no experience and go at 60 s.
 #[test]
 fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
@@ -1430,7 +1428,7 @@ fn a_titans_spikebots_chase_hurt_by_touch_give_no_experience_and_go_at_60_s() {
     assert!(three && removed.iter().all(at_60), "{removed:?}");
 }
 
-/// Steps S4 and T1: a Spike Walker's big curl pulse, then its roll straight by its root motion at
+/// A Spike Walker's big curl pulse, then its roll straight by its root motion at
 /// 12.5 a second, hitting Bob once, laying spikes under its foot and stopping at a wall.
 #[test]
 fn a_titans_roll_goes_straight_by_its_root_motion_hits_lays_spikes_and_stops_at_a_wall() {
@@ -1637,7 +1635,7 @@ fn a_titans_roll_goes_straight_by_its_root_motion_hits_lays_spikes_and_stops_at_
     assert!((gone - (5.5 - half)).abs() < 0.05, "{gone} {half}");
 }
 
-/// Step K: a mob's hit pushes its player away by the exe's formula: a Spike Walker's stomp 5 out,
+/// A mob's hit pushes its player away by the exe's formula: a Spike Walker's stomp 5 out,
 /// 1.65 up; a fae's swing by 15 × the share it took, within 0.75 and 1.25.
 #[test]
 fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
@@ -1656,7 +1654,7 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
     let mut now = Instant::now();
     let titan = spawn_one(&mut t, seed, now);
     // Alice its target at its front, Bob out from its left front foot at the stomp's hit (as in
-    // W5b's test), Carol behind it.
+    // the stomp test above), Carol behind it.
     let creature = "npc/shadowtitan/spikewalker";
     let path = (content.swings)
         .get(creature, "abilities/npc/shadowtitan/spikewalker_melee_left")
@@ -1721,7 +1719,6 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
         panic!("no push")
     };
     // Her first hit, so she had her most before it.
-    #[allow(clippy::cast_possible_truncation)]
     let strength = (15.0 * taken / (taken + left)).clamp(0.75, 1.25) as f32;
     let (out, (nx, nz)) = (px.hypot(pz), away(fae.position, at_carol));
     assert!((out - 5.0 * strength).abs() < 1e-4, "{out} {strength}");
@@ -1729,7 +1726,7 @@ fn a_mobs_hit_pushes_its_player_away_by_its_knockback() {
     assert!((px * nx + pz * nz) / out > 0.9, "away from the fae");
 }
 
-/// Steps WP1 and B1: a Hard Prophet is a level-9 boss at MovementSpeed 68 that keeps its 35 % under
+/// A Hard Prophet is a level-9 boss at MovementSpeed 68 that keeps its 35 % under
 /// its eyes' stats effect (FACT) and deals its birth PhysicalDamage × stat 12 by a spell swing.
 #[test]
 fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() {
@@ -1753,7 +1750,7 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
     let mut seed = titan_seed(&content, 2, Difficulty::Hard);
     seed.health = Some(seed.max_health * 0.35);
     (seed.swing.health_share, seed.swing.damage_type) = (0.0, 1);
-    // Its left slap alone, as today's move (since step WP5 none of its moves is).
+    // Its left slap alone.
     let mut plan = (**seed.plan.as_ref().unwrap()).clone();
     for (index, sequence) in plan.sequences.iter_mut().enumerate() {
         sequence.weight *= u32::from(index == 3);
@@ -1761,7 +1758,7 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
     }
     let slap = plan.sequences[3].moves[0].power;
     seed.plan = Some(Arc::new(plan));
-    // No mob shot reads it before WP6b.
+    // No mob shot reads it.
     assert_eq!(seed.stats.stat(27), 1.0);
     let mut now = Instant::now();
     let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
@@ -1798,7 +1795,7 @@ fn a_titans_spell_damage_is_its_physical_damage_at_birth_whatever_its_effects() 
     assert_eq!(amount, f64::from(dealt));
 }
 
-/// Step WP2a: an idle Prophet is hit by bullets, a blast and a swing where its 20 shapes stand in
+/// An idle Prophet is hit by bullets, a blast and a swing where its 20 shapes stand in
 /// its idle loop (FACT, the probe), not where its box or a column at its feet would be.
 #[test]
 fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_not() {
@@ -1947,7 +1944,7 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
     assert_eq!(hits(&to(&struck.unwrap().events, 1)), 1);
 }
 
-/// Step WP2b: a Prophet's shapes follow what it plays: in `disco` a bullet through its eye's rest
+/// A Prophet's shapes follow what it plays: in `disco` a bullet through its eye's rest
 /// place misses and one at the dropped eye hits (FACT, the probe).
 #[test]
 fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
@@ -2037,7 +2034,7 @@ fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
     }
 }
 
-/// Step WP2a, C14 and C20: a Hydrakken's `COL_torso` capsules lie centred on their bone, the second
+/// A Hydrakken's `COL_torso` capsules lie centred on their bone, the second
 /// at its offset times scale 2 (FACT `FUN_1407f1e40`, `FUN_1408c7fb0`, `FUN_14077c6a0`).
 #[test]
 fn a_titans_torso_capsule_lies_centred_on_its_bone() {
@@ -2135,7 +2132,7 @@ fn a_titans_torso_capsule_lies_centred_on_its_bone() {
     }
 }
 
-/// Step WP3: a Prophet's slaps hit at the tentacle's tip and `root_JNT` at their hit moments, its
+/// A Prophet's slaps hit at the tentacle's tip and `root_JNT` at their hit moments, its
 /// combo 1.233 and 2.333 s apart, and its walk paced by the right slap's keys.
 #[test]
 fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
@@ -2267,7 +2264,7 @@ fn a_titans_slaps_hit_at_their_tip_and_base_and_pace_by_their_keys() {
     );
 }
 
-/// C10, C21 and step T5: a Dreadnought backs off from Alice inside its 0xDE f0 facing its way and
+/// A Dreadnought backs off from Alice inside its 0xDE f0 facing its way and
 /// turns back at its stop; a `norotate` Spike Walker keeps its birth yaw.
 #[test]
 fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
@@ -2380,7 +2377,7 @@ fn a_titan_backs_off_facing_its_way_and_one_of_norotate_never_turns() {
     assert!(yaws.iter().all(|yaw| *yaw == fixed.yaw), "{yaws:?}");
 }
 
-/// C7, C9 and C23: a Titan's sequence is on the engine only where its uses' keys run whole and its
+/// A Titan's sequence is on the engine only where its uses' keys run whole and its
 /// spawns bear roster mobs; the Hydrakken's bite has its swing.
 #[test]
 fn a_titans_sequence_runs_on_the_engine_only_whole() {
@@ -2418,7 +2415,7 @@ fn a_titans_sequence_runs_on_the_engine_only_whole() {
     assert!(tombraiser.is_some_and(trove_content::tables::Readiness::is_ready));
 }
 
-/// Step WP4: a Prophet's tears leave its posed `VFX_head` at its `woe` keys (FACT, the probe) and
+/// A Prophet's tears leave its posed `VFX_head` at its `woe` keys (FACT, the probe) and
 /// burst where they land; its eyes fall from `VFX_eye_R`; a dead Prophet's bursts hurt nothing.
 #[test]
 fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_its_eyes_fall() {
@@ -2635,7 +2632,7 @@ fn a_titans_tears_leave_its_head_at_their_launch_and_burst_where_they_land_and_i
     );
 }
 
-/// Step T2: a Prophet chases on at 6.8 through its Eye Shake to its leash, its turn word untold,
+/// A Prophet chases on at 6.8 through its Eye Shake to its leash, its turn word untold,
 /// and stands through its Rain of Woe from 0.033 s to 5.333 s.
 #[test]
 fn a_prophet_chases_through_its_eye_shake_and_stands_through_its_rain_of_woe() {
@@ -2704,7 +2701,7 @@ fn a_prophet_chases_through_its_eye_shake_and_stands_through_its_rain_of_woe() {
 
 /// A Prophet's eye stands off, chases at 1.5 × (FACT, its stats effect), backs off (INFERRED),
 /// retargets and shoots 2 × 12 × 600 (FACT `FUN_140765e60`, `FUN_140700920`; OBSERVED 103-463
-/// capture 2026-11-14).
+/// capture).
 #[test]
 fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_spell_damage() {
     use std::f32::consts::FRAC_PI_2;
@@ -2958,7 +2955,7 @@ fn a_titans_eyes_stand_off_chase_back_off_retarget_and_shoot_led_bolts_of_its_sp
     assert_eq!(uses(30.0 + 2.0 * tick, 33.0), 0);
 }
 
-/// Step WP5: a Prophet's 21 beams leave its posed eye bones along their heading (C24), hit Bob 5
+/// A Prophet's 21 beams leave its posed eye bones along their heading, hit Bob 5
 /// along for 10 + 4 × 5 and wear a block, but spare Alice 14 along.
 #[test]
 fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_they_reach() {
@@ -3038,7 +3035,7 @@ fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_th
     let scale = content.prefabs.get(creature).and_then(|p| p.scale).unwrap();
     for (&(key, bone), &(at, beam)) in keys.iter().zip(&beams) {
         let pose = disco.pose(bone, at).unwrap();
-        // C24: the yaw of its +x on the ground less a quarter turn (FACT `FUN_1409068f0`).
+        // The yaw of its +x on the ground less a quarter turn (FACT `FUN_1409068f0`).
         let side = turn(pose.orientation, [1.0, 0.0, 0.0]);
         let heading = yaw + side[0].atan2(side[2]) - std::f32::consts::FRAC_PI_2;
         let placed = gap(pose.position.map(|k| k * scale), framed(beam.position)) < 1e-3;
@@ -3075,8 +3072,8 @@ fn a_titans_lasers_leave_its_eyes_along_their_heading_and_hit_twice_as_far_as_th
     assert!(pulses(&worn.map(|(s, _)| s - born).collect::<Vec<f32>>()));
 }
 
-/// Step PG1: a Pinata God's breath hits Alice at every other of 8 ticks from its posed `VFX_mouth`
-/// (FACT, the probe), and its keys hold its yaw and stand it past the use's end (C8).
+/// A Pinata God's breath hits Alice at every other of 8 ticks from its posed `VFX_mouth`
+/// (FACT, the probe), and its keys hold its yaw and stand it past the use's end.
 #[test]
 fn a_titans_breath_ticks_down_from_its_mouth_and_its_keys_hold_it_past_its_end() {
     use trove_world::HitKind;
@@ -3217,7 +3214,7 @@ fn a_titans_breath_ticks_down_from_its_mouth_and_its_keys_hold_it_past_its_end()
     );
 }
 
-/// Steps PG2 and T3: a Pinata God's parts come off below their shares with their rig pieces and
+/// A Pinata God's parts come off below their shares with their rig pieces and
 /// shapes, a later player sees them gone, and its killing hit comes before its last two.
 #[test]
 fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_player_sees_them_gone()
@@ -3260,7 +3257,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
         )
     };
     let (bullets, uses): (Vec<_>, Vec<_>) = shots.into_iter().map(bullet).unzip();
-    // Its waves left out (step PG3), so that no minion meets the bullets.
+    // Its waves left out, so that no minion meets the bullets.
     let waveless = content
         .prefabs
         .iter()
@@ -3418,7 +3415,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
     assert_eq!(shed, Some((0..12).collect()));
 }
 
-/// Steps PG3, T3 and B5: a Pinata God's waves burst from its posed panels as hits take it past
+/// A Pinata God's waves burst from its posed panels as hits take it past
 /// their shares, 4 Pinmen of its level each, but none for a dead one or the killing hit.
 #[test]
 fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares() {
@@ -3473,7 +3470,7 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     let mut now = Instant::now();
     let god = titan(&mut t, 1.0, now);
     let (wave, struck, told) = hit(&mut t, 0.07, &mut now);
-    // The next tick brings its wave's births, then its panel off (step T3).
+    // The next tick brings its wave's births, then its panel off.
     let panel_off = |event: &WorldEvent| {
         matches!(event, WorldEvent::MobPartsLost { mob, parts, .. }
             if *mob == god.entity && parts.iter().any(|(index, _)| *index == 3))
@@ -3595,12 +3592,12 @@ fn a_titans_waves_burst_from_its_holes_as_hits_take_its_health_past_their_shares
     let wave = "autumn_pinman autumn_pinman primordial_pinman spring_pinman".split(' ');
     assert_eq!(kinds(&hit(&mut t, 0.02, &mut now).0), Vec::from_iter(wave));
     assert!(hit(&mut t, 1.0, &mut now).0.is_empty());
-    // A player's chain of an f3 trigger runs too (faetrickster step FT1).
+    // A player's chain of an f3 trigger runs too.
     let tier1 = "abilities/subclass/adventurer/adventurer_effect_tier1";
     assert!(Readiness::of_chain(tier1, &content.prefabs).chain_ready());
 }
 
-/// Steps PG4 and B5: a Pinman slams at its `movespeed_30`, holds at its reach of 2, closes on a
+/// A Pinman slams at its `movespeed_30`, holds at its reach of 2, closes on a
 /// walker to √0.7 × 2, and walks back from its leash of 30 to take Alice anew.
 #[test]
 fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its_leash() {
@@ -3628,9 +3625,9 @@ fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its
     (blow.health_share, blow.damage_type) = (0.07, 0);
     let struck = (t.registry).strike(SessionId(1), Strike::Ability, Some(&blow), start, &|_| true);
     assert!(struck.unwrap().hits >= 1);
-    // So far off, the slam's gate finds her first, on its way (Shadow Titans step T3): one begun
-    // standing holds its turn from its `rotate_off` at 0 s and stands (OBSERVED 103-463 capture
-    // 2026-11-14: the slams began 1.0 to 8.4 blocks from the player).
+    // So far off, the slam's gate finds her first, on its way: one begun
+    // standing holds its turn from its `rotate_off` at 0 s and stands (OBSERVED 103-463 capture:
+    // the slams began 1.0 to 8.4 blocks from the player).
     let mut her = walk(&mut t, 9.0, 0.0);
     // Each tick: the seconds since, Alice, where the pinman is as a client reckons it on the ground
     // (where it was told last, along its velocity since), and its move told; its aggros and slams.
@@ -3715,8 +3712,8 @@ fn a_titans_pinman_holds_at_its_reach_closes_on_a_walker_and_walks_back_from_its
     assert!(ground_there && seen[taken[1]].0 > back, "{stop:?} {home:?}");
 }
 
-/// Step T3: pinmen draw again 1.3 s after their last use ends, never sooner (OBSERVED 103-463
-/// capture 2026-11-14: slam to slam 3.04 s, swipe to slam 1.66 s).
+/// Pinmen draw again 1.3 s after their last use ends, never sooner (OBSERVED 103-463
+/// capture: slam to slam 3.04 s, swipe to slam 1.66 s).
 #[test]
 fn a_titans_pinmen_draw_their_period_after_their_last_use_ends() {
     use std::collections::BTreeMap;
@@ -3894,7 +3891,7 @@ fn a_titan_led_past_its_leash_wanders_until_a_player_comes_within_its_f6() {
     assert_eq!(states, [MobState::Chase { target: alice }]);
 }
 
-/// Step PG5: a Pinata God's wave-11 Pinmen take Alice 20 off, hang back 8 to 12 at their walk,
+/// A Pinata God's wave-11 Pinmen take Alice 20 off, hang back 8 to 12 at their walk,
 /// back off from Bob after 10 s, walk their charge-ups by their keys and fire a bullet a use.
 #[test]
 fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
@@ -4100,8 +4097,8 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
     assert!((8.0..8.2).contains(&distance(stop.1, stop.4)), "{stop:?}");
 }
 
-/// Step PG6: a Pinata God's 18 waves bring all 91 minions past the world's 64, crowd apart, tell at
-/// most 400 events a tick, and go 1 s after its death (the owner's Q4).
+/// A Pinata God's 18 waves bring all 91 minions past the world's 64, crowd apart, tell at
+/// most 400 events a tick, and go 1 s after its death.
 #[test]
 fn a_titans_91_minions_all_come_spread_out_and_leave_after_its_death() {
     use std::collections::BTreeMap;
@@ -4237,8 +4234,8 @@ fn a_titans_91_minions_all_come_spread_out_and_leave_after_its_death() {
     assert!(gained[0] > 0 && gained[0] == gained[1], "{gained:?}");
 }
 
-/// Step B5: a Pinata God's 91 minions face 0, 90 or 180°, each 20 times or more, never 270°
-/// (OBSERVED 103-463 capture 2026-11-14: 25, 40 and 26 of 91).
+/// A Pinata God's 91 minions face 0, 90 or 180°, each 20 times or more, never 270°
+/// (OBSERVED 103-463 capture: 25, 40 and 26 of 91).
 #[test]
 fn a_titans_summons_are_born_facing_0_90_or_180_degrees() {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -4281,7 +4278,7 @@ fn a_titans_summons_are_born_facing_0_90_or_180_degrees() {
     );
 }
 
-/// Step HK1: a Hydrakken born by `!titan 4` stands 15 along Alice's facing, facing her, and never
+/// A Hydrakken born by `!titan 4` stands 15 along Alice's facing, facing her, and never
 /// moves or turns while she walks round it; a Spike Walker walks at her.
 #[test]
 fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turns() {
@@ -4291,7 +4288,7 @@ fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turn
         return;
     };
     let mut alice = PlayerSeed::new(t.account("Alice"));
-    alice.base_stats[trove_world::combat::INCOMING_DAMAGE] = -100.0; // whatever snakes add (HK5)
+    alice.base_stats[trove_world::combat::INCOMING_DAMAGE] = -100.0; // whatever snakes add
     let mut bob = PlayerSeed::new(t.account("Bob"));
     bob.loading = true;
     for (session, seed) in [(1, alice), (2, bob)] {
@@ -4357,7 +4354,7 @@ fn a_titan_that_never_walks_stands_ahead_of_its_admin_and_neither_moves_nor_turn
     assert!(!fought && stirs.iter().all(|(_, e)| stands(e)), "{stirs:?}");
 }
 
-/// B3: the Daughter's launcher keys tell her slow and AI flags at their times (FACT), its key at
+/// The Daughter's launcher keys tell her slow and AI flags at their times (FACT), its key at
 /// 0 s nothing; its first use touches its item and tells its cooldown's end.
 #[test]
 fn a_titans_keys_tell_its_slow_and_its_turn_but_a_drawn_uses_keys_at_0_s_tell_nothing() {
@@ -4450,7 +4447,7 @@ fn a_titans_keys_tell_its_slow_and_its_turn_but_a_drawn_uses_keys_at_0_s_tell_no
     );
 }
 
-// ----- the glitches step ML1: roster mobs swing by their files -----
+// ----- roster mobs swing by their files -----
 
 /// The roster's fae as a made-up `meleeBasic` {f1 2, f3 1.3, f6 14, stat 24 at 1}, `norotate`, of
 /// the one sequence `ability`, an `AreaPhysics` use behind `gate`, whose swing plays 1.0 s at its
@@ -4521,9 +4518,8 @@ fn ml1_content_as(
     };
     let swings = [((FAE.to_owned(), prefab_key(&ability.path)), path)];
     let prefabs = Prefabs::from_prefabs([creature.clone(), ability]);
-    let mut content = (*crate::common::content())
-        .clone()
-        .with_prefabs(prefabs.clone());
+    let mut content =
+        std::sync::Arc::unwrap_or_clone(crate::common::content()).with_prefabs(prefabs.clone());
     content.swings = swings.into_iter().collect();
     let (id, mob) = (content.data.roster())
         .find(|(_, mob)| mob.prefab == FAE)
@@ -4583,13 +4579,13 @@ struct Ml1Run {
 }
 
 fn ml1_fight(
-    content: std::sync::Arc<trove_world::WorldContent>,
+    content: &std::sync::Arc<trove_world::WorldContent>,
     block: bool,
     place: impl Fn([f32; 3], [f32; 2], Option<u64>) -> [f32; 3],
 ) -> Ml1Run {
     let factory = crate::common::flat_worlds(&content.blocks);
     let store = trove_store::Store::open_in_memory().unwrap();
-    let mut t = Harness::with_factory(store, std::sync::Arc::clone(&content), Box::new(factory));
+    let mut t = Harness::with_factory(store, std::sync::Arc::clone(content), Box::new(factory));
     let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
     let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
@@ -4613,7 +4609,6 @@ fn ml1_fight(
     let ahead = [fae.yaw.sin(), fae.yaw.cos()];
     // A cell 2 ahead and 1 to its side, which a wedge's slam reaches.
     let [x, y, z] = fae.position;
-    #[allow(clippy::cast_possible_truncation)]
     let cell = |v: f32| v.floor() as i32;
     let [sx, sz] = ahead;
     let beside =
@@ -4682,9 +4677,7 @@ fn a_roster_mobs_swing_hits_by_its_shape_and_window_and_its_period_runs_from_its
     let at = |[x, y, z]: [f32; 3], [sx, sz]: [f32; 2], out: f32, up: f32| {
         [x + sx * out, y + up, z + sz * out]
     };
-    let level = ml1_fight(content.clone(), false, |fae, ahead, _| {
-        at(fae, ahead, 1.2, 0.0)
-    });
+    let level = ml1_fight(&content, false, |fae, ahead, _| at(fae, ahead, 1.2, 0.0));
     let (first, hits) = (level.uses[0], &level.hits);
     let inside = hits
         .iter()
@@ -4695,11 +4688,9 @@ fn a_roster_mobs_swing_hits_by_its_shape_and_window_and_its_period_runs_from_its
         "{:?} {hits:?}",
         level.uses
     );
-    let high = ml1_fight(content.clone(), false, |fae, ahead, _| {
-        at(fae, ahead, 1.0, 2.5)
-    });
+    let high = ml1_fight(&content, false, |fae, ahead, _| at(fae, ahead, 1.0, 2.5));
     assert!(high.chased && high.hits.is_empty(), "{:?}", high.hits);
-    let behind = ml1_fight(content.clone(), false, |fae, ahead, used| match used {
+    let behind = ml1_fight(&content, false, |fae, ahead, used| match used {
         Some(_) => at(fae, ahead, -1.5, 0.0),
         None => at(fae, ahead, 1.2, 0.0),
     });
@@ -4708,7 +4699,7 @@ fn a_roster_mobs_swing_hits_by_its_shape_and_window_and_its_period_runs_from_its
         "{:?}",
         behind.hits
     );
-    let far = ml1_fight(content, false, |fae, ahead, _| at(fae, ahead, 20.0, 0.0));
+    let far = ml1_fight(&content, false, |fae, ahead, _| at(fae, ahead, 20.0, 0.0));
     assert!(!far.chased && far.uses.is_empty());
     let wedge = MeleeShape::Wedge {
         near: 0.5,
@@ -4717,12 +4708,12 @@ fn a_roster_mobs_swing_hits_by_its_shape_and_window_and_its_period_runs_from_its
         height: 2.5,
     };
     let slam = ml1_content(ml1_melee("abilities/test/ml1_slam", wedge, 10), None);
-    let slammed = ml1_fight(slam, true, |fae, ahead, _| at(fae, ahead, 1.2, 0.0));
+    let slammed = ml1_fight(&slam, true, |fae, ahead, _| at(fae, ahead, 1.2, 0.0));
     let laid = slammed.laid.unwrap();
     assert!(slammed.worn.contains(&(laid, 10)), "{:?}", slammed.worn);
 }
 
-// ----- the glitches step ML4: who a brain may take -----
+// ----- who a brain may take -----
 
 /// A fight of a fae of `content` born beside Alice at her height `up`: its cell, the blocks Alice
 /// lays and clears round it, and its ticks.
@@ -4745,7 +4736,7 @@ impl Ml4 {
     fn born(content: std::sync::Arc<trove_world::WorldContent>, up: i32, kind: MobSeed) -> Self {
         let factory = crate::common::flat_worlds(&content.blocks);
         let store = trove_store::Store::open_in_memory().unwrap();
-        let mut t = Harness::with_factory(store, content.clone(), Box::new(factory));
+        let mut t = Harness::with_factory(store, content, Box::new(factory));
         let zone = trove_world::worlds::ZoneLevel::new(1).unwrap();
         let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
         let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
@@ -4763,7 +4754,6 @@ impl Ml4 {
         run.alice_at(0, up);
         let born = run.t.registry.spawn_mobs(SessionId(1), kind, 1, start);
         let born = &born.unwrap().mobs[0];
-        #[allow(clippy::cast_possible_truncation)]
         let [x, _, z] = born.position.map(|v| v.floor() as i32);
         (run.fae, run.cell[0], run.cell[2]) = (born.entity, x, z);
         run
@@ -4822,7 +4812,7 @@ impl Ml4 {
     }
 }
 
-// ----- the glitches step ML5: the use gate -----
+// ----- the use gate -----
 
 /// A firefly holds fire while its `Shoot` gate (FACT `FUN_140700920`) finds no line, and gives up
 /// on time.
@@ -4836,7 +4826,9 @@ fn a_firefly_holds_fire_while_no_line_finds_its_target_and_gives_up_on_time() {
         ..Prefab::default()
     };
     let prefabs = Prefabs::from_prefabs([trove_world::mobs::firefly_bullet(), shoot]);
-    let content = std::sync::Arc::new((*crate::common::content()).clone().with_prefabs(prefabs));
+    let content = std::sync::Arc::new(
+        std::sync::Arc::unwrap_or_clone(crate::common::content()).with_prefabs(prefabs),
+    );
     let ranged = trove_world::MobAttack::Ranged(firefly_attack());
     let mut run = Ml4::born(content, 0, mob("firefly", HEALTH).with_attack(ranged));
     run.alice_at(4, 0);
@@ -4932,7 +4924,7 @@ fn a_brain_takes_only_a_target_it_can_walk_to_or_with_f23_see() {
     assert!(titan.chases_within(1_000).is_some(), "round the pillar");
 }
 
-// ----- the glitches step ML6: the chase -----
+// ----- the chase -----
 
 /// A chaser walks its path (FACT `FUN_1406130a0`, `FUN_140704b20`) in through a door and stands
 /// under a pillar it cannot climb.

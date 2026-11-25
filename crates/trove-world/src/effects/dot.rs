@@ -1,6 +1,6 @@
 //! The damage over time (0x138): its start hit, its ticks on their grid and its end hit, which
-//! wait in the store as [`EffectHit`]s until the instance lands them (docs/abilities-plan.md step
-//! 5; the landing is `crate::instance`'s hit application).
+//! wait in the store as [`EffectHit`]s until the instance lands them (the
+//! landing is `crate::instance`'s hit application).
 
 use std::borrow::Cow;
 use std::time::Instant;
@@ -213,7 +213,7 @@ impl Sim {
     /// Queues the ticks each damage over time among `ids` owes at `now`: one for each point of its
     /// grid that `now` reached before its end, a live holder's, its grid moved on; one whose
     /// caster is missing, but no one's on a player, ticks no more. A minion of a player's chain is
-    /// a caster too, as its hits are its owner's (the Solarion's step SO9).
+    /// a caster too, as its hits are its owner's.
     pub(super) fn owe_ticks(&mut self, ids: &[EntityId], now: Instant) {
         let mut due = Vec::new();
         let mut moved = Vec::new();

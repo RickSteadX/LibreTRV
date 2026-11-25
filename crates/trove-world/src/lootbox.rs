@@ -231,11 +231,11 @@ pub enum Source {
     Fact,
     /// The goldens.
     Observed,
-    /// The owner's document, its OFFICIAL tables.
+    /// The odds document, its OFFICIAL tables.
     DocOfficial,
-    /// The owner's document, COMMUNITY.
+    /// The odds document, COMMUNITY.
     DocCommunity,
-    /// The owner's document, ESTIMATE.
+    /// The odds document, ESTIMATE.
     DocEstimate,
     /// A wiki page.
     Wiki,
@@ -274,7 +274,7 @@ impl<T> Tiers<T> {
     }
 }
 
-/// The amounts, lowest and highest, of the rows that give none (the owner's defaults by kind and
+/// The amounts, lowest and highest, of the rows that give none (the defaults by kind and
 /// tier, design Q3).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -335,7 +335,7 @@ pub struct Row {
     /// The table it draws from in turn.
     #[serde(default)]
     pub table: Option<String>,
-    /// How many, lowest and highest; the owner's defaults ([`Amounts`]) when left out.
+    /// How many, lowest and highest; the defaults ([`Amounts`]) when left out.
     #[serde(default)]
     pub n: Option<[u32; 2]>,
     /// Its source, when not its table's.
@@ -740,7 +740,6 @@ impl LootboxBook {
         let hatted = rolls.hatted.iter().filter(|_| pinata.hatted);
         let mut items = Vec::new();
         for (turn, roll) in (0_u64..).zip(rolls.anyone.iter().chain(hatted).chain(own)) {
-            #[allow(clippy::cast_possible_truncation)] // a percent's millionths
             let [chance, whole] = [roll.p, 100.0].map(|p| (p * WEIGHT_PER_PERCENT).round() as i64);
             if dice.below(whole) >= chance {
                 continue;
@@ -827,7 +826,7 @@ impl LootboxBook {
 /// The creatures of `prefabs` a throw of the bag item at `path` of `abilities` may bear where it
 /// lands: its bullet's 0x146 (a piñata's, design section 8), else the creatures of the 0x11A
 /// effects the 0x146's 0x140 applies, through 0x226 picks (a Bobble Pod's: FACT, one of ten
-/// spawns of its nine pods; gardening step GD7); none for any other item, a class's throw too.
+/// spawns of its nine pods); none for any other item, a class's throw too.
 #[must_use]
 pub fn thrown_creatures<'a>(
     abilities: &AbilityUses,
@@ -852,7 +851,7 @@ pub fn thrown_creatures<'a>(
     }
     let at_spawn = impact.at_spawn.as_ref();
     let applied = at_spawn.map_or_else(Vec::new, |at| ability_entities::spawn_effects(at, false));
-    // An inline spawn list is a 0x5C of its own: what it lists is the impact's (bard step BD6).
+    // An inline spawn list is a 0x5C of its own: what it lists is the impact's.
     let listed = |path: &'a String| {
         let list = prefabs.get(path).and_then(Prefab::inline_list);
         list.unwrap_or(std::slice::from_ref(path))
@@ -995,8 +994,8 @@ fn gem_tier_table(
             gems.push(gem);
         }
     }
-    let item = |item: &String, n| Row {
-        item: Some(item.clone()),
+    let item = |item: &str, n| Row {
+        item: Some(item.to_owned()),
         n,
         ..Row::default()
     };
@@ -1018,7 +1017,6 @@ fn gem_tier_table(
     };
     let mut rows = Vec::new();
     for (share, part) in [(gem_share, &gems), (rule.split.dust, &others)] {
-        #[allow(clippy::cast_precision_loss)] // a few rows
         let p = share / part.len().max(1) as f64;
         rows.extend(part.iter().map(|row| Row { p, ..row.clone() }));
     }
@@ -1040,7 +1038,6 @@ fn stacked(def: &ItemDef, n: Option<[u32; 2]>) -> bool {
 
 /// One of `of` drawn by its weight, a percent; `None` when none weighs.
 fn pick<'a, T>(dice: &mut Dice, of: &'a [T], percent: impl Fn(&T) -> f64) -> Option<&'a T> {
-    #[allow(clippy::cast_possible_truncation)] // a percent's millionths
     let weight = |item: &T| (percent(item) * WEIGHT_PER_PERCENT).round() as i64;
     let mut left = dice.below(of.iter().map(weight).sum());
     of.iter().find(|item| {
@@ -1049,8 +1046,8 @@ fn pick<'a, T>(dice: &mut Dice, of: &'a [T], percent: impl Fn(&T) -> f64) -> Opt
     })
 }
 
-/// An open of `lockbox`, held in slot `at` of `bag` of `inventory`, by its served `rule` (module
-/// docs): the box taken, the quick slots naming its slot cleared when it empties (OBSERVED 2 of
+/// An open of `lockbox`, held in slot `at` of `bag` of `inventory`, by its served `rule`:
+/// the box taken, the quick slots naming its slot cleared when it empties (OBSERVED 2 of
 /// 44), and the rule's costs taken, the room checked, the reward drawn with `seed` and given;
 /// `None`, to refuse, when a cost is not held or a container has no free slot. The reward is given
 /// at `now` ([`Inventory::add`]).
@@ -1089,7 +1086,7 @@ fn open(
 
 impl Registry {
     /// `session`'s player's open of its lockbox `item` in the container of registry index
-    /// `container` with the box's rule of `kind` (module docs), its draws from `seed`, its `karma`
+    /// `container` with the box's rule of `kind`, its draws from `seed`, its `karma`
     /// as a Patron's when `patron`.
     ///
     /// # Errors
@@ -1190,7 +1187,7 @@ impl Registry {
         Ok(events)
     }
 
-    /// `session`'s player's use at `now` of its ring box `item` (module docs), its ring from
+    /// `session`'s player's use at `now` of its ring box `item`, its ring from
     /// `seed`, given by a cube that flies to it at once (OBSERVED 5 of 5, S1).
     ///
     /// # Errors

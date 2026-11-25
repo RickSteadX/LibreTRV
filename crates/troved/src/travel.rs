@@ -9,7 +9,12 @@
 //!   `SD_JOIN_WORLD {0: 2}` for the hub ([`atlas_destination`], [`join_destination`]);
 //! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
 //!   recall (`ability_homeworld`) once it has channelled, both to the hub;
-//! - an admin's `trovectl world tp`.
+//! - an admin's `trovectl world tp`;
+//! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
+//!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
+//!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
+//!   ([`end_idle_club_worlds`]): members of rank 3 and up enter it, and admins, who visit
+//!   ([`crate::clubs::admits`]); anyone else is refused `WORLD_NOT_FOUND`.
 //!
 //! [`change_world`] lets a tier's or the lobby's join through only when the player's power rank
 //! and, from level 13, its Light reach its level's ([`trove_world::Registry::tier_admission`]),
@@ -17,7 +22,7 @@
 //! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
 //! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
 //!
-//! With `world.lifetime` (the owner, 2026-11-03: 2 hours), a hub or an adventure world expires
+//! With `world.lifetime`, a hub or an adventure world expires
 //! that long after its making ([`trove_world::world_expired`]). No newcomer goes there: the next
 //! visit of its tier makes a fresh world with a new seed, and the next login or way home a fresh
 //! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
@@ -32,6 +37,7 @@ use trove_codec::RawField;
 use trove_codec::generated::exe_103_457 as wire;
 use trove_store::{Store, WorldId, WorldKind};
 use trove_world::WorldError;
+use trove_world::clubs::ClubId;
 use trove_world::pads::Pads;
 use trove_world::worlds::{TierRefusal, ZoneLevel};
 
@@ -57,6 +63,8 @@ pub(crate) enum Destination {
     Lobby,
     /// A run's world ([`serve_run`]).
     Run(WorldId),
+    /// A club's world, served on its first entry ([`serve_club`]).
+    Club(ClubId),
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -70,8 +78,14 @@ const JOIN_KIND: u32 = 0;
 /// `SD_JOIN_WORLD` field 0 of a hub item (FACT).
 const JOIN_HUB: i128 = 2;
 
+/// `SD_JOIN_WORLD` field 0 of the club window's ENTER CLUB (FACT `FUN_14030c970`).
+const JOIN_CLUB: i128 = 4;
+
+/// `SD_JOIN_WORLD` field 2: the world, on the wire, of a club join (FACT, as [`JOIN_CLUB`]).
+const JOIN_WORLD: u32 = 2;
+
 /// `SD_JOIN_WORLD` field 5: the item's portal data f28, 0 for the hub and 1 for the geode hub
-/// (OBSERVED, the atlas of the capture of 2026-10-26).
+/// (OBSERVED, a captured atlas).
 const JOIN_PORTAL: u32 = 5;
 
 /// The integer of field `num` among `fields`, if it is there and one.
@@ -94,11 +108,32 @@ pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
 }
 
 /// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes: the hub for the atlas's hub item,
-/// `None` for the geode hub, the tutorial and anything else.
-pub(crate) fn join_destination(fields: &[RawField]) -> Option<Destination> {
-    let hub = int_field(fields, JOIN_KIND) == Some(JOIN_HUB)
-        && int_field(fields, JOIN_PORTAL).unwrap_or(0) == 0;
-    hub.then_some(Destination::Hub)
+/// a club's world for a club join naming a world `club_of` gives the club of (its id on the
+/// wire), `None` for the geode hub, the tutorial and anything else.
+pub(crate) fn join_destination(
+    fields: &[RawField],
+    club_of: impl Fn(i64) -> Option<ClubId>,
+) -> Option<Destination> {
+    match int_field(fields, JOIN_KIND) {
+        Some(JOIN_HUB) => {
+            let hub = int_field(fields, JOIN_PORTAL).unwrap_or(0) == 0;
+            hub.then_some(Destination::Hub)
+        }
+        Some(JOIN_CLUB) => {
+            let world = i64::try_from(int_field(fields, JOIN_WORLD)?).ok()?;
+            club_of(world).map(Destination::Club)
+        }
+        _ => None,
+    }
+}
+
+/// The live club whose world is `world` on the wire.
+pub(crate) fn club_of_wire_world(shared: &Shared, world: i64) -> Option<ClubId> {
+    let book = shared.clubs.read();
+    let mut clubs = book.clubs();
+    clubs
+        .find(|club| protocol::wire_world_id(club.world.0) == world)
+        .map(|club| club.id)
 }
 
 /// The `SD_JOIN_WORLD` kinds the telemetry names a join by; any other is `<unlisted>`.
@@ -252,7 +287,7 @@ async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instanc
     let what = format!("the world of tier {tier}");
     let now = unix_now();
     let mut bytes = [0u8; 4];
-    // A fresh world gets new land (the owner); the clock's nanoseconds if the OS has no random.
+    // A fresh world gets new land; the clock's nanoseconds if the OS has no random.
     let seed = match crate::token::fill_random(&mut bytes) {
         Ok(()) => u32::from_le_bytes(bytes),
         Err(_) => std::time::SystemTime::now()
@@ -264,6 +299,35 @@ async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instanc
     })
     .await?;
     info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from a visit");
+    Ok(instance)
+}
+
+/// The served world of `club`.
+fn served_club(shared: &Shared, club: ClubId) -> Option<Arc<Instance>> {
+    let mut all = shared.worlds.all().into_iter();
+    all.find(|instance| instance.club == Some(club))
+}
+
+/// `club`'s world, served: the one troved serves, else the store's loaded now
+/// ([`WorldHost::serve_club_world`]) on the next free world port; either way a fresh linger, for
+/// the player on its way in. `Err` holds the refusal's code.
+async fn serve_club(shared: &Arc<Shared>, club: ClubId) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let instance = match served_club(shared, club) {
+        Some(instance) => instance,
+        None => {
+            let made = serve_made(shared, "a club's world", move |store, host| {
+                host.serve_club_world(store, club)
+            });
+            let instance = made.await?;
+            info!(world = %instance.world.id, %club, port = instance.port, "a club's world is served");
+            instance
+        }
+    };
+    let world = instance.world.id;
+    instance
+        .host
+        .post_world(move |_, host| host.keep_club_world(world));
     Ok(instance)
 }
 
@@ -349,6 +413,34 @@ where
     }
 }
 
+/// Unloads the club worlds nobody has been in for data/clubs.yaml's `world.linger_s` at the
+/// instant `now` gives, and those of a club gone, once empty ([`WorldHost::end_idle_clubs`]):
+/// their edits written, their rows kept, their ports freed.
+pub(crate) async fn end_idle_club_worlds<F>(shared: &Shared, now: F)
+where
+    F: Fn() -> Instant + Clone + Send + 'static,
+{
+    let linger = Duration::from_secs(u64::from(shared.clubs.read().data().world.linger_s));
+    let ended = {
+        // Never between a world's serving and its instance's start, which hold the lock.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let clubs = shared.worlds.all().into_iter().filter(|i| i.club.is_some());
+        let ends = clubs.map(|instance| {
+            let now = now.clone();
+            async move {
+                let end = move |store: &mut Store, host: &mut WorldHost| {
+                    host.end_idle_clubs(store, now(), linger)
+                };
+                instance.host.call_world(end).await.unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
+    };
+    for world in ended.into_iter().flatten() {
+        shared.worlds.stop(world).await;
+    }
+}
+
 /// Ends the hubs and adventure worlds that have expired at the Unix second `now` and have no
 /// player ([`WorldHost::end_expired_worlds`]): their rows deleted, their ports and slots freed.
 pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
@@ -370,12 +462,9 @@ pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
     }
 }
 
-/// With a tower or `world.lifetime`, runs [`end_idle_runs`] and [`end_expired_worlds`] every
+/// Runs [`end_idle_runs`], [`end_idle_club_worlds`] and [`end_expired_worlds`] every
 /// [`RUN_CHECK`] until troved shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
-    if shared.tower.is_none() && shared.world_lifetime.is_none() {
-        return;
-    }
     let watched = Arc::clone(shared);
     shared.tracker.spawn(async move {
         let mut check = tokio::time::interval(RUN_CHECK);
@@ -384,6 +473,7 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                 () = watched.shutdown.cancelled() => break,
                 _ = check.tick() => {
                     end_idle_runs(&watched, Instant::now).await;
+                    end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
                 }
             }
@@ -427,13 +517,29 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
                 None => Some(serve_tier(shared, tier).await?),
             }
         }
-        Destination::World(world) => served(shared, world),
+        // An admin's `world.tp`: a club's world is served on demand.
+        Destination::World(world) => match served(shared, world) {
+            Some(instance) => Some(instance),
+            None => {
+                let club = shared.clubs.read().club_of_world(world);
+                match club {
+                    Some(club) => Some(serve_club(shared, club).await?),
+                    None => None,
+                }
+            }
+        },
         Destination::Lobby => {
             admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
             Some(serve_lobby(shared).await?)
         }
         Destination::Run(world) => {
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
+        }
+        Destination::Club(club) => {
+            if !crate::clubs::admits(shared, session, club) {
+                return Err(protocol::WORLD_NOT_FOUND);
+            }
+            Some(serve_club(shared, club).await?)
         }
     }
     .ok_or_else(|| {
@@ -615,7 +721,7 @@ mod tests {
             let joined = host.join(store, join).is_ok();
             let destroy = BuildRequest::Destroy { pos: floor };
             host.build(store, player, destroy, Instant::now());
-            // What the server leaves in it, as a room's objects will (T4).
+            // What the server leaves in it, as a room's objects will.
             let object = NewObject {
                 path: "placeable/crafting/forge_basic".to_owned(),
                 pos: [x, y, z + 1],
@@ -625,7 +731,10 @@ mod tests {
             };
             let placed = store.objects().place(world, &object).is_ok()
                 && store.chunk_edits().upsert(world, 0, 0, 0, b"edit").is_ok();
-            let edits = host.registry().instance(world).map(|at| at.edit_count());
+            let edits = host
+                .registry()
+                .instance(world)
+                .map(trove_world::Instance::edit_count);
             (joined && placed, edits)
         });
         // Every block of it is protected.
@@ -727,14 +836,20 @@ mod tests {
 
     #[test]
     fn the_hub_join_names_the_hub_alone() {
-        assert_eq!(join_destination(&[int(0, 2)]), Some(Destination::Hub));
+        let none = |_| None;
+        assert_eq!(join_destination(&[int(0, 2)], none), Some(Destination::Hub));
         assert_eq!(
-            join_destination(&[int(0, 2), int(5, 0)]),
+            join_destination(&[int(0, 2), int(5, 0)], none),
             Some(Destination::Hub)
         );
         // The geode hub and the tutorial.
-        assert_eq!(join_destination(&[int(0, 2), int(5, 1)]), None);
-        assert_eq!(join_destination(&[int(0, 5), int(5, -1)]), None);
-        assert_eq!(join_destination(&[]), None);
+        assert_eq!(join_destination(&[int(0, 2), int(5, 1)], none), None);
+        assert_eq!(join_destination(&[int(0, 5), int(5, -1)], none), None);
+        assert_eq!(join_destination(&[], none), None);
+        // A club join names a club's world, or nothing troved serves.
+        let club = |world| (world == -7).then_some(ClubId(3));
+        let join = |world| join_destination(&[int(0, 4), int(2, world)], club);
+        assert_eq!(join(-7), Some(Destination::Club(ClubId(3))));
+        assert_eq!(join(-8), None);
     }
 }

@@ -20,8 +20,11 @@ CHAT_ERROR:
     - {num: 2, name: unknown_2, kind: int, int: i32, optional: true}
 CLUB_COMMAND:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
-    - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
+    - {num: 0, name: word, kind: int, int: i32, optional: true, notes: 'the /club word: join 1, leave 2, new 3, invite 4, acceptinvite
+        5, promote 6, demote 7, kick 8, newworld 9, joinbyid 11, add, remove and clear rank permissions 15 to 17, block 18,
+        unblock 19 (FACT FUN_140485b90, FUN_14010c310)'}
+    - {num: 1, name: rest, kind: string, optional: true, sensitive: personal, notes: 'the text after the word; 15 to 17 rebuild
+        it as "<club>" <rank> <permissions> (FACT FUN_140483450)'}
 CLUB_INVITE_ACCEPT:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
@@ -30,11 +33,13 @@ CLUB_INVITE_DECLINE:
   fields:
     - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
     - {num: 1, name: unknown_1, kind: int, int: i64, optional: true}
-CLUB_PLAYER_REMOVED:
+CLUB_STATE:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i64, optional: true}
-    - {num: 1, name: unknown_1, kind: bytes, optional: true, sensitive: personal}
-    - {num: 2, name: unknown_2, kind: bool, optional: true}
+    - {num: 0, name: club_id, kind: int, int: i64, optional: true, notes: the club's id (FACT FUN_1402357c0)}
+    - {num: 1, name: club, kind: bytes, optional: true, sensitive: personal, notes: 'the whole club, the component schema''s
+        class Club as a reflection blob, read over the defaults (FACT FUN_1402357c0, FUN_140591870)'}
+    - {num: 2, name: removed, kind: bool, optional: true, notes: 'true: the local player is out of the club, which the client
+        drops with $Club_LocalPlayerRemoved; false or absent: the club is added or replaced in the cache (FACT FUN_1402357c0)'}
 DO_NOT_DISTURB:
   fields: [{num: 0, name: unknown_0, kind: bool, optional: true}]
 DO_NOT_DISTURB_STATUS:

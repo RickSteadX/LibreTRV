@@ -1,5 +1,5 @@
 //! The scale by health (0x2BC; FACT `FUN_14072cfe0`, `FUN_14072cf00`, `FUN_1407372e0`, on the
-//! authority only; target/agents/notes/chloro/map-exe.md section 4). Its holder's health share,
+//! authority only). Its holder's health share,
 //! mapped from s2.f1 onto s2.f0 (clamped, ours), is the factor of its drawn size, from s1.f3 at its
 //! add. The factor changes only when it moved more than [`RESCALE_STEP`] or [`RESCALE_SHARE`] of
 //! s2.f0's span, whichever is more (FACT), and troved checks it at each heal of its holder (ours:
@@ -12,10 +12,9 @@
 //! shape from its start to its end (FACT `FUN_140736f10`, `FUN_140737100`). No capture has one, so
 //! a player's size and box go to those who see it as a growth's do. Its capsule, which the client
 //! takes from its class (FACT `FUN_1406485e0`), stays (ours). The engine runs one on any holder
-//! (the Lunar Lancer's D18): on another than a player, a minion from its 0x20E's upgrade among
-//! them, its drawn size goes to those told of it as a 0x2BC's does, its add untold as every
-//! 0x156's; a minion's swings reach by its scale ([`Sim::scale_of`]) and its body stays its
-//! prefab's (ours, the Tomb Raiser's step TR8).
+//! (ours): on another than a player, a minion from its 0x20E's upgrade among them, its drawn size
+//! goes to those told of it as a 0x2BC's does, its add untold as every 0x156's; a minion's swings
+//! reach by its scale ([`Sim::scale_of`]) and its body stays its prefab's (ours).
 
 use std::sync::Arc;
 

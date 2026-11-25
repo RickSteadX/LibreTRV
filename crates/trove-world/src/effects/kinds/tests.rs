@@ -1,5 +1,5 @@
-//! Step 5's kinds on made-up prefabs built through trove-content's structs, in a hub of the
-//! registry with made-up players and mobs (docs/abilities-plan.md step 5): the stun on mobs and
+//! The kinds on made-up prefabs built through trove-content's structs, in a hub of the
+//! registry with made-up players and mobs: the stun on mobs and
 //! players, a root, the damage over time's start hit, ticks and end hit, damage type 4, the hits
 //! that take nothing, a player's hit window, and the shield on every hit path. Every number is
 //! made up.
@@ -502,7 +502,6 @@ fn a_stunned_mob_neither_moves_nor_swings_for_its_duration_and_then_does_again()
     assert_eq!(velocity, [0.0; 3]);
     let mut during = Vec::new();
     for (step, ms) in (3_000..5_000).step_by(200).enumerate() {
-        #[allow(clippy::cast_precision_loss)]
         let angle = step as f32 * std::f32::consts::FRAC_PI_2;
         rig.place(1, x + 1.2 * angle.cos(), z + 1.2 * angle.sin());
         during.extend(rig.run(ms, ms + 200));
@@ -1004,7 +1003,7 @@ fn a_players_damage_over_time_slows_its_holder_while_held_and_grows_at_each_refr
     };
     damage.modifiers = vec![modifier(8, op::MULTIPLY, 0.5, "testslow")];
     damage.growth = 0.1;
-    // Refreshable (f6), as a refresh needs since gaps step G4.
+    // Refreshable (f6), as a refresh needs.
     burn.refreshes.refreshable = true;
     let mut rig = Rig::new([burn], Some(1));
     let alice = rig.join(1);
@@ -1466,7 +1465,7 @@ fn a_hit_override_deals_its_hit_on_every_target_of_one_swing_whose_landings_spen
     assert_eq!(swing(&mut rig, 3_600, 19, &plain).0, own);
 }
 
-/// The made-up hits-taken trigger and the tiers of its pool (knight step KN5).
+/// The made-up hits-taken trigger and the tiers of its pool.
 const PROC: &str = "abilities/test/proc";
 const FILL: &str = "abilities/test/fill";
 const GLOWS: &str = "abilities/test/glows";
@@ -1579,7 +1578,7 @@ fn a_hit_taken_fills_a_pool_once_a_second_but_a_shielded_one_or_a_spikes() {
     );
 }
 
-/// The made-up triggers of faetrickster step FT1, and the marks they put on.
+/// The made-up triggers, and the marks they put on.
 const FELL: &str = "abilities/test/fell";
 const SECOND: &str = "abilities/test/second";
 const FELL_MARK: &str = "abilities/test/fell_mark";
@@ -1758,7 +1757,7 @@ fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_no
     assert!(blow(&mut rig, (mob, None, own), 0, 4_400).is_empty());
 }
 
-/// The Knight's f35 (subclass passives step SP1): a hit leaving its holder at or below f7 of its
+/// The Knight's f35: a hit leaving its holder at or below f7 of its
 /// most fires, each such hit while it stays low, f4 spacing them and keyed by the effect's path; a
 /// death save's too (INFERRED, as f3), a lethal one never.
 #[test]
@@ -1842,7 +1841,7 @@ fn a_low_health_trigger_fires_on_each_hit_that_leaves_its_holder_low_and_alive()
     assert!(rig.registry.is_dead(SessionId(1)));
 }
 
-/// The Dracolyte's f26 (subclass passives step SP1): a hit its holder deals of f27's damage type
+/// The Dracolyte's f26: a hit its holder deals of f27's damage type
 /// fires on the victim, a type 4 taken as its dealer's class's, but not one of f30's tags.
 #[test]
 fn a_typed_trigger_fires_on_its_damage_type_with_type_4_as_its_dealers_class() {
@@ -2130,7 +2129,7 @@ fn a_shields_distance_gate_and_least_share_choose_the_hits_it_clamps() {
     assert_eq!(nothing(&large, 2), [(400, bob, alice)]);
 }
 
-// ----- the periodic spawner (the chloromancer's step C3) -----
+// ----- the periodic spawner -----
 
 #[test]
 fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_however_refreshed()
@@ -2150,7 +2149,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         finder: Some(finder_of(16, 5.0, &["Hostile"], "None")),
         ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))
     };
-    // Refreshable (f6), as a refresh needs since gaps step G4.
+    // Refreshable (f6), as a refresh needs.
     aura.refreshes.refreshable = true;
     let nothing = || hit(0, 4, 0.0, "");
     let burn = dot(DOT, 0.1, 1.0, hit(10, 1, 1.0, ""), nothing(), nothing());

@@ -1,4 +1,4 @@
-//! The admin re-import merge policy (docs/03 §2.7), dry runs, snapshots and profile hashes.
+//! The admin re-import merge policy, dry runs, snapshots and profile hashes.
 
 use serde_json::{Value, json};
 use trove_store::{
@@ -379,7 +379,7 @@ fn first_import_fills_an_empty_profile_and_snapshots_it_first() {
     assert_eq!(snapshots.len(), 1);
     assert_eq!(
         snapshots[0].snapshot_json,
-        r#"{"board_scores":[],"characters":[],"claims":[],"collections":[],"cornerstone":null,"entitlements":[],"format":6,"inventory":[],"items":[],"metrics":[],"profile_meta":null,"wallet":{"credits":0,"cubits":0}}"#
+        r#"{"board_scores":[],"characters":[],"claims":[],"collections":[],"cornerstone":null,"entitlements":[],"format":7,"inventory":[],"items":[],"market_listings":[],"metrics":[],"profile_meta":null,"wallet":{"credits":0,"cubits":0}}"#
     );
     assert_eq!(snapshots[0].reason, "before import.apply_first");
 

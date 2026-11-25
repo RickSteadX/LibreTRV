@@ -1,86 +1,72 @@
-//! Fishing (fishing and liquid flow steps FI3, FI6a, FI6b and FI7; the design,
-//! target/agents/notes/fishing/design.md sections 1.2, 1.5 and 3): the cast and its resets, the
-//! catch the server draws, the bite clock both sides compute and the liquid check of a cast. The
-//! tables are the install's ([`FishingBook`]); what the files lack is data/fishing.yaml
-//! ([`FishingData`]). No code here names a fish.
+//! Fishing: the cast and its resets, the catch the server draws, the bite clock both sides compute
+//! and the liquid check of a cast. The tables are the install's ([`FishingBook`]); what the files
+//! lack is data/fishing.yaml ([`FishingData`]). No code here names a fish.
 //!
-//! The cast ([`Cast`], states 1 casting, 2 fishing, 3 reeling; FACT `KFishingState`), as troved
+//! The cast ([`Cast`]; states 1 casting, 2 fishing, 3 reeling, FACT `KFishingState`), as troved
 //! hands its inputs over ([`FishInput`], [`crate::Registry::fish`]):
 //!
-//! - A begin of the bar's slot-27 pole (troved checks the bar) by a live player in a hub or an
-//!   adventure world (FACT: never type 11, `FUN_1406d4f20`) casts: state 1, which the others see
-//!   as 0x202 f0 (the owner's client skips its own, FACT flag 0xA1). Else `CancelInteractionRPC`
-//!   and `CancelFishing` to the owner.
+//! - A begin of the bar's slot-27 pole by a live player in a hub or an adventure world (FACT: never
+//!   type 11, `FUN_1406d4f20`) casts: state 1, which the others see as 0x202 f0 (the owner's client
+//!   skips its own, FACT flag 0xA1). Else `CancelInteractionRPC` and `CancelFishing` to the owner.
 //! - Its `SetAimDirection` throws the pole's projectile from the eye along normalize(aim + 0.4 up)
 //!   at the pole's speed and gravity (FACT `FUN_1406d54f0`, `FUN_1406d5900`), told to every player
-//!   present (G1: the owner too, as the observers are, OBSERVED). The engine flies it, liquids
-//!   stopping it, and its impact is the pole's explosion (0x146).
-//! - The explosion's 0x204 asks for a liquid at its first tick (`Lure`): the first cell of its
-//!   0.1 box whose liquid tag a pole the account owns carries, a pool by the cell beneath it (FACT
-//!   `FUN_1406d7790`, `FUN_1406d3800`; G14 for a pool, which the client's own cast list lacks),
-//!   bears the bobber on the liquid's top, its 0x206 f8 to f11 in its spawn: two seeds
-//!   ([`Instance::bobber_seeds`]) and the held bait's speed row, 0 without (FACT `FUN_1406d7360`; OBSERVED
-//!   on an observer). `SpawnedLure` goes to every player present ahead of state 2 (OBSERVED on an
-//!   observer; G2 for the owner), and the cast keeps t0 and the [`bite_window`]. No liquid: a
-//!   server reset.
-//! - A begin in state 2 reels, judged caught when it falls inside the window (FACT
-//!   `FUN_1406d4750`); `SetClientCasting (false)` in state 2 or 3 marks the reel the client's own.
-//!   The reel's end with that mark is the client's own reset, no `CancelFishing`; without it, a
-//!   server reset. A reel caught and marked lands its catch at its end, or when no end comes
-//!   within data/fishing.yaml's `reel_end_s`, at that server reset (`Registry::land_catches`):
-//!   after the others' state 0 and the removals, in the same frame, the drawn item drops for its
-//!   fisher at the fished cell's centre as any loot does (OBSERVED: kind 92, tossed up, in the end
-//!   frame), the held bait loses a use and its effect ends at its last (G5: no message tells the
-//!   uses), `SpawnedLoot` of the item's own rarity goes to the fisher (FACT `FUN_1406d43e0`, the
-//!   sound; G3 its frame), and its `ItemsFished` counts one, a boot too (FACT "Catch Fish (or
-//!   Boots!)"). The rares are its place's: the fished cell's biome in an adventure world, else the
-//!   world's kind. `SetClientCasting (true)` in any state but 1 and `false` in 0 or 1 are
-//!   mismatches (FACT `FUN_1406d5cb0`; ours for false in 1): a server reset, `CancelFishing` alone
-//!   in state 0. G4: the begin comes ahead of its `SetClientCasting`; either order reels.
+//!   present, the owner too (OBSERVED). Liquids stop it; its impact is the pole's explosion
+//!   (0x146).
+//! - The explosion's 0x204 asks for a liquid at its first tick (`Lure`): the first cell of its 0.1
+//!   box whose liquid tag a pole the account owns carries, a pool by the cell beneath it (FACT
+//!   `FUN_1406d7790`, `FUN_1406d3800`), bears the bobber on the liquid's top with 0x206 f8 to f11:
+//!   two seeds ([`Instance::bobber_seeds`]) and the held bait's speed row, 0 without (FACT
+//!   `FUN_1406d7360`). `SpawnedLure` goes to every player present ahead of state 2 (OBSERVED), and
+//!   the cast keeps t0 and the [`bite_window`]. No liquid: a server reset.
+//! - A begin in state 2 reels, caught when it falls inside the window (FACT `FUN_1406d4750`);
+//!   `SetClientCasting (false)` in state 2 or 3 marks the reel the client's own. The reel's end
+//!   with that mark is the client's own reset, no `CancelFishing`; without it, a server reset. A
+//!   caught, marked reel lands its catch at its end, or at the server reset after `reel_end_s`
+//!   (`Registry::land_catches`): the item drops for its fisher at the fished cell's centre as any
+//!   loot does (OBSERVED: kind 92, tossed up, in the end frame), the bait loses a use (no message
+//!   tells the uses), `SpawnedLoot` of the item's rarity goes to the fisher (FACT `FUN_1406d43e0`)
+//!   and `ItemsFished` counts one, a boot too (FACT "Catch Fish (or Boots!)"). Rares follow the
+//!   place: the fished cell's biome in an adventure world, else the world's kind.
+//!   `SetClientCasting (true)` in any state but 1, or `false` in 0 or 1, is a mismatch (FACT
+//!   `FUN_1406d5cb0`; ours for false in 1): a server reset, `CancelFishing` alone in state 0. The
+//!   begin may come ahead of its `SetClientCasting`; either order reels.
 //! - A server reset ends every other way a cast goes (`Instance::tick_fishing`): a begin in state
-//!   1, an end of another interaction in state 2 (the client's own move or underwater cancel, FACT
-//!   `FUN_1406d4880`), the window's end, data/fishing.yaml's `cast_most_s` in state 1 and
-//!   `reel_end_s` in state 3, a reported position `move_cancel` across from the cast's spot, death,
-//!   a bobber gone, and the bar's pole changing (FACT 0x202 slot 34). It sends, in one frame,
-//!   `CancelFishing` to the owner and then the others (OBSERVED: a timeout's on an observer), the
-//!   others' state 0, and the projectile's, explosion's and bobber's removals: the owner's client
-//!   resets at `CancelFishing` or its own end alone (FACT), so it never holds a bobber that is
-//!   gone (docs/research/client-crashes.md). A hit's own `CancelFishing` resets its client, and its
-//!   cast ends without another. A leave takes the entities with the player. Each cast ends once.
-//! - At 1 and 0 every player present is told the state (troved sends it to the others alone): the
-//!   pole's model hangs at its rig's `AP_pole` and its weapon is hidden from the cast to the reset
-//!   (FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED on an observer), troved's look of the
-//!   player ([`Registry::fishing_pole`]).
-//!   G11: the cast's 0x24 `{0: 16}` and the end's `WORLD_AREA_TAG {0: "FishingPoolGroup"}` are not
-//!   sent.
+//!   1, an end of another interaction in state 2 (the client's move or underwater cancel, FACT
+//!   `FUN_1406d4880`), the window's end, `cast_most_s` in state 1, `reel_end_s` in state 3, moving
+//!   `move_cancel` across from the cast spot, death, a bobber gone, and the bar's pole changing
+//!   (FACT 0x202 slot 34). It sends in one frame `CancelFishing` to the owner, then the others
+//!   (OBSERVED), the others' state 0, and the projectile's, explosion's and bobber's removals. The
+//!   owner's client resets only at `CancelFishing` or its own end (FACT), so it must never hold a
+//!   bobber that is gone (docs/research/client-crashes.md). A hit's own `CancelFishing` resets its
+//!   client. A leave takes the entities with the player. Each cast ends once.
+//! - At 1 and 0 every player present is told the state: the pole hangs at the rig's `AP_pole` and
+//!   the weapon is hidden until the reset (FACT `FUN_1406d36c0`, `FUN_1406d3b20`; OBSERVED), which
+//!   troved draws from [`Registry::fishing_pole`]. The cast's 0x24 `{0: 16}` and the end's
+//!   `WORLD_AREA_TAG {0: "FishingPoolGroup"}` are not sent.
 //!
 //! - The client predicts the cast, the bite and every animation, and holds no catch table: the
-//!   catch, its loot and the bait's uses are the server's (FACT, 0x202's catch slots are empty in
-//!   the client).
+//!   catch, its loot and the bait's uses are the server's (FACT, 0x202's catch slots are empty).
 //! - A cast fishes a cell whose liquid tag a pole the player owns carries in its 0xD4 tags, a
 //!   pool's cell by the cell beneath it (FACT `FUN_1406d3800`, `FUN_140583800`): [`pole_fishes`].
 //! - The bite starts at t0 + u(f8) × (f11 − f10) + f10 and its window ends u(f9) + 3 s later, 0.5 s
 //!   more on the authority, u one xorshift128 step from the seed (FACT `FUN_1406d6b20`,
-//!   `FUN_1406d7080`, `FUN_140554670`): [`bite_window`], with the seeds of
-//!   [`Instance::bobber_seeds`].
+//!   `FUN_1406d7080`, `FUN_140554670`): [`bite_window`].
 //! - A catch is drawn by liquid, pool, bait and place ([`Instance::draw_catch`]): without a bait a
 //!   boot (FACT, the tutorial's text), with one the boot at data/fishing.yaml's odds (WIKI); then a
-//!   rarity by the pool's or the bait's row of `fishingraritydata`, a fish among the liquid's
+//!   rarity by the pool's or the bait's `fishingraritydata` row, a fish among the liquid's
 //!   candidates of that rarity (the open list's rares only the place's, a pool's only its
-//!   family's), a size class by the bait's row of `fishtrophydata` and a weight in that class's
-//!   slice of the fish's band (INFERRED, `fishweightdata` field 0 the classes' shares; WIKI
-//!   trophies the heaviest).
-//! - A fishing pool (kind 179) is a placed pool item's cell, which carries the item's 0x64 body
-//!   to the client (INFERRED, as a seed's; [`crate::BlockCatalog::with_bodies`]). A catch there
-//!   draws by that body (FACT, the install's fields):
-//!   its liquid (field 7), its rarity row (field 8) and its family's fish. G13: its count, drawn in
-//!   field 0 at its first catch and held by the world alone (never saved), drops by one a catch,
-//!   and at 0 the cell becomes its liquid as the world's edit (`Instance::fish_pool`;
-//!   INFERRED from `KFishingEvent` PoolDeactivated and the reset perk that re-converts 179). G14:
-//!   the real client's cast list has no 179, so whether it casts at a pool at all is unsettled;
-//!   troved takes the cast.
-//! - A flowed cell ([`crate::flow`]) is fished as its still liquid: the lure and the catch read
-//!   the cell the client is shown, flowing kinds named by their liquid in data/fishing.yaml.
+//!   family's), a size class by the bait's `fishtrophydata` row and a weight in that class's slice
+//!   of the fish's band (INFERRED, `fishweightdata` field 0 the classes' shares; WIKI trophies the
+//!   heaviest).
+//! - A fishing pool (kind 179) is a placed pool item's cell, which carries the item's 0x64 body to
+//!   the client (INFERRED; [`crate::BlockCatalog::with_bodies`]). A catch there draws by that body
+//!   (FACT): its liquid (field 7), its rarity row (field 8) and its family's fish. Its count, drawn
+//!   in field 0 at its first catch and never saved, drops by one a catch, and at 0 the cell becomes
+//!   its liquid as a world edit (`Instance::fish_pool`; INFERRED from `KFishingEvent`
+//!   PoolDeactivated). UNKNOWN: the real client's cast list has no 179, so whether it casts at a
+//!   pool at all is unsettled; troved takes the cast.
+//! - A flowed cell ([`crate::flow`]) is fished as its still liquid: the lure and the catch read the
+//!   cell the client is shown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -448,7 +434,6 @@ fn share(shares: &[f32], unit: f32) -> usize {
 
 /// A fish of size class `class`'s weight in hundredths of a pound: `unit` across its class's slice
 /// of its size's band (module docs).
-#[allow(clippy::cast_possible_truncation)] // a few hundred pounds at most, in hundredths
 fn weight(book: &FishingBook, fish: &Fish, class: usize, unit: f32) -> i32 {
     let band = (book.weights.get(&fish.size)).or_else(|| book.weights.get(&0));
     let [least, most] = band.copied().unwrap_or_default();
@@ -469,11 +454,10 @@ fn slice(shares: &[f32], class: usize) -> (f64, f64) {
     (below / total, (below + own) / total)
 }
 
-/// The catch data of the fish `path` given rather than caught (an admin's grant, FI4): version 1,
+/// The catch data of the fish `path` given rather than caught (an admin's grant): version 1,
 /// so it is not "Fermented", no trophy, and the middle of its size's band (ours); `None` for an
 /// item `book` holds no fish of.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)] // a few hundred pounds at most, in hundredths
 pub fn given(book: &FishingBook, path: &str) -> Option<FishData> {
     let fish = book.fish(path)?;
     let band = (book.weights.get(&fish.size)).or_else(|| book.weights.get(&0));
@@ -519,7 +503,6 @@ pub fn bite_window(t0: f64, f8: i32, f9: i32, f10: f32, f11: f32) -> (f64, f64) 
 
 /// The exe's one xorshift128 step from `seed` as a unit in `(0, 1)` (FACT `FUN_140554670`,
 /// `FUN_1405546b0`).
-#[allow(clippy::cast_sign_loss, clippy::cast_precision_loss)] // the seed's bits, as the exe's
 fn unit_of(seed: i32) -> f32 {
     let (x, w) = (123_456_789_u32, seed as u32);
     let t = x ^ (x << 11);
@@ -530,7 +513,6 @@ fn unit_of(seed: i32) -> f32 {
 /// A bobber's two seeds (0x206 fields 8 and 9), drawn over all 32 bits: a small seed would give a
 /// bite at the same moment every cast, as one step reads its high bits. Never 0x7FFFFFFF, which
 /// asks the authority to pick one.
-#[allow(clippy::cast_possible_truncation)] // the roll's high 32 bits
 pub(crate) fn bobber_seeds(dice: &mut Dice) -> (i32, i32) {
     let mut seed = || loop {
         let seed = (dice.roll() >> 32) as u32 as i32;
@@ -574,7 +556,7 @@ const CAST_LIFT: f32 = 0.4;
 /// `FUN_1406d7790`: a 0.1 box).
 const PROBE_HALF: f32 = 0.05;
 
-/// How far above its liquid's top a bobber floats (OBSERVED: water's cell + 0.501, exe.md 3.3).
+/// How far above its liquid's top a bobber floats (OBSERVED: water's cell + 0.501).
 const FLOAT: f32 = 0.001;
 
 /// A pole's projectile or bobber, as its spawn carries it ([`crate::ability_entities::AbilityEntityView`]).
@@ -587,8 +569,8 @@ pub enum FishingSpawn {
         /// Its gravity, in blocks per second squared.
         gravity: f32,
     },
-    /// A bobber, 0x206 f8 to f11: its two seeds and its bite range in seconds (G2: in its spawn,
-    /// as their flags 0x20 say they are sent).
+    /// A bobber, 0x206 f8 to f11: its two seeds and its bite range in seconds, sent in its spawn
+    /// (flags 0x20).
     Bobber {
         /// f8 and f9.
         seeds: [i32; 2],
@@ -673,13 +655,13 @@ pub struct Cast {
     spot: [f32; 3],
     /// When it began.
     began: Instant,
-    /// The projectile, the explosion and the bobber, as each is born.
+    /// The pole's projectile, once born.
     pub projectile: Option<EntityId>,
-    /// See [`Cast::projectile`].
+    /// The pole's explosion, once born.
     pub explosion: Option<EntityId>,
-    /// See [`Cast::projectile`].
+    /// The bobber, once born.
     pub bobber: Option<EntityId>,
-    /// The cell the bobber floats on and its cell then: a pool's catch reads its body (FI7).
+    /// The cell the bobber floats on and its cell then: a pool's catch reads its body.
     pub fished: Option<(BlockPos, Cell)>,
     /// When the bobber landed, t0.
     pub t0: Option<Instant>,
@@ -995,7 +977,7 @@ impl Instance {
         let range = content.fishing.speeds.get(&speed).copied();
         let range = range.unwrap_or(pole.bobber_fields.1);
         let (f8, f9) = self.bobber_seeds();
-        #[allow(clippy::cast_precision_loss)] // a cell's height in the world
+        // A cell's height in the world.
         let top = pos.y as f32 + liquid_top(content.data.liquids(), cell) + FLOAT;
         let spawn = EntitySpawn {
             parent: Some(lure.explosion),
@@ -1019,8 +1001,8 @@ impl Instance {
             cast.window = Some((after(start), after(end)));
         }
         debug!(%session, bite_s = start, window_end_s = end, "a bobber floats");
-        // To every player present, ahead of the state (OBSERVED: an observer's, goldens.md 1.2;
-        // a copy takes it in state 1 alone, FACT `FUN_1406d4640`).
+        // To every player present, ahead of the state (OBSERVED; a copy takes it in state 1 alone,
+        // FACT `FUN_1406d4640`).
         let spawned = WorldEvent::LureSpawned {
             player: entity,
             lure: bobber,
@@ -1032,7 +1014,6 @@ impl Instance {
 
     /// The first cell of the 0.1 box about `at` whose liquid a pole of `owned` fishes, with its
     /// cell, the box's own cell first (module docs).
-    #[allow(clippy::cast_possible_truncation)] // a world position's cell
     fn lure_cell(&self, owned: &[String], at: [f32; 3]) -> Option<(BlockPos, Cell)> {
         let content = self.content();
         let open = self.is_open();
@@ -1095,12 +1076,14 @@ impl Instance {
         }
         let mut events = Vec::new();
         if matches!(ended, Ended::Server | Ended::Late) {
-            // The owner first, then every other present, as the official timeout's (OBSERVED on
-            // an observer, goldens.md 1.2) and a hit's (`PlayerHurt`) go.
+            // The owner first, then every other present, as the official timeout's (OBSERVED) and a
+            // hit's (`PlayerHurt`) go.
             let cancel = WorldEvent::FishingCancelled { player: entity };
             let others = self.sessions().filter(|&to| to != session);
-            let told: Vec<SessionId> = std::iter::once(session).chain(others).collect();
-            events.extend(told.into_iter().map(|to| Outgoing::new(to, cancel.clone())));
+            events.extend(Outgoing::each(
+                std::iter::once(session).chain(others),
+                &cancel,
+            ));
         }
         events.extend(self.tell_state(session, 0));
         for id in [cast.projectile, cast.explosion, cast.bobber]
@@ -1125,8 +1108,7 @@ impl Instance {
             state,
         };
         let others = self.sessions().filter(|&to| to != session);
-        let told = std::iter::once(session).chain(others);
-        told.map(|to| Outgoing::new(to, event.clone())).collect()
+        Outgoing::each(std::iter::once(session).chain(others), &event).collect()
     }
 }
 
@@ -1157,11 +1139,10 @@ impl Instance {
         self.content().fishing.pool(path).map(|_| prefab_key(path))
     }
 
-    /// One catch off the pool at `pos` fished by `session`'s player (module docs, G13): its count
-    /// drawn in its body's field 0 at its first catch, and at 0 the cell becomes its body's liquid
-    /// (field 7) as the world's edit under the fisher's permit, told to every player present and
-    /// waking the flow. Where the fisher may not edit, the pool stays and draws its count anew.
-    /// Nothing for a cell that is no pool.
+    /// One catch off the pool at `pos` fished by `session`'s player (module docs): its count drawn
+    /// in its body's field 0 at its first catch, and at 0 the cell becomes its body's liquid (field
+    /// 7) as a world edit under the fisher's permit. Where the fisher may not edit, the pool stays
+    /// and draws its count anew. Nothing for a cell that is no pool.
     pub(crate) fn fish_pool(&mut self, session: SessionId, pos: BlockPos) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let Some((path, pool)) = (self.pool_at(pos))
@@ -1218,8 +1199,8 @@ impl Instance {
         biome.unwrap_or(self.kind().as_str()).to_owned()
     }
 
-    /// One use of the bait `session`'s player holds at `now` spent on a catch (module docs): at
-    /// its last its effect ends; nothing without one. G5: no message tells the uses.
+    /// One use of the bait `session`'s player holds at `now` spent on a catch: at its last its
+    /// effect ends; nothing without one.
     fn spend_bait(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(self.content());
         let Some(player) = self.player_mut(session) else {
@@ -1243,14 +1224,13 @@ impl Instance {
 
 /// The height of `cell`'s liquid above its bottom (FACT `FUN_14055cb20`, `FUN_140585630`): whole
 /// when it is full or falls, a flowing level's sixteenths, else still water's half (INFERRED for
-/// the other still kinds and a pool, G14).
+/// the other still kinds and a pool).
 fn liquid_top(liquids: &crate::flow::Liquids, cell: Cell) -> f32 {
     if cell.data & FULL != 0 && cell.kind != FISHING_POOL {
         return 1.0;
     }
     let level = cell.data & 0xF;
     if liquids.is_flowing(cell.kind) && level > 0 {
-        #[allow(clippy::cast_precision_loss)] // 1 to 15
         return level as f32 / 16.0;
     }
     0.5
@@ -1283,11 +1263,8 @@ impl Registry {
         events
     }
 
-    /// The catches the reels of `world` landed, at `now` (module docs, step FI6b): each drawn by
-    /// its liquid, bait and place, dropped for its fisher at the fished cell's centre as any loot
-    /// (OBSERVED: kind 92, tossed up, in the end frame), one use off its bait, `SpawnedLoot` of
-    /// its item's rarity to the fisher (G3) and the fisher's `ItemsFished` counted, boots too
-    /// (FACT "Catch Fish (or Boots!)"). A drop that fails is logged and pays nothing.
+    /// The catches the reels of `world` landed, at `now` (module docs). A drop that fails is logged
+    /// and pays nothing.
     pub(crate) fn land_catches(&mut self, world: WorldId, now: Instant) -> Vec<Outgoing> {
         let Some(instance) = self.instance_mut(world) else {
             return Vec::new();
@@ -1541,12 +1518,11 @@ mod tests {
             }
         }
 
-        // The bite window of the design's seeds, as the exe computes it, from the decompile
-        // (not this code):
-        // $ python3 -I target/agents/notes/fishing/scratch-apply/bite.py -559038737 305419896 8 13
+        // The bite window of these seeds as the exe computes it (from the decompile, not this
+        // code):
         // u(f8)=0.028441624715924263 u(f9)=0.7963563203811646
         // start=t0+8.142208099365234 end(client)=t0+11.93856430053711
-        //   end(authority)=t0+12.43856430053711  (one output line, wrapped here)
+        // end(authority)=t0+12.43856430053711
         let (start, end) = bite_window(0.0, 0xDEAD_BEEF_u32 as i32, 0x1234_5678, 8.0, 13.0);
         assert!((start - 8.142_208_099_365_234).abs() < 1e-9, "{start}");
         assert!((end - 12.438_564_300_537_11).abs() < 1e-9, "{end}");

@@ -1,8 +1,7 @@
 //! The flask: an item fed by a fuel pool, its charges 0x174 ([`ItemCharges`]), whose self-cast
 //! consumes one (0x10E f10, [`trove_content::tables::AbilityUse::consumes_charges`]). No rule here
 //! names a flask: they hold for the 23 `collections/flask/` prefabs because those are the loaded
-//! items that hold both (the flask design, section 2; exe.md of that design, sections 2 and 3). The
-//! rules, FACT but where marked:
+//! items that hold both. The rules, FACT but where marked:
 //! - Its capacity is its holder's stat f2, floored, when f2 names one, else f1 (`FUN_140732960`),
 //!   and it shows `clamp(pool, 0, capacity)` (`FUN_140732ac0`): a pool above its capacity shows the
 //!   capacity.
@@ -15,13 +14,13 @@
 //!   Each consume is heard by its holder's consume listeners, the emblems' 0x1E0, in its call,
 //!   so before the drink's effects (`FUN_1407453e0`; `effects::listener`).
 //! - Its use cooldown is its 0x10E f3, 0 on every flask, unless `data/tuning.yaml`'s
-//!   `flask.use_cooldowns` names it ([`use_cooldowns`]): the owner's trial of 60 s on the
+//!   `flask.use_cooldowns` names it ([`use_cooldowns`]): a trial of 60 s on the
 //!   Death-Defying Vial, `collections/flask/vial_auto`, whose official value is 0. The 5 s after an
 //!   equip is the worn 0x322 `equip_flask_cooldown_5`, keyed by the same path
 //!   ([`crate::cooldowns`]).
 //! - A use the engine refuses, of an item whose use consumes charges, is told its pool's call that
 //!   changed nothing, so that a client that predicted the consume shows the count again (FACT
-//!   `FUN_1406dbbc0` calls `FUN_1406dc030` when nothing changed; the flask design's section 2).
+//!   `FUN_1406dbbc0` calls `FUN_1406dc030` when nothing changed).
 //! - A refiller 0x176 fills every item at its slot types that holds charges to its capacity, and
 //!   its user's health and energy as its f1 and f2 say (FACT `FUN_140733640`; [`Refiller`]): the
 //!   Rejuvenation Station. Nothing else refills: no respawn, class switch or time (FACT, OBSERVED).
@@ -56,8 +55,7 @@ pub const FLASK_SLOT_TYPES: [i64; 3] = [7, 30, 31];
 
 /// Whether the item at `path` is one the flask holds, its use at [`FLASK_SLOT_TYPES`]: a vial or
 /// an emblem, whose worn list goes on effect by effect when the whole does not run yet
-/// (`Instance::put_on_worn`; the flask design's section 2: an emblem whose listener waits still
-/// greys the vial).
+/// (`Instance::put_on_worn`), since an emblem whose listener waits still greys the vial.
 #[must_use]
 pub fn in_flask(abilities: &AbilityUses, path: &str) -> bool {
     let slot = abilities.get(path).and_then(|item| item.slot_type);
@@ -69,7 +67,6 @@ pub fn in_flask(abilities: &AbilityUses, path: &str) -> bool {
 #[must_use]
 pub fn capacity(charges: &ItemCharges, stats: Option<&StatSheet>) -> i64 {
     match usize::try_from(charges.capacity_stat) {
-        #[allow(clippy::cast_possible_truncation)]
         Ok(stat) => stats.map_or(0, |stats| stats.value(stat).floor() as i64),
         Err(_) => charges.capacity,
     }
@@ -78,7 +75,6 @@ pub fn capacity(charges: &ItemCharges, stats: Option<&StatSheet>) -> i64 {
 /// The count an item of `capacity` shows of a `pool` (module docs).
 #[must_use]
 pub fn shown(pool: f32, capacity: i64) -> i64 {
-    #[allow(clippy::cast_possible_truncation)]
     (pool.trunc() as i64).clamp(0, capacity.max(0))
 }
 
@@ -148,7 +144,6 @@ impl Sim {
             let Some(max) = self.content.fuels.get(fuel).map(|def| def.max) else {
                 continue;
             };
-            #[allow(clippy::cast_precision_loss)]
             let amount = stored.unwrap_or(full) as f32;
             self.fuel.seed(holder, fuel, amount.clamp(0.0, max));
         }
@@ -190,7 +185,6 @@ impl Sim {
         let mut events = Vec::new();
         for path in items {
             if let Some((fuel, full)) = self.pool_of(holder, &path) {
-                #[allow(clippy::cast_precision_loss)]
                 events.extend(self.set_fuel(holder, fuel, full as f32, now));
             }
         }
@@ -233,7 +227,6 @@ impl Sim {
             trace!(%holder, "a consume of an item at none; nothing consumed");
             return false;
         }
-        #[allow(clippy::cast_precision_loss)]
         let left = (shown - 1) as f32;
         out.events.extend(self.set_fuel(holder, fuel, left, now));
         self.hear_consume(holder, path, now, depth, out);
@@ -280,7 +273,6 @@ impl Registry {
             .fuel
             .of(holder)
             .find(|(kind, _)| *kind == fuel)?;
-        #[allow(clippy::cast_possible_truncation)]
         Some(pool.amount.trunc() as i64)
     }
 

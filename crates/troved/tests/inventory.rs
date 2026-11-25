@@ -1,5 +1,5 @@
-//! Inventory requests end to end (docs/gear-plan.md step 5): trove-client throws part of a stack
-//! of blocks away, splits a stack and merges it back, swaps two stacks, gives one to the first
+//! Inventory requests end to end: trove-client throws part of a stack of blocks away, splits a
+//! stack and merges it back, swaps two stacks, gives one to the first
 //! personal chest, sorts the build bag, which merges two stacks, and sets a quick slot of build
 //! mode. A tap reads each answer, an update of the own entity with the changed slots alone, and
 //! logging in again finds everything as it was left. The players are the synthetic builder's,
@@ -86,6 +86,7 @@ fn content() -> Arc<WorldContent> {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(SWORD)
     });

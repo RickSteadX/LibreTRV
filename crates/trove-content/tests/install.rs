@@ -5,9 +5,8 @@
 //! on any build; the figures of builds 103-455 and 103-457 are in docs/research/s6-content-census.md,
 //! p4-content-formats.md and gear-items.md.
 //!
-//! The passes over all archives run on up to 8 threads. Even on one CPU in the dev profile the full
-//! hash pass (3,310 archives, 1.9 GB inflated) takes about 3.5 s and the slowest test about 6 s on
-//! the development host, so every pass covers the whole install.
+//! The passes over all archives run on up to 8 threads; even on one CPU the full hash pass takes
+//! seconds, so every pass covers the whole install rather than a sample.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -884,8 +883,7 @@ fn every_class_hangs_its_gear_on_its_attach_points() {
 
 /// Gardening's tables read, the cans and the waterer and harvester mounts'
 /// abilities say how they tend, the mounts list them, the upkeep interactive's requirements let
-/// anyone tend outside a Home world, and the Water Sponge takes water (gardening steps GD1, GD6
-/// and GD8).
+/// anyone tend outside a Home world, and the Water Sponge takes water.
 #[test]
 fn gardening_reads_its_plants_cans_and_waterer() {
     let install = require_install!();
@@ -973,7 +971,7 @@ fn gardening_reads_its_plants_cans_and_waterer() {
 }
 
 /// Fishing's tables read as one book: the poles and the liquids they fish, the bite ranges, the
-/// fish, the per-liquid candidates and the Lure's bait (fishing and liquid flow step FI3).
+/// fish, the per-liquid candidates and the Lure's bait.
 #[test]
 fn the_fishing_book_reads_the_install() {
     let install = require_install!();

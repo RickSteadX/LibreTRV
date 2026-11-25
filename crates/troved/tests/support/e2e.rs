@@ -48,7 +48,7 @@ pub fn config_for(identity: TestIdentity) -> ClientConfig {
 }
 
 /// A session for `glyph` that will log in at `as_addr` (troved's AS, or a tap). No I/O yet.
-pub async fn session_at(as_addr: SocketAddr, config: ClientConfig) -> Session {
+async fn session_at(as_addr: SocketAddr, config: ClientConfig) -> Session {
     let target = trove_client::guard::resolve(&as_addr.to_string(), Duration::from_secs(5))
         .await
         .expect("127.0.0.1 passes the guard");
@@ -281,7 +281,7 @@ impl Tap {
 }
 
 /// `WORLD_READY` and so on; the hex id for a type the schema does not name.
-pub fn type_label(type_id: u32) -> String {
+fn type_label(type_id: u32) -> String {
     trove_client::type_name(type_id).map_or_else(|| format!("0x{type_id:08X}"), str::to_owned)
 }
 
@@ -313,7 +313,7 @@ async fn relay(shared: Arc<TapShared>, client: TcpStream, leg: Leg) {
         let leg = Arc::clone(&leg);
         async move {
             while let Some(Ok(segment)) = from_client.next().await {
-                let messages = messages_of(segment.payload.clone());
+                let messages = messages_of(segment.payload);
                 let current = {
                     let mut leg = leg.lock().unwrap();
                     if *leg == Leg::WorldPort
@@ -347,7 +347,7 @@ async fn relay(shared: Arc<TapShared>, client: TcpStream, leg: Leg) {
         let leg = Arc::clone(&leg);
         async move {
             while let Some(Ok(segment)) = from_server.next().await {
-                let messages = messages_of(segment.payload.clone());
+                let messages = messages_of(segment.payload);
                 let current = *leg.lock().unwrap();
                 let frame = pass(
                     &shared,

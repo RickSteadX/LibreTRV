@@ -1,5 +1,5 @@
 //! A world's PvP and protection switches: stored and audited by trove-store, then in force in the
-//! loaded instance at once (docs/refactor.md step 5.1). The protection switch's re-send to a hub of
+//! loaded instance at once. The protection switch's re-send to a hub of
 //! map columns is in `columns.rs`.
 
 use trove_store::{NewWorld, StoreError, WorldId, WorldKind};

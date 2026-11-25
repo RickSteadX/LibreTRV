@@ -1,5 +1,5 @@
-//! A player's inventory in the registry, and the gear plan's seams with the worlds work: loot given
-//! to its owner ([`Registry::drop_loot`]) and the power rank ([`Registry::power_rank`]).
+//! A player's inventory in the registry, loot given to its owner ([`Registry::drop_loot`]) and the
+//! power rank ([`Registry::power_rank`]).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -53,6 +53,7 @@ fn items() -> ItemCatalog {
             level: 0,
             rolls: Vec::new(),
             effects: String::new(),
+            bound: true,
         }),
         name_key: format!("{}_name", path.rsplit('/').next().unwrap_or(path)),
         ..ItemDef::new(path)
@@ -229,19 +230,19 @@ fn loot_falls_as_cubes_that_fly_to_their_owner_go_and_are_noticed() {
         WorldEvent::LootGone { .. } | WorldEvent::LootNoticed { .. }
     )));
     let later = now + Duration::from_secs_f32(flight + 0.01);
-    let gone: Vec<(SessionId, EntityId)> = t
+    let gone = t
         .registry
         .tick(later)
         .into_iter()
-        .filter_map(|out| match out.event {
-            WorldEvent::LootGone { cube, at: gone_at } => {
+        .filter(|out| match out.event {
+            WorldEvent::LootGone { at: gone_at, .. } => {
                 assert_eq!(gone_at, at);
-                Some((out.to, cube))
+                true
             }
-            _ => None,
+            _ => false,
         })
-        .collect();
-    assert_eq!(gone.len(), 4);
+        .count();
+    assert_eq!(gone, 4);
     let noticed: Vec<(SessionId, Vec<_>)> = t
         .registry
         .tick(now + Duration::from_secs(1))
@@ -436,8 +437,8 @@ fn gear_waits_for_its_owners_loot_within_reach_and_then_flies_to_it() {
     );
 }
 
-/// Badges and leaderboards step BL3's fixes: a drop's stacks are play (`Act::Gained`), now or
-/// when its waiting cubes are looted; an admin's grant of the same, through `grant_loot`, is not.
+/// A drop's stacks are play (`Act::Gained`), now or when its waiting cubes are looted; an admin's
+/// grant of the same, through `grant_loot`, is not.
 #[test]
 fn a_drop_counts_as_play_and_an_admins_grant_does_not() {
     let mut t = harness();
@@ -585,7 +586,7 @@ fn loot_needs_its_owner_in_its_world() {
 }
 
 /// The power rank is the base's and the class level's, 15 at level 1, with no class records,
-/// item or bonus in this content (the sources are `stats.rs`'s).
+/// item or bonus in this content.
 #[test]
 fn the_power_rank_is_the_base_and_the_class_level_s() {
     let mut t = harness();

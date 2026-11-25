@@ -1,11 +1,11 @@
-//! A full login with distinctive marker values in the ticket, the email, the account id, the
-//! client constant, a chat channel name, chat lines (admin commands among them), the tokens, the
-//! made-up class body troved builds its players from (a string of it) and the display name the
-//! own entity carries, and a visible puppet's name, which the client gets in the puppet's full
-//! entity beside the class body's string, and a line the puppet says, then the profile's reset, logged at trace level in both
-//! formats without the redaction writer, plus the refusal paths that see the same markers (unknown
-//! account, wrong token, replayed map-data token, an oversized login frame). None of the markers
-//! may appear:
+//! A full login with distinctive marker values in the ticket, the email, the account id, the client
+//! constant, a chat channel name, chat lines (admin commands among them), the tokens, the made-up
+//! class body troved builds its players from (a string of it) and the display name the own entity
+//! carries, and a visible puppet's name, which the client gets in the puppet's full entity beside
+//! the class body's string, and a line the puppet says, then the profile's reset, logged at trace
+//! level in both formats without the redaction writer, plus the refusal paths that see the same
+//! markers (unknown account, wrong token, replayed map-data token, an oversized login frame). None
+//! of the markers may appear:
 //!
 //! - in any log line (the display name included);
 //! - in the `Debug` output of the server, its world endpoints or its lifecycle notifications (the
@@ -34,9 +34,8 @@
 
 mod support;
 
-use std::io::{self, Write};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rusqlite::types::ValueRef;
@@ -86,30 +85,6 @@ const VIEWER_EMAIL: &str = "zq.e2e.marker9@example.invalid";
 const VIEWER_NAME: &str = "Zqnamemarker9";
 /// The count of an inventory request the rules refuse: never in the logs.
 const COUNT_MARKER: i64 = 735_102_468;
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Captured {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
-fn file_bytes(path: &std::path::Path) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_default()
-}
 
 /// Every word of `text` (its runs of letters and digits).
 fn words_of(text: &str) -> impl Iterator<Item = &str> {
@@ -468,7 +443,6 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
         .to_raw()
     };
 
-    // AS login.
     let mut as_conn = Client::connect(harness.as_addr()).await;
     assert!(as_handshake(&mut as_conn, VERSION).await);
     as_conn
@@ -930,7 +904,7 @@ async fn no_secret_reaches_the_logs_debug_output_admin_results_or_the_database()
     for suffix in ["", "-wal", "-shm"] {
         let mut path = harness.db_path.clone().into_os_string();
         path.push(suffix);
-        files.push(file_bytes(std::path::Path::new(&path)));
+        files.push(std::fs::read(&path).unwrap_or_default());
     }
     assert!(!files[0].is_empty());
     // The class bodies' mark only where the store keeps the prefab paths of the items a new

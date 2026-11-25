@@ -1,4 +1,4 @@
-//! The weekday Daily Bonus (rewards design section 4.4): the world service
+//! The weekday Daily Bonus: the world service
 //! `DailyLootBonusService`'s 0x228, whose f0 is the weekday the Welcome screen shows (FACT, the
 //! client does not work out the day, `FUN_1403a4230`), and `OnLoginBonus`, which opens it.
 

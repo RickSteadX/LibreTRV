@@ -5,6 +5,8 @@
 //! errors about the key file carry no content, and [`assert_bytes_eq`] reports lengths and
 //! offsets only. This module does not name the crate under test, so the library's unit tests
 //! (via `#[path]`) and the integration tests share it.
+
+// Each test binary uses only some of these helpers.
 #![allow(dead_code)]
 
 use std::fmt;

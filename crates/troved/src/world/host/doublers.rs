@@ -1,29 +1,28 @@
-//! The Dragon Coin Boosts (challenges design 3.10, step CH6): the shop's
-//! `item/consumable/dragoncoin_double_*`, whose use puts on a claim modifier (0x39A,
-//! `effects/effect_dragoncoin_double_*`) as a boost ([`trove_world::boosts`]).
+//! The Dragon Coin Boosts: the shop's `item/consumable/dragoncoin_double_*`, whose use puts on a
+//! claim modifier (0x39A, `effects/effect_dragoncoin_double_*`) as a boost
+//! ([`trove_world::boosts`]).
 //!
-//! FACT, the exe (target/agents/notes/challenges/exe-ch6.md, `FUN_1405d4810`, `FUN_14063e540`):
-//! each claim paid to the holder runs its held modifiers in their order. For each of a modifier's
-//! entries `{item, factor}` the claim's count of that item is multiplied by the factor, the extra
-//! at most what is left of the modifier's coins (s1 f1) once what it gave (s1 f2) is taken off;
-//! the extra is counted in s1 f2 and the client told by the effect's `SetQuantityGained (float)`.
-//! When f2 reaches f1 the effect ends. A modifier of f1 below 1 has no limit. Each multiplies what
-//! the ones before it left, so two held compound.
+//! FACT, the exe (`FUN_1405d4810`, `FUN_14063e540`): each claim paid to the holder runs its held
+//! modifiers in their order. For each of a modifier's entries `{item, factor}` the claim's count of
+//! that item is multiplied by the factor, the extra at most what is left of the modifier's coins
+//! (s1 f1) once what it gave (s1 f2) is taken off; the extra is counted in s1 f2 and the client
+//! told by the effect's `SetQuantityGained (float)`. When f2 reaches f1 the effect ends. A modifier
+//! of f1 below 1 has no limit. Each multiplies what the ones before it left, so two held compound.
 //!
 //! Ours:
 //! - A claim is every claim paid to a player in a world: a reward of play paid at once, a CLAIM or
 //!   CLAIM ALL of the window, a hidden claim paid at the join (`WorldHost::grant_inner`'s
 //!   `Cost::Claim` and `Cost::Claimed`). The items of one give are taken together, not claim by
 //!   claim, and the extra goes into the same give, into the bag; the receipts keep the template's
-//!   counts (G16).
+//!   counts.
 //! - What each modifier gave is kept with the player ([`COIN_DOUBLERS_KEY`]), in the commit of the
 //!   give that counted it (its mark), and forgotten at a new use of its boost. One that runs out
 //!   ends at once, and its boost's time left goes in the same commit.
 //! - The count is told at the end of the give's own frame, an effect RPC on the holder as every
-//!   effect RPC the official server sends, and again at the join when one is held (G15: the exe's
+//!   effect RPC the official server sends, and again at the join when one is held (the exe's
 //!   sender, the form and the time unseen). A modifier that ran out ends after that frame.
 //! - A Boost is put on by its use from the bag, as the potion is, though its text says "Boost is
-//!   applied automatically on purchase"; its time runs as a boost's (backlog `chal-doubler`).
+//!   applied automatically on purchase"; its time runs as a boost's.
 
 use std::collections::BTreeMap;
 
@@ -185,7 +184,7 @@ impl WorldHost {
     }
 
     /// The counts of `doubled` for the end of their gives' frame to `session`'s client: one
-    /// `SetQuantityGained` on the own entity per modifier that counted (G15).
+    /// `SetQuantityGained` on the own entity per modifier that counted.
     pub(super) fn doubled_counts(
         &self,
         session: SessionId,
@@ -223,7 +222,7 @@ impl WorldHost {
     }
 
     /// The counts of the claim modifiers `session`'s player of `account` holds at its join, for
-    /// those that gave something (G15).
+    /// those that gave something.
     pub(super) fn doublers_at_join(
         &self,
         store: &mut Store,

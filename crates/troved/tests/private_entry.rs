@@ -1,6 +1,5 @@
-//! The hub entry on the real file (docs/refactor.md step 4.3): the shared hub entry
-//! (`troveps-world-entry/2`) that troved builds its players into, rendered for a made-up player as
-//! troved serves it ([`HubEntry`]).
+//! The hub entry on the real file: the shared hub entry (`troveps-world-entry/2`) that troved
+//! builds its players into, rendered for a made-up player as troved serves it ([`HubEntry`]).
 //!
 //! The file comes from a private capture and stays outside the repository: the test runs only when
 //! `TROVEPS_PRIVATE_ENTRY` names it, reads it in place and prints message type ids, counts and

@@ -1,5 +1,5 @@
 //! Placed objects: decorations, crafting stations and the other placeables that are entities
-//! rather than blocks (docs/showcase.md, step W7).
+//! rather than blocks.
 //!
 //! One row per object: the prefab path it is spawned from (owned by troved; the store only checks
 //! its length and that it holds no control character), the block cell it stands on, its turn about

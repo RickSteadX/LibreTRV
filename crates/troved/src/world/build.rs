@@ -1,4 +1,4 @@
-//! Block edits on the wire (item 2 of docs/showcase.md, steps W5 and W7): what a player's build
+//! Block edits on the wire: what a player's build
 //! requests are, how a block becomes a map cell, and the wear of damaged blocks.
 //!
 //! # Requests
@@ -18,7 +18,7 @@
 //! The world host carries a request out against trove-world ([`super::host::WorldHost::build`]),
 //! only within [`BUILD_REACH`] of where trove-world has the player.
 //!
-//! # Placed objects (W7)
+//! # Placed objects
 //!
 //! A held item that places an object is placed as an object spawned from the prefab its placement
 //! material names, turned by `SetPlacement`'s fourth parameter in quarter turns (INFERRED from one
@@ -28,20 +28,14 @@
 //! # Blocks as map cells
 //!
 //! A map cell holds a block kind, a data word and a light word ([`trove_content::kiwi::Cell`]).
-//! [`trove_world::material_cell`] is the one place where a block's material becomes a cell, and
-//! [`trove_world::Instance::cell_at`] the one place that says which cell the client is shown at a
-//! position; the study behind the first is docs/research/s9-map-columns.md section 12:
+//! [`trove_world::material_cell`] is the one place a material becomes a cell, and
+//! [`trove_world::Instance::cell_at`] the one place that says which cell the client sees at a
+//! position (docs/research/s9-map-columns.md section 12):
 //!
-//! - kind: the material's block type. OBSERVED: in 22 kinds of the captured maps (dirt, grass,
-//!   stone and 19 more), solid cells hold data words that equal a value of a block item or palette
-//!   entry of the same type.
-//! - data: the material's value (`0xRRGGBB`, or a variant index) as it is, in bits 0-23, and 0
-//!   above (the rotation and the other small fields the building tool writes there). OBSERVED with
-//!   the client's chunk grammar: every solid cell of kinds 1, 2 and 3 of the s1b entry holds its
-//!   material's value unchanged (docs/research/protocol-map/world.md section 2.3; the r-low order of
-//!   s9 section 12 was the 16-bit rotation of the shifted reader). UNKNOWN for the colour kinds (18
-//!   glass, 24 placeable colour, 55 glowing): no captured colour cell holds a palette or item
-//!   colour. The flags go nowhere here.
+//! - kind: the material's block type (OBSERVED in 22 kinds of the captured maps).
+//! - data: the material's value (`0xRRGGBB` or a variant index) in bits 0-23, 0 above (OBSERVED:
+//!   every solid cell of kinds 1 to 3 of the s1b entry, docs/research/protocol-map/world.md section
+//!   2.3). UNKNOWN for the colour kinds (18 glass, 24 placeable colour, 55 glowing).
 //! - light: 0 for a block, sky light 15 for air (OBSERVED in most cells, s9 section 3).
 //!
 //! Which override list carries what is in [`protocol::override_lists`] (FACT for 103-457).
@@ -73,8 +67,7 @@ use crate::protocol::{self, CellOverride};
 pub(crate) const BUILD_REACH: f32 = 12.0;
 
 /// How far a hit or a destruction may reach: generous, since ranged attacks break blocks from afar
-/// and a refusal puts a block the client already took away back (the owner's check of
-/// 2026-10-22: mined blocks must stay gone); ours.
+/// and a refusal puts a block the client already took away back (mined blocks must stay gone); ours.
 pub(crate) const BREAK_REACH: f32 = 64.0;
 
 /// Most blocks one `DamageBlocks` names that are taken; ours (S1's carried one each).
@@ -160,7 +153,7 @@ impl BuildRequest {
 
 /// An item RPC payload's parameters: the nested parameters before the final `0x00`
 /// (s7-net-events section 3.1).
-fn payload_params(payload: &[u8]) -> Option<Vec<Param>> {
+pub(crate) fn payload_params(payload: &[u8]) -> Option<Vec<Param>> {
     let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
     net_event::parse_params(inner).ok()
 }

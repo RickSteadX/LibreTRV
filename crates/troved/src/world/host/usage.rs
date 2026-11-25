@@ -1,11 +1,11 @@
-//! What the host counts of play for the telemetry (`crate::telemetry`, step TM4), summed across
+//! What the host counts of play for the telemetry (`crate::telemetry`), summed across
 //! players and never by account: the acts of data/metrics.yaml's feeds by world kind and tier,
 //! the dungeons cleared by kit, the Shadow Tower floors cleared by floor and difficulty, and once
 //! a `sample_every_s` its real players (`Seat::Client`; puppets are left out) by world, biome and
 //! zone level, and class. A world is named by its kind and tier, a biome by its key, a class and
 //! a kit by the game's names: no name, id or position leaves the host.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use trove_store::WorldId;
@@ -50,7 +50,7 @@ impl WorldHost {
             ChestRole::ShadowChest => "shadow_chest",
             ChestRole::Vault => "vault",
         };
-        let world = self.label_of_session(session);
+        let world = (self.registry.world_of(session)).and_then(|world| self.label_of(world));
         if let Some(tally) = self.tally.as_mut() {
             tally.usage("chest", role, world, 1, 0);
         }
@@ -128,7 +128,7 @@ impl WorldHost {
     /// adventure ground by its kind), and by class.
     fn sample_players(&mut self, since: Duration) {
         let seconds = since.as_secs();
-        let mut by_world: std::collections::BTreeMap<WorldId, (String, u64)> = Default::default();
+        let mut by_world = BTreeMap::new();
         let mut uses = Vec::new();
         let clients = self.members.iter().filter(|(_, m)| m.seat == Seat::Client);
         for (session, _) in clients {
@@ -147,7 +147,7 @@ impl WorldHost {
                 continue;
             };
             let at = view.position;
-            #[allow(clippy::cast_possible_truncation)] // a block column
+            // The block column it stands in.
             let biome = instance.adventure_ground().and_then(|ground| {
                 let zone = ground.zone_at(at.x.floor() as i32, at.z.floor() as i32)?;
                 let zone = ground.recipe().zones.get(zone)?;
@@ -174,11 +174,6 @@ impl WorldHost {
         for (what, key, label) in uses {
             tally.usage(what, key, Some(label), seconds, 0);
         }
-    }
-
-    /// `session`'s world as the telemetry names it, when it is in one.
-    fn label_of_session(&self, session: SessionId) -> Option<String> {
-        self.label_of(self.registry.world_of(session)?)
     }
 
     /// `world` as the telemetry names it ([`world_label`]), when it is loaded.

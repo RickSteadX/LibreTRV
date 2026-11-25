@@ -96,7 +96,7 @@ pub struct Purchase<'a> {
     /// Profile `extra` keys and the values they then hold (troved's deals a purchase claims, the
     /// mark of a claim paid).
     pub marks: &'a [(&'a str, &'a Value)],
-    /// The claims it writes (rewards design section 2.2).
+    /// The claims it writes.
     pub claims: &'a [ClaimWrite<'a>],
 }
 

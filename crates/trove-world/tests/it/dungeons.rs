@@ -1,4 +1,4 @@
-//! Dungeons of the owner's kits (docs/research/w11-dungeons.md), when `TROVEPS_DUNGEONS` names
+//! Dungeons of real kits (docs/research/w11-dungeons.md), when `TROVEPS_DUNGEONS` names
 //! the folder, joined as troved joins them by the archive's and the cut lairs' when
 //! `TROVEPS_DUNGEON_ARCHIVE` and `TROVEPS_LAIRS` name theirs: every kit read and assembled, and
 //! adventure worlds of four tiers placing them. Counts only: nothing of the kits is printed or
@@ -23,7 +23,7 @@ use trove_world::worlds::{Biome, TierWorld, ZoneLevel, ZoneRole};
 use trove_world::zones::Hex;
 
 #[test]
-fn private_the_owners_kits_assemble_and_stand_in_the_worlds() {
+fn private_dungeon_kits_assemble_and_stand_in_the_worlds() {
     let Ok(dir) = std::env::var("TROVEPS_DUNGEONS") else {
         return;
     };

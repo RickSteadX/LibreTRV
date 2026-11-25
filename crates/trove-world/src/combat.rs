@@ -24,24 +24,22 @@ use crate::mobs;
 mod hit;
 mod melee;
 
+pub(crate) use hit::STABILITY;
 pub use hit::{
     CRITICAL_HIT_CHANCE, CRITICAL_HIT_DAMAGE, CombatStats, DARK, DOUBLE_HIT_CHANCE, Dealt,
     INCOMING_DAMAGE, LIGHT, NO_DAMAGE_FACTORS, OUTGOING_DAMAGE, PHYSICAL_DAMAGE, SPELL_DAMAGE,
-    STABILITY, damage_dealt, damage_taken, knockback, light_factor,
+    damage_dealt, damage_taken, knockback,
 };
-// docs/abilities-plan.md step 5: damage type 4.
-pub use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
-pub(crate) use melee::bound;
-pub(crate) use melee::rotate;
-pub(crate) use melee::segment_segment;
-pub use melee::{Anchor, HAND_REACH, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
+// Damage type 4's class preference.
+pub(crate) use hit::{CLASS_PREFERRED, PreferredType, class_preferred};
+pub use melee::{Anchor, MAX_ANCHORS, MeleeReach, Sweep, TARGET_RADIUS};
+pub(crate) use melee::{bound, rotate, segment_segment};
 
 /// The attack of a strike of `kind` whose ability troved knows no damage of (a puppet's, or an
 /// ability whose attack hurts through a part troved does not read): `combat`'s `player_damage`
 /// flat plus the attacker's physical damage, its `ability_factor` times both for a class ability,
 /// critical at the attacker's chance with the knight's multiplier 1. Ours.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn unknown_attack(kind: HitKind, combat: &Combat) -> DamageInfo {
     let factor = kind.factor(combat);
     DamageInfo {
@@ -55,7 +53,7 @@ pub fn unknown_attack(kind: HitKind, combat: &Combat) -> DamageInfo {
 
 /// A player's swing hits targets this near on the ground plane, this far above or below, and
 /// within this angle of its facing or this near at any angle (INFERRED from the hits of S1,
-/// s8-combat section 8.4). Since 2026-10-27 the rule of a swing whose ability has no melee volume
+/// s8-combat section 8.4). The rule of a swing whose ability has no melee volume
 /// in the install ([`Strike::Swing`]); one that has swings it ([`Strike::Melee`], [`MeleeReach`]),
 /// which keeps the arc, the close range and the height for a shape on a bone.
 pub const SWING_REACH: f32 = 3.0;
@@ -130,16 +128,16 @@ pub enum Strike {
 }
 
 /// An engine-run melee's own hit, its 0x6C's f0, and its item's 0x82 slot type, which a held hit
-/// override of that slot type replaces for one strike (knight steps KN1 and KN2,
-/// [`crate::Registry::strike_with`]), and its item's tags, which its hits carry.
+/// override of that slot type replaces for one strike
+/// ([`crate::Registry::strike_with`]), and its item's tags, which its hits carry.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineMelee<'a> {
     /// Its hit.
     pub hit: &'a trove_content::tables::DamageParameters,
     /// Its item's slot type, `None` without one.
     pub slot_type: Option<i64>,
-    /// Its item's 0xD4 tags, the 0x6C's own item's and not a picker's (INFERRED; the Lunar
-    /// Lancer's design D27), which its holder's 0x12C f16 and f30 read.
+    /// Its item's 0xD4 tags, the 0x6C's own item's and not a picker's (INFERRED from the
+    /// Lunar Lancer), which its holder's 0x12C f16 and f30 read.
     pub tags: &'a [String],
 }
 
@@ -178,7 +176,7 @@ impl HitKind {
     }
 }
 
-// ----- docs/abilities-plan.md step 5: the effect form of a hit -----
+// ----- The effect form of a hit -----
 
 /// How a hit's `DamageReceived` names it, beside what hit ([`HitKind`]): what troved needs to
 /// tell an effect's hit from a strike's (docs/research/abilities-icemage.md section 3.8), in
@@ -339,7 +337,6 @@ impl Dice {
 
     /// A number in `[0, 1)` for a hit's rolls ([`damage_dealt`]): the top 24 bits of the next
     /// roll.
-    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn unit(&mut self) -> f32 {
         (self.roll() >> 40) as f32 / (1u64 << 24) as f32
     }

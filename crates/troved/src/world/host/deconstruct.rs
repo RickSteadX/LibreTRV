@@ -1,17 +1,17 @@
-//! A player's collect at a Loot Collector (lc/design-lc-final.md section 2): the window's
-//! `Deconstruct` names its station by its entity id, which [`WorldHost::station_at`] resolves as a
-//! forge's, kept when it is one of the [`crafting::DECONSTRUCTORS`] whose interaction requirement
-//! (0x1DE) the player meets, as a craft's station's. trove-world checks and collects each item
+//! A player's collect at a Loot Collector: the window's `Deconstruct` names its station by its
+//! entity id, which [`WorldHost::station_at`] resolves as a forge's, kept when it is one of the
+//! [`crafting::DECONSTRUCTORS`] whose interaction requirement (0x1DE) the player meets, as a
+//! craft's station's. trove-world checks and collects each item
 //! ([`trove_world::Registry::deconstruct`]); the player and the others of its world are told as of
 //! any inventory change, and the player alone of the items that failed (the encode table's
 //! `DeconstructFailed` row). A row's lock is kept the same way ([`WorldHost::set_lock`]), and a
-//! `BuyBack` is done at the station found the same way ([`trove_world::Registry::buy_back`]).
-//! Each piece collected gives its player its style, its model's (FACT quest text "Collect All ...
-//! unlock styles"; OBSERVED style grants beside `Deconstruct`; the key INFERRED), kept as its row
+//! `BuyBack` is done at the station found the same way ([`trove_world::Registry::buy_back`]). Each
+//! piece collected gives its player its style, its model's (FACT quest text "Collect All ... unlock
+//! styles"; OBSERVED style grants beside `Deconstruct`; the key INFERRED), kept as its row
 //! (`super::collections`), which pays its mastery: 10 points for a Helmet's, 1 for any other's
 //! (`super::progress`). A fish collected joins its player's Fish collection (0x1BC field 13) by its
-//! item path, the first of a species paying the Fish source's mastery (FACT the texts "Loot
-//! Collect it to gain resources and add it to your collection", "New Fish Species!").
+//! item path, the first of a species paying the Fish source's mastery (FACT the texts "Loot Collect
+//! it to gain resources and add it to your collection", "New Fish Species!").
 
 use std::sync::Arc;
 
@@ -19,6 +19,7 @@ use tracing::warn;
 use trove_content::tables::collection_type::{EQUIPMENT_APPEARANCE, FISH};
 use trove_content::tables::{RecipeItem, Requirement, Station, item_type};
 use trove_store::Store;
+use trove_world::deconstruct::DeconstructRecord;
 use trove_world::{InventoryError, Outgoing, WorldEvent};
 
 use super::{SessionId, WorldHost, crafting, unlocks};
@@ -26,7 +27,6 @@ use super::{SessionId, WorldHost, crafting, unlocks};
 /// A Loot Collector window's `Deconstruct` or `BuyBack`, as the client sends it.
 #[derive(Debug, Clone)]
 pub(crate) struct Deconstruct {
-    /// Which of the two.
     pub(crate) operation: Operation,
     /// Each item's global slot and count, or of a Buy Back each record's key and count, in the
     /// window's order.
@@ -50,6 +50,15 @@ pub(super) fn unix_ms() -> u64 {
     since.map_or(0, |since| {
         u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
     })
+}
+
+/// The records of the items a collect among `events` took.
+fn collected_records(events: &[Outgoing]) -> impl Iterator<Item = &DeconstructRecord> {
+    let logs = events.iter().filter_map(|out| match &out.event {
+        WorldEvent::Deconstructed { log, .. } => Some(log),
+        _ => None,
+    });
+    logs.flatten().filter_map(|(_, record)| record.as_ref())
 }
 
 impl WorldHost {
@@ -96,13 +105,8 @@ impl WorldHost {
     /// (0x4A), which the player now owns as its style (module docs).
     fn styles_collected(&self, events: &[Outgoing]) -> Vec<String> {
         let content = self.registry.content();
-        let records = events.iter().filter_map(|out| match &out.event {
-            WorldEvent::Deconstructed { log, .. } => Some(log),
-            _ => None,
-        });
-        let items = records.flatten().filter_map(|(_, record)| record.as_ref());
-        let models =
-            items.filter_map(|record| content.items.get(&record.item.prefab)?.blueprint.clone());
+        let models = collected_records(events)
+            .filter_map(|record| content.items.get(&record.item.prefab)?.blueprint.clone());
         models.collect()
     }
 
@@ -111,12 +115,7 @@ impl WorldHost {
     /// time (module docs).
     fn fish_collected(&self, events: &[Outgoing]) -> Vec<String> {
         let content = self.registry.content();
-        let records = events.iter().filter_map(|out| match &out.event {
-            WorldEvent::Deconstructed { log, .. } => Some(log),
-            _ => None,
-        });
-        let items = records.flatten().filter_map(|(_, record)| record.as_ref());
-        let fish = items.filter(|record| {
+        let fish = collected_records(events).filter(|record| {
             let def = content.items.get(&record.item.prefab);
             def.is_some_and(|def| def.item_type == item_type::FISH)
         });

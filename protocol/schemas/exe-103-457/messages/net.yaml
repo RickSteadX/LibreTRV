@@ -35,6 +35,7 @@ NET_NM:
     inner:
       - CHANNEL_JOIN
       - CHAT_MESSAGE
+      - CLUB_STATE
       - NM_ACCOUNT_ID
       - NM_ACK
       - NM_CHANNEL_LEFT

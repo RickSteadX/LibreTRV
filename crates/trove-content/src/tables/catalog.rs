@@ -13,10 +13,10 @@
 //!
 //! | Component | Fields | [`ItemDef`] |
 //! |---|---|---|
-//! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 17 rarity override, 20 the Loot Collector's lock rarity | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `rarity_override`, `lock_rarity` |
+//! | 0x62 identity | 1 name key, 2 category, 5 description key, 8 stackable, 9 rarity, 10 item type, 14 tradable, 17 rarity override, 20 the Loot Collector's lock rarity | `name_key`, `category`, `description_key`, `stackable`, `rarity`, `item_type`, `tradable`, `rarity_override`, `lock_rarity` |
 //! | 0x4A model | 0 blueprint | `blueprint` |
 //! | 0x82 equippable | 0 slot type, 1 modifiers, 3 power rank key, 4 class | [`Equip`] |
-//! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects | [`Gear`] |
+//! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects, 11 bound | [`Gear`] |
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
 //! | 0xA0 conveyance (s1) | 3 the abilities its rider gets, 4 the accessories | `riding_abilities`, [`MountAccessory`] |
@@ -29,6 +29,7 @@
 //! | 0x170 channelled use (s1) | 0 its seconds | `channel` |
 //! | 0x2DE booster | 1 and 2 a level-up booster's factors, 5 a focus's augment | [`Booster`] |
 //! | 0x1E2 lockbox (s1) | 0 unlock rules, 1 to 3 the tiers' loot tags | [`Lockbox`] |
+//! | 0x19E club card (s1) | 0 the club type it makes | `club_card` ([`ClubType`]) |
 //! | 0x31C consumable (s1) | 0 the entities its use spawns | `spawns` |
 //! | 0x1FC coin, 0x26C unlocker (s1) | 0 the store category, 1 an unlocker's product | [`StoreItem`] |
 //! | 0x3B0 decay | 5 its `quantitydecay` rules (0 quantity, 1 duration, 3 kind) | [`DecayRule`] |
@@ -58,6 +59,41 @@ pub const MOUNT_DATA_COMPONENT: u64 = 0xA0;
 /// The lockbox component, `LockboxComponent` (index 241): what opens a lootbox and the loot tag
 /// of each tier (FACT, on 299 items of 103-457).
 pub const LOCKBOX_COMPONENT: u64 = 0x1E2;
+
+/// The Club Card component (index 207): an item whose use names and makes a club of its type
+/// (FACT: `item/clubcard` and `item/clubcard_storage` of 103-457; never sent, flags 0x3).
+pub const CLUB_CARD_COMPONENT: u64 = 0x19E;
+
+/// The kind of club a Club Card makes, `KClubType` (FACT: 0x19E section 1 field 0, 0 on
+/// `item/clubcard`, 1 on `item/clubcard_storage`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+pub enum ClubType {
+    /// 0: a club with its own world to build in.
+    World,
+    /// 1: a vault club, whose world holds its chests and is not modifiable (WIKI).
+    Storage,
+}
+
+impl ClubType {
+    /// The type of `KClubType` value `value`; `None` for another.
+    #[must_use]
+    pub fn from_value(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::World),
+            1 => Some(Self::Storage),
+            _ => None,
+        }
+    }
+
+    /// Its `KClubType` value.
+    #[must_use]
+    pub fn value(self) -> u8 {
+        match self {
+            Self::World => 0,
+            Self::Storage => 1,
+        }
+    }
+}
 
 /// The consumable component (index 398): an item its use alone uses up, spawning entities (FACT,
 /// the ring boxes').
@@ -165,6 +201,11 @@ pub struct Gear {
     /// Field 9: a string the weapon's look copies into its effect parts (FACT, `FUN_1407c13f0`,
     /// `FUN_14077d8b0`), empty in every equipment prefab.
     pub effects: String,
+    /// Field 11, default true: whether a piece above rarity 12 (Radiant1) is kept from trades and
+    /// the market (FACT `FUN_1407682e0` reads it). Every prefab that sets it sets it to 1 (FACT, 317 of 317),
+    /// and troved sends the prefab's value, so troved's Stellar and higher gear never trades until
+    /// the field is sent per piece.
+    pub bound: bool,
 }
 
 /// One rolled stat of gear: a `StatRollInfo`.
@@ -173,9 +214,9 @@ pub struct StatRoll {
     /// Field 0: the stat.
     pub stat: i64,
     /// Field 3: the operation of the stat's modifier, 1 (Add) in the prefabs. OBSERVED: in all
-    /// 7,525 of the 7,526 official pieces of the goldens each roll's field 3 was the operation of its piece's
-    /// modifier of the same place in 0x82 field 1, 0 (MultiplySum) for the percent of maximum
-    /// health and 1 for every other stat. Rows stored before it was read take 1.
+    /// 7,525 of the 7,526 official pieces of the goldens each roll's field 3 was the operation of
+    /// its piece's modifier of the same place in 0x82 field 1, 0 (MultiplySum) for the percent of
+    /// maximum health and 1 for every other stat. Rows stored before it was read take 1.
     #[serde(default = "add_op")]
     pub op: i64,
     /// Field 7: the stat's boosts; another needs it below 2 (FACT, `FUN_14078a5e0` case 5), and
@@ -317,7 +358,7 @@ impl Gem {
     /// order (FACT: the client allows Reroll Stat while a gem holds fewer rolls than these,
     /// `FUN_140682660`; flat and percent health are two). On a plain gem field 1's; on a Fierce
     /// gem field 3's, which holds field 1's. Where an entry is in both lists, field 1's weight is
-    /// kept; that changes nothing today, as a Fierce gem's field 3 holds all of field 1.
+    /// kept.
     #[must_use]
     pub fn offered(&self) -> Vec<WeightedStat> {
         let mut offered: Vec<WeightedStat> = Vec::new();
@@ -343,7 +384,7 @@ pub struct Booster {
     /// 12.5 %); 0 on the other boosters.
     pub augment: f32,
     /// Field 2, 1 when unset (FACT): what a level-up booster multiplies a gem level's chance by
-    /// (INFERRED, gear upgrade design section 7.4: 1.5 on the Glittering Horseshoe, "+50 %").
+    /// (INFERRED: 1.5 on the Glittering Horseshoe, "+50 %").
     pub chance: f32,
     /// Field 1, 1 when unset (FACT): what it multiplies the chance of going two levels by
     /// (INFERRED: 5 on the Lapis Luckbug, "Double +500 %").
@@ -400,7 +441,7 @@ impl Default for Booster {
     }
 }
 
-/// What an item gives through the store (module docs; shop design section 5.3).
+/// What an item gives through the store (module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum StoreItem {
     /// 0x1FC: a coin, and the category of the store page it opens.
@@ -416,7 +457,7 @@ pub enum StoreItem {
 
 /// One rule of 0x3B0 field 5, a `quantitydecay` held in a `polymorphicobject`, its fields in the
 /// held object's f1 (FACT: the serializers `FUN_1406ea3d0` and `FUN_1406ea670`, the 875 rules of
-/// 103-457; shop notes decay-r1.md).
+/// 103-457).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DecayRule {
     /// Field 3: the `KDecayableType`, the clock it runs on (`trove_world`'s decay).
@@ -452,7 +493,7 @@ pub const BADGE_COMPONENT: u64 = 0x256;
 /// The dragon soul component (index 301), on the dragon souls.
 pub const DRAGON_SOUL_COMPONENT: u64 = 0x25a;
 
-/// What fills a tome or a leaflet, and what a fill pays (0x284; rewards design section 5.1).
+/// What fills a tome or a leaflet, and what a fill pays (0x284).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TomeDef {
     /// Field 0: the charge a fill takes (default 20,000, FACT).
@@ -486,6 +527,10 @@ pub struct ItemDef {
     pub stackable: bool,
     /// 0x62 field 9: the rarity ([`super::item_rarity`]).
     pub rarity: i64,
+    /// 0x62 field 14, default true: whether the item may trade and be listed, the first test of
+    /// the client's own (FACT `FUN_1407682e0`): 3,470 of the 7,205 `item/` prefabs of 103-457, flux
+    /// among them; no currency-bag item, no gem. The `_notrade` suffix is not the rule.
+    pub tradable: bool,
     /// 0x62 field 17: a rarity that overrides field 9, −1 for none (FACT, `FUN_140768630`). Gear's
     /// power rank reads field 9 itself (FACT, `FUN_14078aa90`).
     pub rarity_override: i64,
@@ -541,6 +586,8 @@ pub struct ItemDef {
     pub booster: Option<Booster>,
     /// 0x1E2: a lockbox's rules and tags.
     pub lockbox: Option<Lockbox>,
+    /// 0x19E section 1 field 0: the club a Club Card makes.
+    pub club_card: Option<ClubType>,
     /// 0x31C section 1 field 0, never sent: the entities its use spawns (a ring box's
     /// `<box>_loot_effect`, whose tag names its ring; INFERRED).
     pub spawns: Vec<String>,
@@ -557,7 +604,7 @@ pub struct ItemDef {
     /// 0x256 fields 0 and 1: a badge prefab's group and rank ([`super::BadgeTable`]).
     pub badge: Option<(String, i64)>,
     /// 0x25A section 1 fields 0 and 1: the dragon a soul counts for and the souls it adds (FACT,
-    /// the 16 `item/dragon/soul_*`; badges and leaderboards design section 2.1).
+    /// the 16 `item/dragon/soul_*`).
     pub dragon_soul: Option<(i64, i64)>,
     /// Sent whole, with an empty path: an item no install prefab holds, which the server makes
     /// (OBSERVED: every official ring came so). False for every prefab of the install.
@@ -578,6 +625,7 @@ impl ItemDef {
             category: String::new(),
             stackable: false,
             rarity: 0,
+            tradable: true,
             rarity_override: -1,
             item_type: -1,
             blueprint: None,
@@ -601,6 +649,7 @@ impl ItemDef {
             lock_rarity: -1,
             booster: None,
             lockbox: None,
+            club_card: None,
             spawns: Vec::new(),
             store_item: None,
             decay: Vec::new(),
@@ -641,6 +690,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         description_key: text(o, 5),
         stackable: int(o, 8).is_some_and(|v| v != 0),
         rarity: int(o, 9).unwrap_or_default(),
+        tradable: int(o, 14).is_none_or(|v| v != 0),
         item_type: int(o, 10).unwrap_or(-1),
         rarity_override: int(o, 17).unwrap_or(-1),
         lock_rarity: int(o, 20).unwrap_or(-1),
@@ -679,6 +729,7 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                 })
                 .collect(),
             effects: text(o, 9),
+            bound: int(o, 11).is_none_or(|v| v != 0),
         }),
         appearance: component(&entity, 0x1ba, |o| {
             o.get(0).and_then(Value::as_object).map(Appearance::read)
@@ -791,6 +842,8 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
                     .unwrap_or_default()
             }),
         }),
+        club_card: second(CLUB_CARD_COMPONENT)
+            .and_then(|card| ClubType::from_value(int(&card, 0).unwrap_or_default())),
         spawns: second(CONSUMABLE_COMPONENT).map_or_else(Vec::new, |used| strings(&used, 0)),
         store_item: second(COIN_COMPONENT)
             .map(|coin| StoreItem::Coin(text(&coin, 0)))

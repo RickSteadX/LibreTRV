@@ -1,30 +1,29 @@
-//! An account's collections (docs/gear-plan.md step 14): what it owns, what it chose for its bar,
-//! and what that adds to its stats and power rank.
+//! An account's collections: what it owns, what it chose for its bar, and what that adds to its
+//! stats and power rank.
 //!
 //! An account owns a collectable when the game gives it every player (the install's
-//! `collections/unlocks` defaults, with the default mount and magrider), when it is a level skin
-//! of a class it owns at that level, when it earned it (a `collections` row of the kind's admin
-//! name, which survives restarts), or when an admin turned its all-collections test switch on
-//! ([`COLLECTIONS_ALL_KEY`], `account.collections`; the owner, 2026-11-23), which owns every
-//! collectable but the recipes and the badges play earns and writes no row
-//! ([`crate::world::content::PlayerBuilder::owns`], [`WorldHost::switch_collections`]).
-//! `collection.grant` writes rows, with what each collectable brings (the unlocks' child rules),
-//! and `collection.remove` deletes them; a default cannot be removed. Play writes them the same
-//! way ([`WorldHost::collect`]): an unlocker or a stash used, a craft, a claim, a store product
-//! and the Loot Collector's styles. A class's level skin writes no row; a class that first reaches
-//! it in play pays its mastery ([`WorldHost::class_mastery`]). What it owns makes its
-//! collection bonuses (`trove_world::stats::Source::Bonuses`, each collectable's
+//! `collections/unlocks` defaults, with the default mount and magrider), when it is a level skin of
+//! a class it owns at that level, when it earned it (a `collections` row of the kind's admin name,
+//! which survives restarts), or when an admin turned its all-collections test switch on
+//! ([`COLLECTIONS_ALL_KEY`], `account.collections`), which owns every collectable but the recipes
+//! and the badges play earns and writes no row ([`crate::world::content::PlayerBuilder::owns`],
+//! [`WorldHost::switch_collections`]). `collection.grant` writes rows, with what each collectable
+//! brings (the unlocks' child rules), and `collection.remove` deletes them; a default cannot be
+//! removed. Play writes them the same way ([`WorldHost::collect`]): an unlocker or a stash used, a
+//! craft, a claim, a store product and the Loot Collector's styles. A class's level skin writes no
+//! row; a class that first reaches it in play pays its mastery ([`WorldHost::class_mastery`]). What
+//! it owns makes its collection bonuses (`trove_world::stats::Source::Bonuses`, each collectable's
 //! 0x2E2 with no special case, FACT `FUN_14064dfe0`); the collectables on its bar their own
-//! modifiers and power rank under their slot types' names (`Source::Chosen`, gear-items.md
-//! section 6.1). A change goes the way every other does: 0x1BC and the bar in place
+//! modifiers and power rank under their slot types' names (`Source::Chosen`, gear-items.md section
+//! 6.1). A change goes the way every other does: 0x1BC and the bar in place
 //! ([`crate::world::content::HubEntry::changes`]), the stats and power rank through trove-world
-//! ([`trove_world::Registry::set_granted`]). Removing the collectable that stands on the bar
-//! clears its kind's choice, so its bar slot empties in place, and a slot whose collectable
-//! changes takes a fresh id; the kind of a conveyance its player rides keeps what it shows until
-//! the ride ends (docs/research/client-crashes.md).
+//! ([`trove_world::Registry::set_granted`]). Removing the collectable that stands on the bar clears
+//! its kind's choice, so its bar slot empties in place, and a slot whose collectable changes takes
+//! a fresh id; the kind of a conveyance its player rides keeps what it shows until the ride ends
+//! (docs/research/client-crashes.md).
 //!
-//! The badges with a group and rank are owned only as the store's
-//! [`trove_store::BADGE_COLLECTION`] rows, which a tier's claim and an admin's change add and
+//! The badges with a group and rank are owned only as the store's [`trove_store::BADGE_COLLECTION`]
+//! rows, which a tier's claim and an admin's change add and
 //! delete (`super::badges`).
 //!
 //! The first start after store migration 18 ([`MIGRATION_MARKER`]) replays what the rewards
@@ -67,7 +66,6 @@ pub(crate) const SWITCH_ACTION: &str = "account.collections";
 /// What an admin's change of an account's collections did ([`WorldHost::change_collections`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollectionsChanged {
-    /// The collectables whose ownership changed, by key.
     pub(crate) changed: Vec<String>,
     /// Whether the account's player was in a world and saw the change at once.
     pub(crate) online: bool,
@@ -561,7 +559,6 @@ impl WorldHost {
         })
     }
 
-    /// What `account` knows of the recipes.
     pub(crate) fn recipes_of(&self, store: &mut Store, account: AccountId) -> RecipesHeld {
         let book = &self.registry.content().recipes;
         let unlocked: Vec<String> = self.stored_recipes(store, account).into_iter().collect();

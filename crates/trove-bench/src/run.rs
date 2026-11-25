@@ -1,4 +1,4 @@
-//! `trove-bench run`, the sweep (design sections 3 to 5), in the driver's scope tools/bench.sh
+//! `trove-bench run`, the sweep, in the driver's scope tools/bench.sh
 //! made. It puts the slice at idle weight, reads its own caps back and takes the run's lock, then
 //! runs each column of the profile on a fresh troved in a unit of its own: worlds and accounts
 //! made, a fresh idle baseline, pre-explore of tier ground, the ladder of steps (ramp, warm-up,
@@ -246,8 +246,8 @@ pub async fn run(options: Options) -> Result<PathBuf> {
         flag.store(true, Relaxed);
     });
     let mut driver = Driver {
-        version: keys.profile.version_check.value.clone(),
-        keys: keys.keys.clone(),
+        version: keys.profile.version_check.value,
+        keys: keys.keys,
         options,
         windows,
         run,

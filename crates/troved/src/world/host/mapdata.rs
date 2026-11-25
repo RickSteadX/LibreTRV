@@ -21,11 +21,9 @@
 //!
 //! The client asks for a column within its view that it does not hold while it holds the four
 //! beside it, 2.5 s after it saw the gap and again while the gap lasts (`WORLD_COLUMN_REQUEST`
-//! on the world connection, FACT, docs/research/protocol-map/world.md section 2.4); it asked about
-//! every 4 s in the owner's sessions of 2026-10-21 to 2026-10-23, and troved used to ignore it. A
-//! column trove-world says the player holds goes to it again, ahead of a protection switch's
-//! re-send, the way those go ([`WorldHost::column_requested`]); one it does not hold is
-//! streaming's.
+//! on the world connection, FACT, docs/research/protocol-map/world.md section 2.4). A column
+//! trove-world says the player holds goes to it again, ahead of a protection switch's re-send,
+//! the way those go ([`WorldHost::column_requested`]); one it does not hold is streaming's.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -66,11 +64,10 @@ pub(crate) struct MapStream {
 /// The forms trove-world's garden plant events go out in ([`WorldHost::plant_changes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlantForm {
-    /// A sweep's rolls and withers (`PlantsChanged`): the bodies alone, then the stages (ours,
-    /// the gardening design's U3).
+    /// A sweep's rolls and withers (`PlantsChanged`): the bodies alone, then the stages (ours).
     Bodies,
     /// A harvest (`PlantsHarvested`): the cells with their bodies, then the stages (the cell
-    /// ours, U3).
+    /// ours).
     Harvest,
     /// A water (`PlantsWatered`): per chunk the stages first, then one change of the cells with
     /// their bodies, all in one map frame (OBSERVED once in the 103-463 water capture: 6 stages,
@@ -269,8 +266,7 @@ impl WorldHost {
 
     /// Sends the player of `session` what map streaming has due for it now
     /// ([`Registry::columns_due`]), paced as the official server paced its columns
-    /// ([`columns::StreamPacing`]; faster streaming crashed the real client, docs/flows.md section
-    /// 3, step 5).
+    /// ([`columns::StreamPacing`]; faster streaming crashed the real client).
     pub(super) fn send_streamed(&mut self, session: SessionId) {
         let pacing = self.stream_pacing;
         let now = Instant::now();
@@ -350,7 +346,7 @@ impl WorldHost {
     }
 
     /// The changes that show the player of `to` the garden plants `plants` of `world` in the form
-    /// `form` names, with the stage of each that names one (the gardening design's section 11).
+    /// `form` names, with the stage of each that names one.
     pub(super) fn plant_changes(
         &self,
         world: WorldId,

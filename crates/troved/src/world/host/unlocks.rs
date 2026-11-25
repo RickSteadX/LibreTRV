@@ -17,8 +17,7 @@
 //! design section 8). A recipe item of the badge's tag that leaves its player knowing every recipe
 //! of the tag's items teaches the badge's too (tuning.yaml's `gardening`: the Evolving seed's, the
 //! "Gardening Recipes" badge's claim, whose badge the tier `garden_recipe_badge` pays,
-//! `super::badges`; gardening step GD7), and
-//! is used up for it alone when the player knew the rest already.
+//! `super::badges`), and is used up for it alone when the player knew the rest already.
 //!
 //! An unlocker's other collectables of field 8 (a mount, an ally, wings, a style, a costume, an
 //! aura, ...) are used up the same way for those the account has not earned, kept as its rows with
@@ -76,14 +75,12 @@ impl Granted {
             || !self.collectables.iter().all(earned)
     }
 
-    /// It with `more` added.
     fn add(&mut self, more: Self) {
         self.recipes.extend(more.recipes);
         self.classes.extend(more.classes);
         self.collectables.extend(more.collectables);
     }
 
-    /// Whether it grants nothing.
     fn is_empty(&self) -> bool {
         self.recipes.is_empty() && self.classes.is_empty() && self.collectables.is_empty()
     }
@@ -352,9 +349,9 @@ impl WorldHost {
             debug!(session = %session, dragon, "a dragon soul not counted");
             return;
         };
-        let value = tally.souls_of(dragon).saturating_add(souls);
+        let total = tally.souls_of(dragon).saturating_add(souls);
         let count = tally.souls().len() + usize::from(tally.souls_of(dragon) <= 0);
-        let delta = protocol::souls_delta(count, &[(dragon.unsigned_abs(), value)]);
+        let delta = protocol::souls_delta(count, &[(dragon.unsigned_abs(), total)]);
         let Ok(delta) = delta.inspect_err(|error| warn!(%error, "a dragon soul not told")) else {
             return;
         };
@@ -364,9 +361,9 @@ impl WorldHost {
                 .members
                 .get_mut(&session)
                 .and_then(|m| m.tally.as_mut());
-            tally
-                .into_iter()
-                .for_each(|t| _ = t.put_souls(dragon, value, true));
+            if let Some(tally) = tally {
+                tally.put_souls(dragon, total, true);
+            }
         }
     }
 
@@ -473,8 +470,7 @@ impl WorldHost {
     /// player of `before` with its ids: its recipes, classes, the recipes `learnt` and the
     /// collectables `collected` it just earned ([`WorldHost::collect`]), a new emblem in the flask's
     /// first empty slot ([`WorldHost::fill_flask`]), each bar slot whose item changed under a fresh
-    /// id; the one step after every grant. Earned in `play`, they pay their
-    /// mastery (module docs).
+    /// id; called after every grant. Earned in `play`, they pay their mastery (module docs).
     pub(super) fn show_unlocked(
         &mut self,
         store: &mut Store,
@@ -490,10 +486,9 @@ impl WorldHost {
         let known = self.stored_recipes(store, account);
         if let Some(member) = self.members.get_mut(&session) {
             // A recipe learnt or a collectable earned may meet a badge's.
-            let tally = member.tally.as_mut();
-            tally
-                .into_iter()
-                .for_each(|tally| tally.due |= !learnt.is_empty() || given);
+            if let Some(tally) = member.tally.as_mut() {
+                tally.due |= !learnt.is_empty() || given;
+            }
             member.recipes = known;
             for (kind, key) in collected {
                 member.collected.insert(*kind, key.clone());

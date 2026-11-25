@@ -1,18 +1,17 @@
-//! The leaderboards troved answers (badges and leaderboards design sections 2.2 to 2.4, 4.1 to
-//! 4.3). A board is tracked when troved has its source, a contest-only one while a contest names
-//! it ([`super::Contests`]): an all-time `PlayerMetric` board ranks the counters as the store
-//! keeps them; any other a score per player, kept as a slot of its tally ([`Slot`]) and written
-//! with the counters. A slot holds its source's value (mastery, a class's power rank, the week's
-//! best time on a Shadow Tower floor set, lower first), or the gains in its period (counters,
-//! weighted for a class's effort while it is active, experience, a class's Paragon levels): see
-//! [`Source`]. A composite board sums its parts at the
-//! read. When a period ends every member's slots are written and start again at 0
-//! ([`WorldHost::roll_boards`]). A request is answered from the store's rows with this world's
-//! members' unwritten values laid over, a ranking kept `cache_ms` (data/leaderboards.yaml), and a
-//! session's requests past `requests_per_s` with a burst of `request_burst` are answered Throttled
-//! without a read. Any other board answers with no rows. A Friends request ranks the accounts it
-//! names and the player's among themselves. A player keeps up to `favorites_max` favourite boards
-//! in its profile's `extra` ([`FAVORITES_KEY`]), shown in its own 0x2D4 f1.
+//! The leaderboards troved answers. A board is tracked when troved has its source, a contest-only
+//! one while a contest names it ([`super::Contests`]): an all-time `PlayerMetric` board ranks the
+//! counters as the store keeps them; any other a score per player, kept as a slot of its tally
+//! ([`Slot`]) and written with the counters. A slot holds its source's value (mastery, a class's
+//! power rank, the week's best time on a Shadow Tower floor set, lower first), or the gains in its
+//! period (counters, weighted for a class's effort while it is active, experience, a class's
+//! Paragon levels): see [`Source`]. A composite board sums its parts at the read. When a period
+//! ends every member's slots are written and start again at 0 ([`WorldHost::roll_boards`]). A
+//! request is answered from the store's rows with this world's members' unwritten values laid over,
+//! a ranking kept `cache_ms` (data/leaderboards.yaml), and a session's requests past
+//! `requests_per_s` with a burst of `request_burst` are answered Throttled without a read. Any
+//! other board answers with no rows. A Friends request ranks the accounts it names and the player's
+//! among themselves. A player keeps up to `favorites_max` favourite boards in its profile's `extra`
+//! ([`FAVORITES_KEY`]), shown in its own 0x2D4 f1.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
@@ -31,7 +30,7 @@ use crate::protocol::{self, BOARD_OK, BOARD_THROTTLED, BOARD_UNAVAILABLE, BoardR
 use crate::world::net_event::{BoardAsk, BoardRequest};
 
 const LEADERBOARDS_YAML: &str = include_str!("../../../../../data/leaderboards.yaml");
-/// The profile `extra` key of a player's favourite boards (design section 4.4).
+/// The profile `extra` key of a player's favourite boards.
 pub(super) const FAVORITES_KEY: &str = "lb_favorites";
 
 #[derive(Deserialize)]
@@ -528,7 +527,7 @@ impl WorldHost {
     }
 
     /// At the end of a board's period, every member's scores written, then started again at 0,
-    /// and the scores of old periods removed (design section 2.3).
+    /// and the scores of old periods removed.
     pub(super) fn roll_boards(&mut self, store: &mut Store, now: Instant) {
         let wall = self.registry.wall_ms(now);
         if self.boards_end.is_some_and(|end| wall < end) {

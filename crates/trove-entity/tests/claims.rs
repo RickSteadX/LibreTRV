@@ -1,4 +1,4 @@
-//! The claim classes of the component schema (rewards step RW0): the claims of component 0x2E8
+//! The claim classes of the component schema: the claims of component 0x2E8
 //! in the forms the official server wrote them, built from made-up values, and every claim
 //! template of the install read by the class it names.
 

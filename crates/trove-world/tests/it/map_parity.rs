@@ -1,9 +1,8 @@
-//! Map parity against the real client (docs/worlds-plan.md step W10): the zone the 103-457 client
-//! gave each cell of a world troved made, logged with gdb on `FUN_140947320` while its world map was
-//! open (`tests/fixtures/map_parity`), against the port's answer for the same cell
-//! ([`trove_world::zones::ZoneLayout::zone_of`]). The fixtures hold troved's own values only: a
-//! tier's recipe and a seed of ours, the cells' axial coordinates and the zones' indices in the
-//! recipe's order, which is the order of the world definition's zone list.
+//! Map parity against the real client: the zone the 103-457 client gave each cell of a world
+//! troved made, logged with gdb on `FUN_140947320` with the world map open
+//! (`tests/fixtures/map_parity`), against [`trove_world::zones::ZoneLayout::zone_of`]. The
+//! fixtures hold only our own values: a tier's recipe, a seed, the cells' axial coordinates and
+//! the zone indices in the world definition's zone-list order.
 
 use std::fs;
 use std::path::Path;

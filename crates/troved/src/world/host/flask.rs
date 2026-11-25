@@ -1,4 +1,4 @@
-//! The flask (`trove_world::flask`; the flask design): its charges are kept between sessions in
+//! The flask (`trove_world::flask`): its charges are kept between sessions in
 //! `profile_meta`'s `extra` under [`FLASK_KEY`], seeded at the join and stored at the leave, which
 //! covers a change of world, and the count its bar slot shows goes with each change of its pool
 //! (`WorldHost::route`). OBSERVED: the count carried across worlds, logins and days (every own
@@ -35,7 +35,7 @@ pub(crate) struct Kept {
     /// troved kept none of starts with a full flask (ours).
     #[serde(default)]
     pub(crate) charges: Option<i64>,
-    /// The emblems in its two slots, 30 and 31, "" for none (flask step FE5).
+    /// The emblems in its two slots, 30 and 31, "" for none.
     #[serde(default)]
     pub(crate) emblems: [String; 2],
 }
@@ -71,14 +71,11 @@ impl WorldHost {
     }
 
     /// `session`'s player put the emblem `key` into the flask's slot `index`, or with `None` took
-    /// out what that slot holds: 0x22E's `Equip (key, index)` and `Unequip (index)` from its
-    /// collections window (`crate::world::game`). Checked as the authority checks, in order
-    /// (FACT `FUN_1406d9840`): the index is 0 or 1, the key is an emblem (the all-collections
-    /// switch owns any key), the account owns it, and it is in no other slot; a refusal changes
-    /// nothing and answers nothing. An `Equip` into a held slot replaces what it holds. The pair
-    /// is stored, then shown as [`WorldHost::choose`] shows a choice: the slot under a fresh id
-    /// in place, 0x22E and the binding, the stats (+50 power rank under `FlaskEffect1` or `2`)
-    /// and the wear, whose 0x322 greys the vial for 5 s (FACT `FUN_1406d9c70`; OBSERVED).
+    /// out what that slot holds (0x22E's `Equip (key, index)` and `Unequip (index)`). Checked as
+    /// the authority checks, in order (FACT `FUN_1406d9840`): the index is 0 or 1, the key is an
+    /// emblem, the account owns it, and it is in no other slot; a refusal answers nothing. The
+    /// pair is stored, then shown as [`WorldHost::choose`] shows a choice; the wear's 0x322
+    /// greys the vial for 5 s (FACT `FUN_1406d9c70`; OBSERVED).
     pub(crate) fn place_emblem(
         &mut self,
         store: &mut Store,
@@ -122,7 +119,7 @@ impl WorldHost {
     ) -> Result<(), EquipRefusal> {
         let member = self.members.get(&session).ok_or(EquipRefusal::NotInWorld)?;
         let players = self.entry.players();
-        let owned = |held: &String| players.owns_of(&member.collected, EMBLEM_KIND, held);
+        let owned = |held: &str| players.owns_of(&member.collected, EMBLEM_KIND, held);
         let (index, key) = if on {
             let empty = member.emblems.iter().position(|held| !owned(held));
             (empty.unwrap_or(0), Some(key))

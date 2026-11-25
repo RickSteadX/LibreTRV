@@ -1,9 +1,9 @@
-//! A leaderboard's answer, `WORLD_LEADERBOARD_ENTRIES` (badges and leaderboards design section
-//! 4.3; FACT, its handler `FUN_14025a710`): f1 the request's id, f3 the board, f4 the rows of the
+//! A leaderboard's answer, `WORLD_LEADERBOARD_ENTRIES` (FACT, its
+//! handler `FUN_14025a710`): f1 the request's id, f3 the board, f4 the rows of the
 //! board, f5 the rows sent, f6 to f8 the player's score, position and shown rank, f9 the result,
 //! f10 false (the ids are accounts, not clubs). f0 and f2 are left out (UNKNOWN). The own 0x2D4
-//! holds the player's favourite boards in f1 (section 4.4); its f0 stays empty (D-L4). The
-//! `leaderboardcontest` service's 0x2E6 lists the contests (section 4.6).
+//! holds the player's favourite boards in f1; its f0 stays empty. The `leaderboardcontest`
+//! service's 0x2E6 lists the contests.
 
 use trove_codec::wire::{put_varint, zigzag_encode};
 use trove_codec::{F64Bits, Message, RawMessage, Secret};

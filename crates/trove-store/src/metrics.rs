@@ -1,8 +1,7 @@
-//! Each account's lifetime counters, `KPlayerMetric` ids with a value (badges and leaderboards
-//! design section 2.1), and its leaderboard scores (section 2.2); a counter at 0 has no row. Every
-//! write names the account; a board's ranking reads every account's. [`crate::Profiles::reset`]
-//! snapshots and removes both. `lb_state` holds the server's `contests_since`, which no profile
-//! touches.
+//! Each account's lifetime counters (`KPlayerMetric` ids with a value) and its leaderboard
+//! scores; a counter at 0 has no row. Every write names the account; a board's ranking reads every
+//! account's. [`crate::Profiles::reset`] snapshots and removes both. `lb_state` holds the server's
+//! `contests_since`, which no profile touches.
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -36,7 +35,7 @@ pub(crate) fn canonical(conn: &Connection, account: AccountId) -> Result<(Value,
     Ok((json!(load(conn, account)?), Value::Array(scores)))
 }
 
-/// One leaderboard score of an account (module docs).
+/// One leaderboard score of an account.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Score {
     /// Its board.
@@ -162,7 +161,7 @@ impl Metrics<'_> {
         Ok(removed)
     }
 
-    /// Since when contests pay (design section 4.6): with `now`, the kept value, or `now` kept
+    /// Since when contests pay: with `now`, the kept value, or `now` kept
     /// when there is none; without, none, any kept one removed.
     pub fn contests_since(&mut self, now: Option<i64>) -> Result<Option<i64>> {
         let conn = &self.store.conn;

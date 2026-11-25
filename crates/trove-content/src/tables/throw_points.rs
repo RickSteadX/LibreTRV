@@ -110,7 +110,7 @@ mod tests {
         };
         let points = ThrowPoints::load(&Install::open(root).unwrap()).unwrap();
         let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3);
-        // OBSERVED, 103-457 (the rig read the same at the client's throws, 2026-10-31).
+        // OBSERVED, 103-457 (the rig read the same at the client's throws).
         let ice = points.get("icemage");
         assert!(near(ice.rest, DEFAULT_THROW_POINT) && near(ice.release, DEFAULT_THROW_POINT));
         let bard = points.get("bard");

@@ -1,7 +1,7 @@
 //! The store on the real file: the product books `trovecap product-books` cut
 //! (`troveps-product-books/1`) load, and the class page renders at 0 credits with every class for
 //! sale and resolvable to a class of the exe's enum; and the class page troved builds from its
-//! class table (docs/refactor.md step 4.1) compared with the captured one, product by product.
+//! class table compared with the captured one, product by product.
 //!
 //! The file comes from a private capture and stays outside the repository: the tests of it run
 //! only when `TROVEPS_PRIVATE_PRODUCT_BOOKS` names it, read it in place and print counts and field
@@ -28,7 +28,7 @@ fn the_real_product_books_sell_every_class_at_zero() {
         return;
     };
     let books = ProductBooks::load(&path).expect("the product books load");
-    let summary = books.summary().clone();
+    let summary = books.summary();
     eprintln!("product books: {summary}");
     assert!(summary.books >= 1 && summary.class_products > 0);
 
@@ -309,7 +309,7 @@ fn the_built_class_page_against_the_captured_one() {
         eprintln!("TROVEPS_PRIVATE_PRODUCT_BOOKS is not set; skipped");
         return;
     };
-    // The captured page as troved served it until step 4.1: every price 0 and every class Active.
+    // The captured page as troved once served it: every price 0 and every class Active.
     let books = ProductBooks::load(&path).expect("the product books load");
     let captured_book = books.book(CLASS_PAGE.as_bytes());
     let captured = binfab::parse_sections(&captured_book);

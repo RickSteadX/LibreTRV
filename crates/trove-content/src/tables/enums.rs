@@ -1,7 +1,7 @@
 //! The exe's enums that items, equipment and recipes hold, as named constants: `KItemType`,
-//! `KItemRarity`, the appearance types, `KCollectionType`, the equipment slot types, the recipes'
-//! item types and count increases, the professions, the forges' upgrade enums and the lockboxes'
-//! rule types.
+//! `KItemRarity`, the appearance types, `KCollectionType`, the Marketplace's `KItemCategory`, the
+//! equipment slot types, the recipes' item types and count increases, the professions, the forges'
+//! upgrade enums and the lockboxes' rule types.
 //!
 //! FACT: each is a reflected table of the 103-457 exe, entries of `{name pointer, value, 0}` ending
 //! in `None` = −1 (docs/research/gear-items.md section 2.2; docs/research/s7-action-content.md
@@ -145,6 +145,19 @@ exe_enum! {
         GEODE_COMPANION = 16 "GeodeCompanion",
         SECONDARY_SKIN = 17 "SecondarySkin",
         MEMENTO = 18 "Memento",
+    }
+}
+
+exe_enum! {
+    /// `KItemCategory`, the Marketplace's item types of `prefabs/auction/category` field 1 (FACT,
+    /// the table at `0x14134E9A0`), each the name of an item's 0x62 field 2 display
+    /// category and of a `$AuctionItemCategory_*` text.
+    item_category {
+        CRAFTING = 0 "Crafting",
+        ITEMS = 1 "Items",
+        BUILDING = 2 "Building",
+        DECORATION = 3 "Decoration",
+        BLOCKS = 4 "Blocks",
     }
 }
 
@@ -341,9 +354,8 @@ exe_enum! {
 }
 
 /// `KPlayerMetric`, the player counters of 0x1F2 field 0, by value; 0 names none (FACT, the
-/// reflected table of the 103-457 exe, `notes/leaderboards/scan/kplayermetric-table.tsv`: its
-/// order is not the names' string order, PVPPointsScored is 28). Badge goals and leaderboards read
-/// them (badges and leaderboards design section 2.1).
+/// reflected table of the 103-457 exe: its order is not the names' string order, PVPPointsScored
+/// is 28). Badge goals and leaderboards read them.
 #[rustfmt::skip]
 pub const PLAYER_METRICS: [&str; 147] = [
     "", "EnemyKills", "Deaths", "Revives", "Revived", "BlocksDestroyed", "BlocksPlaced",

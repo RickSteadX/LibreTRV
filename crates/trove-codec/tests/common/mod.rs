@@ -1,5 +1,6 @@
 //! Helpers shared by the integration tests.
 
+// Each test binary compiles this module and uses only some of the helpers.
 #![allow(dead_code)]
 
 use std::path::PathBuf;

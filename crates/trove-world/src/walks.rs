@@ -38,7 +38,6 @@ pub trait WalkCells {
 
 /// The cell that holds the point `at`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn cell(at: [f32; 3]) -> [i32; 3] {
     at.map(|v| v.floor() as i32)
 }
@@ -55,7 +54,7 @@ pub fn dropped(cells: &mut impl WalkCells, [x, y, z]: [i32; 3]) -> [i32; 3] {
 
 /// A walk's rules: its most A* pops, the highest climb and the deepest drop of a move, and the
 /// free cells over a standable cell.
-#[allow(missing_docs)]
+#[allow(missing_docs)] // the struct's doc names each field
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Query {
     pub limit: usize,
@@ -89,7 +88,7 @@ impl Query {
 
 /// A walk's answer: its path, its start first and its goal last (the straight try's two ends, or
 /// every cell of the A*'s), `None` where none was found; and the A* pops it took.
-#[allow(missing_docs)]
+#[allow(missing_docs)] // the struct's doc names each field
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Walked {
     pub path: Option<Vec<[i32; 3]>>,

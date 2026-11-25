@@ -1,18 +1,20 @@
-//! Equipping end to end (docs/gear-plan.md step 8): an admin grants trove-client a rolled hat, the
-//! client equips it with `EquipItem`, and one update of its own entity carries the bag slot left,
-//! the hat slot filled under a new id, the binding and the stats; `UnequipAndRemove` takes it back
-//! to the bag the same way; a Shadow hat at level 1 is refused, nothing sent. Gear on the model
-//! (step 9): two trove-clients see the hat one of them puts on, the style it puts over the hat
-//! and the hat taken off, each as the rig's part at its key, the head's hat and 0x1B6 in place.
-//! Upgrades (gear upgrade steps F3 to F7): a piece stored before the official form logs in with
-//! its amounts, a star at a Forge patches a piece in place for its flux, the rarity step keeps a
-//! worn piece's amounts and unbinds it below its new level, at a login too, the Chaos Forge draws
-//! a piece's last stats anew, and the Enchanted Forge adds a stat, boosts it, lowers the required
-//! level and puts an aura on a worn sword, which its rig shows (F8), and names the next aura
-//! before it is paid for (F9), the Gem Forge raises a socketed gem's stat for a focus (F11), and
-//! the Gems tab levels a gem up for its dust or fills its karma bar (F12).
-//! The items, the looks, the auras and the power ranks are made up; the players are the
-//! synthetic builder's.
+//! Equipping end to end: an admin grants trove-client a rolled hat, the client equips it with
+//! `EquipItem`, and one update of its own entity carries the bag slot left, the hat slot filled
+//! under a new id, the binding and the stats; `UnequipAndRemove` takes it back to the bag the same
+//! way; a Shadow hat at level 1 is refused, nothing sent. Gear on the model: two trove-clients see
+//! the hat one of them puts on, the style it puts over the hat and the hat taken off, each as the
+//! rig's part at its key, the head's hat and 0x1B6 in place.
+//!
+//! Upgrades: a piece stored before the official form logs in with its amounts, a star at a Forge
+//! patches a piece in place for its flux, the rarity step keeps a worn piece's amounts and unbinds
+//! it below its new level, at a login too, the Chaos Forge draws a piece's last stats anew, and the
+//! Enchanted Forge adds a stat, boosts it, lowers the required level and puts an aura on a worn
+//! sword, which its rig shows, and names the next aura before it is paid for, the Gem Forge raises
+//! a socketed gem's stat for a focus, and the Gems tab levels a gem up for its dust or fills its
+//! karma bar.
+//!
+//! The items, the looks, the auras and the power ranks are made up; the players are the synthetic
+//! builder's.
 
 mod support;
 
@@ -98,6 +100,7 @@ fn hat(path: &str, rarity: i64) -> ItemDef {
                 top: 0.0,
             }],
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(path)
     }
@@ -355,8 +358,8 @@ async fn an_equip_and_its_removal_go_in_place_and_the_rules_refuse() {
     harness.stop().await;
 }
 
-/// Gear upgrade step F3: a piece stored before the official form logs in with its amounts as
-/// stored and its rolls in that form.
+/// A piece stored before the official form logs in with its amounts as stored and its rolls in
+/// that form.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_legacy_piece_logs_in_in_the_official_form_with_its_amounts() {
     const LEGACY: u64 = 900_000_000_000_773;
@@ -2281,7 +2284,6 @@ async fn gems_log_in_with_their_rolls_in_the_official_form_and_stored_ones_keep_
         let (_, tier_low, tier_high, step) = ranges.into_iter().find(|r| r.0 == stat).unwrap();
         assert!((0.0..1.0).contains(&ups[0]), "{ups:?}");
         assert_eq!(ups[1..], vec![-1.0; steps]);
-        #[allow(clippy::cast_precision_loss)]
         let stepped = steps as f32 * step;
         assert_eq!((low, high), (tier_low + stepped, tier_high + stepped));
         assert_eq!(fractions, 1);

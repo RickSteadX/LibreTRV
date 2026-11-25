@@ -41,7 +41,7 @@ impl Token {
     }
 
     /// A token in `1..2^31`: positive as an i32, for `WORLD_LOGIN_FINISHED` field 1. INFERRED: the
-    /// client keeps that token in a 32-bit slot (static reading of the 103-457 client, 2026-10-21).
+    /// client keeps that token in a 32-bit slot (static reading of the 103-457 client).
     pub(crate) fn positive_i31() -> Result<Self, RandomError> {
         loop {
             let mut bytes = [0u8; 4];

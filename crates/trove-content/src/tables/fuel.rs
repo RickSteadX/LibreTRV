@@ -1,6 +1,6 @@
 //! The fuel definitions, `prefabs/fuel/<name>.binfab`, one per fuel type 1 to 15 by the exe's
-//! name table (FACT `FUN_1407dc7c0`, the table at 0x141329cc0; the ninja design's section 2.1),
-//! each `{0: type, 1: max, 2: mode, 3: rate, 4: [flags]}` (OBSERVED, the install).
+//! name table (FACT `FUN_1407dc7c0`, the table at 0x141329cc0), each
+//! `{0: type, 1: max, 2: mode, 3: rate, 4: [flags]}` (OBSERVED, the install).
 //! `prefabs/fuel/none` names type 2 too, but no type's name is `none`, so it is never read.
 
 use std::collections::BTreeMap;

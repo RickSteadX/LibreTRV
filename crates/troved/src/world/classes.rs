@@ -1,20 +1,12 @@
-//! How the client numbers classes on the wire, mapped to trove-world's [`ClassId`]s: one table,
-//! replaceable in one place.
+//! The client's wire class numbers, mapped to trove-world's [`ClassId`]s.
 //!
-//! `SetClass` carries an integer class (P1's hotkeys send `int class, uint 0`;
-//! docs/research/p1-message-layer.md section 3.2). The number is the class's value in the
-//! client's class enum, which the exe holds as a reflected table: 18 classes, `Knight` 0 to
-//! `Solarion` 17, whose names lowercased are the class file stems (OBSERVED,
-//! docs/research/s7-action-content.md section 2.5). The two `_ultimate` class files are not in
-//! it. The table agrees with every class number the S1 capture showed
-//! (docs/research/s1-gameplay-messages.md section 4.2). trove-world numbers its catalog by
-//! position in the class table sorted by file stem (`trove_world::ClassCatalog`), which does not
-//! match, so this table translates.
-//!
-//! The default is [`ClassNumbering::observed`], the pairs of [`CLASS_NUMBERS`] whose class the
-//! content has. A number it does not name is refused: troved leaves the class as it is and logs
-//! the number. For a build whose enum differs, update [`CLASS_NUMBERS`], or build a table with
-//! [`ClassNumbering::from_stems`] and hand it to [`crate::ServerBuilder::class_numbering`].
+//! `SetClass` carries the class's value in the client's class enum: 18 classes, `Knight` 0 to
+//! `Solarion` 17, whose lowercased names are the class file stems (OBSERVED,
+//! docs/research/s7-action-content.md section 2.5; it agrees with every number of the S1 capture).
+//! The `_ultimate` class files are not in it. trove-world numbers its catalog by sorted file stem
+//! instead, so this table translates. An unknown number is refused and logged. For a build whose
+//! enum differs, update [`CLASS_NUMBERS`] or pass [`ClassNumbering::from_stems`] to
+//! [`crate::ServerBuilder::class_numbering`].
 
 use std::collections::BTreeMap;
 
@@ -62,7 +54,7 @@ pub const CLASS_NUMBERS: [(i64, &str); 18] = [
 
 /// The names of the exe's class enum `KPlayerClass`, in the order of [`CLASS_NUMBERS`] (FACT: the
 /// strings at `0x14106dbe4` onward in the 103-457 exe), each the stem beside it lowercased.
-pub const CLASS_ENUM_NAMES: [&str; 18] = [
+pub(crate) const CLASS_ENUM_NAMES: [&str; 18] = [
     "Knight",
     "GunSlinger",
     "FaeTrickster",
@@ -86,7 +78,7 @@ pub const CLASS_ENUM_NAMES: [&str; 18] = [
 /// The name the exe's class enum gives the class of file stem `stem` ([`CLASS_ENUM_NAMES`]);
 /// `None` for a stem the enum does not name, such as the `_ultimate` variants.
 #[must_use]
-pub fn enum_name(stem: &str) -> Option<&'static str> {
+pub(crate) fn enum_name(stem: &str) -> Option<&'static str> {
     CLASS_ENUM_NAMES
         .iter()
         .copied()

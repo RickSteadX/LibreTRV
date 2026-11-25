@@ -19,8 +19,8 @@
 //! # Mobs and combat
 //!
 //! What troved sends while a spawned mob moves and fights, and when players and mobs hit each other
-//! (trove-world decides what happens and when, `Registry::tick` and `Registry::strike` since
-//! docs/refactor.md step 5.2; `crate::world::host` encodes its events, to whom and with which
+//! (trove-world decides what happens and when, `Registry::tick` and `Registry::strike`;
+//! `crate::world::host` encodes its events, to whom and with which
 //! delivery). The forms are those the official server used: docs/research/s8-mob-motion.md for
 //! motion and AI state, docs/research/s8-combat.md for hits on mobs and their deaths, and
 //! docs/research/s8-mob-attacks.md for hits on players and their health. In every official frame
@@ -164,7 +164,7 @@ pub fn ping_answer(own: u64, client_time: f64, world_time: f64) -> RawMessage {
 
 /// The actor of `ReceiveWorldTimeSynchronization`: entity 12, the world service the official
 /// `WORLD_SERVICE_STATE` names `worldhealthservice` (OBSERVED, s7-net-events section 5.2).
-pub const WORLD_SERVICE_ENTITY: u64 = 12;
+const WORLD_SERVICE_ENTITY: u64 = 12;
 
 /// How often the world clock is sent again: every 60.0 s (OBSERVED, p10 59.98 s, p90 61.51 s;
 /// s7-net-events section 5.2). The default of `timeouts.world_time_sync`.
@@ -218,7 +218,7 @@ pub fn aim_direction(shooter: u64, item: i64, aim: [f32; 3]) -> RawMessage {
 /// `ReceiveItemRPC {0: own, 1: (i64 picker, "SetActiveInteractable", int 232, string (string
 /// path)·00), 4: 202}`: the tier item, by `path`, that the fuel picker `picker` on the bar 0x194
 /// plays, "" for none, to its owner (FACT `FUN_1406dd2c0` sends it in mode 1; ours the form, a
-/// launcher's ([`aim_direction`]); the neon ninja's step NN6).
+/// launcher's ([`aim_direction`])).
 #[must_use]
 pub fn active_interactable(own: u64, picker: u64, path: &str) -> RawMessage {
     let mut payload = net_event::encode_params(&[Param::text(path.as_bytes().to_vec())]);
@@ -237,8 +237,7 @@ pub fn active_interactable(own: u64, picker: u64, path: &str) -> RawMessage {
 /// `ReceiveItemRPC {0: player, 1: (i64 item, "SetPositionTarget", int 60, string (vec3f target,
 /// vec3f position)·00), 4: 202}`: a player's teleport 0x78 on its ability `item` as the others see
 /// it, the two as its client sent them, field 4 the bar 0x194 (FACT `FUN_14075cb10` relays them in
-/// mode 2; OBSERVED 10 in the goldens; ours the field 4, a launcher's ([`aim_direction`]); the neon
-/// ninja's step NN10).
+/// mode 2; OBSERVED 10 in the goldens; ours the field 4, a launcher's ([`aim_direction`])).
 #[must_use]
 pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) -> RawMessage {
     let aim = [Param::Vec3f(target), Param::Vec3f(position)];
@@ -248,8 +247,7 @@ pub fn dash_aim(player: u64, item: u64, target: [f32; 3], position: [f32; 3]) ->
 
 /// `ReceiveItemRPC {0: player, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f
 /// velocity)·00), 4: 202}`: a player's leap 0x78 on its ability `item` as the others see it jump,
-/// field 4 the bar 0x194, as [`dash_aim`]'s (FACT `FUN_14075c980` sends it in mode 2; the Lunar
-/// Lancer's step LL7).
+/// field 4 the bar 0x194, as [`dash_aim`]'s (FACT `FUN_14075c980` sends it in mode 2).
 #[must_use]
 pub fn dash_leap(player: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     let bar = trove_world::inventory::ContainerKind::Bar.index();
@@ -259,8 +257,8 @@ pub fn dash_leap(player: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
 
 /// `ReceiveItemRPC {0: mob, 1: (i64 item, "SetLeapVelocity", int 60, string (vec3f velocity)·00),
 /// 4: 11}`: the item RPC of a mob's leap 0x78 on its ability `item`, which its ability slots 0x16
-/// hold (FACT the RPC; OBSERVED 103-463 capture 2026-11-14, the Dreadnought's 4 of 4 jumps in this
-/// form; Shadow Titans steps DN5 and T5).
+/// hold (FACT the RPC; OBSERVED 103-463 capture, the Dreadnought's 4 of 4 jumps in this
+/// form).
 #[must_use]
 pub fn leap_velocity(mob: u64, item: u64, velocity: [f32; 3]) -> RawMessage {
     leap_rpc(
@@ -400,7 +398,7 @@ pub fn box_consumed(own: u64, container: u32, item: u64) -> RawMessage {
 /// `ReceiveItemRPC (item, "OnBlocked", 398, (uint 0, ""))` on the container that holds a 0x31C
 /// item ([`super::store::item_rpc_reply`]): its use refused, kept, which the client shows as "You
 /// cannot use this item at this time." for the false and the empty reason (FACT, `FUN_140674630`,
-/// `FUN_140138e00`; progression map-exe section 2.2).
+/// `FUN_140138e00`).
 #[must_use]
 pub fn consumable_blocked(own: u64, container: u32, item: u64) -> RawMessage {
     super::store::item_rpc_reply(
@@ -535,7 +533,7 @@ pub const HEALTH_COMPONENT_ID: u32 = 1;
 /// Field 4 of `QueueCombatText`.
 pub const COMBAT_TEXT_COMPONENT_ID: u32 = 308;
 /// Field 4 of `PlayDyingEffects`.
-pub const DYING_EFFECTS_COMPONENT_ID: u32 = 32;
+const DYING_EFFECTS_COMPONENT_ID: u32 = 32;
 /// Field 4 of `CancelFishing`.
 pub const FISHING_COMPONENT_ID: u32 = 257;
 
@@ -680,7 +678,7 @@ const PARTS_WIRE: u64 = 0x1B2;
 /// The model rig (FACT, the schema).
 const RIG_WIRE: u64 = 0x50;
 
-/// Parts of `mob` came off (Shadow Titans step PG2): `parts` by their index in its 0x1B2 list of
+/// Parts of `mob` came off: `parts` by their index in its 0x1B2 list of
 /// `entries`: per part `DetachPart` as it comes off (FACT `FUN_1407046d0`, `FUN_140262000`), then
 /// one update of the entries' f1 and 0x50 f1 (FACT `FUN_1407043a0`; OBSERVED on the shadow knight,
 /// 75 of 75).
@@ -730,7 +728,7 @@ pub fn parts_lost(
 /// player: `away` the unit vector from its killer to it on the ground plane, and 2.0 where a
 /// mob's death has 4.0 (the PS4 server stub's death capture, INFERRED for PC,
 /// docs/research/ps4-stub.md section 4); 4.0 for one the server raises, a Pinnacle's (OBSERVED
-/// 103-463 capture 2026-11-14, 2 of 2).
+/// 103-463 capture, 2 of 2).
 #[must_use]
 pub fn player_dying_effects(player: u64, away: [f32; 3], raised: bool) -> RawMessage {
     let last = if raised { 4.0 } else { 2.0 };
@@ -749,7 +747,7 @@ pub fn player_dying_effects(player: u64, away: [f32; 3], raised: bool) -> RawMes
 
 /// `OnFloorSetCompleted {0: own, 1: (int floor − 1, int difficulty, f32 seconds, list[int]), 4:
 /// 313}`: the player's run cleared floor `floor` (from 1) at `difficulty` in the run's `seconds`,
-/// with the floor's list (OBSERVED 103-463 capture 2026-11-14, 6 of 6; the list's meaning
+/// with the floor's list (OBSERVED 103-463 capture, 6 of 6; the list's meaning
 /// UNKNOWN). The client's 0x272 handler shows the boss's defeat (INFERRED, the protocol map).
 #[must_use]
 pub fn floor_set_completed(
@@ -908,7 +906,7 @@ pub fn on_player_resurrect(player: u64) -> RawMessage {
 }
 
 /// What a number over a target shows, `QueueCombatText`'s int (OBSERVED, s8-combat sections 4.1
-/// and 4.2; the chloromancer golden of 2026-10-31).
+/// and 4.2; the chloromancer golden).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CombatText {
     /// A hit's kind, its `DamageParameters` f22 (INFERRED; OBSERVED it fits every kind seen: 1 a
@@ -976,11 +974,10 @@ pub fn on_damage_dealt(dealer: u64, target: u64, amount: i64) -> RawMessage {
 
 /// `SpawnedLure {0: player, 1: (int64 bobber), 4: 257}`: the fisher's bobber floats (FACT the
 /// handler `FUN_1406d4640`, which takes it in state 1 alone; OBSERVED on an observer, in the
-/// bobber's frame; G2 the owner's).
+/// bobber's frame; ours to the owner).
 #[must_use]
 pub fn spawned_lure(player: u64, bobber: u64) -> RawMessage {
     // The id's eight bytes as they are.
-    #[allow(clippy::cast_possible_wrap)]
     let bobber = Param::Int64(bobber as i64);
     action_event(
         player,
@@ -992,7 +989,7 @@ pub fn spawned_lure(player: u64, bobber: u64) -> RawMessage {
 
 /// `SpawnedLoot {0: player, 1: (int rarity), 4: 257}`, to the fisher alone after its catch's drop:
 /// its client plays `Play_fishing_catch_<KItemRarity>` (FACT `FUN_1406d43e0`, which does nothing
-/// else; G3 the frame).
+/// else; ours the frame).
 #[must_use]
 pub fn spawned_loot(player: u64, rarity: i64) -> RawMessage {
     action_event(

@@ -21,21 +21,22 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use trove_content::tables::{ChannelUse, DamageParameters, MeleeVolume, Modifier, SwingPath};
+use trove_content::tables::{
+    ChannelUse, DamageParameters, MeleeVolume, Modifier, Prefab, SwingPath,
+};
 
 use super::Target;
 use crate::attack::{self, AttackReach};
 use crate::combat::{Anchor, MeleeReach, Sweep};
-use crate::events::{EntityId, Outgoing};
+use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
 use crate::mobs::sheet::MobModifier;
 use crate::motion::{Blocks, Terrain};
 use crate::{BlockPos, Position};
 
-/// A creature's use under way (module docs).
+/// A creature's use under way.
 #[derive(Clone, Debug, PartialEq)]
 struct Swing {
-    /// The slot of its ability.
     slot: usize,
     began: Instant,
     /// How far into it its last tick was, in seconds.
@@ -48,14 +49,13 @@ struct Swing {
     fired: usize,
 }
 
-/// A creature's uses (module docs): its slots' abilities and its use under way.
+/// A creature's uses: its slots' abilities and its use under way.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Uses {
     /// Its slots' abilities: each one's id and prefab.
     pub(super) items: Vec<(EntityId, String)>,
-    /// Its use under way.
     swing: Option<Swing>,
-    /// Whether a use ends at its `interruptible`: a mob's (module docs).
+    /// Whether a use ends at its `interruptible`: a mob's.
     released: bool,
     /// The slots of a mob's uses another's begin replaced before their end was seen, whose cast
     /// mods come off at its next tick (`Sim::swing_on`).
@@ -71,7 +71,7 @@ impl Uses {
         }
     }
 
-    /// A mob's uses of the slots' `items` (module docs).
+    /// A mob's uses of the slots' `items`, each ending at its `interruptible`.
     pub(crate) fn released(items: &[(EntityId, String)]) -> Self {
         Self {
             released: true,
@@ -89,7 +89,6 @@ impl Uses {
         self.items.get(slot).map(|(id, path)| (*id, path.as_str()))
     }
 
-    /// Whether a use is under way.
     pub(crate) fn busy(&self) -> bool {
         self.swing.is_some()
     }
@@ -123,7 +122,7 @@ fn hit_time(path: &SwingPath, from: f32, to: f32) -> Option<f32> {
 }
 
 impl Sim {
-    /// The uses of the creature `id` (module docs): a mob's or a walker's.
+    /// The uses of the creature `id`: a mob's or a walker's.
     fn uses(&self, id: EntityId) -> Option<&Uses> {
         if let Some(mind) = self.ents.brain.get(&id) {
             return Some(&mind.uses);
@@ -141,9 +140,8 @@ impl Sim {
         Some(&mut walker.uses)
     }
 
-    /// The creature `id`'s use under way at `now` over `blocks`: what the removal of
-    /// the cast mods of the uses it replaced tells, what its hits and its shots tell, then at its
-    /// end its slow's.
+    /// Runs the creature `id`'s use under way at `now`: takes off the cast mods of the uses it
+    /// replaced, lands its hits and shots, and at its end takes off its slow.
     pub(crate) fn swing_on(
         &mut self,
         blocks: &Blocks,
@@ -174,10 +172,10 @@ impl Sim {
         let (item, ability) = (*item, content.prefabs.get(ability));
         let elapsed = now.saturating_duration_since(swing.began).as_secs_f32();
         let spawned = self.ents.spawned.get(&id);
-        let creature = spawned.map_or(String::new(), |spawned| spawned.prefab.clone());
-        let path = ability.and_then(|ability| content.swings.get(&creature, &ability.path));
-        let second = ability.and_then(|ability| content.swings.second(&creature, &ability.path));
-        let shots = ability.and_then(|ability| content.shots.get(&creature, &ability.path));
+        let creature = spawned.map_or("", |spawned| spawned.prefab.as_str());
+        let path = ability.and_then(|ability| content.swings.get(creature, &ability.path));
+        let second = ability.and_then(|ability| content.swings.second(creature, &ability.path));
+        let shots = ability.and_then(|ability| content.shots.get(creature, &ability.path));
         let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
         let channel = ability.and_then(|ability| ability.channel.as_ref());
         let cast = ability.and_then(|ability| ability.self_cast.as_ref());
@@ -267,15 +265,15 @@ impl Sim {
             fired,
             ..swing
         });
-        let slows = ability.and_then(trove_content::tables::Prefab::use_slow);
+        let slows = ability.and_then(Prefab::use_slow);
         if ends && slows.is_some() {
             events.extend(self.swing_slow(id, item, None));
         }
         events
     }
 
-    /// The mob `id`'s shooter's, channel's or swing's mods `on` its sheet under its ability `item`,
-    /// `None` off (module docs), told once.
+    /// Puts the mob `id`'s shooter's, channel's or swing's mods `on` its sheet under its ability
+    /// `item`, or takes them off for `None`; told once.
     pub(crate) fn casting(
         &mut self,
         id: EntityId,
@@ -295,14 +293,14 @@ impl Sim {
         });
         match self.set_mob_mods(id, item, mods.collect()) {
             Some(change) if !change.is_empty() => {
-                self.to_all(&crate::events::WorldEvent::MobSheetChanged { mob: id, change })
+                self.to_all(&WorldEvent::MobSheetChanged { mob: id, change })
             }
             _ => Vec::new(),
         }
     }
 
     /// The ticks of the creature `id`'s channel, its `path` and its `hit`, due `elapsed` seconds
-    /// into its use, `ticked` of them run before (module docs): what their hits and wear tell.
+    /// into its use, `ticked` of them run before.
     fn channel_ticks(
         &mut self,
         blocks: &Blocks,
@@ -316,7 +314,6 @@ impl Sim {
             return events;
         };
         let release = channel.release(path);
-        #[allow(clippy::cast_precision_loss)]
         let due = |n: usize| start + channel.period * n as f32;
         while channel.period > 0.0 && due(*ticked) <= elapsed && due(*ticked) < release {
             let moment = due(*ticked);
@@ -327,10 +324,9 @@ impl Sim {
     }
 
     /// One tick of the channel of `id`, a creature or a player, its `path` and its `hit`, at
-    /// `moment` seconds into its path (module docs; the Dracolyte's step DR2): its shape posed
-    /// then, up to f25 of the hostiles in it and, where its f22 heals, of `id`'s own minions in
-    /// list order, the hostiles hit and the minions healed (FACT `FUN_1406d84c0`; the Tomb
-    /// Raiser's step TR9), then each block in it worn by f31.
+    /// `moment` seconds into its path: its shape posed then takes up to f25 of the hostiles in it
+    /// and, where its f22 heals, of `id`'s own minions in list order, hits the hostiles and heals
+    /// the minions (FACT `FUN_1406d84c0`), then wears each block in it by f31.
     pub(crate) fn shape_hits(
         &mut self,
         blocks: &Blocks,
@@ -357,7 +353,7 @@ impl Sim {
     }
 
     /// What `moment` seconds into the `paths` of `volume`, its bone's and its second bone's, the
-    /// creature or player `id` reaches (module docs), at the scale it is drawn at (`Sim::placed`).
+    /// creature or player `id` reaches, at the scale it is drawn at (`Sim::placed`).
     pub(crate) fn swing_reach(
         &self,
         id: EntityId,
@@ -376,8 +372,7 @@ impl Sim {
         MeleeReach::of(volume).with_sweep(Sweep::new(anchors).map(Arc::new))
     }
 
-    /// The blocks of `reach` not yet `worn` that the creature or player `id`'s `hit` wears (module
-    /// docs).
+    /// Wears the blocks of `reach` not yet `worn` by the creature or player `id`'s `hit`.
     fn swung_blocks(
         &mut self,
         blocks: &Blocks,
@@ -409,8 +404,8 @@ impl Sim {
 
     /// The power the mob `id`'s use of `slot` lands with when `id` is a roster birth: it lands as
     /// its plain swing does (`Sim::mob_hits`), with its move's power
-    /// ([`crate::mobs::BossMove::power`]; ours, the glitches step ML1); `None` for any other mob,
-    /// which lands its 0x6C's own hit.
+    /// ([`crate::mobs::BossMove::power`]; ours). `None` for any other mob, which lands its 0x6C's
+    /// own hit.
     fn roster_power(&self, id: EntityId, slot: usize) -> Option<f32> {
         let plan = self.ents.brain.get(&id)?.ai.plan()?;
         let moves = plan.sequences.iter().flat_map(|sequence| &sequence.moves);
@@ -418,10 +413,9 @@ impl Sim {
         plan.roster.then(|| used.next().map_or(1.0, |mv| mv.power))
     }
 
-    /// The hostile targets in `reach` of the creature or player `id`, but those `struck` (module
-    /// docs), a mob's players alone, as its bullet's, a roster birth's the minions the mobs fight
-    /// too, as its plain swing's ([`Sim::fought`]; the glitches step ML1), and those of `owner`'s
-    /// own that are not.
+    /// The targets in `reach` of the creature or player `id`, but those `struck`: the hostile ones
+    /// (for a mob, players alone, as its bullet's; for a roster birth, also the minions the mobs
+    /// fight, as its plain swing's, [`Sim::fought`]), and `owner`'s own non-hostile ones.
     fn swung_at(
         &self,
         id: EntityId,

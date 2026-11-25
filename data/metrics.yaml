@@ -1,4 +1,4 @@
-# Which play moves which player counter (target/agents/notes/badgeslb/design-final.md section 2.1),
+# Which play moves which player counter,
 # built into troved. A counter is a KPlayerMetric name (FACT, the exe's reflected table); a feed is
 # one of troved's hooks. src per row: FACT | OBSERVED | INFERRED | ours.
 # Each world writes its players' counters this often: ours, OBSERVED official writes within ~15 s.
@@ -10,7 +10,7 @@ metrics:
   BlocksDestroyed: {feed: block_broken, src: ours}
   BlocksPlaced:    {feed: block_placed}
   BoxesOpened:     {feed: lockbox_opened, src: "ours: every lockbox open"}
-  # One per quest chest that credits the player; a vault is not a quest (design D-B6).
+  # One per quest chest that credits the player; a vault is not a quest.
   QuestsCompleted: {feed: quest_chest, roles: [lair, large, quest_chest, recipe, shadow_chest], src: ours}
   DungeonsRank1Completed: {feed: quest_chest, roles: [lair], src: "INFERRED: rank 1 a lair"}
   DungeonsRank3Completed: {feed: quest_chest, roles: [large], src: "INFERRED: rank 3 a large dungeon"}
@@ -34,6 +34,10 @@ metrics:
   GardeningHarvests: {feed: garden_harvested, src: "ours: each plant harvested"}
   TotalPrestigeLevels: {feed: paragon_total, src: "ours: every class's Paragon levels"}
   ChallengesCompleted: {feed: challenge_level, src: "FACT: +1 at each level reached, FUN_1406363f0"}
+  # The Marketplace: a buy counts for the buyer; a sale at its claim, where
+  # the seller's counters are, for the seller. Neither moves item_gained.
+  MarketplacePurchases: {feed: market_purchase, src: "FACT: KMetric 20"}
+  MarketplaceSales: {feed: market_sale, src: "ours (G17): at the claim of a sale"}
   # A Titan floor cleared, for every player of the run: the boss is the floor's set, the quest
   # prefab's stem that the STBossKilled goals name; difficulty 0 Normal to 2 Ultra (FACT, the exe's
   # metric choice; INFERRED that a clear is the kill).
@@ -52,5 +56,5 @@ badges:
   # FACT the hidden badge thread: the 17 recipe items of the tag consumed; ours: their recipes known.
   garden_recipe_badge: {knows_badge_recipes: true}
   # FACT the hidden badge thread: the unlocker consumed and the unlimited can acquired; troved
-  # asks the consume alone (docs/backlog.md).
+  # asks the consume alone.
   garden_water_badge: {consumes: item/unlocker/badge_garden_water_diamond}

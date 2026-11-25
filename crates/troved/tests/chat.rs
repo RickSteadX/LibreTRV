@@ -66,10 +66,9 @@ fn mob_named(name: &str) -> &'static Mob {
 /// A birth of `mob` read through trove-entity's reader: the eight components of the captured
 /// births in their order, the position, the ability `slot` in slot 0 with the id after the
 /// mob's, the home block under the mob, a yaw, the hub's tag and the mob's health (the roster's
-/// own, else the MaxHealth its birth tells), or the health
-/// its own effects' mods in 0x0E f1 give it (docs/refactor.md step 4.2; Shadow Titans step B5);
-/// after the eight, for a mob whose prefab is of another team than
-/// the mobs', 0x0C with the mobs' team alone (docs/abilities-plan.md step 6a).
+/// own, else the MaxHealth its birth tells), or the health its own effects' mods in 0x0E f1 give
+/// it; after the eight, for a mob whose prefab is of another team than the mobs', 0x0C with the
+/// mobs' team alone.
 fn check_birth(birth: &Birth, mob: &Mob, slot: &str) {
     let view = UpdateView::parse(&birth.overrides).expect("the birth reads");
     let components: Vec<u64> = view.wires().collect();
@@ -350,8 +349,8 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawning_needs_the_installs_prefab_of_the_mob() {
-    // Without a mob catalog, as on the placeholder content (R11 of docs/refactor.md), `!spawn`
-    // says so and nothing reaches the world, spawn templates or not: they are loaded, not used.
+    // Without a mob catalog, as on the placeholder content, `!spawn` says so and nothing reaches
+    // the world, spawn templates or not: they are loaded, not used.
     let bare = Harness::start_with(Options {
         chat_accounts: vec![ADMIN_ACCOUNT],
         spawn_templates: Some(spawn_templates(&[
@@ -623,8 +622,8 @@ fn slot_paths(birth: &Birth) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// `!titan` brings a floor's Titan with its slots, tags and level (OBSERVED 103-463 capture
-/// 2026-11-14).
+/// `!titan` brings a floor's Titan with its slots, tags and level (OBSERVED 103-463
+/// capture).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
     let Some((harness, _)) = install_harness().await else {
@@ -780,8 +779,8 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
 }
 
 /// A Titan's own buff at its birth triples its health where its tags allow (OBSERVED 103-463
-/// capture 2026-11-14), over its MaxHealth at its floor's level by the zone curve (light and gems
-/// step LG6): the Ultra Hydrakken's 0x02 f22, past 2^31, goes whole as a double.
+/// capture), over its MaxHealth at its floor's level by the zone curve: the Ultra Hydrakken's
+/// 0x02 f22, past 2^31, goes whole as a double.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow() {
     let Some((harness, _)) = install_harness().await else {
@@ -820,7 +819,7 @@ async fn a_titans_own_buff_at_its_birth_triples_its_health_where_its_tags_allow(
             titan,
             level,
         );
-        #[allow(clippy::cast_possible_truncation)] // as the birth tells it, an f32
+        // As the birth tells it, an f32.
         let curve = f64::from(curve.unwrap().health as f32);
         assert_eq!(most, Some(curve), "{line}");
         let share = health / most.expect("its MaxHealth");
@@ -1153,6 +1152,7 @@ async fn a_dropped_sword_waits_for_its_loot_and_a_potion_collects_itself() {
                 level: 0,
                 rolls: Vec::new(),
                 effects: String::new(),
+                bound: true,
             }),
             ..ItemDef::new(SWORD)
         },

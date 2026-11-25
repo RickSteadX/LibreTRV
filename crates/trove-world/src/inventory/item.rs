@@ -126,7 +126,6 @@ impl ItemData {
 
     /// Puts values stored in an older form into the current one, keeping every amount: the
     /// store's loads run it on each item they read.
-    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // levels 0 to 5, f32s
     pub fn settle(&mut self, tiers: &GemTiers) {
         let gear = match self {
             Self::Gear(gear) => gear,
@@ -243,7 +242,6 @@ pub struct GemRoll {
 impl GemRoll {
     /// The roll of `range`'s stat with `ups`.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)] // a few dozen ups
     pub fn of(range: &GemStatRange, ups: Vec<f32>) -> Self {
         let fractions = ups.iter().filter(|up| **up >= 0.0).count() as f32;
         let steps = ups.len() as f32 - fractions;
@@ -264,7 +262,6 @@ impl GemRoll {
 
     /// Its value.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn value(&self) -> f32 {
         let sum: f32 = self.ups.iter().filter(|up| **up >= 0.0).sum();
         let mean = sum / self.fractions().max(1) as f32;
@@ -275,7 +272,6 @@ impl GemRoll {
     /// more than `most` in all, then each fraction set to give it, at least 0 and at most 1; `None`
     /// for an amount not finite or past what `most` steps reach.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn fit(mut self, range: &GemStatRange, amount: f32, most: usize) -> Option<Self> {
         if !amount.is_finite() {
             return None;

@@ -2,7 +2,8 @@
 //! table with each class's level records, the item catalog, the power rank table, the gem
 //! tiers, the class abilities' uses, the one table of prefabs with what the world reads of
 //! them (the attacks, the mobs' kinds and the props' health), the recipes, stations,
-//! professions and claims crafting reads, and fishing's tables.
+//! professions and claims crafting reads, fishing's tables, and the rules of trading and the
+//! Marketplace.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -16,8 +17,8 @@ use trove_content::tables::{
     RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 use trove_content::tables::{
-    Appearance, AppearancePools, BadgeTable, Challenges, DailyBonuses, FuelDefs, LeaderboardTable,
-    LoginSchedule, StarBarTiers, appearance_type, item_type,
+    Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses, FuelDefs,
+    LeaderboardTable, LoginSchedule, StarBarTiers, appearance_type, item_type,
 };
 
 use crate::block::BlockCatalog;
@@ -28,6 +29,7 @@ use crate::forge::AuraBook;
 use crate::loot_tags::LootTags;
 use crate::lootbox::{LootboxBook, LootboxData};
 use crate::objects::ObjectCatalog;
+use crate::trade::TradingData;
 
 /// Block palette, object items, class table and levels, item catalog, power rank table and gem
 /// tiers, shared by every instance.
@@ -59,8 +61,8 @@ pub struct WorldContent {
     /// The power rank of each key ([`PowerRankTable`], [`crate::stats`]); empty unless given,
     /// when every key's power rank is 0.
     pub power_ranks: PowerRankTable,
-    /// The Trove mastery track ([`MasteryTable`], [`crate::progress::Mastery`]; docs/gear-plan.md
-    /// step 9c); empty unless given, when no mastery level gives a power rank.
+    /// The Trove mastery track ([`MasteryTable`], [`crate::progress::Mastery`]);
+    /// empty unless given, when no mastery level gives a power rank.
     pub mastery: MasteryTable,
     /// The collectables' mastery multipliers ([`Multipliers`]); every key at 1 unless read or
     /// given.
@@ -69,16 +71,16 @@ pub struct WorldContent {
     /// names none, which a made piece draws its look from ([`crate::drops::piece`]); empty unless
     /// read or given.
     pub styles: BTreeMap<i64, Vec<Appearance>>,
-    /// The display names of the items and the loot pools' looks and the tower's texts, from the
-    /// language table; empty unless given ([`WorldContent::find_items`] then matches prefabs
-    /// alone).
+    /// The display names of the items and the loot pools' looks, the tower's texts and the clubs'
+    /// answers, from the language table; empty unless given ([`WorldContent::find_items`] then
+    /// matches prefabs alone).
     pub names: BTreeMap<String, String>,
     /// What each mob of the data's roster is from its prefab ([`crate::mobs::MobKind::of`]),
     /// for those whose prefab is a creature's; empty unless read from the install, when every mob
     /// is born a plain melee mob.
     pub mob_kinds: BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
     /// What each class ability does when used, and whether the engine can run all of it
-    /// ([`AbilityUses`], docs/abilities-plan.md step 1, assessed against [`WorldContent::prefabs`]
+    /// ([`AbilityUses`], assessed against [`WorldContent::prefabs`]
     /// when loaded), which the ability engine runs on the world's tick. Read from the install
     /// ([`WorldContent::from_install`]) or given ([`WorldContent::with_abilities`]); empty
     /// otherwise, when no ability is engine-ready.
@@ -99,8 +101,8 @@ pub struct WorldContent {
     /// When the walking creatures of [`WorldContent::prefabs`] swing ([`CreatureSwings`]); empty
     /// unless read, when a walker's use hits nothing.
     pub swings: CreatureSwings,
-    /// The class bars' held channels posed on each rig they play on ([`ClassChannels`], the
-    /// Dracolyte's step DR1); empty unless read, when a player's channel never ticks.
+    /// The class bars' held channels posed on each rig they play on ([`ClassChannels`]);
+    /// empty unless read, when a player's channel never ticks.
     pub channels: ClassChannels,
     /// When the animations a 0x2BA plays on a creature of [`WorldContent::prefabs`] reach its text
     /// keys ([`CreatureKeys`]); empty unless read, when a played animation fires no key.
@@ -166,6 +168,14 @@ pub struct WorldContent {
     /// The progression systems by name, the Star Chart's `standard` among them
     /// ([`ProgressionSystems`], [`crate::progression`]); empty unless read or given.
     pub progression: ProgressionSystems,
+    /// The Marketplace's files ([`Auction`], [`crate::market`]); empty lists and the 103-457 tax
+    /// unless read or given.
+    pub auction: Auction,
+    /// data/trading.yaml ([`TradingData`]): the built-in file's.
+    pub trading: TradingData,
+    /// The Trove mastery a trading post asks (its 0x1DE, [`crate::trade::post_mastery`]); `None`
+    /// unless read, when no post asks any (and without an install there is no post).
+    pub trade_post_mastery: Option<u32>,
 }
 
 impl WorldContent {
@@ -222,6 +232,9 @@ impl WorldContent {
             badges: BadgeTable::default(),
             leaderboards: LeaderboardTable::default(),
             progression: ProgressionSystems::default(),
+            auction: Auction::default(),
+            trading: TradingData::builtin().clone(),
+            trade_post_mastery: None,
         }
     }
 
@@ -256,6 +269,18 @@ impl WorldContent {
         chest.and_then(|prefab| prefab.slots).unwrap_or(0)
     }
 
+    /// What chest a placed object of prefab `path` is: a community chest by its path, a club's by
+    /// its prefab's 0xD8 f0 ([`crate::chests::ChestKind`]); `None` for any other object.
+    #[must_use]
+    pub fn chest_kind(&self, path: &str) -> Option<crate::chests::ChestKind> {
+        use crate::chests::ChestKind;
+        if crate::chests::is_community_chest(path) {
+            return Some(ChestKind::Community);
+        }
+        let number = self.prefabs.get(path)?.chest_kind?;
+        ChestKind::of_number(number).filter(|kind| *kind != ChestKind::Community)
+    }
+
     /// The seed of the data's mob `kind` of `role` at zone level `level`: its tier's health
     /// and stats by its prefab ([`crate::mobs::TierStats`]; its kind's prefab, else the
     /// table's) with what is known of its kind; a Titan's or its summon's own health and stats at
@@ -285,8 +310,8 @@ impl WorldContent {
     }
 
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
-    /// it ([`WorldContent::mob_seed`]), with no name of its own (OBSERVED 103-463 capture
-    /// 2026-11-14: no 0x56 f4 in 8 of 8 births); `None` for a floor the roster or the floor sets
+    /// it ([`WorldContent::mob_seed`]), with no name of its own (OBSERVED, 103-463 capture:
+    /// no 0x56 f4 in 8 of 8 births); `None` for a floor the roster or the floor sets
     /// lack.
     #[must_use]
     pub fn titan_seed(
@@ -357,8 +382,9 @@ impl WorldContent {
     }
 
     /// This content with `fuels` as its fuel definitions.
+    #[cfg(test)]
     #[must_use]
-    pub fn with_fuels(mut self, fuels: FuelDefs) -> Self {
+    pub(crate) fn with_fuels(mut self, fuels: FuelDefs) -> Self {
         self.fuels = fuels;
         self
     }
@@ -438,12 +464,18 @@ impl WorldContent {
             .list
             .iter()
             .flat_map(|challenge| &challenge.levels);
+        // The clubs' answers, whose text the server sends.
+        let clubs = crate::clubs::line_keys().into_iter();
+        // And the names of a club's world.
+        let clubs = clubs.chain(crate::club_world::keys::ALL).map(str::to_owned);
+        let clubs: Vec<String> = clubs.collect();
         let names = catalog
             .items
             .iter()
             .map(|item| &item.name_key)
             .chain(looks)
             .chain(&tower)
+            .chain(&clubs)
             .chain(tiers.map(|level| &level.name))
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
             .collect();
@@ -489,9 +521,8 @@ impl WorldContent {
         let attacks = BlockAttacks::of(&prefabs, abilities.bar());
         let tower = crate::tower::TowerData::builtin();
         let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
-        // And the mobs their chains bear, which swing and play by their brains (PG3, PG4), the
-        // players' turrets that throw their own (piratelord step PC3), and the roster's mobs,
-        // which swing by their files (the glitches step ML1).
+        // And the mobs their chains bear, which swing and play by their brains, the players'
+        // turrets that throw their own, and the roster's mobs, which swing by their files.
         let borne = prefabs.reach_mob(titans.iter().copied()).borne.into_iter();
         let turrets = (prefabs.iter()).filter(|p| prefabs.turret_throw(p).is_some());
         let roster = data.roster().map(|(_, mob)| mob.prefab.as_str());
@@ -606,6 +637,12 @@ impl WorldContent {
             badges: BadgeTable::default(),
             leaderboards: LeaderboardTable::load(install)?,
             progression,
+            auction: Auction::load(install)?,
+            trading: TradingData::builtin().clone(),
+            trade_post_mastery: crate::trade::post_mastery(&tables::interaction_requirements(
+                install,
+                crate::trade::TRADING_POST,
+            )?),
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {
@@ -659,12 +696,12 @@ impl WorldContent {
 
 /// The system line of an hourly challenge's tier paid, {0} the reward's name, {1} its count and
 /// {2} the challenge's (FACT, the language's text, which neither the exe nor the HUD's SWFs
-/// name; INFERRED that the server sends it, challenges design F19 and G13). Its text is in [`WorldContent::names`],
-/// with each challenge tier's name.
+/// name; INFERRED that the server sends it). Its text is in [`WorldContent::names`], with each
+/// challenge tier's name.
 pub const CHALLENGE_REWARD: &str = "$ChallengeRewardFormat";
 
 /// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim and the families'
-/// materials (progression design-final 2.3 and 3.2), checked against the served mobs at load.
+/// materials, checked against the served mobs at load.
 pub const MOB_DROPS: [&str; 7] = [
     "commondrop_npc",
     "mushroomman",
@@ -675,7 +712,7 @@ pub const MOB_DROPS: [&str; 7] = [
     "fae",
 ];
 
-/// The texts and images a store product may show (troved's store, shop design section 3.4): the
+/// The texts and images a store product may show (troved's store): the
 /// language table's keys of the store's products (`$StoreProduct_`) and of the items, and the
 /// install's paths under `ui/`, each in small letters, as both are looked up with case ignored.
 #[derive(Clone, Debug, Default)]
@@ -732,7 +769,6 @@ impl Shown {
 
 /// `prefab`'s MaxHealth (0x0E stat 2) as whole hits, clamped to 0 to 255 and cut; 0 without it:
 /// a dungeon chest's ([`WorldContent::chest_health`], its vitals).
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to u8 first
 pub(crate) fn whole_hits(prefab: Option<&tables::Prefab>) -> u8 {
     let most = prefab.and_then(tables::Prefab::max_health).unwrap_or(0.0);
     most.clamp(0.0, f32::from(u8::MAX)) as u8
@@ -746,7 +782,6 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
     crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea, class)
 }
 
-/// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
 /// That no mob of `kinds` the spawner lays takes a player at the world's spawn: none of a biome's
 /// `open_ground` holds a 0x56 f6 of [`crate::spawner::SPAWN_CLEAR`] or more.
 fn laid_clear_of_spawn(
@@ -765,6 +800,7 @@ fn laid_clear_of_spawn(
     Ok(())
 }
 
+/// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
 /// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
 /// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
 /// effects a jump and a placed block put on a player, the recipes' completion effects (the
@@ -793,6 +829,7 @@ fn world_prefabs(
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
         .chain(floors.flat_map(|floor| floor.loot.clone()))
         .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
+        .chain(crate::chests::CLUB_CHESTS.map(str::to_owned))
         .chain(
             catalog
                 .items

@@ -1,13 +1,12 @@
-//! Gardening's tables (the gardening design, target/agents/notes/gardening/design-final.md: its
-//! section 12, its rules R1 to R22 in section 1; FACT, the 103-457 exe and install): the block
-//! tables of the three plant kinds, the seed and plant items' placements, the upkeep interactives
-//! and the period rules the client works its timers out by.
+//! Gardening's tables (FACT, the 103-457 exe and install): the block tables of the three plant
+//! kinds, the seed and plant items' placements, the upkeep interactives and the period rules the
+//! client works its timers out by.
 //!
 //! - `prefabs/blocks/sprouts` (kind 62): per seed its grow time in seconds and its outcomes, each
-//!   a light range, a cell `[kind, 0, value]` or a path, and a weight (R3, R4).
+//!   a light range, a cell `[kind, 0, value]` or a path, and a weight.
 //! - `prefabs/blocks/gardening` (kind 64): per plant, in its third section, the period kind, the
 //!   waterings needed (again after a harvest when f10 ≥ 0), the lifetime in periods, the harvest
-//!   list and whether one harvest ends it (R5; FACT `FUN_14055c360`).
+//!   list and whether one harvest ends it (FACT `FUN_14055c360`).
 //! - `prefabs/blocks/plants` (kind 63): per plant the loot tag its break gives (f5).
 //!
 //! The three roots are `{0: kind, 1: rows}` and each row is several sections, so they are read
@@ -15,7 +14,7 @@
 //!
 //! A seed (`item/plantseed/*`) or plant item (`plant/*`) places through 0x64 as other block items
 //! do ([`super::placement`]); its material's field 2 is the cell's body, which goes to the client
-//! as it stands (R1, R8). A kind-64 body has two sections (FACT `FUN_140559fa0`); the grammar reads
+//! as it stands. A kind-64 body has two sections (FACT `FUN_140559fa0`); the grammar reads
 //! a field's object as one, so the second's fields follow field 2 in the material, numbered anew,
 //! and the 0x64 section's own fields from f3 on follow in a section of their own.
 
@@ -39,7 +38,7 @@ pub const PLANTS_PATH: &str = "prefabs/blocks/plants.binfab";
 pub const SEED_PREFABS: &str = "prefabs/item/plantseed/";
 /// Where the plant items and the upkeep interactives live.
 pub const PLANT_PREFABS: &str = "prefabs/plant/";
-/// The sprout's block kind, which every seed places (FACT, R1: every seed's 0x64 material f0, 158
+/// The sprout's block kind, which every seed places (FACT: every seed's 0x64 material f0, 158
 /// of 158 on 103-457).
 pub const SPROUT_KIND: i64 = 62;
 /// The gardening plant, `GardeningInteractable` (index 0x1D1; FACT `FUN_14067f8a0`).
@@ -56,13 +55,13 @@ pub const SPONGE_COMPONENT: u64 = 0x1A0;
 
 /// A day in milliseconds.
 const DAY: i64 = 86_400_000;
-/// The day starts at 11:00 in the zone the exe names "UTC" (FACT `FUN_140588480`, R7).
+/// The day starts at 11:00 in the zone the exe names "UTC" (FACT `FUN_140588480`).
 pub const DAY_START: i64 = 11 * 3_600_000;
-/// Days from 1601-01-01, the exe's FILETIME epoch, to 1970-01-01 (R6).
+/// Days from 1601-01-01, the exe's FILETIME epoch, to 1970-01-01.
 const FILETIME_DAYS: i64 = 134_774;
 
 /// `KGardeningUpkeepType`, its values 0 to 7 in this order (FACT, names `0x1410ea5c0`, lengths
-/// `FUN_1407dd430`, starts `FUN_1407dd0f0`; R6). Once and Wild have no period.
+/// `FUN_1407dd430`, starts `FUN_1407dd0f0`). Once and Wild have no period.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Period {
     Once,
@@ -126,11 +125,11 @@ impl Period {
     }
 }
 
-/// One outcome of a sprout (R3).
+/// One outcome of a sprout.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Outcome {
     /// f0 and f1: the least and most light it grows under, bytes R, G, B and S (sunlight, the low
-    /// byte), each 0 to 15 (R4, INFERRED).
+    /// byte), each 0 to 15 (INFERRED).
     pub light: [u32; 2],
     /// f2: the cell it becomes, `[kind, 0, value]`.
     pub cell: Vec<i64>,
@@ -151,7 +150,7 @@ pub struct Sprout {
     pub outcomes: Vec<Outcome>,
 }
 
-/// A row of `prefabs/blocks/gardening`, its third section (R5; defaults FACT `FUN_14055bcb0`).
+/// A row of `prefabs/blocks/gardening`, its third section (defaults FACT `FUN_14055bcb0`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GardenPlant {
     /// s0 f0: the plant.
@@ -188,14 +187,14 @@ pub struct PlantItem {
     pub kind: i64,
     /// The material's f1: the cell's value (256 on some seeds, UNKNOWN meaning).
     pub value: i64,
-    /// 0x64 s1 f4: where the client refuses it (R2: bit 1 outside a group-access location); read
+    /// 0x64 s1 f4: where the client refuses it (bit 1 outside a group-access location); read
     /// from the last section holding an f4, as a kind-64 body pushes it into a third (module docs).
     pub refusals: i64,
     /// The material's f2: the cell's body, every section with its END.
     pub body: Vec<u8>,
 }
 
-/// An upkeep interactive's 0x3A2 (R18).
+/// An upkeep interactive's 0x3A2.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Upkeep {
     /// The interactive, relative to `prefabs/`.
@@ -208,7 +207,7 @@ pub struct Upkeep {
     pub requirements: Vec<Requirement>,
 }
 
-/// A watering can's 0x3AE (R20; FACT `FUN_140680640`).
+/// A watering can's 0x3AE (FACT `FUN_140680640`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct WateringCan {
     /// s1 f0: how long it is held, in seconds.
@@ -277,7 +276,7 @@ impl Gardening {
 /// liquid, its flowing kind and 179 on each of the four sponges).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Sponge {
-    /// f0: how near a cell it takes lies, in blocks (INFERRED: a distance in blocks, U18).
+    /// f0: how near a cell it takes lies, in blocks (INFERRED).
     pub radius: f32,
     /// f1: the liquid kinds it takes as they are (19 water, 67 lava, 70 plasma, 80 chocolate).
     pub liquids: Vec<i64>,
@@ -412,9 +411,9 @@ impl Plants {
 }
 
 /// The row of `rows` whose `key_of` is `key`'s [`prefab_key`].
-fn find<'a, T>(rows: &'a [T], key: &str, key_of: fn(&T) -> &String) -> Option<&'a T> {
+fn find<'a, T>(rows: &'a [T], key: &str, key_of: fn(&T) -> &str) -> Option<&'a T> {
     let key = prefab_key(key);
-    rows.iter().find(|row| *key_of(row) == key)
+    rows.iter().find(|row| key_of(row) == key)
 }
 
 /// The rows of a block table `{0: kind, 1: rows}`, each read from its sections by `read`.

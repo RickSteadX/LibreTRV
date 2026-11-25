@@ -1,6 +1,6 @@
-//! A player's craft on the wire: its own crafting component 0x7A and the crafting notice
-//! (crafting design sections 3.4 and 7; the `crate::world::host` encode table's `CraftStarted`
-//! and `Crafted` rows), the answers to a recipe item learnt (section 5), and a station's
+//! A player's craft on the wire: its own crafting component 0x7A and the crafting notice (the
+//! `crate::world::host` encode table's `CraftStarted` and `Crafted` rows), the answers to a recipe
+//! item learnt, and a station's
 //! categories (f14, sent to all; [`station_spawn`]).
 //!
 //! The server writes these fields of 0x7A, each owner-only (FACT, components.md): f3 the recipe,
@@ -9,8 +9,8 @@
 //! the limited crafts, entry k − 1 for reset kind k, each `{0 recipes, 1 counts, 2 {0 next
 //! reset}, 3 steps}` (OBSERVED, every own 0x7A of the five goldens; FACT `FUN_1403228d0`,
 //! `FUN_140758020`, `FUN_1407576e0`, `FUN_140758d60`). An entry goes whole, which replaces the
-//! client's vectors (INFERRED; the official form of a change is U17). f5, f11 and f15 are left
-//! out: no reader of f11 is known (U12), and the client runs its progress bar
+//! client's vectors (INFERRED; the official form of a change is UNKNOWN). f5, f11 and f15 are left
+//! out: no reader of f11 is known, and the client runs its progress bar
 //! on its own clock from its request (FACT `FUN_1403228d0`). On the wire the component has a
 //! second, empty section, which the client never reads (FACT: a body is cut by its length before
 //! the visitor runs, protocol-map entities.md): the entry's body carries it, as the official one
@@ -33,7 +33,7 @@ use crate::world::net_event::{self, Param};
 pub const CRAFTING_COMPONENT: u64 = trove_content::tables::CRAFTING_COMPONENT;
 
 /// The notice of a completed craft (OBSERVED, 8 of 8 crafts).
-pub const CRAFTING_COMPLETE: &str = "$Crafting_Complete";
+const CRAFTING_COMPLETE: &str = "$Crafting_Complete";
 
 /// What a 0x7A delta sets of the own player's crafting (module docs); `None` leaves a field as
 /// the client holds it.
@@ -154,7 +154,7 @@ pub fn crafting_update(
 
 /// A placed crafting station's spawn ([`super::placed_object_spawn`]) with 0x7A f14, the
 /// `categories` it lists, over its prefab's: the station window lists a station's live f14 (FACT,
-/// exe read 9, `FUN_14031c120`).
+/// `FUN_14031c120`).
 ///
 /// # Errors
 ///
@@ -196,7 +196,7 @@ pub fn crafting_complete() -> RawMessage {
 
 /// `OnConsumed (i64 0, uint 0)` on the collectable component of `item`, a recipe item in
 /// `container` whose recipes the player learnt ([`item_rpc_reply`], as the dragon souls' was
-/// answered, OBSERVED); both values are U2, the second 0 shows the client's collection prompt
+/// answered, OBSERVED); both values' meanings are UNKNOWN, the second 0 shows the client's collection prompt
 /// (FACT, `FUN_140237640`).
 #[must_use]
 pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
@@ -212,7 +212,7 @@ pub fn recipe_learnt(own: u64, container: u32, item: i64) -> RawMessage {
 
 /// `SetRandomCollectableName (key, int kind)` on the collectable component of `item`, a stash in
 /// `container`: the collectable it drew, which the prompt of the [`recipe_learnt`] after it shows
-/// (FACT the RPC and its types, lootbox map-exe section 7; the values a `Collectable`'s name and
+/// (FACT the RPC and its types; the values a `Collectable`'s name and
 /// type, and the order, INFERRED).
 #[must_use]
 pub fn random_collectable(own: u64, container: u32, item: i64, key: &str, kind: i64) -> RawMessage {

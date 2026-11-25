@@ -1,23 +1,19 @@
 //! A player's inventory: its containers, their slots and the moves the client's inventory makes,
 //! with the authority's rules (docs/research/gear-inventory.md sections 2 and 3).
 //!
-//! An [`Inventory`] holds a player's [`Container`]s ([`ContainerKind`]: the bag, the build bag,
-//! the class inventory, the currency, geode and discovery bags, the modules, the gems, the six
-//! personal chests, the Deleted list and the overflow) and its quick slots. Every held item is an
-//! entity of its own ([`Item`]) that keeps its id while it stays in its container; a move to
-//! another container, a split and a pick-up make a clone under a new id from the registry's
-//! counter, as the official server's did (FACT, `FUN_1408c5e00`, `FUN_14074b920`; OBSERVED, section
-//! 3.1). An operation returns what it changed
-//! ([`InventoryUpdate`]), which troved sends as deltas of those slots alone. The operations follow
-//! the authority's code (FACT): [`Inventory::swap_within`] `FUN_1408d0c20`, [`Inventory::give_to`]
-//! `FUN_14074b920`, [`Inventory::add`] `FUN_140744150` (`FUN_1408d4bd0`),
-//! [`Inventory::take_prefab`] `FUN_1407ec9c0` ([`ContainerKind::CRAFTING`]; which bags, and the
-//! order, INFERRED), [`Inventory::trash`] `FUN_140749ea0` (`FUN_140706860`), [`Inventory::sort`]
-//! `FUN_140746080` and [`Inventory::set_quick_slot`] `FUN_1407896f0`. The containers of
-//! [`Inventory::new`] are the standard layout ([`ContainerKind::default_size`]).
+//! Every held item is an entity of its own ([`Item`]) that keeps its id while it stays in its
+//! container; a move to another container, a split and a pick-up make a clone under a new id, as
+//! the official server's did (FACT `FUN_1408c5e00`, `FUN_14074b920`; OBSERVED, section 3.1). An
+//! operation returns what it changed ([`InventoryUpdate`]), which goes out as deltas of those
+//! slots alone. The operations follow the authority's code (FACT): [`Inventory::swap_within`]
+//! `FUN_1408d0c20`, [`Inventory::give_to`] `FUN_14074b920`, [`Inventory::add`] `FUN_140744150`,
+//! [`Inventory::take_prefab`] `FUN_1407ec9c0` (which bags, and their order, INFERRED),
+//! [`Inventory::trash`] `FUN_140749ea0`, [`Inventory::sort`] `FUN_140746080` and
+//! [`Inventory::set_quick_slot`] `FUN_1407896f0`.
 
 mod container;
 mod decay;
+mod escrow;
 mod item;
 mod rows;
 mod slots;
@@ -27,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use trove_content::tables::{GemTiers, ItemCatalog, ItemDef, item_type};
 
-pub use container::{Container, ContainerKind, Trashed};
-pub use decay::{DecayStatus, Sweep};
+pub use container::{Container, ContainerKind, ESCROW_SLOTS, Trashed};
+pub use decay::{DecayStatus, Sweep, decay_runs};
 pub use item::{FishData, GearData, GemData, GemRoll, Item, ItemData, Slot};
 pub use rows::{QUICK_SLOTS_KEY, RowRefusal, local_slot, row_of, stored_slot};
 pub(crate) use rows::{row_data, row_item};
@@ -356,7 +352,7 @@ impl Touched {
     }
 }
 
-/// A player's inventory (module docs).
+/// A player's inventory: its containers and quick slots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inventory {
     containers: BTreeMap<ContainerKind, Container>,
@@ -370,7 +366,7 @@ impl Default for Inventory {
 }
 
 impl Inventory {
-    /// The standard layout, empty and open (module docs): every kind but the ability bar, at its
+    /// The standard layout, empty and open: every kind but the ability bar, at its
     /// [`ContainerKind::default_size`].
     #[must_use]
     pub fn new() -> Self {
@@ -536,6 +532,9 @@ impl Inventory {
         ids: &EntityIds,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
         let container = self.open(kind)?;
+        if kind == ContainerKind::Escrow {
+            return Err(InventoryRefusal::CannotHold);
+        }
         if count < 1 {
             return Err(InventoryRefusal::BadCount);
         }
@@ -584,10 +583,9 @@ impl Inventory {
     /// collected item's copy, [`DECONSTRUCT_REASON`]) or the overflow, or a crafting material goes
     /// from the bag to the currency bag (FACT, the same-owner cases of `FUN_140749530`); and a
     /// target bag takes only what its category puts there: the build, geode and discovery bags
-    /// their own, the bag its own and the currency bag's (FACT, `FUN_14074b920`). The model leaves
-    /// out what else `FUN_140749530` allows (another entity's containers, which troved's community
-    /// chests will need; the gems, which the gem window socket through `TakeFrom`; items that may
-    /// move anywhere).
+    /// their own, the bag its own and the currency bag's (FACT, `FUN_14074b920`). Not modelled:
+    /// the gems, which the gem window sockets through `TakeFrom`, and items that may move anywhere.
+    /// Another entity's containers go through [`Inventory::give_to_container`].
     ///
     /// # Errors
     ///
@@ -595,7 +593,7 @@ impl Inventory {
     /// [`InventoryRefusal::CannotHold`], [`InventoryRefusal::NoAccess`],
     /// [`InventoryRefusal::NoContainer`], and what the target slot refuses
     /// (`Container::can_place`) or [`InventoryRefusal::NoRoom`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // the request's own fields, then the catalog and the ids
     pub fn give_to(
         &mut self,
         from: ContainerKind,
@@ -650,7 +648,7 @@ impl Inventory {
     /// # Errors
     ///
     /// As [`Inventory::give_to`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // as give_to
     pub fn give_to_container(
         &mut self,
         from: ContainerKind,
@@ -666,7 +664,7 @@ impl Inventory {
         if count < 1 || count > held.count {
             return Err(InventoryRefusal::BadCount);
         }
-        if self.collected(from, at) {
+        if self.collected(from, at) || from == ContainerKind::Escrow {
             return Err(InventoryRefusal::CannotHold);
         }
         let item = held.item.clone();
@@ -700,7 +698,7 @@ impl Inventory {
     /// # Errors
     ///
     /// As [`Inventory::give_to`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // as give_to
     pub fn take_from_container(
         &mut self,
         chest: &mut Container,
@@ -717,7 +715,7 @@ impl Inventory {
         }
         let item = held.item.clone();
         let def = items.get(&item.prefab);
-        if !may_move(ContainerKind::Service, to, def) {
+        if !may_move(chest.kind(), to, def) {
             return Err(InventoryRefusal::CannotHold);
         }
         let stackable = def.is_some_and(|def| def.stackable);
@@ -963,7 +961,7 @@ impl Inventory {
         if from.0 == to.0 || !source.valid(from.1) || !target.valid(to.1) {
             return Err(InventoryRefusal::InvalidSlot);
         }
-        if self.collected(from.0, from.1) {
+        if self.collected(from.0, from.1) || [from.0, to.0].contains(&ContainerKind::Escrow) {
             return Err(InventoryRefusal::CannotHold);
         }
         let held = source.get(from.1).ok_or(InventoryRefusal::NoItem)?.clone();
@@ -1022,6 +1020,9 @@ impl Inventory {
         items: &ItemCatalog,
         ids: &EntityIds,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
+        if kind == ContainerKind::Escrow {
+            return Err(InventoryRefusal::CannotHold);
+        }
         let held = self
             .containers
             .get(&kind)
@@ -1092,6 +1093,10 @@ impl Inventory {
         at: usize,
         change: impl FnOnce(&mut Item),
     ) -> Result<InventoryUpdate, InventoryRefusal> {
+        // An offered item stays as the partner saw it (ContainerKind::Escrow).
+        if kind == ContainerKind::Escrow {
+            return Err(InventoryRefusal::CannotHold);
+        }
         let mut touched = Touched::of(self);
         let item = self
             .containers
@@ -1178,7 +1183,7 @@ impl Inventory {
     ///
     /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
     /// [`InventoryRefusal::BadCount`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)] // a trash's fields, the reason, the catalog and the ids
     pub fn destroy(
         &mut self,
         kind: ContainerKind,
@@ -1193,6 +1198,9 @@ impl Inventory {
             .containers
             .get(&kind)
             .ok_or(InventoryRefusal::NoContainer)?;
+        if kind == ContainerKind::Escrow {
+            return Err(InventoryRefusal::CannotHold);
+        }
         let held = container.get(at).ok_or(InventoryRefusal::NoItem)?;
         if count < 1 || count > held.count {
             return Err(InventoryRefusal::BadCount);
@@ -1270,6 +1278,9 @@ impl Inventory {
             .containers
             .get(&kind)
             .ok_or(InventoryRefusal::NoContainer)?;
+        if kind == ContainerKind::Escrow {
+            return Err(InventoryRefusal::CannotHold);
+        }
         if container
             .last_sort
             .is_some_and(|last| now.saturating_duration_since(last) <= SORT_GAP)
@@ -1351,12 +1362,12 @@ impl Inventory {
             if !stacks(items, &head.item.prefab) {
                 continue;
             }
-            let (prefab, data) = (head.item.prefab.clone(), head.item.data.clone());
+            let head = &head.item;
             let group: Vec<usize> = (start..end)
                 .filter(|&at| {
                     container
                         .get(at)
-                        .is_some_and(|slot| slot.item.same_as(&prefab, &data))
+                        .is_some_and(|slot| slot.item.same_as(&head.prefab, &head.data))
                 })
                 .collect();
             grouped.extend(group.iter().copied());
@@ -1424,6 +1435,10 @@ fn stacks(items: &ItemCatalog, prefab: &str) -> bool {
 
 /// Whether an item may go from `from` to `to` of one owner ([`Inventory::give_to`]).
 fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bool {
+    // Only the trade's own moves fill and empty the Escrow (Inventory::into_escrow).
+    if [from, to].contains(&ContainerKind::Escrow) {
+        return false;
+    }
     let category = def.map_or("", |def| def.category.as_str());
     let home = ContainerKind::for_category(category);
     // A target bag takes what its category puts there (FUN_14074b920).
@@ -1440,7 +1455,10 @@ fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bo
         kind.is_personal_chest()
             || matches!(
                 kind,
-                ContainerKind::Deleted | ContainerKind::Overflow | ContainerKind::Service
+                ContainerKind::Deleted
+                    | ContainerKind::Overflow
+                    | ContainerKind::Service
+                    | ContainerKind::ClubService
             )
     }) || (category == "Crafting"
         && from == ContainerKind::Adventure

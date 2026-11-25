@@ -1,10 +1,10 @@
-//! The Enchanted Forge's auras (gear upgrade design section 6.1). Change Aura moves a piece to the
-//! aura after its own in the rotation of its slot type, the weapons' or the hats' of
-//! data/forge.yaml, among those its player owns, and to none after the last. A piece wears an aura as its 0x100 field 10, the
-//! aura's collectable, and field 9, its particles, set together (OBSERVED, 133 pieces); a weapon
-//! the particle file of its kind, else of the fallback kind. The order is ours (the data file says
-//! why); an entry stays only while the install holds its collectable and
-//! its particle file (FACT, checked at load), so a misnamed row never reaches a client.
+//! The Enchanted Forge's auras. Change Aura moves a piece to the aura after its own in the rotation
+//! of its slot type, the weapons' or the hats' of data/forge.yaml, among those its player owns, and
+//! to none after the last. A piece wears an aura as its 0x100 field 10, the aura's collectable, and
+//! field 9, its particles, set together (OBSERVED, 133 pieces); a weapon the particle file of its
+//! kind, else of the fallback kind. The order is ours (the data file says why); an entry stays only
+//! while the install holds its collectable and its particle file (FACT, checked at load), so a
+//! misnamed row never reaches a client.
 
 use std::collections::{BTreeMap, BTreeSet};
 

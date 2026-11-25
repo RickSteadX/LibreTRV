@@ -21,9 +21,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use trove_admin::results::{
-    AccountSummary, ApplyReport, AuditEntry, ItemMatch, ItemMatches, PendingLogin, ProtectedArea,
-    PuppetStatus, WorldSummary,
+    AccountSummary, ApplyReport, AuditEntry, ClubSummary, ItemMatch, ItemMatches, PendingLogin,
+    ProtectedArea, PuppetStatus, WorldSummary,
 };
+use trove_admin::results::{ListingReport, TradePostReport};
 use trove_admin::{
     Aabb, AccountAllowParams, AccountParams, AccountRef, AccountResetProfileParams, AdminClient,
     AllowPendingParams, AuditTailParams, ClientError, CollectionListParams, CollectionParams,
@@ -38,19 +39,21 @@ use trove_admin::{
 };
 use trove_admin::{
     BadgesGrantParams, BoardsClearParams, BoardsShowParams, ChallengeStartParams,
-    ClaimsGrantParams, CraftingSkillParams, DailySetParams, GardenAgeParams, MetricsSetParams,
-    TomeSetParams,
+    ClaimsGrantParams, ClubParams, CraftingSkillParams, DailySetParams, GardenAgeParams,
+    MetricsSetParams, TomeSetParams,
 };
 use trove_admin::{CurrencyName, StoreGrantParams, WalletGrantParams};
+use trove_admin::{ListingStateName, MarketCancelParams, MarketListParams};
 use trove_admin::{TelemetryExportParams, TelemetryReportParams, TelemetrySection};
 
 pub use cli::Cli;
 use cli::{
     AccountCommand, AuditCommand, BadgesCommand, BoardsCommand, ChallengeCommand, ClaimsCommand,
-    CollectionCommand, Command, CornerstoneCommand, CraftingCommand, DailyCommand, DungeonCommand,
-    GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand, LevelCommand,
-    MasteryCommand, MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand,
-    TelemetryCommand, TomeCommand, WalletCommand, WorldCommand, XpCommand,
+    ClubCommand, CollectionCommand, Command, CornerstoneCommand, CraftingCommand, DailyCommand,
+    DungeonCommand, GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand,
+    LevelCommand, ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, OnOff,
+    PuppetCommand, ServerCommand, StoreCommand, TelemetryCommand, TomeCommand, TradeCommand,
+    WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -815,6 +818,9 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             Request::ChallengeStart(ChallengeStartParams { key, minutes })
         }
         Command::Challenge(ChallengeCommand::Stop) => Request::ChallengeStop,
+        Command::Club(ClubCommand::List) => Request::ClubList,
+        Command::Club(ClubCommand::Show { club }) => Request::ClubShow(ClubParams { club }),
+        Command::Club(ClubCommand::Disband { club }) => Request::ClubDisband(ClubParams { club }),
         Command::Garden(GardenCommand::List { account }) => {
             Request::GardenList(AccountParams { account })
         }
@@ -830,6 +836,19 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             profession,
             skill,
         }),
+        Command::Trade(TradeCommand::List) => Request::TradeList,
+        Command::Market(MarketCommand::List { account, state }) => {
+            let state = state.map(|state| match state {
+                ListingStateArg::Open => ListingStateName::Open,
+                ListingStateArg::Expired => ListingStateName::Expired,
+                ListingStateArg::Sold => ListingStateName::Sold,
+                ListingStateArg::Revoked => ListingStateName::Revoked,
+            });
+            Request::MarketList(MarketListParams { account, state })
+        }
+        Command::Market(MarketCommand::Cancel { listing }) => {
+            Request::MarketCancel(MarketCancelParams { listing })
+        }
         Command::Gear(GearCommand::Grant {
             account,
             item,
@@ -959,7 +978,8 @@ where
     let found = search(client, item, kind).await?;
     let chosen = pick(io, item.as_str(), found)?;
     announce(io, &chosen)?;
-    let prefab = prefab_of(&chosen)?;
+    let prefab = PrefabPath::new(chosen.prefab)
+        .map_err(|invalid| Failure::Usage(format!("the item found: {invalid}")))?;
     Ok(match wanted {
         Wanted::Item { account, count } => Request::InventoryGrant(InventoryGrantParams {
             account,
@@ -979,12 +999,6 @@ where
             action: PuppetAction::Equip { prefab },
         }),
     })
-}
-
-/// The prefab of a found item.
-fn prefab_of(found: &ItemMatch) -> Result<PrefabPath, Failure> {
-    PrefabPath::new(found.prefab.clone())
-        .map_err(|invalid| Failure::Usage(format!("the item found: {invalid}")))
 }
 
 /// Most items a numbered list offers; more words narrow the rest.
@@ -1058,7 +1072,7 @@ where
 fn choose<O, E, R>(
     io: &mut Io<O, E, R>,
     words: &str,
-    candidates: Vec<ItemMatch>,
+    mut candidates: Vec<ItemMatch>,
     more: bool,
 ) -> Result<ItemMatch, Failure>
 where
@@ -1084,19 +1098,18 @@ where
     if answer.is_empty() {
         return Err(Failure::Cancelled);
     }
-    let chosen = answer
+    let index = answer
         .parse::<usize>()
         .ok()
         .and_then(|n| n.checked_sub(1))
-        .and_then(|index| candidates.get(index))
-        .cloned()
+        .filter(|&index| index < candidates.len())
         .ok_or_else(|| {
             Failure::Usage(format!(
                 "{} is not one of the choices",
                 render::clean(answer)
             ))
         })?;
-    Ok(chosen)
+    Ok(candidates.swap_remove(index))
 }
 
 /// The colours the gem prefabs are named by, by element.
@@ -1309,6 +1322,11 @@ fn print_result(
         | Request::GardenAge(_)
         | Request::CraftingSkill(_)
         | Request::TelemetryExport(_) => print_json(out, value),
+        Request::ClubList => show(out, err, value, |out, list: &Vec<ClubSummary>| {
+            render::clubs(out, list)
+        }),
+        Request::ClubShow(_) => show(out, err, value, render::club),
+        Request::ClubDisband(_) => show(out, err, value, render::club_disbanded),
         Request::WorldList => show(out, err, value, |out, list: &Vec<WorldSummary>| {
             render::worlds(out, list)
         }),
@@ -1358,6 +1376,13 @@ fn print_result(
         }
         Request::CollectionList(_) => show(out, err, value, render::collections_held),
         Request::ItemSearch(_) => show(out, err, value, render::item_matches),
+        Request::TradeList => show(out, err, value, |out, posts: &Vec<TradePostReport>| {
+            render::trades(out, posts)
+        }),
+        Request::MarketList(_) => show(out, err, value, |out, list: &Vec<ListingReport>| {
+            render::listings(out, list)
+        }),
+        Request::MarketCancel(_) => show(out, err, value, render::listing_cancelled),
     }
 }
 

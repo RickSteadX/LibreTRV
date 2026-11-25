@@ -1,5 +1,5 @@
-//! Equipping in the registry (docs/gear-plan.md step 8): the equip requests by the authority's
-//! rules, what they move, bind and add to the stats, and what they refuse. Every value is made up.
+//! Equipping in the registry: the equip requests by the authority's rules, what they move, bind
+//! and add to the stats, and what they refuse. Every value is made up.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,6 +48,7 @@ fn gear_def(path: &str, rarity: i64, kind: i64, slot: i64) -> ItemDef {
                 top: 0.0,
             }],
             effects: String::new(),
+            bound: true,
         }),
         ..ItemDef::new(path)
     }
@@ -393,8 +394,8 @@ fn a_full_bag_keeps_the_piece_worn() {
     );
 }
 
-/// A player with better gear deals more (docs/gear-plan.md step 12): the knight's basic attack on
-/// a mob, before and after an axe that rolls physical damage, by the client's formula.
+/// A player with better gear deals more: the knight's basic attack on a mob, before and after an
+/// axe that rolls physical damage, by the client's formula.
 #[test]
 fn better_gear_deals_more_damage() {
     use trove_content::tables::DamageInfo;
@@ -452,7 +453,6 @@ fn better_gear_deals_more_damage() {
         None,
     );
     let after = dealt(&mut t);
-    #[allow(clippy::cast_precision_loss)]
     let expected = expected as f64;
     assert_eq!(after, expected);
     assert!(after > 150.0);
@@ -667,7 +667,7 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
         colours.map(move |colour| format!("gems/{kind}_{colour}"))
     });
     let mut boxes: Vec<String> = boxes.map(|b| format!("item/lootbox/{b}")).to_vec();
-    // LB5's locked and cosmic gem boxes, then the boxes the captures opened.
+    // The locked and cosmic gem boxes, then the boxes the captures opened.
     let others = [
         "gems/tier9_blue_key",
         "gems/tier11_opal",
@@ -697,9 +697,8 @@ fn the_built_in_lootbox_tables_resolve_in_the_install() {
     boxes.extend(world.map(|b| format!("item/lootbox/{b}")));
     boxes.sort();
     assert_eq!(open, boxes.iter().collect::<Vec<_>>());
-    // The New Player days' items (rewards design section 4.5): each opens, is thrown as a piñata,
-    // conveys a store product or is a material; only the starter dragon cache opens nothing, its
-    // rare tier unsourced (lootbox design section 5.2; docs/backlog.md).
+    // The New Player days' items: each opens, is thrown as a piñata, conveys a store product or is
+    // a material; only the starter dragon cache opens nothing, its rare tier unsourced.
     let schedule = trove_content::tables::LoginSchedule::load(&install);
     let schedule = schedule.unwrap().unwrap();
     let claims = trove_content::tables::Claims::load(&install).unwrap();

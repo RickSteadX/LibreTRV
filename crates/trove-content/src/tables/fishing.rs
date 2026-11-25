@@ -1,25 +1,24 @@
-//! Fishing's tables (the fishing and liquid flow design, target/agents/notes/fishing/design.md
-//! sections 1.2 and 3.1; FACT, the 103-457 install). The catch itself is the server's: the client
+//! Fishing's tables (FACT, the 103-457 install). The catch itself is the server's: the client
 //! holds no catch table (FACT, 0x202's catch slots are empty in it), so `trove_world::fishing`
 //! draws one from these lists and the overlay of data/fishing.yaml.
 //!
 //! - The poles, `collections/fishing/*_pole`: the liquids they fish (0xD4 base tags), and 0x200
-//!   section 1's projectile, cost, speed and gravity, and the model (0x4A field 0). The chain the projectile starts is followed
-//!   through each prefab's spawner 0x146 field 0 to the bobber, the prefab holding 0x206, whose
-//!   fields 8 to 11 are kept.
+//!   section 1's projectile, cost, speed and gravity, and the model (0x4A field 0). The chain the
+//!   projectile starts is followed through each prefab's spawner 0x146 field 0 to the bobber, the
+//!   prefab holding 0x206, whose fields 8 to 11 are kept.
 //! - `meta/fishing/fishingspeeddata` (bite range by speed key), `fishingraritydata` (common,
 //!   uncommon and rare shares by rarity key), `fishtrophydata` (no trophy, basic, silver and gold
 //!   shares by trophy key) and `fishweightdata` (field 0 the size classes' shares, field 1 each
 //!   fish size's band in pounds): `{0: key, ...}` rows in root field 0, read by key.
 //! - `fish/fish`: each fish's size, field 4 of its row. Its wall trophies (fields 1 to 3) are not
-//!   read: which one a trophy fish yields is UNKNOWN (the design's section 3.1).
+//!   read: which one a trophy fish yields is UNKNOWN.
 //! - The fish, `item/fish/**`: rarity (0x62 field 9) and tags (0xD4).
 //! - The candidates by liquid: `abilities/daily/daily_fish_<liquid>_<pools|nonpools>_spawner`,
 //!   whose 0x7FA section 2 field 6 lists every fish the daily counts for that liquid, open or pool
 //!   (FACT the dump: field 5 is 1 for open and 2 for pool fishing, `KFishingType`).
 //! - The baits, `effects/fishingbait/*`: 0x7F2 section 0 field 4 the seconds, section 1 field 0
 //!   the uses and section 2 fields 0 to 2 the rarity, trophy and speed keys. Section 2's fields 3
-//!   to 6 name bonus tags no file defines and are not read (the design's section 1.2).
+//!   to 6 name bonus tags no file defines and are not read.
 //! - The pools, `placeable/fishingpools/**`: the body of their 0x64 material (kind 179), field 0
 //!   the catches before it empties, 6 the server's table key, 7 its liquid kind and 8 its rarity
 //!   key. The body is kept whole too: a placed pool's cell carries it to the client, as a seed's
@@ -57,10 +56,10 @@ pub const BAITS_DIR: &str = "prefabs/effects/fishingbait/";
 /// Where the fishing pools live.
 pub const POOLS_DIR: &str = "prefabs/placeable/fishingpools/";
 
-/// The pole's item component, `FishingPole` (index 256; FACT, exe.md section 1).
+/// The pole's item component, `FishingPole` (index 256; FACT).
 pub const POLE_COMPONENT: u64 = 0x200;
 /// The marker on a pole's `*_bobber_explosion` whose birth is the authority's lure check (index
-/// 258; FACT `FUN_1406d7790`, exe.md section 2.5).
+/// 258; FACT `FUN_1406d7790`).
 pub const LURE_CHECK_COMPONENT: u64 = 0x204;
 /// The bobber, `FishingLure` (index 259).
 pub const BOBBER_COMPONENT: u64 = 0x206;

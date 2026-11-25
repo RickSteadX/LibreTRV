@@ -1,5 +1,5 @@
-//! What a player who comes later is shown of the effects held (the follow-ups of
-//! docs/abilities-plan.md steps 3 and 4): every player present and every mob were told of each
+//! What a player who comes later is shown of the effects held:
+//! every player present and every mob were told of each
 //! effect as it came, and the one who enters after it came is told it now, alone, before anything
 //! that counts the entries it put on its holder's 0x0E.
 //!
@@ -9,7 +9,7 @@
 //! `MobSheet::size_with`). Each add is as the players present were told it, as it stands now
 //! (ours), and a `SERVER_ONLY` one shows a player's mods alone. A player's
 //! [`WorldEvent::EffectStatsChanged`] carries its whole sheet's size, which is not what a viewer's
-//! client holds of it (plan step 8 settles the count).
+//! client holds of it.
 
 use trove_content::tables::Modifier;
 

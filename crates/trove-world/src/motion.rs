@@ -42,10 +42,9 @@ pub const STEP_REST: f32 = 0.001;
 pub const FALL_LIMIT: f32 = -30.0;
 
 /// A player's gravity, in blocks per second squared: the transform's field 3, which the client's
-/// motion step pulls the player down with (FACT, `FUN_1408d7930`, `FUN_1408fb860`). It was -29 in
-/// every player entity of the four goldens, own and others' (OBSERVED, 2026-10-23), and the
-/// official relay's falls gained 29 blocks per second each second (OBSERVED, s10 section 5); the
-/// client's default, -10, made troved's players fall at a third of that speed.
+/// motion step pulls the player down with (FACT, `FUN_1408d7930`, `FUN_1408fb860`). -29 in every
+/// player entity of the goldens and in the official relay's falls (OBSERVED, s10 section 5); the
+/// client's default, -10, would make players fall at a third of that speed.
 pub const PLAYER_GRAVITY: f32 = -29.0;
 
 /// A little play at a block's face, in blocks; ours: a box resting on a face does not count the

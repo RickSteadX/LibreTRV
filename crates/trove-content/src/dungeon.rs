@@ -5,8 +5,7 @@
 //! <folder>/<name>.blueprint  a piece: kiwib v5 voxels, with the special blocks below
 //! ```
 //!
-//! A piece's special blocks (FACT, the client's generator, w11 section 2; OBSERVED in the owner's
-//! download): a plug (type [`PLUG`]) joins the piece to a socket (type [`SOCKET`]) of another one
+//! A piece's special blocks (FACT, the client's generator, w11 section 2; OBSERVED): a plug (type [`PLUG`]) joins the piece to a socket (type [`SOCKET`]) of another one
 //! with the same number, a tag (type [`TAG`] or [`TAG_OTHER`]) marks a gameplay spot or, numbered 5
 //! or 6, a collision volume, a carve (type [`CARVE`]) is air the piece cuts. Each one's number is its colour's blue byte and its quarter turn
 //! bits 3 and 4 of the fourth byte ([`Joint`]). Every other voxel is the piece's own block, an
@@ -21,10 +20,11 @@
 //! error, never a panic. A kit holds its pieces' shapes ([`PieceShape`]), not their cells, which
 //! [`load_piece_cells`] reads again when a placed dungeon needs them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -50,20 +50,19 @@ pub const CARVE: u16 = 39;
 /// registrations).
 pub const TRAP_KINDS: std::ops::RangeInclusive<u16> = 150..=158;
 
-/// The anchor kinds a piece leaves out, cell and record together (ours, the owner's choice of
-/// 2026-11-02): the game-object block (5) and the chest (61), whose records name stations and
+/// The anchor kinds a piece leaves out, cell and record together (ours): the game-object block (5) and the chest (61), whose records name stations and
 /// NPCs, the sign (7), kind 76 and the switchable portal (77), whose records hold two sections,
 /// and the LED (94); and, until a capture shows them drawn, the unnamed kinds 66, 72 and 82, which
 /// collide (ours: a cell the client drew nothing for would be an invisible wall). Every other
 /// anchor stands with its record, as the official map's decorations, plants and traps do
-/// (OBSERVED, the lairs research of 2026-11-01).
+/// (OBSERVED, the lairs research).
 pub const LEFT_OUT_ANCHORS: [u16; 9] = [5, 7, 61, 66, 72, 76, 77, 82, 94];
 
 /// The switchable portal (FACT, the exe's block 77, `$Block_Portal_Switchable_name`): the Shadow
 /// Tower's stations and next portals.
 pub const SWITCHABLE_PORTAL: u16 = 77;
 
-/// What a kit's reading may take; ours, each well above the owner's download (largest piece
+/// What a kit's reading may take; ours, each well above the kits seen (largest piece
 /// 127 × 182 × 126, at most a few hundred piece sections a kit).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KitLimits {
@@ -84,7 +83,7 @@ pub struct KitLimits {
 }
 
 impl KitLimits {
-    /// The limits troved reads the owner's download with.
+    /// The limits troved reads kits with.
     pub const DEFAULT: Self = Self {
         max_kit_bytes: 256 * 1024,
         max_pieces: 1_024,
@@ -294,7 +293,7 @@ pub struct PieceCell {
     pub kind: u16,
     /// `0xRRGGBB`, and the fourth byte's bits 0 to 4 in bits 24 to 28, its quarter turn in 27 and
     /// 28, as the official map's cells hold them (INFERRED from the captured lairs, the traps
-    /// research of 2026-11-02).
+    /// research).
     pub data: u32,
 }
 
@@ -359,10 +358,10 @@ fn joint(voxel: &blueprint::Voxel) -> Joint {
 /// the records that name a prefab and stand on no cell kept.
 #[must_use]
 pub fn piece_cells(blueprint: &Blueprint) -> PieceCells {
-    let anchors: BTreeMap<[i32; 3], &Vec<u8>> = blueprint
+    let anchors: BTreeMap<[i32; 3], &[u8]> = blueprint
         .entities
         .iter()
-        .map(|e| (e.pos, &e.data))
+        .map(|e| (e.pos, e.data.as_slice()))
         .collect();
     let mut turns = BTreeMap::new();
     let mut out = PieceCells::default();
@@ -496,7 +495,7 @@ impl KitKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct KitPiece {
     /// The piece.
-    pub shape: std::sync::Arc<PieceShape>,
+    pub shape: Arc<PieceShape>,
     /// How often it may be used ([`DEFAULT_QUANTITY`] when the section gives no whole number).
     pub quantity: u32,
     /// Its weight.
@@ -557,8 +556,14 @@ fn read_bounded(path: &Path, limit: u64, what: &'static str) -> Result<Vec<u8>, 
     Ok(data)
 }
 
+/// The kits a walk read, and the folders or files it could not read, with why.
+type KitsRead = (Vec<Kit>, Vec<(PathBuf, KitError)>);
+
+/// A folder's regular files, by lower-case name.
+type Files = BTreeMap<String, PathBuf>;
+
 /// The regular files directly in `folder`, by lower-case name.
-fn files_in(folder: &Path) -> Result<BTreeMap<String, PathBuf>, KitError> {
+fn files_in(folder: &Path) -> Result<Files, KitError> {
     let io = |source| KitError::Io {
         path: folder.to_owned(),
         source,
@@ -615,18 +620,18 @@ fn read_blueprint(path: &Path, name: &str, limits: &KitLimits) -> Result<Bluepri
 /// read (its file over the limits or malformed, no piece with plug 0) is returned with its error.
 pub fn load_kit(folder: &Path, limits: &KitLimits) -> Result<Vec<Result<Kit, KitError>>, KitError> {
     let files = files_in(folder)?;
-    let kit_files: Vec<(&String, &PathBuf)> = files
-        .iter()
-        .filter(|(name, _)| name.ends_with(".dungeon"))
-        .collect();
-    if kit_files.is_empty() {
+    let kit_files = files
+        .keys()
+        .filter(|name| name.ends_with(".dungeon"))
+        .count();
+    if kit_files == 0 {
         return Err(KitError::NoKitFile);
     }
     let folder_name = folder.file_name().unwrap_or_default();
     let Some(folder_name) = folder_name.to_str() else {
         return Err(KitError::Name(folder_name.to_string_lossy().into_owned()));
     };
-    let several = kit_files.len() > 1;
+    let several = kit_files > 1;
     Ok(read_kits(
         &folder_name.to_ascii_lowercase(),
         &files,
@@ -639,11 +644,11 @@ pub fn load_kit(folder: &Path, limits: &KitLimits) -> Result<Vec<Result<Kit, Kit
 /// says so; they share the folder's pieces.
 fn read_kits(
     base: &str,
-    files: &BTreeMap<String, PathBuf>,
+    files: &Files,
     stems: bool,
     limits: &KitLimits,
 ) -> Vec<Result<Kit, KitError>> {
-    let mut shapes: BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>> = BTreeMap::new();
+    let mut shapes: BTreeMap<String, Result<Arc<PieceShape>, String>> = BTreeMap::new();
     files
         .iter()
         .filter_map(|(file_name, path)| Some((file_name.strip_suffix(".dungeon")?, path)))
@@ -661,8 +666,8 @@ fn read_kits(
 fn read_kit(
     name: String,
     kit_path: &Path,
-    files: &BTreeMap<String, PathBuf>,
-    shapes: &mut BTreeMap<String, Result<std::sync::Arc<PieceShape>, String>>,
+    files: &Files,
+    shapes: &mut BTreeMap<String, Result<Arc<PieceShape>, String>>,
     limits: &KitLimits,
 ) -> Result<Kit, KitError> {
     if name.is_empty() || name.len() > NAME_MAX || !name.bytes().all(|b| b.is_ascii_graphic()) {
@@ -682,7 +687,7 @@ fn read_kit(
                     None => Err(format!("no file {file_name}")),
                     Some(path) => read_blueprint(path, &piece, limits)
                         .and_then(|blueprint| piece_shape(&piece, path, &blueprint))
-                        .map(std::sync::Arc::new)
+                        .map(Arc::new)
                         .map_err(|error| error.to_string()),
                 }
             })
@@ -717,11 +722,7 @@ fn read_kit(
 /// # Errors
 ///
 /// [`KitError::Io`] when `root` cannot be listed, [`KitError::TooLarge`] past `max_kits` folders.
-#[allow(clippy::type_complexity)]
-pub fn load_kits(
-    root: &Path,
-    limits: &KitLimits,
-) -> Result<(Vec<Kit>, Vec<(PathBuf, KitError)>), KitError> {
+pub fn load_kits(root: &Path, limits: &KitLimits) -> Result<KitsRead, KitError> {
     let mut folders = Vec::new();
     let mut walk = vec![(root.to_owned(), 0u8)];
     while let Some((folder, depth)) = walk.pop() {
@@ -788,12 +789,11 @@ pub fn load_kits(
 ///
 /// [`KitError::Io`] when a folder of `kinds` cannot be listed, [`KitError::TooLarge`] past
 /// `max_kits` kit folders or `max_dirs` folders seen.
-#[allow(clippy::type_complexity)]
 pub fn load_archive(
     root: &Path,
     kinds: &[String],
     limits: &KitLimits,
-) -> Result<(Vec<Kit>, Vec<(PathBuf, KitError)>), KitError> {
+) -> Result<KitsRead, KitError> {
     let mut failed = Vec::new();
     let mut walk: Vec<(PathBuf, String)> = kinds
         .iter()
@@ -802,7 +802,7 @@ pub fn load_archive(
         .collect();
     let mut seen = walk.len();
     // The kit folders, and the folders above one.
-    let (mut folders, mut above) = (Vec::new(), std::collections::HashSet::new());
+    let (mut folders, mut above) = (Vec::new(), HashSet::new());
     while let Some((folder, name)) = walk.pop() {
         let (inner, files) = match archive_folder(&folder, &name, &mut seen, limits, &mut failed) {
             // A folder below `lair` or `shrine` that cannot be listed is passed over.
@@ -836,7 +836,7 @@ pub fn load_archive(
         }
     }
     folders.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    let (mut kits, mut names) = (Vec::new(), std::collections::HashSet::new());
+    let (mut kits, mut names) = (Vec::new(), HashSet::new());
     for (base, folder, files, manifests) in folders {
         let stems = manifests > 1 || above.contains(&base);
         for kit in read_kits(&base, &files, stems, limits) {
@@ -863,14 +863,13 @@ pub fn load_archive(
 ///
 /// [`KitError::Io`] when `folder` cannot be listed, [`KitError::TooLarge`] past `max_dirs`
 /// folders seen.
-#[allow(clippy::type_complexity)]
 fn archive_folder(
     folder: &Path,
     name: &str,
     seen: &mut usize,
     limits: &KitLimits,
     failed: &mut Vec<(PathBuf, KitError)>,
-) -> Result<(Vec<(PathBuf, String)>, BTreeMap<String, PathBuf>), KitError> {
+) -> Result<(Vec<(PathBuf, String)>, Files), KitError> {
     let io = |source| KitError::Io {
         path: folder.to_owned(),
         source,
@@ -917,11 +916,7 @@ fn archive_folder(
 /// # Errors
 ///
 /// [`KitError::Io`] when `folder` cannot be listed, [`KitError::TooLarge`] past `max_kits` files.
-#[allow(clippy::type_complexity)]
-pub fn load_lairs(
-    folder: &Path,
-    limits: &KitLimits,
-) -> Result<(Vec<Kit>, Vec<(PathBuf, KitError)>), KitError> {
+pub fn load_lairs(folder: &Path, limits: &KitLimits) -> Result<KitsRead, KitError> {
     let files = files_in(folder)?;
     let lairs: Vec<(&str, &PathBuf)> = files
         .iter()
@@ -962,7 +957,7 @@ fn lair_kit(shape: PieceShape) -> Kit {
         name: shape.name.clone(),
         kind: KitKind::Lair,
         pieces: vec![KitPiece {
-            shape: std::sync::Arc::new(shape),
+            shape: Arc::new(shape),
             quantity: 1,
             weight: 1.0,
         }],
@@ -977,7 +972,7 @@ fn lair_kit(shape: PieceShape) -> Kit {
 }
 
 /// Reads a folder without a `.dungeon` file as a dungeon kit rooted at its piece `root` (the
-/// owner's Shadow Tower boss rooms): each blueprint directly in it is a piece of one use, and of
+/// Shadow Tower boss rooms): each blueprint directly in it is a piece of one use, and of
 /// the pieces with plug 0 only `root` is kept, so the others join on its sockets by plug number.
 /// A piece that cannot be read is skipped and listed in [`Kit::skipped`].
 ///
@@ -1007,7 +1002,7 @@ pub fn load_rooted(folder: &Path, root: &str, limits: &KitLimits) -> Result<Kit,
         match shape {
             Ok(shape) if shape.plug.number == 0 && name != root => {}
             Ok(shape) => pieces.push(KitPiece {
-                shape: std::sync::Arc::new(shape),
+                shape: Arc::new(shape),
                 quantity: 1,
                 weight: 1.0,
             }),

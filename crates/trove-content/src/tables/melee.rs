@@ -4,10 +4,11 @@
 //! FACT, the 103-457 exe. The melee component's hit (`FUN_14076e410`, from `FUN_14076e360` on an
 //! animation event) gathers what overlaps its shape (`FUN_14076f060`; the shape at component
 //! `+0x960`, field 22) placed by `FUN_14076ebe0`: at the bone that field 15 names when the entity
-//! has the component of index 0x29 (INFERRED: its animated model) and field 15 is not empty, else at the entity's position
-//! turned by its yaw alone (a quaternion about the vertical axis). A second pass takes the bone of
-//! field 20 when it is set. The overlap is the physics library's (Bullet: shape type 10 is its
-//! capsule, `FUN_140f56830`), built per kind of `KShape` field 0 (`FUN_14090cec0`, `FUN_14090b390`):
+//! has the component of index 0x29 (INFERRED: its animated model) and field 15 is not empty, else
+//! at the entity's position turned by its yaw alone (a quaternion about the vertical axis). A
+//! second pass takes the bone of field 20 when it is set. The overlap is the physics library's
+//! (Bullet: shape type 10 is its capsule, `FUN_140f56830`), built per kind of `KShape` field 0
+//! (`FUN_14090cec0`, `FUN_14090b390`):
 //!
 //! | Kind | Shape | Fields |
 //! |---:|---|---|
@@ -148,7 +149,7 @@ pub struct BrainSwing {
     /// Field 19: the factor on the swinger's MovementSpeed while it plays (FACT, as a player's
     /// [`super::Melee::cast_modifiers`]; OBSERVED, on at the use, off 1.3 s on, 69 chickens' uses).
     pub slow: Option<f32>,
-    /// That modifier itself, which a mob's sheet takes (Shadow Titans step PG3).
+    /// That modifier itself, which a mob's sheet takes.
     pub mods: Vec<Modifier>,
     /// Field 23: its cooldown in seconds, 0 for none (OBSERVED, a phoenix's next use 3.52 s or more
     /// after the last, its `CooldownComplete` at 3.52 s, 5 of 5).

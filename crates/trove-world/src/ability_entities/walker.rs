@@ -1,9 +1,8 @@
 //! A walking minion's brain (0xDE f0 `meleeBasic`, a chicken's, `minionMelee`, a phoenix's,
 //! `throwerBasic`, a flask's floating eye's, or `minionShooter`, the Tomb Raiser's pet3's;
-//! [`trove_content::tables::Behaviour::walks`]): a mob's
-//! mind ([`crate::mobs`]) on the minion
-//! store, so that `Sim::hostile` never takes it for a mob, its motion told as a mob's (OBSERVED,
-//! the new capture's chickens: their velocities, 0x58, 0x2E and state keys are the mobs').
+//! [`trove_content::tables::Behaviour::walks`]): a mob's mind ([`crate::mobs`]) kept on the
+//! minion store so that `Sim::hostile` never takes it for a mob. Its motion is told as a mob's
+//! (OBSERVED, chickens: their velocities, 0x58, 0x2E and state keys are the mobs').
 //!
 //! It is born where its spawn throws it, whole for a −1 and told (OBSERVED 24 of 24), and falls
 //! steering as it falls (OBSERVED: 2.4 up 0.16 s after 4 up, under −10), its walking slow on
@@ -28,13 +27,13 @@
 //!   0xBA fires one bullet at each shot event at its target, the turret's volley (INFERRED, a
 //!   creature's never seen), slowed by its f11's lone MovementSpeed multiply as by a 0x6C's f19
 //!   (FACT the install, the floating eyes' ×0.6; INFERRED that it acts the same).
-//! - A `throwerBasic`, a mob's ranged brain on a flask's floating eye (flask step FE6), takes,
+//! - A `throwerBasic`, a mob's ranged brain on a flask's floating eye, takes,
 //!   chases and gives up as a `meleeBasic`; it holds within its 0xDE f1 and shoots in it (FACT
 //!   `FUN_14061afc0` for the hold), but never backs off: the mob's chance to back off from one
 //!   nearer than f0 (FACT `FUN_14061b2b0`) is left out (ours, a 10 s life). Its states are a
 //!   mob's (FACT `FUN_14074f380` its `throwattack`; OBSERVED the Titans' throwers' births), none
 //!   a follow, so it does not follow its owner (INFERRED).
-//! - A `minionShooter`, the Tomb Raiser's pet3 (subclass passives step SP4), is a `minionMelee`
+//! - A `minionShooter`, the Tomb Raiser's pet3, is a `minionMelee`
 //!   that holds within its 0xDE f1 and shoots there, as a thrower: its map is `minionMelee`'s but
 //!   for state 2, a `shooterBasic`'s `shootattack`, which goes back to chasing past f1 (FACT
 //!   `FUN_14074ed20`, `FUN_14061e670`). Its back-away chance f3 is left out as the thrower's
@@ -84,7 +83,6 @@ pub(crate) const HOLD_SHARE: f32 = 0.3;
 /// (FACT `FUN_14077a410`).
 pub(crate) const RETRY_SHARE: f32 = 0.25;
 
-/// The stat effect of `path`, in `content`.
 fn stat_effect<'a>(content: &'a WorldContent, path: &str) -> Option<&'a StatEffect> {
     let effect = content.prefabs.get(path)?.effect.as_ref()?;
     match &effect.detail {
@@ -144,7 +142,7 @@ pub(super) fn thrown_from(blocks: &Blocks, prefab: &Prefab, at: [f32; 3], ai: &A
     }
 }
 
-/// A walker's mind (module docs).
+/// A walker's mind.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Walker {
     brain: Brain,
@@ -260,7 +258,6 @@ impl Walker {
         self.brain.set_attack_period(period);
     }
 
-    /// Its use's slow while on.
     pub(crate) fn slow(&self) -> Option<f32> {
         self.slow
     }
@@ -270,7 +267,6 @@ impl Walker {
         &self.brain
     }
 
-    /// The slot of `ability`.
     fn slot_of(&self, ability: &str) -> Option<usize> {
         self.uses
             .items

@@ -1,15 +1,14 @@
 //! What troved logs of the store, at trace level: the product ids (the class page's and made-up
 //! ones), the keys of the page, the currency and the categories asked for never reach a log line,
 //! nor the client's output, while the store answers, a purchase grants its class and classes
-//! switch (docs/showcase.md P6); nor does anything of the synthetic product books troved is given
-//! and no longer answers from (docs/refactor.md step 4.1).
+//! switch; nor does anything of the synthetic product books troved is given and no longer
+//! answers from.
 //!
 //! This test installs the process-wide tracing subscriber, so it lives in its own test binary.
 
 mod support;
 
-use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tracing_subscriber::layer::SubscriberExt;
@@ -27,20 +26,6 @@ const NAME: &str = "Zqstorename";
 const SWITCHES: [i64; 2] = [6, 1];
 /// A category no book has, asked for anyway.
 const CATEGORY_MARKER: &str = "ZQCATEGORYMARK";
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(data);
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn store_values_never_reach_the_logs() {
@@ -118,7 +103,7 @@ async fn store_values_never_reach_the_logs() {
     harness.wait_for_sessions(0).await;
     harness.stop().await;
 
-    let log = String::from_utf8_lossy(&captured.0.lock().unwrap()).into_owned();
+    let log = captured.text();
     assert!(
         log.contains("class bought in the store"),
         "the purchase was handled"

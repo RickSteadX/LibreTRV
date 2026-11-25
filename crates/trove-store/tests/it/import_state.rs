@@ -26,7 +26,7 @@ const ACTIONS: [ImportAction; 7] = [
     ImportAction::Skip,
 ];
 
-/// The documented edges (docs/03 §2.7 and the module docs), written out independently of the
+/// The documented edges (the `import` module docs), written out independently of the
 /// implementation: (from, action, to, audit action).
 const VALID: [(ImportState, ImportAction, ImportState, &str); 8] = [
     (

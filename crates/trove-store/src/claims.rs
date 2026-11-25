@@ -1,4 +1,4 @@
-//! The claims of each account's Claims window (rewards design section 2.3), each under the
+//! The claims of each account's Claims window, each under the
 //! account's rising `seq`, the key of the client's 0x2E8 map. Every call names the account, and no
 //! query reaches another's rows. [`crate::Profiles::reset`] snapshots and removes them.
 
@@ -23,7 +23,7 @@ pub const EXPIRED: i64 = 3;
 /// `FUN_1401910d0`).
 pub const CLAIMS_KEPT: usize = 350;
 
-/// One claim (module docs); its fields are the claim's of the same name (design section 2.1).
+/// One claim; its fields are the client claim's fields of the same name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClaimRow {
     /// Its key in the account's 0x2E8 map, from 1; [`Claims::add`] assigns it.
@@ -119,7 +119,6 @@ pub(crate) fn load(conn: &Connection, account: AccountId) -> Result<Vec<ClaimRow
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The claim of a row of [`COLUMNS`].
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClaimRow> {
     Ok(ClaimRow {
         seq: row.get(0)?,

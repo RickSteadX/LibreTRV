@@ -1,15 +1,8 @@
-//! Objects of the schema's nested classes, built field by field as [`crate::Body`] builds a
-//! component's body: binfab objects that no component holds, such as the store's book
-//! (`MTXMetadataBook`) and its answer to a purchase (`MTXPurchaseUpdate`), which travel as the text
-//! parameter of a net event (docs/research/showcase-store.md section 8).
-//!
-//! [`ObjectBuilder::set`] refuses what [`crate::Body::set`] refuses: a field the class does not
-//! have, a field that never travels (flag 0x1) and a value whose kind the field's type cannot take,
-//! nested objects and container elements checked against their own classes. A field left out keeps
-//! the constructor's default: the binfab reader leaves a field the stream lacks as it is (FACT,
-//! docs/research/protocol-map/encoding.md section 3), and the store's book is read with that reader
-//! (FACT, `FUN_140921250`, showcase-store.md section 8). [`ObjectBuilder::encode`] writes the object
-//! as [`crate::Body::encode`] writes a body, with `encode_sections`.
+//! Objects of the schema's nested classes, built and checked as [`crate::Body`] builds a
+//! component's body: binfab objects no component holds, such as the store's book
+//! (`MTXMetadataBook`) and its purchase answer (`MTXPurchaseUpdate`), which travel as a net event's
+//! text parameter (docs/research/showcase-store.md section 8). The book is read with the binfab
+//! reader (FACT, `FUN_140921250`), so a field left out keeps the constructor's default.
 
 use crate::body::{BuildError, Obj, Val, check, encode_obj, only_section};
 use crate::schema::{ClassDef, Schema};
@@ -39,7 +32,6 @@ impl ObjectBuilder {
         })
     }
 
-    /// The class's name.
     pub fn class(&self) -> &str {
         &self.class
     }

@@ -1,19 +1,17 @@
-//! Making a gem (docs/gear-plan.md step 9a): which gem, its tier, level and stats, each given or
-//! rolled by the game's rules.
+//! Making a gem: which gem, its tier, level and stats, each given or rolled by the game's rules.
 //!
 //! The gems are the install's (FACT): `item/gem/small/<colour>_t<n>`, the plain gems, and
 //! `item/gem/large/<colour>_<ability>_t<n>`, the empowered ones, each of an ability; the colours
 //! red (fire), blue (water), yellow (air) and opal (cosmic). A gem's prefab names the stats it may
 //! roll with their weights (`Gem::pool`, 0x2D2 field 3) and its tier (0x2D2 field 0); the tier's
 //! record names each stat's range, how many stats a gem holds and what each level gives
-//! (`GemTier`). INFERRED, how the official server used them (gear upgrade design section 7.4;
-//! the forms OBSERVED on every gem of the goldens): from level 1 to the gem's, each level's
-//! rewards, and level 1's random list, add a stat with one fraction of its range while the gem
-//! holds fewer than the count, else a fraction to a random stat, or a step to every stat
-//! ([`GemRoll`]); a stat is drawn by weight without one twice and with one damage at most,
-//! physical or magic (OBSERVED: none of the goldens' gems had both, docs/research/gear-items.md
-//! section 5.2).
-//! What the admin gives is taken, checked against these ([`GemRefusal`]); the rest is rolled.
+//! (`GemTier`). INFERRED, how the official server used them (the forms OBSERVED on every gem of the
+//! goldens): from level 1 to the gem's, each level's rewards, and level 1's random list, add a stat
+//! with one fraction of its range while the gem holds fewer than the count, else a fraction to a
+//! random stat, or a step to every stat ([`GemRoll`]); a stat is drawn by weight without one twice
+//! and with one damage at most, physical or magic (OBSERVED: none of the goldens' gems had both,
+//! docs/research/gear-items.md section 5.2). What the admin gives is taken, checked against these
+//! ([`GemRefusal`]); the rest is rolled.
 
 use trove_content::tables::{GemTier, ItemDef, Modifier, WeightedStat, gem_level_reward as reward};
 
@@ -436,8 +434,8 @@ pub fn make(
 }
 
 /// `gem` of `def` a level up, what its next level of `tier` gives as [`make`] gives it, a stat it
-/// gains drawn from the rest of its pool (gear upgrade design section 7.4); its rolls' ranges and
-/// its amounts follow, a stat without a range keeping its own.
+/// gains drawn from the rest of its pool; its rolls' ranges and its amounts follow, a stat without
+/// a range keeping its own.
 pub(crate) fn level_up(gem: &mut GemData, def: &ItemDef, tier: &GemTier, dice: &mut Dice) {
     let held: Vec<StatKind> = gem
         .stats

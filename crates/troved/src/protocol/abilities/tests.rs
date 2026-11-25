@@ -342,7 +342,7 @@ fn a_refresh_patches_the_effect_in_place_and_names_it_in_its_rpc() {
             Param::text(vec![0x00]),
         ]
     );
-    // A shield's cut goes in the same form on its holder: 0x20A's index 261 (Shadow Titans T5).
+    // A shield's cut goes in the same form on its holder: 0x20A's index 261.
     let (name, actor, component, params) = event(&on_damage_modified(MOB, 0x0002_0001));
     assert_eq!(
         (name.as_str(), actor, component, &params[1..3]),
@@ -570,7 +570,7 @@ fn an_icicle_spawns_in_form_a_with_its_flight_its_model_and_its_casters_stats() 
         ]
     );
     // Each reads as the schema has it; the reader reports the clock in 0xAE f1, which the client
-    // never writes and the official server sent (F2 of docs/refactor.md).
+    // never writes and the official server sent.
     for component in view.components() {
         let expected = if component.wire() == wires::PROJECTILE {
             vec![Note::NeverSent { section: 0, num: 1 }]

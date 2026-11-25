@@ -425,7 +425,7 @@ fn a_tier_names_its_newest_adventure_world() {
         .worlds()
         .create(server(), &tier("zq-uber-12", 15, 2))
         .unwrap();
-    assert_eq!(store.worlds().by_tier(0).unwrap(), Some(novice.clone()));
+    assert_eq!(store.worlds().by_tier(0).unwrap(), Some(novice));
     assert_eq!(store.worlds().by_tier(15).unwrap(), Some(top));
     assert_eq!(store.worlds().by_tier(1).unwrap(), None);
     // The plain worlds have none.

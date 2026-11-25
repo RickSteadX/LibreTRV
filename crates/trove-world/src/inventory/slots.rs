@@ -151,7 +151,7 @@ impl QuickSlots {
         &self.modes[usize::from(mode.number())]
     }
 
-    pub(super) fn of_mut(&mut self, mode: QuickSlotMode) -> &mut Vec<i64> {
+    pub(super) fn of_mut(&mut self, mode: QuickSlotMode) -> &mut [i64] {
         &mut self.modes[usize::from(mode.number())]
     }
 

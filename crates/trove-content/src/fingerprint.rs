@@ -1,5 +1,5 @@
 //! Build identity of an install: the version line of `manifest.txt` and the sha256 of
-//! `Trove_x64.exe` (docs/05-recommended-architecture.md, docs/06-protocol-versioning.md).
+//! `Trove_x64.exe` (docs/05-recommended-architecture.md).
 //!
 //! The version-check string the client sends in its handshakes is derived from the manifest version
 //! (H11, docs/research/s2-static-exe-check.md §3.4): `STABLE-103-455-A-339046` gives `STABLE-103-455`.
@@ -65,7 +65,7 @@ pub fn version_check_string(version: &str) -> Option<&str> {
 
 /// Extracts the version from the first line of `manifest.txt`: `version <v>` (the 103-455 form) or
 /// a line holding just `<v>`.
-pub fn parse_manifest_version(first_line: &str) -> Option<&str> {
+fn parse_manifest_version(first_line: &str) -> Option<&str> {
     let line = first_line.trim_start_matches('\u{feff}');
     let mut words = line.split_whitespace();
     match (words.next(), words.next(), words.next()) {

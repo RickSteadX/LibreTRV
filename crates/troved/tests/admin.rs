@@ -107,7 +107,6 @@ async fn every_method_end_to_end_with_audit_rows() {
     let own_uid = trove_admin::access::current_euid().unwrap();
     let own_pid = i32::try_from(std::process::id()).unwrap();
 
-    // status
     let status: ServerStatus = admin.call_as(&Request::Status).await.unwrap();
     assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(status.build_profile.as_deref(), Some("TEST-BUILD"));
@@ -569,7 +568,7 @@ async fn world_creation_has_no_port_limit() {
     let mut admin = AdminClient::connect(server.admin_socket().unwrap())
         .await
         .unwrap();
-    // 17 worlds with the hub: one past the 16 that the builder's port count used to allow.
+    // 17 worlds with the hub: more than 16, so no fixed port count caps them.
     for n in 0..16 {
         let _: WorldSummary = admin
             .call_as(&Request::WorldCreate(WorldCreateParams {
@@ -640,5 +639,124 @@ async fn an_account_may_be_named_by_its_display_name() {
         .await
         .unwrap();
     assert!(!denied.allowed);
+    harness.stop().await;
+}
+
+/// Two listings of the staged account, the second bought by the other account.
+const LISTED: [&str; 2] = [
+    "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+];
+
+fn prepare_listings(store: &mut Store) {
+    use trove_store::{Expect, Held, Listing, ListingState};
+    prepare(store);
+    let ids: Vec<_> = (store.accounts().list().unwrap().iter())
+        .map(|account| account.id)
+        .collect();
+    let (seller, buyer) = (ids[0], ids[1]);
+    let now = i64::try_from(
+        (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    for (slot, id) in (0..).zip(LISTED) {
+        let listing = Listing {
+            id: id.to_owned(),
+            seller,
+            slot,
+            prefab: "item/zq_stone".into(),
+            count: 2,
+            data: None,
+            currency: "item/crafting/flux".into(),
+            price: 1_000,
+            fee: 25,
+            listed_at: now - 120_000,
+            ends_at: now + 7 * 86_400_000,
+            state: ListingState::Open,
+            buyer: None,
+            sold_at: None,
+            owed: 0,
+        };
+        store.market().list(&Held::default(), &listing).unwrap();
+    }
+    let expect = Expect {
+        buyer,
+        prefab: "item/zq_stone",
+        count: 2,
+        price: 1_000,
+        currency: "item/crafting/flux",
+    };
+    let held = Held::default();
+    (store.market())
+        .buy(&held, LISTED[1], &expect, 100, now, None)
+        .unwrap();
+}
+
+/// `market.list` shows the listings by seller and state, `market.cancel`
+/// revokes an open one with an audit row and refuses a sold, a revoked or a missing one, and
+/// `trade.list` shows no post in use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_lists_and_revokes_listings() {
+    use trove_admin::results::{ListingCancelled, ListingReport, TradePostReport};
+    use trove_admin::{ListingStateName, MarketCancelParams, MarketListParams};
+
+    let mut harness = Harness::start_with(Options {
+        prepare: Some(Box::new(prepare_listings)),
+        ..Options::default()
+    })
+    .await;
+    let mut admin = harness.admin().await;
+    let list = |state| {
+        Request::MarketList(MarketListParams {
+            account: None,
+            state,
+        })
+    };
+    let all: Vec<ListingReport> = admin.call_as(&list(None)).await.unwrap();
+    let shown: Vec<(&str, u32, ListingStateName)> = (all.iter())
+        .map(|listing| (listing.id.as_str(), listing.slot, listing.state))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (LISTED[0], 0, ListingStateName::Open),
+            (LISTED[1], 1, ListingStateName::Sold),
+        ]
+    );
+    let sold: Vec<ListingReport> =
+        (admin.call_as(&list(Some(ListingStateName::Sold))).await).unwrap();
+    assert_eq!(sold.len(), 1);
+
+    let cancel = |listing: &str| {
+        let listing = listing.to_owned();
+        Request::MarketCancel(MarketCancelParams { listing })
+    };
+    let revoked: ListingCancelled = admin.call_as(&cancel(LISTED[0])).await.unwrap();
+    assert_eq!(revoked.listing.state, ListingStateName::Revoked);
+    assert!(!revoked.told, "its seller is in no world");
+    let row = last_audit(&mut admin).await;
+    assert_eq!(
+        (row.action.as_str(), row.note.as_deref()),
+        ("market.cancel", Some(&LISTED[0][..8]))
+    );
+    for (listing, code) in [
+        (LISTED[0], AdminError::INVALID_STATE),
+        (LISTED[1], AdminError::INVALID_STATE),
+        (
+            "00000000-0000-4000-8000-000000000000",
+            AdminError::NOT_FOUND,
+        ),
+    ] {
+        let refused = admin.call(&cancel(listing)).await.unwrap_err();
+        assert_eq!(refused.rpc().unwrap().code, code, "{listing}");
+    }
+    let open: Vec<ListingReport> =
+        (admin.call_as(&list(Some(ListingStateName::Open))).await).unwrap();
+    assert!(open.is_empty());
+
+    let posts: Vec<TradePostReport> = admin.call_as(&Request::TradeList).await.unwrap();
+    assert!(posts.is_empty());
     harness.stop().await;
 }

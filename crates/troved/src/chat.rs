@@ -16,6 +16,7 @@
 //! | the say channel of the speaker's world | the players of its world shown the speaker; their clients show it over the speaker's head within 40 blocks and drop it farther away (FACT, [`protocol::player_line`]) |
 //! | the world channel of the speaker's world | the players of its world shown the speaker |
 //! | a global channel the speaker joined | every player in a world who joined a global channel of the same language (the part of its name after `#`), each on its own channel's name: S1's client got the other players' global lines on the name it had joined, 27 of 27 (OBSERVED, s7-spawn-and-chat section 6.2), and a name holds the player's own name (INFERRED) |
+//! | a club's channel the speaker's client was joined to (`crate::clubs`), when the speaker's rank holds Speak | every player in any world joined to that channel whose rank holds Listen ([`crate::clubs::chat_listeners`]); a speaker without Speak gets the refusal's line instead |
 //!
 //! A line on any other channel, and a line from a player in no world, is not relayed. A line is
 //! never logged, nor a channel's name: the relay logs the channel's kind and how many heard it.
@@ -56,6 +57,7 @@ use tracing::{debug, info, warn};
 use trove_admin::{PrefabPath, TowerDifficulty};
 use trove_content::kiwi::Cell;
 use trove_store::{AccountId, Actor};
+use trove_world::clubs::ClubId;
 use trove_world::data::{Data, MobId};
 use trove_world::inventory::InventoryRefusal;
 use trove_world::tower::{Difficulty, TowerData};
@@ -119,6 +121,11 @@ pub(crate) struct ChatAccounts(BTreeSet<AccountId>);
 impl ChatAccounts {
     pub(crate) fn new(accounts: impl IntoIterator<Item = AccountId>) -> Self {
         Self(accounts.into_iter().collect())
+    }
+
+    /// Whether `account` is one of them: an admin's account.
+    pub(crate) fn contains(&self, account: AccountId) -> bool {
+        self.0.contains(&account)
     }
 
     /// Whether chat commands are off.
@@ -562,8 +569,7 @@ fn help_text(data: &Data) -> String {
 }
 
 const NOT_IN_WORLD: &str = "You are not in a world.";
-/// `!spawn` without a mob catalog: troved runs without the install's files (R11 of
-/// docs/refactor.md).
+/// `!spawn` without a mob catalog: troved runs without the install's files.
 const NO_PREFABS: &str = "No mobs can be spawned here: troved builds them from the game's files \
      (world.content: install), and this server runs without them.";
 const SHUTTING_DOWN: &str = "troved is shutting down.";
@@ -1217,6 +1223,8 @@ enum Audience {
     World,
     /// A global channel the speaker joined, of this language.
     Global(String),
+    /// The chat channel of this club, which the speaker's client was joined to.
+    Club(ClubId),
 }
 
 impl Audience {
@@ -1226,15 +1234,22 @@ impl Audience {
             Self::Say => "say",
             Self::World => "world",
             Self::Global(_) => "global",
+            Self::Club(_) => "club",
         }
     }
 }
 
 /// Who hears a line `session` sent on `channel`: `None` for a channel that is neither the say nor
-/// the world channel of its world, nor a global channel its client joined.
+/// the world channel of its world, nor a global or club channel its client joined.
 fn audience(session: &Session, channel: &str) -> Option<Audience> {
     let world = protocol::wire_world_id(session.assignment().world.0);
-    if channel == protocol::world_channel_name(protocol::SAY_CHANNEL, world) {
+    let club = protocol::clubs::club_of_channel(channel);
+    if let Some(club) = club {
+        session
+            .club_channels()
+            .contains_key(&club)
+            .then_some(Audience::Club(club))
+    } else if channel == protocol::world_channel_name(protocol::SAY_CHANNEL, world) {
         Some(Audience::Say)
     } else if channel == protocol::world_channel_name(protocol::WORLD_CHANNEL, world) {
         Some(Audience::World)
@@ -1313,6 +1328,21 @@ pub(crate) async fn relay(
                     &speaker.name,
                     text,
                     &name,
+                )) {
+                    heard += 1;
+                }
+            }
+        }
+        Audience::Club(club) => {
+            let Some(listeners) = crate::clubs::chat_listeners(shared, session, *club) else {
+                return Ok(());
+            };
+            for listener in listeners {
+                if listener.post_line(protocol::player_line(
+                    listener.id,
+                    &speaker.name,
+                    text,
+                    channel,
                 )) {
                     heard += 1;
                 }

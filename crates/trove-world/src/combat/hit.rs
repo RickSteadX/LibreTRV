@@ -1,5 +1,5 @@
-//! What one hit does, from the attacker's stats and the target's (docs/gear-plan.md step 12,
-//! docs/research/gear-items.md section 9; the seam with the worlds work, seam 3).
+//! What one hit does, from the attacker's stats and the target's
+//! (docs/research/gear-items.md section 9).
 //!
 //! FACT, the 103-457 exe. The authority's hit (`FUN_140765e60`) applies an attack's
 //! [`DamageInfo`] to a target in two halves, which [`damage_dealt`] and [`damage_taken`] follow:
@@ -49,7 +49,7 @@ pub const NO_DAMAGE_FACTORS: i64 = 4;
 
 /// Damage type 4, ClassPreferred: a hit of it takes its attacker's class's preferred type
 /// ([`class_preferred`]; FACT `FUN_140765e60`, `FUN_1408bfb90`).
-pub const CLASS_PREFERRED: i64 = 4;
+pub(crate) const CLASS_PREFERRED: i64 = 4;
 
 /// The stats a hit reads of an attacker or a target (module docs): every stat of a sheet as the
 /// client computes it.
@@ -67,7 +67,7 @@ impl CombatStats {
         }
     }
 
-    /// Stats of `values` (for the worlds work's mobs and for tests).
+    /// Stats of `values` (for mobs and for tests).
     #[must_use]
     pub fn from_values(values: [f32; STAT_COUNT]) -> Self {
         Self { values }
@@ -77,14 +77,14 @@ impl CombatStats {
     /// Shadow Tower member's class bonus ([`crate::pads::Pads::class_bonus`]; INFERRED that the
     /// wiki's "bonus to damage" is that factor's).
     #[must_use]
-    pub fn dealing(mut self, factor: f32) -> Self {
+    pub(crate) fn dealing(mut self, factor: f32) -> Self {
         self.values[OUTGOING_DAMAGE] *= factor;
         self
     }
 
     /// These stats with stat `stat` at `value`; as they are past the array.
     #[must_use]
-    pub fn with_stat(mut self, stat: usize, value: f32) -> Self {
+    pub(crate) fn with_stat(mut self, stat: usize, value: f32) -> Self {
         if let Some(held) = self.values.get_mut(stat) {
             *held = value;
         }
@@ -129,7 +129,8 @@ pub struct Dealt {
 
 impl Dealt {
     /// A hit of `amount` with no share, roll or flag: a mob's swing until mobs have attacks of
-    /// their own (seam 3), which takes a share of the player's maximum the host chooses.
+    /// their own, which takes a share of the player's maximum the host chooses.
+    #[cfg(test)]
     #[must_use]
     pub fn flat(amount: i64) -> Self {
         Self {
@@ -143,7 +144,6 @@ impl Dealt {
 }
 
 /// Truncates `value` towards 0 into an int64, as the exe's casts do (saturating; NaN is 0).
-#[allow(clippy::cast_possible_truncation)]
 fn whole(value: f32) -> i64 {
     value as i64
 }
@@ -152,7 +152,6 @@ fn whole(value: f32) -> i64 {
 /// `attacker` being the hitting entity's owner's stats (`None` for one without: the stat part,
 /// the critical hit and the double hit need them). `roll` gives numbers in `[0, 1)`: the
 /// critical hit's first (only when field 25 is above 0), then the double hit's.
-#[allow(clippy::cast_precision_loss)]
 pub fn damage_dealt(
     attacker: Option<&CombatStats>,
     info: &DamageInfo,
@@ -188,7 +187,6 @@ pub fn damage_dealt(
 
 /// The target's side of `dealt` (module docs): what it takes from the target's health, at least
 /// 0. `attacker` and `target` are their stats, `None` for one without.
-#[allow(clippy::cast_precision_loss)]
 #[must_use]
 pub fn damage_taken(
     dealt: &Dealt,
@@ -216,7 +214,7 @@ pub fn damage_taken(
 /// by its kind (FACT: the entity's virtual `+0x70`, not 0; INFERRED, 0 is a player's), so a
 /// player's own would not count; troved gives players none, so both sides are read alike.
 #[must_use]
-pub fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32 {
+fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32 {
     let Some(attacker) = attacker else {
         return 1.0;
     };
@@ -266,10 +264,10 @@ pub fn light_factor(target: &CombatStats, attacker: Option<&CombatStats>) -> f32
     (factor + bonus).max(0.0)
 }
 
-// ----- Shadow Titans step K: knockback -----
+// ----- Knockback -----
 
 /// Stability, which takes from a knockback's strength (FACT, `FUN_1408c0d70` reads stat 6).
-pub const STABILITY: usize = 6;
+pub(crate) const STABILITY: usize = 6;
 
 /// The velocity, in blocks a second, that a hit of `info` gives a target of `most` health and
 /// `stability` whose hit took `taken`, `away` being the target's place less the attacker's; `None`
@@ -280,7 +278,7 @@ pub const STABILITY: usize = 6;
 /// and at least f23; none when that ground part's square is at most 0.001 (INFERRED: of a unit in
 /// three dimensions), or neither the strength nor f23 is above 0. The exe takes a stability share
 /// off `stability` that no hit is given (f33 is never read), so none here (ours). The push adds
-/// the target's own `velocity` (OBSERVED 103-463 capture 2026-11-14: the player's pushes at rest
+/// the target's own `velocity` (OBSERVED, 103-463 capture: the player's pushes at rest
 /// are the formula's, and of 38 while moving most lie along its last reported velocity, 11 within
 /// 0.15 of the at-rest value with it taken off; which velocity the server reads is INFERRED).
 #[must_use]
@@ -292,7 +290,6 @@ pub fn knockback(
     away: [f32; 3],
     velocity: [f32; 3],
 ) -> Option<[f32; 3]> {
-    #[allow(clippy::cast_precision_loss)]
     let from = info.knockback_from as f64;
     if taken < from {
         return None;
@@ -300,7 +297,6 @@ pub fn knockback(
     let base = info.knockback_factor * info.knockback;
     let mut strength = 0.0;
     if base > 0.0 && most > 0.0 {
-        #[allow(clippy::cast_possible_truncation)]
         let share = (15.0 * taken / most) as f32;
         strength = (share.clamp(0.75, 1.25) * base - stability * 0.0025).max(0.0);
     }
@@ -317,12 +313,12 @@ pub fn knockback(
     Some(std::array::from_fn(|k| push[k] + velocity[k]))
 }
 
-// ----- docs/abilities-plan.md step 5: damage type 4 -----
+// ----- Damage type 4 -----
 
 /// What damage type 4 ([`CLASS_PREFERRED`]) reads of a hit's attacker: its class's preferred
 /// type, its class prefab's f18 (trove-content's `ClassGear::preferred_damage_type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PreferredType {
+pub(crate) enum PreferredType {
     /// No class: neither the attacker nor its owner has the class component (index 10). A type-4
     /// hit from it lands nothing (FACT: `FUN_140931d80` gives −1, and `FUN_1408bfb90` rejects a
     /// hit of type −1; docs/research/abilities-icemage.md section 1.1). A mob is such an attacker
@@ -343,7 +339,7 @@ pub enum PreferredType {
 /// [`PreferredType::Unknown`] class keeps type 4. The exe resolves the type in both halves,
 /// `FUN_140765e60` and `FUN_1408bfb90` (FACT); once before [`damage_dealt`] does the same.
 #[must_use]
-pub fn class_preferred(info: &DamageInfo, preferred: PreferredType) -> Option<DamageInfo> {
+pub(crate) fn class_preferred(info: &DamageInfo, preferred: PreferredType) -> Option<DamageInfo> {
     if info.damage_type != CLASS_PREFERRED {
         return Some(*info);
     }

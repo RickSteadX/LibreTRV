@@ -1,10 +1,8 @@
-//! The store's product books ([`ProductBooks`]): the class page of docs/showcase.md, item 6, as
-//! cut from a capture.
+//! The store's product books ([`ProductBooks`]): the class page, as cut from a capture.
 //!
-//! Since docs/refactor.md step 4.1 the store answers from the class page troved builds
-//! ([`super::ClassPage`]), and these books answer nothing: `world.product_books` is still read and
-//! checked, so that a configuration naming it keeps starting, until the built page has shown
-//! itself on the real client (owner check O4) and this module goes.
+//! The store answers from the class page troved builds ([`super::ClassPage`]), and these books
+//! answer nothing: `world.product_books` is still read and checked, so that a configuration naming
+//! it keeps starting.
 //!
 //! The official server answers each `RequestProductList(category)` with
 //! `HandleProductBookResponse(book)`, a binfab object (docs/research/showcase-store.md):
@@ -21,12 +19,12 @@
 //!
 //! - every price amount (f9[].f1) is 0;
 //! - a class product (one f2 names, with a class stem) is Active (f28 0) and has a price: one with
-//!   none gets a copy of the book's first price entry at 0 (INFERRED, until capture shot D13 shows
-//!   the class page on 103-457).
+//!   none gets a copy of the book's first price entry at 0 (INFERRED; the class page of 103-457
+//!   is not captured).
 //!
 //! Owned products are not marked: S1's seven class books were the same bytes before and after the
 //! class coin's grant, so nothing in a book is the player's (OBSERVED). The client learns what it
-//! owns from the own entity (INFERRED, capture shot D14). An unknown category gets an empty book
+//! owns from the own entity (INFERRED). An unknown category gets an empty book
 //! ([`empty_book`]). The file also carries S1's refusal form of a purchase
 //! ([`ProductBooks::refused`]).
 //!
@@ -45,7 +43,7 @@ use super::lines::{FileError, JsonLines, TypeOnly, open};
 use super::store::empty_book;
 
 /// The format name of the file's `meta` record.
-pub const FORMAT: &str = "troveps-product-books/1";
+pub(crate) const FORMAT: &str = "troveps-product-books/1";
 
 /// Largest file read (the S1 class books are about 18 KiB; the largest book of S1 119 KB).
 const MAX_FILE: u64 = 16 << 20;
@@ -708,7 +706,7 @@ mod tests {
         let mut lines = good.clone();
         lines[0] = lines[0].replace(FORMAT, "troveps-product-books/9");
         refused(lines, "not a troveps-product-books/1 file");
-        let mut lines = good.clone();
+        let mut lines = good;
         let end = lines.len() - 1;
         lines[end] = lines[end].replace(r#""books":1"#, r#""books":2"#);
         refused(lines, "the end record counts 2 books");

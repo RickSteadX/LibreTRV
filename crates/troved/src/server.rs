@@ -91,8 +91,8 @@ pub struct Limits {
     /// Most simultaneous connections from one source address.
     pub connections_per_ip: u32,
     /// Largest client-to-server frame body, and the most one compressed client frame may
-    /// inflate to. The trove-codec review measured parse memory at roughly 45 times the body
-    /// size, so this bounds what one client can make troved allocate.
+    /// inflate to. Parsing takes roughly 45 times the body size in memory, so this bounds what one
+    /// client can make troved allocate.
     pub max_client_frame: u32,
     /// Largest frame (body and payload) read from a connection that has not logged in yet;
     /// a larger one closes the connection before anything in it is parsed. Capped at
@@ -507,15 +507,15 @@ impl ServerBuilder {
     }
 
     /// The mob births `trovecap spawn-templates` cut from a capture (the binary reads them from
-    /// `world.spawn_templates`); `!spawn` no longer copies them.
+    /// `world.spawn_templates`); `!spawn` does not copy them.
     #[must_use]
     pub fn spawn_templates(mut self, templates: Arc<SpawnTemplates>) -> Self {
         self.spawn_templates = Some(templates);
         self
     }
 
-    /// The store's product books (the binary reads them from `world.product_books`;
-    /// docs/showcase.md P6); the store no longer answers from them ([`ClassPage`]).
+    /// The store's product books (the binary reads them from `world.product_books`);
+    /// the store does not answer from them ([`ClassPage`]).
     #[must_use]
     pub fn product_books(mut self, books: Arc<ProductBooks>) -> Self {
         self.product_books = Some(books);
@@ -530,7 +530,7 @@ impl ServerBuilder {
         self
     }
 
-    /// The blueprints an admin's `!stamp` places (docs/showcase.md W6; for the binary, the
+    /// The blueprints an admin's `!stamp` places (for the binary, the
     /// install's when `world.content` is the install, opened on first use). Without them `!stamp`
     /// and `!blueprints` answer that none are loaded.
     #[must_use]
@@ -949,7 +949,7 @@ impl ServerBuilder {
             }
             None => entry,
         };
-        // Captured gardens stand in lots troved serves empty (the gardening design's D11).
+        // Captured gardens stand in lots troved serves empty.
         let upkeep = |path: &str| content.plants.upkeep(path).is_some();
         let (kept, left_out) = entry.without_lot_gardens(upkeep);
         if left_out > 0 {
@@ -979,11 +979,18 @@ impl ServerBuilder {
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let served = trove_world::ServedWorlds::default();
-        // Once, so its warnings are logged once (challenges design section 3.3).
+        // Once, so its warnings are logged once.
         let data = crate::world::content::ChallengesData::builtin();
         let schedule =
             crate::world::content::Schedule::new(data, &content.challenges, &content.claims);
         let telemetry = Telemetry::new(self.telemetry.clone(), self.build_profile.clone());
+        // The live clubs, one book for the club service and every world host (crate::clubs).
+        let club_data = content.data.clubs().clone();
+        let book = store
+            .call(move |store| trove_world::clubs::Book::load(store, club_data))
+            .await
+            .map_err(|error| StartError::StoreThread(error.to_string()))??;
+        let clubs: trove_world::clubs::SharedClubs = Arc::new(std::sync::RwLock::new(book));
         let recipe = HostRecipe {
             content,
             entry: host_entry,
@@ -1003,6 +1010,7 @@ impl ServerBuilder {
             tower: host_tower.map(|tower| (tower, tower_asks)),
             logs: trove_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
+            clubs: Arc::clone(&clubs),
             schedule: Arc::new(schedule),
             challenge_override: Arc::default(),
             telemetry: Arc::clone(&telemetry),
@@ -1160,6 +1168,7 @@ impl ServerBuilder {
             catalog,
             blueprints: self.blueprints.clone(),
             tower: self.tower.clone().map(crate::tower::Desk::new),
+            clubs: crate::clubs::Clubs::new(clubs),
             puppets: crate::world::puppets::Puppets::default(),
             counted: Counted::default(),
             telemetry,
@@ -1367,6 +1376,8 @@ pub(crate) struct Shared {
     pub(crate) blueprints: Option<Arc<Blueprints>>,
     /// The Shadow Tower troved serves (`crate::tower`).
     pub(crate) tower: Option<crate::tower::Desk>,
+    /// The clubs and their requests (`crate::clubs`).
+    pub(crate) clubs: crate::clubs::Clubs,
     /// Players troved runs itself, for tests (`crate::world::puppets`).
     pub(crate) puppets: crate::world::puppets::Puppets,
     /// What the connections count for `server.metrics`.
@@ -1447,7 +1458,7 @@ impl Shared {
     }
 
     /// Sends `account`'s next logins to `world`, or back to the hub with `None` (`world.assign`,
-    /// for tests before the world change, docs/worlds-plan.md step W7).
+    /// for tests before the world change).
     pub(crate) fn assign(&self, account: AccountId, world: Option<WorldId>) {
         let mut assignments = lock(&self.assignments);
         match world {

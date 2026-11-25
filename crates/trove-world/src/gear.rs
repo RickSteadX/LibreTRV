@@ -1,11 +1,10 @@
-//! Gear (docs/gear-plan.md step 8; docs/research/gear-items.md sections 2.1 and 2.4): rolled
-//! pieces, and equipping them as the authority does.
+//! Gear (docs/research/gear-items.md sections 2.1 and 2.4): rolled pieces, and equipping them as
+//! the authority does.
 //!
 //! A made piece ([`make`], module `rolls`) is its equipment prefab with a rarity, a level, a look
 //! and rolled stats (0x100 field 8), each also a modifier of its 0x82 field 1, by the rules the
 //! official pieces showed; its values are the goldens' where data/gear_values.yaml holds a row
-//! (module `values`, from Radiant up), else troved's own (docs/decisions.md gear 4, tuning.yaml's
-//! `gear.ranges`).
+//! (module `values`, from Radiant up), else troved's own (tuning.yaml's `gear.ranges`).
 //!
 //! The equip requests are 0x84's (field 4 = 66; FACT, its vtable `0x141140DC0`), each by global
 //! slot (FACT the functions named):
@@ -17,9 +16,8 @@
 //! - `UnequipAndRemove` ([`crate::Registry::unequip_and_remove`]; `FUN_1407c33e0`) also moves it to
 //!   the bag when the bag can take it.
 //!
-//! Only the
-//! class inventory's six slot types equip here ([`EquipRefusal::NoPlace`]); a refused request
-//! changes and tells nothing (FACT, the client branch of `FUN_1407c13f0`).
+//! Only the class inventory's six slot types equip here ([`EquipRefusal::NoPlace`]); a refused
+//! request changes and tells nothing (FACT, the client branch of `FUN_1407c13f0`).
 
 use std::collections::BTreeSet;
 
@@ -97,18 +95,17 @@ pub fn required_level(def: &ItemDef, data: &ItemData) -> i64 {
     }
 }
 
-/// An item's 0x100 field 1, `own` when it has one, else its prefab's (gear upgrade design section
-/// 3.8).
+/// An item's 0x100 field 1, `own` when it has one, else its prefab's.
 #[must_use]
-pub fn level_offset(def: &ItemDef, own: Option<i64>) -> i64 {
+pub(crate) fn level_offset(def: &ItemDef, own: Option<i64>) -> i64 {
     own.unwrap_or_else(|| def.gear.as_ref().map_or(0, |gear| gear.level_requirement))
 }
 
 /// The tag troved adds to a rolled piece of Uncommon or better, 0xD4 field 1's `Gear <slot>` by its
-/// item type, which earns a mold at the Loot Collector from 3 stars (lc/design-lc-final.md section
-/// 5.2): each a rule's tag (FACT, `deconstruct_equipment`); OBSERVED on 10 of 10 Uncommon and
-/// Legendary loot pieces, none in the install's prefabs (so the server added it). Common pieces
-/// get none (ours: the Common captures had no 0xD4).
+/// item type, which earns a mold at the Loot Collector from 3 stars: each a rule's tag (FACT,
+/// `deconstruct_equipment`); OBSERVED on 10 of 10 Uncommon and Legendary loot pieces, none in the
+/// install's prefabs (so the server added it). Common pieces get none (ours: the Common captures
+/// had no 0xD4).
 #[must_use]
 pub fn server_tag(def: &ItemDef, data: &ItemData) -> Option<&'static str> {
     let ItemData::Gear(gear) = data else {
@@ -410,8 +407,8 @@ impl Registry {
 
     /// The slot types of `class`'s gear in `inventory` whose piece the class may not wear at
     /// `level` ([`check`]). The authority unbinds a worn piece that fails the check after an
-    /// upgrade (FACT, `FUN_14078a8c0` → `FUN_1407c0fe0`), so a join and a class switch leave
-    /// these unbound too (gear upgrade design M4).
+    /// upgrade (FACT, `FUN_14078a8c0` → `FUN_1407c0fe0`), so a join and a class switch leave these
+    /// unbound too.
     pub(crate) fn unwearable(
         &self,
         class: ClassId,
@@ -579,11 +576,10 @@ pub const GEAR_TYPES: [i64; 6] = [
 mod rolls;
 pub mod values;
 
-pub(crate) use rolls::{Dice, draw};
+pub(crate) use rolls::{Dice, SECONDARIES_MAX, draw, generated_ring_path, generated_rings};
 pub use rolls::{
-    GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RARITY_MAX, SECONDARIES_MAX,
-    STAT_NAMES, StatKind, amount, dropped_secondaries, generated_ring, generated_ring_path,
-    generated_rings, has_light, is_loot, loot_pieces, make, primary, range, roll, secondary_groups,
+    GearKind, GivenStat, LEVEL_MAX, PieceRefusal, PieceSpec, RARITY_MAX, STAT_NAMES, StatKind,
+    amount, generated_ring, is_loot, loot_pieces, make, primary, range, roll, secondary_groups,
     stat_kind, top_of,
 };
 pub use values::GearValues;

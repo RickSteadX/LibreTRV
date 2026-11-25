@@ -51,10 +51,22 @@ id_type!(
     ObjectId
 );
 
+id_type!(
+    /// Id of a club (`clubs.id`): 1 and up; 0 is "none" on the wire.
+    ClubId
+);
+
 impl AccountId {
     /// Audit-log target naming this account.
     pub(crate) fn audit_target(self) -> String {
         format!("account:{}", self.0)
+    }
+}
+
+impl ClubId {
+    /// Audit-log target naming this club.
+    pub(crate) fn audit_target(self) -> String {
+        format!("club:{}", self.0)
     }
 }
 

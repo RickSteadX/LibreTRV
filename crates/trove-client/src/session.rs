@@ -544,15 +544,7 @@ impl Session {
             return Err(ClientError::Ended);
         }
         self.machine.queue_movement(step, Instant::now())?;
-        let result = async {
-            self.seal_outgoing()?;
-            self.flush_all().await
-        }
-        .await;
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        self.send_queued().await
     }
 
     /// Sends a net event (`WORLD_NET_EVENT`, msg §3.2) with the player's own entity as the actor.
@@ -566,15 +558,7 @@ impl Session {
             return Err(ClientError::Ended);
         }
         self.machine.queue_net_event(event, Instant::now())?;
-        let result = async {
-            self.seal_outgoing()?;
-            self.flush_all().await
-        }
-        .await;
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        self.send_queued().await
     }
 
     /// Asks for the map column at `(x, z)`, its origin in blocks, as the real client asks for a
@@ -589,15 +573,7 @@ impl Session {
             return Err(ClientError::Ended);
         }
         self.machine.queue_column_request(x, z, Instant::now())?;
-        let result = async {
-            self.seal_outgoing()?;
-            self.flush_all().await
-        }
-        .await;
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        self.send_queued().await
     }
 
     /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]),
@@ -700,6 +676,16 @@ impl Session {
         self.send_session_data(choices::hub_join()).await
     }
 
+    /// Enters the club's world `world` (its id on the wire), as the club window's ENTER CLUB does:
+    /// `SD_JOIN_WORLD {0: 4, 2: world}` on the AS ([`choices::club_join`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn join_club_world(&mut self, world: i64) -> Result<(), ClientError> {
+        self.send_session_data(choices::club_join(world)).await
+    }
+
     /// Asks for the hub as the game menu's hub entry does: the net event `AssignToHubWorld` on the
     /// own player, without parameters or field 4 (FACT, docs/research/w1-world-change-and-atlas.md
     /// section 3.3).
@@ -721,15 +707,7 @@ impl Session {
             return Err(ClientError::Ended);
         }
         self.machine.queue_session_data(message, Instant::now())?;
-        let result = async {
-            self.seal_outgoing()?;
-            self.flush_all().await
-        }
-        .await;
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        self.send_queued().await
     }
 
     /// Ends the session as the real client does when the game exits: the logout notice
@@ -791,6 +769,19 @@ impl Session {
             Conn::World => self.world.as_ref(),
             Conn::MapData => self.mapdata.as_ref(),
         }
+    }
+
+    /// Seals and writes what the machine queued; a failure ends the session.
+    async fn send_queued(&mut self) -> Result<(), ClientError> {
+        let result = async {
+            self.seal_outgoing()?;
+            self.flush_all().await
+        }
+        .await;
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
     }
 
     /// Seals every queued message into its connection's output buffer.
@@ -926,7 +917,9 @@ impl Session {
                 });
             }
             match split.message {
-                Ok(raw) => self.machine.message(conn, flag, &raw, &split.bytes, now)?,
+                Ok(raw) => self
+                    .machine
+                    .message(conn, flag, &raw, split.bytes.len(), now)?,
                 Err(Anomaly::Body {
                     error: FieldsError::TooManyFields { limit },
                     ..

@@ -100,7 +100,7 @@ async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_
         .await
         .unwrap_or_else(|_| panic!("the skipped account logs in"));
     assert!(session.resp1 > 0);
-    assert!(session.followup >= protocol_resp2_min());
+    assert!(session.followup >= troved::protocol::RESP2_TOKEN_MIN);
     assert_eq!(session.assignment.address, "127.0.0.1");
     assert_eq!(session.assignment.port, harness.hub_port());
     let hub = &harness.server().worlds()[0];
@@ -120,10 +120,6 @@ async fn unknown_then_pending_then_allowed_then_import_needed_then_skipped_then_
     assert_eq!(error.rpc().unwrap().code, AdminError::INVALID_STATE);
     drop(session);
     harness.stop().await;
-}
-
-fn protocol_resp2_min() -> u64 {
-    troved::protocol::RESP2_TOKEN_MIN
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

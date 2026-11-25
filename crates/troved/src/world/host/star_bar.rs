@@ -1,14 +1,14 @@
-//! A player's Star Bar (rewards design section 4): the stars its quest chests give it each game
+//! A player's Star Bar: the stars its quest chests give it each game
 //! day, from 11:00 UTC by the registry's wall clock, kept in its profile's `extra`
 //! ([`STAR_BAR_KEY`]) and cached on its member from the join. A chest gives everyone it credits
 //! ([`trove_world::Registry::chest_credited`]) data/rewards.yaml's stars for its role, under its
-//! group's daily cap, none once the day's fills are done; each 50 stars fill it, paying its tier
-//! (section 4.3). The same cap holds the charge the chest gives the tome on the bar (the `tomes`
+//! group's daily cap, none once the day's fills are done; each 50 stars fill it, paying its
+//! tier. The same cap holds the charge the chest gives the tome on the bar (the `tomes`
 //! module). A gain alone is written (`Profiles::set_extras`, the tome bars with it) and told in
 //! one own update of 0x148 and 0x66, nothing else (OBSERVED: an update at every gain, none
 //! without). A day that ends while its player is in a world starts anew at the tick, told and
-//! not written (ours, design section 2.4). On the day SH7's daily claim paid, the bar has done
-//! one fill, so tier 1 is not paid twice (section 4.1).
+//! not written (ours). On the day the shop's older daily claim paid, the bar has done one fill,
+//! so tier 1 is not paid twice.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,15 +36,15 @@ pub(super) type BrokenChest = (SessionId, ChestRole, [f32; 3], Option<Biome>);
 /// The key of `profile_meta`'s `extra` under which troved keeps a player's Star Bar.
 pub(super) const STAR_BAR_KEY: &str = "star_bar";
 
-/// The key under which SH7's daily claim kept the end of the day it paid, read only for that day.
-const SH7_PAID_KEY: &str = "daily_claim";
+/// The key under which the shop's older daily claim kept the end of the day it paid, read only
+/// for that day.
+const DAILY_CLAIM_PAID_KEY: &str = "daily_claim";
 
-/// A player's Star Bar (design section 4.1).
+/// A player's Star Bar.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StarBar {
     /// When its game day ends, Unix ms.
     pub(crate) day_ends: i64,
-    /// Its stars now.
     pub(crate) stars: u32,
     /// The fills done today.
     pub(crate) fills: u32,
@@ -63,7 +63,7 @@ struct Used {
 
 impl StarBar {
     /// This bar on the day that ends at `ends`: an empty one once its own day has ended, and one
-    /// fill done on the day SH7's daily claim `paid`.
+    /// fill done on the day the older daily claim `paid`.
     fn on(self, ends: i64, paid: Option<i64>) -> Self {
         let mut bar = if self.day_ends == ends {
             self
@@ -144,7 +144,7 @@ struct Gained {
     fills: Vec<TomeFill>,
 }
 
-/// What an admin's `daily.set` sets (design section 2.7).
+/// What an admin's `daily.set` sets.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct DailySet {
     pub(crate) stars: Option<u32>,
@@ -169,7 +169,7 @@ impl WorldHost {
         store: &mut Store,
         account: AccountId,
     ) -> Option<StarBar> {
-        let paid = self.read_extra(store, account, SH7_PAID_KEY);
+        let paid = self.read_extra(store, account, DAILY_CLAIM_PAID_KEY);
         let bar: Option<StarBar> = self.read_extra(store, account, STAR_BAR_KEY);
         if bar.is_none() {
             warn!("a player's Star Bar did not read; its chests give it no stars");
@@ -197,7 +197,7 @@ impl WorldHost {
     }
 
     /// The rewards of the quest chests broken, each `(breaker, role, where it stood, biome)`,
-    /// given to everyone each credits (module docs; design section 2.5): its stars and their
+    /// given to everyone each credits (module docs): its stars and their
     /// fills, its tome charge, then the hidden claims that now fit.
     pub(super) fn chest_rewards(&mut self, store: &mut Store, chests: &[BrokenChest]) {
         let Some(ends) = self.star_day() else {
@@ -238,7 +238,7 @@ impl WorldHost {
         }
     }
 
-    /// `session`'s player's chest (design sections 2.5, 4.3, 5.4 and 5.5): its Star Bar and tome
+    /// `session`'s player's chest: its Star Bar and tome
     /// bars `gained`, each fill it reaches paid ([`WorldHost::give_claim`]), then its hidden
     /// claims, told in one frame; a fill refused but for room commits nothing.
     fn reward_chest(
@@ -409,7 +409,7 @@ impl WorldHost {
         }
     }
 
-    /// An admin's `daily.set` of `account`'s Star Bar and New Player day (design section 2.7):
+    /// An admin's `daily.set` of `account`'s Star Bar and New Player day:
     /// `set` applied to them on today, stored and told to its player in a world, under one audit
     /// row; with nothing to set, only read. Returns them, and whether its player is in a world.
     pub(crate) fn set_daily(
@@ -424,7 +424,7 @@ impl WorldHost {
             Some(member) => member.star_bar.clone().unwrap_or_default(),
             None => self.stored_extra(store, account, STAR_BAR_KEY),
         };
-        let paid = self.read_extra(store, account, SH7_PAID_KEY);
+        let paid = self.read_extra(store, account, DAILY_CLAIM_PAID_KEY);
         let bar = if set.new_day { StarBar::default() } else { bar };
         let mut bar = bar.on(self.star_day().unwrap_or_default(), paid);
         bar.stars = set.stars.unwrap_or(bar.stars);

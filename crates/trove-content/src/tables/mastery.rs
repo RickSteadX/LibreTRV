@@ -1,5 +1,5 @@
 //! The Trove mastery track, `prefabs/meta/meta.binfab`: the experience each mastery level takes,
-//! its rewards, and the power rank they give (docs/gear-plan.md step 9c).
+//! its rewards, and the power rank they give.
 //!
 //! FACT, the client: the mastery component (0x1C4, index 0xE2; the geode track 0x360 has the same
 //! layout over `geodemeta.binfab`) asks the track for the experience its level takes to the next,
@@ -19,19 +19,19 @@
 //! (`MetaLevelAfterCap`'s power rank and a stat record). The stat records are `ModData`: to the
 //! cap +0.6 % MaxHealth and +0.2 % PhysicalDamage and SpellDamage a level (MultiplySum), above it
 //! +1 MagicFind (Add); 15 named levels from 8 to 99 add +1 MaxFlasks, +40 Mining or +20
-//! CraftingSpeed ([`MasteryTable::stats`]; progression design-v2 2.7).
+//! CraftingSpeed ([`MasteryTable::stats`]).
 //!
-//! OBSERVED, the five goldens of 2026-10 (counts only): every own entity's `metamods` power rank
+//! OBSERVED, the five goldens (counts only): every own entity's `metamods` power rank
 //! modifier equalled [`MasteryTable::power_rank`] at its 0x1C4 level (13 of 13 that held one), and
 //! every other player's (244 of 244).
 //!
-//! What a grant pays (progression design-v2 2.7): its source's points (field 0) times the
-//! collectable's multiplier ([`Multipliers`]), divided by `mastery.slowdown`
-//! ([`MasteryTable::grant`], the one place points are computed). A collectable pays under the
-//! source of its `KCollectionType` ([`MasteryTable::for_collectable`]; the pairing INFERRED from
-//! the names), a style under EquipmentAppearanceHelmet when it is a helmet (design-v2 D29,
-//! INFERRED). OBSERVED, 4 of 4 grants agree: `pet/dragon_oldblue` 50, `badge/days_silver` 20, the
-//! dragon helm styles 10, `badge/dragon_neon_bronze` none.
+//! What a grant pays: its source's points (field 0) times the collectable's multiplier
+//! ([`Multipliers`]), divided by `mastery.slowdown` ([`MasteryTable::grant`], the one place points
+//! are computed). A collectable pays under the source of its `KCollectionType`
+//! ([`MasteryTable::for_collectable`]; the pairing INFERRED from the names), a style under
+//! EquipmentAppearanceHelmet when it is a helmet (INFERRED). OBSERVED, 4 of 4 grants agree:
+//! `pet/dragon_oldblue` 50, `badge/days_silver` 20, the dragon helm styles 10,
+//! `badge/dragon_neon_bronze` none.
 
 use std::collections::BTreeMap;
 
@@ -91,7 +91,6 @@ impl Multipliers {
                 rows.insert((int(row, 0).unwrap_or(-1), key), multiplier);
             }
         }
-        #[allow(clippy::cast_precision_loss)] // 1
         let rest = int(root, 1).map_or(1.0, |rest| rest as f32);
         Self { rows, rest }
     }
@@ -380,7 +379,6 @@ impl MasteryTable {
         if official <= 0.0 {
             return None;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let points = (official / slowdown)
             .round()
             .clamp(1.0, f64::from(u32::MAX)) as u32;

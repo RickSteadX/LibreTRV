@@ -15,9 +15,9 @@
 //! - A break's drop (`FUN_140584cd0`) is the palette's item, else its type's [`primal`];
 //!   [`NO_ITEM`] gives none (FACT, `FUN_1405AE1F0` and slot +0x128).
 //! - The resource block, kind 27 ([`RESOURCE_KIND`]), reads its value: [`resource_hardness`] and
-//!   [`resource_max_health`] (FACT, read on 2026-10-27 from its vtable `0x1410ED600`, built by
+//!   [`resource_max_health`] (FACT, read from its vtable `0x1410ED600`, built by
 //!   `FUN_140569070`; mining.md section 2.1).
-//! - All 119 registrations are in the table (FACT, read on 2026-10-27: the kind each passes, the
+//! - All 119 registrations are in the table (FACT: the kind each passes, the
 //!   stores into +0x2C and +0x24 after it, and the types whose vtable overrides the two slots), an
 //!   unregistered kind taking stone's values, as the client gives it (FACT); 176
 //!   and 178 take their fallbacks (UNKNOWN values); the colour types' world scaling
@@ -29,7 +29,7 @@
 type Row = (&'static [u16], u32, u32);
 
 /// The client's block types by kind (FACT, mining.md section 2.1; every one of the 119
-/// registrations of `FUN_14056eca0` read on 2026-10-27, with the type names the exe gives).
+/// registrations of `FUN_14056eca0` read, with the type names the exe gives).
 const KINDS: [Row; 44] = [
     // Dirt.
     (&[1], 200, 150),
@@ -141,20 +141,20 @@ const KINDS: [Row; 44] = [
 
 /// Stone, the kind the client takes for one it does not register (FACT: `FUN_1405586b0` falls
 /// back to kind 3 for an unknown kind and for one of 256 and above).
-pub const FALLBACK_KIND: u16 = 3;
+pub(crate) const FALLBACK_KIND: u16 = 3;
 
 /// The plants' hardness: grass tufts, bushes, flowers and reeds (kinds 8, 9, 34 and 106), the
 /// blocks the client's targeting prefers and the only ones a basic attack of power 100 breaks
 /// (FACT, module docs; docs/research/protocol-map/mining.md section 2.1). The boat booster (173)
 /// shares it and is no plant ([`PLANTS`]).
-pub const PLANT_HARDNESS: u32 = 100;
+pub(crate) const PLANT_HARDNESS: u32 = 100;
 
 /// The kinds that are plants: grass tufts, bushes, flowers and reeds (8, 9, 34, 106), sprouts and
 /// plants (62, 63), the client's soft types by their names (FACT, module docs).
 pub const PLANTS: [u16; 6] = [8, 9, 34, 62, 63, 106];
 
 /// The boat booster.
-pub const BOAT_BOOSTER: u16 = 173;
+pub(crate) const BOAT_BOOSTER: u16 = 173;
 
 /// The primal blocks, in the client's order (FACT, the item paths at `0x1410FC460`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -319,10 +319,10 @@ pub fn hardness(kind: u16, variant: u32) -> u32 {
 }
 
 /// The spikes' kind (`$Block_Spikes_name`).
-pub const SPIKES_KIND: u16 = 150;
+pub(crate) const SPIKES_KIND: u16 = 150;
 
 /// The spikes' value bit that makes them 500 hard ([`hardness`]).
-pub const HARD_SPIKES: u32 = 0x8;
+pub(crate) const HARD_SPIKES: u32 = 0x8;
 
 /// The traps that do nothing while wire data bits 24 to 26 hold 7, switched off: the line, flame
 /// and aimed turrets and the falling trap (FACT, exe 103-457, their behaviours' first test).
@@ -614,7 +614,7 @@ mod tests {
     #[test]
     fn each_biome_s_terrain_gives_the_primal_the_client_drew() {
         use Primal::{Blue, Green, Grey, Orange, Purple, Red, Yellow};
-        // As the 103-457 client drew them on the rig on 2026-10-31 (OBSERVED; dragon stone FACT
+        // As the 103-457 client drew them on the rig (OBSERVED; dragon stone FACT
         // alone): grass, dirt and stone by biome.
         let biomes = [
             ([0, 0, 0], [Green, Orange, Grey]),    // highlands
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn every_kind_the_client_registers_has_its_own_row() {
-        // The 118 kinds `FUN_14056eca0` registers besides air (FACT, 2026-10-27), each in the
+        // The 118 kinds `FUN_14056eca0` registers besides air (FACT), each in the
         // table, so none falls back to stone.
         let registered: [u16; 118] = [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,

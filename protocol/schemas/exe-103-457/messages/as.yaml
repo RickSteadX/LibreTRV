@@ -136,6 +136,9 @@ AUTH_SESSION_DATA:
     type_field: 2
     inner:
       - CHANNEL_JOIN
+      - CLUB_COMMAND
+      - CLUB_INVITE_ACCEPT
+      - CLUB_INVITE_DECLINE
       - NM_USERNAME
       - SD_ATLAS_JOIN
       - SD_JOIN_WORLD

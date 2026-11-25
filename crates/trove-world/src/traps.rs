@@ -186,7 +186,7 @@ impl Instance {
         // The effects of the cells it first meets, and at a repeat those of all it meets whose
         // last copy did not last to it; no grid while it meets none.
         let again = touching.effects_repeat(effects.first().map(|&(.., repeat)| repeat), now);
-        let lasted = |effect: &String| {
+        let lasted = |effect: &str| {
             let end = touching.ends.get(effect);
             again.is_some_and(|again| end.is_some_and(|&end| end >= again))
         };

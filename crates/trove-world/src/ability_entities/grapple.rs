@@ -1,9 +1,9 @@
-//! A player's grapple ([`crate::abilities`]; the Lunar Lancer's step LL8): the 0x27E its hook's
+//! A player's grapple ([`crate::abilities`]): the 0x27E its hook's
 //! impact holds starts on that entity, and holds its owner's live grapple to where the entity
 //! stands, the point stored once, so a mob that moves is not followed (FACT `FUN_1406e0bc0`,
 //! `FUN_1406e3d40`). Its told entry is the official's: the carrier prefab `GRAPPLE_CARRIER` with
 //! the 0x27E over it (OBSERVED 4 of 4, troved's encoder). The hold keeps the entity, which goes at
-//! the grapple's end, and starts the pull from its player's distance (step LL9).
+//! the grapple's end, and starts the pull from its player's distance.
 
 use std::time::Instant;
 

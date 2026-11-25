@@ -27,7 +27,7 @@ pub const MAGIC: [u8; 4] = *b"tvox";
 pub const VERSION: u8 = 1;
 
 /// Largest box edge a blob may declare.
-pub const MAX_DIM: u32 = 1024;
+const MAX_DIM: u32 = 1024;
 
 /// Most keys a blob may declare.
 pub const MAX_KEYS: u64 = 65_536;

@@ -212,8 +212,9 @@ impl CornerstoneFile {
             build.items_found += usize::from(fixture.item.is_none());
             build.fixtures.push(Fixture {
                 path: placed.spawn.clone(),
+                cell: fixture.cell,
+                turn: fixture.turn,
                 item: Some(placed.item.clone()),
-                ..fixture.clone()
             });
             let index = linear_index(fixture.cell, LOT_DIMS);
             build.voxels.insert(index, Block::Air);

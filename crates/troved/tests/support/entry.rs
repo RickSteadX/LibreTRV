@@ -20,8 +20,8 @@ pub const STARTER: i64 = 0;
 /// Whether every mark of the synthetic class bodies (`SYNTHETIC_MARK`) in `bytes`, a store's
 /// files or one of its values, begins the prefab path of an item a new player holds, its starter
 /// weapons and blocks (`PlayerBuilder::starter_items`), whole or as much as a page of the store
-/// kept of it: the store keeps those paths by design (docs/gear-plan.md step 3), and the class
-/// bodies' other strings never reach it.
+/// kept of it: the store keeps those paths by design, and the class bodies' other strings never
+/// reach it.
 pub fn marks_only_held_items(bytes: &[u8]) -> bool {
     let mark = troved::world::content::SYNTHETIC_MARK.as_bytes();
     let dirs: Vec<String> = PlayerBuilder::synthetic()
@@ -67,7 +67,7 @@ pub fn built(path: &Path) -> Arc<HubEntry> {
 }
 
 /// The ids of the entities embedded in a body's pointers, depth first in document order.
-pub fn embedded_ids(body: &[u8]) -> Vec<i64> {
+fn embedded_ids(body: &[u8]) -> Vec<i64> {
     fn walk(value: &Value<'_>, ids: &mut Vec<i64>) {
         match value {
             Value::Pointer(Pointer::Entity(entity)) => {

@@ -1,5 +1,4 @@
-//! data/forge.yaml: the forges' rules no install table holds (gear upgrade design section 3.7),
-//! each row naming its source.
+//! data/forge.yaml: the forges' rules no install table holds, each row naming its source.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -38,8 +37,8 @@ pub struct DeconstructLog {
     pub log_minutes: u64,
 }
 
-/// The official star gains (gear upgrade design part 14): by stat and rarity, what a roll's
-/// 5-star value is over its 0-star value (0x100 field 8's field 9 over field 8, OBSERVED).
+/// The official star gains: by stat and rarity, what a roll's 5-star value is over its 0-star value
+/// (0x100 field 8's field 9 over field 8, OBSERVED).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StarGains(BTreeMap<(StatKind, i64), f64>);
 
@@ -72,7 +71,7 @@ impl<'de> Deserialize<'de> for StarGains {
     }
 }
 
-/// How a try at a gem's next level goes (gear upgrade design section 7.4, the owner's answer).
+/// How a try at a gem's next level goes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemLevels {
@@ -92,7 +91,7 @@ pub enum GemChance {
     Always,
 }
 
-/// What the Gem Forge's Reroll Stat may draw (gear upgrade design section 7.2).
+/// What the Gem Forge's Reroll Stat may draw.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GemReroll {

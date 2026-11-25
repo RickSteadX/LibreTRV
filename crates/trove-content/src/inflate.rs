@@ -216,8 +216,8 @@ pub(crate) mod tests {
 
     #[test]
     fn untrusted_size_hints_do_not_drive_the_allocation() {
-        // An index record can claim an offset near 4 GiB; the hint used to be reserved as is,
-        // which panicked ("capacity overflow") or tried to allocate gigabytes.
+        // An index record can claim an offset near 4 GiB; reserving that hint as is would panic
+        // ("capacity overflow") or try to allocate gigabytes.
         let data = sample(3000);
         let stream = sync_flushed(&data, 9);
         for hint in [usize::MAX, usize::MAX / 2, 8 << 30] {

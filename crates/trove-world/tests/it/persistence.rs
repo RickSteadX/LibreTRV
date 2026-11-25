@@ -1,5 +1,4 @@
-//! MVP 3 and the batching rules: edits and cornerstones survive a restart (a file-backed database
-//! closed and reopened).
+//! Edits and cornerstones survive a restart (a file-backed database closed and reopened).
 
 use std::collections::BTreeMap;
 use std::path::Path;

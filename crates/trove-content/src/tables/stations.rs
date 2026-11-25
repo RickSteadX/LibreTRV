@@ -1,4 +1,4 @@
-//! The crafting stations and the professions (crafting design section 1).
+//! The crafting stations and the professions.
 //!
 //! FACT, the 103-457 exe: a station is an entity with the crafting station component 0x98 (field
 //! 2, the profession whose tiers it lists, −1 for none) and the crafting component 0x7A, whose
@@ -16,8 +16,8 @@
 //! carry 0x124 and neither ([`UpgradeStation`]). The Rejuvenation Station
 //! (`placeable/refiller_healthflask_interactive`) is the one prefab with a refiller 0x176
 //! ([`Refiller`]). The five progression benches, the Grand Orrery among them, carry 0x7EC `{s1: {0:
-//! title, 1: system}}` and none of those (FACT, the install; the subclass and star chart design
-//! section 1.2): the system their window opens is [`Station::progression`].
+//! title, 1: system}}` and none of those (FACT, the install): the system their window opens is
+//! [`Station::progression`].
 
 use std::collections::BTreeMap;
 
@@ -25,7 +25,7 @@ use serde::Serialize;
 
 use super::catalog::{int, objects, strings, text};
 use super::enums::profession;
-use super::recipes::merged;
+use super::recipes::{Requirement, merged};
 use super::upgrades::{UPGRADE_STATION_COMPONENT, UpgradeStation};
 use crate::binfab::{self, Entity};
 use crate::{Error, Install};
@@ -153,6 +153,27 @@ impl Station {
             .flat_map(|category| &category.recipes)
             .any(|id| id.eq_ignore_ascii_case(recipe))
     }
+}
+
+/// The interaction requirements (component 0x1DE) of the entity prefab at `path`, relative to
+/// `prefabs/` without extension: what its user must meet, as the client tests it (FACT
+/// `FUN_1407354b0`); empty when the install lacks the prefab, it does not parse or has none. The
+/// trading post's, which is no item and no station, is read so.
+///
+/// # Errors
+///
+/// [`Error`] when the prefab is there but cannot be read.
+pub fn interaction_requirements(install: &Install, path: &str) -> Result<Vec<Requirement>, Error> {
+    let file = format!("prefabs/{path}.binfab");
+    if install.entry(&file).is_none() {
+        return Ok(Vec::new());
+    }
+    let data = install.read(&file)?;
+    let entity = binfab::parse_entity(&data).ok();
+    let body = entity
+        .as_ref()
+        .and_then(|e| e.component(INTERACTION_REQUIREMENT_COMPONENT));
+    Ok(body.map(Requirement::list).unwrap_or_default())
 }
 
 /// The stations of the install by prefab path (module docs).

@@ -1,4 +1,4 @@
-//! The NPC stores troved serves (the subclass and star chart design, section 2.4): one model of
+//! The NPC stores troved serves: one model of
 //! the NPC store component 0x218, generic over its holders and shared with the fishing run,
 //! serving only the merchants data/merchants.yaml names, by prefab
 //! ([`WorldHost::merchant_at`]).
@@ -12,8 +12,8 @@
 //!
 //! The catalogs are the spawn's own inline 0x218 f0, read with the component schema
 //! ([`Catalog`]); a named merchant whose spawn carries no inline 0x218 sells nothing and is
-//! logged. The fields read, as the Celestial's spawn holds them in the hub entry (OBSERVED, a
-//! /dev/shm copy, forms only; the offsets FACT, `FUN_1406ff3a0` and `FUN_140700140`):
+//! logged. The fields read, as the Celestial's spawn holds them in the hub entry (OBSERVED,
+//! forms only; the offsets FACT, `FUN_1406ff3a0` and `FUN_140700140`):
 //!
 //! | Field | Read as |
 //! |---|---|
@@ -72,7 +72,6 @@ struct Served {
     reason: String,
 }
 
-/// The merchants troved serves, from the built-in data/merchants.yaml.
 fn merchants() -> &'static [Served] {
     static DATA: LazyLock<MerchantsFile> =
         LazyLock::new(|| serde_norway::from_str(MERCHANTS_YAML).expect("data/merchants.yaml"));
@@ -276,7 +275,7 @@ impl WorldHost {
             let stored = (store.profile()).set_extras(account, &[(NPC_PURCHASES_KEY, &kept)]);
             stored.map_err(|error| trove_world::GrantError::World(error.into()))
         };
-        let take = [offer.price.clone()];
+        let take = [offer.price];
         let exchanged =
             (self.registry).exchange_items(store, account, (&take, &give), &starter, commit);
         let held = match exchanged {

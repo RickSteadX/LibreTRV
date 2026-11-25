@@ -1,8 +1,8 @@
-//! Who may drive the GUI: whoever holds the token it printed at start (ours).
+//! Who may drive the GUI: whoever holds the token it printed at start.
 //!
 //! The admin socket already decides who may use troved's admin methods, by the GUI process's
 //! uid; this layer keeps everyone else who can reach the GUI's port, another user of the host or
-//! a web page in the owner's browser, from borrowing that right.
+//! a web page in the admin's browser, from borrowing that right.
 //!
 //! - The page and its files take the token as the cookie [`COOKIE_NAME`] (`HttpOnly`,
 //!   `SameSite=Strict`), set once from the start link's `?token=`.
@@ -24,7 +24,6 @@ pub const COOKIE_NAME: &str = "trove_admin_gui";
 /// The header that carries the token on every API call (lower case).
 pub const TOKEN_HEADER: &str = "x-trove-token";
 
-/// Bytes of randomness in a token (64 hex digits).
 const TOKEN_BYTES: usize = 32;
 
 /// The secret that admits a browser: 32 random bytes in hex.
@@ -78,7 +77,7 @@ impl fmt::Debug for Token {
 }
 
 /// The token a `Cookie` header carries in [`COOKIE_NAME`], if any.
-pub fn cookie_token(cookie: &str) -> Option<&str> {
+pub(crate) fn cookie_token(cookie: &str) -> Option<&str> {
     cookie.split(';').find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
         (name == COOKIE_NAME).then_some(value)
@@ -86,7 +85,7 @@ pub fn cookie_token(cookie: &str) -> Option<&str> {
 }
 
 /// The `token` parameter of a query string, if any.
-pub fn query_token(query: &str) -> Option<&str> {
+pub(crate) fn query_token(query: &str) -> Option<&str> {
     query.split('&').find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
         (name == "token").then_some(value)
@@ -94,7 +93,7 @@ pub fn query_token(query: &str) -> Option<&str> {
 }
 
 /// The `Set-Cookie` value that hands the token to the browser for this server's pages only.
-pub fn set_cookie(token: &Token) -> String {
+pub(crate) fn set_cookie(token: &Token) -> String {
     format!(
         "{COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict",
         token.as_str()
@@ -103,7 +102,7 @@ pub fn set_cookie(token: &Token) -> String {
 
 /// Whether the GUI may listen on `addr`: a loopback address always, any other only with
 /// `--allow-remote`.
-pub fn listen_allowed(addr: SocketAddr, allow_remote: bool) -> bool {
+pub(crate) fn listen_allowed(addr: SocketAddr, allow_remote: bool) -> bool {
     addr.ip().is_loopback() || allow_remote
 }
 
@@ -112,7 +111,7 @@ pub fn listen_allowed(addr: SocketAddr, allow_remote: bool) -> bool {
 /// With `allow_remote` any host is taken (the token still guards every call). Otherwise the
 /// header must be present and name a loopback host (`127.0.0.1`, any `127.x.y.z`, `[::1]` or
 /// `localhost`) with the port the GUI listens on.
-pub fn host_allowed(host: Option<&str>, local: SocketAddr, allow_remote: bool) -> bool {
+pub(crate) fn host_allowed(host: Option<&str>, local: SocketAddr, allow_remote: bool) -> bool {
     if allow_remote {
         return true;
     }
@@ -137,7 +136,7 @@ pub fn host_allowed(host: Option<&str>, local: SocketAddr, allow_remote: bool) -
 }
 
 /// Whether a request's `Origin` header, if sent, is this server's own: `http://` and its `Host`.
-pub fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
+pub(crate) fn origin_allowed(origin: Option<&str>, host: Option<&str>) -> bool {
     match (origin, host) {
         (None, _) => true,
         (Some(origin), Some(host)) => origin

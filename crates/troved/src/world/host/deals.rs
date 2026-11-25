@@ -1,10 +1,10 @@
-//! A player's store books and its purchases (shop design sections 2.2 and 6.1), by one clock, the
-//! registry's wall clock: its books ([`WorldHost::product_list`]), its Deals tab's list from the
-//! deals the store keeps for it ([`DEALS_KEY`]), rolled when it looks ([`WorldHost::deals`]); a
-//! purchase of what its books list, a deal's claim marked in the purchase's commit
-//! ([`WorldHost::buy`]) at its price then, a sale's ([`crate::world::content::Sales`]); the flash
-//! deal its own 0xA6 f14 shows while it is live ([`WorldHost::tell_flash`]); and
-//! `HandleMTXScheduledEvent` when the books change ([`WorldHost::tell_store`]).
+//! A player's store books and its purchases, by one clock, the registry's wall clock: its books
+//! ([`WorldHost::product_list`]), its Deals tab's list from the deals the store keeps for it
+//! ([`DEALS_KEY`]), rolled when it looks ([`WorldHost::deals`]); a purchase of what its books list,
+//! a deal's claim marked in the purchase's commit ([`WorldHost::buy`]) at its price then, a sale's
+//! ([`crate::world::content::Sales`]); the flash deal its own 0xA6 f14 shows while it is live
+//! ([`WorldHost::tell_flash`]); and `HandleMTXScheduledEvent` when the books change
+//! ([`WorldHost::tell_store`]).
 
 use std::time::Instant;
 
@@ -123,7 +123,7 @@ impl WorldHost {
     }
 
     /// Tells each player in a world whether a flash deal is live at `now`, its own 0xA6 f14, when
-    /// that changed since it was last told (design section 6.1).
+    /// that changed since it was last told.
     pub(super) fn tell_flash(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let live = self.catalog.as_deref();
@@ -142,7 +142,7 @@ impl WorldHost {
 
     /// Tells each player in a world `HandleMTXScheduledEvent`, on which an open store asks for its
     /// page again (FACT), when a sale or a product's window began or ended since the last tick
-    /// (design section 6.2; its use ours). The first tick only counts.
+    /// (its use ours). The first tick only counts.
     pub(super) fn tell_store(&mut self, now: Instant) {
         let wall = self.registry.wall_ms(now);
         let catalog = self.catalog.as_deref();

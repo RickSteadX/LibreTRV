@@ -94,7 +94,7 @@ impl AdminClient {
     }
 
     /// Wraps an already connected stream.
-    pub fn from_stream(stream: UnixStream) -> Self {
+    fn from_stream(stream: UnixStream) -> Self {
         let (read_half, write_half) = stream.into_split();
         Self {
             reader: BufReader::new(read_half),

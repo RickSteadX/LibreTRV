@@ -385,7 +385,6 @@ impl OutboxReader {
         &self.behind
     }
 
-    /// Bytes queued right now.
     #[cfg(test)]
     pub(crate) fn queued_bytes(&self) -> usize {
         self.queued_bytes.load(Ordering::Acquire)

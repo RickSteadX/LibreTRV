@@ -1,9 +1,8 @@
-//! Lockboxes end to end (lootbox design section 2): trove-client sends what the real client sends
-//! for a box in its bag, its use (`BeginOrQueueInteraction`) and the LOOT BOX window's OPEN
-//! (`Upgrade (0)` on the box's 0x1E2). The boxes and their tags are made up, and so are the
-//! tables ([`TABLES`]) but in the first test, whose are data/lootboxes.yaml's, and the two
-//! install-gated ones, which open and use the install's own boxes. A recipe stash's `Consume`
-//! (design section 8) is sent too.
+//! Lockboxes end to end: trove-client sends what the real client sends for a box in its bag, its
+//! use (`BeginOrQueueInteraction`) and the LOOT BOX window's OPEN (`Upgrade (0)` on the box's
+//! 0x1E2). The boxes and their tags are made up, and so are the tables ([`TABLES`]) but in the
+//! first test, whose are data/lootboxes.yaml's, and the two install-gated ones, which open and
+//! use the install's own boxes. A recipe stash's `Consume` is sent too.
 
 mod support;
 

@@ -26,8 +26,7 @@ fn the_flasks_load_with_their_charges_and_each_is_drinkable() {
         .map(|use_| use_.path.as_str())
         .collect();
     assert_eq!(flasks.len(), 23, "{flasks:?}");
-    // The Chaos and Vanguard Vials run whole, their random emblem effects with them (flask step
-    // FE3).
+    // The Chaos and Vanguard Vials run whole, their random emblem effects with them.
     for vial in ["vial_chaos", "vial_battlestart"].map(|key| format!("collections/flask/{key}")) {
         assert!(uses.engine_ready(&vial), "{vial}");
     }
@@ -59,9 +58,8 @@ fn the_flasks_load_with_their_charges_and_each_is_drinkable() {
     assert!(trove_world::flask::use_cooldowns(&mut uses, &stray).is_err());
 }
 
-/// What the census allows not to run whole, each with its reason (flask steps FE4 and FE6): the
-/// ownable items whose worn chain stops at a kind not run yet, and the random emblem effects'
-/// entries.
+/// What the census allows not to run whole, with the reason: ownable items whose worn chain stops
+/// at a kind not run yet.
 const NOT_YET: [(&str, &str); 1] = [(
     "collections/flask/effect_projectilereflect",
     "the Reflect Emblem: its 0x80 projectile reflect is not run (backlog `reflect-emblem`)",
@@ -148,7 +146,7 @@ fn every_ownable_vial_and_emblem_runs_whole() {
         .filter(|e| !drawn.contains(**e))
         .collect();
     assert!(unseen.is_empty(), "listed entries never drawn: {unseen:?}");
-    // The floating eyes shoot at their animation's shot events (flask step FE6).
+    // The floating eyes shoot at their animation's shot events.
     let shots = CreatureShots::load(&install, &prefabs);
     for eye in ["physical", "magic"] {
         let minion = format!("abilities/equipment/use_flask_minionspawn_floateye_{eye}_minion");

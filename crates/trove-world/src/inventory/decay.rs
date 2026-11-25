@@ -65,7 +65,6 @@ pub(super) fn fresh(def: &ItemDef, now: i64) -> Vec<DecayStatus> {
 
 /// How far `status` of `rule` ran by `now`, in the rule's unit; `None` for a kind that never
 /// fires.
-#[allow(clippy::cast_precision_loss)] // milliseconds of a few years
 fn run(rule: &DecayRule, status: &DecayStatus, now: i64) -> Option<f64> {
     let stamp = if status.stamp > 0 { status.stamp } else { now };
     let (elapsed, seconds) = (f64::from(status.elapsed), (now - stamp) as f64 / 1000.0);
@@ -82,11 +81,23 @@ fn run(rule: &DecayRule, status: &DecayStatus, now: i64) -> Option<f64> {
     }
 }
 
+/// Whether the decay of a stack of `def` with `statuses` runs at `now` (Unix milliseconds): one of
+/// its rules' clocks ran above 0. A running decay keeps the stack out of trades and the market
+/// ([`crate::trade::transferable`]). FACT the client's test (`FUN_1406e98f0`, trading design F2):
+/// a status whose field 0 is above 0. INFERRED: the client's refresh (`FUN_1406e9a20`) raises
+/// field 0 as the clock runs, so a clock that ran by now counts though only Online clocks bank
+/// field 0 here. Without a wall clock (`now` 0) only a banked field 0 counts.
+pub fn decay_runs(def: &ItemDef, statuses: &[DecayStatus], now: i64) -> bool {
+    def.decay.iter().zip(statuses).any(|(rule, status)| {
+        let ran = (now > 0).then(|| run(rule, status, now)).flatten();
+        status.elapsed > 0.0 || ran.is_some_and(|ran| ran > 0.0)
+    })
+}
+
 /// At a join or a leave: an Online clock banks what it ran by `now`, `ran`; a LastLogin rule's
 /// stamp, and one not yet set, move to `now`.
 fn settle(rule: &DecayRule, status: &mut DecayStatus, ran: Option<f64>, now: i64) {
     match rule.kind {
-        #[allow(clippy::cast_possible_truncation)] // seconds within an f32
         ONLINE => (status.elapsed, status.stamp) = (ran.unwrap_or(0.0) as f32, now),
         LAST_LOGIN => (status.elapsed, status.stamp) = (0.0, now),
         _ if status.stamp == 0 => status.stamp = now,
@@ -95,8 +106,8 @@ fn settle(rule: &DecayRule, status: &mut DecayStatus, ran: Option<f64>, now: i64
 }
 
 impl Inventory {
-    /// Brings its decaying stacks up to `now`, Unix milliseconds, as the sweep `sweep` does
-    /// (module docs): at the join a stack without its prefab's statuses (`items`) gets them, the
+    /// Brings its decaying stacks up to `now`, Unix milliseconds, as the sweep `sweep` does:
+    /// at the join a stack without its prefab's statuses (`items`) gets them, the
     /// Online stamps move to now and the LastLogin rules fire; at the leave the Online clocks bank;
     /// a stack's first due rule takes its quantity, the rest under a new id from `ids`. A slot
     /// emptied so leaves the quick slots. Nothing without a wall clock (`now` 0), nor in the

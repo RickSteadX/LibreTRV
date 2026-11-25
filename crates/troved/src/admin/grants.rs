@@ -1,4 +1,4 @@
-//! The pieces and gems `gear.grant` and `gem.grant` make (docs/gear-plan.md step 9a): the
+//! The pieces and gems `gear.grant` and `gem.grant` make: the
 //! request's values turned into trove-world's, the item made by the game's rules
 //! (`trove_world::gear::make`, `trove_world::gems::make`), and the report of every value it got,
 //! given or rolled.

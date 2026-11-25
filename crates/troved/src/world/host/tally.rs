@@ -1,10 +1,10 @@
-//! Each player's counters (badges and leaderboards design section 2.1): a [`Tally`] on its
+//! Each player's counters: a [`Tally`] on its
 //! member, read at the join, moved by the feeds of data/metrics.yaml as its events are routed
 //! ([`WorldHost::count`]), and written for every member of the world in one commit each
 //! `flush_every_s` ([`WorldHost::flush_tallies`]), and at its leave. An act costs an array add.
 //! The own 0x1F2 shows them at the entry; what changed goes in one delta a second at most
 //! ([`WorldHost::tell_tallies`]). A game day, from 11:00 UTC, counts at the first entry of the
-//! day and for every member in a world as it begins (section 3.5), written at once. The dragon
+//! day and for every member in a world as it begins, written at once. The dragon
 //! souls consumed are kept beside them, shown in the own 0x258, and stored as rows 1000 + the
 //! dragon. The file also names what meets a badge tier of no counter ([`NoneRule`]).
 
@@ -30,9 +30,9 @@ pub(super) const SLOTS: usize = PLAYER_METRICS.len();
 const WORDS: usize = SLOTS.div_ceil(64);
 const FEEDS: usize = Feed::ALL.len();
 const DAY_MS: i64 = 24 * 3_600_000;
-/// The store's row of the last game day counted, its 11:00 UTC end in Unix ms (design 2.1).
+/// The store's row of the last game day counted, its 11:00 UTC end in Unix ms.
 pub(crate) const LOGIN_DAY_ROW: i64 = 2000;
-/// The store's rows of the dragon souls: this plus the dragon (design 2.1).
+/// The store's rows of the dragon souls: this plus the dragon.
 pub(crate) const SOULS_ROW: i64 = 1000;
 /// The dragons 0x258 keeps, 0 to 10 (FACT: the goals name 3 to 10).
 pub(crate) const DRAGONS: usize = 11;
@@ -66,11 +66,13 @@ enum Feed {
     LoginBest,
     TowerBoss,
     ChallengeLevel,
+    MarketPurchase,
+    MarketSale,
 }
 
 impl Feed {
     /// Every feed, in declaration order: a new one is added here too.
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 25] = [
         Self::Kill,
         Self::Death,
         Self::BlockBroken,
@@ -94,6 +96,8 @@ impl Feed {
         Self::LoginBest,
         Self::TowerBoss,
         Self::ChallengeLevel,
+        Self::MarketPurchase,
+        Self::MarketSale,
     ];
 
     /// Its name in data/metrics.yaml, which the telemetry counts its acts by; `None` for the
@@ -120,6 +124,8 @@ impl Feed {
             Self::LoginDay => "login_day",
             Self::TowerBoss => "tower_boss",
             Self::ChallengeLevel => "challenge_level",
+            Self::MarketPurchase => "market_purchase",
+            Self::MarketSale => "market_sale",
             Self::ParagonTotal | Self::LoginStreak | Self::LoginBest => return None,
         })
     }
@@ -190,7 +196,7 @@ struct MetricsData {
 
 /// The built-in data/metrics.yaml; an unknown feed or metric, a metric named twice, or a filter
 /// on a feed it does not fit, panics at the first count (the counters' tests read it).
-fn data() -> &'static MetricsData {
+fn metrics_data() -> &'static MetricsData {
     static DATA: LazyLock<MetricsData> =
         LazyLock::new(|| parse(METRICS_YAML).expect("data/metrics.yaml"));
     &DATA
@@ -251,7 +257,7 @@ fn parse(text: &str) -> Result<MetricsData, String> {
 
 /// What meets `group`'s tier of no counter, when data/metrics.yaml names it.
 pub(super) fn none_rule(group: &str) -> Option<&'static NoneRule> {
-    data().badges.get(&group.to_ascii_lowercase())
+    metrics_data().badges.get(&group.to_ascii_lowercase())
 }
 
 /// The counter of the kills of the Shadow Tower boss of quest prefab `boss` at `difficulty`: the
@@ -260,7 +266,7 @@ pub(super) fn none_rule(group: &str) -> Option<&'static NoneRule> {
 pub(super) fn boss_slot(boss: &str, difficulty: i64) -> Option<usize> {
     let stem = boss.rsplit('/').next().unwrap_or(boss);
     let stem = stem.strip_suffix(".prefab").unwrap_or(stem);
-    let rows = data().feeds[Feed::TowerBoss as usize].iter();
+    let rows = metrics_data().feeds[Feed::TowerBoss as usize].iter();
     let named = |c: &&Counted| {
         c.boss
             .as_ref()
@@ -273,12 +279,16 @@ pub(super) fn boss_slot(boss: &str, difficulty: i64) -> Option<usize> {
 
 /// Whether a feed moves counter `metric`.
 pub(super) fn fed(metric: usize) -> bool {
-    data().feeds.iter().flatten().any(|c| c.slot == metric)
+    metrics_data()
+        .feeds
+        .iter()
+        .flatten()
+        .any(|c| c.slot == metric)
 }
 
 /// The counters `feed` sets, as the store numbers them.
 fn slots(feed: Feed) -> impl Iterator<Item = usize> {
-    data().feeds[feed as usize].iter().map(|c| c.slot)
+    metrics_data().feeds[feed as usize].iter().map(|c| c.slot)
 }
 
 /// One player's counters, by `KPlayerMetric`, and those changed since they were last written
@@ -367,7 +377,6 @@ impl Tally {
         Some(tally)
     }
 
-    /// Its values, by metric.
     pub(crate) fn values(&self) -> &[i64] {
         &self.values
     }
@@ -415,7 +424,10 @@ impl Tally {
 
     /// Adds `n` to each counter `feed` moves whose filter `takes`.
     fn feed(&mut self, feed: Feed, n: i64, takes: impl Fn(&Counted) -> bool) {
-        for counted in data().feeds[feed as usize].iter().filter(|c| takes(c)) {
+        for counted in metrics_data().feeds[feed as usize]
+            .iter()
+            .filter(|c| takes(c))
+        {
             let m = counted.slot;
             self.put(m, self.values[m].saturating_add(n));
             self.gain(m, n);
@@ -438,7 +450,7 @@ impl Tally {
         changed
     }
 
-    /// Adds a rise of `n` of counter `m` to the scores it moves (design section 2.2), a class's
+    /// Adds a rise of `n` of counter `m` to the scores it moves, a class's
     /// while it is active.
     fn gain(&mut self, m: usize, n: i64) {
         if n > 0 {
@@ -458,7 +470,6 @@ impl Tally {
         }
     }
 
-    /// Its score slot `slot`.
     pub(super) fn slot(&self, slot: usize) -> Option<&Slot> {
         self.scores.get(slot)
     }
@@ -501,7 +512,7 @@ impl Tally {
         }
     }
 
-    /// Counts the game day that ends at `today` (design section 3.5) when it is not counted yet:
+    /// Counts the game day that ends at `today` when it is not counted yet:
     /// the days, the streak, one more when the day before was counted, else 1, and the best
     /// streak. Returns whether it counted.
     fn count_day(&mut self, today: i64) -> bool {
@@ -618,7 +629,7 @@ impl WorldHost {
             }
             _ => return,
         };
-        // A grant of experience shared or for a clear counts no kill (progression design-v2 2.5).
+        // A grant of experience shared or for a clear counts no kill.
         if n > 0 && self.members.get(&to).is_some_and(|m| m.entity == player) {
             self.feed(to, feed, n.into(), |_| true);
         }
@@ -677,9 +688,18 @@ impl WorldHost {
         self.feed(session, Feed::ChallengeLevel, 1, |_| true);
     }
 
-    /// Counts a store purchase of `session`'s player.
     pub(super) fn count_purchase(&mut self, session: SessionId) {
         self.feed(session, Feed::Purchase, 1, |_| true);
+    }
+
+    /// Counts a Marketplace buy of `session`'s player.
+    pub(super) fn count_market_purchase(&mut self, session: SessionId) {
+        self.feed(session, Feed::MarketPurchase, 1, |_| true);
+    }
+
+    /// Counts the claim of a sold listing of `session`'s player, its seller.
+    pub(super) fn count_market_sale(&mut self, session: SessionId) {
+        self.feed(session, Feed::MarketSale, 1, |_| true);
     }
 
     /// Sets `session`'s player's Paragon levels, `progress` of its classes (by client number)
@@ -848,7 +868,7 @@ impl WorldHost {
     /// The store thread's timer: every `flush_every_s` from its first call, the members' changed
     /// counters in one commit.
     pub(super) fn flush_tallies(&mut self, store: &mut Store, now: Instant) {
-        let every = data().flush_every;
+        let every = metrics_data().flush_every;
         if now >= *self.tallies_due.get_or_insert(now + every) {
             self.tallies_due = Some(now + every);
             self.write_tallies_at(store, None, now);
@@ -868,7 +888,7 @@ impl WorldHost {
         write(store, tallies.collect(), (now, self.registry.wall_ms(now)));
     }
 
-    /// An admin's `metrics.set` of `account`'s counter `metric` to `value` (design section 2.7):
+    /// An admin's `metrics.set` of `account`'s counter `metric` to `value`:
     /// its player's in a world, told within the second, else the store's, under one audit row.
     /// Returns its counters as stored.
     pub(crate) fn set_metric(

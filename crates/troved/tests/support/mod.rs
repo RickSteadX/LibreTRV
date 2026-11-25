@@ -48,6 +48,28 @@ pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The version-check string the test server expects.
 pub const VERSION: &str = "STABLE-103-455";
 
+/// A log writer that keeps everything written to it, for tests that read troved's log lines.
+#[derive(Clone, Default)]
+pub struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    /// Everything written so far, as text.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
 /// Made-up framing key and IV: the frame layer works with any 16-byte pair.
 pub fn keys() -> FramingKeys {
     FramingKeys::new(
@@ -109,7 +131,7 @@ pub struct Options {
     /// The mobs `!spawn` brings into being (`troved::world::content::MobCatalog::synthetic` for
     /// the observed births without an install); none by default, as on the placeholder content.
     pub mobs: Option<Arc<troved::world::content::MobCatalog>>,
-    /// The mob births `!spawn` copied before docs/refactor.md step 4.2 ([`spawn_templates`]),
+    /// The mob births `!spawn` once copied ([`spawn_templates`]),
     /// loaded but not used; none by default.
     pub spawn_templates: Option<Arc<troved::SpawnTemplates>>,
     /// Map streaming (`world.map_stream`); off by default. Needs `content` with map columns.
@@ -614,7 +636,7 @@ pub fn component(kind: u64, body: &[u8]) -> Vec<u8> {
 /// A made-up override list in the official framing (never captured bytes): a transform, ability
 /// slots with one pointer to entity 501, a home block with a yaw, and two components troved leaves
 /// alone.
-pub fn template_overrides() -> Vec<u8> {
+fn template_overrides() -> Vec<u8> {
     let mut transform = vec![0x0c, 0x34];
     for value in [1.0f32, 2.0, 3.0] {
         transform.extend(value.to_le_bytes());
@@ -644,7 +666,7 @@ pub fn template_overrides() -> Vec<u8> {
 }
 
 /// A made-up activation with the four components of the official one.
-pub fn template_activation() -> Vec<u8> {
+fn template_activation() -> Vec<u8> {
     [
         component(0x58, b"\x00\x12\x1e"),
         component(0x26, b"\x10\x02\x1e"),
@@ -788,11 +810,6 @@ impl Client {
         self.feed(OutFrame::deflated(Bytes::from(message.encode().unwrap())))
             .await
             .unwrap();
-    }
-
-    /// The empty frame P1 answers WORLD_PRE_CHALLENGE with.
-    pub async fn send_empty(&mut self) {
-        self.feed(OutFrame::empty_lead(Flag::Plain)).await.unwrap();
     }
 
     /// P1's raw pair, as the real client sends its login follow-up: a 16-byte flag-1 lead, then
@@ -1388,7 +1405,7 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
     let loaded = conn.expect(wire::WorldLocalPlayerLoaded::TYPE_ID).await;
     let entity = reading::parse_local_player_loaded(&loaded).unwrap();
     assert_ne!(entity, 0);
-    // `OnLoginBonus` follows the own line (rewards design section 4.4).
+    // `OnLoginBonus` follows the own line.
     conn.expect(wire::WorldNetEvent::TYPE_ID).await;
     Player {
         glyph,

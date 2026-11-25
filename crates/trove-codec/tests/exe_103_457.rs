@@ -1,4 +1,4 @@
-//! Schema set exe-103-457 (docs/refactor.md step 1.4) on the protocol map's message mockups and on random
+//! Schema set exe-103-457 on the protocol map's message mockups and on random
 //! messages. Every mockup parses and re-encodes byte for byte under the set's hints, the schema set's and
 //! the generated `HINTS` alike; once it follows the set's conventions it decodes with no anomaly and no
 //! unknown field and round-trips through the generated types, and so do random canonical messages of
@@ -334,8 +334,8 @@ fn the_004dba16_regression() {
 /// Every mockup decodes with no anomaly and no unknown field once it follows the set's conventions
 /// ([`fitted`]): a top-level type's as a message, an inner type's inside each envelope that carries it,
 /// and a struct type's as an embedded struct. An envelope's payload decodes under the set's hints for
-/// its inner type (step 1.5), so SD_ATLAS_JOIN, whose field 6 is a Float, decodes inside its envelope
-/// too: 3 embedded, where 1.4 had 4.
+/// its inner type, so SD_ATLAS_JOIN, whose field 6 is a Float, decodes inside its envelope
+/// too: 3 embedded.
 #[test]
 fn every_mockup_decodes_cleanly() {
     let set = set();
@@ -592,7 +592,7 @@ fn net_events_are_generated() {
         (net_events::names::SET_INPUT, Some(18)),
         (net_events::names::FINISH_PING, Some(84)),
         (net_events::names::MOVEMENT_UPDATE, Some(28)),
-        // One component each since step 1.9 dropped the owners of overlapping vtables.
+        // One component each: the owners of overlapping vtables are dropped.
         (net_events::names::SET_ROTATION_LOCAL, Some(23)),
         (net_events::names::SET_MODE, Some(47)),
         (net_events::names::COOLDOWN_COMPLETE, None),

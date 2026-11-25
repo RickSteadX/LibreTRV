@@ -1,8 +1,7 @@
-//! Combat and the tick (docs/refactor.md step 5.2): players' strikes wear mobs down and kill them,
-//! in a PvP world players hit each other down to a death, mobs' swings cost players health that
-//! comes back and can kill them, a dead player is out of the fight until its respawn (in its next
-//! world too, after a transfer), and worn blocks regrow. troved turns these events into messages;
-//! the tests read the events.
+//! Combat and the tick: players' strikes wear mobs down and kill them, in a PvP world players hit
+//! each other down to a death, mobs' swings cost players health that comes back and can kill them,
+//! a dead player is out of the fight until its respawn (in its next world too, after a transfer),
+//! and worn blocks regrow.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1156,7 +1155,7 @@ fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet
         }),
         ..AbilityUse::default()
     };
-    let mut content = (*crate::common::content()).clone();
+    let mut content = Arc::unwrap_or_clone(crate::common::content());
     content.prefabs = Prefabs::from_prefabs(content.prefabs.iter().cloned().chain([star]));
     content.abilities = AbilityUses::from_uses([throw]).with_readiness(&content.prefabs);
     let shuriken = FuelDef {

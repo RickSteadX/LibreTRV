@@ -808,8 +808,7 @@ mod tests {
                 Err(ParamsError::UnknownKind { index: 0, .. })
             ));
         }
-        // Kinds 10 and 12, which the 103-457 exe reads, are no longer unknown: four bytes and
-        // thirty-six.
+        // Kinds 10 and 12, which the 103-457 exe reads: four bytes and thirty-six.
         assert_eq!(
             parse_params(&[0x14, 0, 0, 0]),
             Err(ParamsError::Truncated { index: 0 })

@@ -1,11 +1,11 @@
-//! The NPC stores on the wire (the subclass and star chart design, section 2.4): the player's
+//! The NPC stores on the wire: the player's
 //! purchase counts, 0xA6 f15, and the answer to a buy, `OnPurchaseCompleted`.
 //!
 //! 0xA6 f15 is a string map of offer key to count, owner only (FACT, `FUN_1407be9d0`,
 //! `FUN_1407bee10` and the 0xA6 visitor `FUN_1407bf840`), whose element is the unnamed class of
 //! vtable `0x14110d880` that a store catalog's limits map (`NPCStoreCatalog` f1) holds too (FACT,
 //! the schema). The hub entry shows that class's form in the Celestial's limits map: `{0: int}`,
-//! the authority reading its int at +0x68 (OBSERVED, a /dev/shm copy of the entry, forms only; FACT
+//! the authority reading its int at +0x68 (OBSERVED form; FACT
 //! `FUN_1406ff3a0`). troved writes it only for an account with a count, so no other player's own
 //! entity changes.
 

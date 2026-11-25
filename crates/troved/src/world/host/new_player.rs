@@ -1,11 +1,11 @@
-//! A player's New Player Rewards (rewards design section 4.5): its days of the install's
+//! A player's New Player Rewards: its days of the install's
 //! `newplayer` schedule, kept in its profile's `extra` ([`NEW_PLAYER_KEY`]), cached on its member
 //! from the join and shown in its own 0x350 ([`protocol::LoginDays`]), by the shared code's rules
 //! (FACT). At the join, as the component starts, and at `RefreshDailyRewards` the next day unlocks
 //! once a game day began, at 11:00 UTC, since the last unlock or claim and every day unlocked was
 //! claimed. At `NotifyOpenedUI`, which the window sends once it shows, every day unlocked is
 //! claimed, and for a Patron the last day's Patron claim, through [`WorldHost::give_claim`] with
-//! the days as its mark. Every account gets the seven days once (design D13). A schedule the
+//! the days as its mark. Every account gets the seven days once. A schedule the
 //! install lacks, or one that does not run, leaves 0x350 at the client's defaults: no window.
 
 use std::time::Instant;
@@ -137,7 +137,7 @@ impl WorldHost {
         Some(protocol::entity_update(member.entity.0, &[update.bytes()]))
     }
 
-    /// An admin's `daily.set --login-day` of `account` (design section 2.7): with `day` 1 to 7,
+    /// An admin's `daily.set --login-day` of `account`: with `day` 1 to 7,
     /// at most the schedule's last, that day unlocked and waiting; with 0, the seven days anew.
     pub(super) fn set_login_day(
         &mut self,

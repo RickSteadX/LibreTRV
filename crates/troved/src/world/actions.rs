@@ -19,9 +19,9 @@
 //! | `SetClientMounted (state, slot)` | 0xA2 kind (-1 for state 0), and the mask with reason 1 set or cleared; slot 13 starts a glide from foot | the same, 0xA2 with the slot |
 //! | `HideEquipmentSlot (0, hide, reason)` | the mask | the same |
 //! | any event while a held no-ride blocks rides (the world host's `RideBlocked`) | first, the end of the ride or glide the player is on, as above; `SetClientMounted` and `EnableWingsMovement` answered with 0xA2 on foot and the mask | the end alone, once |
-//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below (knight step KN4); a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`, docs/showcase.md W7), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window (gear plan step 16); a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`trove_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`), a boost (`trove_world::boosts`), a bait (`trove_world::baits`) or a gearcraft item (`trove_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
+//! | `BeginOrQueueInteraction (subject, counter, path)` | an ability the engine runs ([`EngineAbilities`]), in full (every class's, a thrown item's, a conveyance's launcher): nothing, the begin goes to the inbox with its mode, a listed class's 0x6C swinging as a class ability's below; a conveyance (an item holding 0xA0): `CooldownComplete (path)` after [`COOLDOWN_AFTER_USE`] (`SetClientMounted` does the mounting); a conveyance's launcher the engine cannot run: `CancelInteractionRPC (counter)`, as for any other subject; `ability_homeworld` in a hub: `TeleportTo (spawn)` after [`HOMEWORLD_CHANNEL`], elsewhere a world change to the hub after it (`crate::travel`); a class basic attack: [`Swings`]; another class ability: [`AbilityStrike`]; an item that places an object (`trove_world::ObjectCatalog`), a block item (`placeable/block/...`, or one whose cell carries a body: a seed, a fishing pool) and the other `ability_` items (dodge, block removal): nothing, the item and the block tool remembered for the RPCs; a world interactive (an empty path: a chest, a bench): nothing, the client opens its window; a fishing pole (`collections/fishing/`): nothing, the begin goes to the inbox as a cast or a reel (`trove_world::fishing`), the world host taking it for the bar's slot-27 pole alone, else `CancelInteractionRPC (counter)` and `CancelFishing`; a key a vault's lock takes (`trove_world::locks`): nothing, the world host opens the vault with it or cancels it; a watering can or the Insta-Grower (an item holding 0x3AE or 0x1C6): nothing, the world host waters or grows at the end of its hold, which the client does not end once it is full (OBSERVED for a golden can, the 103-463 water capture; the gardening design's section 5); a lockbox (an item with 0x1E2): nothing, the client opens its LOOT BOX window (`trove_world::lootbox`); a Club Card (an item with 0x19E): nothing, the client prompts for the club's name and sends `Consume` (`crate::clubs`); a ring box (an item whose 0x31C spawn carries a `ring<Rarity><Stat>` tag, `trove_world::lootbox::LootboxBook::ring_box`), a boost (`trove_world::boosts`), a bait (`trove_world::baits`) or a gearcraft item (`trove_world::gearcraft::item_roots`): nothing, the world host uses it up ([`super::EQUIP_ANSWER_DELAY`] later) or cancels it; a coin (an item holding 0x1FC): nothing, the client opens its store page; an unlocker (0x26C): `OnProductLoaded (product)` of the product it gives (`super::content::Catalog::loaded`), cancelled when the catalogue gives none; any other subject: `CancelInteractionRPC (counter)` at once. Every begin but an engine-run one also goes to the inbox as an `Other` | `BeginInteraction (subject)` and the cancel; nothing for an engine-run ability, whose begin the engine tells |
 //! | `EndOrQueueInteraction (counter, path)` | an engine-run counter's: to the inbox; otherwise it stops the teleport, or the swings, the counter names, a key's or a garden item's goes to the world host, which ends the vault's opening or the hold it began, and a pole's to the inbox | `EndInteraction ()`, but for an engine-run counter |
-//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`], Vanguardian step CF5B), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
+//! | `BeginOrQueueInteraction` of a picker of a listed class (`AbilityUses::picker`), or of a fuel picker | nothing, the begin goes to the inbox, where the world host turns it into the item the picker plays; a melee pick's swings as the world host answers ([`Answer::picker_begin`]), held for a basic attack's pick, else once ([`picked_held`]), the keys they reach posted beside their strikes ([`Actions::post_strikes`]) | what the engine tells, the picker's id for the item's |
 //! | `ReceiveItemRPCFromClient (item, rpc, int, counter, payload)` | `VerifySlot (slot)` on 162 of a picker's counter: to the inbox, where a wrong slot cancels the use; of an engine-run counter or item, `SetProjectileOrigin (origin, direction, ..)` and `SetDirection (direction, target)`: to the inbox, the latter the point of an icicle, `SetPositionTarget (target, position)` on the dash (60) too, a teleport's or a charge's, `SetProjectileOriginAndFire (origin, direction)` on the breath (204) too, a picked use's shot after the item it names (`AbilityInput::Retier`); `SetProjectileOrigin` of another class ability, not on the launcher (273): a shot ([`AbilityStrike`]); `SetAimDirectionAndFire (aim)` on the thrower (57) or the charged throw (380): to the inbox as a throw, of another route's predicted thrower with counter 0, for its draw alone with no drain of its own ([`Actions::throw_rpc`]); every one not engine-run on a drawing component (0xBA 93, 0xBE 95, 0x222 273, 0x2FC 382): to the inbox too, for its draw, with no drain of its own; `SetPlacement`, `DamageBlocks`, `ConfirmBlockDestruction`: a build request for the world host (`crate::world::build`), which answers on the map-data connection (a placed object as a spawn on the world connection); `SetClientCasting (bool)` and `SetAimDirection (vec3f aim)` on the pole (256) of a pole a begin held: to the inbox (`trove_world::fishing`); other RPCs: nothing, the name logged once | nothing |
 //! | `SetMode (mode)` | the quick-slot component 0x5E with the mode ([`protocol::build_mode_update`]); the mode to the inbox | the same |
 //! | `StartEmote (int emote)`, 1 to [`MAX_EMOTE`] | nothing | `StartEmote (emote)` ([`protocol::start_emote`]) |
@@ -36,7 +36,7 @@
 //! has at most [`RELAYS_IN_FLIGHT`] relays and drains waiting on the store thread and drops the
 //! rest, counting the relays, as it does movement ([`super::host::TICKS_IN_FLIGHT`]).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -186,8 +186,7 @@ const DRAWING_COMPONENTS: [i64; 5] = [
 const THROWER_RPC_COMPONENT: i64 = 57;
 
 /// The charged throw 0x2F8's index, which its own `SetAimDirectionAndFire` carries (INFERRED from
-/// the wire / 2 rule, the Dino Tamer's D4; one on 57 is taken too). The index is the 0x2F8's alone
-/// (FACT, the schema).
+/// the wire / 2 rule; one on 57 is taken too). The index is the 0x2F8's alone (FACT, the schema).
 const CHARGED_THROW_RPC_COMPONENT: i64 = 380;
 
 /// The recall to the hub, the one interaction troved carries out (OBSERVED path, s7-net-events
@@ -219,8 +218,7 @@ const MAX_QUICK_SLOT_MODE: i64 = 3;
 // ----- the abilities trove-world's engine runs ---------------------------------------------------
 
 /// The classes whose abilities go to trove-world's engine, by class file stem: every class a
-/// player can be ([`CLASS_NUMBERS`], in its order), each since its class step, the
-/// last the Dino Tamer since its step DT7 (docs/abilities-plan.md, "Rules for every step").
+/// player can be ([`CLASS_NUMBERS`], in its order).
 pub(crate) const ENGINE_CLASSES: [&str; CLASS_NUMBERS.len()] = {
     let mut stems = [""; CLASS_NUMBERS.len()];
     let mut i = 0;
@@ -251,7 +249,7 @@ pub(crate) struct EngineAbilities {
     pickers: BTreeMap<String, bool>,
     /// The engine-ready 0x6C items of the listed classes that no picker of their class may play,
     /// which the engine begins and the game connection swings, kept apart from `runs`
-    /// ([`Actions::melee_begin`], the knight's step KN4).
+    /// ([`Actions::melee_begin`]).
     swings: BTreeSet<String>,
 }
 
@@ -261,7 +259,7 @@ impl EngineAbilities {
     pub(crate) fn of(abilities: &AbilityUses, prefabs: &Prefabs, items: &ItemCatalog) -> Self {
         // troved loops a basic attack's 0x6C, and a basic attack's pick ([`picked_held`]), and pays
         // its f5 at the begin alone, so one of those that spends at each swing start is not run
-        // (the knight's D6; none on 103-457).
+        // (none on 103-457).
         let spends = |a: &AbilityUse| matches!(&a.kind, UseKind::Melee(melee) if melee.cost > 0);
         let (swings, runs): (Vec<&AbilityUse>, Vec<&AbilityUse>) = ENGINE_CLASSES
             .iter()
@@ -280,7 +278,7 @@ impl EngineAbilities {
         let mut pickers = BTreeMap::new();
         for stem in ENGINE_CLASSES {
             for (picker, plays) in picker_plays(abilities, prefabs, stem) {
-                // What a picker may play swings through it alone, as before step KN4.
+                // What a picker may play swings through it alone.
                 for played in &plays {
                     swings.remove(&prefab_key(&played.path));
                 }
@@ -298,8 +296,8 @@ impl EngineAbilities {
             if matches!(&ability.kind, UseKind::Thrower(throw) if throw.predicted) {
                 // A bag item never equips (0x82 f0 none, 0 or −1, `Equip::slot_type`); a class's
                 // throw, named or picked, equips to its bar's slot and keeps its route. A thrown
-                // creature, a piñata, the engine bears or cancels (lootbox step LB10), a Bobble
-                // Pod's drawn by its impact too (gardening step GD7).
+                // creature, a piñata, the engine bears or cancels, a Bobble
+                // Pod's drawn by its impact too.
                 let bag = ability.slot_type.is_none_or(|slot| slot <= 0);
                 let creature = !thrown_creatures(abilities, prefabs, &ability.path).is_empty();
                 if bag && (abilities.engine_ready(&ability.path) || creature) {
@@ -380,27 +378,32 @@ impl EngineAbilities {
     /// Whether the item at `path`, as a begin names it, is a 0x6C the engine begins and the game
     /// connection swings.
     fn swings(&self, path: &[u8]) -> bool {
-        std::str::from_utf8(path).is_ok_and(|path| self.swings.contains(&prefab_key(path)))
+        names_one_of(&self.swings, path)
     }
 
     /// Whether the item at `path`, as a begin names it, is a thrower its client predicts.
     fn predicts(&self, path: &[u8]) -> bool {
-        std::str::from_utf8(path).is_ok_and(|path| self.predicted.contains(&prefab_key(path)))
+        names_one_of(&self.predicted, path)
     }
 
     /// Whether the item at `path`, as a begin names it, is a conveyance.
     fn conveys(&self, path: &[u8]) -> bool {
-        std::str::from_utf8(path).is_ok_and(|path| self.conveyances.contains(&prefab_key(path)))
+        names_one_of(&self.conveyances, path)
     }
 
     /// Whether the item at `path`, as a begin names it, is a launcher a conveyance attaches.
     fn launches(&self, path: &[u8]) -> bool {
-        std::str::from_utf8(path).is_ok_and(|path| self.launchers.contains(&prefab_key(path)))
+        names_one_of(&self.launchers, path)
     }
 }
 
+/// Whether `path`, as a begin names it, is one of `keys` ([`prefab_key`]s).
+fn names_one_of(keys: &BTreeSet<String>, path: &[u8]) -> bool {
+    std::str::from_utf8(path).is_ok_and(|path| keys.contains(&prefab_key(path)))
+}
+
 /// The pickers of the class `stem` with what each may play: a bare one's items of its slot types
-/// and of the class's slot swaps onto it (the neon ninja's step NN4), a fuel picker's tiers.
+/// and of the class's slot swaps onto it, a fuel picker's tiers.
 fn picker_plays<'a>(
     abilities: &'a AbilityUses,
     prefabs: &Prefabs,
@@ -472,13 +475,12 @@ fn shot_input(
 
 // ----- the world clock ---------------------------------------------------------------------------
 
-/// One world's clock, shared by the game connections of its instance. `MovementUpdate`'s f64, which
-/// `Confirm` repeats, is the world clock in seconds, and the server sends it again every 60 s; the
-/// official entry carries its starting value, in a message that is UNKNOWN (s7-net-events section
-/// 5.2). It runs from troved's start. When a player enters an empty world, the clock continues
-/// instead from that client's first `MovementUpdate`, which shows the clock its entry gave it
-/// (s7-net-events section 15 item 2), so the first player's clock is never contradicted; later
-/// players get the world's clock, as the official server gives one clock per world.
+/// One world's clock in seconds, shared by the game connections of its instance: `MovementUpdate`'s
+/// f64, which `Confirm` repeats and the server resends every 60 s (the official entry's starting
+/// value is in a message still UNKNOWN, s7-net-events section 5.2). It runs from troved's start; a
+/// player entering an empty world sets it from its first `MovementUpdate` (s7-net-events section
+/// 15 item 2), so the first player is never contradicted and later ones share it, one clock per
+/// world as on the official server.
 #[derive(Debug)]
 pub(crate) struct WorldClock {
     state: Mutex<ClockState>,
@@ -559,7 +561,7 @@ impl WorldClock {
 
     /// How many times a client's clock set the world's: a connection thread sets it, so the
     /// world's tick tells a run's start on the new clock when the count moved (challenges design
-    /// section 3.5, G11).
+    /// section 3.5).
     pub(crate) fn anchors(&self) -> u64 {
         lock(&self.state).anchors
     }
@@ -606,8 +608,7 @@ pub(crate) struct Riding {
 
 impl Riding {
     /// The ride as the engine hears it: the slot as the others are told it, else the one ridden
-    /// before a glide, and the kind, neither on foot (the Vanguardian's D8), mounted while the
-    /// client says so (glitches step GL4).
+    /// before a glide, and the kind, neither on foot, mounted while the client says so.
     pub(crate) fn ride(&self) -> EngineRide {
         EngineRide {
             slot: self.shown.or(self.slot),
@@ -1062,7 +1063,6 @@ impl Swings {
 }
 
 /// `at` seconds of an animation at speed 1 played at `rate`, to the microsecond.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn animation_time(at: f32, rate: f32) -> Duration {
     let micros = (f64::from(at) / f64::from(rate) * 1e6).round();
     Duration::from_micros(if micros.is_finite() {
@@ -1105,7 +1105,7 @@ pub(super) struct Actions {
     /// Shots taken in the current second, and when that second began.
     shots: (u32, Option<Instant>),
     /// Item RPC names logged.
-    rpc_names: std::collections::HashSet<String>,
+    rpc_names: HashSet<String>,
     /// The conveyance the player rides, as last told.
     ride: Ride,
     /// What it rode before it started gliding, while it glides.
@@ -1118,7 +1118,7 @@ pub(super) struct Actions {
     hide_mask: i64,
     /// The same for the other equipment slots the client hides (the banner's, the hat's, the
     /// face's), by slot type.
-    slot_masks: std::collections::BTreeMap<u64, i64>,
+    slot_masks: BTreeMap<u64, i64>,
     /// Answers due later, at most [`MAX_TIMERS`].
     timers: Vec<Timer>,
     /// When the next time synchronization is due, and the interval, once in game.
@@ -1244,7 +1244,7 @@ impl Actions {
             }
             net_event::SET_INPUT => self.set_input(context, params),
             net_event::BEGIN_JUMP_WITH_ID => {
-                // Relayed, and heard by the world's jump triggers (faetrickster step FT3).
+                // Relayed, and heard by the world's jump triggers.
                 let jump = params.first()?.as_i64()?;
                 Some(Answer {
                     inputs: vec![AbilityInput::Jumped],
@@ -1523,8 +1523,7 @@ impl Actions {
     /// `SetMode (int mode)`: the player switched its quick-slot mode (1 build, 0 adventure); the
     /// player and the others get the quick-slot component with the mode (OBSERVED, s7-net-events
     /// section 10; the 0x84 hide mask goes with the `HideEquipmentSlot` of the same frame), and
-    /// the world its mode for its conditions, through an inbox that never drops it (lunarlancer
-    /// step LL2).
+    /// the world its mode for its conditions, through an inbox that never drops it.
     fn set_mode(&mut self, entity: u64, params: &[Param]) -> Option<Answer> {
         let mode = params.first()?.as_i64()?;
         if !(0..=MAX_QUICK_SLOT_MODE).contains(&mode) {
@@ -1579,6 +1578,7 @@ impl Actions {
         let (subject, counter) = (subject.as_i64()?, counter.as_i64()?);
         let path = path.as_text()?;
         let entity = context.entity;
+        let text = std::str::from_utf8(path).ok();
         if context.engine.predicts(path) {
             if self.throws.len() >= MAX_HELD {
                 self.throws.pop_front();
@@ -1634,7 +1634,7 @@ impl Actions {
                 None => Due::Recall { counter },
             };
             self.schedule(context.now + HOMEWORLD_CHANNEL, due)
-        } else if std::str::from_utf8(path).is_ok_and(|item| {
+        } else if text.is_some_and(|item| {
             let def = context.items.get(item);
             let tends = def.is_some_and(|def| def.watering.is_some() || def.insta_grower.is_some());
             tends || (context.keys.iter()).any(|key| key.eq_ignore_ascii_case(item))
@@ -1645,14 +1645,16 @@ impl Actions {
             self.hold(counter, Held::Key);
             answer.interactive = Some((subject, counter));
             true
-        } else if std::str::from_utf8(path).is_ok_and(|item| {
+        } else if text.is_some_and(|item| {
             let def = context.items.get(item);
-            def.is_some_and(|def| def.lockbox.is_some())
+            def.is_some_and(|def| def.lockbox.is_some() || def.club_card.is_some())
         }) {
             // A lockbox: the client opens its window and sends an `Upgrade` per open
-            // (crate::world::game); the official server sent nothing for the begin (OBSERVED).
+            // (crate::world::game); the official server sent nothing for the begin (OBSERVED). A
+            // Club Card: the client prompts for the club's name and sends `Consume` with it
+            // (FACT `FUN_140230a30`, `FUN_1402308f0`; crate::clubs).
             true
-        } else if std::str::from_utf8(path).is_ok_and(|item| {
+        } else if text.is_some_and(|item| {
             let def = context.items.get(item);
             let used = def.is_some_and(|def| {
                 context.lootboxes.ring_box(context.prefabs, def)
@@ -1665,9 +1667,8 @@ impl Actions {
             // shop, fishing and progression designs).
             answer.used = Some((subject, counter));
             true
-        } else if let Some(store) = std::str::from_utf8(path)
-            .ok()
-            .and_then(|item| context.items.get(item)?.store_item.as_ref())
+        } else if let Some(store) =
+            text.and_then(|item| context.items.get(item)?.store_item.as_ref())
         {
             // A coin: the client opens its store page (OBSERVED, S1's class coin). An unlocker:
             // its product, which opens its window (OBSERVED, the mana unlocker's); the world host
@@ -1686,7 +1687,7 @@ impl Actions {
                 }
             }
         } else if path.len() <= MAX_PATH
-            && std::str::from_utf8(path).is_ok_and(|item| context.objects.item(item).is_some())
+            && text.is_some_and(|item| context.objects.item(item).is_some())
         {
             // An object from the inventory (some live under placeable/block/): SetPlacement names
             // its cell (crate::world::build).
@@ -1720,10 +1721,9 @@ impl Actions {
             answer.own.push(vec![cancel.clone()]);
             answer.others.push((vec![cancel], Delivery::Lossy));
         }
-        // It interrupts what the engine runs and takes the counter (docs/abilities-plan.md step
-        // 3), whatever troved answered: the client began it on its own. Its path, which a held
-        // 0x5C's s1.f6 reads the tags of, only as long as the paths troved holds; the host fills in
-        // its slot type on the bar.
+        // It interrupts what the engine runs and takes the counter, whatever troved answered: the
+        // client began it on its own. The path (a held 0x5C's s1.f6 reads its tags) is capped at
+        // MAX_PATH; the host fills in its slot type on the bar.
         let path = &path[..path.len().min(MAX_PATH)];
         let path = String::from_utf8_lossy(path).into_owned();
         let slot_type = None;
@@ -1876,9 +1876,9 @@ impl Actions {
     }
 
     /// When the melee slow of the interaction `counter`, ended at `now`, comes off: the next-swing
-    /// point of its swing in progress, the moment [`Actions::attacks`] would begin the next swing
-    /// (the gaps design's G2), for a held attack's swings or a class ability's strike timed by
-    /// their plan; `None` without one.
+    /// point of its swing in progress, the moment [`Actions::attacks`] would begin the next swing,
+    /// for a held attack's swings or a class ability's strike timed by their plan; `None` without
+    /// one.
     fn slow_until(&self, counter: i64, now: Instant) -> Option<Instant> {
         let point = |plan: &SwingPlan, variant: usize, start: Instant| {
             let swing = plan.variants.get(variant)?;
@@ -1973,9 +1973,8 @@ impl Actions {
             && let Some(counter) = counter.as_i64()
             && self.held(Some(counter)) == Some(&Held::Picked)
         {
-            let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-            let params = net_event::parse_params(inner);
-            let slot = params.ok().and_then(|p| p.first()?.as_i64());
+            let params = build::payload_params(payload);
+            let slot = params.and_then(|p| p.first()?.as_i64());
             return slot.map_or_else(Answer::default, |slot| {
                 Answer::for_inbox(AbilityInput::Verify { counter, slot })
             });
@@ -2039,8 +2038,8 @@ impl Actions {
             });
             let mut answer = input.map_or_else(Answer::default, Answer::for_inbox);
             // A picked use's shot names the item its client plays, which the world host compares
-            // with its pick (the ninja design's D13). Its counter is required, where the design
-            // asks for none: INFERRED, the Boomeranger's picked RPCs held it 99 of 99.
+            // with its pick. Its counter is required (INFERRED: the Boomeranger's picked RPCs held
+            // it 99 of 99).
             if shot
                 && self.held(Some(counter)) == Some(&Held::Picked)
                 && let (false, Some(item)) = (answer.inputs.is_empty(), item.as_i64())
@@ -2139,8 +2138,7 @@ impl Actions {
         if rpc[..] != *net_event::SET_CLIENT_CASTING.as_bytes() {
             return None;
         }
-        let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-        match net_event::parse_params(inner).ok()?[..] {
+        match build::payload_params(payload)?[..] {
             [Param::Uint(casting)] => Some(FishInput::Casting(casting != 0)),
             [Param::Int(casting)] => Some(FishInput::Casting(casting != 0)),
             _ => None,
@@ -2159,9 +2157,8 @@ impl Actions {
         counter: Option<i64>,
         payload: &[u8],
     ) -> Answer {
-        let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-        let params = net_event::parse_params(inner);
-        let (Ok([Param::Vec3f(direction)]), Some(item), Some(counter)) =
+        let params = build::payload_params(payload);
+        let (Some([Param::Vec3f(direction)]), Some(item), Some(counter)) =
             (params.as_deref(), item, counter)
         else {
             return Answer::default();
@@ -2190,10 +2187,10 @@ impl Actions {
     }
 
     /// The block RPCs (`crate::world::build`): `SetPlacement` of an interaction that holds a block
-    /// or an object places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the block tool or
-    /// a class ability wear and take blocks away, `SetTarget` gets nothing. `None` for another
-    /// RPC; an RPC of these whose interaction or payload does not fit is dropped (logged at
-    /// debug, without values).
+    /// or an object places it, `DamageBlocks` and `ConfirmBlockDestruction` of one that holds the
+    /// block tool or a class ability wear and take blocks away, `SetTarget` gets nothing. `None`
+    /// for another RPC; one whose interaction or payload does not fit is dropped (logged at debug,
+    /// without values).
     fn build_rpc(&mut self, rpc: &[u8], counter: Option<i64>, payload: &[u8]) -> Option<Answer> {
         let name = std::str::from_utf8(rpc).ok()?;
         let held = self.held(counter);
@@ -2864,8 +2861,7 @@ fn ride_frames(
 /// The one vector an item RPC's payload is, `(vec3f)`: a blink's direction; `None` for another
 /// layout (as [`two_vectors`]).
 fn one_vector(payload: &[u8]) -> Option<[f32; 3]> {
-    let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-    match net_event::parse_params(inner).ok()?[..] {
+    match build::payload_params(payload)?[..] {
         [Param::Vec3f(only)] => Some(only),
         _ => None,
     }
@@ -2875,8 +2871,7 @@ fn one_vector(payload: &[u8]) -> Option<[f32; 3]> {
 /// direction, an aim's direction and target; `None` for another layout. The payload is parameters
 /// of its own, then one 0x00 (s7-net-events section 3.1).
 fn two_vectors(payload: &[u8]) -> Option<([f32; 3], [f32; 3])> {
-    let inner = payload.strip_suffix(&[0x00]).unwrap_or(payload);
-    match net_event::parse_params(inner).ok()?[..] {
+    match build::payload_params(payload)?[..] {
         [Param::Vec3f(first), Param::Vec3f(second), ..] => Some((first, second)),
         _ => None,
     }
@@ -2891,7 +2886,7 @@ fn is_basic_attack(path: &[u8]) -> bool {
 
 /// Whether `picker`'s pick of the 0x6C `played` swings while held, as a basic attack's: its picker
 /// is the basic attack (slot type 17, FACT `BasicAbility`) or `played` is a `basic_` item. Any
-/// other pick strikes once, as a bare one does (the Vanguardian's D13, the knight's D6).
+/// other pick strikes once, as a bare one does.
 pub(crate) fn picked_held(picker: &AbilityUse, played: &AbilityUse) -> bool {
     picker.slot_type == Some(slot_type::BASIC_ABILITY) || is_basic_attack(played.path.as_bytes())
 }
@@ -3935,8 +3930,7 @@ rings:
         assert_eq!(answer.inputs, [begun]);
     }
 
-    /// Every class runs in full and no shot is damage-only (the old census: `git show
-    /// 7d24e254:crates/troved/src/world/actions.rs`).
+    /// Every class runs in full and no shot is damage-only.
     #[test]
     fn every_class_runs_in_full_and_no_shot_is_damage_only() {
         let Some(root) = std::env::var_os("TROVE_INSTALL") else {
@@ -3987,7 +3981,7 @@ rings:
         let mut f = Fixture::new();
         let begin = [Param::Int64(4_243), Param::Int64(18), text("ability_dodge")];
         let answer = f.on(net_event::BEGIN_OR_QUEUE_INTERACTION, &begin).unwrap();
-        // Today's answer: shown to the others, never cancelled ...
+        // Shown to the others, never cancelled ...
         assert!(answer.own.is_empty());
         let begun = vec![protocol::begin_interaction(ENTITY, 4_243)];
         assert_eq!(answer.others, [(begun, Delivery::Lossy)]);
@@ -3999,7 +3993,7 @@ rings:
             slot_type,
         };
         assert_eq!(answer.inputs, [other]);
-        // Its end keeps today's relay and goes nowhere else.
+        // Its end is relayed and goes nowhere else.
         let end = [Param::Int64(18), text("ability_dodge")];
         let answer = f.on(net_event::END_OR_QUEUE_INTERACTION, &end).unwrap();
         assert!(answer.inputs.is_empty());
@@ -4622,8 +4616,8 @@ rings:
             })
             .count();
         assert_eq!(shots, SHOTS_PER_SECOND as usize - 1);
-        // So does one on the 0x222's component, on the 0xBE's as a charged shot (gunslinger step
-        // GS3), and on the 0x2FC's, as a fan's.
+        // So does one on the 0x222's component, on the 0xBE's as a charged shot, and on the
+        // 0x2FC's, as a fan's.
         let mut other = rpc("SetProjectileOrigin", payload.clone());
         other[2] = Param::Int(273);
         assert_eq!(f.on(name, &other).unwrap().draws, drawn);

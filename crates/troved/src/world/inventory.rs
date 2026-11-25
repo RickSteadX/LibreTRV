@@ -1,5 +1,5 @@
-//! The client's inventory requests, read into trove-world's ([`InventoryRequest`],
-//! docs/gear-plan.md step 5): each event's parameters and the container its field 4 names
+//! The client's inventory requests, read into trove-world's ([`InventoryRequest`]):
+//! each event's parameters and the container its field 4 names
 //! (docs/research/gear-inventory.md section 3, the parameter layouts FACT from the client's
 //! senders).
 //!
@@ -10,42 +10,52 @@
 //! | `TakeFrom` | the target container's index | (i64 source entity, int slot, int count, int source container index, int requester, int target slot or −1) | [`InventoryRequest::Give`] |
 //! | `TrashItem` | the container's index | (int slot, int count) | [`InventoryRequest::Trash`] |
 //! | `ReorderAndCleanUp` | the container's index | (int first, int end, list of (int slot, i64 entity)) | [`InventoryRequest::Sort`] |
+//! | `GiveTo` into the Escrow | the source container's index, or 8 (the player inventory) with a global slot (G1) | (i64 own entity, int slot, int count, int 113, int 30, int −1) (FACT, `FUN_1402a01d0`) | [`Asked::Escrow`], [`EscrowMove::In`] |
+//! | `GiveTo` or `TakeFrom` out of the Escrow | `GiveTo`'s 113, or `TakeFrom` naming 113 as its source (G2) | as above | [`Asked::Escrow`], [`EscrowMove::Out`] |
 //! | `SetQuickSlot` | 47, the quick slots | (int mode, int index, int global slot) | [`InventoryRequest::QuickSlot`] |
 //! | `SetUIShownSlots` | 8, the player inventory | (int 0, int 55 or −1, int container index) | none: the official server never answered it (OBSERVED, section 3.7) |
 //! | `Expand` | 8 | (int) | none: bag expansions are not served, every bag being at its largest |
 //!
 //! troved serves the moves between the player's own containers, and `GiveTo` and `TakeFrom` naming
 //! a community chest's entity and its ServiceInventory (index 1041, [`Asked::Chest`]; OBSERVED on
-//! the rig, `GiveTo (chest, slot, count, 1041, 845, target)`); a request naming
-//! any other entity (another player's) is not read. The list of pairs of `ReorderAndCleanUp`
+//! the rig, `GiveTo (chest, slot, count, 1041, 845, target)`), or a club chest's service and its
+//! 0x1A6 (index 211, the same form; G11); a request naming
+//! any other entity (another player's) is not read. A move of the player's own into or out of its
+//! Escrow (index 113) is a trade's offer ([`Asked::Escrow`], trading design section 3.4): only a
+//! trade may fill or empty it, and the stack out goes to its category's container whatever
+//! container the request names (G2). The list of pairs of `ReorderAndCleanUp`
 //! counts its pairs (FACT, net-events.md), so the codec reads half of it as the list and the rest
 //! as the parameters after it; the reader joins them again.
 
 use trove_world::chests::ChestMove;
-use trove_world::inventory::{ContainerKind, QuickSlotMode};
+use trove_world::inventory::{ContainerKind, QuickSlotMode, resolve_global};
 use trove_world::{EntityId, InventoryRequest};
 
 use super::net_event::Param;
 
 /// `SwapItemsWithinInventory`.
-pub const SWAP_ITEMS_WITHIN_INVENTORY: &str = "SwapItemsWithinInventory";
+pub(crate) const SWAP_ITEMS_WITHIN_INVENTORY: &str = "SwapItemsWithinInventory";
 /// `GiveTo`.
-pub const GIVE_TO: &str = "GiveTo";
+pub(crate) const GIVE_TO: &str = "GiveTo";
 /// `TakeFrom`.
-pub const TAKE_FROM: &str = "TakeFrom";
+pub(crate) const TAKE_FROM: &str = "TakeFrom";
 /// `TrashItem`.
-pub const TRASH_ITEM: &str = "TrashItem";
+pub(crate) const TRASH_ITEM: &str = "TrashItem";
 /// `ReorderAndCleanUp`.
-pub const REORDER_AND_CLEAN_UP: &str = "ReorderAndCleanUp";
+pub(crate) const REORDER_AND_CLEAN_UP: &str = "ReorderAndCleanUp";
 /// `SetQuickSlot`.
-pub const SET_QUICK_SLOT: &str = "SetQuickSlot";
+pub(crate) const SET_QUICK_SLOT: &str = "SetQuickSlot";
 /// `SetUIShownSlots`.
-pub const SET_UI_SHOWN_SLOTS: &str = "SetUIShownSlots";
+pub(crate) const SET_UI_SHOWN_SLOTS: &str = "SetUIShownSlots";
 /// `Expand`.
-pub const EXPAND: &str = "Expand";
+pub(crate) const EXPAND: &str = "Expand";
+
+/// The player inventory's registry index, by which a request names an item with a global slot
+/// (FACT, `FUN_1408d5060`; `SetUIShownSlots`' field 4).
+const PLAYER_INVENTORY: i64 = 8;
 
 /// The events this module reads.
-pub const INVENTORY_EVENTS: [&str; 8] = [
+pub(crate) const INVENTORY_EVENTS: [&str; 8] = [
     SWAP_ITEMS_WITHIN_INVENTORY,
     GIVE_TO,
     TAKE_FROM,
@@ -58,7 +68,7 @@ pub const INVENTORY_EVENTS: [&str; 8] = [
 
 /// What an inventory event asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Asked {
+pub(crate) enum Asked {
     /// A request for the world host.
     Request(InventoryRequest),
     /// An event the official server did not answer (`SetUIShownSlots`).
@@ -73,11 +83,38 @@ pub enum Asked {
         /// The move.
         request: ChestMove,
     },
+    /// An offer's change: a move into or out of the player's own Escrow (index 113) in a trade
+    /// at a trading post (`GiveTo` or `TakeFrom` naming it).
+    Escrow {
+        /// The move.
+        request: EscrowMove,
+    },
+}
+
+/// A move into or out of the player's Escrow ([`Asked::Escrow`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EscrowMove {
+    /// `count` of the stack in local slot `at` of `from` offered (G1).
+    In {
+        /// The container.
+        from: ContainerKind,
+        /// The slot in it.
+        at: usize,
+        /// How many.
+        count: u32,
+    },
+    /// `count` of the Escrow's slot `at` taken back, into its category's container (G2).
+    Out {
+        /// The Escrow's slot.
+        at: usize,
+        /// How many.
+        count: u32,
+    },
 }
 
 /// Why an inventory event was not read; no value of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Unread {
+pub(crate) enum Unread {
     /// Its parameters or field 4 are not in the event's layout.
     #[error("parameters in another layout")]
     Layout,
@@ -89,13 +126,35 @@ pub enum Unread {
     Container,
 }
 
+/// The container and local slot a request names an item of the player's by: a container index
+/// with its local slot, or the player inventory's (8) with a global slot (G1: the client's form is
+/// unread, so both are taken; an Escrow offer's and a listing's alike).
+#[must_use]
+pub(crate) fn item_place(index: i64, slot: i64) -> Option<(ContainerKind, usize)> {
+    match index {
+        PLAYER_INVENTORY => resolve_global(slot),
+        index => Some((
+            ContainerKind::from_index(u32::try_from(index).ok()?)?,
+            usize::try_from(slot).ok()?,
+        )),
+    }
+}
+
+/// Whether a move's container index names a chest's storage: a community chest's
+/// ServiceInventory (1041) or a club chest's (211, G11).
+fn chest_index(index: i64) -> bool {
+    [ContainerKind::Service, ContainerKind::ClubService]
+        .into_iter()
+        .any(|kind| index == i64::from(kind.index()))
+}
+
 /// Reads the inventory event `name` of the player of entity `own`, with field 4 `component` and
 /// the parameters `params` (module docs).
 ///
 /// # Errors
 ///
 /// [`Unread`] when the event is not in its layout or names something troved does not serve.
-pub fn read(
+pub(crate) fn read(
     name: &str,
     component: Option<u32>,
     params: &[Param],
@@ -123,6 +182,9 @@ pub fn read(
         -1 => Ok(None),
         slot => usize::try_from(slot).map(Some).map_err(|_| Unread::Layout),
     };
+    let source = |index: i64, at: usize| item_place(index, int(at)?).ok_or(Unread::Container);
+    let escrow = i64::from(ContainerKind::Escrow.index());
+    let named_4 = component.map(i64::from);
     let request = match name {
         SWAP_ITEMS_WITHIN_INVENTORY => {
             entity(0)?;
@@ -133,8 +195,9 @@ pub fn read(
                 count: count(4)?,
             }
         }
-        // Into a community chest: the chest's entity and its ServiceInventory (trove_world::chests).
-        GIVE_TO if int(3)? == i64::from(ContainerKind::Service.index()) && entity(0).is_err() => {
+        // Into a community chest or a club's: the chest's service and its ServiceInventory
+        // (trove_world::chests).
+        GIVE_TO if chest_index(int(3)?) && entity(0).is_err() => {
             return Ok(Asked::Chest {
                 chest: EntityId(u64::try_from(int(0)?).map_err(|_| Unread::Layout)?),
                 request: ChestMove::Deposit {
@@ -146,7 +209,7 @@ pub fn read(
             });
         }
         // Out of one.
-        TAKE_FROM if int(3)? == i64::from(ContainerKind::Service.index()) && entity(0).is_err() => {
+        TAKE_FROM if chest_index(int(3)?) && entity(0).is_err() => {
             return Ok(Asked::Chest {
                 chest: EntityId(u64::try_from(int(0)?).map_err(|_| Unread::Layout)?),
                 request: ChestMove::Withdraw {
@@ -156,6 +219,32 @@ pub fn read(
                     target: target(5)?,
                 },
             });
+        }
+        // The player's own Escrow: a trade's offer, in (GiveTo with 113 as its target, G1) or
+        // out (GiveTo from 113, or TakeFrom naming 113 as its source, G2).
+        GIVE_TO | TAKE_FROM
+            if entity(0).is_ok() && (int(3)? == escrow || named_4 == Some(escrow)) =>
+        {
+            let (into, from) = match name {
+                GIVE_TO => (int(3)?, named_4.ok_or(Unread::Layout)?),
+                _ => (named_4.ok_or(Unread::Layout)?, int(3)?),
+            };
+            let request = match (into == escrow, from == escrow) {
+                (true, false) => {
+                    let (from, at) = source(from, 1)?;
+                    EscrowMove::In {
+                        from,
+                        at,
+                        count: count(2)?,
+                    }
+                }
+                (false, true) => EscrowMove::Out {
+                    at: slot(1)?,
+                    count: count(2)?,
+                },
+                _ => return Err(Unread::Layout),
+            };
+            return Ok(Asked::Escrow { request });
         }
         GIVE_TO => {
             entity(0)?;
@@ -295,6 +384,28 @@ mod tests {
             read(EXPAND, Some(8), &ints(&[1]), OWN),
             Ok(Asked::Expansion)
         );
+        // A trade's offer: into the Escrow from the currency bag's slot 2, or from the player
+        // inventory's global slot 1002 (G1); and out of it (G2).
+        let mut offer = vec![Param::Int64(41)];
+        offer.extend(ints(&[2, 500, 113, 30, -1]));
+        let into = Ok(Asked::Escrow {
+            request: EscrowMove::In {
+                from: ContainerKind::Currency,
+                at: 2,
+                count: 500,
+            },
+        });
+        assert_eq!(read(GIVE_TO, Some(144), &offer, OWN), into);
+        offer[1] = Param::Int(1002);
+        assert_eq!(read(GIVE_TO, Some(8), &offer, OWN), into);
+        let mut back = vec![Param::Int64(41)];
+        back.extend(ints(&[0, 1, 113, 30, -1]));
+        let out = Ok(Asked::Escrow {
+            request: EscrowMove::Out { at: 0, count: 1 },
+        });
+        assert_eq!(read(TAKE_FROM, Some(203), &back, OWN), out);
+        back[3] = Param::Int(203);
+        assert_eq!(read(GIVE_TO, Some(113), &back, OWN), out);
     }
 
     #[test]

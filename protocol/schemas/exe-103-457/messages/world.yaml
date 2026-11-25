@@ -344,21 +344,40 @@ WORLD_LOGIN_FINISHED:
   cite: 'P1/src/world/world_handler.cpp:51-66; S1: docs/research/s2b-s7a-login-anatomy.md section 5'
 WORLD_MARKET_LISTINGS:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: u32, optional: true}
-    - {num: 1, name: unknown_1, kind: int, int: u32, optional: true}
-    - {num: 2, name: listings, kind: bytes, notes: perhaps P1's MarketRecords (blobs.yaml); not checked}
+    - num: 0
+      name: unknown_0
+      kind: int
+      int: i64
+      optional: true
+      notes: the GetListingsInternal request id echoed, left out when 0 (FACT, its handler FUN_140203740 reads an Int64; OBSERVED
+        7 of 7 non-zero ones match)
+    - num: 1
+      name: unknown_1
+      kind: int
+      int: i64
+      optional: true
+      notes: the account id, which the client checks against its player's +0x530 and drops the message on a mismatch (FACT,
+        FUN_140203740 reads an Int64; OBSERVED one value per account in all 10 answers)
+    - num: 2
+      name: listings
+      kind: bytes
+      notes: 'the MarketRecords (FACT, its reader FUN_14054a8d0): a u32 LE count, then per record the quantity and the total
+        price as zigzag varints and three strings, each with a varint length: the listing id, the item path and the currency
+        path. P1''s u8 length is wrong above 127 bytes. OBSERVED: all 10 golden answers parse to their end, 330 records'
     - num: 3
       name: unknown_3
       kind: int
       int: i32
       optional: true
-      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); the collected-state
+        filter the client applies itself, 0 all, 1 not collected, 2 collected (FACT, the handler FUN_140203740)
     - num: 4
       name: unknown_4
       kind: int
       int: i32
       optional: true
-      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); meaning UNKNOWN
+      notes: Int32 in the 103-457 exe's descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json); an error code
+        when not 0, as OnGetListingsFailure's (FACT, the handler FUN_140203740)
   examples: [{hex: 0e 00 00 00 59 12 00 0d 01 0b 05 16 04 01 00 00 00 0f, note: fake values}]
   notes: 'S1: the answer to a client GetListingsInternal event (OBSERVED). P1 prints every field with its generic decoder.'
   cite: 'P1/src/api/api_handler.cpp:43-46, P1/src/utils/proto/proto.hpp:405-463; S1: docs/research/s1-gameplay-messages.md

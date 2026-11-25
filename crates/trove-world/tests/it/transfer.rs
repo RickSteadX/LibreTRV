@@ -1,4 +1,4 @@
-//! R2: a world-change request produces a transfer decision; carrying it out moves the player
+//! A world-change request produces a transfer decision; carrying it out moves the player
 //! between instances without events crossing them.
 
 use trove_store::WorldKind;

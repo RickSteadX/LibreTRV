@@ -1,4 +1,4 @@
-//! The world map's dungeons (docs/worlds-plan.md step W11): the world service component
+//! The world map's dungeons: the world service component
 //! `worldmapdungeon` (0x264) troved builds for an adventure world from the dungeons its ground
 //! places (`trove_world::AdventureGround::mapped_dungeons`).
 //!

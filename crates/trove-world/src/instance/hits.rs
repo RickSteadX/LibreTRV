@@ -1,5 +1,4 @@
-//! The target's side of every hit and heal, and the effects' hits (docs/abilities-plan.md step 5;
-//! [`crate::combat`]).
+//! The target's side of every hit and heal, and the effects' hits ([`crate::combat`]).
 //!
 //! [`Sim::land`] lands one hit on anything with vitals, a mob, a player or a dungeon chest, and the
 //! target's kind picks the tail; [`Rolls`] says whose dice roll its critical and double hits. The
@@ -9,11 +8,10 @@
 //! or knock-out. A dealer is on one of two paths ([`HitPath`]), the engine's or today's. The
 //! sources of the rules:
 //! - A hit that takes 1 or more from a player opens its hit window of `combat.hit_window_ms` (FACT
-//!   `FUN_1408bfb90`: the target's +0x590 until now + +0x2a8; OBSERVED 103-463 capture 2026-11-14:
-//!   no two effect hits on the player 0.324 s or less apart, 19 of 19); mobs and familiars have
-//!   none (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a familiar every 0.12 s); a
-//!   held 0x17A does the same for
-//!   its holder (FACT: its bits go in +0x590).
+//!   `FUN_1408bfb90`: the target's +0x590 until now + +0x2a8; OBSERVED 103-463 capture: no two
+//!   effect hits on the player 0.324 s or less apart, 19 of 19); mobs and familiars have none
+//!   (OBSERVED: hits on the Titans 0.04 s apart, 221 times, and on a familiar every 0.12 s); a held
+//!   0x17A does the same for its holder (FACT: its bits go in +0x590).
 //! - Its f16 goes on the target after the hit (INFERRED: the order inside `FUN_1408bfb90` was not
 //!   read); its f20 on the hit's owner after its f16 (FACT `FUN_140765e60`; at an effect's hit
 //!   INFERRED), not at a block (INFERRED from the exe's team check), once however many it lands on
@@ -27,11 +25,10 @@
 //!   0 only); the triggers of a player's chain's entities hear its landings ([`Heard`]; INFERRED).
 //! - A mob's death tail ([`Sim::mob_dies`]) records one [`MobDeath`], its killer the dealer's
 //!   player whatever stands between them (a minion's, an ally's or a summon's owner), and grants
-//!   nothing itself: the registry settles each death once after the strike, the tick or the
-//!   ability input that made it (`Registry::settle_deaths`): the kill experience of the killer
-//!   and of each player near, then each looter's own roll (progression design-v2 2.1, 2.5 and
-//!   2.6). A thrown piñata's death is its breaker's kill alone, and its loot is its own
-//!   (`Registry::drop_broken_pinatas`).
+//!   nothing itself: the registry settles each death once after the strike, the tick or the ability
+//!   input that made it (`Registry::settle_deaths`): the kill experience of the killer and of each
+//!   player near, then each looter's own roll. A thrown piñata's death is its breaker's kill alone,
+//!   and its loot is its own (`Registry::drop_broken_pinatas`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -76,8 +73,7 @@ pub(crate) fn preferred_type(content: &WorldContent, class: ClassId) -> Preferre
 /// Which rules a hit's damage follows (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HitPath {
-    /// A strike's, or a mob's swing or bullet: the forms they had before step 5, type 4 as it is
-    /// and a landing of 0 a hit of 0 (the plan's rule).
+    /// A strike's, or a mob's swing or bullet: type 4 as it is, and a landing of 0 a hit of 0.
     Today,
     /// An effect's hit, or a bullet's or an explosion's: type 4 resolved, and a landing that takes
     /// nothing tells its attacker's player alone.
@@ -257,7 +253,6 @@ impl Vitals {
     }
 
     /// `now` in whole hits, 0 to 255: a chest's hits left, exact for its whole `max` and loss.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to u8 first
     pub(crate) fn hits_left(&self) -> u8 {
         self.now.clamp(0.0, f64::from(u8::MAX)) as u8
     }
@@ -332,7 +327,7 @@ pub(crate) struct Hit<'a> {
     /// An effect's hit's: its prefab's tags ([`Heard::Dealt`]).
     pub(crate) tags: &'a [String],
     /// A spike's ([`Sim::spiked`]), which its target's triggers do not hear taken (ours: the
-    /// exe's record kind 2, which only the spike sets, FACT `FUN_14056c2c0`; knight step KN5).
+    /// exe's record kind 2, which only the spike sets, FACT `FUN_14056c2c0`).
     pub(crate) spike: bool,
 }
 
@@ -376,7 +371,7 @@ pub(crate) struct Landing {
 }
 
 /// A mob's death ([`Sim::mob_dies`]), which waits on [`Sim::mob_deaths`] for the registry's one
-/// pass (`Registry::settle_deaths`): its kill and its loot (progression design-v2 2.5).
+/// pass (`Registry::settle_deaths`): its kill and its loot.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MobDeath {
     /// Its prefab, whose 0x4E rules its gear and its reach.
@@ -469,13 +464,13 @@ impl Sim {
         by: Option<EntityId>,
         now: Instant,
     ) -> Option<Dealer> {
-        // A Shadow Tower member's class bonus, its chain's player's at the hit (step T11).
+        // A Shadow Tower member's class bonus, its chain's player's at the hit.
         let chain = self.player_of(root_of(&self.ents, caster));
         let bonus = chain.map_or(1.0, |(_, player)| self.class_bonus(player.class));
         // An owned mob's hit takes its owner's stats while its owner is in the world (FACT
-        // `FUN_140765e60`, Shadow Titans step WP6b), but its own stat 12, which the target's half
-        // reads of the hitting entity (INFERRED `FUN_1408bfb90`; OBSERVED 103-463 capture
-        // 2026-11-14: 8 of 8 eye bolts at 2 × 12 × 600, 15 of 15 Pinata minion hits at × 1,100).
+        // `FUN_140765e60`), but its own stat 12, which the target's half
+        // reads of the hitting entity (INFERRED `FUN_1408bfb90`; OBSERVED 103-463 capture:
+        // 8 of 8 eye bolts at 2 × 12 × 600, 15 of 15 Pinata minion hits at × 1,100).
         let owner = (self.ents.brain.get(&caster)).and_then(|mind| mind.view.owner);
         let source = owner.filter(|owner| self.ents.brain.contains_key(owner));
         let stats = self.combat_stats(source.unwrap_or(caster)).map(|stats| {
@@ -642,7 +637,7 @@ impl Sim {
         // A minion or a fuse, the cast with vitals, takes nothing (OBSERVED,
         // `crate::ability_entities`), its f16 neither, but a hit dealt by no one, its own death's,
         // a player's chain's on a fuse on the mob side (ours), a mob's on a minion the mobs fight
-        // and a creature minion's own effect's, as no one's (the Shadow Hunter's step SH4).
+        // and a creature minion's own effect's, as no one's.
         // Nor does a zone spawn's mob yet unhurt.
         let unhurt = self
             .ents
@@ -668,7 +663,7 @@ impl Sim {
             return None;
         }
         // Nor does one its clamp takes to 0, and no one is told (FACT `FUN_1408bfb90`: no
-        // `DamageReceived` under 1; OBSERVED: a plant's 41 swings; piratelord step PC5).
+        // `DamageReceived` under 1; OBSERVED: a plant's 41 swings).
         if minion
             && self
                 .minion_clamp(target, hit)
@@ -691,11 +686,10 @@ impl Sim {
         let (Some(stats), Some(feet)) = (self.combat_stats(target), self.at(target, now)) else {
             return Some(landing);
         };
-        // The hit through the client's formula with the dealer's stats and the target's (seam 3).
+        // The hit through the client's formula with the dealer's stats and the target's.
         let attacker = Some(&dealer.stats);
         // A share is the copy's: all of it unscaled by the attacker, no roll (FACT
         // `FUN_14069ae20`).
-        #[allow(clippy::cast_possible_truncation)]
         let dealt = match moved {
             Some(amount) => Dealt {
                 share: amount,
@@ -749,7 +743,6 @@ impl Sim {
             } else {
                 self.share_out(&struck, (shielded.amount, shielded.shares), &mut landing)
             };
-            #[allow(clippy::cast_precision_loss)]
             let amount = kept as f64;
             let ended = match player {
                 Some(session) => {
@@ -783,14 +776,13 @@ impl Sim {
                     landing.events.extend(healed);
                 }
                 self.hear(dealer.entity, dealt);
-                // A minion's or an ability entity's is its chain's player's too (the Solarion's
-                // step SO9).
+                // A minion's or an ability entity's is its chain's player's too.
                 let root = root_of(&self.ents, dealer.entity);
                 if root != dealer.entity && self.player_of(root).is_some() {
                     self.hear(root, dealt);
                 }
             }
-            // Its own triggers hear a landing of at least 1 it lives through (knight step KN5).
+            // Its own triggers hear a landing of at least 1 it lives through.
             if !ended && amount >= 1.0 && hit.heard() {
                 let taken = Heard::Taken {
                     attacker: dealer.entity,
@@ -904,7 +896,6 @@ impl Sim {
         };
         let mut events = Vec::new();
         for share in shares {
-            #[allow(clippy::cast_possible_truncation)]
             let back = (amount * f64::from(share)).trunc() as i64;
             if back < 1 {
                 continue;
@@ -933,7 +924,6 @@ impl Sim {
                 || self.ents.brain.contains_key(&receiver);
             let vitals = self.ents.vitals.get(&receiver);
             let alive = vitals.is_some_and(Vitals::alive);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let moved = ((kept as f64 * f64::from(share)).round() as i64).min(kept);
             if receiver == struck.target || !creature || !alive || moved < 1 {
                 continue;
@@ -1008,7 +998,7 @@ impl Sim {
             return true;
         };
         let (before, max) = (vitals.now(), vitals.max);
-        // Its clamp, but on a hit of flag 2 (FACT `FUN_1408c1350`; Shadow Titans step LU1).
+        // Its clamp, but on a hit of flag 2 (FACT `FUN_1408c1350`).
         let clamp = mind.clamp.filter(|_| struck.hit.damage.flags & 2 == 0);
         let amount = clamp.map_or(amount, |clamp| clamp.taken(amount, max));
         let (health_after, died, provoked) = match vitals.lower(amount, MOB_LEAST) {
@@ -1047,21 +1037,15 @@ impl Sim {
         };
         // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
         mind.sheet.follow(&mut event);
-        let told = struck
-            .sessions
-            .iter()
-            .map(|&to| Outgoing::new(to, event.clone()));
-        out.events.extend(told);
+        out.events
+            .extend(Outgoing::each(struck.sessions.iter().copied(), &event));
         // Its 0x12C's f3 hears a hit of at least 1 it lives through ([`Hit::heard`]).
         if !died && amount >= 1.0 && struck.hit.heard() {
-            let effect = struck.hit.damage.flags & EFFECT_HIT_FLAG != 0;
-            let by = dealer.entity;
-            let after = health_after;
             let fell = Heard::Fell {
-                by,
-                effect,
+                by: dealer.entity,
+                effect: struck.hit.damage.flags & EFFECT_HIT_FLAG != 0,
                 before,
-                after,
+                after: health_after,
                 max,
             };
             self.hear(target, fell);
@@ -1071,8 +1055,8 @@ impl Sim {
 
     /// The 0x02 clamp of the minion or fuse `id` that `hit` goes through, as a mob's, but on a hit
     /// of flag 2 (FACT `FUN_1408c1350`: every hit but one of record bit 4; troved reads f18 & 2,
-    /// LU1, not checked): a fuse on the mob side's, or a minion's prefab's on a hit someone else
-    /// deals (piratelord step PC5; ours, as the Solarion's egg dies of its own hit cast by no one
+    /// not checked): a fuse on the mob side's, or a minion's prefab's on a hit someone else
+    /// deals (ours, as the Solarion's egg dies of its own hit cast by no one
     /// past its f24 0, how in the exe UNKNOWN).
     fn minion_clamp(&self, id: EntityId, hit: &Hit<'_>) -> Option<HitClamp> {
         let dealt = ![NO_CASTER, id].contains(&hit.dealer.entity);
@@ -1213,7 +1197,7 @@ impl Sim {
 
     /// The kills `death` counts for its killer: none with [`NO_KILL_CREDIT`] (INFERRED from its
     /// name: the client has no reader of it, FACT), which also pays no experience, else one, a
-    /// boss's too (progression design-v2 2.5).
+    /// boss's too.
     pub(crate) fn kills_of(death: &MobDeath) -> u32 {
         let credit = !(death.tags.iter()).any(|tag| tag.eq_ignore_ascii_case(NO_KILL_CREDIT));
         u32::from(credit)
@@ -1221,9 +1205,9 @@ impl Sim {
 
     /// The live mobs each Titan dead by `now` less shadow_tower.yaml's `summons_leave_after` owns
     /// go with what they cast ([`Sim::take_away`]), with no death or kill; until then they act,
-    /// and what they cast flies on (the owner's Q4; OBSERVED 103-463 capture 2026-11-14: 5 of 5
+    /// and what they cast flies on (OBSERVED 103-463 capture: 5 of 5
     /// live summons removed alive 0.60 to 1.18 s after their Titan's death, a bolt hitting at
-    /// +0.48 s and the Sawblade twice; step T7).
+    /// +0.48 s and the Sawblade twice).
     pub(crate) fn summons_leave(&mut self, now: Instant) -> Vec<Outgoing> {
         let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.leaving)
             .into_iter()
@@ -1335,15 +1319,14 @@ impl Sim {
     /// after as the hit shows it, and what the hit did. It is the only maker of a player's save,
     /// death and knockout. Below 1 it is left at 1 when [`SAVE_GAP`] passed since its last save or
     /// it had at least [`SAVE_SHARE`] of its most, every player alike, and holds no death-save
-    /// block (FACT `FUN_1408c2750`, whose 0x02 f12 world entry clears and a 0x2C4 sets; the
-    /// Revenant's step RV5). Else it dies (0, its regeneration stopped, its death begun),
-    /// or with the deaths switch off it is knocked out, whole again and shown at 1; either forgets
-    /// its last save (FACT `FUN_1408bfb90`: f11 back to −10). A hurt or a save starts its
-    /// regeneration `combat.regen_period_ms` on, unless one is due sooner, and one that took 1 or
-    /// more opens its hit window for `combat.hit_window_ms` (module docs), unless a damage share
-    /// `moved` it (knight step KN7). A hit `saveless`, a mob's chain's with f24 set, is never saved
-    /// (FACT `FUN_1408bfb90`: rec+0x8C; a player's chain's stays as it was, Shadow Titans step
-    /// DN4). `None` for one not here.
+    /// block (FACT `FUN_1408c2750`, whose 0x02 f12 world entry clears and a 0x2C4 sets). Else it
+    /// dies (0, its regeneration stopped, its death begun), or with the deaths switch off it is
+    /// knocked out, whole again and shown at 1; either forgets its last save (FACT `FUN_1408bfb90`:
+    /// f11 back to −10). A hurt or a save starts its regeneration `combat.regen_period_ms` on,
+    /// unless one is due sooner, and one that took 1 or more opens its hit window for
+    /// `combat.hit_window_ms` (module docs), unless a damage share `moved` it. A hit `saveless`, a
+    /// mob's chain's with f24 set, is never saved (FACT `FUN_1408bfb90`: rec+0x8C; a player's
+    /// chain's stays as it was). `None` for one not here.
     fn wound(
         &mut self,
         session: SessionId,
@@ -1422,10 +1405,10 @@ impl Sim {
         }
     }
 
-    /// The experience of a kill at `zone` for the player of `session`, `kills` of them its own
-    /// (progression design-v2 2.6): tuning.yaml's `xp.kill` of the zone level its class counts
-    /// ([`Xp::counted`] with `level_cap`), times `xp.boss`'s kills for the boss of a lair or a
-    /// dungeon (`boss`), told to every player present ([`Sim::experience`]).
+    /// The experience of a kill at `zone` for the player of `session`, `kills` of them its own:
+    /// tuning.yaml's `xp.kill` of the zone level its class counts ([`Xp::counted`] with
+    /// `level_cap`), times `xp.boss`'s kills for the boss of a lair or a dungeon (`boss`), told to
+    /// every player present ([`Sim::experience`]).
     pub(crate) fn kill_experience(
         &mut self,
         session: SessionId,
@@ -1443,9 +1426,9 @@ impl Sim {
     }
 
     /// The experience of clearing a lair or a dungeon of `class` at `zone` for the player of
-    /// `session` (progression design-v2 2.6): tuning.yaml's `xp.lair` of the zone level its class
-    /// counts, capped as a kill's while `cap_clears`, a large dungeon's `dungeon_factor` times
-    /// that, told to every player present ([`Sim::experience`]).
+    /// `session`: tuning.yaml's `xp.lair` of the zone level its class counts, capped as a kill's
+    /// while `cap_clears`, a large dungeon's `dungeon_factor` times that, told to every player
+    /// present ([`Sim::experience`]).
     pub(crate) fn clear_experience(
         &mut self,
         session: SessionId,
@@ -1528,9 +1511,9 @@ impl Sim {
 
     /// `heal` by `healer` on `target` at `now` (module docs): f1 of the target's most and f7
     /// restored up to the most, those who see the target told when it restored any
-    /// ([`Sim::to_viewers`]); on a player f3
-    /// of its most energy and f2 too, as a whole number (ours: the restore `FUN_1408c05b0` was not
-    /// read), the player told. Its effects are its caller's to put on, before it.
+    /// ([`Sim::to_viewers`]); on a player f3 of its most energy and f2 too, as a whole number
+    /// (ours: the restore `FUN_1408c05b0` was not read), the player told. Its effects are its
+    /// caller's to put on, before it.
     pub(crate) fn heal(
         &mut self,
         target: EntityId,
@@ -1540,7 +1523,6 @@ impl Sim {
     ) -> Vec<Outgoing> {
         let mut events = Vec::new();
         if let Some(vitals) = self.ents.vitals.get_mut(&target) {
-            #[allow(clippy::cast_precision_loss)]
             let amount = f64::from(heal.health_share) * vitals.max + heal.health as f64;
             let before = vitals.now();
             let gained = vitals.restore(amount);
@@ -1570,7 +1552,6 @@ impl Sim {
         {
             let stats = player.energy_stats();
             let energy = player.energy(now);
-            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             let value =
                 (energy.value() + heal.energy_share * stats.max + heal.energy as f32) as i32;
             if let Some(energy) = energy.set(value, stats) {
@@ -1646,7 +1627,7 @@ impl Sim {
         info.flags |= EFFECT_HIT_FLAG;
         // A player's own cost is no critical hit at any chance and rolls no dice, as a trap's, so
         // it doubles only at a double chance of 100 % or more (ours, INFERRED from the fixed shares
-        // every text gives; the Revenant's step RV3).
+        // every text gives).
         let own_cost = player && hit.caster == hit.holder;
         if own_cost {
             info.critical = 0.0;

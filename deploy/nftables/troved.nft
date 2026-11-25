@@ -11,7 +11,8 @@
 # @FRIEND_ADDR@ is one address or a CIDR (e.g. the friend's WireGuard address). Without a friend,
 # use 127.0.0.1 (overlapping elements are merged). troved has no limit on worlds: each takes the
 # lowest free port from world.port_base up, so this range is the most worlds served at once; keep it
-# in sync with world.port_base in troved.yaml and deploy/sysctl.d/troved.conf. IPv6 to these ports is dropped except on loopback.
+# in sync with world.port_base in troved.yaml and deploy/sysctl.d/troved.conf. IPv6 to these ports is dropped except
+# on loopback.
 # Re-running the file replaces the table (create, delete, define), so it is safe to reload.
 #
 # Linux picks ephemeral source ports from 32768-60999, which overlaps the world range, so replies

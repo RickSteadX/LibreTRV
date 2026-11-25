@@ -372,8 +372,8 @@ impl BlockCatalog {
         self.bodies.insert(id, body);
     }
 
-    /// The upkeep interactive the body of the garden plant `id` names (its s0 f0, the gardening
-    /// design's R8), worked out once ([`BlockCatalog::with_plants`]).
+    /// The upkeep interactive the body of the garden plant `id` names (its s0 f0), worked out once
+    /// ([`BlockCatalog::with_plants`]).
     pub fn upkeep(&self, id: BlockId) -> Option<&str> {
         self.upkeep.get(&id).map(String::as_str)
     }
@@ -587,7 +587,7 @@ impl BlockCatalog {
     }
 
     /// The first entry whose path starts with `prefix` (ASCII case ignored).
-    pub fn first_with_prefix(&self, prefix: &str) -> Option<BlockId> {
+    pub(crate) fn first_with_prefix(&self, prefix: &str) -> Option<BlockId> {
         let prefix = prefix.to_ascii_lowercase();
         self.entries
             .iter()

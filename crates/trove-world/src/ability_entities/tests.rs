@@ -1,10 +1,9 @@
-//! The ability entities and the finder on made-up prefabs built through trove-content's structs
-//! (module docs), in a hub of the registry with made-up players and mobs. The hub's ground, stone
-//! without a plaza, tops out at y 32, its spawn at (0.5, 32, 0.5), and the mobs of a spawn stand
-//! at (3.5, 32, 0.5), (3.5, 32, 2.5), (3.5, 32, −1.5), (5.5, 32, 1.5) and (5.5, 32, −0.5) beside
-//! the player at the spawn; a newborn mob does nothing for its first 250 ms
-//! (tuning.yaml's `ai.wake_ms`), within which the tests that need mobs run, but for those that need
-//! it awake or gone.
+//! The ability entities and the finder on made-up prefabs built through trove-content's structs,
+//! in a hub of the registry with made-up players and mobs. The hub's ground, stone without a
+//! plaza, tops out at y 32, its spawn at (0.5, 32, 0.5), and the mobs of a spawn stand at
+//! (3.5, 32, 0.5), (3.5, 32, 2.5), (3.5, 32, −1.5), (5.5, 32, 1.5) and (5.5, 32, −0.5) beside the
+//! player at the spawn. A newborn mob does nothing for its first 250 ms (tuning.yaml's
+//! `ai.wake_ms`); the tests that need mobs run within it, but for those that need it awake or gone.
 
 use crate::data::Data;
 use std::collections::{BTreeMap, BTreeSet};
@@ -267,8 +266,7 @@ fn effect(
     prefab(path, component, base, detail)
 }
 
-/// `prefab` refreshable (f6): its re-apply refreshes a held copy rather than adding one (gaps
-/// step G4).
+/// `prefab` refreshable (f6): its re-apply refreshes a held copy rather than adding one.
 fn refreshable(mut prefab: Prefab) -> Prefab {
     prefab.refreshes.refreshable = true;
     prefab
@@ -862,7 +860,6 @@ fn a_falling_icicle_lands_on_the_block_below_after_about_the_root_of_2h_over_24(
         .expect("it never landed");
     // Its landing's step is swept at the last tick before the step begins, or the tick it begins
     // at: never after the fall's end, and at most a step and a tick before it.
-    #[allow(clippy::cast_precision_loss)]
     let seconds = ms as f32 / 1000.0;
     assert!(
         seconds <= fall + 1e-3 && seconds > fall - STEP_SECONDS - TICK.as_secs_f32(),
@@ -1254,8 +1251,7 @@ fn an_explosions_effect_lands_on_each_mob_it_hits_in_map_f0_with_no_source() {
     assert!(rig.view().effects().on(mobs[3]).next().is_none());
 }
 
-/// Gunslinger review fix: an explosion that hits 3 mobs puts its f20 on its caster once, not once
-/// for each (ours, beside the design's D1).
+/// An explosion that hits 3 mobs puts its f20 on its caster once, not once for each (ours).
 #[test]
 fn an_explosions_f20_goes_on_its_caster_once_however_many_it_hits() {
     let mut boom = blast(BLAST, 3.2, 100);
@@ -1729,7 +1725,7 @@ fn the_big_chill_takes_five_of_seven_foes_in_reach_and_never_an_ally() {
         "{told:?}"
     );
     // The dice could leave a listed ally or far mob out: the finder's own candidates never
-    // hold them, under the hostile filter or the friendly one (the owner, 2026-10-30).
+    // hold them, under the hostile filter or the friendly one.
     let all = finder_of(-1, 6.0, &[HOSTILE, HURTABLE], NONE);
     let candidates = rig.find(alice, &all, 0);
     assert!(!candidates.contains(&ally) && !candidates.contains(&far));
@@ -2061,7 +2057,7 @@ fn an_effects_kill_and_a_bullets_kill_in_one_tick_restat_their_caster_once_after
     assert!(restats[0] > gained[1]);
 }
 
-// ----- the merge's review -----
+// ----- tick order, shields and item casts -----
 
 const DART: &str = "abilities/test/dart";
 const DART_SPAWNER: &str = "abilities/test/dart_spawner";
@@ -2478,7 +2474,7 @@ fn an_item_cast_self_casts_explosion_is_its_players_who_it_passes_whose_class_it
     );
 }
 
-// ----- bullets as the client flies them (docs/abilities-plan.md step 6b) -----
+// ----- bullets as the client flies them -----
 
 /// A mob of 1,000 health of the default body.
 fn testmob() -> MobSeed {
@@ -2783,7 +2779,7 @@ fn a_projectile_over_the_void_falls_below_minus_10_and_goes_without_its_impact()
     assert!(born(&events).is_empty(), "{events:?}");
 }
 
-// ----- throws (strike step B2) -----
+// ----- throws -----
 
 const THROWER: &str = "item/test/Bomb";
 const BOMB: &str = "abilities/test/bomb_projectile";
@@ -3027,7 +3023,7 @@ fn a_cooldown_change_cuts_by_slot_types_under_a_tag_of_the_bar_and_wraps_at_the_
     assert_eq!(cuts(&rig.tick(40)), [wrap]);
 }
 
-/// A fuse bomb lands, goes at its period and blows a capsule of cells (strike step B4).
+/// A fuse bomb lands, goes at its period and blows a capsule of cells.
 #[test]
 fn a_fuse_rests_where_its_bomb_hit_goes_at_its_period_and_its_explosion_wears_a_capsule() {
     const FUSE: &str = "abilities/test/fuse";
@@ -3656,7 +3652,7 @@ fn a_players_spawns_go_quietly_when_their_owner_leaves_their_class_or_dies() {
 }
 
 /// A body at `path` tagged `tags`: health 1 and no brain, an inline 0x12C applying `dying` at its
-/// death, and a 30 s life (the bard's steps BD4 and BD5).
+/// death, and a 30 s life.
 fn body_of(path: &str, dying: &str, tags: &[&str]) -> Prefab {
     let trigger = EffectDetail::Trigger(Trigger {
         on_death: true,
@@ -3899,7 +3895,7 @@ fn a_finder_of_type_39_finds_its_casters_body_whose_aura_casts_as_its_owner() {
 }
 
 /// An inline spawn list of `effects` at `index` of `holder`, read as the 0x5C it is: `held`
-/// ends its children with it, `to_owner` puts them on its holder's owner (the bard's step BD6).
+/// ends its children with it, `to_owner` puts them on its holder's owner.
 fn spawn_list(
     holder: &str,
     index: usize,
@@ -3973,8 +3969,8 @@ fn an_inline_spawn_list_lands_as_its_flags_say_and_its_childs_end_elsewhere_is_t
     }
     assert_eq!(removed, [(30_040, alice), (30_040, b)]);
     assert!(rig.registry.swaps(SessionId(1)).is_empty());
-    // Guard: a one-shot list on the impact's holder, once, cast by the thrower, and the blast it
-    // spawns hits as hers, as before.
+    // A one-shot list on the impact's holder lands once, cast by the thrower, and the blast it
+    // spawns hits as hers.
     rig.join(2);
     let mob = rig.mob_at(still_mob(), 0.5, 5.5);
     let birth = rig.spawn(EntitySpawn::new(IMPACT, [0.5, GROUND, 3.5], alice), 30_100);
@@ -3995,7 +3991,7 @@ fn an_inline_spawn_list_lands_as_its_flags_say_and_its_childs_end_elsewhere_is_t
     assert_eq!(hits, [(mob, alice)]);
 }
 
-/// A forward capsule and its offset turn with the explosion (strike step B4).
+/// A forward capsule and its offset turn with the explosion.
 #[test]
 fn an_explosions_forward_capsule_and_offset_turn_with_its_yaw() {
     let mut boom = blast(BLAST, 0.5, 100);
@@ -4039,8 +4035,7 @@ fn an_explosions_forward_capsule_and_offset_turn_with_its_yaw() {
     );
 }
 
-/// An explosion meets its targets about its position plus its offset, turned with it (strike step
-/// B4).
+/// An explosion meets its targets about its position plus its offset, turned with it.
 #[test]
 fn an_explosions_offset_turns_with_its_yaw_and_moves_what_it_hits() {
     let mut boom = blast(BLAST, 1.0, 100);
@@ -4148,7 +4143,7 @@ fn a_throw_leaves_the_class_bone_turned_to_the_aim_at_the_players_scale_out_of_a
         (origin, events)
     };
     // A 3-block pillar 3.5 blocks ahead, aimed 18.2° up at its top block: the bomb meets that
-    // block's face, where from the feet + 1.0 it passed over (the owner's playtest, 2026-10-31).
+    // block's face, where from the feet + 1.0 it passed over.
     rig.wall(&[[4, 32, 0], [4, 33, 0], [4, 34, 0]]);
     let still = [0.0; 3];
     let pillar = ([0.5, GROUND, 0.5], still);
@@ -4167,7 +4162,7 @@ fn a_throw_leaves_the_class_bone_turned_to_the_aim_at_the_players_scale_out_of_a
     };
     assert!((3.9..=4.0).contains(&at[0]), "{at:?}");
     assert!((GROUND + 2.0..GROUND + 3.0).contains(&at[1]), "{at:?}");
-    // The rig's throws 1 and 4 (2026-10-31), from the client's own feet: standing in the open,
+    // The rig's throws 1 and 4, from the client's own feet: standing in the open,
     // and standing 0.35 from a stone face at x 36, which pulls the origin back as far as the
     // bone went in. Then a made-up walk at 4 blocks a second, its feet carried on 0.1 s.
     rig.wall(&[[36, 86, -9]]);
@@ -4206,7 +4201,7 @@ fn a_throw_leaves_the_class_bone_turned_to_the_aim_at_the_players_scale_out_of_a
     }
 }
 
-// ----- heals (the chloromancer's step C1) -----
+// ----- heals -----
 
 /// The tag of the healing bullet and of a plant's, which Mini Bloom's trigger hears.
 const BASIC_TAG: &str = "test_basic";
@@ -4282,7 +4277,7 @@ fn a_healing_bullet_passes_a_hurt_friend_heals_it_once_up_to_its_most_and_hits_t
     assert!(heals(&rig.fire(alice, from(0.5), [1.0, 0.0, 0.0], 5, 500)).is_empty());
 }
 
-// ----- minions (the chloromancer's step C4) -----
+// ----- minions -----
 
 const SEEDLING: &str = "item/test/seedling";
 const SEED: &str = "abilities/test/seed";
@@ -4490,7 +4485,7 @@ fn a_seeds_plant_stands_on_the_ground_grows_to_full_by_itself_and_a_fourth_of_on
         "{y} {z}"
     );
     assert_eq!(plant.items[0].1, "abilities/test/plant_shoot");
-    // A client seed's plant names no spawner in its 0x0C f2 (gaps step G5).
+    // A client seed's plant names no spawner in its 0x0C f2.
     assert_eq!(plant.parent, None);
     let id = plant.entity;
     // Activated at the next tick.
@@ -4755,7 +4750,7 @@ fn a_seed_throw_slows_its_thrower_until_it_throws_spends_its_cost_there_and_plan
     assert!(to(&events, 1).contains(&&cancelled), "{events:?}");
 }
 
-// ----- the turret (the chloromancer's step C6) -----
+// ----- the turret -----
 
 const PLANT_SHOOT: &str = "abilities/test/plant_shoot";
 const PLANT_BULLET: &str = "abilities/test/plant_bullet";
@@ -5036,7 +5031,7 @@ fn a_full_turret_fires_one_burst_at_the_mob_in_reach_and_one_with_none_fires_not
     assert_eq!(did(far), [(7_360, "gone".to_owned())]);
 }
 
-// ----- the lasher's spin (the chloromancer's step C7) -----
+// ----- the lasher's spin -----
 
 const BULB_FULL: &str = "abilities/test/bulb_full";
 const BULB_FULL_SPAWNER: &str = "abilities/test/bulb_full_spawner";
@@ -5212,7 +5207,7 @@ fn a_full_lashers_spin_puts_its_aura_on_at_its_first_key_and_each_later_key_refr
     assert_eq!(gone, [6_880]);
 }
 
-// ----- Empowered Growth and the big plants (the chloromancer's step C9) -----
+// ----- Empowered Growth and the big plants -----
 
 #[test]
 fn empowered_growth_swaps_its_seed_until_its_end_at_20_s_and_a_big_seeds_plant_is_full_at_0_6_s() {
@@ -5321,7 +5316,7 @@ fn empowered_growth_swaps_its_seed_until_its_end_at_20_s_and_a_big_seeds_plant_i
     assert_eq!(healed, [120, 240, 360, 480, 600]);
 }
 
-// ----- Mini Bloom (the chloromancer's step C10) -----
+// ----- Mini Bloom -----
 
 const BLOOM: &str = "abilities/test/bloom";
 const BLOOM_SEED: &str = "abilities/test/bloom_seed";
@@ -5566,8 +5561,7 @@ fn a_basic_hit_throws_a_seed_from_its_wearer_that_grows_a_flower_where_it_lands_
         .filter(|(_, view)| view.prefab == prefab_key(BLOOM_SEED))
         .collect();
     // A seed at the tick after the first hit, none for the second within the cooldown, one for a
-    // plant's after it, its owner's (the Solarion's step SO9), and none for the third within its
-    // cooldown.
+    // plant's after it, its owner's, and none for the third within its cooldown.
     assert_eq!(hits.len(), 3, "{hits:?}");
     let times: Vec<u64> = seeds.iter().map(|(ms, _)| *ms).collect();
     assert!(
@@ -5694,7 +5688,7 @@ fn a_healing_hit_on_a_flower_bursts_it_on_the_foes_within_5_heals_a_tagged_plant
     assert_eq!(gone_at, [burst + 80]);
 }
 
-// ----- launchers (strike step B3) -----
+// ----- launchers -----
 
 #[test]
 fn a_launchers_shell_flies_its_lifted_aim_under_f4_and_its_blast_wears_the_ground() {
@@ -6140,7 +6134,7 @@ fn a_fans_one_shot_draws_and_fires_a_bullet_per_yaw_from_a_stock_of_four() {
     assert!(told.iter().any(refused), "{told:?}");
 }
 
-// ----- a boomerang's aura and catch (Boomeranger step A5b) -----
+// ----- a boomerang's aura and catch -----
 
 /// What the aura of [`aura_bullet`] puts on a mob: a start hit of 100, once.
 const ENTRY: &str = "abilities/test/entry";
@@ -6668,8 +6662,8 @@ fn ring_key(rig: &mut Rig, who: EntityId, ms: u64) -> Vec<Outgoing> {
     rig.outside(ms, |instance, now| instance.text_key(who, RING_KEY, now))
 }
 
-/// Boomeranger step A7. A `Ring` of three stands its spawns 120° apart about their holder, each
-/// thrown on its way out and told its velocity; each falls to the ground and goes from there.
+/// A `Ring` of three stands its spawns 120° apart about their holder, each thrown on its way out
+/// and told its velocity; each falls to the ground and goes from there.
 #[test]
 fn a_ring_stands_its_spawns_evenly_round_their_holder_and_they_fall_on_their_way_out() {
     let ring = Ring {
@@ -6862,7 +6856,7 @@ fn a_trap_s_flame_burns_the_player_in_it_at_each_pulse_and_spares_the_mob_in_it(
         .collect();
     // One burn at each of its four pulses (0.52, 0.8, 1.08 and 1.36 s), each its start hit and
     // two ticks: of those 12 hits the 5 out of her hit window land, at 0.52, 1.04, 1.36, 1.8 and
-    // 2.36 s (step B4).
+    // 2.36 s.
     assert_eq!(burns, [alice; 4]);
     assert_eq!(hurts, [5.0; 5]);
     assert!(mobs_hit(&told).is_empty(), "{told:?}");
@@ -6871,8 +6865,8 @@ fn a_trap_s_flame_burns_the_player_in_it_at_each_pulse_and_spares_the_mob_in_it(
     assert!(in_flame, "{at:?}");
 }
 
-/// Boomeranger step A7. What a player wears as a mode 5 catch of a key's 0x11A comes with the first
-/// spawn, a unique effect, and is left alone by the next, whose spawn still goes, until it ends.
+/// What a player wears as a mode 5 catch of a key's 0x11A comes with the first spawn, a unique
+/// effect, and is left alone by the next, whose spawn still goes, until it ends.
 #[test]
 fn a_catch_on_a_player_buffs_with_the_first_spawn_and_a_second_leaves_the_buff() {
     const CATCH: &str = "abilities/test/ring_catch";
@@ -6912,7 +6906,7 @@ fn a_catch_on_a_player_buffs_with_the_first_spawn_and_a_second_leaves_the_buff()
     assert_eq!(told_of(&rig.tick(3050), 1, removes).len(), 1);
 }
 
-// ----- Final Fairy, the stun and the familiar (Boomeranger step A8b) -----
+// ----- Final Fairy, the stun and the familiar -----
 
 const STUN_TAG: &str = "test_stun";
 const STUN: &str = "abilities/test/stun";
@@ -7201,7 +7195,7 @@ fn a_familiar_follows_beside_a_pet_and_goes_for_a_hide_and_off_the_bar() {
     assert_eq!(gone(&rig.tick(2_640)), [fairy]);
 }
 
-// ----- a walking minion (the Boomeranger's step A10) -----
+// ----- a walking minion -----
 
 use super::turret::NO_AGGRO;
 use crate::data::Ai;
@@ -7261,7 +7255,6 @@ fn chicken() -> Prefab {
     }
 }
 
-/// [`testmob`] that stands where it is born, whoever comes near.
 /// A [`standing_mob`] of 1e9 health.
 fn unhurt_standing_mob() -> MobSeed {
     MobSeed {
@@ -7270,6 +7263,7 @@ fn unhurt_standing_mob() -> MobSeed {
     }
 }
 
+/// [`testmob`] that stands where it is born, whoever comes near.
 fn standing_mob() -> MobSeed {
     let seed = testmob();
     MobSeed {
@@ -7456,8 +7450,8 @@ fn a_chicken_falls_walks_to_the_nearest_foe_stops_at_its_reach_and_goes_with_its
     );
 }
 
-/// Boomeranger step A10. A chicken beside another player makes no target of a player: with no mob
-/// near, it wanders at a walk and fights no one, in a world without PvP.
+/// A chicken beside another player makes no target of a player: with no mob near, it wanders at a
+/// walk and fights no one, in a world without PvP.
 #[test]
 fn a_chicken_makes_no_foe_of_a_player_and_wanders_at_a_walk() {
     let (mut rig, alice) = chicken_rig();
@@ -7490,8 +7484,7 @@ fn a_chicken_makes_no_foe_of_a_player_and_wanders_at_a_walk() {
     assert!(walked);
 }
 
-/// Boomeranger step A10. A walker nearer its target than its 0xDE f0 backs away, then stands at or
-/// under its hold.
+/// A walker nearer its target than its 0xDE f0 backs away, then stands at or under its hold.
 #[test]
 fn a_walker_too_near_its_target_backs_away_and_stands_within_its_hold() {
     let creature = Prefab {
@@ -7762,7 +7755,7 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
             .collect::<Vec<_>>()
     };
     assert_eq!(within(uses[0].0, uses[1].0), [(mob, 100.0)]);
-    // Its two `hit`s take the mob once; a player's walker wears no block (glitches step GL1).
+    // Its two `hit`s take the mob once; a player's walker wears no block.
     assert_eq!(within(uses[1].0, uses[2].0), [(mob, 150.0)]);
     assert!(first.worn.is_empty(), "{:?}", first.worn);
     // The same creature cast by a mob wears each block of its stomp once.
@@ -7872,7 +7865,7 @@ fn a_cooling_ability_holds_the_creature_and_a_type_4_hit_lands_as_its_owners_cla
     );
 }
 
-// ----- a walker's channel and its drain (the Dracolyte's step DR10) -----
+// ----- a walker's channel and its drain -----
 
 use trove_content::tables::{BrainShape, ChannelUse, Drain};
 
@@ -8032,7 +8025,7 @@ fn a_walkers_channel_flames_within_its_reach_and_its_drain_ends_it_at_12_s() {
             .sim
             .apply((player, player, None), DRAIN, Via::Applier, now)
     });
-    // Held, and told to no one (the Tomb Raiser's step TR3).
+    // Held, and told to no one.
     assert!(applied.events.is_empty() && matches!(applied.outcome(), Some(Outcome::Added(_))));
     for tick in 0..100u64 {
         for event in to(&rig.tick(20_450 + tick * 40), 1) {
@@ -8045,7 +8038,7 @@ fn a_walkers_channel_flames_within_its_reach_and_its_drain_ends_it_at_12_s() {
     }
 }
 
-// ----- a walker's self-cast on touch (the Fae Trickster's step FT7) -----
+// ----- a walker's self-cast on touch -----
 
 const EXPLODE: &str = "abilities/test/ft7_explode";
 const EXPLODE_SPAWNER: &str = "abilities/test/ft7_explosion_spawner";
@@ -8181,7 +8174,7 @@ fn a_walkers_self_cast_on_touch_explodes_once_at_the_mob_and_removes_it() {
     assert!((5.5..6.9).contains(&nearest), "{nearest}");
 }
 
-// ----- a walker's draw gate: shape and playable state (the glitches step GL11) -----
+// ----- a walker's draw gate: shape and playable state -----
 
 const GL11_SWING: &str = "abilities/test/gl11_swing";
 const GL11_UNPLAYED: &str = "abilities/test/gl11_unplayed";
@@ -8308,7 +8301,7 @@ fn a_walker_draws_only_what_its_gate_finds_and_its_rig_plays() {
     assert!(run.uses.is_empty(), "{:?}", run.uses);
 }
 
-// ----- the drain on a player's energy and on any minion (the Tomb Raiser's step TR4) -----
+// ----- the drain on a player's energy and on any minion -----
 
 /// A drain takes a player's energy to 0 and ends its parent, and another chained on kills a minion.
 #[test]
@@ -8418,7 +8411,7 @@ fn a_drain_takes_a_players_energy_to_0_and_ends_its_parent_and_another_chains_ki
     );
 }
 
-// ----- the finder tree (the Tomb Raiser's step TR5) -----
+// ----- the finder tree -----
 
 /// A 0x108's finder tests owners, sets and tags, and an owner-tested finder takes past its count.
 #[test]
@@ -9078,9 +9071,9 @@ fn a_minions_hits_are_its_owners_and_her_spawn_of_f9_false_is_born_noloot() {
     assert_eq!(seen[first + 1].2, [(0.0, 1.0)], "{seen:?}");
 }
 
-/// The Pirate Lord's passive (subclass passives step SP2): a dealt hit's trigger puts a `Basic`
-/// spawner on the victim whose f15.f1.f0 is its shell's start velocity (FACT `FUN_14086bfc0`), the
-/// shell falls from 5 above, its own contact deals nothing and its blast is its caster's hit.
+/// The Pirate Lord's passive: a dealt hit's trigger puts a `Basic` spawner on the victim whose
+/// f15.f1.f0 is its shell's start velocity (FACT `FUN_14086bfc0`), the shell falls from 5 above,
+/// its own contact deals nothing and its blast is its caster's hit.
 #[test]
 fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_blasts() {
     use trove_content::tables::BoneLaunch;
@@ -9202,8 +9195,8 @@ const LISTED: [&str; 8] = [
     "tombraiser",
 ];
 
-/// Whether `path` is an item of a listed class but the Tomb Raiser, whose ready sets its steps
-/// keep.
+/// Whether `path` is an item of a listed class other than the Tomb Raiser, whose ready set must
+/// not change.
 fn kept(path: &str) -> bool {
     let class = class_of(path);
     class != "tombraiser" && LISTED.contains(&class)
@@ -9234,9 +9227,8 @@ struct Turned<'a> {
     own: Vec<&'a str>,
 }
 
-/// The ready abilities and gems, brain uses and mobs' own effects whose reach `before` takes,
-/// which a step's piece held off before, printed; pins that no listed class's ability or gem but
-/// the Tomb Raiser's is among them, and gives them.
+/// [`ready_reaching`], printed, asserting that no listed class's ability or gem but the Tomb
+/// Raiser's is among them.
 fn turned_ready(real: &WorldContent, before: impl Fn(&[&Prefab]) -> bool) -> Turned<'_> {
     let turned = ready_reaching(real, before);
     for path in &turned.uses {
@@ -9283,7 +9275,7 @@ fn ready_reaching(real: &WorldContent, before: impl Fn(&[&Prefab]) -> bool) -> T
     }
 }
 
-// ----- deaths near a holder and of it (the Tomb Raiser's step TR6) -----
+// ----- deaths near a holder and of it -----
 
 /// A hostile death near the holder and a minion's drain death fire their triggers.
 #[test]
@@ -9399,7 +9391,7 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
     };
     let blow = flat_hit(1_000_000_000);
     // The `noxp` mob's death is heard too: f30 is not read on a death (FACT `FUN_140655a20`, its
-    // tests in the hit gate `FUN_1406551e0` alone; subclass passives step SP3).
+    // tests in the hit gate `FUN_1406551e0` alone).
     for (mob, x, ms, gained) in [
         (near, 16.5, 200, vec![(6, 0.0, 1.0)]),
         (far, 26.5, 300, vec![]),
@@ -9428,9 +9420,9 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
     assert_eq!(gone.outcome(), Some(&Outcome::Refused(Refusal::NoHolder)));
 }
 
-/// The Tomb Raiser's passive (subclass passives step SP3): an f17 trigger hears its holder's kill
-/// of a mob, by its own hit, its bullet or its damage over time, but not its minion's (FACT
-/// `FUN_140655a20`: the killer is the holder), and f22 gates on the dead mob's tags.
+/// The Tomb Raiser's passive: an f17 trigger hears its holder's kill of a mob, by its own hit, its
+/// bullet or its damage over time, but not its minion's (FACT `FUN_140655a20`: the killer is the
+/// holder), and f22 gates on the dead mob's tags.
 #[test]
 fn a_kill_fires_its_killers_f17_trigger_unless_a_minion_made_it_and_f22_gates_the_dead() {
     use trove_content::tables::{FuelDef, FuelDefs, FuelMode};
@@ -9590,7 +9582,7 @@ fn a_kill_fires_its_killers_f17_trigger_unless_a_minion_made_it_and_f22_gates_th
     assert_eq!(gone.outcome(), Some(&Outcome::Refused(Refusal::NoHolder)));
 }
 
-// ----- a minion's live stats, its pools and the absorb (the Tomb Raiser's step TR7) -----
+// ----- a minion's live stats, its pools and the absorb -----
 
 /// A minion's pool fills from its absorbs, and its hits take its held mods.
 #[test]
@@ -9774,7 +9766,7 @@ fn a_minions_pool_fills_from_its_absorbs_and_its_hits_take_its_held_mods() {
     );
 }
 
-// ----- a minion's fuel upgrades and its scale (the Tomb Raiser's step TR8) -----
+// ----- a minion's fuel upgrades and its scale -----
 
 /// A minion's fuel upgrades stack once each, and its scale applies once.
 #[test]
@@ -9932,7 +9924,7 @@ fn a_minions_fuel_upgrades_stack_once_each_and_its_scale_applies_once() {
     );
 }
 
-// ----- a leech and a channel's heal of its user's minions (the Tomb Raiser's step TR9) -----
+// ----- a leech and a channel's heal of its user's minions -----
 
 /// A channel's leech heals once a tick, and its heal reaches its user's own minions, not another's.
 #[test]
@@ -10076,7 +10068,7 @@ fn a_channels_leech_heals_once_a_tick_and_its_heal_reaches_its_users_own_minions
     ticked(&mut rig, 540);
 }
 
-// ----- a leech of every hit and a player's knockback guard (the Revenant's step RV1) -----
+// ----- a leech of every hit and a player's knockback guard -----
 
 /// A leech of every hit heals each landing its holder is named for, and no tick on a foe.
 #[test]
@@ -10277,7 +10269,7 @@ fn a_players_knockback_guard_stops_a_mobs_push_and_lifts_by_its_knock_up_alone()
     );
 }
 
-// ----- a shaped hit's block part (the Revenant's step RV2) -----
+// ----- a shaped hit's block part -----
 
 /// A shaped hit's block part wears the tufts in its wedge, and a player's shaped hit can crit.
 #[test]
@@ -10360,7 +10352,7 @@ fn a_shaped_hits_block_part_wears_the_tufts_in_its_wedge_and_a_players_shaped_hi
     assert_eq!(critical.collect::<Vec<bool>>(), [false]);
 }
 
-// ----- a player's own costs (the Revenant's step RV3) -----
+// ----- a player's own costs -----
 
 /// A PvP-only cost lands in PvP alone, and a player's own cost never crits.
 #[test]
@@ -10439,7 +10431,7 @@ fn a_pvp_only_cost_lands_in_pvp_alone_and_a_players_own_cost_never_crits() {
     assert_eq!(critical.collect::<Vec<bool>>(), [true]);
 }
 
-// ----- a player's re-apply by its base's rule (the Revenant's step RV4) -----
+// ----- a player's re-apply by its base's rule -----
 
 /// A player's re-apply adds a copy where its base's rule refuses a refresh.
 #[test]
@@ -10593,7 +10585,7 @@ fn a_players_re_apply_adds_a_copy_where_its_bases_rule_refuses_a_refresh() {
     let (first, second) = (hits(165.0), hits(66.0));
     assert!(first.iter().any(|ms| *ms > 2_000) && second.iter().any(|ms| *ms > 2_000));
     assert!(hits(198.0).is_empty());
-    // A plain 0x110 again adds a second copy (gaps step G4); a unique one is refused.
+    // A plain 0x110 again adds a second copy; a unique one is refused.
     for name in ["plain", "unique"] {
         let added = put(&mut rig, 4_040, (alice, name));
         assert_eq!(to(&added, 2).len(), 1, "{added:?}");
@@ -10812,9 +10804,9 @@ fn a_players_re_apply_refreshes_the_first_copy_its_base_lets_from_any_caster() {
     assert_eq!(held.filter(|held| held.prefab == path("catch")).count(), 2);
 }
 
-// ----- the cooldown watcher and the death-save block (the Revenant's step RV5) -----
+// ----- the cooldown watcher and the death-save block -----
 
-/// A prefab path of the Revenant's step RV5's made-up rig.
+/// A prefab path of the Revenant's made-up rig.
 fn rv5(name: &str) -> String {
     prefab_key(&format!("abilities/test/rv5_{name}"))
 }
@@ -11069,7 +11061,7 @@ fn a_players_bone_spawn_stands_at_its_class_skeletons_rest_pose() {
     );
 }
 
-// ----- the urn's pick (Boomeranger step A12a) -----
+// ----- the urn's pick -----
 
 const URN_BLAST: &str = "abilities/test/urn_blast";
 const URN_PICK: &str = "abilities/test/urn_pick";
@@ -11345,7 +11337,7 @@ fn a_multi_pot_throws_seven_each_with_its_own_pick_and_a_second_multi_pot_throws
     );
 }
 
-// ----- a walking minion's follow and a ring's start (the Tomb Raiser's step TR10) -----
+// ----- a walking minion's follow and a ring's start -----
 
 /// A walking minion follows its owner at her pace, and a ring starts at her heading.
 #[test]
@@ -11455,7 +11447,7 @@ fn a_walking_minion_follows_its_owner_at_her_pace_and_a_ring_starts_at_her_headi
     assert!((2.0..=2.5).contains(&away), "{stops:?}");
 }
 
-// ----- a minion shooter, the Tomb Raiser's pet3 (subclass passives step SP4) -----
+// ----- a minion shooter, the Tomb Raiser's pet3 -----
 
 /// A `minionShooter` with no foe follows its owner past its f5; with a foe 15 off it closes to
 /// within its f1, not to a melee brain's hold, stops and shoots its 0xBA at it there.
@@ -11644,7 +11636,7 @@ fn an_appliers_f4_feeds_the_owners_effect_and_a_spawn_list_spawns_no_effect() {
     assert!(!to(&told, 1).iter().any(told_delay), "{told:?}");
 }
 
-// ----- slot cooldowns, immunities and the respawn's protection (the Solarion's step SO5) -----
+// ----- slot cooldowns, immunities and the respawn's protection -----
 
 /// A slot cooldown starts the bar's items, and an immunity or a respawn keeps hits off.
 #[test]
@@ -11764,7 +11756,7 @@ fn a_slot_cooldown_starts_the_bars_items_and_an_immunity_or_a_respawn_keeps_hits
     assert!(hurt(&apply(&mut rig, "zq/blow", mob, 11_000)));
 }
 
-// ----- a stat transmutation (the bard's step BD1) -----
+// ----- a stat transmutation -----
 
 /// A stat transmutation moves its weapon's stat untold and follows the weapon.
 #[test]
@@ -12130,7 +12122,7 @@ fn lunarform_starts_at_99_ends_by_its_drain_a_death_or_a_switch_and_comes_back_w
     assert_eq!(told.refreshed, Vec::<String>::new());
 }
 
-// ----- pickups (the Boomeranger's step A13) -----
+// ----- pickups -----
 
 const PICKUP_ITEM: &str = "abilities/test/powerup";
 
@@ -12659,7 +12651,7 @@ fn finders_in(prefab: &Prefab) -> Vec<&Finder> {
     (prefab.finder.iter().chain(&prefab.gate_finder).chain(own)).collect()
 }
 
-// ----- a Doubloon's turrets and its drop off a kill (piratelord step PC1) -----
+// ----- a Doubloon's turrets and its drop off a kill -----
 
 /// A Doubloon's finder fuels its taker's own turrets alone, and a kill still drops one.
 #[test]
@@ -12844,8 +12836,8 @@ fn the_doubloons_component_finders_read_and_turn_the_plunderbuss_alone_ready() {
     assert!(users.iter().map(|(path, _)| *path).eq(&want));
     let own = [("fuelupgrade".to_owned(), TagOwner::Searcher)];
     assert!(users.iter().all(|(_, names)| names == &own));
-    // And since step PC2 First Mate, its gem's and the dead cannon2, whose turrets' hides run, and
-    // since PC3 Man o' War and its gem's, whose turrets throw.
+    // And First Mate, its gem's and the dead cannon2, whose turrets' hides run, and
+    // Man o' War and its gem's, whose turrets throw.
     let turned = turned_ready(&real, |reach| reach.iter().any(|p| !named(p).is_empty()));
     let items = [
         "cannon",
@@ -12862,7 +12854,7 @@ fn the_doubloons_component_finders_read_and_turn_the_plunderbuss_alone_ready() {
     assert!(turned.brain.is_empty() && turned.own.is_empty());
 }
 
-// ----- one removal time, a minion's hide, the PvP and PvE-only effects (piratelord step PC2) -----
+// ----- one removal time, a minion's hide, the PvP and PvE-only effects -----
 
 /// Each 0x220 sets the removal anew, a 0x216 minion hides from birth, and PvP picks spawns.
 #[test]
@@ -13003,7 +12995,7 @@ fn every_0x220_sets_the_removal_anew_a_minion_hides_from_birth_and_pvp_picks_its
     assert_eq!((blasts(&pve_born), blasts(&pvp_born)), ((1, 0), (0, 1)));
 }
 
-// ----- a player's turret throws its own (piratelord step PC3) -----
+// ----- a player's turret throws its own -----
 
 /// A player's turret throws its own shell on its action time, as a mob throws.
 #[test]
@@ -13312,7 +13304,6 @@ fn a_turrets_shells_and_shots_meet_a_walking_mobs_box_centre_where_it_will_be() 
     let nearest = |ms: u64, o: [f32; 3], v: [f32; 3], fall: f32| {
         let last = moves.iter().rev().find(|(at, ..)| *at <= ms);
         let (at, p, va) = *last.expect("A moves");
-        #[allow(clippy::cast_precision_loss)]
         let since = (ms - at) as f32 / 1_000.0;
         let rise = crate::mobs::MOB_BOUNDS[1] / 2.0;
         let flight = (1..=360).map(|n| n as f32 / 120.0).map(|t| {
@@ -13341,7 +13332,7 @@ fn a_turrets_shells_and_shots_meet_a_walking_mobs_box_centre_where_it_will_be() 
     assert!(away < 0.3 && pace > 3.9, "{away} {pace} {volley:?}");
 }
 
-// ----- a player's minion sheds its parts (piratelord step PC4) -----
+// ----- a player's minion sheds its parts -----
 
 /// A player's minion sheds its 0x1B2 parts as its health falls and all at its death.
 #[test]
@@ -13412,7 +13403,7 @@ fn a_players_minion_sheds_its_parts_as_its_health_falls_and_all_at_its_death() {
     assert_eq!(lost, want);
 }
 
-// ----- a lure takes its mobs' hits, within every minion's clamp (piratelord step PC5) -----
+// ----- a lure takes its mobs' hits, within every minion's clamp -----
 
 /// A lure takes its mobs' hits within its clamp, and one clamped to 0 is told to no one.
 #[test]
@@ -13534,7 +13525,7 @@ fn a_lure_takes_its_mobs_hits_within_its_clamp_and_one_clamped_to_0_is_told_to_n
     );
 }
 
-// ----- a player's arcs and a spawn's listed mods (the Shadow Hunter's step SH3) -----
+// ----- a player's arcs and a spawn's listed mods -----
 
 /// A player's `Arc` fans its spawns, and a listed mod goes on only while its owner meets it.
 #[test]
@@ -13694,7 +13685,7 @@ fn a_players_arc_fans_its_spawns_and_a_listed_mod_goes_on_if_their_owner_meets_i
     assert_eq!(ways, [0, 72, 144, 216, 288, 0]);
 }
 
-// ----- a walker's finder-gated self-cast, a minion's own hit (the Shadow Hunter's step SH4) -----
+// ----- a walker's finder-gated self-cast, a minion's own hit -----
 
 /// A `minionMelee` whose self-cast behind a `finder` gate of `gate` kills it and blows it up: the
 /// rig, the walker and, with `foe`, a mob.
@@ -13749,7 +13740,7 @@ fn seeking_walker(foe: bool, life: f64, gate: f32) -> (Rig, EntityId, Option<Ent
             ..Behaviour::DEFAULT
         }),
         search: Some(100.0),
-        // The seekers' 0x56 f22: it takes a foe it can walk to (the glitches step ML4).
+        // The seekers' 0x56 f22: it takes a foe it can walk to.
         walks_to: true,
         action_time: Some(1.0),
         sequences: vec![brain_sequence(&[&path("explode")], 1)],
@@ -13782,7 +13773,6 @@ fn a_seeker_takes_the_mob_it_can_walk_to_over_a_nearer_one_boxed_in() {
     let (mut rig, _, _) = seeking_walker(false, 15.0, 3.0);
     let boxed = rig.mob_at(standing_mob(), 5.5, 0.5);
     let open = rig.mob_at(standing_mob(), 0.5, 9.5);
-    #[allow(clippy::cast_possible_truncation)]
     let y = GROUND as i32;
     let walls = [[4, 0], [6, 0], [5, -1], [5, 1]].into_iter();
     let walls = walls.flat_map(|[x, z]| [[x, y, z], [x, y + 1, z]]);
@@ -13799,7 +13789,6 @@ fn a_seeker_takes_the_mob_it_can_walk_to_over_a_nearer_one_boxed_in() {
 fn a_seeker_walks_round_a_wall_to_the_mob_behind_it() {
     let (mut rig, _, mob) = seeking_walker(true, 15.0, 3.0);
     let mob = mob.expect("placed");
-    #[allow(clippy::cast_possible_truncation)]
     let y = GROUND as i32;
     let wall: Vec<[i32; 3]> = (-3..=3).flat_map(|z| [[5, y, z], [5, y + 1, z]]).collect();
     rig.wall(&wall);
@@ -13833,7 +13822,6 @@ fn a_worlds_walks_keep_within_its_pops_a_tick_and_serve_every_brain() {
     });
     rig.join(1);
     rig.join(2);
-    #[allow(clippy::cast_possible_truncation)]
     let y = GROUND as i32;
     let stand = |rig: &mut Rig, session, at: [f32; 3]| {
         let at = Position::new(at[0], at[1], at[2]);
@@ -14035,7 +14023,7 @@ fn a_pickup_cuts_cooldowns_and_a_scale_holds_for_its_life() {
 }
 
 // ----- the install's Shadow Titans (Hydrakken, Dreadnought, Daughter of the Moon) -----
-// Install-gated (`TROVE_INSTALL`): they pin the 103-463 capture match of 2026-11-14.
+// Install-gated (`TROVE_INSTALL`): they pin the 103-463 capture match.
 
 /// `path` under `abilities/npc/shadowtitan/`, as a prefab key.
 fn npc(path: &str) -> String {
@@ -14081,8 +14069,8 @@ fn titan_rig(real: WorldContent, made: Vec<Prefab>) -> Rig {
     })
 }
 
-/// Step HK2: a Hydrakken spits only over a clear low arc (its gate made up as 38 under −30), its 5
-/// globs from its posed `VFX_mouth_CC` on the dice's yaws; the Dreadnought's salvo rocket (C17).
+/// A Hydrakken spits only over a clear low arc (its gate made up as 38 under −30), its 5
+/// globs from its posed `VFX_mouth_CC` on the dice's yaws; the Dreadnought's salvo rocket.
 #[test]
 fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_on_it() {
     let Some(real) = installed() else { return };
@@ -14124,7 +14112,6 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     let centre = |[x, _, z]: [f32; 3]| [x, GROUND + crate::motion::PLAYER_BOUNDS[1] / 2.0, z];
     rig.place(1, ahead(40.0)[0], ahead(40.0)[2]);
     // A wall of 7 × 7 cells from `low` to `high`, 20 blocks ahead.
-    #[allow(clippy::cast_possible_truncation)]
     let [mx, _, mz] = ahead(20.0).map(|axis| axis.floor() as i32);
     let wall = |low: i32, high: i32| -> Vec<[i32; 3]> {
         let side = move |y| (-3..=3).flat_map(move |x| (-3..=3).map(move |z| [mx + x, y, mz + z]));
@@ -14155,7 +14142,6 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     let shoot = content.keys.get(creature, "ability_shoot_cc").unwrap();
     let mut keyed = (0..64).filter_map(|n| shoot.nth(n));
     let keyed = keyed.find(|(_, event)| event.eq_ignore_ascii_case(&key.unwrap().key));
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let spewed = (keyed.unwrap().0 * 1_000.0).round() as u64;
     let thrown = content.prefabs.get(&spew).and_then(Prefab::thrown).unwrap();
     let at = spits(&mut rig, 12_000..18_000).expect("a spit over a clear arc") + spewed;
@@ -14169,7 +14155,7 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     let glob = npc("hydra_acidspit_projectile");
     let mut globs = born(&told);
     globs.retain(|view| view.prefab == glob);
-    // Each spew, which holds attachment effects, is told on the Titan in map f0 (step B4).
+    // Each spew, which holds attachment effects, is told on the Titan in map f0.
     let spews: Vec<EntityId> = (to(&told, 1).into_iter())
         .filter_map(|e| match e {
             WorldEvent::EffectAdded {
@@ -14183,7 +14169,6 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
         })
         .collect();
     assert_eq!(spews.len(), 5);
-    #[allow(clippy::cast_precision_loss)]
     let pose = shoot.pose("VFX_mouth_CC", spewed as f32 / 1_000.0);
     let mouth = cells::turned(pose.unwrap().position.map(|axis| axis * 2.0), yaw);
     let mouth: [f32; 3] = std::array::from_fn(|k| feet[k] + mouth[k]);
@@ -14281,8 +14266,8 @@ fn the_installs_hydrakken_spits_over_a_clear_low_arc_alone_and_throws_its_globs_
     assert_eq!(rockets.count(), 2);
 }
 
-/// Step HK3: a Hydrakken glob's pool turns the 3 × 3 cells round it to acid for 12 s, splashes
-/// Alice for 5.5 × PD (step B4), and a second pool bears a `nokillcredit` snake.
+/// A Hydrakken glob's pool turns the 3 × 3 cells round it to acid for 12 s, splashes
+/// Alice for 5.5 × PD, and a second pool bears a `nokillcredit` snake.
 #[test]
 fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     let Some(real) = installed() else { return };
@@ -14409,7 +14394,7 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
         }
     }
     assert_eq!(gone_at, Some(at + 12_040));
-    // Since the liquid flow wakes on every change (step FI2a), the pit's acid, which stands till
+    // Since the liquid flow wakes on every change, the pit's acid, which stands till
     // 13 s, runs into the freed cells beside it a step (0.5 s) after the next tick.
     let [(when, changes), (flowed_at, flowed)] = &back[..] else {
         panic!("{back:?}");
@@ -14451,7 +14436,7 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     assert!((x - 10.5).hypot(z - 8.5) < 0.5, "{snake:?}");
 }
 
-/// Step T4: a lone Hydrakken pool, centred as in the capture, lays 12 cells of acid, flows a ring
+/// A lone Hydrakken pool, centred as in the capture, lays 12 cells of acid, flows a ring
 /// of 14 half a second on, and all 26 go back to air in one batch at 12 s.
 #[test]
 fn the_installs_hydrakken_pool_flows_a_ring_of_acid_that_goes_back_with_it() {
@@ -14504,7 +14489,7 @@ fn the_installs_hydrakken_pool_flows_a_ring_of_acid_that_goes_back_with_it() {
     let [(laid_at, laid), (flowed_at, flowed), (back_at, back)] = &seen[..] else {
         panic!("{seen:?}");
     };
-    // Every acid cell, put or flowed by the liquid flow (step FI2b), carries data 0 below the
+    // Every acid cell, put or flowed by the liquid flow, carries data 0 below the
     // converter's flag and turn bits: acid's row has no levels, no falling bit and no cover.
     let shown = seen
         .iter()
@@ -14559,8 +14544,8 @@ fn run(rig: &mut Rig, span: std::ops::Range<u64>, seen: &mut Vec<(u64, WorldEven
     }
 }
 
-/// Steps HK5, B1, B5 and H9: a Hydrakken's spray bears five snakes at half a zone mob's health
-/// whose bites, 0.367 s into their use, stack an unrefreshed debuff of + 0.05 each.
+/// A Hydrakken's spray bears five snakes at half a zone mob's health whose bites, 0.367 s into
+/// their use, stack an unrefreshed debuff of + 0.05 each.
 #[test]
 fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
     let Some(real) = installed() else { return };
@@ -14663,7 +14648,6 @@ fn the_installs_hydrakken_sprays_snakes_that_bite_and_stack_their_debuff() {
                     snake.told.iter().find(|(stat, _)| *stat == OUTGOING_DAMAGE)
                 });
                 let damage = f64::from((dealt * told.unwrap().1).trunc());
-                #[allow(clippy::cast_precision_loss)]
                 let stacked = damage * (1.0 + 0.05 * held.len() as f64);
                 let after = ms - began[attacker];
                 let cut = (-1e-3..=1.001).contains(&(stacked - amount));
@@ -14761,7 +14745,7 @@ fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_bas
         }
     };
     // `from` made up at `path` as `change` says, dealing nothing, so that only the pillar's hits
-    // open Alice's hit window (step B4).
+    // open Alice's hit window.
     let made = |from: &str, path: &str, change: fn(&mut Prefab)| {
         let mut made = real.prefabs.get(from).unwrap().clone();
         made.path = format!("abilities/test/{path}");
@@ -14854,8 +14838,8 @@ fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_bas
     assert_eq!(times(&own.path, '+'), [0, 0]);
 }
 
-/// Steps HK6, T4 and H10: a Hydrakken's rampage pulls Alice and Bob, not Carol, with auras ending
-/// at their 0x142, then stomps round its posed feet; rampages 16.6 s apart at least.
+/// A Hydrakken's rampage pulls Alice and Bob, not Carol, with auras ending at their 0x142, then
+/// stomps round its posed feet; rampages 16.6 s apart at least.
 #[test]
 fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
     let Some(real) = installed() else { return };
@@ -14889,7 +14873,7 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
         npc("hydra_magnet_attract_effect"),
         npc("hydra_magnet_pulldown_effect"),
     ];
-    // Its splitter, told on it in f0 for two ticks, and its auras in f1 (step T4).
+    // Its splitter, told on it in f0 for two ticks, and its auras in f1.
     let splitter = npc("hydra_magnet_splitter");
     let (mut pulled, mut adds, mut split) = (BTreeMap::new(), 0, BTreeMap::new());
     let mut auras = BTreeSet::new();
@@ -14949,13 +14933,11 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
         .get(&stomp)
         .and_then(|p| p.explosion.as_ref());
     let hit = &blast.unwrap().hit.hit;
-    #[allow(clippy::cast_precision_loss)]
     let damage = hit.flat as f64 + f64::from(hit.factor) * 10.0;
     let rampage = content
         .keys
         .get("npc/shadowtitan/hydra", "rampage")
         .unwrap();
-    #[allow(clippy::cast_precision_loss)]
     let on = |bone: &str, ms: u64, spot: [f32; 3]| {
         let pose = rampage.pose(bone, (ms - at) as f32 / 1000.0).unwrap();
         let offset = cells::turned(pose.position.map(|axis| axis * 2.0), yaw);
@@ -15032,8 +15014,8 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
     assert_eq!(auras, two);
 }
 
-/// Steps DN1 and T5: a Dreadnought's salvo shields it from physical hits for 6 s, its 24 rockets
-/// leave its posed pods and burst on Bob, and their fire pulses every 0.5 s until 60 s.
+/// A Dreadnought's salvo shields it from physical hits for 6 s, its 24 rockets leave its posed pods
+/// and burst on Bob, and their fire pulses every 0.5 s until 60 s.
 #[test]
 fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_burn() {
     let Some(real) = installed() else { return };
@@ -15217,7 +15199,6 @@ fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_
     let mut rockets: Vec<(u64, EntityId, [f32; 3])> = rockets.collect();
     rockets.sort_unstable_by_key(|&(ms, rocket, _)| (ms, rocket));
     assert_eq!((rockets.len(), pods.len()), (24, 24));
-    #[allow(clippy::cast_precision_loss)]
     for ((ms, _, from), (key, pod)) in rockets.iter().zip(&pods) {
         let elapsed = *ms as f32 / 1_000.0;
         assert!((0.0..0.041).contains(&(elapsed - key)), "{elapsed} {key}");
@@ -15268,8 +15249,8 @@ fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_
     assert_eq!(gone.map(|(ms, _)| ms - at - landed), Some(60_040));
 }
 
-/// Step DN2: a Dreadnought's stomp, skewer and blast hit from its posed bones (step B4; OBSERVED
-/// 103-463 capture 2026-11-14: one wedge hit of its blast).
+/// A Dreadnought's stomp, skewer and blast hit from its posed bones (OBSERVED 103-463 capture: one
+/// wedge hit of its blast).
 #[test]
 fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
     let Some(real) = installed() else { return };
@@ -15293,7 +15274,6 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
         None => panic!("{path}"),
     };
     // Whether `amount` is the hit of the shaped hit at `path`, PD 10, within a point.
-    #[allow(clippy::cast_precision_loss)]
     let deals = |path: &str, amount: f64| {
         let hit = shaped(path).hit.hit;
         (-1e-3..1.0).contains(&(hit.flat as f64 + f64::from(hit.factor) * 10.0 - amount))
@@ -15388,7 +15368,7 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
         reach.reaches_capsule(stood, Some(titan.yaw), body, Capsule::PLAYER.radius)
     };
     assert!(meets(pose.orientation) && !meets([0.0, 0.0, 0.0, 1.0]));
-    // The blast: its splitter told for two ticks at its key (step T4), and one of its wedges on
+    // The blast: its splitter told for two ticks at its key, and one of its wedges on
     // Alice.
     let (titan, _, seen) = fight(&mut rig, (0.7, 6), &[[0.0, 3.0], [0.0, -60.0]]);
     let ((shot, _), splitter) = (key("blast", "VFX_blast"), npc("blast_effect_splitter"));
@@ -15410,8 +15390,8 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
     assert!(alice.len() == 1 && alice.iter().all(blast));
 }
 
-/// Steps DN3, B4 and T5: a Dreadnought's autocannon cone sweeps across Alice from its posed gun,
-/// and its incinerate hits at every other key and sets four burns 15 out for 30 s.
+/// A Dreadnought's autocannon cone sweeps across Alice from its posed gun, and its incinerate hits
+/// at every other key and sets four burns 15 out for 30 s.
 #[test]
 fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed_bones() {
     let Some(real) = installed() else { return };
@@ -15434,7 +15414,6 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
             .and_then(|p| p.effect.clone())
     };
     // Whether `amount` is the start hit of the damage at `path`, PD 10, within a point.
-    #[allow(clippy::cast_precision_loss)]
     let deals = |path: &str, amount: f64| match effect(path).unwrap().detail {
         EffectDetail::Damage(damage) => {
             let hit = damage.start.hit;
@@ -15616,7 +15595,7 @@ fn logged<'l>(log: &'l [Logged], what: &str, who: Option<EntityId>) -> Vec<&'l L
     log.iter().filter(named).collect()
 }
 
-/// Steps DN4 and T5: a Dreadnought's World Ender rings its moved mark and kills Bob through a 0x106
+/// A Dreadnought's World Ender rings its moved mark and kills Bob through a 0x106
 /// shield; an unmarked one finds a mark on its box's edge; the Daughter's backslash kills Carol.
 #[test]
 fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and_save() {
@@ -15772,7 +15751,7 @@ fn the_installs_dreadnought_drops_its_world_ender_on_its_mark_through_shield_and
     assert_eq!(fell(&log(&last, 0), carol), [1, 1]);
 }
 
-/// Steps DN5 and T5: a Dreadnought leaps the high arc onto its mark at its `leap` event, hits Bob
+/// A Dreadnought leaps the high arc onto its mark at its `leap` event, hits Bob
 /// for 6 × PD, leaves Dave at 1 by his death save, and rises in place with its target dead.
 #[test]
 fn the_installs_dreadnought_leaps_onto_its_mark_and_slams() {
@@ -15942,8 +15921,8 @@ fn the_installs_dreadnought_leaps_onto_its_mark_and_slams() {
     assert!((landed[0] - stood[0]).hypot(landed[2] - stood[2]) < 0.01);
 }
 
-/// Steps LU1, T4, T6 and T7B: the Daughter's crest from her posed `VFX_L_hand` bears a Sawblade
-/// that cuts every other copy (step B4), breaks at Bob's fifth hit and goes 1 s after her death.
+/// The Daughter's crest from her posed `VFX_L_hand` bears a Sawblade that cuts every other copy,
+/// breaks at Bob's fifth hit and goes 1 s after her death.
 #[test]
 fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cuts_and_breaks() {
     let Some(real) = installed() else { return };
@@ -16013,7 +15992,7 @@ fn the_installs_daughter_flings_a_crest_that_lands_as_a_sawblade_that_stands_cut
     let rested = (0..3).all(|k| (rest[k] - landed[k]).abs() < 1e-2);
     assert!(disks.len() == 1 && max == 5.0 && rested && seen.iter().any(hers));
     // Alice, in it, holds one of its 5.5 % copies at a time, each 0.2 s, the next at its fire a
-    // tick later; every other one hurts her, the rest in her hit window (step B4), in her name.
+    // tick later; every other one hurts her, the rest in her hit window, in her name.
     let touch = prefab_key("abilities/npc/affixes/sawblade_damage_effect");
     let mut adds = times(&told, &touch, Some(alice));
     adds.retain(|ms| *ms <= born + 1_000);
@@ -16165,7 +16144,6 @@ fn daughter_at_59(real: &WorldContent, walled: bool) -> (Rig, crate::mobs::MobVi
         let [x, z] = ahead(aside, along);
         rig.place(session, x, z);
     }
-    #[allow(clippy::cast_possible_truncation)]
     let cells = (-40i16..=40)
         .map(|k| ahead(f32::from(k) / 10.0, 5.0))
         .flat_map(|[x, z]| (32..48).map(move |y| [x.floor() as i32, y, z.floor() as i32]));
@@ -16174,8 +16152,8 @@ fn daughter_at_59(real: &WorldContent, walled: bool) -> (Rig, crate::mobs::MobVi
     (rig, her, alice)
 }
 
-/// Steps LU2, B4 and T6: `daughter_at_59`'s pistol thrown on the dice's lob from her posed
-/// `VFX_spawn` shoots Alice 1.33 s apart, and her moonlight and phase 4 come on time.
+/// `daughter_at_59`'s pistol thrown on the dice's lob from her posed `VFX_spawn` shoots Alice
+/// 1.33 s apart, and her moonlight and phase 4 come on time.
 #[test]
 fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots() {
     let Some(real) = installed() else { return };
@@ -16252,7 +16230,7 @@ fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots()
         matches!(&e.1, WorldEvent::MobSpawned(v)
             if v.entity == pistol && v.owner == Some(her))
     };
-    // Its burst comes a tick after the throw hit Alice, in her hit window (step B4): what of it
+    // Its burst comes a tick after the throw hit Alice, in her hit window: what of it
     // hurts her first is a bolt.
     let thrown_hit = |e: &(u64, WorldEvent)| {
         e.0 == born && matches!(e.1, WorldEvent::PlayerHurt { victim, .. } if victim == alice)
@@ -16273,7 +16251,7 @@ fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots()
     let used = &logged(&told, "used", Some(her))[1..];
     let lit = logged(&told, &npc("luna_moonlight_pillar_aoe_players"), Some(her));
     assert!(used[1].4 == 8.0 && (2_067..2_107).contains(&(used[1].0 - began)));
-    // Its pillar is told to no one (step T6).
+    // Its pillar is told to no one.
     assert!(lit.is_empty() && used[2].0 >= used[1].0 + 5_200);
     assert!(phase_4.contains(&used[2].4) && logged(&told, "mob gone", Some(pistol)).is_empty());
     rig.place(2, at[0], at[2] + 1.0);
@@ -16353,8 +16331,8 @@ fn the_installs_daughter_throws_her_pistol_on_a_lob_where_it_stands_and_shoots()
     assert!((0..3).all(|k| (line[k] * 20.0 - thrown.3[k]).abs() < 1e-3));
 }
 
-/// Steps LU3 and SO13: the Daughter's moonlight stops Alice's health coming back, grows by 0.1 at
-/// each refresh and ends within 0.15 s of its last fire; Bob's `nova_dot_effect` grows too.
+/// The Daughter's moonlight stops Alice's health coming back, grows by 0.1 at each refresh and ends
+/// within 0.15 s of its last fire; Bob's `nova_dot_effect` grows too.
 #[test]
 fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_coming_back() {
     let Some(real) = installed() else { return };
@@ -16458,7 +16436,7 @@ fn the_installs_daughters_moonlight_grows_at_each_refresh_and_stops_health_comin
     assert!(to(&novas, 1).iter().any(refreshed) && to(&novas, 1).iter().any(sheet));
 }
 
-/// Steps LU4 and T6: the Daughter's sword burst hits from her posed `VFX_hilt`, then meteors every
+/// The Daughter's sword burst hits from her posed `VFX_hilt`, then meteors every
 /// 4 s burst and leave geysers on Bob, none once she is dead.
 #[test]
 fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave_geysers() {
@@ -16500,7 +16478,7 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
         rig.place(session, x, z);
     }
     // Alice steps under her 1.68 s into her explosion, so that its pillar's ticks on her leave
-    // its burst out of her hit window (step B4). Bob goes 1 aside of the first meteor at its
+    // its burst out of her hit window. Bob goes 1 aside of the first meteor at its
     // birth; Carol kills her at a meteor's past 32 s.
     use WorldEvent as E;
     let meteor = npc("spawn_meteor_effect");
@@ -16607,7 +16585,6 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
         } if hitter == her => Some((amount, pos)),
         _ => None,
     });
-    #[allow(clippy::cast_possible_truncation)]
     let [x, _, z] = burst.position.map(|k| k.floor() as i32);
     let under = BlockPos::new(x, GROUND as i32 - 1, z);
     assert!(
@@ -16656,7 +16633,7 @@ fn the_installs_daughter_bursts_her_sword_and_drops_meteors_that_burst_and_leave
     assert!(fused.len() == 1 && fuse.contains(&fused[0]), "{fused:?}");
 }
 
-// ----- stealth and a lure (the neon ninja's step NN7) -----
+// ----- stealth and a lure -----
 
 const FLIP: &str = "abilities/test/flip";
 const CLOAK: &str = "abilities/test/cloak";
@@ -16759,7 +16736,7 @@ fn a_flip_turns_a_near_chaser_to_the_decoy_and_stealth_keeps_mobs_off_until_it_e
         panic!("one decoy");
     };
     assert_eq!(decoy.health, Some(1.0));
-    // Its spawner is Alice, who holds the 0x11A, named in its 0x0C f2 (gaps step G5).
+    // Its spawner is Alice, who holds the 0x11A, named in its 0x0C f2.
     assert_eq!(decoy.parent, Some(alice));
     let decoy = decoy.entity;
     assert_eq!(states(&flipped, near), [chase(decoy)]);
@@ -16782,7 +16759,7 @@ fn a_flip_turns_a_near_chaser_to_the_decoy_and_stealth_keeps_mobs_off_until_it_e
     assert!(!seen_far.iter().any(|(_, state)| *state == chase(decoy)));
 }
 
-// ----- a taunt (the knight's step KN6) -----
+// ----- a taunt -----
 
 const TAUNT: &str = "abilities/test/taunt";
 const SOURCES_TAUNT: &str = "abilities/test/sources_taunt";
@@ -16889,7 +16866,7 @@ fn a_taunted_mob_chases_its_taunter_through_hits_and_lures_until_its_end_then_pi
     assert!(seen.is_empty(), "{seen:?}");
 }
 
-// ----- a pull on mobs (the Vanguardian's step CF1) -----
+// ----- a pull on mobs -----
 
 const PULL: &str = "abilities/test/pull";
 const VACUUM: &str = "abilities/test/vacuum";
@@ -17055,7 +17032,7 @@ fn a_pull_brings_mobs_in_reach_to_its_caster_stunned_too_and_ends_with_its_caste
     assert!(under < 0.1 && calm, "{under} {told:?}");
 }
 
-// ----- an animated use (the Vanguardian's step CF2) -----
+// ----- an animated use -----
 
 /// An animated use fires its state's keys from its begin, and a snare holds its begin.
 #[test]
@@ -17217,7 +17194,7 @@ fn an_animated_use_fires_its_states_keys_from_its_begin_and_a_snare_holds_it_bef
     assert!(ticks(&mut rig, 1_120, 1_560).1.is_empty());
 }
 
-// ----- a ride trigger (the Vanguardian's step CF3) -----
+// ----- a ride trigger -----
 
 /// A ride trigger holds its effect while its player glides from foot, and the glide's end ends it.
 #[test]
@@ -17330,7 +17307,7 @@ fn a_ride_trigger_holds_its_effect_while_its_player_glides_from_foot_and_its_end
     assert_eq!(told(&ticks(&mut rig, 15_540, 17_700)), (t, 0));
 }
 
-// ----- a polymorph past its end (glitches step GL4) -----
+// ----- a polymorph past its end -----
 
 /// A polymorph past its end holds while its player is mounted or runs another item's use.
 #[test]
@@ -17407,7 +17384,7 @@ fn a_polymorph_past_its_end_holds_while_its_player_is_mounted_or_runs_another_it
     );
 }
 
-// ----- a block trigger (the Vanguardian's step CF4) -----
+// ----- a block trigger -----
 
 /// A 0x310 block trigger runs its lists as feet land, and Touchdown explodes.
 #[test]
@@ -17542,8 +17519,7 @@ fn a_block_trigger_runs_its_lists_as_feet_land_and_touchdown_explodes() {
     events.extend(ticks(&mut rig, 6_040, 6_400));
     let (laid, _, hit) = seen(&events);
     assert!(laid.is_empty() && hit.is_empty());
-    // The client's own order (glitches step GL4): the fold 0.15 over the ground, then the move
-    // onto it, which explodes.
+    // The client's own order: the fold 0.15 over the ground, then the move onto it, which explodes.
     step(&mut rig, 1, 6_500, GROUND + 5.0);
     rig.input(1, 6_600, glide);
     let (laid, ..) = seen(&ticks(&mut rig, 6_620, 8_700));
@@ -17560,7 +17536,7 @@ fn a_block_trigger_runs_its_lists_as_feet_land_and_touchdown_explodes() {
     assert_eq!(hit, [ahead]);
 }
 
-// ----- a teleport (the neon ninja's step NN10) -----
+// ----- a teleport -----
 
 const DASH: &str = "abilities/test/dash";
 const DASH_SPAWN: &str = "abilities/test/dash_spawn";
@@ -17699,7 +17675,7 @@ fn a_dash_clamped_to_15_hits_each_mob_on_its_way_once_roots_all_but_a_noroot_one
     assert!(!to(&bare_end, 1).iter().any(acted));
 }
 
-// ----- a blink (the Fae Trickster's step FT4) -----
+// ----- a blink -----
 
 const BLINK: &str = "abilities/test/blink";
 const BLINK_DECOY: &str = "abilities/test/blink_decoy";
@@ -17853,7 +17829,7 @@ fn a_blink_pays_above_zero_at_its_direction_leaves_its_decoy_and_stops_short_of_
     assert!(none, "{again:?}");
 }
 
-// ----- a charge (the knight's step KN8) -----
+// ----- a charge -----
 
 const RUSH: &str = "abilities/test/rush";
 
@@ -17981,7 +17957,7 @@ fn a_charge_hits_each_mob_on_its_way_once_and_where_it_stops_by_its_three_rules(
     assert_eq!(step(&mut rig, 13.35, 6_250), [(c, 70)]);
 }
 
-// ----- a player's leap (the Lunar Lancer's step LL7) -----
+// ----- a player's leap -----
 
 const SLAM: &str = "abilities/test/slam";
 
@@ -18248,14 +18224,13 @@ fn a_leaps_end_is_heard_after_its_slam_at_the_landing_not_at_its_release() {
 /// The mobs hit among `events` to session 1, with how much.
 fn hurt(events: &[Outgoing]) -> Vec<(EntityId, i64)> {
     let hit = |event: &&WorldEvent| match event {
-        #[allow(clippy::cast_possible_truncation)]
         WorldEvent::MobHit { mob, amount, .. } => Some((*mob, *amount as i64)),
         _ => None,
     };
     to(events, 1).iter().filter_map(hit).collect()
 }
 
-// ----- a renew and a swept sphere (the neon ninja's step NN11) -----
+// ----- a renew and a swept sphere -----
 
 const ROOTER: &str = "abilities/test/rooter";
 const ROOT_BULLET: &str = "abilities/test/root_bullet";
@@ -19014,7 +18989,7 @@ fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
     assert_eq!(removed(&gone), [last]);
 }
 
-// ----- what is told of held splitters and drains (the Tomb Raiser's step TR3) -----
+// ----- what is told of held splitters and drains -----
 
 /// The prefabs of a server-only kind the goldens show told, under `abilities/` (OBSERVED, the 0x102
 /// adds and spawns of the five goldens of 103-455 to 103-457, 63 prefabs).
@@ -19071,7 +19046,7 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         let found = prefabs.get(&format!("abilities/{name}")).expect(name);
         assert!(crate::effects::shows(found), "{name}");
     }
-    // A fuel tier's stats child too, since the Vanguardian's step CF5A.
+    // A fuel tier's stats child too.
     let held_lists = prefabs
         .iter()
         .filter_map(|prefab| match &prefab.effect.as_ref()?.detail {
@@ -19137,18 +19112,15 @@ fn the_installs_told_prefabs_still_show_and_a_draining_minion_is_born_as_before(
         every.count()
     );
     // The Dracolyte idol minion's drain, never in its spawn, Shadow Flip's speed, whose mods alone
-    // the goldens show (OBSERVED 5 of 5 flips), the unlisted Solarion's energy drain (step TR4),
-    // since step TR8 Grave Goliath's absorb splitter and drain, since step TR9 the ghost form's
-    // drain and stats child, since step TR12 the rest of the Tomb Raiser's splitters, branches
-    // and drains, never told (OBSERVED, the design's section 2.3), and since the Solarion's step
-    // SO9 its passive's intercepts and drain, since the bard's step BD5 Crystal Pop's drain, and
-    // since the Lunar Lancer's step LL4, unlisted, its form's stats child and drain and its clone's
-    // drain, and since the Vanguardian's step CF1, unlisted, Force Flash's pulse of a transient tag
-    // alone, and since its step CF5A its stance boost and the Solarion's five Prismatic Burst
-    // stats, fuel tiers' stats children, and since the Dino Tamer's step DT6, unlisted (listed since
-    // DT7), its two mounts' stats children, the subclass passives' stats children: the Bard's
-    // since subclass step SC2 and the Knight's mount tiers since subclass passives step SP1, and
-    // since step SP3 the all-class Pyrodisc gems' aura stats, which troved does not socket.
+    // the goldens show (OBSERVED 5 of 5 flips), the unlisted Solarion's energy drain, Grave
+    // Goliath's absorb splitter and drain, the ghost form's drain and stats child, the rest of the
+    // Tomb Raiser's splitters, branches and drains, never told (OBSERVED), the Solarion's
+    // passive's intercepts and drain, Crystal Pop's drain, the Lunar Lancer's form's stats child
+    // and drain and its clone's drain (unlisted), Force Flash's pulse of a transient tag alone
+    // (unlisted), the Vanguardian's stance boost and the Solarion's five Prismatic Burst stats,
+    // fuel tiers' stats children, the Dino Tamer's two mounts' stats children, the subclass
+    // passives' stats children (the Bard's and the Knight's mount tiers), and the all-class
+    // Pyrodisc gems' aura stats, which troved does not socket.
     let idol = "abilities/dracolyte/idol_bomb2_effect_minion";
     let golem = "abilities/tombraiser/ultimate_minion_effect_minion";
     let (tomb, others): (Vec<String>, Vec<String>) =
@@ -19596,7 +19568,7 @@ fn a_held_grapple_pulls_its_player_and_lands_with_its_blast_and_a_jump_cuts_it_s
     );
 }
 
-// ----- minion chains' readers (the Dino Tamer's step DT1) -----
+// ----- minion chains' readers -----
 
 /// A meat's dino reads ready with bare health, a draw flag, an empty table and a parent's taunt.
 #[test]
@@ -19705,8 +19677,8 @@ fn a_meats_dino_reads_ready_with_bare_health_a_draw_flag_an_empty_table_and_a_pa
     assert!(!ready(&|prefabs| taunter(prefabs, 2)), "its source's taunt");
 }
 
-/// The install's minion readers turn the Dino Tamer's Dino Buddies ready, and since subclass
-/// passives step SP4 the Tomb Raiser's passive, whose pets their summons' mods and taunt share.
+/// The install's minion readers turn the Dino Tamer's Dino Buddies ready, and the Tomb Raiser's
+/// passive, whose pets their summons' mods and taunt share.
 #[test]
 fn the_minion_readers_turn_the_dino_tamers_dino_buddies_and_the_tomb_raisers_passive_ready() {
     use trove_content::tables::Taunt;
@@ -19785,12 +19757,12 @@ fn the_minion_readers_turn_the_dino_tamers_dino_buddies_and_the_tomb_raisers_pas
         ["meat_summon", "ultimate/meat_summon"].map(|item| format!("abilities/dinotamer/{item}"));
     let tomb = "abilities/subclass/tomb_raiser/tomb_raiser".to_owned();
     assert_eq!(turned.uses, [&buddy[..], &[tomb]].concat());
-    let bites: Vec<&str> = swings.iter().map(|swing| swing.path.as_str()).collect();
     assert_eq!(
         turned.brain,
         ["abilities/NPC/summon/basic_attack_melee_taunt"]
     );
-    assert!(bites.contains(&prefab_key(turned.brain[0]).as_str()) && turned.own.is_empty());
+    let bite = prefab_key(turned.brain[0]);
+    assert!(swings.iter().any(|swing| swing.path == bite) && turned.own.is_empty());
     // Nor does a mob troved serves reach what they read: the roster's, the Titans' and what they
     // bear, their brains' uses and the keys these fire.
     let tower = crate::tower::TowerData::builtin();
@@ -19826,7 +19798,7 @@ fn the_minion_readers_turn_the_dino_tamers_dino_buddies_and_the_tomb_raisers_pas
     }
 }
 
-// ----- the death-tag gate and a netted kill's drop (the Dino Tamer's steps DT2 and DT3) -----
+// ----- the death-tag gate and a netted kill's drop -----
 
 /// A death-tag gate hears a netted mob's death alone, and its meat drops while the mob lies there.
 #[test]

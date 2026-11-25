@@ -55,7 +55,7 @@ impl Actor {
     /// # Errors
     ///
     /// When the kernel refuses `SO_PEERCRED`.
-    pub fn of_peer(stream: &UnixStream) -> io::Result<Self> {
+    pub(crate) fn of_peer(stream: &UnixStream) -> io::Result<Self> {
         let cred = stream.peer_cred()?;
         Ok(Self {
             uid: cred.uid(),

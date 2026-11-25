@@ -1,7 +1,7 @@
-# The forges' rules no install table holds (trove_world::forge; gear upgrade design section 3.7). The
+# The forges' rules no install table holds (trove_world::forge). The
 # comment beside a value says its source: FACT (exe or install 103-457), OBSERVED (the goldens), INFERRED or ours.
 
-# The Enchanted Forge's auras (design section 6.1): Change Aura moves a piece to the next entry of its list that the
+# The Enchanted Forge's auras: Change Aura moves a piece to the next entry of its list that the
 # player owns (the install's default auras, or one it earned), and to none after the last. The lists hold every aura
 # collectable but those with no particle file by name (INFERRED). The order is ours; edit both lists freely.
 # An entry <name> is worn as 0x100 f10 collections/aura/aura_<name> and f9 its particle file; troved leaves out, with
@@ -77,12 +77,12 @@ auras:
     - {name: berserker_head, file: character_bomberRoyale_ability_helm_berzerking_01}          # (O)
     - {name: dour_head, file: character_bomberRoyale_ability_helm_dour_01}                     # (O)
 
-# The Gem Forge's Reroll Stat (design section 7.2): the new stat is drawn by weight from the gem's pool, never one the
+# The Gem Forge's Reroll Stat: the new stat is drawn by weight from the gem's pool, never one the
 # gem holds nor a variant of another stat it holds; the rerolled stat's own variant may come (WIKI Gem Forge).
 gem_reroll:
   variants: [[physical_damage, magic_damage]]  # WIKI Gem Forge (its one example); OBSERVED 0 of 98 own gems hold both
 
-# The Gems tab's level-ups (design section 7.4; the owner's answer of 2026-11-04: the game's odds). A try costs its
+# The Gems tab's level-ups (the game's odds). A try costs its
 # level's materials, dust and amber whether it succeeds or not; a failure fills the gem's karma bar (125, FACT), and a
 # full bar makes the next try succeed.
 gem_levels:
@@ -92,7 +92,7 @@ gem_levels:
   # chance", which would make the high levels about nine times dearer, so it stays a flat 25 until a capture shows it.
   karma_per_failure: 25
 
-# The official star gains (design part 14): a new roll's 5-star value over its 0-star value (0x100 field 8's f9 over
+# The official star gains: a new roll's 5-star value over its 0-star value (0x100 field 8's f9 over
 # f8), by troved's stat name, then rarity: ratio. Every row OBSERVED, the five goldens read in place: 775 pieces, each
 # (stat, rarity) held by at least 3, in which the ratio is one constant whatever the item type. A new roll (a drop, a
 # grant, a stat the Chaos or Enchanted Forge gives) and the rarity step take it; a stat or rarity not listed takes
@@ -123,7 +123,7 @@ star_gain:
                     24: 1.0312, 25: 1.0303, 26: 1.0294, 27: 1.0571}
   light: {22: 4.0, 23: 1.75, 24: 1.4286, 25: 1.3, 26: 1.2308, 27: 1.125}
 
-# The Loot Collector's Buy Back (lc/design-lc-final.md section 7): each account's records, kept in memory while
+# The Loot Collector's Buy Back: each account's records, kept in memory while
 # troved runs. The yields stay the install's own tables.
 deconstruct:
   log_size: 100       # ours: records kept per account, the oldest dropped. OBSERVED: at most 13 held, no cap seen

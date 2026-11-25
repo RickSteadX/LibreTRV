@@ -509,13 +509,12 @@ pub enum Scope {
     /// The Glyph ticket alone: the ticket XML and its signature where the schema marks them secret
     /// ([`TICKET_FIELDS`]), its signature and `<token>` wherever else they appear, and
     /// ticket-shaped text, the placeholder ticket carrying [`TICKET_ONLY_PLACEHOLDER_EMAIL`].
-    /// Nothing else is learned or rewritten (the owner's policy of 2026-10-23).
+    /// Nothing else is learned or rewritten.
     TicketOnly,
     /// The Glyph ticket as under [`Scope::TicketOnly`], and every value marked `account_id` as
     /// under [`Scope::Full`] (the player's own Glyph account id and social id), as its pseudonym
     /// wherever it appears, the placeholder ticket carrying it with
-    /// [`TICKET_ONLY_PLACEHOLDER_EMAIL`]. Nothing else is learned or rewritten (trove-contrib's
-    /// policy of 2026-10-27).
+    /// [`TICKET_ONLY_PLACEHOLDER_EMAIL`]. Nothing else is learned or rewritten.
     TicketAndAccountIds,
 }
 
@@ -566,10 +565,10 @@ impl Redactor {
         let def = schema.message_by_id(raw.type_id);
         let path = def.map_or_else(|| format!("0x{:08X}", raw.type_id), |d| d.name.clone());
         // Learn first, so that values marked late in a message are also scrubbed from earlier fields.
-        let fields = ctx.top_level(&raw.fields);
+        let fields = ctx.budget.charge_fitting(&raw.fields);
         ctx.learn_fields(def, fields, 0, Sensitivity::None);
         ctx.budget = FieldBudget::new(limits);
-        let fields = ctx.top_level(&raw.fields);
+        let fields = ctx.budget.charge_fitting(&raw.fields);
         let dropped = raw.fields.get(fields.len()..).unwrap_or_default();
         if !dropped.is_empty() {
             let bytes: usize = dropped.iter().map(RawField::encoded_len).sum();
@@ -619,7 +618,7 @@ impl Redactor {
             report: RedactionReport::default(),
             budget: FieldBudget::new(limits),
         };
-        let fields = ctx.top_level(&raw.fields);
+        let fields = ctx.budget.charge_fitting(&raw.fields);
         ctx.learn_fields(
             schema.message_by_id(raw.type_id),
             fields,
@@ -653,11 +652,12 @@ impl Redactor {
         limits: ParseLimits,
     ) -> (Vec<u8>, RedactionReport) {
         let payload = payload.into();
-        let items: Vec<_> = split_messages_hinted_with(payload.clone(), schema, limits).collect();
+        let capacity = payload.len();
+        let items: Vec<_> = split_messages_hinted_with(payload, schema, limits).collect();
         for message in items.iter().filter_map(|item| item.message.as_ref().ok()) {
             Self::learn_with_limits(schema, message, pseudonyms, limits);
         }
-        let mut out = Vec::with_capacity(payload.len());
+        let mut out = Vec::with_capacity(capacity);
         let mut report = RedactionReport::default();
         for item in items {
             let anomaly = match &item.message {
@@ -794,10 +794,6 @@ fn type_field_id(def: &MessageDef, fields: &[RawField]) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
-fn inner_type_id(def: &MessageDef, fields: &[RawField]) -> u32 {
-    type_field_id(def, fields).unwrap_or(0)
-}
-
 /// The type id the nested field sequence of field `fd` is laid out as, in a sequence laid out as
 /// `def` whose fields are `siblings`: for an envelope's payload the inner type its type field
 /// names, for a `message` field the type it names when that type has an id; `None` otherwise.
@@ -840,7 +836,7 @@ fn nested_def<'s>(
         FieldKind::EnvelopePayload => def
             .envelope
             .as_ref()
-            .and_then(|env| schema.inner_message(env, inner_type_id(def, siblings))),
+            .and_then(|env| schema.inner_message(env, type_field_id(def, siblings).unwrap_or(0))),
         _ => None,
     }
 }
@@ -898,11 +894,6 @@ fn non_canonical(bytes: &[u8], fields: &[RawField], consumed: usize, whole: bool
     encoded != original
 }
 
-/// Integer value of wires 0 to 3 (the raw value is the pseudonym key, so no signedness is applied).
-fn int_value(value: &RawValue) -> Option<i128> {
-    value.as_int()
-}
-
 fn int_raw(value: u64, force: Option<ForceWire>) -> RawValue {
     let wide = i128::from(value);
     force
@@ -912,25 +903,6 @@ fn int_raw(value: u64, force: Option<ForceWire>) -> RawValue {
 }
 
 impl Ctx<'_, '_> {
-    /// The top-level fields whose slots (their own and those of their structs and lists) fit the pass's
-    /// budget, charged.
-    fn top_level<'f>(&mut self, fields: &'f [RawField]) -> &'f [RawField] {
-        let room = self.budget.remaining();
-        let mut keep = 0;
-        let mut slots = 0usize;
-        for field in fields {
-            let next = slots.saturating_add(field.slots());
-            if next > room {
-                break;
-            }
-            slots = next;
-            keep += 1;
-        }
-        // `slots` fits by construction.
-        let _ = self.budget.charge(slots);
-        fields.get(..keep).unwrap_or_default()
-    }
-
     /// Scans a nested sequence one level below the current one, within the budget: laid out as type
     /// `layout` ([`nested_type_id`]) under the set's hints, or without hints when it has no type id.
     fn scan_nested(&mut self, bytes: &Bytes, layout: Option<u32>) -> raw::FieldScan {
@@ -1096,7 +1068,7 @@ impl Ctx<'_, '_> {
                     }
                 }
                 other => {
-                    if let Some(v) = int_value(other) {
+                    if let Some(v) = other.as_int() {
                         self.pseudonyms.account_id(v as u64);
                     }
                 }
@@ -1134,7 +1106,7 @@ impl Ctx<'_, '_> {
                     }
                 }
                 other => {
-                    if let Some(v) = int_value(other) {
+                    if let Some(v) = other.as_int() {
                         self.pseudonyms.token(v);
                     }
                 }
@@ -1428,11 +1400,11 @@ impl Ctx<'_, '_> {
             (RawValue::F64(_), _) => RawValue::F64(F64Bits::default()),
             (RawValue::F32(_), _) => RawValue::F32(F32Bits::default()),
             (RawValue::Byte(_), _) => RawValue::Byte(0),
-            (other, Sensitivity::AccountId) => match int_value(other) {
+            (other, Sensitivity::AccountId) => match other.as_int() {
                 Some(v) => int_raw(fit(self.pseudonyms.account_id(v as u64)), force),
                 None => other.clone(),
             },
-            (other, Sensitivity::Secret) => match int_value(other) {
+            (other, Sensitivity::Secret) => match other.as_int() {
                 Some(v) => int_raw(fit(self.pseudonyms.token(v)), force),
                 None => other.clone(),
             },
@@ -1506,7 +1478,7 @@ impl Ctx<'_, '_> {
                 })),
                 None => raw.clone(),
             },
-            other => match int_value(other).and_then(|v| self.pseudonyms.known_int(v)) {
+            other => match other.as_int().and_then(|v| self.pseudonyms.known_int(v)) {
                 Some(p) => {
                     self.report.scrubbed += 1;
                     self.report

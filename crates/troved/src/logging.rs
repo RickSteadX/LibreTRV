@@ -9,11 +9,11 @@
 //! A Glyph account id on its own is a plain number and cannot be told apart from other numbers
 //! here; keeping it out of logs is the code's job.
 //!
-//! The base64 rule also matches long file paths that mix case and digits, such as a store under
-//! `target/agents/e2e/smoke.46M6hn/`. [`Exemptions`] lists the exact paths troved logs from its
+//! The base64 rule also matches long file paths that mix case and digits, such as a store in a
+//! temporary directory like `smoke.46M6hn/`. [`Exemptions`] lists the exact paths troved logs from its
 //! own configuration (the install, the database, the admin socket, the protocol directories);
-//! a base64 match that lies wholly inside one of them is left as it is. Anything else is redacted
-//! as before, a run that starts in such a path and continues past it included.
+//! a base64 match that lies wholly inside one of them is left as it is. Anything else is redacted,
+//! a run that starts in such a path and continues past it included.
 
 use std::borrow::Cow;
 use std::io::{self, Write};
@@ -174,11 +174,6 @@ pub struct RedactingMakeWriter<M> {
 }
 
 impl<M> RedactingMakeWriter<M> {
-    /// Wraps `inner`, without exemptions.
-    pub fn new(inner: M) -> Self {
-        Self::with_exemptions(inner, Exemptions::default())
-    }
-
     /// Wraps `inner`, leaving `exemptions` alone (module docs).
     pub fn with_exemptions(inner: M, exemptions: Exemptions) -> Self {
         Self {
@@ -245,19 +240,11 @@ pub enum LoggingError {
 }
 
 /// Installs the global subscriber: `level` in `RUST_LOG` syntax, text or JSON, written to
-/// stderr through [`RedactingMakeWriter`]. journald adds timestamps, so text lines carry none.
-///
-/// # Errors
-///
-/// [`LoggingError`] for an invalid filter or a second installation.
-pub fn init(level: &str, format: LogFormat) -> Result<(), LoggingError> {
-    init_with(level, format, Exemptions::default(), false)
-}
-
-/// [`init`] with the exemptions of [`Exemptions::from_config`], and with `telemetry` the
-/// telemetry's [`CallsiteLayer`](crate::telemetry::CallsiteLayer) beside the log output: it
-/// counts every event at `WARN` and above by its callsite, under a filter of its own, so the
-/// log's filter and its output stay as they are.
+/// stderr through [`RedactingMakeWriter`] with `exemptions` (those of [`Exemptions::from_config`]).
+/// journald adds timestamps, so text lines carry none. With `telemetry`, the telemetry's
+/// [`CallsiteLayer`](crate::telemetry::CallsiteLayer) runs beside the log output: it counts every
+/// event at `WARN` and above by its callsite, under a filter of its own, so the log's filter and
+/// its output stay as they are.
 ///
 /// # Errors
 ///
@@ -380,7 +367,7 @@ mod tests {
         }
     }
 
-    /// The store path of the end-to-end smoke run, which the base64 rule used to redact.
+    /// A store path with a long mixed run the base64 rule takes for a token.
     const SMOKE_DB: &str = "/home/user/Projects/TrovePS/target/agents/e2e/smoke.46M6hn/troved.db";
 
     #[test]
@@ -393,8 +380,7 @@ mod tests {
         let json = format!(r#"{{"fields":{{"path":"{SMOKE_DB}","message":"store opened"}}}}"#);
         assert_eq!(redact_with(&json, &exempt), json);
 
-        // The other direction: the rule is as strict as before for everything else.
-        // A secret in the same line goes.
+        // A secret in the same line still goes.
         let both = format!("{SMOKE_DB} sig {SIGNATURE_VALUE}");
         let out = redact_with(&both, &exempt);
         assert!(out.starts_with(SMOKE_DB), "{out}");
@@ -405,7 +391,7 @@ mod tests {
         // A run that only starts like the path goes.
         let longer = SMOKE_DB.replace("e2e/smoke", "e2e/smokeAbc123Xyz789");
         assert!(redact_with(&longer, &exempt).contains(BASE64));
-        // Another path that is not configured goes, as before.
+        // Another path that is not configured goes.
         let other = SMOKE_DB.replace("46M6hn", "77Q8zz");
         assert!(redact_with(&other, &exempt).contains(BASE64));
         // A secret containing nothing of the path goes, and the exemption list never exempts a

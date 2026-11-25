@@ -82,7 +82,7 @@ impl Capsule {
     /// of radius 1 then fills its 0x2A bounds of 2, FACT the install, where the creature rule's
     /// would sink half of it under its floor).
     #[must_use]
-    pub fn standing(radius: f32, height: f32) -> Self {
+    pub(crate) fn standing(radius: f32, height: f32) -> Self {
         Self {
             radius,
             low: radius,
@@ -127,7 +127,7 @@ pub struct Aabb {
 impl Aabb {
     /// A prefab's, from its 0x0A box's whole size.
     #[must_use]
-    pub fn of_prefab(size: [f32; 3]) -> Self {
+    pub(crate) fn of_prefab(size: [f32; 3]) -> Self {
         Self {
             half: size.map(|side| side / 2.0),
         }
@@ -144,7 +144,7 @@ impl Aabb {
 
     /// How far `point` lies outside it on `feet`, below 0 inside it.
     #[must_use]
-    pub fn gap(&self, feet: [f32; 3], point: [f32; 3]) -> f32 {
+    pub(crate) fn gap(&self, feet: [f32; 3], point: [f32; 3]) -> f32 {
         let (off, _) = self.off(feet, point);
         let inside = off[0].max(off[1]).max(off[2]).min(0.0);
         distance([0.0; 3], off.map(|axis| axis.max(0.0))) + inside
@@ -194,7 +194,7 @@ impl Core {
 }
 
 /// A compound body's shape (`trove_content::tables::BodyPart`) at its bone in its skeleton's
-/// rest pose or as it plays, in the model's frame (x to its left, y up, z ahead): steps WP2a, WP2b.
+/// rest pose or as it plays, in the model's frame (x to its left, y up, z ahead).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     /// Its bone.
@@ -358,7 +358,7 @@ impl Body {
 
     /// Whether it is a compound's.
     #[must_use]
-    pub fn is_compound(&self) -> bool {
+    pub(crate) fn is_compound(&self) -> bool {
         matches!(self.shape, Shape::Compound(_))
     }
 
@@ -400,7 +400,7 @@ impl Body {
     /// `FUN_14090e690`): a sweep's asks with a projectile's 0xAE f6 but bit 0 (`FUN_1408bdb50`),
     /// an area hit's with the whole f6 (`FUN_140784880`), both with its f10.
     #[must_use]
-    pub fn meets(&self, mask: i64, group: i64) -> bool {
+    pub(crate) fn meets(&self, mask: i64, group: i64) -> bool {
         mask & self.group != 0 && self.mask & group != 0
     }
 }
@@ -476,7 +476,6 @@ impl Flight {
     }
 
     /// How many seconds after its birth its swept steps reach.
-    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn swept(&self) -> f32 {
         self.steps as f32 * STEP_SECONDS
     }
@@ -641,7 +640,6 @@ pub(crate) fn crossed(from: [f32; 3], to: [f32; 3], blocks: &Blocks) -> Vec<Bloc
 /// The cells the segment from `from` to `to` crosses, in order, each with the share of the way
 /// at which it enters and the normal of the face it enters by, none for one entered at 0: the
 /// start cell first (an Amanatides–Woo walk, at most [`MAX_CELLS`]).
-#[allow(clippy::cast_possible_truncation)]
 fn cells(from: [f32; 3], to: [f32; 3]) -> Vec<(BlockPos, f32, [f32; 3])> {
     let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
     let mut cell = from.map(|axis| axis.floor() as i32);

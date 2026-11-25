@@ -92,9 +92,9 @@ proptest! {
             .admin_protect(&mut t.store, admin(), t.hub, bounds, None)
             .unwrap();
         let before = t.hub().block_at(pos);
-        let result = t.edit(1, pos, if before == RED { GLASS } else { RED });
+        let edited = t.edit(1, pos, if before == RED { GLASS } else { RED });
         if pos.is_in(&bounds) {
-            match result {
+            match edited {
                 Err(WorldError::EditRejected(rejection)) => {
                     prop_assert_eq!(rejection.reason, RejectReason::Protected(area));
                     prop_assert_eq!(rejection.current, before);
@@ -103,7 +103,7 @@ proptest! {
             }
             prop_assert_eq!(t.hub().block_at(pos), before);
         } else {
-            prop_assert!(result.is_ok(), "{} should be editable: {:?}", pos, result);
+            prop_assert!(edited.is_ok(), "{} should be editable: {:?}", pos, edited);
         }
         // A cornerstone on the plot beside it is refused iff its band touches the area; a plot
         // whose band leaves the range or whose floor lies off its column never loads.

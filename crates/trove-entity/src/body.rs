@@ -1,13 +1,13 @@
 //! Component bodies built field by field and checked against the [`Schema`].
 //!
-//! A [`Body`] holds the fields a builder sets, by section and number; every other field keeps the
-//! client's constructor default, because the reader leaves a field the stream lacks as it is (FACT,
-//! docs/research/protocol-map/encoding.md section 3). [`Body::set`] refuses a field the component does
-//! not have, a field that never travels, and a value whose kind the field's type cannot take, so a
-//! wrong field number or type is a build error here rather than a silent misreading in the client.
+//! A [`Body`] holds the fields a builder sets; every other field keeps the client's constructor
+//! default, because the reader leaves a field the stream lacks as it is (FACT,
+//! docs/research/protocol-map/encoding.md section 3). [`Body::set`] refuses a field the component
+//! does not have, a field that never travels and a value the field's type cannot take, so a wrong
+//! field is a build error here rather than a silent misreading in the client.
 //!
-//! Encoding follows the writer rules of encoding.md section 3.1 for a full body: containers start
-//! with the reset (vectors) or clear (maps) and their entries are written whole.
+//! A full body's containers start with the reset (vectors) or clear (maps) and their entries are
+//! written whole (encoding.md section 3.1).
 
 use trove_content::binfab::{self, DeltaEntry, Element, Field, Object, Pointer, Value};
 use trove_content::varint::{write_uleb, zigzag};
@@ -42,10 +42,9 @@ pub enum Val {
     /// `array`, `objectarray` and `formatstring` fields: elements of one kind.
     List(Vec<Val>),
     /// `array` and `objectarray` fields inside a changed object (a map entry patched in place):
-    /// only the elements named, each read into the element the client holds, the vector resized
-    /// to `count` first, no reset of the others (FACT, the vector readers' sparse form,
-    /// docs/research/protocol-map/encoding.md section 3.1). [`Val::List`] there resets every
-    /// element to its defaults before reading them.
+    /// only the elements named, read into the ones the client holds after resizing to `count`
+    /// (FACT, the vector readers' sparse form, encoding.md section 3.1). [`Val::List`] there
+    /// resets every element first.
     Elements {
         /// The vector's count after the change.
         count: u64,
@@ -55,9 +54,8 @@ pub enum Val {
     /// `map` fields (and `bigmap` written in the map form): int keys.
     Map(Vec<(u64, Val)>),
     /// `map` fields inside a changed object: only the entries named, each read into the entry
-    /// the client holds, which it creates if missing (op 2), no clear of the others (FACT, the map
-    /// reader's ops, docs/research/protocol-map/encoding.md section 3.1). [`Val::Map`] there
-    /// clears the map first.
+    /// the client holds, created if missing (op 2) (FACT, the map reader's ops, encoding.md
+    /// section 3.1). [`Val::Map`] there clears the map first.
     Entries(Vec<(u64, Val)>),
     /// `stringmap` fields.
     StrMap(Vec<(String, Val)>),
@@ -109,14 +107,19 @@ impl Val {
     }
 }
 
-/// The payload of a [`Val::Patch`]: `01 00`, then the changes framed as an update's components.
+/// Appends components framed as an update's, `{[uleb wire][uleb length][body]}*`.
+pub(crate) fn write_components(components: &[(u64, Vec<u8>)], out: &mut Vec<u8>) {
+    for (wire, body) in components {
+        write_uleb(*wire, out);
+        write_uleb(body.len() as u64, out);
+        out.extend_from_slice(body);
+    }
+}
+
+/// `01 00`, then the changes framed as an update's components.
 fn patch_payload(changes: &[(u64, Vec<u8>)]) -> Vec<u8> {
     let mut payload = vec![0x01, 0x00];
-    for (wire, body) in changes {
-        write_uleb(*wire, &mut payload);
-        write_uleb(body.len() as u64, &mut payload);
-        payload.extend_from_slice(body);
-    }
+    write_components(changes, &mut payload);
     payload
 }
 
@@ -129,11 +132,7 @@ pub fn prefab_payload(path: &str, id: i64, overrides: &[(u64, Vec<u8>)]) -> Vec<
     write_uleb(path.len() as u64, &mut payload);
     payload.extend_from_slice(path.as_bytes());
     write_uleb(zigzag(id), &mut payload);
-    for (wire, body) in overrides {
-        write_uleb(*wire, &mut payload);
-        write_uleb(body.len() as u64, &mut payload);
-        payload.extend_from_slice(body);
-    }
+    write_components(overrides, &mut payload);
     payload
 }
 
@@ -396,42 +395,29 @@ pub(crate) fn encode_obj(obj: &Obj, defs: &[Vec<FieldDef>]) -> Vec<u8> {
 
 /// Checks `value` against `field`, its elements and nested objects included.
 pub(crate) fn check(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
+    sent(field, at)?;
+    check_value(field, value, at)
+}
+
+/// Refuses a field that never travels (flag 0x1).
+pub(crate) fn sent(field: &FieldDef, at: &str) -> Result<(), BuildError> {
     if field.never_sent() {
         return Err(BuildError::NeverSent {
             at: at.to_owned(),
             num: field.num,
         });
     }
-    check_value(field, value, at)
+    Ok(())
 }
 
 /// Checks `value` against the type of `field`, its elements and nested objects included, whatever
 /// the field's flags.
 pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(), BuildError> {
     let num = field.num;
-    let wrong = || BuildError::WrongType {
-        at: at.to_owned(),
-        num,
-        expected: field.kind,
-        got: kind_name(value),
-    };
     use FieldType as T;
     match (field.kind, value) {
-        (T::Int | T::Enum | T::Uint | T::Unknown, Val::Int(_))
-        | (T::Bool, Val::Bool(_))
-        | (T::Float, Val::F32(_))
-        | (T::Color, Val::Color(_))
-        | (T::Double, Val::F64(_))
-        | (T::Int64 | T::Uint64, Val::I64(_))
-        | (T::String | T::Formatstring, Val::Str(_))
-        | (T::Custom, Val::Null | Val::Entity(_) | Val::Prefab { .. } | Val::Patch { .. }) => {
-            Ok(())
-        }
-        (T::Vector2, Val::Floats(v)) if v.len() == 2 => Ok(()),
-        (T::Vector3, Val::Floats(v)) if v.len() == 3 => Ok(()),
-        (T::Vector4 | T::Quaternion, Val::Floats(v)) if v.len() == 4 => Ok(()),
-        (T::Coordinate, Val::Ints(v)) if v.len() == 3 => Ok(()),
-        (T::Intpair, Val::Ints(v)) if v.len() == 2 => Ok(()),
+        (T::Unknown, Val::Int(_)) => Ok(()),
+        (kind, value) if scalar_fits(kind, value) => Ok(()),
         (T::Object, Val::Obj(obj)) => {
             check_obj(field.class.as_deref(), None, obj, &format!("{at} f{num}"))
         }
@@ -464,7 +450,12 @@ pub(crate) fn check_value(field: &FieldDef, value: &Val, at: &str) -> Result<(),
         (T::Stringmap, Val::StrMap(entries)) => {
             check_elements(field, entries.iter().map(|(_, v)| v), at)
         }
-        _ => Err(wrong()),
+        _ => Err(BuildError::WrongType {
+            at: at.to_owned(),
+            num,
+            expected: field.kind,
+            got: kind_name(value),
+        }),
     }
 }
 
@@ -527,8 +518,8 @@ pub(crate) fn check_elements<'v>(
     Ok(())
 }
 
-/// Whether a value of this kind is what a field of the scalar or fixed-array type `kind` takes, as
-/// [`check_value`] has it; `false` for a container or object type.
+/// Whether a value of this kind is what a field of the scalar or fixed-array type `kind` takes;
+/// `false` for a container or object type, and for [`FieldType::Unknown`].
 fn scalar_fits(kind: FieldType, value: &Val) -> bool {
     use FieldType as T;
     match (kind, value) {

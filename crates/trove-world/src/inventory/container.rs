@@ -1,7 +1,7 @@
 //! A player's containers: what each is, and the slot moves the client's inventory class makes.
 //!
 //! FACT for the kinds, registry indices, global slots and stack limits (docs/research/gear-inventory.md
-//! section 2.1, the component YAML); the sizes are OBSERVED or the owner's decisions
+//! section 2.1, the component YAML); the sizes are OBSERVED or ours
 //! ([`ContainerKind::default_size`]).
 
 use std::time::Instant;
@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use super::InventoryRefusal;
 use super::item::{Item, ItemData, Slot};
 use crate::events::EntityIds;
+
+/// The Escrow's slots, the stacks a side the trade window shows (FACT, `FUN_140394840` opens it
+/// with 16 a side, design F31; data/trading.yaml's `trade.escrow_slots`, client-fixed).
+pub const ESCROW_SLOTS: usize = 16;
 
 /// A container of a player's (docs/research/gear-inventory.md section 2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,17 +54,29 @@ pub enum ContainerKind {
     Deleted,
     /// `OverflowInventory` (INFERRED: items that did not fit).
     Overflow,
-    /// `ServiceInventory` (0x822): a community chest's storage, which the client's chest window
-    /// shows and its `GiveTo` and `TakeFrom` name (registry index 1041, OBSERVED on the rig
-    /// 2026-10-27; FACT the component, its slots in section 0 field 0 as a container's). The
-    /// chest prefab's own `FlatInventory` (0x16, index 11) is not what the window uses. Never a
-    /// player's: [`ContainerKind::ALL`] leaves it out, and the chests keep it (`crate::chests`).
+    /// `Escrow` (0xE2, index 113): what the player offers in a trade, 16 stacks (FACT the
+    /// component and its 9,999 stack limit; design F31). Others are shown it, as the partner's
+    /// window reads it (design F5). Only the trade's moves fill and empty it
+    /// ([`super::Inventory::into_escrow`], [`super::Inventory::out_of_escrow`],
+    /// [`super::Inventory::pour_escrow`]); every other operation refuses it. Kept compact from
+    /// slot 0 (ours; the official deltas named one element of a 16-slot vector, OBSERVED).
+    Escrow,
+    /// `ServiceInventory` (0x822): a community chest's storage, which the chest window shows and
+    /// its `GiveTo` and `TakeFrom` name (registry index 1041, OBSERVED on the rig; FACT the
+    /// component). The chest prefab's own `FlatInventory` (0x16) is not what the window uses.
+    /// Never a player's: [`ContainerKind::ALL`] leaves it out, and the chests keep it
+    /// (`crate::chests`).
     Service,
+    /// The club chests' `ServiceInventory` (0x1A6, registry index 211; FACT `FUN_14073bdd0`, its
+    /// slots in section 0 field 0 as 0x822's, the component schema): the `clubchest` and
+    /// `officerchest` world services' storage, which the window shows and the moves name (G11).
+    /// Never a player's, as [`ContainerKind::Service`].
+    ClubService,
 }
 
 impl ContainerKind {
     /// Every kind, in this order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Adventure,
         Self::Build,
         Self::Bar,
@@ -78,6 +94,7 @@ impl ContainerKind {
         Self::PersonalChest6,
         Self::Deleted,
         Self::Overflow,
+        Self::Escrow,
     ];
 
     /// The six personal chests.
@@ -129,7 +146,9 @@ impl ContainerKind {
             Self::PersonalChest6 => 1047,
             Self::Deleted => 341,
             Self::Overflow => 168,
+            Self::Escrow => 113,
             Self::Service => 1041,
+            Self::ClubService => 211,
         }
     }
 
@@ -169,7 +188,8 @@ impl ContainerKind {
 
     /// Whether other players are shown its slots: the bag, the bar, the class inventory, the
     /// geode bag, the discovery bag and the modules (FACT, each class's predicate at vtable +0x218;
-    /// OBSERVED on the strangers of S1).
+    /// OBSERVED on the strangers of S1), and the Escrow (FACT, its public section 0; OBSERVED, a
+    /// bystander was sent a trader's Escrow, design F5).
     #[must_use]
     pub const fn shown_to_others(self) -> bool {
         matches!(
@@ -180,6 +200,7 @@ impl ContainerKind {
                 | Self::Geode
                 | Self::Discovery
                 | Self::Modules
+                | Self::Escrow
         )
     }
 
@@ -197,12 +218,12 @@ impl ContainerKind {
         )
     }
 
-    /// Its size in [`super::Inventory::new`]: the bag 150 and the geode bag the same (the owner's
-    /// decision 1; the geode bag is the bag's size in every player of the goldens, OBSERVED), the
+    /// Its size in [`super::Inventory::new`]: the bag 150 and the geode bag the same (ours;
+    /// the geode bag is the bag's size in every player of the goldens, OBSERVED), the
     /// build bag 55, the class inventory 18 classes × 6, the currency bag 500, the discovery bag
     /// and the modules 25, each personal chest 50, the Deleted list 100, the overflow 1 (OBSERVED
-    /// in the goldens), the gems 18 classes × 12 ([`super::GEM_SLOTS`]) and the bar 60 (FACT, its
-    /// constructor).
+    /// in the goldens), the gems 18 classes × 12 ([`super::GEM_SLOTS`]), the bar 60 (FACT, its
+    /// constructor) and the Escrow [`ESCROW_SLOTS`].
     #[must_use]
     pub const fn default_size(self) -> usize {
         match self {
@@ -221,8 +242,9 @@ impl ContainerKind {
             | Self::PersonalChest6 => 50,
             Self::Deleted => 100,
             Self::Overflow => 1,
-            // A community chest's: as many as its prefab holds (`crate::chests`).
-            Self::Service => 0,
+            Self::Escrow => ESCROW_SLOTS,
+            // A chest's: as many as its prefab or its club holds (`crate::chests`).
+            Self::Service | Self::ClubService => 0,
         }
     }
 
@@ -528,6 +550,23 @@ impl Container {
         if !self.trashed.is_empty() {
             self.trashed.swap(a, b);
         }
+    }
+
+    /// Empties slot `at` and moves every later slot one back, each stack keeping its entity: the
+    /// Escrow's compaction ([`ContainerKind::Escrow`]).
+    pub(super) fn close_gap(&mut self, at: usize) {
+        if at < self.slots.len() {
+            self.slots.remove(at);
+            self.slots.push(None);
+        }
+    }
+
+    /// The slot after the last filled one, 0 for an empty container.
+    pub(super) fn after_last(&self) -> usize {
+        self.slots
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |at| at + 1)
     }
 
     /// Notes when the item at `at` came into the Deleted list.

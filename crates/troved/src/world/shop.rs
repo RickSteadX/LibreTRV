@@ -1,4 +1,4 @@
-//! The store, as far as the class page needs it (docs/showcase.md, step P6): the client's store
+//! The store, as far as the class page needs it: the client's store
 //! events, read here, and the answers troved gives, in the forms S1 showed
 //! (docs/research/showcase-store.md, docs/research/s7-net-events.md section 11).
 //!
@@ -26,33 +26,33 @@ use crate::world::content::{
 use crate::world::net_event::Param;
 
 /// The client asks for the products of a category (OBSERVED).
-pub const REQUEST_PRODUCT_LIST: &str = "RequestProductList";
+pub(crate) const REQUEST_PRODUCT_LIST: &str = "RequestProductList";
 /// The server's answer, one product book (OBSERVED).
-pub const HANDLE_PRODUCT_BOOK_RESPONSE: &str = "HandleProductBookResponse";
+pub(crate) const HANDLE_PRODUCT_BOOK_RESPONSE: &str = "HandleProductBookResponse";
 /// The Deals tab's seconds left, before its book (OBSERVED).
-pub const HANDLE_DEALS_EXPIRATIONS: &str = "HandleDealsExpirations";
+pub(crate) const HANDLE_DEALS_EXPIRATIONS: &str = "HandleDealsExpirations";
 /// Sent with every product-list request or merchant interaction; S1 answered none (OBSERVED).
-pub const REQUEST_BALANCE_UPDATE: &str = "RequestBalanceUpdate";
+pub(crate) const REQUEST_BALANCE_UPDATE: &str = "RequestBalanceUpdate";
 /// Sent once per login on another entity (field 4 = 109); S1 answered none (OBSERVED).
-pub const UPDATE_FEATURED_PRODUCT: &str = "UpdateFeaturedProduct";
+pub(crate) const UPDATE_FEATURED_PRODUCT: &str = "UpdateFeaturedProduct";
 /// The client asks how it may pay (OBSERVED).
-pub const REQUEST_PAYMENT_METHODS: &str = "RequestPaymentMethods";
+pub(crate) const REQUEST_PAYMENT_METHODS: &str = "RequestPaymentMethods";
 /// The server's answer (OBSERVED).
-pub const HANDLE_PAYMENT_METHODS: &str = "HandlePaymentMethods";
+pub(crate) const HANDLE_PAYMENT_METHODS: &str = "HandlePaymentMethods";
 /// The client buys a product, `(string product, string currency, int -1)` (OBSERVED).
-pub const REQUEST_PURCHASE: &str = "RequestPurchase";
+pub(crate) const REQUEST_PURCHASE: &str = "RequestPurchase";
 /// The server's answer to a purchase (OBSERVED).
-pub const HANDLE_PURCHASE_UPDATE: &str = "HandlePurchaseUpdate";
+pub(crate) const HANDLE_PURCHASE_UPDATE: &str = "HandlePurchaseUpdate";
 /// The server's item RPC to the player (OBSERVED, s7-net-events section 9.1).
-pub const RECEIVE_ITEM_RPC: &str = "ReceiveItemRPC";
+pub(crate) const RECEIVE_ITEM_RPC: &str = "ReceiveItemRPC";
 /// The item RPC that ends a grant (OBSERVED for the class coin).
-pub const ON_GRANT_COMPLETE: &str = "OnGrantComplete";
+pub(crate) const ON_GRANT_COMPLETE: &str = "OnGrantComplete";
 /// The item RPC that shows an unlocker's product (OBSERVED for the mana unlocker).
-pub const ON_PRODUCT_LOADED: &str = "OnProductLoaded";
+pub(crate) const ON_PRODUCT_LOADED: &str = "OnProductLoaded";
 /// The server's word that the store's books changed (FACT, the exe's net events).
-pub const HANDLE_MTX_SCHEDULED_EVENT: &str = "HandleMTXScheduledEvent";
+pub(crate) const HANDLE_MTX_SCHEDULED_EVENT: &str = "HandleMTXScheduledEvent";
 /// The server's word that the player's Patron level changed (FACT, the exe's net events).
-pub const HANDLE_PATRON_LEVEL_CHANGE: &str = "HandlePatronLevelChange";
+pub(crate) const HANDLE_PATRON_LEVEL_CHANGE: &str = "HandlePatronLevelChange";
 
 /// The client's store events troved takes (module docs).
 pub const STORE_EVENTS: [&str; 5] = [
@@ -179,7 +179,7 @@ pub enum Bought {
 
 /// The frames that answer a purchase (module docs), in order, to the player of entity `own`.
 #[must_use]
-pub fn purchase_frames(
+pub(crate) fn purchase_frames(
     own: u64,
     product: &[u8],
     currency: &[u8],
@@ -212,6 +212,8 @@ pub fn purchase_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trove_codec::typed::Message;
+
     use crate::reading;
     use crate::world::classes::CLASS_NUMBERS;
     use crate::world::content::{CLASS_PAGE, ClassPage, StoreData, empty_book};
@@ -229,8 +231,6 @@ mod tests {
             message.field(4).and_then(|f| f.value.as_int()),
         )
     }
-
-    use trove_codec::typed::Message;
 
     #[test]
     fn store_events_read_in_the_official_layout() {

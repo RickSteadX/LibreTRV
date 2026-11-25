@@ -252,8 +252,10 @@ impl AdminBackend for Fake {
                 to_result(&granted(&params.prefab.to_string(), None))
             }
             Request::GearGrant(params) => {
-                let prefab = params.prefab.map(|prefab| prefab.to_string());
-                let prefab = prefab.unwrap_or_else(|| "equipment/zq_hat_party".to_owned());
+                let prefab = params.prefab.map_or_else(
+                    || "equipment/zq_hat_party".to_owned(),
+                    |prefab| prefab.to_string(),
+                );
                 let made = MadeItem {
                     prefab: prefab.clone(),
                     name: Some("Zq Party Hat".to_owned()),

@@ -1,10 +1,9 @@
-//! An admin's change of a class's progress and of a player's Trove mastery end to end
-//! (docs/gear-plan.md step 9c): `xp.grant` over the admin socket reaches a player in the hub as a
-//! kill's experience does, its level up with it, and `level.set` of an account in no world is
-//! stored for its next entry; `mastery.set` in no world is in the next entry's 0x1C4, and
-//! `mastery.grant` reaches the player at once on the mastery's component; `boards.show` and
-//! `boards.clear` read and clear an experience board; a `SetSubclass` is answered after the equip
-//! delay and a refusal at once. Every value is made up.
+//! An admin's change of a class's progress and of a player's Trove mastery end to end: `xp.grant`
+//! over the admin socket reaches a player in the hub as a kill's experience does, its level up with
+//! it, and `level.set` of an account in no world is stored for its next entry; `mastery.set` in no
+//! world is in the next entry's 0x1C4, and `mastery.grant` reaches the player at once on the
+//! mastery's component; `boards.show` and `boards.clear` read and clear an experience board; a
+//! `SetSubclass` is answered after the equip delay and a refusal at once. Every value is made up.
 
 mod support;
 
@@ -367,8 +366,8 @@ async fn an_admins_experience_ranks_this_week_and_a_cleared_board_stays_empty() 
 const SUBCLASS_GLYPH: u64 = 900_000_000_000_963;
 const SUBCLASS_EMAIL: &str = "zq.subclass@example.invalid";
 
-/// `SetSubclass (int class, int subclass, bool false)` on `actor`, the bool a uint 0,, field 4 = `constant` (10 as the
-/// real client sends it).
+/// `SetSubclass (int class, int subclass, bool false)` on `actor`, the bool a uint 0, field 4 =
+/// `constant` (10 as the real client sends it).
 fn set_subclass(actor: u64, (class, subclass): (i64, i64), constant: u32) -> RawMessage {
     let params = [Param::Int(class), Param::Int(subclass), Param::Uint(0)];
     wire::WorldNetEvent {
@@ -402,8 +401,8 @@ async fn subclass_answer(conn: &mut Client, entity: u64) -> i64 {
     }
 }
 
-/// The Subclasses window's request over a game connection (the subclass and star chart design,
-/// section 4; docs/research/client-crashes.md section 8): an accepted `SetSubclass` is answered no
+/// The Subclasses window's request over a game connection (docs/research/client-crashes.md
+/// section 8): an accepted `SetSubclass` is answered no
 /// sooner than `EQUIP_ANSWER_DELAY`, its reply then the own 0x14 naming it in f8; one in another
 /// field 4 gets nothing, a refused one `-1` at once, and one sent while another waits `-1` before
 /// the waiting one's answer.

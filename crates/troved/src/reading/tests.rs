@@ -26,7 +26,7 @@ fn round_trip(message: &RawMessage) -> RawMessage {
     RawMessage::parse_hinted(message.encode().unwrap(), &wire::HINTS).unwrap()
 }
 
-/// `[uleb type][uleb body length][body]`, as the builders framed a component before step 2.3.
+/// `[uleb type][uleb body length][body]`, the builders' earlier framing of a component.
 fn framed_as_before(kind: u64, body: &[u8]) -> Vec<u8> {
     let mut out = Writer::with_capacity(body.len() + 4);
     out.varint(kind).length_delimited(body);
@@ -320,7 +320,7 @@ fn parsers_accept_the_official_delta_forms() {
         states,
     ]
     .concat();
-    let list = [at.clone(), rest.clone()].concat();
+    let list = [&at[..], &rest[..]].concat();
     assert_eq!(list.len(), 241);
     let birth = UpdateView::parse(&list).unwrap();
     assert_eq!(

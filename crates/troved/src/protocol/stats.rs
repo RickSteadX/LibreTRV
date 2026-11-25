@@ -1,4 +1,4 @@
-//! A player's stats component 0x0E (docs/gear-plan.md step 7): what its own entity carries and
+//! A player's stats component 0x0E: what its own entity carries and
 //! how a change goes out, from trove-world's sheet (`trove_world::stats`).
 //!
 //! | Form | Fields | Basis |
@@ -264,10 +264,10 @@ mod tests {
         let class = sheet.set(Source::Class, vec![power_rank_modifier(30, CLASS_LABEL)]);
         let effect = sheet.set(Source::Bonuses, vec![ward(11, -0.25), ward(8, 20.0)]);
         let warded: Vec<u64> = effect.added.iter().map(|(key, _)| *key).collect();
-        let mut added = class.added.clone();
+        let mut added = class.added;
         added.extend(effect.added.iter().cloned());
         added.sort_by_key(|(key, _)| *key);
-        let mut removed = class.removed.clone();
+        let mut removed = class.removed;
         removed.extend(&effect.removed);
         removed.sort_unstable();
         let both = StatChange {

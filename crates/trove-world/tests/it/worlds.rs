@@ -1,4 +1,4 @@
-//! The adventure worlds of a tier (docs/worlds-plan.md step W3): one per tier, made on first need
+//! The adventure worlds of a tier: one per tier, made on first need
 //! and kept, made anew only by an admin, or by a visit once it has expired (`world_lifetime`);
 //! and, against the user's install, the names and assets the built-in recipes take.
 
@@ -41,7 +41,7 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
         ..options()
     };
     let novice = ZoneLevel::NOVICE;
-    // The seed is the caller's (troved draws one); the base seed no longer counts.
+    // The seed is the caller's (troved draws one); the base seed does not count.
     let expected = TierWorld::new(novice, TierWorld::seed_for(0, novice));
     let world = {
         let (mut t, seen) = recording(Store::open(&path).unwrap(), options.clone());

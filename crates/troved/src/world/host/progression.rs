@@ -1,5 +1,5 @@
-//! A player's progression systems on the wire (the subclass and star chart design, sections 2.3
-//! and 4; trove-world's [`trove_world::progression`] keeps the rules), the Star Chart among them.
+//! A player's progression systems on the wire, the Star Chart among them; trove-world's
+//! [`trove_world::progression`] keeps the rules.
 //!
 //! The Grand Orrery and the other benches carry 0x7EC (`Station::progression`); their interaction
 //! stays unanswered and the client opens the window (INFERRED, the call site not traced). The
@@ -71,7 +71,6 @@ pub(crate) enum ProgressionRefused {
     Store(#[from] StoreError),
 }
 
-/// The systems troved answers, from the built-in data/progression.yaml.
 pub(super) fn served() -> &'static [String] {
     static DATA: LazyLock<ProgressionFile> =
         LazyLock::new(|| serde_norway::from_str(PROGRESSION_YAML).expect("data/progression.yaml"));
@@ -128,7 +127,7 @@ impl WorldHost {
         let Some(member) = self.members.get(&session) else {
             return Vec::new();
         };
-        let content = Arc::clone(self.registry.content());
+        let content = self.registry.content();
         let lacks = |_: &RecipeItem| None;
         let holder = InWorld {
             registry: &self.registry,
@@ -257,8 +256,8 @@ impl WorldHost {
             .profile()
             .owned_classes(member.account)
             .unwrap_or_default();
-        let (content, players) = (Arc::clone(self.registry.content()), self.entry.players());
-        let lacks = |result: &RecipeItem| unlocks::lacks(&content, players, member, &owned, result);
+        let (content, players) = (self.registry.content(), self.entry.players());
+        let lacks = |result: &RecipeItem| unlocks::lacks(content, players, member, &owned, result);
         let holder = InWorld {
             registry: &self.registry,
             session,
@@ -345,8 +344,7 @@ impl WorldHost {
         account: AccountId,
         (system, node, action): (&str, &str, ProgressionAction),
     ) -> Result<bool, ProgressionRefused> {
-        let content = Arc::clone(self.registry.content());
-        let chart = (content.progression.get(system))
+        let chart = (self.registry.content().progression.get(system))
             .filter(|_| served().iter().any(|s| s == system))
             .ok_or_else(|| ProgressionRefused::NotServed(system.to_owned()))?;
         let session = self.admin_session(account);
@@ -388,7 +386,6 @@ impl WorldHost {
         session.filter(|session| self.registry.world_of(*session).is_some())
     }
 
-    /// `session`'s player's statuses, by system.
     fn progression_statuses(&self, session: SessionId) -> BTreeMap<String, Status> {
         let member = self.members.get(&session);
         member

@@ -7,8 +7,8 @@
 //! - **P1**: the form follows directly from what P1 checks (the cited section of
 //!   p1-message-layer.md).
 //! - **INFERRED**: chosen here to fit what S1 and P1 show where they say nothing more.
-//! - **PROVISIONAL**: a placeholder until a capture or spike S4 shows the official form; the
-//!   spike that settles it is named. Change these here, and only here.
+//! - **PROVISIONAL**: a placeholder until a capture shows the official form. Change these here,
+//!   and only here.
 //!
 //! A few choices act on behaviour rather than on message content, so they live where they act.
 //! They are listed here so that this module stays the one index of what a capture may change:
@@ -25,7 +25,7 @@
 //! | The client's logout notice ([`logout_reason`]) ends the session cleanly | `auth` | OBSERVED (s2b-s7a section 3.4) |
 //! | A world port tells game and map-data connections apart by the first message | `world` | OBSERVED: map data goes to the world connection's IP and port (s1-capture-results section 4.1) |
 //! | `WORLD_DATA` goes out at the first channel join, or at `WORLD_READY` if no join came | `world::game` | OBSERVED order (s2b-s7a section 4.1) |
-//! | A world troved lays out itself gets its own `WORLD_DATA` ([`world_data`]): the world definition built from the layout trove-world generates its ground from, every field troved does not model at the client's default; the hub keeps the captured one | `protocol::world_data` (docs/worlds-plan.md W7) | FACT classes and layout (w2 sections 1 to 5); OBSERVED forms |
+//! | A world troved lays out itself gets its own `WORLD_DATA` ([`world_data`]): the world definition built from the layout trove-world generates its ground from, every field troved does not model at the client's default; the hub keeps the captured one | `protocol::world_data` | FACT classes and layout (w2 sections 1 to 5); OBSERVED forms |
 //! | The map-data connection answers with the ack-ack at once and sends its map data [`MAP_DATA_AFTER_WORLD_DATA`] after the world connection has sent `WORLD_DATA` | `world::mapdata`, `sessions` | OBSERVED order (s2b-s7a section 4.1); the delay is INFERRED |
 //! | The map-data connection stays open until the world connection ends | [`MAP_DATA_LIFETIME`] | OBSERVED (s1-capture-results section 4.1) |
 //! | `NET_KEEPALIVE` every `timeouts.keepalive` (2 s) on the AS only, and an answer to every [`auth_ping_answer`]; none on world or map data; map data gets [`mapdata_ping`] instead | `auth`, `world::mapdata`, config | OBSERVED (s1-capture-results section 4.2) |
@@ -34,7 +34,7 @@
 //! | A send the client takes no data of for `timeouts.idle` (60 s when off) closes the connection | `net` (`Conn::send`) | INFERRED: a client that stops reading is as lost as a silent one |
 //! | Before login, a frame above `limits.max_login_frame` ([`DEFAULT_MAX_LOGIN_FRAME`]) closes the connection unparsed | `net` (`Conn::recv`) | INFERRED: what a login holds; the largest client body in S1 was 1,424 bytes |
 //! | Messages are parsed within [`PRE_AUTH_LIMITS`] until the connection's login, within [`IN_GAME_LIMITS`] after; after the login a message whose fields do not parse is skipped, not counted as an anomaly | `net` (`Conn::recv`), typed decoding in `auth` and `world` | INFERRED; S1's client sends messages a codec may not read (s1-gameplay-messages section 8) |
-//! | What the server sends during a world entry: the official entry, cut from a capture without the own entity, its parts held as the schema set's structs where it has them, troved's ids put in and the player's own entity built | [`crate::HubEntry`] | OBSERVED: S1's entry (s2b-s7a sections 4 and 5), with which the real client enters since S4 |
+//! | What the server sends during a world entry: the official entry, cut from a capture without the own entity, its parts held as the schema set's structs where it has them, troved's ids put in and the player's own entity built | [`crate::HubEntry`] | OBSERVED: S1's entry (s2b-s7a sections 4 and 5), with which the real client enters (s4-real-client-results) |
 //! | Players appear on the world's spawn block as trove-world gives it (the hub's: 63, 85, 64) | `world` | OBSERVED for the hub (s1-gameplay-messages section 3.4); trove-world's terrain otherwise |
 //! | Entity ids come from trove-world's one counter for the whole process ([`trove_world::EntityIds`]): a player's and those its own entity embeds handed out at the world login, a placed object's the first time trove-world shows it to a player, a mob's and its ability's at its birth, and a class switch's new entities' when the world host makes them | `server`, trove-world `PlayerSeed::entity`, `ObjectView::entity`, `Registry::spawn_mobs`, `Registry::next_entity_id` | INFERRED: unique across worlds, known to the entry content |
 //! | The world's id on the wire is negative ([`wire_world_id`]) | `world` | OBSERVED sign; the value is INFERRED |
@@ -44,10 +44,10 @@
 //! | The store's events of component 0xA6 are answered by `crate::world::shop` with the builders of the section "The store": the catalogue's books (`crate::world::content::Catalog`): the class page troved builds from its class table at 0 credits (`crate::world::content::ClassPage`), data/store.yaml's products on the Gems, Crystal, Dragons, More, Style, New and Unlocks tabs, an empty book for other categories; the payment methods, a class purchase answered as the class coin's grant, anything else refused in S1's form; the account's wallet in the own 0xA6 (fields 1 and 2) at the entry and in an own update at each change; the own update after a class switch or purchase is a built player's class rebuilt by the builder | `world::game`, `world::shop` | OBSERVED forms (docs/research/showcase-store.md); the book's classes FACT; the purchase of a class INFERRED from the coin's grant |
 //! | The client's class number names a class through one table, [`crate::world::classes::ClassNumbering`]; a number outside it is refused | `world::classes` | OBSERVED: the exe's class enum, 18 classes |
 //! | Players arrive as [`player_full_data_of`] with the entity the hub entry builds for the others ([`crate::HubEntry::others_entity`]: the player's own entity less what only its owner gets), and leave as [`player_removed`]; the others learn of a class switch through an [`entity_update`] of the components it builds for them ([`crate::HubEntry::class_change_components`]), never a `SetClass` | `world::host` | OBSERVED messages (s1-gameplay-messages sections 4.3 and 5); the entities inside are INFERRED |
-//! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, or a global channel of the same language) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
-//! | `!spawn` brings a mob of the data's roster (data/mobs.yaml) into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`], docs/refactor.md step 4.2), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions (docs/refactor.md step 5.2), which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
+//! | A chat line (`SD_SEND_CHAT`) starting with `!` from an account in `admin.chat_accounts` is an admin command, answered with a [`system_line`] on the AS; every other line, a `!` line of anyone else included, is relayed as a [`player_line`] to the players who hear its channel (its world's say or world channel, a global channel of the same language, or a club's channel to its members with Listen) and echoed to the speaker | `auth`, `chat` | the system line's and the player line's forms OBSERVED (s2b-s7a section 2.5, s7-spawn-and-chat section 6.2); the commands are ours |
+//! | `!spawn` brings a mob of the data's roster (data/mobs.yaml) into being for every player of the admin's world as a form-A [`object_spawn`] whose override list troved builds over the mob's own prefab ([`crate::world::content::MobCatalog`]), then [`object_activation`] [`ACTIVATION_DELAY`] later; a player who enters later gets both after the players present; `!despawn` sends [`object_despawn`]. Where the mobs stand, their ids, what they do after their birth and every hit, a player's and a mob's, are trove-world's decisions, which `world::host` encodes with the builders of "Mobs and combat" below | `chat`, `world::host`, trove-world `Registry::spawn_mobs`, `Registry::strike`, `Registry::tick` | OBSERVED forms, values and timing (s7-spawn-and-chat sections 3 to 5, s7-mob-assets section 5.4); that the mobs S1 did not show take the same overrides is INFERRED |
 //!
-//! What this server never does: send `WORLD_XC_CHALLENGE` (docs/03 §2.5), invent a type id the
+//! What this server never does: send `WORLD_XC_CHALLENGE`, invent a type id the
 //! schema does not have. Known gaps, documented instead of filled:
 //!
 //! - **Cornerstones have their plots and the claim on the wire** (the `cornerstones` module).
@@ -61,6 +61,7 @@ mod auth;
 mod boards;
 pub mod challenges;
 mod claims;
+pub mod clubs;
 mod cornerstones;
 mod crafting;
 mod daily_bonus;
@@ -69,6 +70,7 @@ mod events;
 mod inventory;
 mod loot;
 mod mapdata;
+mod market;
 mod merchants;
 mod metrics;
 mod new_player;
@@ -84,109 +86,130 @@ mod world_login;
 
 pub(crate) use abilities::FUEL_COMPONENT;
 pub use abilities::{
-    AbilityEntitySpawn, Allegiance, CooldownChange, CooldownEntry, DEFAULT_MODIFIER_FLAGS,
-    EffectAdd, EffectChange, EffectMap, EffectMapChange, EffectRefresh, InheritedStats, Model,
-    ModifierEntry, PLAYER_TEAM, ability_entity_spawn, cooldowns_delta, cooldowns_update,
-    effect_damage_received, effect_refresh_rpc, effects_delta, effects_update, mob_ai_flags,
-    modifier_entry, modifiers_delta, modifiers_update, nothing_dealt, on_damage_modified,
-    set_combat_energy_local, set_hit_invincibility, slot_touch,
+    AbilityEntitySpawn, CooldownChange, EffectMap, InheritedStats, Model, PLAYER_TEAM,
+    ability_entity_spawn, effects_delta, modifier_entry, nothing_dealt,
 };
-pub use abilities::{FuelEntry, fuel_body, fuel_update, on_fuel_changed};
+pub(crate) use abilities::{
+    Allegiance, CooldownEntry, EffectAdd, EffectChange, EffectMapChange, EffectRefresh,
+    ModifierEntry, cooldowns_update, effect_damage_received, effect_refresh_rpc, effects_update,
+    mob_ai_flags, modifiers_update, on_damage_modified, set_combat_energy_local,
+    set_hit_invincibility, slot_touch,
+};
+pub(crate) use abilities::{FuelEntry, fuel_body, fuel_update, on_fuel_changed};
 pub use auth::{
-    AUTH_PING_STEP, CLUSTER_NAME, GLOBAL_CHANNEL, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL,
-    LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND, REQUEST_NAME_VALUE, RESP2_TOKEN_MIN,
-    SAY_CHANNEL, SYSTEM_LINE_KIND, WORLD_CHANNEL, WORLD_INFO_FIELD_3, WORLD_INFO_FIELD_7,
-    WORLD_INFO_HUB_FIELD_6, WorldInfo, account_name, auth_handshake_accepted,
-    auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2, global_channel_joined,
+    AUTH_PING_STEP, GLOBAL_CHANNEL, RESP2_TOKEN_MIN, SAY_CHANNEL, WORLD_CHANNEL,
+    auth_handshake_accepted, auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2,
     keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
-    world_channel_name, world_info, world_kind_number, world_line,
+    world_channel_name, world_info,
 };
-pub use boards::{
+pub(crate) use auth::{
+    GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL, LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND,
+    SYSTEM_LINE_KIND, WorldInfo, account_name, global_channel_joined, world_kind_number,
+    world_line,
+};
+pub(crate) use boards::{
     BOARD_OK, BOARD_THROTTLED, BOARD_UNAVAILABLE, BoardRow, CONTESTS_COMPONENT, ContestTier,
     LEADERBOARDS_COMPONENT, board_entries, board_favorites_body, board_favorites_delta,
     contests_body,
 };
-pub use claims::{
-    ADHOC_CLASS, CLAIMS_COMPONENT, GIFT_TEXTS, PURCHASE_TEXT, adhoc_element, claim_all_answer,
-    claim_answer, claim_element, claim_id, claims_body, claims_delta, claims_update, delta_update,
-    seen_answer,
+pub(crate) use claims::{
+    ADHOC_CLASS, GIFT_TEXTS, PURCHASE_TEXT, adhoc_element, claim_all_answer, claim_answer,
+    claim_id, claims_body, claims_delta, claims_update, delta_update,
 };
+pub use claims::{CLAIMS_COMPONENT, claim_element, seen_answer};
 pub use cornerstones::{
-    CORNERSTONES_COMPONENT, HeldCornerstones, PLOT_COMPONENT, PLOT_PREFAB, PlotInfo,
-    SIGN_COMPONENT, SlotAnswer, chunk_lit, claim_effects, cornerstones_body, owner_damage,
-    owner_update, plot_damage, plot_spawn, plot_update, ready_lights, slot_answer,
+    CORNERSTONES_COMPONENT, PLOT_COMPONENT, PLOT_PREFAB, PlotInfo, SIGN_COMPONENT, claim_effects,
+    plot_spawn, ready_lights,
 };
-pub use crafting::{
-    CRAFTING_COMPLETE, CRAFTING_COMPONENT, CraftingChange, crafting_body, crafting_complete,
-    crafting_update, random_collectable, recipe_learnt, recipe_unlock_fail, station_spawn,
+pub(crate) use cornerstones::{
+    HeldCornerstones, SlotAnswer, chunk_lit, cornerstones_body, owner_damage, owner_update,
+    plot_damage, plot_update, slot_answer,
 };
-pub use daily_bonus::{DAILY_BONUS_SERVICE, daily_bonus_body, login_bonus};
-pub use entities::BOAT_KIND;
-pub use entities::bullet_turned;
+pub use crafting::CRAFTING_COMPONENT;
+pub(crate) use crafting::{
+    CraftingChange, crafting_body, crafting_complete, crafting_update, random_collectable,
+    recipe_learnt, recipe_unlock_fail, station_spawn,
+};
+pub(crate) use daily_bonus::{DAILY_BONUS_SERVICE, daily_bonus_body, login_bonus};
+pub(crate) use entities::BOAT_KIND;
+pub(crate) use entities::bullet_turned;
+pub(crate) use entities::fishing_state_update;
 pub(crate) use entities::walk_slow;
 pub use entities::{
-    ACTIVATION_DELAY, ALLY_TAG, BulletSpawn, CLASS_COMPONENT, COLLISION_MASK, CONVEYANCE_COMPONENT,
-    CONVEYANCE_HIDE_REASON, DEAD_COLLISION_MASK, DEAD_HIDE_MASK, EQUIPMENT_COMPONENT,
-    HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_STATES, MOB_TEAM, MobState, ON_FOOT,
-    QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, TRANSFORM_COMPONENT, TURRET_IDLE, TURRET_SHOOT,
-    WINGS_KIND, WINGS_SLOT, alive_update, ally_activation, ally_pace, ally_spawn,
-    build_mode_update, bullet_spawn_of, cell_origin, conveyance_body, conveyance_component,
-    conveyance_kind, conveyance_update, death_save_update, death_update, entity_update,
-    facing_update, ground_update, health_component, health_update, hide_mask_component,
-    hide_mask_update, input_update, liquid_update, locomotion_state, minion_target, mob_awoke,
-    mob_cast, mob_locomotion, mob_motion_component, mob_pace, mob_position, mob_state,
-    mob_state_of, mob_transform_component, object_activation, object_despawn, object_spawn,
-    placed_object_position, placed_object_spawn, placed_object_spawn_with, placed_object_yaw,
-    player_full_data_of, player_removed, predicted_spawn_of, prop_spawn, respawn_gate_closed,
-    respawn_gate_open, scale_update, slot_hide_component, slot_hide_update, transform_component,
-    transform_update, walker_state, yaw_quaternion, zlib_unfinished,
+    ACTIVATION_DELAY, CLASS_COMPONENT, COLLISION_MASK, DEAD_COLLISION_MASK, DEAD_HIDE_MASK,
+    FISHING_STATE_COMPONENT, HEALTH_COMPONENT, MOB_MOTION_COMPONENT, MOB_TEAM, MobState,
+    TRANSFORM_COMPONENT, ally_activation, ally_pace, build_mode_update, bullet_spawn_of,
+    cell_origin, conveyance_component, conveyance_update, death_update, entity_update,
+    health_component, health_update, hide_mask_component, hide_mask_update, input_update,
+    locomotion_state, mob_cast, mob_locomotion, mob_motion_component, mob_pace, mob_state,
+    mob_transform_component, object_activation, object_despawn, object_spawn,
+    placed_object_position, placed_object_spawn, placed_object_yaw, player_full_data_of,
+    player_removed, respawn_gate_open, transform_component, transform_update, walker_state,
+    yaw_quaternion, zlib_unfinished,
 };
-pub use entities::{FISHING_STATE_COMPONENT, fishing_state_update};
-pub use entities::{NO_RIDE_REASON, no_ride_update};
-pub use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
-pub use events::add_external_velocity;
+pub(crate) use entities::{
+    ALLY_TAG, BulletSpawn, CONVEYANCE_COMPONENT, CONVEYANCE_HIDE_REASON, EQUIPMENT_COMPONENT,
+    MOB_STATES, ON_FOOT, QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, TURRET_IDLE, TURRET_SHOOT,
+    WINGS_KIND, WINGS_SLOT, alive_update, ally_spawn, conveyance_body, conveyance_kind,
+    death_save_update, facing_update, ground_update, liquid_update, minion_target, mob_awoke,
+    mob_position, mob_state_of, placed_object_spawn_with, predicted_spawn_of, prop_spawn,
+    respawn_gate_closed, scale_update, slot_hide_update,
+};
+pub(crate) use entities::{NO_RIDE_REASON, no_ride_update};
+pub(crate) use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
+pub(crate) use events::add_external_velocity;
+pub use events::lockbox_opened;
 pub use events::{
-    COMBAT_TEXT_COMPONENT_ID, CombatText, DYING_EFFECTS_COMPONENT_ID, EMOTES, FISHING_COMPONENT_ID,
-    HEALTH_COMPONENT_ID, HitKind, MASTERY_NO_SOURCE, WORLD_SERVICE_ENTITY, WORLD_TIME_SYNC_PERIOD,
-    ally_motion, apply_level_up_effects, begin_interaction, cancel_fishing, cancel_interaction,
-    class_switch_reply, completed_badge, confirm_event, cooldown_complete, damage_received,
-    end_interaction, floor_set_completed, grant_experience, jump_begin_relay, jump_end_relay,
-    mastery_experience, mastery_level_up, mob_attack, mob_motion, net_event_message,
-    on_damage_dealt, on_death_save, on_player_death, on_player_resurrect, parts_lost, ping_answer,
+    COMBAT_TEXT_COMPONENT_ID, FISHING_COMPONENT_ID, HEALTH_COMPONENT_ID, HitKind,
+    WORLD_TIME_SYNC_PERIOD, begin_interaction, cancel_interaction, class_switch_reply,
+    confirm_event, cooldown_complete, end_interaction, lockbox_refused, mob_attack,
+    net_event_message, subclass_reply, world_time_sync,
+};
+pub(crate) use events::{
+    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, consumable_blocked,
+    deconstruct_failed, leap_velocity, upgrade_finished,
+};
+pub(crate) use events::{
+    CombatText, EMOTES, MASTERY_NO_SOURCE, ally_motion, apply_level_up_effects, cancel_fishing,
+    completed_badge, damage_received, floor_set_completed, grant_experience, jump_begin_relay,
+    jump_end_relay, mastery_experience, mastery_level_up, mob_motion, on_damage_dealt,
+    on_death_save, on_player_death, on_player_resurrect, parts_lost, ping_answer,
     play_dying_effects, player_dying_effects, privilege_event, queue_combat_text, rotation_local,
     set_health_local, set_velocity, show_death_ui, spawned_loot, spawned_lure, start_emote,
-    subclass_reply, teleport_to, wings_movement, world_time_sync,
+    teleport_to, wings_movement,
 };
-pub use events::{
-    COOLDOWN_SOUND, apply_effects, box_consumed, buy_back_failed, consumable_blocked,
-    deconstruct_failed, leap_velocity, lockbox_opened, lockbox_refused, upgrade_finished,
+pub(crate) use events::{active_interactable, aim_direction, dash_aim, dash_leap};
+pub(crate) use inventory::{
+    DECONSTRUCTED, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
+    container_body, container_body_with, container_delta, container_wire, deconstructed_body,
+    deconstructed_update, equipment_change, inventory_update, karma_body, lockbox_update,
+    quick_slots_body, service_inventory, stored_item_update,
 };
-pub use events::{active_interactable, aim_direction, dash_aim, dash_leap};
-pub use inventory::{
-    DECONSTRUCTED, KARMA, LookDelta, SlotOverrides, bought_update, chest_spawn, chest_update,
-    container_body, container_body_with, container_delta, container_delta_with, container_wire,
-    deconstructed_body, deconstructed_update, empty_slot, equipment_change, inventory_update,
-    karma_body, lockbox_update, quick_slots_body, service_inventory, slot_value,
-    stored_item_update,
-};
-pub use loot::{
-    LOOT_KIND_BYTE, QUEUED_TEXT, QUEUED_TEXT_COMPONENT_ID, loot_cube_collected, loot_cube_spawn,
-    queued_text,
-};
+pub use inventory::{KARMA, empty_slot};
+pub use loot::{LOOT_KIND_BYTE, QUEUED_TEXT, queued_text};
+pub(crate) use loot::{loot_cube_collected, loot_cube_spawn};
 pub use mapdata::{
     CellOverride, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MAPDATA_FIRST_PING,
-    MAPDATA_PING_PERIOD, MapDataLifetime, block_change, block_change_with, block_damage,
-    column_manifest, column_owner, encoded_column, encoded_column_with, map_column, mapdata_ping,
-    override_lists, plant_stage, zone_state,
+    MAPDATA_PING_PERIOD, block_change, block_damage, column_manifest, column_owner, encoded_column,
+    encoded_column_with, map_column, mapdata_ping, override_lists,
 };
-pub use merchants::{
-    NPC_PURCHASES_FIELD, npc_purchase_counts, npc_purchases_update, purchase_completed,
+pub(crate) use mapdata::{MapDataLifetime, block_change_with, plant_stage, zone_state};
+pub(crate) use market::{
+    MARKET_GENERAL_FAILURE, MARKET_SERVER_UNAVAILABLE, MarketAnswer, MarketRequest,
+    SEARCH_FILTERS_FIELD, SELL_FILTERS_FIELD, filter_echo, market_update, own_listings,
+    search_filter,
 };
-pub use metrics::{
+pub use market::{
+    listing_details, listing_purchased, market_failure, market_listings, market_success,
+};
+pub use merchants::npc_purchase_counts;
+pub(crate) use merchants::{NPC_PURCHASES_FIELD, npc_purchases_update, purchase_completed};
+pub(crate) use metrics::{
     METRICS_COMPONENT, SOULS_COMPONENT, metrics_body, metrics_delta, souls_body, souls_delta,
 };
-pub use new_player::{LOGIN_REWARDS_COMPONENT, LoginDays, login_rewards_body, login_rewards_delta};
-pub use progression::{
+pub use new_player::LOGIN_REWARDS_COMPONENT;
+pub(crate) use new_player::{LoginDays, login_rewards_body, login_rewards_delta};
+pub(crate) use progression::{
     PROGRESSION_COMPONENT, ProgressionShown, progression_body, progression_delta,
     refresh_progression,
 };
@@ -213,8 +236,8 @@ pub use travel::{
     world_transfer,
 };
 pub use world_data::{
-    ADVENTURE_DISPLAY, ADVENTURE_MODE, NO_ZONE_LEVEL, RUN_SCENARIO, SCENARIO_CLASS, Scenario,
-    TOWER_DISPLAY, TWO_LEVELS, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
+    ADVENTURE_DISPLAY, ADVENTURE_MODE, CLUB_SCENARIO, NO_ZONE_LEVEL, RUN_SCENARIO, SCENARIO_CLASS,
+    Scenario, TOWER_DISPLAY, TWO_LEVELS, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
     world_data,
 };
 pub use world_login::{

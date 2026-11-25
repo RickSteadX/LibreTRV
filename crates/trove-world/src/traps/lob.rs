@@ -1,8 +1,8 @@
 //! An aimed trap's lob (FACT, exe 103-457): the ways to throw at a target that moves on
 //! (`FUN_1408861f0`, with the Graphics Gems quartic and cubic of J. Schwarze, `FUN_14089d580` and
 //! `FUN_14089d230`), and the test of a lob's path against the blocks (`FUN_1405a7410`,
-//! `FUN_1405a7110`); a `ThrowTarget`'s pick among them (`FUN_1408865d0`, Shadow Titans step HK2),
-//! and a mob's throw's (step LU2).
+//! `FUN_1405a7110`); a `ThrowTarget`'s pick among them (`FUN_1408865d0`),
+//! and a mob's throw's.
 
 use crate::ability_entities::sweep::first_block;
 use crate::ability_entities::{STEP_SECONDS, distance, unit};
@@ -44,7 +44,6 @@ pub(crate) fn lobs(
     ];
     let mut times: Vec<f32> = Vec::new();
     let mut lobs = Vec::new();
-    #[allow(clippy::cast_possible_truncation)]
     for t in quartic(polynomial.map(f64::from))
         .into_iter()
         .map(|t| t as f32)
@@ -97,8 +96,6 @@ pub(crate) fn cycled(
         let velocity = way.map(|k| k * speed);
         reaches(blocks, (from, velocity, gravity), *there, THROWN_NEAR)
     };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    #[allow(clippy::cast_precision_loss)]
     let start = (roll * lobs.len() as f32) as usize;
     let turn = (0..lobs.len()).map(|k| lobs[(start + k) % lobs.len()]);
     turn.rev().find(clear)

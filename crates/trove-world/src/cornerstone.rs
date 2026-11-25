@@ -9,7 +9,7 @@
 //! of 219 cells), with its fixtures (OBSERVED on the goldens' 19 lots with stations), and saved in
 //! the owner's selected slot ([`CornerstoneSettings`]) as a trove-store revision. While it stands,
 //! a cell the owner never edited shows [`LOT_DEPTH`] cells of [`LOT_BASE`] under the floor and air
-//! over it (the owner's rule, 2026-11-01; OBSERVED, the goldens' lots).
+//! over it (OBSERVED, the goldens' lots).
 //!
 //! A claim raises the build layer by layer, paced by tuning.yaml's `cornerstones` (OBSERVED, every
 //! own claim of the goldens), skipping the cells the client protects, wire bit 30 or the plaza's
@@ -192,7 +192,7 @@ impl Saving {
 const TURN_OFFSET: [[i32; 2]; 4] = [[0, 0], [0, 15], [15, 15], [15, 0]];
 
 /// Where a plot of each facing stands over its lot's column, (x, z) (OBSERVED: 118 plot spawns of
-/// the goldens, one of the 2026-10-21 hub's at facing 2).
+/// the goldens, one of the hub's at facing 2).
 const STAND: [[f32; 2]; 4] = [[8.0, 0.1], [0.1, 8.0], [8.0, 15.9], [15.9, 8.0]];
 
 /// Where a plot stands (troved: the hub entry's captured plots).
@@ -874,7 +874,7 @@ impl PlacedCornerstone {
 
     /// Makes due at `now`, Unix ms, each sprout of the block kind `kind` whose cell `meets` takes
     /// and that grows into something there ([`garden::fits`]), as if planted its sprout row's time
-    /// before (the Insta-Grower, the gardening design's section 5): its next sweep grows it.
+    /// before (the Insta-Grower): its next sweep grows it.
     /// Returns how many.
     pub(crate) fn hasten(
         &mut self,
@@ -1135,9 +1135,9 @@ impl PlacedCornerstone {
         }
     }
 
-    /// Its save: the voxel blob in the lot's frame, the fixtures and the planted cells (crate::garden)
-    /// as the fixtures column, into its slot and over this
-    /// claim's own revision once it has one.
+    /// Its save: the voxel blob in the lot's frame, the fixtures and the planted cells
+    /// ([`crate::garden`]) as the fixtures column, into its slot and over this claim's own revision
+    /// once it has one.
     pub(crate) fn saving(&self, blocks: &BlockCatalog) -> Result<Saving, BlobError> {
         let fixtures = self.fixtures.values().map(|fixture| json!(fixture));
         let elements: Vec<Value> = fixtures

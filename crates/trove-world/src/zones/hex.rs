@@ -53,7 +53,7 @@ impl Hex {
 
     /// The hex a key names (the inverse of [`Hex::key`]).
     #[must_use]
-    pub fn from_key(key: u32) -> Self {
+    pub(crate) fn from_key(key: u32) -> Self {
         Self {
             q: i32::from(key as u16 as i16),
             r: i32::from((key >> 16) as u16 as i16),

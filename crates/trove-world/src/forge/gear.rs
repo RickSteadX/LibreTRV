@@ -1,6 +1,6 @@
-//! What the gear forges do to a piece (gear upgrade design sections 4 to 6): which types it allows
-//! (FACT, 0x100's rule, `FUN_14078a5e0`) and what each changes. Its amounts then follow by the
-//! client's own formula ([`GearData::restat`]), which the window's preview uses too.
+//! What the gear forges do to a piece: which types it allows (FACT, 0x100's rule, `FUN_14078a5e0`)
+//! and what each changes. Its amounts then follow by the client's own formula
+//! ([`GearData::restat`]), which the window's preview uses too.
 
 use trove_content::tables::{ItemDef, StatRoll, item_rarity, slot_type, upgrade_type};
 
@@ -59,14 +59,14 @@ pub(super) fn allows(
 }
 
 /// `upgrade`, which `piece` of `def` allows ([`allows`]), done to it: AddStat appends a stat of
-/// [`addable`] drawn from `dice`, its value drawn as a new roll's, with no boost; AddQuality adds
-/// a star; ReduceMinimumLevel gives the piece its 0x100 field 1, one below its own or else its
+/// [`addable`] drawn from `dice`, its value drawn as a new roll's, with no boost; AddQuality adds a
+/// star; ReduceMinimumLevel gives the piece its 0x100 field 1, one below its own or else its
 /// prefab's (INFERRED from the rule; WIKI −1 a Tome); IncreaseRarity raises the rarity and starts
 /// the stars again, each roll's 0-star value its old 5-star value (OBSERVED, 44 of 44 groups), its
-/// new 5-star value as a new roll's ([`top_of`]), so its amount and the power rank stay (design
-/// section 4); PickNewStats draws its last stats anew from `dice` ([`pick_new_stats`]);
-/// AddStatBonus boosts one roll of fewer than 2 boosts drawn from `dice` (WIKI a random stat);
-/// PickNewParticles puts on the next aura its player owns (`owns_aura`, [`super::AuraBook::next`]).
+/// new 5-star value as a new roll's ([`top_of`]), so its amount and the power rank stay;
+/// PickNewStats draws its last stats anew from `dice` ([`pick_new_stats`]); AddStatBonus boosts one
+/// roll of fewer than 2 boosts drawn from `dice` (WIKI a random stat); PickNewParticles puts on the
+/// next aura its player owns (`owns_aura`, [`super::AuraBook::next`]).
 pub(super) fn apply(
     piece: &mut GearData,
     def: &ItemDef,
@@ -137,10 +137,10 @@ fn kind_of(roll: &StatRoll) -> StatKind {
     }
 }
 
-/// The stats AddStat may give `piece` of `def` (design section 6): while it has fewer than 3
-/// secondaries, which 0x100 field 3 counts, those of its next place's group in the alternation
-/// new pieces roll by ([`secondary_groups`], OBSERVED) that it does not hold; none for a kind of
-/// gear the rules do not know.
+/// The stats AddStat may give `piece` of `def`: while it has fewer than 3 secondaries, which 0x100
+/// field 3 counts, those of its next place's group in the alternation new pieces roll by
+/// ([`secondary_groups`], OBSERVED) that it does not hold; none for a kind of gear the rules do not
+/// know.
 fn addable(piece: &GearData, def: &ItemDef) -> Vec<StatKind> {
     let place = piece.rolls.len() - piece.leading();
     let Some(kind) = GearKind::of(def.item_type).filter(|_| place < SECONDARIES_MAX) else {
@@ -161,11 +161,11 @@ fn rerolled_from(piece: &GearData) -> usize {
     piece.leading() + 1
 }
 
-/// PickNewStats on `piece` of `item_type` (design section 5): each roll from [`rerolled_from`]
-/// takes a stat of its place's group in the alternation new pieces roll by ([`secondary_groups`],
-/// OBSERVED) that no earlier roll holds, maybe its own again (ours, the largest pool), and a value
-/// drawn as a new roll's. Its boosts carry over (WIKI Chaos Forge) and the piece's stars stay, so
-/// the stat's amount is at them at once. Nothing for a kind of gear the rules do not know.
+/// PickNewStats on `piece` of `item_type`: each roll from [`rerolled_from`] takes a stat of its
+/// place's group in the alternation new pieces roll by ([`secondary_groups`], OBSERVED) that no
+/// earlier roll holds, maybe its own again (ours, the largest pool), and a value drawn as a new
+/// roll's. Its boosts carry over (WIKI Chaos Forge) and the piece's stars stay, so the stat's
+/// amount is at them at once. Nothing for a kind of gear the rules do not know.
 fn pick_new_stats(piece: &mut GearData, item_type: i64, dice: &mut Dice, tuning: &Gear) {
     let Some(kind) = GearKind::of(item_type) else {
         return;

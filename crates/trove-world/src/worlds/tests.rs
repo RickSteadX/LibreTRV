@@ -95,7 +95,7 @@ fn every_built_in_recipe_makes_a_world() {
 
 #[test]
 fn a_world_keeps_the_recipe_of_its_version() {
-    // Version 1, as W3 made it: every biome of weight 2, no two-level biome.
+    // Version 1: every biome of weight 2, no two-level biome.
     for tier in ZoneLevel::all() {
         let old = Recipe::of(tier, 1).unwrap();
         assert_eq!(old.version, 1);

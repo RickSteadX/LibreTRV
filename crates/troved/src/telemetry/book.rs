@@ -588,7 +588,7 @@ mod tests {
     fn a_refusal_is_named_by_its_module_type_and_variant_and_never_by_its_fields() {
         let marker = "MARKER-ACCOUNT-1234".to_owned();
         let one = refusal_key(&first::Refusal::Taken(marker.clone()));
-        let two = refusal_key(&second::Refusal::Taken { by: marker.clone() });
+        let two = refusal_key(&second::Refusal::Taken { by: marker });
         assert_eq!(one, "first::Refusal::Taken");
         assert_eq!(two, "second::Refusal::Taken");
         assert_ne!(one, two, "same-named types of two modules stay apart");

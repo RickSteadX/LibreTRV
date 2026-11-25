@@ -101,7 +101,7 @@ impl EditLayer {
                 let Some(pos) = pos else {
                     return Err(WorldError::EditCellOutOfRange { world, cell });
                 };
-                let (target, _) = layer.insert(pos, block);
+                let target = layer.insert(pos, block);
                 if regrid {
                     layer.dirty.insert(target);
                     stats.regridded += 1;
@@ -122,13 +122,14 @@ impl EditLayer {
         Ok((layer, stats))
     }
 
-    fn insert(&mut self, pos: BlockPos, block: Block) -> (ChunkPos, Option<Block>) {
+    /// Records `block` at `pos`; returns its storage cell.
+    fn insert(&mut self, pos: BlockPos, block: Block) -> ChunkPos {
         let (cell, index) = STORAGE_CELL.locate(pos);
         let previous = self.cells.entry(cell).or_default().insert(index, block);
         if previous.is_none() {
             self.len += 1;
         }
-        (cell, previous)
+        cell
     }
 
     /// The edited block at `pos`, if any.
@@ -143,7 +144,7 @@ impl EditLayer {
         if permit.target() != EditTarget::World {
             return false;
         }
-        let (cell, _) = self.insert(permit.pos(), block);
+        let cell = self.insert(permit.pos(), block);
         self.dirty.insert(cell);
         true
     }

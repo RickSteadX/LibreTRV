@@ -1,11 +1,9 @@
 //! A mob's modifier sheet: the entries of its stats component's 0x0E field 1 with their keys, as
-//! its players' clients hold them (docs/abilities-plan.md step 4;
-//! docs/research/abilities-icemage.md,
-//! "the note" below, section 3.6).
+//! its players' clients hold them (the note: docs/research/abilities-icemage.md section 3.6).
 //!
 //! The sheet holds slows and mods under one count, the map's size: the walking slow
 //! ([`WALK_SLOW_KEY`]), a shot's slow ([`CAST_SLOW_KEY`]), a key's slow (from `FIRST_EFFECT_KEY`
-//! up, f3 `KEY_SLOW_LABEL`, at each `movespeed_N` but 100; OBSERVED 103-463 capture 2026-11-14,
+//! up, f3 `KEY_SLOW_LABEL`, at each `movespeed_N` but 100; OBSERVED 103-463 capture,
 //! every Titan's uses), a following minion's speed (f1 2 Set, f2 10 × its owner's speed, f3
 //! `MATCH_LABEL`; OBSERVED, the phoenix's), and the mods of its effects and timed uses under fresh
 //! keys from `FIRST_EFFECT_KEY`. The slows are written as troved's `protocol::mob_pace`, `mob_cast`
@@ -64,7 +62,7 @@ pub(crate) const NO_SOURCE: i64 = -1;
 /// `FUN_140873600`).
 pub(crate) const MOVEMENT_SPEED: usize = 8;
 
-/// One entry of a mob's sheet: the modifier and its source entity, f4 (module docs).
+/// One entry of a mob's sheet: the modifier and its source entity, f4.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobModifier {
     /// The modifier, f0 to f3 and f5 to f8.
@@ -93,7 +91,7 @@ impl SheetChange {
     }
 }
 
-/// A mob's modifier sheet (module docs).
+/// A mob's modifier sheet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobSheet {
     entries: BTreeMap<u64, MobModifier>,
@@ -125,7 +123,7 @@ pub(crate) fn slow(factor: f32, label: &str, flags: i64) -> Modifier {
 
 impl MobSheet {
     /// A newborn mob's sheet: its activation's walking slow, ×`ai.walk_slow` (OBSERVED: the
-    /// activation troved sends holds it, module docs).
+    /// activation troved sends holds it).
     #[must_use]
     pub fn new(ai: &Ai) -> Self {
         let mut sheet = Self {
@@ -143,8 +141,7 @@ impl MobSheet {
 
     /// A newborn minion's sheet, its 0x0E as its birth tells it: the entries `born` of its spawn's
     /// f14 (`walker::mods_told`), which its birth stats hold already, so no stat reads them
-    /// (no double count; the Tomb Raiser's step TR7), and its stat 8 `speed`. A walker's slows
-    /// are its mind's (`walker`).
+    /// (no double count), and its stat 8 `speed`. A walker's slows are its mind's (`walker`).
     pub(crate) fn minion(speed: f32, born: &[(u64, MobModifier)]) -> Self {
         let next_key = born.last().map_or(FIRST_EFFECT_KEY, |(key, _)| key + 1);
         Self {
@@ -194,7 +191,7 @@ impl MobSheet {
     }
 
     /// The key's slow of the mob `mob` at `factor` under a fresh key, the one before removed, or
-    /// off (module docs): what changed, with the map's size after it; `None` for nothing.
+    /// off: what changed, with the map's size after it; `None` for nothing.
     pub(crate) fn key_slow(&mut self, factor: Option<f32>, mob: EntityId) -> Option<SheetChange> {
         let entry = factor.map(|factor| MobModifier {
             modifier: slow(factor, KEY_SLOW_LABEL, Modifier::DEFAULT_FLAGS),
@@ -210,7 +207,7 @@ impl MobSheet {
     /// The following minion `minion`'s `MatchOwnerSpeed`, its owner's `speed` in blocks a second
     /// set on its stat 8, ×10 as an ally's (OBSERVED), under a fresh key, the one before removed,
     /// or off: what changed; `None` for nothing. Its mind paces itself by its owner, so the
-    /// speed's factor leaves it out (the Tomb Raiser's step TR10).
+    /// speed's factor leaves it out.
     pub(crate) fn match_speed(
         &mut self,
         speed: Option<f32>,
@@ -299,8 +296,8 @@ impl MobSheet {
         }
     }
 
-    /// Follows `event`, one the players are told about this mob, for the slows it changes (module
-    /// docs): a chase's state, a provoking hit and the activation of one born fighting take the
+    /// Follows `event`, one the players are told about this mob, for the slows it changes:
+    /// a chase's state, a provoking hit and the activation of one born fighting take the
     /// walking slow off, a give-up's puts it on at its walking slow, a pace and a shooter's shot
     /// set theirs, and these two take the sheet's size after them into their `size`. Any other
     /// event changes nothing, and nothing is told: the event itself carries the change to the
@@ -358,7 +355,7 @@ impl MobSheet {
         }
     }
 
-    /// The factor the effects' mods put on the mob's speed (module docs): stat 8 as the client
+    /// The factor the effects' mods put on the mob's speed: stat 8 as the client
     /// recomputes it over the mob's stat 8 with the effects' entries alone, over that stat; 1 with
     /// none, never below 0.
     #[must_use]
@@ -385,7 +382,7 @@ impl MobSheet {
 
     /// The mob's most health over `base`, its own, with the effects' entries alone: recomputed in
     /// f64 with no bound ([`crate::stats::StatSheet::unbounded`]), to a whole point where they
-    /// change it (ours: the official health is whole, OBSERVED 103-463 capture 2026-11-14).
+    /// change it (ours: the official health is whole, OBSERVED 103-463 capture).
     #[must_use]
     pub fn most(&self, base: f64) -> f64 {
         let sheet = self.effects_over([0.0; STAT_COUNT]);

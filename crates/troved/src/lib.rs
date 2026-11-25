@@ -1,6 +1,6 @@
 //! troved: the TrovePS server daemon, up to the hub world, plus the admin endpoint.
 //!
-//! One process with these roles (docs/05-recommended-architecture.md):
+//! One process with these roles:
 //!
 //! - **AS** (`listen.as`, port 6560): version check, login with the Glyph ticket's `accountId`
 //!   against the allow-list, world assignment, and the admin chat commands of the accounts in
@@ -41,6 +41,7 @@ pub(crate) mod admin;
 pub(crate) mod auth;
 pub(crate) mod chat;
 pub mod cli;
+pub(crate) mod clubs;
 pub mod config;
 pub mod logging;
 pub(crate) mod net;

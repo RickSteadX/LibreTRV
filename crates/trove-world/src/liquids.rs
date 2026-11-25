@@ -1,16 +1,13 @@
-//! A player's liquid state, its component 0x26, which the authority keeps (FACT `FUN_1408f80a0`,
-//! `FUN_1408f7dc0`): at each move, and when a flow changes that cell or the one below it
-//! ([`crate::flow`]), the cell at its feet + 0.05 gives f1 its kind and f2 its data
-//! word when it holds a liquid ([`block_kinds::liquid`]), else 0 and 0 (ours: troved names
-//! liquids alone; the client rewrites f1 and f2 every frame). A change of kind whose environment
-//! effect differs ends the old effect and starts the new one, its id in f0, 0 for none; so water
-//! and flowing water keep theirs, and a change of data alone sends f2 alone (OBSERVED, the ship
-//! capture of 2026-11-01: 19 entries into water, 18 exits, 27 changes of f2 alone). Only water's
-//! and acid's effects are read ([`WATER_VFX`], [`PLASMA_VFX`]); acid's damage is a touch row's
-//! ([`crate::traps`]). No gravity goes out: the client sets its own on a new swim mode, and only
-//! then (FACT `FUN_140776e70`). A dismount takes nothing more, the rider's next
-//! move telling its cell; a dead player's state waits for its respawn, which puts it back to none,
-//! its death having ended its effect.
+//! A player's liquid state, component 0x26, which the authority keeps (FACT `FUN_1408f80a0`,
+//! `FUN_1408f7dc0`). At each move, and when a flow changes that cell or the one below it
+//! ([`crate::flow`]), the cell at its feet + 0.05 gives f1 its kind and f2 its data word when it
+//! holds a liquid ([`block_kinds::liquid`]), else 0 and 0 (ours: the client rewrites f1 and f2
+//! every frame). A change of kind whose environment effect differs ends the old effect and starts
+//! the new one, its id in f0; a change of data alone sends f2 alone (OBSERVED, the ship capture).
+//! Only water's and acid's effects are read ([`WATER_VFX`], [`PLASMA_VFX`]); acid's damage is a
+//! touch row's ([`crate::traps`]). No gravity goes out: the client sets its own on a new swim
+//! mode, and only then (FACT `FUN_140776e70`). A dead player's state waits for its respawn, which
+//! resets it.
 
 use std::time::Instant;
 
@@ -42,7 +39,7 @@ fn environment(kind: u16) -> Option<&'static str> {
     }
 }
 
-/// A player's liquid state, as its 0x26 last went out (module docs).
+/// A player's liquid state, as its 0x26 last went out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Liquid {
     /// The liquid's kind, f1; 0 out of any.
@@ -54,7 +51,7 @@ pub struct Liquid {
 }
 
 impl Instance {
-    /// The liquid state of `session`'s live player where it stands, at `now` (module docs): its
+    /// The liquid state of `session`'s live player where it stands, at `now`: its
     /// change, then the environment effect's end and start, to every player present; nothing when
     /// the cell's kind and data are the ones it had.
     pub(crate) fn follow_liquid(&mut self, session: SessionId, now: Instant) -> Vec<Outgoing> {

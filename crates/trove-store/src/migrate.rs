@@ -44,6 +44,10 @@ const MIGRATIONS: &[Migration] = &[
     migration!(16, "0016_claims.sql"),
     migration!(17, "0017_metrics.sql"),
     migration!(18, "0018_collections_earned.sql"),
+    migration!(19, "0019_clubs.sql"),
+    migration!(20, "0020_club_zones.sql"),
+    migration!(21, "0021_club_chests.sql"),
+    migration!(22, "0022_trading_market.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.
@@ -146,6 +150,12 @@ mod tests {
                 "chest_items",
                 "chunk_edits",
                 "claims",
+                "club_blocks",
+                "club_chest_items",
+                "club_members",
+                "club_ranks",
+                "club_zones",
+                "clubs",
                 "collections",
                 "cornerstone_slots",
                 "cornerstones",
@@ -154,12 +164,15 @@ mod tests {
                 "inventory",
                 "items",
                 "lb_state",
+                "market_listings",
+                "market_log",
                 "placed_objects",
                 "player_metrics",
                 "profile_meta",
                 "profile_snapshots",
                 "protected_areas",
                 "tower_arrivals",
+                "trade_log",
                 "wallet_ledger",
                 "wallets",
                 "world_dungeons",
@@ -348,6 +361,30 @@ mod tests {
         assert!(!store.profile().has_marker(marker).unwrap());
         let rows = store.profile().collection_rows(account).unwrap();
         assert_eq!(rows, [("mount".into(), "collections/mount/zq".into())]);
+    }
+
+    #[test]
+    fn a_store_of_18_never_gives_a_deleted_world_id_again() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for migration in MIGRATIONS.iter().filter(|m| m.version <= 18) {
+            conn.execute_batch(migration.sql).unwrap();
+            conn.pragma_update(None, "user_version", migration.version)
+                .unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('zq-hub', 'hub', '2026-11-25T00:00:00Z');
+             INSERT INTO worlds (name, kind, created_at) VALUES ('zq-run', 'run', '2026-11-25T00:00:00Z');
+             DELETE FROM worlds WHERE name = 'zq-run';",
+        )
+        .unwrap();
+        assert_eq!(run(&mut conn).unwrap(), latest_version());
+        conn.execute(
+            "INSERT INTO worlds (name, kind, created_at) VALUES ('zq-club', 'club', '2026-11-25T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(conn.last_insert_rowid(), 3, "id 2 went with its run");
     }
 
     #[test]

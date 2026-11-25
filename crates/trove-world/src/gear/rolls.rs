@@ -1,5 +1,5 @@
-//! Making a piece of gear (docs/gear-plan.md step 9a): its rarity, level, stats and look, each
-//! given or rolled by the game's rules.
+//! Making a piece of gear: its rarity, level, stats and look, each given or rolled by the game's
+//! rules.
 //!
 //! The official server rolls gear, and the client holds only the primary stat of some prefabs
 //! (docs/research/gear-items.md section 2.1). The rules below are what all 7,526 official pieces
@@ -10,12 +10,11 @@
 //! - The rarity rolled for a loot piece, else its prefab's, 0x62 field 17 overriding it (FACT,
 //!   `FUN_140768630`); the level 0 to 5; the look from its item type's loot pool.
 //!
-//! The values are the official ones where data/gear_values.yaml has a row (from Radiant up, as
-//! the goldens show them; [`GearValues`]), else troved's (below Radiant and for a stat without a
-//! row, docs/decisions.md gear 4, data/tuning.yaml's `gear`), a roll landing in the top tenth;
-//! within a group the stats are drawn alike (INFERRED). What the admin gives is checked against
-//! these rules ([`PieceRefusal`]); a roll's amount follows the client's formula
-//! ([`GearData::restat`]).
+//! The values are the official ones where data/gear_values.yaml has a row (from Radiant up, as the
+//! goldens show them; [`GearValues`]), else troved's (below Radiant and for a stat without a row,
+//! data/tuning.yaml's `gear`), a roll landing in the top tenth; within a group the stats are drawn
+//! alike (INFERRED). What the admin gives is checked against these rules ([`PieceRefusal`]); a
+//! roll's amount follows the client's formula ([`GearData::restat`]).
 
 use std::fmt;
 
@@ -150,7 +149,7 @@ pub const STAT_NAMES: [(StatKind, &str); 15] = [
 const DEFAULT_UNIT: f32 = 1.0;
 
 /// The most secondary stats a piece holds (FACT, `FUN_14078a5e0` case 0).
-pub const SECONDARIES_MAX: usize = 3;
+pub(crate) const SECONDARIES_MAX: usize = 3;
 
 /// The highest level of a piece (FACT, `FUN_14078a5e0` case 1).
 pub const LEVEL_MAX: i64 = 5;
@@ -224,13 +223,13 @@ pub fn primary(item_type: i64) -> Option<StatKind> {
 
 /// Whether a piece of `rarity` rolls light second: Crystal and Mystic ones (module docs).
 #[must_use]
-pub fn has_light(rarity: i64) -> bool {
+pub(crate) fn has_light(rarity: i64) -> bool {
     rarity >= item_rarity::CRYSTAL1
 }
 
 /// How many secondary stats a piece of `kind` and `rarity` drops with (module docs).
 #[must_use]
-pub fn dropped_secondaries(kind: GearKind, rarity: i64) -> usize {
+pub(crate) fn dropped_secondaries(kind: GearKind, rarity: i64) -> usize {
     if kind == GearKind::Ring {
         return 1;
     }
@@ -324,7 +323,7 @@ pub fn loot_pieces(items: &ItemCatalog) -> impl Iterator<Item = &ItemDef> {
 }
 
 /// The generated rings of every ring item type ([`generated_ring`]).
-pub fn generated_rings() -> impl Iterator<Item = ItemDef> {
+pub(crate) fn generated_rings() -> impl Iterator<Item = ItemDef> {
     (item_type::RING_MAX_HEALTH..=item_type::RING_MAGIC_DAMAGE).filter_map(generated_ring)
 }
 
@@ -349,6 +348,7 @@ pub fn generated_ring(item_type: i64) -> Option<ItemDef> {
         level: 0,
         rolls: Vec::new(),
         effects: String::new(),
+        bound: true,
     };
     Some(ItemDef {
         components: vec![0x00, 0x4a, 0x62, 0x82, 0x100, 0x1ba],
@@ -364,7 +364,7 @@ pub fn generated_ring(item_type: i64) -> Option<ItemDef> {
 
 /// The path of `item_type`'s generated rings ([`generated_ring`]), `None` for no ring type.
 #[must_use]
-pub fn generated_ring_path(item_type: i64) -> Option<String> {
+pub(crate) fn generated_ring_path(item_type: i64) -> Option<String> {
     let name =
         item_type::name(item_type).filter(|_| GearKind::of(item_type) == Some(GearKind::Ring))?;
     Some(format!("loot/{}", name.to_ascii_lowercase()))
@@ -405,17 +405,15 @@ impl WorldContent {
 #[must_use]
 pub fn range(kind: StatKind, item_type: i64, rarity: i64, level: i64, tuning: &Gear) -> (f32, f32) {
     let making = Making::of(kind, item_type, rarity, tuning);
-    #[allow(clippy::cast_possible_truncation)] // an f32
     let top = (making.top * making.gain(level)) as f32;
     (top * making.floor, top)
 }
 
 /// The 5-star value of a new roll of `kind` on a piece of `item_type` at `rarity` whose 0-star
-/// value is `value`: `value` times its star gain, a row's 5-star value over its 0-star one (so
-/// the row's own 5-star value for its 0-star one), else forge.yaml's official star gain, else 1 +
-/// 5 × tuning's `level_gain` (gear upgrade design sections 3.8 and 14).
+/// value is `value`: `value` times its star gain, a row's 5-star value over its 0-star one (so the
+/// row's own 5-star value for its 0-star one), else forge.yaml's official star gain, else 1 + 5 ×
+/// tuning's `level_gain`.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)] // back to an f32
 pub fn top_of(value: f32, kind: StatKind, item_type: i64, rarity: i64, tuning: &Gear) -> f32 {
     (f64::from(value) * Making::of(kind, item_type, rarity, tuning).star_gain) as f32
 }
@@ -460,9 +458,7 @@ impl Making {
             .iter()
             .find(|(known, _)| *known == kind)
             .map_or(DEFAULT_UNIT, |(_, unit)| *unit);
-        #[allow(clippy::cast_precision_loss)] // tiers to 32
         let tier = (rarity.max(0) + 1) as f64;
-        #[allow(clippy::cast_precision_loss)] // 5
         let levels = LEVEL_MAX as f64;
         let star_gain = ForgeData::builtin()
             .star_gain
@@ -478,7 +474,6 @@ impl Making {
     /// What a roll at `level` is over its 0-star value: a fifth of what its star gain adds a
     /// level.
     fn gain(&self, level: i64) -> f64 {
-        #[allow(clippy::cast_precision_loss)] // 0 to 5
         let (level, levels) = (level.clamp(0, LEVEL_MAX) as f64, LEVEL_MAX as f64);
         1.0 + level * (self.star_gain - 1.0) / levels
     }
@@ -604,7 +599,6 @@ pub fn make(
     let mut rolls = Vec::with_capacity(kinds.len());
     // Each roll's 0-star value: drawn in its range at level 0, or an amount given at `level`
     // brought back to it; its 5-star value follows.
-    #[allow(clippy::cast_possible_truncation)] // back to f32s
     for kind in &kinds {
         let value = match spec.stats.iter().find(|given| given.kind == *kind) {
             Some(GivenStat {
@@ -699,7 +693,6 @@ impl GearData {
 /// percent or a Multiply.
 #[must_use]
 pub fn amount(roll: &StatRoll, level: i64) -> f32 {
-    #[allow(clippy::cast_precision_loss)] // 0 to 5
     let stars = level.clamp(0, LEVEL_MAX) as f32;
     let value = roll.value + stars * LEVEL_SHARE * (roll.top - roll.value);
     let boosts = roll.boosts.clamp(0, 2);
@@ -940,7 +933,6 @@ impl Dice {
     }
 
     /// The next value in `[0, 1)`.
-    #[allow(clippy::cast_precision_loss)]
     pub(crate) fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }

@@ -1,4 +1,4 @@
-//! The store's sales (shop design section 6.2). A sale row lowers the prices of its products, or
+//! The store's sales. A sale row lowers the prices of its products, or
 //! of every product of its tabs, in its currencies by its percent, rounded down, between its two
 //! times, and flags each lowered price, `MTXPrice` f2, which the client draws as SALE (FACT,
 //! `FUN_14037ebc0`); the book keeps no regular price (OBSERVED, the books' 20 % and 30 % sales). A
@@ -20,7 +20,7 @@ const PRICES: u64 = 9;
 /// A sale row of the store's data.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SaleRow {
+pub(crate) struct SaleRow {
     /// The products on sale, by id.
     #[serde(default)]
     pub products: BTreeSet<String>,
@@ -47,7 +47,7 @@ fn credits() -> Vec<String> {
 
 /// A sale, read: its row, its currencies and when it begins and ends, Unix milliseconds.
 #[derive(Debug, Clone)]
-pub struct Sale {
+pub(crate) struct Sale {
     row: SaleRow,
     currencies: Vec<Currency>,
     from: i64,

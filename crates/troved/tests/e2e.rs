@@ -1,5 +1,5 @@
 //! End to end: the headless test client (trove-client) against troved in-process, on loopback
-//! with OS-assigned ports and made-up framing keys (docs/07-test-client.md).
+//! with OS-assigned ports and made-up framing keys.
 //!
 //! Each test drives the real client through troved's AS, world and map-data roles and checks
 //! the outcome on both sides: what the client reached (its stage trace and events) and what

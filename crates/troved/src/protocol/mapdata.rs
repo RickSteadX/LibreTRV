@@ -95,8 +95,8 @@ pub fn block_change(chunk: [i32; 3], cells: &[CellOverride]) -> RawMessage {
 
 /// [`block_change`] whose list 4 sets the block entities `bodies` of its cells, each the struct
 /// `0x0E356D17 {0: the cell's index, 1: its binfab body}` (FACT, the 103-457 exe's override
-/// reader `0x140966cd0`; OBSERVED form, all 891 list-4 entries of the hub capture of
-/// 2026-10-21's columns), which the client applies after the cells.
+/// reader `0x140966cd0`; OBSERVED form, all 891 list-4 entries of the hub capture's
+/// columns), which the client applies after the cells.
 #[must_use]
 pub fn block_change_with(
     chunk: [i32; 3],
@@ -262,7 +262,7 @@ pub fn column_owner(x: i32, z: i32, owner: Option<u64>) -> RawMessage {
 }
 
 /// `MAPDATA_PLANT_STAGE {0, 1, 2: the cell, 3: the state}` of a garden plant at `pos`, its state
-/// left out at 0 (OBSERVED, the goldens' 709; the gardening design's R10), which the client writes
+/// left out at 0 (OBSERVED, the goldens' 709), which the client writes
 /// into the cell's state bits (FACT `FUN_14055c030`).
 #[must_use]
 pub fn plant_stage(pos: [i32; 3], state: u32) -> RawMessage {

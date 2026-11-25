@@ -1,6 +1,5 @@
-//! Blueprint stamps (item 2 of docs/showcase.md, step W6): an admin's `!stamp` places one of the
-//! game's blueprints into the world as blocks, and `!unstamp` takes the last one back
-//! ([`crate::chat`]).
+//! Blueprint stamps: an admin's `!stamp` places one of the game's blueprints into the world as
+//! blocks, and `!unstamp` takes the last one back ([`crate::chat`]).
 //!
 //! # From voxels to blocks
 //!
@@ -9,8 +8,8 @@
 //!
 //! - Anchor voxels (`trove_content::tables::ANCHOR_TYPES`, which carry the blueprint's placed
 //!   objects) and the internal markers ([`MARKER_KINDS`]: 38 trigger, 39 deco placeholder) are
-//!   left out as blocks. The blueprint's entities, its placed objects, become objects of the stamp
-//!   (step W7): each record that names a prefab (`BlueprintEntity::prefab_path`, the rule of
+//!   left out as blocks. The blueprint's entities, its placed objects, become objects of the stamp:
+//!   each record that names a prefab (`BlueprintEntity::prefab_path`, the rule of
 //!   docs/research/s9-map-columns.md section 14) on its anchor's cell, turned by the anchor
 //!   voxel's `w` bits 3 and 4 (INFERRED, docs/research/p4-content-formats.md section 2.7) and the
 //!   stamp's turn ([`QuarterTurn::object_turns`]). Bare records are counted and left out.
@@ -80,7 +79,6 @@ impl QuarterTurn {
         }
     }
 
-    /// Its degrees.
     pub(crate) fn degrees(self) -> u32 {
         match self {
             Self::R0 => 0,
@@ -334,7 +332,6 @@ impl BlueprintIndex {
         (names, total)
     }
 
-    /// Number of names.
     pub(crate) fn len(&self) -> usize {
         self.by_stem.len()
     }
@@ -458,11 +455,11 @@ impl Blueprints {
             Source::Install { root, opened } => {
                 let opened = Self::opened(root, opened)?;
                 let path = opened.index.find(name).ok_or(BlueprintError::NotFound)?;
-                let data = opened
+                let bytes = opened
                     .install
                     .read(path)
                     .map_err(|error| BlueprintError::Unavailable(error.to_string()))?;
-                blueprint::decode(&data)
+                blueprint::decode(&bytes)
                     .map(Arc::new)
                     .map_err(|error| BlueprintError::Undecodable(error.to_string()))
             }
@@ -503,7 +500,7 @@ impl Blueprints {
                     matching
                         .iter()
                         .take(max)
-                        .map(|name| (*name).clone())
+                        .map(|&name| name.clone())
                         .collect(),
                     matching.len(),
                 ))

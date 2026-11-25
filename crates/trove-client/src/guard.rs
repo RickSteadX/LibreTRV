@@ -1,8 +1,7 @@
 //! Destination guard: every TCP connection this crate opens goes to a loopback or private address.
 //!
 //! The runbooks promise that `trove-hc` never talks to the official servers
-//! (`docs/07-test-client.md`, `docs/runbooks/S1-official-capture.md` "Never"). This module keeps
-//! that promise in code. It is hard-coded on purpose: there is no flag, environment variable,
+//! (`docs/runbooks/S1-official-capture.md` "Never"). This module keeps that promise in code. It is hard-coded on purpose: there is no flag, environment variable,
 //! configuration field or feature that widens it.
 //!
 //! Allowed, judged on the address itself:
@@ -482,7 +481,7 @@ pub fn check_resolved(
     target: &str,
     addrs: impl IntoIterator<Item = SocketAddr>,
 ) -> Result<CheckedTarget, GuardError> {
-    let mut checked: Vec<CheckedAddr> = Vec::new();
+    let mut checked = Vec::new();
     for addr in addrs {
         let ok = check_one(target, addr)?;
         if !checked.contains(&ok) {

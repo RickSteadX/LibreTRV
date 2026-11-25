@@ -39,12 +39,12 @@ ai:
 # An admin's !spawn: where its mobs stand beside the player, one to an offset.
 admin_spawn:
   offsets: [[3.0, 0.0, 0.0], [3.0, 0.0, 2.0], [3.0, 0.0, -2.0], [5.0, 0.0, 1.0], [5.0, 0.0, -1.0]]  # ours
-  ahead: 15.0                 # a mob that never walks stands alone this far along the player's facing; ours (Shadow Titans H1)
+  ahead: 15.0                 # a mob that never walks stands alone this far along the player's facing; ours
 
 # Every world's mobs: the spawner's, the dungeons' and !spawn's together.
 world:
   max_mobs: 64                # the most one world keeps; ours
-  titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; the owner (Shadow Titans PG Q2)
+  titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; ours
 
 # The columns' residents (trove_world::spawner); where they live stays in Rust beside RECIPE_VERSION.
 spawner:
@@ -82,7 +82,7 @@ combat:
   regen_period_ms: 1054       # every this long; OBSERVED
   respawn_delay_ms: 3000      # a dead player may respawn this long after its death; ours
   hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
-  respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1 (solarion design 2.5)
+  respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1
 
 # A player's scale, and troved's base stats of a player without a base-stats file (the file wins),
 # by stat index; the stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at
@@ -131,21 +131,21 @@ loot:
   pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
   pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
 
-# Experience (trove_world::progress; progression design-v2 2.6). A kill pays its zone level's `kill` to the killer
+# Experience (trove_world::progress). A kill pays its zone level's `kill` to the killer
 # and to each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills; a cleared lair pays its zone
 # level's `lair` to every player standing in it, a dungeon `dungeon_factor` times that. Each grant is the player's
 # own: times its experience boosts, divided by `slowdown`, rounded, at least 1.
 xp:
-  slowdown: 3     # the owner, 2026-11-23 ("3x"): every kill and clear grant is divided by this; 1 is the official fit
+  slowdown: 3     # ours: every kill and clear grant is divided by this; 1 is the official fit
   kill: [6, 13, 21, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0, 3, 5
   lair: [24, 108, 192, 276, 516, 756, 1050, 1344, 1638, 2457, 3276, 3276, 3276, 3276, 3276, 3276]  # ours, OBSERVED at 0, 3, 5
   dungeon_factor: 3.5   # a dungeon clear is this many lair clears; ours, OBSERVED ratios 2 and 4.5
   boss: {lair: 1, dungeon: 1.5}   # a boss's kill experience, in kills; OBSERVED
-  level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED, D7)
+  level_cap: true       # kills count at most the zone the class level is recommended for (INFERRED)
   cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier (ours);
                         # false is the OBSERVED uncapped quest experience
 
-# Trove mastery (progression design-v2 2.7): a grant of play pays the files' points (meta.binfab's source points
+# Trove mastery: a grant of play pays the files' points (meta.binfab's source points
 # times the collectable's multiplier), divided by `slowdown`, rounded, at least 1. An admin's `mastery.grant` is
 # not divided; other admin grants pay nothing.
 mastery:
@@ -153,7 +153,7 @@ mastery:
 
 # A rolled stat's value at its rarity's tier 1, by troved's stat name, and where a roll lands, where data/gear_values.yaml
 # has no official row for it: every piece below Radiant, and from Radiant up a stat the goldens did not show at that
-# rarity (docs/decisions.md gear 4).
+# rarity.
 gear:
   ranges:
     physical_damage: 20.0           # ours
@@ -177,13 +177,13 @@ gear:
 # Worn blocks and placed objects (trove_world::wear).
 wear:
   regrow_after_ms: 5000       # a worn block regrows this long after its last hit; OBSERVED about 5 s
-  object_max_health: 200      # a placed object's health against the block tool; ours, until capture D5
+  object_max_health: 200      # a placed object's health against the block tool; ours, until a capture shows it
   max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
   trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3; OBSERVED
 
 # Crafting at a station (trove_world::crafting).
 crafting:
-  station_reach: 12.0         # a player this near a station crafts at it, troved's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN (crafting U9); ours
+  station_reach: 12.0         # a player this near a station crafts at it, troved's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN; ours
 
 # A cornerstone's claim (trove_world::cornerstone).
 cornerstones:
@@ -191,24 +191,24 @@ cornerstones:
   ready_after_ms: 6000        # its plot turns ready no sooner than this after the claim; OBSERVED 5.99 to 6.22 s
   light_step_ms: 122          # then the lot's chunks are relit one this often; OBSERVED
 
-# Gardening on a cornerstone (trove_world::garden, the gardening design).
+# Gardening on a cornerstone (trove_world::garden).
 gardening:
   sweep_ms: 1000              # a standing garden grows to the wall clock this often; ours
-  see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; FACT kinds, ours the rule (D3)
-  max_plants_per_lot: 1024    # most planted cells a cornerstone keeps, more refused; ours (D12)
+  see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; FACT kinds, ours the rule
+  max_plants_per_lot: 1024    # most planted cells a cornerstone keeps, more refused; ours
   facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned (OBSERVED); ours
   hold_slack_ms: 0            # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; OBSERVED about 0 (a golden can's water 3.085 s after its begin, round trip 0.11 s)
   max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
-  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier troved pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule (D10)
+  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier troved pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule
   badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT
 
 # The walks brains ask of the terrain (trove_world::walks).
 walks:
-  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first; ours, about 3.3 ms of a 40 ms tick at about 1.6 us a pop (INFERRED, glitches design 2.14)
+  pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first; ours, about 3.3 ms of a 40 ms tick at about 1.6 us a pop (INFERRED)
 
 # The flask (trove_world::flask): a vial's use, by Q or by its own trigger (the Death-Defying Vial's at a death
 # save), waits this many seconds before the next, shown on Q; the official value beside each. While a row is set,
 # the 5 s after a vial or emblem change or a class switch also holds the automatic drink (the save still comes).
 flask:
   use_cooldowns:
-    collections/flask/vial_auto: 60   # the owner, 2026-11-23, a trial ("a 60s cooldown"); official 0 (FACT 0x10E s1.f3 = 0, flask_auto_use s2.f4 = 0; OBSERVED 7 saves 1.7 to 137 s apart)
+    collections/flask/vial_auto: 60   # ours, a trial; official 0 (FACT 0x10E s1.f3 = 0, flask_auto_use s2.f4 = 0; OBSERVED 7 saves 1.7 to 137 s apart)

@@ -8,7 +8,7 @@
 //! component 0x6C carries its parameters in field 0 (`FUN_14076e410` hits the blocks of the
 //! swing's shape with them), the projectile component 0xAE in field 3 (`FUN_140785650` hits the
 //! one block the projectile strikes), both in the component's second section. OBSERVED on the rig
-//! (2026-10-27, gdb on the client's block-damage manager): the knight's basic attack hit the blocks
+//! (gdb on the client's block-damage manager): the knight's basic attack hit the blocks
 //! under its swing with power 100 and 12 a block, `abilities/knight/basic_melee`'s field 2 and 31.
 //!
 //! What the same `DamageParameters` do to a mob or a player is [`DamageInfo`] (FACT,
@@ -180,7 +180,7 @@ pub struct DamageInfo {
     /// text), which no hit is given: `FUN_140765e60` never reads it (FACT). Not used.
     pub stability_ignored: f32,
     /// Field 17: the fuel type a landing fills for its dealer, 0 for none (INFERRED, the order of
-    /// the exe's editor texts; the ninja design's section 1.1).
+    /// the exe's editor texts).
     pub fuel_type: u32,
     /// Field 15: the amount it fills ([`DamageInfo::fuel_gain`]).
     pub fuel_amount: f32,
@@ -189,8 +189,8 @@ pub struct DamageInfo {
 impl DamageInfo {
     /// The constructor's values of the fields that a prefab leaves out (ours where the schema's
     /// default is not known: 0, and −1 for the two enums, as the install's prefabs write them;
-    /// the schema's defaults, protocol/components/p1-103-457.yaml, for the fields read since the
-    /// ability engine's step 1: f9 1, f21 true, f27 1, the rest 0 or false).
+    /// the schema's defaults, protocol/components/p1-103-457.yaml, for the fields the ability
+    /// engine reads: f9 1, f21 true, f27 1, the rest 0 or false).
     pub const DEFAULT: Self = Self {
         health_share: 0.0,
         flat: 0,
@@ -224,10 +224,8 @@ impl DamageInfo {
 
     /// The fuel a landing on a mob or a player fills for its dealer, f17's type by f15 (OBSERVED,
     /// the ninja's sword in the goldens, one gain a target); `None` without a type or for an
-    /// amount of 0. One below 0 spends its size (FACT `FUN_1406dc000`, the knight's buffed swings,
-    /// knight step KN2).
+    /// amount of 0. One below 0 spends its size (FACT `FUN_1406dc000`, the knight's buffed swings).
     #[must_use]
-    #[allow(clippy::float_cmp)]
     pub fn fuel_gain(&self) -> Option<(u32, f32)> {
         (self.fuel_type != 0 && self.fuel_amount != 0.0)
             .then_some((self.fuel_type, self.fuel_amount))
@@ -626,8 +624,7 @@ fn damage_info(object: &Object<'_>) -> DamageInfo {
     }
 }
 
-/// A whole `DamageParameters` object as the ability engine reads it (docs/abilities-plan.md
-/// step 1): the hit's [`DamageInfo`] and its two effect prefabs, kept beside it so that
+/// A whole `DamageParameters` object as the ability engine reads it: the hit's [`DamageInfo`] and its two effect prefabs, kept beside it so that
 /// [`DamageInfo`] stays a plain copyable value for the hit code (ours).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DamageParameters {
@@ -663,8 +660,7 @@ impl DamageParameters {
 }
 
 /// A `HealingParameters` object, a 0x1D6 heal's s1.f9 or a projectile's 0xAE f17 (FACT, the
-/// 0x1D6 start `FUN_1406e5e90` and the heal's record `FUN_140765970`, role 0 only;
-/// target/agents/notes/census/exe.md section 9), each field left out at 0 or none. Not read: f4,
+/// 0x1D6 start `FUN_1406e5e90` and the heal's record `FUN_140765970`, role 0 only), each field left out at 0 or none. Not read: f4,
 /// the heal type (5 in every one of the install), and f8, a flag the restore takes (UNKNOWN).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HealingParameters {

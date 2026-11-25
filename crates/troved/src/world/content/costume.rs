@@ -1,4 +1,4 @@
-//! Costumes and secondary skins (docs/gear-plan.md step 10; docs/research/gear-items.md section
+//! Costumes and secondary skins (docs/research/gear-items.md section
 //! 4.3): the skin a player's class wears, its parts in the rig, the attachments 0x178 and the
 //! effect mappings 0x1CA it brings, and the choices 0x1AC keeps.
 //!

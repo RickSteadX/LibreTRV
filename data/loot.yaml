@@ -1,6 +1,5 @@
-# What loot gives (trove_world::gearcraft, trove_world::drops; progression design-v2 2.1 to 2.4, design-final 2.1 to
-# 2.5 and 3.1). The official tables were the server's (UNKNOWN); each value says where it comes from, a row's `src`
-# the whole row's.
+# What loot gives (trove_world::gearcraft, trove_world::drops). The official tables were the server's (UNKNOWN);
+# each value says where it comes from, a row's `src` the whole row's.
 near:
   most: 8        # FACT text: "up to eight Trovians can get their own loot from a single source"
   reach: 45      # blocks, for a source with no 0x4E; otherwise its own f19 (FACT: 45 on 4,936 of 4,957; INFERRED)
@@ -32,8 +31,8 @@ gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_gener
             9: tier6_generic, 10: tier7_generic, 11: tier8_generic, 12: tier9_generic, 13: tier10_generic,
             14: tier11_generic, 15: tier12_generic}
 vault:
-  # The Gearcrafter's Vault's Lucky! piece (progression design-v2 2.3). official: by the opener's Gearcrafting tier
-  # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees; the owner, 2026-11-23). souls: the vault
+  # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier
+  # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault
   # reads Gearcrafting as at most Shadeweaver, so its best is Shadow 3 to 5, and Radiant comes only from the
   # Radiant gearcraft's Forged Radiant Soul (8 Penta-Forged Shadow Souls at the Shadow Tower lobby's Shadowy
   # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart troved to switch;

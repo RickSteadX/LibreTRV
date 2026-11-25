@@ -31,6 +31,18 @@ text_enum! {
         Run => "run",
         /// The Shadow Tower's lobby.
         TowerLobby => "tower_lobby",
+        /// A club's own world, made with the club ([`crate::Clubs::create`]) and never deleted.
+        Club => "club",
+        /// A vault club's world, made and kept as a club's.
+        VaultClub => "vault_club",
+    }
+}
+
+impl WorldKind {
+    /// Whether it is a club's world, [`WorldKind::Club`] or [`WorldKind::VaultClub`].
+    #[must_use]
+    pub const fn is_club(self) -> bool {
+        matches!(self, Self::Club | Self::VaultClub)
     }
 }
 
@@ -59,7 +71,8 @@ pub struct World {
     /// (Uber 12). `None` for every other world.
     pub tier: Option<u8>,
     /// For a world of a tier, the version of the built-in recipe it was made with
-    /// ([`Worlds::regenerate`] changes it), so that it stays the same world after an upgrade.
+    /// ([`Worlds::regenerate`] changes it), so that it stays the same world after an upgrade; for a
+    /// club's world, the version of the club world template it was made with, which it keeps.
     pub recipe: Option<u32>,
 }
 
@@ -286,6 +299,19 @@ fn area_note(area_id: AreaId, bounds: &Aabb, label: Option<&str>) -> String {
     }
 }
 
+/// Deletes `world`'s chunk edits and its placed objects with what they hold; returns how many
+/// of each went.
+fn discard_edits(conn: &Connection, world: WorldId) -> Result<WorldReset> {
+    let chunks = conn.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
+    conn.execute(
+        "DELETE FROM chest_items WHERE object_id IN
+             (SELECT id FROM placed_objects WHERE world_id = ?1)",
+        [world],
+    )?;
+    let objects = conn.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+    Ok(WorldReset { chunks, objects })
+}
+
 /// World and protected-area operations; obtained from [`Store::worlds`].
 pub struct Worlds<'s> {
     pub(crate) store: &'s mut Store,
@@ -399,20 +425,15 @@ impl Worlds<'_> {
     }
 
     /// Discards every block edit of the world (its chunk edits), every placed object and its
-    /// killed residents ([`Worlds::dead_residents`]); protected areas stay. Returns how many of each went. Audited as `world.reset`.
+    /// killed residents ([`Worlds::dead_residents`]); protected areas stay. Returns how many of
+    /// each went. Audited as `world.reset`.
     pub fn reset(&mut self, actor: Actor, world: WorldId) -> Result<WorldReset> {
         let tx = self.store.conn.transaction()?;
         load_world(&tx, world)?;
-        let chunks = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
-        tx.execute(
-            "DELETE FROM chest_items WHERE object_id IN
-                 (SELECT id FROM placed_objects WHERE world_id = ?1)",
-            [world],
-        )?;
-        let objects = tx.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+        let removed = discard_edits(&tx, world)?;
+        let WorldReset { chunks, objects } = removed;
         // The world's fresh state: its killed residents live again.
         tx.execute("DELETE FROM dead_residents WHERE world_id = ?1", [world])?;
-        let removed = WorldReset { chunks, objects };
         let note = format!("{chunks} edited chunk(s) and {objects} placed object(s) discarded");
         audit::note(&tx, actor, "world.reset", &world.audit_target(), &note)?;
         tx.commit()?;
@@ -438,7 +459,8 @@ impl Worlds<'_> {
     /// every block edit and placed object goes, as [`Worlds::reset`] discards them, since they
     /// stood on the ground of the old seed, and so do its placed dungeons and its killed residents
     /// ([`Worlds::dead_residents`]); protected areas stay. Returns what went. Audited as
-    /// `world.regenerate`. A world of a tier needs a recipe version and no other world takes one.
+    /// `world.regenerate`. A world of a tier needs a recipe version and no other world takes one;
+    /// a club's world keeps its template version, whatever `recipe` says.
     pub fn regenerate(
         &mut self,
         actor: Actor,
@@ -448,9 +470,15 @@ impl Worlds<'_> {
     ) -> Result<WorldReset> {
         let tx = self.store.conn.transaction()?;
         let row = load_world(&tx, world)?;
-        match (row.tier, recipe) {
-            (Some(_), Some(version)) if version >= 1 => {}
-            (None, None) => {}
+        // A club's world keeps the template it was made with: only its seed is new.
+        let recipe = if row.kind.is_club() {
+            row.recipe
+        } else {
+            recipe
+        };
+        match (row.tier.is_some() || row.kind.is_club(), recipe) {
+            (true, Some(version)) if version >= 1 => {}
+            (false, None) => {}
             _ => {
                 return Err(StoreError::InvalidInput(
                     "a world of a tier is made anew with a recipe version from 1, and only it"
@@ -464,13 +492,8 @@ impl Worlds<'_> {
             "UPDATE worlds SET seed = ?1, recipe = ?2, profile_id = NULL WHERE id = ?3",
             params![seed, recipe, world],
         )?;
-        let chunks = tx.execute("DELETE FROM chunk_edits WHERE world_id = ?1", [world])?;
-        tx.execute(
-            "DELETE FROM chest_items WHERE object_id IN
-                 (SELECT id FROM placed_objects WHERE world_id = ?1)",
-            [world],
-        )?;
-        let objects = tx.execute("DELETE FROM placed_objects WHERE world_id = ?1", [world])?;
+        let removed = discard_edits(&tx, world)?;
+        let WorldReset { chunks, objects } = removed;
         tx.execute("DELETE FROM world_dungeons WHERE world_id = ?1", [world])?;
         // The new ground's columns populate anew.
         tx.execute("DELETE FROM dead_residents WHERE world_id = ?1", [world])?;
@@ -485,13 +508,13 @@ impl Worlds<'_> {
         audit::note(&tx, actor, "world.regenerate", &world.audit_target(), &note)?;
         tx.commit()?;
         info!(world = %world, chunks, objects, %actor, "world regenerated");
-        Ok(WorldReset { chunks, objects })
+        Ok(removed)
     }
 
     /// Deletes `world`, a run's world, or a hub or an adventure world that has expired (troved's
     /// `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
     /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
-    /// Shadow Tower's lobby and a cornerstone world are refused: they never go.
+    /// Shadow Tower's lobby, a cornerstone world and a club's world are refused: they never go.
     pub fn delete(&mut self, actor: Actor, world: WorldId) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         let row = load_world(&tx, world)?;
@@ -691,20 +714,11 @@ impl Worlds<'_> {
         on: bool,
         note: Option<&str>,
     ) -> Result<bool> {
-        let tx = self.store.conn.transaction()?;
-        if load_world(&tx, world)?.pvp == on {
-            return Ok(false);
+        let changed = self.switch(actor, world, ("pvp", |row| row.pvp), on, note)?;
+        if changed {
+            info!(world = %world, on, %actor, "world PvP switched");
         }
-        tx.execute(
-            "UPDATE worlds SET pvp = ?1 WHERE id = ?2",
-            params![on, world],
-        )?;
-        let state = if on { "pvp on" } else { "pvp off" };
-        let note = note.map_or_else(|| state.to_owned(), |note| format!("{state}; {note}"));
-        audit::note(&tx, actor, "world.pvp", &world.audit_target(), &note)?;
-        tx.commit()?;
-        info!(world = %world, on, %actor, "world PvP switched");
-        Ok(true)
+        Ok(changed)
     }
 
     /// Turns the official protection of `world` on or off ([`World::protection`]), with `note` in
@@ -717,23 +731,39 @@ impl Worlds<'_> {
         on: bool,
         note: Option<&str>,
     ) -> Result<bool> {
+        let changed = self.switch(actor, world, ("protection", |row| row.protection), on, note)?;
+        if changed {
+            info!(world = %world, on, %actor, "world protection switched");
+        }
+        Ok(changed)
+    }
+
+    /// Sets `world`'s switch, its column and its value in a [`World`], to `on`, audited as
+    /// `world.<column>` with the note `<column> on|off` and `note`; whether it changed.
+    fn switch(
+        &mut self,
+        actor: Actor,
+        world: WorldId,
+        (column, current): (&str, fn(&World) -> bool),
+        on: bool,
+        note: Option<&str>,
+    ) -> Result<bool> {
         let tx = self.store.conn.transaction()?;
-        if load_world(&tx, world)?.protection == on {
+        if current(&load_world(&tx, world)?) == on {
             return Ok(false);
         }
         tx.execute(
-            "UPDATE worlds SET protection = ?1 WHERE id = ?2",
+            &format!("UPDATE worlds SET {column} = ?1 WHERE id = ?2"),
             params![on, world],
         )?;
-        let state = if on {
-            "protection on"
-        } else {
-            "protection off"
+        let state = format!("{column} {}", if on { "on" } else { "off" });
+        let note = match note {
+            Some(note) => format!("{state}; {note}"),
+            None => state,
         };
-        let note = note.map_or_else(|| state.to_owned(), |note| format!("{state}; {note}"));
-        audit::note(&tx, actor, "world.protection", &world.audit_target(), &note)?;
+        let action = format!("world.{column}");
+        audit::note(&tx, actor, &action, &world.audit_target(), &note)?;
         tx.commit()?;
-        info!(world = %world, on, %actor, "world protection switched");
         Ok(true)
     }
 

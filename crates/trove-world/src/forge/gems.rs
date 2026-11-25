@@ -1,8 +1,7 @@
-//! What the Gem Forge does to a gem (gear upgrade design section 7.2): which types it allows on
-//! the roll the window names (FACT, 0x2D2's rule, `FUN_140682660`) and what each changes. A
-//! changed roll's amount then follows from its fractions and steps ([`GemRoll::value`]). The Gems
-//! tab's level-up (section 7.4) is a try that may fail ([`level`]); its tier-up (section 7.5) is
-//! sure ([`tier_up`]).
+//! What the Gem Forge does to a gem: which types it allows on the roll the window names (FACT,
+//! 0x2D2's rule, `FUN_140682660`) and what each changes. A changed roll's amount then follows from
+//! its fractions and steps ([`GemRoll::value`]). The Gems tab's level-up is a try that may fail
+//! ([`level`]); its tier-up is sure ([`tier_up`]).
 //!
 //! The window counts the rolls in 0x2D2 field 5's order, which is the gem's stats' as troved sends
 //! them ([`roll_at`]); a stat without a roll (an admin's override) allows nothing.
@@ -137,11 +136,10 @@ pub(super) fn apply(
     }
 }
 
-/// What a try at `gem`'s next level costs (FACT, `FUN_140682c20`; design section 7.4): the dust
-/// and the amber of `def`'s first colour its level record asks, each less `efficiency` percent of
-/// it rounded down, then the record's materials, and the booster named (ours: a boosted try is
-/// not free); nothing at the highest level.
-#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+/// What a try at `gem`'s next level costs (FACT, `FUN_140682c20`): the dust and the amber of
+/// `def`'s first colour its level record asks, each less `efficiency` percent of it rounded down,
+/// then the record's materials, and the booster named (ours: a boosted try is not free); nothing at
+/// the highest level.
 pub(super) fn level_cost(
     gem: &GemData,
     def: &ItemDef,
@@ -176,9 +174,9 @@ pub(super) fn level_cost(
     cost
 }
 
-/// A try at `gem`'s next level, its cost taken (design section 7.4): success at the level's chance
-/// × the booster's 0x2DE field 2, or once the karma bar is full; GreatSuccess by field 1
-/// (INFERRED); a failure fills the bar.
+/// A try at `gem`'s next level, its cost taken: success at the level's chance × the booster's 0x2DE
+/// field 2, or once the karma bar is full; GreatSuccess by field 1 (INFERRED); a failure fills the
+/// bar.
 pub(super) fn level(
     gem: &mut GemData,
     def: &ItemDef,
@@ -218,10 +216,9 @@ pub(super) fn converter<'c>(gem: &GemData, content: &'c WorldContent) -> &'c [Ma
     tier.map_or(&[][..], |tier| tier.converter.as_slice())
 }
 
-/// `gem`, which allows it ([`allows`]), a tier up (design section 7.5, INFERRED): the next tier, of
-/// the rarity its tier's record names, its level and each roll's fractions and steps kept over
-/// the next tier's ranges ([`restat`]); it keeps its prefab, as the record naming a rarity
-/// suggests.
+/// `gem`, which allows it ([`allows`]), a tier up (INFERRED): the next tier, of the rarity its
+/// tier's record names, its level and each roll's fractions and steps kept over the next tier's
+/// ranges ([`restat`]); it keeps its prefab, as the record naming a rarity suggests.
 pub(super) fn tier_up(gem: &mut GemData, content: &WorldContent) {
     let tiers = &content.gem_tiers;
     let (Some(from), Some(to)) = (tiers.get(gem.tier), tiers.get(gem.tier + 1)) else {
@@ -246,13 +243,12 @@ fn roll_at(gem: &GemData, arg: i64) -> Option<(usize, usize)> {
     Some((named, at))
 }
 
-/// The stats Reroll Stat may give roll `at` of `gem` of `def`, each with its weight (design section
-/// 7.2): those its prefab offers ([`trove_content::tables::Gem::offered`]; INFERRED that the
-/// official server drew from them, so a Fierce gem rerolls to its second list's health) with a
-/// weight and a range at its tier (FACT weights; health regeneration's 0 fits WIKI "removed
-/// permanently"), but none the gem holds, the rerolled one included (WIKI "a pool of stats that
-/// the gem does not previously have"), nor a variant of another one it holds (data/forge.yaml's
-/// `gem_reroll`).
+/// The stats Reroll Stat may give roll `at` of `gem` of `def`, each with its weight: those its
+/// prefab offers ([`trove_content::tables::Gem::offered`]; INFERRED that the official server drew
+/// from them, so a Fierce gem rerolls to its second list's health) with a weight and a range at its
+/// tier (FACT weights; health regeneration's 0 fits WIKI "removed permanently"), but none the gem
+/// holds, the rerolled one included (WIKI "a pool of stats that the gem does not previously have"),
+/// nor a variant of another one it holds (data/forge.yaml's `gem_reroll`).
 fn rerolls(
     gem: &GemData,
     def: &ItemDef,

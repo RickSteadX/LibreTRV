@@ -32,12 +32,12 @@ pub use delta::{Delta, UpdateBuilder};
 pub use object::ObjectBuilder;
 pub use project::{PRIVATE_SLOTS, others_body, others_view};
 pub use schema::{
-    ClassDef, ComponentDef, ElementDef, FLAG_NEVER_SENT, FLAG_OWNER_ONLY, FORMAT, FieldDef,
-    FieldType, POLYMORPHIC, Schema, SchemaError,
+    ClassDef, ComponentDef, ElementDef, FORMAT, FieldDef, FieldType, POLYMORPHIC, Schema,
+    SchemaError,
 };
 pub use view::{
     Change, ComponentView, EntityView, NamedPatch, Note, ObjectView, Patch, ReadError, UpdateView,
-    embedded, plot_lot,
+    plot_lot,
 };
 
 use trove_content::binfab;
@@ -89,17 +89,12 @@ impl EntityBuilder {
         binfab::assemble_entity(&binfab::Entity {
             kind: self.kind,
             id: self.id,
-            components: self.components.clone(),
+            components: self
+                .components
+                .iter()
+                .map(|(wire, body)| (*wire, body.as_slice()))
+                .collect(),
         })
-    }
-
-    /// This entity as a pointer's embedded entity.
-    pub fn embedded(self) -> EmbeddedEntity {
-        EmbeddedEntity {
-            kind: self.kind,
-            id: self.id,
-            components: self.components,
-        }
     }
 }
 

@@ -17,7 +17,7 @@
 //! section 7): the authority writes the class definition's skeleton into 0x50 and its animation set
 //! into 0x52.
 //!
-//! A skin is also a costume (FACT, the install; docs/gear-plan.md step 10): its root's field 0 is
+//! A skin is also a costume (FACT, the install): its root's field 0 is
 //! its class, field 1 is 1 for the class's own level skins and 0 for the costumes, field 5 its name
 //! key, and its object's field 3 the effect mappings (`SpecialEffectMappings`: particles and sounds
 //! the class's ability effects are drawn with). The secondary skins of `prefabs/skins/secondary`
@@ -47,7 +47,7 @@ pub struct ClassLook {
     /// classes, docs/research/protocol-map/player-build.md section 2.6).
     pub abilities: BTreeMap<u64, Vec<String>>,
     /// Field 7: per level, the abilities it takes away (each entry's field 0; FACT: the Dino
-    /// Tamer's level 3 alone, its stand-in passive; the Dino Tamer's step DT5).
+    /// Tamer's level 3 alone, its stand-in passive).
     pub removed: BTreeMap<u64, Vec<String>>,
 }
 

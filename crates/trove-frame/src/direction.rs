@@ -19,7 +19,7 @@ use crate::zlib::{
 pub const DEFAULT_MAX_INFLATED_LEN: usize = 64 * 1024 * 1024;
 
 /// Default zlib level for sent [`Flag::Deflated`] frames. The official server's level is
-/// unknown until S2 reads it from a real stream header; P1 writes the header of level 1.
+/// unknown; P1 writes the header of level 1.
 pub const DEFAULT_DEFLATE_LEVEL: u32 = 6;
 
 /// How often lenient mode starts a new zlib stream within one frame after the old one finished:

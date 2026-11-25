@@ -1,11 +1,10 @@
-//! The drain (0x25E; FACT `FUN_1406745d0`, `FUN_140674020`, `FUN_140674200`, census exe section
-//! 11; the Dracolyte's step DR10, the Tomb Raiser's TR4): held, it takes at its add and at the
-//! first tick at or past each period on from it. Each take first ends it, taking nothing, with f5
-//! when its holder's whole energy is under 1 (a holder not a player's has none, INFERRED); else,
-//! unless its holder is tagged [`NO_DRAIN`], a minion or a body (the bard's step BD4) loses f2 +
-//! f7 × its most health, at under 1 dying of it ([`Sim::drain_minion`]), and a player f3 + f8 ×
-//! its whole most energy, set into debt and told to it ([`crate::energy`]). Readiness keeps a
-//! health drain off any other holder ([`trove_content::tables::Drain::takes_health`]).
+//! The drain (0x25E; FACT `FUN_1406745d0`, `FUN_140674020`, `FUN_140674200`): held, it takes at its
+//! add and at the first tick at or past each period on from it. Each take first ends it, taking
+//! nothing, with f5 when its holder's whole energy is under 1 (a holder not a player's has none,
+//! INFERRED); else, unless its holder is tagged [`NO_DRAIN`], a minion or a body loses f2 + f7 ×
+//! its most health, at under 1 dying of it ([`Sim::drain_minion`]), and a player f3 + f8 × its
+//! whole most energy, set into debt and told to it ([`crate::energy`]). Readiness keeps a health
+//! drain off any other holder ([`trove_content::tables::Drain::takes_health`]).
 
 use std::time::{Duration, Instant};
 
@@ -13,12 +12,6 @@ use trove_content::tables::{Drain, NO_DRAIN};
 
 use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::Sim;
-
-fn period(drain: &Drain) -> Option<Duration> {
-    Duration::try_from_secs_f32(drain.period)
-        .ok()
-        .filter(|step| !step.is_zero())
-}
 
 impl Sim {
     /// The take at `now` of the held drain `id` (module docs): what its holder's loss tells, its
@@ -28,7 +21,9 @@ impl Sim {
             return Vec::new();
         };
         let due = effect.state.next_fire.unwrap_or(now);
-        effect.state.next_fire = period(drain).and_then(|step| due.checked_add(step));
+        let period = Duration::try_from_secs_f32(drain.period).ok();
+        let period = period.filter(|step| !step.is_zero());
+        effect.state.next_fire = period.and_then(|step| due.checked_add(step));
         let holder = effect.holder;
         let session = self.ents.session.get(&holder).copied();
         let whole = (session.and_then(|session| self.players.get_mut(&session)))

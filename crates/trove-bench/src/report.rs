@@ -1,4 +1,4 @@
-//! What a run comes to (design 8.2 and 8.3): summary.csv, a row per judged step, and report.md in
+//! What a run comes to: summary.csv, a row per judged step, and report.md in
 //! plain words: each column's limit and what ran out first, the steps, what worlds cost idle and
 //! ground to make, the unit costs at the largest passing step, tier against flat, and the steps
 //! to read with care.
@@ -344,7 +344,7 @@ fn thread_of(s: &Summary) -> &'static str {
 }
 
 /// A column's limit and, at its first failing step, which check failed and what ran out first
-/// by the step's signature (design 8.3).
+/// by the step's signature.
 fn sentence(column: &str, phases: &[&Phase], workers: usize, limits: &Limits) -> String {
     let (worlds, series) = (phases[0].worlds, word(phases[0].series));
     let plural = if worlds == 1 { "" } else { "s" };

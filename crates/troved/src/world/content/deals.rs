@@ -1,14 +1,12 @@
-//! The store's Deals tab (shop design section 6.1), each player its own list ([`DealBook::view`]).
-//! A deal of a group takes its group's turns: the weekly deal of each week, the flash deal of each
-//! flash turn for its first hours, the daily deal of each of the player's days (from its first
-//! look after the last ended, kept in its [`Deals`]; numbered by the days from the epoch to that
-//! look) for its first hours, the rows of a group in turn in file order; a once or recurring deal
-//! is listed always. A product of the tab of no group is a standing pack, or with a window
-//! (`from`, `until`) a limited one. A claimed deal leaves its player's list until its group's next
-//! turn, a recurring one until the player's next day, a once one for good; a pack stays
-//! ([`DealBook::claim`]). Turns roll when they are looked at, so that no deal or group key listed
-//! ever has 0 seconds left or less: the client asks for the tab again when its first one ends
-//! (FACT `FUN_140382e00`).
+//! The store's Deals tab (shop design section 6.1), a list per player ([`DealBook::view`]).
+//!
+//! Weekly, flash and daily deals take their group's turns, a group's rows in file order; a daily
+//! turn is the player's own day, from its first look after the last ended (kept in its
+//! [`Deals`]). Once and recurring deals are always listed. A product of no group is a standing
+//! pack, or with a `from`/`until` window a limited one. A claimed deal leaves the list until its
+//! group's next turn (recurring: the player's next day; once: for good); packs stay
+//! ([`DealBook::claim`]). Turns roll when looked at, so no listed deal or group key ever has 0
+//! seconds left: the client asks for the tab again when its first one ends (FACT `FUN_140382e00`).
 //!
 //! The tab's answer is `HandleDealsExpirations` with `StoreDealExpirations {f0 the ids, f1 their
 //! seconds left}` (FACT `FUN_140873ae0`): the book's product ids in its order, then the data's
@@ -30,7 +28,6 @@ use super::store::book_of;
 /// The Deals tab (FACT, the tab list `FUN_14037f880`).
 pub const DEALS: &str = "DAILY_DEALS";
 
-/// An hour, in milliseconds.
 const HOUR_MS: i64 = 3_600_000;
 
 /// A deal's group, a Deals row's `deal`.
@@ -229,8 +226,7 @@ pub struct DealBook {
 }
 
 impl DealBook {
-    /// The book of the products `deals`, each with its offer and its entitlement, in book order,
-    /// the turns of `row`, and its prices those of `sales`.
+    /// The book of `deals` in book order, with the turns of `row` and the prices of `sales`.
     pub(super) fn new(
         row: &DealsRow,
         deals: Vec<(&Product, Val, Option<Val>)>,
@@ -265,7 +261,6 @@ impl DealBook {
         }
     }
 
-    /// How many products the tab has.
     pub(super) fn len(&self) -> usize {
         self.deals.len()
     }
@@ -377,7 +372,7 @@ impl DealBook {
             .filter(|(key, _)| !key.is_empty());
         let (keys, groups): (Vec<&String>, Vec<Option<i64>>) = keys.unzip();
         let ids = deals.clone().map(|deal| &deal.id).chain(keys);
-        #[allow(clippy::cast_precision_loss)] // seconds left of a turn, within a few days
+        // Seconds left of a turn, within a few days, so an f32 holds them.
         let seconds = ends
             .chain(groups)
             .map(|end| end.map_or(f32::MAX, |end| (end - view.now) as f32 / 1000.0));

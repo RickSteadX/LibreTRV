@@ -32,6 +32,14 @@ use crate::world::build;
 use crate::world::content::MobCatalog;
 use crate::world::stamp::{self, PlanError, QuarterTurn};
 
+/// What [`WorldHost::place_dungeon`] returns: the world as it now is, the dungeon placed and the
+/// world's ground.
+type DungeonPlaced = (
+    HostedWorld,
+    Arc<trove_world::dungeons::PlacedDungeon>,
+    Arc<trove_world::AdventureGround>,
+);
+
 /// Where a player stands, as `!where` reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Whereabouts {
@@ -476,6 +484,7 @@ impl WorldHost {
             world,
             spawn,
             level: None,
+            services: Vec::new(),
         })
     }
 
@@ -505,7 +514,6 @@ impl WorldHost {
     /// [`WorldError::WorldBusy`] with players in it, [`WorldError::InvalidConfig`] for a world
     /// that is no adventure world of a tier, a kit unknown, or one that fits nowhere asked; the
     /// store's error.
-    #[allow(clippy::type_complexity)]
     pub(crate) fn place_dungeon(
         &mut self,
         store: &mut Store,
@@ -513,14 +521,7 @@ impl WorldHost {
         world: WorldId,
         kit: &str,
         at: Option<[i32; 2]>,
-    ) -> Result<
-        (
-            HostedWorld,
-            Arc<trove_world::dungeons::PlacedDungeon>,
-            Arc<trove_world::AdventureGround>,
-        ),
-        WorldError,
-    > {
+    ) -> Result<DungeonPlaced, WorldError> {
         use trove_world::zones::Hex;
         let instance = self
             .registry
@@ -548,7 +549,6 @@ impl WorldHost {
             let trial = (*ground).clone().with_placed(placed);
             !trial.dungeons_of(hex).is_empty()
         };
-        #[allow(clippy::cast_precision_loss)]
         let hex = match at {
             Some([x, z]) => {
                 let hex = ground.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5);
@@ -620,6 +620,7 @@ impl WorldHost {
             world: row,
             spawn,
             level: None,
+            services: Vec::new(),
         })
     }
 
@@ -661,6 +662,7 @@ impl WorldHost {
             world,
             spawn,
             level: None,
+            services: Vec::new(),
         })
     }
 
@@ -749,6 +751,39 @@ impl WorldHost {
         self.hosted(store, id)
     }
 
+    /// The world of the live club `club` ([`trove_world::Registry::club_world`]), loaded with its
+    /// entry's columns encoded.
+    pub(crate) fn serve_club_world(
+        &mut self,
+        store: &mut Store,
+        club: trove_world::clubs::ClubId,
+    ) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.club_world(store, club)?;
+        self.hosted(store, id)
+    }
+
+    /// The club worlds that have had no player for `linger` at `now`, or whose club is gone,
+    /// unloaded ([`trove_world::Registry::end_idle_clubs`]).
+    pub(crate) fn end_idle_clubs(
+        &mut self,
+        store: &mut Store,
+        now: Instant,
+        linger: Duration,
+    ) -> Vec<WorldId> {
+        let ended = self.registry.end_idle_clubs(store, now, linger);
+        for world in &ended {
+            self.clocks.remove(world);
+            self.forget_challenge(*world);
+        }
+        ended
+    }
+
+    /// A player is on its way into the club's world `world`: it gets a fresh linger
+    /// ([`trove_world::Registry::keep_run`]).
+    pub(crate) fn keep_club_world(&mut self, world: WorldId) {
+        self.registry.keep_run(world);
+    }
+
     /// A new hub when the hub has expired at the Unix second `now`
     /// ([`trove_world::Registry::renew_hub`]), loaded, as troved serves it; `None` when the hub is
     /// live.
@@ -796,6 +831,7 @@ impl WorldHost {
             spawn,
             dungeon_map: None,
             level: None,
+            services: self.club_chest_services(id),
         })
     }
 
@@ -851,7 +887,7 @@ impl WorldHost {
     }
 
     /// The station at `cell` of the world `account`'s player is in, the lobby's or a run's
-    /// Pinnacle's ([`Pads::station`]; Shadow Tower step T12A3).
+    /// Pinnacle's ([`Pads::station`]).
     pub(crate) fn tower_station(&self, account: AccountId, cell: BlockPos) -> Option<Station> {
         let (world, _) = self.locate(account)?;
         self.registry
@@ -863,7 +899,7 @@ impl WorldHost {
 
     /// The station at `cell` of the world `account`'s player is in begins to open `portal`, its
     /// opener that player ([`trove_world::Registry::begin_portal`]): that world, `None` when it
-    /// has no station there or the station is open or opening (Shadow Tower step T12A2).
+    /// has no station there or the station is open or opening.
     pub(crate) fn begin_portal(
         &mut self,
         account: AccountId,
@@ -957,6 +993,7 @@ impl WorldHost {
             world,
             spawn,
             level: None,
+            services: Vec::new(),
         })
     }
 

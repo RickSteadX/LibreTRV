@@ -1,5 +1,5 @@
 //! The hourly challenges, `prefabs/challenge/challenge.binfab` (FACT, 103-457; the exe loads
-//! `prefabs/challenge/challenge`; challenges design section 3.1).
+//! `prefabs/challenge/challenge`).
 //!
 //! The root holds `{0: the challenges, 1: the default daily claim, 2: a string map from a challenge
 //! key to `{0: its own daily claim}`}`. A challenge is an element of three sections: the first
@@ -429,7 +429,7 @@ mod tests {
         };
         let install = Install::open(root).unwrap();
         let table = Challenges::load(&install).unwrap();
-        // FACT, 103-457 (design F2): 41 challenges, 10 quests, 3 kills, 28 minigames.
+        // FACT, 103-457: 41 challenges, 10 quests, 3 kills, 28 minigames.
         let count =
             |kind: fn(&ChallengeGoal) -> bool| table.list.iter().filter(|c| kind(&c.goal)).count();
         assert_eq!(table.list.len(), 41);
@@ -479,7 +479,7 @@ mod tests {
             table.daily_claim("rampage_luminopolis"),
             "challenge_rampage_daily"
         );
-        // Friday (4) doubles the eight challenge claims (design F16); Monday has no factor.
+        // Friday (4) doubles the eight challenge claims; Monday has no factor.
         let bonuses = crate::tables::DailyBonuses::load(&install).unwrap();
         let mut friday: Vec<_> = bonuses.claims.get(&4).cloned().unwrap_or_default();
         friday.sort_by(|a, b| a.0.cmp(&b.0));
@@ -494,7 +494,7 @@ mod tests {
         assert!((bonuses.claim_factor(4, "challenge_level_2") - 2.0).abs() < f32::EPSILON);
         assert!(!bonuses.claims.contains_key(&0));
         assert!((bonuses.claim_factor(0, "challenge_level_2") - 1.0).abs() < f32::EPSILON);
-        // The shop's Dragon Coin Boosts double the coins of their count (design F20, step CH6).
+        // The shop's Dragon Coin Boosts double the coins of their count.
         for coins in [50, 100, 250] {
             let path = format!("effects/effect_dragoncoin_double_{coins}");
             let data = install.read(&format!("prefabs/{path}.binfab")).unwrap();

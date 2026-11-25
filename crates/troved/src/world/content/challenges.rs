@@ -152,8 +152,8 @@ pub struct Schedule {
     rotation: Vec<Rotating>,
 }
 
-/// SplitMix64's mix of `x` (ours, G1: an even draw per period that every world makes alike, and
-/// G9: a player's bonus classes; Steele, Lea and Flood's constants).
+/// SplitMix64's mix of `x` (Steele, Lea and Flood's constants): an even draw per period that
+/// every world makes alike, and a player's bonus classes.
 pub(crate) fn splitmix64(x: u64) -> u64 {
     let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);

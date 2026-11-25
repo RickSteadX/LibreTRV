@@ -1,12 +1,11 @@
-# Leaderboards (target/agents/notes/badgeslb/design-final.md sections 2.4, 4.3 and 4.6). Every value is ours
-# but the contests'.
+# Leaderboards. Every value is ours but the contests'.
 requests_per_s: 2         # a session's requests a second; past them it gets f9 3, Throttled (FACT code)
 request_burst: 4          # the requests it may send at once
 cache_ms: 2000            # how long a world keeps a board's ranking
-favorites_max: 50         # the boards a player may keep as favourites (section 4.4)
-grace_s: 60               # after a period ends, before it pays: every world has written it (section 2.3)
+favorites_max: 50         # the boards a player may keep as favourites
+grace_s: 60               # after a period ends, before it pays: every world has written it
 keep_weeks: 4             # how long the scores of an ended period are kept, and paid late
-# The contests (section 4.6), paid while troved.yaml's leaderboards.contests is on: per period, each its boards and
+# The contests, paid while troved.yaml's leaderboards.contests is on: per period, each its boards and
 # their reward tiers [claim key, least score, worst rank (below 1 any), an int the client keeps (UNKNOWN)]. A board
 # list with `pick` names that many of its boards a period, in turn (ours). OBSERVED, the weekly contests of the five
 # goldens' 0x2E6 on boards troved tracks, the tiers' ints zigzag-decoded; a tier pays when its score and rank are met

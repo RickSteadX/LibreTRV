@@ -1,4 +1,4 @@
-//! What a mob plays (Shadow Titans step S1a): from a use's begin on the engine its 0x6C's state,
+//! What a mob plays: from a use's begin on the engine its 0x6C's state,
 //! its first animation once, and while it walks its set's [`MOVE_STATE`], looping from the tick it
 //! set off (ours), whose events are its walk's (FACT, the set: `move_forward` picks walk or run by
 //! `Aggro` and hands on the walk's events). Both play at once (FACT, the set mixes their events).
@@ -7,14 +7,10 @@
 //! - A 0x122 key applies its effect to the mob, cast by it (FACT `FUN_1405f38c0`); `rotate_off` and
 //!   `rotate_on` set and clear [`super::ROTATE_OFF`], which holds its yaw (FACT `FUN_14077ae10`);
 //!   `movespeed_N` sets its walking to N % (INFERRED), told as a key's slow on its sheet (OBSERVED
-//!   103-463 capture 2026-11-14, every Titan's uses).
-//! - A use a Titan's draw began fires none of the mob's keys at 0 s, a drawn sequence's next move
-//!   and a summon's every use do (OBSERVED: no such key at 0 s fired in 4 of the Prophet's and 7 of
-//!   the Daughter's drawn uses, while her moonlight, begun at her throw's end, fired its
-//!   `movespeed_30`, and 62 of 77 pinman slams told theirs; INFERRED the rule, and the Dreadnought
-//!   fired its 0 s `movespeed_30` in 8 of 12 drawn uses, why UNKNOWN, which its rows below hold);
-//!   the use's own cues fire at 0 s still (OBSERVED: the Spike Walker's drawn curl put its mods
-//!   on).
+//!   103-463 capture, every Titan's uses).
+//! - A use a Titan's draw began fires none of the mob's keys at 0 s; a drawn sequence's next move
+//!   and a summon's every use do (OBSERVED; INFERRED the rule, and the Dreadnought's exceptions are
+//!   UNKNOWN, held by its `ability_keys` rows). The use's own cues fire at 0 s still (OBSERVED).
 //! - A `Bone` spawn it holds stands at the bone in the use's state while that plays (FACT
 //!   `FUN_1405fa2f0`: the playing pose), facing the bone's heading (FACT `FUN_14086c100`); its
 //!   body's shapes, gates and bones stand in the pose of what it plays ([`Sim::pose`]; FACT
@@ -24,21 +20,14 @@
 //!   `FUN_14063b1b0`), and puts its mods and held effect on the mob from its `hit_begin` to its
 //!   `hit_end` (FACT `FUN_14063b9f0`, `FUN_14063bb00`, `FUN_14063bba0`;
 //!   [`trove_content::tables::TimedUse::held`]).
-//! - Step T1 (OBSERVED 103-463 capture 2026-11-14, the Spike Walker): its walk's clock runs at
-//!   shadow_tower.yaml's `walk_rates` × its chase speed, its 0.6 at 6.8 giving footstep pairs every
-//!   0.327 s, the first 0.122 s after it set off (56 keys; FACT the 0.6, its set's walk on its
+//! - Walking (OBSERVED 103-463 capture, the Spike Walker): its walk's clock runs at
+//!   shadow_tower.yaml's `walk_rates` × its chase speed (FACT the 0.6, its set's walk on its
 //!   `Movement Rate`; INFERRED that the rate is the chase speed); while it only walks a `Bone`
-//!   spawn stands at the bone's rest pose (its 56 footsteps at their feet's rest pose × 0.5;
-//!   INFERRED: the server poses no walk); root motion ([`trove_content::tables::Clip::drift`])
-//!   moves it one block a second for each model unit (the roll about 23.5 blocks in 2 s against
-//!   `charge_cycle`'s 12.5 a second), and of a drive only its place is told, no `MobMoved`,
-//!   `SetVelocity` or `SetRotationLocal` (1 roll; INFERRED: its client plays the root motion
-//!   itself).
+//!   spawn stands at the bone's rest pose (INFERRED: the server poses no walk); root motion
+//!   ([`trove_content::tables::Clip::drift`]) moves it one block a second for each model unit,
+//!   and of a drive only its place is told (INFERRED: its client plays the root motion itself).
 //! - An ability shadow_tower.yaml's `ability_keys` names plays its keys by its row ([`KeyRule`];
-//!   OBSERVED 103-463 capture 2026-11-14: the Spikebots' `instant` turned in its `rotate_off`'s
-//!   span (1 use), and Eye Shake neither slowed nor held its turn (2 of 2); the Dreadnought's
-//!   cleave, skewer, incinerate, salvo and World Ender told their 0 s slow a tick after their begin
-//!   (8 of 9), its stomp, blast and autocannon not (0 of 3)).
+//!   OBSERVED 103-463 capture).
 //! - A 0x72's use throws at its `throw` from the posed throw bone on its f23 lob, else at a random
 //!   heading and a rise of [`NO_TARGET_RISE`] (FACT `FUN_1407a9b70`, `FUN_1407aa350`,
 //!   `FUN_1408865d0`).
@@ -92,7 +81,7 @@ const TAKEN_FOR: Duration = Duration::from_millis(200);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Waited;
 
-/// A state a mob plays (module docs): which, since when, and how many of its events fired.
+/// A state a mob plays: which, since when, and how many of its events fired.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Playing {
     state: String,
@@ -104,11 +93,11 @@ pub(crate) struct Playing {
     lasts: Option<f32>,
     /// The state that plays on from its end: a 0x164's end state.
     then: Option<String>,
-    /// Whether its keys apply their effects: not in today's move.
+    /// Whether its keys apply their effects (`play_use`'s `keyed`).
     keyed: bool,
-    /// Whether a draw began its use: its keys at 0 s do not fire (module docs).
+    /// Whether a draw began its use: its keys at 0 s do not fire.
     drawn: bool,
-    /// Its ability's own rule for its keys, shadow_tower.yaml's `ability_keys` (module docs).
+    /// Its ability's own rule for its keys, shadow_tower.yaml's `ability_keys`.
     rule: Option<&'static KeyRule>,
     /// A 0x164's slot on the engine, whose effect and mods its [`CHANNEL`] put on and take off.
     channel: Option<usize>,
@@ -120,9 +109,8 @@ pub(crate) struct Playing {
 
 impl Playing {
     pub(super) fn new(state: &str, started: Instant) -> Self {
-        let state = state.to_owned();
         Self {
-            state,
+            state: state.to_owned(),
             started,
             rate: 1.0,
             fired: 0,
@@ -142,18 +130,18 @@ impl Playing {
         now.saturating_duration_since(self.started).as_secs_f32() * self.rate
     }
 
-    /// Whether its ability's rule skips `key` (module docs).
+    /// Whether its ability's rule skips `key`.
     fn skips(&self, key: &str) -> bool {
         self.rule.is_some_and(|rule| rule.skips(key))
     }
 
     /// Whether its keys at `at` s fire: not at 0 s of a use a draw began, but by its ability's
-    /// rule (module docs).
+    /// rule.
     fn fires_at(&self, at: f32) -> bool {
         !self.drawn || at != 0.0 || self.rule.is_some_and(|rule| rule.fire_at_0)
     }
 
-    /// A leap's state of `slot` playing its `leg` from `now` (module docs).
+    /// A leap's state of `slot` playing its `leg` from `now`.
     pub(super) fn leg(state: &str, slot: usize, leg: Leg, now: Instant) -> Self {
         Self {
             lasts: (leg != Leg::Landing).then_some(f32::INFINITY),
@@ -162,7 +150,7 @@ impl Playing {
         }
     }
 
-    /// What a use of `used` in `slot` plays from `now`, `drawn` or not (module docs).
+    /// What a use of `used` in `slot` plays from `now`, `drawn` or not.
     fn of_use(
         used: &Prefab,
         slot: usize,
@@ -199,7 +187,7 @@ impl Playing {
     }
 }
 
-/// What a mob plays (module docs): its use's state, its walk, else its idle.
+/// What a mob plays: its use's state, its walk, else its idle.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Played {
     pub(super) using: Option<Playing>,
@@ -209,7 +197,7 @@ pub(crate) struct Played {
     closing: Vec<usize>,
 }
 
-/// What a 0x164's [`CHANNEL`] or end does to its effect and mods (module docs).
+/// What a 0x164's [`CHANNEL`] or end does to its effect and mods.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Channel {
     /// `hit_begin`: both on.
@@ -243,14 +231,13 @@ pub(crate) fn heading([x, y, z, w]: [f32; 4]) -> f32 {
 }
 
 impl Mind {
-    /// Its use of `slot` begins at `now` on the engine and plays its state (module docs).
+    /// Its use of `slot` begins at `now` on the engine and plays its state.
     pub(crate) fn begin_use(&mut self, slot: usize, now: Instant, prefabs: &Prefabs) {
         self.uses.begin(slot, now);
         self.play_use(slot, now, prefabs, true);
     }
 
-    /// Its use of `slot` plays its state from `now`, its keys applying their effects when `keyed`
-    /// (module docs).
+    /// Its use of `slot` plays its state from `now`, its keys applying their effects when `keyed`.
     pub(crate) fn play_use(&mut self, slot: usize, now: Instant, prefabs: &Prefabs, keyed: bool) {
         self.ai.pace = 1.0;
         self.ai.hold_turn(false);
@@ -263,7 +250,7 @@ impl Mind {
 }
 
 impl Sim {
-    /// What the live mobs' states reached by `now` fire, over `blocks` (module docs): what their
+    /// What the live mobs' states reached by `now` fire, over `blocks`: what their
     /// keys' effects tell, then their spawns.
     pub(crate) fn play_mobs(&mut self, blocks: &Blocks, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
@@ -279,7 +266,7 @@ impl Sim {
             };
             let prefab = content.prefabs.get(creature);
             // It walks by its own course: a crowd's push alone leaves it standing, as its
-            // clients are told (ours, Shadow Titans step PG6).
+            // clients are told (ours).
             let (played, [vx, _, vz]) = (&mut mind.played, mind.ai.own());
             for slot in played.closing.drain(..) {
                 channels.push((id, slot, Channel::Close));
@@ -311,7 +298,7 @@ impl Sim {
                 {
                     on.fired += 1;
                     if on.skips(event) {
-                        // Its ability's rule skips it (module docs).
+                        // Its ability's rule skips it.
                         continue;
                     }
                     let pace = event.strip_prefix(MOVESPEED).map(str::parse::<f32>);
@@ -326,7 +313,7 @@ impl Sim {
                     } else if let Some(slot) = on.throw.filter(|_| event == THROW_EVENTS[0]) {
                         throws.extend(on.keyed.then_some((id, slot)));
                     } else if !on.fires_at(at) {
-                        // A drawn use's keys at 0 s do not fire (module docs).
+                        // A drawn use's keys at 0 s do not fire.
                     } else if let Some(off) = ROTATE.iter().position(|rotate| *rotate == event) {
                         mind.ai.hold_turn(off == 0);
                     } else if let Some(pace) = pace {
@@ -359,7 +346,7 @@ impl Sim {
                 }
             }
             // Its pace whole again, by a key, its use's end or the next use's begin: its key's
-            // slow goes; and its turn word as it now stands (module docs).
+            // slow goes; and its turn word as it now stands.
             if mind.ai.pace == 1.0
                 && let Some(change) = mind.sheet.key_slow(None, id)
             {
@@ -401,7 +388,7 @@ impl Sim {
         events
     }
 
-    /// What the live mobs' use states' root motion moves them at from `now` (module docs): where a
+    /// What the live mobs' use states' root motion moves them at from `now`: where a
     /// drive ended, told to every player.
     fn drive_mobs(&mut self, now: Instant) -> Vec<Outgoing> {
         let content = Arc::clone(&self.content);
@@ -433,7 +420,7 @@ impl Sim {
         events
     }
 
-    /// What the 0x164 in `slot` of the mob `id` does at `now` to its effect and mods (module docs):
+    /// What the 0x164 in `slot` of the mob `id` does at `now` to its effect and mods:
     /// what the players are told of them.
     fn channel(
         &mut self,
@@ -487,14 +474,14 @@ impl Sim {
     }
 
     /// Where the mob `id` holds `bone` at `now` in its frame, in model units, and its turn: in what
-    /// it plays (module docs); `None` for an `id` that is no mob, or plays no state with the bone's
+    /// it plays; `None` for an `id` that is no mob, or plays no state with the bone's
     /// path.
     pub(crate) fn pose(&self, id: EntityId, bone: &str, now: Instant) -> Option<SwingSample> {
         let (times, elapsed) = self.playing(id, now)?;
         times.pose(bone, elapsed)
     }
 
-    /// What the mob `id` plays at `now` (module docs), its use's state, else its walk, else its
+    /// What the mob `id` plays at `now`, its use's state, else its walk, else its
     /// idle, and how far into it.
     pub(crate) fn playing(&self, id: EntityId, now: Instant) -> Option<(&KeyTimes, f32)> {
         let played = &self.ents.brain.get(&id)?.played;
@@ -505,7 +492,7 @@ impl Sim {
     }
 
     /// Where the mob `id` holds `bone` at `now` for a `Bone` spawn there, as [`Sim::posed`], but at
-    /// its skeleton's rest pose while it only walks (module docs, step T1); a player's at its
+    /// its skeleton's rest pose while it only walks; a player's at its
     /// class skeleton's rest pose.
     pub(crate) fn spawn_posed(
         &self,
@@ -528,8 +515,8 @@ impl Sim {
         Some(self.framed((id, mind), rest, now))
     }
 
-    /// Where the mob `id` holds `bone` at `now`, the bone's heading and its turn in the mob's frame
-    /// (module docs); `None` for an `id` that is no mob, or plays no state with the bone's path.
+    /// Where the mob `id` holds `bone` at `now`, the bone's heading and its turn in the mob's frame;
+    /// `None` for an `id` that is no mob, or plays no state with the bone's path.
     pub(crate) fn posed(
         &self,
         id: EntityId,
@@ -659,8 +646,8 @@ impl Sim {
         Ok(None)
     }
 
-    /// Whether the brain of `id` may take `target` at `now` over `blocks` (FACT `FUN_140779bb0`;
-    /// the glitches step ML4): one alive and without `noaggro`; with its prefab's 0x56 f22, one it
+    /// Whether the brain of `id` may take `target` at `now` over `blocks` (FACT `FUN_140779bb0`):
+    /// one alive and without `noaggro`; with its prefab's 0x56 f22, one it
     /// can walk to by [`Query::VALIDITY`] from its own cell to the target's [`walks::dropped`], an
     /// answer it keeps [`TAKEN_FOR`]; else with f23, one whose box centre is within its f6 of its
     /// own with a clear line of [`TAKE_LINE`]; else any. One of no place is not.
@@ -700,7 +687,7 @@ impl Sim {
     }
 
     /// The chase walk over `blocks` of the brain `id` at `from` to its target at `at` (FACT
-    /// `FUN_140704b20`; the glitches step ML6): by [`Query::chase`] from its cell to the target's
+    /// `FUN_140704b20`): by [`Query::chase`] from its cell to the target's
     /// [`walks::dropped`], of drop 1 when that is not the target's own (ours: the exe walks a
     /// found one again of drop 5); none walked, and its cells empty, where they are one.
     pub(crate) fn chase_walk(
@@ -833,7 +820,7 @@ impl Sim {
     }
 
     /// What the 0x72 in `slot` of the mob `id` throws at `now` over `blocks`, its state's `throw`
-    /// on the engine (module docs): what its projectile's birth tells.
+    /// on the engine: what its projectile's birth tells.
     pub(crate) fn mob_throw(
         &mut self,
         blocks: &Blocks,
@@ -857,7 +844,7 @@ impl Sim {
     }
 
     /// The throw of `thrown` by `id`, a mob or a turret, at `target` at `now` over `blocks`
-    /// (module docs; one path for both, FACT `FUN_1407aa6b0`, piratelord step PC3): from `from`,
+    /// (one path for both, FACT `FUN_1407aa6b0`): from `from`,
     /// its throw bone, pulled out of a wall towards `here`, its feet, facing `yaw`.
     pub(crate) fn brain_throw(
         &mut self,

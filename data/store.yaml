@@ -1,4 +1,4 @@
-# The store troved sells beside the class page (troved world::content::catalog; shop design section 3), each row with
+# The store troved sells beside the class page (troved world::content::catalog), each row with
 # its src, FACT | OBSERVED | WIKI-x <page> | WIKI-ts <page> | INFERRED | ours. OBSERVED: the official PC books (S1,
 # 2026-10-19), regular prices. A product of an item or a collectable troved does not serve is left out at load with a
 # warning.
@@ -7,7 +7,7 @@
 # (KGrantType, FACT: target), the credits and Patron days it gives, its buy-once key (once, f14), its price in credits
 # and in cubits, its image (none when left out), the times between which it is listed (from, until, RFC 3339), on the
 # Deals tab its group (deal, below), and its "[Nx] Value!" sticker (value, f24, FACT). A product of no tab is in no
-# book: only an admin grants it (shop Q4). Without an id it is an item stack, ITEM_ and its one item's path after item/
+# book: only an admin grants it. Without an id it is an item stack, ITEM_ and its one item's path after item/
 # in capitals, / as _, then _ and the count (OBSERVED). Its name and description keys are $StoreProduct_, its key (else
 # its id in small letters), then _name, _description; or the name or description key as given. A product of items only
 # names its entitlement, which holds them (f8); any other lists its grants (f11).
@@ -74,7 +74,7 @@ products:
   - {tab: MORE, id: ITEM_BROADCAST_FRIEND, items: {item/broadcast_friend_notrade: 1}, credits: 250, image: ui/store/ui_store_heartophone.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_RANDOM_STYLE_10PACK, items: {item/unlocker/style_omni: 10}, credits: 500, cubits: 5000, image: ui/store/ui_store_omni_style_10.dds, src: OBSERVED}
   - {tab: UNLOCKS, id: INVENTORY_EXPANSION, grants: {22: ""}, credits: 500, description: "", src: OBSERVED}
-# Deals (shop design section 6.1), each player its own list (deals, below): the free deals, the flash deal of a flash
+# Deals, each player its own list (deals, below): the free deals, the flash deal of a flash
 # turn, the daily deal of the player's day and the weekly deal of the week, each group's rows taking its turns in file
 # order. A deal claimed leaves the player's list until its group's next turn, a recurring one until the player's next
 # day, a once one for good. Names, texts and contents FACT ($StoreProduct_deal_*), each content's prefab by its item's
@@ -100,7 +100,7 @@ products:
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_PROGRESSION_02, deal: weekly, items: {item/crafting/boundbrilliance: 20, item/consumable/xp_double: 10, item/crafting/goldenkey_gem_notrade: 25}, credits: 7500, image: ui/store/deal_advancement_weekly.dds, src: FACT; WIKI-x Deals price}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_XP_750, deal: weekly, items: {item/consumable/xp_level_10: 1, item/unlocker/patron_3_notrade: 3}, credits: 750, image: ui/store/ui_store_patron_30.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_WEEKLY_BOOSTED, deal: weekly, items: {item/unlocker/luxion_event: 1, item/unlocker/patron_15_notrade: 1, item/lootbox/prestige_prime: 5}, credits: 3000, image: ui/store/2023_store/ui_store_pack_pursuit_weekly.dds, src: OBSERVED price; FACT contents}
-# Packs (OBSERVED, hub's Deals book; shop design section 5.1): a row gives the class and items, and the collectables
+# Packs (OBSERVED, hub's Deals book): a row gives the class and items, and the collectables
 # in it the account has not earned. Those of real money are in no tab, with the credits their f10 gave.
   - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_SPARK_PACK, grants: {6: Solarion}, once: TROVE_SOLARION_SPARK_PACK, credits: 1500, image: ui/store/2022_store/ui_store_pack_2022_solarion_01_sunspot.dds, src: OBSERVED}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_SOLARION_EMBER_PACK, grants: {6: Solarion}, items: {item/crafting/gl_sundercharge_crystal: 50}, once: TROVE_SOLARION_EMBER_PACK, credits: 3500, image: ui/store/2022_store/ui_store_pack_2022_solarion_02_sunbeam.dds, src: OBSERVED; the crystals INFERRED from their entitlement's id}
@@ -115,14 +115,14 @@ products:
   - {home: CREDITPACK, id: TROVE_CREDITPACK30_INGAME_WITHBONUS20, gives_credits: 6000, once: TROVE_CREDITPACK30_INGAME_WITHBONUS20, src: OBSERVED (USD 29.99); as above}
   - {home: CREDITPACK, id: TROVE_CREDITPACK50_INGAME_WITHBONUS20, gives_credits: 10200, once: TROVE_CREDITPACK50_INGAME_WITHBONUS20, src: OBSERVED (USD 49.99); as above}
   - {home: CREDITPACK, id: TROVE_CREDITPACK100_INGAME_WITHBONUS20, gives_credits: 22200, once: TROVE_CREDITPACK100_INGAME_WITHBONUS20, src: OBSERVED (USD 99.99); as above}
-# Unlockers' products (shop design section 5.3), in no tab: the item gives it. A class unlocker's is its class's.
+# Unlockers' products, in no tab: the item gives it. A class unlocker's is its class's.
   - {home: PATRON, id: TRADABLE_CREDITS_250_CONVEYANCE, key: trove_creditpack_pouch, gives_credits: 250, src: FACT (the Credit Pouches' 0x26C; "A pouch with 250 Credits inside")}
   - {home: PATRON, id: TROVE_PATRON_1, name: $StoreProduct_trove_patron_1_conveyance, description: "", patron_days: 1, src: FACT (0x26C; "1 Day Patron Pass")}
   - {home: PATRON, id: TROVE_PATRON_3, name: $StoreProduct_trove_patron_3_conveyance, description: "", patron_days: 3, src: FACT (0x26C; "3 Day Patron Pass")}
   - {home: PATRON, id: TROVE_PATRON_15, name: $StoreProduct_trove_patron_15_conveyance, description: "", patron_days: 15, src: FACT (0x26C; "15 Day Patron Pass")}
   - {home: PATRON, id: TROVE_PATRON_30, name: $StoreProduct_trove_patron_30_conveyance, description: "", patron_days: 30, src: FACT (0x26C; "30 Day Patron Pass")}
   - {home: PATRON, id: TROVE_PATRON_12_MONTH, name: $StoreProduct_trove_patron_12_month_conveyance, description: "", patron_days: 365, src: FACT (0x26C; "1 Year Patron Pass"); ours 365}
-# Patron passes (shop design section 4, owner Q4) at the console's prices in credits (OBSERVED), each adding its days to
+# Patron passes at the console's prices in credits (OBSERVED), each adding its days to
 # the account's Patron (ours, by the tiles' "30 DAY" to "1 YEAR"); 15 days come through the coin. A row of months has
 # the Patron tile's look: f12, f17 and f23 its months (OBSERVED, every Patron product; its f19 PATRON never travels).
   - {tab: PATRONPASS, id: TROVE_PATRON_30_V2, key: trove_patron_30, patron_days: 30, months: 1, credits: 1675, image: ui/store/ui_store_patron_30.dds, src: OBSERVED; ours days}
@@ -130,7 +130,7 @@ products:
   - {tab: PATRONPASS, id: TROVE_PATRON_6_MONTH_V2, key: trove_patron_6_month, patron_days: 180, months: 6, credits: 8100, image: ui/store/ui_store_patron_6_month.dds, src: OBSERVED; ours days}
   - {tab: PATRONPASS, id: TROVE_PATRON_12_MONTH_V2, key: trove_patron_12_month, patron_days: 365, months: 12, credits: 14400, image: ui/store/ui_store_patron_1_year.dds, src: OBSERVED; ours days}
   - {tab: PATRONPASS, id: TROVE_PATRON_15_CREDITS_NOTRADE, key: item_trove_patron_15, items: {item/unlocker/patron_15_notrade: 1}, months: 0, credits: 850, image: ui/store/ui_store_patron_15.dds, src: OBSERVED}
-# Claims' products (shop design section 7.1), in no tab: the mastery reward claim of the same id conveys it (FACT,
+# Claims' products, in no tab: the mastery reward claim of the same id conveys it (FACT,
 # prefabs/claim/meta.binfab), named by that claim's text ("100 Credits"). Their home is ours: no book shows them.
   - {home: MASTERY, id: MASTERY_CREDITS_100_31, name: $meta_rewardId_31_description, description: "", gives_credits: 100, src: FACT}
   - {home: MASTERY, id: MASTERY_CREDITS_100_36, name: $meta_rewardId_36_description, description: "", gives_credits: 100, src: FACT}
@@ -216,7 +216,7 @@ products:
 # (OBSERVED): STORE_ and the key after collections/, / as _, in capitals; the prefab's own name and description keys, a
 # recipe's those of the item it makes; its picture; the table's price in credits, or the regular price of the
 # collectable's own product in S1's Style book. The install holds a store picture for few collectables, and a tile of
-# another's picture shows the wrong item (the owner, 2026-11-06), so a member without one is not sold. A purchase makes
+# another's picture shows the wrong item, so a member without one is not sold. A purchase makes
 # the collectable the account's own, and the client draws it Owned once 0x1BC lists it, a recipe once it is known.
 collectables:
   tab: STYLE
@@ -268,12 +268,12 @@ collectables:
     collections/pet/hermitcrab_cabbage: 500
     collections/magrider/board_dance: 1500
 
-# What play earns (shop design section 7, owner Q2): a mastery level reached for the first time pays its rewards'
+# What play earns: a mastery level reached for the first time pays its rewards'
 # claims, each this prefix and the reward's id, in cubits and in their products' credits (above). The Star Bar's
-# fills pay its tiers (rewards design section 4.3); the chests' Credit Pouches are data/loot_tags.yaml's.
+# fills pay its tiers; the chests' Credit Pouches are data/loot_tags.yaml's.
 earn: {mastery: meta_rewardId_, src: FACT the claims}
 
-# Patron (shop design sections 4.2 and 4.3): the account's entitlement a product's Patron days lengthen, held in 0xA6
+# Patron: the account's entitlement a product's Patron days lengthen, held in 0xA6
 # f8 while it lasts (OBSERVED, the Patron book's), the level the own 0x00 f26 then shows (ours: the levels are the
 # server's patronvalues.yaml, which the install lacks), and what it adds to and multiplies the player's stats, by their
 # exe names (OBSERVED, the entitlement's StatAdd and StatMultiply grants; its ChaosFactor 4 left out: troved has no Chaos
@@ -286,13 +286,13 @@ patron:
     multiply: {MagicFind: 2, BattleFactor: 2}
   src: OBSERVED entitlement and stats; ours level
 
-# Named lists (shop design section 5.2): what an admin's store.grant of an entitlement gives, with a product row's items,
-# grants, gives_credits and patron_days; the file of world.store adds the owner's. TROVE_PATRON gives days of Patron,
+# Named lists: what an admin's store.grant of an entitlement gives, with a product row's items,
+# grants, gives_credits and patron_days; the file of world.store adds the operator's. TROVE_PATRON gives days of Patron,
 # whose stats are the patron row's.
 entitlements:
   - {id: TROVE_PATRON, patron_days: 30, src: OBSERVED id (the Patron book's); ours 30 days (the 30-day pass's)}
 
-# The deals' turns (shop design section 6.1): when one began, its hours and the hours from its start that its deal is
+# The deals' turns: when one began, its hours and the hours from its start that its deal is
 # listed (the whole turn when not given), a day's from each player's first look at the Deals tab after its last ended;
 # and the keys the deals' expirations list after the products, in this order, the power-rank deals' never ending (no
 # power-rank deal is sold).
@@ -310,7 +310,7 @@ new: [ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_1, ITEM_LOOTBOX_BATTLEROYALE_BOMB
       ITEM_SKIN_BARD_JESTER, ITEM_SKIN_CANDYBARBARIAN_BORKBARIAN, ITEM_SKIN_CRIMEFIGHTER_PURPLEWHITE,
       ITEM_SKIN_LUNARLANCER_REDJACK, ITEM_SKIN_NEON_NINJA_DEEPBLUE]
 
-# Sales (shop design section 6.2): none here, as troved has no event calendar; the file of world.store adds them. Each
+# Sales: none here, as troved has no event calendar; the file of world.store adds them. Each
 # is {products: [ids], tabs: [tabs], percent: 1 to 99, currencies: [TWC, TWP] (TWC when left out), from, until (RFC
 # 3339), src}: between its times each price of its products, or of its tabs' products, in its currencies is lowered by
 # its percent, rounded down, and flagged on sale (f2, FACT), and a purchase pays it (OBSERVED: 20 % and 30 % sales, no

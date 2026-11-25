@@ -1,4 +1,4 @@
-//! The Shadow Tower's data on the user's install and, when `TROVEPS_DUNGEONS` names the owner's
+//! The Shadow Tower's data on the user's install and, when `TROVEPS_DUNGEONS` names the dungeon
 //! kits, floors planned from them and where their rooms start; a run's rooms, made up. Names and
 //! counts only: nothing of the kits is printed or kept.
 
@@ -34,7 +34,7 @@ fn count(room: &Room, spot: Spot) -> usize {
 #[test]
 fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its_pinnacle() {
     let data = TowerData::builtin();
-    // A `!titan` birth's spot takes a stationary target (Shadow Titans step DN4).
+    // A `!titan` birth's spot takes a stationary target.
     assert!(data.titan_marker);
     let Some(root) = crate::common::install_root() else {
         return;
@@ -45,7 +45,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         assert!(install.entry(&path).is_some(), "{prefab}");
     }
     let sets = FloorSets::load(&install).unwrap();
-    // Each Titan's numbers were seen at its floor set's Hard level (Shadow Titans step B1).
+    // Each Titan's numbers were seen at its floor set's Hard level.
     for floor in &data.floors {
         let hard = &sets.set(&floor.set).unwrap().levels[Difficulty::Hard as usize];
         let seen = data.titan_stats.rows[&floor.titan].level;
@@ -56,14 +56,14 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     assert_eq!((hard.flux, hard.levels), (2_500, [10, 10]));
     assert_eq!(hard.world_tags, ["shadowTower10"]);
     // A vault's reward's text, a station's refusals' and the difficulties' names are the
-    // install's (steps T8b and T12A2).
+    // install's.
     let english = trove_content::tables::LanguageTable::load(&install, "en").unwrap();
     let text = english.get(trove_world::locks::EARNED).unwrap_or_default();
     assert!(text.contains("{0}") && text.contains("{1}"), "{text}");
     let keys = DIFFICULTIES.iter().chain(&[NO_FLUX, NO_FLOOR]);
     assert!(keys.into_iter().all(|key| english.get(key).is_some()));
     // The vault's own key, its loot tables' items, the keys' 2.0 s channel and the loot items'
-    // shared tag are the install's (step T8).
+    // shared tag are the install's.
     let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).unwrap();
     let vault = trove_world::data::Data::builtin().prop_prefab(Prop::Vault);
     let vault = trove_content::tables::Prefab::read(vault, &read(vault)).unwrap();
@@ -73,7 +73,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     assert!(tables.items().all(|path| item(path).is_some()));
     let mut keys = vault.keys.iter().chain(&data.keys);
     assert!(keys.all(|key| item(key).unwrap().channel == Some(2.0)));
-    // Each gives seven pieces (progression D12).
+    // Each gives seven pieces.
     let loot = data.floors.iter().flat_map(|floor| &floor.loot);
     let items = loot.map(|loot| trove_content::tables::Prefab::read(loot, &read(loot)).unwrap());
     assert!(items.into_iter().all(|item| {
@@ -81,7 +81,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
             && item.loot.map(|loot| loot.count) == Some(7.0)
     }));
     // A lair's and a dungeon's chest give 2 and 3 pieces to each player within 45 blocks, carry
-    // their own loot tag and break by hits (loot steps LP3 and LP4).
+    // their own loot tag and break by hits.
     let chests = [
         (KitClass::Lair, 2.0, "lairchest"),
         (KitClass::Large, 3.0, "dungeonchest"),
@@ -108,7 +108,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     // Each mold lists the recipe of the vault's own key, of 40 fragments, and its conversions of
     // the old keys need a live event; each old key is made of its difficulty's fragment by the
     // recipe the molds add, known to all and needing no station, and the run's elites drop that
-    // fragment (step T10).
+    // fragment.
     let recipes = trove_content::tables::RecipeBook::load(&install).unwrap();
     let stations = trove_content::tables::StationBook::load(&install).unwrap();
     for mold in &data.molds.prefabs {
@@ -163,11 +163,11 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     };
     let tower = Tower::new(data.clone(), &sets, &kits, read).unwrap();
     assert_eq!(tower.pool().len(), data.kits.len());
-    // The lobby places the Shadowy Market, route B's soul trades (progression step LP2).
+    // The lobby places the Shadowy Market, route B's soul trades.
     let mut objects = tower.lobby_objects().iter();
     assert!(objects.any(|object| object.path == crate::crafting::SHADOWY_MARKET));
     // The lobby assembles with its stations, 5 of each difficulty, each its kind-77 cell of
-    // colour 0 with its record under its closed object (step T12A2).
+    // colour 0 with its record under its closed object.
     for difficulty in Difficulty::ALL {
         let stations = tower.stations().iter();
         let stations = stations.filter(|station| tower.portal(&station.open) == Some(difficulty));
@@ -203,7 +203,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         assert_eq!(count(pinnacle, Spot::Boss), 1);
     }
     // A run's dungeons take their floor types' mobs, each as many times as its count, and its
-    // Pinnacle none (step T4).
+    // Pinnacle none.
     let plan = TowerPlan::of(&tower, 4, Difficulty::Hard, 0).unwrap();
     let run = tower.run(4, Difficulty::Hard, 0, &[]).unwrap();
     for (room, run) in plan.rooms.iter().zip(run.runs()) {
@@ -215,7 +215,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         assert_eq!(mobs, kind.unwrap_or_default(), "{}", room.kit.name);
     }
     // Every kit's room arrives beside a teleporter end (tag 7), but City of Bones' and Tree's,
-    // whose pair is a lift inside the dungeon, at their exit (OBSERVED; step T12B); with air at its
+    // whose pair is a lift inside the dungeon, at their exit (OBSERVED); with air at its
     // feet and head, a floor at most a block under them and no object there. A kit whose two ends
     // both count arrives beside the one in its start piece, the nearer the developers' spawn point
     // (OBSERVED, the probe's 200 seeds).
@@ -267,7 +267,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         let taken = objects.iter().any(|object| object.cell.to_array() == cell);
         assert!(!taken, "{}", kit.name);
         // Where a totem stands in the open, its quest's chest does too, air at its rewards and
-        // above (step T13A).
+        // above.
         let quests = room.spots().into_iter();
         let quests = quests.filter(|(spot, _)| matches!(spot, Spot::Quest | Spot::Boss));
         for (spot, at) in quests {
@@ -277,9 +277,8 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
         }
     }
     // Every floor's Pinnacle assembles, with one station of no difficulty under its closed
-    // object (step T12A3). Its skulls bring the floor's Titan, and an admin's run of its kit the
-    // Titan of the first floor whose Pinnacle that kit is; its vault stands in the open (steps
-    // T13A and T13B).
+    // object. Its skulls bring the floor's Titan, and an admin's run of its kit the
+    // Titan of the first floor whose Pinnacle that kit is; its vault stands in the open.
     for floor in 1..=data.floors.len() {
         let plan = TowerPlan::of(&tower, floor, Difficulty::Normal, 1).unwrap();
         let pinnacle = plan.rooms.last().unwrap();
@@ -309,7 +308,7 @@ fn a_hard_hydrakken_floor_takes_the_files_flux_and_plans_three_dungeons_then_its
     }
 }
 
-/// Light and gems step LG6: a Titan's Normal and Ultra numbers grow from its Hard row as an
+/// A Titan's Normal and Ultra numbers grow from its Hard row as an
 /// ordinary mob's do in mob_tiers.yaml, health by its health column and stat 12 by its outgoing
 /// column, and the OBSERVED Hard row holds at its own level.
 #[test]
@@ -335,7 +334,6 @@ fn a_titans_normal_and_ultra_numbers_follow_the_zone_curve_and_its_hard_row_hold
 
 /// Whether the cell of `at` in room `room` of `pads`, and the one above it, hold no solid block.
 fn in_the_open(pads: &Pads, room: usize, at: [f32; 3]) -> bool {
-    #[allow(clippy::cast_possible_truncation)]
     let [x, y, z] = at.map(|at| at.floor() as i32);
     let cells = pads.cells(room).unwrap();
     let solid = |y| matches!(cells.at(x, y, z), Some(Some(cell)) if cell.is_solid());
@@ -371,7 +369,7 @@ const ANNEX: [i32; 3] = [0, 0, 9];
 const ANNEX_GATE: [i32; 3] = [1, 1, 1];
 
 /// A linked room's hall, a 5 × 5 piece with its plug on the annex's socket ([`pads_with`]), whose
-/// box reaches over the room piece as a later piece's may over the root's (OBSERVED: the owner's
+/// box reaches over the room piece as a later piece's may over the root's (OBSERVED: the
 /// kits' root boxes hold their whole dungeon): its teleporter end, where players arrive beside it
 /// along the world's x (the room's z once turned), its exit spot, its completion spot and its next
 /// portal, each as a cell of the room.
@@ -599,7 +597,6 @@ fn at(t: &Harness, world: WorldId, room: usize, cell: [i32; 3]) -> Position {
 /// Where the quest of the totem at the cell `cell` of room `room` of `world`'s run leaves its
 /// rewards: the cell, the room turned, plus shadow_tower.yaml's `rewards`.
 fn rewards(t: &Harness, world: WorldId, room: usize, cell: [i32; 3]) -> [f32; 3] {
-    #[allow(clippy::cast_precision_loss)]
     let [x, y, z] = block(t, world, room, cell).to_array().map(|at| at as f32);
     let [dx, dy, dz] = TowerData::builtin().rewards;
     [x + dx, y + dy, z + dz]
@@ -658,7 +655,7 @@ fn props(events: &[Outgoing]) -> Vec<(trove_world::EntityId, Prop, [f32; 3])> {
     props.collect()
 }
 
-/// Session 1's room's Cursed Skulls run from `now` (step T5): the nearest that may start, until
+/// Session 1's room's Cursed Skulls run from `now`: the nearest that may start, until
 /// none does, each wave taken away by an admin and the next looked at a second later; the events
 /// of the tick that ended the last, and its time.
 fn run_skulls(registry: &mut Registry, mut now: Instant) -> (Vec<Outgoing>, Instant) {
@@ -770,7 +767,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(next, Some(arrival1));
 
     // Away from room 2's start, Bob's hits in a PvP world knock Alice out to that start with
-    // deaths off (step T5), and kill her with them on.
+    // deaths off, and kill her with them on.
     stand_at(registry, 1, alice_at);
     stand_at(
         registry,
@@ -797,8 +794,8 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     };
     assert_eq!(spawn, room_start);
 
-    // Room 2's clear, the run's last, clears its floor for both (step T9), in the time since room
-    // 1 woke (step T12A1).
+    // Room 2's clear, the run's last, clears its floor for both, in the time since room
+    // 1 woke.
     stand_at(registry, 1, skulls_at[1]);
     let (cleared, end) = run_skulls(registry, back);
     let floor = floor(Some((end - start).as_secs_f32()));
@@ -1128,6 +1125,7 @@ fn a_rooms_first_skulls_leave_a_dungeon_chest_and_its_last_its_shadow_chest_wher
         level: 0,
         rolls: Vec::new(),
         effects: String::new(),
+        bound: true,
     };
     let hat = ItemDef {
         item_type: item_type::HAT,
@@ -1360,8 +1358,7 @@ fn a_floors_pinnacle_skulls_summon_its_titan_whose_death_leaves_the_vault_and_cl
     assert_eq!(born(&summoned), [dream]);
 }
 
-/// A Titan's death tells its floor's clear in the run's seconds (OBSERVED 103-463 capture
-/// 2026-11-14).
+/// A Titan's death tells its floor's clear in the run's seconds (OBSERVED 103-463 capture).
 #[test]
 fn a_titans_death_tells_its_floors_clear_in_the_runs_seconds() {
     use trove_content::tables::{FloorLevel, FloorSet};
@@ -1774,7 +1771,7 @@ fn a_parts_barricades_turn_to_air_when_its_quest_ends_and_the_other_parts_stand(
         gates
     });
     let annex = block(&t, world, 0, plus(ANNEX_GATE, ANNEX));
-    // The room's kit stone stays stone, where an adventure dungeon's stands hard (DA5).
+    // The room's kit stone stays stone, where an adventure dungeon's stands hard.
     let stone = block(&t, world, 0, [8, 0, 8]);
     let instance = t.registry.instance(world).unwrap();
     assert_eq!(instance.cell_at(stone, false).unwrap().kind, 3);
@@ -1949,6 +1946,7 @@ fn a_members_key_opens_the_floors_vault_once_and_gives_its_loot_item() {
         level: 0,
         rolls: Vec::new(),
         effects: String::new(),
+        bound: true,
     };
     // A hat, the knight's sword and the ice mage's staff, the hat and the sword each of one style.
     let piece = |path: &str, kind, slot| ItemDef {

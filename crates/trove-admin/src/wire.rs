@@ -19,7 +19,7 @@ use crate::request::{Request, quote_for_message};
 pub const MAX_LINE_BYTES: usize = 1 << 20;
 
 /// Longest response line the client accepts (long audit tails can exceed [`MAX_LINE_BYTES`]).
-pub const MAX_RESPONSE_BYTES: usize = 64 << 20;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 64 << 20;
 
 /// An error result: one of the code constants below and a message for the admin.
 ///
@@ -190,7 +190,7 @@ impl From<Result<Value, AdminError>> for Outcome {
 
 /// A request line that could not be turned into a [`Request`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RejectedRequest {
+pub(crate) struct RejectedRequest {
     /// The request id, when the line carried a valid one.
     pub id: Option<u64>,
     /// What was wrong, as sent back to the caller.
@@ -209,7 +209,7 @@ struct RequestLine<'a> {
 /// # Errors
 ///
 /// Serialization errors from `serde_json` (none occur for well-formed requests).
-pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, serde_json::Error> {
+pub(crate) fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, serde_json::Error> {
     let mut line = serde_json::to_vec(&RequestLine { id, request })?;
     line.push(b'\n');
     Ok(line)
@@ -226,7 +226,7 @@ pub fn encode_request(id: u64, request: &Request) -> Result<Vec<u8>, serde_json:
 /// # Errors
 ///
 /// A [`RejectedRequest`] with the id when one could be read.
-pub fn decode_request(line: &[u8]) -> Result<(u64, Request), RejectedRequest> {
+pub(crate) fn decode_request(line: &[u8]) -> Result<(u64, Request), RejectedRequest> {
     let reject = |id: Option<u64>, error: AdminError| RejectedRequest { id, error };
     let StrictValue(value) = serde_json::from_slice(line).map_err(|error| {
         let error = if error.is_data() {
@@ -358,7 +358,7 @@ impl<'de> Visitor<'de> for StrictVisitor {
 }
 
 /// Encodes a response as one line, including the trailing newline.
-pub fn encode_response(response: &Response) -> Vec<u8> {
+pub(crate) fn encode_response(response: &Response) -> Vec<u8> {
     let mut line = serde_json::to_vec(response).unwrap_or_else(|_| {
         // Unreachable in practice (a `Value` always serializes); still answer the request.
         let id = response
@@ -379,7 +379,7 @@ pub fn encode_response(response: &Response) -> Vec<u8> {
 /// # Errors
 ///
 /// When the line is not a response object.
-pub fn decode_response(line: &[u8]) -> Result<Response, serde_json::Error> {
+pub(crate) fn decode_response(line: &[u8]) -> Result<Response, serde_json::Error> {
     serde_json::from_slice(line)
 }
 

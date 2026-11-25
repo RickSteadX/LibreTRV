@@ -17,8 +17,8 @@ folders:                             # a land word (an archive path's second par
   dino: dino                         # INFERRED by name: no capture
   giantlands: giantlands             # OBSERVED; world.dungeons' giantlands folder too (larvaeparty, supplyship)
   radiant: radiant                   # INFERRED: no capture holds the Radiant Ruins
-  isletreasure: peaceful             # the owner's Q5 (2026-11-01): the Lost Isles through a table
-  neoncity: radiant                  # the owner's Q5; Radiant is in no tier (owner, 2026-10-26)
+  isletreasure: peaceful             # ours: the Lost Isles through a table
+  neoncity: radiant                  # ours; Radiant is in no tier
   luminopolis: radiant               # as neoncity (OBSERVED: a Neon City sub-zone)
   ncn: radiant                       # as neoncity; INFERRED a Luminopolis cut
 name_words:                          # a world.dungeons kit's biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome
@@ -37,11 +37,11 @@ lair_words: [[pirate, peaceful], [neoncity, radiant], [spires, dragon]]  # ours:
 classes:                             # an archive path: its class
   - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
   - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
-  - {path: "shrine/*/outpost/*", class: outpost}  # OBSERVED: type 6; the owner's Q4
+  - {path: "shrine/*/outpost/*", class: outpost}  # OBSERVED: type 6
   - {path: "shrine/*", class: none}               # ours: no known use
   - {path: "lair/*", class: lair}                 # OBSERVED: type 2
 left_out:                            # never drawn, placeable by name; why: owner or test
-  shrine/unity: owner                # the owner, 2026-11-01: a lair holding an install blueprint whole is not cut (shrine_unity_three)
+  shrine/unity: owner                # a lair holding an install blueprint whole is not cut (shrine_unity_three)
   lair/candy/gumballmachine: owner   # the same (fw_candy_lair_gumball, FACT 100 %)
   lair/candy/cakecandle: owner       # the same (fw_candy_lair_cake, FACT 100 %)
   lair/candy/popsicle: owner         # the same (fw_candy_lair_popsicle, FACT 99.6 %)
@@ -61,9 +61,9 @@ event_biomes:                        # an event's kit, by its exact name: where 
   snowfest_tree_highlands: highlands # ARCHIVE: the same
   snowfest_tree_tundra: tundra       # ARCHIVE: the same
   snowfest_tree_undead: undead       # ARCHIVE: the same
-  snowfest_tree_isletreasure: peaceful   # the owner's Q5 table
-  snowfest_tree_neoncity: radiant        # the owner's Q5 table
-  snowfest_tree_spires: none             # ours: waits for the Forbidden Spires (D5)
+  snowfest_tree_isletreasure: peaceful   # ours: as isletreasure
+  snowfest_tree_neoncity: radiant        # ours: as neoncity
+  snowfest_tree_spires: none             # ours: waits for the Forbidden Spires
   lair/holiday/snowfest: tundra          # ours
   lair/holiday/sunfest: frontier         # ARCHIVE: its manifest's plate is the desert's
   shadowdungeon_sunfest: undead          # ours: the biome its shadowdungeon name word gave it

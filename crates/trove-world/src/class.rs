@@ -2,7 +2,7 @@
 //!
 //! The classes come from trove-content's class table, one entry per `prefabs/class/*.binfab` (20 on
 //! build 103-455: 18 full classes and two `_ultimate` variants; docs/research/s6-content-census.md
-//! §4). PLAN.md MVP 4 makes every class available whatever its unlock state, so the catalog is also
+//! §4). Every class is available whatever its unlock state, so the catalog is also
 //! the list of classes a player may switch to; the `_ultimate` variants are kept and flagged,
 //! though the client's class enum does not name them (troved's world/classes.rs).
 //!
@@ -68,7 +68,7 @@ impl ClassCatalog {
 
     /// A catalog with explicit numbers, for when the protocol's class numbering is known. Fails on
     /// an empty list, a stem or number listed twice, or an empty stem.
-    pub fn with_ids<'a>(
+    pub(crate) fn with_ids<'a>(
         classes: impl IntoIterator<Item = (ClassId, &'a ClassInfo)>,
     ) -> Result<Self, WorldError> {
         let mut entries: Vec<ClassEntry> = Vec::new();
@@ -80,7 +80,7 @@ impl ClassCatalog {
                     "class table has an entry without a name".into(),
                 ));
             }
-            if !stems.insert(class.id.clone()) {
+            if !stems.insert(class.id.as_str()) {
                 return Err(WorldError::InvalidContent(format!(
                     "class table lists {:?} twice",
                     class.id

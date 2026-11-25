@@ -6,6 +6,7 @@ use trove_content::tables::{
 
 use crate::inventory::GearData;
 
+use super::rolls::{dropped_secondaries, has_light};
 use super::*;
 
 fn gear() -> &'static crate::data::Gear {
@@ -34,6 +35,7 @@ fn hat(rarity: i64) -> ItemDef {
                 top: 0.0,
             }],
             effects: String::new(),
+            bound: true,
         }),
         name_key: "$prefabs_loot_hat_zq_name".into(),
         ..ItemDef::new("equipment/zq_hat")
