@@ -1,9 +1,9 @@
 # World generation
 
 The ground behind the hub's plaza (sections 1 to 5) and the adventure worlds' ground, decorations, caves, ore,
-dungeons and lots (sections 6 to 10): the facts troved's generators rest on and what the official worlds hold, per
-biome. The generators' design is in their module docs (`trove_world::worldgen`, `trove_world::adventure` and its
-modules; fuller text: `git show 7d24e254:crates/trove-world/src/worldgen.rs` and `adventure.rs`). The design study
+dungeons and lots (sections 6 to 10): the facts trvd's generators rest on and what the official worlds hold, per
+biome. The generators' design is in their module docs (`libretrv_world::worldgen`, `libretrv_world::adventure` and its
+modules; fuller text: `git show 7d24e254:crates/libretrv-world/src/worldgen.rs` and `adventure.rs`). The design study
 and the cost and test notes are whole in `git show 7d24e254:docs/worldgen.md`. Markers as in the docs.
 
 ## 1. The boundary
@@ -15,7 +15,7 @@ and 79,919 more, so the protected area reaches past the entry (INFERRED); that f
 (mining.md 2.2, 2.3): the client damages no cell with bit 30, no block harder than 300 (kind 23 has
 500), nothing in a column another id owns.
 
-troved's rule (`trove_world::worldgen::plaza`), at startup, over the entry's columns and those of
+trvd's rule (`libretrv_world::worldgen::plaza`), at startup, over the entry's columns and those of
 `world.map_columns`:
 
 1. A column is protected when it applies an owner other than 0 or holds a cell with bit 30 or of kind
@@ -33,7 +33,7 @@ generated, counted, and check-config warns of it.
 
 ## 2. The generator
 
-A pure function of seed, plaza and position (`trove_world::worldgen::Generator`), deterministic on every run and
+A pure function of seed, plaza and position (`libretrv_world::worldgen::Generator`), deterministic on every run and
 machine: a heightmap of value noise that meets the plaza's outer ground at the seam, its layers and light copied
 from the plaza's edge (M5, M6). A change to the algorithm bumps the version in the profile id.
 
@@ -57,20 +57,20 @@ from the plaza's edge (M5, M6). A change to the algorithm bumps the version in t
 
 ## 3. Integration
 
-trove-world's `worldgen` module and `ColumnSet::with_plaza`, and troved's `HubModel::with_plaza`
-(`crates/troved/src/world/columns.rs`), whose module docs say how. Configuration: `world.map_beyond`
+libretrv-world's `worldgen` module and `ColumnSet::with_plaza`, and trvd's `HubModel::with_plaza`
+(`crates/libretrvd/src/world/columns.rs`), whose module docs say how. Configuration: `world.map_beyond`
 (`generated` by default; `captured` keeps the captured columns and the flat column past them) and
 `world.map_seed` (an integer, 0 by default).
 
 ## 4. Tests
 
-Synthetic: trove-world's `worldgen` and `columns` tests (the plaza, determinism, the seam, the recipe, one blob in
-both variants) and troved's `tests/map_stream.rs`.
+Synthetic: libretrv-world's `worldgen` and `columns` tests (the plaza, determinism, the seam, the recipe, one blob in
+both variants) and trvd's `tests/map_stream.rs`.
 
 ## 5. Unknowns and measurements
 
 Results, run by hand on a hub capture (`private_plaza_measurements`, now in
-`git show 7d24e254:crates/troved/src/world/columns.rs`; counts, heights and kinds only, OBSERVED):
+`git show 7d24e254:crates/libretrvd/src/world/columns.rs`; counts, heights and kinds only, OBSERVED):
 
 - M1: the entry's 64 columns are 51 owned with protected cells and 13 neither; of the map-column file's
   931, 64 lie at the entry's origins, 64 more are owned with protected cells, 22 owned without, 292
@@ -101,7 +101,7 @@ Results, run by hand on a hub capture (`private_plaza_measurements`, now in
   fixed part is two groups of eight floats and a colour copied into the chunk's look, a byte that picks
   the default cells of a chunk without cells, a word and the cell count, which is only tested for zero;
   none of it decides whether a chunk is drawn (INFERRED), so copied fixed parts read like captured ones.
-  The holes O7 found came from streaming (section 2.4 there: troved never sent a column twice, and
+  The holes O7 found came from streaming (section 2.4 there: trvd never sent a column twice, and
   ignored the client's request for one). The floats are the tint, though, which copies broke into
   squares; generated chunks take them from the plaza's corners now (the tint, section 2 above).
 - U2, UNKNOWN: whether the client uses the light word as sent, and what its upper 12 bits mean.
@@ -123,14 +123,14 @@ own look; D5, old edits behind the plaza stay.
 
 ## 6. The adventure ground
 
-Built for adventure worlds: `trove_world::adventure`,
+Built for adventure worlds: `libretrv_world::adventure`,
 whose `AdventureGround` makes every map column of a world of a tier, and `ColumnSet::adventure`, which puts it
 behind a `ColumnTerrain` as the hub's generated ground is (section 3). The ground is a pure function of the world's
 tier, seed and recipe version and the position; its profile id is `adventure/1 tier=... seed=... recipe=...`.
 
 ### What decides a block column
 
-The zone the client's own layout gives the column's centre (`trove_world::zones`, the port of
+The zone the client's own layout gives the column's centre (`libretrv_world::zones`, the port of
 [research/w2-zone-layout-and-map.md](research/w2-zone-layout-and-map.md) sections 3 and 4) gives its biome, and
 the biome its ground. The map draws the same zones (w2 section 5), so the ground under every cell of the map is
 that cell's zone's: parity by construction.
@@ -182,14 +182,14 @@ blocks:
 
 The rolling ground's relief over its wavelength stays small, so its steps are a block or none; the hills' flanks
 step two blocks and more here and there and their terraces end in cliffs. Before the hills the ground was the
-rolling field alone, its relief 3 to 18: troved's surfaces spread 8 to 17 blocks from their tenth percentile to
+rolling field alone, its relief 3 to 18: trvd's surfaces spread 8 to 17 blocks from their tenth percentile to
 their ninetieth, their highest 10 to 27 above the median, with no step over two blocks, where the official
 worlds' spread 7 to 41 and peak 24 to 95 above it, with cliffs.
-Measured with a scratch probe on troved's own ground (six worlds of tiers 0 to 15, every sixth block column of
+Measured with a scratch probe on trvd's own ground (six worlds of tiers 0 to 15, every sixth block column of
 each, land only), as the private measurement reads the official ones, the surfaces' tenth percentile, median,
 ninetieth and highest, and the steps between neighbours of a block or none and of nine or more:
 
-| Biome | troved, W7d | Official (OBSERVED) |
+| Biome | trvd, W7d | Official (OBSERVED) |
 |---|---|---|
 | highlands | 92, 99, 122, 174; 97.1 %, 0.66 % | 92 or 93, 99 to 108, 115 to 133, 139 to 172; 96.7 to 97.0 %, 0.6 to 0.8 % |
 | peaceful hills | 82, 85, 97, 156; 98.6 %, 0.69 % | 64 to 74, 83 or 84, 88 or 89, 140 to 142; 97.4 to 98.3 %, 1.1 to 1.7 % |
@@ -206,7 +206,7 @@ border is steeper than two blocks (the unit tests), the cliffs of the hills eith
 
 ### What the official worlds hold
 
-OBSERVED with the env-gated `crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand
+OBSERVED with the env-gated `crates/libretrv-tools/tests/private_ground.rs` (`TRV_PRIVATE_GOLDEN`), run by hand
 on S1, c1 and the capture of 2026-10-26, counts and heights only. Per biome, the zones of one biome
 path together; the surface is a column's highest cell of a ground kind or water:
 
@@ -215,7 +215,7 @@ path together; the surface is a column's highest cell of a ground kind or water:
   candy biomes at 102 to 104, the two-level biome at 128 to 131 and 63 to 69. One candy biome lies on nothing at
   27 % of its columns: they show the bedrock.
 - Under the surface: the first stone lies a median 7 or 8 blocks down in every land biome (tenth percentile 4
-  or 5, ninetieth 10 or 11). The candy biomes' underground is coloured blocks (kind 21) to the bedrock; troved's
+  or 5, ninetieth 10 or 11). The candy biomes' underground is coloured blocks (kind 21) to the bedrock; trvd's
   candy ground has the install's candy stone instead.
 - Steps between neighbouring surfaces: one block or none at 92 to 98 % of the pairs, two or fewer at 95 to 99 %,
   nine or more (cliffs) at 0.4 to 1.7 %; 4.0 % in the two-level biome. The surfaces per biome, the tenth
@@ -230,18 +230,18 @@ path together; the surface is a column's highest cell of a ground kind or water:
   rest; at y 3 kind 35 where y 2 is bedrock, else the biome's stone. Air two blocks above the surface holds light
   15 (some with upper bits set, U2).
 - Borders (w2 section 8): the official ground's switch wanders a few blocks about the client's border, within
-  4 blocks of it at 57.5 to 62.1 % of the crossings. troved's switches on it.
+  4 blocks of it at 57.5 to 62.1 % of the crossings. trvd's switches on it.
 
 ### What stays ours or the server's
 
 No overhangs but a cave's mouth. Trees and decorations came with W5 (section 7), caves and ore with W6 (section
-8). The official two-level biome's upper level overhangs its lower one; troved's is a heightmap with cliffs. The
-hills' shapes are ours: the official generator's are the server's, and troved matches what the goldens count, not
+8). The official two-level biome's upper level overhangs its lower one; trvd's is a heightmap with cliffs. The
+hills' shapes are ours: the official generator's are the server's, and trvd matches what the goldens count, not
 their shapes. The client's alternate biomes (zone f20) stay unused, as in the official worlds.
 
 ## 7. Trees, plants and decorations
 
-Code: `trove_world::adventure::decorations`. What grows
+Code: `libretrv_world::adventure::decorations`. What grows
 on an adventure world's ground is the install's environment blueprints (`blueprints/e_*.blueprint`), written into
 the map columns as their voxels' cells, as the official worlds write their trees.
 
@@ -251,8 +251,8 @@ section 1).
 
 ### What the official worlds hold
 
-OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/trove-tools/tests/private_ground.rs`
-(`TROVEPS_PRIVATE_GOLDEN` and `TROVE_INSTALL`), run by hand on S1, c1 and the capture of
+OBSERVED with the env-gated `private_growth_of_the_official_worlds` in `crates/libretrv-tools/tests/private_ground.rs`
+(`TRV_PRIVATE_GOLDEN` and `TRV_INSTALL`), run by hand on S1, c1 and the capture of
 2026-10-26, counts only:
 
 - Above the ground lie mostly kind-21 cells: 574,400 of S1's highlands' cells above their surfaces, then kinds 6
@@ -291,7 +291,7 @@ and so on).
   1.39 % and a grass of value 19 0.44 to 0.55 %; candy stones 0.26 to 0.32 % each and gumdrops 0.02 to 0.04 %;
   the two-level biome's radiant grass and flowers 0.40 % each and its own grasses 0.21 to 0.27 %; the hub of
   Shadows Eve's undead grass 1.3 to 2.1 %. The tundra grows none.
-- **troved** (biomes.yaml `plants`): those plants at those shares where a capture holds the biome, the `smalldeco`
+- **trvd** (biomes.yaml `plants`): those plants at those shares where a capture holds the biome, the `smalldeco`
   items of the biome elsewhere (ours). A column's own draw picks at most one; it stands above the surface but on
   the shore, under the sea or within the spawn's plateau, a turn drawn too, light 15, and its chunk gets a block
   entity on it with the body `1E` (`ChunkRecords::encode`, `ColumnData::set_records`). A decoration's cell takes a
@@ -304,7 +304,7 @@ kept are whole: their model cells carry their block entities as the new capture'
 
 ## 8. Caves and ore
 
-Code: `trove_world::adventure::underground`, and the ore's drop in `trove_world::drops`.
+Code: `libretrv_world::adventure::underground`, and the ore's drop in `libretrv_world::drops`.
 Under an adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves'
 walls and on the ground, some with souls mixed in.
 
@@ -338,7 +338,7 @@ is the golden soul's ore is INFERRED: no install table ties an ore value to an i
 value 4 as the texts place the golden soul (below).
 
 OBSERVED with the env-gated `private_underground_of_the_official_worlds` in
-`crates/trove-tools/tests/private_ground.rs` (`TROVEPS_PRIVATE_GOLDEN`), run by hand on S1, c1 and
+`crates/libretrv-tools/tests/private_ground.rs` (`TRV_PRIVATE_GOLDEN`), run by hand on S1, c1 and
 the capture of 2026-10-26, counts and depths only; the adventure worlds of zone levels 0, 0, 3, 5 and 12, per
 biome, a depth counted from the column's highest ground cell:
 
@@ -370,15 +370,15 @@ biome, a depth counted from the column's highest ground cell:
 
 ### What stays ours
 
-The carving, the mouths and every rate and shape. The official caves' generator is the server's; troved matches
+The carving, the mouths and every rate and shape. The official caves' generator is the server's; trvd matches
 what the goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting layer the official zones
 name (research/w3-world-data-and-content.md section 5), stay out.
 
 ## 9. Dungeons
 
 An adventure world's dungeons are kits of pieces assembled by the client's generator's rules
-([research/w11-dungeons.md](research/w11-dungeons.md), `trove_world::dungeons`) and placed by troved's own rules
-(`trove_world::adventure::dungeons`, all ours):
+([research/w11-dungeons.md](research/w11-dungeons.md), `libretrv_world::dungeons`) and placed by trvd's own rules
+(`libretrv_world::adventure::dungeons`, all ours):
 
 - Each hex of the layout whose zone is a biome's, outside the starting region, holds dungeons by its biome's row
   (data/biomes.yaml `dungeons`): from the row's first tier on, a large dungeon at the row's chance, then 0 to 5 lair
@@ -388,7 +388,7 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   from the Shadows Eve weeks, Highlands its lairs, mostly from Novice, and its recipe share, from those weeks,
   Peaceful the Lost Isles', Tundra its recipe share, and Novice Highlands has no large dungeon. The kit is
   one of its biome's: those of the folder `world.dungeons` names, each in the biome its name says, and of the
-  dungeon archive, or troved's own lairs from the install's blueprints without either, and the captured lairs of
+  dungeon archive, or trvd's own lairs from the install's blueprints without either, and the captured lairs of
   `world.lairs`, each in the biome its name's first word says (outposts in none), held by its own box. A hex draws its
   designs without repeats, a design first, then one of its variations. Each is assembled with a seed of the hex (up
   to three tries): the large dungeon at the hex's site; a lair at the first of up to 8 points drawn evenly in the
@@ -404,12 +404,12 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   `*_debug`). An event's kits (data/kits.yaml `events`: the Shadows Eve pumpkin lairs, the Snowfest trees
   and present lair, the Sunfest and Bunfest kits) are drawn only while `world.live_events` names the event, none by
   default, each Snowfest tree then in its own land's biome. A `world.dungeons` kit whose name gives no biome takes its
-  parent folder's (`giantlands`), and an absent `Quantity` means 100 (FACT). With the archive, troved matches each
+  parent folder's (`giantlands`), and an absent `Quantity` means 100 (FACT). With the archive, trvd matches each
   captured lair by its cells, when it loads, to the lair, recipe lair or crowd lair of its biome (else of none) one
   of whose pieces it holds at 90 % or more, the piece's best quarter turn and place found by a vote of its cells of
   the lair's rarest colours (data/kits.yaml `cut_lairs`); the lair is then drawn as a variation of that kit's
   design, of its class, and left out or an event's as that kit is, and the log names each match. The kits are the
-  work of the game's developers and of the players and builders the archive's CONTRIBUTORS.md credits; troved reads
+  work of the game's developers and of the players and builders the archive's CONTRIBUTORS.md credits; trvd reads
   them from the configured folder and never redistributes them.
 - It stands only inside its hex's cell, 3 blocks around its pieces included, so no two dungeons meet and each stands
   in its zone. A site on the shore or in the sea, or whose median ground around it lies there, a dungeon whose ramp
@@ -441,14 +441,14 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   lair's record at its boss spot, the roster's (its first tag 4, else its first tag 3; OBSERVED, the official record
   stands at the quest chest's cell), a large dungeon's at its root's plug. A boss leaves its class's chest
   (biomes.yaml `props.chests`): a recipe lair's `chest_quest_recipe`, whose loot tags have no rows yet, so it gives
-  troved's one gear piece.
+  trvd's one gear piece.
 
 With the private kits, 170 of the 173 kits that read assemble. With the three private folders, all 37 cut lairs of a
 biome match a kit (OBSERVED: each the kit it was cut from), 3 of them recipe lairs, 4 Shadows Eve pumpkins and one
 the crowd lair, in 7.5 s unoptimised, and the Novice, Adept, Master and Uber 2 worlds of the private test hold 95,
 105, 84 and 74 dungeons in those rings, where they held 37, 39 and 40 with `world.dungeons` alone before the rows
-(`crates/trove-world/tests/it/dungeons.rs`, gated on `TROVEPS_DUNGEONS`, the archive's and the cut lairs' folders
-joined by `TROVEPS_DUNGEON_ARCHIVE` and `TROVEPS_LAIRS`, counts only), holding 6 to 9 M cells at about 25 bytes a
+(`crates/libretrv-world/tests/it/dungeons.rs`, gated on `TRV_DUNGEONS`, the archive's and the cut lairs' folders
+joined by `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS`, counts only), holding 6 to 9 M cells at about 25 bytes a
 cell; it gives each biome's lairs and large dungeons a hex beside its row's, the lair sites' points refused, by why,
 and with every event live each biome's event kits in its draw. A ground keeps its dungeons' cells up to tuning.yaml's
 `dungeons.cells_budget` (4 M cells, ours), the least recently read going first and the one being read always kept.
@@ -456,7 +456,7 @@ The ground's profile names a digest of the kits, the rows, the tuning and how th
 (`PLACING_VERSION`), so stored edits sit on the ground they were made on. A world without kits keeps its ground and
 its profile as before.
 
-Tests: the assembler's rules (`crates/trove-world/src/dungeons/tests.rs`); a ground with made-up lairs: a flat floor
+Tests: the assembler's rules (`crates/libretrv-world/src/dungeons/tests.rs`); a ground with made-up lairs: a flat floor
 in their footprints, the column agreeing with a cell read alone, the boss's spot in the room's air over a carve,
 nothing growing on it, the same dungeons each time, and a ground without kits unchanged
 (`adventure::tests::dungeons_stand_on_a_flat_floor_with_their_cells`); no cave, ore or decoration within 3 blocks of
@@ -477,13 +477,13 @@ decoration, with their records beside the plants', and no station
 biomes and an event's kits only while it is live
 (`an_archives_lairs_stand_in_their_biomes_and_an_events_kits_only_while_it_is_live`); made-up cut lairs, one holding
 an archive kit's two pieces, turned and moved, standing as its variation, one of its pumpkin only at Shadows Eve
-(`a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_waits_for_its_event`); troved's own lairs
-from the install standing in a world; in troved, an admin's made-up recipe lair on the map as one at its tag 3, its
+(`a_cut_lair_is_drawn_as_a_variation_of_the_kit_it_holds_and_a_cut_pumpkin_waits_for_its_event`); trvd's own lairs
+from the install standing in a world; in trvd, an admin's made-up recipe lair on the map as one at its tag 3, its
 boss leaving the recipe chest (`an_admins_recipe_lair_shows_on_the_map_at_its_boss_and_leaves_the_recipe_chest`).
 
 ## 10. Cornerstone lots
 
-The plots of an adventure world stand on lots of its ground (`trove_world::adventure::lots`), counted per biome in
+The plots of an adventure world stand on lots of its ground (`libretrv_world::adventure::lots`), counted per biome in
 the goldens' seven adventure worlds (144 lots, counts only):
 
 - A share of each zone's map columns are lots, the starting zones' or the biome's of data/biomes.yaml: some 9 % in

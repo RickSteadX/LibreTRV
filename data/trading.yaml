@@ -1,7 +1,7 @@
-# Player trading and the Marketplace, built into trove-world. The rules the
+# Player trading and the Marketplace, built into libretrv-world. The rules the
 # client holds are the install's (prefabs/auction/*, 0x62 f14, the trading post's 0x1DE MetaLevel, which
-# trove-content reads); this file holds what only the server decides, and the exe's own constants. A row marked
-# "client-fixed" is a number the client holds too: changing it only puts troved out of step with the client.
+# libretrv-content reads); this file holds what only the server decides, and the exe's own constants. A row marked
+# "client-fixed" is a number the client holds too: changing it only puts trvd out of step with the client.
 # src per row: FACT | OBSERVED | WIKI | INFERRED | ours.
 trade:
   # Seconds an offer stands unchanged before ACCEPT counts: FACT 1.5 (FUN_1407b2e20; WIKI 02/17/15). Client-fixed.
@@ -9,12 +9,12 @@ trade:
   # A player's Escrow slots: FACT 16 (FUN_140394840 opens the window with 16 a side). Client-fixed.
   escrow_slots: 16
 market:
-  # Trove mastery the market needs: FACT 20 (FUN_1405ff210). Client-fixed.
+  # TRV mastery the market needs: FACT 20 (FUN_1405ff210). Client-fixed.
   min_mastery: 20
   # Free listing slots: FACT 1, mastery rank 20's claim 30010 (TROVE_MASTERY_AUCTION_SLOT), the only one the files
   # grant; more are sold (auction_slot, grant type 24).
   free_slots: 1
-  # Listing slots troved adds: ours, until slot purchase is served; 0 gives the files' one slot.
+  # Listing slots trvd adds: ours, until slot purchase is served; 0 gives the files' one slot.
   granted_slots: 11
   # Days a listing stays up: WIKI one week (Patch 11/17/15).
   listing_days: 7

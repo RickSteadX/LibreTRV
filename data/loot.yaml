@@ -1,4 +1,4 @@
-# What loot gives (trove_world::gearcraft, trove_world::drops). The official tables were the server's (UNKNOWN);
+# What loot gives (libretrv_world::gearcraft, libretrv_world::drops). The official tables were the server's (UNKNOWN);
 # each value says where it comes from, a row's `src` the whole row's.
 near:
   most: 8        # FACT text: "up to eight Trovians can get their own loot from a single source"
@@ -35,6 +35,6 @@ vault:
   # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault
   # reads Gearcrafting as at most Shadeweaver, so its best is Shadow 3 to 5, and Radiant comes only from the
   # Radiant gearcraft's Forged Radiant Soul (8 Penta-Forged Shadow Souls at the Shadow Tower lobby's Shadowy
-  # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart troved to switch;
+  # Market). The route holds for every gearcraft tree that tests Gearcrafting. Rebuild and restart trvd to switch;
   # pieces already made stay.
   route: official

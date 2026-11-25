@@ -5,12 +5,12 @@
 #   tools/ops-selftest.sh
 #
 # Everything runs in a private directory on the user tmpfs, with fake sudo, tcpdump, getent and
-# trovecap first on PATH and a fake protocol profile for a fake install. The real sudo and tcpdump
+# trvcap first on PATH and a fake protocol profile for a fake install. The real sudo and tcpdump
 # are never run, no DNS query is sent, /etc/hosts is never written (it is checksummed before and
 # after), and nothing contacts any server. Optional checks (dnsmasq, nft in an unprivileged
 # namespace, systemd-analyze, systemd-tmpfiles, PyYAML) are skipped when the tool is missing.
-# Last comes tools/s1-rehearsal.sh, the runbook walked end to end with the real trovecap on a
-# synthetic capture; it skips when trovecap is not built. Exit status: 0 when every check passed.
+# Last comes tools/s1-rehearsal.sh, the runbook walked end to end with the real trvcap on a
+# synthetic capture; it skips when trvcap is not built. Exit status: 0 when every check passed.
 set -euo pipefail
 
 HERE=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
@@ -19,9 +19,9 @@ PASS=0 FAIL=0 SKIP=0
 T='' OUT='' RC=0
 HOSTS_SUM=''
 HOSTNAMES=()
-# The S1 rehearsal runs with the caller's own PATH and trovecap, not with this suite's fakes.
+# The S1 rehearsal runs with the caller's own PATH and trvcap, not with this suite's fakes.
 ORIG_PATH=$PATH
-ORIG_TROVECAP=${TROVECAP-}
+ORIG_TRVCAP=${TRVCAP-}
 
 ok() {
 	PASS=$((PASS + 1))
@@ -169,12 +169,12 @@ fi
 echo "fake getent: unexpected arguments: $*" >&2
 exit 97
 EOF
-	cat >"$T/bin/fake-trovecap" <<'EOF'
+	cat >"$T/bin/fake-trvcap" <<'EOF'
 #!/bin/bash
-# Fake trovecap for ops-selftest.sh: capture.sh only looks for it and prints its path.
-printf 'trovecap %s\n' "$*" >>"${FAKE_LOG:?}"
+# Fake trvcap for ops-selftest.sh: capture.sh only looks for it and prints its path.
+printf 'trvcap %s\n' "$*" >>"${FAKE_LOG:?}"
 EOF
-	chmod 0755 "$T/bin/sudo" "$T/bin/tcpdump" "$T/bin/getent" "$T/bin/fake-trovecap"
+	chmod 0755 "$T/bin/sudo" "$T/bin/tcpdump" "$T/bin/getent" "$T/bin/fake-trvcap"
 	# Only put first on PATH by the tests that want a write to break off.
 	mkdir -p "$T/badbin"
 	cat >"$T/badbin/tee" <<'EOF'
@@ -205,13 +205,13 @@ write_install() {
 		"$(sha256sum <"$INST/Trove_x64.exe" | cut -d' ' -f1)" >"$T/protocol/profiles/STABLE-TEST-1-A-1.yaml"
 }
 
-# session_file FILE redacted|unredacted: a minimal trovecap session file (meta and end records).
+# session_file FILE redacted|unredacted: a minimal trvcap session file (meta and end records).
 session_file() {
 	local flag=false
 	if [[ $2 == redacted ]]; then
 		flag=true
 	fi
-	printf '{"type":"meta","format":"troveps-session/1","redacted":%s,"tool":"test"}\n{"type":"end","connections":0}\n' "$flag" >"$1"
+	printf '{"type":"meta","format":"trv-session/1","redacted":%s,"tool":"test"}\n{"type":"end","connections":0}\n' "$flag" >"$1"
 }
 
 write_hosts_original() {
@@ -252,7 +252,7 @@ setup() {
 		echo "ops-selftest: needs the user runtime tmpfs $rt" >&2
 		exit 2
 	fi
-	T=$(mktemp -d "$rt/troveps-selftest.XXXXXX")
+	T=$(mktemp -d "$rt/trv-selftest.XXXXXX")
 	trap cleanup EXIT
 	HOSTS_SUM=$(sha256sum /etc/hosts)
 	load_hostnames
@@ -261,11 +261,11 @@ setup() {
 	write_hosts_original
 	set_dns 51.77.91.76
 	export PATH="$T/bin:$PATH"
-	export TROVEPS_HOSTS_FILE=$T/hosts
-	export TROVE_INSTALL=$INST
-	export TROVECAP_ROOT=$T/trovecap
-	export TROVECAP=$T/bin/fake-trovecap
-	export TROVEPS_PROTOCOL_DIR=$T/protocol
+	export TRV_HOSTS_FILE=$T/hosts
+	export TRV_INSTALL=$INST
+	export TRVCAP_ROOT=$T/trvcap
+	export TRVCAP=$T/bin/fake-trvcap
+	export TRV_PROTOCOL_DIR=$T/protocol
 	export FAKE_DNS=$T/dns.txt
 	export FAKE_LOG=$T/fake.log
 	export NO_COLOR=1
@@ -288,63 +288,63 @@ test_static() {
 	done
 	check "dns/hostnames.txt lists 13 names" test "${#HOSTNAMES[@]}" -eq 13
 	want=$(names_sorted)
-	rendered=$(awk '/^# BEGIN troveps-redirect$/ { on = 1 } on && $1 == "@ADDR@" { print $2 } /^# END troveps-redirect$/ { on = 0 }' "$REPO/dns/hosts.block.template" | LC_ALL=C sort)
+	rendered=$(awk '/^# BEGIN trv-redirect$/ { on = 1 } on && $1 == "@ADDR@" { print $2 } /^# END trv-redirect$/ { on = 0 }' "$REPO/dns/hosts.block.template" | LC_ALL=C sort)
 	check "hosts.block.template maps exactly dns/hostnames.txt" test "$rendered" == "$want"
-	rendered=$(sed -nE 's#^address=/([^/]+)/@ADDR@$#\1#p' "$REPO/dns/dnsmasq-troveps.conf.template" | LC_ALL=C sort)
+	rendered=$(sed -nE 's#^address=/([^/]+)/@ADDR@$#\1#p' "$REPO/dns/dnsmasq-trv.conf.template" | LC_ALL=C sort)
 	check "dnsmasq template: one address= line per name" test "$rendered" == "$want"
-	rendered=$(sed -nE 's#^local=/([^/]+)/$#\1#p' "$REPO/dns/dnsmasq-troveps.conf.template" | LC_ALL=C sort)
+	rendered=$(sed -nE 's#^local=/([^/]+)/$#\1#p' "$REPO/dns/dnsmasq-trv.conf.template" | LC_ALL=C sort)
 	check "dnsmasq template: one local= line per name" test "$rendered" == "$want"
 	rendered=$(awk '/# BEGIN names/ { on = 1; next } /# END names/ { on = 0 } on { gsub(/[\r\047 ]/, ""); if ($0 != "") print }' "$REPO/tools/redirect.bat" | LC_ALL=C sort)
 	check "redirect.bat lists exactly dns/hostnames.txt" test "$rendered" == "$want"
 	check "redirect.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/redirect.bat'"
-	check "dnsmasq template: no whole-domain entries" bash -c "! grep -qE '^(address|local)=/\\.' '$REPO/dns/dnsmasq-troveps.conf.template'"
+	check "dnsmasq template: no whole-domain entries" bash -c "! grep -qE '^(address|local)=/\\.' '$REPO/dns/dnsmasq-trv.conf.template'"
 	if have dnsmasq; then
-		sed 's/@ADDR@/10.0.1.12/g' "$REPO/dns/dnsmasq-troveps.conf.template" >"$T/dnsmasq.conf"
+		sed 's/@ADDR@/10.0.1.12/g' "$REPO/dns/dnsmasq-trv.conf.template" >"$T/dnsmasq.conf"
 		expect_rc 0 "dnsmasq --test accepts the rendered template" dnsmasq --test --conf-file="$T/dnsmasq.conf"
 	else
 		skip "dnsmasq --test (dnsmasq not installed)"
 	fi
 
-	local unit=$REPO/deploy/troved.service line
-	for line in 'Type=notify' 'User=troved' 'Group=troved' 'StateDirectory=troved' 'RuntimeDirectory=troved' \
-		'RuntimeDirectoryMode=0750' 'ExecStart=/usr/local/bin/troved --config /etc/troved/troved.yaml' \
+	local unit=$REPO/deploy/trvd.service line
+	for line in 'Type=notify' 'User=trvd' 'Group=trvd' 'StateDirectory=trvd' 'RuntimeDirectory=trvd' \
+		'RuntimeDirectoryMode=0750' 'ExecStart=/usr/local/bin/trvd --config /etc/trvd/trvd.yaml' \
 		'NoNewPrivileges=yes' 'PrivateTmp=yes' 'CapabilityBoundingSet=' 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
 		'SystemCallFilter=@system-service' 'ProtectSystem=strict' 'ProtectHome=tmpfs' 'BindReadOnlyPaths=@INSTALL@' \
-		'IPAddressAllow=127.0.0.0/8 10.0.1.0/24' 'IPAddressDeny=any' 'SupplementaryGroups=troved-admin'; do
-		check "troved.service has '$line'" grep -qxF -- "$line" "$unit"
+		'IPAddressAllow=127.0.0.0/8 10.0.1.0/24' 'IPAddressDeny=any' 'SupplementaryGroups=trvd-admin'; do
+		check "trvd.service has '$line'" grep -qxF -- "$line" "$unit"
 	done
-	check "troved.service leaves ProtectProc/PrivateUsers unset (admin group check reads /proc)" \
+	check "trvd.service leaves ProtectProc/PrivateUsers unset (admin group check reads /proc)" \
 		bash -c "! grep -qE '^(ProtectProc|PrivateUsers|PrivatePIDs)=' '$unit'"
 	if have systemd-analyze; then
-		sed -e "s|@INSTALL@|$INST|" -e 's|^ExecStart=.*|ExecStart=/usr/bin/true|' "$unit" >"$T/troved.service"
-		run systemd-analyze verify "$T/troved.service"
+		sed -e "s|@INSTALL@|$INST|" -e 's|^ExecStart=.*|ExecStart=/usr/bin/true|' "$unit" >"$T/trvd.service"
+		run systemd-analyze verify "$T/trvd.service"
 		if ((RC == 0)) && [[ -z $OUT ]]; then ok "systemd-analyze verify (rendered unit)"; else bad "systemd-analyze verify (rendered unit)" "$OUT"; fi
 	else
 		skip "systemd-analyze verify (not installed)"
 	fi
 	if have systemd-sysusers; then
-		expect_rc 0 "systemd-sysusers --dry-run accepts sysusers.d/troved.conf" systemd-sysusers --dry-run "$REPO/deploy/sysusers.d/troved.conf"
+		expect_rc 0 "systemd-sysusers --dry-run accepts sysusers.d/trvd.conf" systemd-sysusers --dry-run "$REPO/deploy/sysusers.d/trvd.conf"
 	else
 		skip "systemd-sysusers --dry-run (not installed)"
 	fi
 	if have systemd-tmpfiles; then
 		mkdir -p "$T/root/etc" "$T/root/var/lib"
-		sed -E -e "s#/etc/troved#$T/root/etc/troved#; s#/var/lib/troved#$T/root/var/lib/troved#" \
-			-e "s/[[:space:]](root|troved|troved-admin)[[:space:]]/ $(id -un) /g" \
-			-e "s/[[:space:]](root|troved|troved-admin)[[:space:]]/ $(id -un) /g" \
-			"$REPO/deploy/tmpfiles.d/troved.conf" >"$T/tmpfiles.conf"
+		sed -E -e "s#/etc/trvd#$T/root/etc/trvd#; s#/var/lib/trvd#$T/root/var/lib/trvd#" \
+			-e "s/[[:space:]](root|trvd|trvd-admin)[[:space:]]/ $(id -un) /g" \
+			-e "s/[[:space:]](root|trvd|trvd-admin)[[:space:]]/ $(id -un) /g" \
+			"$REPO/deploy/tmpfiles.d/trvd.conf" >"$T/tmpfiles.conf"
 		run systemd-tmpfiles --create "$T/tmpfiles.conf"
-		check "tmpfiles.d/troved.conf creates golden/ as 2770" test "$(stat -c %a "$T/root/var/lib/troved/golden" 2>/dev/null)" == 2770
-		check "tmpfiles.d/troved.conf creates /var/lib/troved as 0751" test "$(stat -c %a "$T/root/var/lib/troved" 2>/dev/null)" == 751
+		check "tmpfiles.d/trvd.conf creates golden/ as 2770" test "$(stat -c %a "$T/root/var/lib/trvd/golden" 2>/dev/null)" == 2770
+		check "tmpfiles.d/trvd.conf creates /var/lib/trvd as 0751" test "$(stat -c %a "$T/root/var/lib/trvd" 2>/dev/null)" == 751
 		test_user_tmpfiles
 	else
 		skip "systemd-tmpfiles checks (not installed)"
 	fi
 	if have nft && have unshare && unshare -rn true 2>/dev/null; then
-		sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|10.66.0.2|' "$REPO/deploy/nftables/troved.nft" >"$T/troved.nft"
-		sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|127.0.0.1|' "$REPO/deploy/nftables/troved.nft" >"$T/troved-nofriend.nft"
+		sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|10.66.0.2|' "$REPO/deploy/nftables/trvd.nft" >"$T/trvd.nft"
+		sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|127.0.0.1|' "$REPO/deploy/nftables/trvd.nft" >"$T/trvd-nofriend.nft"
 		expect_rc 0 "nft accepts and reloads the rendered table (throwaway user+net namespace)" \
-			unshare -rn sh -c "nft -c -f '$T/troved.nft' && nft -f '$T/troved.nft' && nft -f '$T/troved.nft' && nft -f '$T/troved-nofriend.nft'"
+			unshare -rn sh -c "nft -c -f '$T/trvd.nft' && nft -f '$T/trvd.nft' && nft -f '$T/trvd.nft' && nft -f '$T/trvd-nofriend.nft'"
 		if have ip && have python3; then
 			test_nft_behaviour
 		else
@@ -354,18 +354,18 @@ test_static() {
 		skip "nft check (nft or unprivileged namespaces unavailable)"
 	fi
 	local reserved nft_ports
-	reserved=$(sed -nE 's/^net\.ipv4\.ip_local_reserved_ports[[:space:]]*=[[:space:]]*([0-9,-]+)[[:space:]]*$/\1/p' "$REPO/deploy/sysctl.d/troved.conf")
-	nft_ports=$(sed -nE '/set troved_ports/,/\}/ s/^[[:space:]]*elements = \{([^}]*)\}.*/\1/p' "$REPO/deploy/nftables/troved.nft" | tr -d ' \t')
+	reserved=$(sed -nE 's/^net\.ipv4\.ip_local_reserved_ports[[:space:]]*=[[:space:]]*([0-9,-]+)[[:space:]]*$/\1/p' "$REPO/deploy/sysctl.d/trvd.conf")
+	nft_ports=$(sed -nE '/set trvd_ports/,/\}/ s/^[[:space:]]*elements = \{([^}]*)\}.*/\1/p' "$REPO/deploy/nftables/trvd.nft" | tr -d ' \t')
 	check "sysctl.d reserves exactly the ports the nftables table guards ($nft_ports)" test "${reserved:-none}" == "$nft_ports"
 	if have python3 && python3 -I -c 'import yaml' 2>/dev/null; then
-		expect_rc 0 "troved.example.yaml parses and has the documented defaults" python3 -I -c '
+		expect_rc 0 "trvd.example.yaml parses and has the documented defaults" python3 -I -c '
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
 assert d["relay"]["upstream_as"] == [], "relay.upstream_as must default to []"
 assert d["world"]["port_base"] == 37001
-assert d["store"]["db_path"] == "/var/lib/troved/troved.db"
-assert d["golden"]["dir"] == "/var/lib/troved/golden"
-assert d["admin"]["socket"] == "/run/troved/admin.sock" and d["admin"]["group"] == "troved-admin"
+assert d["store"]["db_path"] == "/var/lib/trvd/trvd.db"
+assert d["golden"]["dir"] == "/var/lib/trvd/golden"
+assert d["admin"]["socket"] == "/run/trvd/admin.sock" and d["admin"]["group"] == "trvd-admin"
 assert "127.0.0.0/8" in d["access"]["allowed_cidrs"]
 assert d["world"]["public_world_address"] and d["install"]["path"] and d["protocol"]["profiles_dir"]
 assert d["logging"]["level"] == "info"
@@ -374,19 +374,19 @@ assert "port_count" not in w, "world.port_count is no longer used"
 first = sys.argv[2].split(",")[1].split("-")[0]
 assert int(first) == w["port_base"], "nftables/sysctl %s do not start at world.port_base %d" % (sys.argv[2], w["port_base"])
 assert all(a.endswith(":6560") for a in d["listen"]["as"])
-' "$REPO/deploy/troved.example.yaml" "$nft_ports"
+' "$REPO/deploy/trvd.example.yaml" "$nft_ports"
 	else
-		skip "troved.example.yaml parse (PyYAML not available)"
+		skip "trvd.example.yaml parse (PyYAML not available)"
 	fi
 }
 
 # The user tmpfiles backstop, with its age shortened to 2 s: stale raw data goes, fresh data stays.
 test_user_tmpfiles() {
-	local d=$T/agetest/trovecap/20261018T000000Z_s1
+	local d=$T/agetest/trvcap/20261018T000000Z_s1
 	mkdir -p "$d"
 	printf 'raw' >"$d/raw.pcap"
 	printf 'meta' >"$d/meta.yaml"
-	sed -e "s#%t/trovecap#$T/agetest/trovecap#" -e 's#bmBM:20h#bmBM:2s#' "$REPO/deploy/user-tmpfiles.d/trovecap.conf" >"$T/user-tmpfiles.conf"
+	sed -e "s#%t/trvcap#$T/agetest/trvcap#" -e 's#bmBM:20h#bmBM:2s#' "$REPO/deploy/user-tmpfiles.d/trvcap.conf" >"$T/user-tmpfiles.conf"
 	sleep 3
 	printf 'more' >>"$d/meta.yaml"
 	run systemd-tmpfiles --clean "$T/user-tmpfiles.conf"
@@ -398,9 +398,9 @@ test_user_tmpfiles() {
 # namespace. The lo exemption and 127.0.0.0/8 are taken out of the table, so 127.0.0.1 stands in
 # for a stranger; 10.0.1.12 (the LAN) and 10.66.0.2 (the friend) are added to lo as allowed sources.
 test_nft_behaviour() {
-	local rendered=$T/troved-behaviour.nft spec want
+	local rendered=$T/trvd-behaviour.nft spec want
 	sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|10.66.0.2|' -e 's|127\.0\.0\.0/8, ||' -e '/iif "lo" accept/d' \
-		"$REPO/deploy/nftables/troved.nft" >"$rendered"
+		"$REPO/deploy/nftables/trvd.nft" >"$rendered"
 	if grep -qE 'iif "lo"|127\.0\.0\.0/8' "$rendered"; then
 		bad "nft behaviour: the loopback exemption could not be taken out of the template"
 		return
@@ -470,13 +470,13 @@ test_redirect() {
 	expect_rc 2 "no command is a usage error" "$r"
 
 	expect_rc 0 "on --dry-run" "$r" on --dry-run
-	expect_out '^\+# BEGIN troveps-redirect' "dry run shows the block being added"
+	expect_out '^\+# BEGIN trv-redirect' "dry run shows the block being added"
 	check "dry run wrote nothing" cmp -s "$T/hosts" "$T/hosts.orig"
-	check "dry run made no backup" test ! -e "$T/hosts.troveps.bak"
+	check "dry run made no backup" test ! -e "$T/hosts.trv.bak"
 
 	expect_rc 0 "on (default 127.0.0.1)" "$r" on
 	check "13 names now map to 127.0.0.1" test "$(block_lines_with '127\.0\.0\.1')" -eq 13
-	check "backup holds the original" cmp -s "$T/hosts.troveps.bak" "$T/hosts.orig"
+	check "backup holds the original" cmp -s "$T/hosts.trv.bak" "$T/hosts.orig"
 	sum=$(sha256sum <"$T/hosts")
 	expect_rc 0 "on again is idempotent" "$r" on
 	expect_out 'already' "second on reports no change"
@@ -484,8 +484,8 @@ test_redirect() {
 
 	expect_rc 0 "on 10.0.1.12 replaces the address" "$r" on 10.0.1.12
 	check "13 names now map to 10.0.1.12" test "$(block_lines_with '10\.0\.1\.12')" -eq 13
-	check "still exactly one BEGIN marker" test "$(grep -c '^# BEGIN troveps-redirect$' "$T/hosts")" -eq 1
-	check "backup still holds the original" cmp -s "$T/hosts.troveps.bak" "$T/hosts.orig"
+	check "still exactly one BEGIN marker" test "$(grep -c '^# BEGIN trv-redirect$' "$T/hosts")" -eq 1
+	check "backup still holds the original" cmp -s "$T/hosts.trv.bak" "$T/hosts.orig"
 
 	expect_rc 0 "status shows ON" "$r" status
 	expect_out 'redirect: +ON' "status reports ON"
@@ -493,7 +493,7 @@ test_redirect() {
 	expect_out 'Proton sees all 13' "status verdict: all names redirected"
 
 	expect_rc 0 "off --dry-run" "$r" off --dry-run
-	expect_out '^-# BEGIN troveps-redirect' "dry run shows the block being removed"
+	expect_out '^-# BEGIN trv-redirect' "dry run shows the block being removed"
 	check "off --dry-run wrote nothing" test "$(block_lines_with '10\.0\.1\.12')" -eq 13
 	expect_rc 0 "off" "$r" off
 	check "off restores the original byte for byte" cmp -s "$T/hosts" "$T/hosts.orig"
@@ -509,12 +509,12 @@ test_redirect() {
 	for variant in duplicate-begin end-before-begin begin-only end-only foreign-line marker-like; do
 		cp "$T/hosts.orig" "$T/hosts"
 		case $variant in
-		duplicate-begin) printf '# BEGIN troveps-redirect\n# BEGIN troveps-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n# END troveps-redirect\n' >>"$T/hosts" ;;
-		end-before-begin) printf '# END troveps-redirect\n# BEGIN troveps-redirect\n' >>"$T/hosts" ;;
-		begin-only) printf '# BEGIN troveps-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n' >>"$T/hosts" ;;
-		end-only) printf '# END troveps-redirect\n' >>"$T/hosts" ;;
-		foreign-line) printf '# BEGIN troveps-redirect\n127.0.0.1 example.org\n# END troveps-redirect\n' >>"$T/hosts" ;;
-		marker-like) printf ' # BEGIN troveps-redirect\n' >>"$T/hosts" ;;
+		duplicate-begin) printf '# BEGIN trv-redirect\n# BEGIN trv-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n# END trv-redirect\n' >>"$T/hosts" ;;
+		end-before-begin) printf '# END trv-redirect\n# BEGIN trv-redirect\n' >>"$T/hosts" ;;
+		begin-only) printf '# BEGIN trv-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n' >>"$T/hosts" ;;
+		end-only) printf '# END trv-redirect\n' >>"$T/hosts" ;;
+		foreign-line) printf '# BEGIN trv-redirect\n127.0.0.1 example.org\n# END trv-redirect\n' >>"$T/hosts" ;;
+		marker-like) printf ' # BEGIN trv-redirect\n' >>"$T/hosts" ;;
 		esac
 		cp "$T/hosts" "$T/hosts.malformed"
 		expect_rc 3 "on refuses ($variant)" "$r" on
@@ -533,13 +533,13 @@ test_redirect() {
 	# No trailing newline: the block still starts on a line of its own.
 	printf '127.0.0.1 localhost' >"$T/hosts"
 	expect_rc 0 "on with a file lacking a final newline" "$r" on
-	check "BEGIN marker is on line 2" test "$(sed -n 2p "$T/hosts")" == '# BEGIN troveps-redirect'
+	check "BEGIN marker is on line 2" test "$(sed -n 2p "$T/hosts")" == '# BEGIN trv-redirect'
 	expect_rc 0 "off again" "$r" off
 	check "only the original line is left" test "$(cat "$T/hosts")" == '127.0.0.1 localhost'
 
 	# An older block that lacks names is refreshed by on.
 	cp "$T/hosts.orig" "$T/hosts"
-	printf '# BEGIN troveps-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n# END troveps-redirect\n' >>"$T/hosts"
+	printf '# BEGIN trv-redirect\n127.0.0.1 ams-c12-b01.ams.triongames.com\n# END trv-redirect\n' >>"$T/hosts"
 	expect_rc 0 "status on an incomplete block" "$r" status --offline
 	expect_out 'does not map' "status lists the missing names"
 	expect_rc 0 "on refreshes an incomplete block" "$r" on
@@ -567,12 +567,12 @@ test_redirect() {
 }
 
 # ---------------------------------------------------------------------------------------------
-# tp_mask (tools/troveps-common.sh): what launcher summaries and capture marks may keep.
+# tp_mask (tools/trv-common.sh): what launcher summaries and capture marks may keep.
 
 test_mask() {
 	printf '\n## masking\n'
 	# shellcheck disable=SC2016 # expanded by the inner bash
-	run bash -c 'set -euo pipefail; source "$1"; tp_mask' mask "$REPO/tools/troveps-common.sh" <<'EOF'
+	run bash -c 'set -euo pipefail; source "$1"; tp_mask' mask "$REPO/tools/trv-common.sh" <<'EOF'
 id 0123456789abcdefGHIJKLMNOPQRSTUVWXYZ end
 login username=player.two%40example.org&x=1
 plain player.three%40EXAMPLE.org here
@@ -605,7 +605,7 @@ test_summary() {
 		printf '[2026-10-18T14:34:47Z] Getting auth token\n'
 		printf '[2026-10-18T14:34:47Z] Auth token received with result Success, expiration Tue Oct 20 14:34:47 2026 GMT\n'
 		printf '[2026-10-18T14:34:47Z] Account player.one@example.com id 123456789 logged in\n'
-		printf '[2026-10-18T14:35:07Z] Executable: S:\\steamapps\\common\\Trove\\Games\\Trove\\Live\\xldr_Trove_GL_loader_x64.exe\n'
+		printf '[2026-10-18T14:35:07Z] Executable: S:\\steamapps\\common\\TRV\\Games\\TRV\\Live\\xldr_Trove_GL_loader_x64.exe\n'
 		printf '[2026-10-18T14:35:07Z] Arguments: trove_x64.exe -k 00000000000004d8:00000000000004dc:7342 -C "[AuthServer] Address = ams-c12-b01.ams.triongames.com:6560|ams-c12-b02.ams.triongames.com:6560"\n'
 		printf '[2026-10-18T14:35:08Z] Downloading https://cdn.example.net/file?token=abcdef0123456789abcdef&x=1\n'
 		printf '[2026-10-18T14:36:00Z] Host auth.trionworlds.com resolves to 23.38.108.134\n'
@@ -635,7 +635,7 @@ test_summary() {
 
 # A key of a session's state file (empty when missing, so a failed start is reported, not fatal).
 state_of() { awk -F= -v k="$2" '$1 == k { sub(/^[^=]*=/, ""); print }' "$1/state" 2>/dev/null || true; }
-session_dirs() { find "$T/trovecap" -mindepth 1 -maxdepth 1 -type d -name "*_$1" 2>/dev/null; }
+session_dirs() { find "$T/trvcap" -mindepth 1 -maxdepth 1 -type d -name "*_$1" 2>/dev/null; }
 # need_session PURPOSE: set the caller's dir and session to the session started for PURPOSE, or
 # report that there is none, so the caller skips its remaining checks instead of aborting the suite.
 need_session() {
@@ -673,7 +673,7 @@ test_capture() {
 	expect_rc 0 "start --dry-run" "$c" start s1 --dry-run
 	expect_out 'dry run: nothing created' "dry run says so"
 	expect_out 'manifest_version: "STABLE-TEST-1-A-1"' "dry run shows the build from manifest.txt"
-	check "dry run created nothing" test ! -e "$T/trovecap"
+	check "dry run created nothing" test ! -e "$T/trvcap"
 	check "dry run ran neither sudo nor tcpdump (not even --version)" bash -c "! grep -qE '^sudo|^tcpdump' '$FAKE_LOG'"
 	check "dry run sent no resolver lookups" bash -c "! grep -q '^getent' '$FAKE_LOG'"
 
@@ -696,7 +696,7 @@ test_capture() {
 	expect_rc 1 "start fails cleanly when sudo needs a password" env FAKE_SUDO_DENY=1 "$c" start t0
 	expect_out 'a password is required' "the sudo message is shown"
 	check "failed start removed its session directory" test -z "$(session_dirs t0)"
-	check "failed start left no active pointer" test ! -e "$T/trovecap/active"
+	check "failed start left no active pointer" test ! -e "$T/trvcap/active"
 
 	# A full session with the fakes.
 	expect_rc 0 "start t1" "$c" start t1
@@ -704,7 +704,7 @@ test_capture() {
 	check "session directory is 0700" test "$(stat -c %a "$dir")" == 700
 	check "raw.pcap exists" test -s "$dir/raw.pcap"
 	check "state says running" test "$(state_of "$dir" status)" == running
-	check "active pointer names the session" test "$(cat "$T/trovecap/active")" == "$session"
+	check "active pointer names the session" test "$(cat "$T/trvcap/active")" == "$session"
 	check "markers.tsv starts with 'capture started'" grep -qP '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\tcapture started \(t1\)$' "$dir/markers.tsv"
 	sums=''
 	for exe in Trove_x64.exe Trove.exe xldr_Trove_GL_loader_x64.exe; do
@@ -781,7 +781,7 @@ EOF
 	expect_out 'extract --pcap raw\.pcap --meta meta\.yaml --markers markers\.tsv --out session\.jsonl' "stop prints the extract command"
 	expect_out "redact session\\.jsonl --out $session\\.redacted\\.session\\.jsonl" "stop prints the redact command"
 	expect_out "decode $session\\.redacted\\.session\\.jsonl --type AUTH_LOGIN --type WORLD_HANDSHAKE --type WORLD_LOGIN\$" "stop prints the decode of the login messages (redacted file)"
-	expect_out "^  $T/bin/fake-trovecap endpoints " "stop prints the trovecap it found (TROVECAP)"
+	expect_out "^  $T/bin/fake-trvcap endpoints " "stop prints the trvcap it found (TRVCAP)"
 	expect_out 'extract ends with "=> FAIL" \(exit status 4\)' "stop explains extract's exit status 4"
 	expect_out 'redact says "post-scan failed" \(exit status 3\)' "stop explains redact's exit status 3"
 	expect_out '^Then check the redaction, note the S1 results' "stop prints the purge after the processing, as the runbook orders it"
@@ -790,7 +790,7 @@ EOF
 	check "tcpdump is gone" test ! -e "/proc/$tpid"
 	check "sampler is gone" test ! -e "/proc/$(state_of "$dir" sampler_pid)"
 	check "state says stopped" test "$(state_of "$dir" status)" == stopped
-	check "active pointer removed" test ! -e "$T/trovecap/active"
+	check "active pointer removed" test ! -e "$T/trvcap/active"
 	check "markers.tsv ends with 'capture stopped'" bash -c "tail -n 1 '$dir/markers.tsv' | grep -qP '\tcapture stopped$'"
 	meta_check "$dir/meta.yaml" "s = d['stop']
 assert s['stopped_by'] == 'stop' and s['linktype'] == 'LINUX_SLL2'
@@ -839,9 +839,9 @@ assert sorted(p[0]['files']) == ['raw.pcap', 'session.jsonl', 'ss.log']" "meta.y
 
 # fake_session NAME AGE_HOURS: a stopped session holding raw data, started AGE_HOURS ago.
 fake_session() {
-	local d=$T/trovecap/$1
+	local d=$T/trvcap/$1
 	mkdir -m 0700 -- "$d"
-	printf 'schema: "troveps-capture-meta/1"\nsession: "%s"\n' "$1" >"$d/meta.yaml"
+	printf 'schema: "trv-capture-meta/1"\nsession: "%s"\n' "$1" >"$d/meta.yaml"
 	printf 'raw' >"$d/raw.pcap"
 	printf 'ss' >"$d/ss.log"
 	printf '%s\tcapture started (x)\n' "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" >"$d/markers.tsv"
@@ -855,22 +855,22 @@ test_capture_edges() {
 
 	# The watchdog limit stays far below the 48 h rule.
 	for hours in 0 21 99 abc; do
-		expect_rc 2 "start refuses TROVECAP_MAX_HOURS=$hours" env TROVECAP_MAX_HOURS=$hours "$c" start t0 --dry-run
+		expect_rc 2 "start refuses TRVCAP_MAX_HOURS=$hours" env TRVCAP_MAX_HOURS=$hours "$c" start t0 --dry-run
 	done
-	expect_rc 0 "start accepts TROVECAP_MAX_HOURS=20" env TROVECAP_MAX_HOURS=20 "$c" start t0 --dry-run
+	expect_rc 0 "start accepts TRVCAP_MAX_HOURS=20" env TRVCAP_MAX_HOURS=20 "$c" start t0 --dry-run
 	expect_out 'watchdog_max_hours: 20' "the limit is recorded in meta.yaml"
 
 	# Unsafe capture roots are refused before anything is created.
 	if [[ $(stat -f -c %T "$REPO/tools") != tmpfs ]]; then
-		expect_rc 1 "start refuses a capture root that is not on a tmpfs" env TROVECAP_ROOT="$REPO/tools/.selftest-trovecap" "$c" start t0 --dry-run
+		expect_rc 1 "start refuses a capture root that is not on a tmpfs" env TRVCAP_ROOT="$REPO/tools/.selftest-trvcap" "$c" start t0 --dry-run
 		expect_out 'not tmpfs' "the refusal names the filesystem"
-		check "nothing was created outside the tmpfs" test ! -e "$REPO/tools/.selftest-trovecap"
+		check "nothing was created outside the tmpfs" test ! -e "$REPO/tools/.selftest-trvcap"
 	else
 		skip "non-tmpfs capture root (the repository itself is on a tmpfs)"
 	fi
-	mkdir -p "$T/looseroot/trovecap"
-	chmod 0755 "$T/looseroot/trovecap"
-	expect_rc 1 "status refuses a capture root with mode 0755" env TROVECAP_ROOT="$T/looseroot/trovecap" "$c" status
+	mkdir -p "$T/looseroot/trvcap"
+	chmod 0755 "$T/looseroot/trvcap"
+	expect_rc 1 "status refuses a capture root with mode 0755" env TRVCAP_ROOT="$T/looseroot/trvcap" "$c" status
 	expect_out 'mode 0700' "the refusal names the mode"
 
 	# The 24 h warning and the 48 h error.
@@ -903,7 +903,7 @@ test_capture_edges() {
 	tpid=$(state_of "$dir" tcpdump_pid)
 	expect_rc 1 "stop fails while tcpdump keeps running" "$c" stop
 	expect_out 'still running' "stop says tcpdump is still running"
-	check "the session stays active" test "$(cat "$T/trovecap/active" 2>/dev/null)" == "$session"
+	check "the session stays active" test "$(cat "$T/trvcap/active" 2>/dev/null)" == "$session"
 	check "its state still says running" test "$(state_of "$dir" status)" == running
 	kill -KILL "$tpid" 2>/dev/null || true
 	expect_rc 0 "stop succeeds once tcpdump is gone" "$c" stop
@@ -924,90 +924,90 @@ test_capture_edges() {
 
 	expect_rc 0 "status after the edge cases" "$c" status
 	expect_out 'raw data: +none' "no raw data left after the edge cases"
-	check "only fake sudo calls were made" bash -c "! grep '^sudo' '$FAKE_LOG' | grep -vE '^sudo (-n -v|-v|-n -- $T/bin/tcpdump -i any -s0 -U -Z [^ ]+ -w $T/trovecap/[^ ]+/raw\\.pcap)$'"
-	check "no capture process is left" bash -c "! pgrep -f -- '$T/(bin|trovecap)' >/dev/null"
+	check "only fake sudo calls were made" bash -c "! grep '^sudo' '$FAKE_LOG' | grep -vE '^sudo (-n -v|-v|-n -- $T/bin/tcpdump -i any -s0 -U -Z [^ ]+ -w $T/trvcap/[^ ]+/raw\\.pcap)$'"
+	check "no capture process is left" bash -c "! pgrep -f -- '$T/(bin|trvcap)' >/dev/null"
 }
 
-# The glue between capture.sh, trovecap and the runbook: what start requires before a capture,
+# The glue between capture.sh, trvcap and the runbook: what start requires before a capture,
 # and which files purge and status treat as raw data.
 test_capture_glue() {
 	local c=$REPO/tools/capture.sh copy d holder writer pid i
-	local -a nofind=(env -u TROVECAP -u CARGO_TARGET_DIR PATH="$T/bin:/usr/bin:/bin")
-	printf '\n## capture.sh, trovecap and the protocol profiles\n'
+	local -a nofind=(env -u TRVCAP -u CARGO_TARGET_DIR PATH="$T/bin:/usr/bin:/bin")
+	printf '\n## capture.sh, trvcap and the protocol profiles\n'
 
-	expect_rc 0 "start --dry-run with trovecap and a profile" "$c" start t0 --dry-run
+	expect_rc 0 "start --dry-run with trvcap and a profile" "$c" start t0 --dry-run
 	expect_out 'protocol profile: +STABLE-TEST-1-A-1 ' "the dry run names the protocol profile of the client"
-	expect_out "trovecap: +$T/bin/fake-trovecap \\(from TROVECAP\\)" "the dry run names the trovecap stop will print"
+	expect_out "trvcap: +$T/bin/fake-trvcap \\(from TRVCAP\\)" "the dry run names the trvcap stop will print"
 
-	# A patched client: no profile lists its Trove_x64.exe, so trovecap could not decrypt it.
+	# A patched client: no profile lists its Trove_x64.exe, so trvcap could not decrypt it.
 	mkdir -p "$T/noprofile/profiles"
-	expect_rc 1 "start refuses a client no protocol profile lists" env TROVEPS_PROTOCOL_DIR="$T/noprofile" "$c" start t0 --dry-run
+	expect_rc 1 "start refuses a client no protocol profile lists" env TRV_PROTOCOL_DIR="$T/noprofile" "$c" start t0 --dry-run
 	expect_out 'no protocol profile in .* lists this Trove_x64\.exe' "the refusal says why"
 	mkdir -p "$T/otherprofile/profiles"
 	sed 's/^manifest_version: .*/manifest_version: STABLE-OTHER-9-A-9/' "$T/protocol/profiles/STABLE-TEST-1-A-1.yaml" >"$T/otherprofile/profiles/STABLE-OTHER-9-A-9.yaml"
-	expect_rc 0 "start accepts a profile that lists the exe under another manifest version" env TROVEPS_PROTOCOL_DIR="$T/otherprofile" "$c" start t0 --dry-run
+	expect_rc 0 "start accepts a profile that lists the exe under another manifest version" env TRV_PROTOCOL_DIR="$T/otherprofile" "$c" start t0 --dry-run
 	expect_out 'manifest\.txt names STABLE-TEST-1-A-1, but the profile' "with a warning"
 
-	# Where trovecap is found. A copy of the tools stands for a checkout without target/.
+	# Where trvcap is found. A copy of the tools stands for a checkout without target/.
 	copy=$T/repo
 	mkdir -p "$copy"
 	cp -a "$REPO/tools" "$REPO/dns" "$copy/"
-	expect_rc 1 "start refuses when trovecap is not built" "${nofind[@]}" "$copy/tools/capture.sh" start t0 --dry-run
-	expect_out "trovecap is not built: run 'cargo build --release -p trove-tools'" "the refusal says how to build it"
+	expect_rc 1 "start refuses when trvcap is not built" "${nofind[@]}" "$copy/tools/capture.sh" start t0 --dry-run
+	expect_out "trvcap is not built: run 'cargo build --release -p libretrv-tools'" "the refusal says how to build it"
 	check "the refused start created nothing" test -z "$(session_dirs t0)"
-	expect_rc 1 "start refuses a TROVECAP that is not an executable file" env TROVECAP="$T/nope" "$c" start t0 --dry-run
-	expect_out 'TROVECAP=.*/nope is not an executable file' "the refusal names TROVECAP"
+	expect_rc 1 "start refuses a TRVCAP that is not an executable file" env TRVCAP="$T/nope" "$c" start t0 --dry-run
+	expect_out 'TRVCAP=.*/nope is not an executable file' "the refusal names TRVCAP"
 	mkdir -p "$copy/target/debug" "$copy/target/release" "$T/ctd/release"
-	cp "$T/bin/fake-trovecap" "$copy/target/debug/trovecap"
+	cp "$T/bin/fake-trvcap" "$copy/target/debug/trvcap"
 	expect_rc 0 "start accepts a debug build" "${nofind[@]}" "$copy/tools/capture.sh" start t0 --dry-run
-	expect_out 'only a debug build of trovecap was found' "with a warning that it is slow"
-	expect_out "trovecap: +$copy/target/debug/trovecap \\(debug build" "the dry run names the debug build"
-	cp "$T/bin/fake-trovecap" "$copy/target/release/trovecap"
-	printf '%s: %s\n' "$copy/target/release/trovecap" "$copy/tools/capture.sh" >"$copy/target/release/trovecap.d"
-	touch -d '1 hour ago' "$copy/target/release/trovecap"
+	expect_out 'only a debug build of trvcap was found' "with a warning that it is slow"
+	expect_out "trvcap: +$copy/target/debug/trvcap \\(debug build" "the dry run names the debug build"
+	cp "$T/bin/fake-trvcap" "$copy/target/release/trvcap"
+	printf '%s: %s\n' "$copy/target/release/trvcap" "$copy/tools/capture.sh" >"$copy/target/release/trvcap.d"
+	touch -d '1 hour ago' "$copy/target/release/trvcap"
 	# cp -a kept the source's own time, which may be older than that.
 	touch "$copy/tools/capture.sh"
 	expect_rc 0 "start accepts a stale release build" "${nofind[@]}" "$copy/tools/capture.sh" start t0 --dry-run
-	expect_out "trovecap: +$copy/target/release/trovecap \\(release build\\)" "the release build comes before the debug one"
-	expect_out 'is older than tools/capture\.sh: rebuild it \(cargo build --release -p trove-tools\)' "with a warning naming the newer source"
-	touch "$copy/target/release/trovecap"
+	expect_out "trvcap: +$copy/target/release/trvcap \\(release build\\)" "the release build comes before the debug one"
+	expect_out 'is older than tools/capture\.sh: rebuild it \(cargo build --release -p libretrv-tools\)' "with a warning naming the newer source"
+	touch "$copy/target/release/trvcap"
 	expect_rc 0 "start --dry-run with an up-to-date release build" "${nofind[@]}" "$copy/tools/capture.sh" start t0 --dry-run
 	expect_not_out 'is older than' "no staleness warning for an up-to-date build"
-	cp "$T/bin/fake-trovecap" "$T/ctd/release/trovecap"
-	expect_rc 0 "start --dry-run with CARGO_TARGET_DIR" env -u TROVECAP CARGO_TARGET_DIR="$T/ctd" PATH="$T/bin:/usr/bin:/bin" "$copy/tools/capture.sh" start t0 --dry-run
-	expect_out "trovecap: +$T/ctd/release/trovecap \\(release build\\)" "CARGO_TARGET_DIR's release build comes first"
+	cp "$T/bin/fake-trvcap" "$T/ctd/release/trvcap"
+	expect_rc 0 "start --dry-run with CARGO_TARGET_DIR" env -u TRVCAP CARGO_TARGET_DIR="$T/ctd" PATH="$T/bin:/usr/bin:/bin" "$copy/tools/capture.sh" start t0 --dry-run
+	expect_out "trvcap: +$T/ctd/release/trvcap \\(release build\\)" "CARGO_TARGET_DIR's release build comes first"
 
-	# The "Glyph or Trove is running" warning names what matched (whole command lines are searched).
+	# The "Glyph or TRV is running" warning names what matched (whole command lines are searched).
 	(exec -a fake-Trove_x64.exe sleep 20) &
 	pid=$!
 	sleep 0.3
 	expect_rc 0 "start --dry-run while a process names Trove_x64.exe" "$c" start t0 --dry-run
-	# The warning names three at most, so a real Glyph or Trove on this host can crowd ours out.
-	if (($(pgrep -ifc -- 'GlyphClient|Trove_x64\.exe|xldr_Trove') <= 3)); then
-		expect_out "Glyph or Trove seems to be running \\(.*pid $pid sleep" "the warning names the process by id and name only"
+	# The warning names three at most, so a real Glyph or TRV on this host can crowd ours out.
+	if (($(pgrep -ifc -- 'GlyphClient|Trove_x64\.exe|xldr_TRV') <= 3)); then
+		expect_out "Glyph or TRV seems to be running \\(.*pid $pid sleep" "the warning names the process by id and name only"
 	else
-		skip "the warning names the process by id and name only (Glyph or Trove runs on this host)"
+		skip "the warning names the process by id and name only (Glyph or TRV runs on this host)"
 	fi
 	kill "$pid" 2>/dev/null || true
 	wait "$pid" 2>/dev/null || true
 
-	# Raw data goes by content, not by name: trovecap can write an unredacted session under any name.
+	# Raw data goes by content, not by name: trvcap can write an unredacted session under any name.
 	d=$(fake_session 20261003T000000Z_named 1)
 	session_file "$d/s1.session.jsonl" unredacted
 	printf 'not a session\n' >"$d/notes.redacted.txt"
-	printf 'partial' >"$d/.trovecap-4242-17.tmp"
+	printf 'partial' >"$d/.trvcap-4242-17.tmp"
 	expect_rc 0 "status with raw data under other names" "$c" status
-	expect_out '20261003T000000Z_named age [0-9:]+ \[raw\.pcap ss\.log s1\.session\.jsonl \.trovecap-4242-17\.tmp\]' "status lists every raw file, an unredacted session under another name and trovecap's temporary file included"
+	expect_out '20261003T000000Z_named age [0-9:]+ \[raw\.pcap ss\.log s1\.session\.jsonl \.trvcap-4242-17\.tmp\]' "status lists every raw file, an unredacted session under another name and trvcap's temporary file included"
 	expect_rc 1 "purge refuses: neither an unredacted *.session.jsonl nor *.redacted.txt is a redacted output" "$c" purge 20261003T000000Z_named
 	expect_out 'no redacted output yet' "the refusal says why"
 	session_file "$d/20261003T000000Z_named.redacted.session.jsonl" redacted
 	expect_rc 0 "purge once a redacted output exists" "$c" purge 20261003T000000Z_named
-	check "purge deleted the unredacted session under another name and the temporary file" test ! -e "$d/s1.session.jsonl" -a ! -e "$d/.trovecap-4242-17.tmp"
+	check "purge deleted the unredacted session under another name and the temporary file" test ! -e "$d/s1.session.jsonl" -a ! -e "$d/.trvcap-4242-17.tmp"
 	check "purge kept the redacted output and the other files" test -s "$d/20261003T000000Z_named.redacted.session.jsonl" -a -e "$d/notes.redacted.txt"
-	meta_check "$d/meta.yaml" "assert sorted(d['purges'][0]['files']) == ['.trovecap-4242-17.tmp', 'raw.pcap', 's1.session.jsonl', 'ss.log']" "meta.yaml records every purged file"
+	meta_check "$d/meta.yaml" "assert sorted(d['purges'][0]['files']) == ['.trvcap-4242-17.tmp', 'raw.pcap', 's1.session.jsonl', 'ss.log']" "meta.yaml records every purged file"
 
 	# A process that still holds raw data open blocks purge: a reader of raw.pcap, and a writer of
-	# an unnamed O_TMPFILE, which is what a running trovecap extract looks like.
+	# an unnamed O_TMPFILE, which is what a running trvcap extract looks like.
 	d=$(fake_session 20261004T000000Z_held 1)
 	session_file "$d/20261004T000000Z_held.redacted.session.jsonl" redacted
 	sleep 20 <"$d/raw.pcap" &
@@ -1032,14 +1032,14 @@ test_capture_glue() {
 	expect_not_out 'in use:' "nothing in use"
 }
 
-# tools/s1-rehearsal.sh, with the caller's PATH and trovecap: its ok/FAIL/skip lines count here.
+# tools/s1-rehearsal.sh, with the caller's PATH and trvcap: its ok/FAIL/skip lines count here.
 test_rehearsal() {
-	local -a cmd=(env -u TROVEPS_HOSTS_FILE -u TROVE_INSTALL -u TROVECAP_ROOT -u FAKE_DNS -u FAKE_LOG
-		-u TROVEPS_PROTOCOL_DIR -u TROVECAP -u TMPDIR -u NO_COLOR PATH="$ORIG_PATH")
+	local -a cmd=(env -u TRV_HOSTS_FILE -u TRV_INSTALL -u TRVCAP_ROOT -u FAKE_DNS -u FAKE_LOG
+		-u TRV_PROTOCOL_DIR -u TRVCAP -u TMPDIR -u NO_COLOR PATH="$ORIG_PATH")
 	local line
 	printf '\n## S1 rehearsal (tools/s1-rehearsal.sh)\n'
-	if [[ -n $ORIG_TROVECAP ]]; then
-		cmd+=(TROVECAP="$ORIG_TROVECAP")
+	if [[ -n $ORIG_TRVCAP ]]; then
+		cmd+=(TRVCAP="$ORIG_TRVCAP")
 	fi
 	RC=0
 	OUT=$("${cmd[@]}" "$REPO/tools/s1-rehearsal.sh" 2>&1) || RC=$?

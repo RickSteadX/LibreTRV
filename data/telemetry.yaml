@@ -1,8 +1,8 @@
-# What troved's telemetry knows of the 103-457 client's calls (crates/troved/src/telemetry).
-# Built into troved; every name is checked when it loads against the schema set exe-103-457
-# (SIGNATURES and the message types), troved's own event names and `observed_names:`, and a row
+# What trvd's telemetry knows of the 103-457 client's calls (crates/libretrvd/src/telemetry).
+# Built into trvd; every name is checked when it loads against the schema set exe-103-457
+# (SIGNATURES and the message types), trvd's own event names and `observed_names:`, and a row
 # naming none of them is skipped with a warning. Markers: FACT (the exe), OBSERVED (a capture),
-# INFERRED, ours (a rule troved makes).
+# INFERRED, ours (a rule trvd makes).
 schema_set: exe-103-457
 
 # Client net-event names the schema set lacks (OBSERVED, the S7 catalogue).
@@ -190,7 +190,7 @@ answer_messages:
 
 # Requests the client waits on: the answers that close one (net-event names,
 # `ReceiveItemRPC/<inner>` for an item RPC answer by its param 1, or message types), the answers
-# troved sends on a refusal (`refused:`), and the late and never bounds in ms. A refusal the
+# trvd sends on a refusal (`refused:`), and the late and never bounds in ms. A refusal the
 # dispatch records while handling the request closes it as refused too. never_ms is 30000 unless
 # given (ours: the client keeps no deadline in game, FACT); the login stages have the
 # client's 120 s stage clock (FACT). Bounds marked ours only decide what counts as late.
@@ -243,7 +243,7 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   WORLD_XC_RESPONSE, MAPDATA_PING, AUTH_LOGOUT, InitiateTrade, LockInventory, AcceptOffer, CancelTrade,
   SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount]
 
-# Calls the official server answered that troved does not (OBSERVED S1, S7): listed first.
+# Calls the official server answered that trvd does not (OBSERVED S1, S7): listed first.
 officially_answered: [ResetUpgradeSlot, SD_SET_PRESENCE, SD_SET_LANGUAGE]
 
 # Refusal class by type: admission, cost, ownership, cooldown, misuse or data_miss. Keys are the
@@ -354,7 +354,7 @@ refusals:
   market::MarketRefusal::NoRoom: ownership
   market::MarketRefusal::Store: admission
   # A club request the club book refused: most are a rank's or a place's; a request
-  # troved does not serve is a data miss, as the subclass run's is.
+  # trvd does not serve is a data miss, as the subclass run's is.
   clubs::ClubRefusal: ownership
   clubs::ClubRefusal::NoSuchClub: data_miss
   clubs::ClubRefusal::TargetNotFound: data_miss
@@ -376,7 +376,7 @@ refusals:
   clubs::ClubRefusal::NoCard: cost
   clubs::ClubRefusal::NotClubWorld: misuse
 
-# The class of a note_event reason (troved's own words) by a phrase it contains, first row first:
+# The class of a note_event reason (trvd's own words) by a phrase it contains, first row first:
 # layout, refused or by_design; any other reason is plain ignored. A layout miss is also a desync.
 notes:
   - {phrase: "in another layout", class: layout}

@@ -1,4 +1,4 @@
-# The liquid flow (trove_world::flow). step_ms: the delay, drawn evenly in [min, max], between a cell's change and
+# The liquid flow (libretrv_world::flow). step_ms: the delay, drawn evenly in [min, max], between a cell's change and
 # its neighbours' next look; reach: how many cells a sheet runs sideways from a feed; levels: whether a flowing
 # cell's data word carries its level and falling bit (else every flowing cell carries data 0); falls: whether it
 # falls into open air below (else it spreads only onto cells standing on a colliding block); cells_most: the cells
@@ -11,5 +11,5 @@ liquids:
   chocolate: {still: 80, flowing: 81, sources: [82], reach: 8, step_ms: [850, 1600],  levels: true,  falls: true,  stands: 0x20, src: "OBSERVED 54 steps; WIKI 8 blocks; ours that honey (bit 5, FACT FUN_1406d5470) stands, as no flow keeps the bit"}
   acid:      {still: 83, flowing: 84, sources: [85], reach: 1, step_ms: [500, 500],   levels: false, falls: false, cells_most: 256, src: "OBSERVED 103-463 Hydrakken: one ring, growth by the two-source rule, every acid cell's data bits 0, no 84 below a source; ours the shipped 500 ms and 256 cells"}
   balefire:  {still: 86, flowing: 87, sources: [],   reach: 8, step_ms: [1800, 3300], levels: true,  falls: true,  src: "ours: as lava, no sample"}
-  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN (G6)"}
+  milk:      {still: 95, flowing: 96, sources: [97], reach: 8, step_ms: [160, 160],   levels: true,  falls: true,  src: "ours: as water, no sample; no mesher pair in the exe's list, so its look is UNKNOWN"}
 budget: {evals_per_tick: 512, writes_per_tick: 64, queue_most: 16384, cells_most: 4096, layer_most: 65536, src: ours}

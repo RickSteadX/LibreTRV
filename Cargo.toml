@@ -9,18 +9,18 @@ publish = false
 
 [workspace.dependencies]
 # internal
-trove-admin = { path = "crates/trove-admin" }
-trove-client = { path = "crates/trove-client" }
-trove-codec = { path = "crates/trove-codec" }
-trove-content = { path = "crates/trove-content" }
-trove-entity = { path = "crates/trove-entity" }
-trove-frame = { path = "crates/trove-frame" }
-trove-hc = { path = "crates/trove-hc" }
-trove-proto-gen = { path = "crates/trove-proto-gen" }
-trove-schema = { path = "crates/trove-schema" }
-trove-store = { path = "crates/trove-store" }
-trove-world = { path = "crates/trove-world" }
-troved = { path = "crates/troved" }
+libretrv-admin = { path = "crates/libretrv-admin" }
+libretrv-client = { path = "crates/libretrv-client" }
+libretrv-codec = { path = "crates/libretrv-codec" }
+libretrv-content = { path = "crates/libretrv-content" }
+libretrv-entity = { path = "crates/libretrv-entity" }
+libretrv-frame = { path = "crates/libretrv-frame" }
+libretrv-hc = { path = "crates/libretrv-hc" }
+libretrv-proto-gen = { path = "crates/libretrv-proto-gen" }
+libretrv-schema = { path = "crates/libretrv-schema" }
+libretrv-store = { path = "crates/libretrv-store" }
+libretrv-world = { path = "crates/libretrv-world" }
+libretrvd = { path = "crates/libretrvd" }
 
 # runtime
 tokio = { version = "1.53", features = ["full"] }

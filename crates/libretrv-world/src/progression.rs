@@ -1,0 +1,501 @@
+//! What a player holds of a progression system (component 0x7E8's `ProgressionStatus`), and the
+//! authority's rules for its requests, over the install's systems ([`ProgressionSystem`], one model
+//! for every system by name: the Star Chart is `standard`). Pure: each request gives the status
+//! after it and what the caller takes, gives back, puts on, ends and pays, or a [`Refusal`]; the
+//! wire and the inventory are the host's.
+//!
+//! - **Creation** (FACT `FUN_1405e29b0`): a new status holds the roots flagged to be upgraded at
+//!   creation, at no cost (their upgrades cost nothing and put nothing on in the install).
+//! - **Open**: a node the status unlocked, a root, or one that costs nothing, carries the
+//!   auto-unlock flag and whose requirement holds, taken to a fixed point (the exe auto-unlocks
+//!   such children at each unlock, FACT; the derived closure is INFERRED the same while
+//!   requirements only grow, and needs no stored auto unlocks).
+//! - **Requirements**: `progression {0: system, 1: node, 2: tree}` holds when the node is open and
+//!   the tree's upgrade (a root) is held, an empty one always; a system other than its own fails
+//!   (the install names none). The sets test their children; every other class is the
+//!   [`Holder`]'s: for a player in a world ([`InWorld`]) the requirements module's, an unread
+//!   class failing.
+//! - **Unlock** (FACT `FUN_1405e36f0`): a known node not open, below the unlock cap, its
+//!   requirement met, its cost held. It takes the cost and pays its unlock claims not yet paid.
+//! - **Upgrade** (FACT `FUN_1405e3840`, its helpers INFERRED): a known upgrade not held, below the
+//!   upgrade cap, its node open, the node's second requirement met, its root held (unless it is
+//!   the root), its tree parent held, its cost held. It takes the cost, puts its grant on and pays
+//!   its node's upgrade claims not yet paid.
+//! - **Downgrade** (FACT `FUN_1405e4ea0`, `FUN_1405e3c10`): a held upgrade ends with every held one
+//!   under it, children first, each one's cost given back. A client's `Downgrade` comes with force
+//!   false and is refused: the system's downgrade flag (sysdef +0x218) is unread and no file sets
+//!   one. Only the refund downgrades.
+//! - **Refund** (FACT `FUN_1405e4c40`; holding the cost INFERRED, its gate unread): every root
+//!   downgraded, the reset cost taken, then the creation roots held again; the unlocks and the
+//!   claim records stay. A root held before and after is neither ended nor put on again. One with
+//!   the creation roots alone held is refused, so that it takes no cost for nothing (ours).
+//! - **Reset**: the exe allows it only in reset mode 1 (FACT `FUN_1405e3430`), which no system
+//!   trvd serves has (`standard` 0); it is refused on every system (no plain reset is built).
+//!
+//! A held upgrade's effects are worn under [`crate::abilities::PROGRESSION_WORN`] and its
+//! [`worn_path`], each kept on until its upgrade ends (`Registry::wear`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use libretrv_content::tables::{
+    Grant, Material, Param, ProgressionSystem, ProgressionSystems, RecipeItem, Requirement,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Registry, SessionId};
+
+/// The path a held upgrade `node` of `system` is worn under.
+#[must_use]
+pub fn worn_path(system: &str, node: &str) -> String {
+    format!("{system}/{node}")
+}
+
+/// The effect prefabs the upgrade worn under `path` ([`worn_path`]) puts on; none for a path of
+/// no upgrade or one that grants no effects.
+#[must_use]
+pub fn worn_effects<'s>(systems: &'s ProgressionSystems, path: &str) -> &'s [String] {
+    let upgrade = path.split_once('/').and_then(|(system, node)| {
+        let system = systems.get(system)?;
+        system.upgrades.get(node)
+    });
+    match upgrade.map(|upgrade| &upgrade.grant) {
+        Some(Grant::Effects(effects)) => effects,
+        _ => &[],
+    }
+}
+
+/// What the rules ask of a player besides its status.
+pub trait Holder {
+    /// How many of the item `prefab` (relative to `prefabs/`) it holds.
+    fn count(&self, prefab: &str) -> i64;
+
+    /// Whether it meets `requirement`, a class other than `progression` and the sets.
+    fn meets(&self, requirement: &Requirement) -> bool;
+}
+
+/// A player of the registry as the rules see it: what a craft may take of its items, and the
+/// requirements module's test at TRV mastery level `mastery`, `lacks` saying what of the
+/// collectables it lacks ([`Registry::meets`]). A player in no world holds and meets nothing.
+pub struct InWorld<'a> {
+    /// The registry.
+    pub registry: &'a Registry,
+    /// The player's session.
+    pub session: SessionId,
+    /// What of the collectables it lacks, as [`crate::CraftRequest::lacks`] says.
+    pub lacks: &'a dyn Fn(&RecipeItem) -> Option<bool>,
+    /// Its TRV mastery level.
+    pub mastery: u32,
+}
+
+impl Holder for InWorld<'_> {
+    fn count(&self, prefab: &str) -> i64 {
+        let inventory = self.registry.inventory(self.session);
+        let count = inventory.map_or(0, |inventory| inventory.crafting_count(prefab));
+        i64::try_from(count).unwrap_or(i64::MAX)
+    }
+
+    fn meets(&self, requirement: &Requirement) -> bool {
+        let requirements = std::slice::from_ref(requirement);
+        (self.registry).meets(self.session, requirements, self.lacks, self.mastery)
+    }
+}
+
+/// A player's status in one system, as 0x7E8 f1 holds it by system name (FACT form; the field
+/// order INFERRED from the offsets): f0 the upgrades, f1 the unlocked nodes, f2 and f3 the
+/// (upgrade, claim) and (node, claim) pairs paid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Status {
+    /// The upgrades held, in the order taken.
+    pub upgrades: Vec<String>,
+    /// The nodes unlocked by a request, in order.
+    pub unlocked: Vec<String>,
+    /// The (upgrade, claim) pairs paid.
+    pub upgrade_claims: Vec<(String, String)>,
+    /// The (node, claim) pairs paid.
+    pub unlock_claims: Vec<(String, String)>,
+}
+
+/// Why a request changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The system has no such node or upgrade.
+    Unknown,
+    /// An unlock of a node already open.
+    Open,
+    /// The unlocked nodes are at the system's cap.
+    UnlockCap,
+    /// Its requirement, or its upgrade's second one, fails.
+    Requirement,
+    /// The player lacks its cost.
+    Cost,
+    /// An upgrade of a node not open.
+    Closed,
+    /// An upgrade already held.
+    Held,
+    /// The held upgrades are at the system's cap.
+    UpgradeCap,
+    /// Its root is not held.
+    Root,
+    /// Its tree parent is not held.
+    Parent,
+    /// A downgrade of an upgrade not held.
+    NotHeld,
+    /// A client's `Downgrade`.
+    Downgrade,
+    /// A `ResetSystem`.
+    Reset,
+    /// A refund that would change nothing: the creation roots alone held (ours).
+    Nothing,
+}
+
+/// What an accepted request does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    /// The status after it.
+    pub status: Status,
+    /// The items to take.
+    pub take: Vec<Material>,
+    /// The items to give back, one entry an item.
+    pub give: Vec<Material>,
+    /// The upgrades whose grants go on.
+    pub wear: Vec<String>,
+    /// The upgrades whose grants end.
+    pub end: Vec<String>,
+    /// The claims to pay.
+    pub pay: Vec<String>,
+}
+
+impl Status {
+    /// A new status of `system`: its creation roots held.
+    #[must_use]
+    pub fn new(system: &ProgressionSystem) -> Self {
+        Self {
+            upgrades: system.creation_roots().map(str::to_owned).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether it holds the upgrade `id`.
+    #[must_use]
+    pub fn holds(&self, id: &str) -> bool {
+        self.upgrades.iter().any(|held| held == id)
+    }
+
+    /// The paths its held upgrades of `system` that put effects on are worn under ([`worn_path`]).
+    #[must_use]
+    pub fn worn(&self, system: &ProgressionSystem) -> Vec<String> {
+        let effects = |id: &&String| {
+            let grant = system
+                .upgrades
+                .get(id.as_str())
+                .map(|upgrade| &upgrade.grant);
+            matches!(grant, Some(Grant::Effects(effects)) if !effects.is_empty())
+        };
+        let held = self.upgrades.iter().filter(effects);
+        held.map(|id| worn_path(&system.name, id)).collect()
+    }
+
+    /// Its open nodes of `system` as 0x7E8 f1 lists them: those it unlocked in order, then the
+    /// others open (roots and free ones) by id.
+    #[must_use]
+    pub fn shown_open(&self, system: &ProgressionSystem, holder: &dyn Holder) -> Vec<String> {
+        let mut open = self.open(system, holder);
+        let mut shown: Vec<String> = Vec::new();
+        for id in &self.unlocked {
+            if open.remove(id.as_str()) {
+                shown.push(id.clone());
+            }
+        }
+        shown.extend(open.into_iter().map(str::to_owned));
+        shown
+    }
+
+    /// The nodes of `system` open to it.
+    #[must_use]
+    pub fn open<'s>(
+        &self,
+        system: &'s ProgressionSystem,
+        holder: &dyn Holder,
+    ) -> BTreeSet<&'s str> {
+        let nodes = system.nodes.keys().map(String::as_str);
+        let given = |id: &&str| system.is_root(id) || self.unlocked.iter().any(|u| u == id);
+        let mut open: BTreeSet<&str> = nodes.filter(given).collect();
+        loop {
+            let free = system.nodes.iter().filter(|(id, node)| {
+                !open.contains(id.as_str())
+                    && node.cost.is_empty()
+                    && node.auto_unlock
+                    && self.passes(system, node.requirement.as_ref(), &open, holder)
+            });
+            let free: Vec<&str> = free.map(|(id, _)| id.as_str()).collect();
+            if free.is_empty() {
+                return open;
+            }
+            open.extend(free);
+        }
+    }
+
+    /// An `UnlockNode` of `id`.
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`] when it is refused.
+    pub fn unlock(
+        &self,
+        system: &ProgressionSystem,
+        id: &str,
+        holder: &dyn Holder,
+    ) -> Result<Change, Refusal> {
+        let node = system.nodes.get(id).ok_or(Refusal::Unknown)?;
+        let open = self.open(system, holder);
+        if open.contains(id) {
+            return Err(Refusal::Open);
+        }
+        if at_cap(system.unlock_cap, self.unlocked.len()) {
+            return Err(Refusal::UnlockCap);
+        }
+        if !self.passes(system, node.requirement.as_ref(), &open, holder) {
+            return Err(Refusal::Requirement);
+        }
+        if !affords(holder, &node.cost) {
+            return Err(Refusal::Cost);
+        }
+        let mut status = self.clone();
+        status.unlocked.push(id.to_owned());
+        let pay = unpaid(&mut status.unlock_claims, id, &node.unlock_claims);
+        Ok(Change {
+            status,
+            take: node.cost.clone(),
+            pay,
+            ..Change::default()
+        })
+    }
+
+    /// An `Upgrade` of `id`.
+    ///
+    /// # Errors
+    ///
+    /// The [`Refusal`] when it is refused.
+    pub fn upgrade(
+        &self,
+        system: &ProgressionSystem,
+        id: &str,
+        holder: &dyn Holder,
+    ) -> Result<Change, Refusal> {
+        let upgrade = system.upgrades.get(id).ok_or(Refusal::Unknown)?;
+        if self.holds(id) {
+            return Err(Refusal::Held);
+        }
+        if at_cap(system.upgrade_cap, self.upgrades.len()) {
+            return Err(Refusal::UpgradeCap);
+        }
+        let open = self.open(system, holder);
+        let node = system.nodes.get(id).filter(|_| open.contains(id));
+        let node = node.ok_or(Refusal::Closed)?;
+        if !self.passes(system, node.upgrade_requirement.as_ref(), &open, holder) {
+            return Err(Refusal::Requirement);
+        }
+        if upgrade.root != id && !self.holds(&upgrade.root) {
+            return Err(Refusal::Root);
+        }
+        if upgrade
+            .parent
+            .as_ref()
+            .is_some_and(|parent| !self.holds(parent))
+        {
+            return Err(Refusal::Parent);
+        }
+        if !affords(holder, &upgrade.cost) {
+            return Err(Refusal::Cost);
+        }
+        let mut status = self.clone();
+        status.upgrades.push(id.to_owned());
+        let pay = unpaid(&mut status.upgrade_claims, id, &node.upgrade_claims);
+        Ok(Change {
+            status,
+            take: upgrade.cost.clone(),
+            wear: vec![id.to_owned()],
+            pay,
+            ..Change::default()
+        })
+    }
+
+    /// The authority's forced downgrade of `id`: it and every held upgrade under it end, their
+    /// costs given back.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::NotHeld`] when it does not hold `id`.
+    pub fn downgrade(&self, system: &ProgressionSystem, id: &str) -> Result<Change, Refusal> {
+        if !self.holds(id) {
+            return Err(Refusal::NotHeld);
+        }
+        let mut change = Change::default();
+        let mut status = self.clone();
+        status.end_under(system, id, &mut change);
+        change.status = status;
+        Ok(change)
+    }
+
+    /// A client's `Downgrade`, always refused.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Downgrade`].
+    pub fn client_downgrade(
+        &self,
+        _system: &ProgressionSystem,
+        _id: &str,
+    ) -> Result<Change, Refusal> {
+        Err(Refusal::Downgrade)
+    }
+
+    /// A `ResetSystem`, always refused.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Reset`].
+    pub fn reset(&self, _system: &ProgressionSystem) -> Result<Change, Refusal> {
+        Err(Refusal::Reset)
+    }
+
+    /// A `RefundSystem`; the request's `free` flag is not the client's to set.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Nothing`] when it holds the creation roots alone, [`Refusal::Cost`] when the
+    /// player lacks the reset cost.
+    pub fn refund(
+        &self,
+        system: &ProgressionSystem,
+        holder: &dyn Holder,
+    ) -> Result<Change, Refusal> {
+        let roots: BTreeSet<&str> = system.creation_roots().collect();
+        let held: BTreeSet<&str> = self.upgrades.iter().map(String::as_str).collect();
+        if held == roots {
+            return Err(Refusal::Nothing);
+        }
+        if !affords(holder, &system.reset_cost) {
+            return Err(Refusal::Cost);
+        }
+        let mut change = Change::default();
+        let mut status = self.clone();
+        for root in &system.roots {
+            status.end_under(system, &root.node, &mut change);
+        }
+        // An upgrade under no root (none the gate lets in) ends with nothing back.
+        change.end.append(&mut status.upgrades);
+        status.upgrades = system.creation_roots().map(str::to_owned).collect();
+        change.end.retain(|ended| !status.holds(ended));
+        change.wear = status
+            .upgrades
+            .iter()
+            .filter(|root| !self.holds(root))
+            .cloned()
+            .collect();
+        change.take = system.reset_cost.clone();
+        change.status = status;
+        Ok(change)
+    }
+
+    /// Drops the ids `system` does not hold (a stored status of an older install); how many went.
+    pub fn retain_known(&mut self, system: &ProgressionSystem) -> usize {
+        let len = |status: &Self| {
+            status.upgrades.len()
+                + status.unlocked.len()
+                + status.upgrade_claims.len()
+                + status.unlock_claims.len()
+        };
+        let before = len(self);
+        let upgrade = |id: &String| system.upgrades.contains_key(id);
+        let node = |id: &String| system.nodes.contains_key(id);
+        self.upgrades.retain(upgrade);
+        self.unlocked.retain(node);
+        self.upgrade_claims.retain(|(id, _)| upgrade(id));
+        self.unlock_claims.retain(|(id, _)| node(id));
+        before - len(self)
+    }
+
+    /// Ends `id` and the held upgrades under it, children first, giving their costs back.
+    fn end_under(&mut self, system: &ProgressionSystem, id: &str, change: &mut Change) {
+        if !self.holds(id) {
+            return;
+        }
+        if let Some(upgrade) = system.upgrades.get(id) {
+            for child in &upgrade.children {
+                self.end_under(system, child, change);
+            }
+            for cost in upgrade.cost.iter().filter(|cost| cost.count > 0) {
+                match change
+                    .give
+                    .iter_mut()
+                    .find(|given| given.prefab == cost.prefab)
+                {
+                    Some(given) => given.count += cost.count,
+                    None => change.give.push(cost.clone()),
+                }
+            }
+        }
+        self.upgrades.retain(|held| held != id);
+        change.end.push(id.to_owned());
+    }
+
+    /// Whether `requirement` holds, `open` the open nodes; `None` always holds.
+    fn passes(
+        &self,
+        system: &ProgressionSystem,
+        requirement: Option<&Requirement>,
+        open: &BTreeSet<&str>,
+        holder: &dyn Holder,
+    ) -> bool {
+        let Some(requirement) = requirement else {
+            return true;
+        };
+        let mut children = requirement.children.iter();
+        let mut passes = |child| self.passes(system, Some(child), open, holder);
+        match requirement.kind.as_str() {
+            "progression" => {
+                let text = |at| match requirement.param(at) {
+                    Some(Param::Text(text)) => text.as_str(),
+                    _ => "",
+                };
+                text(0) == system.name
+                    && (text(1).is_empty() || open.contains(text(1)))
+                    && (text(2).is_empty() || self.holds(text(2)))
+            }
+            "setall" | "all" => children.all(passes),
+            "setany" => children.any(passes),
+            "setnone" => !children.any(&mut passes),
+            _ => holder.meets(requirement),
+        }
+    }
+}
+
+/// Whether a cap of `cap` (negative: none) is reached at `count`.
+fn at_cap(cap: i64, count: usize) -> bool {
+    cap >= 0 && i64::try_from(count).unwrap_or(i64::MAX) >= cap
+}
+
+/// Whether `holder` holds every item of `cost`, an item's entries summed.
+fn affords(holder: &dyn Holder, cost: &[Material]) -> bool {
+    let mut needed: BTreeMap<&str, i64> = BTreeMap::new();
+    for material in cost {
+        *needed.entry(&material.prefab).or_default() += material.count.max(0);
+    }
+    needed
+        .into_iter()
+        .all(|(prefab, count)| holder.count(prefab) >= count)
+}
+
+/// The claims of `id` not in `paid`, recorded there.
+fn unpaid(paid: &mut Vec<(String, String)>, id: &str, claims: &[String]) -> Vec<String> {
+    let mut pay = Vec::new();
+    for claim in claims {
+        if !paid.iter().any(|(at, done)| at == id && done == claim) {
+            paid.push((id.to_owned(), claim.clone()));
+            pay.push(claim.clone());
+        }
+    }
+    pay
+}

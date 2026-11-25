@@ -1,6 +1,6 @@
 # Which play moves which player counter,
-# built into troved. A counter is a KPlayerMetric name (FACT, the exe's reflected table); a feed is
-# one of troved's hooks. src per row: FACT | OBSERVED | INFERRED | ours.
+# built into trvd. A counter is a KPlayerMetric name (FACT, the exe's reflected table); a feed is
+# one of trvd's hooks. src per row: FACT | OBSERVED | INFERRED | ours.
 # Each world writes its players' counters this often: ours, OBSERVED official writes within ~15 s.
 flush_every_s: 15
 metrics:
@@ -27,8 +27,8 @@ metrics:
   PinatasLooted:   {feed: pinata_looted, src: "WIKI: each drop roll"}
   ItemsFished:     {feed: fished, src: "FACT: boots count (Catch Fish (or Boots!))"}
   # Only what loot and the Loot Collector put in the bag; purchases, claims and grants do not count.
-  InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "FACT: troved's Infinium"}
-  GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: troved's Glim"}
+  InfiniumMined:   {feed: item_gained, item: item/crafting/ore_rare, src: "FACT: trvd's Infinium"}
+  GlimCollected:   {feed: item_gained, item: item/crafting/warpseed, src: "FACT: trvd's Glim"}
   FluxCollected:   {feed: item_gained, item: item/crafting/flux, src: "OBSERVED: moved with Deconstruct"}
   GardeningUpkeeps:  {feed: garden_watered, src: "ours: each plant watered"}
   GardeningHarvests: {feed: garden_harvested, src: "ours: each plant harvested"}
@@ -37,7 +37,7 @@ metrics:
   # The Marketplace: a buy counts for the buyer; a sale at its claim, where
   # the seller's counters are, for the seller. Neither moves item_gained.
   MarketplacePurchases: {feed: market_purchase, src: "FACT: KMetric 20"}
-  MarketplaceSales: {feed: market_sale, src: "ours (G17): at the claim of a sale"}
+  MarketplaceSales: {feed: market_sale, src: "ours: at the claim of a sale"}
   # A Titan floor cleared, for every player of the run: the boss is the floor's set, the quest
   # prefab's stem that the STBossKilled goals name; difficulty 0 Normal to 2 Ultra (FACT, the exe's
   # metric choice; INFERRED that a clear is the kill).
@@ -55,6 +55,6 @@ badges:
   dragon_newyear_badge: {owns: collections/mount/dragon_newyear}
   # FACT the hidden badge thread: the 17 recipe items of the tag consumed; ours: their recipes known.
   garden_recipe_badge: {knows_badge_recipes: true}
-  # FACT the hidden badge thread: the unlocker consumed and the unlimited can acquired; troved
+  # FACT the hidden badge thread: the unlocker consumed and the unlimited can acquired; trvd
   # asks the consume alone.
   garden_water_badge: {consumes: item/unlocker/badge_garden_water_diamond}

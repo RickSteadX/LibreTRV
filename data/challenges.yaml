@@ -1,4 +1,4 @@
-# The hourly challenges troved runs. The challenges, their tiers, goals,
+# The hourly challenges trvd runs. The challenges, their tiers, goals,
 # claims and biomes are the install's prefabs/challenge/challenge.binfab; this file says when they run and how a
 # dungeon scores. src per row: FACT | OBSERVED | WIKI | INFERRED | ours.
 # A run starts every period_s, starts_s past the hour, and lasts lasts_s: FACT $ActivityChallengeDescEmpty "20
@@ -6,12 +6,12 @@
 period_s: 3600
 starts_s: 0
 lasts_s: 1200
-# Who takes part: Trove mastery 10 and up (FACT FUN_140638860; WIKI patch 12/1/15).
+# Who takes part: TRV mastery 10 and up (FACT FUN_140638860; WIKI patch 12/1/15).
 min_mastery: 10
 # What one dungeon cleared gives, by zone level, 0 Novice to 15 Uber 12 (FACT DAT_14110d620, int32, all 16 values;
 # the client's "6x for Mega Dark and up" text predates Uber 12, which the exe scores 0).
 points: [1, 1, 1, 1, 1, 1, 1, 1, 3, 4, 5, 5, 5, 6, 6, 0]
-# The chests that count as a dungeon cleared (ours; WIKI "1 point per lair, dungeon or dungeon miniboss", and troved
+# The chests that count as a dungeon cleared (ours; WIKI "1 point per lair, dungeon or dungeon miniboss", and trvd
 # credits no miniboss). data/metrics.yaml QuestsCompleted's roles less the Shadow Tower's (quest_chest,
 # shadow_chest), whose chests have no biome: keep the two lists in step.
 roles: [lair, large, recipe]
@@ -20,8 +20,8 @@ gates: {3: 7, 4: 9}
 # The bonus classes each player draws a run, and what one of them multiplies (FACT FUN_1406389d0, FUN_1400c1310).
 bonus_classes: 2
 bonus_factor: 3
-# The rotation is every quest challenge of the table whose biome paths name a troved biome, in the table's order
-# (FACT the table's biome lists; neon_quest drops out, troved has no Neon City). One key a run, drawn by the period's
+# The rotation is every quest challenge of the table whose biome paths name a trvd biome, in the table's order
+# (FACT the table's biome lists; neon_quest drops out, trvd has no Neon City). One key a run, drawn by the period's
 # start, the same in every world (OBSERVED: the same run in the hub and in worlds of four tiers; the draw is ours).
 # Overrides, both empty by default: `off` takes keys out; `tiers: {key: [from, to]}` keeps a key to worlds of those
 # zone levels (a key with a tiers row never runs in the hub).

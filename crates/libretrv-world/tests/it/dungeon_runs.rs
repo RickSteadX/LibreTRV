@@ -1,0 +1,2904 @@
+//! A dungeon comes alive (`libretrv_world::dungeon_runs`): a player near wakes its boss and mobs, the
+//! boss's death leaves a chest and a completion portal, and a dungeon nobody is near sleeps; a
+//! cleared one wakes without its boss. Made-up kits.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use libretrv_content::blueprint::BoundingBox;
+use libretrv_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape};
+use libretrv_content::tables::DamageInfo;
+use libretrv_store::{Store, WorldId, WorldKind};
+use libretrv_world::dungeon_runs::{Prop, stand, start_of};
+use libretrv_world::dungeons::{KitClass, Kits, MemoryPieces, Spot};
+use libretrv_world::worlds::{Biome, TierWorld, ZoneLevel};
+use libretrv_world::{
+    AdventureGround, ColumnSet, ColumnTerrain, EntityId, PlayerSeed, Position, Rotation, SessionId,
+    ShellTemplate, Strike, WorldEvent, WorldFactory, WorldSpec, mobs::MobView,
+};
+
+use crate::common::*;
+
+/// The names of every biome's open-ground mobs.
+fn all_kinds() -> std::collections::BTreeSet<&'static str> {
+    let data = libretrv_world::data::Data::builtin();
+    let open = Biome::ALL
+        .into_iter()
+        .flat_map(|b| &data.biome(b).open_ground);
+    open.map(|&id| data.mob(id).name.as_str()).collect()
+}
+
+/// The room's traps, by its edges, with their voxels' data, value and quarter turn (bits 27 and
+/// 28): a blue line turret, a spike, a barricade, a red mortar, a falling trap over the spike turned
+/// to +x, a red line turret turned to -z and a blue mortar.
+const TRAPS: [([i32; 3], u16, u32); 7] = [
+    ([8, 1, 8], 152, 0),
+    ([0, 1, 8], 150, 0),
+    ([0, 1, 7], 157, 0),
+    ([8, 1, 0], 155, 1),
+    ([0, 3, 8], 156, 1 << 27),
+    ([5, 1, 8], 152, 1 | 2 << 27),
+    ([6, 1, 0], 155, 0),
+];
+
+/// The room's vanishing block, by its west wall, with no record.
+const VANISHING: [i32; 3] = [0, 1, 4];
+
+/// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs and the
+/// completion portal's spot around it, its [`TRAPS`] with bare records and its [`VANISHING`].
+fn kits() -> Kits {
+    kits_of(KitKind::Lair)
+}
+
+/// [`kits`]' room as a large dungeon.
+fn large_kits() -> Kits {
+    kits_of(KitKind::Dungeon)
+}
+
+/// [`kits`]' room as a kit of type `kind`.
+fn kits_of(kind: KitKind) -> Kits {
+    let path = PathBuf::from("room.blueprint");
+    let floor = (0..9)
+        .flat_map(|x| (0..9).map(move |z| (x, z)))
+        .filter(|&(x, z)| (x, z) != (0, 0))
+        .map(|(x, z)| ([x, 0, z], 21, 0x30_4050));
+    let cells = floor
+        .chain(TRAPS)
+        .chain([(VANISHING, 154, 0)])
+        .map(|(pos, kind, data)| PieceCell { pos, kind, data });
+    let mut source = MemoryPieces::new();
+    source.insert(
+        path.clone(),
+        PieceCells {
+            cells: cells.collect(),
+            records: TRAPS.map(|(pos, ..)| (pos, vec![0x1E])).into(),
+            ..PieceCells::default()
+        },
+    );
+    let tag = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let shape = PieceShape {
+        name: "room".into(),
+        path,
+        plug: tag(0, [0, 0, 0]),
+        sockets: Vec::new(),
+        tags: vec![
+            tag(4, [4, 1, 4]),
+            tag(1, [2, 1, 2]),
+            tag(1, [6, 1, 6]),
+            tag(8, [4, 1, 7]),
+            tag(7, [1, 1, 1]),
+            tag(7, [7, 1, 1]),
+        ],
+        bounds: BoundingBox {
+            min: [0, 0, 0],
+            max: [8, 1, 8],
+        },
+        collisions: Vec::new(),
+        cells: 86,
+    };
+    let kit = Kit {
+        name: "room".into(),
+        kind,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: false,
+    };
+    Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+}
+
+/// A run's room on its pad carries its traps' records in its columns, as an adventure world's
+/// dungeon does: the client draws a trap, decoration or plant from its block entity.
+#[test]
+fn a_room_on_its_pad_carries_its_traps_records() {
+    use libretrv_world::pads::{PAD, Pads};
+
+    let kits = kits();
+    let kit = Arc::clone(&kits.list()[0]);
+    let layout = libretrv_world::dungeons::assemble(&kit, 0).unwrap();
+    let pads = Pads::new([(kit, layout)], kits.source().as_ref()).unwrap();
+    let mut bodies = Vec::new();
+    for x in (0..PAD).step_by(16) {
+        for z in (0..PAD).step_by(16) {
+            let column = pads.column([x, z], &template()).unwrap();
+            for k in 0..16 {
+                let records = column.records(k).unwrap();
+                bodies.extend(records.block_entities.into_iter().map(|record| record.body));
+            }
+        }
+    }
+    assert_eq!(bodies, vec![vec![0x1E]; TRAPS.len()]);
+}
+
+fn template() -> ShellTemplate {
+    crate::worlds::template()
+}
+
+fn ground(world: TierWorld) -> AdventureGround {
+    ground_of(world, kits())
+}
+
+fn ground_of(world: TierWorld, kits: Kits) -> AdventureGround {
+    AdventureGround::new(world, template())
+        .unwrap()
+        .with_dungeons(kits)
+}
+
+/// A lair's chest, whatever its biome.
+const LAIR_CHEST: Prop = Prop::Chest(Biome::Sea, KitClass::Lair);
+
+/// A lair chest's 0x4E gear rule: 2 pieces for each player within 45 blocks (FACT, the install's
+/// `chest_quest_standard_small`).
+const LAIR_LOOT: libretrv_content::tables::LootSpec = libretrv_content::tables::LootSpec {
+    count: 2.0,
+    floor: 0,
+    reach: 45.0,
+};
+
+/// A harness whose adventure worlds stand on their ground with the made-up kits.
+fn harness() -> Harness {
+    harness_with(Store::open_in_memory().unwrap(), content_with_chest())
+}
+
+/// The content with the chest's prefab as the install holds it: its MaxHealth, stat 2, 3 (FACT).
+fn content_with_chest() -> Arc<libretrv_world::WorldContent> {
+    let path = libretrv_world::data::Data::builtin().prop_prefab(LAIR_CHEST);
+    let chest = libretrv_content::tables::Prefab {
+        path: libretrv_content::tables::prefab_key(path),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        ..Default::default()
+    };
+    let prefabs = libretrv_content::tables::Prefabs::from_prefabs([chest]);
+    Arc::new(Arc::unwrap_or_clone(content()).with_prefabs(prefabs))
+}
+
+const FIREBALL: &str = "abilities/environment/trap_fireball_bullet";
+
+/// The content with the line turret's fireball as the install holds it: 22 % of its target's most
+/// health, a spell (FACT).
+fn content_with_fireball() -> Arc<libretrv_world::WorldContent> {
+    use libretrv_content::tables::{Prefab, Prefabs, Projectile};
+    let mut projectile = Projectile::default();
+    projectile.hit.hit.health_share = 0.22;
+    projectile.hit.hit.damage_type = 1;
+    let fireball = Prefab {
+        path: FIREBALL.into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(projectile),
+        gravity: Some(0.0),
+        ..Default::default()
+    };
+    let prefabs = Prefabs::from_prefabs([fireball]);
+    Arc::new(Arc::unwrap_or_clone(content()).with_prefabs(prefabs))
+}
+
+const SHOOTER: &str = "abilities/test/shooter";
+/// [`SHOOTER`]'s twin, whose bullet also takes what stands within 3 blocks of what it meets.
+const AREA_SHOOTER: &str = "abilities/test/area_shooter";
+
+/// [`content_with_chest`]'s, its chest of `health` most health in a box of `size`, group 8 and
+/// mask 209 (FACT, every dungeon chest's), with shooters whose bullets deal 100 and a loot hat to
+/// drop.
+fn content_for_shots(size: f32, health: f32) -> Arc<libretrv_world::WorldContent> {
+    use libretrv_content::tables::*;
+    let path = libretrv_world::data::Data::builtin().prop_prefab(LAIR_CHEST);
+    let chest = Prefab {
+        path: prefab_key(path),
+        stats: Some(vec![0.0, 0.0, health]),
+        loot: Some(LAIR_LOOT),
+        rigid_body: Some(RigidBody {
+            mask: 209,
+            group: 8,
+            aabb: Some([size; 3]),
+            capsule: None,
+            parts: Vec::new(),
+        }),
+        ..Default::default()
+    };
+    let mut projectile = Projectile::default();
+    (projectile.hit.hit.flat, projectile.hit.hit.damage_type) = (100, 0);
+    let bullet = Prefab {
+        path: "abilities/test/bullet".into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(projectile),
+        gravity: Some(0.0),
+        ..Default::default()
+    };
+    let mut area = bullet.clone();
+    area.path = "abilities/test/area_bullet".into();
+    area.projectile.as_mut().unwrap().shape = Some(MeleeShape::Sphere { radius: 3.0 });
+    let shooter = |path: &str, bullet: &Prefab| {
+        let shooter = Shooter {
+            speed: 30.0,
+            life: 1.0,
+            bullets: vec![bullet.path.clone()],
+            ..Shooter::default()
+        };
+        AbilityUse {
+            path: path.into(),
+            components: vec![0xBA],
+            kind: UseKind::Shooter(shooter),
+            ..AbilityUse::default()
+        }
+    };
+    let uses = [shooter(SHOOTER, &bullet), shooter(AREA_SHOOTER, &area)];
+    let prefabs = Prefabs::from_prefabs([chest, bullet, area]);
+    let uses = AbilityUses::from_uses(uses).with_readiness(&prefabs);
+    let rolls = vec![StatRoll {
+        stat: 2,
+        op: 1,
+        boosts: 0,
+        value: 0.0,
+        top: 0.0,
+    }];
+    let hat = ItemDef {
+        item_type: item_type::HAT,
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls,
+            effects: String::new(),
+            bound: true,
+        }),
+        name_key: "$prefabs_loot_hat_zq_name".into(),
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(prefabs);
+    let items = ItemCatalog::from_items(vec![hat]);
+    Arc::new(content.with_abilities(uses).with_items(items))
+}
+
+/// [`harness`] over `store` with `content`: trvd started anew on the same database.
+fn harness_with(store: Store, content: Arc<libretrv_world::WorldContent>) -> Harness {
+    harness_of(store, content, kits)
+}
+
+/// [`harness_with`], its adventure worlds' dungeons of `kits`.
+fn harness_of(
+    store: Store,
+    content: Arc<libretrv_world::WorldContent>,
+    kits: fn() -> Kits,
+) -> Harness {
+    let flat = flat_worlds(&content.blocks);
+    let blocks = content.blocks.clone();
+    let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+        let mut setup = flat.setup(spec)?;
+        if spec.kind == WorldKind::Adventure
+            && let Some(world) = spec.tier
+        {
+            let ground = ground_of(world, kits());
+            let spawn = ground.spawn_column();
+            let set = ColumnSet::adventure(ground, [spawn])?;
+            setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+        }
+        Ok(setup)
+    });
+    Harness::with_options(store, content, factory, options())
+}
+
+fn step(t: &mut Harness, at: [f32; 3]) {
+    t.registry
+        .move_player(
+            SessionId(1),
+            Position::new(at[0], at[1], at[2]),
+            Rotation::default(),
+            [0.0; 3],
+        )
+        .unwrap();
+}
+
+fn everyone(_: libretrv_world::EntityId) -> bool {
+    true
+}
+
+/// A large dungeon's boss in an Uber 9 world is born at 5.8 times the level's health and 1.2
+/// times its stat 12, and its birth tells its physical, spell, stability and stat 12.
+#[test]
+fn a_large_dungeons_boss_in_an_uber_9_world_is_born_at_its_roles_share_of_the_level() {
+    let mut t = harness_of(
+        Store::open_in_memory().unwrap(),
+        content_with_chest(),
+        large_kits,
+    );
+    let uber_9 = ZoneLevel::new(12).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber_9).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let ground = ground_of(tier_world, large_kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    assert_eq!(dungeon.class, KitClass::Large);
+    let (_, boss_at) = dungeon
+        .spots()
+        .into_iter()
+        .find(|(s, _)| *s == Spot::Boss)
+        .unwrap();
+    step(&mut t, stand(boss_at));
+    let woke = to(&t.registry.tick(Instant::now() + Duration::from_secs(1)), 1);
+    let boss = woke.iter().find_map(|event| match event {
+        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_") => Some(view),
+        _ => None,
+    });
+    let boss = boss.expect("the boss is born");
+    let level = libretrv_world::data::Data::builtin().mob_tier(uber_9);
+    assert_eq!(boss.max_health, level.health * 5.8);
+    let told: std::collections::BTreeMap<usize, f32> = boss.told.iter().copied().collect();
+    let outgoing = level.outgoing * 1.2;
+    let wanted = [(0, 12.0), (1, 12.0), (6, 212.0), (12, outgoing)];
+    assert_eq!(told, wanted.into());
+}
+
+#[test]
+fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
+    let (removal, sleep_after) = (
+        tuning().dungeons.break_removal,
+        tuning().dungeons.sleep_after,
+    );
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier_world = TierWorld::of_row(&row).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground(tier_world).mapped_dungeons().remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let start = Instant::now();
+    // Far from it: nothing of it wakes (the open ground's mobs may come).
+    assert!(!to(&t.registry.tick(start), 1).iter().any(|event| matches!(
+        event,
+        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_")
+    )));
+    // Beside the boss's spot: the boss and two mobs, activated a moment later.
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let woke = to(&t.registry.tick(start + Duration::from_secs(1)), 1);
+    // The dungeon's own mobs, not the open ground's (libretrv_world::spawner), which stand farther.
+    let in_dungeon = |at: [f32; 3]| {
+        let [dx, dz] = [at[0] - here[0], at[2] - here[2]];
+        (dx * dx + dz * dz).sqrt() < 12.0
+    };
+    let born: Vec<_> = woke
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) if in_dungeon(view.position) => Some(view.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(born.len(), 3, "{woke:?}");
+    let boss = born
+        .iter()
+        .find(|view| view.kind.starts_with("boss_"))
+        .unwrap()
+        .clone();
+    let data = libretrv_world::data::Data::builtin();
+    assert!(
+        Biome::ALL
+            .iter()
+            .any(|&b| data.mob(data.biome(b).boss).name == boss.kind)
+    );
+    // A lair's boss of the tier: 3.8 times an ordinary mob of its level (mob_tiers.yaml).
+    assert_eq!(boss.max_health, data.mob_tier(adept).health * 3.8);
+    let later = to(&t.registry.tick(start + Duration::from_millis(1_100)), 1);
+    let activated = later
+        .iter()
+        .filter(|event| {
+            matches!(event, WorldEvent::MobActivated { mob, .. } if born.iter().any(|view| view.entity == *mob))
+        })
+        .count();
+    assert_eq!(activated, 3);
+    // Struck down.
+    let mut now = start + Duration::from_millis(1_200);
+    let mut fell = false;
+    for _ in 0..5_000 {
+        let outcome = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
+            .unwrap();
+        let told = to(&outcome.events, 1);
+        fell = told.iter().any(|event| {
+            matches!(event, WorldEvent::MobHit { mob, died: true, .. } if *mob == boss.entity)
+        });
+        if fell {
+            // A lair boss's kill in an Adept world: a level-1 class counts Novice's kill.
+            let xp = &tuning().xp;
+            let boss = xp.slowed(f64::from(xp.kill[0]) * xp.boss.lair);
+            let gained: u32 = told
+                .iter()
+                .filter_map(|event| match event {
+                    WorldEvent::ExperienceGained { amount, .. } => Some(*amount),
+                    _ => None,
+                })
+                .sum();
+            assert!(gained >= boss, "{gained}");
+        }
+        if fell {
+            break;
+        }
+        now += Duration::from_millis(10);
+    }
+    assert!(fell, "the boss died");
+    // The chest where it fell, the portal at the completion spot: the world ticks every 40 ms,
+    // and the boss goes 80 ms after its death, before the dungeons are looked at again.
+    let mut cleared = Vec::new();
+    for step in 1..=25 {
+        cleared.extend(to(
+            &t.registry.tick(now + Duration::from_millis(40 * step)),
+            1,
+        ));
+    }
+    let props: Vec<(Prop, [f32; 3])> = cleared
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::PropSpawned { prop, position, .. } => Some((*prop, *position)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(props.len(), 2, "{cleared:?}");
+    // The world map's marks go again (its cleared dungeon marked).
+    assert!(
+        cleared
+            .iter()
+            .any(|event| matches!(event, WorldEvent::DungeonsCleared))
+    );
+    assert!(
+        t.registry
+            .instance(world)
+            .unwrap()
+            .dungeon_cleared(dungeon.origin)
+    );
+    assert!(matches!(props[0].0, Prop::Chest(_, KitClass::Lair)));
+    let (_, completion) = spots.iter().find(|(s, _)| *s == Spot::Completion).unwrap();
+    assert_eq!(props[1], (Prop::Completion, stand(*completion)));
+    // A player who comes now is shown them, and the dungeon's teleporter pair.
+    let shown = t.registry.show_mobs(SessionId(1), now).unwrap();
+    assert_eq!(
+        to(&shown, 1)
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::PropSpawned { .. }))
+            .count(),
+        4
+    );
+    // Each end of the pair takes a player beside the other.
+    let ends: Vec<[f32; 3]> = spots
+        .iter()
+        .filter(|(s, _)| *s == Spot::Teleporter)
+        .map(|&(_, at)| stand(at))
+        .collect();
+    assert_eq!(ends.len(), 2);
+    step(&mut t, [ends[0][0] + 0.5, ends[0][1], ends[0][2]]);
+    let to_other = t.registry.portal_use(SessionId(1), None).unwrap();
+    assert!(
+        (to_other[0] - (ends[1][0] + 1.5)).abs() < 1e-3 && (to_other[2] - ends[1][2]).abs() < 1e-3
+    );
+    // The chest stands with its health; the portal takes a player near it to the dungeon's start
+    // (no exit spot here: above its root's plug), and does nothing for one away from it.
+    let chest_at = props[0].1;
+    assert!(cleared.iter().any(|event| matches!(
+        event,
+        // The stand-in prefab's MaxHealth.
+        WorldEvent::PropSpawned { prop: Prop::Chest(..), health, .. } if *health == 3
+    )));
+    let start_cell = start_of(&dungeon);
+    assert_eq!(
+        start_cell,
+        stand([dungeon.origin[0], dungeon.origin[1] + 1, dungeon.origin[2]])
+    );
+    step(&mut t, [here[0] + 60.0, here[1], here[2]]);
+    assert_eq!(t.registry.portal_use(SessionId(1), None), None);
+    let portal_at = props[1].1;
+    step(&mut t, [portal_at[0] + 1.0, portal_at[1], portal_at[2]]);
+    assert_eq!(t.registry.portal_use(SessionId(1), None), Some(start_cell));
+    // Three hits break the chest, whatever their damage; it goes a moment later.
+    step(&mut t, [chest_at[0] + 0.5, chest_at[1], chest_at[2]]);
+    let mut left = Vec::new();
+    for hit in 0..4 {
+        let at = now + Duration::from_millis(1_100 + 500 * hit);
+        let outcome = t
+            .registry
+            .strike(
+                SessionId(1),
+                Strike::Swing { yaw: None },
+                None,
+                at,
+                &everyone,
+            )
+            .unwrap();
+        left.extend(
+            to(&outcome.events, 1)
+                .iter()
+                .filter_map(|event| match event {
+                    WorldEvent::PropHit { health_after, .. } => Some(*health_after),
+                    _ => None,
+                }),
+        );
+    }
+    assert_eq!(left, [2, 1, 0], "the fourth strike finds no chest");
+    let broke = now + Duration::from_millis(2_100);
+    let gone = to(&t.registry.tick(broke + removal), 1);
+    assert!(gone.iter().any(|event| matches!(
+        event,
+        WorldEvent::PropRemoved { position, .. } if *position == chest_at
+    )));
+    let shown = t.registry.show_mobs(SessionId(1), broke).unwrap();
+    assert_eq!(
+        to(&shown, 1)
+            .iter()
+            .filter(|event| matches!(event, WorldEvent::PropSpawned { .. }))
+            .count(),
+        3,
+        "the portal and the teleporters"
+    );
+    let now = broke + Duration::from_millis(200);
+    // Far away for long enough: its mobs and props go.
+    step(&mut t, [here[0] + 400.0, here[1] + 40.0, here[2] + 400.0]);
+    let away = now + Duration::from_secs(2);
+    t.registry.tick(away);
+    let slept = to(
+        &t.registry.tick(away + sleep_after + Duration::from_secs(1)),
+        1,
+    );
+    let removed = slept
+        .iter()
+        .filter(|event| matches!(event, WorldEvent::PropRemoved { .. }))
+        .count();
+    assert_eq!(removed, 3, "the portal and the teleporters: {slept:?}");
+    // Back again: its mobs, not its boss.
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let again = to(
+        &t.registry.tick(away + sleep_after + Duration::from_secs(3)),
+        1,
+    );
+    let kinds: Vec<String> = again
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) if in_dungeon(view.position) => Some(view.kind.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds.len(), 2, "{again:?}");
+    assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
+}
+
+/// A dungeon whose boss finds the world full stays asleep and wakes with it once there is room.
+#[test]
+fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
+        .mapped_dungeons()
+        .remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    let fae = mob("fae", 50.0);
+    for count in [5, 1] {
+        while t
+            .registry
+            .spawn_mobs(SessionId(1), fae.clone(), count, start)
+            .is_ok()
+        {}
+    }
+    let boss_born = |events: &[_]| {
+        to(events, 1).iter().any(
+            |event| matches!(event, WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_")),
+        )
+    };
+    assert!(!boss_born(&t.registry.tick(start)));
+    t.registry.despawn_mobs(SessionId(1), start).unwrap();
+    let later = start + tuning().dungeons.check;
+    assert!(boss_born(&t.registry.tick(later)));
+}
+
+/// A dungeon's mobs draw by their kind's `MobKind::plan`, never its zone plan.
+#[test]
+fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
+    use libretrv_world::mobs::{BossPlan, MobKind, MobRole};
+    let data = libretrv_world::data::Data::builtin();
+    let mut content = Arc::unwrap_or_clone(content_with_chest());
+    let plan = Arc::new(BossPlan {
+        sequences: Vec::new(),
+        action: 2.0,
+        search: 0.0,
+        retarget: Duration::from_secs(10),
+        near: 0.0,
+        back: 0.0,
+        hold: 0.0,
+        stays: false,
+        returns: false,
+        from_end: false,
+        roster: false,
+        still: false,
+        throws: None,
+        shoots: None,
+        phases: None,
+        wander: None,
+    });
+    for biome in Biome::ALL {
+        let kind = data.biome(biome).dungeon_mob;
+        let seed = content.mob_seed(kind, 0, MobRole::Normal);
+        let mob = MobKind {
+            attack: seed.attack,
+            bounds: seed.bounds,
+            gravity: seed.gravity,
+            reach: seed.reach,
+            moves: Vec::new(),
+            plan: None,
+            zone_plan: Some(Arc::clone(&plan)),
+            prefab: Arc::default(),
+            body: None,
+            hit: None,
+            walks: true,
+        };
+        content.mob_kinds.insert(kind, mob);
+    }
+    let mut t = harness_with(Store::open_in_memory().unwrap(), Arc::new(content));
+    let world = (t.registry)
+        .fixed_tier_world(&mut t.store, ZoneLevel::new(1).unwrap())
+        .unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let tier = TierWorld::of_row(&row).unwrap();
+    let (_, dungeon) = ground(tier).mapped_dungeons().remove(0);
+    let seed = PlayerSeed::new(t.account("Alice")).with_max_health(1e9);
+    let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+    let alice = crate::common::joined_entity(&joined.unwrap(), 1);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    // The dungeon's own mobs, not the open ground's, which stand farther.
+    let in_dungeon = |at: [f32; 3]| (at[0] - here[0]).hypot(at[2] - here[2]) < 12.0;
+    let start = Instant::now();
+    let mut mobs = Vec::new();
+    let mut swung = std::collections::BTreeSet::new();
+    for tick in 0..150 {
+        for event in to(
+            &t.registry.tick(start + libretrv_world::mobs::TICK * tick),
+            1,
+        ) {
+            match event {
+                WorldEvent::MobSpawned(view)
+                    if in_dungeon(view.position) && !view.kind.starts_with("boss_") =>
+                {
+                    mobs.push(view.entity);
+                }
+                WorldEvent::MobAttack { mob, target, .. } if target == alice => {
+                    swung.insert(mob);
+                }
+                _ => {}
+            }
+        }
+    }
+    let swung: Vec<bool> = mobs.iter().map(|mob| swung.contains(mob)).collect();
+    assert_eq!(swung, [true, true]);
+}
+
+/// A blow that fells whatever it reaches.
+const BLOW: DamageInfo = DamageInfo {
+    flat: 100_000,
+    damage_type: 0,
+    ..DamageInfo::DEFAULT
+};
+
+#[test]
+fn a_cleared_dungeon_s_turret_switches_off_and_its_barricade_goes_in_the_frame_its_boss_falls() {
+    use libretrv_content::kiwi::{self, Cell, ChunkCells, KiwiColumn};
+    use libretrv_world::{BlockPos, column_origin};
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
+        .mapped_dungeons()
+        .remove(0);
+    let [x, y, z] = dungeon.origin;
+    let placed = dungeon.layout.placed[0];
+    let traps = TRAPS.map(|(pos, ..)| {
+        let [px, py, pz] = placed.at(pos);
+        BlockPos::new(x + px, y + py, z + pz)
+    });
+    let (spike, barricade) = (traps[1], traps[2]);
+    let cells = |t: &Harness| -> [Cell; 7] {
+        let instance = t.registry.instance(world).unwrap();
+        traps.map(|pos| instance.cell_at(pos, false).unwrap())
+    };
+    let before = cells(&t);
+    assert_eq!(before.map(|cell| cell.kind), TRAPS.map(|(_, kind, _)| kind));
+    assert!(before.iter().all(|cell| cell.data >> 24 & 7 == 0), "on");
+    // Beside the boss: the dungeon wakes, and the boss falls to her blows.
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    let start = Instant::now();
+    t.registry.tick(start);
+    let mut now = start;
+    let frame = loop {
+        now += Duration::from_millis(40);
+        assert!(now < start + Duration::from_secs(5), "no clear");
+        t.registry
+            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone)
+            .unwrap();
+        let told = to(&t.registry.tick(now), 1);
+        if told.contains(&WorldEvent::DungeonsCleared) {
+            break told;
+        }
+    };
+    // One block change in that frame: the turrets and falling trap off, the barricade air, the
+    // spike as it was.
+    let changed: Vec<Vec<BlockPos>> = frame
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => Some(changes.iter().map(|c| c.pos).collect()),
+            _ => None,
+        })
+        .collect();
+    let mut moved: Vec<BlockPos> = traps.into_iter().filter(|&pos| pos != spike).collect();
+    moved.sort_unstable();
+    assert_eq!(changed, [moved]);
+    let after = cells(&t);
+    for (was, cell) in before.into_iter().zip(after) {
+        match was.kind {
+            150 => assert_eq!(cell, was),
+            157 => assert_eq!(cell.kind, 0),
+            _ => assert_eq!((cell.kind, cell.data), (was.kind, was.data | 7 << 24)),
+        }
+    }
+    // A column built now agrees, and the barricade's record is gone with it.
+    let instance = t.registry.instance(world).unwrap();
+    for (pos, cell) in traps.into_iter().zip(after) {
+        let origin = column_origin(pos.x, pos.z);
+        let blob = instance.column(origin, false).unwrap().unwrap().column;
+        let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+        let chunk = &column.chunks[usize::try_from(pos.y / 16).unwrap()];
+        let local = [pos.x - origin[0], pos.y % 16, pos.z - origin[1]];
+        let [lx, ly, lz] = local.map(|v| usize::try_from(v).unwrap());
+        let index = ChunkCells::index(lx, ly, lz).unwrap();
+        assert_eq!(chunk.cells.as_ref().unwrap().get(index), Some(cell));
+        let records = chunk.records().unwrap().block_entities;
+        let recorded = records.iter().any(|record| record.pos == local);
+        assert_eq!(recorded, pos != barricade, "{pos}");
+    }
+    assert_eq!(instance.edit_count(), 0, "nothing for the store");
+    // Off, the turrets shoot no more, though their slots come by 7.5 s.
+    let mut shots = 0;
+    while now < start + Duration::from_secs(8) {
+        now += Duration::from_millis(40);
+        let told = to(&t.registry.tick(now), 1);
+        let trap_spawn = |event: &&WorldEvent| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.trap);
+        shots += told.iter().filter(trap_spawn).count();
+    }
+    assert_eq!(shots, 0);
+}
+
+/// Where a shadow dungeon's wing lies ([`shadow_kits`]): its plug, on the room's socket, as a cell
+/// of the room.
+const WING: [i32; 3] = [9, 0, 0];
+/// Its room's barricade, then its wing's, each as a cell of its piece.
+const BARRICADES: [[i32; 3]; 2] = [[8, 1, 8], [2, 1, 2]];
+
+/// A shadow dungeon in every biome, as an admin would place one ([`Kits::with_biomes`] sets its
+/// draws by hand; a kit data/shadow_tower.yaml names is in no draw otherwise), made up but named
+/// after one of that file's kits: a 9 × 9 room holding its boss's spot and an elite's, and a 3 × 3
+/// wing at [`WING`] holding another elite's; each piece holds its [`BARRICADES`].
+fn shadow_kits() -> Kits {
+    kits_named(&libretrv_world::tower::TowerData::builtin().kits[0])
+}
+
+/// [`shadow_kits`]' dungeon under the kit name `name`.
+fn kits_named(name: &str) -> Kits {
+    let mut source = MemoryPieces::new();
+    let tag = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let mut piece = |name: &str, side: i32, plug, barricade, tags| {
+        let path = PathBuf::from(format!("{name}.blueprint"));
+        let floor = (0..side).flat_map(|x| (0..side).map(move |z| ([x, 0, z], 21)));
+        let cells = floor.chain([(barricade, 157)]);
+        let cells = cells.map(|(pos, kind)| PieceCell { pos, kind, data: 0 });
+        let cells: Vec<_> = cells.collect();
+        let shape = PieceShape {
+            name: name.into(),
+            path: path.clone(),
+            plug: tag(plug, [0, 0, 0]),
+            sockets: Vec::new(),
+            tags,
+            bounds: BoundingBox {
+                min: [0, 0, 0],
+                max: [side - 1, 1, side - 1],
+            },
+            collisions: Vec::new(),
+            cells: cells.len(),
+        };
+        let cells = PieceCells {
+            cells,
+            ..PieceCells::default()
+        };
+        source.insert(path, cells);
+        shape
+    };
+    let tags = vec![tag(4, [4, 1, 4]), tag(3, [1, 1, 7])];
+    let mut room = piece("room", 9, 0, BARRICADES[0], tags);
+    room.sockets.push(tag(1, WING));
+    let wing = piece("wing", 3, 1, BARRICADES[1], vec![tag(3, [1, 1, 1])]);
+    let pieces = [room, wing].map(|shape| KitPiece {
+        shape: Arc::new(shape),
+        quantity: 1,
+        weight: 1.0,
+    });
+    let kit = Kit {
+        name: name.into(),
+        kind: KitKind::Lair,
+        pieces: pieces.into(),
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: false,
+    };
+    Kits::with_biomes(vec![(kit, Biome::ALL.to_vec())], Arc::new(source))
+}
+
+/// In a shadow dungeon a part's barricade goes when its elite dies, and the rest at the clear.
+#[test]
+fn in_a_shadow_dungeon_a_parts_barricade_goes_when_its_elite_dies_and_the_rest_at_the_clear() {
+    let (barricades, [at_elite, at_clear]) = opened(shadow_kits);
+    assert_eq!(at_elite, [vec![barricades[0]]]);
+    assert_eq!(at_clear, [vec![barricades[1]]]);
+
+    let (barricades, [at_elite, at_clear]) = opened(|| kits_named("lair"));
+    assert_eq!(at_elite, Vec::<Vec<_>>::new(), "another kit's wait");
+    let mut both = barricades.to_vec();
+    both.sort_unstable();
+    assert_eq!(at_clear, [both]);
+}
+
+/// In an adventure world of `kits`, its dungeon's [`BARRICADES`] and the cells each block change
+/// turned to air (sorted) at the check after the room's elite died, then at the boss's: the clear.
+fn opened(
+    kits: fn() -> Kits,
+) -> (
+    [libretrv_world::BlockPos; 2],
+    [Vec<Vec<libretrv_world::BlockPos>>; 2],
+) {
+    use libretrv_world::BlockPos;
+    let store = Store::open_in_memory().unwrap();
+    let mut t = harness_of(store, content_with_chest(), kits);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let [x, y, z] = dungeon.origin;
+    let barricades = [0, 1].map(|part| {
+        let [px, py, pz] = dungeon.layout.placed[part].at(BARRICADES[part]);
+        BlockPos::new(x + px, y + py, z + pz)
+    });
+    let spot = |part, wanted| {
+        let mut spots = dungeon.spots_of(part).into_iter();
+        spots.find(|&(kind, _)| kind == wanted).unwrap().1
+    };
+    let (elite, boss) = (spot(0, Spot::Quest), spot(0, Spot::Boss));
+    // From where a mob stands, a shot straight up meets it alone.
+    let shoot = |t: &mut Harness, at: [i32; 3], now| {
+        let here = stand(at);
+        step(t, here);
+        let shot = Strike::Shot {
+            origin: here,
+            direction: [0.0, 1.0, 0.0],
+        };
+        let registry = &mut t.registry;
+        let struck = registry.strike(SessionId(1), shot, Some(&BLOW), now, &everyone);
+        assert_eq!(struck.unwrap().hits, 1);
+    };
+    let changed = |told: &[WorldEvent]| -> Vec<Vec<BlockPos>> {
+        let changes = told.iter().filter_map(|event| match event {
+            WorldEvent::BlocksChanged(changes) => {
+                let mut cells: Vec<BlockPos> = changes.iter().map(|c| c.pos).collect();
+                cells.sort_unstable();
+                Some(cells)
+            }
+            _ => None,
+        });
+        changes.collect()
+    };
+    let start = Instant::now();
+    step(&mut t, stand(elite));
+    t.registry.tick(start);
+    shoot(&mut t, elite, start);
+    let now = start + tuning().dungeons.check;
+    let told = to(&t.registry.tick(now), 1);
+    let at_elite = changed(&told);
+    assert!(!told.contains(&WorldEvent::DungeonsCleared));
+    shoot(&mut t, boss, now);
+    let told = to(&t.registry.tick(now + tuning().dungeons.check), 1);
+    assert!(told.contains(&WorldEvent::DungeonsCleared));
+    (barricades, [at_elite, changed(&told)])
+}
+
+#[test]
+fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
+    use libretrv_world::{BlockPos, HitForm, HitKind};
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    // A dungeon whose blue turret looks out over open ground for 31 blocks.
+    let ground = ground(TierWorld::of_row(&row).unwrap());
+    let open = |dungeon: &libretrv_world::dungeons::PlacedDungeon| {
+        let [x, y, z] = dungeon.origin;
+        let [px, py, pz] = dungeon.layout.placed[0].at(TRAPS[0].0);
+        let (x, y, z) = (x + px, y + py, z + pz);
+        let [fx, _, fz] =
+            libretrv_world::dungeons::turn([0, 0, 1], (ground.cell(x, y, z).data >> 27 & 3) as u8);
+        (1..=31).all(|k| !ground.solid(x + fx * k, y, z + fz * k))
+    };
+    let mapped = ground.mapped_dungeons();
+    let (_, dungeon) = mapped.into_iter().find(|(_, d)| open(d)).unwrap();
+    let [x, y, z] = dungeon.origin;
+    let instance = t.registry.instance(world).unwrap();
+    // A turret's cell and the way its front looks.
+    let turret = |trap: usize| {
+        let [px, py, pz] = dungeon.layout.placed[0].at(TRAPS[trap].0);
+        let pos = BlockPos::new(x + px, y + py, z + pz);
+        let cell = instance.cell_at(pos, false).unwrap();
+        (
+            pos,
+            libretrv_world::dungeons::turn([0, 0, 1], (cell.data >> 27 & 3) as u8),
+        )
+    };
+    let ((blue, front), (_, red)) = (turret(0), turret(5));
+    assert_eq!(red, front.map(|k| -k), "turned");
+    let [fx, fy, fz] = front;
+    let muzzle = BlockPos::new(blue.x + fx, blue.y + fy, blue.z + fz);
+    // Alice `away` blocks out of the blue one's front, on its floor.
+    let before = |away: i32| {
+        let at = blue.to_array().map(|at| at as f32);
+        [0, 1, 2].map(|k| at[k] + [0.5, 0.0, 0.5][k] + (front[k] * away) as f32)
+    };
+    let max = t.registry.player_health(SessionId(1)).unwrap().max;
+    step(&mut t, before(31));
+    // Woken at the clock's start, each first looks at its slot: the blue one at 3 s, the period's
+    // start, the red one 1.5 s later. 31 blocks off, Alice holds them back, and they look again 10 s
+    // later, when she stands 20 blocks off. At 16 s she puts a block in front of the blue one, which
+    // then holds fire. Their shots by time, out of each one's front:
+    let start = Instant::now();
+    let (mut shots, mut hurts, mut told) = (Vec::new(), Vec::new(), Vec::new());
+    for ms in (0..=20_000).step_by(20) {
+        if ms == 8_000 {
+            step(&mut t, before(20));
+        }
+        if ms == 16_000 {
+            t.edit(1, muzzle, STONE).unwrap();
+        }
+        let events = to(&t.registry.tick(start + Duration::from_millis(ms)), 1);
+        for event in &events {
+            match event {
+                WorldEvent::AbilityEntitySpawned(view) if view.trap => {
+                    assert_eq!(view.prefab, FIREBALL);
+                    shots.push((ms, view.velocity, view.entity));
+                }
+                WorldEvent::PlayerHurt {
+                    attacker: EntityId(0),
+                    kind: HitKind::Trap,
+                    form:
+                        HitForm::Effect {
+                            names_holder: false,
+                            flags: 0,
+                        },
+                    amount,
+                    ..
+                } => hurts.push((amount / max * 100.0).round()),
+                _ => {}
+            }
+        }
+        told.extend(events);
+    }
+    let along = |way: [i32; 3]| Some(way.map(|k| k as f32 * 10.0));
+    let times = shots.iter().map(|&(at, velocity, _)| (at, velocity));
+    assert_eq!(
+        times.collect::<Vec<_>>(),
+        [
+            (13_000, along(front)),
+            (14_500, along(red)),
+            (15_000, along(front)),
+            (16_500, along(red)),
+            (19_500, along(red))
+        ]
+    );
+    assert_eq!(hurts, [22.0, 22.0], "the blue one's");
+    // The first, stopped by her, goes with no stop told: on a player, a removal alone.
+    let first = shots[0].2;
+    let stopped = told
+        .iter()
+        .any(|event| matches!(event, WorldEvent::BulletStopped { bullet, .. } if *bullet == first));
+    let gone = told.iter().any(
+        |event| matches!(event, WorldEvent::AbilityEntityGone { entity, .. } if *entity == first),
+    );
+    assert_eq!((stopped, gone), (false, true));
+}
+
+/// `content` whose open ground holds no mobs, the dungeons' own standing as before: the zone
+/// spawns keep only the kinds a content's `mob_kinds` holds, every kind if it holds none
+/// (`is_known` in instance.rs's `tick_spawner`), and this one holds only the Spike Walker, whom no
+/// open ground holds.
+fn without_open_ground(mut content: libretrv_world::WorldContent) -> libretrv_world::WorldContent {
+    use libretrv_world::mobs::{MobKind, MobRole};
+    let data = libretrv_world::data::Data::builtin();
+    let titan = data.by_prefab("npc/shadowtitan/spikewalker").unwrap();
+    let seed = content.mob_seed(titan, 0, MobRole::Boss);
+    let kind = MobKind {
+        attack: seed.attack,
+        bounds: seed.bounds,
+        gravity: seed.gravity,
+        reach: seed.reach,
+        moves: Vec::new(),
+        plan: None,
+        zone_plan: None,
+        prefab: Arc::default(),
+        body: None,
+        hit: None,
+        walks: true,
+    };
+    content.mob_kinds.insert(titan, kind);
+    content
+}
+
+#[test]
+fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_round_her() {
+    use libretrv_content::tables::{
+        AbilityUse, AbilityUses, BARE_EFFECT_COMPONENT, Effect, EffectBase, EffectDetail,
+        Explosion, ITEM_EFFECTS_USE, ItemEffects, MeleeShape, Prefab, Prefabs, Projectile, Spawner,
+        UseKind,
+    };
+    use libretrv_world::{HitForm, HitKind};
+    const BOMB: &str = "abilities/environment/trap_aimed_bomb_projectile";
+    const BLAST: &str = "abilities/environment/trap_aimed_bomb_explosion";
+    // The install's (FACT): the bomb, of team 2, falls at 10, meets players' bodies and lands
+    // nothing; its blast, of team 0, takes 5 % + 15 within 2.75 blocks, a spell.
+    let mut projectile = Projectile::default();
+    (projectile.group, projectile.impact_at_contact) = (64, true);
+    let mut hit = projectile.hit.clone();
+    projectile.hit.hit.damage_type = -1;
+    (hit.hit.health_share, hit.hit.flat, hit.hit.damage_type) = (0.05, 15, 1);
+    let spawner = Spawner {
+        prefab: BLAST.into(),
+        ..Spawner::default()
+    };
+    let bomb = Prefab {
+        path: BOMB.into(),
+        components: vec![0x2E, 0xAE, 0x146],
+        projectile: Some(projectile),
+        gravity: Some(-10.0),
+        team: Some(2),
+        spawner: Some(spawner),
+        ..Default::default()
+    };
+    let shape = Some(MeleeShape::Sphere { radius: 2.75 });
+    let explosion = Explosion {
+        hit,
+        shape,
+        offset: [0.0; 3],
+        max_targets: 100,
+        removes: true,
+    };
+    let blast = Prefab {
+        path: BLAST.into(),
+        components: vec![0x2E, 0xB2],
+        explosion: Some(explosion),
+        team: Some(0),
+        ..Default::default()
+    };
+    // A charm whose wearer holds `noaggro` (made up).
+    const CHARM: &str = "abilities/test/noaggro_charm";
+    let base = EffectBase {
+        world_check: true,
+        duration: f32::MIN,
+        player_factor: 1.0,
+        unique: false,
+        immunity: Vec::new(),
+        removable: false,
+        factor: 1.0,
+    };
+    let noaggro = Prefab {
+        path: "abilities/test/noaggro".into(),
+        components: vec![BARE_EFFECT_COMPONENT],
+        effect: Some(Effect {
+            component: BARE_EFFECT_COMPONENT,
+            base,
+            detail: EffectDetail::Bare,
+        }),
+        tags: vec!["noaggro".into()],
+        ..Default::default()
+    };
+    let charm = AbilityUse {
+        path: CHARM.into(),
+        components: vec![ITEM_EFFECTS_USE],
+        kind: UseKind::ItemEffects(ItemEffects {
+            effects: vec![noaggro.path.clone()],
+            casts: false,
+        }),
+        ..AbilityUse::default()
+    };
+    let prefabs = Prefabs::from_prefabs([bomb, blast, noaggro]);
+    let uses = AbilityUses::from_uses([charm]).with_readiness(&prefabs);
+    // No mob of the open ground walks down the room's edge into her hit window.
+    let content = without_open_ground(Arc::unwrap_or_clone(content())).with_prefabs(prefabs);
+    let mut t = harness_with(
+        Store::open_in_memory().unwrap(),
+        Arc::new(content.with_abilities(uses)),
+    );
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    // Strong enough to outlast the room's mobs.
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(100_000.0);
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
+        .mapped_dungeons()
+        .remove(0);
+    // Alice stands still in the room 8 blocks in front of the red mortar, its mobs coming round her.
+    let [x, y, z] = dungeon.layout.placed[0].at([7, 1, 8]);
+    let [ox, oy, oz] = dungeon.origin.map(|k| k as f32);
+    step(
+        &mut t,
+        [ox + x as f32 + 0.5, oy + y as f32, oz + z as f32 + 0.5],
+    );
+    let start = Instant::now();
+    let max = t.registry.player_health(SessionId(1)).unwrap().max;
+    // She wears the charm for the first 5 s, so the blue mortar beside, its slot the period's
+    // start, holds fire at 4 s.
+    let mut told = Vec::new();
+    for ms in (0..8_000).step_by(40) {
+        let at = start + Duration::from_millis(ms);
+        let worn = match ms {
+            0 => Some(vec![(1, CHARM.to_owned())]),
+            5_000 => Some(Vec::new()),
+            _ => None,
+        };
+        if let Some(worn) = worn {
+            told.extend(to(&t.registry.wear(SessionId(1), worn, Vec::new(), at), 1));
+        }
+        told.extend(to(&t.registry.tick(at), 1));
+    }
+    let spawns: Vec<_> = told
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some(view),
+            _ => None,
+        })
+        .collect();
+    let [bomb, blast] = spawns[..] else {
+        panic!("{spawns:?}");
+    };
+    // The bomb at its first slot, 2 s into the 4 s period, with its prefab's team, 10 blocks a
+    // second for 4 s.
+    assert_eq!(
+        (bomb.prefab.as_str(), bomb.trap, bomb.team),
+        (BOMB, true, 2)
+    );
+    let six = start + Duration::from_secs(6);
+    assert_eq!(
+        (bomb.life, bomb.mask, bomb.start),
+        (Some(4.0), Some(11), six)
+    );
+    let speed = bomb
+        .velocity
+        .unwrap()
+        .map(|k| k * k)
+        .iter()
+        .sum::<f32>()
+        .sqrt();
+    assert!((speed - 10.0).abs() < 1e-3);
+    // Its blast takes its team, 2 over its prefab's 0, hits her in its own name and spares the
+    // mobs, one of which stood in it.
+    assert_eq!(
+        (blast.prefab.as_str(), blast.trap, blast.team),
+        (BLAST, true, 2)
+    );
+    let hurts: Vec<(EntityId, f64)> = told
+        .iter()
+        .filter_map(|event| match event {
+            WorldEvent::PlayerHurt {
+                attacker,
+                kind: HitKind::Trap,
+                form: HitForm::Direct,
+                amount,
+                ..
+            } => Some((*attacker, *amount)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hurts, [(blast.entity, (max * 0.05).floor() + 15.0)]);
+    assert!(
+        !told
+            .iter()
+            .any(|event| matches!(event, WorldEvent::MobHit { .. }))
+    );
+    // Where each mob stood as the blast came.
+    let blasted = told.iter().position(
+        |event| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.entity == blast.entity),
+    );
+    let mut last = std::collections::BTreeMap::new();
+    for event in &told[..blasted.unwrap()] {
+        if let WorldEvent::MobMoved {
+            mob,
+            position,
+            velocity,
+            ..
+        } = event
+        {
+            last.insert(*mob, (*position, *velocity));
+        }
+    }
+    let inside = |&(at, v): &([f32; 3], [f32; 3])| {
+        let off = (0..3).map(|k| (at[k] - blast.position[k]).powi(2));
+        v == [0.0; 3] && off.sum::<f32>().sqrt() < 2.75
+    };
+    assert!(last.values().any(inside), "{last:?}");
+}
+
+#[test]
+fn a_falling_trap_warns_as_the_player_walks_under_it_and_drops_its_bomb_a_second_later() {
+    use libretrv_content::kiwi::{self, ChunkCells, KiwiColumn};
+    use libretrv_content::tables::{Prefab, Prefabs, Projectile};
+    use libretrv_world::{Block, BlockPos, column_origin};
+    const BOMB: &str = "abilities/environment/trap_falling";
+    // The install's bomb falls at 20 (FACT); made up, it lands nothing.
+    let bomb = Prefab {
+        path: BOMB.into(),
+        components: vec![0x2E, 0xAE],
+        projectile: Some(Projectile::default()),
+        gravity: Some(-20.0),
+        ..Default::default()
+    };
+    let content = Arc::unwrap_or_clone(content());
+    let content = Arc::new(content.with_prefabs(Prefabs::from_prefabs([bomb])));
+    let mut t = harness_with(Store::open_in_memory().unwrap(), content);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice")).with_max_health(100_000.0);
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
+        .mapped_dungeons()
+        .remove(0);
+    let (placed, [x, y, z]) = (dungeon.layout.placed[0], dungeon.origin);
+    let cell_of = |pos| {
+        let [px, py, pz] = placed.at(pos);
+        BlockPos::new(x + px, y + py, z + pz)
+    };
+    let feet = |pos| {
+        let [x, y, z] = cell_of(pos).to_array().map(|k| k as f32);
+        [x + 0.5, y, z + 0.5]
+    };
+    let trap = cell_of(TRAPS[4].0);
+    let instance = t.registry.instance(world).unwrap();
+    let before = instance.cell_at(trap, false).unwrap();
+    // Alice stands 2 blocks beside the box under it, then walks in 2 s on.
+    step(&mut t, feet([6, 1, 6]));
+    let start = Instant::now();
+    let (mut changes, mut bombs) = (Vec::new(), Vec::new());
+    for ms in (0..4_000).step_by(40) {
+        if ms == 2_000 {
+            step(&mut t, feet([2, 1, 6]));
+        }
+        for event in to(&t.registry.tick(start + Duration::from_millis(ms)), 1) {
+            match event {
+                WorldEvent::BlocksChanged(changed) if changed.iter().any(|c| c.pos == trap) => {
+                    let instance = t.registry.instance(world).unwrap();
+                    let cell = instance.cell_at(trap, false).unwrap();
+                    changes.push((ms, cell.kind, cell.data));
+                }
+                WorldEvent::AbilityEntitySpawned(view) if view.trap => bombs.push((ms, view)),
+                _ => {}
+            }
+        }
+    }
+    // Its warning, value 1, then 1 s later air keeping that value, and its bomb drops from the
+    // middle of its bottom face drifting along its front.
+    assert_eq!(changes, [(2_000, 156, before.data + 1), (3_000, 0, 1)]);
+    let [(3_000, bomb)] = &bombs[..] else {
+        panic!("{bombs:?}");
+    };
+    let [bx, by, bz] = trap.to_array().map(|k| k as f32);
+    assert_eq!(
+        (bomb.prefab.as_str(), bomb.position),
+        (BOMB, [bx + 0.5, by, bz + 0.5])
+    );
+    let front = libretrv_world::dungeons::turn([0, 0, 1], (before.data >> 27 & 3) as u8);
+    let drift = front.map(|k| k as f32 * 0.1);
+    assert_eq!(
+        (bomb.velocity, bomb.mask, bomb.life),
+        (Some(drift), Some(11), None)
+    );
+    // A column built now shows the air without the trap's record, and so it stays under the
+    // block Alice puts there.
+    let shown = |t: &Harness| {
+        let instance = t.registry.instance(world).unwrap();
+        let origin = column_origin(trap.x, trap.z);
+        let blob = instance.column(origin, false).unwrap().unwrap().column;
+        let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+        let chunk = &column.chunks[usize::try_from(trap.y / 16).unwrap()];
+        let local = [trap.x - origin[0], trap.y % 16, trap.z - origin[1]];
+        let [lx, ly, lz] = local.map(|v| usize::try_from(v).unwrap());
+        let index = ChunkCells::index(lx, ly, lz).unwrap();
+        let kind = chunk.cells.as_ref().unwrap().get(index).unwrap().kind;
+        let records = chunk.records().unwrap().block_entities;
+        (kind, records.iter().any(|record| record.pos == local))
+    };
+    assert_eq!(shown(&t), (0, false));
+    let instance = t.registry.instance(world).unwrap();
+    assert_eq!(instance.edit_count(), 0, "nothing for the store");
+    t.edit(1, trap, STONE).unwrap();
+    let (kind, recorded) = shown(&t);
+    assert!(kind != 0 && !recorded, "{kind}");
+    // Alice takes another dungeon's falling trap away: its bomb drops at once.
+    let (_, other) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(1);
+    let [px, py, pz] = other.layout.placed[0].at(TRAPS[4].0);
+    let [ox, oy, oz] = other.origin;
+    let taken = t.edit(1, BlockPos::new(ox + px, oy + py, oz + pz), Block::Air);
+    let dropped = to(&taken.unwrap().events, 1).into_iter().filter(
+        |event| matches!(event, WorldEvent::AbilityEntitySpawned(view) if view.prefab == BOMB),
+    );
+    assert_eq!(dropped.count(), 1);
+}
+
+#[test]
+fn a_vanishing_block_a_player_touches_from_the_side_turns_to_air_3_7_s_later() {
+    use libretrv_content::kiwi::{self, ChunkCells, KiwiColumn};
+    use libretrv_world::{BlockPos, block_kinds::variant, column_origin, motion::PLAYER_BOUNDS};
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = PlayerSeed::new(t.account("Alice"));
+    t.registry
+        .join(&mut t.store, world, SessionId(1), alice)
+        .unwrap();
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
+        .mapped_dungeons()
+        .remove(0);
+    let placed = dungeon.layout.placed[0];
+    let (at, beside) = (placed.at(VANISHING), placed.at([1, 1, 4]));
+    let [x, y, z] = [0, 1, 2].map(|k| dungeon.origin[k] + at[k]);
+    let block = BlockPos::new(x, y, z);
+    let instance = t.registry.instance(world).unwrap();
+    let before = instance.cell_at(block, false).unwrap();
+    assert_eq!(before.kind, 154);
+    // Alice beside it on the floor, her box 0.005 off its side.
+    let off = 0.505 + PLAYER_BOUNDS[0] / 2.0;
+    let out = [beside[0] - at[0], beside[2] - at[2]].map(|k| k as f32 * off);
+    let feet = Position::new(x as f32 + 0.5 + out[0], y as f32, z as f32 + 0.5 + out[1]);
+    let start = Instant::now();
+    t.registry
+        .move_player_at(SessionId(1), feet, Rotation::default(), [0.0; 3], start)
+        .unwrap();
+    let mut changes = Vec::new();
+    for ms in (0..5_000).step_by(50) {
+        for event in to(&t.registry.tick(start + Duration::from_millis(ms)), 1) {
+            if let WorldEvent::BlocksChanged(changed) = event
+                && changed.iter().any(|c| c.pos == block)
+            {
+                let cell = t.registry.instance(world).unwrap().cell_at(block, false);
+                changes.push((ms, cell.map(|cell| (cell.kind, cell.data))));
+            }
+        }
+    }
+    // 3.7 s on, air keeping its value; a column built now agrees, and the store holds nothing.
+    let air = Some((0, variant(before.data)));
+    assert_eq!(changes, [(3_700, air)]);
+    let instance = t.registry.instance(world).unwrap();
+    let origin = column_origin(x, z);
+    let blob = instance.column(origin, false).unwrap().unwrap().column;
+    let column = KiwiColumn::decode(&kiwi::inflate_column(&blob).unwrap()).unwrap();
+    let chunk = &column.chunks[usize::try_from(y / 16).unwrap()];
+    let [lx, ly, lz] = [x - origin[0], y % 16, z - origin[1]].map(|v| usize::try_from(v).unwrap());
+    let index = ChunkCells::index(lx, ly, lz).unwrap();
+    let shown = chunk.cells.as_ref().unwrap().get(index);
+    let shown = shown.map(|cell| (cell.kind, cell.data));
+    assert_eq!(shown, air);
+    assert_eq!(instance.edit_count(), 0, "nothing for the store");
+}
+
+/// Alice (session 1) in a world of zone level `zone` and `content`, [`content_for_shots`]'s, her
+/// bullets at their shooter's speed, after her blows felled its dungeon's boss: the world, her
+/// entity, the chest the boss left and where, and when it came.
+fn chest_world(
+    content: Arc<libretrv_world::WorldContent>,
+    zone: u8,
+) -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
+    chest_world_of(content, zone, kits)
+}
+
+/// [`chest_world`], its dungeons of `kits`.
+fn chest_world_of(
+    content: Arc<libretrv_world::WorldContent>,
+    zone: u8,
+    kits: fn() -> Kits,
+) -> (Harness, WorldId, EntityId, (EntityId, [f32; 3]), Instant) {
+    let mut t = harness_of(Store::open_in_memory().unwrap(), content, kits);
+    let zone = ZoneLevel::new(zone).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let mut seed = PlayerSeed::new(t.account("Alice"));
+    // Its bullets at their shooter's speed.
+    seed.base_stats[27] = 1.0;
+    let joined = t.registry.join(&mut t.store, world, SessionId(1), seed);
+    let shooter = joined_entity(&joined.unwrap(), 1);
+    let (_, dungeon) = ground_of(TierWorld::of_row(&row).unwrap(), kits())
+        .mapped_dungeons()
+        .remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    step(&mut t, [here[0] + 1.5, here[1], here[2]]);
+    // The dungeon wakes, its boss falls to her blows, and its chest comes.
+    let start = Instant::now();
+    t.registry.tick(start);
+    let (mut now, mut chest) = (start, None);
+    while chest.is_none() {
+        now += Duration::from_millis(40);
+        assert!(now < start + Duration::from_secs(5), "no chest");
+        t.registry
+            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone)
+            .unwrap();
+        chest = to(&t.registry.tick(now), 1)
+            .into_iter()
+            .find_map(|event| match event {
+                WorldEvent::PropSpawned {
+                    entity,
+                    prop: Prop::Chest(..),
+                    position,
+                    ..
+                } => Some((entity, position)),
+                _ => None,
+            });
+    }
+    (t, world, shooter, chest.unwrap(), now)
+}
+
+/// A chest breaks at its hits by strike and bullet on its prefab's box (FACT
+/// `chest_quest_standard_small`, FACT `chest_quest_shadow`).
+#[test]
+fn a_chest_breaks_at_its_third_hit_by_a_strike_and_by_an_engine_bullet() {
+    use libretrv_world::{
+        HitKind, abilities::AbilityInput, ability_entities::ShotHit, combat::SHOT_RADIUS,
+    };
+    let (mut t, _, shooter, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0), 1);
+    let hits = |chest: EntityId, events: &[WorldEvent]| -> Vec<(HitKind, u8)> {
+        let hit = |event: &WorldEvent| match event {
+            WorldEvent::PropHit {
+                entity,
+                kind,
+                health_after,
+                ..
+            } if *entity == chest => Some((*kind, *health_after)),
+            _ => None,
+        };
+        events.iter().filter_map(hit).collect()
+    };
+    let shot_from = |x: f32| Strike::Shot {
+        origin: [x, at[1] + 1.0, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let strike = |t: &mut Harness, kind: Strike, damage: Option<&DamageInfo>, ms: u64| {
+        let now = now + Duration::from_millis(ms);
+        let outcome = t
+            .registry
+            .strike(SessionId(1), kind, damage, now, &everyone);
+        to(&outcome.unwrap().events, 1)
+    };
+    fn place(events: &[WorldEvent], wanted: impl Fn(&WorldEvent) -> bool) -> usize {
+        let found = events.iter().position(wanted);
+        found.unwrap_or_else(|| panic!("{events:?}"))
+    }
+    // 1. A mob on the line before the chest: the shot meets it and reaches no chest.
+    step(&mut t, [at[0] - 4.5, at[1], at[2]]);
+    let foe = mob("fae", 10_000.0);
+    let spawned = t.registry.spawn_mobs(SessionId(1), foe, 1, now).unwrap();
+    let foe = spawned.mobs[0].clone();
+    assert!(foe.position[0] < at[0] && (foe.position[2] - at[2]).abs() < SHOT_RADIUS);
+    let first = strike(&mut t, shot_from(at[0] - 4.5), None, 100);
+    assert!(first.iter().any(|event| matches!(
+        event, WorldEvent::MobHit { mob, .. } if *mob == foe.entity
+    )));
+    // 2. A swing reaches the mob and the chest: the mob, the chest, then the settled kill's
+    // experience.
+    step(&mut t, [at[0] - 2.5, at[1], at[2]]);
+    let yaw = Some(std::f32::consts::FRAC_PI_2);
+    let second = strike(&mut t, Strike::Swing { yaw }, Some(&BLOW), 200);
+    let died = place(&second, |event| {
+        matches!(event, WorldEvent::MobHit { died: true, .. })
+    });
+    let gained = place(&second, |event| {
+        matches!(event, WorldEvent::ExperienceGained { .. })
+    });
+    let struck = place(&second, |event| matches!(event, WorldEvent::PropHit { .. }));
+    assert!(died < struck && struck < gained, "{second:?}");
+    // 3. The mob dead, a shot along the same line reaches the chest.
+    let third = strike(&mut t, shot_from(at[0] - 2.5), None, 300);
+    // 4. The engine's bullet from the same spot: its first sweep stops just short of the chest,
+    // so the first tick breaks it and that tick's drain drops its loot.
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 2.5, at[1] + 1.0, at[2]],
+        direction: [2.5, -0.5, 0.0],
+    };
+    let mut input = Vec::new();
+    for (ms, given) in [(400, begin), (410, fired)] {
+        let now = now + Duration::from_millis(ms);
+        input.extend(to(&t.registry.ability_input(SessionId(1), given, now), 1));
+    }
+    let mut ticks = Vec::new();
+    for ms in (440..=800).step_by(40) {
+        ticks.extend(to(&t.registry.tick(now + Duration::from_millis(ms)), 1));
+    }
+    let made = [&first, &second, &third, &input, &ticks].map(|events| hits(chest, events));
+    let (swing, shot) = (HitKind::Swing, HitKind::Shot);
+    let wanted = [
+        vec![],
+        vec![(swing, 2)],
+        vec![(shot, 1)],
+        vec![],
+        vec![(shot, 0)],
+    ];
+    assert_eq!(made, wanted, "{input:?} {ticks:?}");
+    let mob_hit = |event: &WorldEvent| matches!(event, WorldEvent::MobHit { .. });
+    assert!(!input.iter().chain(&ticks).any(mob_hit));
+    let broke = place(
+        &ticks,
+        |event| matches!(event, WorldEvent::PropHit { attacker, .. } if *attacker == shooter),
+    );
+    let dropped = place(
+        &ticks,
+        |event| matches!(event, WorldEvent::LootSpawned(cube) if cube.owner == shooter),
+    );
+    let removed = place(
+        &ticks,
+        |event| matches!(event, WorldEvent::PropRemoved { entity, position } if *entity == chest && *position == at),
+    );
+    assert!(broke < dropped && dropped < removed, "{ticks:?}");
+    // 5. The shadow chest's box: a bullet 0.1 over its lid passes, ten into its side, at its top
+    // corner (1.4 up, 0.7 aside) and its foot (0.1 up) by turns, open it.
+    let (mut t, _, _, (chest, at), now) = chest_world(content_for_shots(1.5, 10.0), 1);
+    let later = |ms| now + Duration::from_millis(ms);
+    step(&mut t, [at[0] - 2.5, at[1], at[2]]);
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    t.registry.ability_input(SessionId(1), begin, later(10));
+    let mut shoot = |[height, aside]: [f32; 2], ms: u64| {
+        let fired = AbilityInput::Shot {
+            counter: 1,
+            origin: [at[0] - 2.5, at[1] + height, at[2] + aside],
+            direction: [1.0, 0.0, 0.0],
+        };
+        let mut told = to(&t.registry.ability_input(SessionId(1), fired, later(ms)), 1);
+        for tick in 1..=4 {
+            told.extend(to(&t.registry.tick(later(ms + tick * 40)), 1));
+        }
+        hits(chest, &told)
+    };
+    assert_eq!(shoot([1.6, 0.0], 100), []);
+    let mut side = Vec::new();
+    for (aim, n) in [[1.4, 0.7], [0.1, 0.0]].into_iter().cycle().zip(1..=10) {
+        side.extend(shoot(aim, 100 + n * 200));
+    }
+    assert_eq!(
+        side,
+        (0..10).rev().map(|left| (shot, left)).collect::<Vec<_>>()
+    );
+    // Where `TRV_INSTALL` names one, its shadow chest's box and its totem's capsule are read.
+    let Some(root) = std::env::var_os("TRV_INSTALL") else {
+        return;
+    };
+    let install = libretrv_content::Install::open(root).expect("the install opens");
+    let body = |prop| {
+        let path = libretrv_world::data::Data::builtin().prop_prefab(prop);
+        let data = install
+            .read(&format!("prefabs/{path}.binfab"))
+            .expect("held");
+        let prefab = libretrv_content::tables::Prefab::read(path, &data).expect("a prefab");
+        let body = prefab.rigid_body.expect("a body");
+        (body.aabb, body.capsule.map(|capsule| capsule.radius))
+    };
+    assert_eq!(body(Prop::ShadowChest), (Some([1.5; 3]), None));
+    assert_eq!(body(Prop::Skulls), (None, Some(1.0)));
+}
+
+#[test]
+fn in_a_pvp_world_a_hit_lands_on_the_mobs_then_the_players_then_the_chest_one_of_its_3() {
+    use libretrv_world::{abilities::AbilityInput, ability_entities::ShotHit};
+    let (mut t, world, alice, (chest, at), now) = chest_world(content_for_shots(1.0, 3.0), 1);
+    let later = |ms| now + Duration::from_millis(ms);
+    // PvP on; Bob beside the chest, off the line from Alice to it, and a fae on that line
+    // (tuning.yaml's first `admin_spawn` offset, [3, 0, 0], puts it 3 blocks toward the chest).
+    t.registry
+        .set_pvp(&mut t.store, server(), world, true, None)
+        .unwrap();
+    let bob = PlayerSeed::new(t.account("Bob"));
+    t.registry
+        .join(&mut t.store, world, SessionId(2), bob)
+        .unwrap();
+    let beside = Position::new(at[0] - 1.0, at[1], at[2] + 1.5);
+    t.registry
+        .move_player(SessionId(2), beside, Rotation::default(), [0.0; 3])
+        .unwrap();
+    step(&mut t, [at[0] - 4.5, at[1], at[2]]);
+    let fae = mob("fae", 10_000.0);
+    t.registry.spawn_mobs(SessionId(1), fae, 1, now).unwrap();
+    // What Alice's hits land on, in order; the chest with its hits left.
+    let landed = |events: Vec<WorldEvent>| {
+        let mut on: Vec<String> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::MobHit { attacker, .. } if attacker == alice => Some("mob".into()),
+                WorldEvent::PlayerHurt { attacker, .. } if attacker == alice => {
+                    Some("player".into())
+                }
+                WorldEvent::PropHit {
+                    entity,
+                    health_after,
+                    ..
+                } if entity == chest => Some(format!("chest {health_after}")),
+                _ => None,
+            })
+            .collect();
+        on.dedup();
+        on
+    };
+    // 1. Her bullet meets the fae, its area takes Bob and the chest after it, and the engine's hit
+    // takes 1 of the chest's 3.
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: AREA_SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 4.5, at[1] + 1.0, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let mut shot = Vec::new();
+    for (ms, input) in [(0, begin), (10, fired)] {
+        let told = t.registry.ability_input(SessionId(1), input, later(ms));
+        shot.extend(to(&told, 1));
+    }
+    for ms in (40..=200).step_by(40) {
+        shot.extend(to(&t.registry.tick(later(ms)), 1));
+    }
+    assert_eq!(landed(shot), ["mob", "player", "chest 2"]);
+    // 2. Her ability, past Bob's hit window, reaches the three: the fae, then Bob, then the chest.
+    let poke = DamageInfo {
+        flat: 100,
+        damage_type: 0,
+        ..DamageInfo::DEFAULT
+    };
+    let struck = t
+        .registry
+        .strike(
+            SessionId(1),
+            Strike::Ability,
+            Some(&poke),
+            later(600),
+            &everyone,
+        )
+        .unwrap();
+    assert_eq!(landed(to(&struck.events, 1)), ["mob", "player", "chest 1"]);
+}
+
+/// A lair chest broken at zone level 8 gives each player near it in its dungeon its own two
+/// pieces, which its own class wears, and its own roll of the chest's tags with its find; one past
+/// the chest's reach gets nothing.
+#[test]
+fn a_chest_gives_each_player_near_in_its_dungeon_its_own_pieces_for_its_class_and_tag_roll() {
+    use libretrv_content::tables::{ClassGear, Equip, Gear, ItemCatalog, ItemDef, Prefab, Prefabs};
+    use libretrv_content::tables::{item_type, prefab_key, slot_type};
+    use libretrv_world::loot_tags::{Found, LootTags};
+    use libretrv_world::{ItemData, data::DropRarity};
+    const BOX: &str = "item/lootbox/zq_box";
+    let chest = Prefab {
+        path: prefab_key(libretrv_world::data::Data::builtin().prop_prefab(LAIR_CHEST)),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        tags: vec!["zq_drop".into()],
+        loot: Some(LAIR_LOOT),
+        ..Default::default()
+    };
+    let tags = LootTags::parse(
+        "zq_drop: [{chance: 100, items: {item/lootbox/zq_box: [1, 1]},
+                    found: {particles: zq.pkfx, sound: zq_sound, text: $ZqFound}}]",
+    );
+    let piece = |path: &str, kind, slot| ItemDef {
+        category: "Equipment".into(),
+        name_key: format!("$prefabs_loot_{}_name", path.replace('/', "_")),
+        item_type: kind,
+        equip: Some(Equip {
+            slot_type: slot,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+            bound: true,
+        }),
+        ..ItemDef::new(path)
+    };
+    let (hat, sword, staff) = (
+        "equipment/zq_hat",
+        "equipment/zq_sword",
+        "equipment/zq_staff",
+    );
+    let zq_box = ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(BOX)
+    };
+    let items = vec![
+        piece(hat, item_type::HAT, slot_type::HAT),
+        piece(sword, item_type::WEAPON_MELEE, slot_type::WEAPON),
+        piece(staff, item_type::WEAPON_STAFF, slot_type::WEAPON),
+        zq_box,
+    ];
+    let wears = |kind| ClassGear {
+        item_types: vec![kind],
+        ..ClassGear::default()
+    };
+    let class_gear = [
+        ("knight".into(), wears(item_type::WEAPON_MELEE)),
+        ("icemage".into(), wears(item_type::WEAPON_STAFF)),
+    ];
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs([chest]));
+    let content = content.with_items(ItemCatalog::from_items(items));
+    let content = content.with_class_gear(class_gear.into_iter().collect());
+    let content = Arc::new(content.with_loot_tags(tags.unwrap()));
+    let class = |key| content.classes.by_key(key).unwrap().id;
+    let (mut t, world, alice, (_, at), now) = chest_world(Arc::clone(&content), 8);
+    // Alice a knight beside the chest; Bob an ice mage 10 blocks over it and Carol 60, both in
+    // its dungeon's columns.
+    t.registry
+        .switch_class(&mut t.store, SessionId(1), class("knight"))
+        .unwrap();
+    step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+    let mut entities = vec![alice];
+    for (session, name, up) in [(2, "Bob", 10.0), (3, "Carol", 60.0)] {
+        let seed = PlayerSeed::new(t.account(name));
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        entities.push(joined_entity(&joined.unwrap(), session));
+        let over = Position::new(at[0], at[1] + up, at[2]);
+        t.registry
+            .move_player(SessionId(session), over, Rotation::default(), [0.0; 3])
+            .unwrap();
+    }
+    t.registry
+        .switch_class(&mut t.store, SessionId(2), class("icemage"))
+        .unwrap();
+    let mut told = Vec::new();
+    for hit in 1..=3 {
+        let at = now + Duration::from_millis(500 * hit);
+        let swing = Strike::Swing { yaw: None };
+        let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+        told.extend(struck.unwrap().events);
+    }
+    // Each one's waiting pieces and collected boxes, as Alice is told of every cube, and the
+    // finds each is told.
+    let pieces = |owner| -> Vec<(String, i64)> {
+        let cubes = told.iter().filter_map(|outgoing| match &outgoing.event {
+            WorldEvent::LootSpawned(cube) if outgoing.to == SessionId(1) && cube.owner == owner => {
+                let ItemData::Gear(gear) = &cube.data else {
+                    panic!("no rolled piece: {cube:?}");
+                };
+                assert!(!cube.collects_itself, "it waits for Loot");
+                Some((cube.prefab.clone(), gear.rarity))
+            }
+            _ => None,
+        });
+        cubes.collect()
+    };
+    let boxes = |owner| {
+        let collected = told.iter().filter(|outgoing| {
+            matches!(&outgoing.event, WorldEvent::LootCollected(cube)
+                if outgoing.to == SessionId(1) && cube.owner == owner && cube.prefab == BOX)
+        });
+        collected.count()
+    };
+    let finds = |session| {
+        let found = told.iter().filter(|outgoing| {
+            outgoing.to == SessionId(session) && matches!(outgoing.event, WorldEvent::ItemFound(_))
+        });
+        found
+            .map(|outgoing| outgoing.event.clone())
+            .collect::<Vec<_>>()
+    };
+    let gear = &libretrv_world::data::Data::builtin().loot().gear;
+    let row = gear.rarity.iter().find(|row| row.zones[1] >= 8).unwrap();
+    let drawn = |rarity: i64| {
+        let of = |weights: &std::collections::BTreeMap<DropRarity, u32>| {
+            weights.contains_key(&DropRarity::Is(rarity))
+        };
+        of(&row.weights.weights)
+            || row.weights.weights.contains_key(&DropRarity::Shadow) && of(&gear.shadow.weights)
+    };
+    let found = WorldEvent::ItemFound(Found {
+        particles: "zq.pkfx".into(),
+        sound: "zq_sound".into(),
+        text: "$ZqFound".into(),
+    });
+    for (session, own) in [(1, sword), (2, staff)] {
+        let mine = pieces(entities[session - 1]);
+        assert_eq!(mine.len(), 2, "{mine:?}");
+        assert!(
+            mine.iter()
+                .all(|(item, _)| [hat, own].contains(&item.as_str())),
+            "{mine:?}"
+        );
+        assert!(mine.iter().all(|&(_, rarity)| drawn(rarity)), "{mine:?}");
+        assert_eq!(boxes(entities[session - 1]), 1);
+        assert_eq!(finds(session as u64), std::slice::from_ref(&found));
+    }
+    assert_eq!((pieces(entities[2]).len(), boxes(entities[2])), (0, 0));
+    assert!(finds(3).is_empty());
+}
+
+/// A large dungeon's boss at zone level 8 leaves the large chest, which gives each player near it
+/// three pieces and data/loot_tags.yaml's `dungeonchest` rows, Gearcrafter's Vaults and the zone's
+/// gem box, and no Glim; a lair's chest at zone 3 gives neither a vault nor a gem box.
+#[test]
+fn a_large_dungeons_chest_gives_three_pieces_vaults_and_a_gem_box_and_a_low_lairs_none() {
+    use libretrv_content::tables::{Equip, Gear, ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
+    use libretrv_content::tables::{item_type, prefab_key, slot_type};
+    use libretrv_world::loot_tags::LootTags;
+    const VAULT: &str = "item/lootbox/gearcrafting";
+    const GLIM: &str = "item/crafting/warpseed";
+    let data = libretrv_world::data::Data::builtin();
+    let gem_box = format!("item/lootbox/gems/{}", data.loot().gem_boxes[&8]);
+    // The install's two chests: their 0xD4 tags and 0x4E f7 (FACT).
+    let chest = |class, own: [&str; 2], count| Prefab {
+        path: prefab_key(data.prop_prefab(Prop::Chest(Biome::Sea, class))),
+        stats: Some(vec![0.0, 0.0, 3.0]),
+        tags: (own.into_iter())
+            .chain(["raredrop", "chaoschestdrop", "fluxrockcommon"])
+            .chain(["fluxrockuncommon", "fluxrockrare", "foci_gem_box_timer"])
+            .map(String::from)
+            .collect(),
+        loot: Some(LootSpec { count, ..LAIR_LOOT }),
+        ..Default::default()
+    };
+    let chests = [
+        chest(KitClass::Lair, ["smallchest", "lairchest"], 2.0),
+        chest(KitClass::Large, ["largechest", "dungeonchest"], 3.0),
+    ];
+    let hat = ItemDef {
+        category: "Equipment".into(),
+        name_key: "$prefabs_loot_hat_zq_name".into(),
+        item_type: item_type::HAT,
+        equip: Some(Equip {
+            slot_type: slot_type::HAT,
+            modifiers: Vec::new(),
+            power_rank_key: 0,
+            class: -1,
+        }),
+        gear: Some(Gear {
+            level_requirement: 0,
+            upgrades: 0,
+            level: 0,
+            rolls: Vec::new(),
+            effects: String::new(),
+            bound: true,
+        }),
+        ..ItemDef::new("equipment/zq_hat")
+    };
+    let stack = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let items = vec![hat, stack(VAULT), stack(&gem_box), stack(GLIM)];
+    let content = Arc::unwrap_or_clone(content()).with_prefabs(Prefabs::from_prefabs(chests));
+    let content = Arc::new(content.with_items(ItemCatalog::from_items(items)));
+    // What each player of `entities` got of the chest Alice breaks: its pieces, then each
+    // stack's count by prefab.
+    let open = |zone, kits| {
+        let (mut t, world, alice, (_, at), now) = chest_world_of(Arc::clone(&content), zone, kits);
+        step(&mut t, [at[0] + 0.5, at[1], at[2]]);
+        let seed = PlayerSeed::new(t.account("Bob"));
+        let joined = t.registry.join(&mut t.store, world, SessionId(2), seed);
+        let bob = joined_entity(&joined.unwrap(), 2);
+        let over = Position::new(at[0], at[1] + 10.0, at[2]);
+        t.registry
+            .move_player(SessionId(2), over, Rotation::default(), [0.0; 3])
+            .unwrap();
+        let mut told = Vec::new();
+        for hit in 1..=3 {
+            let at = now + Duration::from_millis(500 * hit);
+            let swing = Strike::Swing { yaw: None };
+            let struck = t.registry.strike(SessionId(1), swing, None, at, &everyone);
+            told.extend(to(&struck.unwrap().events, 1));
+        }
+        [alice, bob].map(|owner| {
+            let (mut pieces, mut stacks) = (0, std::collections::BTreeMap::new());
+            for event in &told {
+                match event {
+                    WorldEvent::LootSpawned(cube) if cube.owner == owner => {
+                        assert!(matches!(cube.data, libretrv_world::ItemData::Gear(_)));
+                        pieces += 1;
+                    }
+                    WorldEvent::LootCollected(cube) if cube.owner == owner => {
+                        *stacks.entry(cube.prefab.clone()).or_insert(0) += cube.count;
+                    }
+                    _ => {}
+                }
+            }
+            (pieces, stacks)
+        })
+    };
+    // `dungeonchest`'s counts, and at most one more of each from `raredrop`'s rows at zone 8.
+    let tables = LootTags::builtin();
+    let rows = tables.rolls("dungeonchest");
+    let [vaults, most] = *rows.iter().find_map(|row| row.items.get(VAULT)).unwrap();
+    let [boxes, most_boxes] = rows.iter().find_map(|row| row.gem_box).unwrap();
+    let rare = tables.rolls("raredrop").iter();
+    let rare = rare.filter(|row| {
+        row.zones
+            .is_none_or(|[low, high]| (low..=high).contains(&8))
+    });
+    let rare_vaults: u32 = rare
+        .clone()
+        .filter_map(|row| row.items.get(VAULT))
+        .map(|counts| counts[1])
+        .sum();
+    let rare_boxes: u32 = rare
+        .filter_map(|row| row.gem_box)
+        .map(|counts| counts[1])
+        .sum();
+    let within =
+        |low, high, count: Option<&u32>| (low..=high).contains(&count.copied().unwrap_or(0));
+    for (pieces, stacks) in open(8, large_kits) {
+        assert_eq!(pieces, 3);
+        assert!(
+            within(vaults, most + rare_vaults, stacks.get(VAULT)),
+            "{stacks:?}"
+        );
+        let most_boxes = most_boxes + rare_boxes;
+        assert!(
+            within(boxes, most_boxes, stacks.get(&gem_box)),
+            "{stacks:?}"
+        );
+        assert!(!stacks.contains_key(GLIM), "{stacks:?}");
+    }
+    for (pieces, stacks) in open(3, kits) {
+        assert_eq!(pieces, 2);
+        let gem_boxes = stacks
+            .keys()
+            .filter(|path| path.starts_with("item/lootbox/gems/"));
+        assert!(
+            !stacks.contains_key(VAULT) && gem_boxes.count() == 0,
+            "{stacks:?}"
+        );
+    }
+}
+
+/// A dead mob settles once: its killer gets the kill and its own roll of the mob's tags wherever
+/// it stands, each other player within the mob's 0x4E f19 its own roll and no kill; a `noloot` mob
+/// gives nothing, and a mob that carries `lairchest`, as a world boss does, gives each player near
+/// the lair chest's vaults.
+#[test]
+fn a_dead_mob_gives_its_killer_the_kill_and_each_player_near_its_own_glim() {
+    use libretrv_content::tables::{ItemCatalog, ItemDef, LootSpec, Prefab, Prefabs};
+    use libretrv_world::{abilities::AbilityInput, ability_entities::ShotHit, loot_tags::LootTags};
+    const GLIM: &str = "item/crafting/warpseed";
+    const CHUNKS: &str = "item/crafting/mushroomparts";
+    const VAULT: &str = "item/lootbox/gearcrafting";
+    // The file's rows with dice that hit: Glim and the mushroom chunks at 100 %.
+    let file = include_str!("../../../../data/loot_tags.yaml");
+    let sure = file
+        .replace(
+            "commondrop_npc: [{chance: 17,",
+            "commondrop_npc: [{chance: 100,",
+        )
+        .replace("mushroomman: [{chance: 8,", "mushroomman: [{chance: 100,");
+    let tables = LootTags::parse(&sure).unwrap();
+    assert_eq!(tables.rolls("mushroomman")[0].chance, 100.0);
+    assert_eq!(tables.rolls("commondrop_npc")[0].chance, 100.0);
+    // An ordinary mob's 0x4E: a piece at 15 % for each player within 45 blocks (FACT).
+    let mob_prefab = |path: &str, tags: [&str; 2]| Prefab {
+        path: path.into(),
+        tags: tags.map(String::from).to_vec(),
+        loot: Some(LootSpec {
+            count: 0.15,
+            floor: 0,
+            reach: 45.0,
+        }),
+        ..Default::default()
+    };
+    let mobs = [
+        mob_prefab("npc/zq_mushroom", ["commondrop_npc", "mushroomman"]),
+        mob_prefab("npc/zq_clone", ["commondrop_npc", "noloot"]),
+        mob_prefab("npc/zq_eggkeeper", ["lairchest", "worldboss"]),
+    ];
+    let gem_box = format!(
+        "item/lootbox/gems/{}",
+        libretrv_world::data::Data::builtin().loot().gem_boxes[&8]
+    );
+    let stack = |path: &str| ItemDef {
+        category: "Items".into(),
+        stackable: true,
+        ..ItemDef::new(path)
+    };
+    let shots = content_for_shots(1.0, 3.0);
+    let prefabs = shots.prefabs.iter().cloned().chain(mobs.clone());
+    let items = (shots.items.items.iter().cloned())
+        .chain([GLIM, CHUNKS, VAULT, &gem_box].map(stack))
+        .collect();
+    let content = (*shots)
+        .clone()
+        .with_prefabs(Prefabs::from_prefabs(prefabs));
+    let content = content.with_items(ItemCatalog::from_items(items));
+    let content = Arc::new(content.with_loot_tags(tables));
+    let mut t = harness_of(Store::open_in_memory().unwrap(), content, kits);
+    let zone = ZoneLevel::new(8).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let mut entities = Vec::new();
+    for (session, name) in [(1, "Alice"), (2, "Bob")] {
+        let mut seed = PlayerSeed::new(t.account(name));
+        // Her bullets at their shooter's speed.
+        seed.base_stats[27] = 1.0;
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        entities.push(joined_entity(&joined.unwrap(), session));
+    }
+    let (alice, bob) = (entities[0], entities[1]);
+    let mut now = Instant::now();
+    t.registry.tick(now);
+    let put = |t: &mut Harness, session, at: [f32; 3]| {
+        let at = Position::new(at[0], at[1], at[2]);
+        let moved = t
+            .registry
+            .move_player(SessionId(session), at, Rotation::default(), [0.0; 3]);
+        moved.unwrap();
+    };
+    // A mob of `prefab` born beside Alice, and where it stands.
+    let born = |t: &mut Harness, prefab: &Prefab, now| {
+        let mut seed = mob("fae", 1.0);
+        seed.prefab = Some(Arc::new(prefab.clone()));
+        let spawned = t.registry.spawn_mobs(SessionId(1), seed, 1, now).unwrap();
+        spawned.mobs[0].position
+    };
+    // Each one's collected stacks by prefab, and the kills each was told it made.
+    let got = |told: &[libretrv_world::Outgoing], owner| {
+        let mut stacks = std::collections::BTreeMap::new();
+        let mut kills = 0;
+        for outgoing in told.iter().filter(|outgoing| outgoing.to == SessionId(1)) {
+            match &outgoing.event {
+                WorldEvent::LootCollected(cube) if cube.owner == owner => {
+                    *stacks.entry(cube.prefab.clone()).or_insert(0) += cube.count;
+                }
+                WorldEvent::ExperienceGained {
+                    player, kills: k, ..
+                } if *player == owner => {
+                    kills += k;
+                }
+                _ => {}
+            }
+        }
+        (
+            stacks.get(GLIM).copied(),
+            stacks.get(CHUNKS).copied(),
+            kills,
+            stacks,
+        )
+    };
+    // 1. Alice kills a mushroom man with Bob 20 blocks off: each gets its own Glim and chunks,
+    // and only Alice the kill.
+    let at = born(&mut t, &mobs[0], now);
+    put(&mut t, 1, at);
+    put(&mut t, 2, [at[0] + 20.0, at[1], at[2]]);
+    now += Duration::from_millis(100);
+    let strike = |t: &mut Harness, now| {
+        let struck = t
+            .registry
+            .strike(SessionId(1), Strike::Ability, Some(&BLOW), now, &everyone);
+        struck.unwrap().events
+    };
+    let told = strike(&mut t, now);
+    let (glim, chunks, kills, _) = got(&told, alice);
+    assert_eq!(
+        (glim, chunks.is_some(), kills),
+        (Some(1), true, 1),
+        "{told:?}"
+    );
+    let (glim, chunks, kills, _) = got(&told, bob);
+    assert_eq!(
+        (glim, chunks.is_some(), kills),
+        (Some(1), true, 0),
+        "{told:?}"
+    );
+    // 2. A noloot mob gives nobody anything.
+    now += Duration::from_millis(500);
+    let at = born(&mut t, &mobs[1], now);
+    put(&mut t, 1, at);
+    now += Duration::from_millis(100);
+    let told = strike(&mut t, now);
+    let cube = |outgoing: &libretrv_world::Outgoing| {
+        matches!(
+            outgoing.event,
+            WorldEvent::LootCollected(_) | WorldEvent::LootSpawned(_)
+        )
+    };
+    assert!(!told.iter().any(cube), "{told:?}");
+    // 3. A world boss's lair chest rows: each player near gets its vaults.
+    now += Duration::from_millis(500);
+    let at = born(&mut t, &mobs[2], now);
+    put(&mut t, 1, at);
+    put(&mut t, 2, [at[0] + 20.0, at[1], at[2]]);
+    now += Duration::from_millis(100);
+    let told = strike(&mut t, now);
+    let row = LootTags::builtin().rolls("lairchest");
+    let [low, high] = row
+        .iter()
+        .find_map(|row| row.items.get(VAULT))
+        .copied()
+        .unwrap();
+    for owner in [alice, bob] {
+        let vaults = got(&told, owner).3.get(VAULT).copied().unwrap_or(0);
+        assert!((low..=high).contains(&vaults), "{told:?}");
+    }
+    // 4. Alice's bullet kills a mushroom man after she went 60 blocks off, past its f19: she
+    // still gets its Glim and the kill, at the tick that lands it.
+    now += Duration::from_millis(500);
+    let at = born(&mut t, &mobs[0], now);
+    put(&mut t, 2, [at[0] + 200.0, at[1], at[2]]);
+    put(&mut t, 1, [at[0] - 4.0, at[1], at[2]]);
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 4.0, at[1] + 0.5, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    let mut told = Vec::new();
+    for (ms, input) in [(10, begin), (20, fired)] {
+        let input = t
+            .registry
+            .ability_input(SessionId(1), input, now + Duration::from_millis(ms));
+        assert_eq!(got(&input, alice).2, 0, "{input:?}");
+    }
+    put(&mut t, 1, [at[0] - 60.0, at[1], at[2]]);
+    for ms in (40..=600).step_by(40) {
+        told.extend(t.registry.tick(now + Duration::from_millis(ms)));
+    }
+    let (glim, _, kills, _) = got(&told, alice);
+    assert_eq!((glim, kills), (Some(1), 1), "{told:?}");
+    // With an install, a served mob carries each mob drop row's tag, and the rows' items are its.
+    let Some(root) = install_root() else {
+        return;
+    };
+    let install = libretrv_content::Install::open(root).expect("the install opens");
+    let content = libretrv_world::WorldContent::from_install(&install, "en").unwrap();
+    assert_eq!(content.unserved_mob_drops(), Vec::<&str>::new());
+    for tag in libretrv_world::MOB_DROPS {
+        for row in content.loot_tags.rolls(tag) {
+            assert!(
+                row.items
+                    .keys()
+                    .all(|item| content.items.get(item).is_some()),
+                "{tag}"
+            );
+        }
+    }
+}
+
+/// Experience by tier in a zone level 12 world, with Alice's class at level 22, which counts zone
+/// level 8, the highest it is recommended for, and Bob's and Carol's at 30, which count 12. A kill pays its killer wherever it stands, and the kill, then each
+/// player near its own grant; a lair's boss pays the three its kill, and its clear pays Alice and
+/// Bob, who stand in the lair, and not Carol 20 blocks outside it. Uncapped clears pay Alice
+/// zone 12's, and at a slowdown of 1 the amounts are the file's rows.
+#[test]
+fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_cleared_lair() {
+    use libretrv_world::data::{Data, Xp};
+    use libretrv_world::{abilities::AbilityInput, ability_entities::ShotHit};
+    let data = Data::builtin();
+    let xp = tuning().xp;
+    let (eight, zone) = (ZoneLevel::new(8).unwrap(), ZoneLevel::new(12).unwrap());
+    assert_eq!(ZoneLevel::highest_for_class(22), eight);
+    assert!(ZoneLevel::highest_for_class(30) >= zone);
+    assert!(xp.kill[8] < xp.kill[12] && xp.lair[8] < xp.lair[12]);
+    // What `row` pays at `at`, `times` over, slowed by `xp`.
+    let pay = |xp: &Xp, row: [u32; 16], at: ZoneLevel, times: f64| {
+        xp.slowed(f64::from(row[usize::from(at.get())]) * times)
+    };
+    // 1. Alice's bullet kills a mob after she went 60 blocks off, past loot.yaml's near.reach,
+    // with Bob 20 blocks from it and Carol far off.
+    let (mut t, [alice, bob, carol]) = xp_world(Arc::clone(data));
+    let mut now = Instant::now();
+    t.registry.tick(now);
+    let spawned = t.registry.spawn_mobs(SessionId(1), mob("fae", 1.0), 1, now);
+    let at = spawned.unwrap().mobs[0].position;
+    for (session, x, z) in [(1, -4.0, 0.0), (2, 0.0, 20.0), (3, 200.0, 0.0)] {
+        put(&mut t, session, [at[0] + x, at[1], at[2] + z]);
+    }
+    let begin = AbilityInput::Begin {
+        item: 77,
+        counter: 1,
+        path: SHOOTER.into(),
+        hit: ShotHit::Full,
+    };
+    let fired = AbilityInput::Shot {
+        counter: 1,
+        origin: [at[0] - 4.0, at[1] + 0.5, at[2]],
+        direction: [1.0, 0.0, 0.0],
+    };
+    for (ms, input) in [(10, begin), (20, fired)] {
+        now += Duration::from_millis(ms);
+        let input = t.registry.ability_input(SessionId(1), input, now);
+        assert!(grants(&input, alice).is_empty(), "{input:?}");
+    }
+    put(&mut t, 1, [at[0] - 60.0, at[1], at[2]]);
+    let mut told = Vec::new();
+    for ms in (40..=600).step_by(40) {
+        told.extend(t.registry.tick(now + Duration::from_millis(ms)));
+    }
+    assert_eq!(grants(&told, alice), [(pay(&xp, xp.kill, eight, 1.0), 1)]);
+    assert_eq!(grants(&told, bob), [(pay(&xp, xp.kill, zone, 1.0), 0)]);
+    assert!(grants(&told, carol).is_empty(), "{told:?}");
+    // 2. The lair, at the file's pace, with uncapped clears and at a slowdown of 1.
+    let uncapped = Xp {
+        cap_clears: false,
+        ..xp
+    };
+    let official = Xp {
+        slowdown: 1.0,
+        ..xp
+    };
+    for paced in [xp, uncapped, official] {
+        let with = Arc::new(Data::clone(data).with_xp(paced).unwrap());
+        let (mut t, [alice, bob, carol]) = xp_world(with);
+        let (struck, after) = lair_cleared(&mut t, now);
+        for (player, counted, kills) in [(alice, eight, 1), (bob, zone, 0), (carol, zone, 0)] {
+            let boss = (pay(&paced, paced.kill, counted, paced.boss.lair), kills);
+            let got = grants(&struck, player);
+            assert!(got.contains(&boss), "{paced:?} {got:?}");
+            assert!(got.iter().all(|&(_, k)| k == kills || player == alice));
+        }
+        let alice_counts = if paced.cap_clears { eight } else { zone };
+        let clear = |at| (pay(&paced, paced.lair, at, 1.0), 0);
+        assert_eq!(grants(&after, alice), [clear(alice_counts)], "{paced:?}");
+        assert_eq!(grants(&after, bob), [clear(zone)], "{paced:?}");
+        assert!(grants(&after, carol).is_empty(), "{after:?}");
+        if paced.slowdown == 1.0 {
+            assert_eq!(grants(&after, alice), [(xp.lair[8], 0)]);
+        }
+    }
+}
+
+/// A zone level 12 world of the made-up lairs, with [`content_for_shots`]' shooters and `data`,
+/// and Alice, Bob and Carol in it, every class of Alice's at level 22 and of the others' at 30.
+fn xp_world(data: Arc<libretrv_world::data::Data>) -> (Harness, [EntityId; 3]) {
+    let mut content = Arc::unwrap_or_clone(content_for_shots(1.0, 3.0));
+    content.data = data;
+    let mut t = harness_of(Store::open_in_memory().unwrap(), Arc::new(content), kits);
+    let zone = ZoneLevel::new(12).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, zone).unwrap();
+    let classes: Vec<_> = (t.registry.content().classes.iter())
+        .map(|class| class.id)
+        .collect();
+    let mut players = [EntityId(0); 3];
+    for (session, name, level) in [(1, "Alice", 22), (2, "Bob", 30), (3, "Carol", 30)] {
+        let progress = classes
+            .iter()
+            .map(|&class| (class, libretrv_world::Progress::at(level, 0)));
+        let mut seed = PlayerSeed::new(t.account(name)).with_progress(progress.collect());
+        // Its bullets at their shooter's speed.
+        seed.base_stats[27] = 1.0;
+        let joined = t
+            .registry
+            .join(&mut t.store, world, SessionId(session), seed);
+        players[usize::try_from(session).unwrap() - 1] = joined_entity(&joined.unwrap(), session);
+    }
+    (t, players)
+}
+
+/// A blow that fells an Uber 9 lair's boss (49,400,000 health, mob_tiers.yaml) in a few.
+const FELLING: DamageInfo = DamageInfo {
+    flat: 10_000_000,
+    ..BLOW
+};
+
+/// Alice beside the first lair's boss of [`xp_world`]'s world, Bob in the lair and Carol 20
+/// blocks outside it from `start`; she strikes until the boss falls: the events of the strike
+/// that felled it, then of a second of ticks.
+fn lair_cleared(
+    t: &mut Harness,
+    start: Instant,
+) -> (Vec<libretrv_world::Outgoing>, Vec<libretrv_world::Outgoing>) {
+    let world = t.registry.world_of(SessionId(1)).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let ground = ground_of(TierWorld::of_row(&row).unwrap(), kits());
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let spots = dungeon.spots();
+    let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
+    let here = stand(*boss_at);
+    for (session, x, z) in [(1, 1.5, 0.0), (2, 0.0, 2.5), (3, 0.0, 20.0)] {
+        put(t, session, [here[0] + x, here[1], here[2] + z]);
+    }
+    let woke = t.registry.tick(start);
+    let boss = woke.iter().find_map(|outgoing| match &outgoing.event {
+        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_") => Some(view.entity),
+        _ => None,
+    });
+    let boss = boss.expect("the lair wakes");
+    let felled = |outgoing: &libretrv_world::Outgoing| matches!(outgoing.event, WorldEvent::MobHit { mob, died: true, .. } if mob == boss);
+    let mut now = start;
+    loop {
+        now += Duration::from_millis(40);
+        assert!(now < start + Duration::from_secs(20), "the boss lives");
+        let struck = t.registry.strike(
+            SessionId(1),
+            Strike::Ability,
+            Some(&FELLING),
+            now,
+            &everyone,
+        );
+        let struck = struck.unwrap().events;
+        if struck.iter().any(felled) {
+            let ticks = (1..=25).map(|step| now + Duration::from_millis(40 * step));
+            let after = ticks.flat_map(|at| t.registry.tick(at)).collect();
+            return (struck, after);
+        }
+        t.registry.tick(now);
+    }
+}
+
+/// `session`'s player moved to `at`.
+fn put(t: &mut Harness, session: u64, at: [f32; 3]) {
+    let at = Position::new(at[0], at[1], at[2]);
+    let moved = t
+        .registry
+        .move_player(SessionId(session), at, Rotation::default(), [0.0; 3]);
+    moved.unwrap();
+}
+
+/// The experience grants of `player` that the first player is told of among `told`, as amount
+/// and kills.
+fn grants(told: &[libretrv_world::Outgoing], player: EntityId) -> Vec<(u32, u32)> {
+    let told = told.iter().filter(|outgoing| outgoing.to == SessionId(1));
+    let gained = told.filter_map(|outgoing| match outgoing.event {
+        WorldEvent::ExperienceGained {
+            player: whose,
+            amount,
+            kills,
+            ..
+        } if whose == player => Some((amount, kills)),
+        _ => None,
+    });
+    gained.collect()
+}
+
+#[test]
+fn an_adventure_world_tells_its_player_what_it_has_seen() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    let joined = t
+        .registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let seen = |events: &[WorldEvent]| -> Vec<libretrv_world::explored::Region> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                WorldEvent::Explored { regions } => Some(regions.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let first = seen(&to(&joined, 1));
+    assert!(
+        !first.is_empty(),
+        "the cells around its spawn, at its entry"
+    );
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let mut known = libretrv_world::explored::Explored::default();
+    known.reveal(spawn.to_array());
+    assert_eq!(first, known.regions());
+    // Standing still tells nothing; going 600 blocks tells the regions it saw anew.
+    let moved = t
+        .registry
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
+        .unwrap();
+    assert!(seen(&to(&moved, 1)).is_empty());
+    let far = Position::new(spawn.x + 600.0, spawn.y, spawn.z);
+    let moved = t
+        .registry
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let next = seen(&to(&moved, 1));
+    assert!(!next.is_empty());
+    // It leaves and comes back: what it saw comes back with it, both places.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let again = t
+        .registry
+        .join(&mut t.store, world, SessionId(2), PlayerSeed::new(alice))
+        .unwrap();
+    let back = seen(&to(&again, 2));
+    known.reveal(far.to_array());
+    assert_eq!(back, known.regions());
+    // The hub's players get none.
+    let bob = t.account("Bob");
+    let hub = t
+        .registry
+        .join_hub(&mut t.store, SessionId(3), PlayerSeed::new(bob))
+        .unwrap();
+    assert!(seen(&to(&hub, 3)).is_empty());
+}
+
+#[test]
+fn attacks_wear_an_adventure_worlds_ground() {
+    use libretrv_world::attack::AttackReach;
+    use libretrv_world::wear::BlockTool;
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let instance = t.registry.instance(world).unwrap();
+    let below = libretrv_world::BlockPos::new(
+        spawn.x.floor() as i32,
+        spawn.y.floor() as i32 - 1,
+        spawn.z.floor() as i32,
+    );
+    eprintln!(
+        "spawn {spawn:?} below {:?} cell {:?} block {:?}",
+        below,
+        instance.cell_at(below, false),
+        instance.block_at(below)
+    );
+    let tool = BlockTool {
+        power: 200,
+        damage: 100,
+        damage_type: 0,
+    };
+    let hits = t
+        .registry
+        .attack_blocks(SessionId(1), AttackReach::Around, tool, Instant::now())
+        .unwrap();
+    assert!(!hits.events.is_empty(), "the ground under it wears");
+}
+
+/// The residents the ticks from `start` wake, one check apart, for `checks` checks: the views of
+/// the open ground's mobs, and how many of those listed in `watched` went back to sleep.
+fn residents_over(
+    t: &mut Harness,
+    start: Instant,
+    checks: u32,
+    watched: &[MobView],
+) -> (Vec<MobView>, usize) {
+    let spawn_check = tuning().spawner.check;
+    let mut born = Vec::new();
+    let mut slept = 0;
+    for check in 0..checks {
+        for event in to(&t.registry.tick(start + spawn_check * check), 1) {
+            match event {
+                WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
+                    born.push(view);
+                }
+                WorldEvent::MobRemoved { mob, .. }
+                    if watched.iter().any(|view| view.entity == mob) =>
+                {
+                    slept += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    (born, slept)
+}
+
+#[test]
+fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
+    use libretrv_world::spawner::SPAWN_CLEAR;
+    let spawner = tuning().spawner;
+    let (spawn_check, sleep_after) = (spawner.check, spawner.sleep_after);
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    assert!(!born.is_empty(), "the ground round the spawn has residents");
+    for view in &born {
+        let [dx, dz] = [view.position[0] - spawn.x, view.position[2] - spawn.z];
+        let away = (dx * dx + dz * dz).sqrt();
+        assert!(away <= spawner.wake_radius + 1.0, "{view:?}");
+        assert!(
+            away >= SPAWN_CLEAR - 1.0,
+            "the spawn's ring stays clear: {view:?}"
+        );
+    }
+    // Standing still, nothing new comes: the columns are populated and their residents awake.
+    let (again, _) = residents_over(&mut t, start + spawn_check * 2, 5, &[]);
+    assert!(again.is_empty(), "{again:?}");
+    // Far away, those left behind go to sleep, and the residents there wake.
+    let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
+    t.registry
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let later = start + spawn_check * 7;
+    let (_, slept) = residents_over(&mut t, later, 2, &born);
+    assert_eq!(slept, 0, "not before sleep_after");
+    let (_, slept) = residents_over(&mut t, later + sleep_after + spawn_check, 2, &born);
+    assert_eq!(slept, born.len());
+    // Back at the spawn, the same residents wake at their homes, and no others.
+    t.registry
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let back = later + sleep_after * 3;
+    let (woke, _) = residents_over(&mut t, back, 3, &[]);
+    assert_eq!(homes(&woke), homes(&born));
+    assert!(
+        woke.iter()
+            .all(|view| born.iter().all(|first| first.entity != view.entity))
+    );
+}
+
+/// Alice stands on `victim` in `world` from `now` and strikes until it dies; the time after.
+fn kill(t: &mut Harness, world: WorldId, victim: &MobView, mut now: Instant) -> Instant {
+    let on = Position::new(victim.position[0], victim.position[1], victim.position[2]);
+    t.registry
+        .move_player(SessionId(1), on, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let everyone = |_| true;
+    let died = (0..40).any(|_| {
+        t.registry
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
+            .unwrap();
+        now += Duration::from_millis(100);
+        t.registry.tick(now);
+        t.registry
+            .instance(world)
+            .unwrap()
+            .mob(victim.entity)
+            .is_none()
+    });
+    assert!(died, "no kill within forty strikes");
+    now
+}
+
+/// The home and kind of each of `views`, sorted.
+fn homes(views: &[MobView]) -> Vec<([i32; 3], String)> {
+    let mut homes: Vec<([i32; 3], String)> = views
+        .iter()
+        .map(|view| (view.home, view.kind.clone()))
+        .collect();
+    homes.sort();
+    homes
+}
+
+#[test]
+fn a_killed_resident_never_comes_back() {
+    let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    let victim = born.first().expect("a resident").clone();
+    let now = kill(&mut t, world, &victim, start + spawn_check * 2);
+    // Away until the others sleep, then back: the others wake, the killed one does not.
+    let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
+    t.registry
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let later = now + spawn_check;
+    residents_over(&mut t, later, 2, &[]);
+    residents_over(&mut t, later + sleep_after + spawn_check, 2, &[]);
+    t.registry
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let (woke, _) = residents_over(&mut t, later + sleep_after * 3, 3, &[]);
+    assert_eq!(woke.len(), born.len() - 1, "{woke:?}");
+    assert!(
+        !woke
+            .iter()
+            .any(|view| view.home == victim.home && view.kind == victim.kind)
+    );
+}
+
+#[test]
+fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() {
+    let spawn_check = tuning().spawner.check;
+    let adept = ZoneLevel::new(1).unwrap();
+    let mut t = harness();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    let enter = |t: &mut Harness| {
+        t.registry
+            .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+            .unwrap();
+    };
+    enter(&mut t);
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    let victim = born.first().expect("a resident").clone();
+    let now = kill(&mut t, world, &victim, start + spawn_check * 2);
+    // trvd's timer writes the kill; then trvd stops.
+    t.registry.flush_due(&mut t.store, now).unwrap();
+    assert_eq!(
+        t.store.worlds().dead_residents(world).unwrap(),
+        [victim.home]
+    );
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    t.registry.flush_all(&mut t.store).unwrap();
+    let store = std::mem::replace(&mut t.store, Store::open_in_memory().unwrap());
+    drop(t);
+
+    // Started anew on the same database: the same residents but the killed one.
+    let mut t = harness_with(store, content_with_chest());
+    assert_eq!(
+        t.registry.fixed_tier_world(&mut t.store, adept).unwrap(),
+        world
+    );
+    enter(&mut t);
+    let (woke, _) = residents_over(&mut t, Instant::now(), 2, &[]);
+    let mut alive = homes(&born);
+    alive.retain(|(home, _)| *home != victim.home);
+    assert_eq!(homes(&woke), alive);
+
+    // Made anew from the same seed, the world's columns populate anew, the killed one too.
+    let seed = t.store.worlds().get(world).unwrap().unwrap().seed.unwrap();
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    t.registry
+        .admin_regenerate(&mut t.store, admin(), world, u32::try_from(seed).unwrap())
+        .unwrap();
+    assert!(t.store.worlds().dead_residents(world).unwrap().is_empty());
+    enter(&mut t);
+    let (again, _) = residents_over(&mut t, Instant::now(), 2, &[]);
+    assert_eq!(homes(&again), homes(&born));
+}
+
+#[test]
+fn a_world_reset_brings_the_killed_residents_back() {
+    let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let spawn = t
+        .registry
+        .instance(world)
+        .unwrap()
+        .player(SessionId(1))
+        .unwrap()
+        .position;
+    let start = Instant::now();
+    let (born, _) = residents_over(&mut t, start, 2, &[]);
+    let first = born.first().expect("a resident").clone();
+    let now = kill(&mut t, world, &first, start + spawn_check * 2);
+    t.registry.flush_due(&mut t.store, now).unwrap();
+    // A second kill, not yet written when the reset comes.
+    let second = born.get(1).expect("two residents").clone();
+    let now = kill(&mut t, world, &second, now);
+    t.registry
+        .admin_reset(&mut t.store, admin(), world)
+        .unwrap();
+    t.registry.flush_all(&mut t.store).unwrap();
+    assert!(t.store.worlds().dead_residents(world).unwrap().is_empty());
+    // Away until the others sleep, then back: every resident wakes, the killed ones too.
+    let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
+    t.registry
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let later = now + spawn_check;
+    residents_over(&mut t, later, 2, &[]);
+    residents_over(&mut t, later + sleep_after + spawn_check, 2, &[]);
+    t.registry
+        .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let (woke, _) = residents_over(&mut t, later + sleep_after * 3, 3, &[]);
+    assert_eq!(homes(&woke), homes(&born));
+}
+
+#[test]
+fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_the_cave() {
+    use libretrv_world::adventure::dungeons::CLEAR_MARGIN;
+    let spawn_check = tuning().spawner.check;
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let ground = ground(TierWorld::of_row(&row).unwrap());
+    // The cave open to the sky nearest the spawn, and a floor well under its ground.
+    let mut grid: Vec<(i32, i32)> = (-400..400)
+        .step_by(3)
+        .flat_map(|x| (-400..400).step_by(3).map(move |z| (x, z)))
+        .collect();
+    grid.sort_by_key(|&(x, z)| x * x + z * z);
+    let cave = grid.into_iter().find_map(|(x, z)| {
+        if !ground.open(x, z) {
+            return None;
+        }
+        let top = ground.height(x, z);
+        (0..top - 6)
+            .rev()
+            .find(|&y| {
+                ground.solid(x, y - 1, z) && !ground.solid(x, y, z) && !ground.solid(x, y + 1, z)
+            })
+            .map(|y| (x, y, z))
+    });
+    let Some((x, y, z)) = cave else {
+        eprintln!("no open cave in the test world: skipped");
+        return;
+    };
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let floor = Position::new(x as f32 + 0.5, y as f32, z as f32 + 0.5);
+    t.registry
+        .move_player(SessionId(1), floor, Rotation::default(), [0.0; 3])
+        .unwrap();
+    let start = Instant::now();
+    let mut born = Vec::new();
+    for check in 0..20 {
+        let now = start + spawn_check * check;
+        born.extend(
+            to(&t.registry.tick(now), 1)
+                .into_iter()
+                .filter_map(|event| match event {
+                    WorldEvent::MobSpawned(view) if all_kinds().contains(view.kind.as_str()) => {
+                        Some(view)
+                    }
+                    _ => None,
+                }),
+        );
+    }
+    // The residents near it, each on the ground's top, none down in the cave by it; a dungeon's
+    // own mobs are none of them.
+    let residents = born.iter().filter(|view| {
+        let [bx, _, bz] = view.home;
+        ground.dungeons_covering(bx, bz, CLEAR_MARGIN).is_empty()
+    });
+    let residents: Vec<&MobView> = residents.collect();
+    assert!(!residents.is_empty(), "{born:?}");
+    for view in residents {
+        let [bx, _, bz] = view.home;
+        assert!(
+            view.home[1] > ground.height(bx, bz),
+            "on the ground's top: {view:?}"
+        );
+        assert!(view.home[1] > y + 4, "not in the cave: {view:?}");
+    }
+}

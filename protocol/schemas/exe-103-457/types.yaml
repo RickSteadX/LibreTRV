@@ -1,7 +1,7 @@
 # Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
 # Types p1-103-455 does not name come from the 103-457 exe: EXE_<type id>, or a name proposed
 # from the client's code (INFERRED, in their notes); their exe_hits are the 103-457 counts, which
-# profiles/STABLE-103-457-A-339204.yaml listed until step 1.6 of docs/refactor.md and a rerun
+# profiles/STABLE-103-457-A-339204.yaml listed once, and a rerun
 # carries over from this file. The other entries keep their 103-455 counts.
 # Top-level message types of schema set p1-103-455: name -> 32-bit type id (little-endian on the wire).
 # Keep entries sorted by name. Ids are "0x" and eight hex digits. exe_hits counts little-endian
@@ -4153,7 +4153,7 @@ WORLD_COLUMN_REQUEST:
     the player''s column, and a column inside the view circle that it does not hold while it holds the four beside it waits
     in a set with the time it was found; one that waits more than 2.5 s (the double at 0x1410e4cb8) goes out as this message,
     fields 0 and 1 its origin in blocks, and leaves the set, so it is asked for again while it is still missing. Sent on
-    the world connection (OBSERVED: troved''s logs of 2026-10-21 to 2026-10-23, about every 4 s while one column was missing).
+    the world connection (OBSERVED: trvd''s logs of 2026-10-21 to 2026-10-23, about every 4 s while one column was missing).
     Not in S1 or s1b, so how the official server answers is UNKNOWN; INFERRED: with the column''s WORLD_MAP_DATA. Named
     VIEW_SETTINGS before 2026-10-23 from where its builder reads the view distance (INFERRED then).'
 WORLD_004DBA16:

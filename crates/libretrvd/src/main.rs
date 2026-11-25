@@ -1,0 +1,155 @@
+//! The `trvd` binary: `trvd [--config PATH]` runs the server, `trvd check-config` checks
+//! a configuration. The work is in the `trvd` library.
+//!
+//! Exit status: 0 after SIGTERM or SIGINT, 1 when startup failed or trvd stopped on its own
+//! (its admin endpoint failed; systemd's `Restart=on-failure` then restarts it), 2 for a
+//! configuration or command-line problem.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::Parser;
+use libretrvd::cli::{Cli, Command};
+use libretrvd::{Config, Notifier, ServerBuilder, SystemdNotifier, logging, startup};
+use tracing::{error, info, warn};
+
+/// Configuration or command-line problem.
+const EXIT_CONFIG: u8 = 2;
+/// Startup or runtime failure.
+const EXIT_FAILURE: u8 = 1;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Command::CheckConfig) => {
+            let mut stdout = std::io::stdout();
+            if startup::check_config(&cli.config, &mut stdout) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(EXIT_FAILURE)
+            }
+        }
+        None => run(&cli),
+    }
+}
+
+fn run(cli: &Cli) -> ExitCode {
+    let config = match Config::load(&cli.config) {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("trvd: {error}");
+            return ExitCode::from(EXIT_CONFIG);
+        }
+    };
+    let exemptions = logging::Exemptions::from_config(&cli.config, &config);
+    let telemetry = config.telemetry.enabled;
+    if let Err(error) = logging::init_with(
+        &config.logging.level,
+        config.logging.format,
+        exemptions,
+        telemetry,
+    ) {
+        eprintln!("trvd: {error}");
+        return ExitCode::from(EXIT_CONFIG);
+    }
+    if telemetry {
+        libretrvd::telemetry::install_panic_hook();
+    }
+    for warning in config.warnings() {
+        warn!(key = %warning.key, "{}", warning.message);
+    }
+    let notifier: Arc<dyn Notifier> = Arc::new(SystemdNotifier);
+    notifier.status("starting: checking the install and the protocol profile");
+    // The hub entry with the players trvd builds: refused on the placeholder content, which
+    // builds none.
+    let loaded = startup::prepare(&config)
+        .and_then(|prepared| prepared.world_entry().map(|entry| (prepared, entry)));
+    let (prepared, entry) = match loaded {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            error!("{error}");
+            notifier.status(&format!("failed: {error}"));
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("trvd")
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            error!(%error, "cannot start the async runtime");
+            return ExitCode::from(EXIT_FAILURE);
+        }
+    };
+    let version_check = prepared.profile.version_check.value.clone();
+    let build = prepared.profile.build.clone();
+    let outcome = runtime.block_on(async move {
+        let mut builder =
+            ServerBuilder::from_config(&config, prepared.keys, version_check, Some(build))?
+                .world_content(prepared.content)
+                .hub_entry(entry)
+                .notifier(Arc::clone(&notifier));
+        if let Some(mobs) = prepared.mobs {
+            builder = builder.mobs(mobs);
+        }
+        if let Some(decorations) = prepared.decorations {
+            builder = builder.decorations(decorations);
+        }
+        if let Some(dungeons) = prepared.dungeons {
+            builder = builder.dungeons(dungeons);
+        }
+        if let Some(tower) = prepared.tower {
+            builder = builder.tower(tower);
+        }
+        if let Some(templates) = prepared.spawn_templates {
+            builder = builder.spawn_templates(templates);
+        }
+        if let Some(books) = prepared.product_books {
+            builder = builder.product_books(books);
+        }
+        if let Some(data) = prepared.store {
+            builder = builder.store_data(data);
+        }
+        if let Some(columns) = prepared.map_columns {
+            builder = builder.map_columns(columns);
+        }
+        let server = builder.start().await?;
+        Ok::<_, libretrvd::StartError>(server.run_until(shutdown_signal()).await)
+    });
+    match outcome {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(stopped)) => {
+            error!("trvd stopped on its own: {stopped}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+        Err(error) => {
+            error!("{error}");
+            ExitCode::from(EXIT_FAILURE)
+        }
+    }
+}
+
+/// Completes at SIGTERM or SIGINT.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ = terminate.recv() => info!("SIGTERM received"),
+                result = tokio::signal::ctrl_c() => match result {
+                    Ok(()) => info!("SIGINT received"),
+                    Err(error) => error!(%error, "cannot wait for SIGINT"),
+                },
+            }
+        }
+        Err(error) => {
+            error!(%error, "cannot listen for SIGTERM; only SIGINT stops trvd");
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                error!(%error, "cannot wait for SIGINT either");
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+}

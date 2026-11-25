@@ -1,0 +1,33 @@
+[package]
+name = "libretrv-admin-gui"
+description = "Local web GUI for trvd's admin methods, over the admin socket"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trv-admin-gui"
+path = "src/main.rs"
+# The library of the same name carries the documentation.
+doc = false
+
+[dependencies]
+libretrv-admin.workspace = true
+clap = { workspace = true, features = ["env"] }
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# The end-to-end test runs trvd in-process against a database in a temporary directory.
+libretrvd.workspace = true
+libretrv-store.workspace = true
+libretrv-content.workspace = true
+# The player of the end-to-end test: the headless test client, not the game.
+libretrv-client.workspace = true

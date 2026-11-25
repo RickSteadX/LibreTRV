@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="trv-token" content="{{TOKEN}}">
+<title>TRV admin</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <h1>TRV admin</h1>
+  <div id="context">
+    <label>Account <input id="ctx-account" list="dl-accounts" placeholder="id or name" autocomplete="off"></label>
+    <label>World <input id="ctx-world" list="dl-worlds" placeholder="id or name" autocomplete="off"></label>
+    <label>Puppet <input id="ctx-puppet" list="dl-puppets" placeholder="id" autocomplete="off"></label>
+    <button id="refresh" type="button" title="Reload accounts, worlds, puppets and mobs">Refresh lists</button>
+  </div>
+  <span id="server"></span>
+</header>
+<nav id="tabs"></nav>
+<main>
+  <section id="panel"></section>
+  <aside id="log">
+    <div class="logbar">
+      <h2>Results</h2>
+      <button id="clear" type="button">Clear</button>
+    </div>
+    <div id="entries"></div>
+  </aside>
+</main>
+<datalist id="dl-accounts"></datalist>
+<datalist id="dl-worlds"></datalist>
+<datalist id="dl-puppets"></datalist>
+<datalist id="dl-mobs"></datalist>
+<datalist id="dl-prefabs"></datalist>
+<script src="/app.js"></script>
+</body>
+</html>

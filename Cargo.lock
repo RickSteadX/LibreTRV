@@ -663,6 +663,306 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libretrv-admin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "libretrv-admin-gui"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "getrandom",
+ "libretrv-admin",
+ "libretrv-client",
+ "libretrv-content",
+ "libretrv-store",
+ "libretrvd",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "libretrv-bench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libretrv-admin",
+ "libretrv-client",
+ "libretrv-codec",
+ "libretrv-hc",
+ "libretrv-world",
+ "libretrvd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
+name = "libretrv-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "futures",
+ "getrandom",
+ "ipnet",
+ "libretrv-codec",
+ "libretrv-entity",
+ "libretrv-frame",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "libretrv-codec"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "hex",
+ "libretrv-proto-gen",
+ "libretrv-schema",
+ "proptest",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "libretrv-content"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "globset",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "libretrv-entity"
+version = "0.1.0"
+dependencies = [
+ "libretrv-content",
+ "serde",
+ "serde_norway",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "libretrv-frame"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "bytes",
+ "cfb-mode",
+ "cipher",
+ "flate2",
+ "futures",
+ "proptest",
+ "serde",
+ "serde_norway",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "libretrv-hc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "clap",
+ "futures",
+ "libretrv-client",
+ "libretrv-codec",
+ "libretrv-content",
+ "libretrv-frame",
+ "libretrv-schema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "libretrv-proto-gen"
+version = "0.1.0"
+dependencies = [
+ "heck",
+ "libretrv-schema",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "libretrv-schema"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_norway",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "libretrv-store"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+]
+
+[[package]]
+name = "libretrv-tools"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "bytes",
+ "cfb-mode",
+ "cipher",
+ "clap",
+ "etherparse",
+ "flate2",
+ "hex",
+ "ipnet",
+ "libretrv-codec",
+ "libretrv-content",
+ "libretrv-entity",
+ "libretrv-frame",
+ "libretrv-schema",
+ "libretrv-store",
+ "libretrv-world",
+ "libretrvd",
+ "pcap-file",
+ "proptest",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "libretrv-world"
+version = "0.1.0"
+dependencies = [
+ "libretrv-content",
+ "libretrv-store",
+ "proptest",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "libretrvctl"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libretrv-admin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "libretrvd"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "clap",
+ "flate2",
+ "futures",
+ "getrandom",
+ "ipnet",
+ "libretrv-admin",
+ "libretrv-client",
+ "libretrv-codec",
+ "libretrv-content",
+ "libretrv-entity",
+ "libretrv-frame",
+ "libretrv-schema",
+ "libretrv-store",
+ "libretrv-world",
+ "regex",
+ "rusqlite",
+ "sd-notify",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.38.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1444,306 +1744,6 @@ dependencies = [
  "tracing-core",
  "tracing-log",
  "tracing-serde",
-]
-
-[[package]]
-name = "trove-admin"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "trove-admin-gui"
-version = "0.1.0"
-dependencies = [
- "clap",
- "getrandom",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "trove-admin",
- "trove-client",
- "trove-content",
- "trove-store",
- "troved",
-]
-
-[[package]]
-name = "trove-bench"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "serde",
- "serde_json",
- "sha2",
- "tokio",
- "trove-admin",
- "trove-client",
- "trove-codec",
- "trove-hc",
- "trove-world",
- "troved",
-]
-
-[[package]]
-name = "trove-client"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "flate2",
- "futures",
- "getrandom",
- "ipnet",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-util",
- "tracing",
- "trove-codec",
- "trove-entity",
- "trove-frame",
- "zeroize",
-]
-
-[[package]]
-name = "trove-codec"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "flate2",
- "hex",
- "proptest",
- "roxmltree",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tracing",
- "trove-proto-gen",
- "trove-schema",
- "zeroize",
-]
-
-[[package]]
-name = "trove-content"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "flate2",
- "globset",
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "trove-entity"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_norway",
- "thiserror 2.0.21",
- "trove-content",
-]
-
-[[package]]
-name = "trove-frame"
-version = "0.1.0"
-dependencies = [
- "aes",
- "bytes",
- "cfb-mode",
- "cipher",
- "flate2",
- "futures",
- "proptest",
- "serde",
- "serde_norway",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "zeroize",
-]
-
-[[package]]
-name = "trove-hc"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytes",
- "clap",
- "futures",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "trove-client",
- "trove-codec",
- "trove-content",
- "trove-frame",
- "trove-schema",
-]
-
-[[package]]
-name = "trove-proto-gen"
-version = "0.1.0"
-dependencies = [
- "heck",
- "prettyplease",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
- "tempfile",
- "thiserror 2.0.21",
- "trove-schema",
-]
-
-[[package]]
-name = "trove-schema"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_norway",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "trove-store"
-version = "0.1.0"
-dependencies = [
- "hex",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tracing",
-]
-
-[[package]]
-name = "trove-tools"
-version = "0.1.0"
-dependencies = [
- "aes",
- "bytes",
- "cfb-mode",
- "cipher",
- "clap",
- "etherparse",
- "flate2",
- "hex",
- "ipnet",
- "pcap-file",
- "proptest",
- "regex",
- "rustix",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tracing",
- "tracing-subscriber",
- "trove-codec",
- "trove-content",
- "trove-entity",
- "trove-frame",
- "trove-schema",
- "trove-store",
- "trove-world",
- "troved",
- "zeroize",
-]
-
-[[package]]
-name = "trove-world"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "serde",
- "serde_json",
- "serde_norway",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "trove-content",
- "trove-store",
-]
-
-[[package]]
-name = "trovectl"
-version = "0.1.0"
-dependencies = [
- "clap",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "trove-admin",
-]
-
-[[package]]
-name = "troved"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "clap",
- "flate2",
- "futures",
- "getrandom",
- "ipnet",
- "regex",
- "rusqlite",
- "sd-notify",
- "serde",
- "serde_json",
- "serde_norway",
- "socket2",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "trove-admin",
- "trove-client",
- "trove-codec",
- "trove-content",
- "trove-entity",
- "trove-frame",
- "trove-schema",
- "trove-store",
- "trove-world",
- "zeroize",
 ]
 
 [[package]]

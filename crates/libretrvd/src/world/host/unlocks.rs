@@ -1,0 +1,521 @@
+//! A player's unlocks: a recipe item it learns, an unlocker or a stash it uses, and what a craft's
+//! results grant beyond items.
+//!
+//! A recipe item's `Consume` names the item (`crate::world::game` takes both forms;
+//! [`WorldHost::consume_item`]). When the item teaches recipes the player lacks (its 0x1BE field
+//! 8, `libretrv_content::tables::ItemDef::teaches`), the store keeps them ([`RECIPE_COLLECTION`]
+//! rows), one of the item is taken, and the player gets `OnConsumed`
+//! ([`protocol::recipe_learnt`]), the update of its slot, then its recipes whole in 0x1BC field 1
+//! (`super::collections`). When it teaches none the player lacks, the item stays and the player
+//! gets `RECIPE_UNLOCK_FAIL`, which shows `$RecipeUnlockFail` (FACT). The forms are the dragon
+//! souls' (OBSERVED) and the exe's (FACT); the official answer to a recipe item is UNKNOWN. An item's
+//! own requirement (component 0x1DE: the gardening tomes' profession) is tested first, and one
+//! not met answers nothing, as the client tests it before it sends (FACT). A recipe stash (0x1BE
+//! fields 5 to 7, `libretrv_content::tables::RandomUnlock`: the Super Recipe Stash, the Spring Recipe
+//! and the biome recipe unlockers) teaches one recipe of its groups the player lacks, drawn
+//! evenly, named first in `SetRandomCollectableName` ([`protocol::random_collectable`]). A recipe
+//! item of the badge's tag that leaves its player knowing every recipe of the tag's items teaches
+//! the badge's too (tuning.yaml's `gardening`: the Evolving seed's, the
+//! "Gardening Recipes" badge's claim, whose badge the tier `garden_recipe_badge` pays,
+//! `super::badges`), and is used up for it alone when the player knew the rest already.
+//!
+//! An unlocker's other collectables of field 8 (a mount, an ally, wings, a style, a costume, an
+//! aura, ...) are used up the same way for those the account has not earned, kept as its rows with
+//! what each brings (`super::collections`); one of field 9 (the Golden Dragon
+//! Effigy) and a stash of other kinds (the collection tables' groups) draw one evenly, named
+//! first. An unlocker of nothing new stays and nothing answers (INFERRED: the client refuses a
+//! collectable it owns, FACT `FUN_140237730`). A craft's claim pays its collectables too.
+//!
+//! A dragon soul (0x25A `{0: dragon, 1: souls}`) is used up for its souls, `OnConsumed` and the own
+//! 0x258 in one frame (OBSERVED, the dragon badges' goldens), its badges then checked. An item a
+//! badge tier of no counter asks consumed (data/metrics.yaml's `badges`) is used up only when that
+//! tier is due next and paid (`super::badges`); else it stays and nothing answers, as before.
+//!
+//! Each recipe and collectable earned in play pays its TRV mastery, told with its source
+//! ([`WorldHost::collected_mastery`]: a recipe the source Recipe's points times its multiplier); an
+//! admin's grant pays none.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use libretrv_codec::RawMessage;
+use libretrv_content::tables::{
+    ItemDef, RecipeBook, RecipeItem, collection_type, recipe_item_type,
+};
+use libretrv_store::{RECIPE_COLLECTION, Store};
+use libretrv_world::lootbox::draw_evenly;
+use libretrv_world::{ContainerKind, EntityId, Outgoing, SessionId, WorldContent, WorldEvent};
+use tracing::{debug, warn};
+
+use super::tally::DRAGONS;
+use super::{Delivery, Member, WorldHost};
+use crate::protocol;
+use crate::world::content::{Collected, OwnIds, PlayerBuilder, PlayerProfile, class_of_grant};
+
+/// What a craft's result grants: recipes as the registry spells them, classes by
+/// file stem, collectables by `KCollectionType` and key.
+#[derive(Debug, Default)]
+struct Granted {
+    recipes: Vec<String>,
+    classes: Vec<String>,
+    collectables: Vec<(i64, String)>,
+}
+
+impl Granted {
+    /// Whether the player of `member`, who owns the classes `owned`, lacks any of it: a recipe it
+    /// did not unlock, a class it does not own, a collectable it did not earn (the switch aside,
+    /// `super::collections`).
+    fn lacked(
+        &self,
+        (book, players): (&RecipeBook, &PlayerBuilder),
+        member: &Member,
+        owned: &[String],
+    ) -> bool {
+        let earned = |(kind, key): &(i64, String)| players.earned_of(&member.collected, *kind, key);
+        !lacking(book, &member.recipes, &self.recipes).is_empty()
+            || self.classes.iter().any(|class| !owned.contains(class))
+            || !self.collectables.iter().all(earned)
+    }
+
+    fn add(&mut self, more: Self) {
+        self.recipes.extend(more.recipes);
+        self.classes.extend(more.classes);
+        self.collectables.extend(more.collectables);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.recipes.is_empty() && self.classes.is_empty() && self.collectables.is_empty()
+    }
+}
+
+/// Whether the player of `member`, who owns the classes `owned`, lacks what `result` grants; `None`
+/// for a result trvd does not grant ([`granted`]). The host's answer to
+/// `libretrv_world::CraftRequest::lacks`.
+pub(super) fn lacks(
+    content: &WorldContent,
+    players: &PlayerBuilder,
+    member: &Member,
+    owned: &[String],
+    result: &RecipeItem,
+) -> Option<bool> {
+    let granted = granted(content, players, result)?;
+    Some(granted.lacked((&content.recipes, players), member, owned))
+}
+
+/// What `result` grants; `None` for a result trvd does not grant: an unknown
+/// recipe or claim, a claim that grants anything else, or a collectable trvd's players do not
+/// own (a fish, a geode companion, a memento).
+fn granted(
+    content: &WorldContent,
+    players: &PlayerBuilder,
+    result: &RecipeItem,
+) -> Option<Granted> {
+    let recipe = |key: &str| content.recipes.get(key).map(|recipe| recipe.id.clone());
+    let collectable = &result.collectable;
+    match result.kind {
+        recipe_item_type::COLLECTABLE if collectable.kind == collection_type::RECIPE => {
+            Some(Granted {
+                recipes: vec![recipe(&collectable.key)?],
+                ..Granted::default()
+            })
+        }
+        recipe_item_type::COLLECTABLE => {
+            let key = players.collectable_key(collectable.kind, &collectable.key)?;
+            Some(Granted {
+                collectables: vec![(collectable.kind, key.to_owned())],
+                ..Granted::default()
+            })
+        }
+        recipe_item_type::CLAIM => {
+            let claim = content.claims.get(&result.claim)?;
+            let class = |grant: &String| {
+                let stem = class_of_grant(grant)?;
+                content.classes.by_key(stem).map(|_| stem.to_owned())
+            };
+            let classes = claim.grants.iter().map(class).collect::<Option<Vec<_>>>()?;
+            let mut granted = Granted {
+                classes,
+                ..Granted::default()
+            };
+            for found in &claim.collectables {
+                if found.kind == collection_type::RECIPE {
+                    granted.recipes.push(recipe(&found.key)?);
+                } else {
+                    let key = players.collectable_key(found.kind, &found.key)?;
+                    granted.collectables.push((found.kind, key.to_owned()));
+                }
+            }
+            (!granted.is_empty()).then_some(granted)
+        }
+        _ => None,
+    }
+}
+
+/// What a stash draws from, each `KCollectionType` and key once, as the registry and the builder
+/// spell them: the recipes of its groups when it draws recipes, and the collectables of its other
+/// kinds in the collection tables' groups of those names (`WorldContent::collections`).
+fn drawn_from(
+    content: &WorldContent,
+    players: &PlayerBuilder,
+    def: &ItemDef,
+) -> Vec<(i64, String)> {
+    let Some(draw) = def.random_unlock.as_ref() else {
+        return Vec::new();
+    };
+    let named = |group: &&(String, Vec<String>)| draw.groups.contains(&group.0);
+    let tables = content.collections.values().flatten().filter(named);
+    let keys = tables.flat_map(|(_, keys)| keys).filter_map(|key| {
+        let kind = players.kind_of(key)?;
+        Some((kind, players.collectable_key(kind, key)?.to_owned()))
+    });
+    let mut drawn: BTreeSet<(i64, String)> =
+        keys.filter(|(kind, _)| draw.kinds.contains(kind)).collect();
+    if draw.kinds.contains(&collection_type::RECIPE) {
+        let recipes = draw
+            .groups
+            .iter()
+            .flat_map(|name| content.recipes.group(name));
+        drawn.extend(recipes.map(|recipe| (collection_type::RECIPE, recipe.id.clone())));
+    }
+    drawn.into_iter().collect()
+}
+
+/// The collectables of `given` (each `KCollectionType` and key) that the player who earned
+/// `collected` has not, with what they bring ([`PlayerBuilder::collectables_given`]).
+fn unearned<'a>(
+    players: &PlayerBuilder,
+    collected: &Collected,
+    given: impl IntoIterator<Item = (i64, &'a str)>,
+) -> Vec<(i64, String)> {
+    let all = players.collectables_given(given).into_iter();
+    all.filter(|(kind, key)| !collected.holds(*kind, key))
+        .collect()
+}
+
+/// The badge's recipe (module docs) that the recipe item `def` teaches beside `new` to a player
+/// knowing `known`, as the registry spells it; none for an item without the badge's tag.
+fn badge_recipe(
+    content: &WorldContent,
+    def: Option<&ItemDef>,
+    known: &BTreeSet<String>,
+    new: &[String],
+) -> Vec<String> {
+    let badge = &content.data.tuning().gardening;
+    let tagged = |def: &ItemDef| def.tags.contains(&badge.badge_tag);
+    if !def.is_some_and(tagged) {
+        return Vec::new();
+    }
+    let book = &content.recipes;
+    let knows = |key: &String| {
+        let id = book.get(key).map(|recipe| &recipe.id);
+        id.is_some_and(|id| known.contains(id) || new.contains(id))
+    };
+    let items = content.items.items.iter().filter(|def| tagged(def));
+    if !items.flat_map(|def| &def.teaches).all(knows) {
+        return Vec::new();
+    }
+    lacking(book, known, std::slice::from_ref(&badge.badge_recipe))
+}
+
+/// The recipes of `keys` that need unlocking and are not in `unlocked`, as the registry spells
+/// them.
+fn lacking(book: &RecipeBook, unlocked: &BTreeSet<String>, keys: &[String]) -> Vec<String> {
+    keys.iter()
+        .filter_map(|key| book.get(key))
+        .filter(|recipe| recipe.needs_unlock && !unlocked.contains(&recipe.id))
+        .map(|recipe| recipe.id.clone())
+        .collect()
+}
+
+impl WorldHost {
+    /// `session`'s player uses `item`, a recipe item, an unlocker or a stash it holds (module
+    /// docs); nothing for an item it does not hold or one that unlocks nothing.
+    pub(crate) fn consume_item(&mut self, store: &mut Store, session: SessionId, item: i64) {
+        let content = Arc::clone(self.registry.content());
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, entity) = (member.account, member.entity);
+        let held = u64::try_from(item)
+            .ok()
+            .and_then(|id| self.registry.inventory(session)?.find(EntityId(id)))
+            .map(|(kind, at, slot)| (kind, at, slot.item.prefab.clone()));
+        let Some((kind, at, prefab)) = held else {
+            debug!(session = %session, "a consume of an item the player does not hold");
+            return;
+        };
+        let def = content.items.get(&prefab);
+        let players = self.entry.players();
+        let teaches = def.map_or(&[][..], |def| def.teaches.as_slice());
+        let unlocks = def.map_or(&[][..], |def| def.unlocks.as_slice());
+        let unlocks: Vec<(i64, &str)> = (unlocks.iter())
+            .filter(|found| found.kind != collection_type::RECIPE)
+            .map(|found| (found.kind, found.key.as_str()))
+            .collect();
+        let drawn = def.map_or_else(Vec::new, |def| drawn_from(&content, players, def));
+        if teaches.is_empty() && drawn.is_empty() && unlocks.is_empty() {
+            if let Some(soul) = def.and_then(|def| def.dragon_soul) {
+                self.consume_soul(store, session, (kind, at, item), soul);
+            } else if let Some((group, rank)) = self.consumed_for(store, session, &prefab) {
+                let paid = self.check_badges(store, session, Some(&prefab));
+                if paid.is_some_and(|paid| paid.get(&group) >= Some(&rank)) {
+                    self.consume_one(store, session, (kind, at, item), Default::default());
+                }
+            } else {
+                debug!(session = %session, prefab = %prefab, "a consume of an item that unlocks nothing");
+            }
+            return;
+        }
+        let requirements = def.map_or(&[][..], |def| def.requirements.as_slice());
+        let owned = store.profile().owned_classes(account).unwrap_or_default();
+        let lacked = |result: &RecipeItem| lacks(&content, players, member, &owned, result);
+        if !self
+            .registry
+            .meets(session, requirements, &lacked, member.mastery.level)
+        {
+            debug!(session = %session, prefab = %prefab, "an item's requirement not met");
+            return;
+        }
+        let collected = &member.collected;
+        let mut new = Granted::default();
+        let seed = crate::admin::roll_seed();
+        // A stash, or an unlocker of one of its list: one of what the player lacks, drawn.
+        let picked = if !drawn.is_empty() {
+            let recipes: Vec<String> = (drawn.iter())
+                .filter(|(kind, _)| *kind == collection_type::RECIPE)
+                .map(|(_, id)| id.clone())
+                .collect();
+            let lacked = lacking(&content.recipes, &member.recipes, &recipes);
+            let lacked = lacked.into_iter().map(|id| (collection_type::RECIPE, id));
+            let others = drawn
+                .iter()
+                .filter(|(kind, _)| *kind != collection_type::RECIPE);
+            let others = others.map(|(kind, key)| (*kind, key.as_str()));
+            let lacked: Vec<(i64, String)> =
+                lacked.chain(unearned(players, collected, others)).collect();
+            draw_evenly(&lacked, seed).cloned()
+        } else if def.is_some_and(|def| def.unlock_one) {
+            let lacked = unlocks
+                .iter()
+                .filter(|found| !unearned(players, collected, [**found]).is_empty());
+            let lacked: Vec<(i64, &str)> = lacked.copied().collect();
+            draw_evenly(&lacked, seed).map(|(kind, key)| (*kind, (*key).to_owned()))
+        } else {
+            new.recipes = lacking(&content.recipes, &member.recipes, teaches);
+            new.collectables = unearned(players, collected, unlocks.iter().copied());
+            None
+        };
+        match &picked {
+            Some((collection_type::RECIPE, id)) => new.recipes.push(id.clone()),
+            Some(found) => new.collectables.push(found.clone()),
+            None => {}
+        }
+        // A player who knew all its recipes before still gets the badge's, the item used.
+        new.recipes
+            .extend(badge_recipe(&content, def, &member.recipes, &new.recipes));
+        if new.is_empty() {
+            // An unlocker of nothing new stays, and nothing answers (the client refuses its use).
+            let recipe = drawn
+                .iter()
+                .any(|(kind, _)| *kind == collection_type::RECIPE);
+            if !teaches.is_empty() || recipe {
+                let first = teaches.first().map_or("", String::as_str);
+                let known = protocol::recipe_unlock_fail(first);
+                self.deliver_frame(session, vec![known], Delivery::Reliable);
+            }
+            return;
+        }
+        let picked = picked.map(|(drawn, key)| {
+            protocol::random_collectable(entity.0, kind.index(), item, &key, drawn)
+        });
+        let around = (picked.into_iter().collect(), Vec::new());
+        if self.consume_one(store, session, (kind, at, item), around) {
+            self.unlock(store, session, &new);
+        }
+    }
+
+    /// `session`'s player uses up its dragon soul `item`, held in `kind` at `at`, for its `souls`
+    /// of a dragon (module docs).
+    fn consume_soul(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        held: (ContainerKind, usize, i64),
+        (dragon, souls): (i64, i64),
+    ) {
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let tally = member.tally.as_ref();
+        let Some(tally) = tally.filter(|_| (0..DRAGONS as i64).contains(&dragon)) else {
+            debug!(session = %session, dragon, "a dragon soul not counted");
+            return;
+        };
+        let total = tally.souls_of(dragon).saturating_add(souls);
+        let count = tally.souls().len() + usize::from(tally.souls_of(dragon) <= 0);
+        let delta = protocol::souls_delta(count, &[(dragon.unsigned_abs(), total)]);
+        let Ok(delta) = delta.inspect_err(|error| warn!(%error, "a dragon soul not told")) else {
+            return;
+        };
+        let update = protocol::delta_update(member.entity.0, &delta);
+        if self.consume_one(store, session, held, (Vec::new(), vec![update])) {
+            let tally = self
+                .members
+                .get_mut(&session)
+                .and_then(|m| m.tally.as_mut());
+            if let Some(tally) = tally {
+                tally.put_souls(dragon, total, true);
+            }
+        }
+    }
+
+    /// Takes one `item`, held in `kind` at `at`, from `session`'s player: `OnConsumed` between
+    /// the messages `around`, then its slot's update; whether it was taken.
+    fn consume_one(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (kind, at, item): (ContainerKind, usize, i64),
+        (before, after): (Vec<RawMessage>, Vec<RawMessage>),
+    ) -> bool {
+        let Some(member) = self.members.get(&session) else {
+            return false;
+        };
+        let (account, own) = (member.account, member.entity.0);
+        let starter = self.entry.starter_items();
+        match self
+            .registry
+            .take_items(store, account, kind, at, 1, &starter)
+        {
+            Ok(change) => {
+                let learnt = protocol::recipe_learnt(own, kind.index(), item);
+                let frame = before.into_iter().chain([learnt]).chain(after).collect();
+                self.deliver_frame(session, frame, Delivery::Reliable);
+                self.route(change.events, None);
+                true
+            }
+            Err(error) => {
+                debug!(session = %session, %error, "a consumed item not taken");
+                false
+            }
+        }
+    }
+
+    /// Grants each player whose craft among `events` made items what its results grant (module
+    /// docs).
+    pub(super) fn grant_crafted(&mut self, store: &mut Store, events: &[Outgoing]) {
+        let content = Arc::clone(self.registry.content());
+        for outgoing in events {
+            let WorldEvent::Crafted { grants, .. } = &outgoing.event else {
+                continue;
+            };
+            let mut all = Granted::default();
+            for result in grants {
+                if let Some(granted) = granted(&content, self.entry.players(), result) {
+                    all.add(granted);
+                }
+            }
+            if !all.is_empty() {
+                self.unlock(store, outgoing.to, &all);
+            }
+        }
+    }
+
+    /// Gives `session`'s player what of `granted` it lacks: the store keeps it, its own entity
+    /// shows it in place, each recipe new to it gives its mastery, and a collectable new to it,
+    /// kept as its row with what it brings ([`WorldHost::collect`]), adds its stats and ally.
+    fn unlock(&mut self, store: &mut Store, session: SessionId, granted: &Granted) {
+        let content = Arc::clone(self.registry.content());
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        let (account, entity) = (member.account, member.entity);
+        let recipes = lacking(&content.recipes, &member.recipes, &granted.recipes);
+        let Some(before) = self.player_profile(store, session) else {
+            return;
+        };
+        let ids = self.own_ids(entity);
+        let mut learnt = Vec::new();
+        for key in recipes {
+            match store
+                .profile()
+                .grant_collection_local(account, RECIPE_COLLECTION, &key)
+            {
+                Ok(true) => learnt.push(key),
+                Ok(false) => {}
+                Err(error) => warn!(account = %account, %error, "a recipe learnt was not stored"),
+            }
+        }
+        for class in granted
+            .classes
+            .iter()
+            .filter_map(|stem| content.classes.by_key(stem))
+        {
+            let weapon = self.starter_weapon(class.id);
+            match (self.registry).grant_class(store, session, class.id, weapon.as_slice()) {
+                Ok(granted) => {
+                    self.route(granted.map(|g| g.events).unwrap_or_default(), None);
+                }
+                Err(error) => warn!(account = %account, %error, "a class granted was not stored"),
+            }
+        }
+        let given = (granted.collectables.iter()).map(|(kind, key)| (*kind, key.as_str()));
+        let collected = self.collect(store, account, given);
+        let collected = collected
+            .inspect_err(|error| warn!(account = %account, %error, "a collectable was not stored"));
+        let collected = collected.unwrap_or_default();
+        let earned = (&learnt[..], &collected[..]);
+        self.show_unlocked(store, session, (&before, &ids), earned, true);
+    }
+
+    /// Shows `session`'s player what the store keeps of it now, its own entity having been the
+    /// player of `before` with its ids: its recipes, classes, the recipes `learnt` and the
+    /// collectables `collected` it just earned ([`WorldHost::collect`]), a new emblem in the flask's
+    /// first empty slot ([`WorldHost::fill_flask`]), each bar slot whose item changed under a fresh
+    /// id; called after every grant. Earned in `play`, they pay their mastery (module docs).
+    pub(super) fn show_unlocked(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (before, ids): (&PlayerProfile, &OwnIds),
+        (learnt, collected): (&[String], &[(i64, String)]),
+        play: bool,
+    ) {
+        let Some(account) = self.members.get(&session).map(|member| member.account) else {
+            return;
+        };
+        let given = !collected.is_empty();
+        let known = self.stored_recipes(store, account);
+        if let Some(member) = self.members.get_mut(&session) {
+            // A recipe learnt or a collectable earned may meet a badge's.
+            if let Some(tally) = member.tally.as_mut() {
+                tally.due |= !learnt.is_empty() || given;
+            }
+            member.recipes = known;
+            for (kind, key) in collected {
+                member.collected.insert(*kind, key.clone());
+            }
+        }
+        // A new emblem goes into the flask's first empty slot, shown with the rest (`flask`).
+        let placed = self.fill_flask(store, session, collected);
+        if let Some(after) = self.player_profile(store, session) {
+            self.renew(session, self.entry.renewed_roles(before, &after));
+            self.send_changes(session, before, ids, &after);
+        }
+        if given {
+            self.regrant(store, session);
+            self.sync_ally(store, session);
+        }
+        if placed {
+            self.rewear(session);
+        }
+        if play {
+            let recipes = learnt
+                .iter()
+                .map(|id| (collection_type::RECIPE, id.clone()));
+            let earned: Vec<(i64, String)> = recipes.chain(collected.iter().cloned()).collect();
+            let grants = self.collected_mastery(&earned);
+            self.earn_mastery(store, session, &grants);
+        }
+    }
+}

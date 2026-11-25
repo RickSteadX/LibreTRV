@@ -1,4 +1,4 @@
-# The dungeons' trap blocks (trove_world::traps): a row per cell kind, which names its behaviour,
+# The dungeons' trap blocks (libretrv_world::traps): a row per cell kind, which names its behaviour,
 # the code one per behaviour. The comment beside a value says what it does where its key does not,
 # then its source: FACT (exe 103-457, at the address beside it), OBSERVED or ours. Durations are in
 # milliseconds.

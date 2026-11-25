@@ -1,21 +1,21 @@
 # Admin GUI
 
-`trove-admin-gui` is a local web page for every admin method of troved (ours). It talks to troved
-only through the admin socket, as trovectl does, so every change is checked, refused or audited by troved in the same
+`trv-admin-gui` is a local web page for every admin method of trvd (ours). It talks to trvd
+only through the admin socket, as trvctl does, so every change is checked, refused or audited by trvd in the same
 way. It never opens the database or speaks the game protocol.
 
 ## Start it
 
-On the host where troved runs, as a user who may use the admin socket (root, troved's user or the `troved-admin`
+On the host where trvd runs, as a user who may use the admin socket (root, trvd's user or the `trvd-admin`
 group):
 
 ```
-trove-admin-gui --socket /run/troved/admin.sock
+trv-admin-gui --socket /run/trvd/admin.sock
 ```
 
 It prints a link, `http://127.0.0.1:8790/?token=...`. Open that link in a browser on the same host. Ctrl-C stops it.
 
-- `--socket PATH`: troved's admin socket (also `TROVED_ADMIN_SOCK`; default `/run/troved/admin.sock`).
+- `--socket PATH`: trvd's admin socket (also `TRVD_ADMIN_SOCK`; default `/run/trvd/admin.sock`).
 - `--listen ADDR`: where the page is served, `127.0.0.1:8790` by default. A non-loopback address is refused.
 - `--allow-remote`: take a non-loopback address. The page is plain HTTP, so the token can be seen on the network.
   An SSH tunnel to the loopback address is the safer way to reach it from another machine.
@@ -43,7 +43,7 @@ The admin methods `mob.list`, `mob.spawn`, `mob.despawn` and `player.where` came
 account's player what that player's own `!spawn`, `!despawn` and `!where` do, and the two changes are audited.
 
 Still only chat commands, with no admin method: `!drop` (loot on the ground), `!probe`, `!stamp`, `!unstamp`,
-`!pickup` and `!blueprints`. `troved check-config` is a troved command, not an admin method.
+`!pickup` and `!blueprints`. `trvd check-config` is a trvd command, not an admin method.
 
 ## Safety
 
@@ -55,5 +55,5 @@ Still only chat commands, with no admin method: `!drop` (loot on the ground), `!
   content security policy.
 - Destructive calls (regenerate, reset, reset profile, remove, deny, unprotect, despawn, an import that is not a dry
   run) ask first, and the GUI refuses them unless the page says the admin agreed.
-- Results are troved's admin results: a player's health only as a percentage, Glyph ids masked. The log hides the
+- Results are trvd's admin results: a player's health only as a percentage, Glyph ids masked. The log hides the
   Glyph id of `account.allow` and the text of a puppet's chat line. The GUI logs no request, parameter or result.

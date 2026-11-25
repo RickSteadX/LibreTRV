@@ -1,0 +1,536 @@
+//! A player's wallet: its account's credits and cubits, which libretrv-store keeps with their ledger
+//! ([`libretrv_store::Wallets`]) and its own entity's 0xA6 shows ([`protocol::wallet_body`]), each
+//! change at once to a player in a world; and what it buys, an admin grants it, an item gives it
+//! ([`WorldHost::grant_product`], [`WorldHost::grant_from_item`]) or play earns
+//! (`WorldHost::pay_mastery`, `WorldHost::chest_rewards`); and its Patron, which lasts as long as
+//! the days given ([`WorldHost::expire_patrons`]).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use libretrv_admin::CollectionKindName;
+use libretrv_codec::RawMessage;
+use libretrv_content::tables::{Modifier, StoreItem};
+use libretrv_entity::Delta;
+use libretrv_store::claims::CLAIMED;
+use libretrv_store::{
+    AccountId, CLASS_COLLECTION, ClaimRow, ClaimWrite, CollectionEntry, Currency, Purchase,
+    RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
+};
+use libretrv_world::inventory::InventoryUpdate;
+use libretrv_world::stats::Granted;
+use libretrv_world::{
+    EntityId, GrantError, InventoryRefusal, ItemStack, SessionId, WorldError, WorldEvent,
+};
+use tracing::{debug, error, warn};
+
+use super::claims::{AdHoc, new_row};
+use super::doublers::Doubled;
+use super::{ClassSwitch, Delivery, WorldHost};
+use crate::protocol;
+use crate::world::content::{
+    Catalog, Cost, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal,
+    granted_collectable,
+};
+
+/// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`libretrv_world::crafting::next_reset`]).
+pub(super) const DAILY: i64 = 1;
+
+/// The reset kind of a week (FACT, `FUN_140758d60`: 2, weekly), turning Monday 11:00 UTC (FACT
+/// `FUN_140588a40`).
+pub(super) const WEEKLY: i64 = 2;
+
+/// What [`WorldHost::grant_product`] did.
+pub(crate) struct Given {
+    /// Whether the account's player was in a world, and was told at once.
+    pub(crate) online: bool,
+    /// A purchase's own update of the buyer's items and wallet, which its answer carries.
+    pub(crate) update: Option<RawMessage>,
+    /// What the Dragon Coin Boosts its player holds added to a claim's give, for the end of the
+    /// frame that tells it ([`WorldHost::deliver_doubled`]).
+    pub(super) doubled: Option<Doubled>,
+}
+
+/// Why [`WorldHost::grant_inner`] gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GiveError {
+    /// The items do not fit.
+    NoRoom,
+    /// Any other refusal, as a purchase gets it.
+    Refused(PurchaseRefusal),
+}
+
+/// What [`WorldHost::grant_from_item`] gave.
+pub(crate) struct ItemGiven {
+    /// The own update of the player's items and wallet.
+    pub(crate) update: Option<RawMessage>,
+    /// The switch to the class it gave.
+    pub(crate) switch: Option<ClassSwitch>,
+}
+
+impl WorldHost {
+    /// Shows `account`'s player in a world its `wallet`, an own update of 0xA6; whether it is in
+    /// one (else its next entry shows it).
+    pub(crate) fn show_wallet(&mut self, account: AccountId, wallet: &Wallet) -> bool {
+        let session = self
+            .session_of_account(account)
+            .filter(|session| self.registry.world_of(*session).is_some());
+        let Some(session) = session else {
+            return false;
+        };
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return false;
+        };
+        match protocol::wallet_update(entity, wallet) {
+            Ok(update) => self.deliver_frame(session, vec![update], Delivery::Reliable),
+            Err(error) => warn!(%error, "a wallet update did not build"),
+        }
+        true
+    }
+
+    /// Gives `account` what of `product` it lacks for `cost`: the items,
+    /// each prefab's counts summed, the recipes, classes (each new one with its starter weapon in
+    /// its empty weapon slot, `Registry::grant_class`), collectables (`super::collections`),
+    /// credits and Patron days, in one store transaction or not at all; a player in a world is
+    /// told, an account in no world finds it at its next entry.
+    ///
+    /// # Errors
+    ///
+    /// The [`PurchaseRefusal`] the purchase gets: `AlreadyOwn` for a buy-once key held or when it
+    /// gives nothing, `CurrentlyActive` for a boost bought while one of its kind runs,
+    /// `NotAllowed` when the buyer is not the account's player in a world, the items
+    /// do not fit, the credits it gives would pass the balance's top or the store fails,
+    /// `InsufficientFunds` when the balance does not hold the price.
+    pub(crate) fn grant_product(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        product: &Product,
+        cost: Cost,
+    ) -> Result<Given, PurchaseRefusal> {
+        self.grant_marked(store, account, product, cost, &[])
+    }
+
+    /// [`WorldHost::grant_product`], with the profile `extra` keys and values `marks` written in
+    /// its commit: a deal's claim ([`WorldHost::buy`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`WorldHost::grant_product`].
+    pub(super) fn grant_marked(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        product: &Product,
+        cost: Cost,
+        marks: &[(&str, &serde_json::Value)],
+    ) -> Result<Given, PurchaseRefusal> {
+        let given = self.grant_inner(store, account, product, cost, marks, &[]);
+        given.map_err(|error| match error {
+            GiveError::NoRoom => PurchaseRefusal::NotAllowed,
+            GiveError::Refused(refusal) => refusal,
+        })
+    }
+
+    /// [`WorldHost::grant_marked`], which also writes the claims `claims` in its commit, told
+    /// [`GiveError::NoRoom`] apart.
+    ///
+    /// # Errors
+    ///
+    /// [`GiveError::NoRoom`] when the items do not fit, else as [`WorldHost::grant_product`].
+    pub(super) fn grant_inner(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        product: &Product,
+        cost: Cost,
+        marks: &[(&str, &serde_json::Value)],
+        claims: &[ClaimWrite<'_>],
+    ) -> Result<Given, GiveError> {
+        use GiveError::Refused;
+        use PurchaseRefusal::NotAllowed;
+        let content = Arc::clone(self.registry.content());
+        let in_world = |host: &Self, session: SessionId| {
+            let member = host.members.get(&session)?;
+            let here = member.account == account && host.registry.world_of(session).is_some();
+            here.then_some((session, member.entity))
+        };
+        let (shown, price, spent) = match cost {
+            Cost::Paid(session, currency, price) => {
+                let buyer = in_world(self, session).ok_or(Refused(NotAllowed))?;
+                (Some(buyer), (currency, price), None)
+            }
+            Cost::Item(session, item) => {
+                let user = in_world(self, session).ok_or(Refused(NotAllowed))?;
+                (Some(user), (Currency::Credits, 0), Some(item))
+            }
+            Cost::Claimed(session) => {
+                let player = in_world(self, session).ok_or(Refused(NotAllowed))?;
+                (Some(player), (Currency::Credits, 0), None)
+            }
+            Cost::Admin(_) | Cost::Claim => {
+                let session = self.session_of_account(account);
+                let shown = session.and_then(|session| in_world(self, session));
+                (shown, (Currency::Credits, 0), None)
+            }
+        };
+        let admin = if let Cost::Admin(actor) = cost {
+            Some(actor)
+        } else {
+            None
+        };
+        let claim = matches!(cost, Cost::Claim | Cost::Claimed(_));
+        let known = self.stored_recipes(store, account);
+        let held = store.wallets().entitlements(account);
+        let held = held.map_err(|_| Refused(NotAllowed))?;
+        if product.once.as_ref().is_some_and(|key| held.contains(key)) {
+            return Err(Refused(PurchaseRefusal::AlreadyOwn));
+        }
+        let owned = store.profile().owned_classes(account);
+        let owned = owned.map_err(|_| Refused(NotAllowed))?;
+        let entry = |kind: &str, key: &str| CollectionEntry {
+            kind: kind.to_owned(),
+            key: key.to_owned(),
+            unlocked_at: Some(time::OffsetDateTime::now_utc()),
+        };
+        let (mut items, mut unlocks) = (BTreeMap::<&str, u32>::new(), Vec::new());
+        // A class new to the account brings its starter weapon (`Registry::grant_class`).
+        let mut weapons = Vec::new();
+        let players = self.entry.players();
+        let mut given: Vec<(i64, &str)> = (product.collectables.iter())
+            .map(|(kind, key)| (*kind, key.as_str()))
+            .collect();
+        for (kind, target, count) in &product.grants {
+            let recipe = content.recipes.get(target);
+            let lacked = recipe.filter(|r| r.needs_unlock && !known.contains(&r.id));
+            let class = target.to_ascii_lowercase();
+            match *kind {
+                GRANT_ITEM => *items.entry(target).or_default() += count,
+                GRANT_RECIPE if lacked.is_some() => unlocks.push(entry(RECIPE_COLLECTION, target)),
+                GRANT_PLAYER_CLASS if !owned.contains(&class) => {
+                    unlocks.push(entry(CLASS_COLLECTION, &class));
+                    let id = content.classes.by_key(&class).map(|class| class.id);
+                    weapons.extend(id.and_then(|id| self.starter_weapon(id)));
+                }
+                _ => given.extend(granted_collectable(players, *kind, target)),
+            }
+        }
+        // The collectables it gives the account has not earned, kept as rows in its commit.
+        let earned = self.stored_collected(store, account);
+        let collected = players.collectables_given(given).into_iter();
+        let collected: Vec<(i64, String)> = collected
+            .filter(|(kind, key)| !earned.holds(*kind, key))
+            .collect();
+        let names = collected
+            .iter()
+            .filter_map(|(kind, key)| Some(entry(CollectionKindName::of(*kind)?.as_str(), key)));
+        unlocks.extend(names);
+        // A claim pays more by the Dragon Coin Boosts its player holds (`doublers`).
+        let doubled = (shown.filter(|_| claim))
+            .and_then(|(session, _)| self.doubled(store, session, account, &items));
+        for (item, extra) in doubled.iter().flat_map(|doubled| &doubled.extra) {
+            *items.entry(item).or_default() += extra;
+        }
+        let doubled_marks = doubled.iter().flat_map(|doubled| &doubled.marks);
+        let marks: Vec<(&str, &serde_json::Value)> = (marks.iter().copied())
+            .chain(doubled_marks.map(|(key, value)| (*key, value)))
+            .collect();
+        // A boost bought while one of its kind runs (FACT reason 12).
+        if let Cost::Paid(session, ..) = cost
+            && items
+                .keys()
+                .any(|item| self.registry.boosting(session, item, Instant::now()))
+        {
+            return Err(Refused(PurchaseRefusal::CurrentlyActive));
+        }
+        let catalog = self.catalog.clone();
+        let patron = catalog.as_deref().and_then(Catalog::patron);
+        let now_ms = self.registry.wall_ms(Instant::now());
+        let days = product.patron_days;
+        let timed = patron.filter(|_| days > 0);
+        let timed = timed.map(|(key, _)| Timed { key, days, now_ms });
+        let gives_money = product.gives_credits > 0 || product.gives_cubits > 0;
+        if items.is_empty() && unlocks.is_empty() && !gives_money && timed.is_none() {
+            return Err(Refused(PurchaseRefusal::AlreadyOwn));
+        }
+        let receipt = matches!(cost, Cost::Paid(..)) && !items.is_empty();
+        let receipt = receipt.then(|| {
+            let items = items
+                .iter()
+                .map(|(&item, &n)| (item.to_owned(), n))
+                .collect();
+            let text = protocol::PURCHASE_TEXT.to_owned();
+            let adhoc = AdHoc { items, text };
+            ClaimRow {
+                adhoc: serde_json::to_value(adhoc).ok(),
+                state: CLAIMED,
+                ..new_row(now_ms)
+            }
+        });
+        let mut claims = claims.to_vec();
+        claims.extend(receipt.as_ref().map(ClaimWrite::Add));
+        let stacks: Vec<ItemStack> = items
+            .into_iter()
+            .map(|(p, n)| ItemStack::new(p, n))
+            .collect();
+        let before = shown.and_then(|(session, entity)| {
+            Some((self.player_profile(store, session)?, self.own_ids(entity)))
+        });
+        let starter = self.entry.starter_items();
+        let commit = |store: &mut Store, filled: &[_], emptied: &[_]| {
+            let purchase = Purchase {
+                unlocks: &unlocks,
+                filled,
+                emptied,
+                credits: product.gives_credits,
+                cubits: product.gives_cubits,
+                once: product.once.as_deref(),
+                timed,
+                admin,
+                used: spent.is_some(),
+                claim,
+                marks: &marks,
+                claims: &claims,
+            };
+            let wallet = store.wallets().buy(account, &product.id, price, &purchase);
+            wallet.map_err(|error| GrantError::World(WorldError::Store(error)))
+        };
+        let stacks = (spent, &stacks[..], &weapons[..]);
+        let granted = self
+            .registry
+            .grant_items_with(store, account, stacks, &starter, commit);
+        let (change, wallet) = match granted {
+            Ok(granted) => granted,
+            Err(GrantError::World(WorldError::Store(StoreError::InsufficientFunds { .. }))) => {
+                return Err(Refused(PurchaseRefusal::InsufficientFunds));
+            }
+            Err(GrantError::World(WorldError::Store(error))) => {
+                warn!(account = %account, %error, "a store product not given");
+                return Err(Refused(NotAllowed));
+            }
+            Err(GrantError::Refused(InventoryRefusal::NoRoom)) => return Err(GiveError::NoRoom),
+            Err(error) => {
+                debug!(account = %account, %error, "a store product not given");
+                return Err(Refused(NotAllowed));
+            }
+        };
+        if let Cost::Paid(session, ..) = cost {
+            self.count_purchase(session);
+        }
+        let began = timed.is_some_and(|timed| self.lengthened(store, account, timed.key));
+        let Some((session, entity)) = shown else {
+            return Ok(Given {
+                online: false,
+                update: None,
+                doubled,
+            });
+        };
+        let own = |out: &libretrv_world::Outgoing| {
+            out.to == session && matches!(out.event, WorldEvent::InventoryChanged { .. })
+        };
+        let others = change.events.into_iter().filter(|out| !own(out)).collect();
+        self.route(others, None);
+        let build = |wallet: &Wallet, claims: Option<&Delta>| {
+            let items = &content.items;
+            let update = protocol::bought_update(entity.0, &change.update, wallet, items, claims);
+            update
+                .inspect_err(|error| error!(%error, "a purchase's own update did not build"))
+                .ok()
+        };
+        // An admin's grant has no answer to carry its update, so it is told here, before what it
+        // unlocks.
+        let told = admin.is_some();
+        if told && let Some(update) = build(&wallet, None) {
+            self.deliver_frame(session, vec![update], Delivery::Reliable);
+        }
+        if let Some((before, ids)) =
+            before.filter(|_| !unlocks.is_empty() || product.once.is_some() || began)
+        {
+            let learnt: Vec<String> = (unlocks.iter())
+                .filter(|unlock| unlock.kind == RECIPE_COLLECTION)
+                .filter_map(|unlock| Some(content.recipes.get(&unlock.key)?.id.clone()))
+                .collect();
+            // What an admin grants pays no mastery.
+            let play = admin.is_none();
+            let earned = (&learnt[..], &collected[..]);
+            self.show_unlocked(store, session, (&before, &ids), earned, play);
+        }
+        if let Some((_, level)) = patron.filter(|_| began) {
+            self.tell_patron(session, level);
+        }
+        // The wallet after the mastery rewards the unlocks may have paid (`WorldHost::pay_mastery`).
+        let wallet = store.wallets().get(account).unwrap_or(wallet);
+        // Listed after any claims the unlocks gave, which their own updates told.
+        let receipt = receipt.and_then(|receipt| self.list_new(store, account, vec![receipt]));
+        Ok(Given {
+            online: true,
+            update: build(&wallet, receipt.as_ref()).filter(|_| !told),
+            doubled,
+        })
+    }
+
+    /// `session`'s player's `Grant` of its item `item`: the product of
+    /// the catalogue a coin's `pick` names on its page, or an unlocker's own; `None`, nothing
+    /// changed, for an item that gives nothing.
+    pub(crate) fn grant_from_item(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        item: i64,
+        pick: Option<&str>,
+    ) -> Option<ItemGiven> {
+        let catalog = self.catalog.clone()?;
+        let account = self.members.get(&session)?.account;
+        let item = EntityId(u64::try_from(item).ok()?);
+        let (_, _, slot) = self.registry.inventory(session)?.find(item)?;
+        let content = Arc::clone(self.registry.content());
+        let def = content.items.get(&slot.item.prefab)?;
+        let product = match (def.store_item.as_ref()?, pick) {
+            (StoreItem::Coin(page), Some(pick)) => catalog.unlock(pick, Some(page)),
+            (StoreItem::Unlocker { product, .. }, None) => catalog.unlock(product, None),
+            _ => None,
+        }?;
+        let given = self.grant_product(store, account, &product, Cost::Item(session, item));
+        let given = given
+            .inspect_err(|reason| debug!(?reason, "an item's grant refused"))
+            .inspect_err(|reason| self.count_refused(reason))
+            .ok()?;
+        let grants = &product.grants;
+        let class = grants.iter().find(|(kind, ..)| *kind == GRANT_PLAYER_CLASS);
+        let class = class.and_then(|(_, name, _)| {
+            let class = content.classes.by_key(&name.to_ascii_lowercase())?.id;
+            Some((class, self.classes.wire(class)?))
+        });
+        let switch = class.and_then(|(class, wire)| {
+            let switch = self.switch_to(store, session, class, wire, &InventoryUpdate::default());
+            switch
+                .inspect_err(|error| warn!(%error, "a class an item gave not switched to"))
+                .ok()
+        });
+        Some(ItemGiven {
+            update: given.update,
+            switch,
+        })
+    }
+}
+
+impl WorldHost {
+    /// When `account`'s Patron ends, Unix milliseconds, for its player
+    /// entering a world: one that ended goes from the store first; `None` when it is no Patron or
+    /// the store's row does not read.
+    pub(super) fn patron_at_join(&self, store: &mut Store, account: AccountId) -> Option<i64> {
+        let (key, _) = self.catalog.as_deref()?.patron()?;
+        let now = self.registry.wall_ms(Instant::now());
+        let ends = store.wallets().ends(account, key);
+        let ends = ends.inspect_err(|error| warn!(%error, "a Patron did not read"));
+        let ends = ends.ok()??;
+        if ends > now {
+            return Some(ends);
+        }
+        if let Err(error) = store.wallets().expire(account, key, now) {
+            warn!(account = %account, %error, "an ended Patron not removed");
+        }
+        None
+    }
+
+    /// `session`'s player's Patron level, which its own 0x00 f26 shows: the data's while its
+    /// Patron lasts, else 0.
+    pub(super) fn patron_level(&self, session: SessionId) -> i64 {
+        let patron = self.members.get(&session).and_then(|member| member.patron);
+        let catalog = patron.and(self.catalog.as_deref());
+        let patron = catalog.and_then(Catalog::patron);
+        patron.map_or(0, |(_, level)| level)
+    }
+
+    /// Keeps for `account`'s player the end of its Patron `key` as the store has it now; whether
+    /// its Patron began, its player no Patron before.
+    fn lengthened(&mut self, store: &mut Store, account: AccountId, key: &str) -> bool {
+        let ends = store.wallets().ends(account, key).ok().flatten();
+        let session = self.session_of_account(account);
+        let Some(member) = session.and_then(|session| self.members.get_mut(&session)) else {
+            return false;
+        };
+        let began = member.patron.is_none() && ends.is_some();
+        member.patron = ends;
+        began
+    }
+
+    /// The modifiers a player's Patron gives its stats while it lasts, `on`; none
+    /// otherwise.
+    pub(super) fn patron_stats(&self, on: bool) -> Vec<Modifier> {
+        let catalog = self.catalog.as_deref().filter(|_| on);
+        catalog.map(Catalog::patron_stats).unwrap_or_default()
+    }
+
+    /// Tells `session`'s player its Patron level is now `level`, after the own update of its 0x00
+    /// f26: `HandlePatronLevelChange`, then its stats and Daily Bonus.
+    fn tell_patron(&mut self, session: SessionId, level: i64) {
+        let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
+            return;
+        };
+        let told = protocol::patron_level_change(entity, level);
+        self.deliver_frame(session, vec![told], Delivery::Reliable);
+        self.tell_star_bar_patron(session, level > 0);
+        let (weekday, patron) = (self.weekday(), level > 0);
+        let given = vec![
+            (Granted::Patron, self.patron_stats(patron)),
+            (Granted::DailyBonus, self.daily_bonus_stats(weekday, patron)),
+        ];
+        match self.registry.set_granted_all(session, given) {
+            Ok(events) => {
+                self.route(events, None);
+            }
+            Err(error) => debug!(session = %session, %error, "no stats to set"),
+        }
+        if let Some(member) = self.members.get_mut(&session) {
+            member.bonus_day = weekday;
+        }
+    }
+
+    /// Ends the Patron of each player whose Patron ended by `now`, the registry's wall clock,
+    /// as its next join would; a Patron the store still holds stays.
+    pub(super) fn expire_patrons(&mut self, store: &mut Store, now: Instant) {
+        let wall = self.registry.wall_ms(now);
+        let ended = self.members.iter();
+        let ended = ended.filter(|(_, member)| member.patron.is_some_and(|end| end <= wall));
+        let ended: Vec<SessionId> = ended.map(|(session, _)| *session).collect();
+        let catalog = self.catalog.clone().filter(|_| !ended.is_empty());
+        let Some((key, level)) = catalog.as_deref().and_then(Catalog::patron) else {
+            return;
+        };
+        for session in ended {
+            let Some((account, entity)) = self.members.get(&session).map(|m| (m.account, m.entity))
+            else {
+                continue;
+            };
+            let ends = match store.wallets().expire(account, key, wall) {
+                Ok(true) => Ok(None),
+                // Its end moved since it was read.
+                Ok(false) => store.wallets().ends(account, key),
+                Err(error) => Err(error),
+            };
+            let ends = match ends {
+                Ok(ends) => ends,
+                Err(error) => {
+                    warn!(account = %account, %error, "an ended Patron not removed");
+                    continue;
+                }
+            };
+            if let Some(member) = self.members.get_mut(&session) {
+                member.patron = ends;
+            }
+            if ends.is_some() {
+                continue;
+            }
+            let Some(after) = self.player_profile(store, session) else {
+                continue;
+            };
+            let mut held = after.entitlements.clone();
+            held.insert(key.to_owned());
+            let before = after.clone().with_patron(level).with_entitlements(held);
+            self.send_changes(session, &before, &self.own_ids(entity), &after);
+            self.tell_patron(session, 0);
+        }
+    }
+}

@@ -1,0 +1,35 @@
+[package]
+name = "libretrv-hc"
+description = "Thin CLI over libretrv-client for manual and scripted runs against our own server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trv-hc"
+path = "src/main.rs"
+# The library of the same name holds the key loading; the binary's docs are its --help.
+doc = false
+
+[dependencies]
+libretrv-client.workspace = true
+libretrv-codec.workspace = true
+libretrv-content.workspace = true
+libretrv-frame.workspace = true
+libretrv-schema.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+futures.workspace = true
+tempfile.workspace = true
+tokio-util.workspace = true

@@ -1,0 +1,70 @@
+//! Frame layer of the TRV game protocol: framing, AES-128-CFB128 and per-direction zlib.
+//!
+//! Every game connection (auth server, world, map data) carries frames in both directions:
+//!
+//! ```text
+//! frame = body_len:u32le  flag:u8  body[body_len]      5-byte header in clear, body encrypted
+//! body  = AES-128-CFB128(pad16(p))                     one CFB stream per direction per connection
+//! p     = whole messages                               flag 0, Flag::Plain
+//! p     = next sync-flushed chunk of the direction's   flag 1, Flag::Deflated
+//!         single, never-finished zlib stream
+//! pad16 = p ++ [0x00; n-1] ++ [n]                      n = 16 - len(p) % 16, so 1..=16 bytes
+//! ```
+//!
+//! Each direction owns one CFB register, seeded with the fixed IV and carried across its frames,
+//! and one zlib stream (RFC 1950 header, sent once) from its first non-empty flag-1 frame, so
+//! frames are sealed and opened strictly in wire order. An "empty lead", a frame holding only
+//! padding, never touches the zlib stream. Receivers strip the padding strictly before inflating.
+//!
+//! The core is sans-IO: [`FrameSplitter`] cuts a byte stream into [`RawFrame`]s,
+//! [`RecvDirection::open`] turns each into a [`Segment`], [`SendDirection::seal`] builds frames,
+//! and [`ConnectionCrypto`] creates both halves for one side of a connection. [`FrameCodec`],
+//! [`FrameDecoder`] and [`FrameEncoder`] adapt them to `tokio_util::codec`.
+//!
+//! # Provenance
+//!
+//! Re-implemented from the specification in `docs/research/p1-frame-layer.md` (its sections 8
+//! and 9 supersede P1's quirks). P1 is NepoOwen/trove-network-client at commit
+//! `aa286acc11c8436e4ac7015558404b04848be644` (MIT, Copyright (c) 2026 NepoOwen; see
+//! `THIRD_PARTY_NOTICES.md`). No P1 source is copied, and the crate holds no key material (see
+//! [`FramingKeys`]).
+//!
+//! Unverified points and how they are handled:
+//!
+//! - The 103-455 client has an optional RSA key exchange that would replace the fixed key and IV
+//!   (UNVERIFIED, believed off by default). Not implemented: every direction starts at the fixed IV.
+//! - That senders sync-flush every chunk and never finish their zlib stream is INFERRED. A
+//!   finished stream is reported as [`Anomaly::ZlibStreamEnded`]; later compressed data is an
+//!   error in strict mode and starts a new stream in lenient mode.
+//! - [`MAX_BODY_LEN`] is P1's 16 MiB cap, not measured on real traffic;
+//!   [`FrameConfig::max_body_len`] can only tighten it.
+//! - The official server's zlib level is unknown; [`FrameConfig::deflate_level`] defaults to
+//!   [`DEFAULT_DEFLATE_LEVEL`].
+//! - Strict mode rejects misaligned bodies, as no conforming sender produces one; lenient mode
+//!   decrypts them with OpenSSL semantics and records [`Anomaly::Misaligned`].
+
+mod cfb;
+mod codec;
+mod direction;
+mod error;
+mod header;
+mod keys;
+mod padding;
+mod splitter;
+mod zlib;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
+pub use codec::{FrameCodec, FrameDecoder, FrameEncoder, OutFrame};
+pub use direction::{
+    Anomaly, ConnectionCrypto, DEFAULT_DEFLATE_LEVEL, DEFAULT_MAX_INFLATED_LEN, Direction,
+    FrameConfig, RecvDirection, Role, Segment, SendDirection, Strictness,
+};
+pub use error::FrameError;
+pub use header::{BLOCK, Flag, FrameHeader, HEADER_LEN, MAX_BODY_LEN, RawHeader};
+pub use keys::{FramingKeys, KEY_LEN};
+pub use padding::{PaddingError, pad16, padded_len, unpad16_strict};
+pub use splitter::{FrameSplitter, RawFrame};
+pub use zlib::InflateErrorKind;

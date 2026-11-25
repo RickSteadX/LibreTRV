@@ -1,0 +1,633 @@
+//! The AuthServer role (AS, port 6560, lobby stage included), as the official AS spoke it in S1
+//! (docs/research/s2b-s7a-login-anatomy.md sections 1 to 3):
+//!
+//! ```text
+//! client                                        trvd
+//!   AUTH_HANDSHAKE {version, "1", 1}        ->   version checked against the profile
+//!                                           <-   AUTH_HANDSHAKE_ACK {0: 1}   (no field 0: refused, closed)
+//!   empty lead, AUTH_LOGIN {ticket XML, signature, account id, constant, 1} (deflated)  ->
+//!                                                ticket parsed for its accountId, compared with field 2,
+//!                                                allow-list and import state checked in the store
+//!                                           <-   AUTH_RESP1 {0: token}
+//!                                           <-   AUTH_RESP2 {1: follow-up value, 2: server value}
+//!   AUTH_SESSION_DATA SD_LOGIN_FOLLOWUP     ->
+//!                                           <-   NET_NM groups, ending in NM_WORLD_INFO (protocol::login_notices)
+//!   AUTH_SESSION_DATA (presence, language, global channel join, chat)  ->
+//!                                           <-   the channel join confirmed; an admin's `!` line
+//!                                                answered with a system line (crate::chat); the
+//!                                                rest logged
+//!                                           <-   NET_KEEPALIVE every timeouts.keepalive (2 s)
+//!   AUTH_PING {0: clock}                    ->
+//!                                           <-   AUTH_PING {0: clock + 0.010}
+//!   AUTH_LOGOUT {0: reason}                 ->   the session ends cleanly
+//! ```
+//!
+//! Refusing a login closes the connection without a reply (PROVISIONAL: S1 shows no refusal).
+//! The connection stays open for the life of its session (s2b-s7a section 3.4). The ticket and the
+//! signature are read once, for the account id, and never stored, compared or logged.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_codec::{GlyphTicket, Message, ParseLimits, RawMessage, TicketError};
+use libretrv_store::{AccountId, Actor, ImportKind, ImportState, Store, StoreError, mask_glyph_id};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior};
+use tracing::{Instrument, debug, info, info_span, trace, warn};
+
+use crate::net::{Conn, ConnError, ConnPermit, peer_ip};
+use crate::server::Shared;
+use crate::sessions::{AccountInfo, AsGuard, Assignment, CompleteError, Phase, Session};
+use crate::telemetry::{CallKey, Outcome, Role};
+use crate::token::Token;
+use crate::world::log_end;
+use crate::{printable, protocol, sleep_until_opt, travel, type_name};
+
+/// Serves one AS connection.
+pub(crate) async fn serve(
+    shared: Arc<Shared>,
+    stream: TcpStream,
+    peer: SocketAddr,
+    permit: ConnPermit,
+) {
+    let conn_id = shared.next_conn_id();
+    let span = info_span!("as", conn = conn_id, peer = %peer_ip(&peer));
+    run(&shared, stream, conn_id).instrument(span).await;
+    drop(permit);
+}
+
+async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
+    let mut conn = Conn::new(stream, &shared.conn, shared.telemetry.conn_tally(Role::As));
+    debug!("connected");
+    let deadline = Instant::now() + shared.timeouts.login;
+    let login = tokio::select! {
+        () = shared.shutdown.cancelled() => {
+            conn.end_reason("shutdown");
+            return;
+        }
+        login = tokio::time::timeout_at(deadline, login(shared, &mut conn, conn_id)) => login,
+    };
+    let (session, guard) = match login {
+        Err(_) => {
+            conn.scrub_last_segment();
+            conn.end_reason("login_timeout");
+            info!("login not finished within timeouts.login; closing");
+            return;
+        }
+        Ok(Err(refusal)) => {
+            // A refused login may still hold the ticket in the last frame's buffers.
+            conn.scrub_last_segment();
+            conn.end_reason("login_refused");
+            refusal.log();
+            refusal.count(shared, &mut conn);
+            return;
+        }
+        Ok(Ok(accepted)) => accepted,
+    };
+    conn.logged_in();
+    if let Some(tally) = conn.tally() {
+        tally.set_session(session.tag, session.started);
+    }
+    steady(shared, &mut conn, &session).await;
+    conn.log_unparsed();
+    drop(guard);
+    crate::clubs::logged_out(shared, &session);
+}
+
+/// What the store says about the account of a login.
+enum AccountDecision {
+    Unknown,
+    Denied(AccountId),
+    NeedsRelay(AccountId, ImportState),
+    Local(AccountInfo),
+}
+
+/// Why a login was refused.
+#[derive(Debug)]
+enum Refusal {
+    Conn(ConnError),
+    Unexpected(String),
+    Malformed(libretrv_codec::TypedError),
+    Version(String),
+    Ticket(TicketError),
+    AccountMismatch,
+    Busy(String),
+    Unknown {
+        glyph: String,
+        token: Option<String>,
+    },
+    Denied(AccountId),
+    ImportNeeded(AccountId, ImportState),
+    NoHub,
+    Store(String),
+    Random,
+}
+
+impl From<ConnError> for Refusal {
+    fn from(error: ConnError) -> Self {
+        Self::Conn(error)
+    }
+}
+
+impl Refusal {
+    /// Counts the refusal by its variant, never its fields, and closes the login's request as
+    /// refused (`crate::telemetry`); a connection that broke is no refusal.
+    fn count(&self, shared: &Shared, conn: &mut Conn) {
+        if matches!(self, Self::Conn(_)) {
+            return;
+        }
+        shared.telemetry.refused(self);
+        if let Some(tally) = conn.tally() {
+            tally.close_refused(CallKey::message(wire::AuthLogin::TYPE_ID));
+        }
+    }
+
+    fn log(&self) {
+        match self {
+            Self::Conn(error) => log_end(error),
+            Self::Unexpected(got) => {
+                info!(got = %got, "login refused: unexpected message; closing")
+            }
+            Self::Malformed(error) => info!(%error, "login refused: message does not decode"),
+            Self::Version(received) => info!(
+                received = %received,
+                "login refused: the client's version is not the profile's version-check string \
+                 (a client patch needs a new protocol profile, protocol/README.md)"
+            ),
+            Self::Ticket(error) => info!(%error, "login refused: the ticket does not parse"),
+            Self::AccountMismatch => {
+                info!("login refused: AUTH_LOGIN names another account than its ticket")
+            }
+            Self::Busy(glyph) => info!(
+                glyph = %glyph,
+                "login refused: another login of this account is in progress"
+            ),
+            Self::Unknown { glyph, token } => info!(
+                glyph = %glyph,
+                pending = %token.as_deref().unwrap_or("-"),
+                "login refused: the account is not on the allow-list; allow it with \
+                 `trvctl account allow-pending <token>` (see `trvctl account pending`)"
+            ),
+            Self::Denied(account) => {
+                info!(account = %account, "login refused: the account is denied")
+            }
+            Self::ImportNeeded(account, ImportState::Armed) => warn!(
+                account = %account,
+                "login refused: a re-import is armed for this account and needs the import \
+                 relay, which this build does not have; disarm it with `trvctl import cancel {account}`"
+            ),
+            Self::ImportNeeded(account, state) => warn!(
+                account = %account,
+                %state,
+                "login refused: the first-entrance import needs the import relay, which this \
+                 build does not have; for a test account use `trvctl import skip {account} --yes`"
+            ),
+            Self::NoHub => warn!("login refused: no hub world is running"),
+            Self::Store(error) => warn!(%error, "login refused: the store failed"),
+            Self::Random => warn!("login refused: no session token could be generated"),
+        }
+    }
+}
+
+async fn login(
+    shared: &Arc<Shared>,
+    conn: &mut Conn,
+    conn_id: u64,
+) -> Result<(Arc<Session>, AsGuard), Refusal> {
+    let first = conn.recv().await?;
+    if first.type_id != wire::AuthHandshake::TYPE_ID {
+        return Err(Refusal::Unexpected(type_name(first.type_id)));
+    }
+    let handshake = wire::AuthHandshake::from_raw_owned(first, conn.parse_limits())
+        .map_err(Refusal::Malformed)?;
+    let accepted = protocol::version_matches(&handshake.version, &shared.version_check);
+    if let Some(tally) = conn.tally() {
+        tally.client_version(&handshake.version, accepted);
+    }
+    if !accepted {
+        let _ = conn.send(&protocol::auth_handshake_rejected()).await;
+        return Err(Refusal::Version(printable(&handshake.version)));
+    }
+    debug!(version = %printable(&handshake.version), "version accepted");
+    conn.send(&protocol::auth_handshake_accepted()).await?;
+
+    let message = conn.recv().await?;
+    if message.type_id != wire::AuthLogin::TYPE_ID {
+        return Err(Refusal::Unexpected(type_name(message.type_id)));
+    }
+    let glyph = read_login(message, conn.parse_limits())?;
+    conn.scrub_last_segment();
+    let masked = mask_glyph_id(&glyph.to_string());
+    let claim = shared
+        .registry
+        .begin_login(glyph, conn_id)
+        .map_err(|_| Refusal::Busy(masked.clone()))?;
+
+    let decision = shared
+        .store
+        .call(move |store| check_account(store, glyph))
+        .await
+        .map_err(|gone| Refusal::Store(gone.to_string()))?
+        .map_err(|error| Refusal::Store(error.to_string()))?;
+    let account = match decision {
+        AccountDecision::Unknown => {
+            let token = shared.pending.record(glyph).ok();
+            return Err(Refusal::Unknown {
+                glyph: masked,
+                token,
+            });
+        }
+        AccountDecision::Denied(id) => return Err(Refusal::Denied(id)),
+        AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
+        AccountDecision::Local(account) => account,
+    };
+    // The hub, or the world an admin sent the account to (`world.assign`).
+    let hub = shared.assigned(account.id).await.ok_or(Refusal::NoHub)?;
+    let assignment = Assignment {
+        world: hub.world.id,
+        world_name: hub.world.name.clone(),
+    };
+    let account_id = account.id;
+    let name = protocol::account_name(account.label.as_deref(), account.id.0);
+    let (session, guard, resp1) = shared
+        .registry
+        .complete_login(claim, account, assignment)
+        .map_err(|error| match error {
+            CompleteError::Revoked => Refusal::Denied(account_id),
+            CompleteError::Random(_) => Refusal::Random,
+        })?;
+    let followup = Token::in_range(protocol::RESP2_TOKEN_MIN).map_err(|_| Refusal::Random)?;
+    let answer = [
+        protocol::auth_resp1(*resp1),
+        protocol::auth_resp2(followup.as_u64(), shared.resp2_constant.as_u64()),
+    ];
+    drop((resp1, followup));
+    conn.send_all(&answer).await?;
+    drop(answer);
+    // The official AS sends its NET_NM only once the follow-up came (s2b-s7a section 1.1).
+    await_followup(conn).await?;
+    let world = protocol::WorldInfo {
+        host: shared.worlds.public_address().to_owned(),
+        port: hub.port,
+        world_id: hub.wire_world_id(),
+        kind: hub.world.kind,
+    };
+    let notices = protocol::login_notices(&protocol::LoginNotices {
+        connection: session.id,
+        glyph,
+        name: &name,
+        world: &world,
+    });
+    for frame in &notices {
+        conn.send_frame(frame).await?;
+    }
+    info!(
+        session = session.id,
+        account = %session.account.id,
+        glyph = %masked,
+        world = %hub.world.name,
+        port = hub.port,
+        "login accepted; world assigned"
+    );
+    Ok((session, guard))
+}
+
+/// Waits for the client's `SD_LOGIN_FOLLOWUP`, within the login deadline. Anything else that
+/// comes first is logged by type and skipped; the `AUTH_RESP2` echo is not checked.
+async fn await_followup(conn: &mut Conn) -> Result<(), Refusal> {
+    loop {
+        let message = conn.recv().await?;
+        if message.type_id != wire::AuthSessionData::TYPE_ID {
+            debug!(
+                message = %type_name(message.type_id),
+                "skipped while waiting for the login follow-up"
+            );
+            continue;
+        }
+        let inner = wire::AuthSessionData::from_raw_owned(message, conn.parse_limits())
+            .map_err(Refusal::Malformed)?
+            .inner_type;
+        if inner == Some(wire::SdLoginFollowup::TYPE_ID) {
+            conn.scrub_last_segment();
+            debug!("login follow-up received");
+            return Ok(());
+        }
+        debug!(
+            inner = %inner.map_or_else(|| "none".to_owned(), type_name),
+            "session data before the login follow-up; skipped"
+        );
+    }
+}
+
+/// The Glyph account id of an `AUTH_LOGIN`: the ticket's `accountId`, which must equal the
+/// message's own field 2. The ticket and signature are dropped (and wiped) on return; the client
+/// constant is never decoded ([`protocol::without_client_constant`]).
+fn read_login(message: RawMessage, limits: ParseLimits) -> Result<u64, Refusal> {
+    let login = wire::AuthLogin::from_raw_owned(protocol::without_client_constant(message), limits)
+        .map_err(Refusal::Malformed)?;
+    let identity = GlyphTicket::parse(login.ticket_xml.expose()).map_err(Refusal::Ticket)?;
+    if identity.account_id != login.account_id {
+        return Err(Refusal::AccountMismatch);
+    }
+    Ok(identity.account_id)
+}
+
+/// The store's view of a login's account. A first import left staged by an interrupted relay
+/// run is applied here, as libretrv-store's import docs ask; this build has no relay, so this only
+/// happens with a database written by a build that has one.
+fn check_account(store: &mut Store, glyph: u64) -> Result<AccountDecision, StoreError> {
+    let Some(account) = store.accounts().find_by_glyph_id(&glyph.to_string())? else {
+        return Ok(AccountDecision::Unknown);
+    };
+    if !account.allowed {
+        return Ok(AccountDecision::Denied(account.id));
+    }
+    let account = if account.import_state == ImportState::Staged(ImportKind::First) {
+        store.import().apply_first(Actor::server(), account.id)?;
+        store
+            .accounts()
+            .get(account.id)?
+            .ok_or(StoreError::AccountNotFound(account.id))?
+    } else {
+        account
+    };
+    if account.import_state.relays_next_login() {
+        return Ok(AccountDecision::NeedsRelay(
+            account.id,
+            account.import_state,
+        ));
+    }
+    Ok(AccountDecision::Local(AccountInfo {
+        id: account.id,
+        label: account.display_name,
+    }))
+}
+
+/// What a message on the AS connection means for it.
+enum Next {
+    /// Go on.
+    Stay,
+    /// The client logged out: the session ended, the connection closes.
+    LoggedOut,
+}
+
+/// After the world assignment: keepalives, the world-login deadline, and whatever the client
+/// sends on the AS connection.
+async fn steady(shared: &Arc<Shared>, conn: &mut Conn, session: &Arc<Session>) {
+    let period = shared.timeouts.keepalive;
+    let mut keepalive = tokio::time::interval_at(Instant::now() + period, period);
+    keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let world_deadline = Instant::now() + shared.timeouts.world_login;
+    // Lines from elsewhere in trvd (a puppet's chat line), sent as they come, and a world
+    // change's frames.
+    let mut lines = session.take_lines();
+    let mut travel = session.take_travel();
+    loop {
+        let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
+        let awaiting = session.phase() == Phase::AwaitingWorld;
+        let step = tokio::select! {
+            () = session.cancel.cancelled() => {
+                conn.end_reason("session_ended");
+                debug!("session ended; closing the AS connection");
+                break;
+            }
+            () = shared.shutdown.cancelled() => {
+                conn.end_reason("shutdown");
+                break;
+            }
+            _ = keepalive.tick() => conn.send(&protocol::keepalive()).await.map(|()| Next::Stay),
+            Some(line) = next_line(&mut lines) => conn.send(&line).await.map(|()| Next::Stay),
+            Some(frame) = next_line(&mut travel) => conn.send_frame(&frame).await.map(|()| Next::Stay),
+            () = sleep_until_opt(idle) => {
+                conn.end_reason("idle_timeout");
+                info!("no data from the client within timeouts.idle; closing");
+                break;
+            }
+            () = tokio::time::sleep_until(world_deadline), if awaiting => {
+                if session.phase() == Phase::AwaitingWorld {
+                    conn.end_reason("world_login_timeout");
+                    shared.registry.end(session, "no world login within timeouts.world_login");
+                    break;
+                }
+                Ok(Next::Stay)
+            }
+            received = conn.recv() => match received {
+                Ok(message) => on_message(shared, conn, session, message).await,
+                Err(error) => Err(error),
+            },
+        };
+        match step {
+            Ok(Next::Stay) => {}
+            Ok(Next::LoggedOut) => break,
+            Err(error) => {
+                log_end(&error);
+                break;
+            }
+        }
+    }
+}
+
+/// The next line of [`Session::post_line`] or frame of [`Session::post_travel`]; pending for ever
+/// without a queue or once it closed.
+async fn next_line<T>(lines: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
+    match lines {
+        Some(rx) => match rx.recv().await {
+            Some(line) => Some(line),
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
+}
+
+async fn on_message(
+    shared: &Arc<Shared>,
+    conn: &mut Conn,
+    session: &Arc<Session>,
+    message: RawMessage,
+) -> Result<Next, ConnError> {
+    let limits = conn.parse_limits();
+    match message.type_id {
+        wire::AuthPing::TYPE_ID => match wire::AuthPing::from_raw_with(&message, limits) {
+            Ok(ping) => {
+                trace!("AS ping");
+                conn.send(&protocol::auth_ping_answer(ping.clock.to_f64()))
+                    .await?;
+            }
+            Err(error) => {
+                conn.outcome(wire::AuthPing::TYPE_ID, Outcome::Undecodable);
+                debug!(%error, "AUTH_PING does not decode; not answered");
+            }
+        },
+        wire::AuthLogout::TYPE_ID => {
+            let reason = wire::AuthLogout::from_raw_with(&message, limits)
+                .ok()
+                .and_then(|logout| logout.reason);
+            info!(
+                session = session.id,
+                account = %session.account.id,
+                reason = protocol::logout_reason(reason),
+                "the client logged out"
+            );
+            // Before the session ends: its world connection's end, in either order, is a quit.
+            shared.telemetry.logged_out(session.tag);
+            conn.end_reason(match reason {
+                Some(1) => "logged_out_exit",
+                Some(2) => "logged_out_menu",
+                _ => "logged_out_other",
+            });
+            shared.registry.end(session, "the client logged out");
+            return Ok(Next::LoggedOut);
+        }
+        wire::NetKeepalive::TYPE_ID => trace!("keepalive"),
+        wire::AuthSessionData::TYPE_ID => {
+            match wire::AuthSessionData::from_raw_with(&message, limits) {
+                // Inner messages carry the RESP2 echo, names or chat: only their type is logged
+                // and counted.
+                Ok(envelope) => {
+                    let key = CallKey::inner(envelope.inner_type);
+                    if let Some(tally) = conn.tally() {
+                        tally.arrived(key);
+                    }
+                    let mut outcome = Outcome::Handled;
+                    let done = session_data(shared, conn, session, &envelope, &mut outcome).await;
+                    if let Some(tally) = conn.tally() {
+                        tally.count(key, outcome);
+                    }
+                    done?;
+                }
+                Err(error) => {
+                    conn.outcome(wire::AuthSessionData::TYPE_ID, Outcome::Undecodable);
+                    debug!(%error, "AUTH_SESSION_DATA does not decode; skipped");
+                }
+            }
+        }
+        other => {
+            conn.outcome(other, Outcome::Unhandled);
+            debug!(message = %type_name(other), "message not handled on the AS connection");
+        }
+    }
+    Ok(Next::Stay)
+}
+
+/// `AUTH_SESSION_DATA` after the login: a request to join a global chat channel is confirmed as
+/// the official AS did (s2b-s7a section 2.6), a chat line answered or relayed ([`crate::chat`]).
+/// How it met the inner goes into `outcome` (`crate::telemetry`).
+async fn session_data(
+    shared: &Arc<Shared>,
+    conn: &mut Conn,
+    session: &Arc<Session>,
+    envelope: &wire::AuthSessionData,
+    outcome: &mut Outcome,
+) -> Result<(), ConnError> {
+    match envelope.inner_type {
+        Some(wire::ChannelJoin::TYPE_ID) => {
+            let inner = envelope.inner_with(conn.parse_limits());
+            let channel = match inner {
+                Ok(wire::AuthSessionDataInner::ChannelJoin(join)) => join.channel_name,
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("channel join does not decode; skipped");
+                    return Ok(());
+                }
+            };
+            if channel.starts_with(protocol::GLOBAL_CHANNEL_PREFIX)
+                && channel.len() <= protocol::MAX_CHANNEL_NAME
+            {
+                // The name holds the player's name: it is echoed and kept for the chat relay,
+                // never logged.
+                if !session.join_channel(&channel) {
+                    debug!("a global chat channel past the most a session keeps; not relayed");
+                }
+                conn.send(&protocol::global_channel_joined(session.id, &channel))
+                    .await?;
+                debug!("global chat channel joined");
+            } else {
+                debug!("a channel join trvd does not confirm; ignored");
+            }
+        }
+        Some(wire::SdLoginFollowup::TYPE_ID) => debug!("another login follow-up; ignored"),
+        Some(
+            wire::ClubCommand::TYPE_ID
+            | wire::ClubInviteAccept::TYPE_ID
+            | wire::ClubInviteDecline::TYPE_ID,
+        ) => {
+            // A club request (`crate::clubs`); its text holds names: never logged.
+            match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::ClubCommand(asked)) => {
+                    let rest = asked
+                        .rest
+                        .as_ref()
+                        .map_or("", |rest| rest.expose().as_str());
+                    let word = asked.word.unwrap_or_default();
+                    crate::clubs::command(shared, session, word, rest).await;
+                }
+                Ok(wire::AuthSessionDataInner::ClubInviteAccept(answer)) => {
+                    let fields = [answer.unknown_0, answer.unknown_1];
+                    crate::clubs::invite_answer(shared, session, true, fields).await;
+                }
+                Ok(wire::AuthSessionDataInner::ClubInviteDecline(answer)) => {
+                    let fields = [answer.unknown_0, answer.unknown_1];
+                    crate::clubs::invite_answer(shared, session, false, fields).await;
+                }
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("a club request does not decode; skipped");
+                }
+            }
+        }
+        Some(inner @ (wire::SdJoinWorld::TYPE_ID | wire::SdAtlasJoin::TYPE_ID)) => {
+            // The atlas's join: a world change (crate::travel). Its fields are read raw, and only
+            // the item's id (SD_ATLAS_JOIN) or kind (SD_JOIN_WORLD); the account and location
+            // fields are not looked at.
+            let fields = travel::request_fields(envelope).unwrap_or_default();
+            let to = if inner == wire::SdAtlasJoin::TYPE_ID {
+                travel::atlas_destination(&fields)
+            } else {
+                travel::join_destination(&fields, |world| travel::club_of_wire_world(shared, world))
+            };
+            info!(session = session.id, to = ?to, "world change requested from the atlas");
+            match to {
+                Some(to) => {
+                    let _ = travel::change_world(shared, session, to).await;
+                }
+                None => {
+                    let atlas = inner == wire::SdAtlasJoin::TYPE_ID;
+                    let key = travel::unserved_join(atlas, &fields);
+                    shared.telemetry.issue("crash_risk", &key);
+                    travel::refuse(session, protocol::WORLD_NOT_FOUND);
+                }
+            }
+        }
+        Some(wire::SdSendChat::TYPE_ID) => {
+            // The text is read for a command and relayed otherwise; it is never logged.
+            let line = match envelope.inner_with(conn.parse_limits()) {
+                Ok(wire::AuthSessionDataInner::SdSendChat(line)) => line,
+                _ => {
+                    *outcome = Outcome::Undecodable;
+                    debug!("chat line does not decode; not relayed");
+                    return Ok(());
+                }
+            };
+            let text = line.chat.text.expose();
+            let data = &shared.world_content.data;
+            if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text).await {
+                return conn.send(&protocol::system_line(session.id, &reply)).await;
+            }
+            match shared.chat_accounts.command(session.account.id, text, data) {
+                Some(parsed) => crate::chat::answer(shared, conn, session, parsed).await?,
+                None => crate::chat::relay(shared, conn, session, text, &line.chat.channel).await?,
+            }
+        }
+        Some(other) => {
+            *outcome = Outcome::Unhandled;
+            debug!(inner = %type_name(other), "session data not handled");
+        }
+        None => {
+            *outcome = Outcome::Unhandled;
+            debug!("session data without an inner type");
+        }
+    }
+    Ok(())
+}

@@ -1,4 +1,4 @@
-# Rewards of play, built into troved.
+# Rewards of play, built into trvd.
 # src per row: FACT | OBSERVED | INFERRED | ours.
 chests:  # the stars and tome charge a quest chest gives, by the props row that placed it (biomes.yaml)
   lair:         {stars: 6,  charge: 1228, group: small, src: OBSERVED 6 of 6 small chests at every world tier}

@@ -1,5 +1,5 @@
 # Cut of the exe-103-457 seeds (FACT, read from the exe with spikes/protomap) to what
-# crates/trove-schema/tests/exe_103_457.rs checks. Full seeds, with addresses and directions:
+# crates/libretrv-schema/tests/exe_103_457.rs checks. Full seeds, with addresses and directions:
 # git show 7d24e254:protocol/seeds/exe-103-457/messages.json (and netevents.json).
 # A type line: its id, then num:kind for each field, the exe's kind.
 # An event line: name | its handlers' parameter lists | its senders' | its handlers' owner

@@ -1,5 +1,5 @@
-# Fishing (trove_world::fishing): what the install does not hold. src per row. The poles, fish, baits,
-# pools and odds are the install's (trove_content::tables::FishingBook).
+# Fishing (libretrv_world::fishing): what the install does not hold. src per row. The poles, fish, baits,
+# pools and odds are the install's (libretrv_content::tables::FishingBook).
 liquids: {19: water, 65: water, 67: lava, 69: lava, 70: plasma, 71: plasma, 80: chocolate, 81: chocolate}  # FACT the nets' 0x7F6 and FUN_1406d5470
 honey: {kinds: [80, 81], bit: 0x20, src: "FACT FUN_1406d5470: chocolate with data bit 5 is honey, which no pole fishes"}
 junk: {item: item/fishing/boot, unbaited: 1.0, baited: 0.025, src: "FACT unbaited (tutorial text); WIKI 2.5 % baited"}

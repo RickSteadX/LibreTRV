@@ -5,7 +5,7 @@
 #
 # Runs, in order: cargo fmt --check, clippy and rustdoc with warnings as errors, the whole test
 # suite, a release build of the binaries and tools/ops-selftest.sh (which uses that release
-# trovecap). --quick stops after the tests.
+# trvcap). --quick stops after the tests.
 # CARGO_TARGET_DIR moves the builds out of target/; never point it at /tmp (a RAM tmpfs).
 # Stops at the first failing step and exits non-zero.
 set -euo pipefail
@@ -39,7 +39,7 @@ if ((quick)); then
 	exit 0
 fi
 step release
-"${low[@]}" cargo build --quiet --release -p trove-tools -p troved -p trovectl -p trove-hc -p trove-admin-gui
+"${low[@]}" cargo build --quiet --release -p libretrv-tools -p libretrvd -p libretrvctl -p libretrv-hc -p libretrv-admin-gui
 step ops-selftest
 tools/ops-selftest.sh
 step 'all checks passed'

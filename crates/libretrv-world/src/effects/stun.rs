@@ -1,0 +1,86 @@
+//! The stun (0x1E4) on its holder: its own mod, `stuneffect`, on
+//! the holder's stats or sheet, and on a mob its mind stopped ([`crate::mobs`]) with its AI flags
+//! told, the stun's bit in them.
+
+use std::time::Instant;
+
+use libretrv_content::tables::{Modifier, StatEffect};
+
+use super::Effect;
+use crate::events::{EntityId, Outgoing, WorldEvent};
+use crate::instance::Sim;
+use crate::mobs::sheet::MOVEMENT_SPEED;
+
+/// The label of the stun's own mod (FACT: the stun's constructor `FUN_14079d970` adds it; OBSERVED
+/// `stuneffect` in the mobs' 0x0E at 20 of 20 first iceshards hits and with 6 of 6 freezeblast
+/// stuns, the note's sections 4.1 and 4.3).
+pub(crate) const STUN_EFFECT_LABEL: &str = "stuneffect";
+
+/// The stun's bit in the mob AI's 0x56 f17 (+0x3a0), the value 2 (FACT `FUN_14079dda0`: `|= 2`,
+/// replicated; OBSERVED f17 2 at 13 of the 20 first iceshards hits, 3 at one, and 2 on 5 of the 6
+/// freezeblast targets, the note's sections 4.1 and 4.3).
+pub(crate) const STUN_AI_FLAG: i64 = 2;
+
+/// The stun's own mod: MovementSpeed (stat 8) op 4, Multiply, by 0, labelled `stuneffect`, with
+/// the default flags (FACT `FUN_14079d970`; the note's section 3.6: "stat 8, op 4, 0"). Its source
+/// is the stun (`mods_source` without s1.f9).
+fn stun_effect() -> StatEffect {
+    StatEffect {
+        modifiers: vec![Modifier {
+            stat: MOVEMENT_SPEED as i64,
+            op: crate::stats::op::MULTIPLY,
+            amount: 0.0,
+            label: STUN_EFFECT_LABEL.to_owned(),
+            flags: Modifier::DEFAULT_FLAGS,
+            depth_factor: 0.0,
+            depth_mode: 0,
+            added: 0.0,
+        }],
+        holder_is_source: false,
+    }
+}
+
+impl Sim {
+    /// The start of the stun `id` on `holder`, at `now`: `stuneffect` on it with the stun as its
+    /// source, and on a mob its mind stopped, its AI flags told when no stun held it before.
+    pub(super) fn start_stun(
+        &mut self,
+        id: EntityId,
+        holder: EntityId,
+        now: Instant,
+        events: &mut Vec<Outgoing>,
+    ) {
+        self.put_mods(id, holder, id, &stun_effect().modifiers, true, events);
+        let Some(mind) = self.ents.brain.get_mut(&holder) else {
+            return;
+        };
+        mind.ai.stun(now);
+        if let Some(flags) = mind.ai.flags_to_tell() {
+            let event = WorldEvent::MobAiFlags { mob: holder, flags };
+            events.extend(self.to_all(&event));
+        }
+    }
+
+    /// The end of the stun `effect`, already out of the store, told or silent: on a mob that holds
+    /// no other stun its mind goes on, its AI flags without the bit told with a told end. Its
+    /// `stuneffect` goes with the effect's mods (the parent's `end_effect`).
+    pub(super) fn end_stun(&mut self, effect: &Effect, told: bool, events: &mut Vec<Outgoing>) {
+        if self.effects.holds_stun(effect.holder) {
+            return;
+        }
+        let Some(mind) = self.ents.brain.get_mut(&effect.holder) else {
+            return;
+        };
+        if !mind.ai.stunned() {
+            return;
+        }
+        mind.ai.release_stun();
+        if told && let Some(flags) = mind.ai.flags_to_tell() {
+            let event = WorldEvent::MobAiFlags {
+                mob: effect.holder,
+                flags,
+            };
+            events.extend(self.to_all(&event));
+        }
+    }
+}

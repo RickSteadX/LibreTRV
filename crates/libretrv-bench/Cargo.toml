@@ -1,0 +1,31 @@
+[package]
+name = "libretrv-bench"
+description = "Load benchmark of trvd: many test-client players walking in many worlds of its own trvd"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trv-bench"
+path = "src/main.rs"
+# The library of the same name carries the documentation.
+doc = false
+
+[dependencies]
+libretrv-admin.workspace = true
+libretrv-client.workspace = true
+libretrv-codec.workspace = true
+libretrv-hc.workspace = true
+libretrv-world.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+libretrvd.workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "libretrvctl"
+description = "Admin CLI for trvd: import arm/apply, world and protected-area management, account allow-list, audit log"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trvctl"
+path = "src/main.rs"
+# The library carries the documentation.
+doc = false
+
+[dependencies]
+libretrv-admin.workspace = true
+clap = { workspace = true, features = ["env"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

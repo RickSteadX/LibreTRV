@@ -63,7 +63,7 @@ SD_ATLAS_JOIN:
       kind: bytes
       notes: '4 bytes in S1; meaning UNKNOWN. exe-103-457 keeps the kind of p1-103-455 against the exe''s: String in the 103-457
         exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json), but the one value S1 shows, 4 bytes,
-        is not UTF-8 (OBSERVED, counts only; docs/refactor.md, finding of step 1.5), which a string field refuses, so as
+        is not UTF-8 (OBSERVED, counts only), which a string field refuses, so as
         bytes a world-change request always decodes.'
     - {num: 10, name: unknown_10, kind: bool, optional: true, notes: 1 (wire 1) in S1}
     - num: 11

@@ -1,0 +1,55 @@
+[package]
+name = "libretrvd"
+description = "LibreTRV server daemon: AS/lobby, world instances, one-time import relay, admin endpoint"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "trvd"
+path = "src/main.rs"
+# The library carries the documentation.
+doc = false
+
+[dependencies]
+libretrv-codec.workspace = true
+libretrv-frame.workspace = true
+libretrv-schema.workspace = true
+libretrv-content.workspace = true
+libretrv-entity.workspace = true
+libretrv-store.workspace = true
+libretrv-admin.workspace = true
+libretrv-world.workspace = true
+tokio.workspace = true
+# `rt` adds TaskTracker, which graceful shutdown uses to wait for every connection task.
+tokio-util = { workspace = true, features = ["rt"] }
+bytes.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_norway.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+sd-notify.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+# WORLD_PLAYER_FULL_DATA carries its entity deflated at level 1 (protocol::zlib_unfinished).
+flate2.workspace = true
+time.workspace = true
+ipnet.workspace = true
+getrandom.workspace = true
+regex.workspace = true
+# TCP_USER_TIMEOUT and SO_KEEPALIVE on accepted sockets (dead-peer detection), through socket2's safe
+# API; the version and the `all` feature are the ones tokio already pulls in (Cargo.lock).
+socket2 = { version = "0.6.5", features = ["all"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+# The log-capture test dumps every table of the database file to look for secrets.
+rusqlite.workspace = true
+# The end-to-end tests (tests/e2e*.rs) drive trvd with the headless test client.
+libretrv-client.workspace = true

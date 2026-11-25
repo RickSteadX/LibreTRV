@@ -2,7 +2,7 @@
 # does not, then its source: OBSERVED (the captures), INFERRED, STUB (the PS4 server stub), FACT or
 # ours. Durations are in milliseconds, distances in blocks.
 
-# A mob's mind (trove_world::mobs), copied into each mob at its birth. Its chase speed is
+# A mob's mind (libretrv_world::mobs), copied into each mob at its birth. Its chase speed is
 # mobs.yaml's birth stat 8, MovementSpeed, x 0.1 (68: 6.8 blocks a second).
 ai:
   wake_ms: 250                # does nothing this long after its birth; ours: its activation goes at 40
@@ -46,7 +46,7 @@ world:
   max_mobs: 64                # the most one world keeps; ours
   titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; ours
 
-# The columns' residents (trove_world::spawner); where they live stays in Rust beside RECIPE_VERSION.
+# The columns' residents (libretrv_world::spawner); where they live stays in Rust beside RECIPE_VERSION.
 spawner:
   check_ms: 2000              # the players are looked at this often; ours
   wake_radius: 56.0           # a resident wakes with a player this near its home; OBSERVED: 48 to 64
@@ -54,8 +54,8 @@ spawner:
   sleep_after_ms: 15000       # for this long; ours
   awake_cap: 40               # the most awake in one world; ours
 
-# Where a hex's lairs may stand (trove_world::adventure::dungeons), the dungeons' runs
-# (trove_world::dungeon_runs), and the cells of them a ground keeps.
+# Where a hex's lairs may stand (libretrv_world::adventure::dungeons), the dungeons' runs
+# (libretrv_world::dungeon_runs), and the cells of them a ground keeps.
 dungeons:
   site_tries: 8               # the points a lair site tries before it holds none; ours
   site_gap: 6                 # the blocks between a lair's footprint and another dungeon's of its hex; ours
@@ -73,9 +73,9 @@ dungeons:
   teleporters: 4              # the most teleporter pairs; ours
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
 
-# Hits and health (trove_world::combat).
+# Hits and health (libretrv_world::combat).
 combat:
-  player_damage: 230.0        # the flat damage of an attack troved knows none of; ours: 5 hits for 1,100
+  player_damage: 230.0        # the flat damage of an attack trvd knows none of; ours: 5 hits for 1,100
   ability_factor: 2.0         # a class ability's such attack hits this many times as hard; ours
   remove_after_death_ms: 80   # a dead mob goes this long after its killing blow; OBSERVED median 77
   regen_share: 0.01           # of its maximum a hurt player gets back; OBSERVED 0.5 to 1 %
@@ -84,7 +84,7 @@ combat:
   hit_window_ms: 300          # a player a hit took 1 or more from takes nothing this long; ours, inside the OBSERVED (240, 324] (103-463 capture 2026-11-14)
   respawn_protection: effects/effect_spawn_protection  # what a respawn puts on its player; OBSERVED 1 of 1
 
-# A player's scale, and troved's base stats of a player without a base-stats file (the file wins),
+# A player's scale, and trvd's base stats of a player without a base-stats file (the file wins),
 # by stat index; the stats not here keep the client's constructor array's (11, 12, 24, 45 and 46 at
 # 1, the rest 0; FACT).
 player:
@@ -92,7 +92,7 @@ player:
   base_stats:
     0: 100.0                  # PhysicalDamage; ours, player-build.md section 3
     1: 100.0                  # SpellDamage; ours
-    2: 1000.0                 # MaxHealth; ours, also trove-world's player when its host names none
+    2: 1000.0                 # MaxHealth; ours, also libretrv-world's player when its host names none
     3: 100.0                  # MaxEnergy; ours
     4: 10.0                   # HealthRegen; ours
     5: 50.0                   # EnergyRegen; ours
@@ -108,7 +108,7 @@ player:
   jump_effects: [abilities/stop_energy_regen]   # put on the jumper at each jump; FACT FUN_140687230, OBSERVED 176 of 178 jumps
   place_effects: [abilities/stop_energy_regen]  # put on the placer at each placed block or seed; FACT FUN_14077f560, the placer INFERRED
 
-# A player's allies (trove_world::allies).
+# A player's allies (libretrv_world::allies).
 allies:
   health: 1000.0              # their stat 2 and health at the spawn; ours
   keep_near: 1.0              # one this near its player stops; OBSERVED p50 0.93 and 1.04, gear-items.md 6.3
@@ -122,7 +122,7 @@ allies:
   ground_drop: 64.0           # how far below an ally its ground is looked for; ours
   grounded_within: 1.5        # a player this near the ground under it stands on it, so its ally may be put beside it; ours
 
-# Loot cubes and the community chests (trove_world::loot, trove_world::chests).
+# Loot cubes and the community chests (libretrv_world::loot, libretrv_world::chests).
 loot:
   notice_after_ms: 1000       # the "+n" notice goes this after the first item; OBSERVED 0.2 to 2 s; ours
   notice_items: 5             # the most items a notice names; OBSERVED: 1 to 5 entries
@@ -131,7 +131,7 @@ loot:
   pickup_after_ms: 527        # a drop's cube flies to its player this after its birth; OBSERVED 1 set of 5, why UNKNOWN
   pickup_toss_out: 2.56       # the most a drop's cube is tossed to the side; OBSERVED 417 tossed of 425 cubes
 
-# Experience (trove_world::progress). A kill pays its zone level's `kill` to the killer
+# Experience (libretrv_world::progress). A kill pays its zone level's `kill` to the killer
 # and to each player near (loot.yaml's near), a lair's or dungeon's boss `boss` kills; a cleared lair pays its zone
 # level's `lair` to every player standing in it, a dungeon `dungeon_factor` times that. Each grant is the player's
 # own: times its experience boosts, divided by `slowdown`, rounded, at least 1.
@@ -145,13 +145,13 @@ xp:
   cap_clears: true      # lair and dungeon clears count the same capped zone, so the 3x holds on any tier (ours);
                         # false is the OBSERVED uncapped quest experience
 
-# Trove mastery: a grant of play pays the files' points (meta.binfab's source points
+# TRV mastery: a grant of play pays the files' points (meta.binfab's source points
 # times the collectable's multiplier), divided by `slowdown`, rounded, at least 1. An admin's `mastery.grant` is
 # not divided; other admin grants pay nothing.
 mastery:
   slowdown: 1     # ours: divides every mastery grant of play, like xp.slowdown; 1 is the files' points
 
-# A rolled stat's value at its rarity's tier 1, by troved's stat name, and where a roll lands, where data/gear_values.yaml
+# A rolled stat's value at its rarity's tier 1, by trvd's stat name, and where a roll lands, where data/gear_values.yaml
 # has no official row for it: every piece below Radiant, and from Radiant up a stat the goldens did not show at that
 # rarity.
 gear:
@@ -174,24 +174,24 @@ gear:
   roll_floor: 0.9                   # ours: the top tenth of the range
   level_gain: 0.1                   # ours: a level adds a tenth of a new roll's 0-star value where forge.yaml's star_gain has none
 
-# Worn blocks and placed objects (trove_world::wear).
+# Worn blocks and placed objects (libretrv_world::wear).
 wear:
   regrow_after_ms: 5000       # a worn block regrows this long after its last hit; OBSERVED about 5 s
   object_max_health: 200      # a placed object's health against the block tool; ours, until a capture shows it
   max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
   trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3; OBSERVED
 
-# Crafting at a station (trove_world::crafting).
+# Crafting at a station (libretrv_world::crafting).
 crafting:
-  station_reach: 12.0         # a player this near a station crafts at it, troved's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN; ours
+  station_reach: 12.0         # a player this near a station crafts at it, trvd's build reach; at up to twice it the craft is still made, and logged, as the client's own range is UNKNOWN; ours
 
-# A cornerstone's claim (trove_world::cornerstone).
+# A cornerstone's claim (libretrv_world::cornerstone).
 cornerstones:
   layer_step_ms: 122          # a claim's build rises a pair of layers this often; OBSERVED 0.117 to 0.124 s
   ready_after_ms: 6000        # its plot turns ready no sooner than this after the claim; OBSERVED 5.99 to 6.22 s
   light_step_ms: 122          # then the lot's chunks are relit one this often; OBSERVED
 
-# Gardening on a cornerstone (trove_world::garden).
+# Gardening on a cornerstone (libretrv_world::garden).
 gardening:
   sweep_ms: 1000              # a standing garden grows to the wall clock this often; ours
   see_through: [18, 39, 54, 56]  # kinds over a sprout that let the sky through besides air, liquids and plants: glass, fake air, stained and glowing glass; FACT kinds, ours the rule
@@ -199,14 +199,14 @@ gardening:
   facing: 2                   # the facing a garden plant sprouts with, 0 to 3: 2 spawns its upkeep entity unturned (OBSERVED); ours
   hold_slack_ms: 0            # a watering can's or the Insta-Grower's hold ends this long after its own hold time unless its client ends it first; OBSERVED about 0 (a golden can's water 3.085 s after its begin, round trip 0.11 s)
   max_sweep_steps: 64         # most boxes past its start a waterer or harvester mount's act sweeps along its rider's way, so that a stalled client's long way costs no more; ours
-  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier troved pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule
+  badge_recipe: recipe_crafting_seed_tome_gardening_random  # the Evolving seed's, the "Gardening Recipes" badge's claim for consuming every recipe item of badge_tag, whose tier trvd pays as garden_recipe_badge (data/metrics.yaml): taught when a recipe item leaves its player knowing every recipe those items teach; FACT the claim's recipe and condition, ours the rule
   badge_tag: recipe_crafting_seed_tome_gardening  # the 17 alchemy recipe items' tag; FACT
 
-# The walks brains ask of the terrain (trove_world::walks).
+# The walks brains ask of the terrain (libretrv_world::walks).
 walks:
   pops_per_tick: 2048         # most A* pops a world's walks take a tick, a walk past them waiting for the next, where the longest waiting go first; ours, about 3.3 ms of a 40 ms tick at about 1.6 us a pop (INFERRED)
 
-# The flask (trove_world::flask): a vial's use, by Q or by its own trigger (the Death-Defying Vial's at a death
+# The flask (libretrv_world::flask): a vial's use, by Q or by its own trigger (the Death-Defying Vial's at a death
 # save), waits this many seconds before the next, shown on Q; the official value beside each. While a row is set,
 # the 5 s after a vial or emblem change or a class switch also holds the automatic drink (the save still comes).
 flask:

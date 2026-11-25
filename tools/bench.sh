@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# bench.sh: troved's load benchmark: rising numbers of made-up players walking in rising numbers
-# of worlds of a troved of its own, on 127.0.0.2 (design: crates/trove-bench).
+# bench.sh: trvd's load benchmark: rising numbers of made-up players walking in rising numbers
+# of worlds of a trvd of its own, on 127.0.0.2 (design: crates/libretrv-bench).
 #
-#   tools/bench.sh [smoke|standard|large|worlds64|world1] [trove-bench run flags]
+#   tools/bench.sh [smoke|standard|large|worlds64|world1] [trv-bench run flags]
 #   tools/bench.sh report [RUN] | compare RUN_A RUN_B [--force] | stop [RUN] | check [flags]
 #
 # standard by default, about 40 minutes; smoke about 7; large up to 3 hours and only with --yes;
 # worlds64, 1 to 8 worlds of up to 64 players each, about 25 minutes, and world1, one world up from
 # 64 players until a step fails, each with --split 12+4 (the whole machine).
-# At absolute nice 19 and with room for 65,536 open files it builds troved and trove-bench into
-# target/agents/bench, runs `trove-bench check`, which starts nothing, and runs the sweep in a scope of its own in
-# troveps_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
-# troved runs in a unit of its own on the others. A flag takes its value as the next word, and
-# --troved is bench.sh's own.
+# At absolute nice 19 and with room for 65,536 open files it builds trvd and trv-bench into
+# target/agents/bench, runs `trv-bench check`, which starts nothing, and runs the sweep in a scope of its own in
+# trv_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
+# trvd runs in a unit of its own on the others. A flag takes its value as the next word, and
+# --trvd is bench.sh's own.
 set -euo pipefail
 cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.."
 # Each command takes nice 19 for itself: a priority daemon (CachyOS's ananicy-cpp) sets any bash back
@@ -21,11 +21,11 @@ low=(nice -n 39)
 export CARGO_TARGET_DIR=$PWD/target/agents/bench
 
 # A run's report written again, two runs compared, a run's units stopped by the names its run.json
-# records, or the check: only trove-bench is built, and nothing starts.
+# records, or the check: only trv-bench is built, and nothing starts.
 case ${1-} in
 report | compare | stop | check)
-	"${low[@]}" cargo build --quiet --release -j 6 -p trove-bench
-	exec "${low[@]}" "$CARGO_TARGET_DIR/release/trove-bench" "$@"
+	"${low[@]}" cargo build --quiet --release -j 6 -p libretrv-bench
+	exec "${low[@]}" "$CARGO_TARGET_DIR/release/trv-bench" "$@"
 	;;
 esac
 
@@ -42,8 +42,8 @@ split=()
 check=() run=()
 while (($# > 0)); do
 	case $1 in
-	--*=* | --troved)
-		echo "bench.sh: $1: give a flag's value as the next word; --troved is bench.sh's own" >&2
+	--*=* | --trvd)
+		echo "bench.sh: $1: give a flag's value as the next word; --trvd is bench.sh's own" >&2
 		exit 1
 		;;
 	--split)
@@ -68,21 +68,21 @@ if ! ulimit -Sn 65536; then
 	echo "bench.sh: the open-file limit cannot be raised to 65536" >&2
 	exit 1
 fi
-"${low[@]}" cargo build --quiet --release -j 6 -p troved -p trove-bench
-bench=$CARGO_TARGET_DIR/release/trove-bench
+"${low[@]}" cargo build --quiet --release -j 6 -p libretrvd -p libretrv-bench
+bench=$CARGO_TARGET_DIR/release/trv-bench
 
 if ! words=$("${low[@]}" "$bench" check --print-split "${split[@]}" "${check[@]}"); then
 	printf '%s\n' "$words"
 	exit 1
 fi
 printf '%s\n' "$words"
-# split=4+2 troved_cpus=6,7,14,15 troved_workers=3 bench_cpus=5,13 bench_workers=2 bench_memory_high=2G bench_memory_max=3G
+# split=4+2 trvd_cpus=6,7,14,15 trvd_workers=3 bench_cpus=5,13 bench_workers=2 bench_memory_high=2G bench_memory_max=3G
 read -r _ _ _ cpus workers high max <<<"$(grep '^split=' <<<"$words")"
 cpus=${cpus#bench_cpus=} workers=${workers#bench_workers=}
 high=${high#bench_memory_high=} max=${max#bench_memory_max=}
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-exec systemd-run --user --scope --quiet --slice troveps_bench.slice \
-	--unit "troveps-bench-$stamp-driver" -p "AllowedCPUs=$cpus" -p "CPUQuota=$((100 * workers))%" \
+exec systemd-run --user --scope --quiet --slice trv_bench.slice \
+	--unit "trv-bench-$stamp-driver" -p "AllowedCPUs=$cpus" -p "CPUQuota=$((100 * workers))%" \
 	-p CPUWeight=idle -p "MemoryHigh=$high" -p "MemoryMax=$max" -p MemorySwapMax=0 \
-	-- "${low[@]}" "$bench" run "$profile" "${split[@]}" --troved "$CARGO_TARGET_DIR/release/troved" "${run[@]}"
+	-- "${low[@]}" "$bench" run "$profile" "${split[@]}" --trvd "$CARGO_TARGET_DIR/release/trvd" "${run[@]}"

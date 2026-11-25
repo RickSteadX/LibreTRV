@@ -1,4 +1,4 @@
-# What a loot item's tags hold (trove_world::loot_tags): by tag, its rolls, each drawn on its own. The official tables
+# What a loot item's tags hold (libretrv_world::loot_tags): by tag, its rolls, each drawn on its own. The official tables
 # were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's, its
 # zones the lowest and highest zone level it holds at (any when left out), its chance a percent (100 when left out), its
 # gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
@@ -48,7 +48,7 @@ fluxrockrare: [{chance: 3, items: {item/fluxrock_03: [1, 1]}}]
 # it: Glim, OBSERVED about 27 of 155 own-hit kills; its family's material, OBSERVED (mushroom men gave mushroom
 # chunks, skeletons bones, bugs bug goo, robots robot parts, candy mobs cupcakes, fae faerie dust), the 8 % ours. The
 # tags FACT (the install's 0xD4 on 839 mobs and the families'); one no served mob carries is a load warning. A new
-# family tag here also goes into trove_world::MOB_DROPS, the list that check reads.
+# family tag here also goes into libretrv_world::MOB_DROPS, the list that check reads.
 commondrop_npc: [{chance: 17, items: {item/crafting/warpseed: [1, 1]}}]
 mushroomman: [{chance: 8, items: {item/crafting/mushroomparts: [1, 2]}}]
 skeleton: [{chance: 8, items: {item/crafting/bones: [1, 1]}}]
@@ -60,7 +60,7 @@ fae: [{chance: 8, items: {item/crafting/faeriedust: [1, 1]}}]
 raredrop:
   - {zones: [8, 15], chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}
   - {zones: [8, 15], chance: 1, gem_box: [1, 1]}
-# A gearcraft's progression leaf (trove_world::gearcraft): FACT text that crafting at the
+# A gearcraft's progression leaf (libretrv_world::gearcraft): FACT text that crafting at the
 # Gearcrafting Forge sometimes gives a Gearcrafter's Vault; ours the 5 %.
 gearcrafting_lootbox_oncraft_default: [{chance: 5, items: {item/lootbox/gearcrafting: [1, 1]}}]
 # WIKI, the Titans' drop tables: each one's mount caches, a second "very rare"; ours: 5 / 8 / 12 %, a fifth of that.
@@ -94,7 +94,7 @@ shadowtitan_dreadnought_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_
 moontitan_luna_trophy: [{chance: 5, items: {placeable/deco/trophy_boss_luna: [1, 1]}}]
 hydrasnektrophy: [{chance: 5, items: {placeable/deco/trophy_hydrasnek: [1, 1]}}]
 #
-# Gardening's harvests (trove_world::garden): a garden plant's harvest
+# Gardening's harvests (libretrv_world::garden): a garden plant's harvest
 # tag, then its plant item's 0xD4 tags, and a grown resource plant's break tag (FACT names, the install's rows).
 # Each vegetable: WIKI its produce and count (ts:goinggreen/plants); the tomato's OBSERVED (49 cubes: 7 to 9); ours its
 # decoration at 2 % (the OBSERVED tomato rate, 1 in 49) and Organic Refuse at 50 % (FACT text "harvesting plants", no

@@ -1,4 +1,4 @@
-# The Shadow Tower: what no install file holds (trove_world::tower). Each floor's flux, levels and world tags
+# The Shadow Tower: what no install file holds (libretrv_world::tower). Each floor's flux, levels and world tags
 # by difficulty are floor_sets.binfab's. Each row's source is the comment beside it: WIKI (saved fandom pages, ST
 # the Shadow Tower's, else the Titan's), FACT (the install or the exe), OBSERVED (the saved kits), INFERRED or
 # ours. Names are in full, since a boss's word differs between items, prefabs
@@ -24,7 +24,7 @@ left_out: [placeable/quest_resetter_interactive]   # ours: the Pinnacles' Dungeo
 spawn_height: 62   # WIKI LDC, DC101: "the spawn point of players ... will always be 62 blocks above the red plug"
 # OBSERVED: the 19 saved Shadow Dungeon kits and the Arena of Titan; ours, that they are the pool. They stand in no
 # adventure world's draw (ours); the rule that there a kit's barricades open when the elites at its quest spots
-# die (trove_world::traps) holds for one an admin places by name.
+# die (libretrv_world::traps) holds for one an admin places by name.
 kits: [shadowdungeon, shadowdungeon_blackhole, shadowdungeon_caveruins, shadowdungeon_chains, shadowdungeon_chocolate,
        shadowdungeon_cityofbones, shadowdungeon_deeppurple, shadowdungeon_despair, shadowdungeon_fallenkingdom,
        shadowdungeon_frozencavern, shadowdungeon_lightdarkness, shadowdungeon_neonprison, shadowdungeon_nightmare,
@@ -45,7 +45,7 @@ floor_types:
   - mobs: {npc/bat_shadow: 2, npc/bee_shadow: 2, npc/bee_shadowshoot: 2}
     mini_bosses: {npc/griffon_shadow_boss: 2}
 dream_monster: npc/dream_monster_boss    # WIKI ST: the second totem's one wave
-# The vault (trove_world::locks), its prefab biomes.yaml's. FACT: the client offers a key to a lock within 20 blocks of
+# The vault (libretrv_world::locks), its prefab biomes.yaml's. FACT: the client offers a key to a lock within 20 blocks of
 # its player (the exe). OBSERVED: the official server showed a player opening a lock 0.1 s after the begin (boom).
 vault: {reach: 20, answer_ms: 100}
 # By difficulty: the key the vault takes beside its prefab's own Delve Shadowkey (INFERRED from the item names; FACT,
@@ -156,7 +156,7 @@ titan_stats:
     npc/shadowtitan/hydra_snake: {level: 10, health: 33750000, outgoing: 1700.0, stability: 21409.9}    # OBSERVED 103-463 capture 2026-11-14: 17 births
 summons_leave_after: 1.0   # seconds after a Titan's death that its live summons go, with what they cast, with no death or experience; ours, inside the OBSERVED 0.60 to 1.18 s (103-463 capture 2026-11-14: 5 of 5 live summons of the Prophet, the Hydrakken and the Daughter)
 crowding: [npc/shadowtitan/pinatagod, npc/shadowtitan/luna]   # the Titans that crowd (0x56 f16, FACT), with their summons; ours: the earlier others' fights stay as built
-# The Titans' abilities whose keys the official server plays otherwise than troved's rule (trove_world::mobs's
+# The Titans' abilities whose keys the official server plays otherwise than trvd's rule (libretrv_world::mobs's
 # `played`), by ability prefab: skip, the keys that never fire; fire_at_0, its keys at 0 s fire though a draw began
 # its use. The reason is UNKNOWN for each; the same keys fire in other abilities.
 ability_keys:
@@ -169,12 +169,12 @@ ability_keys:
   abilities/npc/shadowtitan/dreadnought_incinerate: {fire_at_0: true}   # 2 of 2
   abilities/npc/shadowtitan/dreadnought_salvo: {fire_at_0: true}        # 2 of 2
   abilities/npc/shadowtitan/dreadnought_worldender: {fire_at_0: true}   # 2 of 3, taken as all
-# By creature prefab, the factor on its chase speed in blocks a second its walk plays at (trove_world::mobs's `played`);
+# By creature prefab, the factor on its chase speed in blocks a second its walk plays at (libretrv_world::mobs's `played`);
 # any other's walk plays at speed 1 (ours) until its set's factor is read.
 walk_rates:
   npc/shadowtitan/spikewalker: 0.6   # FACT, its set: its walk at 0.6 x its Movement Rate; OBSERVED 103-463 capture 2026-11-14: footstep pairs 0.327 s apart at 6.8 (56 keys); INFERRED the rate is the chase speed
 titan_marker: true   # ours: a `!titan` birth's spot takes a stationary target, gone with it; a Pinnacle's come from its kit's tag 63
-# Ours: kits' arrivals, each a cell of one of its pieces in the piece's own frame (trove_store::TowerArrival),
-# which win over the teleporter rule. troved's !arrival marks one where an admin stands and prints its line; a block
+# Ours: kits' arrivals, each a cell of one of its pieces in the piece's own frame (libretrv_store::TowerArrival),
+# which win over the teleporter rule. trvd's !arrival marks one where an admin stands and prints its line; a block
 # list (`arrivals:`, then one `  - {kit: ..., piece: ..., cell: [x, y, z]}` line each) takes the place of the [].
 arrivals: []

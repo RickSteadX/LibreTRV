@@ -1,10 +1,10 @@
-# What troved makes of a kit folder (trove_world::dungeons, docs/worldgen.md section 9): which folders of the dungeon
+# What trvd makes of a kit folder (libretrv_world::dungeons, docs/worldgen.md section 9): which folders of the dungeon
 # archive it reads, the biome of a land folder, the class of an archive path, the kits out of the draw, the events and
 # how a captured lair finds the kit it was cut from.
-# A kit data/shadow_tower.yaml places (its rooms, Pinnacles and lobby) is in no draw (trove_world::dungeons).
+# A kit data/shadow_tower.yaml places (its rooms, Pinnacles and lobby) is in no draw (libretrv_world::dungeons).
 # Names are archive paths (lair/candy/cookie) or world.dungeons folder names; `*` matches any run of characters, `/`
 # included; in classes the first row that matches wins, and left_out gives the reason of any row that matches.
-kinds: [lair, shrine]                # ours: the folders of the archive's poi folder troved reads
+kinds: [lair, shrine]                # ours: the folders of the archive's poi folder trvd reads
 folders:                             # a land word (an archive path's second part, a world.dungeons kit's parent folder): its biome
   highlands: highlands               # OBSERVED: its kits stood in highlands02 zones
   undead: undead                     # INFERRED by name: no capture
@@ -33,7 +33,7 @@ name_words:                          # a world.dungeons kit's biome by a word it
   [cottage, highlands], [coliseum, highlands], [colosseum, highlands], [treefort, peaceful], [rainbow, peaceful],
   [cloud, peaceful], [skystones, peaceful], [lighthouse, peaceful], [cove, peaceful], [pirate, peaceful],
   [luminopolis, radiant], [luminsquare, radiant], [arcanium, radiant], [cybercore, radiant], [giantlands, giantlands]]
-lair_words: [[pirate, peaceful], [neoncity, radiant], [spires, dragon]]  # ours: a captured lair's first word that names no biome of troved's: the Lost Isles, Neon City, the Forbidden Spires
+lair_words: [[pirate, peaceful], [neoncity, radiant], [spires, dragon]]  # ours: a captured lair's first word that names no biome of trvd's: the Lost Isles, Neon City, the Forbidden Spires
 classes:                             # an archive path: its class
   - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
   - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
@@ -74,4 +74,4 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
   votes: 32768                       # ours: the most votes those cells cast a turn; a piece whose rarest cell casts more scores 0
   work: 4000000                      # ours: the most votes a lair's match casts; past it, no link
   box_cells: 4000000                 # ours: the most cells of a lair's box matched (16 MB of grid); past it, no link
-  same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trovecap lairs writes 23 as 21, kit dirt and stone stand hard
+  same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone stand hard

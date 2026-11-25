@@ -1,4 +1,4 @@
-# A tiered mob's strength by its zone level, its role and its prefab (trove_world::mobs::TierStats).
+# A tiered mob's strength by its zone level, its role and its prefab (libretrv_world::mobs::TierStats).
 # Each value with its source: FACT (exe or install 103-457), OBSERVED (the goldens, game-wide values only),
 # WIKI (fandom, its era), INFERRED or ours. No file or exe table holds any of it (FACT: the
 # only modifier scaling of mobs is Delve depth); the goldens hold the official births at zone levels 0, 3, 5 and 12.
@@ -44,9 +44,9 @@ levels:
   - {level: 14, health: 82750000, outgoing: 26650, stability: 246, physical: 12, dark: 6100, source: "INFERRED: the 5-to-12 rates carried on, stability the fit, physical level 12's; Dark ours, a capture settles: the level's Light minimum"}
   - {level: 15, health: 208800000, outgoing: 56170, stability: 263, physical: 12, dark: 10000, source: "INFERRED: the 5-to-12 rates carried on, stability the fit, physical level 12's; Dark ours, a capture settles: the level's Light minimum"}
 
-# A role's factors (trove_world::mobs::MobRole): what it adds to its prefab's health factor and what it multiplies its
+# A role's factors (libretrv_world::mobs::MobRole): what it adds to its prefab's health factor and what it multiplies its
 # stat 12 by. OBSERVED, each the birth's value over the level's ordinary mob's, the same at every level where it was
-# seen. Which spawn gets which role is troved's (trove_world::mobs::MobRole); the official server's
+# seen. Which spawn gets which role is trvd's (libretrv_world::mobs::MobRole); the official server's
 # table was not found (UNKNOWN, a capture settles its source).
 roles:
   normal: {health_add: 0, damage: 1, source: "OBSERVED: an ordinary resident, about 170 births at 0, 3, 5 and 12"}

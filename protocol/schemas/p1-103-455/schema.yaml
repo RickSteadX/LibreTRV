@@ -16,7 +16,7 @@ notes: 'verified_on names STABLE-103-455-A-339046 on every type S1 carried; SD_J
   0: they omit zero integers and false booleans (OBSERVED), so every integer and boolean field this set adds or changes
   is optional, except the constants their senders always wrote (WORLD_CHANNEL_JOIN2 192, WORLD_POST_LOGIN_ACK_ACK true).
   Fields kept from p1-103-453 keep their required ones (such as WORLD_NET_EVENT.entity_id and the challenge ids), which
-  S1 never showed zero; a sender that omits one of them as zero fails a typed decode. trove-codec still writes by the value
+  S1 never showed zero; a sender that omits one of them as zero fails a typed decode. libretrv-codec still writes by the value
   rule (0 -> wire 0, 1 -> wire 1, negative -> wire 2, else wire 3) unless force_wire says otherwise; whether the real client
   accepts wire 0 is UNKNOWN. Privacy marks: chat sender names and texts (the text as free text), social-list names, loot-announcement
   names, other players'' names inside their entities (the entity_name part of ReflectionBody, which WORLD_PLAYER_FULL_DATA''s

@@ -1,0 +1,857 @@
+//! The world change: a player goes from its world to another, as the official server moved S1's
+//! player through a hub portal (docs/research/w1-world-change-and-atlas.md; docs/flows.md section
+//! 7).
+//!
+//! What asks for one:
+//!
+//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier or the Shadow
+//!   Tower's lobby (its item's id, which names it in trvd's atlas, in field 0) and
+//!   `SD_JOIN_WORLD {0: 2}` for the hub ([`atlas_destination`], [`join_destination`]);
+//! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
+//!   recall (`ability_homeworld`) once it has channelled, both to the hub;
+//! - an admin's `trvctl world tp`;
+//! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
+//!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
+//!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
+//!   ([`end_idle_club_worlds`]): members of rank 3 and up enter it, and admins, who visit
+//!   ([`crate::clubs::admits`]); anyone else is refused `WORLD_NOT_FOUND`.
+//!
+//! [`change_world`] lets a tier's or the lobby's join through only when the player's power rank
+//! and, from level 13, its Light reach its level's ([`libretrv_world::Registry::tier_admission`]),
+//! then moves the session's next
+//! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
+//! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
+//!
+//! With `world.lifetime`, a hub or an adventure world expires
+//! that long after its making ([`libretrv_world::world_expired`]). No newcomer goes there: the next
+//! visit of its tier makes a fresh world with a new seed, and the next login or way home a fresh
+//! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
+//! areas. Its players stay until they leave; then it goes with its rows and its port
+//! ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use libretrv_codec::RawField;
+use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_store::{Store, WorldId, WorldKind};
+use libretrv_world::WorldError;
+use libretrv_world::clubs::ClubId;
+use libretrv_world::pads::Pads;
+use libretrv_world::worlds::{TierRefusal, ZoneLevel};
+use tracing::{info, warn};
+
+use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
+use crate::server::Shared;
+use crate::sessions::{Assignment, Session};
+use crate::world::Instance;
+use crate::world::host::{HostedWorld, WorldHost};
+
+/// How often trvd looks for a run's world whose players have all gone (ours).
+const RUN_CHECK: Duration = Duration::from_secs(1);
+
+/// Where a world change goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Destination {
+    /// The hub.
+    Hub,
+    /// The adventure world of a tier, made on its first visit.
+    Tier(ZoneLevel),
+    /// A world served by id (an admin's `world.tp`).
+    World(WorldId),
+    /// The Shadow Tower's lobby, made on its first visit.
+    Lobby,
+    /// A run's world ([`serve_run`]).
+    Run(WorldId),
+    /// A club's world, served on its first entry ([`serve_club`]).
+    Club(ClubId),
+}
+
+/// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
+/// `FUN_14016c8a0`, w1 section 3.1), which names a tier in trvd's atlas
+/// ([`crate::world::content::item_tier`]).
+const ATLAS_ITEM: u32 = 0;
+
+/// `SD_JOIN_WORLD` field 0: 2 for the atlas's hub items, 5 for its tutorial (FACT, w1 section 3.2).
+const JOIN_KIND: u32 = 0;
+
+/// `SD_JOIN_WORLD` field 0 of a hub item (FACT).
+const JOIN_HUB: i128 = 2;
+
+/// `SD_JOIN_WORLD` field 0 of the club window's ENTER CLUB (FACT `FUN_14030c970`).
+const JOIN_CLUB: i128 = 4;
+
+/// `SD_JOIN_WORLD` field 2: the world, on the wire, of a club join (FACT, as [`JOIN_CLUB`]).
+const JOIN_WORLD: u32 = 2;
+
+/// `SD_JOIN_WORLD` field 5: the item's portal data f28, 0 for the hub and 1 for the geode hub
+/// (OBSERVED, a captured atlas).
+const JOIN_PORTAL: u32 = 5;
+
+/// The integer of field `num` among `fields`, if it is there and one.
+fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
+    fields
+        .iter()
+        .find(|field| field.num == num)
+        .and_then(|field| field.value.as_int())
+}
+
+/// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
+/// whose item of trvd's atlas it names, or the lobby, or `None` for an id trvd's atlas does
+/// not hold.
+pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
+    let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
+    if id == crate::world::content::LOBBY_ITEM_ID {
+        return Some(Destination::Lobby);
+    }
+    crate::world::content::item_tier(id).map(Destination::Tier)
+}
+
+/// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes: the hub for the atlas's hub item,
+/// a club's world for a club join naming a world `club_of` gives the club of (its id on the
+/// wire), `None` for the geode hub, the tutorial and anything else.
+pub(crate) fn join_destination(
+    fields: &[RawField],
+    club_of: impl Fn(i64) -> Option<ClubId>,
+) -> Option<Destination> {
+    match int_field(fields, JOIN_KIND) {
+        Some(JOIN_HUB) => {
+            let hub = int_field(fields, JOIN_PORTAL).unwrap_or(0) == 0;
+            hub.then_some(Destination::Hub)
+        }
+        Some(JOIN_CLUB) => {
+            let world = i64::try_from(int_field(fields, JOIN_WORLD)?).ok()?;
+            club_of(world).map(Destination::Club)
+        }
+        _ => None,
+    }
+}
+
+/// The live club whose world is `world` on the wire.
+pub(crate) fn club_of_wire_world(shared: &Shared, world: i64) -> Option<ClubId> {
+    let book = shared.clubs.read();
+    let mut clubs = book.clubs();
+    clubs
+        .find(|club| protocol::wire_world_id(club.world.0) == world)
+        .map(|club| club.id)
+}
+
+/// The `SD_JOIN_WORLD` kinds the telemetry names a join by; any other is `<unlisted>`.
+const JOIN_KINDS: std::ops::RangeInclusive<i128> = 0..=31;
+
+/// What the telemetry counts an atlas join trvd does not serve under (`crash_risk`): the item
+/// an `SD_ATLAS_JOIN` (`atlas`) names when it is one of trvd's atlas, an `SD_JOIN_WORLD`'s
+/// kind when it is a small one, else `<unlisted>`; never another value of the client's.
+pub(crate) fn unserved_join(atlas: bool, fields: &[RawField]) -> String {
+    let named = if atlas {
+        int_field(fields, ATLAS_ITEM)
+            .and_then(|id| i64::try_from(id).ok())
+            .filter(|id| crate::world::content::atlas_item_ids().any(|item| item == *id))
+            .map(|id| format!("atlas:{id}"))
+    } else {
+        int_field(fields, JOIN_KIND)
+            .filter(|kind| JOIN_KINDS.contains(kind))
+            .map(|kind| format!("join:{kind}"))
+    };
+    let what = if atlas { "atlas" } else { "join" };
+    format!(
+        "unserved_world/{}",
+        named.unwrap_or_else(|| format!("{what}:<unlisted>"))
+    )
+}
+
+/// Whether `session`'s player may enter the adventure world of `tier`
+/// ([`libretrv_world::Registry::tier_admission`]); `Err` holds the refusal's code: the tier's
+/// requirements not met, or access denied when the player is in no world.
+async fn admit(shared: &Shared, session: &Session, tier: ZoneLevel) -> Result<(), i32> {
+    let account = session.account.id;
+    let admission = shared
+        .host_of(account)
+        .call_world(move |_, host| host.tier_admission(account, tier))
+        .await
+        .map_err(|gone| {
+            warn!(%gone, "the world host is gone");
+            protocol::WORLD_NOT_FOUND
+        })?;
+    admission.map_err(|refusal| {
+        info!(session = session.id, %refusal, "the tier is locked to the player");
+        shared.telemetry.refused(&refusal);
+        match refusal {
+            // `NM_WORLD_INFO` has no Light code (FACT): a short Light is the requirements' too.
+            TierRefusal::PowerRank { .. } | TierRefusal::Light { .. } => {
+                protocol::WORLD_REQUIREMENTS_NOT_MET
+            }
+            TierRefusal::NotInWorld => protocol::WORLD_ACCESS_DENIED,
+        }
+    })
+}
+
+/// The served instance of `world`.
+fn served(shared: &Shared, world: WorldId) -> Option<Arc<Instance>> {
+    shared
+        .worlds
+        .all()
+        .into_iter()
+        .find(|instance| instance.world.id == world)
+}
+
+/// The newest served adventure world of `tier`, unless it has expired.
+fn served_tier(shared: &Shared, tier: ZoneLevel) -> Option<Arc<Instance>> {
+    shared
+        .worlds
+        .all()
+        .into_iter()
+        .filter(|instance| instance.world.tier == Some(tier.get()))
+        .max_by_key(|instance| instance.world.id)
+        .filter(|instance| {
+            !libretrv_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
+        })
+}
+
+/// The Unix second now, the clock worlds expire by.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// The hub that logins and the way home go to: the newest served hub, or a fresh one made and
+/// served now when it has expired ([`WorldHost::serve_new_hub`]). `None` without a hub, or when
+/// a fresh one cannot be served.
+pub(crate) async fn live_hub(shared: &Arc<Shared>) -> Option<Arc<Instance>> {
+    let live = |hub: &Arc<Instance>| {
+        !libretrv_world::world_expired(&hub.world, shared.world_lifetime, unix_now())
+    };
+    if let Some(hub) = shared.worlds.hub().filter(live) {
+        return Some(hub);
+    }
+    let _creating = shared.worlds.creation_lock().lock().await;
+    // Another login may have made it while this one waited.
+    if let Some(hub) = shared.worlds.hub().filter(live) {
+        return Some(hub);
+    }
+    let now = unix_now();
+    let expired = shared.worlds.hub()?;
+    let previous = expired.world.id;
+    let made = serve_made(shared, "a fresh hub", move |store, host| {
+        host.serve_hub_after(store, previous, now)?
+            .ok_or_else(|| WorldError::InvalidConfig("the hub has not expired".into()))
+    })
+    .await;
+    match made {
+        Ok(hub) => {
+            info!(world = %hub.world.id, port = hub.port, "a fresh hub is served: the last one expired");
+            // The expired hub ends once its last player left.
+            let fresh = hub.world.id;
+            expired
+                .host
+                .post_world(move |_, host| host.retire_hub(fresh));
+            Some(hub)
+        }
+        // The expired hub still serves rather than nobody.
+        Err(_) => shared.worlds.hub(),
+    }
+}
+
+/// The served lobby.
+fn served_lobby(shared: &Shared) -> Option<Arc<Instance>> {
+    let mut all = shared.worlds.all().into_iter();
+    all.find(|instance| instance.world.kind == WorldKind::TowerLobby)
+}
+
+/// The Shadow Tower's lobby, served: the one trvd serves, else the store's, made now when there
+/// is none ([`WorldHost::serve_lobby`]), on the next free world port. `Err` holds the refusal's
+/// code.
+async fn serve_lobby(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    if let Some(instance) = served_lobby(shared) {
+        return Ok(instance);
+    }
+    serve_made(shared, "the Shadow Tower's lobby", |store, host| {
+        host.serve_lobby(store)
+    })
+    .await
+}
+
+/// The adventure world of `tier`, served: the one trvd serves, else the store's, made now when
+/// the tier has none ([`libretrv_world::Registry::tier_world`]), on the next free world port.
+/// `Err` holds the refusal's code.
+async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    // Another request may have made it while this one waited.
+    if let Some(instance) = served_tier(shared, tier) {
+        return Ok(instance);
+    }
+    let what = format!("the world of tier {tier}");
+    let now = unix_now();
+    let mut bytes = [0u8; 4];
+    // A fresh world gets new land; the clock's nanoseconds if the OS has no random.
+    let seed = match crate::token::fill_random(&mut bytes) {
+        Ok(()) => u32::from_le_bytes(bytes),
+        Err(_) => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos()),
+    };
+    let instance = serve_made(shared, &what, move |store, host| {
+        host.serve_tier_world(store, tier, now, seed)
+    })
+    .await?;
+    info!(world = %instance.world.id, %tier, port = instance.port, "the tier's world is served from a visit");
+    Ok(instance)
+}
+
+/// The served world of `club`.
+fn served_club(shared: &Shared, club: ClubId) -> Option<Arc<Instance>> {
+    let mut all = shared.worlds.all().into_iter();
+    all.find(|instance| instance.club == Some(club))
+}
+
+/// `club`'s world, served: the one trvd serves, else the store's loaded now
+/// ([`WorldHost::serve_club_world`]) on the next free world port; either way a fresh linger, for
+/// the player on its way in. `Err` holds the refusal's code.
+async fn serve_club(shared: &Arc<Shared>, club: ClubId) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let instance = match served_club(shared, club) {
+        Some(instance) => instance,
+        None => {
+            let made = serve_made(shared, "a club's world", move |store, host| {
+                host.serve_club_world(store, club)
+            });
+            let instance = made.await?;
+            info!(world = %instance.world.id, %club, port = instance.port, "a club's world is served");
+            instance
+        }
+    };
+    let world = instance.world.id;
+    instance
+        .host
+        .post_world(move |_, host| host.keep_club_world(world));
+    Ok(instance)
+}
+
+/// A world made for one run of `pads`, its rooms, named after `label`, its floor's zone level
+/// `level`, served on the next free world port ([`WorldHost::serve_run`]);
+/// [`Destination::Run`] takes a player there. `Err` holds the refusal's code.
+pub(crate) async fn serve_run(
+    shared: &Arc<Shared>,
+    pads: Pads,
+    label: String,
+    level: Option<ZoneLevel>,
+) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    serve_made(shared, "a run's world", move |store, host| {
+        host.serve_run(store, pads, &label, level)
+    })
+    .await
+}
+
+/// The world `make` makes on the world host, served on the next free world port; `what` names it
+/// in the log. The caller holds the creation lock. `Err` holds the refusal's code.
+async fn serve_made<F>(shared: &Arc<Shared>, what: &str, make: F) -> Result<Arc<Instance>, i32>
+where
+    F: FnOnce(&mut Store, &mut WorldHost) -> Result<HostedWorld, WorldError> + Send + 'static,
+{
+    let worlds = &shared.worlds;
+    let (slot, bound) = worlds
+        .bind_next()
+        .await
+        .ok_or_else(|| {
+            warn!(
+                what,
+                "no world port is free for it: every one from world.port_base to 65535 is taken"
+            );
+            protocol::WORLD_FULL
+        })?
+        .map_err(|error| {
+            warn!(what, %error, "cannot bind its port");
+            protocol::WORLD_NOT_FOUND
+        })?;
+    let (hosted, thread) = shared
+        .threads
+        .make(&shared.store, make)
+        .await
+        .map_err(|error| {
+            warn!(what, %error, "it cannot be served");
+            protocol::WORLD_NOT_FOUND
+        })?;
+    let Some(spawn) = hosted.spawn else {
+        warn!(what, "it was made but cannot be loaded");
+        thread.shutdown().await;
+        return Err(protocol::WORLD_NOT_FOUND);
+    };
+    Ok(worlds.start(shared, hosted, spawn, slot, bound, thread))
+}
+
+/// Ends the run's worlds whose players have all been gone the tower data's `linger` at the
+/// instant `now` gives ([`WorldHost::end_idle_runs`]): their rows deleted, their ports freed.
+pub(crate) async fn end_idle_runs<F>(shared: &Shared, now: F)
+where
+    F: Fn() -> Instant + Clone + Send + 'static,
+{
+    let Some(desk) = &shared.tower else {
+        return;
+    };
+    let linger = Duration::from_secs(desk.tower.data().linger);
+    let ended = {
+        // Never between a run's making and its serving, which hold the lock (`serve_run`):
+        // an end there would leave its world served with no instance in the registry.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let ends = shared.worlds.hosts().into_iter().map(|host| {
+            let now = now.clone();
+            async move {
+                host.call_world(move |store, host| host.end_idle_runs(store, now(), linger))
+                    .await
+                    .unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
+    };
+    for world in ended.into_iter().flatten() {
+        shared.worlds.stop(world).await;
+    }
+}
+
+/// Unloads the club worlds nobody has been in for data/clubs.yaml's `world.linger_s` at the
+/// instant `now` gives, and those of a club gone, once empty ([`WorldHost::end_idle_clubs`]):
+/// their edits written, their rows kept, their ports freed.
+pub(crate) async fn end_idle_club_worlds<F>(shared: &Shared, now: F)
+where
+    F: Fn() -> Instant + Clone + Send + 'static,
+{
+    let linger = Duration::from_secs(u64::from(shared.clubs.read().data().world.linger_s));
+    let ended = {
+        // Never between a world's serving and its instance's start, which hold the lock.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let clubs = shared.worlds.all().into_iter().filter(|i| i.club.is_some());
+        let ends = clubs.map(|instance| {
+            let now = now.clone();
+            async move {
+                let end = move |store: &mut Store, host: &mut WorldHost| {
+                    host.end_idle_clubs(store, now(), linger)
+                };
+                instance.host.call_world(end).await.unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
+    };
+    for world in ended.into_iter().flatten() {
+        shared.worlds.stop(world).await;
+    }
+}
+
+/// Ends the hubs and adventure worlds that have expired at the Unix second `now` and have no
+/// player ([`WorldHost::end_expired_worlds`]): their rows deleted, their ports and slots freed.
+pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
+    if shared.world_lifetime.is_none() {
+        return;
+    }
+    let ended = {
+        // Never between a world's making and its serving, which hold the lock.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let ends = shared.worlds.hosts().into_iter().map(|host| async move {
+            host.call_world(move |store, host| host.end_expired_worlds(store, now))
+                .await
+                .unwrap_or_default()
+        });
+        futures::future::join_all(ends).await
+    };
+    for world in ended.into_iter().flatten() {
+        shared.worlds.stop(world).await;
+    }
+}
+
+/// Runs [`end_idle_runs`], [`end_idle_club_worlds`] and [`end_expired_worlds`] every
+/// [`RUN_CHECK`] until trvd shuts down.
+pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
+    let watched = Arc::clone(shared);
+    shared.tracker.spawn(async move {
+        let mut check = tokio::time::interval(RUN_CHECK);
+        loop {
+            tokio::select! {
+                () = watched.shutdown.cancelled() => break,
+                _ = check.tick() => {
+                    end_idle_runs(&watched, Instant::now).await;
+                    end_idle_club_worlds(&watched, Instant::now).await;
+                    end_expired_worlds(&watched, unix_now()).await;
+                }
+            }
+        }
+    });
+}
+
+/// Moves `session`'s player to `to` (module docs). On a refusal its AS connection sends
+/// `NM_WORLD_INFO {0: code}` and `Err` holds the code.
+pub(crate) async fn change_world(
+    shared: &Arc<Shared>,
+    session: &Arc<Session>,
+    to: Destination,
+) -> Result<(), i32> {
+    let result = change(shared, session, to).await;
+    if let Err(code) = result {
+        info!(session = session.id, ?to, code, "world change refused");
+        refuse(session, code);
+    }
+    result
+}
+
+/// Refuses a world change of `session` with `code`: `NM_WORLD_INFO {0: code}` on its AS
+/// connection, the player left where it is.
+pub(crate) fn refuse(session: &Session, code: i32) {
+    if !session.post_travel(vec![vec![protocol::world_change_refused(session.id, code)]]) {
+        warn!(
+            session = session.id,
+            "the refusal could not be queued for the AS connection"
+        );
+    }
+}
+
+async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -> Result<(), i32> {
+    let target = match to {
+        Destination::Hub => live_hub(shared).await,
+        Destination::Tier(tier) => {
+            admit(shared, session, tier).await?;
+            match served_tier(shared, tier) {
+                Some(instance) => Some(instance),
+                None => Some(serve_tier(shared, tier).await?),
+            }
+        }
+        // An admin's `world.tp`: a club's world is served on demand.
+        Destination::World(world) => match served(shared, world) {
+            Some(instance) => Some(instance),
+            None => {
+                let club = shared.clubs.read().club_of_world(world);
+                match club {
+                    Some(club) => Some(serve_club(shared, club).await?),
+                    None => None,
+                }
+            }
+        },
+        Destination::Lobby => {
+            admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
+            Some(serve_lobby(shared).await?)
+        }
+        Destination::Run(world) => {
+            served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
+        }
+        Destination::Club(club) => {
+            if !crate::clubs::admits(shared, session, club) {
+                return Err(protocol::WORLD_NOT_FOUND);
+            }
+            Some(serve_club(shared, club).await?)
+        }
+    }
+    .ok_or_else(|| {
+        let what = match to {
+            Destination::Hub => "hub",
+            Destination::Run(_) => "run",
+            _ => "world",
+        };
+        shared
+            .telemetry
+            .issue("crash_risk", &format!("unserved_world/{what}"));
+        protocol::WORLD_NOT_FOUND
+    })?;
+    let from_kind = served(shared, session.assignment().world)
+        .map_or(libretrv_store::WorldKind::Hub, |instance| {
+            instance.world.kind
+        });
+    let transfer = protocol::world_transfer(from_kind, target.world.kind, &target.portal_key);
+    let assignment = Assignment {
+        world: target.world.id,
+        world_name: target.world.name.clone(),
+    };
+    let left = shared
+        .registry
+        .change_world(session, assignment, transfer)
+        .map_err(|refusal| {
+            info!(session = session.id, %refusal, "no world change");
+            shared.telemetry.refused(&refusal);
+            protocol::WORLD_ACCESS_DENIED
+        })?;
+    let info = protocol::WorldInfo {
+        host: shared.worlds.public_address().to_owned(),
+        port: target.port,
+        world_id: target.wire_world_id(),
+        kind: target.world.kind,
+    };
+    let frames =
+        protocol::world_change_notices(session.id, protocol::wire_world_id(left.world.0), &info);
+    let session = Arc::clone(session);
+    tokio::spawn(async move {
+        tokio::select! {
+            () = tokio::time::sleep(WORLD_INFO_AFTER_TRANSFER) => {}
+            () = session.cancel.cancelled() => return,
+        }
+        if session.post_travel(frames) {
+            info!(session = session.id, world = %info.world_id, port = info.port, "world change: the new world assigned");
+        } else {
+            warn!(
+                session = session.id,
+                "the new world assignment could not be queued for the AS connection"
+            );
+        }
+    });
+    Ok(())
+}
+
+/// Reads the inner fields of an `AUTH_SESSION_DATA` whose inner message is a world-change
+/// request, without its typed form: `SD_JOIN_WORLD`'s typed form asks for fields the atlas's hub
+/// join leaves out (FACT, w1 section 3.2).
+pub(crate) fn request_fields(envelope: &wire::AuthSessionData) -> Option<Vec<RawField>> {
+    envelope.body.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use libretrv_world::tower::{Tower, TowerData};
+
+    use super::*;
+
+    fn int(num: u32, value: i64) -> RawField {
+        RawField::int(num, value)
+    }
+
+    #[test]
+    fn the_atlas_names_a_tier_by_its_items_id() {
+        use crate::world::content::tier_item_id;
+
+        // The Novice item (level 0, field 3 left out) and Uber 1's, as the client sends them.
+        let novice = tier_item_id(ZoneLevel::NOVICE);
+        assert_eq!(
+            atlas_destination(&[int(0, novice), int(8, -1)]),
+            Some(Destination::Tier(ZoneLevel::NOVICE))
+        );
+        let uber = ZoneLevel::new(4).unwrap();
+        assert_eq!(
+            atlas_destination(&[int(0, tier_item_id(uber)), int(3, 4), int(4, 4)]),
+            Some(Destination::Tier(uber))
+        );
+        // The id names the tier, whatever the level says.
+        assert_eq!(
+            atlas_destination(&[int(0, novice), int(3, 6)]),
+            Some(Destination::Tier(ZoneLevel::NOVICE))
+        );
+        // An id trvd's atlas does not hold (the official atlas's, its hub item's), or none.
+        assert_eq!(atlas_destination(&[int(0, -3)]), None);
+        assert_eq!(
+            atlas_destination(&[int(0, -19), int(3, 6), int(17, 1)]),
+            None
+        );
+        assert_eq!(
+            atlas_destination(&[int(0, crate::world::content::HUB_ITEM_ID)]),
+            None
+        );
+        assert_eq!(atlas_destination(&[int(3, 4)]), None);
+    }
+
+    /// The built-in tower data's tower whose floors, Pinnacles and lobby are all `kits`' first
+    /// kit, with a made-up `linger`.
+    fn one_room_tower(kits: &libretrv_world::dungeons::Kits, linger: u64) -> Arc<Tower> {
+        use libretrv_content::tables::{FloorLevel, FloorSet, FloorSets};
+
+        let data = TowerData {
+            linger,
+            ..TowerData::builtin().clone()
+        };
+        let set = |floor: &libretrv_world::tower::Floor| FloorSet {
+            boss: floor.set.clone(),
+            name: String::new(),
+            levels: vec![FloorLevel::default(); 3],
+        };
+        let sets = FloorSets {
+            sets: data.floors.iter().map(set).collect(),
+        };
+        let room = libretrv_content::dungeon::Kit::clone(&kits.list()[0]);
+        Arc::new(Tower::new(data, &sets, kits, |_| Ok(room.clone())).unwrap())
+    }
+
+    /// A run's world goes a linger after its last player left, not sooner, while the hub stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runs_world_goes_its_linger_after_its_last_player_left() {
+        use libretrv_frame::FramingKeys;
+        use libretrv_store::{Actor, NewObject};
+        use libretrv_world::dungeons::Spot;
+        use libretrv_world::{EntityId, SessionId};
+
+        use crate::world::build::BuildRequest;
+        use crate::world::host::{Join, Seat, outbox};
+
+        let kits = crate::world::host::tests::one_room_kits();
+        let linger = Duration::from_secs(20);
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .tower(one_room_tower(&kits, linger.as_secs()))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let kit = Arc::clone(&kits.list()[0]);
+        let layout = libretrv_world::dungeons::assemble(&kit, 0).unwrap();
+        let pads = Pads::new([(kit, layout)], kits.source().as_ref()).unwrap();
+        // The floor under the room's boss spot, in reach of the player at the room's plug.
+        let mut spots = pads.rooms()[0].spots().into_iter();
+        let [x, y, z] = spots.find(|(spot, _)| *spot == Spot::Boss).unwrap().1;
+        let floor = [x, y - 1, z];
+        let run = serve_run(&shared, pads, "run".to_owned(), None)
+            .await
+            .unwrap();
+        let (world, port) = (run.world.id, run.port);
+        assert_eq!(run.world.kind, WorldKind::Run);
+
+        let player = SessionId(1);
+        let entered = run.host.call_world(move |store, host| {
+            let admin = Actor::Admin { uid: 1, pid: 1 };
+            let account = store
+                .accounts()
+                .allow(admin, "test-glyph-runner", Some("Runner"));
+            let join = Join {
+                world,
+                session: player,
+                account: account.unwrap().id,
+                entity: EntityId(41),
+                outbox: outbox().0,
+                map: None,
+                seat: Seat::Puppet { visible: true },
+                embedded: Vec::new(),
+                shown_name: None,
+                clock: None,
+                started: None,
+            };
+            let joined = host.join(store, join).is_ok();
+            let destroy = BuildRequest::Destroy { pos: floor };
+            host.build(store, player, destroy, Instant::now());
+            // What the server leaves in it, as a room's objects will.
+            let object = NewObject {
+                path: "placeable/crafting/forge_basic".to_owned(),
+                pos: [x, y, z + 1],
+                rotation: 0,
+                owner: None,
+                item: None,
+            };
+            let placed = store.objects().place(world, &object).is_ok()
+                && store.chunk_edits().upsert(world, 0, 0, 0, b"edit").is_ok();
+            let edits = host
+                .registry()
+                .instance(world)
+                .map(libretrv_world::Instance::edit_count);
+            (joined && placed, edits)
+        });
+        // Every block of it is protected.
+        assert_eq!(entered.await.unwrap(), (true, Some(0)));
+        // When it left, on the world host: trvd's own check counts from no earlier instant.
+        let leave = run.host.call_world(move |store, host| {
+            host.leave(store, player);
+            Instant::now()
+        });
+        let left = leave.await.unwrap();
+        // Checked at once: trvd's own check, waiting out the lobby's making, would count later.
+        end_idle_runs(&shared, move || left).await;
+        // An empty lobby is no run: it stays however long it is empty.
+        serve_lobby(&shared).await.unwrap();
+        end_idle_runs(&shared, move || left + linger - Duration::from_secs(1)).await;
+        assert!(served(&shared, world).is_some());
+        end_idle_runs(&shared, move || left + linger + Duration::from_secs(1)).await;
+        assert!(served(&shared, world).is_none());
+        assert!(shared.worlds.hub().is_some(), "the hub stays");
+        assert!(served_lobby(&shared).is_some(), "the lobby stays");
+        let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        tokio::net::TcpListener::bind(addr).await.unwrap();
+        let row = shared
+            .store
+            .call(move |store| store.worlds().get(world).unwrap());
+        assert_eq!(row.await.unwrap(), None);
+        server.shutdown().await;
+    }
+
+    /// With a lifetime of 1 s, the hub expires: the next login's hub is a fresh one on a port of
+    /// its own, and trvd's own check ends the empty old one, its port free and its row gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_expired_hub_hands_logins_to_a_fresh_one_and_goes_once_empty() {
+        use libretrv_frame::FramingKeys;
+
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .world_lifetime(Some(Duration::from_secs(1)))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let old = live_hub(&shared).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let fresh = live_hub(&shared).await.unwrap();
+        assert_ne!(fresh.world.id, old.world.id);
+        assert_ne!(fresh.port, old.port);
+        assert_eq!(fresh.world.kind, WorldKind::Hub);
+        assert_eq!(
+            shared.worlds.hub().map(|hub| hub.world.id),
+            Some(fresh.world.id)
+        );
+        let mut waited = Duration::ZERO;
+        while served(&shared, old.world.id).is_some() {
+            assert!(waited < RUN_CHECK * 5, "the expired hub is still served");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, old.port));
+        tokio::net::TcpListener::bind(addr).await.unwrap();
+        let id = old.world.id;
+        let row = shared
+            .store
+            .call(move |store| store.worlds().get(id).unwrap());
+        assert_eq!(row.await.unwrap(), None);
+        server.shutdown().await;
+    }
+
+    /// trvd with a tower watches its runs itself: a run nobody entered, with a linger of 1 s,
+    /// is gone within a few of its checks with no test calling [`end_idle_runs`].
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trvd_ends_an_idle_run_on_its_own() {
+        use libretrv_frame::FramingKeys;
+
+        let kits = crate::world::host::tests::one_room_kits();
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .tower(one_room_tower(&kits, 1))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let kit = Arc::clone(&kits.list()[0]);
+        let layout = libretrv_world::dungeons::assemble(&kit, 0).unwrap();
+        let pads = Pads::new([(kit, layout)], kits.source().as_ref()).unwrap();
+        let run = serve_run(&shared, pads, "run".to_owned(), None)
+            .await
+            .unwrap();
+        let mut waited = Duration::ZERO;
+        while served(&shared, run.world.id).is_some() {
+            assert!(waited < RUN_CHECK * 5, "the run is still served");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn the_hub_join_names_the_hub_alone() {
+        let none = |_| None;
+        assert_eq!(join_destination(&[int(0, 2)], none), Some(Destination::Hub));
+        assert_eq!(
+            join_destination(&[int(0, 2), int(5, 0)], none),
+            Some(Destination::Hub)
+        );
+        // The geode hub and the tutorial.
+        assert_eq!(join_destination(&[int(0, 2), int(5, 1)], none), None);
+        assert_eq!(join_destination(&[int(0, 5), int(5, -1)], none), None);
+        assert_eq!(join_destination(&[], none), None);
+        // A club join names a club's world, or nothing trvd serves.
+        let club = |world| (world == -7).then_some(ClubId(3));
+        let join = |world| join_destination(&[int(0, 4), int(2, world)], club);
+        assert_eq!(join(-7), Some(Destination::Club(ClubId(3))));
+        assert_eq!(join(-8), None);
+    }
+}

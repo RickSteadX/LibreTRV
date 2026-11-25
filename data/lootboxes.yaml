@@ -1,4 +1,4 @@
-# The tables behind the install's lockbox loot tags (trove_world::lootbox). The install gives
+# The tables behind the install's lockbox loot tags (libretrv_world::lootbox). The install gives
 # each box its rules and one loot tag per tier (0x1E2 s1 f1 to f3); the contents and odds were the server's and no file
 # holds them (FACT). A box whose rule reaches a tier with no table here is refused: "There was a problem unlocking this
 # lockbox."
@@ -72,7 +72,7 @@ rings:
 
 # The piñatas, by their creature's first tag the rule names (FACT, npc/pinata_<x> 0xD4): a
 # throw of one of the tag's items bears it where the item's own world types allow (FACT, 0x1DE WorldType: Home, Storage,
-# Hub; troved serves the hub and the cornerstone worlds, as Home); it breaks after 20 hits of 1 (FACT, 0x0E MaxHealth 20
+# Hub; trvd serves the hub and the cornerstone worlds, as Home); it breaks after 20 hits of 1 (FACT, 0x0E MaxHealth 20
 # and 0x02 f24 1; OBSERVED 29 of 29) and drops for "the person who throws it and 7 other random people nearby" (FACT,
 # the items' text). Each rolls the anyone rows, the thrower its thrower rows too, "extra rolls for the thrower" (FACT,
 # the odds string; OBSERVED on Starglint and Clubit piñatas, S1: the thrower's commons came x10 and x100, 21 each in 21
@@ -759,7 +759,7 @@ tables:
       - {p: 1, item: item/crafting/ore_common, n: [5, 5]}    # Shapestone, once, 5
       - {p: 1, item: item/crafting/ore_gl_lower, n: [6, 6]}  # Emberslag, once, 6
       - {p: 1, item: item/crafting/veridium, n: [3, 3]}      # Veridium, once, 3
-      - {p: 1, item: item/lootbox/mining, n: [1, 1]}         # a Miner's Trove, once
+      - {p: 1, item: item/lootbox/mining, n: [1, 1]}         # a Miner's TRV, once
   lockbox_gearcrafting_uncommon:
     src: OBSERVED
     rows:
@@ -770,7 +770,7 @@ tables:
   lockbox_gearcrafting_rare:
     src: FACT
     rows: [{p: 1, gear: {vault: true, otherwise: lockbox_gearcrafting_uncommon}}]
-  # Miner's Trove (mining): Shapestone, Formicite, Infinium / Diamond, Shadow Diamond ("block recipes" is no list) /
+  # Miner's TRV (mining): Shapestone, Formicite, Infinium / Diamond, Shadow Diamond ("block recipes" is no list) /
   # Diggsly (DOC-COMMUNITY).
   lockbox_mining_common:
     src: DOC-COMMUNITY
@@ -915,7 +915,7 @@ tables:
       - {p: 45, item: item/wings/pegasus_shadow}
       - {p: 45, item: item/dragon/egg/darkshield_notrade_fragment}
       - {p: 10, item: item/mount/pegasus_shadow_notrade}    # Princey McEvilface
-  # Leaderboard Reward Chest (dailychest): the document's lists at its figures, the 3-day Patron left out (troved has
+  # Leaderboard Reward Chest (dailychest): the document's lists at its figures, the 3-day Patron left out (trvd has
   # none); the Very Rare megas are the Loot Collector's items.
   lockbox_daily_leaderboard_chest_common:
     src: DOC-COMMUNITY

@@ -330,7 +330,7 @@ WORLD_LOGIN_FINISHED:
       notes: 'exactly 00 00 means the login failed and P1 exits; P1 treats a missing field 0 as success. exe-103-457 takes the
         exe''s kind (p1-103-455: bytes): Result in the 103-457 exe''s descriptors and reader (FACT, protocol/seeds/exe-103-457/messages.json).
         The client''s handler FUN_14043b5d0 takes any code but 0 as a refused login and raises $GSRejectedLogin; code 0,
-        or no field 0, goes on, and the text is never read (FACT; docs/refactor.md, finding of step 1.6). troved refuses
+        or no field 0, goes on, and the text is never read (FACT). trvd refuses
         with code 1 and no text. Read as the exe reads it, P1''s 00 00 is code 1 with an empty text and then a stray field
         (INFERRED).'
     - num: 1

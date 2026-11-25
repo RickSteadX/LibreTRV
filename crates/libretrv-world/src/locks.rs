@@ -1,0 +1,359 @@
+//! A Shadow Tower floor's vault and its lock (WIKI ST: after the Titan, a vault the
+//! difficulty's key opens). A floor's run's last room leaves it at its clear where a room leaves its
+//! chest ([`Prop::Vault`]), locked for the players present then, its members. The lock is the
+//! client's own interaction (FACT, `LockComponent` 0x172, exe read 9; OBSERVED once, an Everdark
+//! vault):
+//!
+//! - It takes its prefab's key, the Delve Shadowkey, and its difficulty's old key
+//!   (shadow_tower.yaml's `keys`), and shows its difficulty's sign. The client offers a key it holds
+//!   to a lock within the data's `reach` that lists the key and the player ([`Lock`]).
+//! - A member uses the key from the bag or the hotbar ([`crate::Registry::use_key`]). trvd shows
+//!   them opening it `answer_ms` later. Once the key's channel is over (its 0x170, FACT 2.0 s from
+//!   the begin), it takes the key, shows them through, and spawns the run's loot item at the vault,
+//!   theirs, its tags' loot at its difficulty dropped for them ([`crate::loot_tags`]). A player
+//!   gone, the key no longer held, or the client's end of the use before then (its cancel, FACT,
+//!   exe read 8: the lock's end at completion or cancel, [`crate::Registry::end_key`]) ends the
+//!   opening with nothing, the key kept.
+//! - Each member opens it once; nobody else can. Members are accounts: one who comes back to the
+//!   world is shown by its new entity (ours).
+//! - Through, the member is told its floor's souls, which the host gives at the vault on
+//!   their first opening of the week for the floor and difficulty ([`Souls`]).
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use libretrv_store::AccountId;
+use serde::{Deserialize, Serialize};
+
+use crate::content::WorldContent;
+use crate::dungeon_runs::Prop;
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::geom::Position;
+use crate::instance::Instance;
+use crate::inventory::InventoryUpdate;
+use crate::loot::ItemStack;
+use crate::mobs::TICK;
+use crate::tower::{Difficulty, TowerData};
+
+/// The text of a vault's weekly reward (FACT: "You earned a reward: {0} ({1})"; INFERRED: {0} an
+/// item's name, {1} its count, shown for the souls).
+pub const EARNED: &str = "$ShadowTower_EarnedRewardFormat";
+
+/// The weeks a player was given a floor's souls at its vault (WIKI, the Titans' pages:
+/// "for the first time each week"): by floor, from 1, and difficulty, when the week
+/// of the last ends ([`crate::tower::week_end`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Souls(BTreeMap<usize, [i64; 3]>);
+
+impl Souls {
+    /// Whether floor `floor`'s souls at `difficulty` are due at `now`, not given this week; given
+    /// from then on when they are.
+    pub fn take(&mut self, floor: usize, difficulty: Difficulty, now: i64) -> bool {
+        let given = &mut self.0.entry(floor).or_default()[difficulty as usize];
+        let due = *given <= now;
+        if due {
+            *given = crate::tower::week_end(now);
+        }
+        due
+    }
+}
+
+/// A vault's lock as the client holds it: its 0x172 and its sign.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Lock {
+    /// The keys it takes, each giving `loot` (f12).
+    pub keys: Vec<String>,
+    /// The loot item.
+    pub loot: String,
+    /// Its sign's title and text (0xCE f0 and f1).
+    pub sign: [String; 2],
+    /// The members who may still open it (f4, its reserved list).
+    pub reserved: Vec<EntityId>,
+    /// Those shown opening it, with when they began (f10).
+    pub opening: Vec<(EntityId, Instant)>,
+    /// Those through (f11).
+    pub opened: Vec<EntityId>,
+}
+
+/// What a floor's run's vault is at its difficulty (shadow_tower.yaml;
+/// [`crate::pads::Pads::of_floor`]): its lock but its prefab's key and its members, its floor's
+/// weekly souls, how near its player the client offers a key to it, and how long after a begin
+/// trvd shows the opening.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VaultKit {
+    /// The lock.
+    pub lock: Lock,
+    /// The floor, from 1.
+    pub floor: usize,
+    /// The difficulty, its loot's.
+    pub difficulty: Difficulty,
+    /// The souls ([`Souls`]).
+    pub souls: Vec<ItemStack>,
+    /// The reach, in blocks.
+    pub reach: f32,
+    /// The answer.
+    pub answer: Duration,
+}
+
+impl VaultKit {
+    /// Floor `floor`'s (from 1) at `difficulty` of `tower`'s data; `None` for a floor it lacks.
+    #[must_use]
+    pub fn of(tower: &TowerData, floor: usize, difficulty: Difficulty) -> Option<Self> {
+        let at = difficulty as usize;
+        let row = tower.floors.get(floor.checked_sub(1)?)?;
+        let lock = Lock {
+            keys: vec![tower.keys[at].clone()],
+            loot: row.loot[at].clone(),
+            sign: tower.signs[at].clone(),
+            ..Lock::default()
+        };
+        let souls = row.souls.iter();
+        let souls = souls.map(|(soul, counts)| ItemStack::new(soul, counts[at]));
+        let souls = souls.filter(|souls| souls.count > 0).collect();
+        let (reach, answer) = (tower.vault.reach, tower.vault.answer_ms);
+        let answer = Duration::from_millis(answer);
+        Some(Self {
+            lock,
+            floor,
+            difficulty,
+            souls,
+            reach,
+            answer,
+        })
+    }
+}
+
+/// The items a vault's lock takes at any difficulty: its prefab's key and the tower data's.
+pub(crate) fn keys(content: &WorldContent) -> Vec<String> {
+    let vault = content.prefabs.get(content.data.prop_prefab(Prop::Vault));
+    let own = vault
+        .into_iter()
+        .flat_map(|vault| vault.keys.iter().cloned());
+    own.chain(TowerData::builtin().keys.iter().cloned())
+        .collect()
+}
+
+/// The longest channel a key's use is taken to have (ours: against a bad item file).
+const MAX_CHANNEL: f64 = 60.0;
+
+/// A vault standing: its kit, the lock in it as it is now, its members by account with the entity
+/// each is shown by, and the openings under way.
+#[derive(Debug, Clone)]
+pub(crate) struct Vault {
+    kit: VaultKit,
+    members: Vec<(AccountId, EntityId)>,
+    openings: Vec<Opening>,
+}
+
+/// A member's opening under way: its session and entity, its key item and the interaction that
+/// uses it, its begin, how long the key channels, and whether the client ended the use.
+#[derive(Debug, Clone)]
+struct Opening {
+    session: SessionId,
+    member: EntityId,
+    key: EntityId,
+    counter: i64,
+    began: Instant,
+    channel: Duration,
+    ended: bool,
+}
+
+/// A member through a vault: its loot is the registry's to drop, the key taken (with the quick
+/// slots as the store keeps them, when they changed) its to note, the souls its to tell.
+pub(crate) struct Opened {
+    pub(crate) session: SessionId,
+    pub(crate) owner: EntityId,
+    pub(crate) account: AccountId,
+    pub(crate) at: [f32; 3],
+    pub(crate) loot: String,
+    pub(crate) floor: usize,
+    pub(crate) difficulty: Difficulty,
+    pub(crate) souls: Vec<ItemStack>,
+    pub(crate) taken: InventoryUpdate,
+    pub(crate) quick_slots: Option<serde_json::Value>,
+}
+
+impl Instance {
+    /// Locks the vault `vault`, just spawned, for the players present; nothing outside a floor's
+    /// run.
+    pub(crate) fn lock_vault(&mut self, vault: EntityId) {
+        let Some(mut kit) = self.pads().and_then(|pads| pads.vault()).cloned() else {
+            return;
+        };
+        let content = self.content();
+        let prefab = content.prefabs.get(content.data.prop_prefab(Prop::Vault));
+        let own = prefab.map(|prefab| prefab.keys.clone()).unwrap_or_default();
+        kit.lock.keys.splice(0..0, own);
+        let present = self.sim.players.values();
+        let members: Vec<(AccountId, EntityId)> = present
+            .map(|player| (player.account, player.entity))
+            .collect();
+        kit.lock.reserved = members.iter().map(|&(_, member)| member).collect();
+        let openings = Vec::new();
+        let held = Vault {
+            kit,
+            members,
+            openings,
+        };
+        self.runs.vaults.insert(vault, held);
+    }
+
+    /// The player of `session`, who just came, takes its account's place among each vault's
+    /// members, by its new entity.
+    pub(crate) fn rejoin_vaults(&mut self, session: SessionId) {
+        let Some(player) = self.sim.players.get(&session) else {
+            return;
+        };
+        for held in self.runs.vaults.values_mut() {
+            let mut members = held.members.iter_mut();
+            let Some((_, member)) = members.find(|(account, _)| *account == player.account) else {
+                continue;
+            };
+            let old = std::mem::replace(member, player.entity);
+            let lock = &mut held.kit.lock;
+            for shown in lock.reserved.iter_mut().chain(&mut lock.opened) {
+                if *shown == old {
+                    *shown = player.entity;
+                }
+            }
+        }
+    }
+
+    /// The lock of the vault `vault`.
+    pub(crate) fn lock_of(&self, vault: EntityId) -> Option<Lock> {
+        Some(self.runs.vaults.get(&vault)?.kit.lock.clone())
+    }
+
+    /// The living player of `session` uses its item `item` at `now` with its interaction `counter`
+    /// ([`crate::Registry::use_key`]): the first vault within its reach that takes the item and
+    /// still holds the player among its members, not opening it, begins to open; `false` when none
+    /// does.
+    pub(crate) fn use_key(
+        &mut self,
+        session: SessionId,
+        item: EntityId,
+        counter: i64,
+        now: Instant,
+    ) -> bool {
+        let player = self.sim.players.get(&session);
+        let Some(player) = player.filter(|player| player.death.is_none()) else {
+            return false;
+        };
+        let Some((_, _, slot)) = player.inventory.find(item) else {
+            return false;
+        };
+        let (key, member, at) = (&slot.item.prefab, player.entity, player.position);
+        let channel = self.content().items.get(key).and_then(|def| def.channel);
+        let channel = Duration::from_secs_f64(channel.unwrap_or(0.0).clamp(0.0, MAX_CHANNEL));
+        let place = &self.sim.ents.place;
+        let found = self.runs.vaults.iter_mut().find(|(vault, held)| {
+            let lock = &held.kit.lock;
+            let near = place.get(vault).is_some_and(|place| {
+                let [x, y, z] = place.at;
+                at.distance_squared(Position::new(x, y, z)) <= f64::from(held.kit.reach).powi(2)
+            });
+            let takes = lock
+                .keys
+                .iter()
+                .any(|taken| taken.eq_ignore_ascii_case(key));
+            near && takes
+                && lock.reserved.contains(&member)
+                && held.openings.iter().all(|opening| opening.member != member)
+        });
+        let Some((_, vault)) = found else {
+            return false;
+        };
+        vault.openings.push(Opening {
+            session,
+            member,
+            key: item,
+            counter,
+            began: now,
+            channel,
+            ended: false,
+        });
+        true
+    }
+
+    /// The client of `session` ended its interaction `counter` at `now`
+    /// ([`crate::Registry::end_key`]): an opening it began with it ends at the next tick, unless
+    /// its channel is over within a tick (ours: a client that ends a use it completed); `false`
+    /// when none does.
+    pub(crate) fn end_key(&mut self, session: SessionId, counter: i64, now: Instant) -> bool {
+        let openings = self.runs.vaults.values_mut();
+        let mut openings = openings.flat_map(|held| &mut held.openings);
+        let ended = openings.find(|opening| {
+            (opening.session, opening.counter) == (session, counter)
+                && now + TICK < opening.began + opening.channel
+        });
+        ended.map(|opening| opening.ended = true).is_some()
+    }
+
+    /// The vaults' openings due by `now`: shown, through with the key taken, or
+    /// ended. Each changed lock is told to every player present, then each opener's loot item.
+    pub(crate) fn tick_locks(&mut self, now: Instant) -> (Vec<Outgoing>, Vec<Opened>) {
+        let (mut told, mut through) = (Vec::new(), Vec::new());
+        for (&vault, held) in &mut self.runs.vaults {
+            if held.openings.is_empty() {
+                continue;
+            }
+            let place = self.sim.ents.place.get(&vault);
+            let at = place.map_or([0.0; 3], |place| place.at);
+            let before = held.kit.lock.clone();
+            let lock = &mut held.kit.lock;
+            for opening in std::mem::take(&mut held.openings) {
+                let member = opening.member;
+                let player = self.sim.players.get_mut(&opening.session);
+                let player = player.filter(|player| player.entity == member && !opening.ended);
+                let Some(player) = player else {
+                    lock.opening.retain(|&(opener, _)| opener != member);
+                    continue;
+                };
+                if now < opening.began + opening.channel {
+                    let shown = lock.opening.iter().any(|&(opener, _)| opener == member);
+                    if now >= opening.began + held.kit.answer && !shown {
+                        lock.opening.push((member, opening.began));
+                    }
+                    held.openings.push(opening);
+                    continue;
+                }
+                lock.opening.retain(|&(opener, _)| opener != member);
+                let found = player.inventory.find(opening.key);
+                let found = found.map(|(kind, slot, _)| (kind, slot));
+                let taken = found.map(|(kind, slot)| player.inventory.take(kind, slot, 1));
+                if let Some(Ok(taken)) = taken {
+                    lock.reserved.retain(|&reserved| reserved != member);
+                    lock.opened.push(member);
+                    let quick_slots = (!taken.quick_slots.is_empty())
+                        .then(|| player.inventory.quick_slots_json());
+                    through.push(Opened {
+                        session: opening.session,
+                        owner: member,
+                        account: player.account,
+                        at,
+                        loot: lock.loot.clone(),
+                        floor: held.kit.floor,
+                        difficulty: held.kit.difficulty,
+                        souls: held.kit.souls.clone(),
+                        taken,
+                        quick_slots,
+                    });
+                }
+            }
+            if held.kit.lock != before {
+                let lock = held.kit.lock.clone();
+                told.extend(self.sim.to_all(&WorldEvent::LockChanged { vault, lock }));
+            }
+        }
+        for opened in &through {
+            let item = WorldEvent::LootItemSpawned {
+                entity: self.sim.ids.next(),
+                prefab: opened.loot.clone(),
+                owner: opened.owner,
+                position: opened.at,
+            };
+            told.extend(self.to_all(&item));
+        }
+        (told, through)
+    }
+}

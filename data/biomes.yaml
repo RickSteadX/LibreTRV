@@ -1,15 +1,15 @@
 # Where the mobs live: each biome's open-ground mobs, its dungeons' boss and mobs, and the dungeons'
 # props. Names are mobs.yaml's. Each value's source is the comment beside it: OBSERVED, FACT or
 # ours. Order matters: the spawner draws by index. `lots` is the share of a biome's map columns
-# that are cornerstone lots (trove_world::adventure::lots), counted per biome in the goldens'
+# that are cornerstone lots (libretrv_world::adventure::lots), counted per biome in the goldens'
 # adventure worlds; `starting_lots` the starting zones'. `dungeons` is how a biome's hexes hold
-# dungeons (trove_world::adventure::dungeons): `lairs` the weights of 0, 1, 2 and up to 5 lair
+# dungeons (libretrv_world::adventure::dungeons): `lairs` the weights of 0, 1, 2 and up to 5 lair
 # sites in a hex, `recipe` the share of the sites that are recipe lairs (absent: the recipe
 # designs are drawn among the lair designs) and `large` the chance of a large dungeon, these two
 # from `from_tier` on. A value is the biome's own where its own captures reach the line
 # (docs/worldgen.md section 9); one its row leaves out is the top row's, today's.
 starting_lots: 0.092   # OBSERVED: 60 of the 654 map columns of the goldens' 5 starting zones
-dungeons: {lairs: [0.5, 0.5], large: 0.5, from_tier: 0}   # today's: troved's setting before the rows, no finding (ours)
+dungeons: {lairs: [0.5, 0.5], large: 0.5, from_tier: 0}   # today's: trvd's setting before the rows, no finding (ours)
 biomes:
   sea:
     open_ground: []                                  # ours
@@ -96,7 +96,7 @@ props:
   skulls: quest_assault_trigger                      # FACT "Cursed Skulls"; OBSERVED S1's lair: a spawned entity players interact with
   vault: gameplay/chest_quest_shadow_tower           # FACT "Shadow Tower Vault", its lock; WIKI ST: the Pinnacle's, after the Titan
 # What the client shows of a biome's zones, its ground, what grows there and what lies under it
-# (trove_world::worlds::BiomeGen); a value a row leaves out is the `default` row's. Its zones' `look`: `objective`
+# (libretrv_world::worlds::BiomeGen); a value a row leaves out is the `default` row's. Its zones' `look`: `objective`
 # an `$Objective_*` key of the install's language table (FACT, the keys; the choice ours); `lighting` one
 # of its 36 `prefabs/zonelighting` prefabs and `weather` one of its 15 `prefabs/zonefx` or none (FACT, the
 # prefabs, research/w3-world-data-and-content.md section 2; the choice ours); `colour` the map's (f11),
@@ -109,7 +109,7 @@ props:
 # `biome_giantland`; the map draws a biome's sprite at each of its zone's cells, `FUN_14052e530`);
 # `music` (f5) a state of the exe's music table (FACT, the table at `0x1410cea20` names each state's
 # biome: 01 Highlands, 02 Frontier, 03 Tundra, 04 Fae, 05 Undead, 06 Dragon, 08 Candoria, 09 Radiant, 10
-# Dinosaur, 12 Giantlands). Ground (trove_world::adventure::BiomeGround): its cells `[kind, value]` are the
+# Dinosaur, 12 Giantlands). Ground (libretrv_world::adventure::BiomeGround): its cells `[kind, value]` are the
 # install's natural blocks, 2 grass, 1 dirt, 3 stone (FACT, the `placeable/block/natural/` items,
 # docs/worldgen.md section 2); its heights are ours, near the official worlds' where a capture holds the
 # biome (docs/worldgen.md section 6). Its `hills` (ours) are set so that the biomes the goldens hold
@@ -127,7 +127,7 @@ props:
 # family.
 worldgen:
   default:
-    caves: 0.185          # the tunnels' radius in the fields' units, 0 for none (ours, set so that a land biome's covered air holds some 4 % of its ground, as the official worlds' hold 0.6 to 10 %; OBSERVED, the peaceful hills' and the tundra's hold the most, the sea's none, and the two-level biome's 25 % is its upper level's overhang, which troved's heightmap does not have)
+    caves: 0.185          # the tunnels' radius in the fields' units, 0 for none (ours, set so that a land biome's covered air holds some 4 % of its ground, as the official worlds' hold 0.6 to 10 %; OBSERVED, the peaceful hills' and the tundra's hold the most, the sea's none, and the two-level biome's 25 % is its upper level's overhang, which trvd's heightmap does not have)
     ores: 0.18            # the chance that an ore spot holds a cluster (ours, set so that a land biome holds some 0.017 ore cells per block column, as the official worlds' land biomes hold 0.007 to 0.028)
     surface_ores: 0.45    # the chance that a surface spot holds a cluster on the ground (ours; OBSERVED, a fifth to a quarter of the official worlds' ore lies above the surface, 0.4 to 1.3 clusters per 1,000 block columns; FACT, the install's texts: Shapestone and Formicite "can be found on or below the surface")
     soul: 4               # the soul its ore holds, the golden soul (ours, after the install's texts, FACT: the somber soul lies in the cursed vale's ore veins, the golden in most biomes' ore nodes)
@@ -259,7 +259,7 @@ worldgen:
     # The upper level: grass of value 9 over the install's giantlands stone (value 17); OBSERVED, the capture's
     # two-level biome: a median of 128 to 131. Its `sub`, the lower level, is giantlands stone some 60 blocks down
     # (OBSERVED: a median of 63 to 69, 24 % of the biome's terrain-top ground columns); below the threshold its noise
-    # gives the lower level (ours): with the rim along its zones' borders (trove_world::adventure's SUB_RIM), it takes
+    # gives the lower level (ours): with the rim along its zones' borders (libretrv_world::adventure's SUB_RIM), it takes
     # 23.8 % of the biome's ground in five Uber 12 worlds' zones, measured on 70,924 columns 8 blocks apart, as the
     # official biome's lower level holds 24 % of its terrain-top ground columns (OBSERVED).
     ground: {base: 129, relief: 3, wavelength: 96, surface: [2, 9], soil: [3, 17], stone: [3, 17],

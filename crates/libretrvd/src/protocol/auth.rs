@@ -1,0 +1,394 @@
+//! The AS connection: the handshake and the login's answers, the `NET_NM` notices of the login
+//! with the world assignment, chat channels and system lines, the keepalive and the clock ping,
+//! and the logout notice.
+
+use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_codec::{F64Bits, Message, RawField, RawMessage, RawValue, Secret};
+use libretrv_store::WorldKind;
+
+/// `AUTH_HANDSHAKE_ACK` accepting the client's version: `{0: 1}`, field 0 as wire 1.
+///
+/// OBSERVED byte for byte (s2b-s7a section 2.1); P1 accepts any field 0 (section 3.1).
+#[must_use]
+pub fn auth_handshake_accepted() -> RawMessage {
+    wire::AuthHandshakeAck {
+        accept_marker: Some(true),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// `AUTH_HANDSHAKE_ACK` refusing the client's version: no field 0, after which trvd closes
+/// the connection.
+///
+/// P1 reads a missing field 0 as `VersionRejected` (section 3.1). PROVISIONAL: S1 shows no
+/// refusal, and `AUTH_VERSION_ERROR` turned out to be the client's logout notice.
+#[must_use]
+pub fn auth_handshake_rejected() -> RawMessage {
+    wire::AuthHandshakeAck::default().to_raw()
+}
+
+/// `AUTH_RESP1` carrying the token the client echoes as `WORLD_LOGIN` field 1, in every world
+/// login of the session.
+///
+/// OBSERVED form `{0: token}` (s2b-s7a section 2.3). P1 keeps field 0 as an i64 (section 3.1), so
+/// trvd issues tokens in `1..2^63` (INFERRED); the official one is a 6- to 10-byte varint.
+#[must_use]
+pub fn auth_resp1(token: i64) -> RawMessage {
+    wire::AuthResp1 {
+        resp1_token: token,
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// Smallest value whose varint encoding takes 9 bytes; [`auth_resp2`] field 1 is drawn from
+/// `RESP2_TOKEN_MIN..2^63`.
+pub const RESP2_TOKEN_MIN: u64 = 1 << 56;
+
+/// `AUTH_RESP2 {1: followup, 2: constant}`.
+///
+/// OBSERVED: two integer fields, field 1 new per login and echoed by the client in its
+/// `SD_LOGIN_FOLLOWUP` field 1, field 2 equal in both logins on two AS hosts and echoed nowhere
+/// (s2b-s7a section 2.3). INFERRED: field 2 is a value per server, so trvd draws it once per
+/// process. Field 1 is a varint of exactly 9 bytes, the 10 bytes P1 copies (section 3.1).
+#[must_use]
+pub fn auth_resp2(followup: u64, constant: u64) -> RawMessage {
+    RawMessage {
+        type_id: wire::AuthResp2::TYPE_ID,
+        fields: vec![
+            RawField::new(1, RawValue::Varint(followup)),
+            RawField::uint(2, constant),
+        ],
+    }
+}
+
+/// `NM_RECV_LOGIN` field 2, the same string in both S1 logins (OBSERVED, s2b-s7a section 2.5).
+/// INFERRED: a cluster or realm name; trvd sends the official one, since the client may show or
+/// key on it.
+const CLUSTER_NAME: &str = "trove-pc-live-us";
+
+/// `NM_REQUEST_NAME` field 0, 3 in both S1 logins (OBSERVED); meaning UNKNOWN.
+const REQUEST_NAME_VALUE: u32 = 3;
+
+/// `NM_WORLD_INFO` field 3, `"*"` in all three S1 assignments (OBSERVED); meaning UNKNOWN.
+const WORLD_INFO_FIELD_3: &str = "*";
+
+/// `NM_WORLD_INFO` field 6, -1 in the hub and absent in the adventure world (OBSERVED); meaning
+/// UNKNOWN.
+const WORLD_INFO_HUB_FIELD_6: i32 = -1;
+
+/// `NM_WORLD_INFO` field 7, 32 in all three S1 assignments (OBSERVED); perhaps a capacity.
+const WORLD_INFO_FIELD_7: u32 = 32;
+
+/// Prefix of a world's chat channel, followed by the world id: `$Channel_World#-81498` in S1
+/// (OBSERVED, s2b-s7a section 3.2). It is also the channel's class key, without the `#`.
+pub const WORLD_CHANNEL: &str = "$Channel_World";
+
+/// The world's local ("say") chat channel, named like [`WORLD_CHANNEL`] (OBSERVED).
+pub const SAY_CHANNEL: &str = "$Channel_Say";
+
+/// Class key of the global chat channel the client asks to join (OBSERVED).
+pub const GLOBAL_CHANNEL: &str = "$Channel_Global";
+
+/// Prefix of the global channel names the client asks for, `Global_<name>#<language>`
+/// (OBSERVED, s2b-s7a section 2.6).
+pub const GLOBAL_CHANNEL_PREFIX: &str = "Global_";
+
+/// Longest global channel name trvd confirms (ours: the observed names are tens of bytes).
+pub const MAX_CHANNEL_NAME: usize = 128;
+
+/// What `NM_WORLD_INFO` tells the client about the world it goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorldInfo {
+    /// The address part of field 1: `world.public_world_address`, an IP literal or a host name.
+    pub host: String,
+    /// The world port.
+    pub port: u16,
+    /// The world id on the wire ([`wire_world_id`](super::wire_world_id)).
+    pub world_id: i64,
+    /// What the world is for.
+    pub kind: WorldKind,
+}
+
+/// `NM_WORLD_INFO` field 4 for a world kind: 10 for the hub, 12 for an adventure world
+/// (INFERRED from S1's pair and from `WORLD_TRANSFER`, s2b-s7a sections 3.1 and 6), and for the
+/// Shadow Tower's worlds (ours: the client knows type 12 works), 11 Home for a club's world and
+/// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; no capture shows
+/// one); `None`, and the field left out, for the cornerstone kind, which no player enters.
+#[must_use]
+pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
+    match kind {
+        WorldKind::Hub => Some(10),
+        WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby => Some(12),
+        WorldKind::Club => Some(11),
+        WorldKind::VaultClub => Some(15),
+        WorldKind::Cornerstone => None,
+    }
+}
+
+/// The world address as one `<host>:<port>` string: S1 shows `trove-pc-live-eu-game-5.trovegame.com:37041`
+/// (OBSERVED). An IP literal is trvd's default (`world.public_world_address`), with a hosts-mapped
+/// `trovegame.com` name as the fallback.
+/// An IPv6 literal goes in brackets (INFERRED, the usual notation; S1 shows none).
+#[must_use]
+pub fn world_address(host: &str, port: u16) -> String {
+    match host.parse::<std::net::Ipv6Addr>() {
+        Ok(v6) => format!("[{v6}]:{port}"),
+        Err(_) => format!("{host}:{port}"),
+    }
+}
+
+/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (hub only),
+/// 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a section 3.1).
+#[must_use]
+pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
+    wire::NmWorldInfo {
+        address: world_address(&info.host, info.port),
+        world_id: Some(info.world_id),
+        unknown_3: WORLD_INFO_FIELD_3.to_owned(),
+        world_kind: world_kind_number(info.kind),
+        unknown_6: (info.kind == WorldKind::Hub).then_some(WORLD_INFO_HUB_FIELD_6),
+        unknown_7: Some(WORLD_INFO_FIELD_7),
+        ..wire::NmWorldInfo::default()
+    }
+}
+
+/// A `NET_NM {0: connection, 1: inner body, 2: inner type}` envelope.
+///
+/// OBSERVED: every official `NET_NM` carries field 0, one value per AS connection (s2b-s7a
+/// section 2.4). INFERRED: a session or connection number; trvd writes its session id.
+#[must_use]
+pub fn net_nm(connection: u64, inner: impl Into<wire::NetNmInner>) -> RawMessage {
+    let mut envelope = wire::NetNm::wrap(inner);
+    envelope.unknown_0 = (connection != 0).then_some(connection);
+    envelope.to_raw()
+}
+
+/// A chat channel the server joins the client to: `CHANNEL_JOIN {0: "<class>#<world id>",
+/// 1: "<class>"}` (OBSERVED, s2b-s7a section 3.2).
+pub(super) fn channel_joined(connection: u64, class: &str, world_id: i64) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChannelJoin {
+            channel_name: world_channel_name(class, world_id),
+            channel_class: Some(class.to_owned()),
+            ..wire::ChannelJoin::default()
+        },
+    )
+}
+
+/// What the AS sends once the client's login follow-up came, frame by frame.
+#[derive(Debug, Clone)]
+pub struct LoginNotices<'a> {
+    /// `NET_NM` field 0 ([`net_nm`]).
+    pub connection: u64,
+    /// The Glyph account id, for `NM_ACCOUNT_ID`.
+    pub glyph: u64,
+    /// The account's name, for `NM_USERNAME`.
+    pub name: &'a str,
+    /// The world the client goes to.
+    pub world: &'a WorldInfo,
+}
+
+/// The `NET_NM` messages of an AS login, grouped by the frame they share, in the official order
+/// (s2b-s7a section 1.1, steps 7 to 12):
+///
+/// ```text
+/// frame 1: NM_REQUEST_NAME {0: 3}, NM_LOGIN_QUEUE {0: 1, 2: -1}, NM_RECV_LOGIN {2: cluster name}
+/// frame 2: NM_USERNAME {0: name}, NM_ACK {}
+/// frame 3: NM_ACCOUNT_ID {0: account id}
+/// frame 4: CHANNEL_JOIN $Channel_World#<id>, CHANNEL_JOIN $Channel_Say#<id>, NM_WORLD_INFO
+/// ```
+///
+/// OBSERVED forms and order. Left out, since trvd has nothing to put in them: `NM_USERNAME`'s
+/// field 1 (an integer of the account), the system chat line after `NM_WORLD_INFO`, the word
+/// list `0x0836B4C2` and the social list `0x09CE8109`. Which of these messages the client needs
+/// before it opens the world connection is UNKNOWN; the likeliest are `NM_WORLD_INFO` and the
+/// two channel joins.
+#[must_use]
+pub fn login_notices(notices: &LoginNotices<'_>) -> Vec<Vec<RawMessage>> {
+    let LoginNotices {
+        connection,
+        glyph,
+        name,
+        world,
+    } = *notices;
+    vec![
+        vec![
+            net_nm(
+                connection,
+                wire::NmRequestName {
+                    unknown_0: Some(REQUEST_NAME_VALUE),
+                    unknown_fields: Vec::new(),
+                },
+            ),
+            net_nm(
+                connection,
+                wire::NmLoginQueue {
+                    unknown_0: Some(1),
+                    unknown_2: Some(-1),
+                    ..wire::NmLoginQueue::default()
+                },
+            ),
+            net_nm(
+                connection,
+                wire::NmRecvLogin {
+                    cluster_name: CLUSTER_NAME.to_owned(),
+                    ..wire::NmRecvLogin::default()
+                },
+            ),
+        ],
+        vec![
+            net_nm(
+                connection,
+                wire::NmUsername {
+                    name: Secret::new(name.to_owned()),
+                    ..wire::NmUsername::default()
+                },
+            ),
+            net_nm(connection, wire::NmAck::default()),
+        ],
+        vec![net_nm(
+            connection,
+            wire::NmAccountId {
+                account_id: Some(glyph),
+                unknown_fields: Vec::new(),
+            },
+        )],
+        vec![
+            channel_joined(connection, WORLD_CHANNEL, world.world_id),
+            channel_joined(connection, SAY_CHANNEL, world.world_id),
+            net_nm(connection, world_info(world)),
+        ],
+    ]
+}
+
+/// The server's confirmation of the client's request to join a global chat channel:
+/// `CHANNEL_JOIN {0: the channel's name, 1: "$Channel_Global"}`, 0.21 to 0.28 s after the
+/// request in S1 (OBSERVED, s2b-s7a section 2.6). trvd confirms at once and relays no chat.
+#[must_use]
+pub fn global_channel_joined(connection: u64, channel: &str) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChannelJoin {
+            channel_name: channel.to_owned(),
+            channel_class: Some(GLOBAL_CHANNEL.to_owned()),
+            ..wire::ChannelJoin::default()
+        },
+    )
+}
+
+/// `CHAT_MESSAGE` field 0 of a system line: -65536, against -256 for a player's line (OBSERVED,
+/// s2b-s7a section 2.5).
+pub const SYSTEM_LINE_KIND: i32 = -65_536;
+
+/// `CHAT_MESSAGE` field 9 of a system line, the notice channel (OBSERVED).
+pub const INFO_CHANNEL: &str = "#INFO";
+
+/// A line the client shows in its chat as a system notice: `NET_NM` carrying `CHAT_MESSAGE {0:
+/// -65536, 7: text, 9: "#INFO"}`.
+///
+/// OBSERVED form: the official AS sends one per login (`$LS_MarkedOnline`; s2b-s7a section 2.5);
+/// trvd answers an admin chat command with it.
+#[must_use]
+pub fn system_line(connection: u64, text: &str) -> RawMessage {
+    net_nm(connection, info_line(text))
+}
+
+/// [`system_line`]'s `CHAT_MESSAGE` at top level, as a world connection carries it: the official
+/// world server sent a quest notice so (OBSERVED, s1-gameplay-messages section 2, the dungeon
+/// clear).
+#[must_use]
+pub fn world_line(text: &str) -> RawMessage {
+    info_line(text).to_raw()
+}
+
+fn info_line(text: &str) -> wire::ChatMessage {
+    wire::ChatMessage {
+        line_kind: Some(SYSTEM_LINE_KIND),
+        text: Secret::new(text.to_owned()),
+        channel: INFO_CHANNEL.to_owned(),
+        ..wire::ChatMessage::default()
+    }
+}
+
+/// `CHAT_MESSAGE` field 0 of a player's line (OBSERVED, s2b-s7a section 2.5).
+pub const PLAYER_LINE_KIND: i32 = -256;
+
+/// The name of the world chat channel `class` ([`SAY_CHANNEL`] or [`WORLD_CHANNEL`]) of the world
+/// with wire id `world_id`, as the AS joined the client to it at login ([`login_notices`]):
+/// `<class>#<world id>`.
+#[must_use]
+pub fn world_channel_name(class: &str, world_id: i64) -> String {
+    format!("{class}#{world_id}")
+}
+
+/// A player's chat line as the client shows it: `NET_NM` carrying `CHAT_MESSAGE {0: -256, 1:
+/// sender, 7: text, 9: channel, 10: 1}`, the form in which S1's AS echoed the owner's own lines
+/// and relayed the others' (OBSERVED, s7-spawn-and-chat section 6.2), on a channel the client
+/// joined ([`world_channel_name`]).
+///
+/// On [`SAY_CHANNEL`] the client looks the sender up by name among the entities it holds, without
+/// regard to case: within 40 blocks of its own player it shows the text over that entity's head
+/// for 5 s (its speech bubble) and in the chat; a sender it does not hold, or one farther away, it
+/// does not show at all (FACT, `FUN_1404bf2c0`, `FUN_1404bccb0`, `FUN_1404c35e0`,
+/// `FUN_1401baf30`). Lines on other channels show in the chat alone.
+#[must_use]
+pub fn player_line(connection: u64, sender: &str, text: &str, channel: &str) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChatMessage {
+            line_kind: Some(PLAYER_LINE_KIND),
+            sender_name: Some(Secret::new(sender.to_owned())),
+            text: Secret::new(text.to_owned()),
+            channel: channel.to_owned(),
+            unknown_10: Some(true),
+            ..wire::ChatMessage::default()
+        },
+    )
+}
+
+/// The account name `NM_USERNAME` carries: the display name the allow-list holds, or
+/// `Player<local id>` for an account without one (INFERRED: the official account had a name).
+#[must_use]
+pub fn account_name(label: Option<&str>, local_id: i64) -> String {
+    match label {
+        Some(label) if !label.is_empty() => label.to_owned(),
+        _ => format!("Player{local_id}"),
+    }
+}
+
+/// `NET_KEEPALIVE`, empty: the official AS sends one every 2.0 s, on the AS only, and the client
+/// answers each with an `AUTH_PING` (OBSERVED, s1-capture-results section 4.2).
+#[must_use]
+pub fn keepalive() -> RawMessage {
+    wire::NetKeepalive::default().to_raw()
+}
+
+/// What the official AS adds to the client's clock when it answers an `AUTH_PING`: 0.0099 to
+/// 0.0107 s over 1,163 pings (OBSERVED, s2b-s7a section 3.5).
+pub const AUTH_PING_STEP: f64 = 0.010;
+
+/// The answer to the client's AS clock ping `AUTH_PING {0: f64}`: the same type with the client's
+/// value plus [`AUTH_PING_STEP`]. OBSERVED; the official answer arrives one round trip after the
+/// ping, so the server answers at once.
+#[must_use]
+pub fn auth_ping_answer(clock: f64) -> RawMessage {
+    wire::AuthPing {
+        clock: F64Bits::from_f64(clock + AUTH_PING_STEP),
+        unknown_fields: Vec::new(),
+    }
+    .to_raw()
+}
+
+/// What the client's logout notice `AUTH_LOGOUT {0: reason}` says, for logs: 1 at the game exit
+/// and 2 at a log off to the menu, one sample each in S1 (INFERRED, s2b-s7a section 3.4).
+#[must_use]
+pub fn logout_reason(reason: Option<u32>) -> &'static str {
+    match reason {
+        Some(1) => "game exit",
+        Some(2) => "log off",
+        _ => "unknown reason",
+    }
+}

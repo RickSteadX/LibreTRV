@@ -7,10 +7,10 @@ header comment. Projects used for knowledge only (no code copied) are listed at 
 ## NepoOwen/trove-network-client (P1)
 
 Source: https://github.com/NepoOwen/trove-network-client at commit `aa286acc11c8436e4ac7015558404b04848be644`.
-Used for: frame layer (AES-128-CFB framing, per-connection DEFLATE; `crates/trove-frame`), message envelope and type
-table (`crates/trove-codec`, `protocol/`). The same knowledge, through `docs/research/p1-*.md` and `protocol/`, also
-shapes the login conversation of `crates/trove-client` and `crates/troved`, trovecap's protocol checks
-(`crates/trove-tools`) and the provisional wire values of `crates/trove-world`. Key material is never copied into this
+Used for: frame layer (AES-128-CFB framing, per-connection DEFLATE; `crates/libretrv-frame`), message envelope and type
+table (`crates/libretrv-codec`, `protocol/`). The same knowledge, through `docs/research/p1-*.md` and `protocol/`, also
+shapes the login conversation of `crates/libretrv-client` and `crates/libretrvd`, trvcap's protocol checks
+(`crates/libretrv-tools`) and the provisional wire values of `crates/libretrv-world`. Key material is never copied into this
 repository.
 
 ```
@@ -40,7 +40,7 @@ SOFTWARE.
 ## AallynReed/BetterTroveTools (P4)
 
 Source: https://github.com/AallynReed/BetterTroveTools at commit `2f9e1a853dc3392aca22ee8a6c75b05c16f340fb`.
-Used for: `.tfi/.tfa` archive, kiwib blueprint and binfab readers (`crates/trove-content`). P4's `.tmod` reader was not ported (no sample in the install to verify against).
+Used for: `.tfi/.tfa` archive, kiwib blueprint and binfab readers (`crates/libretrv-content`). P4's `.tmod` reader was not ported (no sample in the install to verify against).
 
 ```
 MIT License
@@ -69,7 +69,7 @@ SOFTWARE.
 ## eiz/pybg3 (BitKnit 2)
 
 Source: https://github.com/eiz/pybg3 at commit `3b02e59bb4484c27e49e51ee9d83e8a9d09df4ed`, `src/rans.h`.
-Used for: the BitKnit 2 decoder of Granny sections (`crates/trove-content/src/granny/bitknit.rs`), checked against
+Used for: the BitKnit 2 decoder of Granny sections (`crates/libretrv-content/src/granny/bitknit.rs`), checked against
 the 103-457 exe (docs/research/w13c-granny-swings.md).
 
 ```
@@ -99,7 +99,7 @@ SOFTWARE.
 Source: https://github.com/Arbos/nwn2mdk at commit `2e11e0d2a765d0e60f974f31846efdd220fd48ef`,
 `nwn2mdk-lib/gr2_decompress.cpp`. The file states it is distributed under the Boost Software License 1.0 and derived
 from Beren Minor's Granny decoder for xoreos-tools (`wip/granny-decoder`, `src/decompress.cpp`); the repository as a
-whole is Apache-2.0. Used for: the Oodle 1 decoder of Granny sections (`crates/trove-content/src/granny/oodle1.rs`),
+whole is Apache-2.0. Used for: the Oodle 1 decoder of Granny sections (`crates/libretrv-content/src/granny/oodle1.rs`),
 checked against the 103-457 exe.
 
 ```
@@ -135,4 +135,4 @@ DEALINGS IN THE SOFTWARE.
 - eiz/libbg3 (MIT), commit `23c701a943a189a789163af40b0398e290d2681a`: `docs/bitknit2.txt` (the BitKnit 2 sketch) and
   the Granny reader in `libbg3.h` (section headers, compressed fixup tables).
 - Norbyte/lslib (MIT), commit `6f5f6987d10d8485876b8368431c948e4dea4f83`: the Granny curve formats
-  (`LSLib/Granny/Model/CurveData`), restated in `crates/trove-content/src/granny/curve.rs`.
+  (`LSLib/Granny/Model/CurveData`), restated in `crates/libretrv-content/src/granny/curve.rs`.

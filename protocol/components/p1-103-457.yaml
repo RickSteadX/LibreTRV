@@ -12,7 +12,7 @@
 # map's is `object` where no class was read, as the client's readers take only objects there (FACT); filled in
 # on 2026-10-26 by `spikes/protomap/export_components.py --resolve-refs --patch-elements`, which keeps every
 # other line, the hand-written entries among them.
-format: troveps-components/1
+format: trv-components/1
 build: STABLE-103-457-A-339204
 components:
   # Hand-written, not exported: type 0 of an entity is the entity's own reflected fields, not a registered
@@ -2590,7 +2590,7 @@ components:
   - wire: 0x1c4
     index: 226
     registration: client
-    reading: "Trove mastery"
+    reading: "TRV mastery"
     sections:
       - - {num: 0, type: "array", flags: 0x122, element: {type: "int64"}, meaning: "array, owner only (UNKNOWN)"}
         - {num: 1, type: "int", flags: 0x120, default: 0, meaning: "mastery level (sent to all) (FACT `FUN_1402fb460`, `FUN_1402fa010`)"}
@@ -3791,8 +3791,8 @@ components:
     registration: client
     reading: "challenge and wing notices"
     sections: []
-  # Meanings hand-written (2026-11-24, challenges step CH2) from target/agents/notes/challenges/exe.md
-  # section 3 (FACT: visitor 0x140639980, FUN_140638860, FUN_140639090, FUN_140639670); f0's element
+  # Meanings hand-written (2026-11-24) from the exe
+  # (FACT: visitor 0x140639980, FUN_140638860, FUN_140639090, FUN_140639670); f0's element
   # category too, which keeps its class names apart from 0x23A's objectives (ChallengeStatus.quest below).
   - wire: 0x24e
     index: 295
@@ -4999,7 +4999,7 @@ components:
       - - {num: 0, type: "string", flags: 0x0}
         - {num: 7, type: "string", flags: 0x0}
         - {num: 8, type: "string", flags: 0x0}
-  # The element classes of f3 and f4 are hand-written (2026-11-21, badges and leaderboards step BL7), as the
+  # The element classes of f3 and f4 are hand-written (2026-11-21), as the
   # LeaderboardContest classes below: refresh this file with `--patch-elements` only.
   - wire: 0x2e6
     index: 371
@@ -8293,10 +8293,10 @@ classes:
       - - {num: 0, type: "string", flags: 0x0, meaning: "the item's prefab path"}
         - {num: 1, type: "int", flags: 0x0, default: 0, meaning: "how many"}
         - {num: 2, type: "float", flags: 0x20, default: 1.0}
-  # Hand-written, like class_14094d980 below (clubs step CL2): a club as CLUB_STATE field 1 carries it, the
+  # Hand-written, like class_14094d980 below: a club as CLUB_STATE field 1 carries it, the
   # client's club cache (0x17C) holds it and the club window reads it. Constructor 0x14058cd80 (0xEE8 bytes),
   # vtable 0x1410f8b90, visitor 0x140591d30, read from the message by FUN_140591870 with the reflection
-  # reader FUN_14091f030 after a reset to the defaults (FACT; target/agents/notes/clubs/exe.md section 2.1).
+  # reader FUN_14091f030 after a reset to the defaults (FACT).
   # The arrays' element tags are the second argument of FUN_140100740 in the constructor. Fields of flags 0x3
   # are listed, never written.
   "Club":
@@ -8651,7 +8651,7 @@ classes:
       - - {num: 0, type: "float", flags: 0x0, default: 0.0}
         - {num: 1, type: "array", flags: 0x0, element: {type: "string"}}
   # Hand-written, not exported: the entry both maps of class_1406db690 hold, vtable 0x141124050, visitor
-  # FUN_14053ace0, written by FUN_1406db9a0 and its siblings (FACT; the ninja design's section 2.5).
+  # FUN_14053ace0, written by FUN_1406db9a0 and its siblings (FACT).
   # The 0x141123e30 that class_1406db690's elements keep is the maps' own vtable, which
   # FUN_1406db690 sets at +0x40 and +0x120 (FACT).
   "FuelPool":
@@ -8767,10 +8767,10 @@ classes:
         - {num: 4, type: "float", flags: 0x0, default: 1.0}
         - {num: 5, type: "float", flags: 0x0, default: 1.0}
         - {num: 6, type: "objectarray", flags: 0x0, element: {type: "object", class: "KAttachedShape"}}
-  # Hand-written (2026-11-21, badges and leaderboards step BL7): 0x2E6 f3's element, a vector the client
+  # Hand-written (2026-11-21): 0x2E6 f3's element, a vector the client
   # holds at field 0, and its two classes, LeaderboardContest (visitor FUN_14086e600) and
   # LeaderboardContestReward (visitor FUN_1408dd420), as docs/research/protocol-map/components.md reads them.
-  # A full export drops them, as it drops the RW0 classes: refresh this file with `--patch-elements` only.
+  # A full export drops them, as it drops the claim classes: refresh this file with `--patch-elements` only.
   "LeaderboardContestPeriod":
     sections:
       - - {num: 0, type: "objectarray", flags: 0x0, element: {type: "object", class: "LeaderboardContest"}}
@@ -9130,9 +9130,9 @@ classes:
       - - {num: 0, type: "objectarray", flags: 0x0, element: {type: "object", class: "polymorphicobject"}}
         - {num: 1, type: "int", flags: 0x0, default: -1}
         - {num: 2, type: "objectarray", flags: 0x0, element: {type: "object", class: "AttachmentVFX"}}
-  # Hand-written (2026-11-21, rewards step RW10): 0x350's entry, constructor FUN_140811c90, visitor
+  # Hand-written (2026-11-21): 0x350's entry, constructor FUN_140811c90, visitor
   # FUN_140813170. The day fields are indices, -1 for none; the rules are the shared code's
-  # (FUN_140812d70, FUN_140812370, FUN_140812e10). A full export drops it, as it drops the RW0 classes:
+  # (FUN_140812d70, FUN_140812370, FUN_140812e10). A full export drops it, as it drops the claim classes:
   # refresh this file with `--patch-elements` only.
   "PlayerLoginRewardsState":
     sections:
@@ -9563,7 +9563,7 @@ classes:
       - - {num: 0, type: "string", flags: 0x0, meaning: "the requirement base's string (UNKNOWN)"}
       - - {num: 0, type: "int", flags: 0x0, default: 0, meaning: "the zone level whose power rank the player must reach (FACT `FUN_140859c30`, `FUN_1408466e0`; w1 section 4)"}
         - {num: 1, type: "bool", flags: 0x0, default: false, meaning: "true: the level of the player's position instead, `MinByWorld` (FACT `FUN_140857330`)"}
-  # Hand-written (2026-11-20, rewards step RW0): the claims of 0x2E8 f0 and of prefabs/claim, each the
+  # Hand-written (2026-11-20): the claims of 0x2E8 f0 and of prefabs/claim, each the
   # class a polymorphicobject's f0 names, lower case on the wire and in the client's registry (FACT
   # FUN_140019450 lowers the name; the install's files write `ClaimPrefab`). Every claim's first section
   # is ClaimBase's (constructor FUN_14063f9d0, visitor FUN_140640e90; written once, as claim_base);
@@ -9587,7 +9587,7 @@ classes:
         - {num: 9, type: "object", flags: 0x20, class: "timepoint", meaning: "when it was given or claimed: the row's date, and the sort of the rows not Unclaimed (FACT `FUN_140190260`)"}
         - {num: 10, type: "string", flags: 0x20, meaning: "the template's key in prefabs/claim"}
         - {num: 11, type: "bool", flags: 0x0, default: false, meaning: "false: an Unclaimed claim new to the client raises `$Claims_ClaimAdded` (FACT `FUN_140216080`)"}
-        - {num: 12, type: "int", flags: 0x0, default: 0, meaning: "UNKNOWN (INFERRED: the least Trove Mastery rank)"}
+        - {num: 12, type: "int", flags: 0x0, default: 0, meaning: "UNKNOWN (INFERRED: the least TRV Mastery rank)"}
         - {num: 13, type: "bool", flags: 0x20, default: false, meaning: "seen: while any claim is unseen or Unclaimed, the tray's gift button shows (FACT `FUN_14063d6a0`)"}
         - {num: 14, type: "objectarray", flags: 0x0, element: {type: "object", class: "polymorphicobject"}, meaning: "requirements, polymorphic objects; the window lists a claim whose requirements hold (FACT `FUN_1401910d0`)"}
       - - {num: 0, type: "objectarray", flags: 0x0, element: {type: "object", class: "Collectable"}, meaning: "the collectables"}
@@ -10049,15 +10049,15 @@ classes:
         - {num: 1, type: "string", flags: 0x0, meaning: "a tooltip text key"}
         - {num: 2, type: "enum", flags: 0x0, default: 0, meaning: "a state, the table at 0x1413622a0 starting `Completed`"}
         - {num: 3, type: "bool", flags: 0x0, default: false}
-  # Hand-written (2026-11-24, challenges step CH2): a challenge status, the class 0x250 f0's polymorphic
+  # Hand-written (2026-11-24): a challenge status, the class 0x250 f0's polymorphic
   # elements name `quest` in the category ChallengeStatus (FACT, the registry FUN_140634460 and
   # FUN_140634620; quest's constructor FUN_140634a50, vtable 0x14110d1d8). Section 0 is the base status's
   # (constructor FUN_140633790, visitor FUN_140636f50); section 1 quest's own. The exe gives the subclass
   # section flags 3, never sent, yet the goldens show a minigame status's level map on the wire
-  # (target/agents/notes/challenges/goldens.md section 3.3; their 6 quest records carry none): the class
-  # follows the golden bytes, and troved sends no subclass field. The category key keeps it apart from a
+  # (OBSERVED; their 6 quest records carry none): the class
+  # follows the golden bytes, and trvd sends no subclass field. The category key keeps it apart from a
   # `quest` of another category (0x23A's objectives); `kill` and `minigame` can join as
-  # ChallengeStatus.kill and ChallengeStatus.minigame without a clash. troved sends neither, so neither is here.
+  # ChallengeStatus.kill and ChallengeStatus.minigame without a clash. trvd sends neither, so neither is here.
   "ChallengeStatus.quest":
     sections:
       - - {num: 0, type: "string", flags: 0x20, meaning: "the challenge key"}
@@ -10067,7 +10067,7 @@ classes:
         - {num: 1, type: "array", flags: 0x3, element: {type: "enum"}, meaning: "the world kinds that count, empty for any (the definition's copy; INFERRED element type, a world kind)"}
   # Meanings hand-written (2026-10-26): FACT from the constructor 0x14088cfb0 and the setter
   # FUN_14088d190, which takes the name into f0 and then makes f1's object (FUN_14088d2b0). A class this
-  # file names after a polymorphic name (ZoneRankPowerRank, Stat) is the class f1 then holds; trove-entity
+  # file names after a polymorphic name (ZoneRankPowerRank, Stat) is the class f1 then holds; libretrv-entity
   # checks and reads f1 by it.
   "polymorphicobject":
     sections:

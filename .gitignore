@@ -14,7 +14,7 @@
 /captures/source_py/
 *.pcap
 *.pcapng
-# trovecap session files: the unredacted ones hold the Glyph ticket; redacted ones are reviewed before any commit
+# trvcap session files: the unredacted ones hold the Glyph ticket; redacted ones are reviewed before any commit
 *.session.jsonl
 ss.log
 GlyphClient.cfg
@@ -30,11 +30,21 @@ GlyphClient.*.log
 # Rust
 /target/
 
+# Editor and tool state
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Local environment files
+.env
+.env.*
 
 # Python
 __pycache__/
 *.pyc
 .venv/
 
-# Personal notes moved out of the code; local only
+# Local notes
 /notes/

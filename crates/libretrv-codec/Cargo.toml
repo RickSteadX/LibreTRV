@@ -1,0 +1,32 @@
+[package]
+name = "libretrv-codec"
+description = "LibreTRV wire protocol: TLV message envelope and fields, raw and schema-driven decoding, generated message types, Glyph ticket parsing, redaction"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+libretrv-schema.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_norway.workspace = true
+sha2.workspace = true
+hex.workspace = true
+time.workspace = true
+
+[build-dependencies]
+libretrv-proto-gen.workspace = true
+libretrv-schema.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true

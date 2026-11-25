@@ -1,0 +1,917 @@
+//! The game content the world needs: the block palette, the items that place objects, the class
+//! table with each class's level records, the item catalog, the power rank table, the gem
+//! tiers, the class abilities' uses, the one table of prefabs with what the world reads of
+//! them (the attacks, the mobs' kinds and the props' health), the recipes, stations,
+//! professions and claims crafting reads, fishing's tables, and the rules of trading and the
+//! Marketplace.
+
+use libretrv_content::Install;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use libretrv_content::tables::{
+    self, AbilityUse, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys,
+    CreatureShots, CreatureSwings, DeconstructBook, FishingBook, FloorSets, GemDusts, GemInsurance,
+    GemSlots, GemTiers, ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys,
+    Multipliers, Plants, PowerRankTable, Prefabs, Professions, ProgressionSystems, Readiness,
+    RecipeBook, ShotKeys, StationBook, ThrowPoints,
+};
+use libretrv_content::tables::{
+    Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses, FuelDefs,
+    LeaderboardTable, LoginSchedule, StarBarTiers, appearance_type, item_type,
+};
+
+use crate::block::BlockCatalog;
+use crate::class::ClassCatalog;
+use crate::dungeons::KitClass;
+use crate::error::WorldError;
+use crate::forge::AuraBook;
+use crate::loot_tags::LootTags;
+use crate::lootbox::{LootboxBook, LootboxData};
+use crate::objects::ObjectCatalog;
+use crate::trade::TradingData;
+
+/// Block palette, object items, class table and levels, item catalog, power rank table and gem
+/// tiers, shared by every instance.
+#[derive(Clone, Debug)]
+pub struct WorldContent {
+    /// The block palette.
+    pub blocks: BlockCatalog,
+    /// The classes players may switch to.
+    pub classes: ClassCatalog,
+    /// The held items that place objects ([`ObjectCatalog`]); empty unless given.
+    pub objects: ObjectCatalog,
+    /// What each item prefab is ([`ItemCatalog`]), which the inventory asks how items stack and
+    /// where they go ([`crate::Inventory`]); empty unless given. Shared with trvd's player
+    /// builder, whose item bodies read it.
+    pub items: Arc<ItemCatalog>,
+    /// Each gem tier's highest level ([`GemTiers`]); empty unless given.
+    pub gem_tiers: GemTiers,
+    /// Each gem colour's dust and amber ([`GemDusts`]); empty unless read or given.
+    pub gem_dusts: GemDusts,
+    /// The boosters the Gems tab offers ([`GemInsurance`]); empty unless read or given.
+    pub gem_insurance: GemInsurance,
+    /// The gem slots every class has ([`GemSlots`], `crate::sockets`); empty unless given.
+    pub gem_slots: GemSlots,
+    /// Each class's gear table by file stem ([`ClassGear`]): the weapon types it equips
+    /// ([`crate::gear`]), its level records and its armor sources ([`crate::stats`]); empty unless
+    /// given, when a class equips only what any class does and its level adds its power rank
+    /// alone.
+    pub class_gear: BTreeMap<String, ClassGear>,
+    /// The power rank of each key ([`PowerRankTable`], [`crate::stats`]); empty unless given,
+    /// when every key's power rank is 0.
+    pub power_ranks: PowerRankTable,
+    /// The TRV mastery track ([`MasteryTable`], [`crate::progress::Mastery`]);
+    /// empty unless given, when no mastery level gives a power rank.
+    pub mastery: MasteryTable,
+    /// The collectables' mastery multipliers ([`Multipliers`]); every key at 1 unless read or
+    /// given.
+    pub multipliers: Multipliers,
+    /// The loot pools' styles by item type, each appearance's type its item type's where it
+    /// names none, which a made piece draws its look from ([`crate::drops::piece`]); empty unless
+    /// read or given.
+    pub styles: BTreeMap<i64, Vec<Appearance>>,
+    /// The display names of the items and the loot pools' looks, the tower's texts and the clubs'
+    /// answers, from the language table; empty unless given ([`WorldContent::find_items`] then
+    /// matches prefabs alone).
+    pub names: BTreeMap<String, String>,
+    /// What each mob of the data's roster is from its prefab ([`crate::mobs::MobKind::of`]),
+    /// for those whose prefab is a creature's; empty unless read from the install, when every mob
+    /// is born a plain melee mob.
+    pub mob_kinds: BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
+    /// What each class ability does when used, and whether the engine can run all of it
+    /// ([`AbilityUses`], assessed against [`WorldContent::prefabs`]
+    /// when loaded), which the ability engine runs on the world's tick. Read from the install
+    /// ([`WorldContent::from_install`]) or given ([`WorldContent::with_abilities`]); empty
+    /// otherwise, when no ability is engine-ready.
+    pub abilities: AbilityUses,
+    /// The one table of prefabs ([`Prefabs`]): every ability prefab and what it reaches, and
+    /// the prefabs of the roster, the dungeon props, the community chests and the allies; read
+    /// with [`WorldContent::abilities`] or given.
+    pub prefabs: Prefabs,
+    /// What the abilities' attacks do ([`BlockAttacks::of`]), which a boss's moves are weighed
+    /// by; empty unless read.
+    pub attacks: BlockAttacks,
+    /// Where each class's throws leave its model ([`ThrowPoints`]); empty unless read, when every
+    /// class throws from the default.
+    pub throw_points: ThrowPoints,
+    /// When the creatures of [`WorldContent::prefabs`] that shoot fire ([`CreatureShots`]); empty
+    /// unless read, when a minion's use fires nothing.
+    pub shots: CreatureShots,
+    /// When the walking creatures of [`WorldContent::prefabs`] swing ([`CreatureSwings`]); empty
+    /// unless read, when a walker's use hits nothing.
+    pub swings: CreatureSwings,
+    /// The class bars' held channels posed on each rig they play on ([`ClassChannels`]);
+    /// empty unless read, when a player's channel never ticks.
+    pub channels: ClassChannels,
+    /// When the animations a 0x2BA plays on a creature of [`WorldContent::prefabs`] reach its text
+    /// keys ([`CreatureKeys`]); empty unless read, when a played animation fires no key.
+    pub keys: CreatureKeys,
+    /// The text keys a player's shooters play ([`ShotKeys`]); empty unless read, when a shot fires
+    /// no key.
+    pub shot_keys: ShotKeys,
+    /// The text keys a player's animated uses play ([`MoveKeys`]); empty unless read, when each
+    /// fires its state's name at its begin.
+    pub move_keys: MoveKeys,
+    /// The mobs, biomes and tiers of the data files ([`crate::data`]): the built-in ones.
+    pub data: Arc<crate::data::Data>,
+    /// Every recipe the client loads ([`RecipeBook`]); empty unless read or given.
+    pub recipes: RecipeBook,
+    /// The groups of each collection table, by the table's kind (`mount` for
+    /// `prefabs/collections/collection_mount`; [`tables::collection_groups`]), which the store
+    /// lists from; empty unless read.
+    pub collections: BTreeMap<String, Vec<(String, Vec<String>)>>,
+    /// The crafting stations by prefab path ([`StationBook`]); empty unless read or given.
+    pub stations: StationBook,
+    /// The gear upgrade costs ([`ItemUpgrades`]); empty unless read or given.
+    pub upgrades: ItemUpgrades,
+    /// The Loot Collector's yields ([`DeconstructBook`]); empty unless read or given.
+    pub deconstruct: DeconstructBook,
+    /// The Enchanted Forge's aura rotations ([`AuraBook`]); empty unless read or given.
+    pub auras: AuraBook,
+    /// The professions' tiers ([`Professions`]); empty unless read or given.
+    pub professions: Professions,
+    /// What each claim grants ([`Claims`]); empty unless read or given.
+    pub claims: Claims,
+    /// The claims the Star Bar's fills pay ([`StarBarTiers`]); empty unless read or given.
+    pub star_bar: StarBarTiers,
+    /// The weekdays' Daily Bonus stat rows ([`DailyBonuses`]); empty unless read or given.
+    pub daily_bonus: DailyBonuses,
+    /// The hourly challenges and their daily claims ([`Challenges`]); empty unless read or given.
+    pub challenges: Challenges,
+    /// The New Player Rewards' days ([`LoginSchedule`]); none unless read or given.
+    pub new_player: Option<LoginSchedule>,
+    /// The Shadow Tower's floor sets ([`FloorSets`]), which a Titan's birth takes its level, world
+    /// tags and name from ([`WorldContent::titan_seed`]); empty unless read or given.
+    pub floor_sets: FloorSets,
+    /// The items a Shadow Tower vault's lock takes at any difficulty ([`crate::locks`]); empty
+    /// unless read.
+    pub vault_keys: Vec<String>,
+    /// The tables behind the lockboxes' loot tags ([`LootboxBook`]); empty unless read or given.
+    pub lootboxes: LootboxBook,
+    /// The texts and images a store product may show ([`Shown`]); empty unless read.
+    pub shown: Shown,
+    /// What the loot items' and the dungeon chests' tags hold ([`LootTags`]): the built-in file's
+    /// unless given.
+    pub loot_tags: LootTags,
+    /// The fuel definitions ([`FuelDefs`], [`crate::fuel`]); empty unless read or given, when no
+    /// pool changes.
+    pub fuels: FuelDefs,
+    /// Gardening's tables ([`Plants`], [`crate::garden`]); empty unless read or given.
+    pub plants: Plants,
+    /// Fishing's tables ([`FishingBook`], [`crate::fishing`]); empty unless read or given.
+    pub fishing: FishingBook,
+    /// The badges' groups, tiers and rewards ([`BadgeTable`]); empty unless read or given.
+    pub badges: BadgeTable,
+    /// The leaderboards ([`LeaderboardTable`]); empty unless read or given.
+    pub leaderboards: LeaderboardTable,
+    /// The progression systems by name, the Star Chart's `standard` among them
+    /// ([`ProgressionSystems`], [`crate::progression`]); empty unless read or given.
+    pub progression: ProgressionSystems,
+    /// The Marketplace's files ([`Auction`], [`crate::market`]); empty lists and the 103-457 tax
+    /// unless read or given.
+    pub auction: Auction,
+    /// data/trading.yaml ([`TradingData`]): the built-in file's.
+    pub trading: TradingData,
+    /// The TRV mastery a trading post asks (its 0x1DE, [`crate::trade::post_mastery`]); `None`
+    /// unless read, when no post asks any (and without an install there is no post).
+    pub trade_post_mastery: Option<u32>,
+}
+
+impl WorldContent {
+    /// Content from catalogs built elsewhere (fixtures), with none of the tables the `with_`
+    /// builders add ([`WorldContent::with_items`] and the rest).
+    pub fn new(blocks: BlockCatalog, classes: ClassCatalog) -> Self {
+        Self {
+            blocks,
+            classes,
+            objects: ObjectCatalog::default(),
+            items: Arc::default(),
+            gem_tiers: GemTiers::default(),
+            gem_dusts: GemDusts::default(),
+            gem_insurance: GemInsurance::default(),
+            gem_slots: GemSlots::default(),
+            class_gear: BTreeMap::new(),
+            power_ranks: PowerRankTable::default(),
+            mastery: MasteryTable::default(),
+            multipliers: Multipliers::default(),
+            styles: BTreeMap::new(),
+            names: BTreeMap::new(),
+            mob_kinds: BTreeMap::new(),
+            abilities: AbilityUses::default(),
+            prefabs: Prefabs::default(),
+            attacks: BlockAttacks::default(),
+            throw_points: ThrowPoints::default(),
+            shots: CreatureShots::default(),
+            swings: CreatureSwings::default(),
+            channels: ClassChannels::default(),
+            keys: CreatureKeys::default(),
+            shot_keys: ShotKeys::default(),
+            move_keys: MoveKeys::default(),
+            data: Arc::clone(crate::data::Data::builtin()),
+            recipes: RecipeBook::default(),
+            collections: BTreeMap::new(),
+            stations: StationBook::default(),
+            upgrades: ItemUpgrades::default(),
+            deconstruct: DeconstructBook::default(),
+            auras: AuraBook::default(),
+            professions: Professions::default(),
+            claims: Claims::default(),
+            star_bar: StarBarTiers::default(),
+            daily_bonus: DailyBonuses::default(),
+            challenges: Challenges::default(),
+            new_player: None,
+            floor_sets: FloorSets::default(),
+            vault_keys: Vec::new(),
+            lootboxes: LootboxBook::default(),
+            shown: Shown::default(),
+            loot_tags: LootTags::builtin().clone(),
+            fuels: FuelDefs::default(),
+            plants: Plants::default(),
+            fishing: FishingBook::default(),
+            badges: BadgeTable::default(),
+            leaderboards: LeaderboardTable::default(),
+            progression: ProgressionSystems::default(),
+            auction: Auction::default(),
+            trading: TradingData::builtin().clone(),
+            trade_post_mastery: None,
+        }
+    }
+
+    /// This content with `abilities` as the class abilities' uses.
+    #[must_use]
+    pub fn with_abilities(mut self, abilities: AbilityUses) -> Self {
+        self.abilities = abilities;
+        self
+    }
+
+    /// This content with `prefabs` as its table of prefabs.
+    #[must_use]
+    pub fn with_prefabs(mut self, prefabs: Prefabs) -> Self {
+        self.prefabs = prefabs;
+        self
+    }
+
+    /// The hits a chest of a dungeon of `class` takes: its prefab's MaxHealth in whole hits
+    /// (FACT, the lair chest's stat 2 is 3; OBSERVED, S1's chest broke at the third hit); 0 when
+    /// the table lacks it, and then the chest has no vitals and no hit breaks it.
+    #[must_use]
+    pub fn chest_health(&self, class: KitClass) -> u8 {
+        whole_hits(self.prefabs.get(self.data.prop_prefab(chest(class))))
+    }
+
+    /// How many slots a community chest holds: as many as its prefab's FlatInventory (0x16 f0;
+    /// FACT, the install: 16), where the ServiceInventory it uses has no size of its own (ours,
+    /// `crate::chests`); 0 when the table lacks its prefab.
+    #[must_use]
+    pub fn chest_slots(&self) -> usize {
+        let chest = self.prefabs.get(crate::chests::COMMUNITY_CHESTS[0]);
+        chest.and_then(|prefab| prefab.slots).unwrap_or(0)
+    }
+
+    /// What chest a placed object of prefab `path` is: a community chest by its path, a club's by
+    /// its prefab's 0xD8 f0 ([`crate::chests::ChestKind`]); `None` for any other object.
+    #[must_use]
+    pub fn chest_kind(&self, path: &str) -> Option<crate::chests::ChestKind> {
+        use crate::chests::ChestKind;
+        if crate::chests::is_community_chest(path) {
+            return Some(ChestKind::Community);
+        }
+        let number = self.prefabs.get(path)?.chest_kind?;
+        ChestKind::of_number(number).filter(|kind| *kind != ChestKind::Community)
+    }
+
+    /// The seed of the data's mob `kind` of `role` at zone level `level`: its tier's health
+    /// and stats by its prefab ([`crate::mobs::TierStats`]; its kind's prefab, else the
+    /// table's) with what is known of its kind; a Titan's or its summon's own health and stats at
+    /// that level in place of the tier's (shadow_tower.yaml's `titan_stats`,
+    /// [`crate::tower::TitanStats::at`]).
+    #[must_use]
+    pub fn mob_seed(
+        &self,
+        kind: crate::data::MobId,
+        level: u8,
+        role: crate::mobs::MobRole,
+    ) -> crate::mobs::MobSeed {
+        let mob = self.data.mob(kind);
+        let known = self.mob_kinds.get(&kind);
+        let prefab = (known.map(|known| &*known.prefab)).or_else(|| self.prefabs.get(&mob.prefab));
+        let seed =
+            crate::mobs::MobSeed::of_tier(mob.name.as_str(), &self.data, level, role, prefab);
+        let seed = match known {
+            Some(known) => seed.with_kind(known),
+            None => seed,
+        };
+        let numbers = &crate::tower::TowerData::builtin().titan_stats;
+        match numbers.at(self.data.mob_tiers(), &mob.prefab, level) {
+            Some(numbers) => seed.with_numbers(&numbers),
+            None => seed,
+        }
+    }
+
+    /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
+    /// it ([`WorldContent::mob_seed`]), with no name of its own (OBSERVED, 103-463 capture:
+    /// no 0x56 f4 in 8 of 8 births); `None` for a floor the roster or the floor sets
+    /// lack.
+    #[must_use]
+    pub fn titan_seed(
+        &self,
+        floor: usize,
+        difficulty: crate::tower::Difficulty,
+    ) -> Option<(crate::data::MobId, crate::mobs::MobSeed)> {
+        let row = crate::tower::TowerData::builtin()
+            .floors
+            .get(floor.checked_sub(1)?)?;
+        let set = self.floor_sets.set(&row.set)?;
+        let level = set.levels.get(difficulty as usize)?;
+        let kind = self.data.by_prefab(&row.titan)?;
+        let zone = u8::try_from(level.levels[0]).ok()?;
+        let mut seed = self.mob_seed(kind, zone, crate::mobs::MobRole::Boss);
+        if let Some(f6) = row.search {
+            seed = seed.searching(f6);
+        }
+        seed.level = Some(i32::from(zone));
+        seed.tags.clone_from(&level.world_tags);
+        let crowding = crate::tower::TowerData::builtin()
+            .crowding
+            .contains(&row.titan);
+        seed.crowds = crowding && seed.prefab.as_ref().is_some_and(|prefab| prefab.crowds);
+        seed.clamp = seed.prefab.as_ref().and_then(|prefab| prefab.clamp);
+        Some((kind, seed))
+    }
+
+    /// This content with `lootboxes` as its lockboxes' tables.
+    #[must_use]
+    pub fn with_lootboxes(mut self, lootboxes: LootboxBook) -> Self {
+        self.lootboxes = lootboxes;
+        self
+    }
+
+    /// This content with `loot_tags` as what the loot tags hold.
+    #[must_use]
+    pub fn with_loot_tags(mut self, loot_tags: LootTags) -> Self {
+        self.loot_tags = loot_tags;
+        self
+    }
+
+    /// This content with `names` as its display names, by name key.
+    #[must_use]
+    pub fn with_names(mut self, names: BTreeMap<String, String>) -> Self {
+        self.names = names;
+        self
+    }
+
+    /// The display name of the item `def`.
+    #[must_use]
+    pub fn item_name(&self, def: &libretrv_content::tables::ItemDef) -> Option<&str> {
+        self.names.get(&def.name_key).map(String::as_str)
+    }
+
+    /// This content with `objects` as its object items.
+    #[must_use]
+    pub fn with_objects(mut self, objects: ObjectCatalog) -> Self {
+        self.objects = objects;
+        self
+    }
+
+    /// This content with `items` as its item catalog.
+    #[must_use]
+    pub fn with_items(mut self, items: ItemCatalog) -> Self {
+        self.items = Arc::new(items);
+        self
+    }
+
+    /// This content with `fuels` as its fuel definitions.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_fuels(mut self, fuels: FuelDefs) -> Self {
+        self.fuels = fuels;
+        self
+    }
+
+    /// This content with `gem_tiers` as its gem tiers.
+    #[must_use]
+    pub fn with_gem_tiers(mut self, gem_tiers: GemTiers) -> Self {
+        self.gem_tiers = gem_tiers;
+        self
+    }
+
+    /// This content with `slots` as its gem slots.
+    #[must_use]
+    pub fn with_gem_slots(mut self, slots: GemSlots) -> Self {
+        self.gem_slots = slots;
+        self
+    }
+
+    /// This content with `gear` as its classes' gear tables, by file stem.
+    #[must_use]
+    pub fn with_class_gear(mut self, gear: BTreeMap<String, ClassGear>) -> Self {
+        self.class_gear = gear;
+        self
+    }
+
+    /// This content with `mastery` as its TRV mastery track.
+    #[must_use]
+    pub fn with_mastery(mut self, mastery: MasteryTable) -> Self {
+        self.mastery = mastery;
+        self
+    }
+
+    /// This content with `ranks` as its power rank table.
+    #[must_use]
+    pub fn with_power_ranks(mut self, ranks: PowerRankTable) -> Self {
+        self.power_ranks = ranks;
+        self
+    }
+
+    /// Reads the block palette, the placeable items ([`BlockCatalog::with_items`],
+    /// [`ObjectCatalog::from_items`]), the classes, the item catalog ([`ItemCatalog::load`]) and
+    /// every other table the world needs from the user's install; only archive files are read,
+    /// through libretrv-content.
+    pub fn from_install(install: &Install, locale: &str) -> Result<Self, WorldError> {
+        let language = LanguageTable::load(install, locale)?;
+        let classes = ClassCatalog::from_classes(&tables::load_classes(install, &language)?)?;
+        let items = tables::load_placeable_items(install)?;
+        let plants = Plants::load(install)?;
+        let fishing = FishingBook::load(install)?;
+        let pools = (fishing.pools.iter()).map(|(path, pool)| (path.as_str(), &pool.body[..]));
+        let blocks = BlockCatalog::from_palette(&tables::load_block_palette(install)?)?
+            .with_items(&items)?
+            .with_plants(&plants, &items)?
+            .with_bodies(pools, &items)?;
+        let objects = ObjectCatalog::from_items(&items, &blocks, |path| {
+            install.entry(&format!("prefabs/{path}.binfab")).is_some()
+        });
+        let catalog = ItemCatalog::load(install)?.items.into_iter();
+        let catalog =
+            ItemCatalog::from_items(catalog.chain(crate::gear::generated_rings()).collect());
+        let pools = AppearancePools::load(install)?;
+        let styles = styles_by_item_type(&pools);
+        let looks = pools
+            .pools
+            .iter()
+            .flat_map(|pool| pool.appearances().map(|look| &look.name_key));
+        let tower = [
+            crate::tower::NO_FLUX,
+            crate::tower::NO_FLOOR,
+            crate::locks::EARNED,
+            CHALLENGE_REWARD,
+        ];
+        let tower = tower.into_iter().chain(crate::tower::DIFFICULTIES);
+        let tower: Vec<String> = tower.map(str::to_owned).collect();
+        let challenges = Challenges::load(install)?;
+        let tiers = challenges
+            .list
+            .iter()
+            .flat_map(|challenge| &challenge.levels);
+        // The clubs' answers, whose text the server sends.
+        let clubs = crate::clubs::line_keys().into_iter();
+        // And the names of a club's world.
+        let clubs = clubs.chain(crate::club_world::keys::ALL).map(str::to_owned);
+        let clubs: Vec<String> = clubs.collect();
+        let names = catalog
+            .items
+            .iter()
+            .map(|item| &item.name_key)
+            .chain(looks)
+            .chain(&tower)
+            .chain(&clubs)
+            .chain(tiers.map(|level| &level.name))
+            .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
+            .collect();
+        let shown = Shown::load(install, &language, &catalog)?;
+        let gem_tiers = GemTiers::load(install)?;
+        let (gem_dusts, gem_insurance) = (GemDusts::load(install)?, GemInsurance::load(install)?);
+        let gem_slots = GemSlots::load(install)?;
+        let class_gear = tables::load_class_gear(install)?;
+        let power_ranks = PowerRankTable::load(install)?;
+        let mastery = MasteryTable::load(install)?;
+        let data = Arc::clone(crate::data::Data::builtin());
+        let recipes = RecipeBook::load(install)?;
+        let progression = ProgressionSystems::load(install)?;
+        let roots = world_prefabs(&data, &catalog, &recipes, &progression, &fishing);
+        let (mut abilities, prefabs) = AbilityUses::load(install, &catalog, roots)?;
+        crate::flask::use_cooldowns(&mut abilities, &data.tuning().flask.use_cooldowns)?;
+        // What a wear leaves off of a flask the engine runs by its use alone
+        // (`Instance::put_on_worn`).
+        let partly = |item: &&AbilityUse| {
+            abilities.drinkable(&item.path) && !abilities.engine_ready(&item.path)
+        };
+        for item in abilities.iter().filter(partly) {
+            let worn = item
+                .worn_effects()
+                .into_iter()
+                .flat_map(|worn| &worn.effects);
+            for effect in worn.filter(|e| !Readiness::of_chain(e, &prefabs).chain_ready()) {
+                let item = item.path.as_str();
+                tracing::debug!(item, %effect, "a flask's worn effect the engine does not run; left off");
+            }
+        }
+        // What a 0x2A6's draw leaves out (`effects::listener`).
+        for pool in prefabs.iter() {
+            let drawn = pool.drawn_apart().iter().map(|(entry, _)| entry);
+            let unrun = |e: &&String| {
+                prefabs.get(e).is_some() && !Readiness::of_chain(e, &prefabs).chain_ready()
+            };
+            for entry in drawn.filter(unrun) {
+                let pool = pool.path.as_str();
+                tracing::debug!(pool, %entry, "a random listener's entry the engine does not run; left out of its draw");
+            }
+        }
+        let attacks = BlockAttacks::of(&prefabs, abilities.bar());
+        let tower = crate::tower::TowerData::builtin();
+        let titans: Vec<&str> = tower.floors.iter().map(|f| f.titan.as_str()).collect();
+        // And the mobs their chains bear, which swing and play by their brains, the players'
+        // turrets that throw their own, and the roster's mobs, which swing by their files.
+        let borne = prefabs.reach_mob(titans.iter().copied()).borne.into_iter();
+        let turrets = (prefabs.iter()).filter(|p| prefabs.turret_throw(p).is_some());
+        let roster = data.roster().map(|(_, mob)| mob.prefab.as_str());
+        let swung: Vec<&str> = (titans.iter().copied())
+            .chain(borne.chain(turrets).map(|creature| creature.path.as_str()))
+            .chain(roster)
+            .collect();
+        let swings = CreatureSwings::load(install, &abilities, &prefabs, &swung);
+        let channels = ClassChannels::load(install, &abilities, &prefabs)?;
+        let keys = CreatureKeys::load(install, &prefabs, &abilities, &swung);
+        let shots = CreatureShots::load(install, &prefabs);
+        let mob_kinds =
+            crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);
+        laid_clear_of_spawn(&data, &mob_kinds)?;
+        for (&id, _) in mob_kinds.iter().filter(|(_, kind)| kind.falls_back()) {
+            let mob = data.mob(id).name.as_str();
+            tracing::warn!(
+                mob,
+                "a roster mob's move the engine does not run swings as today's"
+            );
+        }
+        let throw_points = ThrowPoints::load(install)?;
+        let tables = install.entries("prefabs/collections/collection_*.binfab")?;
+        let collections = install.scan(tables).map(|(entry, data)| {
+            let kind = entry.name().trim_start_matches("collection_");
+            let kind = kind.trim_end_matches(".binfab").to_owned();
+            Ok((kind, tables::collection_groups(&data?)))
+        });
+        let collections = collections.collect::<Result<_, WorldError>>()?;
+        let stations = StationBook::load(install)?;
+        let upgrades = ItemUpgrades::load(install)?;
+        let deconstruct = DeconstructBook::load(install)?;
+        let lootboxes = LootboxBook::load(&catalog, &gem_tiers, LootboxData::builtin());
+        let auras = AuraBook::load(install);
+        let professions = Professions::load(install)?;
+        let claims = Claims::load(install)?;
+        let star_bar = StarBarTiers::load(install)?;
+        let floor_sets = FloorSets::load(install)?;
+        let shot_keys = ShotKeys::load(install, &abilities);
+        let move_keys = MoveKeys::load(install, &prefabs, &abilities);
+        let (weapon_auras, hat_auras) = auras.counts();
+        tracing::info!(
+            palette = blocks.palette_len(),
+            blocks = blocks.len(),
+            placeable_items = items.len(),
+            object_items = objects.len(),
+            classes = classes.len(),
+            items = catalog.len(),
+            gem_tiers = gem_tiers.len(),
+            power_ranks = power_ranks.len(),
+            abilities = abilities.len(),
+            prefabs = prefabs.len(),
+            prefabs_missing = prefabs.missing().count() + abilities.missing().count(),
+            prefabs_unreadable = prefabs.unreadable().count(),
+            abilities_engine_ready = abilities.engine_ready_count(),
+            mob_kinds = mob_kinds.len(),
+            recipes = recipes.len(),
+            default_recipes = recipes.defaults().len(),
+            stations = stations.len(),
+            weapon_auras,
+            hat_auras,
+            claims = claims.len(),
+            "world content loaded from the install"
+        );
+        let mut content = Self {
+            blocks,
+            classes,
+            objects,
+            items: Arc::new(catalog),
+            gem_tiers,
+            gem_dusts,
+            gem_insurance,
+            gem_slots,
+            class_gear,
+            power_ranks,
+            mastery,
+            multipliers: Multipliers::load(install)?,
+            styles,
+            names,
+            mob_kinds,
+            abilities,
+            prefabs,
+            attacks,
+            throw_points,
+            shots,
+            swings,
+            channels,
+            keys,
+            shot_keys,
+            move_keys,
+            data,
+            recipes,
+            collections,
+            stations,
+            upgrades,
+            deconstruct,
+            auras,
+            professions,
+            claims,
+            star_bar,
+            daily_bonus: DailyBonuses::load(install)?,
+            challenges,
+            new_player: LoginSchedule::load(install)?,
+            floor_sets,
+            vault_keys: Vec::new(),
+            lootboxes,
+            shown,
+            loot_tags: LootTags::builtin().clone(),
+            fuels: FuelDefs::load(install)?,
+            plants,
+            fishing,
+            badges: BadgeTable::default(),
+            leaderboards: LeaderboardTable::load(install)?,
+            progression,
+            auction: Auction::load(install)?,
+            trading: TradingData::builtin().clone(),
+            trade_post_mastery: crate::trade::post_mastery(&tables::interaction_requirements(
+                install,
+                crate::trade::TRADING_POST,
+            )?),
+        };
+        content.badges = BadgeTable::load(install, &content.items)?;
+        for (group, rank, id) in content.badges.unknown_rewards() {
+            tracing::info!(
+                group,
+                rank,
+                id,
+                "a badge tier names a reward no reward defines"
+            );
+        }
+        for name in content.data.fishing().unknown_in(&content.fishing) {
+            tracing::warn!(
+                name,
+                "a name of data/fishing.yaml the install's fishing tables lack"
+            );
+        }
+        content.vault_keys = crate::locks::keys(&content);
+        // The least of every chest's.
+        let chest_health = CHESTS.map(|class| content.chest_health(class));
+        let chest_health = chest_health.into_iter().min().unwrap_or(0);
+        let chest_slots = content.chest_slots();
+        if chest_health == 0 || chest_slots == 0 {
+            tracing::warn!(
+                chest_health,
+                chest_slots,
+                "a chest's prefab is not in the install: a dungeon chest of no health has no \
+                 vitals and no hit breaks it, a community chest of no slots holds nothing"
+            );
+        }
+        for tag in content.unserved_mob_drops() {
+            tracing::warn!(
+                tag,
+                "a mob drop row of data/loot_tags.yaml no served mob carries"
+            );
+        }
+        Ok(content)
+    }
+
+    /// The tags of [`MOB_DROPS`] that no roster mob's prefab carries, whose rows give nothing.
+    #[must_use]
+    pub fn unserved_mob_drops(&self) -> Vec<&'static str> {
+        let roster = self.data.roster();
+        let prefabs = roster.filter_map(|(_, mob)| self.prefabs.get(&mob.prefab));
+        let carried: BTreeSet<String> = prefabs
+            .flat_map(|prefab| prefab.tags.iter().map(|tag| tag.to_ascii_lowercase()))
+            .collect();
+        let unserved = MOB_DROPS.into_iter().filter(|tag| !carried.contains(*tag));
+        unserved.collect()
+    }
+}
+
+/// The system line of an hourly challenge's tier paid, {0} the reward's name, {1} its count and
+/// {2} the challenge's (FACT, the language's text, which neither the exe nor the HUD's SWFs
+/// name; INFERRED that the server sends it). Its text is in [`WorldContent::names`], with each
+/// challenge tier's name.
+pub const CHALLENGE_REWARD: &str = "$ChallengeRewardFormat";
+
+/// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim and the families'
+/// materials, checked against the served mobs at load.
+pub const MOB_DROPS: [&str; 7] = [
+    "commondrop_npc",
+    "mushroomman",
+    "skeleton",
+    "bug",
+    "robot",
+    "candynpc",
+    "fae",
+];
+
+/// The texts and images a store product may show (trvd's store): the
+/// language table's keys of the store's products (`$StoreProduct_`) and of the items, and the
+/// install's paths under `ui/`, each in small letters, as both are looked up with case ignored.
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    texts: BTreeSet<String>,
+    images: BTreeSet<String>,
+}
+
+impl Shown {
+    /// Reads them from `install`, its language table `language` and the items of `catalog`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the install's listing fails.
+    pub fn load(
+        install: &Install,
+        language: &LanguageTable,
+        catalog: &ItemCatalog,
+    ) -> Result<Self, WorldError> {
+        let products = language.iter().map(|(key, _)| key.to_ascii_lowercase());
+        let products = products.filter(|key| key.starts_with("$storeproduct_"));
+        let items = catalog.items.iter();
+        let items = items.flat_map(|item| [&item.name_key, &item.description_key]);
+        let items = items.filter(|key| language.get(key).is_some());
+        let images = install.entries("ui/**")?;
+        Ok(Self {
+            texts: products
+                .chain(items.map(|key| key.to_ascii_lowercase()))
+                .collect(),
+            images: images
+                .map(|entry| entry.path().to_ascii_lowercase())
+                .collect(),
+        })
+    }
+
+    /// Whether none were read, when the store checks no text or image.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty() && self.images.is_empty()
+    }
+
+    /// Whether the language table holds `key`.
+    #[must_use]
+    pub fn text(&self, key: &str) -> bool {
+        self.texts.contains(&key.to_ascii_lowercase())
+    }
+
+    /// Whether the install holds the image `path`.
+    #[must_use]
+    pub fn image(&self, path: &str) -> bool {
+        self.images.contains(&path.to_ascii_lowercase())
+    }
+}
+
+/// `prefab`'s MaxHealth (0x0E stat 2) as whole hits, clamped to 0 to 255 and cut; 0 without it:
+/// a dungeon chest's ([`WorldContent::chest_health`], its vitals).
+pub(crate) fn whole_hits(prefab: Option<&tables::Prefab>) -> u8 {
+    let most = prefab.and_then(tables::Prefab::max_health).unwrap_or(0.0);
+    most.clamp(0.0, f32::from(u8::MAX)) as u8
+}
+
+/// The classes of biomes.yaml's `props.chests` rows, each one prefab for every biome.
+const CHESTS: [KitClass; 3] = [KitClass::Lair, KitClass::Recipe, KitClass::Large];
+
+/// The chest of a dungeon of `class`, of any biome.
+fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
+    crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea, class)
+}
+
+/// That no mob of `kinds` the spawner lays takes a player at the world's spawn: none of a biome's
+/// `open_ground` holds a 0x56 f6 of [`crate::spawner::SPAWN_CLEAR`] or more.
+fn laid_clear_of_spawn(
+    data: &crate::data::Data,
+    kinds: &BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
+) -> Result<(), WorldError> {
+    let clear = crate::spawner::SPAWN_CLEAR;
+    let biomes = crate::worlds::Biome::ALL.into_iter();
+    let mut laid = biomes.flat_map(|biome| data.biome(biome).open_ground.iter());
+    let near = |id: &&_| (kinds.get(*id)).is_some_and(|k| k.prefab.search >= Some(clear));
+    if let Some(&id) = laid.find(near) {
+        let mob = &data.mob(id).prefab;
+        let what = format!("{mob}'s 0x56 f6 is not below SPAWN_CLEAR ({clear})");
+        return Err(WorldError::InvalidContent(what));
+    }
+    Ok(())
+}
+
+/// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
+/// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
+/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
+/// effects a jump and a placed block put on a player, the recipes' completion effects (the
+/// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters, the effects the
+/// progression systems' upgrades put on ([`crate::progression`]) and each fishing pole's cast:
+/// its projectile, explosion and bobber, which the world spawns itself ([`crate::fishing`]).
+fn world_prefabs(
+    data: &crate::data::Data,
+    catalog: &ItemCatalog,
+    recipes: &RecipeBook,
+    progression: &ProgressionSystems,
+    fishing: &FishingBook,
+) -> Vec<String> {
+    use crate::dungeon_runs::Prop;
+    let props = CHESTS.map(chest).into_iter().chain([
+        Prop::Completion,
+        Prop::Teleporter,
+        Prop::ShadowChest,
+        Prop::QuestChest,
+        Prop::Skulls,
+        Prop::Vault,
+    ]);
+    let floors = crate::tower::TowerData::builtin().floors.iter();
+    data.roster()
+        .map(|(_, mob)| mob.prefab.clone())
+        .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
+        .chain(floors.flat_map(|floor| floor.loot.clone()))
+        .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
+        .chain(crate::chests::CLUB_CHESTS.map(str::to_owned))
+        .chain(
+            catalog
+                .items
+                .iter()
+                .filter_map(|item| item.ally_npc.clone()),
+        )
+        .chain(catalog.items.iter().flat_map(|item| item.spawns.clone()))
+        .chain(data.player_jump_effects().iter().cloned())
+        .chain(data.player_place_effects().iter().cloned())
+        .chain(recipes.iter().flat_map(|recipe| recipe.completion.clone()))
+        .chain(crate::gearcraft::splitters())
+        .chain(progression.effect_paths().into_iter().map(str::to_owned))
+        .chain(fishing.poles.values().flat_map(|pole| {
+            [&pole.projectile, &pole.explosion, &pole.bobber]
+                .into_iter()
+                .filter(|path| !path.is_empty())
+                .cloned()
+        }))
+        .collect()
+}
+
+/// The styles of `pools` by the item type each pool is of, its file named after the type's
+/// `KItemType` name (`hat`, `weapon_staff`), each appearance's type the item type's where it
+/// names none, the appearance type of the same name (FACT, `FUN_1407d4990`): the styles every
+/// made piece draws from, dropped, crafted, from a vault or an admin's grant.
+fn styles_by_item_type(pools: &AppearancePools) -> BTreeMap<i64, Vec<Appearance>> {
+    let named = |all: &[(i64, &str)], name: &str| {
+        let mut all = all.iter();
+        all.find(|(_, own)| own.eq_ignore_ascii_case(name))
+            .map(|(value, _)| *value)
+    };
+    let mut styles = BTreeMap::new();
+    for pool in &pools.pools {
+        let Some(kind) = named(item_type::ALL, &pool.name) else {
+            continue;
+        };
+        let own = item_type::name(kind).and_then(|name| named(appearance_type::ALL, name));
+        let looks = pool.appearances().cloned().map(|mut look| {
+            if look.appearance_type == appearance_type::NONE {
+                look.appearance_type = own.unwrap_or(appearance_type::NONE);
+            }
+            look
+        });
+        styles.insert(kind, looks.collect());
+    }
+    styles
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Data;
+    use crate::mobs::{MOB_BOUNDS, MOB_GRAVITY, MobAttack, MobKind};
+
+    #[test]
+    fn content_refuses_a_spawner_mob_that_would_take_a_player_at_the_spawn() {
+        let data = Data::builtin();
+        let kinds = |search| -> BTreeMap<_, _> {
+            let prefab = tables::Prefab {
+                search: Some(search),
+                ..tables::Prefab::default()
+            };
+            let kind = MobKind {
+                attack: MobAttack::Melee,
+                bounds: MOB_BOUNDS,
+                gravity: MOB_GRAVITY,
+                reach: 2.0,
+                moves: Vec::new(),
+                plan: None,
+                zone_plan: None,
+                prefab: Arc::new(prefab),
+                body: None,
+                hit: None,
+                walks: true,
+            };
+            (data.roster().map(|(id, _)| (id, kind.clone()))).collect()
+        };
+        assert!(laid_clear_of_spawn(data, &kinds(14.0)).is_ok());
+        let refused = laid_clear_of_spawn(data, &kinds(20.0));
+        assert!(
+            matches!(refused, Err(WorldError::InvalidContent(_))),
+            "{refused:?}"
+        );
+    }
+}

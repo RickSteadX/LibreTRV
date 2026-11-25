@@ -1,4 +1,4 @@
-# The official values of new gear rolls (trove_world::gear, module `values`).
+# The official values of new gear rolls (libretrv_world::gear, module `values`).
 # A row gives one roll of a stat on one class of piece at one rarity: the roll's 0x100 field 8's f8 (its 0-star value)
 # is `low` and its f9 (its 5-star value) is `high`, exactly, with no spread; its amount follows its level and boosts as
 # every roll's does. A roll without a row takes tuning.yaml's ours ranges (`gear.ranges`). Only new and restatted

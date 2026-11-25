@@ -1,6 +1,6 @@
-# The store troved sells beside the class page (troved world::content::catalog), each row with
+# The store trvd sells beside the class page (trvd world::content::catalog), each row with
 # its src, FACT | OBSERVED | WIKI-x <page> | WIKI-ts <page> | INFERRED | ours. OBSERVED: the official PC books (S1,
-# 2026-10-19), regular prices. A product of an item or a collectable troved does not serve is left out at load with a
+# 2026-10-19), regular prices. A product of an item or a collectable trvd does not serve is left out at load with a
 # warning.
 #
 # A product: its tab, its home category (f20) when not the tab, the items it gives (prefab: count) or its other grants
@@ -59,7 +59,7 @@ products:
   - {tab: MORE, items: {item/consumable/gearcrafting_dropbooster: 30}, credits: 3500, image: ui/store/2024_store/ui_store_potion_gearcrafting_dropbooster_x30.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_CURRENCY_PROGRESSION_PROGRESSION_BRANCH_UNLOCK, items: {item/currency/progression/progression_branch_unlock: 1}, credits: 130, cubits: 1300, image: ui/store/2022_store/ui_store_item_currency_progression_key.dds, src: OBSERVED}
   - {tab: MORE, id: ITEM_FISHING_NET, items: {item/fishing/nets/all_liquids_all_pools/net_notrade: 1}, credits: 50, image: ui/store/2022_store/ui_store_item_fishing_net.dds, src: OBSERVED}
-  - {tab: MORE, items: {item/fishing/lure: 1}, name: $prefabs_item_fishing_lure_item_name, description: $prefabs_item_fishing_lure_item_description, credits: 10, cubits: 100, src: "ours: Saltwater Sam sells it for 40 Flux in the hub (OBSERVED, INFERRED zigzag), whose store troved does not serve; cubits at the store's 1:10"}
+  - {tab: MORE, items: {item/fishing/lure: 1}, name: $prefabs_item_fishing_lure_item_name, description: $prefabs_item_fishing_lure_item_description, credits: 10, cubits: 100, src: "ours: Saltwater Sam sells it for 40 Flux in the hub (OBSERVED, INFERRED zigzag), whose store trvd does not serve; cubits at the store's 1:10"}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 1}, credits: 200, image: ui/store/2022_store/ui_store_magicFindPotion_x01.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 5}, credits: 750, image: ui/store/2022_store/ui_store_magicFindPotion_x05.dds, src: OBSERVED}
   - {tab: MORE, items: {item/consumable/magicfind_1000: 30}, credits: 3250, image: ui/store/2022_store/ui_store_magicFindPotion_x30.dds, src: OBSERVED}
@@ -78,7 +78,7 @@ products:
 # turn, the daily deal of the player's day and the weekly deal of the week, each group's rows taking its turns in file
 # order. A deal claimed leaves the player's list until its group's next turn, a recurring one until the player's next
 # day, a once one for good. Names, texts and contents FACT ($StoreProduct_deal_*), each content's prefab by its item's
-# name; prices from the id unless given; images ours, by name. A row of an item troved serves no use of drops out.
+# name; prices from the id unless given; images ours, by name. A row of an item trvd serves no use of drops out.
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_CLASS_COIN, deal: once, items: {item/unlocker/class_notrade_nodecon: 1}, credits: 0, image: ui/store/deals/deal_store_non_trade_class_coin.dds, src: OBSERVED item and price 0}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_WOOD_ONETIME, deal: once, items: {item/lootbox/deal/wood: 1}, credits: 0, image: ui/store/deals/deal_storebox_wood.dds, src: FACT}
   - {tab: DAILY_DEALS, home: STARTERPACK, id: DEAL_FREE_BRONZE_ONETIME, deal: once, items: {item/lootbox/deal/bronze: 1}, credits: 0, image: ui/store/deals/deal_storebox_bronze.dds, src: FACT}
@@ -109,7 +109,7 @@ products:
   - {tab: DAILY_DEALS, home: STARTERPACK, id: TROVE_LUSTROUS_DRAGON_DEAL, items: {item/lootbox/dragon/generic_greater_notrade: 10, item/crafting/dragondiamond: 24, item/lootbox/gems/foci: 2}, credits: 3000, image: ui/store/ui_store_pack_battle_pack.dds, src: OBSERVED; the items INFERRED from their entitlements' ids (FACT text counts them)}
   - {home: STARTERPACK, id: TROVE_BARD_SUPER_PACK, grants: {6: Bard}, gives_credits: 13370, once: TROVE_BARD_PACK, src: OBSERVED (USD 74.99)}
   - {home: CREDITPACK, id: TROVE_CREDITPACK5_INGAME_WITHBONUS20, gives_credits: 900, once: TROVE_CREDITPACK5_INGAME_WITHBONUS20, src: OBSERVED (USD 4.99)}
-  - {home: CREDITPACK, id: TROVE_CREDITPACK10_INGAME_WITHBONUS20, gives_credits: 1920, once: TROVE_CREDITPACK10_INGAME_WITHBONUS20, src: OBSERVED (USD 9.99); its Radiant coins left out (troved serves no use of them)}
+  - {home: CREDITPACK, id: TROVE_CREDITPACK10_INGAME_WITHBONUS20, gives_credits: 1920, once: TROVE_CREDITPACK10_INGAME_WITHBONUS20, src: OBSERVED (USD 9.99); its Radiant coins left out (trvd serves no use of them)}
   - {home: CREDITPACK, id: TROVE_CREDITPACK15_INGAME_WITHBONUS50, gives_credits: 3650, once: TROVE_CREDITPACK15_INGAME_WITHBONUS50, src: OBSERVED (USD 14.99); as above}
   - {home: CREDITPACK, id: TROVE_CREDITPACK20_INGAME_WITHBONUS20, gives_credits: 3900, once: TROVE_CREDITPACK20_INGAME_WITHBONUS20, src: OBSERVED (USD 19.99); as above}
   - {home: CREDITPACK, id: TROVE_CREDITPACK30_INGAME_WITHBONUS20, gives_credits: 6000, once: TROVE_CREDITPACK30_INGAME_WITHBONUS20, src: OBSERVED (USD 29.99); as above}
@@ -276,8 +276,8 @@ earn: {mastery: meta_rewardId_, src: FACT the claims}
 # Patron: the account's entitlement a product's Patron days lengthen, held in 0xA6
 # f8 while it lasts (OBSERVED, the Patron book's), the level the own 0x00 f26 then shows (ours: the levels are the
 # server's patronvalues.yaml, which the install lacks), and what it adds to and multiplies the player's stats, by their
-# exe names (OBSERVED, the entitlement's StatAdd and StatMultiply grants; its ChaosFactor 4 left out: troved has no Chaos
-# Factor). troved applies ExperienceBoost to kills and CraftingSpeed to crafts; the client shows the rest.
+# exe names (OBSERVED, the entitlement's StatAdd and StatMultiply grants; its ChaosFactor 4 left out: trvd has no Chaos
+# Factor). trvd applies ExperienceBoost to kills and CraftingSpeed to crafts; the client shows the rest.
 patron:
   entitlement: TROVE_PATRON
   level: 1
@@ -303,14 +303,14 @@ deals:
   progression: progressionDeals
   src: OBSERVED keys and their order (12 of 12)
 
-# New (RECENTLY_ADDED) lists these products beside their own tab: those troved lists of the newest release dates (f42,
+# New (RECENTLY_ADDED) lists these products beside their own tab: those trvd lists of the newest release dates (f42,
 # OBSERVED): the Bomber Royale boxes (2022-04-20) and the costumes of 2021-06-04.
 new: [ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_1, ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_11,
       ITEM_LOOTBOX_BATTLEROYALE_BOMBER_GREATER_33, ITEM_SKIN_BARD_CYBER, ITEM_SKIN_BARD_FROST, ITEM_SKIN_BARD_FUTURE,
       ITEM_SKIN_BARD_JESTER, ITEM_SKIN_CANDYBARBARIAN_BORKBARIAN, ITEM_SKIN_CRIMEFIGHTER_PURPLEWHITE,
       ITEM_SKIN_LUNARLANCER_REDJACK, ITEM_SKIN_NEON_NINJA_DEEPBLUE]
 
-# Sales: none here, as troved has no event calendar; the file of world.store adds them. Each
+# Sales: none here, as trvd has no event calendar; the file of world.store adds them. Each
 # is {products: [ids], tabs: [tabs], percent: 1 to 99, currencies: [TWC, TWP] (TWC when left out), from, until (RFC
 # 3339), src}: between its times each price of its products, or of its tabs' products, in its currencies is lowered by
 # its percent, rounded down, and flagged on sale (f2, FACT), and a purchase pays it (OBSERVED: 20 % and 30 % sales, no

@@ -593,8 +593,8 @@ SetPositionTarget:
   params_handled: [[vec3f, vec3f]]
   params_sent: [[vec3f, vec3f]]
   notes: '0x78 (index 60) handles it: its sender FUN_14075cb10 writes two vec3f, the target and the start (two FUN_140921910
-    calls; FACT, read by hand where the seed has one), and its handler FUN_14075c770 reads what the sender writes (INFERRED;
-    the Shadow Titans'' step DN5). The seed''s other sender, FUN_140271230 (one vec3f), is not read, so not listed.'
+    calls; FACT, read by hand where the seed has one), and its handler FUN_14075c770 reads what the sender writes (INFERRED).
+    The seed''s other sender, FUN_140271230 (one vec3f), is not read, so not listed.'
 SetPreferredNameColorType:
   params_handled: [[int]]
   params_sent: [[int]]

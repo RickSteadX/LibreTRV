@@ -1,0 +1,48 @@
+#!/usr/sbin/nft -f
+# TRV firewall template: trvd's ports (TCP 6560 for the AuthServer/lobby and the world port
+# range 37001-37999) accept connections only from loopback, @LAN_CIDR@ and @FRIEND_ADDR@; every
+# other connection attempt to those ports is dropped. Nothing else is touched (policy accept): this
+# table only adds drops, so an existing firewall must still open these ports for the LAN/friend.
+#
+# Render, check and load (deploy/INSTALL.md):
+#   sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|10.66.0.2|' deploy/nftables/trvd.nft \
+#       | sudo tee /etc/nftables.d/trvd.nft >/dev/null
+#   sudo nft -c -f /etc/nftables.d/trvd.nft && sudo nft -f /etc/nftables.d/trvd.nft
+# @FRIEND_ADDR@ is one address or a CIDR (e.g. the friend's WireGuard address). Without a friend,
+# use 127.0.0.1 (overlapping elements are merged). trvd has no limit on worlds: each takes the
+# lowest free port from world.port_base up, so this range is the most worlds served at once; keep it
+# in sync with world.port_base in trvd.yaml and deploy/sysctl.d/trvd.conf. IPv6 to these ports is dropped except
+# on loopback.
+# Re-running the file replaces the table (create, delete, define), so it is safe to reload.
+#
+# Linux picks ephemeral source ports from 32768-60999, which overlaps the world range, so replies
+# to this host's own outbound connections (Steam, a browser, the game on official servers, trvd's
+# relay) can arrive on 37001-37999. Packets of established connections are therefore accepted
+# before the port filter; deploy/sysctl.d/trvd.conf also keeps the kernel from handing out
+# these ports at all.
+
+table inet trvd
+delete table inet trvd
+
+table inet trvd {
+	set allowed_v4 {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 127.0.0.0/8, @LAN_CIDR@, @FRIEND_ADDR@ }
+	}
+
+	set trvd_ports {
+		type inet_service
+		flags interval
+		elements = { 6560, 37001-37999 }
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		iif "lo" accept
+		ct state established,related accept
+		tcp dport @trvd_ports ip saddr @allowed_v4 accept
+		tcp dport @trvd_ports counter drop comment "trvd: source not allowed"
+	}
+}

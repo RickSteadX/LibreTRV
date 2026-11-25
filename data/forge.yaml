@@ -1,10 +1,10 @@
-# The forges' rules no install table holds (trove_world::forge). The
+# The forges' rules no install table holds (libretrv_world::forge). The
 # comment beside a value says its source: FACT (exe or install 103-457), OBSERVED (the goldens), INFERRED or ours.
 
 # The Enchanted Forge's auras: Change Aura moves a piece to the next entry of its list that the
 # player owns (the install's default auras, or one it earned), and to none after the last. The lists hold every aura
 # collectable but those with no particle file by name (INFERRED). The order is ours; edit both lists freely.
-# An entry <name> is worn as 0x100 f10 collections/aura/aura_<name> and f9 its particle file; troved leaves out, with
+# An entry <name> is worn as 0x100 f10 collections/aura/aura_<name> and f9 its particle file; trvd leaves out, with
 # a warning, an entry whose collectable or particle file the install lacks. Left out: balefire_01, heckbug and
 # stellar_souls_01 (no particle file by name), stellar_blank_01 (hats wear blank_01 as none, OBSERVED).
 auras:
@@ -93,7 +93,7 @@ gem_levels:
   karma_per_failure: 25
 
 # The official star gains: a new roll's 5-star value over its 0-star value (0x100 field 8's f9 over
-# f8), by troved's stat name, then rarity: ratio. Every row OBSERVED, the five goldens read in place: 775 pieces, each
+# f8), by trvd's stat name, then rarity: ratio. Every row OBSERVED, the five goldens read in place: 775 pieces, each
 # (stat, rarity) held by at least 3, in which the ratio is one constant whatever the item type. A new roll (a drop, a
 # grant, a stat the Chaos or Enchanted Forge gives) and the rarity step take it; a stat or rarity not listed takes
 # tuning's 1 + 5 × gear.level_gain. A stored piece keeps its own.
@@ -124,7 +124,7 @@ star_gain:
   light: {22: 4.0, 23: 1.75, 24: 1.4286, 25: 1.3, 26: 1.2308, 27: 1.125}
 
 # The Loot Collector's Buy Back: each account's records, kept in memory while
-# troved runs. The yields stay the install's own tables.
+# trvd runs. The yields stay the install's own tables.
 deconstruct:
   log_size: 100       # ours: records kept per account, the oldest dropped. OBSERVED: at most 13 held, no cap seen
   log_minutes: 60     # ours: how long a record can be bought back. OBSERVED: a log outlived a world change 30 min

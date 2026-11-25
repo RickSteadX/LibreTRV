@@ -1,0 +1,475 @@
+//! The world data: `WORLD_DATA` and the world definition its field 1 carries
+//! (docs/research/w2-zone-layout-and-map.md sections 1 and 2).
+//!
+//! The client lays out a world's zones from this object alone, the seed, the hex grid and the
+//! zones' rules (FACT, w2 sections 3 and 4), and its world map draws that layout (w2 section 5).
+//! [`WorldDefinition::layout`] gives libretrv-world's [`ScenarioSpec`] of the same numbers, so the
+//! zones trvd generates its ground from ([`libretrv_world::zones::ZoneLayout`]) are the zones the
+//! client computes and draws.
+//!
+//! The object is built field by field against the component schema's classes
+//! ([`WORLD_DEFINITION_CLASS`], [`SCENARIO_CLASS`], [`ZONE_CLASS`]), FACT from the exe's
+//! constructors and visitors. trvd writes the fields below and leaves every other at the
+//! client's constructor default, since the reader leaves a field the stream lacks as it is (FACT,
+//! docs/research/protocol-map/encoding.md section 3). The official server writes every field
+//! (OBSERVED). Of those trvd leaves out, the layout and the map read only the scenario's f26 and
+//! f27, whose role is UNKNOWN and whose default (0, 0) S1's worlds hold too (FACT, w2 sections 1
+//! to 5; OBSERVED); what the others do is UNKNOWN.
+//!
+//! | Class | Field | trvd writes | Basis |
+//! |---|---|---|---|
+//! | world | f0 | the world id, as `WORLD_DATA` field 0 | OBSERVED |
+//! | world | f4 | the seed | FACT |
+//! | world | f7, f10 | the world's name key, the scenario's name | OBSERVED forms; FACT for f10 |
+//! | world | f13 | the cell-seed mode | FACT |
+//! | world | f14, f15 | the zone level, the spawn column | FACT; INFERRED for f15 |
+//! | world | f25 | the zone level a requirement of the world takes, the tier | FACT; OBSERVED the tier |
+//! | world | f17 | a club's world's club, left out elsewhere | FACT |
+//! | world | f8 | the scenario | FACT |
+//! | scenario | f2, f3, f5, f7, f12 | the zones, the ring split, the hex size, the noise scale, the jitter | FACT |
+//! | scenario | f10, f19 | the world mode, the display key | OBSERVED |
+//! | zone | f3, f4, f19 | the placement | FACT |
+//! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
+//! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
+//! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
+//!
+//! An adventure world of a tier gets its definition from its recipe
+//! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
+//! a capture of three worlds of levels 0, 3 and 12): its name key
+//! `<the level's key> $AdventureWorld`, the scenario's name `adventureportal_zonelevel_<level>`,
+//! the display key `$AdventureWorld`, mode 12, the level in f14 and f25 and the spawn's `y` -1.
+//!
+//! The Shadow Tower's lobby and a run's world get one zone over the whole world
+//! ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
+//! (FACT keys; INFERRED slots), the hubs' levels in the lobby and the floor's in a run (its floor
+//! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
+//! biome, whose official values are UNKNOWN.
+//!
+//! A club's world ([`WorldDefinition::club`]) names its club in f17,
+//! which the client's club checks compare (FACT); its mode is its world type, 11 Home or 15
+//! Storage for a vault club's (FACT, the exe's world types). Its name and display are the install's
+//! texts with the club's name (FACT keys), its scenario name ours, its grid and its one zone of the
+//! template's biome ours ([`libretrv_world::club_world`]), its level 0 (no capture shows one).
+
+use libretrv_codec::{Message, RawMessage};
+use libretrv_entity::{ObjectBuilder, Val};
+use libretrv_store::WorldKind;
+use libretrv_world::club_world::ClubTemplate;
+use libretrv_world::worlds::{Recipe, TierWorld, ZoneLevel};
+use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
+
+use super::wire;
+
+/// The world definition's class in the component schema. It has no name of its own in the exe
+/// (FACT: its vtable's name slot is the generic `FUN_140920e80`), so it takes the export's form,
+/// its constructor's address.
+pub const WORLD_DEFINITION_CLASS: &str = "class_14094d980";
+
+/// The scenario's class (FACT, the exe's name).
+pub const SCENARIO_CLASS: &str = "Scenario";
+
+/// A zone's class (FACT, the exe's name).
+pub const ZONE_CLASS: &str = "ScenarioObjective";
+
+/// Scenario f10 of an adventure world (OBSERVED in S1; a hub's is 10, the kind `NM_WORLD_INFO`
+/// field 4 carries for it).
+pub const ADVENTURE_MODE: i32 = 12;
+
+/// The zone level of a world that has none: world definition f14's default (FACT, the
+/// constructor), which makes a position's level its zone's (`FUN_14092d250`), and f25's.
+pub const NO_ZONE_LEVEL: i32 = -1;
+
+/// Scenario f19 of an adventure world, and the end of its world definition's f7 (OBSERVED).
+pub const ADVENTURE_DISPLAY: &str = "$AdventureWorld";
+
+/// Zone f29 of a zone whose dungeons stand on two levels (FACT, the map's marker pick
+/// `FUN_1407cd070`, research/w2-zone-layout-and-map.md section 6).
+pub const TWO_LEVELS: i64 = 1;
+
+/// The Shadow Tower's name and display key, world definition f7 and scenario f19 (FACT, the
+/// language's "Shadow Tower").
+pub const TOWER_DISPLAY: &str = "$ShadowTower";
+
+/// The scenario name and the zone of the Shadow Tower's lobby: the lobby portal's world key
+/// (FACT) and the atlas item's name.
+pub const LOBBY_SCENARIO: (&str, &str) = (
+    "shadowtower_lobby",
+    "$prefabs_placeable_portal_shadowtower_lobby_name",
+);
+
+/// The scenario name and the zone of a run's world: the floors' scenario of floor_sets and the
+/// tower's portals (FACT), and the objective of a Shadow Dungeon (FACT).
+pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDungeon");
+
+/// The scenario name of a club's world, world definition f10 and the world change's portal key
+/// (ours: the install has no club world).
+pub const CLUB_SCENARIO: &str = "club_world";
+
+/// Why a body here is never refused.
+const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
+
+/// The world definition trvd sends: what the client lays the world out from and what its world
+/// map shows (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldDefinition {
+    /// f0: the world's id on the wire, as `WORLD_DATA` field 0 carries it.
+    pub id: i64,
+    /// f7: a text key naming the world (OBSERVED: `$Hub` in the hub, as its scenario's f19).
+    pub name: String,
+    /// f10: the scenario's name, which a debug command prints (FACT `FUN_140471f60`).
+    pub scenario_name: String,
+    /// f4: the seed of the zone grid and of the scenario (FACT `FUN_140952ef0`).
+    pub seed: u32,
+    /// f13: how a hex's seed is made, [`CellSeeds::Integer`] written as true (FACT `FUN_1409530e0`).
+    pub cell_seeds: CellSeeds,
+    /// f14: the world's zone level; [`NO_ZONE_LEVEL`] for none.
+    pub level: i32,
+    /// f15: INFERRED the spawn column, `y` -1 for on the ground (w2 section 2).
+    pub spawn: [i32; 3],
+    /// f25: the zone level a requirement takes when its by-world flag is set (FACT
+    /// `FUN_140858ac0`); OBSERVED the tier in a world of a tier, [`NO_ZONE_LEVEL`] in the hub.
+    pub requirement_level: i32,
+    /// f17: a club's world's club, 0 for none (and left out).
+    pub club: i64,
+    /// f8: the scenario.
+    pub scenario: Scenario,
+}
+
+/// The scenario: the hex grid, the zones and how the client names the world.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scenario {
+    /// f19: the world's display key (OBSERVED: `$Hub`, `$AdventureWorld`).
+    pub display: String,
+    /// f10: the world mode, 10 for a hub or [`ADVENTURE_MODE`].
+    pub mode: i32,
+    /// f5: the hex size in blocks along x and z.
+    pub hex_size: [f32; 2],
+    /// f12: the jitter factor of the cells' sites.
+    pub jitter_factor: f32,
+    /// f7: the scale of the weighted zones' noise along x and z.
+    pub noise_scale: [f32; 2],
+    /// f3: whether ring zones share a ring by a random draw (true) or by angle.
+    pub ring_random: bool,
+    /// f2: the zones, in the order the layout takes them.
+    pub zones: Vec<Zone>,
+}
+
+/// A zone: its placement and how the client shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zone {
+    /// f4, f3 and f19: the placement mode, its numbers and a scattered zone's count.
+    pub rule: ZoneRule,
+    /// f0: the zone's name, a `$Objective_*` text key (OBSERVED), the map's label.
+    pub name: String,
+    /// f1: a `biome/...` path, which the client only prints (FACT `FUN_140471910`).
+    pub biome: String,
+    /// f2: the zone's own level (FACT `FUN_14092d250`).
+    pub level: i32,
+    /// f6: a `prefabs/zonelighting/...` path (OBSERVED form).
+    pub lighting: String,
+    /// f5: the zone's music, a state of the exe's music table (OBSERVED form,
+    /// `Set_State_mus_biome_<nn>`).
+    pub music: String,
+    /// f11: the zone's colour on the map, `0xRRGGBBAA` (OBSERVED form).
+    pub colour: u32,
+    /// f13: the zone's sprite on the map, a `KWorldMapSpriteType` (FACT, the exe's enum).
+    pub sprite: i32,
+    /// f14: whether the map labels the zone and marks it with its sprite (FACT, w2 section 5).
+    pub on_map: bool,
+    /// f15: a `prefabs/zonefx/...` path, or empty (OBSERVED forms).
+    pub effects: String,
+    /// f17: tags (OBSERVED: `peaceful`, `startingzone`, `hub`).
+    pub tags: Vec<String>,
+    /// f24: the zone's key, a path (OBSERVED form).
+    pub key: String,
+    /// f29: whether the map draws the zone's dungeons with a sprite pair per level
+    /// ([`TWO_LEVELS`]); OBSERVED only in the zones of the two-level biome.
+    pub two_levels: bool,
+}
+
+impl WorldDefinition {
+    /// The definition of the adventure world `world` of a tier, whose id on the wire is `id`,
+    /// from its recipe `recipe` (module docs): the recipe's grid and zones, the world's seed, the
+    /// tier's level and key, and the spawn's column at `spawn` (x and z).
+    #[must_use]
+    pub fn adventure(id: i64, world: &TierWorld, recipe: &Recipe, spawn: [i32; 2]) -> Self {
+        let level = i32::from(world.tier.get());
+        let zones = recipe
+            .zones
+            .iter()
+            .map(|zone| Zone {
+                rule: zone.rule,
+                name: zone.name.to_owned(),
+                biome: zone.biome_path(),
+                level: i32::from(zone.level.get()),
+                lighting: zone.biome.row().look.lighting.clone(),
+                music: zone.biome.row().look.music.clone(),
+                colour: zone.biome.row().look.colour,
+                sprite: zone.biome.row().look.sprite,
+                on_map: zone.on_map(),
+                effects: zone.biome.row().look.weather.clone().unwrap_or_default(),
+                tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
+                key: zone.key(),
+                two_levels: zone.biome.row().two_levels,
+            })
+            .collect();
+        Self {
+            id,
+            name: format!("{} {ADVENTURE_DISPLAY}", world.tier.name_key()),
+            scenario_name: format!("adventureportal_zonelevel_{level}"),
+            seed: world.seed,
+            cell_seeds: recipe.layout().cell_seeds,
+            level,
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: level,
+            club: 0,
+            scenario: Scenario {
+                display: ADVENTURE_DISPLAY.to_owned(),
+                mode: ADVENTURE_MODE,
+                hex_size: recipe.hex_size,
+                jitter_factor: recipe.jitter_factor,
+                noise_scale: recipe.noise_scale,
+                ring_random: recipe.ring_random,
+                zones,
+            },
+        }
+    }
+
+    /// The definition of the Shadow Tower's world `kind` (its lobby or a run's), whose id on the
+    /// wire is `id`, with its spawn's column at `spawn` and, for a run, its floor's zone level
+    /// `level` (module docs); `None` for another kind.
+    #[must_use]
+    pub fn tower(
+        id: i64,
+        kind: WorldKind,
+        spawn: [i32; 2],
+        level: Option<ZoneLevel>,
+    ) -> Option<Self> {
+        let (scenario_name, zone) = match kind {
+            WorldKind::TowerLobby => LOBBY_SCENARIO,
+            WorldKind::Run => RUN_SCENARIO,
+            _ => return None,
+        };
+        let level = level.map(|level| i32::from(level.get()));
+        let zone = Zone {
+            // The first zone takes every hex no rule gives another (FACT, w2 section 4).
+            rule: ZoneRule::new(Placement::Ring, 0, 0),
+            name: zone.to_owned(),
+            biome: String::new(),
+            // The hubs' zones hold 0 under their worlds' -1 (OBSERVED, w2 section 7).
+            level: level.unwrap_or(0),
+            lighting: String::new(),
+            music: String::new(),
+            colour: 0,
+            sprite: 0,
+            on_map: false,
+            effects: String::new(),
+            tags: Vec::new(),
+            key: String::new(),
+            two_levels: false,
+        };
+        Some(Self {
+            id,
+            name: TOWER_DISPLAY.to_owned(),
+            scenario_name: scenario_name.to_owned(),
+            seed: 0,
+            cell_seeds: CellSeeds::Integer,
+            level: level.unwrap_or(NO_ZONE_LEVEL),
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
+            club: 0,
+            scenario: Scenario {
+                display: TOWER_DISPLAY.to_owned(),
+                mode: ADVENTURE_MODE,
+                // One zone: the grid's numbers do not matter (ours).
+                hex_size: [290.0; 2],
+                jitter_factor: 0.0,
+                noise_scale: [1.0; 2],
+                ring_random: false,
+                zones: vec![zone],
+            },
+        })
+    }
+
+    /// The definition of the world of the club `club`, whose id on the wire is `id`, made of
+    /// `template`, of world type `mode`, named `name` and shown as `display`, with its spawn's
+    /// column at `spawn` (module docs).
+    #[must_use]
+    pub fn club(
+        id: i64,
+        club: i64,
+        mode: i32,
+        (name, display): (String, String),
+        template: &ClubTemplate,
+        spawn: [i32; 2],
+    ) -> Self {
+        let look = &template.biome.row().look;
+        let zone = Zone {
+            rule: template.zone(),
+            name: look.objective.clone(),
+            biome: format!("biome/{}", template.biome),
+            level: 0,
+            lighting: look.lighting.clone(),
+            music: look.music.clone(),
+            colour: look.colour,
+            sprite: look.sprite,
+            on_map: true,
+            effects: look.weather.clone().unwrap_or_default(),
+            tags: Vec::new(),
+            key: format!("club/{}", template.biome),
+            two_levels: false,
+        };
+        let layout = template.layout();
+        Self {
+            id,
+            name,
+            scenario_name: CLUB_SCENARIO.to_owned(),
+            // The club's id, as the store's world row holds it (ours).
+            seed: u32::try_from(club).unwrap_or_default(),
+            cell_seeds: layout.cell_seeds,
+            level: 0,
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: 0,
+            club,
+            scenario: Scenario {
+                display,
+                mode,
+                hex_size: layout.hex_size,
+                jitter_factor: layout.jitter_factor,
+                noise_scale: layout.noise_scale,
+                ring_random: layout.ring_random,
+                zones: vec![zone],
+            },
+        }
+    }
+
+    /// The layout the client computes from this definition, for [`libretrv_world::zones::ZoneLayout`]
+    /// with [`WorldDefinition::seed`].
+    #[must_use]
+    pub fn layout(&self) -> ScenarioSpec {
+        let scenario = &self.scenario;
+        ScenarioSpec {
+            hex_size: scenario.hex_size,
+            jitter_factor: scenario.jitter_factor,
+            noise_scale: scenario.noise_scale,
+            ring_random: scenario.ring_random,
+            cell_seeds: self.cell_seeds,
+            zones: scenario.zones.iter().map(|zone| zone.rule).collect(),
+        }
+    }
+
+    /// The object's bytes, `WORLD_DATA` field 1.
+    ///
+    /// The seed travels in the uint's zigzag form, which the client's reader takes as well as
+    /// the plain one the official server writes (FACT, the reader's uint case in `FUN_14091dd10`),
+    /// as the signed 32-bit number of its bits: the reader keeps 32 bits of the varint before it
+    /// unzigzags (FACT `FUN_1409f9c90`), so a seed above `i32::MAX` written as itself would lose
+    /// its top bit.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut world = ObjectBuilder::new(WORLD_DEFINITION_CLASS).expect(IN_SCHEMA);
+        world
+            .set(0, Val::I64(self.id))
+            .expect(IN_SCHEMA)
+            .set(4, Val::Int(i64::from(self.seed.cast_signed())))
+            .expect(IN_SCHEMA)
+            .set(7, Val::Str(self.name.clone()))
+            .expect(IN_SCHEMA)
+            .set(8, self.scenario.object())
+            .expect(IN_SCHEMA)
+            .set(10, Val::Str(self.scenario_name.clone()))
+            .expect(IN_SCHEMA)
+            .set(13, Val::Bool(self.cell_seeds == CellSeeds::Integer))
+            .expect(IN_SCHEMA)
+            .set(14, Val::Int(i64::from(self.level)))
+            .expect(IN_SCHEMA)
+            .set(
+                15,
+                Val::Ints(self.spawn.iter().copied().map(i64::from).collect()),
+            )
+            .expect(IN_SCHEMA)
+            .set(25, Val::Int(i64::from(self.requirement_level)))
+            .expect(IN_SCHEMA);
+        if self.club != 0 {
+            world.set(17, Val::I64(self.club)).expect(IN_SCHEMA);
+        }
+        world.encode()
+    }
+}
+
+impl Scenario {
+    /// The scenario as world definition f8.
+    fn object(&self) -> Val {
+        let zones = self.zones.iter().map(Zone::object).collect();
+        let mut scenario = ObjectBuilder::new(SCENARIO_CLASS).expect(IN_SCHEMA);
+        scenario
+            .set(2, Val::List(zones))
+            .expect(IN_SCHEMA)
+            .set(3, Val::Bool(self.ring_random))
+            .expect(IN_SCHEMA)
+            .set(5, Val::Floats(self.hex_size.to_vec()))
+            .expect(IN_SCHEMA)
+            .set(7, Val::Floats(self.noise_scale.to_vec()))
+            .expect(IN_SCHEMA)
+            .set(10, Val::Int(i64::from(self.mode)))
+            .expect(IN_SCHEMA)
+            .set(12, Val::F32(self.jitter_factor))
+            .expect(IN_SCHEMA)
+            .set(19, Val::Str(self.display.clone()))
+            .expect(IN_SCHEMA);
+        scenario.into_val()
+    }
+}
+
+impl Zone {
+    /// The zone as an element of scenario f2.
+    fn object(&self) -> Val {
+        let rule = self.rule;
+        let tags = self.tags.iter().cloned().map(Val::Str).collect();
+        let mut zone = ObjectBuilder::new(ZONE_CLASS).expect(IN_SCHEMA);
+        zone.set(0, Val::Str(self.name.clone()))
+            .expect(IN_SCHEMA)
+            .set(1, Val::Str(self.biome.clone()))
+            .expect(IN_SCHEMA)
+            .set(2, Val::Int(i64::from(self.level)))
+            .expect(IN_SCHEMA)
+            .set(3, Val::Ints(vec![i64::from(rule.a), i64::from(rule.b)]))
+            .expect(IN_SCHEMA)
+            .set(4, Val::Int(i64::from(rule.placement.mode())))
+            .expect(IN_SCHEMA)
+            .set(5, Val::Str(self.music.clone()))
+            .expect(IN_SCHEMA)
+            .set(6, Val::Str(self.lighting.clone()))
+            .expect(IN_SCHEMA)
+            .set(11, Val::Color(self.colour))
+            .expect(IN_SCHEMA)
+            .set(13, Val::Int(i64::from(self.sprite)))
+            .expect(IN_SCHEMA)
+            .set(14, Val::Bool(self.on_map))
+            .expect(IN_SCHEMA)
+            .set(15, Val::Str(self.effects.clone()))
+            .expect(IN_SCHEMA)
+            .set(17, Val::List(tags))
+            .expect(IN_SCHEMA)
+            .set(19, Val::Int(i64::from(rule.count)))
+            .expect(IN_SCHEMA)
+            .set(24, Val::Str(self.key.clone()))
+            .expect(IN_SCHEMA)
+            .set(29, Val::Int(if self.two_levels { TWO_LEVELS } else { 0 }))
+            .expect(IN_SCHEMA);
+        zone.into_val()
+    }
+}
+
+/// `WORLD_DATA {0: world id, 1: the world definition}`, the form S1's descriptors have
+/// (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 5); field 2, a result, is left out,
+/// so the client reads field 1 (FACT, the receive handler `FUN_140443510`, w2 section 1).
+#[must_use]
+pub fn world_data(definition: &WorldDefinition) -> RawMessage {
+    wire::WorldData {
+        world_id: Some(definition.id),
+        world: definition.encode().into(),
+        ..Default::default()
+    }
+    .to_raw()
+}
