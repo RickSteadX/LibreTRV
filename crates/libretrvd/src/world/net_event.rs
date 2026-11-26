@@ -839,6 +839,49 @@ pub(crate) const ON_DAILY_BONUS_GRANTED: &str = "OnDailyBonusGranted";
 /// Field 4 of the challenge events: 296, the own 0x250 (FACT, its registry index; 0x24C handles
 /// the same names and has no fields).
 pub(crate) const CHALLENGES_COMPONENT_ID: u32 = 296;
+
+/// An adventure taken from its giver, `(string id, int64 giver)` on the own 0x23A (FACT, the
+/// client's sender `FUN_1403c1640`; OBSERVED in c1); `crate::world::host`'s `adventures`.
+pub(crate) const REQUEST_ADVENTURE: &str = "RequestAdventure";
+/// The tracked objective, `(string id)` (FACT, `FUN_140726ba0`; OBSERVED sent by itself after an
+/// accept).
+pub(crate) const TRACK_OBJECTIVE: &str = "TrackObjective";
+/// An objective given up ("Remove Adventure"), `(string id, string)` (FACT, `FUN_1407252f0`: two
+/// strings; the second UNKNOWN).
+pub(crate) const REMOVE_OBJECTIVE: &str = "RemoveObjective";
+/// The tracker's Show/Hide, `(string, bool)` (FACT); trvd keeps no flag and answers nothing.
+pub(crate) const SET_HIDDEN: &str = "SetHidden";
+/// An objective done, `(string id)` on the own 0x23A (FACT, the client's reader `FUN_140724f90`;
+/// OBSERVED first in its frame).
+pub(crate) const ON_COMPLETED_OBJECTIVE: &str = "OnCompletedObjective";
+/// Field 4 of the objectives' events: 285, the own 0x23A.
+pub(crate) const OBJECTIVES_COMPONENT_ID: u32 = component(REQUEST_ADVENTURE);
+/// The objectives' requests trvd serves (`crate::world::game`), each with
+/// [`OBJECTIVES_COMPONENT_ID`].
+pub(crate) const OBJECTIVE_EVENTS: [&str; 4] = [
+    REQUEST_ADVENTURE,
+    TRACK_OBJECTIVE,
+    REMOVE_OBJECTIVE,
+    SET_HIDDEN,
+];
+
+/// The id and giver of a [`REQUEST_ADVENTURE`]; `None` in another layout.
+#[must_use]
+pub(crate) fn adventure_request(params: &[Param]) -> Option<(String, i64)> {
+    match params {
+        [id, giver] => Some((
+            String::from_utf8(id.as_text()?.to_vec()).ok()?,
+            giver.as_i64()?,
+        )),
+        _ => None,
+    }
+}
+
+/// The id a [`TRACK_OBJECTIVE`] or [`REMOVE_OBJECTIVE`] names first; `None` in another layout.
+#[must_use]
+pub(crate) fn objective_named(params: &[Param]) -> Option<String> {
+    String::from_utf8(params.first()?.as_text()?.to_vec()).ok()
+}
 /// What a claim modifier (0x39A, index 461) gave so far, `(float)`, an effect RPC of its effect
 /// to the holder, `ReceiveEffectRPC` with field 4 129: the client sets its s1 f2 (FACT, the
 /// authority's sender `FUN_1405d4b80`, the client's reader `FUN_1405d4ac0`).

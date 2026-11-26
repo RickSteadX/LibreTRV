@@ -442,3 +442,34 @@ fn a_worlds_initial_objects_stand_again_after_a_reset() {
         "{shown:?}"
     );
 }
+
+/// A world's initial object whose content now faces another way is turned in place at the next
+/// load, its id kept (a kit object's facing, `libretrv_content::blueprint::anchor_object_turns`).
+#[test]
+fn an_initial_object_turns_in_place_when_its_content_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trvd.db");
+    let open = |rotation: u8| {
+        let content = content();
+        let flat = flat_worlds(&content.blocks);
+        let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
+            let mut setup = flat.setup(spec)?;
+            let path = STATION.to_owned();
+            let cell = spot(40, 40);
+            setup.initial_objects = vec![ObjectSpec {
+                path,
+                cell,
+                rotation,
+            }];
+            Ok(setup)
+        });
+        Harness::with_factory(Store::open(&path).unwrap(), content, factory)
+    };
+    let stored = |t: &mut Harness| t.store.objects().list(t.hub).unwrap();
+    let first = stored(&mut open(0));
+    let mut t = open(2);
+    let now = stored(&mut t);
+    assert_eq!(now.len(), 1);
+    assert_eq!((now[0].id, now[0].rotation), (first[0].id, 2));
+    assert_eq!(t.hub().objects().next().unwrap().rotation, 2);
+}

@@ -62,12 +62,21 @@ pub(super) fn new_row(now: i64) -> ClaimRow {
     }
 }
 
+/// The count an item of a reward pays, from its template's count ([`Reward::adjust`]).
+pub(crate) type Adjust<'a> = dyn Fn(&str, u32) -> u32 + 'a;
+
 /// A reward of play's claims ([`WorldHost::give_claim_with`]): those of `keys` as `claiming` gives
 /// them, each row's text `text` in place of its template's when given.
 pub(crate) struct Reward<'a> {
     pub(crate) keys: &'a [String],
     pub(crate) claiming: Claiming,
     pub(crate) text: Option<&'a [String]>,
+    /// The count of each item when paid at once, from the template's, 0 to leave it out
+    /// (`adventures`: the Adventurine a stat raises, the auto-use items rolled apart); a claim left
+    /// waiting pays its template's.
+    pub(crate) adjust: Option<&'a Adjust<'a>>,
+    /// Items given beside the claims' when paid at once, in the same give.
+    pub(crate) extra: &'a [(String, u32)],
 }
 
 /// What [`WorldHost::give_claim`] gave, for its caller's frame.
@@ -240,6 +249,8 @@ impl WorldHost {
             keys,
             claiming,
             text: None,
+            adjust: None,
+            extra: &[],
         };
         self.give_claim_with(store, account, reward, marks)
     }
@@ -261,6 +272,8 @@ impl WorldHost {
             keys,
             claiming,
             text,
+            adjust,
+            extra,
         } = reward;
         let refused = GiveError::Refused(PurchaseRefusal::NotAllowed);
         let catalog = self.catalog.clone().ok_or(refused)?;
@@ -286,7 +299,19 @@ impl WorldHost {
             paid.iter_mut()
                 .for_each(|row| (row.state, row.expires_at) = (CLAIMED, None));
             let writes: Vec<ClaimWrite<'_>> = paid.iter().map(ClaimWrite::Add).collect();
-            let product = catalog.claimed(&content.claims, keys, claiming);
+            let mut product = catalog.claimed(&content.claims, keys, claiming);
+            if let Some(adjust) = adjust {
+                let items = product.grants.iter_mut();
+                let items = items.filter(|(kind, ..)| *kind == GRANT_ITEM);
+                for (_, item, count) in items {
+                    *count = adjust(item, *count);
+                }
+                product.grants.retain(|(_, _, count)| *count > 0);
+            }
+            let extra = extra
+                .iter()
+                .map(|(item, count)| (GRANT_ITEM, item.clone(), *count));
+            product.grants.extend(extra);
             match self.grant_inner(store, account, &product, Cost::Claim, marks, &writes) {
                 Ok(given) => {
                     let added = self.list_new(store, account, paid);

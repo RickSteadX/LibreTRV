@@ -8,17 +8,25 @@
 //! ([`CellSeeds`]) is nearest ([`ZoneLayout::cell_at`]; the client's Voronoi test `FUN_140953170`,
 //! `FUN_140951bc0`, picks the same except on a border, INFERRED, w2 section 4.1), and a hex takes
 //! its zone by the first rule of [`ZoneLayout::zone_of`] (`FUN_140947320`): fixed, scattered, ring,
-//! weighted, else the first zone. Each quirk of the exe is kept; not ported: the polygons' borders
-//! and the last bit of `atan2f` (INFERRED equal).
+//! weighted, else the first zone. Each quirk of the exe is kept; not ported: the last bit of
+//! `atan2f` (INFERRED equal).
+//!
+//! The client's borders are not the straight Voronoi edges but wavy lines: it warps every cell's
+//! outline ([`warp`]). [`ZoneLayout::warped_cell_at`] gives the cell whose warped outline holds a
+//! position, which is what the client shows there; [`ZoneLayout::cell_at`] the straight one.
 
 mod hex;
 mod rng;
+mod warp;
 mod worley;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use hex::Hex;
 use rng::{Draw, TinyMt32, XorShift128, lcg};
+pub use warp::warp;
+use warp::{BORDER_REACH, Outline};
 
 /// The grid's base hex size and jitter: the jitter is 120 × (size x / 290) and
 /// 200 × (size z / 290), times the scenario's jitter factor (FACT, `0x1413664a0`,
@@ -225,7 +233,13 @@ pub struct ZoneLayout {
     outer_ring: i32,
     /// The hexes the scattered zones drew, to the index of their zone.
     scattered: HashMap<Hex, usize>,
+    /// The warped outlines worked out so far, shared by the layout's clones.
+    outlines: Arc<Mutex<HashMap<Hex, Arc<Outline>>>>,
 }
+
+/// The most outlines a layout keeps before it starts anew (ours): some hundreds of hexes around
+/// the players, each a few dozen points.
+const OUTLINES: usize = 4_096;
 
 impl ZoneLayout {
     /// The layout of `spec` for the world seed `seed` (the world definition's f4). The scattered
@@ -240,6 +254,7 @@ impl ZoneLayout {
             noise_scale: spec.noise_scale,
             outer_ring: outer_ring(&spec.zones),
             scattered: scatter(&spec.zones, seed),
+            outlines: Arc::default(),
         }
     }
 
@@ -292,6 +307,77 @@ impl ZoneLayout {
             }
         }
         best
+    }
+
+    /// The hex whose warped outline holds the position (x, z), as the client finds it
+    /// (`FUN_140953170`, module docs): the hex the position rounds to, else the first of the hexes
+    /// within two rings around it whose outline holds it. Farther than the warp reaches from every
+    /// straight border, that is the nearest site's ([`ZoneLayout::cell_at`]), which needs no
+    /// outline; in a gap between outlines (a hair wide at most) it is too.
+    #[must_use]
+    pub fn warped_cell_at(&self, x: f32, z: f32) -> Hex {
+        let straight = self.cell_at(x, z);
+        if self.border_distance(straight, x, z) > BORDER_REACH {
+            return straight;
+        }
+        let home = Hex::at(x, z, self.grid.size);
+        std::iter::once(home)
+            .chain(home.site_ring(1))
+            .chain(home.site_ring(2))
+            .find(|&hex| self.outline(hex).holds(x, z))
+            .unwrap_or(straight)
+    }
+
+    /// The index of the zone at the position (x, z) as the client shows it: the zone of
+    /// [`ZoneLayout::warped_cell_at`]'s hex.
+    #[must_use]
+    pub fn warped_zone_at(&self, x: f32, z: f32) -> Option<usize> {
+        self.zone_of(self.warped_cell_at(x, z))
+    }
+
+    /// How far the position (x, z) lies from the straight border of `hex`'s cell, at least: its
+    /// distance to the nearest bisector between `hex`'s site and the sites within two rings.
+    #[must_use]
+    pub fn border_distance(&self, hex: Hex, x: f32, z: f32) -> f64 {
+        let [sx, sz] = self.grid.site(hex).map(f64::from);
+        let (px, pz) = (f64::from(x), f64::from(z));
+        let squared = |dx: f64, dz: f64| dx * dx + dz * dz;
+        let own = squared(px - sx, pz - sz);
+        hex.site_ring(1)
+            .into_iter()
+            .chain(hex.site_ring(2))
+            .map(|other| {
+                let [ox, oz] = self.grid.site(other).map(f64::from);
+                let theirs = squared(px - ox, pz - oz);
+                (theirs - own) / (2.0 * squared(ox - sx, oz - sz).sqrt())
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The warped outline of `hex`'s cell: its Voronoi cell among the sites within two rings,
+    /// clipped to its centre ± two sizes (FACT, w2 section 4.1), warped ([`warp`]).
+    fn outline(&self, hex: Hex) -> Arc<Outline> {
+        let lock = || self.outlines.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(outline) = lock().get(&hex) {
+            return Arc::clone(outline);
+        }
+        let others: Vec<[f32; 2]> = (hex.site_ring(1).into_iter().chain(hex.site_ring(2)))
+            .map(|other| self.grid.site(other))
+            .collect();
+        let [cx, cz] = hex.centre(self.grid.size);
+        let [sx, sz] = self.grid.size.map(|v| 2.0 * v);
+        let built = Arc::new(warp::outline(
+            self.grid.site(hex),
+            &others,
+            [cx - sx, cz - sz],
+            [cx + sx, cz + sz],
+        ));
+        let mut outlines = lock();
+        if outlines.len() >= OUTLINES {
+            outlines.clear();
+        }
+        outlines.insert(hex, Arc::clone(&built));
+        built
     }
 
     fn distance_to_site(&self, hex: Hex, x: f32, z: f32) -> f64 {

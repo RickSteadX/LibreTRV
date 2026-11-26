@@ -81,15 +81,17 @@ fn every_built_in_recipe_makes_a_world() {
     );
     // Every land biome but the radiant ruins, the Radiant Ruins world's alone, is in some tier,
     // and the tiers after Master hold all but those and the peaceful hills, whose ground the
-    // starting region keeps.
+    // starting region keeps; the Sky Realm's biomes are its recipe's alone.
+    let land = Biome::ALL.len() - Biome::SKY.len();
     let used: BTreeSet<Biome> = ZoneLevel::all()
         .flat_map(|tier| biomes_of(tier).to_vec())
         .collect();
-    assert_eq!(used.len(), Biome::ALL.len() - 2);
+    assert_eq!(used.len(), land - 2);
     assert!(!used.contains(&Biome::Sea));
     assert!(!used.contains(&Biome::Radiant));
+    assert!(!used.iter().any(|biome| biome.is_sky()));
     let uber: BTreeSet<Biome> = biomes_of(ZoneLevel::MAX).iter().copied().collect();
-    assert_eq!(uber.len(), Biome::ALL.len() - 3);
+    assert_eq!(uber.len(), land - 3);
     assert!(!uber.contains(&Biome::Peaceful));
 }
 
@@ -190,9 +192,11 @@ fn a_zone_shows_its_biome() {
     // The map labels and marks every zone but the sea's.
     assert!(!edge.on_map());
     assert!(recipe.zones[1..].iter().all(ZoneRecipe::on_map));
-    // Every biome its own name and colour; every land biome its own biome sprite (the exe's 18 to
-    // 35), the sea the field's default.
-    let names: BTreeSet<&str> = Biome::ALL
+    // Every adventure biome its own name and colour; every land biome its own biome sprite (the
+    // exe's 18 to 35), the sea the field's default. The Sky Realm's take the Radiant Ruins' name
+    // and sprite, each with its own colour (OBSERVED).
+    let adventure: Vec<Biome> = Biome::ALL.into_iter().filter(|b| !b.is_sky()).collect();
+    let names: BTreeSet<&str> = adventure
         .iter()
         .map(|biome| biome.row().look.objective.as_str())
         .collect();
@@ -200,12 +204,19 @@ fn a_zone_shows_its_biome() {
         .iter()
         .map(|biome| biome.row().look.colour)
         .collect();
-    let land = &Biome::ALL[1..];
+    let land = &adventure[1..];
     let sprites: BTreeSet<i32> = land.iter().map(|biome| biome.row().look.sprite).collect();
     assert_eq!(
         (names.len(), colours.len(), sprites.len()),
-        (Biome::ALL.len(), Biome::ALL.len(), land.len())
+        (adventure.len(), Biome::ALL.len(), land.len())
     );
+    for sky in Biome::SKY {
+        let (look, radiant) = (&sky.row().look, &Biome::Radiant.row().look);
+        assert_eq!(
+            (&look.objective, look.sprite),
+            (&radiant.objective, radiant.sprite)
+        );
+    }
     assert!(sprites.iter().all(|sprite| (18..=35).contains(sprite)));
     assert_eq!(Biome::Sea.row().look.sprite, 4);
     assert!(!names.contains(START_OBJECTIVE));
@@ -220,13 +231,7 @@ fn the_spawn_lies_in_the_starting_zone_whatever_the_seed() {
         let recipe = Recipe::newest(tier);
         let [x0, z0] = recipe.spawn();
         for seed in SEEDS {
-            let layout = TierWorld {
-                tier,
-                seed,
-                recipe: RECIPE_VERSION,
-            }
-            .layout()
-            .unwrap();
+            let layout = TierWorld::new(tier, seed).layout().unwrap();
             // A disc of half a hex around the spawn, every 8 blocks.
             let reach = recipe.hex_size[0] / 2.0;
             let steps = (reach / 8.0) as i32;
@@ -389,11 +394,7 @@ fn a_tier_world_is_its_store_row() {
     );
     assert_eq!(
         TierWorld::of_row(&top),
-        Some(TierWorld {
-            tier: ZoneLevel::MAX,
-            seed: u32::MAX,
-            recipe: RECIPE_VERSION
-        })
+        Some(TierWorld::new(ZoneLevel::MAX, u32::MAX))
     );
     // A world without a tier, or with a seed no u32 holds, is none.
     for refused in [

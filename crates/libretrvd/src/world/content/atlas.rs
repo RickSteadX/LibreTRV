@@ -16,7 +16,8 @@
 //! entering one without items crashes the client, which looks the shown level up without checking
 //! it found an item (FACT, w1 section 7, `FUN_140169bc0`). Those items are the official atlas's,
 //! ids included (OBSERVED, the same 52 in every golden), with trvd's requirements; their joins
-//! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`).
+//! are refused with `NM_WORLD_INFO {0: 5}`, `$WorldNotFound` (`crate::travel`), but the Sky
+//! Realm's ([`SKY_ITEM_ID`]), which trvd serves.
 //!
 //! | Part | trvd's item | Basis |
 //! |---|---|---|
@@ -100,6 +101,10 @@ const AT_LEAST: i64 = 0;
 
 /// The tutorial's item's id (OBSERVED, the official atlas).
 const TUTORIAL_ITEM_ID: i64 = -2;
+
+/// The Sky Realm's item's id, its `sky` node's one item of level 4 (OBSERVED, the official atlas
+/// and the Radiant Ruins capture's `SD_ATLAS_JOIN` f0), which trvd serves (`crate::travel`).
+pub const SKY_ITEM_ID: i64 = -46;
 
 /// The geode hub's item's id (OBSERVED, the official atlas).
 const GEODE_HUB_ITEM_ID: i64 = -47;
@@ -313,7 +318,7 @@ const OTHER_WORLDS: [OtherWorld; 6] = [
     },
     OtherWorld {
         node: "sky",
-        first_id: -46,
+        first_id: SKY_ITEM_ID,
         levels: 4..=4,
         portal: "skyrealm",
         name: "$prefabs_placeable_portal_sky_interactive_sign_title",

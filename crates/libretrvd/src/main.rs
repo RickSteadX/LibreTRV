@@ -100,6 +100,15 @@ fn run(cli: &Cli) -> ExitCode {
         if let Some(dungeons) = prepared.dungeons {
             builder = builder.dungeons(dungeons);
         }
+        if let Some(arrival) = prepared.sky_arrival {
+            builder = builder.sky_arrival(arrival);
+        }
+        if let Some(marker) = prepared.sky_marker {
+            builder = builder.sky_marker(marker);
+        }
+        if let Some(pads) = prepared.spawn_shrines {
+            builder = builder.spawn_shrines(pads);
+        }
         if let Some(tower) = prepared.tower {
             builder = builder.tower(tower);
         }

@@ -274,10 +274,15 @@ pub struct ServerBuilder {
     blueprints: Option<Arc<Blueprints>>,
     decorations: Option<Arc<Decorations>>,
     dungeons: Option<Kits>,
+    sky_arrival: Option<Arc<libretrv_content::dungeon::Kit>>,
+    sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
+    spawn_shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
+    ore_scale: Option<libretrv_world::adventure::ore::NodeScale>,
     stream_pacing: StreamPacing,
     player_death: bool,
+    void_rescue: libretrv_world::void_rescue::VoidRescue,
     contests: bool,
     world_lifetime: Option<Duration>,
     telemetry: TelemetrySettings,
@@ -345,10 +350,15 @@ impl ServerBuilder {
             blueprints: None,
             decorations: None,
             dungeons: None,
+            sky_arrival: None,
+            sky_marker: None,
+            spawn_shrines: None,
             tower: None,
             adventure_stream: MapStreamSettings::default(),
+            ore_scale: None,
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
+            void_rescue: libretrv_world::void_rescue::VoidRescue::default(),
             contests: true,
             world_lifetime: None,
             telemetry: TelemetrySettings::default(),
@@ -405,7 +415,9 @@ impl ServerBuilder {
             radius: config.world.map_stream_radius,
         });
         builder = builder.map_beyond(config.world.beyond());
+        builder.ore_scale = config.world.ore_node_scale;
         builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
+        builder.void_rescue = config.world.void_rescue;
         builder.contests = config.leaderboards.contests;
         builder = builder.world_lifetime(
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
@@ -569,6 +581,35 @@ impl ServerBuilder {
     #[must_use]
     pub fn dungeons(mut self, dungeons: Kits) -> Self {
         self.dungeons = Some(dungeons);
+        self
+    }
+
+    /// The Sky Realm's arrival island, the dungeon archive's blueprint read as a one-piece kit (for
+    /// the binary, `crate::startup::load_sky_arrival`); none by default, and the Sky Realm stands
+    /// on a stand-in (`libretrv_world::adventure::sky`).
+    #[must_use]
+    pub fn sky_arrival(mut self, kit: Arc<libretrv_content::dungeon::Kit>) -> Self {
+        self.sky_arrival = Some(kit);
+        self
+    }
+
+    /// The blueprint stamped over a Sky Realm lair whose quest ends (for the binary,
+    /// `crate::startup::load_sky_marker`); none by default, and an end marks nothing.
+    #[must_use]
+    pub fn sky_marker(mut self, marker: Arc<libretrv_content::blueprint::Blueprint>) -> Self {
+        self.sky_marker = Some(marker);
+        self
+    }
+
+    /// The spawn pads of the adventure worlds' starting zones (for the binary,
+    /// `crate::startup::load_spawn_shrines`); none by default, and no shrine stands
+    /// (`libretrv_world::adventure::shrines`).
+    #[must_use]
+    pub fn spawn_shrines(
+        mut self,
+        pads: Arc<libretrv_world::adventure::shrines::ShrinePads>,
+    ) -> Self {
+        self.spawn_shrines = Some(pads);
         self
     }
 
@@ -802,6 +843,7 @@ impl ServerBuilder {
         // Every player has health: the maximum the hub entry's players have (crate::world::host).
         let player_health = entry.player_health();
         let player_death = self.player_death;
+        let void_rescue = self.void_rescue;
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into libretrv-world's model of them, which every column trvd sends comes from, and
@@ -971,11 +1013,22 @@ impl ServerBuilder {
             decorations: self.decorations.clone().unwrap_or_default(),
             dungeons: self.dungeons.clone().unwrap_or_default(),
             tower: self.tower.clone(),
+            arrival: self.sky_arrival.clone().map(|kit| {
+                let source: Arc<dyn libretrv_world::dungeons::PieceSource> =
+                    Arc::new(libretrv_world::dungeons::FilePieces::new(
+                        libretrv_content::dungeon::KitLimits::DEFAULT,
+                    ));
+                (kit, source)
+            }),
+            marker: self.sky_marker.clone(),
+            shrines: self.spawn_shrines.clone(),
             stream: self.adventure_stream,
+            ore_scale: self.ore_scale,
             pool: Some(ground_pool()?),
         };
         info!("other players see each player's built entity, less what only its owner gets");
         let (tower_asks, asked) = tokio::sync::mpsc::unbounded_channel();
+        let (trips, trips_asked) = tokio::sync::mpsc::unbounded_channel();
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let served = libretrv_world::ServedWorlds::default();
@@ -1003,11 +1056,13 @@ impl ServerBuilder {
             stream_pacing,
             player_health,
             player_death,
+            void_rescue,
             contests,
             admins,
             catalog: host_catalog,
             mobs: host_mobs,
             tower: host_tower.map(|tower| (tower, tower_asks)),
+            trips,
             logs: libretrv_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
             clubs: Arc::clone(&clubs),
@@ -1201,6 +1256,7 @@ impl ServerBuilder {
         }
         crate::travel::watch_worlds(&shared);
         crate::tower::serve(&shared, asked);
+        crate::travel::serve_trips(&shared, trips_asked);
         crate::telemetry::serve(&shared);
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {

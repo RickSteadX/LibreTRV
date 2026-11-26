@@ -468,6 +468,9 @@ pub struct MobSeed {
     /// ([`crate::ability_entities::finder`]): trvd's `!titan`, as data/shadow_tower.yaml's
     /// `titan_marker` says.
     pub marked: bool,
+    /// How much larger than its prefab it is drawn: an affixed birth's
+    /// ([`MobSeed::affixed`]), else 1.
+    pub scale: f32,
 }
 
 /// A seed's stats without a tier, [`MobSeed::new`]'s (a player's walker's brain, a host's own
@@ -1273,6 +1276,7 @@ impl MobSeed {
             walks: true,
             ranked: false,
             marked: false,
+            scale: 1.0,
         }
     }
 
@@ -1449,6 +1453,27 @@ impl MobSeed {
         self
     }
 
+    /// This seed born affixed (mob_tiers.yaml's `fixed` affixes): drawn `scale` times as large,
+    /// its box with it, and with an affix kind's `numbers` in place of its own, its MovementSpeed
+    /// its chase and walk at that speed.
+    #[must_use]
+    pub fn affixed(mut self, scale: f32, numbers: Option<&crate::tower::MobNumbers>) -> Self {
+        if let Some(numbers) = numbers {
+            let speed = numbers.stats.get(&sheet::MOVEMENT_SPEED).copied();
+            self = self.with_numbers(numbers);
+            if let Some(speed) = speed.filter(|speed| *speed > 0.0 && self.ai.speed > 0.0) {
+                self.ai.walk_speed *= speed / self.ai.speed;
+                self.ai.speed = speed;
+                self.told.remove(&sheet::MOVEMENT_SPEED);
+            }
+        }
+        if scale.is_finite() && scale > 0.0 {
+            self.scale = scale;
+            self.bounds = self.bounds.map(|side| side * scale);
+        }
+        self
+    }
+
     /// This seed attacking as `attack`.
     #[must_use]
     pub fn with_attack(mut self, attack: MobAttack) -> Self {
@@ -1539,6 +1564,8 @@ pub struct MobView {
     /// Its 0x56 f17 at birth, its turn word ([`MobSeed::turn_word`]): [`NO_ROTATE`] for one that
     /// never turns, else 0 (OBSERVED 103-463 capture: 8 in the Hydrakken's spawn).
     pub ai_flags: i64,
+    /// [`MobSeed::scale`].
+    pub scale: f32,
 }
 
 /// Where a mob placed `offset` from a player at `at` stands: on the centre of its block, at the

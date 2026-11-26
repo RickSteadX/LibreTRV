@@ -35,7 +35,7 @@ use libretrv_admin::{
     WorldUnprotectParams, WorldZoneParams, XpGrantParams,
 };
 use libretrv_admin::{
-    BadgesGrantParams, BoardsClearParams, BoardsShowParams, ChallengeStartParams,
+    AdventureParams, BadgesGrantParams, BoardsClearParams, BoardsShowParams, ChallengeStartParams,
     ClaimsGrantParams, ClubParams, CraftingSkillParams, DailySetParams, GardenAgeParams,
     MetricsSetParams, TomeSetParams,
 };
@@ -48,12 +48,12 @@ use serde_json::Value;
 
 pub use cli::Cli;
 use cli::{
-    AccountCommand, AuditCommand, BadgesCommand, BoardsCommand, ChallengeCommand, ClaimsCommand,
-    ClubCommand, CollectionCommand, Command, CornerstoneCommand, CraftingCommand, DailyCommand,
-    DungeonCommand, GardenCommand, GearCommand, GemCommand, ImportCommand, IncludeArg, ItemCommand,
-    LevelCommand, ListingStateArg, MarketCommand, MasteryCommand, MetricsCommand, OnOff,
-    PuppetCommand, ServerCommand, StoreCommand, TelemetryCommand, TomeCommand, TradeCommand,
-    WalletCommand, WorldCommand, XpCommand,
+    AccountCommand, AdventuresCommand, AuditCommand, BadgesCommand, BoardsCommand,
+    ChallengeCommand, ClaimsCommand, ClubCommand, CollectionCommand, Command, CornerstoneCommand,
+    CraftingCommand, DailyCommand, DungeonCommand, GardenCommand, GearCommand, GemCommand,
+    ImportCommand, IncludeArg, ItemCommand, LevelCommand, ListingStateArg, MarketCommand,
+    MasteryCommand, MetricsCommand, OnOff, PuppetCommand, ServerCommand, StoreCommand,
+    TelemetryCommand, TomeCommand, TradeCommand, WalletCommand, WorldCommand, XpCommand,
 };
 
 /// Success.
@@ -755,6 +755,15 @@ fn plan(command: Command) -> Result<Plan, Failure> {
             group,
             rank,
         }),
+        Command::Adventures(AdventuresCommand::Show { account }) => {
+            Request::AdventuresShow(AccountParams { account })
+        }
+        Command::Adventures(AdventuresCommand::Grant { account, id }) => {
+            Request::AdventuresGrant(AdventureParams { account, id })
+        }
+        Command::Adventures(AdventuresCommand::Complete { account, id }) => {
+            Request::AdventuresComplete(AdventureParams { account, id })
+        }
         Command::Boards(BoardsCommand::Show { board, last }) => {
             Request::BoardsShow(BoardsShowParams { board, last })
         }
@@ -1311,6 +1320,9 @@ fn print_result(
         | Request::MetricsSet(_)
         | Request::BadgesList(_)
         | Request::BadgesGrant(_)
+        | Request::AdventuresShow(_)
+        | Request::AdventuresGrant(_)
+        | Request::AdventuresComplete(_)
         | Request::BoardsShow(_)
         | Request::BoardsClear(_)
         | Request::DailySet(_)

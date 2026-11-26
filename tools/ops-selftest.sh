@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ops-selftest.sh: hermetic tests for tools/redirect.sh, tools/capture.sh and
-# tools/launcher-log-summary.sh, consistency checks of dns/ and deploy/, and the S1 rehearsal.
+# ops-selftest.sh: hermetic tests for tools/redirect.sh, tools/capture.sh,
+# tools/launcher-log-summary.sh, tools/trovesaurus and tools/fandom-index (fixtures, no network), consistency checks
+# of dns/ and deploy/, and the S1 rehearsal.
 #
 #   tools/ops-selftest.sh
 #
@@ -1086,6 +1087,18 @@ test_crash_sink() {
 	kill "$pid" 2>/dev/null || true
 }
 
+# tools/trovesaurus: its unit tests, on hand-written fixtures (no network).
+test_trovesaurus_index() {
+	printf '\n## trovesaurus-index\n'
+	expect_rc 0 "trovesaurus-index unit tests pass" python3 -I -B -m unittest discover -s "$REPO/tools/trovesaurus/tests" -t "$REPO/tools/trovesaurus"
+}
+
+# tools/fandom-index: its unit tests, on hand-written fixtures and a fake API (no network).
+test_fandom_index() {
+	printf '\n## fandom-index\n'
+	expect_rc 0 "fandom-index unit tests pass" python3 -I -B -m unittest discover -s "$REPO/tools/fandom-index/tests" -t "$REPO/tools/fandom-index/tests"
+}
+
 main() {
 	setup
 	printf 'ops-selftest: working in %s\n' "$T"
@@ -1098,6 +1111,8 @@ main() {
 	test_capture_glue
 	test_rehearsal
 	test_crash_sink
+	test_trovesaurus_index
+	test_fandom_index
 	if [[ $(sha256sum /etc/hosts) == "$HOSTS_SUM" ]]; then
 		ok "/etc/hosts unchanged"
 	else

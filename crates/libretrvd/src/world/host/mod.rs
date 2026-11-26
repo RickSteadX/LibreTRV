@@ -76,9 +76,10 @@ use libretrv_store::{
 use libretrv_world::abilities::{AbilityInput, CLASS_WORN, PickedBy, engine_begins};
 use libretrv_world::ability_entities::ShotHit;
 use libretrv_world::adventure::Decorations;
+use libretrv_world::adventure::sky::water::WaterRule;
 use libretrv_world::attack::{AttackReach, converter_tool};
 use libretrv_world::combat::MeleeReach;
-use libretrv_world::dungeons::Kits;
+use libretrv_world::dungeons::{Kits, PieceSource};
 use libretrv_world::fishing::{self, FishInput};
 use libretrv_world::ground_pool::GroundPool;
 use libretrv_world::inventory::{ContainerKind, InventoryUpdate, resolve_global};
@@ -88,7 +89,7 @@ use libretrv_world::loot::LootDrop;
 use libretrv_world::sockets::HeldSwap;
 use libretrv_world::tower::{Clears, Difficulty, Times, Tower, TowerData};
 use libretrv_world::wear::BlockTool;
-use libretrv_world::worlds::{TierWorld, ZoneLevel};
+use libretrv_world::worlds::{Realm, TierWorld, ZoneLevel};
 use libretrv_world::{
     AdventureGround, Block, BlockId, BlockPos, ClassId, ColumnSet, ColumnTerrain, EditApplied,
     EntityId, EntityIds, FlatWorlds, InventoryError, InventoryRequest, ObjectView, Outgoing,
@@ -113,6 +114,7 @@ use crate::world::net_event::MovementUpdate;
 use crate::world::walker::Walker;
 
 mod admin;
+mod adventures;
 mod badges;
 mod boards;
 mod challenges;
@@ -284,9 +286,10 @@ pub(crate) struct Join {
     pub(crate) started: Option<std::time::SystemTime>,
 }
 
-/// What the adventure world of a tier is made of besides its tier, seed and recipe
-/// (docs/worldgen.md sections 6 to 8): the fixed parts of its
-/// columns' chunks, the decorations its ground grows, and how far its columns stream.
+/// What the adventure world of a tier and the Sky Realm are made of besides their tier, seed and
+/// recipe (docs/worldgen.md sections 6 to 8 and 11): the fixed parts of its
+/// columns' chunks, the decorations its ground grows, the Sky Realm's arrival island, and how far
+/// its columns stream.
 #[derive(Clone)]
 pub(crate) struct AdventureGrounds {
     /// The fixed parts: the hub's model's when the hub has map columns, else blank ones.
@@ -297,8 +300,20 @@ pub(crate) struct AdventureGrounds {
     pub(crate) dungeons: Kits,
     /// The Shadow Tower, whose lobby a [`WorldKind::TowerLobby`] world stands on.
     pub(crate) tower: Option<Arc<Tower>>,
+    /// The Sky Realm's arrival island, the dungeon archive's blueprint read as a one-piece kit,
+    /// with where its cells come from; without it the Sky Realm stands on a stand-in
+    /// (`libretrv_world::adventure::sky`).
+    pub(crate) arrival: Option<(Arc<libretrv_content::dungeon::Kit>, Arc<dyn PieceSource>)>,
+    /// The blueprint stamped over a Sky Realm lair whose quest ends
+    /// (`libretrv_world::dungeon_runs::end_marks`).
+    pub(crate) marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
+    /// The spawn pads of its starting zones (`libretrv_world::adventure::shrines`); without
+    /// them no shrine stands.
+    pub(crate) shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
     /// Its columns past the entry's go to a player as it walks, within this radius.
     pub(crate) stream: StreamSettings,
+    /// The size of its ore nodes, the config's in place of data/tuning.yaml's.
+    pub(crate) ore_scale: Option<libretrv_world::adventure::ore::NodeScale>,
     /// The threads that make its generated columns ahead of the stream
     /// ([`libretrv_world::ground_pool`]); none in tests, which make a column when it is sent.
     pub(crate) pool: Option<Arc<GroundPool>>,
@@ -313,7 +328,11 @@ impl AdventureGrounds {
             decorations: Arc::new(Decorations::default()),
             dungeons: Kits::none(),
             tower: None,
+            arrival: None,
+            marker: None,
+            shrines: None,
             stream: StreamSettings::default(),
+            ore_scale: None,
             pool: None,
         }
     }
@@ -326,16 +345,39 @@ impl AdventureGrounds {
         terrain
     }
 
-    /// The terrain of the adventure world `world`: its ground ([`AdventureGround`]), with its
-    /// cornerstone lots by `content`'s data, behind a model of map columns of `content`'s blocks,
-    /// whose entry sends the columns around the spawn ([`columns::adventure_entry`]).
+    /// The terrain of the adventure world `world`: its ground ([`AdventureGround`]), its ore
+    /// nodes at the config's scale or `content`'s tuning's, with its cornerstone lots by
+    /// `content`'s data, a Sky Realm's arrival island and an adventure world's spawn shrines,
+    /// behind a model of
+    /// map columns of `content`'s blocks, whose entry sends the columns around the spawn
+    /// ([`columns::adventure_entry`]).
     pub(crate) fn terrain(
         &self,
         world: TierWorld,
         placed: &[libretrv_store::PlacedDungeonRow],
         content: &WorldContent,
     ) -> Result<ColumnTerrain, WorldError> {
-        let ground = AdventureGround::new(world, self.template.clone())?
+        let scale = (self.ore_scale).unwrap_or(content.data.tuning().ore.node_scale);
+        let mut ground = AdventureGround::new(world, self.template.clone())?.with_ore_scale(scale);
+        if let Some((kit, source)) = self.arrival.as_ref().filter(|_| world.realm == Realm::Sky) {
+            ground = match ground
+                .clone()
+                .with_arrival(Arc::clone(kit), source.as_ref())
+            {
+                Ok(ground) => ground,
+                Err(error) => {
+                    warn!(%error, "the Sky Realm's arrival island does not read: a stand-in takes its place");
+                    ground
+                }
+            };
+        }
+        if let Some(marker) = self.marker.as_ref().filter(|_| world.realm == Realm::Sky) {
+            ground = ground.with_quest_marker(Arc::clone(marker));
+        }
+        if let Some(pads) = &self.shrines {
+            ground = ground.with_shrines(pads);
+        }
+        let ground = ground
             .with_decorations(Arc::clone(&self.decorations))
             .with_dungeons(self.dungeons.clone())
             .with_placed(placed.iter().map(|row| {
@@ -344,7 +386,8 @@ impl AdventureGrounds {
                     row.kit.clone(),
                 )
             }))
-            .with_lots(&content.data);
+            .with_lots(&content.data)
+            .with_water(WaterRule::of(&content.data, &content.blocks));
         let spawn = ground.spawn_column();
         let set = ColumnSet::adventure(ground, columns::adventure_entry(spawn))?;
         Ok(self.pooled(ColumnTerrain::from_set(set, &content.blocks, spawn)?))
@@ -413,11 +456,14 @@ pub(crate) struct HostRecipe {
     pub(crate) stream_pacing: StreamPacing,
     pub(crate) player_health: f64,
     pub(crate) player_death: bool,
+    pub(crate) void_rescue: libretrv_world::void_rescue::VoidRescue,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) mobs: Option<Arc<MobCatalog>>,
     pub(crate) tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
+    /// Where the world changes placed portals ask for go ([`crate::travel::serve_trips`]).
+    pub(crate) trips: UnboundedSender<crate::travel::Trip>,
     /// The Loot Collector's records, shared by every host
     /// ([`libretrv_world::Registry::share_logs`]).
     pub(crate) logs: libretrv_world::deconstruct::SharedLogs,
@@ -453,6 +499,7 @@ impl HostRecipe {
         host.set_stream_pacing(self.stream_pacing);
         host.set_player_health(self.player_health);
         host.set_player_death(self.player_death);
+        host.registry.set_void_rescue(self.void_rescue);
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
         host.set_contests(store, self.contests.clone());
@@ -462,6 +509,7 @@ impl HostRecipe {
         if let Some((tower, asks)) = &self.tower {
             host.set_tower(Arc::clone(tower), asks.clone());
         }
+        host.set_trips(self.trips.clone());
         host.registry.share_logs(self.logs.clone());
         host.registry.share_served(self.served.clone());
         host.set_schedule(Arc::clone(&self.schedule));
@@ -807,6 +855,11 @@ struct Member {
     /// Its hourly challenges (`challenges::CHALLENGES_KEY`), as its own 0x250 holds them; `None`
     /// when the stored ones did not read, its player then taking no part.
     challenger: Option<challenges::Challenger>,
+    /// Its adventures (`adventures::ADVENTURES_KEY`), as its own 0x23A holds them; `None` when the
+    /// stored ones did not read, its player then taking none.
+    adventurer: Option<libretrv_world::adventures::Adventurer>,
+    /// Whether play moved its adventures since they were last written.
+    adventures_moved: bool,
     /// Its New Player Rewards' days (`new_player::NEW_PLAYER_KEY`); `None` when the schedule does
     /// not run or the stored days did not read, its window then shut.
     new_player: Option<protocol::LoginDays>,
@@ -958,6 +1011,8 @@ pub(crate) struct WorldHost {
     pass: Option<BTreeMap<SessionId, Pass>>,
     /// The Shadow Tower, and where its stations' uses go ([`WorldHost::set_tower`]).
     tower: Option<(Arc<Tower>, UnboundedSender<crate::tower::Ask>)>,
+    /// Where the world changes its placed portals ask for go ([`WorldHost::set_trips`]).
+    trips: Option<UnboundedSender<crate::travel::Trip>>,
     /// The store's catalogue, whose claims play pays ([`WorldHost::set_catalog`]).
     catalog: Option<Arc<Catalog>>,
     /// Whether the players were last told a flash deal is live ([`WorldHost::tell_flash`]).
@@ -1109,13 +1164,24 @@ fn nanos(time: std::time::Duration) -> u64 {
 /// The world map's dungeons of the loaded adventure world `world` ([`WorldHost::entry_dungeon_map`]).
 fn dungeon_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
     let ground = registry.instance(world)?.adventure_ground()?;
-    let mapped: Vec<_> = ground
-        .mapped_dungeons()
-        .iter()
-        .map(|(hex, dungeon)| crate::world::content::MapRecord::of(*hex, dungeon))
-        .collect();
+    let mapped = crate::world::content::map_records(&ground);
     info!(world = %world, dungeons = mapped.len(), "the world map lists the world's dungeons");
     Some(crate::world::content::dungeon_map_body(&mapped))
+}
+
+/// [`dungeon_map_of`] with the cleared dungeons marked: the body every update of the map sends
+/// ([`WorldHost::dungeon_marks`]), the arrival still first.
+fn marked_map_of(registry: &Registry, world: WorldId) -> Option<Vec<u8>> {
+    let instance = registry.instance(world)?;
+    let ground = instance.adventure_ground()?;
+    let mapped = crate::world::content::map_records(&ground);
+    let cleared: Vec<[i32; 3]> = (mapped.iter())
+        .map(|record| record.origin)
+        .filter(|&origin| instance.dungeon_cleared(origin))
+        .collect();
+    Some(crate::world::content::dungeon_map_body_with(
+        &mapped, &cleared,
+    ))
 }
 
 /// The player entity an event is about, if it is about one.
@@ -1338,16 +1404,34 @@ impl WorldHost {
                     version,
                 );
             }
-            let Some(world) = spec.tier.filter(|_| spec.kind == WorldKind::Adventure) else {
+            let generated = matches!(spec.kind, WorldKind::Adventure | WorldKind::SkyRealm);
+            let Some(world) = spec.tier.filter(|_| generated) else {
                 return factory.setup(spec);
             };
-            let mut setup = tiered.setup(spec)?;
-            setup.generator = Box::new(adventure.terrain(world, spec.placed, &content)?);
-            let (min, max) = columns::ADVENTURE_STREAM_BOUNDS;
-            setup.config.bounds = Aabb::from_corners(min, max);
-            setup.config.column_views = true;
-            setup.config.stream = Some(adventure.stream);
-            Ok(setup)
+            let terrain = adventure.terrain(world, spec.placed, &content)?;
+            // The Sky Realm's arrival places its stations, an adventure world's spawn shrines
+            // their NPCs and stations.
+            let ground = (terrain.set()).and_then(ColumnSet::adventure_ground);
+            let initial_objects = ground
+                .map(|ground| match ground.sky() {
+                    Some(sky) => sky.objects().to_vec(),
+                    None => ground.shrine_objects().to_vec(),
+                })
+                .unwrap_or_default();
+            let mut config = tiered.adventure.config.clone();
+            let (min, max) = match world.realm {
+                Realm::Adventure => columns::ADVENTURE_STREAM_BOUNDS,
+                Realm::Sky => columns::SKY_STREAM_BOUNDS,
+            };
+            config.bounds = Aabb::from_corners(min, max);
+            config.column_views = true;
+            config.stream = Some(adventure.stream);
+            Ok(InstanceSetup {
+                config,
+                generator: Box::new(terrain),
+                initial_protection: tiered.adventure.initial_protection.clone(),
+                initial_objects,
+            })
         });
         let options = RegistryOptions {
             server: Actor::server(),
@@ -1408,6 +1492,7 @@ impl WorldHost {
             stream_pacing: StreamPacing::OFFICIAL,
             pass: None,
             tower: None,
+            trips: None,
             catalog: None,
             flash: false,
             store_changes: None,
@@ -1461,7 +1546,9 @@ impl WorldHost {
             if world.kind.is_club() {
                 continue;
             }
-            if world.tier.is_some() || world.kind == WorldKind::TowerLobby {
+            if world.tier.is_some()
+                || matches!(world.kind, WorldKind::TowerLobby | WorldKind::SkyRealm)
+            {
                 tier_worlds.push(world.id);
             }
             let spawn = match registry.load(store, world.id) {
@@ -1716,6 +1803,7 @@ impl WorldHost {
             self.clocks.entry(join.world).or_insert(clock);
         }
         let challenger = self.challenger_at_join(store, join.account, join.world, mastery.level);
+        let adventurer = self.adventurer_at_join(store, join.account);
         let now = Instant::now();
         self.by_entity.insert(join.entity, join.session);
         if join.seat == (Seat::Puppet { visible: false }) {
@@ -1776,6 +1864,8 @@ impl WorldHost {
                 bonus_day,
                 tomes,
                 challenger,
+                adventurer,
+                adventures_moved: false,
                 new_player,
                 hidden,
                 claims,
@@ -2019,6 +2109,7 @@ impl WorldHost {
             .and_then(|member| member.tomes.clone());
         let profile = profile.with_tomes(tomes);
         let profile = profile.with_challenges(self.challenges_shown(session));
+        let profile = profile.with_objectives(self.objectives_shown(session));
         let days = self
             .members
             .get(&session)
@@ -2050,7 +2141,8 @@ impl WorldHost {
     /// ([`Registry::refill`]), a progression bench's stands, its window the client's
     /// (`progression`), as does the store of a merchant data/merchants.yaml names (`merchants`), a
     /// plot's is a claim (the `plots` module), a ready
-    /// garden plant's upkeep entity's in its own lot its harvest (`garden`), and anything else
+    /// garden plant's upkeep entity's in its own lot its harvest (`garden`), a placed portal's
+    /// leading to a world trvd serves a world change there (`crate::travel`), and anything else
     /// trvd does not serve is cancelled, for the player and those shown it
     /// (`CancelInteractionRPC (counter)`).
     pub(crate) fn world_interaction(
@@ -2134,6 +2226,20 @@ impl WorldHost {
         // A merchant trvd serves: its store's window is the client's too (`merchants`).
         if let Some(merchant) = self.merchant_at(session, subject) {
             self.open_merchant(session, merchant);
+            return;
+        }
+        // An adventure giver: its dialog is the client's, which asks with `RequestAdventure`
+        // (`adventures`).
+        if self.giver_at(session, subject).is_some() {
+            trace!(session = %session, "an adventure giver's dialog opened");
+            return;
+        }
+        // A placed portal trvd serves the world of: the world change, which ends the interaction
+        // (`crate::travel`).
+        if let Some(to) = self.placed_portal(session, subject)
+            && self.take_trip(session, to)
+        {
+            debug!(session = %session, ?to, "through a placed portal");
             return;
         }
         if self.claim_on_wire(store, session, subject) {
@@ -2422,6 +2528,37 @@ impl WorldHost {
         asks: UnboundedSender<crate::tower::Ask>,
     ) {
         self.tower = Some((tower, asks));
+    }
+
+    /// Sends the world changes placed portals ask for to `trips` ([`crate::travel::serve_trips`]).
+    pub(crate) fn set_trips(&mut self, trips: UnboundedSender<crate::travel::Trip>) {
+        self.trips = Some(trips);
+    }
+
+    /// Where the placed object shown as `subject` in `session`'s player's world leads, when it is
+    /// a portal of the install's whose world trvd serves ([`crate::travel::portal_destination`]).
+    fn placed_portal(
+        &self,
+        session: SessionId,
+        subject: i64,
+    ) -> Option<crate::travel::Destination> {
+        let subject = EntityId(u64::try_from(subject).ok()?);
+        let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let object = instance
+            .objects()
+            .find(|object| object.entity == Some(subject))?;
+        let portal = self.registry.content().portals.get(&object.path)?;
+        crate::travel::portal_destination(portal)
+    }
+
+    /// Asks for `session`'s player's world change to `to` ([`crate::travel::serve_trips`]);
+    /// whether it went to be carried out.
+    fn take_trip(&self, session: SessionId, to: crate::travel::Destination) -> bool {
+        let account = self.members.get(&session).map(|member| member.account);
+        let (Some(trips), Some(account)) = (&self.trips, account) else {
+            return false;
+        };
+        trips.send(crate::travel::Trip { account, to }).is_ok()
     }
 
     /// Sends `ask` of `session`'s player to trvd's tower ([`crate::tower`]).
@@ -2985,6 +3122,8 @@ impl WorldHost {
         let now = Instant::now();
         let at = (now, self.registry.wall_ms(now));
         tally::write(store, left.into_iter().collect(), at);
+        let (adventurer, moved) = (member.adventurer.as_ref(), member.adventures_moved);
+        self.keep_adventures_at_leave(store, member.account, adventurer, moved);
         self.keep_crafting_at_leave(store, session, member.account);
         match self.registry.leave(store, session) {
             Ok(departure) => {
@@ -4107,10 +4246,12 @@ impl WorldHost {
         let drained = Instant::now();
         let mut events = self.registry.tick(now);
         events.extend(self.registry.open_next_portals(store));
+        events.extend(self.registry.place_standing_objects(store));
         let ticked = Instant::now();
         let routed_events = events.len();
         self.route_engine(store, events, now);
         self.count_acts();
+        self.follow_adventures(store);
         self.new_login_days(store, now);
         self.pay_badges(store);
         self.pay_contests(store, now);
@@ -6136,7 +6277,7 @@ impl WorldHost {
     /// The block tool broke the placed object on `pos` at `now` (module docs): its owner takes it
     /// away (not audited) and gets its item back ([`Registry::remove_object`]); an admin takes
     /// anyone's, audited as the server naming the account, for nothing. Anyone else's break
-    /// leaves it.
+    /// leaves it, and the breaker gets the cell it holds back.
     fn break_object(
         &mut self,
         store: &mut Store,
@@ -6185,7 +6326,9 @@ impl WorldHost {
                 Err(error) => warn!(%error, "an admin's pick-up failed"),
             }
         } else {
+            // The client took the cell the object holds away itself: it gets it back.
             debug!(session = %session, "not the player's object; it stays");
+            self.show_cells(&[session], world, &[pos]);
         }
     }
 

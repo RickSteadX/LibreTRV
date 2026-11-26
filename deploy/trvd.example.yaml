@@ -78,8 +78,16 @@ world:
   # biomes' draws, and an admin may place them by name. They are the work of the game's developers
   # and of the players and builders the archive's CONTRIBUTORS.md credits: read from your folder,
   # never redistributed. trvd reads their pieces again while it runs, so moving the folder
-  # leaves their dungeons bare until a restart.
+  # leaves their dungeons bare until a restart. The Sky Realm takes its arrival island, its Dark
+  # Heart lairs (lair/radiant) and the red X a lair's end stamps (red_x) from it too; without it
+  # the Sky Realm has a stand-in island and no lair.
   # dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
+  # The size of every ore node in the adventure worlds and the Sky Realm against the official one,
+  # 0.25 to 8: at 2 a Crystallized Cloud mound holds up to 70 cells instead of 35 and a land node
+  # twice as many on average, and the nodes stand as often, so there is about twice the ore.
+  # Absent, data/tuning.yaml's ore.node_scale (1, the official size). A world made before a change
+  # keeps its stored edits on the new ore, so change it between world lifetimes.
+  # ore_node_scale: 1.0
   # A folder of the lairs `trvcap lairs` cut from redacted captures, one
   # {biome}_{number}_{letter}.blueprint each. The adventure worlds place them in the biomes their
   # names give, beside the kits of dungeons (or trvd's own lairs); outposts only by an admin's
@@ -135,6 +143,9 @@ world:
   # death screen shows, and a few seconds later its key brings it back at the spawn (untried on
   # the real client). `off`: a knockout instead, whole again at the spawn.
   # player_death: experimental
+  # What a player who falls out of the world (below y 0, as off a Sky Realm island) meets.
+  # `teleport`, the default: it is put back where it last stood. `off`: it falls on.
+  # void_rescue: teleport
 
 leaderboards:
   # The weekly contests (Effort, Paragon, Infinium and experience boards) with the official

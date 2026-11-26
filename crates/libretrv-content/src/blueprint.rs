@@ -90,6 +90,21 @@ pub fn anchor_prefab<'a>(record: &crate::binfab::Object<'a>) -> Option<&'a str> 
         .find(|path| !path.is_empty())
 }
 
+/// The facing of an object on an anchor whose `w` bits 3 and 4 hold `turns`, in the blueprint's
+/// frame, as a placed object's quarter turns of −90° of yaw each (trvd's `placed_object_yaw`):
+/// the anchor's turns are quarters of +90° from a yaw of 180°, so 0 faces 180°, 1 faces 270°, 2
+/// faces 0° and 3 faces 90°.
+///
+/// OBSERVED, the goldens s1 and c1: 48 of 48 spawn-shrine objects (5 shrines, 2 pads) spawned
+/// with a yaw of `90° · turns + 180°` plus the pad's own turn (4 turned 180°, 1 a quarter); the
+/// wall sign `placeable/sign/static/howto_adv_world_interactive`, unturned on its anchor with its
+/// wall on the anchor's +z, faced 0° on a pad turned 180°, its plate (z −0.45 in its model)
+/// against that wall.
+#[must_use]
+pub const fn anchor_object_turns(turns: u8) -> u8 {
+    (6 - (turns & 3)) & 3
+}
+
 impl Blueprint {
     /// Whether the blueprint has no voxels and no entities (an empty placeholder).
     pub fn is_empty(&self) -> bool {
@@ -156,8 +171,8 @@ pub struct Voxel {
     /// tints at runtime (doc §5).
     pub colour: Colour,
     /// The fourth colour byte (`w` in P4): specular index on solids, opacity level on glass, and on
-    /// entity anchors values 0, 1, 8, 9, 16, 17, 24, 25 (INFERRED: bits 3-4 a quarter turn, bit 0 a
-    /// flag). Carried through unchanged.
+    /// entity anchors values 0, 1, 8, 9, 16, 17, 24, 25 (bits 3-4 a quarter turn,
+    /// [`anchor_object_turns`]; INFERRED: bit 0 a flag). Carried through unchanged.
     pub flags: u8,
 }
 

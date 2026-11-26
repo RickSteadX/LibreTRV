@@ -47,9 +47,9 @@
 //! `trunc(stat14 × 0.1)`, sent as `MAPDATA_BLOCK_DAMAGE` with [`BLOCK_TOOL_POWER`] and the hitter
 //! ([`protocol::block_damage`]). No hit is taken that the client would refuse (section 2.2), and
 //! libretrv-world decides each hit and keeps the wear ([`libretrv_world::wear`]). A block that still
-//! stands regrows tuning.yaml's `wear.regrow_after_ms` after its last hit, as one damage message
-//! with the negative amount (OBSERVED form and delay, docs/research/s1-gameplay-messages.md section
-//! 6.2).
+//! stands heals in fifths, the first tuning.yaml's `wear.regrow_after_ms` after its last hit, each
+//! as one damage message with the negative amount and no actor (OBSERVED form and steps,
+//! docs/research/s1-gameplay-messages.md section 6.2 and the Radiant Ruins capture).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

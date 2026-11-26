@@ -4,16 +4,20 @@
 //! first visit with the session's token and is streamed its columns; the game menu's hub entry
 //! brings it back to the hub the same way. A join of the atlas's other worlds is refused and the
 //! player stays; an admin's `world.tp` moves a player to another world and to a point in it. A join
-//! of a tier above the player's power rank is refused with the requirements' code. The accounts and
-//! the world are made up; the ground is trvd's own.
+//! of a tier above the player's power rank is refused with the requirements' code. The atlas's sky
+//! item takes a player of its power rank to the Sky Realm, made on that visit, and the next visit to
+//! the same one. The accounts and the world are made up; the ground is trvd's own.
 
 mod support;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use libretrv_admin::results::WorldTravel;
-use libretrv_admin::{AccountRef, Request, WorldRef, WorldTpParams};
+use libretrv_admin::{AccountRef, MasterySetParams, Request, WorldRef, WorldTpParams};
 use libretrv_client::{Event, Movement, Session, Vec3};
+use libretrv_content::tables::{MasteryReward, MasteryTable, PowerRankTable, reward_kind};
 use libretrv_world::worlds::ZoneLevel;
 
 use support::e2e::{drain_until, login};
@@ -442,4 +446,109 @@ async fn an_admins_world_change_waits_for_the_client_to_load_its_world() {
         })
         .await;
     assert!(teleport.is_ok(), "{teleport:?}");
+}
+
+/// The placeholder world content with a mastery whose level 1 gives the Sky Realm's power rank.
+fn sky_content() -> Arc<libretrv_world::WorldContent> {
+    let rank = MasteryReward {
+        kind: reward_kind::POWER_RANK,
+        power_rank_key: 1,
+        ..MasteryReward::default()
+    };
+    let mastery = MasteryTable {
+        deltas: vec![0, 0],
+        level_rewards: vec![Vec::new(); 2],
+        recurring: vec![rank],
+        cap: 1,
+        ..MasteryTable::default()
+    };
+    let level = libretrv_world::worlds::SKY_LEVEL;
+    let power_ranks = PowerRankTable {
+        rows: BTreeMap::from([(1, level.power_rank())]),
+    };
+    let placeholder = Arc::unwrap_or_clone(libretrvd::world::tables::placeholder());
+    Arc::new(
+        placeholder
+            .with_power_ranks(power_ranks)
+            .with_mastery(mastery),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm() {
+    let harness = Harness::start_with(Options {
+        world_content: Some(sky_content()),
+        adventure_stream: Some(libretrvd::MapStreamSettings { radius: 32 }),
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_805;
+    let account = harness.allow_and_skip(glyph, "Skyfarer").await;
+    let mut player = login(&harness, glyph).await;
+    let sky = i32::try_from(libretrvd::world::content::SKY_ITEM_ID).unwrap();
+    let level = i32::from(libretrv_world::worlds::SKY_LEVEL.get());
+    // Below Uber 1's power rank of 250 the join is refused, and no world is made for it.
+    player.join_atlas(sky, level, true).await.unwrap();
+    let refused = player.wait_for_event(CHANGE, |event| {
+        matches!(
+            event,
+            Event::WorldChangeRefused { .. } | Event::WorldTransfer { .. }
+        )
+    });
+    let code = libretrvd::protocol::WORLD_REQUIREMENTS_NOT_MET;
+    assert_eq!(refused.await.unwrap(), Event::WorldChangeRefused { code });
+    let skies = |harness: &Harness| {
+        let worlds = harness.server().worlds().into_iter();
+        worlds
+            .filter(|world| world.kind == libretrv_store::WorldKind::SkyRealm)
+            .collect::<Vec<_>>()
+    };
+    assert!(skies(&harness).is_empty());
+
+    // At it, the join goes as the official one did: WORLD_TRANSFER 10 to 12 with the key
+    // `skyrealm`, then a kind-12 assignment of field 6 4.
+    let mut admin = harness.admin().await;
+    let mastery = Request::MasterySet(MasterySetParams {
+        account: AccountRef::Id(libretrv_admin::AccountId(account)),
+        level: 1,
+    });
+    admin.call(&mastery).await.unwrap();
+    player.join_atlas(sky, level, true).await.unwrap();
+    let transfer =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldTransfer { .. }));
+    let expected = Event::WorldTransfer {
+        from_kind: Some(10),
+        to_kind: Some(12),
+        portal_key: "skyrealm".to_owned(),
+    };
+    assert_eq!(transfer.await.unwrap(), expected);
+    let changed =
+        player.wait_for_event(CHANGE, |event| matches!(event, Event::WorldChanged { .. }));
+    let Event::WorldChanged {
+        world_kind,
+        zone_level,
+        ..
+    } = changed.await.unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!((world_kind, zone_level), (Some(12), Some(4)));
+    player.login().await.unwrap();
+    loaded(&mut player).await;
+    let made = skies(&harness);
+    assert_eq!(made.len(), 1, "the Sky Realm, made on the first visit");
+    let world = Some(libretrvd::protocol::wire_world_id(made[0].id));
+    assert_eq!(player.world_id(), world);
+    let definition = libretrvd::reading::parse_world_data(player.world_data().unwrap()).unwrap();
+    assert_eq!(definition.name, libretrvd::protocol::SKY_DISPLAY);
+    assert_eq!(player.column_manifest().unwrap().len(), 64);
+
+    // Home and back: the next visit within its lifetime lands in the same Sky Realm.
+    player.request_hub().await.unwrap();
+    follow_change(&mut player, 12, 10, "").await;
+    player.join_atlas(sky, level, true).await.unwrap();
+    follow_change(&mut player, 10, 12, libretrvd::protocol::SKY_SCENARIO).await;
+    assert_eq!(player.world_id(), world);
+    assert_eq!(skies(&harness).len(), 1, "one Sky Realm");
+    player.close().await;
 }

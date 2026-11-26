@@ -6,6 +6,7 @@
 //! by them with its own ([`crate::mobs`]), both over the cells a world shows its players
 //! ([`crate::Instance::blocks`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use libretrv_content::kiwi::Cell;
@@ -249,6 +250,8 @@ pub struct Blocks<'a> {
     edits: &'a EditLayer,
     plots: &'a Plots,
     transient: &'a Transient,
+    /// The cells players' objects hold (crate::objects), over every other.
+    anchors: &'a HashMap<BlockPos, Cell>,
     /// The flowed cells ([`crate::flow`]), and the liquids they are of.
     layer: &'a Layer,
     liquids: &'a Liquids,
@@ -261,11 +264,13 @@ pub struct Blocks<'a> {
 impl<'a> Blocks<'a> {
     /// The blocks of the world within `bounds` that `generator` makes and `placed`, its edits,
     /// the cornerstones on its plots, the cells the server changed and the flowed cells of
-    /// `liquids`, change, their cells from `catalog`, the open variant when `open`.
+    /// `liquids`, change, with the cells its players' objects hold, `anchors`, over them, their
+    /// cells from `catalog`, the open variant when `open`.
     pub(crate) fn new(
         bounds: &'a libretrv_store::Aabb,
         generator: &'a dyn TerrainGenerator,
         placed: (&'a EditLayer, &'a Plots, &'a Transient, &'a Layer),
+        anchors: &'a HashMap<BlockPos, Cell>,
         (catalog, liquids): (&'a BlockCatalog, &'a Liquids),
         open: bool,
     ) -> Self {
@@ -276,6 +281,7 @@ impl<'a> Blocks<'a> {
             edits,
             plots,
             transient,
+            anchors,
             layer,
             liquids,
             catalog,
@@ -329,8 +335,11 @@ impl<'a> Blocks<'a> {
     }
 
     /// The world's own cell at `pos` under its flowed cells, in the open variant when `open`: a
-    /// standing cornerstone's in its column.
+    /// player's object's where one stands, else a standing cornerstone's in its column.
     pub(crate) fn base_cell(&self, pos: BlockPos, open: bool) -> Option<Cell> {
+        if let Some(&cell) = self.anchors.get(&pos) {
+            return Some(cell);
+        }
         if let Some(shown) = self.plots.shown_at(pos) {
             return shown.cell(self.catalog);
         }
@@ -360,7 +369,8 @@ impl<'a> Blocks<'a> {
     /// [`CellClass`]), read from the terrain's classes ([`ColumnTerrain::class_at`]) where no
     /// cornerstone, edit or server change holds the cell, so an edit counts at once.
     pub fn class_at(&self, pos: BlockPos) -> CellClass {
-        let layered = self.plots.shown_at(pos).is_some()
+        let layered = self.anchors.contains_key(&pos)
+            || self.plots.shown_at(pos).is_some()
             || self.edits.get(pos).is_some()
             || self.transient.get(pos).is_some()
             || self.layer.get(pos).is_some();

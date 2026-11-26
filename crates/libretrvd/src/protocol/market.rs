@@ -149,7 +149,7 @@ pub fn market_update(own: u64, field: u64, value: Val) -> Result<RawMessage, Bui
 }
 
 /// What trvd reads of a search's filter, `class_14054a0f0` (FACT, its ctor `FUN_14054a0f0`; the
-/// search text f3, the price sorting f5 and the unknown f4 and f6 are not read).
+/// price sorting f5 and the unknown f4 and f6 are not read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchFilter {
     /// f0, the collected-state filter: 0 any, 1 not collected, 2 collected, which the answer
@@ -159,7 +159,10 @@ pub struct SearchFilter {
     pub category: String,
     /// f2, the currency's item path; empty for any.
     pub currency: String,
-    /// f8, the item paths the client found for the typed text; empty for any.
+    /// f3, the Item Name typed; empty for none.
+    pub text: String,
+    /// f8, the item paths the client found for the typed text; empty for any when no text was
+    /// typed, and for none when the text matched no item.
     pub items: Vec<String>,
 }
 
@@ -190,6 +193,7 @@ pub fn search_filter(filter: &[u8]) -> Option<SearchFilter> {
         collected,
         category: text(1),
         currency: text(2),
+        text: text(3),
         items,
     })
 }
@@ -506,7 +510,7 @@ mod tests {
             assert_eq!(field(1, 0), None, "an empty slot");
         }
 
-        // The filter: f0, f1, f2 and f8 read, the rest ignored; bytes that do not read refused.
+        // The filter: f0, f1, f2, f3 and f8 read, the rest ignored; bytes that do not read refused.
         let mut filter = ObjectBuilder::new(SEARCH_FILTER_CLASS).unwrap();
         filter
             .set(0, Val::Int(1))
@@ -530,6 +534,7 @@ mod tests {
                 collected: 1,
                 category: "Mount".to_owned(),
                 currency: "item/crafting/flux".to_owned(),
+                text: "key".to_owned(),
                 items: keys.map(str::to_owned).to_vec(),
             }
         );

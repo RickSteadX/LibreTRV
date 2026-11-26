@@ -14,19 +14,36 @@
 //! an object when it places no block and its placement material is a blueprint anchor type or
 //! names a prefab in its field 2; the object's prefab is the one field 2 names, else the item's
 //! own ([`libretrv_content::tables::PlaceableItem::spawn_path`]).
+//!
+//! A player's object holds its cell as its item's material: the cell of the material's block type
+//! and value, its quarter turns in wire bits 27 and 28 ([`ObjectCatalog::anchor`]). OBSERVED: every
+//! station of the goldens' claim raise (24 of 24) came as such a cell under its spawn, kind 5 (the
+//! client's "With Game Object") or 61 for the chests, as their items' materials say, with the
+//! turn there; FACT: the client's building tool writes that word for a placement (`FUN_14077f260`),
+//! and its block tool targets map cells alone (`FUN_140273530`), so an object stood on air is out
+//! of its reach.
 
 use std::collections::HashMap;
 
+use libretrv_content::kiwi::Cell;
 use libretrv_content::tables::PlaceableItems;
 use libretrv_store::{AccountId, MAX_OBJECT_PATH, OBJECT_ROTATIONS, ObjectId, PlacedObject};
 
 use crate::block::BlockCatalog;
+use crate::columns::material_cell;
 use crate::error::RejectReason;
 use crate::events::EntityId;
 use crate::geom::BlockPos;
 
 /// Most objects one world holds; ours (a world's objects go to every player who enters it).
 pub const MAX_WORLD_OBJECTS: usize = 4096;
+
+/// Where an object's cell carries its quarter turns: wire bits 27 and 28, the building tool's
+/// placement value (FACT `FUN_14077f260`; docs/research/protocol-map/world.md section 2.1).
+const ANCHOR_TURN_SHIFT: u32 = 27;
+
+/// The bits of [`ANCHOR_TURN_SHIFT`].
+const ANCHOR_TURN_MASK: u32 = 0b11 << ANCHOR_TURN_SHIFT;
 
 /// A placed object as the world shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -109,6 +126,9 @@ pub struct ObjectItem {
 pub struct ObjectCatalog {
     /// ASCII-lowercased item path to the item.
     by_item: HashMap<String, ObjectItem>,
+    /// ASCII-lowercased spawn path to its item's material cell, unturned (module docs); the
+    /// first of the items placing a spawn wins, in the items' order.
+    anchors: HashMap<String, Cell>,
 }
 
 impl ObjectCatalog {
@@ -121,15 +141,26 @@ impl ObjectCatalog {
         blocks: &BlockCatalog,
         exists: impl Fn(&str) -> bool,
     ) -> Self {
-        let objects = items
+        let objects: Vec<_> = items
             .items
             .iter()
             .filter(|item| item.material.is_anchor() || item.places.is_some())
             .filter(|item| blocks.item_block(&item.path).is_none())
             .filter(|item| check_object(item.spawn_path(), 0).is_ok())
             .filter(|item| exists(item.spawn_path()))
-            .map(|item| (item.path.clone(), item.spawn_path().to_owned()));
-        Self::from_pairs(objects)
+            .collect();
+        let mut catalog = Self::from_pairs(
+            objects
+                .iter()
+                .map(|i| (i.path.clone(), i.spawn_path().to_owned())),
+        );
+        for item in objects {
+            if let Some(cell) = material_cell(item.material) {
+                let spawn = item.spawn_path().to_ascii_lowercase();
+                catalog.anchors.entry(spawn).or_insert(cell);
+            }
+        }
+        catalog
     }
 
     /// A catalog of `(item path, spawn path)` pairs, for fixtures; the first of a path named
@@ -141,7 +172,23 @@ impl ObjectCatalog {
                 .entry(item.to_ascii_lowercase())
                 .or_insert(ObjectItem { item, spawn });
         }
-        Self { by_item }
+        Self {
+            by_item,
+            anchors: HashMap::new(),
+        }
+    }
+
+    /// The cell a player's object spawned from `spawn` holds, turned `rotation` quarter turns
+    /// (module docs): its item's material, the turns in wire bits 27 and 28. `None` when no item
+    /// with a material places it.
+    #[must_use]
+    pub fn anchor(&self, spawn: &str, rotation: u8) -> Option<Cell> {
+        let cell = self.anchors.get(&spawn.to_ascii_lowercase())?;
+        let turns = u32::from(rotation % OBJECT_ROTATIONS) << ANCHOR_TURN_SHIFT;
+        Some(Cell {
+            data: (cell.data & !ANCHOR_TURN_MASK) | turns,
+            ..*cell
+        })
     }
 
     /// The object the held item at `path` places (ASCII case ignored), if it places one.

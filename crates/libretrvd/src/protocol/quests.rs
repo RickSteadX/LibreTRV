@@ -248,3 +248,225 @@ fn statuses(assault: &mut Delta, stage: &Stage) {
     };
     assault.map_count(11, key + 1).expect(IN_SCHEMA);
 }
+
+/// The spawn quest of a Dark Heart (`libretrv_world::dark_hearts`): its component, section 0 its
+/// trigger's prefab, a name and the trigger's cell, f4 the world time of its start (−1 before;
+/// OBSERVED at both starts); section 1 its prisms' prefab, f1 75 (UNKNOWN), its time in seconds,
+/// every prism cell and its turn, and the texts it shows while it runs and before (FACT names,
+/// quests.binfab; OBSERVED on all 27 sightings).
+const SPAWN_QUEST: u64 = 0x1ee;
+
+/// The spawn quest's s1 f1 (OBSERVED 75 on all 27; UNKNOWN, not the count it needs: both runs ended
+/// alike at 61 of 101 and 49 of 84 broken).
+const SPAWN_F1: i64 = 75;
+
+/// The spawn quest's texts: while it runs ("Collect Radiant Shards") and before ("Dark Heart").
+const HEART_TEXTS: [(u64, &str); 2] = [
+    (5, "$Quest_RadiantPrisms_Active"),
+    (6, "$Quest_RadiantPrisms_Inactive"),
+];
+
+/// A Dark Heart's region's shape, 0xC0 f9 f2: 4, a box from the cell f0 to f1 (OBSERVED, 27 of 27;
+/// FACT, shapes 4 to 6 are the box between f0 and f1).
+const HEART_SHAPE: i64 = 4;
+
+/// The marker the quest names, 0xC0 f15 and f16, and its 0x180 f0 once it ended (OBSERVED, 27 of
+/// 27 and 2 of 2): the red X stamped over its lair at its end.
+const HEART_MARKER: &str = "poi/red_x";
+
+/// The completion prefabs' kind in 0x17E f1 (OBSERVED 2 for each of the refuge's 4 portals).
+const PORTAL_KIND: i64 = 2;
+
+/// The components of a Dark Heart's quest past 0xC0 and 0x1EE: its end's marker (0x180), its
+/// trigger's cell (0x266), a list the end sets (0x1A8) and its completion portals (0x17E), each a
+/// flag at its end (OBSERVED; what they do UNKNOWN).
+const MARKER: u64 = 0x180;
+const TRIGGER_CELL: u64 = 0x266;
+const ENDED_LIST: u64 = 0x1a8;
+const PORTALS: u64 = 0x17e;
+
+/// The tags of a Dark Heart's quest, 0xD4 f0 (INFERRED by their lengths, 10 and 9, OBSERVED masked
+/// on all 27; ours the names).
+const HEART_TAGS: [&str; 2] = ["spawnquest", "darkheart"];
+
+/// `WORLD_SPAWN_ENTITY {0: quest, 1: entity, 3/4/5: cell}`: the quest of a Dark Heart, of the
+/// prefab `trigger`, its prisms of the prefab `prism` standing `last` seconds, not started, in the
+/// official order of its components (OBSERVED, 27 sightings): the transform at the trigger's cell,
+/// 0xC0 (its region the lair's box, its marker), 0x1EE, 0x0C, 0xD4, 0x180, 0x266, 0x1A8 and, for a
+/// lair with completion spots, 0x17E. Ours what is left out: 0xC0 f10, f14 and f21, and 0x1EE s0
+/// f1's masked name.
+#[must_use]
+pub fn heart_spawn(
+    quest: &libretrv_world::dark_hearts::HeartQuest,
+    trigger: &str,
+    prism: &str,
+    last: f64,
+) -> RawMessage {
+    let own = encode_sections(&[Object {
+        fields: vec![
+            Field {
+                number: 0,
+                value: Value::Bytes(b""),
+            },
+            Field {
+                number: 2,
+                value: Value::Varint(zigzag(2)),
+            },
+        ],
+    }]);
+    let cell = |cell: [i32; 3]| Val::Ints(cell.map(i64::from).to_vec());
+    let position = quest.at.map(|v| v as f32);
+    let (low, high) = quest.region;
+    let region = Obj::new().with(0, cell(low)).with(1, cell(high));
+    let region = region.with(2, Val::Int(HEART_SHAPE));
+    let region = region.with(3, Val::Floats(position.to_vec()));
+    let mut controller = Body::new(CONTROLLER).expect(IN_SCHEMA);
+    controller
+        .set(9, Val::Obj(region))
+        .and_then(|c| c.set(15, Val::Str(HEART_MARKER.to_owned())))
+        .and_then(|c| c.set(16, Val::Str(HEART_MARKER.to_owned())))
+        .expect(IN_SCHEMA);
+    let mut spawn = Body::new(SPAWN_QUEST).expect(IN_SCHEMA);
+    let cells = quest.prisms.iter().map(|&(at, _)| cell(at)).collect();
+    let turns = quest
+        .prisms
+        .iter()
+        .map(|&(_, turns)| Val::Int(turns.into()));
+    let fields = [
+        (0, 0, Val::Str(trigger.to_owned())),
+        (0, 1, Val::Str(String::new())),
+        (0, 2, cell(quest.at)),
+        (1, 0, Val::List(vec![Val::Str(prism.to_owned())])),
+        (1, 1, Val::Int(SPAWN_F1)),
+        (1, 2, Val::F64(last)),
+        (1, 3, Val::List(cells)),
+        (1, 4, Val::List(turns.collect())),
+    ];
+    let texts = HEART_TEXTS.map(|(num, text)| (1, num, Val::Str(text.to_owned())));
+    for (section, num, value) in fields.into_iter().chain(texts) {
+        spawn.set_in(section, num, value).expect(IN_SCHEMA);
+    }
+    let mut tags = Body::new(0xd4).expect(IN_SCHEMA);
+    let named = HEART_TAGS.map(|tag| Val::Str(tag.to_owned())).to_vec();
+    tags.set(0, Val::List(named)).expect(IN_SCHEMA);
+    let mut marker = Body::new(MARKER).expect(IN_SCHEMA);
+    marker.set(0, Val::Str(String::new())).expect(IN_SCHEMA);
+    let mut trigger_cell = Body::new(TRIGGER_CELL).expect(IN_SCHEMA);
+    trigger_cell.set(0, cell(quest.at)).expect(IN_SCHEMA);
+    let mut entity = EntityBuilder::new(QUEST_KIND_BYTE, quest.quest.0.cast_signed());
+    entity
+        .push_raw(0x00, own)
+        .push(&transform(position, None, None))
+        .push(&controller)
+        .push(&spawn)
+        .push_default(0x0c)
+        .expect(IN_SCHEMA)
+        .push(&tags)
+        .push(&marker)
+        .push(&trigger_cell)
+        .push_default(ENDED_LIST)
+        .expect(IN_SCHEMA);
+    if !quest.portals.is_empty() {
+        let mut portals = Body::new(PORTALS).expect(IN_SCHEMA);
+        let n = quest.portals.len();
+        portals
+            .set(
+                0,
+                Val::List(quest.portals.iter().map(|&at| cell(at)).collect()),
+            )
+            .and_then(|p| p.set(1, Val::List(vec![Val::Int(PORTAL_KIND); n])))
+            .and_then(|p| p.set(2, Val::List(vec![Val::F32(0.0); n])))
+            .expect(IN_SCHEMA);
+        entity.push(&portals);
+    }
+    let mut fields = vec![
+        RawField::new(0, RawValue::Varint(quest.quest.0)),
+        RawField::bytes(1, entity.assemble()),
+    ];
+    fields.extend(cell_fields(3, position));
+    RawMessage {
+        type_id: wire::WorldSpawnEntity::TYPE_ID,
+        fields,
+    }
+}
+
+/// The frame of a Dark Heart's quest's change (OBSERVED, both runs): at its start its 0x1EE s0 f4,
+/// the world time of the start in the recipient's clock `started`, and its trigger's body passing
+/// hits (`armed`: its prefab has a rigid body) and its sign on (OBSERVED at the start by a hit; ours
+/// at the Loot key's); at its end `QuestRewardsGranted` where `granted` says, then 0xC0 f12, the
+/// marker named and set in 0x180, 0x1A8 f1 and, with `portals`, 0x17E f3. A player who comes after
+/// the end (`granted` none) is shown the trigger as the start left it too, as those present saw it
+/// (ours: no capture holds a late join).
+#[must_use]
+pub fn heart_change(
+    quest: u64,
+    trigger: u64,
+    (started, armed): (Option<f64>, bool),
+    ended: Option<(Option<[f32; 3]>, bool)>,
+) -> Vec<RawMessage> {
+    let mut frame = Vec::new();
+    let mut run = UpdateBuilder::new();
+    if let Some((granted, portals)) = ended {
+        let event = net_event::QUEST_REWARDS_GRANTED;
+        let component = net_event::QUEST_CONTROLLER_COMPONENT;
+        let rewards = granted.map(|at| action_event(quest, event, &[Param::Vec3f(at)], component));
+        frame.extend(rewards);
+        let mut controller = Delta::new(CONTROLLER).expect(IN_SCHEMA);
+        controller.set(12, Val::Bool(true)).expect(IN_SCHEMA);
+        let mut marker = Delta::new(MARKER).expect(IN_SCHEMA);
+        marker
+            .set(0, Val::Str(HEART_MARKER.to_owned()))
+            .and_then(|m| m.set(1, Val::Bool(true)))
+            .expect(IN_SCHEMA);
+        let mut list = Delta::new(ENDED_LIST).expect(IN_SCHEMA);
+        list.set(1, Val::Bool(true)).expect(IN_SCHEMA);
+        run.push_delta(&controller)
+            .push_delta(&marker)
+            .push_delta(&list);
+        if portals {
+            let mut portals = Delta::new(PORTALS).expect(IN_SCHEMA);
+            portals.set(3, Val::Bool(true)).expect(IN_SCHEMA);
+            run.push_delta(&portals);
+        }
+        frame.push(entity_update(quest, &[run.bytes()]));
+        if granted.is_none() {
+            frame.push(heart_armed(trigger, armed));
+        }
+        return frame;
+    }
+    let Some(started) = started else {
+        return frame;
+    };
+    let mut spawn = Delta::new(SPAWN_QUEST).expect(IN_SCHEMA);
+    spawn.set_in(0, 4, Val::F64(started)).expect(IN_SCHEMA);
+    run.push_delta(&spawn);
+    frame.push(entity_update(quest, &[run.bytes()]));
+    frame.push(heart_armed(trigger, armed));
+    frame
+}
+
+/// A started Dark Heart's trigger: its body passing hits (0x0A f11 0) when `armed`, and its sign
+/// on (0xCE f2).
+fn heart_armed(trigger: u64, armed: bool) -> RawMessage {
+    let mut shown = UpdateBuilder::new();
+    if armed {
+        let mut body = Delta::new(wires::RIGID_BODY).expect(IN_SCHEMA);
+        body.set(11, Val::Int(0)).expect(IN_SCHEMA);
+        shown.push_delta(&body);
+    }
+    let mut sign = Delta::new(SIGN).expect(IN_SCHEMA);
+    sign.set(2, Val::Bool(true)).expect(IN_SCHEMA);
+    shown.push_delta(&sign);
+    entity_update(trigger, &[shown.bytes()])
+}
+
+/// The update after a prism's birth in its frame: 0x142 f0, the seconds after which it removes
+/// itself, the Dark Heart's time (OBSERVED 45.0, 185 of 185; FACT the field).
+#[must_use]
+pub fn prism_lifetime(prism: u64, last: f64) -> RawMessage {
+    let mut life = Body::new(0x142).expect(IN_SCHEMA);
+    life.set(0, Val::F64(last)).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&life);
+    entity_update(prism, &[run.bytes()])
+}

@@ -12,6 +12,14 @@
 //! out by the client's column rule ([`PlacedDungeon::cells`]). An admin may place a kit in a hex
 //! ([`AdventureGround::with_placed`], `trvctl world dungeon place`), alone and by the large
 //! dungeon's rules.
+//!
+//! A biome whose row places its lairs in the air ([`DungeonRow::air`], the Sky Realm's islands)
+//! draws a hex's lair count by the same weights, each a design not yet used in the hex at a point
+//! of the hex, its record (its boss spot) at a height drawn from the row's deciles, with no floor
+//! or ramp (`PlacedDungeon::at_height`): its cells take the place of whatever ground they meet.
+//! Only the spawn's hex holds none; the rest of the rules are the land's: inside the hex's cell
+//! with [`CLEAR_MARGIN`] around it, `site_gap` from the hex's other lairs, within the world's
+//! height; and no natural ground stands over it ([`Refusal::Covered`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use libretrv_content::dungeon::Kit;
 use libretrv_content::kiwi::Cell;
 
+use super::sky::land;
 use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
@@ -99,6 +108,9 @@ pub enum Refusal {
     /// The point, or the median ground around the lair, lies on the shore or in the sea, or the
     /// lair reaches past the world's height.
     Sea,
+    /// A lair in the air has natural ground over its pieces (OBSERVED: none of the Radiant Ruins'
+    /// air currents over a lair's source ran into an island).
+    Covered,
 }
 
 /// A hex's dungeons, in the order they were placed, and how many of its lair sites' points each
@@ -181,7 +193,10 @@ impl DungeonPlan {
             for value in row.lairs.iter().chain([&recipe, &row.large]) {
                 fnv(&mut digest, &value.to_le_bytes());
             }
-            fnv(&mut digest, &[row.from_tier.get()]);
+            fnv(&mut digest, &[row.from_tier.get(), u8::from(row.mobs)]);
+            for height in row.air.iter().flatten() {
+                fnv(&mut digest, &height.to_le_bytes());
+            }
         }
         let t = &self.tuning;
         for blocks in [t.site_gap, t.large_gap, t.site_spread] {
@@ -324,7 +339,7 @@ impl AdventureGround {
     #[must_use]
     pub fn with_dungeons(mut self, kits: Kits) -> Self {
         self.dungeons = Arc::new(DungeonPlan::new(kits, Data::builtin()));
-        self.cells = super::CellMemo::default();
+        self.forget();
         self
     }
 
@@ -357,7 +372,7 @@ impl AdventureGround {
         plan.placed = old.placed.clone();
         change(&mut plan);
         self.dungeons = Arc::new(plan);
-        self.cells = super::CellMemo::default();
+        self.forget();
         self
     }
 
@@ -421,20 +436,22 @@ impl AdventureGround {
         hex: Hex,
         refused: &mut BTreeMap<Refusal, usize>,
     ) -> Vec<PlacedDungeon> {
-        if hex.distance(Hex::ORIGIN) <= 1 {
-            return Vec::new();
-        }
         let Some(zone) = self.zone_of(hex) else {
             return Vec::new();
         };
         let zone = &self.recipe.zones[zone];
-        if zone.role != ZoneRole::Biome {
+        let (biome, plan) = (zone.biome, &*self.dungeons);
+        let air = plan.rows[&biome].air;
+        let start = if air.is_some() { 0 } else { 1 };
+        if zone.role != ZoneRole::Biome || hex.distance(Hex::ORIGIN) <= start {
             return Vec::new();
         }
-        let (biome, plan) = (zone.biome, &*self.dungeons);
         let draw = |salt: u64| {
             mix(self.seed ^ mix(0xD0_6E00 ^ salt ^ mix(hex.q as u64 ^ mix(hex.r as u64))))
         };
+        if let Some(air) = air {
+            return self.air_lairs(hex, biome, &air, draw, refused);
+        }
         if let Some(name) = plan.placed.get(&hex) {
             let named: Vec<Arc<Kit>>;
             let kits = match name.as_str() {
@@ -487,6 +504,97 @@ impl AdventureGround {
         placed
     }
 
+    /// The lairs in the air of `hex`, of `biome`, whose row's record heights are `air`, by the
+    /// draw `draw` (module docs), counting in `refused` the points each test refused. An admin's
+    /// kit placed in the hex stands alone, as its only lair.
+    fn air_lairs(
+        &self,
+        hex: Hex,
+        biome: Biome,
+        air: &[f64; 11],
+        draw: impl Fn(u64) -> u64,
+        refused: &mut BTreeMap<Refusal, usize>,
+    ) -> Vec<PlacedDungeon> {
+        let plan = &*self.dungeons;
+        let named: Vec<Arc<Kit>>;
+        let (lairs, count) = match plan.placed.get(&hex) {
+            Some(name) => {
+                let list = plan.kits.list().iter();
+                named = list.filter(|kit| kit.name == *name).cloned().collect();
+                (&named[..], 1)
+            }
+            None => {
+                let count = weighted(&plan.rows[&biome].lairs, unit(draw(0x517E)));
+                (plan.drawn(biome, KitClass::Lair), count as u64)
+            }
+        };
+        let kits: Vec<&Arc<Kit>> = lairs.iter().collect();
+        let (mut used, mut placed) = (BTreeSet::new(), Vec::new());
+        for site in 0..count {
+            let draw = |salt: u64| draw(mix(0x517E ^ site) ^ salt);
+            let Some(kit) = drawn_kit(&plan.kits, &kits, &used, draw(1), draw(2)) else {
+                continue;
+            };
+            used.insert(plan.kits.design_of(kit));
+            let Some(layout) = (0..ASSEMBLY_TRIES).find_map(|n| assemble(kit, draw(3 + n))) else {
+                continue;
+            };
+            let tries = u64::from(plan.tuning.site_tries);
+            let lair = (0..tries).find_map(|n| {
+                let point = self.point_in(hex, [0, 1, 2].map(|k| draw(0x100 + 3 * n + k)));
+                // Within the world's height: the conversion is exact.
+                let y = land::percentile(air, unit(draw(0x200 + n))).round() as i32;
+                match self.air_lair_at(hex, kit, &layout, point, y, &placed) {
+                    Ok(lair) => Some(lair),
+                    Err(refusal) => {
+                        *refused.entry(refusal).or_default() += 1;
+                        None
+                    }
+                }
+            });
+            placed.extend(lair);
+        }
+        placed
+    }
+
+    /// `layout` of `kit` as a lair of `hex` in the air, its root's plug at `point`, its record at
+    /// the height `y`, beside `others`, the hex's lairs so far, if the point holds it (module
+    /// docs).
+    fn air_lair_at(
+        &self,
+        hex: Hex,
+        kit: &Arc<Kit>,
+        layout: &Layout,
+        [x, z]: [i32; 2],
+        y: i32,
+        others: &[PlacedDungeon],
+    ) -> Result<PlacedDungeon, Refusal> {
+        let lair = PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, 0, z])
+            .with_class(self.dungeons.kits.class_of(kit));
+        let record = lair.record_spot()[1];
+        let lair = lair.at_height(y - record);
+        self.fits(hex, &lair)?;
+        let gap = self.dungeons.tuning.site_gap;
+        if !others.iter().all(|other| apart(&lair, other, gap)) {
+            return Err(Refusal::Gap);
+        }
+        // Open sky over it: no natural ground over its highest cell, read every few blocks.
+        let ((_, high), sky) = (lair.bounds(), self.sky.as_ref());
+        let along = |low: i32, high: i32| (low..high).step_by(4).chain([high]);
+        let covered = lair.footprints().iter().any(|&(low, top)| {
+            along(low[0], top[0]).any(|x| {
+                along(low[1], top[1]).any(|z| {
+                    let ground = sky.and_then(|sky| sky.land().natural_top(x, z));
+                    ground.is_some_and(|(y, _)| y > high[1])
+                })
+            })
+        });
+        if covered {
+            return Err(Refusal::Covered);
+        }
+        Ok(lair)
+    }
+
     /// A kit of `kits` at `hex`'s site, its root's plug one cell above the median natural ground
     /// around its footprints (module docs).
     fn at_site(
@@ -516,7 +624,7 @@ impl AdventureGround {
     /// its root's plug one cell above that ground's median, its ramp ([`FLOOR_RAMP`]) half the
     /// largest step from its floor to that ground. `None` where the floor would lie on the shore
     /// or in the sea.
-    fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
+    pub(super) fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
         let around = self.ground_around(&placed);
         let floor = *around.get(around.len() / 2)?;
         if floor <= SEA_LEVEL + 1 {
@@ -530,7 +638,7 @@ impl AdventureGround {
 
     /// Whether `placed`, a dungeon of `hex`, stays within the world's height, inside the hex's
     /// cell with [`CLEAR_MARGIN`] around it, and with its ramp clear of the spawn's plateau.
-    fn fits(&self, hex: Hex, placed: &PlacedDungeon) -> Result<(), Refusal> {
+    pub(super) fn fits(&self, hex: Hex, placed: &PlacedDungeon) -> Result<(), Refusal> {
         let (low, high) = placed.layout.bounds(&placed.kit);
         if placed.origin[1] + low[1] < 4 || placed.origin[1] + high[1] > 255 {
             return Err(Refusal::Sea);
@@ -740,21 +848,24 @@ impl AdventureGround {
     }
 
     /// The height at `(x, z)` with the floors, `height` the natural one: under a lot's floor in
-    /// its column ([`super::lots`]), a dungeon's floor within its pieces' footprints, easing back
-    /// to `height` over the dungeons' ramps around them ([`eased`]), `height` elsewhere.
+    /// its column ([`super::lots`]), a dungeon's or a spawn shrine's ([`super::shrines`]) floor
+    /// within its pieces' footprints, easing back to `height` over their ramps around them
+    /// ([`eased`]), `height` elsewhere.
     pub(super) fn padded(&self, x: i32, z: i32, height: i32) -> i32 {
         if let Some(lot) = self.lot_of(x, z) {
             return lot.floor - 1;
         }
-        if self.dungeons.is_empty() {
+        if self.dungeons.is_empty() && !self.has_shrines() {
             return height;
         }
-        let near = self.dungeons_covering(x, z, FLOOR_RAMP_MOST);
-        eased(
-            height,
-            near.iter()
-                .map(|dungeon| (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor())),
-        )
+        let near = if self.dungeons.is_empty() {
+            Vec::new()
+        } else {
+            self.dungeons_covering(x, z, FLOOR_RAMP_MOST)
+        };
+        let dungeons =
+            (near.iter()).map(|dungeon| (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor()));
+        eased(height, self.shrine_floors(x, z).chain(dungeons))
     }
 
     /// Whether nothing grows at `(x, z)`: in a lot, or [`AdventureGround::near_dungeon`].
@@ -762,15 +873,18 @@ impl AdventureGround {
         self.lot_of(x, z).is_some() || self.near_dungeon(x, z)
     }
 
-    /// Whether `(x, z)` lies within [`CLEAR_MARGIN`] of a dungeon's pieces.
+    /// Whether `(x, z)` lies within [`CLEAR_MARGIN`] of a dungeon's pieces or a spawn shrine's.
     pub(super) fn near_dungeon(&self, x: i32, z: i32) -> bool {
         self.meets_dungeon([x, z], [x, z])
     }
 
     /// Whether the box of block columns from `low` to `high`, both inclusive, comes within
-    /// [`CLEAR_MARGIN`] of a dungeon's pieces. The box is a few blocks across, as a decoration's
-    /// reach is: the dungeons near its centre's map column cover it.
+    /// [`CLEAR_MARGIN`] of a dungeon's pieces or a spawn shrine's. The box is a few blocks across,
+    /// as a decoration's reach is: the dungeons near its centre's map column cover it.
     pub(super) fn meets_dungeon(&self, low: [i32; 2], high: [i32; 2]) -> bool {
+        if self.meets_shrine(low, high) {
+            return true;
+        }
         if self.dungeons.is_empty() {
             return false;
         }
@@ -811,8 +925,12 @@ impl AdventureGround {
         cells
     }
 
-    /// The dungeons' cell at `(x, y, z)`: `Some` where a dungeon holds a block or a carve's air.
+    /// The dungeons' cell at `(x, y, z)`: `Some` where a spawn shrine or a dungeon holds a block
+    /// or a carve's air.
     pub(super) fn dungeon_cell(&self, x: i32, y: i32, z: i32) -> Option<Cell> {
+        if let Some(cell) = self.shrine_cell(x, y, z) {
+            return Some(cell.unwrap_or(AIR_CELL));
+        }
         if self.dungeons.is_empty() {
             return None;
         }

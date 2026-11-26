@@ -94,6 +94,7 @@ fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
                 owner: None,
                 from: None,
                 ai_flags: 0,
+                scale: 1.0,
             }
         })
         .collect();
@@ -5018,4 +5019,98 @@ fn the_installs_firefly_is_born_at_three_quarters_of_its_levels_health() {
     let firefly = content.data.find("firefly").unwrap();
     let seed = content.mob_seed(firefly, 0, libretrv_world::mobs::MobRole::Normal);
     assert_eq!(seed.max_health, 825.0);
+}
+
+/// A Radiant Giant carries its fixed numbers whatever the zone level; about 45 % are born
+/// affixed, 1.5 times as large, a few of them with a brute's health; and the Sky Realm's open
+/// ground stands them alone on the islands' grass, none on the big island, at about one per 19,000
+/// of the islands' block columns.
+#[test]
+fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() {
+    use libretrv_world::AdventureGround;
+    use libretrv_world::mobs::MobRole;
+    use libretrv_world::spawner::{OpenGround, populate};
+    use libretrv_world::worlds::{Biome, TierWorld};
+    let content = crate::common::content();
+    let data = libretrv_world::data::Data::builtin();
+    let giant = data.find("radiant_giant").unwrap();
+    for level in [0, 4, 12] {
+        let seed = content.mob_seed(giant, level, MobRole::Normal);
+        assert_eq!((seed.max_health, seed.level), (184_999.0, Some(8)));
+        for (stat, value) in [
+            (0, 12.0),
+            (1, 12.0),
+            (6, 7_170.29),
+            (12, 22.49),
+            (18, 100.0),
+        ] {
+            assert_eq!(seed.stats.stat(stat), value, "stat {stat} at level {level}");
+            assert!(seed.told.contains(&stat));
+        }
+    }
+    let births: Vec<MobSeed> = (0..4_000)
+        .map(|key| content.resident_seed(giant, 4, key))
+        .collect();
+    let affixed = births.iter().filter(|seed| seed.scale == 1.5).count();
+    assert!((1_600..=2_000).contains(&affixed), "{affixed}");
+    let plain = content.mob_seed(giant, 4, MobRole::Normal).bounds;
+    let brutes = births.iter().filter(|seed| seed.max_health == 209_999.0);
+    let brutes: Vec<_> = brutes.collect();
+    assert!((40..=140).contains(&brutes.len()), "{}", brutes.len());
+    assert!(brutes.iter().all(|seed| seed.scale == 1.5));
+    assert!(
+        brutes
+            .iter()
+            .all(|seed| seed.bounds == plain.map(|side| side * 1.5))
+    );
+
+    let ground = AdventureGround::new(TierWorld::sky(0x5eed), crate::worlds::template()).unwrap();
+    let sky = ground.sky().unwrap();
+    let bounds = libretrv_store::Aabb::from_corners([-8_192, 0, -8_192], [8_192, 255, 8_192]);
+    let open = OpenGround {
+        ground: &ground,
+        bounds: &bounds,
+    };
+    let biome = |x, z| {
+        let zone = ground.zone_at(x, z);
+        zone.map(|zone| ground.recipe().zones[zone].biome)
+    };
+    let (mut homes, mut islands) = (Vec::new(), 0);
+    for cx in -64..64 {
+        for cz in -64..64 {
+            let origin = [cx * 16, cz * 16];
+            for (x, z) in (0..16)
+                .step_by(4)
+                .flat_map(|x| (0..16).step_by(4).map(move |z| (x, z)))
+            {
+                let islands_here =
+                    biome(origin[0] + x, origin[1] + z) == Some(Biome::RadiantIslands);
+                islands += 16 * usize::from(islands_here);
+            }
+            let spawn = [64.0, 100.0, -64.0];
+            let residents = populate(0x5eed, origin, &open, spawn, data, &|_| true);
+            assert!(residents.len() <= 1);
+            homes.extend(residents.into_iter().map(|resident| {
+                assert_eq!(resident.kind, giant);
+                resident.home
+            }));
+        }
+    }
+    for &[x, y, z] in &homes {
+        assert_eq!(biome(x, z), Some(Biome::RadiantIslands));
+        assert_eq!(sky.land().natural_top(x, z), Some((y - 1, true)));
+    }
+    let per = islands as f64 / homes.len() as f64;
+    // Mostly alone (OBSERVED: the nearest a median 46 away).
+    let mut near: Vec<f64> = (homes.iter())
+        .map(|a| {
+            let others = homes.iter().filter(|b| *b != a);
+            let away = others.map(|b| f64::from((a[0] - b[0]).pow(2) + (a[2] - b[2]).pow(2)));
+            away.fold(f64::MAX, f64::min).sqrt()
+        })
+        .collect();
+    near.sort_by(f64::total_cmp);
+    let median = near[near.len() / 2];
+    assert!((30.0..=70.0).contains(&median), "{median}");
+    assert!((15_000.0..=24_000.0).contains(&per), "one per {per:.0}");
 }

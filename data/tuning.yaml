@@ -63,6 +63,7 @@ dungeons:
   site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it; ours
   recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
   wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
+  standing_reach: 64          # a dungeon whose spots stand no mob (the Sky Realm's lairs) wakes this near, its teleporters in sight; ours, at most 64 (adventure::dungeons::NEAR_MARGIN)
   sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
   check_ms: 500               # the dungeons are looked at this often; ours
   enemies: 8                  # the most mobs at its enemy spots; ours
@@ -72,6 +73,13 @@ dungeons:
   portal_reach: 6.0           # a player this near a portal uses it; ours: about a loot cube's 7 (the Loot key)
   teleporters: 4              # the most teleporter pairs; ours
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
+
+# A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.
+dark_heart:
+  last_ms: 45000              # its prisms stand this long, then it ends; OBSERVED 44.98 and 45.00 s, FACT its 0x1EE f2 45.0
+  removal_ms: 40              # the unbroken prisms go this long after the end; OBSERVED 40 ms, 2 of 2
+  experience: 46              # each player its end credits gains this, before xp.slowdown; OBSERVED 46, 2 of 2
+  reach: 64.0                 # the players within this of its trigger share its end; ours (the one player present was 0 to 60 away)
 
 # Hits and health (libretrv_world::combat).
 combat:
@@ -115,7 +123,7 @@ allies:
   start_after: 1.5            # one farther than this sets off; OBSERVED p50 1.46 and 1.81
   speed_step: 0.5             # blocks a second: a slower player counts as standing, a bigger change starts a new leg; ours
   follow_margin: 0.5          # a walking minion standing within its 0xDE f5 sets off past f5 by this; ours, as start_after over keep_near
-  catch_up: 24.0              # one farther than this is put back beside it; OBSERVED p50 24
+  catch_up: 24.0              # one farther than this is put back beside its standing player, or made anew beside one in the air; OBSERVED p50 24
   beside: [1.0, 0.0]          # where it is put, off its player on the ground plane, inside start_after; ours
   behind: 1.0                 # an attached familiar is born this far behind its player's facing, at its height; OBSERVED 4 of 4
   turn: 0.35                  # a smaller turn keeps its heading, in radians; ours
@@ -176,7 +184,8 @@ gear:
 
 # Worn blocks and placed objects (libretrv_world::wear).
 wear:
-  regrow_after_ms: 5000       # a worn block regrows this long after its last hit; OBSERVED about 5 s
+  regrow_after_ms: 5000       # a worn block heals this long after its last hit, then again as often; OBSERVED 5.0 s (the Radiant Ruins capture, 1,269 heals)
+  regrow_share: 0.2           # each heal, of the kind's maximum health, at most the damage left; OBSERVED a fifth, 1,269 of 1,269 heals over four kinds
   object_max_health: 200      # a placed object's health against the block tool; ours, until a capture shows it
   max_worn_blocks: 4096       # most worn blocks a world keeps; past them only a hit that wears a block out is kept, until its break; ours
   trample_power: 1000         # the power of a rider's block converter's hits, in 0xA0 f3; OBSERVED
@@ -212,3 +221,34 @@ walks:
 flask:
   use_cooldowns:
     collections/flask/vial_auto: 60   # ours, a trial; official 0 (FACT 0x10E s1.f3 = 0, flask_auto_use s2.f4 = 0; OBSERVED 7 saves 1.7 to 137 s apart)
+
+# The ore (libretrv_world::adventure::ore). A world's config may give its own (world.ore_node_scale).
+ore:
+  node_scale: 1.0             # the size of every ore node against the official one, 0.25 to 8: a cap of 35 cells becomes 35 x this, a mean this times as large, the node's walks, band and spacing the cube root of it; nodes stand as often as at 1, so ore per column grows with it; 1 is the official size (OBSERVED for the Sky Realm, INFERRED for the land)
+
+# The Sky Realm's water at generation (libretrv_world::adventure::sky::water): the still water of its water rocks and
+# lairs pours by the run-time flow's rules (data/liquids.yaml's water). OBSERVED, the Radiant Ruins capture: 313 pours
+# fed by still water hold 97 % of its 110,568 flowing cells; one cell's farthest from its still water 36 blocks; the largest
+# pour 3,264 cells.
+sky_water:
+  reach: 40                   # blocks from its still water (the box of a rock's or lair's cells) a pour lays cells within; ours, past the 36 seen
+  seek: 4                     # blocks a resting cell looks for a drop: it flows only toward the nearest within them, else every way; INFERRED from the levels 1 to 7 a cell deep on the ground in like numbers (a channel's, not a sheet's)
+  cells_most: 4096            # cells one rock's or lair's pour lays at most; ours, past the 3,264 seen
+  pool_share: 0.001           # of the still cells, those that are a fishing pool instead; OBSERVED 6 pools in rocks' water among 6,335 still cells
+  pool: placeable/fishingpools/water/normal_mix   # the pool's item; ours (the capture masks the pools' bodies); a name the install lacks lays none
+
+# A player below the world (libretrv_world::void_rescue; trvd's world.void_rescue turns it off). The official rule is
+# UNKNOWN: the Radiant Ruins capture holds no fall out of the world (its lowest solid cell is at y 20).
+void:
+  below: 0.0                  # a move reported below this height is put back where the player last stood; ours
+  stand_slack: 0.05           # a player stands when its feet are this near a whole block height over a solid cell; OBSERVED every standing sample at a whole height
+  again_after_ms: 2000        # the next rescue waits this long, while the client takes the first; ours
+
+# The grass and dirt tick around the players (libretrv_world::grow), in the hub, adventure worlds and the Sky Realm. OBSERVED, the Radiant Ruins capture:
+# 5,431 grass cells to dirt and 117 dirt cells to grass, all within 33 blocks of the player and 18 below to 16 above it.
+turf:
+  every_ms: 250               # a tick this often; INFERRED from 4,277 block changes of one or two cells over 17 minutes
+  reach: 32                   # blocks from a player, a radius (64 across); OBSERVED the farthest change 33 blocks away
+  height: 16                  # blocks up and down around a player; OBSERVED 18 below to 16 above
+  to_dirt: 0.087              # a minute, each grass cell under a solid one; OBSERVED 5,345 changes over 61,514 cell-minutes
+  to_grass: 0.13              # a minute, each dirt cell under air; OBSERVED 110 changes over 850 cell-minutes

@@ -468,7 +468,7 @@ mod tests {
         let err = "nope".parse::<WorldKind>().unwrap_err();
         assert_eq!(
             err.to_string(),
-            r#"unknown world kind "nope"; expected one of: hub, adventure, cornerstone, run, tower_lobby, club, vault_club"#
+            r#"unknown world kind "nope"; expected one of: hub, adventure, cornerstone, run, tower_lobby, club, vault_club, sky_realm"#
         );
     }
 }

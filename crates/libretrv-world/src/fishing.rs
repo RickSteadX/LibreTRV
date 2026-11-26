@@ -107,7 +107,6 @@ pub struct FishingData {
     liquids: BTreeMap<u16, String>,
     honey: Honey,
     junk: Junk,
-    held_back: BTreeSet<String>,
     waits: Waits,
     rares: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pools: BTreeMap<String, Vec<String>>,
@@ -155,7 +154,6 @@ struct FishingFile {
     liquids: BTreeMap<u16, String>,
     honey: Honey,
     junk: Junk,
-    held_back: Vec<String>,
     waits: Waits,
     rares: BTreeMap<String, serde_norway::Value>,
     pools: BTreeMap<String, serde_norway::Value>,
@@ -221,7 +219,6 @@ impl FishingData {
             liquids: file.liquids,
             honey: file.honey,
             junk: file.junk,
-            held_back: file.held_back.into_iter().collect(),
             waits: file.waits,
             rares,
             pools,
@@ -247,30 +244,20 @@ impl FishingData {
         &self.junk.item
     }
 
-    /// Whether the fish `path` is held back until its world is served.
-    #[must_use]
-    pub fn held_back(&self, path: &str) -> bool {
-        self.held_back.contains(path)
-    }
-
-    /// The names of the data that `book` lacks: the starter pole, a held-back fish, a place's
-    /// rare (`item/fish/<liquid>/<name>`).
+    /// The names of the data that `book` lacks: the starter pole, a place's rare
+    /// (`item/fish/<liquid>/<name>`).
     #[must_use]
     pub fn unknown_in(&self, book: &FishingBook) -> Vec<String> {
         let pole = std::iter::once(&self.starter_pole).filter(|pole| book.pole(pole).is_none());
-        let held = self
-            .held_back
-            .iter()
-            .filter(|fish| book.fish(fish).is_none());
         let rares = self.rares.iter().flat_map(|(liquid, row)| {
             let names = row.values().flatten();
             names.map(move |name| format!("item/fish/{liquid}/{name}"))
         });
         let rares = rares.filter(|fish| book.fish(fish).is_none());
-        pole.chain(held).cloned().chain(rares).collect()
+        pole.cloned().chain(rares).collect()
     }
 
-    /// Whether the fish `path` may be drawn: not held back and not waiting for its rod or event.
+    /// Whether the fish `path` may be drawn: not waiting for its rod or event.
     fn drawable(&self, path: &str, fish: &Fish) -> bool {
         let name = path.rsplit('/').next().unwrap_or(path);
         let waits = (fish.tags.iter()).any(|tag| self.waits.tags.contains(tag))
@@ -279,7 +266,7 @@ impl FishingData {
                 .names
                 .iter()
                 .any(|part| name.contains(part.as_str()));
-        !waits && !self.held_back(path)
+        !waits
     }
 
     /// Whether the open-liquid rare `path` of `liquid` is one of `place`'s (else the liquid's
@@ -1284,6 +1271,7 @@ impl Registry {
             let def = self.content().items.get(&stack.prefab);
             let rarity = def.map_or(0, |def| def.rarity);
             debug!(%fisher, prefab = %stack.prefab, "a catch landed");
+            let caught_prefab = stack.prefab.clone();
             let drop = LootDrop {
                 owner: fisher,
                 at,
@@ -1304,7 +1292,7 @@ impl Registry {
             if let Some(instance) = self.instance_mut(world) {
                 events.extend(instance.fish_pool(fisher, landed.fished.0));
             }
-            self.note_act(fisher, Act::Fished);
+            self.note_act(fisher, Act::Fished(caught_prefab));
         }
         events
     }
@@ -1336,8 +1324,8 @@ mod tests {
     use super::*;
 
     /// A book of the install's shape for lava and water: their open lists' commons, uncommons and
-    /// rares as 103-457 holds them in part, water's pool list with a rod-only fish, a held-back
-    /// fish, two pools and the odds.
+    /// rares as 103-457 holds them in part, water's pool list with a rod-only fish, the radiant
+    /// shardine, two pools and the odds.
     fn book() -> FishingBook {
         let mut book = FishingBook::default();
         let fish = |rarity, tags: &[&str], size| Fish {
@@ -1444,8 +1432,8 @@ mod tests {
                 ("item/fishing/boot", &ItemData::Plain)
             );
         }
-        // With the Lure in lava: lava fish, the boot about 2.5 % of the time, never a rod-only or a
-        // held-back fish, and the rares of the place alone (the default's away from the hub).
+        // With the Lure in lava: lava fish, the boot about 2.5 % of the time, never a rod-only
+        // fish, and the rares of the place alone (the default's away from the hub).
         let mut boots = 0;
         for place in ["dragon", "hub"] {
             for _ in 0..1_000 {
@@ -1475,7 +1463,7 @@ mod tests {
         }
         assert!((25..=75).contains(&boots), "{boots} boots in 2,000");
         // A trophy bait in water: every class, each fish's weight inside its class's slice of
-        // its size's band, version 1; the held-back shardine never.
+        // its size's band, version 1.
         let trophy = Bait { trophy: 7, ..lure };
         let mut classes = BTreeSet::new();
         for _ in 0..1_000 {
@@ -1484,7 +1472,6 @@ mod tests {
                 assert_eq!(caught.prefab, "item/fishing/boot");
                 continue;
             };
-            assert!(!data.held_back(&caught.prefab), "{}", caught.prefab);
             assert_eq!(fish.version, 1);
             let size = book.fish[&caught.prefab].size;
             let [least, most] = book.weights[&size];

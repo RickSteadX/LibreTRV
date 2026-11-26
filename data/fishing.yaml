@@ -3,7 +3,6 @@
 liquids: {19: water, 65: water, 67: lava, 69: lava, 70: plasma, 71: plasma, 80: chocolate, 81: chocolate}  # FACT the nets' 0x7F6 and FUN_1406d5470
 honey: {kinds: [80, 81], bit: 0x20, src: "FACT FUN_1406d5470: chocolate with data bit 5 is honey, which no pole fishes"}
 junk: {item: item/fishing/boot, unbaited: 1.0, baited: 0.025, src: "FACT unbaited (tutorial text); WIKI 2.5 % baited"}
-held_back: [item/fish/water/uncommon_radiantshardine, item/fish/plasma/plasma_uncommon_05]   # ours: Radiant Shards and Sky ore wait
 waits:     # never drawn: a fish with one of these tags, or whose file name holds one of these names
   tags: [enchantedrarefish, turtlerarefish, crabrarefish]
   names: [maxuber_, _school_]

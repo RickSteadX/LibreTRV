@@ -288,11 +288,15 @@ pub enum WorldEvent {
         prop: crate::dungeon_runs::Prop,
         /// Where it stands.
         position: [f32; 3],
-        /// A chest's hits left ([`crate::WorldContent::chest_health`]); 0 for a portal, or a
-        /// chest whose prefab gives no health.
+        /// Its facing (0 faces +z, growing towards +x): a prism's turn; `None` for one that
+        /// faces as its prefab does.
+        yaw: Option<f32>,
+        /// A chest's hits left ([`crate::WorldContent::chest_health`]), a prism's; 0 for a
+        /// portal, or a chest whose prefab gives no health.
         health: u8,
-        /// A Cursed Skulls totem's quest ([`WorldEvent::QuestShown`]), which the client looks up
-        /// at the Loot key or a hit; `None` for another prop.
+        /// A Cursed Skulls totem's quest ([`WorldEvent::QuestShown`]) or a Dark Heart's
+        /// ([`WorldEvent::HeartShown`]), which the client looks up at the Loot key or a hit;
+        /// `None` for another prop.
         quest: Option<EntityId>,
         /// A vault's lock ([`crate::locks`]); `None` for another prop.
         lock: Option<crate::locks::Lock>,
@@ -351,6 +355,18 @@ pub enum WorldEvent {
         totem: EntityId,
         /// Where it stands now.
         stage: crate::skulls::Stage,
+    },
+    /// A Dark Heart's quest is there for the recipient ([`crate::dark_hearts`]), as its trigger
+    /// stood or for a player who comes later.
+    HeartShown(crate::dark_hearts::HeartQuest),
+    /// A Dark Heart's quest started or ended ([`crate::dark_hearts`]).
+    HeartChanged {
+        /// The quest.
+        quest: EntityId,
+        /// Its trigger.
+        trigger: EntityId,
+        /// How.
+        change: crate::dark_hearts::HeartChange,
     },
     /// A hit landed on a dungeon's chest: it lost one hit, and at 0 it broke
     /// ([`crate::dungeon_runs`]); it goes tuning.yaml's `dungeons.break_removal_ms` later.
@@ -741,8 +757,9 @@ pub enum WorldEvent {
         /// Whether the server raised it, with no request.
         raised: bool,
     },
-    /// A Pinnacle's dead player was taken to its room's arrival, to be raised there
-    /// ([`crate::skulls`]).
+    /// The server moved a player: a Pinnacle's dead to its room's arrival, to be raised there
+    /// ([`crate::skulls`]), or one fallen out of the world back where it last stood
+    /// ([`crate::void_rescue`]).
     PlayerTaken {
         /// The player entity.
         entity: EntityId,
@@ -786,12 +803,12 @@ pub enum WorldEvent {
         /// The power and the hit that wore it.
         tool: crate::wear::BlockTool,
     },
-    /// A worn block that still stands regrew: the damage it had is gone
-    /// (tuning.yaml's `wear.regrow_after_ms` after its last hit).
+    /// A worn block that still stands healed a step ([`crate::wear`]): tuning.yaml's
+    /// `wear.regrow_after_ms` after its last hit or heal, `wear.regrow_share` of its maximum.
     BlockRegrown {
         /// The block.
         pos: BlockPos,
-        /// The damage it had.
+        /// The damage it healed.
         damage: u32,
     },
     /// Map columns the recipient is sent now, in this order, each as the world sends it

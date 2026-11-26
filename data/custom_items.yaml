@@ -1,0 +1,43 @@
+# LibreTRV's own items, each served under an install prefab no player can get any more, so that the client's
+# model, icon and behaviour of that prefab carry it (its same-item test compares prefab paths; FACT FUN_140768410).
+# trvd redefines the prefab's own name and description keys (0x62 fields 1 and 5) at every world entry with
+# WORLD_LOCALIZED_NOTICE {locale, key, text}, which the client takes into its string table when the locale is its
+# own (FACT FUN_1407f74d0; OBSERVED: the official server renamed items so). Every screen that names the item, the
+# Marketplace's search and listings too, which read the prefab rather than the item held, then shows the new text.
+#
+# Per item:
+#   prefab        the install prefab it takes over (relative to prefabs/, no extension); its name and description
+#                 keys must be its own, no other item's.
+#   key           a short name of the item for tables and logs.
+#   tradable      whether it trades and lists, over the prefab's flag (absent: the prefab's; data/trading.yaml's
+#                 closed item types still win).
+#   name, description
+#                 its texts by client locale (the install's languages: de en es fr hu pt-br ru zh); en is required.
+#   lootbox       for a lockbox prefab: tables_of, the lockbox whose loot tags (and so data/lootboxes.yaml tables) it
+#                 opens with; karma, the free opens that fill the Karma bar and give its guaranteed rare (the client
+#                 draws a bar of 70, FACT 0x141358b80, so each open adds 70 / karma, rounded up).
+items:
+  - prefab: item/lootbox/holiday/sunfest_boss_2019
+    key: libre_crate
+    tradable: true
+    name:
+      en: Libre Crate
+      de: Libre-Kiste
+      fr: Caisse Libre
+      es: Caja Libre
+      pt-br: Caixa Libre
+      ru: Ящик Libre
+      hu: Libre láda
+      zh: Libre 宝箱
+    description:
+      en: Packed by players, for players. Every crate opened is a small sign of resistance. Opens for crafting materials, Chaos Cores and rare collectibles.
+      de: Von Spielern für Spieler gepackt. Jede geöffnete Kiste ist ein kleines Zeichen des Widerstands. Enthält Handwerksmaterialien, Chaoskerne und seltene Sammlerstücke.
+      fr: Préparée par des joueurs, pour des joueurs. Chaque caisse ouverte est un petit signe de résistance. Contient des matériaux d'artisanat, des Noyaux du Chaos et des objets de collection rares.
+      es: Preparada por jugadores, para jugadores. Cada caja abierta es una pequeña señal de resistencia. Contiene materiales de artesanía, Núcleos del Caos y coleccionables raros.
+      pt-br: Preparada por jogadores, para jogadores. Cada caixa aberta é um pequeno sinal de resistência. Contém materiais de criação, Núcleos do Caos e colecionáveis raros.
+      ru: Собран игроками для игроков. Каждый открытый ящик — маленький знак сопротивления. Содержит материалы для ремесла, ядра Хаоса и редкие коллекционные предметы.
+      hu: Játékosok csomagolták, játékosoknak. Minden kinyitott láda az ellenállás apró jele. Kézműves alapanyagokat, Káosz Magokat és ritka gyűjteménytárgyakat rejt.
+      zh: 由玩家打包，献给玩家。每打开一个宝箱，都是一次小小的抵抗。可开出制作材料、混沌核心和稀有收藏品。
+    lootbox:
+      tables_of: item/lootbox/chaoschest
+      karma: 10

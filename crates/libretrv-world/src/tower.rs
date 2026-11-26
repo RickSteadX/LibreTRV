@@ -431,6 +431,7 @@ impl TowerData {
                 chance,
                 gear: Vec::new(),
                 items: items.collect(),
+                step: 1,
                 gem_box: None,
                 found: None,
             })

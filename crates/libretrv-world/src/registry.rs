@@ -111,13 +111,13 @@ impl<'a> WorldSpec<'a> {
         }
     }
 
-    /// The adventure world `made`, of a tier, named `name`.
+    /// The adventure world `made`, of a tier or the Sky Realm, named `name`.
     #[must_use]
     pub fn tier(name: &'a str, made: TierWorld) -> Self {
         let seed = Some(i64::from(made.seed));
         Self {
             tier: Some(made),
-            ..Self::new(name, WorldKind::Adventure, seed)
+            ..Self::new(name, made.kind(), seed)
         }
     }
 }
@@ -781,6 +781,8 @@ pub struct Registry {
     pub(crate) chests: crate::chests::Chests,
     /// Whether a hit to 0 kills a player, else knocks it out ([`Registry::set_player_death`]).
     deaths: bool,
+    /// What a move below the world does ([`Registry::set_void_rescue`]).
+    void_rescue: crate::void_rescue::VoidRescue,
     /// Inventory changes not yet written, by account.
     unsaved_items: BTreeMap<AccountId, UnsavedItems>,
     /// Each class's block of the class and gem inventories ([`Registry::set_class_blocks`]).
@@ -826,8 +828,15 @@ pub enum Act {
     PinataThrown,
     /// A broken piñata's loot was rolled for it.
     PinataLooted,
-    /// Its reel landed a catch, a boot too (`crate::fishing`).
-    Fished,
+    /// Its reel landed a catch, a boot too (`crate::fishing`): the catch's prefab.
+    Fished(String),
+    /// It killed a mob, the kill its own (`Registry::settle_deaths`): the mob's prefab and tags.
+    Killed {
+        /// The mob's prefab.
+        prefab: String,
+        /// The mob's tags.
+        tags: Vec<String>,
+    },
 }
 
 /// The worlds trvd serves, each in a registry of its own on a thread of its own: trvd keeps
@@ -900,17 +909,22 @@ impl Drop for Registry {
     }
 }
 
-/// Whether `world` is past `lifetime` from its making at the Unix second `now`: only a hub or an
-/// adventure world expires; the Shadow Tower's lobby and runs do not.
+/// Whether `world` is past `lifetime` from its making at the Unix second `now`: only a hub, an
+/// adventure world or the Sky Realm expires; the Shadow Tower's lobby and runs do not.
 /// `None` keeps every world.
 pub fn world_expired(world: &World, lifetime: Option<std::time::Duration>, now: i64) -> bool {
     let Some(lifetime) = lifetime else {
         return false;
     };
     let lifetime = i64::try_from(lifetime.as_secs()).unwrap_or(i64::MAX);
-    matches!(world.kind, WorldKind::Hub | WorldKind::Adventure)
-        && world.created_at.unix_timestamp().saturating_add(lifetime) <= now
+    matches!(
+        world.kind,
+        WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm
+    ) && world.created_at.unix_timestamp().saturating_add(lifetime) <= now
 }
+
+/// The Sky Realm's world name (ours, its scenario's name).
+pub const SKY_WORLD_NAME: &str = "skyrealm";
 
 /// `base`, or `base-<n>` with the lowest `n` from 2 whose name no world holds: a world that takes
 /// over from an expired one while that one keeps its players and its name.
@@ -988,7 +1002,9 @@ fn store_initial_objects(
 
 /// Puts back, in one placing, each of `world`'s initial objects `objects` that
 /// [`store_initial_objects`] keeps whose cell holds no stored object or one of another path (ours:
-/// the lobby's stations stand closed at every load).
+/// the lobby's stations stand closed at every load), and turns in place one of its path that
+/// faces another way (its content's facing changed:
+/// `libretrv_content::blueprint::anchor_object_turns`).
 fn restore_initial_objects(
     store: &mut Store,
     world: WorldId,
@@ -1005,7 +1021,10 @@ fn restore_initial_objects(
         let held = stored
             .iter()
             .find(|object| object.pos == spec.cell.to_array());
-        if held.is_some_and(|object| object.path.eq_ignore_ascii_case(&spec.path)) {
+        if let Some(object) = held.filter(|o| o.path.eq_ignore_ascii_case(&spec.path)) {
+            if object.rotation != spec.rotation {
+                store.objects().turn(object.id, spec.rotation)?;
+            }
             continue;
         }
         if let Some(object) = held {
@@ -1096,6 +1115,7 @@ impl Registry {
             ids,
             dice: Dice::default(),
             deaths: true,
+            void_rescue: crate::void_rescue::VoidRescue::default(),
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
             wall: None,
@@ -1298,6 +1318,16 @@ impl Registry {
         std::mem::take(&mut self.acts)
     }
 
+    /// The biome of the zone `session`'s player stands in, on an adventure ground; `None`
+    /// elsewhere (the hub, a club world, a cornerstone's).
+    #[must_use]
+    pub fn biome_of(&self, session: SessionId) -> Option<crate::worlds::Biome> {
+        let instance = self.instance(self.world_of(session)?)?;
+        let at = instance.player_state(session)?.position;
+        let zone = instance.sim.zone_at([at.x, at.y, at.z])?;
+        Some(zone.biome)
+    }
+
     /// The trade ends that a removal of a post or a player made since the last call: a leave, a
     /// world change, a cornerstone picked up or moved, an admin's removal or reset
     /// ([`crate::trade`]). The host sends them as a frame of their own before the removal's
@@ -1491,7 +1521,7 @@ impl Registry {
                 kind: spec.kind,
                 seed: spec.seed,
                 profile_id: Some(setup.generator.profile_id()),
-                tier: spec.tier.map(|tier| tier.tier.get()),
+                tier: spec.tier.and_then(|tier| tier.stored_tier()),
                 recipe: spec.tier.map(|tier| tier.recipe),
             },
         )?;
@@ -1556,6 +1586,29 @@ impl Registry {
                 let made = TierWorld::new(tier, seed);
                 let name = free_name(store, &tier.world_name())?;
                 let spec = WorldSpec::tier(&name, made);
+                self.renew(store, &spec, previous.as_ref())?.id
+            }
+        };
+        self.load(store, world)?;
+        Ok(world)
+    }
+
+    /// The Sky Realm, loaded: the newest the store holds unless it expired at the Unix second
+    /// `now` ([`Registry::expired`]), else one made now from the newest sky recipe and `seed`
+    /// ([`TierWorld::sky`]), named `skyrealm` (with a number while an expired one keeps the
+    /// name), keeping an expired one's switches and areas, as [`Registry::tier_world`] does.
+    pub fn sky_world(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+        seed: u32,
+    ) -> Result<WorldId, WorldError> {
+        let newest = store.worlds().newest_of_kind(WorldKind::SkyRealm)?;
+        let world = match newest {
+            Some(world) if !self.expired(&world, now) => world.id,
+            previous => {
+                let name = free_name(store, SKY_WORLD_NAME)?;
+                let spec = WorldSpec::tier(&name, TierWorld::sky(seed));
                 self.renew(store, &spec, previous.as_ref())?.id
             }
         };
@@ -1779,7 +1832,7 @@ impl Registry {
 
     /// Opens the instance of `row`'s world, made of `setup`. A world that holds no placed object,
     /// at its first load and after a reset, gets the setup's initial objects first; one that holds
-    /// some gets back each initial object whose cell holds none or another path.
+    /// some gets back each initial object whose cell holds none or another path, and its turn.
     fn open(
         &mut self,
         store: &mut Store,
@@ -1805,6 +1858,7 @@ impl Registry {
             self.ids.clone(),
         )?;
         instance.set_deaths(self.deaths);
+        instance.set_void_rescue(self.void_rescue);
         instance.set_class_numbers(self.class_blocks.clone());
         instance.set_club(club);
         // Its community chests' storage, which their spawns show (crate::chests).
@@ -3125,6 +3179,11 @@ impl Registry {
         let content = Arc::clone(&self.content);
         let gear = &content.data.loot().gear;
         let ((difficulty, level), seed) = (fell.roll_at, self.dice.roll());
+        let Some(kind) = self.instances.get(&world).map(Instance::kind) else {
+            return Vec::new();
+        };
+        let floor = fell.loot.map_or(0, |loot| loot.floor);
+        let pieces_at = crate::drops::PiecesAt { kind, level, floor };
         let mut events = Vec::new();
         for (turn, &looter) in (1..).zip(looters) {
             let seed = crate::worldgen::mix(seed ^ turn);
@@ -3133,7 +3192,7 @@ impl Registry {
                 .map_or(0, |loot| crate::drops::piece_count(&loot, gear, seed));
             let wearer = self.wearer(looter).ok();
             let pieces = wearer.as_ref().map(|wearer| {
-                crate::drops::of_chest(&content, level, wearer, count, seed.rotate_left(13))
+                crate::drops::of_chest(&content, pieces_at, wearer, count, seed.rotate_left(13))
             });
             let at_level = RollAt {
                 wearer: wearer.as_ref(),
@@ -3153,8 +3212,8 @@ impl Registry {
     /// The mobs dead in `world` since the last call, each settled once for its killer wherever it
     /// stands and for the players in play within its prefab's 0x4E f19 (loot.yaml's `near.reach`
     /// for a prefab with none), nearest first, loot.yaml's `near.most` in all ([`Sim::looters`]):
-    /// each one's kill experience at the zone level where it fell (`Sim::kill_experience`), the
-    /// kill the killer's alone (`Sim::kills_of`); then, but for a `noloot` mob, a mob whose prefab
+    /// each one's kill experience at the zone level where it fell (`Sim::kill_experience`), or a
+    /// fixed mob's own (mob_tiers.yaml), the kill the killer's alone (`Sim::kills_of`); then, but for a `noloot` mob, a mob whose prefab
     /// has no 0x4E and a mob of a Shadow Tower run's room (its waves and vault give its loot), each
     /// one's loot ([`Registry::drop_each`]). A thrown piñata is its killer's alone, experience
     /// only: its loot is [`Registry::drop_broken_pinatas`]'.
@@ -3167,6 +3226,7 @@ impl Registry {
         let near = &content.data.loot().near;
         let mut events = Vec::new();
         let mut drops = Vec::new();
+        let mut kill_acts = Vec::new();
         for death in &deaths {
             let prefab = content.prefabs.get(&death.prefab);
             let loot = prefab.and_then(|prefab| prefab.loot);
@@ -3178,11 +3238,23 @@ impl Registry {
                 (instance.sim).looters(killer, death.at, (reach, near.most), |_| true)
             };
             let kills = Sim::kills_of(death);
+            if let Some(killer) = killer.filter(|_| kills > 0 && !death.pinata) {
+                let killed = Act::Killed {
+                    prefab: death.prefab.clone(),
+                    tags: death.tags.clone(),
+                };
+                kill_acts.push((killer, killed));
+            }
             if kills > 0 {
                 let zone = ZoneLevel::clamped(zone_of(instance, death.at).map_or(0, i64::from));
+                let fixed = content.data.mob_tiers().fixed(&death.prefab);
+                let fixed = fixed.and_then(|fixed| fixed.experience);
                 for &sharer in &sharers {
                     let own = if Some(sharer) == killer { kills } else { 0 };
-                    let gained = instance.sim.kill_experience(sharer, zone, death.boss, own);
+                    let gained = match fixed {
+                        Some(official) => instance.sim.fixed_experience(sharer, official, own),
+                        None => instance.sim.kill_experience(sharer, zone, death.boss, own),
+                    };
                     events.extend(gained);
                 }
             }
@@ -3199,6 +3271,7 @@ impl Registry {
             };
             drops.push((fell, sharers));
         }
+        self.acts.extend(kill_acts);
         for (fell, looters) in drops {
             events.extend(self.drop_each(world, &fell, &looters, now, "a mob's"));
         }
@@ -3453,6 +3526,44 @@ impl Registry {
         events
     }
 
+    /// The end of the quest of the awake dungeon at `origin` of `world`, a mob-less one's
+    /// ([`crate::dungeon_runs::end_marks`]): its completion portals and its quest marker, once.
+    /// Nothing for a world not loaded, a dungeon not awake or one whose quest ended.
+    pub fn end_dungeon_quest(&mut self, world: WorldId, origin: [i32; 3]) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        instance.end_lair_quest(origin)
+    }
+
+    /// The stations of the mob-less dungeons woken since the last call
+    /// ([`crate::dungeon_runs`]), each stored and shown as an object of the server where no
+    /// object stands yet, so that a dungeon woken again places none twice. A store that refuses
+    /// is logged and the station left out.
+    pub fn place_standing_objects(&mut self, store: &mut Store) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        for (&world, instance) in &mut self.instances {
+            for spec in instance.take_standing() {
+                let valid = crate::objects::check_object(&spec.path, spec.rotation).is_ok();
+                if !valid || instance.object_at(spec.cell).is_some() {
+                    continue;
+                }
+                let new = NewObject {
+                    path: spec.path.clone(),
+                    pos: spec.cell.to_array(),
+                    rotation: spec.rotation,
+                    owner: None,
+                    item: None,
+                };
+                match store.objects().place(world, &new) {
+                    Ok(placed) => events.extend(instance.add_object(ObjectView::from(placed)).1),
+                    Err(error) => warn!(world = %world, %error, "a dungeon's station is left out"),
+                }
+            }
+        }
+        events
+    }
+
     /// The object at `cell` of `world` goes from the store and the world, and one of `path`
     /// stands in its cell in its turn, the server's, shown to every player who holds its column.
     /// A store that refuses is logged, the object left, or gone.
@@ -3609,6 +3720,15 @@ impl Registry {
         }
     }
 
+    /// What a move below the world does in every world from now on ([`crate::void_rescue`];
+    /// trvd's `world.void_rescue`): by default the player is put back where it last stood.
+    pub fn set_void_rescue(&mut self, rescue: crate::void_rescue::VoidRescue) {
+        self.void_rescue = rescue;
+        for instance in self.instances.values_mut() {
+            instance.set_void_rescue(rescue);
+        }
+    }
+
     /// The respawn of `session`'s dead player ([`crate::combat`]): back at its world's spawn with
     /// its most health, [`crate::WorldEvent::PlayerRespawned`] to every player there, then its worn
     /// items' effects on again at `now` ([`Registry::wear`]). Refused while it lives, before its
@@ -3754,8 +3874,8 @@ impl Registry {
     /// A hit of the block tool at `now` on the block at `pos` of `world`, of `damage`, against the
     /// block's maximum health `max`, both as trvd works them out: the damage it does, at most
     /// what the block has left (0 when it is worn out, `damage` is 0 or the world is not loaded).
-    /// The block regrows tuning.yaml's `wear.regrow_after_ms` after its last hit unless it goes
-    /// first.
+    /// The block starts to heal tuning.yaml's `wear.regrow_after_ms` after its last hit, in steps
+    /// ([`crate::wear`]), unless it goes first.
     pub fn wear_block(
         &mut self,
         world: WorldId,
@@ -3885,7 +4005,14 @@ impl Registry {
                 }),
             ) = (cell, &applied)
             {
-                let items = crate::drops::of_ore(cell, &self.content.items);
+                let biome = (seed.is_none() && tag.is_none())
+                    .then(|| {
+                        self.instance(world)
+                            .and_then(|instance| biome_of(instance, pos))
+                    })
+                    .flatten();
+                let dice = &mut self.dice;
+                let items = crate::drops::of_break(cell, biome, &self.content, || dice.roll());
                 if !items.is_empty() {
                     let at = Position::centre_of(pos);
                     ores.push(crate::loot::LootDrop {
@@ -5093,6 +5220,13 @@ struct Fell<'a> {
     loot: Option<libretrv_content::tables::LootSpec>,
     at: [f32; 3],
     roll_at: (usize, u8),
+}
+
+/// The biome of the block `pos` of `instance`, an adventure world's or the Sky Realm's.
+fn biome_of(instance: &Instance, pos: BlockPos) -> Option<crate::worlds::Biome> {
+    let ground = instance.adventure_ground()?;
+    let zone = ground.zone_at(pos.x, pos.z)?;
+    Some(ground.recipe().zones[zone].biome)
 }
 
 /// The zone level loot rolls at for what falls at `at` in `instance`: [`zone_of`]'s, else 1

@@ -58,3 +58,27 @@ pub use cache::CacheStats;
 pub use error::Error;
 pub use fingerprint::{BuildFingerprint, Sha256Digest};
 pub use hash::trv_hash;
+
+/// A data file's format tag as this build names it: a tag under the project's former name
+/// (`troveps-map-columns/1`), which every file written before the rename carries, becomes its
+/// `trv-` form (`trv-map-columns/1`); any other tag stays as it is. Readers compare this, so the
+/// files written before the rename still read.
+#[must_use]
+pub fn current_format(tag: &str) -> std::borrow::Cow<'_, str> {
+    match tag.strip_prefix("troveps-") {
+        Some(rest) => format!("trv-{rest}").into(),
+        None => tag.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_tag_of_the_former_name_reads_as_this_builds() {
+        let current = |tag| super::current_format(tag).into_owned();
+        assert_eq!(current("troveps-world-entry/2"), "trv-world-entry/2");
+        assert_eq!(current("trv-world-entry/2"), "trv-world-entry/2");
+        assert_eq!(current("troveps"), "troveps");
+        assert_eq!(current("other/1"), "other/1");
+    }
+}

@@ -834,6 +834,7 @@ pub(crate) fn admin_kind(kind: WorldKind) -> Option<libretrv_admin::WorldKind> {
         WorldKind::Run => Some(libretrv_admin::WorldKind::Run),
         WorldKind::TowerLobby => Some(libretrv_admin::WorldKind::TowerLobby),
         WorldKind::Club | WorldKind::VaultClub => Some(libretrv_admin::WorldKind::Club),
+        WorldKind::SkyRealm => Some(libretrv_admin::WorldKind::SkyRealm),
         // libretrv-admin has no cornerstone kind yet, and trvd never creates such worlds.
         WorldKind::Cornerstone => None,
     }
@@ -847,6 +848,7 @@ fn store_kind(kind: libretrv_admin::WorldKind) -> WorldKind {
         libretrv_admin::WorldKind::Run => WorldKind::Run,
         libretrv_admin::WorldKind::TowerLobby => WorldKind::TowerLobby,
         libretrv_admin::WorldKind::Club => WorldKind::Club,
+        libretrv_admin::WorldKind::SkyRealm => WorldKind::SkyRealm,
     }
 }
 
@@ -1854,6 +1856,28 @@ impl Backend {
                         account,
                         groups: host.badges_of(store, id)?,
                     })
+                })
+            }
+            Request::AdventuresShow(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    Ok(host.adventures_report(store, id, account))
+                })
+            }
+            Request::AdventuresGrant(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    host.grant_adventure(store, actor, id, &params.id)
+                        .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
+                    Ok(host.adventures_report(store, id, account))
+                })
+            }
+            Request::AdventuresComplete(params) => {
+                let id = self.account_id(params.account).await?;
+                account_report!(self, id, |store, host, account| {
+                    host.finish_adventure(store, actor, id, &params.id)
+                        .map_err(|refusal| JobError::Refused(refusal.to_string()))?;
+                    Ok(host.adventures_report(store, id, account))
                 })
             }
             Request::MetricsSet(params) => {

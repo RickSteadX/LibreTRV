@@ -1109,3 +1109,100 @@ fn the_star_charts_nodes_costs_and_light_stars() {
             .any(|u| matches!(u.grant, tables::Grant::Stats(_)))
     );
 }
+
+/// The activities: every file reads to its end, the Adventurine adventures sit in their categories
+/// with their claims, the limits and caps are the meta file's, the hub pebbles give their own
+/// adventure, and an objective's own fields are the file's bytes (what an accepted state copies).
+#[test]
+fn activities_read_the_adventures_limits_and_givers() {
+    let install = require_install!();
+    for entry in install.entries_in_dir(tables::ACTIVITIES_DIR) {
+        let data = install.read_entry(entry).unwrap();
+        let doc = binfab::parse_table(&data);
+        assert!(doc.is_complete(), "{}: {doc}", entry.path());
+    }
+    let activities = tables::Activities::load(install).unwrap();
+    let in_file = |file: &str| {
+        let of = activities.by_id.values().filter(|a| a.file == file);
+        of.map(|a| a.category).collect::<Vec<_>>()
+    };
+    for (file, category, count) in [
+        ("npc_adventures", 5, 35),
+        ("adventures", 2, 22),
+        ("geode_npc_adventures", 6, 5),
+        ("crystallogy_adventures", 7, 9),
+    ] {
+        let categories = in_file(file);
+        assert_eq!(categories.len(), count, "{file}");
+        assert!(categories.iter().all(|c| *c == category), "{file}");
+    }
+    let limits: Vec<_> = activities.active_limits.clone().into_iter().collect();
+    assert_eq!(limits, [(2, 5), (5, 3), (6, 1), (7, 0)]);
+    let caps: Vec<_> = activities.daily_caps.clone().into_iter().collect();
+    assert_eq!(caps, [(2, 20), (5, 20), (6, 5)]);
+
+    let gabbro = activities.get("adv_geode_gabbro_interact_critter").unwrap();
+    let objective = &gabbro.objective;
+    assert_eq!(
+        (objective.kind.as_str(), objective.count),
+        ("npckilled", 15)
+    );
+    assert_eq!(objective.tags, ["cavecritter"]);
+    assert_eq!(
+        (gabbro.duration, gabbro.claim.as_str()),
+        (64_800.0, "crystal_lesser_xp_geodeadventure")
+    );
+    let quest = activities.get("adv_neon_lumin_medium_dungeons").unwrap();
+    assert_eq!(
+        (quest.objective.count, &quest.objective.zones[..]),
+        (3, &["neon city".to_owned()][..])
+    );
+    let metric = activities.get("adv_geode_surface_dungeon_5star_2").unwrap();
+    assert_eq!(
+        (metric.objective.metric, metric.objective.count),
+        (Some(86), 2)
+    );
+    let source = activities.source("npc/pebble_gabbro_aide").unwrap();
+    assert!(source.offers("adv_geode_gabbro_interact_critter"));
+    assert!(
+        activities
+            .source("npc/outpost/highlands_adventure")
+            .is_some()
+    );
+
+    let file = install
+        .read("prefabs/meta/activities/npc_adventures.binfab")
+        .unwrap();
+    for activity in activities
+        .by_id
+        .values()
+        .filter(|a| a.file == "npc_adventures")
+    {
+        let own: Vec<u8> = activity
+            .objective
+            .own
+            .iter()
+            .flat_map(|(_, b)| b.clone())
+            .collect();
+        assert!(file.windows(own.len()).any(|w| w == own), "{}", activity.id);
+    }
+
+    let claims = tables::Claims::load(install).unwrap();
+    let adventurine = |key: &str| {
+        let claim = claims.get(key).unwrap();
+        let found = claim
+            .items
+            .iter()
+            .find(|(item, _)| item == "item/currency/adventurine_01");
+        found.map(|(_, n)| *n)
+    };
+    for (key, amount) in [
+        ("adventurine_xp_trovian", 75),
+        ("crystal_lesser_xp_geodeadventure", 350),
+        ("surface_cache_xp_geodeadventure", 350),
+        ("adventurine_common_new", 150),
+        ("adventurine_legendary_new", 350),
+    ] {
+        assert_eq!(adventurine(key), Some(amount), "{key}");
+    }
+}

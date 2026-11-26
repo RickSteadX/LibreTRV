@@ -400,7 +400,10 @@ impl WorldManager {
         let columns = (shared.hub_columns && world.kind == WorldKind::Hub)
             || world.tier.is_some()
             || world.kind.is_club()
-            || matches!(world.kind, WorldKind::Run | WorldKind::TowerLobby);
+            || matches!(
+                world.kind,
+                WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm
+            );
         let portal_key = entry
             .descriptor()
             .and_then(|descriptor| crate::reading::parse_world_data(&descriptor.to_raw()))
@@ -476,9 +479,10 @@ impl WorldManager {
     }
 }
 
-/// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier, the
-/// entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with its world's
-/// definition and the columns around the spawn; for the Shadow Tower's worlds the same with the
+/// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier or the
+/// Sky Realm, the entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with its
+/// world's definition and the columns around the spawn, the Sky Realm's with its own respawn
+/// service ([`content::HubEntry::with_respawn`]); for the Shadow Tower's worlds the same with the
 /// tower's definition, and for a club's world, shown as `club` says, its club's; for any other
 /// world, `hub` itself.
 pub(crate) fn adventure_entry(
@@ -523,12 +527,17 @@ pub(crate) fn adventure_entry(
         world: definition.encode().into(),
         ..Default::default()
     };
-    Arc::new(hub.adventure_with_dungeons(
-        descriptor,
-        &columns::adventure_entry(column),
-        dungeon_map,
-    ))
+    let entry =
+        hub.adventure_with_dungeons(descriptor, &columns::adventure_entry(column), dungeon_map);
+    if world.kind == WorldKind::SkyRealm {
+        let (_, kind) = crate::protocol::SKY_RESPAWN;
+        return Arc::new(entry.with_respawn(kind, SKY_RESPAWN_RULE));
+    }
+    Arc::new(entry)
 }
+
+/// The Sky Realm's respawn rule, 0x18E f0 (OBSERVED 0; the hub's is 2, its meaning UNKNOWN).
+const SKY_RESPAWN_RULE: i64 = 0;
 
 /// Reads the first message of a world-port connection and hands the connection to the game or
 /// map-data handler.

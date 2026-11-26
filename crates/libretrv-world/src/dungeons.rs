@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use libretrv_content::blueprint::anchor_object_turns;
 use libretrv_content::dungeon::{
     COLLISION_HEIGHT, Joint, Kit, KitKind, KitLimits, KitPiece, PieceCell, PieceCells, PieceShape,
     PieceSwitch, TRAP_KINDS, load_piece_cells,
@@ -554,21 +555,15 @@ pub struct KitDraw {
 }
 
 impl KitDraw {
-    /// `kit`'s draw in `biome`, or its event's (data/kits.yaml `event_biomes`), of `class`, the
+    /// `kit`'s draw in `biomes`, or its event's (data/kits.yaml `event_biomes`), of `class`, the
     /// draw rules of every source applied, `live` the events on, and an archive's piece rule too.
-    fn of(
-        kit: &Kit,
-        biome: Option<Biome>,
-        class: KitClass,
-        archive: bool,
-        live: &[String],
-    ) -> Self {
-        let biome = KitData::builtin().event_biome(&kit.name, biome);
+    fn of(kit: &Kit, biomes: Vec<Biome>, class: KitClass, archive: bool, live: &[String]) -> Self {
+        let biomes = KitData::builtin().event_biomes(&kit.name, biomes);
         let tags = || kit.pieces.iter().flat_map(|piece| &piece.shape.tags);
         let boss = |tag: &Joint| matches!(Spot::of(tag.number), Some(Spot::Quest | Spot::Boss));
         let out = if TowerData::builtin().places(&kit.name) {
             Some(OutOfDraw::Tower)
-        } else if biome.is_none() || matches!(class, KitClass::Outpost | KitClass::Unused) {
+        } else if biomes.is_empty() || matches!(class, KitClass::Outpost | KitClass::Unused) {
             Some(OutOfDraw::NoBiome)
         } else if !tags().any(boss) {
             Some(OutOfDraw::NoBoss)
@@ -580,7 +575,7 @@ impl KitDraw {
             Self::chosen(&kit.name, live)
         };
         Self {
-            biomes: biome.into_iter().collect(),
+            biomes,
             class,
             out,
             design: kit_design(&kit.name).to_owned(),
@@ -681,9 +676,12 @@ impl Kits {
         let kits = kits.into_iter().map(|kit| {
             let parent = kit.folder.rsplit_once('/').map(|(parent, _)| parent);
             let word = parent.and_then(|parent| parent.rsplit('/').next());
-            let by_folder = word.and_then(|word| folders.get(word).copied());
-            let biome = kit_biome(&kit.name).or(by_folder);
-            let draw = KitDraw::of(&kit, biome, KitDraw::by_kind(&kit), false, live);
+            let by_folder = word.and_then(|word| folders.get(word));
+            let biomes = match kit_biome(&kit.name) {
+                Some(biome) => vec![biome],
+                None => by_folder.map_or_else(Vec::new, |biomes| biomes.0.clone()),
+            };
+            let draw = KitDraw::of(&kit, biomes, KitDraw::by_kind(&kit), false, live);
             (Arc::new(kit), draw)
         });
         Self::of(kits, source)
@@ -694,7 +692,8 @@ impl Kits {
     #[must_use]
     pub fn lairs(kits: Vec<Kit>, source: Arc<dyn PieceSource>, live: &[String]) -> Self {
         let kits = kits.into_iter().map(|kit| {
-            let draw = KitDraw::of(&kit, lair_biome(&kit.name), KitClass::Lair, false, live);
+            let biomes = lair_biome(&kit.name).into_iter().collect();
+            let draw = KitDraw::of(&kit, biomes, KitClass::Lair, false, live);
             (Arc::new(kit), draw)
         });
         Self::of(kits, source)
@@ -708,8 +707,11 @@ impl Kits {
         let data = KitData::builtin();
         let kits = kits.into_iter().map(|kit| {
             let word = kit.name.split('/').nth(1).unwrap_or_default();
-            let biome = data.folders.get(word).copied();
-            let draw = KitDraw::of(&kit, biome, data.class_of(&kit.name), true, live);
+            let biomes = data
+                .folders
+                .get(word)
+                .map_or_else(Vec::new, |b| b.0.clone());
+            let draw = KitDraw::of(&kit, biomes, data.class_of(&kit.name), true, live);
             (Arc::new(kit), draw)
         });
         Self::of(kits, source)
@@ -956,7 +958,7 @@ fn lair_name(name: &str) -> Option<(&str, &str)> {
 pub const STATIONARY_TAG: u8 = 63;
 
 /// A tag's meaning to trvd (the stub's numbers, w11 section 1, INFERRED; 5 and 6 are FACT
-/// collision volumes and mean nothing here).
+/// collision volumes and mean nothing here; 10 the Radiant Ruins', OBSERVED).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Spot {
     /// 1: a mob stands here.
@@ -969,6 +971,10 @@ pub enum Spot {
     Teleporter,
     /// 8: the completion portal comes here.
     Completion,
+    /// 10: a Radiant Ruins prism stands here while its Dark Heart runs (OBSERVED: 680 of the 680
+    /// prism cells in fitted lair pieces lay on tag 10, and each Dark Heart's prisms were as many
+    /// as its layout's tag 10).
+    Prism,
     /// 11: the way out.
     Exit,
 }
@@ -983,6 +989,7 @@ impl Spot {
             4 => Some(Self::Boss),
             7 => Some(Self::Teleporter),
             8 => Some(Self::Completion),
+            10 => Some(Self::Prism),
             11 => Some(Self::Exit),
             _ => None,
         }
@@ -1006,6 +1013,8 @@ pub struct PlacedDungeon {
     extent: ([i32; 2], [i32; 2]),
     /// How far around its footprints the ground eases back to the natural ground, in blocks.
     ramp: i32,
+    /// Whether it stands in the air ([`PlacedDungeon::at_height`]).
+    in_air: bool,
 }
 
 impl PlacedDungeon {
@@ -1031,6 +1040,7 @@ impl PlacedDungeon {
             boxes,
             extent,
             ramp: 0,
+            in_air: false,
         }
     }
 
@@ -1049,6 +1059,27 @@ impl PlacedDungeon {
             origin: [x, floor + 1, z],
             ..self
         }
+    }
+
+    /// This dungeon with its root's plug at the height `y`, in the air: no floor is flattened under
+    /// it and no ramp eases around it, and its cells fill whole spans of its block columns
+    /// ([`PlacedDungeon::cells`]). Its footprints, in x and z only, stay.
+    #[must_use]
+    pub(crate) fn at_height(self, y: i32) -> Self {
+        let [x, _, z] = self.origin;
+        Self {
+            origin: [x, y, z],
+            ramp: 0,
+            in_air: true,
+            ..self
+        }
+    }
+
+    /// The box its pieces fill in the world, its lowest cell and its highest, both inclusive.
+    #[must_use]
+    pub fn bounds(&self) -> ([i32; 3], [i32; 3]) {
+        let (low, high) = self.layout.bounds(&self.kit);
+        (self.world(low), self.world(high))
     }
 
     /// This dungeon with the ground easing back from its floor over `ramp` blocks around its
@@ -1132,6 +1163,22 @@ impl PlacedDungeon {
         let turns = (tag.turns + placed.turns) & 3;
         let yaw = f32::from(turns) * std::f32::consts::FRAC_PI_2;
         Some((self.world(placed.at(tag.pos)), yaw))
+    }
+
+    /// Its prism spots (tag 10) in the world, in placing order, each with its quarter turns: its
+    /// tag's plus its piece's, as [`PlacedDungeon::boss_spot`]'s.
+    #[must_use]
+    pub fn prism_spots(&self) -> Vec<([i32; 3], u8)> {
+        let tags = self.layout.placed.iter().flat_map(|placed| {
+            let tags = self.kit.pieces[placed.piece].shape.tags.iter();
+            tags.map(move |tag| (tag, placed))
+        });
+        let prisms = tags.filter(|(tag, _)| Spot::of(tag.number) == Some(Spot::Prism));
+        let prisms = prisms.map(|(tag, placed)| {
+            let turns = (tag.turns + placed.turns) & 3;
+            (self.world(placed.at(tag.pos)), turns)
+        });
+        prisms.collect()
     }
 
     /// Its spots in the world in its pieces named `piece`, in placing order.
@@ -1223,8 +1270,9 @@ impl PlacedDungeon {
                 objects.push(ObjectSpec {
                     path: object.prefab.clone(),
                     cell: BlockPos::new(x, y, z),
-                    // A piece's quarter turn is a stamp's (`turn`), an object's the other way.
-                    rotation: (object.turns + inverse(placed.turns)) & 3,
+                    // Its facing in the piece, turned with it: a piece's quarter turn is a
+                    // stamp's (`turn`), an object's the other way.
+                    rotation: (anchor_object_turns(object.turns) + inverse(placed.turns)) & 3,
                 });
             }
         }
@@ -1275,10 +1323,14 @@ impl PlacedDungeon {
         for (part, placed) in self.layout.placed.iter().enumerate() {
             let shape = &self.kit.pieces[placed.piece].shape;
             let cells = source.cells(shape)?;
-            let tags = shape
-                .tags
-                .iter()
-                .filter(|tag| Spot::of(tag.number).is_some());
+            // A prism spot (tag 10) is air only in a lair in the air, the Sky Realm's: other kits
+            // of the archive hold tag 10 too (candy, the egg hunt, the snowfest trees), meaning
+            // nothing there.
+            let tags = shape.tags.iter().filter(|tag| match Spot::of(tag.number) {
+                Some(Spot::Prism) => self.in_air,
+                Some(_) => true,
+                None => false,
+            });
             spots.extend(tags.map(|tag| self.world(placed.at(tag.pos))));
             for carve in &cells.carves {
                 let [x, y, z] = self.world(placed.at(*carve));
@@ -1309,13 +1361,17 @@ impl PlacedDungeon {
         // or under the floor, where nothing else leaves air there, and not for a captured lair,
         // whose air there is all carves. The exe's fill skips the 15/26/60 guard its piece writes
         // keep; `fits` keeps pieces at y 4 and up, so that cannot matter here.
+        // In the air the whole span, as the exe's stamper does: no floor stands for the rooms over
+        // it, and an island the dungeon meets is cut where its cells stand over and under it
+        // (OBSERVED: no Radiant Ruins air current over a lair's source ran into an island's
+        // stone).
         if on_ground && !self.kit.captured {
-            let floor = self.floor();
+            let top = if self.in_air { i32::MAX } else { self.floor() };
             for cells in columns.values_mut() {
                 let (Some(&lo), Some(&hi)) = (cells.keys().min(), cells.keys().max()) else {
                     continue;
                 };
-                for y in lo + 1..hi.min(floor + 1) {
+                for y in lo + 1..hi.min(top.saturating_add(1)) {
                     cells.entry(y).or_insert(None);
                 }
             }
@@ -1426,6 +1482,20 @@ impl DungeonCells {
         self.columns.get(&(x, z)).map_or(&[], Vec::as_slice)
     }
 
+    /// Where its cells of `kind` stand.
+    #[must_use]
+    pub fn of_kind(&self, kind: u16) -> Vec<[i32; 3]> {
+        let mut found: Vec<[i32; 3]> = (self.columns.iter())
+            .flat_map(|(&(x, z), cells)| {
+                (cells.iter())
+                    .filter(move |(_, cell)| cell.is_some_and(|cell| cell.kind == kind))
+                    .map(move |&(y, _)| [x, y, z])
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
     /// The block entities its cells carry in the block column `(x, z)`: height and body.
     #[must_use]
     pub fn records(&self, x: i32, z: i32) -> &[(i32, Vec<u8>)] {
@@ -1452,6 +1522,13 @@ impl DungeonCells {
             .binary_search_by_key(&y, |(at, _)| *at)
             .ok()
             .map(|index| column[index].1)
+    }
+
+    /// Its cells with each block column, rising, as `change` leaves it.
+    #[must_use]
+    pub(crate) fn map_columns(mut self, mut change: impl FnMut(&mut CellColumn)) -> Self {
+        self.columns.values_mut().for_each(&mut change);
+        self
     }
 
     /// How many cells and carves it holds.

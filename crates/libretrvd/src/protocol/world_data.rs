@@ -32,6 +32,8 @@
 //! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
 //! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
 //! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
+//! | zone | f8, f9, f18, f22, f26 | the Sky Realm's: its dungeon list, layers, clouds and two UNKNOWN numbers; left out elsewhere | OBSERVED |
+//! | scenario | f0, f1, f6 | the Sky Realm's: its name, the global loot tables and its respawn service; left out elsewhere | OBSERVED |
 //!
 //! An adventure world of a tier gets its definition from its recipe
 //! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
@@ -45,6 +47,13 @@
 //! set's, INFERRED a zone level) where a world of a tier has its tier's, and no lighting, music or
 //! biome, whose official values are UNKNOWN.
 //!
+//! The Sky Realm gets its definition from its recipe too ([`WorldDefinition::adventure`]), in the
+//! official world's forms (OBSERVED, the Radiant Ruins capture's whole `WORLD_DATA`): `$SkyRealm`
+//! in f7 and the display key, `skyrealm` its scenario's name and the world change's portal key,
+//! `SkyRealm` the scenario's f0, the five global loot tables in f1, the respawn service
+//! `respawn_releasable` in f6, mode 12, level 4, and each zone's f8, f9, f18, f22 and f26
+//! ([`libretrv_world::worlds::SKY_ZONES`]).
+//!
 //! A club's world ([`WorldDefinition::club`]) names its club in f17,
 //! which the client's club checks compare (FACT); its mode is its world type, 11 Home or 15
 //! Storage for a vault club's (FACT, the exe's world types). Its name and display are the install's
@@ -55,7 +64,7 @@ use libretrv_codec::{Message, RawMessage};
 use libretrv_entity::{ObjectBuilder, Val};
 use libretrv_store::WorldKind;
 use libretrv_world::club_world::ClubTemplate;
-use libretrv_world::worlds::{Recipe, TierWorld, ZoneLevel};
+use libretrv_world::worlds::{Realm, Recipe, TierWorld, ZoneLevel};
 use libretrv_world::zones::{CellSeeds, Placement, ScenarioSpec, ZoneRule};
 
 use super::wire;
@@ -105,6 +114,32 @@ pub const RUN_SCENARIO: (&str, &str) = ("shadow_dungeon", "$Objective_ShadowDung
 /// (ours: the install has no club world).
 pub const CLUB_SCENARIO: &str = "club_world";
 
+/// The Sky Realm's name and display key, world definition f7 and scenario f19 (OBSERVED).
+pub const SKY_DISPLAY: &str = "$SkyRealm";
+
+/// The Sky Realm's scenario name, world definition f10 and the world change's portal key
+/// (OBSERVED, `WORLD_TRANSFER` f6 and the atlas item's key).
+pub const SKY_SCENARIO: &str = "skyrealm";
+
+/// The Sky Realm's scenario f0 (OBSERVED; the hub's is `Hub`).
+const SKY_SCENARIO_NAME: &str = "SkyRealm";
+
+/// The Sky Realm's scenario f1: the global loot tables (OBSERVED, the same five as the hub's).
+const GLOBAL_LOOT_TABLES: [&str; 5] = [
+    "LootTable_GlobalDrops",
+    "LootTable_Cubits",
+    "LootTable_NPCType",
+    "LootTable_GlobalHarvesting",
+    "LootTable_GlobalHoliday",
+];
+
+/// The Sky Realm's scenario f6: its respawn controller, `respawn_releasable` (OBSERVED; the hub's
+/// is `respawn_hub`).
+pub const SKY_RESPAWN: (&str, &str) = ("respawn_controller", "respawn_releasable");
+
+/// The world service class of scenario f6's elements (FACT, the exe's name).
+const SERVICE_CLASS: &str = "ScenarioService";
+
 /// Why a body here is never refused.
 const IN_SCHEMA: &str = "the world definition's fields are in the component schema, of their types";
 
@@ -138,6 +173,13 @@ pub struct WorldDefinition {
 /// The scenario: the hex grid, the zones and how the client names the world.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scenario {
+    /// f0: the scenario's own name, or empty (left out).
+    pub name: String,
+    /// f1: the loot tables, or none (left out).
+    pub loot_tables: Vec<String>,
+    /// f6: the world services by name, each with its kind (`respawn_controller`,
+    /// `respawn_releasable`), or none (left out).
+    pub services: Vec<(String, String)>,
     /// f19: the world's display key (OBSERVED: `$Hub`, `$AdventureWorld`).
     pub display: String,
     /// f10: the world mode, 10 for a hub or [`ADVENTURE_MODE`].
@@ -185,38 +227,91 @@ pub struct Zone {
     /// f29: whether the map draws the zone's dungeons with a sprite pair per level
     /// ([`TWO_LEVELS`]); OBSERVED only in the zones of the two-level biome.
     pub two_levels: bool,
+    /// f8: a `biome/gen/...` dungeon list, or empty (left out).
+    pub dungeon_list: String,
+    /// f9: `biome/gen/...` generation layers, or none (left out).
+    pub layers: Vec<String>,
+    /// f18: a `prefabs/zoneclouds/...` path, or empty (left out).
+    pub clouds: String,
+    /// f22 and f26, UNKNOWN: an official zone's values, left out for trvd's own.
+    pub unknown: Option<(i32, f32)>,
+}
+
+impl Zone {
+    /// A zone named `name` of the placement `rule` and nothing else, every other field left
+    /// out or at its default.
+    fn bare(rule: ZoneRule, name: String) -> Self {
+        Self {
+            rule,
+            name,
+            biome: String::new(),
+            level: 0,
+            lighting: String::new(),
+            music: String::new(),
+            colour: 0,
+            sprite: 0,
+            on_map: false,
+            effects: String::new(),
+            tags: Vec::new(),
+            key: String::new(),
+            two_levels: false,
+            dungeon_list: String::new(),
+            layers: Vec::new(),
+            clouds: String::new(),
+            unknown: None,
+        }
+    }
 }
 
 impl WorldDefinition {
-    /// The definition of the adventure world `world` of a tier, whose id on the wire is `id`,
-    /// from its recipe `recipe` (module docs): the recipe's grid and zones, the world's seed, the
-    /// tier's level and key, and the spawn's column at `spawn` (x and z).
+    /// The definition of the adventure world `world` of a tier or the Sky Realm, whose id on the
+    /// wire is `id`, from its recipe `recipe` (module docs): the recipe's grid and zones, the
+    /// world's seed, the tier's level and key, and the spawn's column at `spawn` (x and z).
     #[must_use]
     pub fn adventure(id: i64, world: &TierWorld, recipe: &Recipe, spawn: [i32; 2]) -> Self {
         let level = i32::from(world.tier.get());
         let zones = recipe
             .zones
             .iter()
-            .map(|zone| Zone {
-                rule: zone.rule,
-                name: zone.name.to_owned(),
-                biome: zone.biome_path(),
-                level: i32::from(zone.level.get()),
-                lighting: zone.biome.row().look.lighting.clone(),
-                music: zone.biome.row().look.music.clone(),
-                colour: zone.biome.row().look.colour,
-                sprite: zone.biome.row().look.sprite,
-                on_map: zone.on_map(),
-                effects: zone.biome.row().look.weather.clone().unwrap_or_default(),
-                tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
-                key: zone.key(),
-                two_levels: zone.biome.row().two_levels,
+            .map(|zone| {
+                let look = &zone.biome.row().look;
+                let official = zone.official;
+                Zone {
+                    rule: zone.rule,
+                    name: zone.name.to_owned(),
+                    biome: zone.biome_path(),
+                    level: i32::from(zone.level.get()),
+                    lighting: look.lighting.clone(),
+                    music: look.music.clone(),
+                    colour: look.colour,
+                    sprite: look.sprite,
+                    on_map: zone.on_map(),
+                    effects: look.weather.clone().unwrap_or_default(),
+                    tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
+                    key: zone.key(),
+                    two_levels: zone.biome.row().two_levels,
+                    dungeon_list: official.map_or("", |o| o.dungeon_list).to_owned(),
+                    layers: (official.map_or(&[][..], |o| o.layers).iter())
+                        .map(|&layer| layer.to_owned())
+                        .collect(),
+                    clouds: look.clouds.clone().unwrap_or_default(),
+                    unknown: official.map(|o| (o.f22, o.f26)),
+                }
             })
             .collect();
+        let (name, scenario_name, display) = match recipe.realm {
+            Realm::Adventure => (
+                format!("{} {ADVENTURE_DISPLAY}", world.tier.name_key()),
+                format!("adventureportal_zonelevel_{level}"),
+                ADVENTURE_DISPLAY,
+            ),
+            Realm::Sky => (SKY_DISPLAY.to_owned(), SKY_SCENARIO.to_owned(), SKY_DISPLAY),
+        };
+        let sky = recipe.realm == Realm::Sky;
         Self {
             id,
-            name: format!("{} {ADVENTURE_DISPLAY}", world.tier.name_key()),
-            scenario_name: format!("adventureportal_zonelevel_{level}"),
+            name,
+            scenario_name,
             seed: world.seed,
             cell_seeds: recipe.layout().cell_seeds,
             level,
@@ -224,7 +319,15 @@ impl WorldDefinition {
             requirement_level: level,
             club: 0,
             scenario: Scenario {
-                display: ADVENTURE_DISPLAY.to_owned(),
+                name: if sky { SKY_SCENARIO_NAME } else { "" }.to_owned(),
+                loot_tables: (GLOBAL_LOOT_TABLES.iter())
+                    .filter(|_| sky)
+                    .map(|&table| table.to_owned())
+                    .collect(),
+                services: (sky.then_some(SKY_RESPAWN).into_iter())
+                    .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+                    .collect(),
+                display: display.to_owned(),
                 mode: ADVENTURE_MODE,
                 hex_size: recipe.hex_size,
                 jitter_factor: recipe.jitter_factor,
@@ -252,21 +355,10 @@ impl WorldDefinition {
         };
         let level = level.map(|level| i32::from(level.get()));
         let zone = Zone {
-            // The first zone takes every hex no rule gives another (FACT, w2 section 4).
-            rule: ZoneRule::new(Placement::Ring, 0, 0),
-            name: zone.to_owned(),
-            biome: String::new(),
             // The hubs' zones hold 0 under their worlds' -1 (OBSERVED, w2 section 7).
             level: level.unwrap_or(0),
-            lighting: String::new(),
-            music: String::new(),
-            colour: 0,
-            sprite: 0,
-            on_map: false,
-            effects: String::new(),
-            tags: Vec::new(),
-            key: String::new(),
-            two_levels: false,
+            // The first zone takes every hex no rule gives another (FACT, w2 section 4).
+            ..Zone::bare(ZoneRule::new(Placement::Ring, 0, 0), zone.to_owned())
         };
         Some(Self {
             id,
@@ -279,6 +371,9 @@ impl WorldDefinition {
             requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
             club: 0,
             scenario: Scenario {
+                name: String::new(),
+                loot_tables: Vec::new(),
+                services: Vec::new(),
                 display: TOWER_DISPLAY.to_owned(),
                 mode: ADVENTURE_MODE,
                 // One zone: the grid's numbers do not matter (ours).
@@ -305,19 +400,15 @@ impl WorldDefinition {
     ) -> Self {
         let look = &template.biome.row().look;
         let zone = Zone {
-            rule: template.zone(),
-            name: look.objective.clone(),
             biome: format!("biome/{}", template.biome),
-            level: 0,
             lighting: look.lighting.clone(),
             music: look.music.clone(),
             colour: look.colour,
             sprite: look.sprite,
             on_map: true,
             effects: look.weather.clone().unwrap_or_default(),
-            tags: Vec::new(),
             key: format!("club/{}", template.biome),
-            two_levels: false,
+            ..Zone::bare(template.zone(), look.objective.clone())
         };
         let layout = template.layout();
         Self {
@@ -332,6 +423,9 @@ impl WorldDefinition {
             requirement_level: 0,
             club,
             scenario: Scenario {
+                name: String::new(),
+                loot_tables: Vec::new(),
+                services: Vec::new(),
                 display,
                 mode,
                 hex_size: layout.hex_size,
@@ -402,6 +496,28 @@ impl Scenario {
     fn object(&self) -> Val {
         let zones = self.zones.iter().map(Zone::object).collect();
         let mut scenario = ObjectBuilder::new(SCENARIO_CLASS).expect(IN_SCHEMA);
+        if !self.name.is_empty() {
+            scenario
+                .set(0, Val::Str(self.name.clone()))
+                .expect(IN_SCHEMA);
+        }
+        if !self.loot_tables.is_empty() {
+            let tables = self.loot_tables.iter().cloned().map(Val::Str).collect();
+            scenario.set(1, Val::List(tables)).expect(IN_SCHEMA);
+        }
+        if !self.services.is_empty() {
+            let services = (self.services.iter())
+                .map(|(name, kind)| {
+                    let mut service = ObjectBuilder::new(SERVICE_CLASS).expect(IN_SCHEMA);
+                    service
+                        .set(0, Val::Str(name.clone()))
+                        .and_then(|service| service.set(1, Val::Str(kind.clone())))
+                        .expect(IN_SCHEMA);
+                    service.into_val()
+                })
+                .collect();
+            scenario.set(6, Val::List(services)).expect(IN_SCHEMA);
+        }
         scenario
             .set(2, Val::List(zones))
             .expect(IN_SCHEMA)
@@ -457,6 +573,23 @@ impl Zone {
             .expect(IN_SCHEMA)
             .set(29, Val::Int(if self.two_levels { TWO_LEVELS } else { 0 }))
             .expect(IN_SCHEMA);
+        if !self.dungeon_list.is_empty() {
+            zone.set(8, Val::Str(self.dungeon_list.clone()))
+                .expect(IN_SCHEMA);
+        }
+        if !self.layers.is_empty() {
+            let layers = self.layers.iter().cloned().map(Val::Str).collect();
+            zone.set(9, Val::List(layers)).expect(IN_SCHEMA);
+        }
+        if !self.clouds.is_empty() {
+            zone.set(18, Val::Str(self.clouds.clone()))
+                .expect(IN_SCHEMA);
+        }
+        if let Some((f22, f26)) = self.unknown {
+            zone.set(22, Val::Int(i64::from(f22)))
+                .and_then(|zone| zone.set(26, Val::F32(f26)))
+                .expect(IN_SCHEMA);
+        }
         zone.into_val()
     }
 }

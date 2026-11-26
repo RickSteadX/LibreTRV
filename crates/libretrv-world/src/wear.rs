@@ -6,9 +6,11 @@
 //! takes no hit the client's gates refuse, does at most what the block has left of its kind's
 //! maximum ([`crate::block_kinds::max_health`]), and a block worn out goes; a placed object wears
 //! against `wear.object_max_health` ([`crate::Registry::hit_objects`]). A block still standing
-//! regrows `regrow_after` its last hit ([`crate::WorldEvent::BlockRegrown`]; OBSERVED delay,
-//! docs/research/s1-gameplay-messages.md section 6.2). Wear is kept in memory, at most
-//! `wear.max_worn_blocks` blocks per world.
+//! heals in steps ([`crate::WorldEvent::BlockRegrown`]): the first `wear.regrow_after_ms` after
+//! its last hit, then one every `regrow_after_ms`, each `min(damage left, max × regrow_share)`
+//! (OBSERVED, the Radiant Ruins capture: 1,269 of 1,269 heals, a fifth of the kind's maximum
+//! every 5.0 s; docs/research/s1-gameplay-messages.md section 6.2 for the delay). A hit in between
+//! starts the wait again. Wear is kept in memory, at most `wear.max_worn_blocks` blocks per world.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -35,7 +37,10 @@ pub struct BlockTool {
 #[derive(Debug, Clone, Copy)]
 struct Wear {
     damage: u32,
-    last_hit: Instant,
+    /// Its kind's maximum health, which sizes its heals.
+    max: u32,
+    /// Its last hit or heal.
+    last: Instant,
 }
 
 /// The damaged blocks of one world (module docs).
@@ -71,12 +76,14 @@ impl BlockWear {
             None if full && damage < max => return damage,
             None => self.blocks.entry(pos).or_insert(Wear {
                 damage: 0,
-                last_hit: now,
+                max,
+                last: now,
             }),
         };
         let amount = damage.min(max.saturating_sub(wear.damage));
         wear.damage += amount;
-        wear.last_hit = now;
+        wear.max = max;
+        wear.last = now;
         amount
     }
 
@@ -113,20 +120,30 @@ impl BlockWear {
         self.blocks.remove(&pos);
     }
 
-    /// The blocks whose last hit was `after` before `now` (tuning.yaml's `wear`), with the damage
-    /// they regrow, in position order; they are forgotten.
-    pub(crate) fn regrown(&mut self, now: Instant, after: Duration) -> Vec<(BlockPos, u32)> {
-        let mut due: Vec<(BlockPos, u32)> = self
-            .blocks
-            .iter()
-            .filter(|(_, wear)| now.saturating_duration_since(wear.last_hit) >= after)
-            .map(|(pos, wear)| (*pos, wear.damage))
-            .collect();
-        due.sort_unstable();
-        for (pos, _) in &due {
-            self.blocks.remove(pos);
+    /// The heals due at `now` (module docs): each block whose last hit or heal was `after` before
+    /// `now` heals `share` of its maximum, at least 1 and at most its damage left, in position
+    /// order; a block healed whole is forgotten.
+    pub(crate) fn regrown(
+        &mut self,
+        now: Instant,
+        after: Duration,
+        share: f64,
+    ) -> Vec<(BlockPos, u32)> {
+        let mut due: Vec<(BlockPos, u32)> = Vec::new();
+        for (pos, wear) in &mut self.blocks {
+            if now.saturating_duration_since(wear.last) < after {
+                continue;
+            }
+            let step = (f64::from(wear.max) * share).round().max(1.0) as u32;
+            let heal = step.min(wear.damage);
+            wear.damage -= heal;
+            wear.last = now;
+            if heal > 0 {
+                due.push((*pos, heal));
+            }
         }
-        due.retain(|(_, damage)| *damage > 0);
+        self.blocks.retain(|_, wear| wear.damage > 0);
+        due.sort_unstable();
         due
     }
 
@@ -148,8 +165,12 @@ mod tests {
         crate::data::Data::builtin().tuning().wear.regrow_after
     }
 
+    fn share() -> f64 {
+        crate::data::Data::builtin().tuning().wear.regrow_share
+    }
+
     #[test]
-    fn worn_blocks_regrow_after_their_last_hit() {
+    fn worn_blocks_heal_in_fifths_from_their_last_hit() {
         let start = Instant::now();
         let mut wear = BlockWear::new(KEPT);
         let pos = BlockPos::new(1, 2, 3);
@@ -162,9 +183,35 @@ mod tests {
         assert_eq!(wear.hit(pos, max, hit, later), max - 2 * hit);
         assert_eq!(wear.damage(pos), max);
         assert_eq!(wear.hit(pos, max, hit, later), 0);
-        // Five seconds after the first hit is not five after the last.
-        assert!(wear.regrown(start + regrow(), regrow()).is_empty());
-        assert_eq!(wear.regrown(later + regrow(), regrow()), [(pos, max)]);
+        // Five seconds after the first hit is not five after the last; then a fifth of the
+        // maximum every five seconds, 30 of dirt's 150, until it is whole.
+        assert!(wear.regrown(start + regrow(), regrow(), share()).is_empty());
+        let mut at = later;
+        for left in [120, 90, 60, 30, 0] {
+            at += regrow();
+            assert!(
+                wear.regrown(at - Duration::from_millis(1), regrow(), share())
+                    .is_empty()
+            );
+            assert_eq!(wear.regrown(at, regrow(), share()), [(pos, 30)]);
+            assert_eq!(wear.damage(pos), left);
+        }
+        assert!(wear.is_empty());
+        // A hit between two heals starts the wait again; the last heal is what is left.
+        wear.hit(pos, max, 40, start);
+        assert_eq!(
+            wear.regrown(start + regrow(), regrow(), share()),
+            [(pos, 30)]
+        );
+        wear.hit(pos, max, 5, start + regrow() * 2);
+        assert!(
+            wear.regrown(start + regrow() * 2, regrow(), share())
+                .is_empty()
+        );
+        assert_eq!(
+            wear.regrown(start + regrow() * 3, regrow(), share()),
+            [(pos, 15)]
+        );
         assert!(wear.is_empty());
         // A hit of nothing keeps nothing.
         assert_eq!(wear.hit(pos, max, 0, start), 0);
@@ -172,12 +219,15 @@ mod tests {
         // A destroyed or replaced block does not regrow.
         wear.hit(pos, max, hit, start);
         wear.forget(pos);
-        assert!(wear.regrown(start + regrow(), regrow()).is_empty());
+        assert!(wear.regrown(start + regrow(), regrow(), share()).is_empty());
         // Bounded: hits beyond the kept blocks do damage but are not kept.
         for i in 0..KEPT as i32 + 10 {
             assert_eq!(wear.hit(BlockPos::new(i, 0, 0), max, hit, start), hit);
         }
-        assert_eq!(wear.regrown(start + regrow(), regrow()).len(), KEPT);
+        assert_eq!(
+            wear.regrown(start + regrow(), regrow(), share()).len(),
+            KEPT
+        );
         // A grass block of 50 takes a hit of 100 as 50.
         let mut wear = BlockWear::new(KEPT);
         assert_eq!(wear.hit(pos, 50, 100, start), 50);
@@ -197,7 +247,7 @@ mod tests {
             wear.hit(pos, 600, 100, start);
         }
         let due: Vec<BlockPos> = wear
-            .regrown(start + regrow(), regrow())
+            .regrown(start + regrow(), regrow(), share())
             .into_iter()
             .map(|(pos, _)| pos)
             .collect();

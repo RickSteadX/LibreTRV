@@ -2165,6 +2165,11 @@ impl ColumnTerrain {
             pool: OnceLock::new(),
             warming: Mutex::new(Warming::default()),
         };
+        // On the top block of the spawn's column. Over an adventure world's spawn shrine that is
+        // its beam (kind 59), which stops no player: the arrival falls onto the shrine's floor,
+        // as the official one did (OBSERVED, s1's first move at the shrine's centre falling;
+        // INFERRED the beam's height, `libretrv_world::adventure::shrines`). The respawn and the
+        // void's rescue go to the same spawn, the recall to the hub.
         let [sx, sz] = spawn_column;
         let floor = inner.top_solid_y(sx, sz).unwrap_or(-1);
         inner.spawn = Position::standing_on(BlockPos::new(sx, floor, sz));
@@ -3593,7 +3598,7 @@ mod tests {
         assert!(
             terrain
                 .profile_id()
-                .contains(" beyond=adventure/14 tier=3 seed=77 recipe=3 decor="),
+                .contains(" beyond=adventure/17 tier=3 seed=77 recipe=3 decor="),
             "{}",
             terrain.profile_id()
         );

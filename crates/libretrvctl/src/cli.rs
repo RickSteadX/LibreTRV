@@ -179,6 +179,9 @@ pub enum Command {
     /// List a player's badges: the tiers paid and the next goal of each group.
     #[command(subcommand)]
     Badges(BadgesCommand),
+    /// Show a player's adventures, give one, or complete one it holds.
+    #[command(subcommand)]
+    Adventures(AdventuresCommand),
     /// Show a leaderboard, or clear its scores of this period.
     #[command(subcommand)]
     Boards(BoardsCommand),
@@ -529,6 +532,33 @@ pub enum BadgesCommand {
         group: String,
         /// The tier's rank, 0 Bronze to 6 Trovium.
         rank: i64,
+    },
+}
+
+/// `adventures` verbs.
+#[derive(Debug, Subcommand)]
+pub enum AdventuresCommand {
+    /// A player's adventures: those held with their progress, those done, today's counts.
+    Show {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+    },
+    /// Give a player in a world an adventure as its giver would, under the client's limits.
+    Grant {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The adventure, such as adv_geode_gabbro_interact_critter.
+        id: String,
+    },
+    /// Complete an adventure a player in a world holds and pay it as play would.
+    Complete {
+        /// Local account id, or else its display name.
+        #[arg(value_parser = quiet::<AccountRef>())]
+        account: AccountRef,
+        /// The adventure.
+        id: String,
     },
 }
 

@@ -4,7 +4,8 @@
 //! ground, so the map, which draws the same zones, and the ground agree at every block
 //! (docs/research/w2-zone-layout-and-map.md section 8).
 //!
-//! The block column `(x, z)` takes the cell and zone of its centre:
+//! The block column `(x, z)` takes the cell and zone of its centre, the cell whose warped outline
+//! holds it as the client's own ([`ZoneLayout::warped_cell_at`]):
 //! 1. Each zone's biome has its own height field ([`BiomeGround`], [`Hills`], [`SubBiome`]).
 //! 2. The height blends the fields of the cells near the column, reaching [`BLEND`] blocks into
 //!    each side of a border.
@@ -14,9 +15,10 @@
 //!    [`SEA_LEVEL`], the floor.
 //! 5. Plants grow on the surface ([`Plant`], [`PLANT_BODY`]).
 //! 6. Decorations stand on the ground on a [`DECOR_GRID`] grid ([`decorations`]).
-//! 7. Under the surface lie caves and ore ([`underground`]): tunnels carved to air of light 0 in
-//!    cave regions, under a roof that thins where the ground slopes, and clusters of the resource
-//!    block by the world's tier and the biome, some with souls mixed in.
+//! 7. Under the surface lie caves and ore ([`underground`], [`ore`]): tunnels carved to air of
+//!    light 0 in cave regions, under a roof that thins where the ground slopes, and nodes of the
+//!    resource block by each biome's layers, on the ground, buried and on the caves' walls, their
+//!    values by the world's tier and the biome, some with souls mixed in.
 //! 8. With its lots ([`AdventureGround::with_lots`], [`lots`]), cornerstone lots.
 //!
 //! The biomes' grass, dirt and stone are the install's natural blocks (FACT); the sea level, water,
@@ -39,12 +41,15 @@ use crate::columns::{
 };
 use crate::error::WorldError;
 use crate::worldgen::{TintField, mix, smoothstep, value_noise};
-use crate::worlds::{Biome, Recipe, TierWorld};
+use crate::worlds::{Biome, Realm, Recipe, TierWorld};
 use crate::zones::{Hex, Placement, ZoneLayout};
 
 pub mod decorations;
 pub mod dungeons;
 pub mod lots;
+pub mod ore;
+pub mod shrines;
+pub mod sky;
 pub mod underground;
 
 pub use decorations::{Decoration, Decorations, Growth, PLANT_BODY, Plant};
@@ -52,17 +57,16 @@ pub use lots::{LOT_BASE, LOT_DEPTH};
 pub use underground::ORE_KIND;
 pub(crate) use underground::{CAVE_AIR, ore_cell, ore_name};
 
+use ore::{NodeLayer, NodeScale, OreField, OreGround, OreNode, Place};
 use underground::{
     CAVE_DEPTH, CAVE_FLOOR, CAVE_LINTEL, CAVE_MIN_HEIGHT, CAVE_MOUTH_DROP, CAVE_MOUTH_LEAST,
-    CAVE_MOUTH_SPAN, CAVE_ORE_CHANCE, CAVE_PILLAR_REACH, CAVE_REGION_EDGE, CAVE_REGION_LEVEL,
-    CAVE_REGION_WAVE, CAVE_ROOF, CAVE_SHEET, CAVE_SIZE, CAVE_SLOPE, CAVE_SLOPE_SPAN, CAVE_WALL,
-    CaveField, ORE_DEPTH, ORE_STEP, SOUL_CHAIN, SOUL_CHANCE, SOUL_MOST, SURFACE_ORE_REACH,
-    SURFACE_ORE_STEP, narrowing, unit,
+    CAVE_MOUTH_SPAN, CAVE_PILLAR_REACH, CAVE_REGION_EDGE, CAVE_REGION_LEVEL, CAVE_REGION_WAVE,
+    CAVE_ROOF, CAVE_SHEET, CAVE_SIZE, CAVE_SLOPE, CAVE_SLOPE_SPAN, CAVE_WALL, CaveField, narrowing,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/14`): a change to the algorithm
+/// The ground's version, in the terrain's profile id (`adventure/17`): a change to the algorithm
 /// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes.
-pub const ADVENTURE_VERSION: u32 = 14;
+pub const ADVENTURE_VERSION: u32 = 17;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -319,7 +323,7 @@ struct Profile {
     /// Whether the bedrock reaches `y` 2.
     deep_floor: bool,
     /// The plant above the surface, if one grows there.
-    plant: Option<Cell>,
+    plant: Option<(Cell, &'static Plant)>,
     /// The column's caves: their radius and roof.
     caves: CaveColumn,
     /// The lowest `y` of the opening a cave makes down from the surface, `height + 1` where none
@@ -343,7 +347,7 @@ impl Profile {
                 if y <= SEA_LEVEL {
                     water(SEA_LEVEL - y)
                 } else if y == self.height + 1
-                    && let Some(plant) = self.plant
+                    && let Some((plant, _)) = self.plant
                 {
                     plant
                 } else {
@@ -435,148 +439,6 @@ impl<'a> Samples<'a> {
     }
 }
 
-/// An ore cluster: its centre, its radius squared, its value, the share of its cells that are
-/// fire ore ([`BiomeGen::fire_vein`]), its cells' seed and its souls.
-///
-/// [`BiomeGen::fire_vein`]: crate::worlds::BiomeGen::fire_vein
-#[derive(Debug, Clone, Copy)]
-struct Cluster {
-    centre: [f64; 3],
-    radius2: f64,
-    value: u32,
-    fire: f64,
-    seed: u64,
-    souls: Souls,
-}
-
-/// The souls mixed into a cluster ([`underground::SOUL_CHANCE`]): their ore's value and the cells
-/// they take, a chain of neighbours from the cluster's cell nearest its centre.
-#[derive(Debug, Clone, Copy, Default)]
-struct Souls {
-    value: u32,
-    cells: [[i32; 3]; SOUL_MOST],
-    count: usize,
-}
-
-impl Souls {
-    /// The soul's value at `(x, y, z)`, if a soul takes the cell.
-    fn at(&self, x: i32, y: i32, z: i32) -> Option<u32> {
-        self.cells[..self.count]
-            .contains(&[x, y, z])
-            .then_some(self.value)
-    }
-}
-
-impl Cluster {
-    /// A cluster centred on the block column `(x, z)` at `y`, of `radius` and the value and fire
-    /// share `ore`, its cells seeded by `seed`, without souls.
-    fn new(x: i32, y: f64, z: i32, radius: f64, (value, fire): (u32, f64), seed: u64) -> Self {
-        Self {
-            centre: [f64::from(x) + 0.5, y, f64::from(z) + 0.5],
-            radius2: radius * radius,
-            value,
-            fire,
-            seed,
-            souls: Souls::default(),
-        }
-    }
-
-    /// Whether the cell `(x, y, z)` lies within its radius and its draw makes it ore at `fill`.
-    fn holds(&self, fill: f64, x: i32, y: i32, z: i32) -> bool {
-        let at = [f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5];
-        let d2: f64 = (0..3)
-            .map(|i| (at[i] - self.centre[i]) * (at[i] - self.centre[i]))
-            .sum();
-        d2 <= self.radius2 && unit(self.draw(x, y, z)) < fill
-    }
-
-    /// The draw of its cell `(x, y, z)`.
-    fn draw(&self, x: i32, y: i32, z: i32) -> u64 {
-        mix(self.seed ^ mix((x as u64) ^ mix((y as u64) ^ mix(z as u64))))
-    }
-
-    /// The cluster with `count` souls of `value` mixed in: from its cell nearest its centre that
-    /// `takes`, each next one a neighbour of the last that `takes` and no soul holds yet, the
-    /// first of the six by a draw of the last; the chain ends early where none is left.
-    fn with_souls(
-        mut self,
-        value: u32,
-        count: usize,
-        mut takes: impl FnMut(i32, i32, i32) -> bool,
-    ) -> Self {
-        // Within the world's few thousand blocks: the conversions are exact.
-        let reach = self.radius2.sqrt().ceil() as i32;
-        let [cx, cy, cz] = self.centre.map(|v| v.floor() as i32);
-        let mut nearest: Option<(i32, [i32; 3])> = None;
-        for dx in -reach..=reach {
-            for dy in -reach..=reach {
-                for dz in -reach..=reach {
-                    let d2 = dx * dx + dy * dy + dz * dz;
-                    if nearest.is_some_and(|(best, _)| best <= d2) {
-                        continue;
-                    }
-                    let (x, y, z) = (cx + dx, cy + dy, cz + dz);
-                    if takes(x, y, z) {
-                        nearest = Some((d2, [x, y, z]));
-                    }
-                }
-            }
-        }
-        let Some((_, first)) = nearest else {
-            return self;
-        };
-        let mut souls = Souls {
-            value,
-            cells: [first; SOUL_MOST],
-            count: 1,
-        };
-        while souls.count < count.min(SOUL_MOST) {
-            let [x, y, z] = souls.cells[souls.count - 1];
-            // Two bits and a half of the draw: the first neighbour tried.
-            let start = (self.draw(x, y, z) % 6) as usize;
-            let next = (0..6)
-                .map(|i| NEIGHBOURS[(start + i) % 6])
-                .map(|[dx, dy, dz]| [x + dx, y + dy, z + dz])
-                .find(|&[nx, ny, nz]| {
-                    !souls.cells[..souls.count].contains(&[nx, ny, nz]) && takes(nx, ny, nz)
-                });
-            let Some(next) = next else {
-                break;
-            };
-            souls.cells[souls.count] = next;
-            souls.count += 1;
-        }
-        self.souls = souls;
-        self
-    }
-}
-
-/// A cell's six neighbours' offsets.
-const NEIGHBOURS: [[i32; 3]; 6] = [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 1, 0],
-    [0, -1, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-];
-
-/// How many souls a cluster whose draw is `draw` holds (module docs, step 7): none but by
-/// [`SOUL_CHANCE`], then one more by [`SOUL_CHAIN`] each, at most [`SOUL_MOST`].
-fn soul_count(draw: u64) -> usize {
-    if unit(draw) >= SOUL_CHANCE {
-        return 0;
-    }
-    let mut count = 1;
-    while count < SOUL_MOST && unit(mix(draw ^ count as u64)) < SOUL_CHAIN {
-        count += 1;
-    }
-    count
-}
-
-/// The value of fire ore, which veins the others (FACT, the models `FUN_140454310` registers).
-const FIRE_ORE: u32 = 3;
-
 /// A block column's caves: their radius in the fields' units (0 where none run), the surface's
 /// height, whether caves may run there at all, and how thick their roof stays under the surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -587,34 +449,31 @@ struct CaveColumn {
     roof: i32,
 }
 
-/// How far under its surface a column's caves and ore reach, in blocks: the caves' depth, or
-/// the deepest spot's depth and a cluster's reach and the surface's fall over it.
-const UNDER_REACH: i32 = if CAVE_DEPTH > ORE_DEPTH + 8 {
-    CAVE_DEPTH
-} else {
-    ORE_DEPTH + 8
-};
+/// A box's ore nodes by where their seeds stand.
+#[derive(Default)]
+struct Nodes {
+    surface: Vec<Arc<OreNode>>,
+    buried: Vec<Arc<OreNode>>,
+    walls: Vec<Arc<OreNode>>,
+}
 
-/// The share of a cluster's cells within its radius that are ore (ours).
-const ORE_FILL: f64 = 0.6;
+impl Nodes {
+    fn of(nodes: Vec<Arc<OreNode>>) -> Self {
+        let mut sorted = Self::default();
+        for node in nodes {
+            match node.place {
+                Place::Surface => sorted.surface.push(node),
+                Place::Buried => sorted.buried.push(node),
+                Place::Wall => sorted.walls.push(node),
+            }
+        }
+        sorted
+    }
+}
 
-/// The value of the ore at `(x, y, z)` among `clusters`, the first one's where two meet: a soul
-/// where one takes the cell, else within a cluster's radius, a share `fill` of its cells.
-fn ore_of(clusters: &[Cluster], fill: f64, x: i32, y: i32, z: i32) -> Option<u32> {
-    clusters.iter().find_map(|cluster| {
-        if let Some(soul) = cluster.souls.at(x, y, z) {
-            return Some(soul);
-        }
-        if !cluster.holds(fill, x, y, z) {
-            return None;
-        }
-        let cell = cluster.draw(x, y, z);
-        Some(if unit(mix(cell ^ 0xF1)) < cluster.fire {
-            FIRE_ORE
-        } else {
-            cluster.value
-        })
-    })
+/// The value of the first of `nodes` that holds the cell `(x, y, z)`.
+fn ore_of(nodes: &[Arc<OreNode>], x: i32, y: i32, z: i32) -> Option<u32> {
+    nodes.iter().find_map(|node| node.at(x, y, z))
 }
 
 /// A cell near a map column: its zone and its site.
@@ -687,6 +546,21 @@ pub struct AdventureGround {
     lots: Arc<lots::Lots>,
     /// The cells read alone lately ([`AdventureGround::cell`]).
     cells: CellMemo,
+    /// For the Sky Realm, its ground ([`sky`]), which takes the place of the land's.
+    sky: Option<Arc<sky::SkyGround>>,
+    /// Its ore ([`ore`]).
+    ore: OreField,
+    /// The blueprint stamped over a dungeon whose quest ended
+    /// ([`crate::dungeon_runs::end_marks`]).
+    marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
+    /// How far above a column's ground its ore stands at most, and how far under it the caves
+    /// and the ore reach.
+    ore_rise: i32,
+    under_reach: i32,
+    /// For the Sky Realm, its water ([`sky::water`]), if it pours.
+    water: Option<Arc<sky::water::Water>>,
+    /// Its starting zones' spawn shrines ([`shrines`]).
+    shrines: Arc<shrines::Shrines>,
 }
 
 /// The caves of block columns and the lowest `y` of their openings, by column.
@@ -825,14 +699,15 @@ impl Placed {
         turned(dx, dz, (4 - (self.turns & 3)) & 3)
     }
 
-    /// Its cells in the world's block column `(x, z)`, by `y`, rising.
+    /// Its cells in the world's block column `(x, z)`, by `y`, rising, each turned with it
+    /// ([`decorations::turned_cell`]).
     fn column(&self, x: i32, z: i32) -> impl Iterator<Item = (i32, Cell)> + '_ {
         let (lx, lz) = self.local(x, z);
         let base = self.origin[1];
         self.decoration
             .column(lx, lz)
             .iter()
-            .map(move |&(dy, cell)| (base + dy, cell))
+            .map(move |&(dy, cell)| (base + dy, decorations::turned_cell(cell, self.turns)))
     }
 
     /// Its footprint's box in the world, its lowest x and z and its highest.
@@ -960,14 +835,129 @@ impl AdventureGround {
             cells: CellMemo::default(),
             dungeons: Arc::default(),
             lots: Arc::default(),
+            sky: None,
+            ore: OreField::new(seed, NodeScale::OFFICIAL),
+            marker: None,
+            ore_rise: 0,
+            under_reach: CAVE_DEPTH,
+            water: None,
+            shrines: Arc::default(),
         };
+        ground.ore_reaches();
         // Whole numbers within the column's height: the conversion is exact.
         let spawn_column = ground.spawn_column();
+        if ground.recipe.realm == Realm::Sky {
+            // The stand-in arrival until the archive's is given ([`AdventureGround::with_arrival`]).
+            let land = sky::land::Land::new(&ground.recipe, ground.layout.clone(), seed);
+            let row = &Biome::RadiantIslands.row().ground;
+            let ore = OreField::new(seed, NodeScale::OFFICIAL);
+            let island = sky::SkyGround::new(land, ore, row.surface, row.stone, spawn_column);
+            ground.plateau = island.spawn_floor();
+            ground.sky = Some(Arc::new(island));
+            return Ok(ground);
+        }
         let base = ground
             .zone_at(spawn_column[0], spawn_column[1])
             .map_or(f64::from(SEA_LEVEL + 2), |zone| ground.grounds[zone].base);
         ground.plateau = (base.round() as i32).clamp(SEA_LEVEL + 2, MAX_GROUND);
         Ok(ground)
+    }
+
+    /// The Sky Realm's ground with its arrival island stamped from `kit`, the dungeon archive's
+    /// [`sky::ARRIVAL_BLUEPRINT`] read as a one-piece kit, its cells from `source`
+    /// ([`sky::SkyGround::with_arrival`]); an adventure world's ground as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] when the kit's cells cannot be read.
+    pub fn with_arrival(
+        mut self,
+        kit: Arc<libretrv_content::dungeon::Kit>,
+        source: &dyn crate::dungeons::PieceSource,
+    ) -> Result<Self, WorldError> {
+        if let Some(sky) = &self.sky {
+            let island = sky::SkyGround::clone(sky).with_arrival(kit, source)?;
+            self.plateau = island.spawn_floor();
+            self.sky = Some(Arc::new(island));
+            self.forget();
+        }
+        Ok(self)
+    }
+
+    /// The ground with `marker` stamped over each dungeon whose quest ends
+    /// ([`crate::dungeon_runs::end_marks`]; the Sky Realm's `poi/red_x`). It is no part of the
+    /// generated ground: the stamp is an edit of the running world.
+    #[must_use]
+    pub fn with_quest_marker(self, marker: Arc<libretrv_content::blueprint::Blueprint>) -> Self {
+        Self {
+            marker: Some(marker),
+            ..self
+        }
+    }
+
+    /// The blueprint stamped over a dungeon whose quest ended, if it has one.
+    #[must_use]
+    pub fn quest_marker(&self) -> Option<&libretrv_content::blueprint::Blueprint> {
+        self.marker.as_deref()
+    }
+
+    /// The ground with its ore nodes at `scale` against the official size (module docs, step 7;
+    /// [`NodeScale`]).
+    #[must_use]
+    pub fn with_ore_scale(mut self, scale: NodeScale) -> Self {
+        self.ore = self.ore.rescaled(scale);
+        if let Some(sky) = &self.sky {
+            self.sky = Some(Arc::new(sky::SkyGround::clone(sky).with_ore_scale(scale)));
+        }
+        self.ore_reaches();
+        self.forget();
+        self
+    }
+
+    /// Its ore nodes' scale.
+    #[must_use]
+    pub fn ore_scale(&self) -> NodeScale {
+        self.ore.scale()
+    }
+
+    /// Works out how far above its ground a column's ore stands at most, and how far under it
+    /// the caves and the ore reach, from its biomes' layers at its scale.
+    fn ore_reaches(&mut self) {
+        let layers: Vec<NodeLayer> = self
+            .recipe
+            .zones
+            .iter()
+            .flat_map(|zone| zone.biome.row().ore.nodes.iter().cloned())
+            .collect();
+        let (surface, deep): (Vec<NodeLayer>, Vec<NodeLayer>) = layers
+            .into_iter()
+            .partition(|layer| layer.place == Place::Surface);
+        // Cells above the ground stand on more of it, within the band's layers.
+        self.ore_rise = self.ore.rise(&surface) + self.ore.sink(&surface) + 1;
+        let deepest = deep
+            .iter()
+            .filter_map(|layer| layer.depth.map(|[_, most]| most))
+            .max()
+            .unwrap_or(0);
+        self.under_reach = CAVE_DEPTH.max(deepest + self.ore.sink(&deep) + 8);
+    }
+
+    /// Forgets the cells and the ore read so far, once what the ground is made of changed.
+    fn forget(&mut self) {
+        self.cells = CellMemo::default();
+        self.ore = self.ore.clone();
+    }
+
+    /// How far above a column's ground its ore stands at most.
+    #[must_use]
+    pub fn ore_rise(&self) -> i32 {
+        self.ore_rise
+    }
+
+    /// The Sky Realm's ground, for a Sky Realm.
+    #[must_use]
+    pub fn sky(&self) -> Option<&Arc<sky::SkyGround>> {
+        self.sky.as_ref()
     }
 
     /// The ground with `decorations` standing on it (module docs, step 6): those its biomes'
@@ -987,8 +977,13 @@ impl AdventureGround {
         }
         self.reach = reach;
         self.rise = rise;
+        if let Some(sky) = &self.sky {
+            let grown =
+                sky::SkyGround::clone(sky).with_decorations(Arc::clone(&decorations), reach);
+            self.sky = Some(Arc::new(grown));
+        }
         self.decorations = decorations;
-        self.cells = CellMemo::default();
+        self.forget();
         self
     }
 
@@ -1073,13 +1068,25 @@ impl AdventureGround {
             turns,
             decoration: Arc::clone(chosen),
         };
-        // A cell of the layout is convex: with its footprint's four corners in the cell, the
-        // whole footprint is, and so inside the zone.
+        // Its footprint's corners and edges' middles in the cell: a warped border bends over
+        // some tens of blocks, so the whole footprint is in the cell, and so inside the zone.
         let ([x0, z0], [x1, z1]) = placed.bounds();
-        let cell = self.layout.cell_at(x as f32 + 0.5, z as f32 + 0.5);
-        let inside = [(x0, z0), (x0, z1), (x1, z0), (x1, z1)]
-            .into_iter()
-            .all(|(cx, cz)| self.layout.cell_at(cx as f32 + 0.5, cz as f32 + 0.5) == cell);
+        let (xm, zm) = ((x0 + x1) / 2, (z0 + z1) / 2);
+        let cell_of =
+            |cx: i32, cz: i32| self.layout.warped_cell_at(cx as f32 + 0.5, cz as f32 + 0.5);
+        let cell = cell_of(x, z);
+        let inside = [
+            (x0, z0),
+            (x0, z1),
+            (x1, z0),
+            (x1, z1),
+            (xm, z0),
+            (xm, z1),
+            (x0, zm),
+            (x1, zm),
+        ]
+        .into_iter()
+        .all(|(cx, cz)| cell_of(cx, cz) == cell);
         inside.then_some(placed)
     }
 
@@ -1110,6 +1117,9 @@ impl AdventureGround {
     /// inclusive), in grid order.
     #[must_use]
     pub fn decorations_in(&self, low: [i32; 2], high: [i32; 2]) -> Vec<PlacedDecoration> {
+        if let Some(sky) = &self.sky {
+            return sky.decorations_in(low, high);
+        }
         self.placed_near(low, high)
             .into_iter()
             .map(|placed| PlacedDecoration {
@@ -1128,10 +1138,11 @@ impl AdventureGround {
         }
     }
 
-    /// The zone of the block column `(x, z)`: its centre's, as the client lays it out.
+    /// The zone of the block column `(x, z)`: its centre's, as the client lays it out, its
+    /// borders warped ([`ZoneLayout::warped_cell_at`]).
     #[must_use]
     pub fn zone_at(&self, x: i32, z: i32) -> Option<usize> {
-        let hex = self.layout.cell_at(x as f32 + 0.5, z as f32 + 0.5);
+        let hex = self.layout.warped_cell_at(x as f32 + 0.5, z as f32 + 0.5);
         self.zone_of(hex)
     }
 
@@ -1240,6 +1251,9 @@ impl AdventureGround {
     /// The ground's height at the block column `(x, z)`: its surface's `y` (module docs).
     #[must_use]
     pub fn height(&self, x: i32, z: i32) -> i32 {
+        if let Some(sky) = &self.sky {
+            return self.sky_made(sky, x, z).top_solid();
+        }
         self.height_among(&self.sites(column_origin(x, z)), x, z)
     }
 
@@ -1614,240 +1628,102 @@ impl AdventureGround {
         samples.value(x, y, z) < r * r
     }
 
-    /// The souls a cluster of `biome` whose draw is `draw` holds, their ore and how many (module
-    /// docs, step 7): none in a Novice world (OBSERVED, [`underground::SOUL_CHANCE`]).
-    fn souls_of(&self, biome: Biome, draw: u64) -> Option<(u32, usize)> {
-        if self.world.tier == crate::worlds::ZoneLevel::NOVICE {
+    /// The ore nodes whose cells may lie in the box from `low` to `high` (block columns, both
+    /// inclusive), by where their seeds stand (module docs, step 7).
+    fn ore_nodes(&self, low: [i32; 2], high: [i32; 2]) -> Nodes {
+        Nodes::of(self.ore.nodes_near(self, low, high))
+    }
+
+    /// The ore nodes whose cells may lie in the box from `low` to `high` (block columns, both
+    /// inclusive).
+    #[must_use]
+    pub fn ore_nodes_near(&self, low: [i32; 2], high: [i32; 2]) -> Vec<Arc<OreNode>> {
+        match &self.sky {
+            Some(sky) => sky.ore_nodes_near(low, high),
+            None => self.ore.nodes_near(self, low, high),
+        }
+    }
+
+    /// The `y` of a wall node's seed under the block column `(x, z)` of `layer`: the first cell
+    /// on a tunnel's wall from the depth `draw` picks down, then from the least depth on, within
+    /// the layer's depths and the caves'.
+    fn wall_seat(&self, layer: &NodeLayer, draw: u64, x: i32, z: i32) -> Option<i32> {
+        let biome = self
+            .zone_at(x, z)
+            .map(|zone| self.recipe.zones[zone].biome)?;
+        if biome.row().caves <= 0.0 || self.cave_region(x, z) < 0.5 {
             return None;
         }
-        let value = biome.row().soul?;
-        let count = soul_count(draw);
-        (count > 0).then_some((value, count))
-    }
-
-    /// The value of an ore cluster in `biome` drawn by `draw` ([`underground::ore_values`]), and
-    /// the share of its cells that are fire ore (none in a Novice world).
-    fn ore_draw(&self, biome: Biome, draw: u64) -> (u32, f64) {
-        let values = underground::ore_values(self.world.tier, biome);
-        let total: u64 = values.iter().map(|&(_, w)| u64::from(w)).sum();
-        let mut pick = draw % total.max(1);
-        let mut value = values[0].0;
-        for &(v, w) in &values {
-            if pick < u64::from(w) {
-                value = v;
-                break;
-            }
-            pick -= u64::from(w);
+        let caves = self.profile_alone(x, z).caves;
+        if caves.radius <= 0.0 {
+            return None;
         }
-        let fire = if self.world.tier == crate::worlds::ZoneLevel::NOVICE {
-            0.0
-        } else {
-            biome.row().fire_vein
-        };
-        (value, fire)
-    }
-
-    /// The buried ore clusters whose cells may lie in the box from `low` to `high` (block
-    /// columns, both inclusive), in lattice order: one per [`ORE_STEP`] cell by [`BiomeGen::ores`],
-    /// 1 to [`ORE_DEPTH`] down.
-    ///
-    /// [`BiomeGen::ores`]: crate::worlds::BiomeGen::ores
-    fn clusters_near(&self, low: [i32; 2], high: [i32; 2]) -> Vec<Cluster> {
-        let mut found = Vec::new();
-        for (x, z, biome, draw) in self.lattice_spots(low, high, 3, ORE_STEP, 0x0_0E5E) {
-            if unit(draw(3)) >= biome.row().ores {
-                continue;
-            }
-            let depth = 1 + (draw(4) % ORE_DEPTH as u64) as i32;
-            let height = self.height(x, z);
-            let y = height - depth;
-            if y < 4 {
-                continue;
-            }
-            let ore = self.ore_draw(biome, draw(5));
-            let radius = 0.8 + 1.2 * unit(draw(6));
-            let mut cluster = Cluster::new(x, f64::from(y) + 0.5, z, radius, ore, draw(7));
-            // Its souls among its own cells under its spot's surface.
-            if let Some((soul, count)) = self.souls_of(biome, draw(8)) {
-                let plain = cluster;
-                cluster = cluster.with_souls(soul, count, |x, y, z| {
-                    y < height && y >= 4 && plain.holds(ORE_FILL, x, y, z)
-                });
-            }
-            found.push(cluster);
+        let [least, most] = layer.depth?;
+        let (least, most) = (least.max(caves.roof), most.min(CAVE_DEPTH - 1));
+        if least > most {
+            return None;
         }
-        found
-    }
-
-    /// The spots of a lattice of `step` blocks whose clusters may reach the box from `low` to
-    /// `high` (block columns, both inclusive) from up to `margin` blocks outside it, in lattice
-    /// order, seeded by `salt`: each one's block column, its zone's biome and its draws. A spot
-    /// in no zone is left out.
-    fn lattice_spots(
-        &self,
-        low: [i32; 2],
-        high: [i32; 2],
-        margin: i32,
-        step: i32,
-        salt: u64,
-    ) -> impl Iterator<Item = (i32, i32, Biome, impl Fn(u64) -> u64)> + '_ {
-        let cell = move |v: i32| v.div_euclid(step);
-        let rows =
-            move |gx| (cell(low[1] - margin)..=cell(high[1] + margin)).map(move |gz| (gx, gz));
-        (cell(low[0] - margin)..=cell(high[0] + margin))
-            .flat_map(rows)
-            .filter_map(move |(gx, gz)| {
-                let spot = mix(self.seed ^ mix(salt ^ mix((gx as u64) ^ mix(gz as u64))));
-                let draw = move |salt: u64| mix(spot ^ salt);
-                // Within the lattice cell: the conversions are exact.
-                let x = gx * step + (draw(1) % step as u64) as i32;
-                let z = gz * step + (draw(2) % step as u64) as i32;
-                let zone = self.zone_at(x, z)?;
-                Some((x, z, self.recipe.zones[zone].biome, draw))
+        // Within the caves' few dozen blocks: the conversions are exact.
+        let span = most - least + 1;
+        let from = (draw % span.unsigned_abs() as u64) as i32;
+        let mut samples = Samples::new(&self.caves);
+        (0..span)
+            .map(|step| caves.height - least - (from + step) % span)
+            .filter(|&y| y >= CAVE_FLOOR)
+            .find(|&y| {
+                !Self::carved(&mut samples, &caves, x, y, z)
+                    && Self::on_wall(&mut samples, &caves, x, y, z)
             })
     }
 
-    /// The patches of ore on the caves' walls whose cells may lie in the box from `low` to
-    /// `high`, in lattice order: a spot in each lattice cell of [`ORE_STEP`] blocks inside a cave
-    /// region holds one by [`CAVE_ORE_CHANCE`], as deep as the caves run, 2.5 to 4.5 blocks wide;
-    /// its cells are ore only on a wall ([`CAVE_WALL`]).
-    fn walls_near(&self, low: [i32; 2], high: [i32; 2]) -> Vec<Cluster> {
-        let mut found = Vec::new();
-        for (x, z, biome, draw) in self.lattice_spots(low, high, 5, ORE_STEP, 0x3_0E5E) {
-            if biome.row().caves <= 0.0
-                || self.cave_region(x, z) < 0.5
-                || unit(draw(3)) >= CAVE_ORE_CHANCE
-            {
-                continue;
-            }
-            let depth = CAVE_ROOF + (draw(4) % (CAVE_DEPTH - CAVE_ROOF) as u64) as i32;
-            let y = self.height(x, z) - depth;
-            if y < CAVE_FLOOR {
-                continue;
-            }
-            let ore = self.ore_draw(biome, draw(5));
-            let radius = 2.5 + 2.0 * unit(draw(6));
-            let mut cluster = Cluster::new(x, f64::from(y) + 0.5, z, radius, ore, draw(7));
-            // Its souls among its own cells on a tunnel's wall, as the caves under its spot
-            // run (a neighbour's column differs little).
-            if let Some((soul, count)) = self.souls_of(biome, draw(8)) {
-                let plain = cluster;
-                let caves = self.profile_alone(x, z).caves;
-                let mut samples = Samples::new(&self.caves);
-                cluster = cluster.with_souls(soul, count, |x, y, z| {
-                    let depth = caves.height - y;
-                    if caves.radius <= 0.0
-                        || !(caves.roof..CAVE_DEPTH).contains(&depth)
-                        || !plain.holds(ORE_FILL, x, y, z)
-                    {
-                        return false;
-                    }
-                    let r = caves.radius * narrowing(depth);
-                    let field = samples.value(x, y, z);
-                    field >= r * r && field < r * r * CAVE_WALL * CAVE_WALL
-                });
-            }
-            found.push(cluster);
+    /// Whether the cell `(x, y, z)` of a column with the caves `caves` lies on a tunnel's wall:
+    /// within [`CAVE_WALL`] of its radius, at the caves' depths.
+    fn on_wall(samples: &mut Samples<'_>, caves: &CaveColumn, x: i32, y: i32, z: i32) -> bool {
+        let depth = caves.height - y;
+        if caves.radius <= 0.0 || !(caves.roof..CAVE_DEPTH).contains(&depth) {
+            return false;
         }
-        found
+        let wall = caves.radius * narrowing(depth) * CAVE_WALL;
+        samples.value(x, y, z) < wall * wall
     }
 
-    /// The ore of a wall patch among `walls` at `(x, y, z)`, a cell no cave carves, in the column
-    /// with the caves `caves`: where a patch reaches and the cell lies on a tunnel's wall.
-    fn ore_on_wall(
-        samples: &mut Samples<'_>,
-        walls: &[Cluster],
-        caves: &CaveColumn,
+    /// The ore of the surface nodes `surface` above the column `(x, z)` of the profile
+    /// `profile`, at `y` above its surface: in the air only, never on the sea or a cave's
+    /// opening, and where its node does not hang, only on the ground or on more ore, so that no
+    /// cell floats.
+    fn ore_above(
+        &self,
+        surface: &[Arc<OreNode>],
+        profile: &Profile,
         x: i32,
         y: i32,
         z: i32,
-    ) -> Option<u32> {
-        let depth = caves.height - y;
-        if caves.radius <= 0.0 || !(caves.roof..CAVE_DEPTH).contains(&depth) {
-            return None;
-        }
-        let value = ore_of(walls, ORE_FILL, x, y, z)?;
-        let wall = caves.radius * narrowing(depth) * CAVE_WALL;
-        (samples.value(x, y, z) < wall * wall).then_some(value)
-    }
-
-    /// The ore clusters on the ground whose cells may lie in the box from `low` to `high`, in
-    /// lattice order: one per [`SURFACE_ORE_STEP`] cell by its biome's chance
-    /// ([`BiomeGen::surface_ores`]), on land, standing on the ground.
-    ///
-    /// [`BiomeGen::surface_ores`]: crate::worlds::BiomeGen::surface_ores
-    fn surface_clusters_near(&self, low: [i32; 2], high: [i32; 2]) -> Vec<Cluster> {
-        let mut found = Vec::new();
-        for (x, z, biome, draw) in self.lattice_spots(low, high, 3, SURFACE_ORE_STEP, 0x5_0E5E) {
-            if unit(draw(3)) >= biome.row().surface_ores {
-                continue;
-            }
-            let (dx, dz) = (
-                f64::from(x) + 0.5 - self.spawn[0],
-                f64::from(z) + 0.5 - self.spawn[1],
-            );
-            let clear = PLATEAU_RADIUS + PLATEAU_RAMP;
-            if dx * dx + dz * dz <= clear * clear {
-                continue;
-            }
-            let height = self.height(x, z);
-            if height <= SEA_LEVEL + 1 || self.open(x, z) {
-                continue;
-            }
-            let ore = self.ore_draw(biome, draw(5));
-            let radius = 0.9 + 1.5 * unit(draw(6));
-            let rise = 0.5 + 0.5 * unit(draw(4));
-            let y = f64::from(height) + 0.5 + rise;
-            let mut cluster = Cluster::new(x, y, z, radius, ore, draw(7));
-            // Its souls among its own cells, whole above its spot's surface, a share sunk
-            // into it.
-            if let Some((soul, count)) = self.souls_of(biome, draw(8)) {
-                let plain = cluster;
-                cluster = cluster.with_souls(soul, count, |x, y, z| {
-                    let above = y - height;
-                    if above > 0 {
-                        above <= SURFACE_ORE_REACH && plain.holds(1.0, x, y, z)
-                    } else {
-                        -above <= SURFACE_ORE_REACH && plain.holds(ORE_FILL, x, y, z)
-                    }
-                });
-            }
-            found.push(cluster);
-        }
-        found
-    }
-
-    /// The ore of a surface cluster among `surface` above the column `(x, z)` of the profile
-    /// `profile`, at `y` above its surface: in the air only, never on the sea or a cave's
-    /// opening, whole within the cluster's radius, and only on the ground or on more of it, so
-    /// that no cell floats.
-    fn ore_above(surface: &[Cluster], profile: &Profile, x: i32, y: i32, z: i32) -> Option<Cell> {
+    ) -> Option<Cell> {
         let height = profile.height;
-        if y <= height.max(SEA_LEVEL) || y > height + SURFACE_ORE_REACH || profile.shaft <= height {
+        if y <= height.max(SEA_LEVEL) || y > height + self.ore_rise || profile.shaft <= height {
             return None;
         }
-        let mut ore = None;
-        for at in height + 1..=y {
-            ore = Some(ore_of(surface, 1.0, x, at, z)?);
+        let node = surface.iter().find(|node| node.at(x, y, z).is_some())?;
+        let held = |at: i32| surface.iter().any(|node| node.at(x, at, z).is_some());
+        if !node.hang && !(height + 1..y).all(held) {
+            return None;
         }
-        ore.map(ore_cell)
+        node.at(x, y, z).map(ore_cell)
     }
 
     /// The cell at `(x, y, z)` under or at the surface of the column `profile`: the cave's air,
     /// the ore or the ground's cell.
-    #[allow(clippy::too_many_arguments)] // the column, its noise and three cluster lists at a cell
     fn under(
+        &self,
         profile: &Profile,
         samples: &mut Samples<'_>,
-        clusters: &[Cluster],
-        walls: &[Cluster],
-        surface: &[Cluster],
+        nodes: &Nodes,
         x: i32,
         y: i32,
         z: i32,
     ) -> Cell {
         let cell = profile.cell(y);
-        if y > profile.height || profile.height - y > UNDER_REACH {
+        if y > profile.height || profile.height - y > self.under_reach {
             return cell;
         }
         if y >= profile.shaft {
@@ -1862,20 +1738,15 @@ impl AdventureGround {
         if y < 4 {
             return cell;
         }
-        // A surface cluster sinks into the ground, its surface cell included; a buried one keeps
-        // under the surface.
-        if profile.height - y <= SURFACE_ORE_REACH
-            && let Some(value) = ore_of(surface, ORE_FILL, x, y, z)
-        {
-            return ore_cell(value);
-        }
-        if y < profile.height
-            && let Some(value) = ore_of(clusters, ORE_FILL, x, y, z)
-                .or_else(|| Self::ore_on_wall(samples, walls, &profile.caves, x, y, z))
-        {
-            return ore_cell(value);
-        }
-        cell
+        // A surface node sinks into the ground, its surface cell included; a buried one keeps
+        // under the surface; a wall node to the wall.
+        let ore = ore_of(&nodes.surface, x, y, z)
+            .or_else(|| ore_of(&nodes.buried, x, y, z).filter(|_| y < profile.height))
+            .or_else(|| {
+                ore_of(&nodes.walls, x, y, z)
+                    .filter(|_| Self::on_wall(samples, &profile.caves, x, y, z))
+            });
+        ore.map_or(cell, ore_cell)
     }
 
     /// The plant above the block column `(x, z)` of the zone `zone`, whose surface lies at
@@ -1887,7 +1758,7 @@ impl AdventureGround {
         zone: Option<usize>,
         height: i32,
         shore: bool,
-    ) -> Option<Cell> {
+    ) -> Option<(Cell, &'static Plant)> {
         if shore || height < SEA_LEVEL || height + 1 >= 256 {
             return None;
         }
@@ -1902,18 +1773,10 @@ impl AdventureGround {
         if dx * dx + dz * dz <= PLATEAU_RADIUS * PLATEAU_RADIUS {
             return None;
         }
-        let draw = mix(self.seed ^ mix(0x9_1A47 ^ mix((x as u64) ^ mix(z as u64))));
-        // The top 53 bits as a fraction, exact in an f64.
-        let roll = (draw >> 11) as f64 / (1u64 << 53) as f64;
-        let mut reach = 0.0;
-        for plant in plants {
-            reach += plant.share;
-            if roll < reach {
-                // Two bits: the conversion is exact.
-                return Some(plant.cell((draw & 3) as u8));
-            }
-        }
-        None
+        decorations::plant_of(
+            plants,
+            mix(self.seed ^ mix(0x9_1A47 ^ mix((x as u64) ^ mix(z as u64)))),
+        )
     }
 
     /// The cell at the world position `(x, y, z)`, `y` 0 to 255, as the column there holds it
@@ -1930,6 +1793,9 @@ impl AdventureGround {
 
     /// [`AdventureGround::cell`], worked out.
     fn cell_anew(&self, x: i32, y: i32, z: i32) -> Cell {
+        if let Some(sky) = &self.sky {
+            return self.sky_made(sky, x, z).cell(y);
+        }
         if let Some(cell) = self.lot_cell(x, y, z) {
             return cell;
         }
@@ -1949,17 +1815,15 @@ impl AdventureGround {
             &mut samples,
         );
         if y <= profile.height {
-            let clusters = self.clusters_near([x, z], [x, z]);
-            let walls = self.walls_near([x, z], [x, z]);
-            let surface = self.surface_clusters_near([x, z], [x, z]);
-            return Self::under(&profile, &mut samples, &clusters, &walls, &surface, x, y, z);
+            let nodes = self.ore_nodes([x, z], [x, z]);
+            return self.under(&profile, &mut samples, &nodes, x, y, z);
         }
         let cell = profile.cell(y);
-        let reach = (1 + self.rise).max(SURFACE_ORE_REACH);
+        let reach = (1 + self.rise).max(self.ore_rise);
         if y <= profile.height.max(SEA_LEVEL) || y > profile.height + reach {
             return cell;
         }
-        // A decoration's cell first, then a surface cluster's ore.
+        // A decoration's cell first, then a surface node's ore.
         self.placed_near([x, z], [x, z])
             .iter()
             .find_map(|placed| {
@@ -1971,36 +1835,39 @@ impl AdventureGround {
                 if self.cleared(x, z) {
                     return None;
                 }
-                let surface = self.surface_clusters_near([x, z], [x, z]);
-                Self::ore_above(&surface, &profile, x, y, z)
+                let nodes = self.ore_nodes([x, z], [x, z]);
+                self.ore_above(&nodes.surface, &profile, x, y, z)
             })
             .unwrap_or(cell)
     }
 
     /// Whether the cell at `(x, y, z)` holds a block: the ground's and the decorations' do, the
-    /// water and the air do not.
+    /// water, the air and the air currents do not.
     #[must_use]
     pub fn solid(&self, x: i32, y: i32, z: i32) -> bool {
         if !(0..256).contains(&y) {
             return false;
         }
         let cell = self.cell(x, y, z);
-        cell.kind != 0 && cell.kind != WATER_KIND
+        cell.kind != 0 && cell.kind != WATER_KIND && cell.kind != sky::AIR_CURRENT
     }
 
     /// The highest `y` holding a block at the block column `(x, z)`: the ground's surface, or a
     /// decoration's cell above it.
     #[must_use]
     pub fn top_solid(&self, x: i32, z: i32) -> i32 {
+        if let Some(sky) = &self.sky {
+            return self.sky_made(sky, x, z).top_solid();
+        }
         let profile = self.profile_alone(x, z);
         // A cave open to the sky: the ground's top lies under its shaft.
         let mut height = profile.shaft - 1;
         let floor = profile.height.max(SEA_LEVEL);
-        let surface = self.surface_clusters_near([x, z], [x, z]);
-        // A surface cluster's ore over the ground (in a shaft, the cave's air wins).
-        if let Some(y) = (profile.height + 1..=profile.height + SURFACE_ORE_REACH)
+        let surface = self.ore_nodes([x, z], [x, z]).surface;
+        // A surface node's ore over the ground (in a shaft, the cave's air wins).
+        if let Some(y) = (profile.height + 1..=profile.height + self.ore_rise)
             .rev()
-            .find(|&y| Self::ore_above(&surface, &profile, x, y, z).is_some())
+            .find(|&y| self.ore_above(&surface, &profile, x, y, z).is_some())
             .filter(|_| !self.cleared(x, z))
         {
             height = height.max(y);
@@ -2008,13 +1875,16 @@ impl AdventureGround {
         // A dungeon's cells over the ground: where it holds the ground's top as air (a room
         // under its floor), the top lies under that air.
         let (mut solid, mut air) = (Vec::new(), BTreeSet::new());
-        for dungeon in self.dungeons_covering(x, z, 0) {
-            for &(y, cell) in self.dungeon_cells(&dungeon).column(x, z) {
-                if cell.is_some_and(|cell| cell.kind != 0) {
-                    solid.push(y);
-                } else {
-                    air.insert(y);
-                }
+        let (shrine, _) = self.shrine_column(x, z);
+        let dungeons = self.dungeons_covering(x, z, 0);
+        let cells = dungeons.iter().map(|dungeon| self.dungeon_cells(dungeon));
+        let cells: Vec<_> = cells.collect();
+        let columns = cells.iter().map(|cells| cells.column(x, z));
+        for &(y, cell) in std::iter::once(&shrine[..]).chain(columns).flatten() {
+            if cell.is_some_and(|cell| cell.kind != 0 && cell.kind != sky::AIR_CURRENT) {
+                solid.push(y);
+            } else {
+                air.insert(y);
             }
         }
         while air.contains(&height) {
@@ -2032,12 +1902,19 @@ impl AdventureGround {
     /// shore's sand.
     #[must_use]
     pub fn surface(&self, x: i32, z: i32) -> Cell {
+        if let Some(sky) = &self.sky {
+            let made = self.sky_made(sky, x, z);
+            return made.cell(made.top_solid());
+        }
         self.profile_alone(x, z).surface
     }
 
-    /// Whether a cave opens the surface of the block column `(x, z)`.
+    /// Whether a cave opens the surface of the block column `(x, z)`: never in the Sky Realm.
     #[must_use]
     pub fn open(&self, x: i32, z: i32) -> bool {
+        if self.sky.is_some() {
+            return false;
+        }
         let profile = self.profile_alone(x, z);
         profile.shaft <= profile.height
     }
@@ -2063,6 +1940,10 @@ impl AdventureGround {
     /// [`WorldError::InvalidContent`] when `origin` is not a multiple of 16, or the template has
     /// no fixed part of the sort a chunk needs.
     pub fn column(&self, origin: [i32; 2]) -> Result<ColumnData, WorldError> {
+        if let Some(sky) = &self.sky {
+            let made = |x, z| self.sky_made(sky, x, z);
+            return sky::column_of(origin, &self.template, &self.tint, made);
+        }
         let mut profiles = Vec::with_capacity((COLUMN_EDGE * COLUMN_EDGE) as usize);
         let sites = self.sites(origin);
         let mut samples = Samples::new(&self.caves);
@@ -2082,26 +1963,15 @@ impl AdventureGround {
         }
         let edge = COLUMN_EDGE as usize;
         // The caves' air and the ore under each surface.
-        let clusters = self.clusters_near(origin, top);
-        let walls = self.walls_near(origin, top);
-        let surface = self.surface_clusters_near(origin, top);
+        let nodes = self.ore_nodes(origin, top);
         let mut below: PointMap<(usize, usize, i32), Cell> = PointMap::default();
         for x in 0..edge {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
                 let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
-                let lowest = (profile.height - UNDER_REACH).max(4);
+                let lowest = (profile.height - self.under_reach).max(4);
                 for y in lowest..=profile.height {
-                    let cell = Self::under(
-                        profile,
-                        &mut samples,
-                        &clusters,
-                        &walls,
-                        &surface,
-                        wx,
-                        y,
-                        wz,
-                    );
+                    let cell = self.under(profile, &mut samples, &nodes, wx, y, wz);
                     if cell != profile.cell(y) {
                         below.insert((x, z, y), cell);
                     }
@@ -2125,7 +1995,7 @@ impl AdventureGround {
                 }
             }
         }
-        // The surface clusters' ore in the air the decorations left.
+        // The surface nodes' ore in the air the decorations left.
         for x in 0..edge {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
@@ -2133,9 +2003,9 @@ impl AdventureGround {
                 if self.cleared(wx, wz) {
                     continue;
                 }
-                for y in profile.height + 1..=profile.height + SURFACE_ORE_REACH {
+                for y in profile.height + 1..=profile.height + self.ore_rise {
                     if !grown.contains_key(&(x, z, y))
-                        && let Some(ore) = Self::ore_above(&surface, profile, wx, y, wz)
+                        && let Some(ore) = self.ore_above(&nodes.surface, profile, wx, y, wz)
                     {
                         grown.insert((x, z, y), ore);
                     }
@@ -2165,6 +2035,21 @@ impl AdventureGround {
                 }
             }
         }
+        // The spawn shrines' cells over everything, as a dungeon's (none meets a dungeon).
+        if self.has_shrines() {
+            for x in 0..edge {
+                for z in 0..edge {
+                    let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
+                    let (cells, records) = self.shrine_column(wx, wz);
+                    let floor = profiles[x * edge + z].height;
+                    for (y, cell) in cells {
+                        let air = if y <= floor { CAVE_AIR } else { AIR_CELL };
+                        built.insert((x, z, y), cell.unwrap_or(air));
+                    }
+                    carried.extend(records.into_iter().map(|(y, body)| ((x, z, y), body)));
+                }
+            }
+        }
         let in_lot = self.lot_of(origin[0], origin[1]).is_some();
         let mut column =
             ColumnData::generated(origin, &self.template, Some(&self.tint), |x, y, z| {
@@ -2181,7 +2066,7 @@ impl AdventureGround {
                 // under it.
                 let held = if y > profile.height {
                     grown.get(&(x, z, y))
-                } else if profile.height - y <= UNDER_REACH {
+                } else if profile.height - y <= self.under_reach {
                     below.get(&(x, z, y))
                 } else {
                     None
@@ -2195,18 +2080,39 @@ impl AdventureGround {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
                 let y = profile.height + 1;
-                if profile.plant.is_none()
-                    || y <= SEA_LEVEL
+                let Some((_, plant)) = profile.plant else {
+                    continue;
+                };
+                if y <= SEA_LEVEL
                     || grown.contains_key(&(x, z, y))
                     || built.contains_key(&(x, z, y))
                 {
                     continue;
                 }
-                plants.push(((x, z, y), PLANT_BODY.to_vec()));
+                plants.push(((x, z, y), plant.body()));
             }
         }
         column.set_block_entities(plants.into_iter().chain(carried))?;
         Ok(column)
+    }
+
+    /// The Sky Realm's block column `(x, z)`: [`AdventureGround::sky_dry`]'s with its water
+    /// ([`sky::water`]).
+    fn sky_made(&self, sky: &sky::SkyGround, x: i32, z: i32) -> sky::Made {
+        self.sky_wet(sky, x, z)
+    }
+
+    /// The Sky Realm's block column `(x, z)` before its water: its sky ground's
+    /// ([`sky::SkyGround`]), with the cells and block entities of its lairs in the air over it
+    /// ([`dungeons`]), which take the place of whatever they meet, and its air currents lifted
+    /// anew over them.
+    fn sky_dry(&self, sky: &sky::SkyGround, x: i32, z: i32) -> sky::Made {
+        let made = sky.made(x, z);
+        let lairs = self.dungeons_covering(x, z, 0);
+        lairs.iter().fold(made, |made, lair| {
+            let cells = self.dungeon_cells(lair);
+            made.built(cells.column(x, z), cells.records(x, z))
+        })
     }
 
     /// The spawn's block column: the one that holds the recipe's spawn.
@@ -2217,7 +2123,7 @@ impl AdventureGround {
     }
 
     /// The plateau's height around the spawn: the spawn zone's base height, at least two blocks
-    /// above the sea.
+    /// above the sea; in the Sky Realm, the block a player arriving stands on.
     #[must_use]
     pub fn plateau(&self) -> i32 {
         self.plateau
@@ -2228,18 +2134,30 @@ impl AdventureGround {
     /// kits and its lots' shares.
     #[must_use]
     pub fn profile(&self) -> String {
-        let mut profile = format!(
-            "adventure/{ADVENTURE_VERSION} tier={} seed={} recipe={} decor={:016x}",
-            self.world.tier.get(),
-            self.world.seed,
-            self.world.recipe,
-            self.decorations.digest()
-        );
+        let mut profile = match &self.sky {
+            Some(sky) => sky.profile(self.world.seed, self.world.recipe),
+            None => format!(
+                "adventure/{ADVENTURE_VERSION} tier={} seed={} recipe={} decor={:016x}",
+                self.world.tier.get(),
+                self.world.seed,
+                self.world.recipe,
+                self.decorations.digest()
+            ),
+        };
         if !self.dungeons.is_empty() {
             profile.push_str(&format!(" dungeons={:016x}", self.dungeons.digest()));
         }
+        if let Some(shrines) = self.shrines_digest() {
+            profile.push_str(&format!(" shrines={shrines:016x}"));
+        }
         if let Some(lots) = self.lots.digest() {
             profile.push_str(&format!(" lots={lots:016x}"));
+        }
+        if self.ore.scale() != NodeScale::OFFICIAL {
+            profile.push_str(&format!(" ore={}", self.ore.scale()));
+        }
+        if let Some(water) = &self.water {
+            profile.push_str(&format!(" water={:016x}", water.rule().digest()));
         }
         profile
     }
@@ -2272,6 +2190,71 @@ impl AdventureGround {
     #[must_use]
     pub fn tint(&self) -> &TintField {
         &self.tint
+    }
+}
+
+/// The biomes of the hexes `home` and the two rings of hexes around it lie in, by `zone_of`,
+/// each once: every biome a block column within some hundred blocks of `home`'s may lie in.
+pub(crate) fn biomes_around(
+    home: Hex,
+    zone_of: impl Fn(Hex) -> Option<usize>,
+    recipe: &Recipe,
+) -> Vec<Biome> {
+    let mut biomes: Vec<Biome> = std::iter::once(home)
+        .chain(home.site_ring(1))
+        .chain(home.site_ring(2))
+        .filter_map(zone_of)
+        .map(|zone| recipe.zones[zone].biome)
+        .collect();
+    biomes.sort_unstable();
+    biomes.dedup();
+    biomes
+}
+
+impl OreGround for AdventureGround {
+    fn tier(&self) -> crate::worlds::ZoneLevel {
+        self.world.tier
+    }
+
+    fn biome_at(&self, x: i32, z: i32) -> Option<Biome> {
+        self.zone_at(x, z).map(|zone| self.recipe.zones[zone].biome)
+    }
+
+    fn biomes_near(&self, x: i32, z: i32) -> Vec<Biome> {
+        let home = Hex::at(x as f32, z as f32, self.layout.hex_size());
+        biomes_around(home, |hex| self.zone_of(hex), &self.recipe)
+    }
+
+    /// A surface seed on a land column's top, off the shore, a cave's opening, the spawn's
+    /// plateau, a lot and a dungeon's ground; a buried seed `depth` under the surface, above the
+    /// floor and off a dungeon's ground; a wall seed on a tunnel's wall.
+    fn anchor(&self, layer: &NodeLayer, draw: u64, x: i32, z: i32) -> Option<i32> {
+        match layer.place {
+            Place::Surface => {
+                let (dx, dz) = (
+                    f64::from(x) + 0.5 - self.spawn[0],
+                    f64::from(z) + 0.5 - self.spawn[1],
+                );
+                let clear = PLATEAU_RADIUS + PLATEAU_RAMP;
+                if dx * dx + dz * dz <= clear * clear || self.cleared(x, z) {
+                    return None;
+                }
+                let profile = self.profile_alone(x, z);
+                let open = profile.shaft <= profile.height;
+                (profile.height > SEA_LEVEL + 1 && !open).then_some(profile.height)
+            }
+            Place::Buried => {
+                let [least, most] = layer.depth?;
+                if self.near_dungeon(x, z) || least > most {
+                    return None;
+                }
+                // Within a column's height: the conversion is exact.
+                let depth = least + (draw % (most - least + 1).unsigned_abs() as u64) as i32;
+                let y = self.height(x, z) - depth;
+                (y > 4).then_some(y)
+            }
+            Place::Wall => self.wall_seat(layer, draw, x, z),
+        }
     }
 }
 

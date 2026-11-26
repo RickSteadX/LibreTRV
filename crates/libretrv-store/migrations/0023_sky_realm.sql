@@ -1,0 +1,36 @@
+-- Schema version 23: the Sky Realm (Radiant Ruins). A new kind of world, 'sky_realm', generated from a seed and a
+-- recipe version as a world of a tier is, but with no tier: its zone level is its realm's, so a row of tier 4 would
+-- be taken for the Uber 1 adventure world. SQLite cannot widen a CHECK, so the worlds table is made anew as 0019 made
+-- it, every column and index the same, the kind CHECK widened with 'sky_realm'.
+
+PRAGMA defer_foreign_keys = ON;
+
+-- The drop takes the table's AUTOINCREMENT mark with it; it is put back below, so that a deleted world's id is
+-- still never given again.
+CREATE TEMP TABLE worlds_before AS SELECT * FROM worlds;
+CREATE TEMP TABLE worlds_seq AS SELECT seq FROM sqlite_sequence WHERE name = 'worlds';
+DROP TABLE worlds;
+
+CREATE TABLE worlds (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT    NOT NULL UNIQUE CHECK (length(name) > 0),
+    kind       TEXT    NOT NULL CHECK (kind IN ('hub', 'adventure', 'cornerstone', 'run', 'tower_lobby',
+                                                'club', 'vault_club', 'sky_realm')),
+    seed       INTEGER,
+    profile_id TEXT,
+    created_at TEXT    NOT NULL,
+    pvp        INTEGER NOT NULL DEFAULT 0 CHECK (pvp IN (0, 1)),
+    protection INTEGER NOT NULL DEFAULT 1 CHECK (protection IN (0, 1)),
+    tier       INTEGER CHECK (tier IS NULL OR tier BETWEEN 0 AND 15),
+    recipe     INTEGER CHECK (recipe IS NULL OR recipe >= 1)
+) STRICT;
+
+INSERT INTO worlds (id, name, kind, seed, profile_id, created_at, pvp, protection, tier, recipe)
+    SELECT id, name, kind, seed, profile_id, created_at, pvp, protection, tier, recipe FROM temp.worlds_before;
+DROP TABLE temp.worlds_before;
+DELETE FROM sqlite_sequence WHERE name = 'worlds';
+INSERT INTO sqlite_sequence (name, seq)
+    SELECT 'worlds', max(coalesce((SELECT max(id) FROM worlds), 0), coalesce((SELECT seq FROM temp.worlds_seq), 0));
+DROP TABLE temp.worlds_seq;
+
+CREATE INDEX worlds_by_tier ON worlds (tier) WHERE tier IS NOT NULL;

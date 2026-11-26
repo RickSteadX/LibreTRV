@@ -21,31 +21,69 @@ use libretrv_content::Install;
 use libretrv_content::blueprint::{self, Blueprint, Voxel};
 use libretrv_content::kiwi::Cell;
 
-use crate::columns::{FNV_START, SOLID_LIGHT, fnv, marked_cell};
+use super::WATER_KIND;
+use super::sky::UPDRAFT_SOURCE;
+use crate::columns::{
+    FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, SOLID_LIGHT, fnv, marked_cell,
+};
 use crate::error::WorldError;
 use crate::worlds::Biome;
 
 /// The voxel types a decoration keeps: glass (18), solid (21), tiled glass (54), glowing (55)
 /// and glowing glass (56), the colour kinds a map cell holds without an object record (OBSERVED:
 /// the official trees' cells, kind 21; the others as `docs/research/s9-map-columns.md` section 3
-/// counts them in captured columns).
-pub const KEPT_TYPES: [u16; 5] = [18, 21, 54, 55, 56];
+/// counts them in captured columns); the Radiant pillars' updraft sources (158, OBSERVED in the
+/// Radiant Ruins under every air current off its lairs) and the Radiant water rocks' still water
+/// (19, OBSERVED: 1,022 of the capture's falls start under still water). No other blueprint any
+/// biome grows holds either (FACT, the install).
+pub const KEPT_TYPES: [u16; 7] = [18, 21, 54, 55, 56, UPDRAFT_SOURCE, WATER_KIND];
 
 /// The cell a voxel writes: its type as the kind and its colour as `0xRRGGBB`, red the high byte
 /// (OBSERVED: the official trees' cells match the blueprints' colours so, module docs), light 0,
 /// glass and glow with the no-item bit as every official one has it ([`marked_cell`]); `None` for
-/// a type outside [`KEPT_TYPES`].
+/// a type outside [`KEPT_TYPES`]. An updraft source's colour is its strength, and it keeps its
+/// voxel's flags (its way and turn, wire bits 24 to 28) with bits 29 and 30, as every official
+/// one off a lair (OBSERVED, 4,014 of 4,014). Still water keeps its turn alone, with the sea's
+/// light at its top ([`super::WATER_LIGHT`]).
 #[must_use]
 pub fn voxel_cell(voxel: &Voxel) -> Option<Cell> {
     if !KEPT_TYPES.contains(&voxel.block_type) {
         return None;
     }
     let colour = voxel.colour;
+    let rgb = u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b);
+    let flags = u32::from(voxel.flags & 0x1F) << 24;
+    let (data, light) = match voxel.block_type {
+        UPDRAFT_SOURCE => (
+            rgb | flags | NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT,
+            SOLID_LIGHT,
+        ),
+        WATER_KIND => (flags & TURNED, super::WATER_LIGHT),
+        _ => (rgb, SOLID_LIGHT),
+    };
     Some(marked_cell(Cell {
         kind: voxel.block_type,
-        data: u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b),
-        light: SOLID_LIGHT,
+        data,
+        light,
     }))
+}
+
+/// A cell's quarter turn, wire bits 27 and 28.
+const TURNED: u32 = 3 << 27;
+
+/// `cell`, of a decoration turned `turns` quarter turns: an updraft source's or still water's
+/// turn (wire bits 27 and 28) turned with it, as a kit's cells turn with their piece; any other
+/// cell as it is.
+#[must_use]
+pub fn turned_cell(cell: Cell, turns: u8) -> Cell {
+    if cell.kind != UPDRAFT_SOURCE && cell.kind != WATER_KIND {
+        return cell;
+    }
+    let turn = ((cell.data >> 27) + u32::from(turns)) & 3;
+    Cell {
+        data: (cell.data & !(3 << 27)) | turn << 27,
+        ..cell
+    }
 }
 
 /// A decoration: a blueprint's cells by offset from its origin, the cell its origin stands in.
@@ -302,21 +340,47 @@ impl Decorations {
 pub const PLANT_BODY: [u8; 1] = [0x1E];
 
 /// A plant: a model cell of `kind` and material value `value` on the surface of a share of a
-/// biome's block columns. data/biomes.yaml gives one as `[kind, value, share]`.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
-#[serde(from = "(u16, u32, f64)")]
+/// biome's block columns, its block entity's body [`PLANT_BODY`] or its prefab's. data/biomes.yaml
+/// gives one as `[kind, value, share]`, or `[kind, value, share, prefab]`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(from = "PlantRow")]
 pub struct Plant {
-    /// The cell's kind: 8 grass, 9 bushes, 34 flowers and stones, 106 reeds.
+    /// The cell's kind: 8 grass, 9 bushes, 34 flowers and stones, 63 a plant prefab, 106 reeds.
     pub kind: u16,
     /// Its material value: which of the kind's models (FACT, the `smalldeco` items).
     pub value: u32,
     /// The share of the biome's block columns it stands on.
     pub share: f64,
+    /// The prefab its block entity names, for a kind-63 plant.
+    pub prefab: Option<String>,
+}
+
+/// A plant as data/biomes.yaml gives it.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum PlantRow {
+    Model(u16, u32, f64),
+    Prefab(u16, u32, f64, String),
+}
+
+impl From<PlantRow> for Plant {
+    fn from(row: PlantRow) -> Self {
+        let (kind, value, share, prefab) = match row {
+            PlantRow::Model(kind, value, share) => (kind, value, share, None),
+            PlantRow::Prefab(kind, value, share, prefab) => (kind, value, share, Some(prefab)),
+        };
+        Self {
+            kind,
+            value,
+            share,
+            prefab,
+        }
+    }
 }
 
 impl From<(u16, u32, f64)> for Plant {
     fn from((kind, value, share): (u16, u32, f64)) -> Self {
-        Self { kind, value, share }
+        Self::from(PlantRow::Model(kind, value, share))
     }
 }
 
@@ -331,6 +395,47 @@ impl Plant {
             light: crate::columns::SKY_LIGHT,
         }
     }
+
+    /// Its block entity's body: [`PLANT_BODY`], or for a prefab's plant the binfab object naming
+    /// it, `08`, the path's length and bytes, `10 00 1E` (OBSERVED: 38 of 38 moon bulbs of the
+    /// Radiant Ruins carry `plant/bulb_moon` so).
+    #[must_use]
+    pub fn body(&self) -> Vec<u8> {
+        let Some(prefab) = &self.prefab else {
+            return PLANT_BODY.to_vec();
+        };
+        let mut body = vec![0x08];
+        let mut length = prefab.len();
+        loop {
+            // Seven bits a byte, the high bit for more: the conversion is exact.
+            let byte = (length & 0x7F) as u8;
+            length >>= 7;
+            if length == 0 {
+                body.push(byte);
+                break;
+            }
+            body.push(byte | 0x80);
+        }
+        body.extend_from_slice(prefab.as_bytes());
+        body.extend_from_slice(&[0x10, 0x00, 0x1E]);
+        body
+    }
+}
+
+/// The plant of `plants` a block column whose draw is `draw` grows, with its cell turned by the
+/// draw: the first whose shares, added in order, pass the draw's fraction; none past them all.
+pub(crate) fn plant_of(plants: &'static [Plant], draw: u64) -> Option<(Cell, &'static Plant)> {
+    // The top 53 bits as a fraction, exact in an f64.
+    let roll = (draw >> 11) as f64 / (1u64 << 53) as f64;
+    let mut reach = 0.0;
+    for plant in plants {
+        reach += plant.share;
+        if roll < reach {
+            // Two bits: the conversion is exact.
+            return Some((plant.cell((draw & 3) as u8), plant));
+        }
+    }
+    None
 }
 
 /// What grows in a biome: how many decorations stand per 10,000 block columns, and the

@@ -379,7 +379,7 @@ impl Schema {
     pub fn parse(yaml: &str) -> Result<Self, SchemaError> {
         let file: File =
             serde_norway::from_str(yaml).map_err(|e| SchemaError::Parse(e.to_string()))?;
-        if file.format != FORMAT {
+        if libretrv_content::current_format(&file.format) != FORMAT {
             return Err(SchemaError::Format { found: file.format });
         }
         let mut components = BTreeMap::new();

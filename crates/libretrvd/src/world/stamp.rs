@@ -10,9 +10,9 @@
 //!   objects) and the internal markers ([`MARKER_KINDS`]: 38 trigger, 39 deco placeholder) are
 //!   left out as blocks. The blueprint's entities, its placed objects, become objects of the stamp:
 //!   each record that names a prefab (`BlueprintEntity::prefab_path`, the rule of
-//!   docs/research/s9-map-columns.md section 14) on its anchor's cell, turned by the anchor
-//!   voxel's `w` bits 3 and 4 (INFERRED, docs/research/p4-content-formats.md section 2.7) and the
-//!   stamp's turn ([`QuarterTurn::object_turns`]). Bare records are counted and left out.
+//!   docs/research/s9-map-columns.md section 14) on its anchor's cell, facing as the anchor
+//!   voxel's `w` bits 3 and 4 say (`blueprint::anchor_object_turns`, OBSERVED) turned with the
+//!   stamp ([`QuarterTurn::object_turns`]). Bare records are counted and left out.
 //! - Every other voxel becomes the catalog block `libretrv_world::BlockCatalog::nearest` picks for
 //!   its material, the one place of that rule (docs/research/s9-map-columns.md section 13). A
 //!   voxel no block stands for is left out and counted.
@@ -232,7 +232,7 @@ pub(crate) fn plan_stamp(
         plan.objects.push(ObjectSpec {
             path: path.to_owned(),
             cell,
-            rotation: (own + rotation.object_turns()) % 4,
+            rotation: (blueprint::anchor_object_turns(own) + rotation.object_turns()) % 4,
         });
     }
     Ok(plan)
@@ -646,8 +646,9 @@ mod tests {
         assert_eq!(
             plan.objects,
             [
+                // An anchor's turn 1 faces 270 degrees, one object quarter; its turn 0 faces 180.
                 spec("placeable/crafting/a_interactive", [101, 86, 200], 1),
-                spec("placeable/deco/b", [100, 86, 202], 0),
+                spec("placeable/deco/b", [100, 86, 202], 2),
             ]
         );
         // A quarter turn takes (x, y, z) to (z, y, -x), and turns each object three of its
@@ -657,7 +658,7 @@ mod tests {
             plan.objects,
             [
                 spec("placeable/crafting/a_interactive", [100, 86, 199], 0),
-                spec("placeable/deco/b", [102, 86, 200], 3),
+                spec("placeable/deco/b", [102, 86, 200], 1),
             ]
         );
         assert_eq!(

@@ -213,6 +213,60 @@ fn private_dungeon_kits_assemble_and_stand_in_the_worlds() {
 
 /// trvd's own lairs from the install, when `TRV_INSTALL` names one: both read, assemble and
 /// stand in a world's biomes.
+/// A peaceful starting zone takes its tier's outpost, each with an adventure giver: Highlands up to
+/// Elite, Frontier for Master, Candy for the Uber tiers (OBSERVED in Novice, Master and Uber worlds).
+#[test]
+fn a_starting_zone_takes_its_tiers_outpost() {
+    use libretrv_world::worlds::{Biome, ZoneLevel};
+    let data = &KitData::builtin().spawn_shrines;
+    let pad = |tier| {
+        data.pad_of(ZoneLevel::new(tier).unwrap(), Biome::Peaceful)
+            .to_owned()
+    };
+    assert_eq!(pad(0), "shrine/highlands/spawn_pad_01");
+    assert_eq!(pad(2), "shrine/highlands/spawn_pad_01");
+    assert_eq!(pad(3), "shrine/frontier/spawn_pad_01");
+    assert_eq!(pad(4), "shrine/candy/spawn_pad_01");
+    assert_eq!(pad(15), "shrine/candy/spawn_pad_01");
+    let tundra = data.pad_of(ZoneLevel::new(9).unwrap(), Biome::Tundra);
+    assert_eq!(tundra, "shrine/tundra/spawn_pad_01");
+}
+
+/// The archive's spawn pads, when `TRV_DUNGEON_ARCHIVE` names its `poi` folder: every pad
+/// data/kits.yaml names reads, and the Highlands pad places its adventure giver, its stations and
+/// its tutorial NPCs, not its sign record.
+#[test]
+fn private_spawn_pads_read_with_their_objects() {
+    use libretrv_world::adventure::shrines::ShrinePads;
+    let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") else {
+        return;
+    };
+    let data = &KitData::builtin().spawn_shrines;
+    let (pads, failed) = ShrinePads::load(Path::new(&root), data, &KitLimits::DEFAULT);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(pads.len(), data.named().count());
+    let kit = pads.kit("shrine/highlands/spawn_pad_01").unwrap();
+    let cells = pads.source().cells(&kit.pieces[0].shape).unwrap();
+    let placed: BTreeSet<&str> = (cells.objects.iter())
+        .map(|object| object.prefab.as_str())
+        .filter(|prefab| !data.leaves_out(prefab))
+        .collect();
+    let wanted = [
+        "npc/outpost/highlands_adventure",
+        "npc/outpost/adventurine_merchant",
+        "placeable/crafting/deconstructor_interactive",
+        "placeable/armorforge_interactive",
+        "placeable/chest_personal_basic_interactive",
+        "placeable/refiller_healthflask_interactive",
+        "npc/tutorial/highlands_qubesly_scriptable_01",
+        "placeable/crafting/donation/trove_interactive",
+    ];
+    for prefab in wanted {
+        assert!(placed.contains(prefab), "{prefab}");
+    }
+    assert!(!placed.contains("sign_tutorial_tip"));
+}
+
 #[test]
 fn trvds_own_lairs_stand_in_a_world() {
     let Some(root) = crate::common::install_root() else {

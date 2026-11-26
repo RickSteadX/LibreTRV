@@ -1811,6 +1811,20 @@ fn made_up_world() -> WorldDefinition {
         },
         key: format!("adventure/zq_{name}"),
         two_levels: name == "Desert",
+        // An official zone's extras on the start alone, as the Sky Realm's arrival holds them.
+        dungeon_list: if name == "Start" { "biome/gen/zq" } else { "" }.to_owned(),
+        layers: if name == "Start" {
+            vec!["biome/gen/zq_a".to_owned(), "biome/gen/zq_b".to_owned()]
+        } else {
+            Vec::new()
+        },
+        clouds: if name == "Forest" {
+            "prefabs/zoneclouds/zq"
+        } else {
+            ""
+        }
+        .to_owned(),
+        unknown: (name == "Start").then_some((1, 1.0)),
     };
     WorldDefinition {
         id: wire_world_id(7),
@@ -1823,6 +1837,9 @@ fn made_up_world() -> WorldDefinition {
         requirement_level: 2,
         club: 0,
         scenario: Scenario {
+            name: "ZqWorld".to_owned(),
+            loot_tables: vec!["LootTable_Zq".to_owned()],
+            services: vec![("respawn_controller".to_owned(), "respawn_zq".to_owned())],
             display: "$Zq_world".to_owned(),
             mode: ADVENTURE_MODE,
             hex_size: [120.0, 120.0],
@@ -2029,6 +2046,112 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
     for (x, z) in [(0.0, 0.0), (700.5, -300.5), (-1_000.5, 1_200.5)] {
         assert_eq!(ours.zone_at(x, z), theirs.zone_at(x, z));
     }
+}
+
+#[test]
+fn the_sky_realm_lays_out_the_official_worlds_zones() {
+    use libretrv_world::worlds::{SKY_SPAWN, TierWorld};
+    use libretrv_world::zones::{Hex, Placement, ZoneLayout};
+
+    let world = TierWorld::sky(0x7654_3210);
+    let recipe = world.recipe().unwrap();
+    recipe.validate().unwrap();
+    let spawn = SKY_SPAWN.map(|v| v.floor() as i32);
+    let definition = WorldDefinition::adventure(wire_world_id(9), &world, &recipe, spawn);
+    let message = round_trip(&world_data(&definition));
+    let read = crate::reading::parse_world_data(&message).unwrap();
+    assert_eq!(read, definition);
+    // The official world's names, level and spawn column (OBSERVED, the Radiant Ruins capture).
+    let names = (read.name.as_str(), read.scenario_name.as_str());
+    assert_eq!(names, ("$SkyRealm", "skyrealm"));
+    assert_eq!((read.level, read.requirement_level), (4, 4));
+    assert_eq!(read.spawn, [64, -1, -64]);
+    let scenario = &read.scenario;
+    assert_eq!(
+        (scenario.name.as_str(), scenario.display.as_str()),
+        ("SkyRealm", "$SkyRealm")
+    );
+    assert_eq!(
+        (scenario.mode, scenario.ring_random),
+        (ADVENTURE_MODE, true)
+    );
+    assert_eq!(
+        (scenario.hex_size, scenario.noise_scale),
+        ([115.0; 2], [300.0; 2])
+    );
+    assert_eq!(scenario.loot_tables.len(), 5);
+    let respawn = (
+        "respawn_controller".to_owned(),
+        "respawn_releasable".to_owned(),
+    );
+    assert_eq!(scenario.services, [respawn]);
+    // The big island weighted 1 and the islands 10 at every distance, the arrival's hex fixed,
+    // no ring: the world has no edge.
+    let rules: Vec<_> = (scenario.zones.iter())
+        .map(|zone| (zone.rule.placement, zone.rule.a, zone.rule.b))
+        .collect();
+    let (weighted, fixed) = (Placement::Weighted, Placement::Fixed);
+    assert_eq!(rules, [(weighted, 1, 0), (weighted, 10, 0), (fixed, 0, 0)]);
+    let shown: Vec<_> = (scenario.zones.iter())
+        .map(|zone| {
+            (
+                zone.biome.as_str(),
+                zone.key.as_str(),
+                zone.on_map,
+                zone.unknown,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "biome/radiant_bigisland",
+                "adventure/radiant_homeisland",
+                true,
+                Some((2, 0.0))
+            ),
+            (
+                "biome/radiant01",
+                "adventure/radiant01",
+                false,
+                Some((2, 0.0))
+            ),
+            (
+                "biome/radiant01",
+                "adventure/startingzone_radiant",
+                true,
+                Some((1, 1.0))
+            ),
+        ]
+    );
+    assert!(scenario.zones.iter().all(|zone| zone.level == 4
+        && zone.clouds == "prefabs/zoneclouds/radiant"
+        && zone.tags == ["radiant"]));
+    assert_eq!(scenario.zones[1].layers.len(), 9);
+    assert_eq!(
+        scenario.zones[2].dungeon_list,
+        "biome/gen/target_adventure_radiant"
+    );
+    // The client's layout: the arrival's hex is the start, every other hex one of the two
+    // weighted zones, the big island about 2 of the walk's 11 values.
+    let layout = ZoneLayout::new(&read.layout(), read.seed);
+    assert_eq!(layout.zone_of(Hex::ORIGIN), Some(2));
+    let hexes: Vec<Hex> = (1..=30).flat_map(|ring| Hex::ORIGIN.ring(ring)).collect();
+    let big = hexes
+        .iter()
+        .filter(|hex| layout.zone_of(**hex) == Some(0))
+        .count();
+    let islands = hexes
+        .iter()
+        .filter(|hex| layout.zone_of(**hex) == Some(1))
+        .count();
+    assert_eq!(big + islands, hexes.len());
+    let share = big as f64 / hexes.len() as f64;
+    assert!((0.08..0.3).contains(&share), "{share}");
+    // Its assignment names its kind and level as the official one did (OBSERVED: 12 and 4).
+    let info = world_info(&info("10.0.1.12", WorldKind::SkyRealm));
+    assert_eq!((info.world_kind, info.unknown_6), (Some(12), Some(4)));
 }
 
 // The world change
@@ -2690,5 +2813,116 @@ fn npc_purchase_counts_write_the_catalog_limits_form() {
     assert_eq!(
         store.get(0, NPC_PURCHASES_FIELD),
         Some(Val::StrMap(vec![("purchase_nodes_free".into(), element)]))
+    );
+}
+
+/// A Dark Heart's quest spawns whole in the official order of its components, a refuge's with
+/// its portals; its start sets its 0x1EE s0 f4 and its trigger's sign, its end grants its rewards
+/// and sets the flags; a prism is born turned with its zone's tag, its health 1 and its lifetime.
+#[test]
+fn a_dark_hearts_quest_and_prisms_spawn_in_the_official_form() {
+    use libretrv_world::dark_hearts::HeartQuest;
+    let quest = HeartQuest {
+        quest: libretrv_world::EntityId(90_010),
+        trigger: libretrv_world::EntityId(90_009),
+        at: [220, 121, -35],
+        region: ([210, 97, -50], [240, 188, -20]),
+        prisms: vec![([229, 138, -35], 0), ([221, 138, -35], 3)],
+        portals: vec![[213, 181, -47], [237, 181, -47]],
+    };
+    let entity_of =
+        |message: &RawMessage| message.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+    for portals in [true, false] {
+        let quest = HeartQuest {
+            portals: if portals {
+                quest.portals.clone()
+            } else {
+                Vec::new()
+            },
+            ..quest.clone()
+        };
+        let spawn = round_trip(&heart_spawn(
+            &quest,
+            "quest_spawn_trigger_radiant",
+            "gameplay/radiantprism",
+            45.0,
+        ));
+        let blob = entity_of(&spawn);
+        let entity = libretrv_entity::EntityView::parse(&blob).unwrap();
+        assert_eq!((entity.kind(), entity.id()), (0x4e, 90_010));
+        let wires: Vec<u64> = (entity.components().iter())
+            .map(libretrv_entity::ComponentView::wire)
+            .collect();
+        let mut wanted = vec![0x00, 0x2e, 0xc0, 0x1ee, 0x0c, 0xd4, 0x180, 0x266, 0x1a8];
+        wanted.extend(portals.then_some(0x17e));
+        assert_eq!(wires, wanted);
+        let spawned = entity.component(0x1ee).unwrap();
+        let cells = Val::List(vec![
+            Val::Ints(vec![229, 138, -35]),
+            Val::Ints(vec![221, 138, -35]),
+        ]);
+        assert_eq!(spawned.get(1, 3), Some(cells));
+        assert_eq!(
+            spawned.get(1, 4),
+            Some(Val::List(vec![Val::Int(0), Val::Int(3)]))
+        );
+        assert_eq!(spawned.get(1, 2), Some(Val::F64(45.0)));
+        let ended = heart_change(
+            90_010,
+            90_009,
+            (None, true),
+            Some((Some([220.5, 121.0, -35.5]), portals)),
+        );
+        assert_eq!(ended.len(), 2, "the rewards, then the flags");
+        let flags = entity_of(&round_trip(&ended[1]));
+        let flags = UpdateView::parse(&flags).unwrap();
+        assert_eq!(flags.component(0x17e).is_some(), portals);
+        assert_eq!(
+            flags.component(0x180).unwrap().field(1),
+            Some(Val::Bool(true))
+        );
+    }
+    // A player who comes after the end sees the trigger as those present saw it.
+    let late = heart_change(90_010, 90_009, (None, true), Some((None, false)));
+    assert_eq!(late.len(), 2, "the flags, then the trigger");
+    let started = heart_change(90_010, 90_009, (Some(117.16), true), None);
+    let quest_run = entity_of(&round_trip(&started[0]));
+    let quest_run = UpdateView::parse(&quest_run).unwrap();
+    assert_eq!(
+        quest_run.component(0x1ee).unwrap().get(0, 4),
+        Some(Val::F64(117.16))
+    );
+    let trigger_run = entity_of(&round_trip(&started[1]));
+    let trigger_run = UpdateView::parse(&trigger_run).unwrap();
+    assert_eq!(
+        trigger_run.component(0xce).unwrap().field(2),
+        Some(Val::Bool(true))
+    );
+    assert_eq!(
+        trigger_run.component(0x0a).unwrap().field(11),
+        Some(Val::Int(0))
+    );
+
+    let at = [229.5f32, 138.0, -34.5];
+    let prism = round_trip(&prism_spawn(
+        90_011,
+        "gameplay/radiantprism",
+        at,
+        std::f32::consts::PI,
+    ));
+    let shown = parse_object_spawn(&prism).unwrap();
+    assert_eq!(shown.asset_path.as_deref(), Some("gameplay/radiantprism"));
+    let view = entity_of(&prism);
+    let view = UpdateView::parse(&view).unwrap();
+    let wires: Vec<u64> = view.components().iter().map(|c| c.wire()).collect();
+    assert_eq!(wires, [0x2e, 0xd4, 0x02]);
+    let tags = view.component(0xd4).unwrap().field(1);
+    assert_eq!(tags, Some(Val::List(vec![Val::Str("radiant".into())])));
+    assert_eq!(view.component(0x02).unwrap().field(22), Some(Val::F64(1.0)));
+    let life = entity_of(&round_trip(&prism_lifetime(90_011, 45.0)));
+    let life = UpdateView::parse(&life).unwrap();
+    assert_eq!(
+        life.component(0x142).unwrap().field(0),
+        Some(Val::F64(45.0))
     );
 }

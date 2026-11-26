@@ -78,6 +78,10 @@ const WORLD_INFO_FIELD_3: &str = "*";
 /// UNKNOWN.
 const WORLD_INFO_HUB_FIELD_6: i32 = -1;
 
+/// `NM_WORLD_INFO` field 6 of the Sky Realm: 4, its zone level (OBSERVED, the Radiant Ruins
+/// capture; INFERRED the zone level, with 0 left out as S1's Novice world's is).
+const WORLD_INFO_SKY_FIELD_6: i32 = libretrv_world::worlds::SKY_LEVEL.get() as i32;
+
 /// `NM_WORLD_INFO` field 7, 32 in all three S1 assignments (OBSERVED); perhaps a capacity.
 const WORLD_INFO_FIELD_7: u32 = 32;
 
@@ -113,14 +117,17 @@ pub struct WorldInfo {
 
 /// `NM_WORLD_INFO` field 4 for a world kind: 10 for the hub, 12 for an adventure world
 /// (INFERRED from S1's pair and from `WORLD_TRANSFER`, s2b-s7a sections 3.1 and 6), and for the
-/// Shadow Tower's worlds (ours: the client knows type 12 works), 11 Home for a club's world and
+/// Shadow Tower's worlds (ours: the client knows type 12 works) and the Sky Realm (OBSERVED, the
+/// Radiant Ruins capture's 12), 11 Home for a club's world and
 /// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; no capture shows
 /// one); `None`, and the field left out, for the cornerstone kind, which no player enters.
 #[must_use]
 pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
     match kind {
         WorldKind::Hub => Some(10),
-        WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby => Some(12),
+        WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm => {
+            Some(12)
+        }
         WorldKind::Club => Some(11),
         WorldKind::VaultClub => Some(15),
         WorldKind::Cornerstone => None,
@@ -139,8 +146,9 @@ pub fn world_address(host: &str, port: u16) -> String {
     }
 }
 
-/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (hub only),
-/// 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a section 3.1).
+/// `NM_WORLD_INFO {1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1 (hub) or 4
+/// (the Sky Realm), 7: 32}`, the world assignment: OBSERVED in all three S1 assignments (s2b-s7a
+/// section 3.1) and the Radiant Ruins capture's.
 #[must_use]
 pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
     wire::NmWorldInfo {
@@ -148,7 +156,11 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
         world_id: Some(info.world_id),
         unknown_3: WORLD_INFO_FIELD_3.to_owned(),
         world_kind: world_kind_number(info.kind),
-        unknown_6: (info.kind == WorldKind::Hub).then_some(WORLD_INFO_HUB_FIELD_6),
+        unknown_6: match info.kind {
+            WorldKind::Hub => Some(WORLD_INFO_HUB_FIELD_6),
+            WorldKind::SkyRealm => Some(WORLD_INFO_SKY_FIELD_6),
+            _ => None,
+        },
         unknown_7: Some(WORLD_INFO_FIELD_7),
         ..wire::NmWorldInfo::default()
     }

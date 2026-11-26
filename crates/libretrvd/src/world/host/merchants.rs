@@ -8,7 +8,16 @@
 //! NPC's 0x218 (FACT `FUN_1406fe2a0`, `FUN_140700800`). The session remembers that merchant until
 //! `NotifyFinished`, the leave or a world change (which is a leave). trvd never sends the
 //! player's 0x21C: the client makes the missing component itself (FACT `FUN_1408c50c0`). Every
-//! other 0x218 holder keeps the cancelled interaction.
+//! other 0x218 holder of the hub entry keeps the cancelled interaction.
+//!
+//! A placed store (the adventure worlds' spawn shrines' Outpost Merchant, catastrophe pentapod
+//! and armor forge) is served the same way from data/merchants.yaml's `placed` catalogs: its
+//! prefab names a catalog and holds no offer (FACT), the client reads its first catalog
+//! unchecked when the window opens (FACT `FUN_1403537b0`), and the official server sent the
+//! catalogs in the spawn (OBSERVED, c1 and the hub-world golden). Its form-A spawn therefore
+//! carries them in 0x218 s1 f0 ([`placed_store_component`]), built as the official bytes are
+//! (checked offline against both goldens), and a placed store trvd has no catalog for is not
+//! shown at all ([`shows_placed`]).
 //!
 //! The catalogs are the spawn's own inline 0x218 f0, read with the component schema
 //! ([`Catalog`]); a named merchant whose spawn carries no inline 0x218 sells nothing and is
@@ -24,24 +33,28 @@
 //! | `NPCStoreOffer` f2, f3 | the price's item and amount (+0xE0, +0x128) |
 //! | `NPCStoreOffer` f4 | another container than the bag (+0x158); false everywhere |
 //! | `NPCStoreOffer` f5 | a collectable granted in place of the item (+0x188); empty on the Celestial's |
-//! | `NPCStoreOffer` f10 | the reset kind (INFERRED: 1 on Froleek's daily offer); 0 on the Celestial's |
-//! | `NPCStoreOffer` f11 | the key its count and limit go by (INFERRED: Froleek's carries its day's reset); f6 the offer's own, the same on the Celestial's |
+//! | `NPCStoreOffer` f9, f15 | a wallet currency paid instead of an item (the armor forge's refills) |
+//! | `NPCStoreOffer` f10 | the reset kind (+0x278), as FACT `FUN_140758d60` numbers them: 2 weekly on the pentapod's banner |
+//! | `NPCStoreOffer` f6, f11 | the key its count and limit go by: f6 (+0x4D8) with f10 0, else f11 (+0x520) (FACT `FUN_1406fdb70`); the pentapod's weekly f11 `<f6>-<date>-WeeklyReset`, the next Monday 11:00 UTC reset's date (OBSERVED once, INFERRED the rule) |
 //! | `NPCStoreOffer` f16, f17 | collectables, and a requirement (`none` on the Celestial's) |
 //!
 //! `Purchase (catalog, offer)` is checked as the authority does (`FUN_1406ff3a0`): an open store
-//! of that merchant, the offer there, a plain one (f4 false, f5 and f16 empty, f10 0, f17 `none`,
-//! its catalog's f4 -1: ours, the others refused and logged), the count of its key below its limit,
-//! the price held, the item known and room for it. Then the price goes and the item comes in one
+//! of that merchant, the offer there, a plain one (f4 false, f5, f9 and f16 empty, f15 0, f17
+//! `none`, f10 0 or weekly with this week's f11 ([`weekly_key`]), its catalog's f4 -1: ours, the
+//! others refused and logged), the count of its key below its limit, the price held, the item
+//! known and room for it. Then the price goes and the item comes in one
 //! change of the bag, its count (+1 a purchase, FACT `FUN_1407bee10`) kept per account
 //! ([`NPC_PURCHASES_KEY`]) in the same step; one frame tells the containers, 0xA6 f15 and
-//! `OnPurchaseCompleted (offer, true)` (the order ours). A refusal gets `OnPurchaseCompleted
+//! `OnPurchaseCompleted (offer, true)` (the order ours). An offer with no key (f6 and f11 empty,
+//! OBSERVED on the Radiant Sovereign merchant's 8 plain ones) has no limit and is not counted
+//! (ours), so its frame carries no f15. A refusal gets `OnPurchaseCompleted
 //! (offer, false)` alone, so the window never stays pending.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use libretrv_content::tables::Material;
-use libretrv_entity::{EntityView, Obj, Val};
+use libretrv_entity::{Delta, EntityView, Obj, ObjectBuilder, POLYMORPHIC, UpdateBuilder, Val};
 use libretrv_store::Store;
 use libretrv_world::{EntityId, ItemStack, SessionId};
 use serde::Deserialize;
@@ -63,6 +76,7 @@ const NPC_STORE_COMPONENT: u64 = 0x218;
 #[serde(deny_unknown_fields)]
 struct MerchantsFile {
     served: Vec<Served>,
+    placed: Vec<Placed>,
 }
 
 #[derive(Deserialize)]
@@ -72,10 +86,187 @@ struct Served {
     reason: String,
 }
 
-fn merchants() -> &'static [Served] {
+/// A store standing as a placed object, with the catalogs its spawn carries (data/merchants.yaml).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Placed {
+    prefab: String,
+    #[expect(dead_code, reason = "the data's why, read by people")]
+    reason: String,
+    catalogs: Vec<PlacedCatalog>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacedCatalog {
+    /// Its f3 (UNKNOWN).
+    #[serde(default)]
+    shown: bool,
+    offers: Vec<PlacedOffer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacedOffer {
+    item: String,
+    #[serde(default = "one")]
+    count: i64,
+    #[serde(default)]
+    price: String,
+    cost: i64,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    reset: Option<Reset>,
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    currency: String,
+    #[serde(default)]
+    currency_kind: i64,
+    #[serde(default)]
+    requires: Option<StatRequirement>,
+}
+
+fn one() -> i64 {
+    1
+}
+
+/// An offer's reset kind (f10), as FACT `FUN_140758d60` numbers them.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Reset {
+    Weekly = 2,
+}
+
+/// A `Stat` requirement (f17): the stat at `min` or over, else the refusal `text`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatRequirement {
+    stat: i64,
+    min: f32,
+    text: String,
+}
+
+fn data() -> &'static MerchantsFile {
     static DATA: LazyLock<MerchantsFile> =
         LazyLock::new(|| serde_norway::from_str(MERCHANTS_YAML).expect("data/merchants.yaml"));
-    &DATA.served
+    &DATA
+}
+
+fn merchants() -> &'static [Served] {
+    &data().served
+}
+
+/// The placed store `prefab` names (ASCII case ignored), if data/merchants.yaml has its catalogs.
+fn placed(prefab: &str) -> Option<&'static Placed> {
+    (data().placed.iter()).find(|placed| placed.prefab.eq_ignore_ascii_case(prefab))
+}
+
+/// The weekly reset key of the offer key `key` at `now` (Unix ms): `<key>-<date>-WeeklyReset`,
+/// the date the next Monday 11:00 UTC reset's (OBSERVED once: `2026-10-26` on the Friday
+/// before; INFERRED the rule).
+fn weekly_key(key: &str, now: i64) -> String {
+    let next = libretrv_world::crafting::next_reset(Reset::Weekly as i64, now).unwrap_or(now);
+    let date = time::OffsetDateTime::from_unix_timestamp(next.div_euclid(1000))
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+        .date();
+    let (year, month, day) = (date.year(), u8::from(date.month()), date.day());
+    format!("{key}-{year:04}-{month:02}-{day:02}-WeeklyReset")
+}
+
+/// The catalogs of `placed` at `now` as its spawn's 0x218 s1 f0 holds them, field for field as
+/// the official spawn's (data/merchants.yaml).
+fn placed_catalogs(placed: &Placed, now: i64) -> Vec<Obj> {
+    let text = |text: &str| Val::Str(text.to_owned());
+    let catalog = |catalog: &PlacedCatalog| {
+        let mut limits = BTreeMap::new();
+        let mut offers = Vec::new();
+        for offer in &catalog.offers {
+            let reset_key = offer.reset.map(|_| weekly_key(&offer.key, now));
+            if let Some(limit) = offer.limit {
+                let entry = Val::Obj(Obj::new().with(0, Val::Int(limit)));
+                limits.insert(offer.key.clone(), entry.clone());
+                if let Some(reset_key) = &reset_key {
+                    limits.insert(reset_key.clone(), entry);
+                }
+            }
+            let reset = offer.reset.map_or(0, |reset| reset as i64);
+            let counted = reset_key.unwrap_or_else(|| offer.key.clone());
+            let empty = Val::Str(String::new());
+            let fields = Obj::new()
+                .with(0, text(&offer.item))
+                .with(1, Val::Int(offer.count))
+                .with(2, text(&offer.price))
+                .with(3, Val::Int(offer.cost))
+                .with(4, Val::Bool(false))
+                .with(5, empty.clone())
+                .with(6, text(&offer.key))
+                .with(7, Val::Int(-1))
+                .with(9, text(&offer.currency))
+                .with(10, Val::Int(reset))
+                .with(11, Val::Str(counted))
+                .with(12, empty.clone())
+                .with(13, empty.clone())
+                .with(14, empty)
+                .with(15, Val::Int(offer.currency_kind))
+                .with(16, Val::List(Vec::new()))
+                .with(17, requirement(offer.requires.as_ref()));
+            offers.push(Val::Obj(fields));
+        }
+        Obj::new()
+            .with(0, Val::List(offers))
+            .with(1, Val::StrMap(limits.into_iter().collect()))
+            .with(2, text("$NPCStore_WinTitle"))
+            .with(3, Val::Bool(catalog.shown))
+            .with(4, Val::Int(-1))
+    };
+    placed.catalogs.iter().map(catalog).collect()
+}
+
+/// An offer's f17: `none`, or a `Stat` requirement with its base's text, the stat and its least
+/// value (comparison 0, Min: FACT, the enum table at 0x141362240), as the armor forge's.
+fn requirement(requires: Option<&StatRequirement>) -> Val {
+    const IN_SCHEMA: &str = "a Stat requirement is of the component schema";
+    let Some(requires) = requires else {
+        let none = Obj::new().with(0, Val::Str("none".into()));
+        return Val::Obj(none.with(1, Val::Obj(Obj::new())));
+    };
+    let mut stat = ObjectBuilder::new("Stat").expect(IN_SCHEMA);
+    (stat.set_in(0, 0, Val::Str(requires.text.clone())))
+        .and_then(|stat| stat.set_in(1, 0, Val::Int(requires.stat)))
+        .and_then(|stat| stat.set_in(1, 1, Val::F32(requires.min)))
+        .and_then(|stat| stat.set_in(1, 2, Val::F32(0.0)))
+        .and_then(|stat| stat.set_in(1, 3, Val::Int(0)))
+        .expect(IN_SCHEMA);
+    let mut holder = ObjectBuilder::new(POLYMORPHIC).expect(IN_SCHEMA);
+    (holder.set(0, Val::Str("Stat".into())))
+        .and_then(|holder| holder.set(1, stat.into_val()))
+        .expect(IN_SCHEMA);
+    holder.into_val()
+}
+
+/// The 0x218 of the placed store `prefab` over its prefab's, its catalogs at `now` (Unix ms) in
+/// s1 f0, framed as an update's component for its form-A spawn; `None` for a prefab
+/// data/merchants.yaml has no catalogs for.
+pub(super) fn placed_store_component(prefab: &str, now: i64) -> Option<Vec<u8>> {
+    let catalogs = placed_catalogs(placed(prefab)?, now);
+    let catalogs = Val::List(catalogs.into_iter().map(Val::Obj).collect());
+    let mut store = Delta::new(NPC_STORE_COMPONENT).ok()?;
+    if let Err(error) = store.set_in(1, 0, catalogs) {
+        warn!(prefab, %error, "a placed store's catalogs do not fit its component");
+        return None;
+    }
+    let mut run = UpdateBuilder::new();
+    run.push_delta(&store);
+    Some(run.bytes())
+}
+
+/// Whether the placed object `prefab` may be shown: anything but a store that holds no catalog of
+/// its own and has none in data/merchants.yaml, whose window would end the client's game (FACT
+/// `FUN_1403537b0`). `stores` is the install's ([`libretrv_content::tables::NpcStores`]).
+pub(super) fn shows_placed(stores: &libretrv_content::tables::NpcStores, prefab: &str) -> bool {
+    stores.catalogs(prefab) != Some(0) || placed(prefab).is_some()
 }
 
 /// An offer of a catalog (module docs).
@@ -85,7 +276,12 @@ struct Offer {
     count: i64,
     price: Material,
     key: String,
-    /// Whether it is a plain item for its price, the one kind trvd sells.
+    /// Its own key (f6), which a weekly key is made of.
+    own: String,
+    /// Its reset kind (f10).
+    reset: i64,
+    /// Whether it is a plain item for its price, the one kind trvd sells (a weekly one while its
+    /// key is this week's).
     plain: bool,
 }
 
@@ -163,13 +359,19 @@ fn offer_of(offer: &Val) -> Option<Offer> {
         None => "none",
         Some(_) => "",
     };
+    let reset = int(offer, 10).unwrap_or(0);
     let plain = !matches!(offer.get(0, 4), Some(Val::Bool(true) | Val::Int(1)))
         && empty(5)
+        && empty(9)
         && empty(16)
-        && int(offer, 10).unwrap_or(0) == 0
+        && int(offer, 15).unwrap_or(0) == 0
+        && [0, Reset::Weekly as i64].contains(&reset)
         && requirement == "none";
-    let key = if empty(11) { text(6) } else { text(11) };
+    // The key the counts go by (FACT `FUN_1406fdb70`).
+    let key = if reset == 0 { text(6) } else { text(11) };
     Some(Offer {
+        own: text(6).to_owned(),
+        reset,
         item: text(0).to_owned(),
         count: int(offer, 1).unwrap_or(1),
         price: Material {
@@ -204,27 +406,45 @@ enum Refusal {
 }
 
 impl WorldHost {
-    /// The served merchant `subject` names among the hub entry's spawns in `session`'s player's
-    /// world, by its entity id; `None` for anything else (an adventure world has no hub spawns).
-    pub(super) fn merchant_at(&self, session: SessionId, subject: i64) -> Option<u64> {
+    /// The catalogs of the store `merchant` in `session`'s player's world at `now` (Unix ms): a
+    /// placed store's from data/merchants.yaml, else, outside an adventure world, a served hub
+    /// merchant's own; `None` for anything else.
+    fn store_catalogs(&self, session: SessionId, merchant: u64, now: i64) -> Option<Vec<Catalog>> {
         let instance = self.registry.instance(self.registry.world_of(session)?)?;
+        let entity = Some(EntityId(merchant));
+        if let Some(object) = instance.objects().find(|object| object.entity == entity) {
+            let catalogs = placed_catalogs(placed(&object.path)?, now);
+            return Some(catalogs.iter().map(catalog_of).collect());
+        }
         if instance.adventure_ground().is_some() {
             return None;
         }
-        let subject = u64::try_from(subject).ok()?;
         let spawn = self
             .entry
             .spawn_burst()
-            .find(|spawn| spawn.entity_id == Some(subject))?;
+            .find(|spawn| spawn.entity_id == Some(merchant))?;
         let (prefab, catalogs) = catalogs_of(spawn)?;
         let served = merchants().iter().find(|served| served.prefab == prefab)?;
+        trace!(
+            prefab,
+            reason = served.reason,
+            "a served merchant's catalogs"
+        );
+        Some(catalogs)
+    }
+
+    /// The store `subject` names in `session`'s player's world, by its entity id, when trvd
+    /// serves it ([`WorldHost::store_catalogs`]); `None` for anything else.
+    pub(super) fn merchant_at(&self, session: SessionId, subject: i64) -> Option<u64> {
+        let subject = u64::try_from(subject).ok()?;
+        let now = self.registry.wall_ms(std::time::Instant::now());
+        let catalogs = self.store_catalogs(session, subject, now)?;
         if catalogs.is_empty() {
             warn!(
-                prefab,
-                "a merchant trvd serves holds no inline catalog; it sells nothing"
+                subject,
+                "a merchant trvd serves holds no catalog; it sells nothing"
             );
         }
-        trace!(prefab, reason = served.reason, "a merchant's store opened");
         Some(subject)
     }
 
@@ -264,9 +484,11 @@ impl WorldHost {
             Ok(offer) => offer,
             Err(refusal) => return refuse(self, refusal),
         };
+        let keyed = !offer.key.is_empty();
         let mut counts = member.npc_purchases.clone();
-        let count = counts.entry(offer.key.clone()).or_default();
-        *count += 1;
+        if keyed {
+            *counts.entry(offer.key.clone()).or_default() += 1;
+        }
         let kept = serde_json::to_value(&counts).unwrap_or_default();
         let count = u32::try_from(offer.count).unwrap_or(0);
         let give = [ItemStack::new(&offer.item, count)];
@@ -275,7 +497,7 @@ impl WorldHost {
             let stored = (store.profile()).set_extras(account, &[(NPC_PURCHASES_KEY, &kept)]);
             stored.map_err(|error| libretrv_world::GrantError::World(error.into()))
         };
-        let take = [offer.price];
+        let take = [offer.price.clone()];
         let exchanged =
             (self.registry).exchange_items(store, account, (&take, &give), &starter, commit);
         let held = match exchanged {
@@ -288,15 +510,17 @@ impl WorldHost {
         if let Some(member) = self.members.get_mut(&session) {
             member.npc_purchases.clone_from(&counts);
         }
-        info!(account = %account, key = offer.key, "an NPC store purchase");
-        // One frame: the containers, 0xA6 f15, the answer.
+        let (item, paid) = (&offer.item, &offer.price);
+        info!(account = %account, item, price = paid.prefab, cost = paid.count, key = offer.key, "an NPC store purchase");
+        // One frame: the containers, 0xA6 f15 (for a keyed offer), the answer.
         self.end_pass();
         self.pass = Some(BTreeMap::new());
         self.route(held.events, None);
         let mut frame = Vec::new();
-        match protocol::npc_purchases_update(own, &counts) {
-            Ok(update) => frame.push(update),
-            Err(error) => warn!(%error, "the purchase counts' update could not be built"),
+        match keyed.then(|| protocol::npc_purchases_update(own, &counts)) {
+            Some(Ok(update)) => frame.push(update),
+            Some(Err(error)) => warn!(%error, "the purchase counts' update could not be built"),
+            None => {}
         }
         frame.push(protocol::purchase_completed(own, at, true));
         self.deliver_frame(session, frame, Delivery::Reliable);
@@ -307,16 +531,13 @@ impl WorldHost {
     fn offer(&self, session: SessionId, catalog: u64, at: u64) -> Result<Offer, Refusal> {
         let member = self.members.get(&session).ok_or(Refusal::NoStore)?;
         let merchant = member.merchant.ok_or(Refusal::NoStore)?;
-        let spawn = self
-            .entry
-            .spawn_burst()
-            .find(|spawn| spawn.entity_id == Some(merchant.0))
-            .ok_or(Refusal::NoStore)?;
-        let (_, catalogs) = catalogs_of(spawn).ok_or(Refusal::NoStore)?;
+        let now = self.registry.wall_ms(std::time::Instant::now());
+        let catalogs = (self.store_catalogs(session, merchant.0, now)).ok_or(Refusal::NoStore)?;
         let index = |i: u64| usize::try_from(i).unwrap_or(usize::MAX);
         let of = catalogs.get(index(catalog)).ok_or(Refusal::NoOffer)?;
         let offer = of.offers.get(index(at)).ok_or(Refusal::NoOffer)?;
-        if !offer.plain || !of.any {
+        let this_week = offer.reset == 0 || offer.key == weekly_key(&offer.own, now);
+        if !offer.plain || !of.any || !this_week {
             return Err(Refusal::NotPlain);
         }
         // The authority reads the limit from the first catalog's map (FACT `FUN_1406ff3a0`).

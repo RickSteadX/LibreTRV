@@ -475,6 +475,7 @@ impl Instance {
             &self.config.bounds,
             &*self.generator,
             (&self.edits, &self.plots, &self.transient, &self.flow.layer),
+            &self.anchors,
             (&self.content.blocks, self.content.data.liquids()),
             self.is_open(),
         );

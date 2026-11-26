@@ -74,6 +74,7 @@ mod market;
 mod merchants;
 mod metrics;
 mod new_player;
+pub mod objectives;
 mod progression;
 mod quests;
 mod star_bar;
@@ -152,8 +153,8 @@ pub(crate) use entities::{
     MOB_STATES, ON_FOOT, QUICK_SLOT_COMPONENT, RESPAWN_GROUND_KIND, TURRET_IDLE, TURRET_SHOOT,
     WINGS_KIND, WINGS_SLOT, alive_update, ally_spawn, conveyance_body, conveyance_kind,
     death_save_update, facing_update, ground_update, liquid_update, minion_target, mob_awoke,
-    mob_position, mob_state_of, placed_object_spawn_with, predicted_spawn_of, prop_spawn,
-    respawn_gate_closed, scale_update, slot_hide_update,
+    mob_position, mob_state_of, placed_object_spawn_with, predicted_spawn_of, prism_spawn,
+    prop_spawn, respawn_gate_closed, scale_update, slot_hide_update,
 };
 pub(crate) use entities::{NO_RIDE_REASON, no_ride_update};
 pub(crate) use entities::{lock_update, loot_item_spawn, open_portal_spawn, vault_spawn};
@@ -185,7 +186,7 @@ pub(crate) use inventory::{
     deconstructed_update, equipment_change, inventory_update, karma_body, lockbox_update,
     quick_slots_body, service_inventory, stored_item_update,
 };
-pub use inventory::{KARMA, empty_slot};
+pub use inventory::{KARMA, custom_item_notices, empty_slot};
 pub use loot::{LOOT_KIND_BYTE, QUEUED_TEXT, queued_text};
 pub(crate) use loot::{loot_cube_collected, loot_cube_spawn};
 pub use mapdata::{
@@ -213,7 +214,7 @@ pub(crate) use progression::{
     PROGRESSION_COMPONENT, ProgressionShown, progression_body, progression_delta,
     refresh_progression,
 };
-pub use quests::{quest_change, quest_spawn};
+pub use quests::{heart_change, heart_spawn, prism_lifetime, quest_change, quest_spawn};
 pub use star_bar::{
     STAR_BAR_COMPONENT, STAR_BAR_FILLS, STAR_BAR_GOAL, StarBarShown, star_bar_body,
     star_bar_filled, star_bar_update,
@@ -237,8 +238,8 @@ pub use travel::{
 };
 pub use world_data::{
     ADVENTURE_DISPLAY, ADVENTURE_MODE, CLUB_SCENARIO, NO_ZONE_LEVEL, RUN_SCENARIO, SCENARIO_CLASS,
-    Scenario, TOWER_DISPLAY, TWO_LEVELS, WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone,
-    world_data,
+    SKY_DISPLAY, SKY_RESPAWN, SKY_SCENARIO, Scenario, TOWER_DISPLAY, TWO_LEVELS,
+    WORLD_DEFINITION_CLASS, WorldDefinition, ZONE_CLASS, Zone, world_data,
 };
 pub use world_login::{
     PRE_CHALLENGE_FIELD_0, WORLD_LOGIN_REFUSED_CODE, post_login_ack_ack, world_handshake_accepted,

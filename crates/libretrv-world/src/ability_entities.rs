@@ -863,10 +863,10 @@ impl Sim {
         chest || (self.is_totem(id) && ents.body.get(&id).is_some_and(|body| body.mask != 0))
     }
 
-    /// Whether `id` is a Cursed Skulls totem (`crate::skulls`).
+    /// Whether `id` is a quest's trigger: a Cursed Skulls totem (`crate::skulls`) or a Dark Heart
+    /// (`crate::dark_hearts`).
     pub(crate) fn is_totem(&self, id: EntityId) -> bool {
-        let skulls = Some(crate::dungeon_runs::Prop::Skulls);
-        self.ents.prop.get(&id).map(|prop| prop.prop) == skulls
+        (self.ents.prop.get(&id)).is_some_and(|prop| prop.prop.triggers())
     }
 
     /// `owner` as a target of its own entities, which [`Sim::targets`] leaves out: on their side.

@@ -648,6 +648,24 @@ impl WorldHost {
         seed: u32,
     ) -> Result<HostedWorld, WorldError> {
         let id = self.registry.tier_world(store, tier, now, seed)?;
+        self.serve_made(store, id)
+    }
+
+    /// A world change's visit to the Sky Realm when trvd serves no live one: the newest the store
+    /// holds unless it has expired at `now`, else one made from the sky recipe and `seed`
+    /// ([`libretrv_world::Registry::sky_world`]).
+    pub(crate) fn serve_sky_world(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+        seed: u32,
+    ) -> Result<HostedWorld, WorldError> {
+        let id = self.registry.sky_world(store, now, seed)?;
+        self.serve_made(store, id)
+    }
+
+    /// The loaded generated world `id`, its entry's columns encoded, with its map's dungeons.
+    fn serve_made(&mut self, store: &mut Store, id: WorldId) -> Result<HostedWorld, WorldError> {
         let world = store
             .worlds()
             .get(id)?

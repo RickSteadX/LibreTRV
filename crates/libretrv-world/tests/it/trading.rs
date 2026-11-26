@@ -16,8 +16,8 @@ use libretrv_world::inventory::{GearData, ItemData};
 
 use libretrv_world::market::{ListingAsk, MarketRefusal, PurchaseAsk, Unlistable, listable};
 use libretrv_world::trade::{
-    CHAOS_TAGS, PostChange, Reason, TRADING_POST, TradeRefusal, TradingData, post_mastery,
-    tradable, transferable,
+    CHAOS_TAGS, PostChange, Reason, TRADING_POST, TradeRefusal, TradingData, flag_override,
+    post_mastery, tradable, transferable,
 };
 use libretrv_world::{
     BlockPos, ContainerKind, EntityId, InventoryRequest, ItemStack, Outgoing, Position, Rotation,
@@ -44,7 +44,7 @@ fn the_install_marks_what_trades_and_what_lists() {
     let def = |path: &str| items.get(path).unwrap_or_else(|| panic!("{path}"));
     let trades = |path: &str| tradable(def(path), &one(def(path)), NOW);
 
-    // f14, not the name: the twin keys, flux, every gem and every currency-bag item.
+    // f14, not the name: the twin keys, flux, every gem; the materials tab opened.
     assert!(trades("item/crafting/goldenkey"));
     assert!(!trades("item/crafting/goldenkey_notrade"));
     assert!(trades("item/crafting/flux"));
@@ -54,27 +54,60 @@ fn the_install_marks_what_trades_and_what_lists() {
         gems.clone().all(|d| !tradable(d, &one(d), NOW)),
         "a gem trades"
     );
-    let currencies: Vec<&ItemDef> = items.under("item/currency/").collect();
-    assert!(!currencies.is_empty());
+    // The materials tab (the currency bag: Currency and Crafting) trades by trading.yaml's
+    // open_categories though its prefab says not (103-457: 248 of its 353 items);
+    // one above Radiant1 with no 0x100 still counts as bound, as in the client's test (the Luxion
+    // token).
+    let tab = |d: &&ItemDef| ContainerKind::for_category(&d.category) == ContainerKind::Currency;
+    let opened = |d: &&ItemDef| flag_override(d) == Some(true);
+    assert!(items.items.iter().filter(tab).filter(opened).count() > 0);
+    // An event coin of category Items goes to the bag, not the tab, and stays bound.
+    assert_eq!(def("item/currency/coin_bomb").category, "Items");
+    assert!(!trades("item/currency/coin_bomb"));
+    let materials = items.items.iter().filter(tab);
+    let blocked = materials.filter(|d| !tradable(d, &one(d), NOW));
     assert!(
-        currencies.iter().all(|d| !tradable(d, &one(d), NOW)),
-        "a currency trades"
+        blocked
+            .clone()
+            .all(|d| d.rarity > item_rarity::RADIANT1 && d.gear.is_none()),
+        "{:?}",
+        blocked.map(|d| &d.path).collect::<Vec<_>>()
     );
 
-    // Rarity: a Radiant1 piece trades, a Stellar1 one does not (the prefab's f11 is 1).
+    // The chance boxes trade by trading.yaml's open_items, though 103-457 marks every Chaos Chest
+    // untradable; a starter box and an auto-open box stay bound.
+    assert!(!def("item/lootbox/chaoschest").tradable);
+    for path in [
+        "item/lootbox/chaoschest",
+        "item/lootbox/chaoschest_notrade",
+        "item/lootbox/gems/booster",
+        "item/lootbox/geode/crystal_greater",
+        "item/lootbox/dragon/generic_greater_notrade",
+    ] {
+        assert!(trades(path), "{path}");
+    }
+    assert!(!trades("item/lootbox/chaoschest_starter_notrade"));
+    assert!(!trades("item/lootbox/event/xp_potion_weekly_autoconsume"));
+
+    // No equippable gear trades, by trading.yaml's closed_item_types, though its prefab lets it:
+    // a Radiant1 piece no more than a Stellar1 one.
+    let closed = &TradingData::builtin().trade.closed_item_types;
     let piece = items
         .items
         .iter()
         .find(|d| d.tradable && d.gear.is_some() && d.equip.is_some());
     let piece = piece.unwrap();
+    assert!(closed.contains(&piece.item_type));
     let rolled = |rarity| {
         one(piece).with_data(ItemData::Gear(GearData {
             rarity,
             ..GearData::default()
         }))
     };
-    assert!(tradable(piece, &rolled(item_rarity::RADIANT1), NOW));
-    assert!(!tradable(piece, &rolled(item_rarity::STELLAR1), NOW));
+    assert!(!tradable(piece, &rolled(item_rarity::RADIANT1), NOW));
+    let gear = items.items.iter().filter(|d| closed.contains(&d.item_type));
+    assert!(gear.clone().any(|d| d.tradable));
+    assert!(gear.clone().all(|d| !tradable(d, &one(d), NOW)));
 
     // A chaos tag keeps an item out of a trade, not off the market's transferable test.
     let chaos = |d: &&ItemDef| {
@@ -100,7 +133,7 @@ fn the_install_marks_what_trades_and_what_lists() {
         Err(Unlistable::Blacklisted)
     );
     let gear = listable(Some(piece), &rolled(item_rarity::RADIANT1), &auction, NOW);
-    assert_eq!(gear, Err(Unlistable::Equipment));
+    assert_eq!(gear, Err(Unlistable::Untransferrable));
     assert_eq!(auction.currencies, ["item/crafting/flux"]);
 
     let post = interaction_requirements(&install, TRADING_POST).unwrap();

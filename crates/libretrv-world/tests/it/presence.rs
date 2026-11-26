@@ -209,6 +209,9 @@ fn moves_must_be_finite_and_near_the_world() {
     let mut t = Harness::new();
     let alice = t.account("Alice");
     t.join(1, alice);
+    // A fall below the world is put back unless this is off (ground_rules).
+    t.registry
+        .set_void_rescue(libretrv_world::void_rescue::VoidRescue::Off);
     let margin = libretrv_world::provisional::MOVEMENT_MARGIN;
     for position in [
         Position::new(f32::NAN, 32.0, 0.0),

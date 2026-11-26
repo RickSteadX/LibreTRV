@@ -733,6 +733,42 @@ pub struct MetricsReport {
     pub metrics: BTreeMap<String, i64>,
 }
 
+/// Result of `adventures.show`, `adventures.grant` and `adventures.complete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdventuresReport {
+    /// The account.
+    pub account: AccountLabel,
+    /// Whether its player is in a world, where its adventures are shown live; else the store's.
+    pub live: bool,
+    /// The adventures it holds, in accept order.
+    pub held: Vec<AdventureHeld>,
+    /// Its completions, each id and Unix ms.
+    pub completed: Vec<(String, i64)>,
+    /// The tracked one; empty for none.
+    pub tracked: String,
+    /// Today's completions by category (0 Events to 11 tiny quests).
+    pub today: Vec<i64>,
+}
+
+/// An adventure of an [`AdventuresReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdventureHeld {
+    /// Its id.
+    pub id: String,
+    /// Its category.
+    pub category: i64,
+    /// Its objective's type.
+    pub kind: String,
+    /// Its progress and goal.
+    pub progress: i64,
+    /// Its goal.
+    pub count: i64,
+    /// When it ends, Unix ms; none for never.
+    pub ends: Option<i64>,
+    /// Whether it was completed.
+    pub done: bool,
+}
+
 /// Result of `badges.list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BadgesReport {

@@ -66,6 +66,55 @@ pub struct BiomeMobs {
     pub open_ground: Vec<MobId>,
     pub boss: MobId,
     pub dungeon_mob: MobId,
+    pub residents: Residents,
+}
+
+/// How a biome's open-ground mobs live (biomes.yaml's `residents`, [`crate::spawner`]): each value
+/// the biome's own row's, or else the file's top row's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Residents {
+    /// The share of its map columns that hold a group.
+    pub share: f32,
+    /// The most mobs of a group.
+    pub most: u32,
+    /// How far from a dungeon's footprint the nearest stands, in blocks.
+    pub clear: i32,
+    /// How long after its death a killed one comes back; `None`, never.
+    pub respawn: Option<Duration>,
+    /// Whether each is born with its zone's tags (WORLD_DATA f17).
+    pub zone_tags: bool,
+}
+
+/// A `residents` row of biomes.yaml as written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResidentsRow {
+    share: Option<f32>,
+    most: Option<u32>,
+    clear: Option<i32>,
+    respawn_s: Option<u64>,
+    zone_tags: Option<bool>,
+}
+
+impl ResidentsRow {
+    /// This row of `biome`, each value it leaves out `top`'s, the top row's.
+    fn or(self, top: &Self, biome: &str) -> Result<Residents, DataError> {
+        let missing = |key: &str| DataError(format!("biomes.yaml: residents.{key} is missing"));
+        let share = self.share.or(top.share).ok_or_else(|| missing("share"))?;
+        let most = self.most.or(top.most).ok_or_else(|| missing("most"))?;
+        let clear = self.clear.or(top.clear).ok_or_else(|| missing("clear"))?;
+        if !(0.0..=1.0).contains(&share) || most == 0 || clear < 0 {
+            let what = format!("biomes.yaml: {biome} residents: a number out of range");
+            return Err(DataError(what));
+        }
+        Ok(Residents {
+            share,
+            most,
+            clear,
+            respawn: self.respawn_s.or(top.respawn_s).map(Duration::from_secs),
+            zone_tags: self.zone_tags.or(top.zone_tags).unwrap_or(false),
+        })
+    }
 }
 
 /// How a biome's hexes hold dungeons (biomes.yaml's `dungeons`, [`crate::adventure::dungeons`]):
@@ -81,6 +130,11 @@ pub struct DungeonRow {
     pub large: f64,
     /// The first tier with large dungeons and recipe lairs.
     pub from_tier: ZoneLevel,
+    /// Where its lairs stand in the air, with no floor or ramp: the heights of their records
+    /// (their boss spots), as deciles from the lowest to the highest; `None` on the ground.
+    pub air: Option<[f64; 11]>,
+    /// Whether mobs stand at its dungeons' spots: its boss, elites and enemies.
+    pub mobs: bool,
 }
 
 /// A `dungeons` row of biomes.yaml as written.
@@ -91,6 +145,8 @@ struct DungeonsRow {
     recipe: Option<f64>,
     large: Option<f64>,
     from_tier: Option<u8>,
+    air: Option<[f64; 11]>,
+    mobs: Option<bool>,
 }
 
 impl DungeonsRow {
@@ -112,7 +168,17 @@ impl DungeonsRow {
             recipe: self.recipe.or(today.recipe),
             large: self.large.or(today.large).ok_or_else(|| missing("large"))?,
             from_tier: ZoneLevel::new(tier).ok_or_else(no_tier)?,
+            air: self.air.or(today.air),
+            mobs: self.mobs.or(today.mobs).unwrap_or(true),
         };
+        let rising = |air: &[f64; 11]| {
+            let inside = air.iter().all(|y| (4.0..=255.0).contains(y));
+            inside && air.windows(2).all(|pair| pair[0] <= pair[1])
+        };
+        if !row.air.as_ref().is_none_or(rising) {
+            let what = format!("biomes.yaml: {biome} dungeons.air are no rising heights");
+            return Err(DataError(what));
+        }
         let share = |value: f64| (0.0..=1.0).contains(&value);
         // 0 to 5 sites: no official hex held more (OBSERVED).
         let weights = row.lairs.len() <= 6 && row.lairs.iter().all(|&w| w >= 0.0 && w.is_finite());
@@ -211,7 +277,7 @@ impl PrefabFactors {
 }
 
 /// Whether `text` fits `pattern`, each `*` of which stands for any text, ASCII case ignored.
-fn glob(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob(pattern: &str, text: &str) -> bool {
     matches(&pattern.to_ascii_lowercase(), &text.to_ascii_lowercase())
 }
 
@@ -223,6 +289,84 @@ fn one_f32() -> f32 {
     1.0
 }
 
+/// A mob born at its own numbers whatever its world's level (mob_tiers.yaml's `fixed`): the level
+/// its birth tells, its MaxHealth and the stats it tells, the affixes some of its births take and
+/// the experience its kill gives.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixedMob {
+    /// The prefabs it fits, `*` standing for any text.
+    pub prefab: String,
+    /// The level its birth tells (0x56 f10).
+    pub level: u8,
+    /// Its MaxHealth.
+    pub health: f64,
+    /// The stats its birth tells, by index.
+    pub stats: BTreeMap<usize, f32>,
+    /// Its births' affixes.
+    #[serde(default)]
+    pub affixes: Option<Affixes>,
+    /// The experience its kill gives before `xp.slowdown`, in place of its zone level's.
+    #[serde(default)]
+    pub experience: Option<f64>,
+    /// Where the values come from.
+    pub source: String,
+}
+
+/// The affixes of a [`FixedMob`]'s births.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Affixes {
+    /// The share of its births that are affixed.
+    pub share: f64,
+    /// How much larger an affixed one is drawn.
+    pub scale: f32,
+    /// What some affixed ones are besides, each its share of the affixed.
+    #[serde(default)]
+    pub kinds: Vec<AffixKind>,
+}
+
+/// An affix that changes a [`FixedMob`]'s numbers: its share of the affixed births, and the
+/// health and stats it takes in place of the row's.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AffixKind {
+    /// Its share of the affixed births.
+    pub share: f64,
+    /// Its MaxHealth, else the row's.
+    #[serde(default)]
+    pub health: Option<f64>,
+    /// Its stats over the row's, by index.
+    #[serde(default)]
+    pub stats: BTreeMap<usize, f32>,
+}
+
+impl FixedMob {
+    /// Its numbers, with the affix `kind`'s over the row's.
+    #[must_use]
+    pub fn numbers(&self, kind: Option<&AffixKind>) -> crate::tower::MobNumbers {
+        let mut stats = self.stats.clone();
+        stats.extend(kind.iter().flat_map(|kind| kind.stats.clone()));
+        let health = kind.and_then(|kind| kind.health).unwrap_or(self.health);
+        crate::tower::MobNumbers { health, stats }
+    }
+
+    /// The affix of a birth whose two draws in `[0, 1)` are `draws`: how much larger it is drawn
+    /// (1 unaffixed), and the kind it takes, if any.
+    #[must_use]
+    pub fn affix(&self, draws: [f64; 2]) -> (f32, Option<&AffixKind>) {
+        let Some(affixes) = self.affixes.as_ref().filter(|a| draws[0] < a.share) else {
+            return (1.0, None);
+        };
+        let mut left = draws[1];
+        let kind = affixes.kinds.iter().find(|kind| {
+            left -= kind.share;
+            left < 0.0
+        });
+        (affixes.scale, kind)
+    }
+}
+
 /// mob_tiers.yaml, read and checked ([`Data::mob_tiers`]).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +375,8 @@ pub struct MobTiers {
     /// The roles' factors.
     pub roles: MobRoles,
     prefabs: Vec<PrefabFactors>,
+    #[serde(default)]
+    fixed: Vec<FixedMob>,
 }
 
 impl MobTiers {
@@ -244,6 +390,12 @@ impl MobTiers {
     #[must_use]
     pub fn prefab(&self, path: &str, host: Option<&str>) -> Option<&PrefabFactors> {
         self.prefabs.iter().find(|row| row.fits(path, host))
+    }
+
+    /// The first `fixed` row that fits the prefab at `path`.
+    #[must_use]
+    pub fn fixed(&self, path: &str) -> Option<&FixedMob> {
+        self.fixed.iter().find(|row| glob(&row.prefab, path))
     }
 
     /// The table of `text`, refused unless its levels are the 16 zone levels in order, and every
@@ -301,9 +453,35 @@ impl MobTiers {
                 return Err(fault(format!("prefabs row {at}: a factor not above 0")));
             }
         }
+        for row in &tiers.fixed {
+            let share = |value: f64| (0.0..=1.0).contains(&value);
+            let affixes = row.affixes.iter();
+            let kinds = affixes.clone().flat_map(|affixes| &affixes.kinds);
+            let stats = (row.stats.iter())
+                .chain(kinds.clone().flat_map(|kind| &kind.stats))
+                .all(|(&stat, &value)| stat < STAT_COUNT && value.is_finite());
+            let healths = kinds.clone().filter_map(|kind| kind.health);
+            let fits = usize::from(row.level) < levels
+                && std::iter::once(row.health).chain(healths).all(above)
+                && stats
+                && affixes
+                    .clone()
+                    .all(|a| share(a.share) && above(a.scale.into()))
+                && kinds.clone().all(|kind| share(kind.share))
+                && affixes
+                    .clone()
+                    .all(|a| a.kinds.iter().map(|k| k.share).sum::<f64>() <= 1.0);
+            if !fits {
+                return Err(fault(format!(
+                    "fixed {}: a number out of range",
+                    row.prefab
+                )));
+            }
+        }
         let sources = (tiers.levels.iter().map(|row| &row.source))
             .chain(roles.iter().map(|(_, role)| &role.source))
-            .chain(tiers.prefabs.iter().map(|row| &row.source));
+            .chain(tiers.prefabs.iter().map(|row| &row.source))
+            .chain(tiers.fixed.iter().map(|row| &row.source));
         if sources.into_iter().any(|source| source.trim().is_empty()) {
             return Err(fault("a row without a source".to_owned()));
         }
@@ -459,6 +637,7 @@ pub struct Dungeons {
     pub site_spread: i32,
     pub recipe_most: usize,
     pub wake_reach: i32,
+    pub standing_reach: i32,
     #[serde(rename = "sleep_after_ms", deserialize_with = "millis")]
     pub sleep_after: Duration,
     #[serde(rename = "check_ms", deserialize_with = "millis")]
@@ -647,6 +826,7 @@ impl TryFrom<GearFile> for Gear {
 pub struct Wear {
     #[serde(rename = "regrow_after_ms", deserialize_with = "millis")]
     pub regrow_after: Duration,
+    pub regrow_share: f64,
     pub object_max_health: u32,
     pub max_worn_blocks: usize,
     pub trample_power: u32,
@@ -827,6 +1007,69 @@ pub struct Tuning {
     pub gardening: Gardening,
     pub walks: Walks,
     pub flask: Flask,
+    pub ore: OreTuning,
+    pub dark_heart: DarkHeart,
+    pub void: VoidTuning,
+    pub turf: TurfTuning,
+    pub sky_water: SkyWaterTuning,
+}
+
+/// The Sky Realm's water at generation (tuning.yaml's `sky_water`,
+/// [`crate::adventure::sky::water`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SkyWaterTuning {
+    pub reach: i32,
+    pub seek: i32,
+    pub cells_most: usize,
+    pub pool_share: f64,
+    pub pool: String,
+}
+
+/// A player below the world (tuning.yaml's `void`, [`crate::void_rescue`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VoidTuning {
+    pub below: f32,
+    pub stand_slack: f32,
+    #[serde(rename = "again_after_ms", deserialize_with = "millis")]
+    pub again_after: Duration,
+}
+
+/// The grass and dirt tick around the players (tuning.yaml's `turf`, `libretrv_world::grow`).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TurfTuning {
+    #[serde(rename = "every_ms", deserialize_with = "millis")]
+    pub every: Duration,
+    pub reach: f32,
+    pub height: i32,
+    pub to_dirt: f64,
+    pub to_grass: f64,
+}
+
+/// A Sky Realm lair's Dark Heart (tuning.yaml's `dark_heart`, [`crate::dark_hearts`]).
+#[allow(missing_docs)] // tuning.yaml's keys
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DarkHeart {
+    #[serde(rename = "last_ms", deserialize_with = "millis")]
+    pub last: Duration,
+    #[serde(rename = "removal_ms", deserialize_with = "millis")]
+    pub removal: Duration,
+    pub experience: f64,
+    pub reach: f32,
+}
+
+/// The ore (tuning.yaml's `ore`, [`crate::adventure::ore`]).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OreTuning {
+    /// The size of every ore node against the official one ([`crate::adventure::ore::NodeScale`]).
+    pub node_scale: crate::adventure::ore::NodeScale,
 }
 
 /// The flask (tuning.yaml's `flask`, [`crate::flask`]).
@@ -856,6 +1099,8 @@ struct Props {
     shadow_chest: String,
     quest_chest: String,
     skulls: String,
+    dark_heart: String,
+    prism: String,
     vault: String,
 }
 
@@ -880,6 +1125,40 @@ pub struct LootRules {
     pub gem_boxes: BTreeMap<u8, String>,
     /// The Gearcrafter's Vault's.
     pub vault: LootVault,
+    /// What a broken block gives beside its own item.
+    pub blocks: BlockLoot,
+}
+
+/// loot.yaml's `blocks`: what a broken block gives beside its own item ([`crate::drops::of_break`]),
+/// each a list of loot_tags.yaml rolls.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockLoot {
+    /// The plant kinds whose break rolls its biome's `plants`.
+    pub plant_kinds: Vec<u16>,
+    /// A broken plant's rolls by the biome it grew in; none in a biome left out.
+    pub plants: BTreeMap<Biome, Vec<crate::loot_tags::Roll>>,
+    /// A broken ore's rolls beside its own item, by its model's name.
+    pub ores: BTreeMap<String, Vec<crate::loot_tags::Roll>>,
+}
+
+impl BlockLoot {
+    /// Its first fault: an ore that is no ore model, or a roll's ([`crate::loot_tags::Roll`]).
+    fn fault(&self) -> Option<String> {
+        let models = crate::adventure::underground::ORE_MODELS;
+        let unknown = (self.ores.keys()).find(|ore| !models.iter().any(|(_, name)| name == ore));
+        if let Some(ore) = unknown {
+            return Some(format!("blocks.ores: {ore} is no ore model"));
+        }
+        let plants =
+            (self.plants.iter()).map(|(biome, rolls)| (format!("plants.{biome:?}"), rolls));
+        let ores = (self.ores.iter()).map(|(ore, rolls)| (format!("ores.{ore}"), rolls));
+        let mut rolls = plants.chain(ores);
+        rolls.find_map(|(key, rolls)| {
+            let fault = rolls.iter().find_map(crate::loot_tags::Roll::fault)?;
+            Some(format!("blocks.{key}: {fault}"))
+        })
+    }
 }
 
 /// loot.yaml's `near`: each player near a source gets its own loot.
@@ -1003,6 +1282,9 @@ pub struct LootGear {
     pub mob_scale: f32,
     /// A dropped piece's rarity by zone level, every level in one row, in order.
     pub rarity: Vec<RarityRow>,
+    /// A world kind's own row (its store name), in place of its zone level's.
+    #[serde(default)]
+    pub worlds: BTreeMap<String, Weights<DropRarity>>,
     /// The Shadow tier of a `Shadow` draw.
     pub shadow: Weights<DropRarity>,
     /// A dropped piece's stars.
@@ -1014,11 +1296,21 @@ pub struct LootGear {
 }
 
 impl LootGear {
-    /// A dropped piece's rarity in a world of zone level `level`, drawn with `dice`: its row's
-    /// draw, a `Shadow` one's of `shadow`; `None` only for data [`Data::check`] refuses.
-    pub(crate) fn rarity_at(&self, level: u8, dice: &mut crate::gear::Dice) -> Option<i64> {
-        let row = self.rarity.iter().find(|row| row.zones[1] >= level);
-        match row?.weights.draw(dice)? {
+    /// A dropped piece's rarity in a world of `kind` at zone level `level`, drawn with `dice`:
+    /// the draw of the kind's own row, else of the level's, a `Shadow` one's of `shadow`; `None`
+    /// only for data [`Data::check`] refuses.
+    pub(crate) fn rarity_at(
+        &self,
+        kind: libretrv_store::WorldKind,
+        level: u8,
+        dice: &mut crate::gear::Dice,
+    ) -> Option<i64> {
+        let own = self.worlds.get(kind.as_str());
+        let row = own.or_else(|| {
+            let row = self.rarity.iter().find(|row| row.zones[1] >= level);
+            row.map(|row| &row.weights)
+        });
+        match row?.draw(dice)? {
             DropRarity::Is(rarity) => Some(rarity),
             DropRarity::Shadow => match self.shadow.draw(dice)? {
                 DropRarity::Is(rarity) => Some(rarity),
@@ -1028,9 +1320,16 @@ impl LootGear {
     }
 
     /// The first fault of its rarities and stars: a row past the highest zone level, a zone level
-    /// with no row or with two, a `shadow` key that is no Shadow tier, a star count off a piece's
-    /// levels, weights that sum to 0.
+    /// with no row or with two, a world row of no world kind, a `shadow` key that is no Shadow
+    /// tier, a star count off a piece's levels, weights that sum to 0.
     fn fault(&self) -> Option<String> {
+        let kinds = self.worlds.keys();
+        if let Some(kind) = kinds
+            .into_iter()
+            .find(|kind| kind.parse::<libretrv_store::WorldKind>().is_err())
+        {
+            return Some(format!("gear.worlds: {kind} is no world kind"));
+        }
         let (mut next, max) = (0, ZoneLevel::MAX.get());
         for &RarityRow {
             zones: [low, high], ..
@@ -1062,7 +1361,8 @@ impl LootGear {
             .rarity
             .iter()
             .map(|row| ("gear.rarity", row.weights.total()));
-        let mut sums = rows.chain([
+        let worlds = self.worlds.values().map(|row| ("gear.worlds", row.total()));
+        let mut sums = rows.chain(worlds).chain([
             ("gear.shadow", self.shadow.total()),
             ("gear.stars", self.stars.total()),
         ]);
@@ -1130,6 +1430,7 @@ struct Row {
 struct BiomesFile {
     starting_lots: f64,
     dungeons: DungeonsRow,
+    residents: ResidentsRow,
     #[serde(deserialize_with = "unique")]
     biomes: BTreeMap<String, BiomeRow>,
     props: Props,
@@ -1146,6 +1447,8 @@ struct BiomeRow {
     dungeon_mob: String,
     lots: f64,
     dungeons: DungeonsRow,
+    #[serde(default)]
+    residents: ResidentsRow,
 }
 
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
@@ -1222,6 +1525,7 @@ impl Data {
                 open_ground: row.open_ground.iter().map(find).collect::<Result<_, _>>()?,
                 boss: find(&row.boss)?,
                 dungeon_mob: find(&row.dungeon_mob)?,
+                residents: row.residents.or(&biomes.residents, biome.name())?,
             };
             by_biome.insert(biome, mobs);
             lots.insert(biome, row.lots);
@@ -1352,7 +1656,7 @@ impl Data {
                 "loot.yaml: gear.{key} is not from 0 to {LEVEL_MAX}"
             )));
         }
-        if let Some(fault) = gear.fault() {
+        if let Some(fault) = gear.fault().or_else(|| self.loot.blocks.fault()) {
             return Err(DataError(format!("loot.yaml: {fault}")));
         }
         let boxes = self.loot.gem_boxes.keys();
@@ -1444,6 +1748,8 @@ impl Data {
             Prop::ShadowChest => &self.props.shadow_chest,
             Prop::QuestChest => &self.props.quest_chest,
             Prop::Skulls => &self.props.skulls,
+            Prop::DarkHeart => &self.props.dark_heart,
+            Prop::Prism => &self.props.prism,
             Prop::Vault => &self.props.vault,
         }
     }
@@ -1604,8 +1910,9 @@ impl Data {
 
 /// The first number of a file's `value`, at `key`, that is not above 0, but for the places
 /// (tuning.yaml's `admin_spawn.offsets` and `allies.beside`), which may be any, the player's
-/// base stats, which may be 0 as the client's constructor array's are, and the garden hold's
-/// slack and a Pinnacle's Titan's wake, which are 0 as the official server's are.
+/// base stats, which may be 0 as the client's constructor array's are, the garden hold's slack
+/// and a Pinnacle's Titan's wake, which are 0 as the official server's are, and the void's floor,
+/// a height.
 fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<(), DataError> {
     use serde_norway::Value;
     match value {
@@ -1630,6 +1937,7 @@ fn above_zero_all(file: &str, key: &str, value: &serde_norway::Value) -> Result<
                 "player.base_stats",
                 "gardening.hold_slack_ms",
                 "ai.titan_wake_ms",
+                "void.below",
             ];
             if any.contains(&key.as_str()) {
                 Ok(())
@@ -1655,9 +1963,9 @@ fn above_zero(file: &str, key: &str, value: f64) -> Result<(), DataError> {
 pub struct KitData {
     /// The folders of the dungeon archive trvd reads.
     pub kinds: Vec<String>,
-    /// A land word's biome.
+    /// A land word's biomes.
     #[serde(deserialize_with = "unique")]
-    pub folders: BTreeMap<String, Biome>,
+    pub folders: BTreeMap<String, Biomes>,
     /// A world.dungeons kit's biome by a word its name holds, the first that matches winning
     /// ([`crate::dungeons::kit_biome`]).
     pub name_words: Vec<(String, Biome)>,
@@ -1677,6 +1985,59 @@ pub struct KitData {
     pub event_biomes: BTreeMap<String, EventBiome>,
     /// How a captured lair finds the kit it was cut from.
     pub cut_lairs: CutLairs,
+    /// The spawn shrines of the starting zones ([`crate::adventure::shrines`]).
+    pub spawn_shrines: SpawnShrines,
+}
+
+/// data/kits.yaml's `spawn_shrines`: the dungeon archive's spawn pad of each starting zone
+/// ([`crate::adventure::shrines`]).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpawnShrines {
+    /// The world spawn's shrine's quarter turns.
+    pub turns: u8,
+    /// The biome whose pad a peaceful starting zone takes, by the lowest tier it applies from:
+    /// trvd's starting zones are always the peaceful hills, the official ones the outpost's biome.
+    pub peaceful: BTreeMap<u8, Biome>,
+    /// The biome whose pad a zone takes whose biome names none.
+    pub fallback: Biome,
+    /// A biome's pad: its path under the archive's `poi` folder, without `.blueprint`.
+    pub pads: BTreeMap<Biome, String>,
+    /// The pads' objects not placed, by pattern (`*` any run of characters).
+    pub left_out: Vec<String>,
+}
+
+impl SpawnShrines {
+    /// The pad of a starting zone of `biome` in a world of `tier`: for a peaceful zone the
+    /// `peaceful` row of the highest tier at or below `tier`, else its biome's, else the fallback's.
+    #[must_use]
+    pub fn pad_of(&self, tier: crate::worlds::ZoneLevel, biome: Biome) -> &str {
+        let peaceful = (biome == Biome::Peaceful)
+            .then(|| {
+                self.peaceful
+                    .range(..=tier.get())
+                    .next_back()
+                    .map(|(_, b)| *b)
+            })
+            .flatten();
+        let biome = peaceful.unwrap_or(biome);
+        (self.pads.get(&biome))
+            .or_else(|| self.pads.get(&self.fallback))
+            .map_or("", String::as_str)
+    }
+
+    /// Whether the pads' object `prefab` is left out.
+    #[must_use]
+    pub fn leaves_out(&self, prefab: &str) -> bool {
+        self.left_out.iter().any(|pattern| matches(pattern, prefab))
+    }
+
+    /// Every pad named, each once.
+    pub fn named(&self) -> impl Iterator<Item = &str> {
+        let pads: std::collections::BTreeSet<&str> =
+            self.pads.values().map(String::as_str).collect();
+        pads.into_iter()
+    }
 }
 
 /// data/kits.yaml's `cut_lairs` ([`crate::dungeons::Kits::linked`]).
@@ -1697,6 +2058,27 @@ pub struct CutLairs {
     pub box_cells: usize,
     /// Kinds compared as one, each list as its first.
     pub same: Vec<Vec<u16>>,
+}
+
+/// A value of data/kits.yaml's `folders`: a biome, or a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "OneOrMore")]
+pub struct Biomes(pub Vec<Biome>);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMore {
+    One(Biome),
+    More(Vec<Biome>),
+}
+
+impl From<OneOrMore> for Biomes {
+    fn from(value: OneOrMore) -> Self {
+        match value {
+            OneOrMore::One(biome) => Self(vec![biome]),
+            OneOrMore::More(biomes) => Self(biomes),
+        }
+    }
 }
 
 /// A value of data/kits.yaml's `event_biomes`: a biome, or `none`.
@@ -1746,6 +2128,20 @@ impl KitData {
                 "kits.yaml: cut_lairs.share is no share".to_owned(),
             ));
         }
+        let shrines = &data.spawn_shrines;
+        if shrines.turns > 3 {
+            return Err(DataError(
+                "kits.yaml: spawn_shrines.turns is no quarter turn".to_owned(),
+            ));
+        }
+        let peaceful = shrines.peaceful.values().map(|biome| ("peaceful", *biome));
+        for (what, biome) in peaceful.chain([("fallback", shrines.fallback)]) {
+            if !shrines.pads.contains_key(&biome) {
+                return Err(DataError(format!(
+                    "kits.yaml: spawn_shrines.{what}: {biome} has no pad"
+                )));
+            }
+        }
         let reason = |why: &OutOfDraw| matches!(why, OutOfDraw::Owner | OutOfDraw::Test);
         if let Some((kit, why)) = data.left_out.iter().find(|(_, why)| !reason(why)) {
             return Err(DataError(format!("kits.yaml: left_out.{kit} is {why:?}")));
@@ -1785,14 +2181,14 @@ impl KitData {
         found.map(|(event, _)| event.as_str())
     }
 
-    /// The biome the kit `name`, of `biome` by its folder or name, stands in: `event_biomes`'
+    /// The biomes the kit `name`, of `biomes` by its folder or name, stands in: `event_biomes`'
     /// where that names it.
     #[must_use]
-    pub(crate) fn event_biome(&self, name: &str, biome: Option<Biome>) -> Option<Biome> {
+    pub(crate) fn event_biomes(&self, name: &str, biomes: Vec<Biome>) -> Vec<Biome> {
         match self.event_biomes.get(name) {
-            Some(EventBiome::In(biome)) => Some(*biome),
-            Some(EventBiome::Nowhere) => None,
-            None => biome,
+            Some(EventBiome::In(biome)) => vec![*biome],
+            Some(EventBiome::Nowhere) => Vec::new(),
+            None => biomes,
         }
     }
 }
@@ -1967,6 +2363,15 @@ mod tests {
             kits.class_of("shrine/luminopolis/outpost/redjinja"),
             KitClass::Outpost
         );
+        // A peaceful starting zone takes its tier's outpost (Highlands from Novice, Candy from Uber
+        // 1); another biome its own pad; a biome without a pad the fallback's.
+        let (shrines, zone) = (&kits.spawn_shrines, crate::worlds::ZoneLevel::new);
+        let pad = |tier, biome| shrines.pad_of(zone(tier).unwrap(), biome);
+        assert_eq!(pad(0, Biome::Peaceful), "shrine/highlands/spawn_pad_01");
+        assert_eq!(pad(4, Biome::Peaceful), "shrine/candy/spawn_pad_01");
+        assert_eq!(pad(4, Biome::Undead), "shrine/death/spawn_pad_01");
+        assert_eq!(pad(4, Biome::Sea), "shrine/highlands/spawn_pad_01");
+        assert!(shrines.leaves_out("sign_tutorial_tip") && !shrines.leaves_out("npc/x"));
         let lamp = KITS_YAML.replacen("snowfest_tree_dino:", "lamp:", 1);
         let refused = KitData::parse(&lamp).unwrap_err();
         assert_eq!(refused.0, "kits.yaml: event_biomes.lamp is no event's");

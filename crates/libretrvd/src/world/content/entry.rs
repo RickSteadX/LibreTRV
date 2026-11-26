@@ -67,6 +67,18 @@ use super::{
 /// docs/research/s2b-s7a-login-anatomy.md section 4.2).
 pub const HUB_ONLY_SERVICES: [&str; 2] = ["invasion", "progression"];
 
+/// The world service that holds the respawn rule (OBSERVED: `respawn_controller` in the hub and
+/// the Sky Realm).
+const RESPAWN_SERVICE: &str = "respawn_controller";
+
+/// The respawn rule's component, the "wave respawn rule" (index 199; FACT, the schema): f0 an
+/// enum, f3 a position (OBSERVED: the hub's 2 and its spawn, the Sky Realm's 0 and the origin).
+const RESPAWN_RULE: u64 = 0x18E;
+
+/// The end of the hub's respawn service's path, its 0x0 f0 (OBSERVED:
+/// `/kiwi/bin/server_data/scenario/services/respawn_hub`).
+const HUB_RESPAWN: &str = "/respawn_hub";
+
 /// The fishing service's component, `FishingService` (index 1018; FACT, the schema): field 0 the
 /// chance a lure nibbles before its bite (FACT `FUN_1406d6f70`).
 pub(crate) const FISHING_SERVICE: u64 = 0x7F4;
@@ -469,6 +481,28 @@ fn with_component(
     let mut ours = service.clone();
     ours.part.entity = Bytes::from(rebuilt(Some(body)));
     Some(ours)
+}
+
+/// `body` with its one length-prefixed string that ends in `end` ending in `/<kind>` in its place,
+/// its length byte with it; `None` when no such string, or more than one, holds it, or a length
+/// takes more than one byte.
+fn renamed_path(body: &[u8], end: &str, kind: &str) -> Option<Vec<u8>> {
+    let end = end.as_bytes();
+    let found: Vec<(usize, usize)> = (0..body.len())
+        .filter_map(|at| {
+            let len = usize::from(*body.get(at)?);
+            let text = body.get(at + 1..at + 1 + len)?;
+            (len < 0x80 && text.ends_with(end)).then_some((at, len))
+        })
+        .collect();
+    let [(at, len)] = found.as_slice() else {
+        return None;
+    };
+    let text = &body[at + 1..at + 1 + len];
+    let stem = &text[..=text.len() - end.len()];
+    let path = [stem, kind.as_bytes()].concat();
+    let path_len = u8::try_from(path.len()).ok().filter(|len| *len < 0x80)?;
+    Some([&body[..*at], &[path_len], &path, &body[at + 1 + len..]].concat())
 }
 
 /// The map column a spawn of the spawn burst stands in: that of its cell, fields 3 and 5, each 0
@@ -1151,6 +1185,39 @@ impl HubEntry {
             permissions,
             summary,
         }
+    }
+
+    /// The entry with its respawn service made the one `kind` names, as the Sky Realm's is
+    /// (OBSERVED: its `respawn_controller` the hub's but for the path's last part,
+    /// `respawn_releasable`, and the rule's body, `{0: 0, 3: (0, 0, 0)}`): the service's path ends
+    /// in `kind` where the hub's ends in `respawn_hub`, and its rule is `rule` (f0) at the origin.
+    /// A service that does not hold the hub's path or rule stays as captured, with an error.
+    #[must_use]
+    pub fn with_respawn(mut self, kind: &str, rule: i64) -> Self {
+        let mut body = libretrv_entity::Body::new(RESPAWN_RULE).expect("in the schema");
+        body.set(0, Val::Int(rule))
+            .and_then(|body| body.set(3, Val::Floats(vec![0.0; 3])))
+            .expect("the rule's fields");
+        let body = body.encode();
+        for service in &mut self.services {
+            if service.part.name.as_deref() != Some(RESPAWN_SERVICE) {
+                continue;
+            }
+            let own = (libretrv_entity::EntityView::parse(&service.part.entity).ok())
+                .and_then(|view| Some(view.component(0)?.body().to_vec()))
+                .and_then(|own| renamed_path(&own, HUB_RESPAWN, kind));
+            let swapped = own
+                .and_then(|own| with_component(service, 0, &own))
+                .and_then(|swapped| with_component(&swapped, RESPAWN_RULE, &body));
+            match swapped {
+                Some(swapped) => *service = swapped,
+                None => error!(
+                    service = service.part.id,
+                    "the entry's respawn service is not the hub's form; it stays the hub's"
+                ),
+            }
+        }
+        self
     }
 
     /// Whether `message` is a net event of [`OWN_EVENTS`] about the captured player's own entity.

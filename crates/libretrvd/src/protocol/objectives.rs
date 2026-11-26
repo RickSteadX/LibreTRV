@@ -1,0 +1,513 @@
+//! The player's objectives component 0x23A as its adventures fill it, whole at an entry and in the
+//! deltas of an accept, a track, a step, a completion and a removal, and `OnCompletedObjective`.
+//!
+//! The forms are the official server's (OBSERVED: the c1 golden's accept and track of an Agency
+//! adventure and its quest progress, the hub-world golden's auto adventure from its assignment to
+//! its completion, s1's thread completions):
+//!
+//! | Field | Form |
+//! |---|---|
+//! | f6 | stringmap of polymorphic states, its element tag the count after the change; an accept is op 1, a step or a completion op 2, a removal op 3 |
+//! | f8 | stringmap of `ObjectiveCompletion {0: Unix ms}`; a completion is op 1, an accept of one done before op 3 |
+//! | f9 | the tracked id, a string |
+//! | f11 | 12 ints, today's completions by category: whole as a vector delta of every index at a day's start, one index at a completion |
+//!
+//! A state is its type's name, then `{1: base, own}`: the base `{0: id, 2: 1 once completed, 6:
+//! the giver's entity id (fixed64), 7: the category, 8: {0: the end, Unix ms}, 9: {0: the start}}`
+//! and the type's own section, the definition's own fields copied as the file writes them
+//! ([`libretrv_content::tables::Objective::own`]) with the progress in its field. The progress
+//! field: a `quest`'s f3 (OBSERVED), an `interacted`'s f4 (OBSERVED, 1 when done), a `metric`'s f2
+//! the counter at the accept (OBSERVED; the client counts from it), and f2 for the other types
+//! (OBSERVED on an `itemacquired` thread; INFERRED for the rest: the field their definitions leave
+//! out). A step patches the own section alone, a completion the base's f2 (OBSERVED).
+//!
+//! The completion frame (OBSERVED, the hub-world golden): `OnCompletedObjective (id)` on 285, then
+//! one own update with the bag's slots, 0x23A and the 0x2E8 claim; trvd's world host
+//! frames the claim's goods first (`crate::world::host`'s `adventures`).
+
+use libretrv_codec::{RawMessage, Secret};
+use libretrv_content::binfab::Element;
+use libretrv_content::varint::{write_uleb, zigzag};
+use libretrv_world::adventures::{Adventurer, Held};
+
+use super::entities::entity_update;
+use super::events::net_event_message;
+use crate::world::net_event::{OBJECTIVES_COMPONENT_ID, ON_COMPLETED_OBJECTIVE, Param};
+
+/// The objectives component (registry 285).
+pub const OBJECTIVES_COMPONENT: u64 = 0x23a;
+
+/// The token that ends an object section.
+const END: u8 = 0x1e;
+/// A string map entry's op: a fresh entry, then the value (op 1).
+const OP_INSERT: u8 = 1;
+/// The value read into the entry held (op 2).
+const OP_PATCH: u8 = 2;
+/// The entry removed (op 3).
+const OP_REMOVE: u8 = 3;
+
+/// The progress field of an objective type's own section (module docs).
+#[must_use]
+pub fn progress_field(kind: &str) -> u64 {
+    match kind.to_ascii_lowercase().as_str() {
+        "quest" | "requestworld" => 3,
+        "interacted" => 4,
+        _ => 2,
+    }
+}
+
+fn uleb(value: u64, out: &mut Vec<u8>) {
+    write_uleb(value, out);
+}
+
+fn string(text: &str, out: &mut Vec<u8>) {
+    uleb(text.len() as u64, out);
+    out.extend_from_slice(text.as_bytes());
+}
+
+/// A string field.
+fn string_field(number: u64, text: &str, out: &mut Vec<u8>) {
+    uleb(Element::Scalar(8).token(number), out);
+    string(text, out);
+}
+
+/// An int field, zigzag.
+fn int_field(number: u64, value: i64, out: &mut Vec<u8>) {
+    uleb(Element::Scalar(0).token(number), out);
+    uleb(zigzag(value), out);
+}
+
+/// A timepoint field, `{0: Unix ms}` (OBSERVED).
+fn time_field(number: u64, ms: i64, out: &mut Vec<u8>) {
+    uleb(Element::Composite(2).token(number), out);
+    uleb(Element::Scalar(6).token(0), out);
+    out.extend_from_slice(&ms.to_le_bytes());
+    out.push(END);
+}
+
+/// A held adventure's state as an op-1 element or a whole map's: its type, the base and the own
+/// section (module docs). `own` is the definition's own fields; `kind` its type's name.
+#[must_use]
+pub fn state(held: &Held, kind: &str, own: &[(u64, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    string_field(0, kind, &mut out);
+    uleb(Element::Composite(2).token(1), &mut out);
+    string_field(0, &held.id, &mut out);
+    if held.done {
+        int_field(2, 1, &mut out);
+    }
+    uleb(Element::Scalar(6).token(6), &mut out);
+    out.extend_from_slice(&held.source.to_le_bytes());
+    int_field(7, held.category, &mut out);
+    if let Some(ends) = held.ends {
+        time_field(8, ends, &mut out);
+    }
+    time_field(9, held.started, &mut out);
+    out.push(END);
+    let at = progress_field(kind);
+    let value = if kind.eq_ignore_ascii_case("metric") {
+        held.baseline
+    } else {
+        held.progress
+    };
+    let mut written = false;
+    let mut progress = |out: &mut Vec<u8>| {
+        if !written && value != 0 {
+            int_field(at, value, out);
+        }
+        written = true;
+    };
+    for (number, bytes) in own {
+        if *number == at {
+            progress(&mut out);
+            continue;
+        }
+        if *number > at {
+            progress(&mut out);
+        }
+        out.extend_from_slice(bytes);
+    }
+    progress(&mut out);
+    out.push(END);
+    out.push(END);
+    out
+}
+
+/// An op-2 element: the base's `base` fields and the own section's `own` fields.
+fn patch(base: &[u8], own: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    uleb(Element::Composite(2).token(1), &mut out);
+    out.extend_from_slice(base);
+    out.push(END);
+    out.extend_from_slice(own);
+    out.push(END);
+    out.push(END);
+    out
+}
+
+/// A string map field in delta form: its element tag of `count`, then each `(op, key, element)`.
+fn map_delta(number: u64, count: usize, entries: &[(u8, &str, Vec<u8>)], out: &mut Vec<u8>) {
+    uleb(Element::Composite(7).token(number), out);
+    uleb(Element::Composite(2).token(count as u64), out);
+    for (op, key, element) in entries {
+        out.push(*op);
+        string(key, out);
+        out.extend_from_slice(element);
+    }
+    out.extend_from_slice(&[0x04, 0x00]);
+}
+
+/// A string map field whole: its element tag, `X X2`, then each `01 key element`.
+fn map_whole(number: u64, entries: &[(&str, Vec<u8>)], out: &mut Vec<u8>) {
+    uleb(Element::Composite(7).token(number), out);
+    uleb(Element::Composite(2).token(entries.len() as u64), out);
+    out.extend_from_slice(&[0x00, 0x00]);
+    for (key, element) in entries {
+        out.push(OP_INSERT);
+        string(key, out);
+        out.extend_from_slice(element);
+    }
+    out.extend_from_slice(&[0x04, 0x00]);
+}
+
+/// An `ObjectiveCompletion` element.
+fn completion(ms: i64) -> Vec<u8> {
+    let mut out = Vec::new();
+    uleb(Element::Scalar(6).token(0), &mut out);
+    out.extend_from_slice(&ms.to_le_bytes());
+    out.push(END);
+    out
+}
+
+/// f11's indexes `at` in delta form, of 12.
+fn counts_delta(today: &[i64], at: &[usize], out: &mut Vec<u8>) {
+    uleb(Element::Composite(3).token(11), out);
+    uleb(Element::Scalar(0).token(today.len() as u64), out);
+    for &index in at {
+        uleb(((index as u64) << 4) | 4, out);
+        uleb(zigzag(today.get(index).copied().unwrap_or(0)), out);
+    }
+    out.push(0x08);
+}
+
+/// A held state's definition: its type's name and own fields.
+pub type Definition<'a> = (&'a str, &'a [(u64, Vec<u8>)]);
+
+/// The whole 0x23A of an entry: f6 the active adventures `held` with their definitions, f8
+/// `fixed` (trvd's own completions) and the adventurer's completions, f9 the tracked one, f11
+/// today's counts (module docs).
+#[must_use]
+pub fn body(
+    adventurer: &Adventurer,
+    held: &[(&Held, Definition<'_>)],
+    fixed: &[(&str, i64)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    if !held.is_empty() {
+        let states: Vec<(&str, Vec<u8>)> = held
+            .iter()
+            .map(|(held, (kind, own))| (held.id.as_str(), state(held, kind, own)))
+            .collect();
+        map_whole(6, &states, &mut out);
+    }
+    let done = fixed
+        .iter()
+        .copied()
+        .chain((adventurer.completed.iter()).map(|(id, ms)| (id.as_str(), *ms)));
+    let done: Vec<(&str, Vec<u8>)> = done.map(|(id, ms)| (id, completion(ms))).collect();
+    map_whole(8, &done, &mut out);
+    if !adventurer.tracked.is_empty() {
+        string_field(9, &adventurer.tracked, &mut out);
+    }
+    uleb(Element::Composite(3).token(11), &mut out);
+    uleb(
+        Element::Scalar(0).token(adventurer.today.len() as u64),
+        &mut out,
+    );
+    out.push(0x00);
+    for (index, count) in adventurer.today.iter().enumerate() {
+        uleb(((index as u64) << 4) | 4, &mut out);
+        uleb(zigzag(*count), &mut out);
+    }
+    out.push(0x08);
+    out.push(END);
+    out
+}
+
+/// A 0x23A delta's update of the own entity `own`.
+fn update(own: u64, body: Vec<u8>) -> RawMessage {
+    let mut component = Vec::new();
+    uleb(OBJECTIVES_COMPONENT, &mut component);
+    uleb(body.len() as u64, &mut component);
+    component.extend_from_slice(&body);
+    entity_update(own, &[component])
+}
+
+/// The 0x23A delta of an accept (OBSERVED, the c1 golden): f6 op 1 the state, of `held_count`
+/// states after it; f8 op 3 its old completion when `was_done`, of `done_count` after it.
+#[must_use]
+pub fn accepted_delta(
+    (held, (kind, own)): (&Held, Definition<'_>),
+    held_count: usize,
+    was_done: Option<usize>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let element = state(held, kind, own);
+    map_delta(6, held_count, &[(OP_INSERT, &held.id, element)], &mut out);
+    if let Some(done_count) = was_done {
+        map_delta(
+            8,
+            done_count,
+            &[(OP_REMOVE, &held.id, Vec::new())],
+            &mut out,
+        );
+    }
+    out.push(END);
+    out
+}
+
+/// The own update of an accept ([`accepted_delta`]).
+#[must_use]
+pub fn accepted(
+    own: u64,
+    held: (&Held, Definition<'_>),
+    held_count: usize,
+    was_done: Option<usize>,
+) -> RawMessage {
+    update(own, accepted_delta(held, held_count, was_done))
+}
+
+/// The own update of a track (OBSERVED, the c1 golden): f9 the tracked id, "" for none.
+#[must_use]
+pub fn tracked(own: u64, id: &str) -> RawMessage {
+    let mut out = Vec::new();
+    string_field(9, id, &mut out);
+    out.push(END);
+    update(own, out)
+}
+
+/// The own update of a step (OBSERVED, the c1 golden's quest): f6 op 2, the own section's progress
+/// field `progress`, of `held_count` states.
+#[must_use]
+pub fn stepped(own: u64, id: &str, kind: &str, progress: i64, held_count: usize) -> RawMessage {
+    let mut field = Vec::new();
+    int_field(progress_field(kind), progress, &mut field);
+    let mut out = Vec::new();
+    map_delta(
+        6,
+        held_count,
+        &[(OP_PATCH, id, patch(&[], &field))],
+        &mut out,
+    );
+    out.push(END);
+    update(own, out)
+}
+
+/// The 0x23A delta of a completion at `ms` (OBSERVED, the hub-world golden): f6 op 2 the base's f2
+/// (and an `interacted`'s own f4) to 1, of `held_count`; f8 op 1 `{0: ms}`, of `done_count`; f11
+/// the category's count, of the adventurer's `today`.
+#[must_use]
+pub fn completed_delta(
+    (id, kind): (&str, &str),
+    (held_count, done_count): (usize, usize),
+    ms: i64,
+    (today, category): (&[i64], i64),
+) -> Vec<u8> {
+    let mut base = Vec::new();
+    int_field(2, 1, &mut base);
+    let mut own = Vec::new();
+    if kind.eq_ignore_ascii_case("interacted") {
+        int_field(4, 1, &mut own);
+    }
+    let mut out = Vec::new();
+    map_delta(
+        6,
+        held_count,
+        &[(OP_PATCH, id, patch(&base, &own))],
+        &mut out,
+    );
+    map_delta(8, done_count, &[(OP_INSERT, id, completion(ms))], &mut out);
+    if let Ok(at) = usize::try_from(category) {
+        counts_delta(today, &[at], &mut out);
+    }
+    out.push(END);
+    out
+}
+
+/// The own update of a removal, a give-up or an end (INFERRED form: f6 op 3), of `held_count`
+/// states after it, and f9 "" when it was tracked.
+#[must_use]
+pub fn removed(own: u64, id: &str, held_count: usize, was_tracked: bool) -> RawMessage {
+    let mut out = Vec::new();
+    map_delta(6, held_count, &[(OP_REMOVE, id, Vec::new())], &mut out);
+    if was_tracked {
+        string_field(9, "", &mut out);
+    }
+    out.push(END);
+    update(own, out)
+}
+
+/// The own update of a new day: f11 whole as a delta of every index (OBSERVED at a login).
+#[must_use]
+pub fn day_counts(own: u64, today: &[i64]) -> RawMessage {
+    let mut out = Vec::new();
+    let every: Vec<usize> = (0..today.len()).collect();
+    counts_delta(today, &every, &mut out);
+    out.push(END);
+    update(own, out)
+}
+
+/// The component bytes of a delta body, framed as an update's (for an update with other
+/// components).
+#[must_use]
+pub fn framed(body: &[u8]) -> Vec<u8> {
+    let mut component = Vec::new();
+    uleb(OBJECTIVES_COMPONENT, &mut component);
+    uleb(body.len() as u64, &mut component);
+    component.extend_from_slice(body);
+    component
+}
+
+/// An adventure giver's `AdventureSourceComponent` (FACT, registry 411).
+pub const SOURCE_COMPONENT: u64 = 0x336;
+
+/// A giver's 0x336 over its prefab's with s1.0 the adventure `offer`, framed as an update's
+/// component, for its spawn over the prefab. The client shows the giver's prompt only while s1.0
+/// names an adventure (FACT `FUN_1405f5da0`, with s1.7 true and the player within 5 blocks), and
+/// the prefabs leave it empty (FACT, the install); the official outpost giver was born with it
+/// filled (OBSERVED, c1).
+#[must_use]
+pub fn offer_component(offer: &str) -> Vec<u8> {
+    const IN_SCHEMA: &str = "0x336 s1.0 is a string of the component schema";
+    let mut source = libretrv_entity::Delta::new(SOURCE_COMPONENT).expect(IN_SCHEMA);
+    let offer = libretrv_entity::Val::Str(offer.to_owned());
+    source.set_in(1, 0, offer).expect(IN_SCHEMA);
+    let mut run = libretrv_entity::UpdateBuilder::new();
+    run.push_delta(&source);
+    run.bytes()
+}
+
+/// `OnCompletedObjective (id)` on the own 0x23A (FACT `FUN_140724f90`; OBSERVED first in its
+/// frame).
+#[must_use]
+pub fn completed_event(own: u64, id: &str) -> RawMessage {
+    let id = Param::Text(Secret::new(id.as_bytes().to_vec()));
+    net_event_message(own, ON_COMPLETED_OBJECTIVE, &[id], OBJECTIVES_COMPONENT_ID)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libretrv_content::binfab::{self, DeltaEntry, Value};
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len() / 2)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// An accept, its track and a quest's step are written byte for byte as the c1 golden's
+    /// (made-up ids, times and counts in place of the golden's).
+    #[test]
+    fn an_accept_a_track_and_a_step_are_the_official_bytes() {
+        let held = Held {
+            id: "adv".into(),
+            category: 5,
+            source: 44,
+            started: 0x0000_019a_1000_0000,
+            ends: Some(0x0000_019a_1001_0000),
+            ..Held::default()
+        };
+        // The quest's own fields as the definition writes them: f0 [] of strings, f2 count 5.
+        let own = [(0, hex("3e080008")), (2, hex("200a"))];
+        let delta = accepted_delta((&held, ("quest", &own)), 37, Some(172));
+        let golden = concat!(
+            "fe06ae2501",
+            "03616476",
+            "08057175657374",
+            "ae01",
+            "0803616476",
+            "662c00000000000000",
+            "700a",
+            "ae0806000001109a0100001e",
+            "ae0906000000109a0100001e",
+            "1e",
+            "3e080008",
+            "200a",
+            "1e1e",
+            "0400",
+            "fe08aeac0103",
+            "03616476",
+            "0400",
+            "1e",
+        );
+        // The golden writes the empty filter list in delta form (`3e 08 08`); trvd copies the
+        // definition's whole form, which the client's reader takes alike (module docs of binfab).
+        assert_eq!(delta, hex(golden));
+        let track = tracked(1, "adv");
+        let body = track.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        assert_eq!(body, hex("ba04079801036164761e"));
+        let step = stepped(1, "adv", "quest", 1, 37);
+        let body = step.field(1).unwrap().value.as_bytes().unwrap().to_vec();
+        assert_eq!(body, hex("ba0413fe06ae250203616476ae011e30021e1e04001e"));
+    }
+
+    /// A completion and an entry's whole body read back as the client reads them: the op-2 state,
+    /// the completion and the category's count; the entry's twelve counts and its states.
+    #[test]
+    fn a_completion_and_an_entry_read_back_as_written() {
+        let today = [0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0];
+        let delta = completed_delta(("pebble", "npckilled"), (1, 3), 7, (&today, 6));
+        let doc = binfab::parse_sections_delta(&delta);
+        assert!(doc.is_complete(), "{doc}");
+        let root = doc.root().unwrap();
+        let Some(Value::StringMapDelta {
+            count: 1, entries, ..
+        }) = root.get(6)
+        else {
+            panic!("f6: {:?}", root.get(6));
+        };
+        assert!(matches!(entries[0].1, DeltaEntry::Update(_)));
+        let Some(Value::VectorDelta {
+            count: 12, entries, ..
+        }) = root.get(11)
+        else {
+            panic!("f11");
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].1.as_zigzag(), Some(2));
+
+        let mut adventurer = Adventurer::new(1_792_000_800_000);
+        let held = Held {
+            id: "pebble".into(),
+            category: 6,
+            progress: 4,
+            ..Held::default()
+        };
+        adventurer.held.push(held.clone());
+        adventurer.tracked = "pebble".into();
+        let own = [
+            (0, hex("3e080008")),
+            (1, hex("101e")),
+            (3, hex("be03000008")),
+        ];
+        let whole = body(
+            &adventurer,
+            &[(&held, ("npckilled", &own))],
+            &[("recall", 9)],
+        );
+        let doc = binfab::parse_sections(&whole);
+        assert!(doc.is_complete(), "{doc}");
+        let root = doc.root().unwrap();
+        let Some(Value::StringMap { entries, .. }) = root.get(6) else {
+            panic!("f6 whole");
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(root.str(9), Some("pebble"));
+        assert_eq!(root.items(11).map(<[_]>::len), Some(12));
+        // The progress lands between the own f1 and f3, as the official itemacquired's.
+        let state = state(&held, "npckilled", &own);
+        let at = state.windows(2).position(|w| w == [0x20, 0x08]).unwrap();
+        assert!(state.windows(2).position(|w| w == [0x10, 0x1e]).unwrap() < at);
+    }
+}

@@ -142,7 +142,9 @@ impl CornerstoneFile {
             };
             match (index, record) {
                 _ if ended => return fail("a record after the end"),
-                (0, Record::Meta { format, lot, about }) if format == FORMAT && lot == LOT => {
+                (0, Record::Meta { format, lot, about })
+                    if libretrv_content::current_format(&format) == FORMAT && lot == LOT =>
+                {
                     file.about = about;
                     file.about.remove("counts");
                 }

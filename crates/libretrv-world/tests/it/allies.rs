@@ -161,19 +161,20 @@ fn an_ally_comes_beside_its_player_keeps_its_pace_stops_and_catches_up() {
     ));
 }
 
-/// A player in the air is followed on the ground under it, and its ally is put beside it only once
-/// it stands on the ground again.
+/// A player in the air is followed on the ground under it; left farther than `catch_up` behind,
+/// its ally is made anew beside it in the air, under a new id (OBSERVED, the Radiant Ruins
+/// capture), and set down on the ground once she stands.
 #[test]
-fn an_ally_walks_on_the_ground_under_a_flying_player_and_catches_up_once_it_lands() {
+fn an_ally_follows_a_flying_player_on_the_ground_and_is_made_anew_when_left_behind() {
     let mut t = Harness::new();
     let alice = t.account("alice");
     t.join(1, alice);
     stand(&mut t, 1, [50.0, 32.0, 10.0]);
     let now = Instant::now();
     let npc = Some("collections/pet/zq_npc".to_owned());
-    t.registry.set_ally(SessionId(1), npc, now).unwrap();
-    // She glides off, high and far: it sets off at her pace on the ground, not beside her.
-    go(&mut t, 1, [50.0, 52.0, 60.0], [0.0, -2.0, 12.0]);
+    let (first, _) = t.registry.set_ally(SessionId(1), npc, now).unwrap();
+    // She glides off, high, within the catch-up: it sets off at her pace on the ground.
+    go(&mut t, 1, [50.0, 52.0, 30.0], [0.0, -2.0, 12.0]);
     let set_off = to(&ally_events(t.registry.tick(now)), 1);
     assert!(
         matches!(
@@ -186,17 +187,37 @@ fn an_ally_walks_on_the_ground_under_a_flying_player_and_catches_up_once_it_land
         ),
         "{set_off:?}"
     );
-    // She lands: it is put beside her at once, on the ground.
-    stand(&mut t, 1, [50.0, 32.0, 60.0]);
-    let caught = to(
+    // She glides on, far past it: it goes, and a new one comes beside her, at her height.
+    go(&mut t, 1, [50.0, 52.0, 90.0], [0.0, -2.0, 12.0]);
+    let remade = to(
         &ally_events(t.registry.tick(now + Duration::from_millis(500))),
+        1,
+    );
+    let [
+        WorldEvent::AllyGone { ally: gone, .. },
+        WorldEvent::AllySpawned(view),
+    ] = &remade[..]
+    else {
+        panic!("the old one gone, a new one: {remade:?}");
+    };
+    assert_eq!(Some(*gone), first);
+    assert_ne!(Some(view.ally), first);
+    assert_eq!(view.position, [51.0, 52.0, 90.0]);
+    assert_eq!(
+        t.registry.ally_of(SessionId(1), now).map(|ally| ally.ally),
+        Some(view.ally)
+    );
+    // She lands: it is set down on the ground beside her.
+    stand(&mut t, 1, [50.0, 32.0, 90.0]);
+    let caught = to(
+        &ally_events(t.registry.tick(now + Duration::from_millis(700))),
         1,
     );
     assert!(
         matches!(
             caught[..],
             [WorldEvent::AllyMoved {
-                position: [51.0, 32.0, 60.0],
+                position: [51.0, 32.0, 90.0],
                 pace: Pace::Stand,
                 ..
             }]

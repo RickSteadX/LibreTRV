@@ -1,10 +1,72 @@
-# The NPC stores trvd serves (trvd's world host, `merchants`), by the
-# prefab of the hub entry's spawn, each with its reason. The model is generic over the NPC store component 0x218 and
-# shared with the fishing run, whose traders are 0x218 holders too: a merchant here sells the plain offers of its own
-# inline catalogs, read from the entry with the component schema; every other 0x218 holder (about 45 in the hub
-# entry: Radiant coins, dragons, geodes, delves, titles, gearcrafting, martial arts, mysticism, the clubs, Froleek,
-# the fishing traders) keeps trvd's cancelled interaction until its offers are checked against what trvd serves.
-# The list is ours.
+# The NPC stores trvd serves (trvd's world host, `merchants`), each with its reason. The model is generic over the
+# NPC store component 0x218 and shared with the fishing run, whose traders are 0x218 holders too.
+#
+# `served`: merchants of the hub entry, by prefab. Each sells the plain offers of its spawn's own inline catalogs,
+# read from the entry with the component schema; every other hub 0x218 holder (about 45 in the hub entry: dragons,
+# geodes, delves, titles, gearcrafting, martial arts, mysticism, the club fixtures, Froleek, the fishing traders)
+# keeps trvd's cancelled interaction until its offers are checked against what trvd serves. The list is ours.
+#
+# `placed`: stores that stand as a world's placed objects (the adventure worlds' spawn shrines,
+# libretrv_world::adventure::shrines). Their prefabs name a catalog and hold no offer (FACT, 103-457), and the client
+# reads a store's first catalog unchecked when its window opens (FACT `FUN_1403537b0`), so trvd's spawn carries the
+# catalogs below in 0x218 s1 f0 as the official server's did, and a placed store with none here is not shown.
+# Every value is OBSERVED: the stores' form-B spawns in the c1 golden (an Uber world) and the hub-world golden
+# (Novice, Master and Uber 9 worlds), the same in every world but for the weekly key's date. An offer:
+#   item, count (f0, f1, default 1); price, cost (f2, f3: the item paid and how many);
+#   key (f6, the offer's own; f11 too unless `reset`); reset: weekly (f10 2, f11 `<key>-<date>-WeeklyReset`, the date
+#   the next Monday 11:00 UTC reset's: OBSERVED 2026-10-26 on a Friday before it, INFERRED the rule);
+#   limit (the catalog's f1 map, under f6 and the reset key alike, as observed);
+#   currency, currency_kind (f9, f15: a price in a wallet currency instead of an item);
+#   requires (f17 `Stat`: the stat, its least value and the refusal text; absent = `none`).
+# A catalog: shown (its f3, UNKNOWN; default false), offers. f2 is `$NPCStore_WinTitle` and f4 -1 on all of them.
+# WIKI (trove.fandom.com, Outpost Merchant) agrees with the Outpost Merchant's three trades.
 served:
   - prefab: npc/chloromancer_progression_hub
     reason: The Celestial, the star chart's Celestial Spheres and Constellation Keys for flux and Astral Echoes
+  - prefab: npc/merchant_radiant
+    reason: The Radiant Sovereign merchant, its 8 plain offers for Radiant Sovereigns (gem boxes, a chaos chest, forges,
+      an experience boost, a class gem key); its 6 limited offers (the dragon cache and five piñatas) wait for the
+      reset key's reading and are refused
+  - prefab: npc/merchant_club_male_01
+    reason: "The hub's club merchant, for Adventurine (OBSERVED, the hub entry's inline catalog, every offer plain and
+      unlimited): the LED block recipe, the Platypus Éclair and Peppermint Panda mounts, the Clubit face, helm, spear and
+      bow, three llama pets and the Stellar Atomic aura"
+  - prefab: npc/merchant_club_female_01
+    reason: "The hub's club decoration merchant, for Adventurine (OBSERVED, as above): the club banners, carpets, fan
+      and statue"
+placed:
+  - prefab: npc/outpost/adventurine_merchant
+    reason: The Outpost Merchant, the Adventurine store of every adventure outpost
+    catalogs:
+      - offers:
+          - {item: item/key/adventurine, price: item/currency/adventurine_01, cost: 500}
+          - {item: item/bomb, count: 99, price: item/currency/adventurine_01, cost: 500}
+          - {item: item/lootbox/adventure_lunchbox, price: item/currency/adventurine_01, cost: 250}
+  - prefab: npc/noncombat/merchant_pentapod_catastrophe
+    reason: "Fiona Catastra, the outposts' catastrophe pentapod, for bones (hidden by its prefab's requirement; the
+      hub-world golden's copy left the two keyed offers' f11 empty and the weekly key out of the limits)"
+    catalogs:
+      - shown: true
+        offers:
+          - {item: equipment/banner/banner_catastrophe, price: item/crafting/bones, cost: 7500, key: banner_catastrophe, reset: weekly, limit: 1}
+          - {item: placeable/crafting/workbench_catastrophe, price: item/crafting/bones, cost: 550}
+          - {item: item/unlocker/recipe_catastrophe, price: item/crafting/bones, cost: 100, key: recipe_catastrophe, limit: 1}
+          - {item: placeable/deco/catastrophe_candle_01, price: item/crafting/bones, cost: 50}
+          - {item: placeable/deco/catastrophe_candle_02, price: item/crafting/bones, cost: 50}
+          - {item: placeable/deco/catastrophe_chair, count: 4, price: item/crafting/bones, cost: 100}
+          - {item: placeable/deco/catastrophe_table_corner, count: 4, price: item/crafting/bones, cost: 100}
+          - {item: placeable/deco/catastrophe_table_side, count: 4, price: item/crafting/bones, cost: 100}
+          - {item: placeable/deco/catastrophe_goblet, count: 4, price: item/crafting/bones, cost: 100}
+          - {item: placeable/deco/catastrophe_tombstone, price: item/crafting/bones, cost: 50}
+          - {item: placeable/frameworks/catastrophe_crypt, price: item/crafting/bones, cost: 1250}
+  - prefab: placeable/armorforge_interactive
+    reason: "The outposts' armor forge: armor refills for credits or cubits and armor for elemental blocks, each
+      wanting a maximum armor (trvd sells only its plain offer, the forge itself; the others are refused)"
+    catalogs:
+      - shown: true
+        offers:
+          - {item: item/consumable/armor_full, cost: 25, currency: FILLARMOR_CREDITS, currency_kind: 1, requires: {stat: 44, min: 500, text: $NPCStoreProduct_insufficient_maxarmor}}
+          - {item: item/consumable/armor_full, cost: 250, currency: FILLARMOR_CUBITS, currency_kind: 2, requires: {stat: 44, min: 500, text: $NPCStoreProduct_insufficient_maxarmor}}
+          - {item: item/consumable/armor_500, price: item/crafting/gearcrafting/block_element, cost: 5000, requires: {stat: 44, min: 500, text: $NPCStoreProduct_insufficient_maxarmor}}
+          - {item: item/consumable/armor_100, price: item/crafting/gearcrafting/block_element, cost: 1000, requires: {stat: 44, min: 25, text: $NPCStoreProduct_insufficient_maxarmor}}
+          - {item: placeable/armorforge, price: item/crafting/gearcrafting/block_element, cost: 50000}

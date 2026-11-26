@@ -1445,6 +1445,35 @@ impl Sim {
         self.experience(session, (&xp.lair, capped), zone, times, 0)
     }
 
+    /// The experience of a quest's end for the player of `session`: `official`
+    /// ([`Sim::fixed_experience`]).
+    pub(crate) fn quest_experience(&mut self, session: SessionId, official: f64) -> Vec<Outgoing> {
+        self.fixed_experience(session, official, 0)
+    }
+
+    /// `official` experience of `kills` for the player of `session`, a fixed mob's kill's or a
+    /// quest end's: times its ExperienceBoost modifiers' factor, slowed ([`Xp::slowed`]), told to
+    /// every player present; nothing when it is not here, or for none of either.
+    pub(crate) fn fixed_experience(
+        &mut self,
+        session: SessionId,
+        official: f64,
+        kills: u32,
+    ) -> Vec<Outgoing> {
+        let Some(player) = self.players.get(&session) else {
+            return Vec::new();
+        };
+        let boosted = official * player.stats.experience_factor();
+        let amount = (self.content.data.tuning().xp).slowed(boosted);
+        if amount == 0 && kills == 0 {
+            return Vec::new();
+        }
+        let gained = self.grant(session, amount, kills);
+        gained
+            .map(|gained| self.to_all(&gained))
+            .unwrap_or_default()
+    }
+
     /// `times` the amount of `row` at the zone level the player of `session` counts at `zone`
     /// ([`Xp::counted`], at most its active class's while `capped`), times its ExperienceBoost
     /// modifiers' factor ([`crate::stats::StatSheet::experience_factor`]), slowed ([`Xp::slowed`]):

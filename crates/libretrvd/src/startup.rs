@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use libretrv_codec::FoundOffsets;
 use libretrv_content::dungeon::{
-    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_rooted,
+    Kit, KitError, KitLimits, load_archive, load_kits, load_lairs, load_lone, load_rooted,
 };
 use libretrv_content::tables::{FloorSets, RecipeBook};
 use libretrv_content::{BuildFingerprint, Install};
@@ -44,6 +44,7 @@ use libretrv_frame::FramingKeys;
 use libretrv_schema::{Catalog, Confidence, Profile, SchemaSet, derive_version_check};
 use libretrv_world::WorldContent;
 use libretrv_world::adventure::Decorations;
+use libretrv_world::adventure::shrines::ShrinePads;
 use libretrv_world::data::{Data, KitData};
 use libretrv_world::dungeons::{FilePieces, KitDraw, Kits, own_lairs};
 use libretrv_world::tower::{Tower, TowerData};
@@ -104,6 +105,15 @@ pub struct Prepared {
     /// `world.dungeon_archive`'s, or trvd's own lairs, and `world.lairs`'s; `None` on the
     /// placeholder content.
     pub dungeons: Option<Kits>,
+    /// The Sky Realm's arrival island, `world.dungeon_archive`'s ([`load_sky_arrival`]); `None`
+    /// without it, and the Sky Realm stands on a stand-in.
+    pub sky_arrival: Option<Arc<Kit>>,
+    /// The blueprint stamped over a Sky Realm lair whose quest ends, `world.dungeon_archive`'s
+    /// ([`load_sky_marker`]); `None` without it.
+    pub sky_marker: Option<Arc<libretrv_content::blueprint::Blueprint>>,
+    /// The spawn pads of the adventure worlds' starting zones, `world.dungeon_archive`'s
+    /// ([`load_spawn_shrines`]); `None` without it, and no shrine stands.
+    pub spawn_shrines: Option<Arc<ShrinePads>>,
     /// The Shadow Tower of `world.dungeons`'s kits ([`load_tower`]); `None` without them.
     pub tower: Option<Arc<Tower>>,
     /// The spawn templates, when `world.spawn_templates` names a file.
@@ -675,6 +685,106 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
     Ok(Some(kits.join(lairs)))
 }
 
+/// Step 6 too: the Sky Realm's arrival island, the blueprint
+/// [`libretrv_world::adventure::sky::ARRIVAL_BLUEPRINT`] of the archive `world.dungeon_archive`
+/// names, read in place as a one-piece kit; `None`, with a warning, without the archive or when
+/// the blueprint does not read: the Sky Realm then stands on a stand-in island with no station.
+pub fn load_sky_arrival(config: &Config) -> Option<Arc<Kit>> {
+    use libretrv_world::adventure::sky::ARRIVAL_BLUEPRINT;
+    if config.world.content == ContentSource::Placeholder {
+        return None;
+    }
+    let Some(root) = &config.world.dungeon_archive else {
+        warn!(
+            "world.dungeon_archive names no archive: the Sky Realm's arrival is a stand-in island \
+             with no station"
+        );
+        return None;
+    };
+    let path = root.join(format!("{ARRIVAL_BLUEPRINT}.blueprint"));
+    match load_lone(&path, &KitLimits::DEFAULT) {
+        Ok(kit) => {
+            info!("the Sky Realm's arrival island is world.dungeon_archive's");
+            Some(Arc::new(kit))
+        }
+        Err(error) => {
+            warn!(
+                blueprint = ARRIVAL_BLUEPRINT,
+                %error,
+                "world.dungeon_archive's Sky Realm arrival does not read: the Sky Realm's arrival \
+                 is a stand-in island with no station"
+            );
+            None
+        }
+    }
+}
+
+/// Step 6 too: the spawn pads data/kits.yaml's `spawn_shrines` names, read in place from the
+/// archive `world.dungeon_archive` names as one-piece kits
+/// ([`libretrv_world::adventure::shrines`]); `None` without the archive or when none reads, and
+/// then the adventure worlds' starting zones hold no shrine; a pad that does not read is warned of
+/// and its zones hold none.
+pub fn load_spawn_shrines(config: &Config) -> Option<Arc<ShrinePads>> {
+    if config.world.content == ContentSource::Placeholder {
+        return None;
+    }
+    let Some(root) = &config.world.dungeon_archive else {
+        warn!(
+            "world.dungeon_archive names no archive: the adventure worlds' starting zones hold no \
+             spawn shrine"
+        );
+        return None;
+    };
+    let data = &KitData::builtin().spawn_shrines;
+    let (pads, failed) = ShrinePads::load(root, data, &KitLimits::DEFAULT);
+    for (pad, error) in &failed {
+        warn!(pad, %error, "a spawn pad of world.dungeon_archive does not read: its starting zones hold no shrine");
+    }
+    if pads.is_empty() {
+        return None;
+    }
+    info!(
+        pads = pads.len(),
+        unreadable = failed.len(),
+        "the adventure worlds' starting zones hold world.dungeon_archive's spawn shrines"
+    );
+    Some(Arc::new(pads))
+}
+
+/// Step 6 too: the blueprint [`libretrv_world::adventure::sky::QUEST_MARKER_BLUEPRINT`] of the
+/// archive `world.dungeon_archive` names, read in place, which a Sky Realm lair's quest end stamps
+/// over it; `None` without the archive (then the Sky Realm has no lair either), and, with a
+/// warning, when it does not read.
+pub fn load_sky_marker(config: &Config) -> Option<Arc<libretrv_content::blueprint::Blueprint>> {
+    use libretrv_world::adventure::sky::QUEST_MARKER_BLUEPRINT;
+    if config.world.content == ContentSource::Placeholder {
+        return None;
+    }
+    let root = config.world.dungeon_archive.as_ref()?;
+    let path = root.join(format!("{QUEST_MARKER_BLUEPRINT}.blueprint"));
+    let read = std::fs::metadata(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|meta| {
+            if meta.len() > KitLimits::DEFAULT.max_blueprint_bytes {
+                return Err(format!("{} bytes", meta.len()));
+            }
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            libretrv_content::blueprint::decode(&bytes).map_err(|error| error.to_string())
+        });
+    match read {
+        Ok(blueprint) => Some(Arc::new(blueprint)),
+        Err(error) => {
+            warn!(
+                blueprint = QUEST_MARKER_BLUEPRINT,
+                %error,
+                "world.dungeon_archive's quest marker does not read: a Sky Realm lair's end marks \
+                 nothing over it"
+            );
+            None
+        }
+    }
+}
+
 /// Step 6 too: the Shadow Tower (`libretrv_world::tower`) of `kits`, the kits of `world.dungeons`,
 /// its lobby and Pinnacles read from that folder too; `None`, with a warning, when any of it does
 /// not read.
@@ -1041,6 +1151,9 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     }
     let decorations = load_decorations(config)?;
     let dungeons = load_dungeons(config)?;
+    let sky_arrival = load_sky_arrival(config);
+    let sky_marker = load_sky_marker(config);
+    let spawn_shrines = load_spawn_shrines(config);
     let tower = load_tower(config, dungeons.as_ref(), &content.recipes);
     if let Some(decorations) = &decorations {
         info!(
@@ -1103,6 +1216,9 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         mobs,
         decorations,
         dungeons,
+        sky_arrival,
+        sky_marker,
+        spawn_shrines,
         tower,
         spawn_templates,
         product_books,

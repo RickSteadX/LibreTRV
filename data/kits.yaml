@@ -5,7 +5,7 @@
 # Names are archive paths (lair/candy/cookie) or world.dungeons folder names; `*` matches any run of characters, `/`
 # included; in classes the first row that matches wins, and left_out gives the reason of any row that matches.
 kinds: [lair, shrine]                # ours: the folders of the archive's poi folder trvd reads
-folders:                             # a land word (an archive path's second part, a world.dungeons kit's parent folder): its biome
+folders:                             # a land word (an archive path's second part, a world.dungeons kit's parent folder): its biome, or its biomes
   highlands: highlands               # OBSERVED: its kits stood in highlands02 zones
   undead: undead                     # INFERRED by name: no capture
   death: undead                      # INFERRED: shrine/death holds the Cursed Vale's recipe lair
@@ -16,7 +16,7 @@ folders:                             # a land word (an archive path's second par
   dragon: dragon                     # OBSERVED
   dino: dino                         # INFERRED by name: no capture
   giantlands: giantlands             # OBSERVED; world.dungeons' giantlands folder too (larvaeparty, supplyship)
-  radiant: radiant                   # INFERRED: no capture holds the Radiant Ruins
+  radiant: [radiant, radiant01]      # OBSERVED: the Radiant Ruins' 45 fitted lairs are the six lair/radiant kits, in the islands' zones; the land radiant ours
   isletreasure: peaceful             # ours: the Lost Isles through a table
   neoncity: radiant                  # ours; Radiant is in no tier
   luminopolis: radiant               # as neoncity (OBSERVED: a Neon City sub-zone)
@@ -38,7 +38,7 @@ classes:                             # an archive path: its class
   - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
   - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
   - {path: "shrine/*/outpost/*", class: outpost}  # OBSERVED: type 6
-  - {path: "shrine/*", class: none}               # ours: no known use
+  - {path: "shrine/*", class: none}               # ours: no known use (the spawn pads are no kits of a folder: spawn_shrines reads them)
   - {path: "lair/*", class: lair}                 # OBSERVED: type 2
 left_out:                            # never drawn, placeable by name; why: owner or test
   shrine/unity: owner                # a lair holding an install blueprint whole is not cut (shrine_unity_three)
@@ -75,3 +75,25 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
   work: 4000000                      # ours: the most votes a lair's match casts; past it, no link
   box_cells: 4000000                 # ours: the most cells of a lair's box matched (16 MB of grid); past it, no link
   same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone stand hard
+spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines; docs/worldgen.md section 6)
+  turns: 2                           # OBSERVED: the world spawn's shrine turned 180° in 6 of 6 worlds; the other starting zones' turn is drawn (ours)
+  peaceful:                          # a peaceful starting zone's pad by the lowest tier it applies from (trvd's starting zones are always peaceful)
+    0: highlands                     # OBSERVED: Novice worlds' starting zones hold target_outpost_highlands (3 goldens); Adept and Elite INFERRED
+    3: frontier                      # OBSERVED: a Master world's starting zones are frontier02 with target_outpost_frontier (hub-world golden)
+    4: candy                         # OBSERVED: an Uber world's are candy03 with target_outpost_candy (c1); Uber 9's mixed eight biomes INFERRED as candy
+  fallback: highlands                # ours: the pad of a zone whose biome names none
+  pads:                              # a starting zone's biome: its pad, the archive's poi/<path>.blueprint, read in place (FACT, one per biome)
+    highlands: shrine/highlands/spawn_pad_01
+    peaceful: shrine/peaceful/spawn_pad_01     # FACT: no adventure giver and no workbench on it
+    undead: shrine/death/spawn_pad_01
+    fae: shrine/fae/spawn_pad_01
+    frontier: shrine/frontier/spawn_pad_01
+    tundra: shrine/tundra/spawn_pad_01
+    candy: shrine/candy/spawn_pad_01
+    dragon: shrine/dragon/spawn_pad_01
+    dino: shrine/dino/spawn_pad_01
+    giantlands: shrine/giantlands/spawn_pad_01 # FACT: the starting zone's buff merchant in the giver's place
+    radiant: shrine/neoncity/spawn_pad_01      # ours: as the folders' neoncity
+  left_out:                          # a pad's objects not placed, by pattern
+    - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab
+    - "npc/events/*"                 # ours: an event's NPC

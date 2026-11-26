@@ -6,6 +6,16 @@ use crate::PlotSpec;
 use crate::worldgen::tests::{captured, layered};
 use crate::worlds::{ZoneLevel, ZoneRole};
 
+/// A cell's six neighbours' offsets.
+const NEIGHBOURS: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
 /// Fixed parts from a synthetic captured column: chunks with cells up to its ground, without
 /// above.
 fn template() -> ShellTemplate {
@@ -45,7 +55,7 @@ fn lines(span: i32, apart: i32) -> Vec<Vec<(i32, i32)>> {
 fn every_biome_grows_the_installs_blocks() {
     // FACT, the install's `placeable/block/natural/` items (docs/worldgen.md section 2): kind and
     // material value of the surface, the soil and the stone.
-    let expected: [(Biome, [(u16, u32); 3]); 12] = [
+    let expected: [(Biome, [(u16, u32); 3]); 14] = [
         (Biome::Sea, [(20, 1), (20, 1), (3, 0)]),
         (Biome::Highlands, [(2, 0), (1, 0), (3, 0)]),
         (Biome::Peaceful, [(2, 2), (1, 2), (3, 2)]),
@@ -58,6 +68,9 @@ fn every_biome_grows_the_installs_blocks() {
         (Biome::Radiant, [(2, 9), (1, 8), (3, 9)]),
         (Biome::Dino, [(2, 12), (1, 10), (3, 15)]),
         (Biome::Giantlands, [(2, 9), (3, 17), (3, 17)]),
+        // OBSERVED, the Sky Realm's islands: grass and stone of value 9, dirt of value 8.
+        (Biome::RadiantIslands, [(2, 9), (1, 8), (3, 9)]),
+        (Biome::RadiantBigIsland, [(2, 9), (1, 8), (3, 9)]),
     ];
     assert_eq!(expected.len(), Biome::ALL.len());
     for (biome, cells) in expected {
@@ -67,6 +80,10 @@ fn every_biome_grows_the_installs_blocks() {
             (cell.kind, cell.data)
         });
         assert_eq!(got, cells, "{biome}");
+        // The Sky Realm's ground takes its cells alone (adventure::sky).
+        if biome.is_sky() {
+            continue;
+        }
         assert!(ground.relief > 0.0 && ground.wavelength > 0.0, "{biome}");
         assert!(ground.base > f64::from(MIN_GROUND) && ground.base < f64::from(MAX_GROUND));
         // Only the two-level biome has a sub-biome: its lower level of giantlands stone.
@@ -98,7 +115,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/14 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
+        "adventure/17 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -468,8 +485,8 @@ fn a_voxel_writes_its_type_and_colour() {
             Some(kind)
         );
     }
-    // Anchors, markers, water and lava stay out.
-    for kind in [4, 5, 8, 19, 34, 38, 39, 67, 158] {
+    // Anchors, markers, flowing water and lava stay out.
+    for kind in [4, 5, 8, 34, 38, 39, 65, 67] {
         assert_eq!(decorations::voxel_cell(&voxel(kind)), None, "{kind}");
     }
     let blueprint = libretrv_content::Blueprint {
@@ -734,7 +751,7 @@ fn caves_and_ore_lie_where_they_belong() {
                         }
                         let open = g.open(x, z);
                         openings += u32::from(open);
-                        for y in 4..=height + underground::SURFACE_ORE_REACH {
+                        for y in 4..=height + g.ore_rise() {
                             let cell = at(y);
                             if cell.kind == 0 && y <= height {
                                 // A cave: in a biome with caves, above its floor, away from the
@@ -881,9 +898,9 @@ fn ore_values_follow_the_tier_and_the_biome() {
                 .iter()
                 .all(|&(v, _)| underground::ore_name(v).is_some())
         );
-        assert!(biome.row().fire_vein > 0.0);
+        assert!(biome.is_sky() || biome.row().ore.fire > 0.0);
     }
-    assert!(Biome::Dragon.row().fire_vein > Biome::Highlands.row().fire_vein);
+    assert!(Biome::Dragon.row().ore.fire > Biome::Highlands.row().ore.fire);
     assert_eq!(underground::ore_name(9), Some("cinnabar"));
     // The resource block's models, by value (FACT, `FUN_140454310`).
     assert_eq!(underground::ore_name(0), Some("common"));
@@ -897,9 +914,12 @@ fn ore_values_follow_the_tier_and_the_biome() {
     let values: Vec<u32> = underground::ORE_MODELS.iter().map(|&(v, _)| v).collect();
     assert_eq!(values, (0..34).collect::<Vec<u32>>());
     // The souls: the somber in the cursed vale, the golden elsewhere, none in the sea.
-    assert_eq!(Biome::Undead.row().soul, Some(underground::SOMBER_SOUL));
-    assert_eq!(Biome::Highlands.row().soul, Some(underground::GOLDEN_SOUL));
-    assert_eq!(Biome::Sea.row().soul, None);
+    assert_eq!(Biome::Undead.row().ore.soul, Some(underground::SOMBER_SOUL));
+    assert_eq!(
+        Biome::Highlands.row().ore.soul,
+        Some(underground::GOLDEN_SOUL)
+    );
+    assert_eq!(Biome::Sea.row().ore.soul, None);
     assert_eq!(
         underground::ore_name(underground::SOMBER_SOUL),
         Some("darksoul")
@@ -949,7 +969,7 @@ fn a_cell_read_alone_matches_its_column_under_the_ground() {
                         held.kind != 0 && held.kind != WATER_KIND
                     );
                 }
-                let reach = height + underground::SURFACE_ORE_REACH;
+                let reach = height + g.ore_rise();
                 let top = (0..=reach).rev().find(|&y| g.solid(wx, y, wz)).unwrap();
                 if g.placed_near([wx, wz], [wx, wz]).is_empty() {
                     assert_eq!(g.top_solid(wx, wz), top, "({wx}, {wz})");
@@ -1114,47 +1134,36 @@ fn nothing_floats_over_the_caves() {
 
 #[test]
 fn souls_mix_into_the_ore_above_novice() {
-    let near = |g: &AdventureGround| {
-        let (low, high) = ([-1_100, -1_100], [1_100, 1_100]);
-        let mut clusters = g.clusters_near(low, high);
-        clusters.extend(g.walls_near(low, high));
-        clusters.extend(g.surface_clusters_near(low, high));
-        clusters
-    };
+    let near = |g: &AdventureGround| g.ore_nodes_near([-1_100, -1_100], [1_100, 1_100]);
     // None in a Novice world (OBSERVED).
-    assert!(near(&ground(0, 5)).iter().all(|c| c.souls.count == 0));
+    assert!(near(&ground(0, 5)).iter().all(|c| c.souls.cells.is_empty()));
     for (tier, seed) in [(3, 77), (7, 5), (12, 31)] {
         let g = ground(tier, seed);
-        let clusters = near(&g);
-        let with: Vec<&Cluster> = clusters.iter().filter(|c| c.souls.count > 0).collect();
-        // About 2 % of the clusters, a chain of souls each beside the last, a second in half.
-        let share = with.len() as f64 / clusters.len() as f64;
+        let nodes = near(&g);
+        let with: Vec<&Arc<ore::OreNode>> =
+            nodes.iter().filter(|c| !c.souls.cells.is_empty()).collect();
+        // About 2 % of the nodes, a chain of souls each beside the last, a second in half.
+        let share = with.len() as f64 / nodes.len() as f64;
         assert!((0.012..=0.03).contains(&share), "tier {tier}: {share:.4}");
-        let chained = with.iter().filter(|c| c.souls.count >= 2).count();
+        let chained = with.iter().filter(|c| c.souls.cells.len() >= 2).count();
         assert!(
             (0.3..=0.65).contains(&(chained as f64 / with.len() as f64)),
             "tier {tier}: {chained} of {}",
             with.len()
         );
-        for cluster in &with {
-            let souls = &cluster.souls;
+        for node in &with {
+            let souls = &node.souls;
             let at = |i: usize| souls.cells[i];
-            let biome = g.recipe().zones[g
-                .zone_at(
-                    cluster.centre[0].floor() as i32,
-                    cluster.centre[2].floor() as i32,
-                )
-                .unwrap()]
-            .biome;
-            assert_eq!(Some(souls.value), biome.row().soul, "{biome}");
-            for i in 1..souls.count {
+            let biome = g.recipe().zones[g.zone_at(node.seed[0], node.seed[2]).unwrap()].biome;
+            assert_eq!(Some(souls.value), biome.row().ore.soul, "{biome}");
+            for i in 1..souls.cells.len() {
                 let (a, b) = (at(i - 1), at(i));
                 let apart: i32 = (0..3).map(|k| (a[k] - b[k]).abs()).sum();
                 assert_eq!(apart, 1, "tier {tier}: {a:?} {b:?}");
             }
-            // A soul takes its cell whatever the cluster's draw there.
+            // A soul takes its cell whatever the node's draw there.
             let [x, y, z] = at(0);
-            assert_eq!(ore_of(&[**cluster], 0.0, x, y, z), Some(souls.value));
+            assert_eq!(node.at(x, y, z), Some(souls.value));
         }
     }
 }
@@ -1348,7 +1357,7 @@ fn natural_by_dungeons(g: &AdventureGround) -> ([u32; 3], u32) {
                 .or_insert_with(|| g.column(origin).unwrap());
             let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
             let plain = g.profile_alone(x, z);
-            for y in (plain.height - UNDER_REACH).max(4)..=plain.height {
+            for y in (plain.height - g.under_reach).max(4)..=plain.height {
                 let cell = column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
                 if cell == plain.cell(y) || g.dungeon_cell(x, y, z).is_some() {
                     continue;
@@ -1701,6 +1710,8 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
                 recipe: Some(1.0),
                 large: 1.0,
                 from_tier,
+                air: None,
+                mobs: true,
             };
             rows.insert(Biome::Highlands, row);
             (tuning.large_gap, tuning.site_spread) = (large_gap, site_spread);
@@ -2173,4 +2184,680 @@ fn a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot() {
     // The lots name the ground's profile, and a ground without them stays as it was.
     assert!(g.profile().contains(" lots="));
     assert!(!decorated(0, 31).profile().contains(" lots="));
+}
+
+/// The Sky Realm's ground is air over the void but for its arrival island: a made-up one-piece
+/// kit stamped at the arrival's origin and turn, hardened, protected, with its station; without
+/// the archive the stand-in, of the arrival's height.
+#[test]
+fn the_sky_realm_is_air_but_its_arrival_island() {
+    use libretrv_content::blueprint::BoundingBox;
+    use libretrv_content::dungeon::{
+        Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceObject, PieceShape,
+    };
+    use sky::{ARRIVAL_ORIGIN, STAND_IN_TOP};
+
+    let world = TierWorld::sky(0x5eed);
+    let stand_in = AdventureGround::new(world, template()).unwrap();
+    let [sx, sz] = stand_in.spawn_column();
+    assert_eq!([sx, sz], [64, -64]);
+    assert_eq!(stand_in.top_solid(sx, sz), STAND_IN_TOP);
+    assert_eq!(stand_in.plateau(), STAND_IN_TOP);
+    assert!(
+        stand_in
+            .profile()
+            .starts_with("sky/4 seed=24301 recipe=1 land=")
+    );
+    assert!(stand_in.profile().contains(" stand-in="));
+    // Air of light 15 over the void: no bedrock, sea or floor, near or far.
+    for (x, z) in [(sx, sz), (300, -300), (-2_000, 4_000)] {
+        for y in [0, 1, 2, 19] {
+            assert_eq!(stand_in.cell(x, y, z), AIR_CELL, "{x} {y} {z}");
+        }
+    }
+
+    // A piece of stone under grass, its plug a cell up and a station on its corner.
+    let path = std::path::PathBuf::from("arrival.blueprint");
+    let cells = [([1, 0, 2], 3), ([1, 1, 2], 2), ([0, 0, 0], 3)];
+    let mut source = crate::dungeons::MemoryPieces::new();
+    let object = PieceObject {
+        pos: [1, 2, 2],
+        prefab: "placeable/zq_station_interactive".into(),
+        turns: 0,
+    };
+    source.insert(
+        path.clone(),
+        PieceCells {
+            cells: cells
+                .iter()
+                .map(|&(pos, kind)| PieceCell { pos, kind, data: 0 })
+                .collect(),
+            objects: vec![object],
+            ..PieceCells::default()
+        },
+    );
+    let joint = |pos| Joint {
+        number: 0,
+        turns: 0,
+        pos,
+    };
+    let shape = PieceShape {
+        name: "arrival".into(),
+        path,
+        plug: joint([0, 1, 0]),
+        sockets: Vec::new(),
+        tags: Vec::new(),
+        bounds: BoundingBox {
+            min: [0, 0, 0],
+            max: [1, 2, 2],
+        },
+        collisions: Vec::new(),
+        cells: 3,
+    };
+    let kit = Arc::new(Kit {
+        name: "arrival".into(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: true,
+    });
+    let g = stand_in.with_arrival(kit, &source).unwrap();
+    // Turned twice about the origin: (1, 2) lands at (-1, -2) from it.
+    let [ox, oy, oz] = ARRIVAL_ORIGIN;
+    let (x, z) = (ox - 1, oz - 2);
+    let (stone, grass) = (g.cell(x, oy, z), g.cell(x, oy + 1, z));
+    assert_eq!(
+        (stone.kind, grass.kind),
+        (crate::dungeons::HARD_STONE_KIND, 2)
+    );
+    let bits = crate::columns::NO_ITEM_CELL_BIT | crate::columns::PROTECTED_CELL_BIT;
+    assert!([stone, grass].iter().all(|cell| cell.data & bits == bits));
+    assert_eq!(g.top_solid(x, z), oy + 1);
+    assert_eq!(g.cell(x, oy + 2, z), AIR_CELL);
+    assert_eq!(
+        g.cell(sx, STAND_IN_TOP, sz),
+        AIR_CELL,
+        "the stand-in is gone"
+    );
+    let sky = g.sky().unwrap();
+    let station = &sky.objects()[0];
+    assert_eq!(station.cell.to_array(), [x, oy + 2, z]);
+    assert_ne!(
+        g.profile(),
+        AdventureGround::new(world, template()).unwrap().profile()
+    );
+    // Its column reads as its cells.
+    let column = g.column(crate::columns::column_origin(x, z)).unwrap();
+    let local = |v: i32| usize::try_from(v.rem_euclid(16)).unwrap();
+    let at = column.cell(local(x), usize::try_from(oy).unwrap(), local(z));
+    assert_eq!(at, Some(stone));
+}
+
+/// The Sky Realm's zones as the official world's measure (docs/worldgen.md section 11): nothing
+/// below `y` 20 and no floor; the arrival's hex all but empty; an islands' hex a third ground,
+/// its islands' tops at the official levels; a slab's hex all ground, its top about 100.
+#[test]
+fn the_sky_realm_floats_islands_and_a_slab_over_the_void() {
+    let g = AdventureGround::new(TierWorld::sky(0x5eed), template()).unwrap();
+    let sky = g.sky().unwrap();
+    let hexes: Vec<Hex> = (0..6).flat_map(|ring| Hex::ORIGIN.ring(ring)).collect();
+    let first = |zone: usize| *hexes.iter().find(|&&h| g.zone_of(h) == Some(zone)).unwrap();
+    let [slab, islands, arrival] = [first(0), first(1), first(2)];
+    assert_eq!(arrival, Hex::ORIGIN);
+    // Every other block column of each hex's cell: its share without a cell and its tops.
+    let measure = |hex: Hex| {
+        let [cx, cz] = g.layout().site(hex);
+        let (mut columns, mut empty, mut tops) = (0, 0, Vec::new());
+        for x in (cx as i32 - 130..cx as i32 + 130).step_by(2) {
+            for z in (cz as i32 - 130..cz as i32 + 130).step_by(2) {
+                if g.layout().warped_cell_at(x as f32 + 0.5, z as f32 + 0.5) != hex {
+                    continue;
+                }
+                let cells = sky.column_cells(x, z);
+                assert!(cells.iter().all(|&(y, _)| y >= 20), "({x}, {z})");
+                assert_eq!(g.cell(x, 0, z), AIR_CELL);
+                columns += 1;
+                match cells.last() {
+                    Some(&(top, _)) => tops.push(top),
+                    None => empty += 1,
+                }
+            }
+        }
+        tops.sort_unstable();
+        (f64::from(empty) / f64::from(columns), tops)
+    };
+    let (empty, _) = measure(arrival);
+    assert!(empty > 0.85, "the arrival's hex: {empty}");
+    let (empty, tops) = measure(islands);
+    assert!((0.4..0.9).contains(&empty), "an islands' hex: {empty}");
+    assert!(tops.iter().all(|top| (26..=210).contains(top)), "{tops:?}");
+    let (empty, tops) = measure(slab);
+    assert!(empty < 0.02, "a slab's hex: {empty}");
+    let median = tops[tops.len() / 2];
+    assert!((94..=108).contains(&median), "the slab's top: {median}");
+    // The same world anew holds the same ground.
+    let again = AdventureGround::new(TierWorld::sky(0x5eed), template()).unwrap();
+    let [x, z] = g.layout().site(islands).map(|v| v as i32);
+    assert_eq!(
+        again.sky().unwrap().column_cells(x, z),
+        sky.column_cells(x, z)
+    );
+}
+
+/// The Sky Realm's ore, plants and lots as the official world's (docs/worldgen.md sections 8 and
+/// 11): mounds of at most 35 cells on the islands' tops, about half at the cap, 3 or 4 layers
+/// tall, their top a block over the ground, built of pairs, no two seeds within 12, 1.34 per
+/// 1,000 grass- or dirt-topped columns, none on the big island; twice the node scale, caps of 70
+/// and more ore; the radiant plants on the grass with their block entities; lots on the big
+/// island alone.
+#[test]
+fn the_sky_realms_islands_hold_mounds_of_sky_ore_and_the_big_island_its_lots() {
+    let g = AdventureGround::new(TierWorld::sky(0x5eed), template()).unwrap();
+    let sky = g.sky().unwrap();
+    let (low, high) = ([-1_400, -1_400], [-377, -377]);
+    let nodes = g.ore_nodes_near(low, high);
+    let inside = |n: &&Arc<ore::OreNode>| {
+        (low[0]..=high[0]).contains(&n.seed[0]) && (low[1]..=high[1]).contains(&n.seed[2])
+    };
+    let seeded: Vec<&Arc<ore::OreNode>> = nodes.iter().filter(inside).collect();
+    // Every other column of the box: those a seed may stand on.
+    let mut eligible = 0;
+    for x in (low[0]..=high[0]).step_by(2) {
+        for z in (low[1]..=high[1]).step_by(2) {
+            let biome = sky.land().biome_at(x, z);
+            if let Some((_, true)) = sky.land().natural_top(x, z) {
+                eligible += 4 * u32::from(biome == Some(Biome::RadiantIslands));
+            }
+        }
+    }
+    let rate = seeded.len() as f64 * 1_000.0 / f64::from(eligible);
+    assert!((1.14..=1.54).contains(&rate), "{rate} of {eligible}");
+    let (mut capped, mut cells, mut paired, mut on_top) = (0, 0, 0, 0);
+    for (i, node) in seeded.iter().enumerate() {
+        assert_eq!(g.zone_at(node.seed[0], node.seed[2]), Some(1));
+        assert!(node.len() <= 35);
+        capped += usize::from(node.len() == 35);
+        let ys: Vec<i32> = node.cells().map(|(at, _)| at[1]).collect();
+        let (bottom, top) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
+        assert!(
+            node.len() < 20 || (3..=4).contains(&(top - bottom + 1)),
+            "{node:?}"
+        );
+        on_top += usize::from(top == node.seed[1] + 1);
+        for (at, value) in node.cells() {
+            assert_eq!(value, 8);
+            cells += 1;
+            let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+            paired += usize::from(
+                beside
+                    .iter()
+                    .any(|&(dx, dz)| node.at(at[0] + dx, at[1], at[2] + dz).is_some()),
+            );
+            // The ground holds it.
+            let held = sky.column_cells(at[0], at[2]);
+            assert!(held.contains(&(at[1], ore_cell(8))), "{at:?}");
+        }
+        for other in &seeded[i + 1..] {
+            let (dx, dz) = (node.seed[0] - other.seed[0], node.seed[2] - other.seed[2]);
+            assert!(dx * dx + dz * dz >= 144, "{:?} {:?}", node.seed, other.seed);
+        }
+    }
+    let share = capped as f64 / seeded.len() as f64;
+    assert!((0.45..=0.6).contains(&share), "at the cap {share}");
+    assert!(paired * 100 > cells * 98, "{paired} of {cells}");
+    assert!(
+        on_top * 10 > seeded.len() * 6,
+        "{on_top} of {}",
+        seeded.len()
+    );
+    // Twice the size: caps of 70, and more ore.
+    let twice = AdventureGround::new(TierWorld::sky(0x5eed), template())
+        .unwrap()
+        .with_ore_scale(ore::NodeScale::try_from(2.0).unwrap());
+    assert!(twice.profile().ends_with(" ore=2"));
+    let big = twice.ore_nodes_near(low, high);
+    assert!(big.iter().all(|n| n.len() <= 70) && big.iter().any(|n| n.len() == 70));
+    let total = |nodes: &[Arc<ore::OreNode>]| nodes.iter().map(|n| n.len()).sum::<usize>();
+    assert!(
+        total(&big) * 10 > total(&nodes) * 15,
+        "{} {}",
+        total(&big),
+        total(&nodes)
+    );
+
+    // Plants on 1.9 % of the grass, each with its block entity.
+    let (origin, mut plants, mut grass) = ([-800, -800], 0, 0);
+    for i in 0..64 {
+        let at = [origin[0] + (i % 8) * 16, origin[1] + (i / 8) * 16];
+        for (x, z) in (0..256).map(|j| (at[0] + j % 16, at[1] + j / 16)) {
+            grass += usize::from(
+                sky.land()
+                    .column(x, z)
+                    .last()
+                    .is_some_and(|c| c.1.kind == 2),
+            );
+        }
+        let column = g.column(at).unwrap();
+        for k in 0..16 {
+            for record in column.records(k).unwrap().block_entities {
+                let [x, y, z] = record.pos.map(|v| usize::try_from(v).unwrap());
+                let cell = column.cell(x, y + 16 * k, z).unwrap();
+                assert!([8, 63].contains(&cell.kind), "{cell:?}");
+                assert_eq!(column.cell(x, y + 16 * k - 1, z).unwrap().kind, 2);
+                plants += 1;
+            }
+        }
+    }
+    let share = plants as f64 / grass as f64;
+    assert!((0.012..=0.026).contains(&share), "{plants} of {grass}");
+    let bulb = Biome::RadiantIslands
+        .row()
+        .plants
+        .iter()
+        .find(|p| p.kind == 63)
+        .unwrap();
+    let mut body = vec![0x08, 0x0f];
+    body.extend_from_slice(b"plant/bulb_moon");
+    body.extend_from_slice(&[0x10, 0x00, 0x1e]);
+    assert_eq!(bulb.body(), body);
+
+    // Lots on the big island alone, a pit of the cornerstone base under each floor.
+    let g = g.with_lots(crate::data::Data::builtin());
+    let plots = g.plots();
+    assert!(plots.len() > 100, "{}", plots.len());
+    for plot in plots.iter().take(20) {
+        let [x, z] = plot.origin;
+        assert_eq!(g.zone_at(x + 8, z + 8), Some(0), "{plot:?}");
+        assert_eq!(g.cell(x + 8, plot.floor - 1, z + 8), LOT_BASE);
+        assert_eq!(g.cell(x + 8, plot.floor - LOT_DEPTH, z + 8), LOT_BASE);
+        assert_eq!(g.cell(x + 8, plot.floor, z + 8), AIR_CELL);
+        assert_eq!(g.top_solid(x + 3, z + 12), plot.floor - 1);
+    }
+}
+
+/// A made-up Radiant lair, standing in the islands' biome alone: a 7 × 7 deck of colour about
+/// its plug, its boss's tag over the plug, three prism tags, two teleporter tags and a
+/// completion tag; an updraft source of strength 20 under a cell of colour 8 above it, and one
+/// of strength 5 with open air above.
+fn sky_kits() -> crate::dungeons::Kits {
+    use libretrv_content::blueprint::BoundingBox;
+    use libretrv_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCells, PieceShape};
+    let mut cells: Vec<_> = (-3..=3)
+        .flat_map(|x| (-3..=3).map(move |z| made_up_cell([x, 0, z], 21, 0x60_7080)))
+        .collect();
+    cells.push(made_up_cell([3, 1, 3], sky::UPDRAFT_SOURCE, 20));
+    cells.push(made_up_cell([3, 9, 3], 21, 0x60_7080));
+    cells.push(made_up_cell([-3, 1, -3], sky::UPDRAFT_SOURCE, 5));
+    let path = std::path::PathBuf::from("radiant/deck.blueprint");
+    let mut source = crate::dungeons::MemoryPieces::new();
+    source.insert(
+        path.clone(),
+        PieceCells {
+            cells,
+            ..PieceCells::default()
+        },
+    );
+    let tag = |number, pos| Joint {
+        number,
+        turns: 0,
+        pos,
+    };
+    let shape = PieceShape {
+        name: "deck".into(),
+        path,
+        plug: tag(0, [0, 0, 0]),
+        sockets: Vec::new(),
+        tags: vec![
+            tag(4, [0, 1, 0]),
+            tag(10, [1, 1, 1]),
+            tag(10, [2, 1, 1]),
+            tag(10, [1, 1, 2]),
+            tag(7, [-2, 1, 2]),
+            tag(7, [2, 1, -2]),
+            tag(8, [0, 1, 2]),
+        ],
+        bounds: BoundingBox {
+            min: [-3, 0, -3],
+            max: [3, 9, 3],
+        },
+        collisions: Vec::new(),
+        cells: 52,
+    };
+    let kit = Kit {
+        name: "deck".into(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: false,
+    };
+    crate::dungeons::Kits::with_biomes(vec![(kit, vec![Biome::RadiantIslands])], Arc::new(source))
+}
+
+/// The Sky Realm's lairs stand in the air of the islands' hexes, 0 to 2 a hex and none in the
+/// arrival's, their records at the boss's tag at the official heights, their cells over the void
+/// with no floor under them, their prism tags reported; its pillars and lairs lift air currents
+/// over their sources; its trees, rocks and pillars stand on the natural tops at the official
+/// density (docs/worldgen.md section 11).
+#[test]
+fn the_sky_realms_lairs_stand_in_the_air_and_its_sources_lift_air_currents() {
+    use crate::dungeons::Spot;
+    let g = AdventureGround::new(TierWorld::sky(0x5eed), template())
+        .unwrap()
+        .with_dungeons(sky_kits());
+    let mut per_hex = [0usize; 3];
+    for ring in 1..=dungeons::MAP_RINGS {
+        for hex in Hex::ORIGIN.ring(ring) {
+            let zone = &g.recipe().zones[g.zone_of(hex).unwrap()];
+            let lairs = g.dungeons_of(hex);
+            if zone.biome == Biome::RadiantIslands && zone.role == ZoneRole::Biome {
+                per_hex[lairs.len()] += 1;
+            } else {
+                assert!(lairs.is_empty(), "{hex:?}");
+            }
+        }
+    }
+    assert!(g.dungeons_of(Hex::ORIGIN).is_empty());
+    let hexes: usize = per_hex.iter().sum();
+    let mean = (per_hex[1] + 2 * per_hex[2]) as f64 / hexes as f64;
+    assert!((0.5..=0.9).contains(&mean), "{per_hex:?}");
+    let mapped = g.mapped_dungeons();
+    let sky = g.sky().unwrap();
+    let (mut floating, mut whole) = (0, 0);
+    for (_, lair) in &mapped {
+        let record = lair.record_spot();
+        assert!((54..=181).contains(&record[1]), "{record:?}");
+        let spots = lair.spots();
+        assert!(spots.contains(&(Spot::Boss, record)));
+        assert_eq!(spots.iter().filter(|(s, _)| *s == Spot::Prism).count(), 3);
+        assert_eq!(
+            spots.iter().filter(|(s, _)| *s == Spot::Teleporter).count(),
+            2
+        );
+        // Its deck hardened into structure over whatever it meets, nothing flattened under it.
+        let [ox, oy, oz] = lair.origin;
+        assert_eq!(record, [ox, oy + 1, oz]);
+        let at = |p: [i32; 3]| {
+            let turned = lair.layout.placed[0].at(p);
+            [turned[0] + ox, turned[1] + oy, turned[2] + oz]
+        };
+        for p in [[-3, 0, -3], [0, 0, 2], [3, 0, -1]] {
+            let [x, y, z] = at(p);
+            let deck = g.cell(x, y, z);
+            assert_eq!(deck.kind, crate::columns::HARD_PLAZA_KIND);
+            assert_ne!(deck.data & crate::columns::NO_ITEM_CELL_BIT, 0);
+            if sky.land().column(x, z).is_empty() {
+                floating += 1;
+                assert!((0..y).all(|y| g.cell(x, y, z) == AIR_CELL), "{x} {z}");
+            }
+        }
+        // The air currents: 7 under the cell over the strong source, 5 over the weak one, fewer
+        // where an island's cell stops them.
+        let run = |p: [i32; 3], most: i32| -> Vec<u32> {
+            let found = (p[1] + 1..p[1] + 1 + most).map_while(|y| {
+                let [x, y, z] = at([p[0], y, p[2]]);
+                let cell = g.cell(x, y, z);
+                (cell.kind == sky::AIR_CURRENT).then_some(cell.data & 0xFF_FFFF)
+            });
+            found.collect()
+        };
+        let (strong, weak) = (run([3, 1, 3], 8), run([-3, 1, -3], 8));
+        assert!(
+            strong
+                .iter()
+                .copied()
+                .eq((13..=19).rev().take(strong.len())),
+            "{strong:?}"
+        );
+        assert!(
+            weak.iter().copied().eq((0..=4).rev().take(weak.len())),
+            "{weak:?}"
+        );
+        whole += usize::from(strong.len() == 7 && weak.len() == 5);
+        let [x, y, z] = at([-3, 2, -3]);
+        assert!(!g.solid(x, y, z), "a current is no ground");
+    }
+    assert!(floating > 0 && mapped.len() > 20, "{} lairs", mapped.len());
+    assert!(whole * 2 > mapped.len(), "{whole} whole runs");
+    // Each air current's cell carries the empty block entity.
+    let (_, lair) = &mapped[0];
+    let turned = lair.layout.placed[0].at([3, 4, 3]);
+    let [x, y, z] = std::array::from_fn(|axis| turned[axis] + lair.origin[axis]);
+    let column = g.column(crate::columns::column_origin(x, z)).unwrap();
+    let k = usize::try_from(y / 16).unwrap();
+    let local = |v: i32| v.rem_euclid(16);
+    let held = column.records(k).unwrap().block_entities;
+    let body = held
+        .iter()
+        .find(|record| record.pos == [local(x), local(y), local(z)])
+        .map(|record| record.body.clone());
+    assert_eq!(body, Some(PLANT_BODY.to_vec()));
+
+    // A pillar of the install's names, its source keeping its strength and bits 29 and 30, and
+    // trees: about 15.7 a 10,000 natural tops, standing on them.
+    let pillar = |name: &str| {
+        let source = Cell {
+            kind: sky::UPDRAFT_SOURCE,
+            data: 30 | crate::columns::NO_ITEM_CELL_BIT | crate::columns::PROTECTED_CELL_BIT,
+            light: 0,
+        };
+        let stone = Cell {
+            kind: 21,
+            data: 0x50_5050,
+            light: 0,
+        };
+        let mut cells: Vec<([i32; 3], Cell)> = (-1..3).map(|y| ([0, y, 0], stone)).collect();
+        cells.push(([0, 3, 0], source));
+        Decoration::new(name, cells)
+    };
+    let names = decorations::growth_names();
+    let grown = Arc::new(Decorations::new(names.into_iter().map(pillar)));
+    let g = AdventureGround::new(TierWorld::sky(0x5eed), template())
+        .unwrap()
+        .with_decorations(grown);
+    let sky = g.sky().unwrap();
+    let (low, high) = ([-1_400, -1_400], [-377, -377]);
+    // Every other column of the box, each for four.
+    let mut natural = 0;
+    for x in (low[0]..=high[0]).step_by(2) {
+        for z in (low[1]..=high[1]).step_by(2) {
+            natural += 4 * usize::from(sky.land().natural_top(x, z).is_some_and(|(_, n)| n));
+        }
+    }
+    let inside =
+        |at: [i32; 3]| (low[0]..=high[0]).contains(&at[0]) && (low[1]..=high[1]).contains(&at[2]);
+    let placed: Vec<_> = g.decorations_in(low, high);
+    let placed: Vec<_> = placed.into_iter().filter(|p| inside(p.origin)).collect();
+    let density = placed.len() as f64 * 10_000.0 / natural as f64;
+    assert!(
+        (13.5..=17.4).contains(&density),
+        "{} on {natural}",
+        placed.len()
+    );
+    for decoration in placed.iter().take(40) {
+        let [x, y, z] = decoration.origin;
+        assert_eq!(
+            sky.land().natural_top(x, z).map(|(top, _)| top + 1),
+            Some(y)
+        );
+        let source = g.cell(x, y + 3, z);
+        assert_eq!(
+            (source.kind, source.data & 0xFF_FFFF),
+            (sky::UPDRAFT_SOURCE, 30)
+        );
+        let above = g.cell(x, y + 4, z);
+        assert_eq!((above.kind, above.data & 0xFF_FFFF), (sky::AIR_CURRENT, 29));
+    }
+}
+
+/// A made-up spawn pad as the archive's are laid out (smaller): stone steps under its walking
+/// floor at local y 7, its plug at y 5, the beam at y 32, an updraft source, a carve over a corner,
+/// and anchors for an adventure giver, a merchant, a sign record and a Qubesly in the steps; the
+/// pads of the Novice world's data rows.
+pub(crate) fn made_up_pads() -> shrines::ShrinePads {
+    use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
+    use libretrv_content::dungeon::{Kit, KitKind, KitPiece, PLUG, piece_cells, piece_shape};
+    let voxel = |pos, block_type, b: u8| Voxel {
+        pos,
+        block_type,
+        colour: Colour { r: 0, g: 0, b },
+        flags: 0,
+    };
+    let mut voxels = Vec::new();
+    for y in 0..=7 {
+        let r = if y < 5 { 6 } else { 10 - y };
+        for x in -r..=r {
+            for z in -r..=r {
+                voxels.push(voxel([x, y, z], 21, 0x40));
+            }
+        }
+    }
+    voxels.push(voxel([0, 5, 0], PLUG, 0));
+    voxels.push(voxel([2, 7, -2], sky::UPDRAFT_SOURCE, 6));
+    voxels.push(voxel([-6, 8, -6], 39, 0));
+    let anchors = [
+        ([0, 32, 0], 59, "placeable/deco/tutorial_tower_beam"),
+        ([3, 8, 2], 5, "npc/outpost/highlands_adventure"),
+        ([-3, 8, 0], 5, "npc/outpost/adventurine_merchant"),
+        ([2, 8, -3], 7, "sign_tutorial_tip"),
+        (
+            [-2, 6, -2],
+            76,
+            "npc/tutorial/highlands_qubesly_scriptable_01",
+        ),
+    ];
+    let mut entities = Vec::new();
+    for (pos, kind, prefab) in anchors {
+        voxels.push(voxel(pos, kind, 0));
+        let mut data = vec![0x08, u8::try_from(prefab.len()).unwrap()];
+        data.extend_from_slice(prefab.as_bytes());
+        data.push(0x1e);
+        entities.push(BlueprintEntity { pos, data });
+    }
+    let blueprint = Blueprint::from_voxels(voxels, entities);
+    let path = std::path::PathBuf::from("spawn_pad_01.blueprint");
+    let shape = piece_shape("spawn_pad_01", &path, &blueprint).unwrap();
+    let mut source = crate::dungeons::MemoryPieces::new();
+    source.insert(path, piece_cells(&blueprint));
+    let kit = Arc::new(Kit {
+        name: "spawn_pad_01".into(),
+        kind: KitKind::Lair,
+        pieces: vec![KitPiece {
+            shape: Arc::new(shape),
+            quantity: 1,
+            weight: 1.0,
+        }],
+        bounds: None,
+        skipped: Vec::new(),
+        folder: String::new(),
+        captured: true,
+    });
+    let pads = [
+        "shrine/highlands/spawn_pad_01",
+        "shrine/peaceful/spawn_pad_01",
+    ];
+    let data = crate::data::KitData::builtin().spawn_shrines.clone();
+    let kits = pads.map(|pad| (pad.to_owned(), Arc::clone(&kit)));
+    shrines::ShrinePads::new(kits, Arc::new(source), data)
+}
+
+/// A Novice world's starting hexes each hold a spawn shrine; the spawn's stands on the spawn's
+/// column with its floor on the plateau, turned 180°, its cells protected, its updraft lifting,
+/// its objects turned with it (the sign record left out, the Qubesly lifted out of the steps); a
+/// player arrives on the beam, over the floor; the profile changes with the shrines.
+#[test]
+fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() {
+    use crate::block::{BlockCatalog, BlockKey};
+    use crate::columns::{ColumnSet, ColumnTerrain, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT};
+    use crate::geom::BlockPos;
+    use crate::terrain::TerrainGenerator;
+    let bare = ground(0, 42);
+    let g = bare.clone().with_shrines(&made_up_pads());
+    let starts = g
+        .recipe()
+        .zones
+        .iter()
+        .filter(|z| z.role == ZoneRole::Start);
+    assert_eq!(g.shrines().len(), starts.count());
+    let spawn = &g.shrines()[0];
+    let ([sx, sz], floor) = (g.spawn_column(), g.plateau());
+    assert_eq!(spawn.hex, Hex::ORIGIN);
+    assert_eq!(spawn.pad, "shrine/highlands/spawn_pad_01");
+    assert_eq!(spawn.dungeon.origin, [sx, floor + 1, sz]);
+    for shrine in &g.shrines()[1..] {
+        let [x, _, z] = shrine.dungeon.origin;
+        assert_eq!(
+            g.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5),
+            shrine.hex
+        );
+        assert_eq!(g.height(x + 9, z - 9), shrine.dungeon.floor());
+    }
+    // The ground flat at the floor under its footprint; its steps and walking floor protected
+    // structure over it, nothing growing beside them.
+    assert_eq!(g.height(sx + 6, sz - 6), floor);
+    let step = g.cell(sx, floor + 3, sz + 3);
+    assert_eq!(step.kind, crate::columns::HARD_PLAZA_KIND);
+    let marks = NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT;
+    assert_eq!(step.data & marks, marks);
+    assert!(g.cleared(sx + 7, sz));
+    // Turned 180°: the source at local (2, -2) stands at (-2, 2), its air current over it.
+    let source = g.cell(sx - 2, floor + 3, sz + 2);
+    assert_eq!(source.kind, sky::UPDRAFT_SOURCE);
+    assert_eq!(g.cell(sx - 2, floor + 4, sz + 2).kind, sky::AIR_CURRENT);
+    assert!(!g.solid(sx - 2, floor + 4, sz + 2));
+    // The beam tops the spawn's column; its column's cells as the cells read alone.
+    assert_eq!(g.top_solid(sx, sz), floor + 28);
+    let origin = column_origin(sx, sz);
+    let column = g.column(origin).unwrap();
+    let at = |x: i32, y: i32, z: i32| {
+        let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
+        column.cell(lx, y as usize, lz)
+    };
+    assert_eq!(at(sx, floor + 28, sz), Some(g.cell(sx, floor + 28, sz)));
+    assert_eq!(at(sx, floor + 3, sz + 3), Some(step));
+    // Its objects: the giver turned, the Qubesly on the floor, no sign record.
+    let object = |path: &str| {
+        let found = g.shrine_objects().iter().find(|o| o.path == path);
+        found.map(|o| o.cell)
+    };
+    let giver = object("npc/outpost/highlands_adventure").unwrap();
+    assert_eq!(giver, BlockPos::new(sx - 3, floor + 4, sz - 2));
+    let qubesly = object("npc/tutorial/highlands_qubesly_scriptable_01").unwrap();
+    assert_eq!(qubesly, BlockPos::new(sx + 2, floor + 4, sz + 2));
+    assert!(object("sign_tutorial_tip").is_none());
+    let each = 3 * g.shrines().len();
+    assert_eq!(
+        g.shrine_objects().len(),
+        each,
+        "a giver, a merchant and a Qubesly each"
+    );
+    // A player arrives standing on the beam, which it falls through onto the floor.
+    let set = ColumnSet::adventure(g.clone(), [origin]).unwrap();
+    let blocks = BlockCatalog::from_keys([BlockKey::path("placeable/block/color/b")]).unwrap();
+    let terrain = ColumnTerrain::from_set(set, &blocks, [sx, sz]).unwrap();
+    let arrival = terrain.spawn();
+    let beam = (floor + 29) as f32;
+    assert_eq!(
+        [arrival.x, arrival.y, arrival.z],
+        [sx as f32 + 0.5, beam, sz as f32 + 0.5]
+    );
+    assert!(!crate::block_kinds::collides(59));
+    // The profile names the shrines and changes with them.
+    assert!(!bare.profile().contains("shrines="));
+    assert!(
+        g.profile()
+            .contains(&format!("adventure/{ADVENTURE_VERSION} "))
+    );
+    assert!(g.profile().contains(" shrines="));
 }

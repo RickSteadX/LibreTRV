@@ -10,6 +10,11 @@
 # (docs/worldgen.md section 9); one its row leaves out is the top row's, today's.
 starting_lots: 0.092   # OBSERVED: 60 of the 654 map columns of the goldens' 5 starting zones
 dungeons: {lairs: [0.5, 0.5], large: 0.5, from_tier: 0}   # today's: trvd's setting before the rows, no finding (ours)
+# How a biome's open-ground mobs live (libretrv_world::spawner): `share` the map columns that hold a group, of up
+# to `most` mobs, none within `clear` blocks of a dungeon's footprint; a killed one comes back `respawn_s` later,
+# or never without it; `zone_tags` gives each its zone's tags (WORLD_DATA f17) at birth. A biome's row may give
+# its own, each value it leaves out this row's.
+residents: {share: 0.06, most: 2, clear: 8}   # ours: 2 to 6 % of official adventure columns held spawners, one or two mobs each, and as many again lived away from any (OBSERVED, six connections of three goldens)
 biomes:
   sea:
     open_ground: []                                  # ours
@@ -83,6 +88,29 @@ biomes:
     dungeon_mob: spider                              # ours
     lots: 0.0                                        # OBSERVED: no cornerstones layer, none of 121
     dungeons: {}   # today's: 4 path hexes, 9 holding, 11 lair-likes
+  # The Sky Realm's two biomes (libretrv_world::worlds::Recipe::sky). The islands' Dark Heart lairs stand in the air
+  # (`air`: their records' heights as deciles) and hold no mob (`mobs`), the Dark Heart standing at the boss spot; the
+  # islands' only mob is the Radiant Giant, alone on island grass.
+  radiant01:
+    open_ground: [radiant_giant]                     # OBSERVED: the one hostile mob of the world, 51 seen
+    # share tuned so that about 1 giant stands per 19,000 of the islands' block columns (INFERRED from 103 column
+    # records over 1.97 M columns); most OBSERVED (38 of 51 alone, the nearest 13 or more away); clear ours, so that
+    # none stands within about 40 of a Dark Heart (OBSERVED 44 or more); respawn ours (none came back within 76 s,
+    # OBSERVED); zone_tags OBSERVED (0xD4 f1 one 7-character tag, as the zone's `radiant`).
+    residents: {share: 0.028, most: 1, clear: 24, respawn_s: 300, zone_tags: true}
+    boss: boss_radiant                               # ours
+    dungeon_mob: spider                              # ours
+    lots: 0.0                                        # OBSERVED: no cornerstones layer in its zones
+    # lairs OBSERVED: 9, 9 and 3 of the 21 islands' hexes the capture streamed whole held 0, 1 and 2 lairs; air OBSERVED,
+    # the deciles of the 70 lair records' heights (54 to 181); mobs OBSERVED: no mob in any lair, the giants 44 blocks
+    # or more from every Dark Heart.
+    dungeons: {lairs: [0.43, 0.43, 0.14], large: 0, air: [54, 77, 97, 109, 122, 133, 144, 151, 156, 164, 181], mobs: false}
+  radiant_bigisland:
+    open_ground: []                                  # ours, for now
+    boss: boss_radiant                               # ours
+    dungeon_mob: spider                              # ours
+    lots: 0.099                                      # OBSERVED: 164 lots on 9.9 % of the big island's columns (`cornerstones08`, its zone's only)
+    dungeons: {lairs: [1], large: 0}   # OBSERVED: 69 of the 70 lair records in the islands' zones, 1 off the map
 props:
   chests:                                            # a dungeon boss's chest by its kit's class
     lair: gameplay/chest_quest_standard_small        # OBSERVED: the chest S1's cleared lair left
@@ -94,6 +122,8 @@ props:
   shadow_chest: gameplay/chest_quest_shadow          # FACT the prefab; INFERRED from its name, a Shadow Tower room's
   quest_chest: gameplay/chest_quest_standard_small   # OBSERVED: the chest S1's and c1's 3 Cursed Skulls ends left; ours, a tower room's first skulls'
   skulls: quest_assault_trigger                      # FACT "Cursed Skulls"; OBSERVED S1's lair: a spawned entity players interact with
+  dark_heart: quest_spawn_trigger_radiant            # FACT "Dark Heart", "Press [HK:Loot] to shatter."; OBSERVED its 27-character path at every Radiant lair's boss spot
+  prism: gameplay/radiantprism                       # FACT the prefab (0x4E, tag harvestingradiantprism); OBSERVED 185 births on the Dark Hearts' tag-10 cells
   vault: gameplay/chest_quest_shadow_tower           # FACT "Shadow Tower Vault", its lock; WIKI ST: the Pinnacle's, after the Titan
 # What the client shows of a biome's zones, its ground, what grows there and what lies under it
 # (libretrv_world::worlds::BiomeGen); a value a row leaves out is the `default` row's. Its zones' `look`: `objective`
@@ -128,10 +158,26 @@ props:
 worldgen:
   default:
     caves: 0.185          # the tunnels' radius in the fields' units, 0 for none (ours, set so that a land biome's covered air holds some 4 % of its ground, as the official worlds' hold 0.6 to 10 %; OBSERVED, the peaceful hills' and the tundra's hold the most, the sea's none, and the two-level biome's 25 % is its upper level's overhang, which trvd's heightmap does not have)
-    ores: 0.18            # the chance that an ore spot holds a cluster (ours, set so that a land biome holds some 0.017 ore cells per block column, as the official worlds' land biomes hold 0.007 to 0.028)
-    surface_ores: 0.45    # the chance that a surface spot holds a cluster on the ground (ours; OBSERVED, a fifth to a quarter of the official worlds' ore lies above the surface, 0.4 to 1.3 clusters per 1,000 block columns; FACT, the install's texts: Shapestone and Formicite "can be found on or below the surface")
-    soul: 4               # the soul its ore holds, the golden soul (ours, after the install's texts, FACT: the somber soul lies in the cursed vale's ore veins, the golden in most biomes' ore nodes)
-    fire_vein: 0.05       # the share of a non-Novice cluster's cells that are fire ore, value 3 (FACT, the install's text: Primordial Flame is "found within Shapestone, Formicite, and Infinium veins", and "in Neon City and the Dragonfire Peaks"; the shares ours, OBSERVED fire at 1 to 8 % of the higher tiers' ore and 28 % in the neon city)
+    # Its ore (libretrv_world::adventure::ore; docs/worldgen.md section 8): `values` its nodes' values and weights (none:
+    # the tier's mix, libretrv_world::adventure::underground::ore_values), `fire` the share of a node's cells that are fire
+    # ore above Novice, `soul` the soul a few nodes hold above Novice, `nodes` its layers. A layer: `place` surface,
+    # buried or wall; `rate` nodes per 1,000 eligible block columns; `spacing` the least distance between two seeds;
+    # `size` a cap ({cap: n}) or a geometric cap of a mean ({mean: m}); `budget` stamps per cell of the cap; `band` the
+    # layers below and above the seed's; `start` the walks' first layer; `walk` a walk's steps; `depth` a buried or
+    # wall seed's depth; `hang` whether a cell above the ground may hang over air. A row's `ore` takes the keys it
+    # leaves out from here.
+    ore:
+      fire: 0.05          # FACT, the install's text: Primordial Flame is "found within Shapestone, Formicite, and Infinium veins", and "in Neon City and the Dragonfire Peaks"; the share ours, OBSERVED fire at 1 to 8 % of the higher tiers' ore and 28 % in the neon city
+      soul: 4             # the golden soul (ours, after the install's texts, FACT: the somber soul lies in the cursed vale's ore veins, the golden in most biomes' ore nodes)
+      # INFERRED, the land's layers: fitted through the node model to the official land worlds' 6-connected clusters
+      # (docs/worldgen.md section 8: 0.007 to 0.028 cells per column, clusters of a median 1 or 2 cells, 9 to 37 % of the
+      # cells on the ground, 15 to 40 % on cave walls, 45 to 57 % buried), the growth the Radiant Ruins' (OBSERVED); the
+      # buried and wall rates tuned so two worlds of trvd measure 46 to 56 % buried and 24 to 31 % in walls; a land
+      # capture re-fits them.
+      nodes:
+        - {place: surface, rate: 1.0, spacing: 12, size: {mean: 3}, budget: 1.26, band: [0, 2], start: 1, walk: 3}
+        - {place: buried, rate: 1.5, spacing: 6, size: {mean: 2}, budget: 1.26, band: [-1, 1], start: 0, walk: 3, depth: [4, 48]}
+        - {place: wall, rate: 16, spacing: 4, size: {mean: 8}, budget: 1.26, band: [-1, 1], start: 0, walk: 3, depth: [6, 43]}
     two_levels: false     # whether the map draws its zones' dungeons with a marker per level (zone f29; FACT, `FUN_1407cd070`; OBSERVED only in the zones of the official two-level biome, research/w2-zone-layout-and-map.md section 6)
   sea:
     # sprite the field's default (`tower`), as the official sea zones hold it, which the map does not mark; music the
@@ -143,9 +189,7 @@ worldgen:
     plants: []                      # none on the sea's floor
     growth: {density: 0, kinds: []}   # nothing above its water
     caves: 0
-    ores: 0
-    surface_ores: 0
-    soul: null
+    ore: {soul: null, nodes: []}   # none under the sea
   highlands:
     look: {objective: $Objective_MedievalHighlands, lighting: prefabs/zonelighting/forest, colour: 0x49ad12ff, sprite: 18, music: Set_State_mus_biome_01}
     # OBSERVED, the highlands of three worlds: a median surface of 99 to 108.
@@ -178,7 +222,7 @@ worldgen:
     # 310,528 block columns of six connections).
     growth: {density: 9, kinds: [[e_u_tree_01, 122], [e_a2_u_tree_02, 28], [e_u_tree_06, 27], [e_u_tree_02, 25], [e_a2_u_tree_04, 25],
       [e_u_tree_04, 24], [e_a2_u_tree_05, 17], [e_u_tree_03, 11], [e_a2_u_tree_06, 8], [e_u_tree_05, 5], [e_a2_u_tree_03, 4]]}
-    soul: 7                         # the somber soul (FACT, the install's texts, the default row's)
+    ore: {soul: 7}                  # the somber soul (FACT, the install's texts, the default row's)
   fae:
     look: {objective: $Objective_FaeForest, lighting: prefabs/zonelighting/fae, weather: prefabs/zonefx/pollen, colour: 0x0c3325ff, sprite: 20, music: Set_State_mus_biome_04}
     ground: {base: 94, relief: 14, wavelength: 96, surface: [2, 4], soil: [1, 3], stone: [3, 3],
@@ -203,7 +247,7 @@ worldgen:
     look: {objective: $Objective_Permafrost, lighting: prefabs/zonelighting/frost, weather: prefabs/zonefx/snow, colour: 0xdae8f0ff, sprite: 24, music: Set_State_mus_biome_03}
     # Snow (kind 100) over tundra dirt (kind 102), the install's tundra blocks (FACT); OBSERVED, the capture's tundra: a
     # median of 104, snow on 93 % of its tops.
-    ground: {base: 104, relief: 5, wavelength: 128, surface: [100, 0], soil: [102, 0], stone: [3, 6],
+    ground: {base: 104, relief: 6, wavelength: 128, surface: [100, 0], soil: [102, 0], stone: [3, 6],
       hills: {height: 50, dells: 0, wavelength: 144, level: 0.36, rise: 0.3, ridges: 20, terrace: 12, cliffs: 1}}
     plants: []                      # none on the official tundra's snow (OBSERVED)
     # Ours, after the one blueprint matched in the captured tundra (OBSERVED, 5 objects; its other objects are of other
@@ -231,7 +275,7 @@ worldgen:
     # Ours: the install's dragon spikes, pillars and rocks.
     growth: {density: 8, kinds: [[e_dragon_spike_01, 3], [e_dragon_spike_02, 3], [e_dragon_med_rock_01, 3], [e_dragon_med_rock_02, 3],
       [e_dragon_rock_01, 3], [e_dragon_pillar_01, 2], [e_dragon_pillar_02, 2], [e_dragon_pillar_03, 2], [e_dragon_bush_01, 2]]}
-    fire_vein: 0.25                 # the Dragonfire Peaks' (FACT, the install's text, the default row's)
+    ore: {fire: 0.25}               # the Dragonfire Peaks' (FACT, the install's text, the default row's)
   radiant:
     # colour ours: no golden holds the biome.
     look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0xe8c55aff, sprite: 28, music: Set_State_mus_biome_09}
@@ -271,3 +315,81 @@ worldgen:
     # No blueprint matched the two-level biome's objects (OBSERVED), so it stays bare until a capture names them.
     growth: {density: 0, kinds: []}
     caves: 0
+  # The Sky Realm's biomes (OBSERVED, the Radiant Ruins capture's zones: their biome paths, lighting, music, sprite,
+  # clouds and colours). Their ground is the sky's (libretrv_world::adventure::sky), which takes only the cells of
+  # `ground`: grass and stone of value 9 and dirt of value 8 (OBSERVED); its heights are unused. `sky` holds its
+  # land (libretrv_world::adventure::sky::land): the shapes are ours, the numbers the capture's (docs/worldgen.md
+  # section 11), the rest tuned so trvd's ground measures as the capture's.
+  radiant01:
+    look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0x87cefa00, sprite: 28, music: Set_State_mus_biome_09,
+      clouds: prefabs/zoneclouds/radiant}
+    ground: {base: 100, relief: 0, wavelength: 128, surface: [2, 9], soil: [1, 8], stone: [3, 9],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    # OBSERVED, per natural block column with ground: radiant grass 1.34 %, the two flowers 0.37 and 0.17 %, the four
+    # turns alike; 37 moon bulbs (kind 63, their block entity naming `plant/bulb_moon`) on 979,422 columns.
+    plants: [[8, 11, 0.0134], [8, 12, 0.0037], [8, 13, 0.0017], [63, 0, 0.00004, plant/bulb_moon]]
+    # OBSERVED, the install's blueprints matched to the 1,536 objects standing off the lairs on 979,422 natural block
+    # columns with ground, both zones alike and even across island sizes: 15.7 per 10,000, weighted by those counts;
+    # no tree_06. density tuned: 17.3 drawn leave about 15.1 standing once those over an edge, under an island or by a
+    # lot are refused (private_sky_of_the_official_worlds); a grid square holds one at most (17.4).
+    growth: {density: 17.3, kinds: [[e_radiant_tree_02, 227], [e_radiant_tree_01, 218], [e_radiant_tree_05, 207],
+      [e_radiant_rock_01, 187], [e_radiant_tree_04, 161], [e_radiant_tower_boost_01, 152], [e_radiant_rock_water_02, 126],
+      [e_radiant_tree_03, 117], [e_radiant_rock_water_01, 55], [e_radiant_tower_boost_03, 53], [e_radiant_tower_boost_02, 33]]}
+    caves: 0
+    # The islands' `biome/gen/ore_sky` layer, the only zone that names one (OBSERVED, WORLD_DATA): 975 nodes, 29,941
+    # cells, all of value 8 (sky), no fire and no soul (OBSERVED).
+    ore:
+      values: [[8, 1]]
+      fire: 0
+      soul: null
+      # rate tuned: 1.41 nodes of 20 cells or more per 1,000 natural tops of the islands' zone, as the official world
+      # measures (OBSERVED, private_sky_of_the_official_worlds; the ores note's count gives 1.51 per 1,000 grass- or
+      # dirt-topped columns); spacing OBSERVED: no two centres within 11; cap OBSERVED: 460 nodes of exactly 35, none
+      # above; budget tuned: 51 % at the cap (OBSERVED); band and start tuned: 3 or 4 layers, the top one above the
+      # ground (OBSERVED); hang OBSERVED: 241 of 894 nodes overhang an edge.
+      nodes:
+        - {place: surface, rate: 1.34, spacing: 12, size: {cap: 35}, budget: 1.2, band: [-2, 1], start: -1, walk: 3, hang: true}
+    sky:
+      islands:
+        grid: 128                                    # ours
+        per: 6100                                    # tuned: islands of 1,000 cells or more, 1 per 7,200 columns (OBSERVED)
+        spacing: 22                                  # tuned: nearest centre p10 24, median 49, p90 76 (OBSERVED)
+        area: [240, 470, 1100, 1250, 1600, 2100, 2530, 3500, 4470, 6500, 11500]   # tuned: the official deciles measured (docs/worldgen.md)
+        level: [41, 66.5, 103, 108, 116, 124.5, 131, 135, 142, 171, 194]        # OBSERVED deciles and range
+        lobes: 0.12                                  # tuned: roundness 0.44 to 0.78 (OBSERVED)
+        bend: [0.15, 24]                             # ours
+        relief: [5, 20]                              # tuned: the top's p90 - p10 2 to 6 within an island (OBSERVED)
+        rim: [2, 1]                                  # OBSERVED: the top 2 down at the edge, 1 one column in
+        thickness: [2, 6, 10, 11, 12]                # OBSERVED medians by columns from the edge
+        lumps: [14, 11]                              # tuned: p10 7, p90 17 or 18 four columns in (OBSERVED)
+        thickest: 24                                 # OBSERVED: the thickest column of an island 18 to 24
+        grass: [1, 8, 0.33, 1.5]                     # tuned: 1 to 8 deep, a median of 2, 4 and 6 at thickness 4, 12, 20 (OBSERVED)
+        dirt: {level: 0.42, wave: 12, depth: 9}      # tuned: dirt on 9.9 % of the tops, 1 to 9 deep (OBSERVED)
+        floor: 26                                    # OBSERVED: the lowest ground at y 26
+  radiant_bigisland:
+    look: {objective: $Objective_RadiantRuins, lighting: prefabs/zonelighting/radiant, colour: 0x09a34f00, sprite: 28, music: Set_State_mus_biome_09,
+      clouds: prefabs/zoneclouds/radiant}
+    ground: {base: 100, relief: 0, wavelength: 128, surface: [2, 9], soil: [1, 8], stone: [3, 9],
+      hills: {height: 0, dells: 0, wavelength: 128, level: 1, rise: 1, ridges: 0, terrace: 0, cliffs: 0}}
+    plants: [[8, 11, 0.0134], [8, 12, 0.0037], [8, 13, 0.0017], [63, 0, 0.00004, plant/bulb_moon]]   # as the islands' (OBSERVED, both zones alike)
+    growth: {density: 17.3, kinds: [[e_radiant_tree_02, 227], [e_radiant_tree_01, 218], [e_radiant_tree_05, 207],   # as the islands' (OBSERVED; tuned)
+      [e_radiant_rock_01, 187], [e_radiant_tree_04, 161], [e_radiant_tower_boost_01, 152], [e_radiant_rock_water_02, 126],
+      [e_radiant_tree_03, 117], [e_radiant_rock_water_01, 55], [e_radiant_tower_boost_03, 53], [e_radiant_tower_boost_02, 33]]}
+    caves: 0
+    ore: {soul: null, nodes: []}    # OBSERVED: no ore on the big island, whose zone names no ore layer
+    sky:
+      slab:
+        top: 102                                     # tuned: top p10 94, median 101, p90 108 (OBSERVED)
+        relief: [19, 128]                            # tuned, as the top
+        edge: 6                                      # tuned: a median 7 within 8 blocks of the border (OBSERVED)
+        steep: 15                                    # OBSERVED: a block per block for 15 blocks
+        slope: 0.5                                   # OBSERVED: half a block per block after
+        deepest: 42                                  # OBSERVED: a median 40 to 48 from 40 blocks in
+        swell: [1.1, 64]                             # tuned: p10 26, p90 60 from 40 blocks in (OBSERVED)
+        thickest: 67                                 # OBSERVED
+        ragged: [16, 4]                              # tuned: bottom steps of 1 or none 71 %, of 5 or more 2.2 % (OBSERVED)
+        grass: [1, 12, 5, 12]                        # tuned: 1 to 12 deep (OBSERVED)
+        dirt: {level: 0.68, wave: 12, depth: 4}      # tuned: grass on 98.9 % of the tops (OBSERVED)
+        floor: 26                                    # OBSERVED: the lowest ground at y 26
+        lot_sink: 1                                  # OBSERVED: a lot's base tops out a median 2 under the ground around it, a block deeper than the land worlds' (docs/worldgen.md section 10)
+        lot_reach: 2048                              # ours: lots within this of the spawn along x and z, some 600 plots (OBSERVED 167 lots on 2.4 million columns streamed)

@@ -9,6 +9,7 @@
 //! fields at their defaults, as S1's records hold them (OBSERVED).
 
 use libretrv_entity::{Body, ObjectBuilder, Val};
+use libretrv_world::AdventureGround;
 use libretrv_world::dungeons::{KitClass, PlacedDungeon};
 use libretrv_world::zones::Hex;
 
@@ -63,6 +64,32 @@ impl MapRecord {
             origin: dungeon.origin,
         }
     }
+}
+
+/// The world map's records of `ground`: the Sky Realm's arrival first, as an outpost (OBSERVED,
+/// its type-6 record), or the spawn shrines, outposts too (INFERRED: s1's map listed two type-6
+/// records and s1 shows two shrines; each at its beam, ours), then every mapped dungeon. The
+/// entry's body and every later update of it go by this one list, so an update never drops an
+/// outpost.
+#[must_use]
+pub fn map_records(ground: &AdventureGround) -> Vec<MapRecord> {
+    let arrival = ground.sky().map(|sky| MapRecord {
+        hex: Hex::ORIGIN,
+        class: KitClass::Outpost,
+        at: sky.arrival_record(),
+        origin: libretrv_world::adventure::sky::ARRIVAL_ORIGIN,
+    });
+    let shrines = ground.shrines().iter().map(|shrine| MapRecord {
+        hex: shrine.hex,
+        class: KitClass::Outpost,
+        at: shrine.record_spot(),
+        origin: shrine.dungeon.origin,
+    });
+    arrival
+        .into_iter()
+        .chain(shrines)
+        .chain((ground.mapped_dungeons().iter()).map(|(hex, dungeon)| MapRecord::of(*hex, dungeon)))
+        .collect()
 }
 
 /// The map key of `hex` (FACT, `FUN_140952c30`).

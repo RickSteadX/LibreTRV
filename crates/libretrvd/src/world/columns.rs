@@ -133,6 +133,11 @@ pub const HUB_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 2
 /// (libretrv-world's recipes, an edge ring of 9 hexes of 128 blocks) and the sea well past it; ours.
 pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = HUB_STREAM_BOUNDS;
 
+/// The Sky Realm's bounds, inclusive: ±8,192, the client's clamp of its seed warm-up box (FACT,
+/// w2 section 1). Its layout has no edge, and the official server streamed columns past ±4,096
+/// (OBSERVED: to z 4,256, the player 4,066 out with land still going).
+pub const SKY_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-8192, 0, -8192], [8191, 255, 8191]);
+
 /// How many map columns along each axis an adventure world's entry sends around its spawn: 8 by
 /// 8, the 64 columns of the official adventure worlds' first map data (OBSERVED in a
 /// capture).
@@ -811,7 +816,9 @@ impl CapturedColumns {
         let first = lines.first()?;
         let meta: ColumnsMetaLine =
             parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
-        if meta.kind != "meta" || meta.format != MAP_COLUMNS_FORMAT {
+        if meta.kind != "meta"
+            || libretrv_content::current_format(&meta.format) != MAP_COLUMNS_FORMAT
+        {
             return Err(bad(format!("not a {MAP_COLUMNS_FORMAT} file")));
         }
         let mut read: Vec<ReadColumn> = Vec::new();
@@ -2313,6 +2320,10 @@ pub(crate) mod tests {
 
     #[test]
     fn captured_columns_load_with_counts_and_bounds() {
+        // A file written before the rename names the format troveps-map-columns/1 and reads alike.
+        let mut old = sample_captured();
+        old[0] = old[0].replace("trv-map-columns/1", "troveps-map-columns/1");
+        assert_eq!(load_captured(&old).unwrap().summary().columns, 3);
         let columns = load_captured(&sample_captured()).unwrap();
         let summary = columns.summary();
         assert_eq!(summary.columns, 3);

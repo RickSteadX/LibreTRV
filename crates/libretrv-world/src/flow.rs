@@ -194,6 +194,13 @@ impl Liquids {
         self.rows.iter().any(|row| row.flowing == kind)
     }
 
+    /// The lowest flowing level of the liquid whose still, flowing or source kind `kind` is: 9 less
+    /// its row's reach (1 for water's 8).
+    #[must_use]
+    pub fn lowest_level(&self, kind: u16) -> Option<u8> {
+        self.of(kind).map(|liquid| self.row(liquid).lowest())
+    }
+
     /// The liquid whose form `block` is, as `blocks` gives its cell.
     fn of_block(&self, blocks: &crate::block::BlockCatalog, block: Block) -> Option<LiquidId> {
         self.of(block_cell(blocks, block)?.kind)

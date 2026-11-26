@@ -4,27 +4,32 @@
 //!
 //! What asks for one:
 //!
-//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier or the Shadow
-//!   Tower's lobby (its item's id, which names it in trvd's atlas, in field 0) and
+//! - the atlas, on the AS: `SD_ATLAS_JOIN` for an adventure world of a tier, the Shadow
+//!   Tower's lobby or the Sky Realm (its item's id, which names it in trvd's atlas, in field 0) and
 //!   `SD_JOIN_WORLD {0: 2}` for the hub ([`atlas_destination`], [`join_destination`]);
 //! - in a world other than the hub, the game menu's hub entry (`AssignToHubWorld`) and the
 //!   recall (`ability_homeworld`) once it has channelled, both to the hub;
 //! - an admin's `trvctl world tp`;
+//! - a placed portal's interaction (`BeginOrQueueInteraction` naming it, which the client sends
+//!   with its checks passed, FACT `FUN_1408cc970`), where its 0x134 leads to a world trvd serves
+//!   ([`portal_destination`]): the world host asks for it ([`Trip`], [`serve_trips`]);
 //! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
 //!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
 //!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
 //!   ([`end_idle_club_worlds`]): members of rank 3 and up enter it, and admins, who visit
 //!   ([`crate::clubs::admits`]); anyone else is refused `WORLD_NOT_FOUND`.
 //!
-//! [`change_world`] lets a tier's or the lobby's join through only when the player's power rank
-//! and, from level 13, its Light reach its level's ([`libretrv_world::Registry::tier_admission`]),
+//! [`change_world`] lets a tier's, the lobby's or the Sky Realm's join through only when the
+//! player's power rank and, from level 13, its Light reach its level's
+//! ([`libretrv_world::Registry::tier_admission`]),
 //! then moves the session's next
 //! world login there ([`crate::sessions::Registry::change_world`]); a change that cannot be carried
 //! out is refused with `NM_WORLD_INFO {0: code}`, the player left where it is.
 //!
-//! With `world.lifetime`, a hub or an adventure world expires
+//! With `world.lifetime`, a hub, an adventure world or the Sky Realm expires
 //! that long after its making ([`libretrv_world::world_expired`]). No newcomer goes there: the next
-//! visit of its tier makes a fresh world with a new seed, and the next login or way home a fresh
+//! visit of its tier (or of the Sky Realm, OBSERVED a world made for the join, its clock 1.45 s at
+//! the player's `WORLD_DATA`) makes a fresh world with a new seed, and the next login or way home a fresh
 //! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
 //! areas. Its players stay until they leave; then it goes with its rows and its port
 //! ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
@@ -34,11 +39,13 @@ use std::time::{Duration, Instant};
 
 use libretrv_codec::RawField;
 use libretrv_codec::generated::exe_103_457 as wire;
-use libretrv_store::{Store, WorldId, WorldKind};
+use libretrv_content::tables::{ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PlacedPortal, SKY_PORTAL};
+use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::WorldError;
 use libretrv_world::clubs::ClubId;
 use libretrv_world::pads::Pads;
 use libretrv_world::worlds::{TierRefusal, ZoneLevel};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{info, warn};
 
 use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
@@ -65,6 +72,8 @@ pub(crate) enum Destination {
     Run(WorldId),
     /// A club's world, served on its first entry ([`serve_club`]).
     Club(ClubId),
+    /// The Sky Realm, the Radiant Ruins, made on its first visit ([`serve_sky`]).
+    SkyRealm,
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -97,14 +106,15 @@ fn int_field(fields: &[RawField], num: u32) -> Option<i128> {
 }
 
 /// Where an `SD_ATLAS_JOIN` of the inner fields `fields` goes: the adventure world of the tier
-/// whose item of trvd's atlas it names, or the lobby, or `None` for an id trvd's atlas does
-/// not hold.
+/// whose item of trvd's atlas it names, the lobby or the Sky Realm (its official item, OBSERVED
+/// the join's f0 -46), or `None` for an id trvd's atlas does not hold or serves no world of.
 pub(crate) fn atlas_destination(fields: &[RawField]) -> Option<Destination> {
     let id = i64::try_from(int_field(fields, ATLAS_ITEM)?).ok()?;
-    if id == crate::world::content::LOBBY_ITEM_ID {
-        return Some(Destination::Lobby);
+    match id {
+        crate::world::content::LOBBY_ITEM_ID => Some(Destination::Lobby),
+        crate::world::content::SKY_ITEM_ID => Some(Destination::SkyRealm),
+        _ => crate::world::content::item_tier(id).map(Destination::Tier),
     }
-    crate::world::content::item_tier(id).map(Destination::Tier)
 }
 
 /// Where an `SD_JOIN_WORLD` of the inner fields `fields` goes: the hub for the atlas's hub item,
@@ -125,6 +135,51 @@ pub(crate) fn join_destination(
         }
         _ => None,
     }
+}
+
+/// Where a placed portal of `portal`'s data leads (`libretrv_content::tables::portals`): a hub
+/// portal to the hub, but the geode hub's, which trvd does not serve (as the atlas's join of it,
+/// [`join_destination`]); an adventure portal to trvd's world of its zone level, the Radiant Ruins'
+/// to the Sky Realm. `None` for the others (return, featured, club and specific-world portals),
+/// whose worlds trvd keeps no record of.
+pub(crate) fn portal_destination(portal: &PlacedPortal) -> Option<Destination> {
+    match portal.kind {
+        HUB_PORTAL => (portal.hub != GEODE_HUB).then_some(Destination::Hub),
+        ADVENTURE_PORTAL => {
+            let level = u8::try_from(portal.level).ok()?;
+            ZoneLevel::new(level).map(Destination::Tier)
+        }
+        SKY_PORTAL => Some(Destination::SkyRealm),
+        _ => None,
+    }
+}
+
+/// A world change a world host asks for: `account`'s player to `to` (a placed portal's use).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trip {
+    pub(crate) account: AccountId,
+    pub(crate) to: Destination,
+}
+
+/// Carries out the world hosts' `trips` one at a time, each as [`change_world`] of the account's
+/// session, until trvd shuts down; one whose player is in no world goes nowhere.
+pub(crate) fn serve_trips(shared: &Arc<Shared>, mut trips: UnboundedReceiver<Trip>) {
+    let served = Arc::clone(shared);
+    shared.tracker.spawn(async move {
+        loop {
+            let trip = tokio::select! {
+                () = served.shutdown.cancelled() => break,
+                trip = trips.recv() => trip,
+            };
+            let Some(Trip { account, to }) = trip else {
+                break;
+            };
+            if let Some(session) = served.registry.in_world(account) {
+                info!(%account, ?to, "world change through a placed portal");
+                let _ = change_world(&served, &session, to).await;
+            }
+        }
+    });
 }
 
 /// The live club whose world is `world` on the wire.
@@ -255,6 +310,48 @@ pub(crate) async fn live_hub(shared: &Arc<Shared>) -> Option<Arc<Instance>> {
     }
 }
 
+/// The newest served Sky Realm, unless it has expired.
+fn served_sky(shared: &Shared) -> Option<Arc<Instance>> {
+    shared
+        .worlds
+        .all()
+        .into_iter()
+        .filter(|instance| instance.world.kind == WorldKind::SkyRealm)
+        .max_by_key(|instance| instance.world.id)
+        .filter(|instance| {
+            !libretrv_world::world_expired(&instance.world, shared.world_lifetime, unix_now())
+        })
+}
+
+/// The Sky Realm, served: the live one trvd serves, else the store's, made now with a fresh seed
+/// when there is none or it expired ([`libretrv_world::Registry::sky_world`]), on the next free
+/// world port. `Err` holds the refusal's code.
+async fn serve_sky(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    // Another request may have made it while this one waited.
+    if let Some(instance) = served_sky(shared) {
+        return Ok(instance);
+    }
+    let (now, seed) = (unix_now(), fresh_seed());
+    let instance = serve_made(shared, "the Sky Realm", move |store, host| {
+        host.serve_sky_world(store, now, seed)
+    })
+    .await?;
+    info!(world = %instance.world.id, port = instance.port, "the Sky Realm is served from a visit");
+    Ok(instance)
+}
+
+/// A fresh world's seed: random, else the clock's nanoseconds when the OS has no random.
+fn fresh_seed() -> u32 {
+    let mut bytes = [0u8; 4];
+    match crate::token::fill_random(&mut bytes) {
+        Ok(()) => u32::from_le_bytes(bytes),
+        Err(_) => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos()),
+    }
+}
+
 /// The served lobby.
 fn served_lobby(shared: &Shared) -> Option<Arc<Instance>> {
     let mut all = shared.worlds.all().into_iter();
@@ -285,15 +382,8 @@ async fn serve_tier(shared: &Arc<Shared>, tier: ZoneLevel) -> Result<Arc<Instanc
         return Ok(instance);
     }
     let what = format!("the world of tier {tier}");
-    let now = unix_now();
-    let mut bytes = [0u8; 4];
-    // A fresh world gets new land; the clock's nanoseconds if the OS has no random.
-    let seed = match crate::token::fill_random(&mut bytes) {
-        Ok(()) => u32::from_le_bytes(bytes),
-        Err(_) => std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.subsec_nanos()),
-    };
+    // A fresh world gets new land.
+    let (now, seed) = (unix_now(), fresh_seed());
     let instance = serve_made(shared, &what, move |store, host| {
         host.serve_tier_world(store, tier, now, seed)
     })
@@ -532,6 +622,11 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
             admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
             Some(serve_lobby(shared).await?)
         }
+        // The atlas item's `ZoneRankPowerRank {4}` (FACT), as a tier of its level.
+        Destination::SkyRealm => {
+            admit(shared, session, libretrv_world::worlds::SKY_LEVEL).await?;
+            Some(serve_sky(shared).await?)
+        }
         Destination::Run(world) => {
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
         }
@@ -614,6 +709,21 @@ mod tests {
     }
 
     #[test]
+    fn placed_portals_lead_where_their_data_says() {
+        let portal = |kind, level, hub| PlacedPortal { kind, level, hub };
+        let to = |kind, level, hub| portal_destination(&portal(kind, level, hub));
+        // The install's Hub Portal (hub −1) and Trove Hub Portal (0) to the hub; the geode's not.
+        assert_eq!(to(HUB_PORTAL, 0, -1), Some(Destination::Hub));
+        assert_eq!(to(HUB_PORTAL, 0, 0), Some(Destination::Hub));
+        assert_eq!(to(HUB_PORTAL, 0, GEODE_HUB), None);
+        let novice = ZoneLevel::new(0).unwrap();
+        assert_eq!(to(ADVENTURE_PORTAL, 0, -1), Some(Destination::Tier(novice)));
+        assert_eq!(to(SKY_PORTAL, 4, -1), Some(Destination::SkyRealm));
+        // A return portal (type 3): no world trvd keeps a record of.
+        assert_eq!(to(3, 0, -1), None);
+    }
+
+    #[test]
     fn the_atlas_names_a_tier_by_its_items_id() {
         use crate::world::content::tier_item_id;
 
@@ -644,6 +754,11 @@ mod tests {
             None
         );
         assert_eq!(atlas_destination(&[int(3, 4)]), None);
+        // The official sky item, which trvd serves.
+        assert_eq!(
+            atlas_destination(&[int(0, -46), int(3, 4), int(17, 1)]),
+            Some(Destination::SkyRealm)
+        );
     }
 
     /// The built-in tower data's tower whose floors, Pinnacles and lobby are all `kits`' first

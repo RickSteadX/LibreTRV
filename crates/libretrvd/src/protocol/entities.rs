@@ -1397,7 +1397,9 @@ pub fn health_update(entity: u64, health: f64) -> RawMessage {
 /// its transform, and for a chest its tags and its health, as S1's (OBSERVED), without which a
 /// chest is dead to the client (FACT, its 0x02 field 22; OBSERVED on the real client). A Cursed
 /// Skulls totem names its `quest` in 0x166 s1 f0, which the client needs (FACT, `FUN_14082d350`;
-/// OBSERVED, 21 of 21).
+/// OBSERVED, 21 of 21), and so does a Dark Heart, with its health 1 over its prefab's −1, which the
+/// client takes for dead (OBSERVED, its full spawn's 0x02 f22 1.0, 27 of 27). A prism's is
+/// [`prism_spawn`].
 ///
 /// # Panics
 ///
@@ -1424,11 +1426,13 @@ pub fn prop_spawn(
             .expect("the tags");
         run.push(&tags);
     }
-    if prop.is_chest() {
+    let health = match prop {
+        libretrv_world::dungeon_runs::Prop::DarkHeart => Some(1.0),
+        _ => prop.is_chest().then_some(f64::from(health)),
+    };
+    if let Some(health) = health {
         let mut health_body = Body::new(wires::HEALTH).expect(IN_SCHEMA);
-        health_body
-            .set(22, Val::F64(f64::from(health)))
-            .expect(IN_SCHEMA);
+        health_body.set(22, Val::F64(health)).expect(IN_SCHEMA);
         run.push(&health_body);
     }
     if let Some(quest) = quest {
@@ -1437,6 +1441,28 @@ pub fn prop_spawn(
             .expect(IN_SCHEMA);
         run.push(&link);
     }
+    object_spawn(entity, asset, run.bytes(), position)
+}
+
+/// `WORLD_SPAWN_ENTITY` of a Radiant prism of prefab `asset` at `position`, turned `yaw`, in form
+/// A as the official's (OBSERVED, 185 of 185): its transform with its turn, its zone's tags (0xD4
+/// f1, the Sky Realm's) and its health 1 over its prefab's −1. Its lifetime follows in its frame
+/// ([`super::prism_lifetime`]).
+#[must_use]
+pub fn prism_spawn(entity: u64, asset: &str, position: [f32; 3], yaw: f32) -> RawMessage {
+    use libretrv_entity::{Body, UpdateBuilder, Val};
+    let mut transform = Body::new(0x2E).expect(IN_SCHEMA);
+    transform
+        .set(0, Val::Floats(position.to_vec()))
+        .and_then(|t| t.set(6, Val::Floats(yaw_quaternion(yaw).to_vec())))
+        .expect(IN_SCHEMA);
+    let mut tags = Body::new(0xD4).expect(IN_SCHEMA);
+    let world = libretrv_world::worlds::SKY_TAGS.map(|tag| Val::Str(tag.to_owned()));
+    tags.set(1, Val::List(world.to_vec())).expect(IN_SCHEMA);
+    let mut health = Body::new(wires::HEALTH).expect(IN_SCHEMA);
+    health.set(22, Val::F64(1.0)).expect(IN_SCHEMA);
+    let mut run = UpdateBuilder::new();
+    run.push(&transform).push(&tags).push(&health);
     object_spawn(entity, asset, run.bytes(), position)
 }
 

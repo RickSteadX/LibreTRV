@@ -3,13 +3,13 @@
 //! ours, each row saying which. Each roll is drawn on its own: its chance, then its loot pieces
 //! ([`RollAt::pieces`] of them, each of a rarity between its two, made at level 0 with a style by
 //! [`crate::drops::piece`], and one its owner's class wears when the roll knows its owner, as a
-//! chest's pieces), its items, each a count between its two, and its gem boxes, a count between
-//! its two of data/loot.yaml's `gem_boxes` box for the zone level. A roll may hold at one Shadow Tower
-//! difficulty alone, the loot item's, since the vault's three items share their `shadowchest` tag
-//! (FACT), and at some zone levels alone (`zones`; any when left out, as gardening's rows). A
-//! Shadow Tower wave's loot rolls the same way ([`LootTags::roll_each`],
-//! [`crate::tower::TowerData::drops`]), and a dungeon chest's prefab's tags too. A roll that
-//! names its find's effect tells its finder when it hits ([`Found`]).
+//! chest's pieces), its items, each a count between its two (going up by its `step`), and its
+//! gem boxes, a count between its two of data/loot.yaml's `gem_boxes` box for the zone level. A
+//! roll may hold at one Shadow Tower difficulty alone, the loot item's, since the vault's three
+//! items share their `shadowchest` tag (FACT), and at some zone levels alone (`zones`; any when
+//! left out, as gardening's rows). A Shadow Tower wave's loot rolls the same way
+//! ([`LootTags::roll_each`], [`crate::tower::TowerData::drops`]), and a dungeon chest's prefab's
+//! tags too. A roll that names its find's effect tells its finder when it hits ([`Found`]).
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -42,6 +42,9 @@ pub struct Roll {
     /// Its items, each with the counts it lies between.
     #[serde(default)]
     pub items: BTreeMap<String, [u32; 2]>,
+    /// The step its items' counts go up by from their low (1 when left out).
+    #[serde(default = "one")]
+    pub step: u32,
     /// The counts of the zone level's gem box it lies between (loot.yaml `gem_boxes`); none when
     /// left out.
     #[serde(default)]
@@ -53,9 +56,17 @@ pub struct Roll {
 
 impl Roll {
     /// Its first fault: zones past the highest zone level, a gear row of other than two
-    /// rarities, or zones, rarities or counts whose low is above their high.
-    fn fault(&self) -> Option<String> {
+    /// rarities, zones, rarities or counts whose low is above their high, or a step of 0 or one
+    /// that does not reach an item's high from its low.
+    pub(crate) fn fault(&self) -> Option<String> {
         let max = ZoneLevel::MAX.get();
+        let step = self.step;
+        let off_step = (self.items.iter()).find(|(_, [low, high])| {
+            step == 0 || high.checked_sub(*low).is_some_and(|span| span % step != 0)
+        });
+        if let Some((item, [low, high])) = off_step {
+            return Some(format!("{item}: a step of {step} from {low} misses {high}"));
+        }
         if let Some([low, high]) = self.zones
             && high > max
         {
@@ -102,6 +113,10 @@ pub struct Drawn {
 
 fn always() -> f32 {
     100.0
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// Where rolls are drawn: the loot item's difficulty, the zone level, how many
@@ -234,10 +249,11 @@ impl LootTags {
                     drawn.items.extend(piece);
                 }
             }
-            for (item, &counts) in &roll.items {
+            for (item, &[low, high]) in &roll.items {
+                let steps = between(&mut draw, [0, (high - low) / roll.step]);
                 drawn
                     .items
-                    .push(ItemStack::new(item, between(&mut draw, counts)));
+                    .push(ItemStack::new(item, low + steps * roll.step));
             }
             let gem_box = content.data.loot().gem_boxes.get(&at.zone);
             if let (Some(counts), Some(gem_box)) = (roll.gem_box, gem_box) {

@@ -241,7 +241,10 @@ silent: [RequestBalanceUpdate, UpdateFeaturedProduct, SetUIShownSlots, SetClassS
   NotifyFinished, SetHasSeenChallengeAlert, LogBandwidth, LogFps, LogMemory, FinishPing, FinishTeleport,
   SetInput, BeginJumpWithId, EndJumpWithId, DisableWingsMovement, EndOrQueueInteraction, ResyncRNG,
   WORLD_XC_RESPONSE, MAPDATA_PING, AUTH_LOGOUT, InitiateTrade, LockInventory, AcceptOffer, CancelTrade,
-  SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount]
+  SetDefaultSearchFilters, SetDefaultSellFilters, IncrementMarketplaceTimeCount,
+  # The adventures' requests: an accept, a track and a give-up are answered by the own 0x23A alone (OBSERVED), no
+  # event; the tracker's Show/Hide by nothing (ours).
+  RequestAdventure, TrackObjective, RemoveObjective, SetHidden]
 
 # Calls the official server answered that trvd does not (OBSERVED S1, S7): listed first.
 officially_answered: [ResetUpgradeSlot, SD_SET_PRESENCE, SD_SET_LANGUAGE]
@@ -331,6 +334,22 @@ refusals:
   merchants::Refusal::NoStore: admission
   merchants::Refusal::NoOffer: data_miss
   merchants::Refusal::NotPlain: data_miss
+  # An adventure's accept the client's own rules refuse first (libretrv_world::adventures): done today, an active
+  # limit, already held, the day's cap; one of no definition or that its giver does not offer; a give-up of one not
+  # held, or a record that did not read or store (the host's `adventures`).
+  adventures::Refusal: admission
+  adventures::Refusal::Unknown: data_miss
+  adventures::Refusal::NotOffered: misuse
+  adventures::Refusal::Active: misuse
+  adventures::Refusal::DoneToday: cooldown
+  adventures::Refusal::DailyCap: cooldown
+  adventures::Refused: admission
+  adventures::Refused::NotHeld: misuse
+  adventures::Refused::NoRecord: data_miss
+  # An admin's adventures.grant or adventures.complete: a player in no world, an id of nothing, one not held.
+  adventures::AdventureAdminRefusal: misuse
+  adventures::AdventureAdminRefusal::NotInWorld: admission
+  adventures::AdventureAdminRefusal::Store: admission
   # An admin's challenge start: a key not in the rotation or minutes out of range.
   challenges::ChallengeRefusal: misuse
   # A trade at a post: a request out of turn, a gate, an item that may not go.

@@ -67,3 +67,23 @@ prefabs:
   - {prefab: "npc/noncombat/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
   - {prefab: "npc/*merchant*", untiered: true, source: "OBSERVED: the merchants, born at the Novice values at every level"}
   - {host: shooterBasic, health: 0.75, source: "INFERRED: 40 OBSERVED births of shooters and cannons at 0.75, at 0, 5 and 12; WIKI: ranged about 0.75"}
+
+# A mob born at its own numbers whatever its world's level, in place of its tier's: the level its birth tells (0x56
+# f10), its MaxHealth and the stats by index it tells (0x0E f0). Of its births, `affixes.share` are born affixed:
+# drawn `scale` times as large (0x2E f4 and the box 0x2A), and of those each `kinds` row's share with that row's
+# health and stats in place of the row's (stat 8, MovementSpeed, its chase speed x 10). Its kill gives `experience`
+# before tuning.yaml's xp.slowdown, in place of xp.kill's, when the row gives one.
+fixed:
+  - prefab: npc/giant_radiant
+    level: 8
+    health: 184999
+    stats: {0: 12, 1: 12, 6: 7170.29, 12: 22.49, 18: 100}
+    affixes:
+      share: 0.45        # OBSERVED: 23 of 51 giants born at scale 1.5, each with an 0x102 effect
+      scale: 1.5         # OBSERVED: 0x2E f4 1.23 = the prefab's 0.82 x 1.5, 0x2A (0.75, 2.25, 0.75); FACT affix_scale's 1.5
+      kinds:
+        - {share: 0.043, health: 209999, stats: {8: 34, 12: 25.085}}   # OBSERVED 1 of the 23 (INFERRED tags_brute)
+        - {share: 0.043, stats: {8: 102, 12: 26.815}}                  # OBSERVED 1 of the 23 (INFERRED tags_agile)
+    experience: 115      # OBSERVED: 28 of 28 kills, plain and affixed alike; on no row of xp.kill
+    source: "OBSERVED: the Radiant Ruins capture, 77 births of 51 giants alike in a level-4 world; their source UNKNOWN"
+

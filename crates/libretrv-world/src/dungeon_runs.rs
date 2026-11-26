@@ -6,7 +6,12 @@
 //! mobs; when its boss dies it is cleared, with a chest ([`Prop::Chest`]) and completion portals
 //! ([`Prop::Completion`]), and it sleeps after `sleep_after` without a player near. The dungeons
 //! are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`). The props live on
-//! the instance's component stores (`entities.rs`). The sources of the rules:
+//! the instance's component stores (`entities.rs`). A dungeon whose biome's row stands no mob at
+//! its spots (biomes.yaml `dungeons.mobs`, the Sky Realm's lairs, whose boss spot holds a Dark
+//! Heart) wakes `standing_reach` away, so that its teleporters stand wherever a player sees it
+//! (OBSERVED: the Radiant Ruins' teleporters are standing world entities), with its pieces'
+//! stations ([`crate::dungeons::PlacedDungeon::objects`]); its end comes from its quest
+//! ([`end_marks`]). The sources of the rules:
 //! - A chest takes `chest_per_hit` of its MaxHealth a hit (ours, INFERRED), plays its death at 0
 //!   and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits,
 //!   its removal 74 ms after the last); bullets meet its prefab's box (`sweep::Aabb`, FACT kind 2,
@@ -52,6 +57,10 @@ pub enum Prop {
     QuestChest,
     /// A Shadow Tower room's Cursed Skulls ([`crate::skulls`]).
     Skulls,
+    /// A Sky Realm lair's Dark Heart, its prism quest's trigger ([`crate::dark_hearts`]).
+    DarkHeart,
+    /// A Radiant prism its Dark Heart stands, which any hit breaks ([`crate::dark_hearts`]).
+    Prism,
     /// A floor's run's vault, its last room's chest ([`crate::locks`]).
     Vault,
 }
@@ -61,6 +70,18 @@ impl Prop {
     #[must_use]
     pub const fn is_chest(self) -> bool {
         matches!(self, Self::Chest(..) | Self::ShadowChest | Self::QuestChest)
+    }
+
+    /// Whether hits break it, at its hits: a chest, or a prism, which breaks at its first.
+    #[must_use]
+    pub const fn breaks(self) -> bool {
+        self.is_chest() || matches!(self, Self::Prism)
+    }
+
+    /// Whether the Loot key or a hit starts its quest: a Cursed Skulls totem or a Dark Heart.
+    #[must_use]
+    pub const fn triggers(self) -> bool {
+        matches!(self, Self::Skulls | Self::DarkHeart)
     }
 
     /// The biome of a dungeon's boss chest; `None` for any other prop (a Shadow Tower room's).
@@ -82,7 +103,9 @@ impl Prop {
             Self::ShadowChest => Some(ChestRole::ShadowChest),
             Self::QuestChest => Some(ChestRole::QuestChest),
             Self::Vault => Some(ChestRole::Vault),
-            Self::Completion | Self::Teleporter | Self::Skulls => None,
+            Self::Completion | Self::Teleporter | Self::Skulls | Self::DarkHeart | Self::Prism => {
+                None
+            }
         }
     }
 }
@@ -135,6 +158,51 @@ pub fn boss_of(dungeon: &PlacedDungeon) -> Option<[i32; 3]> {
 fn first_boss(spots: &[(Spot, [i32; 3])]) -> Option<(Spot, [i32; 3])> {
     let first = |wanted| spots.iter().find(|(spot, _)| *spot == wanted);
     first(Spot::Boss).or_else(|| first(Spot::Quest)).copied()
+}
+
+/// What the end of `dungeon`'s quest puts in the world ([`crate::Registry::end_dungeon_quest`]): a
+/// completion portal on each of its completion spots (tag 8), where each stands; and, with the
+/// quest marker blueprint `marker`, its voxels as the nearest blocks of `catalog`
+/// ([`crate::block::BlockCatalog::nearest`]), unturned, its origin on top of the dungeon's box,
+/// centred in x and z, a cell above its highest. OBSERVED, the Radiant Ruins: the refuge's 4
+/// portals stood on its 4 tag-8 cells at the first Dark Heart's end, and both ends built the
+/// archive's `poi/red_x` (29 × 29 × 6, upright, 1,120 cells) in one change, kept, the first
+/// centred on its quest's box, its base on the box's top. INFERRED: the box (0xC0 f9) is the
+/// layout's, its top just over the highest cell; the marker's kind-21 colours stand as the
+/// palette's nearest, which a world's edits hold.
+#[must_use]
+pub fn end_marks(
+    dungeon: &PlacedDungeon,
+    marker: Option<&libretrv_content::blueprint::Blueprint>,
+    catalog: &crate::block::BlockCatalog,
+) -> (Vec<[f32; 3]>, Vec<crate::events::BlockChange>) {
+    let portals = dungeon.spots().into_iter();
+    let portals = portals.filter(|(spot, _)| *spot == Spot::Completion);
+    let portals = portals.map(|(_, at)| stand(at)).collect();
+    let Some(marker) = marker else {
+        return (portals, Vec::new());
+    };
+    let (low, high) = dungeon.bounds();
+    let anchor = [
+        (low[0] + high[0]).div_euclid(2),
+        high[1] + 1,
+        (low[2] + high[2]).div_euclid(2),
+    ];
+    let mut cells = Vec::new();
+    for voxel in &marker.voxels {
+        let material = crate::block::voxel_material(voxel);
+        let Some(nearest) = catalog.nearest(material) else {
+            continue;
+        };
+        let [x, y, z] = std::array::from_fn(|axis| anchor[axis] + voxel.pos[axis]);
+        if (0..256).contains(&y) {
+            cells.push(crate::events::BlockChange {
+                pos: BlockPos::new(x, y, z),
+                block: crate::block::Block::Palette(nearest.id),
+            });
+        }
+    }
+    (portals, cells)
 }
 
 /// Where a dungeon's mobs stand: its boss, its elites and its enemies, as spots of the world
@@ -213,6 +281,8 @@ pub(crate) struct Run {
     pub(crate) totems: Vec<crate::skulls::Totem>,
     /// Those gone whose quests ended, the quests kept.
     pub(crate) ended_quests: Vec<crate::skulls::Totem>,
+    /// A mob-less lair's Dark Heart ([`crate::dark_hearts`]).
+    pub(crate) heart: Option<crate::dark_hearts::Heart>,
     /// Where its trap cells stand ([`crate::dungeons::DungeonCells::traps`]).
     pub(crate) traps: Vec<BlockPos>,
     /// Its parts whose gates still stand ([`crate::traps`]).
@@ -268,6 +338,9 @@ pub(crate) struct Runs {
     /// The next portals of the rooms cleared, closed, and what they open to
     /// ([`crate::Registry::open_next_portals`]).
     pub(crate) opened: Vec<(crate::objects::ObjectSpec, String)>,
+    /// The objects of the mob-less dungeons woken, their stations, to stand where no object does
+    /// ([`crate::Registry::place_standing_objects`]).
+    pub(crate) standing: Vec<crate::objects::ObjectSpec>,
     /// The vaults standing, by entity, and their locks ([`crate::locks`]).
     pub(crate) vaults: BTreeMap<EntityId, crate::locks::Vault>,
     /// The waves' loot due ([`crate::skulls`]).

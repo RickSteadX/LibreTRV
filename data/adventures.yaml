@@ -1,0 +1,48 @@
+# The adventures trvd serves (libretrv_world::adventures; trvd's world host, `adventures`). The adventures
+# themselves, their limits, daily caps, claims and givers are the install's (prefabs/meta/activities,
+# prefabs/meta/activity, prefabs/claim, the NPC prefabs' 0x336); this file holds what no file says.
+# src per row: FACT | OBSERVED | INFERRED | WIKI | ours.
+
+# The currency an adventure's claim pays, which AdventurineGainBoost (stat 34) raises (FACT, the client's claim
+# preview reads stat 0x22 for this prefab, FUN_14058b1a0).
+adventurine: item/currency/adventurine_01
+
+# The claim pays count × (base + AdventurineGainBoost) / 100, rounded down. INFERRED: the client adds a modifier of
+# stat × 0.01 − 1.0 for the prefab, so a sheet whose stat holds 100 pays the file's count; trvd's sheets hold the
+# boosts alone (0 without one: the Patron's 33, a potion's 20 or 50, Adventure Day's 50), hence a base of 100.
+boost_base: 100
+
+# The zone tags of an adventure's `zonetag` requirement that name a trvd biome by another word (ours, after the
+# biome's display name); every other tag is matched against the biome's own name (`highlands`, `tundra`, ...).
+# Neon City, the Forbidden Spires, Luminopolis, the Treasure Isles and the Delve have no trvd biome, so their
+# adventures cannot progress in play (an admin's `adventure.complete` still pays them).
+zone_aliases:
+  Jurassic Jungle: dino
+
+# The objective types whose progress trvd sees, each with the hook that moves it (ours). A type not listed is
+# accepted and tracked but never progresses in play: adventurecompleted counts other adventures' completions;
+# itemconsumed, objectivesetall, equipped and the rest are used by no Adventurine adventure.
+progress:
+  itemacquired: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
+  itemLooted: {hook: "loot and credits that reach the bag (Act::Gained)", src: INFERRED}
+  npckilled: {hook: "a mob's kill, its killer alone", src: ours}
+  quest: {hook: "a quest chest that credits the player (dungeons and lairs)", src: "OBSERVED: progress at a dungeon's end"}
+  itemfished: {hook: "a catch", src: ours}
+  interacted: {hook: "none yet: a world interaction with its prefab", src: ours}
+  craftingComplete: {hook: "none yet: a donation station's craft", src: ours}
+  metric: {hook: "the player's counters (data/metrics.yaml)", src: "OBSERVED: f2 the counter at the accept"}
+  requestWorld: {hook: "none: trvd has no Delve", src: ours}
+  adventurecompleted: {hook: "another adventure's completion", src: ours}
+  objectivesetany: {hook: "its parts, the first one done completes it", src: INFERRED}
+
+# The auto-use item each adventure claim pays beside its Adventurine (item/consumable/donation/auto_adventure_complete_*,
+# FACT the claims), whose ability rolls 0x226 weighted picks (FACT, prefabs/abilities/item/donation/*). trvd takes the
+# item out of the payout and rolls its pick here instead: `one_in` the pick's odds against the dummy and `gives` the
+# prefab of the pick. A row without them is dropped with nothing given: the Geodian and club picks (reliquary loot,
+# topside cache loot, the club piñata's splitter) roll loot tables trvd does not hold (ours).
+bonus:
+  item/consumable/donation/auto_adventure_complete_trovian:
+    {one_in: 4, gives: item/lootbox/adventure/ugc_adventure_box, src: "FACT: dummy 3 : 1 auto_adventure_box_loot, a Locked Adventurine Strongbox"}
+  item/consumable/donation/auto_adventure_complete_club: {src: "FACT: dummy 2 : 1 the club piñata's splitter; not rolled"}
+  item/consumable/donation/auto_adventure_complete_geodian_hub: {src: "FACT: dummy 3 : 1 reliquary_loot; not rolled"}
+  item/consumable/donation/auto_adventure_complete_geodian_topside: {src: "FACT: dummy 2 : 1 topside_cache_loot; not rolled"}

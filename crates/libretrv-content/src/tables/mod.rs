@@ -1,15 +1,18 @@
 //! Server-facing tables read from binfabs with the doc §4.5 grammar: classes, the block palette,
 //! language strings, items and gear, crafting, forges, loot, fuel, gardening, fishing, badges,
-//! leaderboards, the Marketplace, challenges, progression systems and collectables.
+//! leaderboards, the Marketplace, challenges, progression systems, collectables and the
+//! activities (adventures).
 //!
 //! P4 reads these by byte and string scanning; the structural readings here are this project's own
 //! (docs/research/p4-content-formats.md §4.4-§6, docs/research/s6-content-census.md §4-§5),
 //! checked against build 103-455 by the install tests.
 
 mod abilities;
+mod activities;
 mod attacks;
 mod auction;
 mod badges;
+mod brains;
 mod catalog;
 mod challenges;
 mod claims;
@@ -30,9 +33,11 @@ mod look;
 mod loot;
 mod mastery;
 mod melee;
+mod npc_stores;
 mod palette;
 mod parts;
 mod plants;
+mod portals;
 mod power_rank;
 mod progression;
 mod recipes;
@@ -62,6 +67,10 @@ pub use abilities::{CHARGE_MOVEMENT, Dash, LEAP_MOVEMENT, LeapUse, Rush, TELEPOR
 pub use abilities::{CHARGED_THROW_USE, ThrowCharge, ThrowTier};
 pub use abilities::{FLASK_PREFABS, ITEM_CHARGES_COMPONENT, ItemCharges};
 pub use abilities::{FUEL_PICK_USE, FuelPick, finder_class};
+pub use activities::{
+    ACTIVITIES_DIR, ACTIVITY_META_PATH, ADVENTURE_SOURCE_COMPONENT, Activities, Activity,
+    AdventureSource, NPC_PREFABS, Objective, category as activity_category, source_of,
+};
 pub use attacks::RETURNER_COMPONENT;
 pub use attacks::VARIANT_COMPONENT;
 pub use attacks::{
@@ -71,6 +80,7 @@ pub use attacks::{
 };
 pub use auction::{AUCTION_DIR, Auction, MAX_PRICE, Tax};
 pub use badges::{BADGES_PATH, BadgeGroup, BadgeTable, BadgeTier, Goal};
+pub use brains::{NpcBrains, brain_of};
 pub use catalog::{
     AUGMENT_COMPONENT, Appearance, Booster, CLUB_CARD_COMPONENT, COIN_COMPONENT,
     COLLECTABLE_COMPONENT, ClubType, CollectionBonus, DECAY_COMPONENT, DecayRule, Equip, Gear, Gem,
@@ -199,6 +209,7 @@ pub use melee::{
     BrainSwing, MELEE_BONE_FIELD, MELEE_SECOND_BONE_FIELD, MELEE_SHAPE_FIELD, MeleeShape,
     MeleeVolume,
 };
+pub use npc_stores::{NPC_STORE_COMPONENT, NpcStores, npc_store_catalogs};
 pub use palette::{BLOCK_MAPPING_PATH, BlockPalette, PaletteEntry, load_block_palette};
 pub use parts::{PartEntry, RigPiece};
 pub use plants::{
@@ -206,6 +217,10 @@ pub use plants::{
     InstaGrower, Outcome, PLANT_PREFABS, PLANTS_PATH, Period, PlantItem, Plants, ResourcePlant,
     SEED_PREFABS, SPONGE_COMPONENT, SPROUT_KIND, SPROUTS_PATH, Sponge, Sprout, UPKEEP_COMPONENT,
     Upkeep, WATERING_CAN_COMPONENT, WateringCan,
+};
+pub use portals::{
+    ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PLACED_OBJECT_COMPONENT, PlacedPortal, PortalBook,
+    SKY_PORTAL,
 };
 pub use power_rank::{POWER_RANK_PATH, PowerRankTable, power_rank_key};
 pub use progression::{

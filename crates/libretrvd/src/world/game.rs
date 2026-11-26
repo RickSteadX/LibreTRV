@@ -16,6 +16,7 @@
 //!                                          <-  HubEntry::world_data_messages (WORLD_DATA, spawns)
 //!   ... then the map data, on the map-data connection ...
 //!   WORLD_READY                            ->   the player enters the world (libretrv-world)
+//!                                          <-  the custom items' WORLD_LOCALIZED_NOTICEs (protocol::custom_item_notices)
 //!                                          <-  HubEntry::player_loaded_messages (services, WORLD_LOCAL_PLAYER_LOADED)
 //!                                          <-  WORLD_PLAYER_FULL_DATA of each player present
 //!   in game: MovementUpdate (answered by Confirm), SetClass (answered by the class-switch reply
@@ -626,6 +627,11 @@ async fn enter(
     context.contests = contests;
     context.challenge = challenge;
     context.world_permissions = permissions;
+    // LibreTRV's own items' names, defined before the own entity shows them.
+    conn.send_all(&protocol::custom_item_notices(
+        &player.shared.world_content.items,
+    ))
+    .await?;
     conn.send_all(
         &player
             .instance
@@ -776,6 +782,13 @@ async fn net_event(
                 && net_event::MERCHANT_EVENTS.contains(&asked) =>
         {
             merchant_event(player, entry, &event, &name);
+            Ok(())
+        }
+        asked
+            if event.event_constant == Some(net_event::OBJECTIVES_COMPONENT_ID)
+                && net_event::OBJECTIVE_EVENTS.contains(&asked) =>
+        {
+            objective_event(player, entry, &event, &name);
             Ok(())
         }
         net_event::EQUIP_ITEM => equip_item(player, conn, entry, &event, &name).await,
@@ -1572,6 +1585,54 @@ fn merchant_event(player: &Player<'_>, entry: &mut Entry, event: &wire::WorldNet
     _ = player.instance.host.post_world(move |store, world| {
         world.purchase(store, session, catalog, offer);
     });
+}
+
+/// An adventure request on the player's own 0x23A ([`net_event::OBJECTIVE_EVENTS`]), done by the
+/// world host without holding this connection (`host`'s `adventures` module): an accept, a track
+/// and a give-up are answered there; `SetHidden` keeps nothing.
+fn objective_event(
+    player: &Player<'_>,
+    entry: &mut Entry,
+    event: &wire::WorldNetEvent,
+    name: &str,
+) {
+    if !entry.joined {
+        trace!(event = %name, "adventure request before the player entered its world; ignored");
+        return;
+    }
+    let session = player.session;
+    let params = net_event::parse_params(&event.params.bytes).unwrap_or_default();
+    let host = &player.instance.host;
+    match event.event_name.as_str() {
+        net_event::REQUEST_ADVENTURE => {
+            let Some((id, giver)) = net_event::adventure_request(&params) else {
+                note_event(entry, name, "a RequestAdventure in another layout; ignored");
+                return;
+            };
+            _ = host.post_world(move |store, world| {
+                world.request_adventure(store, session, &id, giver);
+            });
+        }
+        net_event::TRACK_OBJECTIVE | net_event::REMOVE_OBJECTIVE => {
+            let Some(id) = net_event::objective_named(&params) else {
+                note_event(
+                    entry,
+                    name,
+                    "an objective request in another layout; ignored",
+                );
+                return;
+            };
+            let track = event.event_name == net_event::TRACK_OBJECTIVE;
+            _ = host.post_world(move |store, world| {
+                if track {
+                    world.track_objective(store, session, &id);
+                } else {
+                    world.remove_objective(store, session, &id);
+                }
+            });
+        }
+        _ => note_event(entry, name, "the tracker's Show/Hide; nothing answers it"),
+    }
 }
 
 /// A trade request on the own Escrow ([`net_event::TRADE_EVENTS`]): `AcceptOffer`, which may swap

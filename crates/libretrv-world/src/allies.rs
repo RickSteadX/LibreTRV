@@ -293,15 +293,20 @@ impl Sim {
 
     /// Each follower follows its player at `now` over `terrain`, in its player's
     /// session order, its familiar brought in line first; what changed goes to every player present.
+    /// One left farther than `allies.catch_up` behind a player in the air is made anew beside it
+    /// under a new id (OBSERVED, the Radiant Ruins capture: 14 pets in one session, each new one
+    /// 0.6 to 3.4 blocks from its player, 11 of them while it rode its dragon and 2 while it
+    /// glided); one whose player stands is put back beside it.
     pub(crate) fn follow_allies(&mut self, terrain: &impl Terrain, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().allies;
         let walk = walk_speed(&self.content.data);
         let mut changed = self.keep_familiars(now);
-        let followers = self.players.values().flat_map(|player| {
+        let mut remade = Vec::new();
+        let followers = self.players.iter().flat_map(|(&session, player)| {
             let each = player.followers();
-            each.map(move |id| (player, id))
+            each.map(move |id| (session, player, id))
         });
-        for (player, id) in followers {
+        for (session, player, id) in followers {
             let (Some(follow), Some(place)) =
                 (self.ents.ally.get_mut(&id), self.ents.place.get_mut(&id))
             else {
@@ -323,6 +328,10 @@ impl Sim {
             let landed = ground(target, tuning.grounded_within, terrain)
                 .is_some_and(|top| target[1] - top <= tuning.grounded_within);
             let out_of_reach = away <= tuning.start_after && (floor - target[1]).abs() > STEP_UP;
+            if !landed && away > tuning.catch_up {
+                remade.push((session, id));
+                continue;
+            }
             // The next leg, if any: where it begins (None: where it is now), its velocity and pace.
             let leg = if landed && (away > tuning.catch_up || out_of_reach) {
                 let [x, y, z] = beside(target, tuning.beside);
@@ -365,10 +374,46 @@ impl Sim {
                 });
             }
         }
+        for (session, old) in remade {
+            changed.extend(self.remake_follower(session, old, now));
+        }
         changed
             .iter()
             .flat_map(|event| self.to_all(event))
             .collect()
+    }
+
+    /// `session`'s follower `old` goes, and one of its NPC prefab comes beside its player under a
+    /// new id in its place, at `now` ([`Sim::follow_allies`]): the old one's
+    /// [`WorldEvent::AllyGone`], then the new one's [`WorldEvent::AllySpawned`].
+    fn remake_follower(
+        &mut self,
+        session: SessionId,
+        old: EntityId,
+        now: Instant,
+    ) -> Vec<WorldEvent> {
+        let Some(follow) = self.ents.ally.get(&old) else {
+            return Vec::new();
+        };
+        let (npc, form) = (follow.npc.clone(), follow.form);
+        let new = self.ids.next();
+        let Some(player) = self.players.get_mut(&session) else {
+            return Vec::new();
+        };
+        if player.ally == Some(old) {
+            player.ally = Some(new);
+        } else if let Some(standing) = player.familiar.standing.as_mut().filter(|s| s.0 == old) {
+            standing.0 = new;
+        } else {
+            return Vec::new();
+        }
+        let (owner, standing) = (
+            player.entity,
+            (player.position.to_array(), player.rotation.yaw),
+        );
+        let gone = self.ally_gone(old, Some(now));
+        let born = self.follower_born((new, npc), owner, standing, form, now);
+        gone.into_iter().chain([born]).collect()
     }
 
     /// The ally of `session`'s player as it is at `now`, if it has one.

@@ -574,6 +574,10 @@ pub fn parse_sections_delta(data: &[u8]) -> Document<'_> {
 /// section that opens with a string field 0 (`08`, the terminator's byte) then reads as a section
 /// where the general grammar takes it for the vector's end (OBSERVED, 103-457: the last row of
 /// `prefabs/blocks/gardening` and of `plants`, whose second section opens with a model name).
+/// Only the terminator is read so, and only when the section it opens reads to its END: an
+/// element whose next index token follows is complete whatever its count, since a nested
+/// polymorphic value's own sections change how many the tree reader leaves to the element
+/// (OBSERVED, 103-457: `prefabs/meta/activities/npc_adventures` alternates 3 and 2).
 pub fn parse_table(data: &[u8]) -> Document<'_> {
     parse_range(data, 0..data.len(), false, true)
 }
@@ -876,7 +880,23 @@ impl<'a> Parser<'a> {
             return Some(Value::Object(first));
         }
         let mut sections = vec![first];
-        while self.ok() && (sections.len() < least || !self.element_ends(next)) {
+        while self.ok() {
+            if self.element_ends(next) {
+                if sections.len() >= least || !self.at(Next::Token(COMPOSITE_TERMINATOR)) {
+                    break;
+                }
+                // Only the terminator's byte is ambiguous ([`parse_table`]); a section that does
+                // not read to its END was the terminator after all.
+                let (at, depth) = (self.pos, self.depth);
+                match self.nested(|p| Some(Value::Object(p.object()))) {
+                    Some(Value::Object(section)) if self.ok() => sections.push(section),
+                    _ => {
+                        (self.pos, self.depth, self.failure) = (at, depth, None);
+                        break;
+                    }
+                }
+                continue;
+            }
             if let Some(Value::Object(section)) = self.nested(|p| Some(Value::Object(p.object()))) {
                 sections.push(section);
             }

@@ -369,14 +369,18 @@ pub struct GemRow {
     pub tier: Option<i64>,
 }
 
-/// A `gear` row's piece: a gear prefab at its own rarity and level 0, or the Gearcrafter's
-/// Vault's Lucky! piece for the opener (`gearcraft::vault_piece`).
+/// A `gear` row's piece: a gear prefab at its own rarity and level 0, its rolls at 0 when blank,
+/// or the Gearcrafter's Vault's Lucky! piece for the opener (`gearcraft::vault_piece`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GearRow {
     /// The prefab.
     #[serde(default)]
     pub item: Option<String>,
+    /// Whether the prefab's piece holds its rolls at 0, at every level (OBSERVED: the Radiant
+    /// Corona from a Radiant Cache).
+    #[serde(default)]
+    pub blank: bool,
     /// Instead the vault's piece: by the opener's class, power rank and Gearcrafting tier at the
     /// open, through loot.yaml's vault route.
     #[serde(default)]
@@ -692,7 +696,13 @@ impl LootboxBook {
             }
             let def = items.get(gear.item.as_ref()?)?;
             let tuning = &content.data.tuning().gear;
-            let made = crate::gear::roll(def, def.effective_rarity(), 0, seed, tuning)?;
+            let mut made = crate::gear::roll(def, def.effective_rarity(), 0, seed, tuning)?;
+            if gear.blank {
+                for roll in &mut made.rolls {
+                    (roll.value, roll.top) = (0.0, 0.0);
+                }
+                made.restat();
+            }
             return Some(ItemStack::new(def.path.clone(), 1).with_data(ItemData::Gear(made)));
         }
         let def = items.get(row.item.as_ref()?)?;

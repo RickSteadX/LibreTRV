@@ -18,6 +18,11 @@ gear:
     - {zones: [8, 15], src: OBSERVED, Legendary: 52, Relic: 20, Resplendent: 19, Shadow: 9} # zones 8, 10, 12 pooled, 44
       # pieces. WIKI-x says drops get "progressively easier" higher up, but zone 12's 16 pieces held less Shadow than
       # zone 8's 20 (OBSERVED); one row until more is captured
+  # A world kind's own row, by its store name, in place of its zone level's. The Sky Realm's: OBSERVED 20 Legendary and 8
+  # Relic of 28 giants' pieces, none higher, which the zone 4 to 5 row would give about 1 time in 50 and the zone 8 to
+  # 15 row 1 in 10,000. A source's 0x4E f8 is the least rarity of its pieces (FACT; 4, Legendary, on the giant).
+  worlds:
+    sky_realm: {src: OBSERVED, Legendary: 71, Relic: 29}
   shadow: {src: ours, Shadow1: 35, Shadow2: 30, Shadow3: 18, Shadow4: 12, Shadow5: 5}  # OBSERVED 4: S1, S2, S2, S5
   stars: {src: OBSERVED, 0: 60, 1: 6, 2: 3, 3: 3}                                       # 72 adventure pieces
   # A gearcraft's piece comes at these stars, a crafted leaf's (f25 gearcrafting_crafted_*) or a vault leaf's
@@ -30,6 +35,19 @@ gear:
 gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_generic, 8: tier5_generic,
             9: tier6_generic, 10: tier7_generic, 11: tier8_generic, 12: tier9_generic, 13: tier10_generic,
             14: tier11_generic, 15: tier12_generic}
+# What a broken block gives beside its own item (libretrv_world::drops::of_break): loot_tags.yaml rolls, dropped as
+# cubes that fly to the breaker, trampled and bombed blocks alike.
+blocks:
+  # A plant of these kinds rolls the row of the biome it grew in; a biome left out gives nothing until a capture shows
+  # its rate. FACT Glim's text: "breaking plants in the world".
+  plant_kinds: [8]                    # OBSERVED: the 89 plants broken were kind 8, values 11 to 13
+  plants:
+    radiant01: &glim [{chance: 44, items: {item/crafting/warpseed: [1, 1]}}]   # OBSERVED 39 of 89 (by value 47, 35, 40 %)
+    radiant_bigisland: *glim                                                    # INFERRED: the same radiant plants
+  # An ore by its model's name, beside its own item. FACT the fragment's text: "obtained rarely when mining Crystalized
+  # Cloud"; OBSERVED 1 of 139 Sky ore cells, the rate ours from that one.
+  ores:
+    sky: [{chance: 0.72, items: {item/dragon/egg/bird_notrade_fragment: [1, 1]}}]
 vault:
   # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier
   # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault

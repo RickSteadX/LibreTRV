@@ -7,19 +7,15 @@
 //!   mouth's cells open to the sky take the sky's light (ours; INFERRED, the official worlds'
 //!   covered air is mostly dark).
 //! - **Ore** is the install's resource block, kind 27 ([`ORE_KIND`]), its value the ore's model
-//!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`), buried
-//!   ([`BiomeGen::ores`]), on the ground ([`BiomeGen::surface_ores`]) and on the caves' walls, its
-//!   value drawn by tier and biome ([`ore_values`]), some fire ore ([`BiomeGen::fire_vein`]).
-//! - **Souls** are rare mix-ins to the ore ([`BiomeGen::soul`], [`SOUL_CHANCE`], [`SOUL_CHAIN`]).
+//!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`), in nodes on
+//!   the ground, buried and on the caves' walls by each biome's layers ([`super::ore`]), its
+//!   value drawn by tier and biome ([`ore_values`]) where the biome names none, some fire ore.
+//! - **Souls** are rare mix-ins to the ore ([`SOUL_CHANCE`], [`SOUL_CHAIN`]).
 //!
 //! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.6 to 10 % of
 //! the land biomes' ground, mostly at light 0; ore cells number 0.006 to 0.018 per block column.
 //!
 //! [`BiomeGen::caves`]: crate::worlds::BiomeGen::caves
-//! [`BiomeGen::ores`]: crate::worlds::BiomeGen::ores
-//! [`BiomeGen::surface_ores`]: crate::worlds::BiomeGen::surface_ores
-//! [`BiomeGen::fire_vein`]: crate::worlds::BiomeGen::fire_vein
-//! [`BiomeGen::soul`]: crate::worlds::BiomeGen::soul
 
 use libretrv_content::kiwi::Cell;
 
@@ -97,30 +93,8 @@ pub(crate) const CAVE_PILLAR_REACH: i32 = CAVE_ROOF + CAVE_MOUTH_DROP;
 /// deep keeps them, so that a tunnel that only grazes the hillside leaves no dent in it.
 pub(crate) const CAVE_MOUTH_LEAST: i32 = 3;
 
-/// The lattice of the ore clusters' spots, in blocks (ours).
-pub(crate) const ORE_STEP: i32 = 12;
-
-/// How deep under the surface a cluster's spot lies at most, in blocks (ours; OBSERVED, the
-/// official land biomes' ore lies at a median 14 to 30 blocks down, at the ninetieth percentile
-/// 21 to 60).
-pub(crate) const ORE_DEPTH: i32 = 48;
-
-/// The lattice of the surface clusters' spots, in blocks (ours, set near the official worlds'
-/// 0.4 to 1.3 surface clusters per 1,000 block columns, OBSERVED).
-pub(crate) const SURFACE_ORE_STEP: i32 = 28;
-
-/// How far above the surface a surface cluster's cells reach at most (its centre at most a block
-/// up, its radius under three; OBSERVED, the official ones reach a median 1 to 2 blocks above
-/// the ground, at the ninetieth percentile 3 to 4).
-pub(crate) const SURFACE_ORE_REACH: i32 = 4;
-
-/// The chance of a wall spot in a cave region holding a patch of ore on the caves' walls (ours;
-/// OBSERVED, the official worlds' cave walls hold a fifth to a third of their ore, in clusters of
-/// a median 3 cells, at the ninetieth percentile 12 to 19, bigger than the buried ones).
-pub(crate) const CAVE_ORE_CHANCE: f64 = 0.6;
-
 /// How far past a tunnel's radius its wall reaches, as a factor of the radius (ours): a wall
-/// patch's cells are ore only there.
+/// node's cells are ore only there.
 pub(crate) const CAVE_WALL: f64 = 1.2;
 
 /// Covered air: a carved cell, no block and no light (OBSERVED: light 0 in 89 % of the official
@@ -184,18 +158,20 @@ pub(crate) const GOLDEN_SOUL: u32 = 4;
 /// mining ores", FACT, its item's and its guide's texts; no golden holds the biome).
 pub(crate) const SOMBER_SOUL: u32 = 7;
 
-/// The chance that an ore cluster above Novice holds a soul (ours;
+/// The value of fire ore, which veins the others (FACT, the models `FUN_140454310` registers).
+pub(crate) const FIRE_ORE: u32 = 3;
+
+/// The chance that an ore node above Novice holds a soul (ours;
 /// OBSERVED, 2.4 to 3.9 % of the official clusters above Novice, 1 of 3,777 in three Novice
 /// worlds).
 pub const SOUL_CHANCE: f64 = 0.02;
 
-/// The chance of each further soul beside the last one in a cluster (ours, a
-/// chain; OBSERVED, 3 of the 46 official clusters with a soul hold
-/// two, none more).
+/// The chance of each further soul beside the last one in a node (ours, a chain; OBSERVED, 3 of
+/// the 46 official clusters with a soul hold two, none more).
 pub const SOUL_CHAIN: f64 = 0.5;
 
-/// The most souls a cluster holds (ours): the chain stops there, where one cluster with a soul in
-/// 32 would run on.
+/// The most souls a node holds (ours): the chain stops there, where one node with a soul in 32
+/// would run on.
 pub(crate) const SOUL_MOST: usize = 6;
 
 /// The name of the ore model of value `value`.
@@ -217,8 +193,8 @@ pub(crate) const fn ore_cell(value: u32) -> Cell {
     }
 }
 
-/// The ore values of a cluster in a world of `tier` in `biome`, with their weights; fire ore
-/// comes inside the clusters ([`BiomeGen::fire_vein`]). The install holds no table of ore by tier
+/// The ore values of a node in a world of `tier` in `biome`, with their weights; fire ore
+/// comes inside the nodes (data/biomes.yaml `ore.fire`). The install holds no table of ore by tier
 /// (its item and guide texts name biomes only, FACT), so the tiers' mixes are what the goldens
 /// show (OBSERVED: a Novice world's ore is common but for some cinnabar; the Master, Adept 5 and
 /// Uber 9 worlds' about two thirds common, a fifth uncommon, then rare and fire; the tundra
@@ -226,10 +202,7 @@ pub(crate) const fn ore_cell(value: u32) -> Cell {
 /// lower ores; cinnabar lies in one Novice world's second highlands at 5 %, not in another's, so
 /// trvd's one highlands holds 3 %). The Adept and Expert tiers, which no golden holds, step
 /// from the Novice mix to the Master one (ours). The star of those worlds is the golden soul,
-/// which comes as a mix-in ([`BiomeGen::soul`]).
-///
-/// [`BiomeGen::fire_vein`]: crate::worlds::BiomeGen::fire_vein
-/// [`BiomeGen::soul`]: crate::worlds::BiomeGen::soul
+/// which comes as a mix-in (data/biomes.yaml `ore.soul`).
 #[must_use]
 pub fn ore_values(tier: ZoneLevel, biome: Biome) -> Vec<(u32, u32)> {
     let novice = tier == ZoneLevel::NOVICE;

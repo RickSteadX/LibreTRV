@@ -100,7 +100,7 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 84] = [
+pub const METHODS: [&str; 87] = [
     "status",
     "server.metrics",
     "telemetry.report",
@@ -158,6 +158,9 @@ pub const METHODS: [&str; 84] = [
     "metrics.set",
     "badges.list",
     "badges.grant",
+    "adventures.show",
+    "adventures.grant",
+    "adventures.complete",
     "boards.show",
     "boards.clear",
     "daily.set",
@@ -480,6 +483,18 @@ pub enum Request {
     /// its group's next; [`BadgesReport`](crate::results::BadgesReport).
     #[serde(rename = "badges.grant")]
     BadgesGrant(BadgesGrantParams),
+    /// `adventures.show`: an account's adventures, held and done, and today's counts;
+    /// [`AdventuresReport`](crate::results::AdventuresReport).
+    #[serde(rename = "adventures.show")]
+    AdventuresShow(AccountParams),
+    /// `adventures.grant`: an adventure given to a player in a world as its giver would, past the
+    /// giver's offer but under the client's limits; [`AdventuresReport`](crate::results::AdventuresReport).
+    #[serde(rename = "adventures.grant")]
+    AdventuresGrant(AdventureParams),
+    /// `adventures.complete`: a held adventure of a player in a world completed and paid as play
+    /// would; [`AdventuresReport`](crate::results::AdventuresReport).
+    #[serde(rename = "adventures.complete")]
+    AdventuresComplete(AdventureParams),
     /// `boards.show`: a leaderboard's rows in its current period, or the one before;
     /// [`BoardReport`](crate::results::BoardReport).
     #[serde(rename = "boards.show")]
@@ -1301,6 +1316,16 @@ pub struct TomeSetParams {
     pub clear: bool,
 }
 
+/// Parameters of `adventures.grant` and `adventures.complete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdventureParams {
+    /// The account.
+    pub account: AccountRef,
+    /// The adventure's id: `adv_geode_gabbro_interact_critter`.
+    pub id: String,
+}
+
 /// Parameters of `badges.grant`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2023,6 +2048,9 @@ impl Request {
             Self::MetricsSet(_) => "metrics.set",
             Self::BadgesList(_) => "badges.list",
             Self::BadgesGrant(_) => "badges.grant",
+            Self::AdventuresShow(_) => "adventures.show",
+            Self::AdventuresGrant(_) => "adventures.grant",
+            Self::AdventuresComplete(_) => "adventures.complete",
             Self::BoardsShow(_) => "boards.show",
             Self::BoardsClear(_) => "boards.clear",
             Self::DailySet(_) => "daily.set",
@@ -2082,6 +2110,7 @@ impl Request {
             | Self::ProgressionShow(_)
             | Self::MetricsShow(_)
             | Self::BadgesList(_)
+            | Self::AdventuresShow(_)
             | Self::BoardsShow(_)
             | Self::ChallengeShow
             | Self::TradeList
@@ -2127,6 +2156,8 @@ impl Request {
             | Self::ClaimsGrant(_)
             | Self::MetricsSet(_)
             | Self::BadgesGrant(_)
+            | Self::AdventuresGrant(_)
+            | Self::AdventuresComplete(_)
             | Self::BoardsClear(_)
             | Self::DailySet(_)
             | Self::TomeSet(_)
@@ -2192,11 +2223,11 @@ impl Request {
             Self::WorldCreate(params)
                 if matches!(
                     params.kind,
-                    WorldKind::Run | WorldKind::TowerLobby | WorldKind::Club
+                    WorldKind::Run | WorldKind::TowerLobby | WorldKind::Club | WorldKind::SkyRealm
                 ) =>
             {
                 Err(InvalidValue::new(
-                    "run, tower_lobby and club worlds are trvd's own",
+                    "run, tower_lobby, club and sky_realm worlds are trvd's own",
                 ))
             }
             Self::WorldCreate(params) => match (&params.name, params.tier) {
@@ -2248,6 +2279,9 @@ impl Request {
                 check_free_text("club", &params.club)
             }
             Self::ChallengeStart(params) => check_free_text("key", &params.key),
+            Self::AdventuresGrant(params) | Self::AdventuresComplete(params) => {
+                check_free_text("id", &params.id)
+            }
             Self::ProgressionSet(params) => check_free_text("system", &params.system)
                 .and_then(|()| check_free_text("node", &params.node)),
             Self::MobTitan(MobTitanParams { floor: 0, .. }) => {
@@ -2983,6 +3017,26 @@ mod tests {
                     {"account": 3, "group": "boxesopened_badge", "rank": 0}}),
             ),
             (
+                Request::AdventuresShow(account(3)),
+                json!({"method": "adventures.show", "params": {"account": 3}}),
+            ),
+            (
+                Request::AdventuresGrant(AdventureParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    id: "adv_geode_gabbro_interact_critter".into(),
+                }),
+                json!({"method": "adventures.grant", "params":
+                    {"account": 3, "id": "adv_geode_gabbro_interact_critter"}}),
+            ),
+            (
+                Request::AdventuresComplete(AdventureParams {
+                    account: AccountRef::Id(AccountId(3)),
+                    id: "adv_geode_gabbro_interact_critter".into(),
+                }),
+                json!({"method": "adventures.complete", "params":
+                    {"account": 3, "id": "adv_geode_gabbro_interact_critter"}}),
+            ),
+            (
                 Request::BoardsShow(BoardsShowParams {
                     board: -1,
                     last: true,
@@ -3274,6 +3328,8 @@ mod tests {
             "claims.grant",
             "metrics.set",
             "badges.grant",
+            "adventures.grant",
+            "adventures.complete",
             "boards.clear",
             "daily.set",
             "tome.set",

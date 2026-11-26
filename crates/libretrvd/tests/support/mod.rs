@@ -904,6 +904,10 @@ impl Client {
         loop {
             match self.read(TIMEOUT).await {
                 Some(Read::Message(message)) if message.type_id == wire::NetKeepalive::TYPE_ID => {}
+                // The custom items' string notices every world entry carries
+                // (`protocol::custom_item_notices`), which no test waits on.
+                Some(Read::Message(message))
+                    if message.type_id == wire::WorldLocalizedNotice::TYPE_ID => {}
                 Some(Read::Message(message)) if self.mob_chatter(&message) => {}
                 Some(Read::Message(message)) => return message,
                 Some(Read::Closed) => panic!("the server closed the connection"),

@@ -236,6 +236,26 @@ impl PlacedObjects<'_> {
         Ok(removed)
     }
 
+    /// Turns one object to `rotation` quarter turns in place, its id and storage kept (a gameplay
+    /// write, not audited), and returns it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::ObjectNotFound`], [`StoreError::InvalidInput`] for a rotation out of range.
+    pub fn turn(&mut self, id: ObjectId, rotation: u8) -> Result<PlacedObject> {
+        if rotation >= OBJECT_ROTATIONS {
+            return Err(StoreError::InvalidInput(format!(
+                "an object's rotation must be below {OBJECT_ROTATIONS} quarter turns"
+            )));
+        }
+        let conn = &self.store.conn;
+        conn.execute(
+            "UPDATE placed_objects SET rotation = ?2 WHERE id = ?1",
+            params![id, rotation],
+        )?;
+        get(conn, id)?.ok_or(StoreError::ObjectNotFound(id))
+    }
+
     /// The object with this id, if it is stored.
     pub fn get(&self, id: ObjectId) -> Result<Option<PlacedObject>> {
         get(&self.store.conn, id)

@@ -35,6 +35,9 @@ text_enum! {
         Club => "club",
         /// A vault club's world, made and kept as a club's.
         VaultClub => "vault_club",
+        /// The Sky Realm, the Radiant Ruins: generated from its seed and recipe version as a world
+        /// of a tier is, with no tier, and gone once it expired and its players left.
+        SkyRealm => "sky_realm",
     }
 }
 
@@ -70,7 +73,7 @@ pub struct World {
     /// For the one adventure world of a zone level, that level: 0 (Novice) to [`MAX_TIER`]
     /// (Uber 12). `None` for every other world.
     pub tier: Option<u8>,
-    /// For a world of a tier, the version of the built-in recipe it was made with
+    /// For a world of a tier and the Sky Realm, the version of the built-in recipe it was made with
     /// ([`Worlds::regenerate`] changes it), so that it stays the same world after an upgrade; for a
     /// club's world, the version of the club world template it was made with, which it keeps.
     pub recipe: Option<u32>,
@@ -332,6 +335,8 @@ impl Worlds<'_> {
         }
         match (world.tier, world.recipe) {
             (None, None) => {}
+            // The Sky Realm has a recipe and no tier.
+            (None, Some(recipe)) if world.kind == WorldKind::SkyRealm && recipe >= 1 => {}
             (Some(tier), Some(recipe)) => {
                 if world.kind != WorldKind::Adventure || tier > MAX_TIER || recipe == 0 {
                     return Err(StoreError::InvalidInput(format!(
@@ -406,6 +411,22 @@ impl Worlds<'_> {
                     "SELECT {WORLD_COLUMNS} FROM worlds WHERE tier = ?1 ORDER BY id DESC LIMIT 1"
                 ),
                 [tier],
+                world_from_row,
+            )
+            .optional()?)
+    }
+
+    /// The newest world of `kind`, if one was made: the Sky Realm's takes over from an expired one
+    /// while that one keeps its players (trvd's `world.lifetime`).
+    pub fn newest_of_kind(&self, kind: WorldKind) -> Result<Option<World>> {
+        Ok(self
+            .store
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {WORLD_COLUMNS} FROM worlds WHERE kind = ?1 ORDER BY id DESC LIMIT 1"
+                ),
+                [kind],
                 world_from_row,
             )
             .optional()?)
@@ -511,8 +532,8 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Deletes `world`, a run's world, or a hub or an adventure world that has expired (trvd's
-    /// `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
+    /// Deletes `world`, a run's world, or a hub, an adventure world or the Sky Realm that has
+    /// expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
     /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
     /// Shadow Tower's lobby, a cornerstone world and a club's world are refused: they never go.
     pub fn delete(&mut self, actor: Actor, world: WorldId) -> Result<()> {
@@ -520,7 +541,7 @@ impl Worlds<'_> {
         let row = load_world(&tx, world)?;
         if !matches!(
             row.kind,
-            WorldKind::Run | WorldKind::Hub | WorldKind::Adventure
+            WorldKind::Run | WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm
         ) {
             return Err(StoreError::InvalidInput(format!(
                 "world {world} is a {} world, which is never deleted",

@@ -477,13 +477,16 @@ pub struct WorldAssignment {
     /// The world kind, field 4: 10 for the hub and 12 for an adventure world in S1 (INFERRED
     /// meaning).
     pub world_kind: Option<u32>,
+    /// Field 6: -1 in the hub, 4 in the Sky Realm, absent in S1's Novice world (OBSERVED;
+    /// INFERRED the zone level).
+    pub zone_level: Option<i32>,
 }
 
 /// Longest address text quoted in an error.
 const MAX_QUOTED_ADDRESS: usize = 96;
 
 /// Reads the world assignment of `NM_WORLD_INFO` (login §3.1):
-/// `{1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1, 7: 32}`. Fields 3, 6 and 7 are
+/// `{1: "<host>:<port>", 2: world id, 3: "*", 4: world kind, 6: -1, 7: 32}`. Fields 3 and 7 are
 /// not used.
 ///
 /// The address is one string, the port the digits after the last `:`. The host may be a DNS name,
@@ -506,6 +509,7 @@ pub fn world_assignment(info: &msgs::NmWorldInfo) -> Result<WorldAssignment, Str
             address,
             world_id: info.world_id.and_then(nonzero),
             world_kind: info.world_kind,
+            zone_level: info.unknown_6,
         }),
         None => Err(text.chars().take(MAX_QUOTED_ADDRESS).collect()),
     }

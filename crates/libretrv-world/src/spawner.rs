@@ -3,10 +3,11 @@
 //! the world is loaded.
 //!
 //! A column's residents ([`populate`]) are drawn from the world's seed and the column alone, when
-//! it first lies in a living player's stream circle; a killed one is gone for good, across restarts
-//! too (libretrv-store's `dead_residents`), until a `world reset`. A resident is a mob only while a
-//! living player is within `wake_radius` of its home, and sleeps again after `sleep_after`
-//! (data/tuning.yaml's `spawner`).
+//! it first lies in a living player's stream circle, by the rule of its middle's biome
+//! (biomes.yaml's `residents`); a killed one is gone for good, across restarts too
+//! (libretrv-store's `dead_residents`), until a `world reset`, unless its rule brings it back
+//! `respawn` later. A resident is a mob only while a living player is within `wake_radius` of its
+//! home, and sleeps again after `sleep_after` (data/tuning.yaml's `spawner`).
 //!
 //! The official worlds (OBSERVED, six adventure connections of three goldens): spawner entities
 //! (kind 0x50 with component 0x8C, docs/research/s7-spawn-and-chat.md section 2.3) stood in 2 to
@@ -17,21 +18,12 @@
 //! `0x14113a650` on); trvd's residents keep the official density.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::columns::COLUMN_EDGE;
 use crate::data::{Data, MobId};
 use crate::events::EntityId;
 use crate::worlds::Biome;
-
-/// The share of a world's land columns that hold a group of mobs. Ours, from the official worlds:
-/// spawners stood in 2 to 6 % of their columns, one or two to a column, and about as many mobs
-/// again lived away from any spawner, about 0.08 to 0.12 mobs a column in all (OBSERVED, six
-/// adventure connections of three goldens).
-const GROUP_SHARE: f32 = 0.06;
-
-/// The most mobs of one group (OBSERVED: one or two spawners to a column, one mob to a spawner).
-const GROUP_MAX: u32 = 2;
 
 /// No mob lives this near the world's spawn point on the ground plane, in blocks (ours:
 /// a roster mob's 0x56 f6 and a margin, so that a player who arrives or respawns there
@@ -50,6 +42,8 @@ pub struct Resident {
     pub home: [i32; 3],
     /// Which way it faces when it wakes, in radians.
     pub yaw: f32,
+    /// How long after its death it comes back; `None`, never.
+    pub respawn: Option<Duration>,
 }
 
 /// Where a resident is (module docs).
@@ -61,13 +55,16 @@ pub(crate) enum State {
     Awake(EntityId),
     /// Killed: gone for good.
     Dead,
+    /// Killed, back asleep at home at this instant.
+    Resting(Instant),
 }
 
 /// What [`populate`] needs to know of the world's ground.
 pub trait Ground {
     /// The block a mob of the open ground stands in at the block column `(x, z)`, if it may
-    /// stand there (dry open ground out of the caves' mouths and the dungeons).
-    fn floor(&self, x: i32, z: i32) -> Option<i32>;
+    /// stand there (dry open ground out of the caves' mouths and `clear` blocks or more from the
+    /// dungeons).
+    fn floor(&self, x: i32, z: i32, clear: i32) -> Option<i32>;
     /// The biome at the block column `(x, z)`.
     fn biome(&self, x: i32, z: i32) -> Biome;
 }
@@ -86,18 +83,21 @@ pub fn populate(
     known: &dyn Fn(MobId) -> bool,
 ) -> Vec<Resident> {
     let mut draws = Draws::of_column(seed, origin);
-    if draws.unit() >= GROUP_SHARE {
+    let middle = ground.biome(origin[0] + COLUMN_EDGE / 2, origin[1] + COLUMN_EDGE / 2);
+    let rule = &data.biome(middle).residents;
+    if draws.unit() >= rule.share {
         return Vec::new();
     }
     // The group's count, then where it gathers: a spot of the column with room around it.
-    let count = 1 + ((draws.unit() * GROUP_MAX as f32) as u32).min(GROUP_MAX - 1);
+    let most = rule.most;
+    let count = 1 + ((draws.unit() * most as f32) as u32).min(most - 1);
     let edge = COLUMN_EDGE;
     let mut residents = Vec::new();
     for _ in 0..count {
         let spot = (0..SPOT_TRIES).find_map(|_| {
             let x = origin[0] + draws.below(edge);
             let z = origin[1] + draws.below(edge);
-            let y = ground.floor(x, z)?;
+            let y = ground.floor(x, z, rule.clear)?;
             let away = (x as f32 + 0.5 - spawn[0]).hypot(z as f32 + 0.5 - spawn[2]);
             let free = !residents
                 .iter()
@@ -119,7 +119,13 @@ pub fn populate(
         }
         let kind = choices[((draws.unit() * choices.len() as f32) as usize).min(choices.len() - 1)];
         let yaw = draws.unit() * std::f32::consts::TAU - std::f32::consts::PI;
-        residents.push(Resident { kind, home, yaw });
+        let respawn = rule.respawn;
+        residents.push(Resident {
+            kind,
+            home,
+            yaw,
+            respawn,
+        });
     }
     residents
 }
@@ -166,6 +172,27 @@ impl Spawner {
         self.columns.insert(origin, column);
     }
 
+    /// The resident of the mob `entity`, awake, killed at `now`: dead, or resting until its
+    /// respawn.
+    pub(crate) fn killed(&mut self, entity: EntityId, now: Instant) {
+        let column = self.awake.get(&entity);
+        let slot = column.and_then(|&(origin, index, _)| self.columns.get(&origin)?.get(index));
+        let state = match slot.and_then(|(resident, _)| resident.respawn) {
+            Some(respawn) => State::Resting(now + respawn),
+            None => State::Dead,
+        };
+        self.settle(entity, state);
+    }
+
+    /// The residents resting whose respawn is due by `now` are asleep at home again.
+    pub(crate) fn rested(&mut self, now: Instant) {
+        for (_, state) in self.columns.values_mut().flatten() {
+            if matches!(*state, State::Resting(due) if due <= now) {
+                *state = State::Asleep;
+            }
+        }
+    }
+
     /// The resident of the mob `entity`, awake, set to `state`.
     pub(crate) fn settle(&mut self, entity: EntityId, state: State) {
         if let Some((origin, index, _)) = self.awake.remove(&entity)
@@ -187,7 +214,7 @@ impl Spawner {
         self.buried.clear();
         self.unsaved.clear();
         for (_, state) in self.columns.values_mut().flatten() {
-            if *state == State::Dead {
+            if matches!(*state, State::Dead | State::Resting(_)) {
                 *state = State::Asleep;
             }
         }
@@ -201,6 +228,40 @@ impl Spawner {
     /// The first `count` of [`Spawner::unsaved`] are written.
     pub(crate) fn saved(&mut self, count: usize) {
         self.unsaved.drain(..count.min(self.unsaved.len()));
+    }
+}
+
+/// The open ground of an adventure world as [`populate`] reads it.
+pub struct OpenGround<'a> {
+    /// The ground.
+    pub ground: &'a crate::AdventureGround,
+    /// The world's bounds.
+    pub bounds: &'a libretrv_store::Aabb,
+}
+
+impl Ground for OpenGround<'_> {
+    /// On the ground's top, above the sea, out of a cave's mouth, `clear` blocks or more from the
+    /// dungeons and the spawn shrines and inside the world's bounds; in the Sky Realm on an island's grass or dirt with
+    /// nothing over it.
+    fn floor(&self, x: i32, z: i32, clear: i32) -> Option<i32> {
+        let height = self.ground.height(x, z);
+        let ground = match self.ground.sky() {
+            Some(sky) => sky.land().natural_top(x, z) == Some((height, true)),
+            None => height > crate::adventure::SEA_LEVEL && !self.ground.open(x, z),
+        };
+        (ground
+            && self.ground.dungeons_covering(x, z, clear).is_empty()
+            && !self.ground.near_shrine(x, z, clear)
+            && self.bounds.contains(x, height + 1, z))
+        .then_some(height + 1)
+    }
+
+    fn biome(&self, x: i32, z: i32) -> crate::worlds::Biome {
+        self.ground
+            .zone_at(x, z)
+            .map_or(crate::worlds::Biome::Sea, |zone| {
+                self.ground.recipe().zones[zone].biome
+            })
     }
 }
 
@@ -240,7 +301,7 @@ mod tests {
     struct Flat;
 
     impl Ground for Flat {
-        fn floor(&self, x: i32, _z: i32) -> Option<i32> {
+        fn floor(&self, x: i32, _z: i32, _clear: i32) -> Option<i32> {
             (x >= 0).then_some(11)
         }
         fn biome(&self, x: i32, _z: i32) -> Biome {
@@ -249,6 +310,10 @@ mod tests {
     }
 
     const FAR: [f32; 3] = [-10_000.0, 0.0, -10_000.0];
+
+    /// The highlands' rule, biomes.yaml's top row's.
+    static RULE: std::sync::LazyLock<&crate::data::Residents> =
+        std::sync::LazyLock::new(|| &Data::builtin().biome(Biome::Highlands).residents);
 
     #[test]
     fn a_column_s_residents_are_the_same_every_time_and_stand_in_it() {
@@ -263,7 +328,7 @@ mod tests {
                 residents,
                 populate(7, origin, &Flat, FAR, Data::builtin(), &all)
             );
-            assert!(residents.len() <= GROUP_MAX as usize);
+            assert!(residents.len() <= RULE.most as usize);
             for resident in &residents {
                 assert!((origin[0]..origin[0] + 16).contains(&resident.home[0]));
                 assert!((origin[1]..origin[1] + 16).contains(&resident.home[2]));
@@ -276,9 +341,9 @@ mod tests {
         }
         // About the share of columns, about two a group.
         let share = groups as f32 / columns as f32;
-        assert!((share - GROUP_SHARE).abs() < 0.04, "{share}");
+        assert!((share - RULE.share).abs() < 0.04, "{share}");
         assert!(
-            mobs > groups && mobs < groups * GROUP_MAX as usize,
+            mobs > groups && mobs < groups * RULE.most as usize,
             "{mobs} {groups}"
         );
         // Another world, other residents.

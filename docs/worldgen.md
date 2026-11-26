@@ -1,7 +1,7 @@
 # World generation
 
-The ground behind the hub's plaza (sections 1 to 5) and the adventure worlds' ground, decorations, caves, ore,
-dungeons and lots (sections 6 to 10): the facts trvd's generators rest on and what the official worlds hold, per
+The ground behind the hub's plaza (sections 1 to 5), the adventure worlds' ground, decorations, caves, ore,
+dungeons and lots (sections 6 to 10) and the Sky Realm's ground (section 11): the facts trvd's generators rest on and what the official worlds hold, per
 biome. The generators' design is in their module docs (`libretrv_world::worldgen`, `libretrv_world::adventure` and its
 modules; fuller text: `git show 7d24e254:crates/libretrv-world/src/worldgen.rs` and `adventure.rs`). The design study
 and the cost and test notes are whole in `git show 7d24e254:docs/worldgen.md`. Markers as in the docs.
@@ -133,7 +133,13 @@ tier, seed and recipe version and the position; its profile id is `adventure/1 t
 The zone the client's own layout gives the column's centre (`libretrv_world::zones`, the port of
 [research/w2-zone-layout-and-map.md](research/w2-zone-layout-and-map.md) sections 3 and 4) gives its biome, and
 the biome its ground. The map draws the same zones (w2 section 5), so the ground under every cell of the map is
-that cell's zone's: parity by construction.
+that cell's zone's: parity by construction. The client's borders are not the straight Voronoi edges: it cuts each
+cell's edges into points at most 20 blocks apart and moves each by a seed-free simplex warp of up to 10 blocks in x
+and in z (FACT, `FUN_140952c40`, ported bit for bit; `ZoneLayout::warped_cell_at`), so every border is a wavy line
+with features of about 70 blocks. A column takes the cell whose warped outline holds it, in every world kind; the
+height blend below still measures straight distances to sites. OBSERVED, the Radiant Ruins capture: of the columns
+the straight border gives the islands but the warped one the big island, 94.9 % are land, the big island's share;
+of those it gives the other way, 30.7 %, the islands'.
 
 - **Height**: each biome has a field, its base plus its relief times three octaves of value noise of its
   wavelength (the hub ground's noise, section 2), the rolling ground, plus its hills (`adventure::Hills`): where a slower noise of their own passes a level they rise over the rolling ground to
@@ -173,7 +179,7 @@ blocks:
 | cursed vale | 90 | 12 | 96 | 36, 10, 144, 0.15, 0.35, 20, 0.3 | grass 1, dirt 1, stone 1 |
 | fae forest | 94 | 14 | 96 | 36, 0, 128, 0.10, 0.4, 0, 0.15 | grass 4, dirt 3, stone 3 |
 | desert frontier | 82 | 8 | 96 | 32, 10, 128, 0.15, 0.15, 0, 0.6 | grass 6, dirt 5, stone 5 |
-| permafrost | 104 | 5 | 128 | 50, 0, 144, 0.36, 0.3, 20, 1.0 | snow (kind 100), tundra dirt (kind 102), stone 6 |
+| permafrost | 104 | 6 | 128 | 50, 0, 144, 0.36, 0.3, 20, 1.0 | snow (kind 100), tundra dirt (kind 102), stone 6 |
 | candoria | 102 | 14 | 48 | 50, 0, 144, 0.20, 0.35, 10, 0.7 | grass 7, dirt 6, stone 7 |
 | dragonfire peaks | 104 | 14 | 144 | 60, 0, 192, 0.10, 0.45, 40, 0.5 | grass 5, dirt 4, stone 4 |
 | radiant ruins | 92 | 12 | 96 | as the cursed vale's | grass 9, dirt 8, stone 9 |
@@ -239,6 +245,51 @@ No overhangs but a cave's mouth. Trees and decorations came with W5 (section 7),
 hills' shapes are ours: the official generator's are the server's, and trvd matches what the goldens count, not
 their shapes. The client's alternate biomes (zone f20) stay unused, as in the official worlds.
 
+### The spawn shrines
+
+`libretrv_world::adventure::shrines`, the official server's outposts. Every official adventure world's 8 starting
+zones carry `startingzone` and `peaceful` and each names a `biome/gen/target_outpost_<biome>` list (OBSERVED, 6 of
+6 worlds in three goldens); s1 shows two whole shrines and its map two type-6 records, so INFERRED one shrine a
+starting zone, the world spawn one of them. The install ships no pad (FACT): each is the dungeon archive's
+`shrine/<folder>/spawn_pad_01`, read in place from `world.dungeon_archive` as a one-piece kit.
+
+- **The pad** (FACT, the archive): 41 × 44 × 41, its plug at local (0, 5, 0); stone steps from y 0 to 7 rising three
+  cells over its ground, about 31 blocks across at the bottom and 27 at the walking floor (the top of y 7); carves
+  around them from y 5 to 8 and over the box at y 43; two radiant torches; the beam
+  (`placeable/deco/tutorial_tower_beam`, kind 59) at y 32 over the plug; three updraft sources. Its objects: the
+  biome's adventure giver, the Outpost Merchant, the catastrophe pentapod, the biome's workbench, the Loot
+  Collector, the armor forge, the Rejuvenation Station, the Rally Blade, the personal chest, the how-to sign and a
+  sign record; the Highlands pad adds the tutorial Qubesly and the donation bench. The pads differ by an anchor or
+  two (the peaceful one has no giver and no workbench, the Sundered Uplands' a buff merchant in the giver's place).
+- **Which pad** (data/kits.yaml `spawn_shrines`): trvd's starting zones are all peaceful hills (section 6), so a
+  peaceful starting zone takes its tier's outpost, as the official worlds' starting zones hold: Highlands from Novice
+  (OBSERVED; Adept and Elite INFERRED), Frontier from Master and Candy from Uber 1 (OBSERVED in one world each; Uber
+  9's eight mixed biomes INFERRED as Candy). Each has its adventure giver. Any other starting zone takes its biome's
+  pad, else the fallback, the Highlands'. The peaceful pad itself has no giver (FACT) and is not drawn.
+- **Where it stands**: the spawn's shrine with its plug on the spawn's column, its floor the plateau, turned 180°
+  (OBSERVED, the fitted shrines of six worlds); each other starting hex's on its site, else its centre, turned by a
+  draw (ours; OBSERVED, another world's second shrine turned a quarter), its floor the median ground around it and
+  its ramp as a land dungeon's (section 9), inside its hex's cell with the clear margin. As every kit, its plug
+  stands one cell over its floor.
+- **Its ground and cells**: flat at its floor under its footprint, easing back around it; no plant, decoration, cave
+  mouth, surface ore, lot or wild mob beside it. Its cells take the place of the ground, colours as structure, every
+  block protected and with the no-item bit as the Sky Realm's arrival's (OBSERVED there, UNKNOWN on a land shrine);
+  an upward updraft source lifts its air current as in the Sky Realm (section 11). The world map lists it as an
+  outpost (type 6) at its beam (ours). The profile id names the shrines (`shrines=<digest>`); version 17 brought
+  them, so a stored world of version 16 is made anew.
+- **The arrival**: the spawn's column tops out at the beam, which stops no player, so a player arrives on it and
+  falls about 24 blocks onto the floor. OBSERVED: s1's first move stood at the shrine's centre about a block under
+  its beam, falling; INFERRED that the official arrival began on the beam. The respawn and the void's rescue go to
+  the same spawn.
+- **Its objects** stand as the world's (form A), turned with the pad, each NPC creature running its brain as the
+  official server bore them (docs/flows.md, Spawn shrines); one anchored under the walking floor (the
+  Qubesly) stands on it (ours). The sign record and event NPCs are left out. trvd serves the giver, born with its offer in its 0x336 s1.0
+  as the client's prompt needs (FACT; docs/flows.md, Adventures), the workbench and the donation bench, the Loot Collector, the Rejuvenation Station and the personal
+  chest, and the Outpost Merchant, the pentapod and the armor forge as stores, born with the official catalogs
+  data/merchants.yaml holds (docs/flows.md, Merchants). The Rally Blade, the how-to sign and the Qubesly stand as
+  decoration.
+- **Without the archive** no shrine stands, and the spawn keeps its plateau (ours).
+
 ## 7. Trees, plants and decorations
 
 Code: `libretrv_world::adventure::decorations`. What grows
@@ -247,7 +298,9 @@ the map columns as their voxels' cells, as the official worlds write their trees
 
 A blueprint voxel of type 18, 21, 54, 55 or 56 writes a cell of that kind, data `0xRRGGBB`, light 0; glass and
 glow carry wire bit 29, which gives no item, as every official one has it ([research/drops.md](research/drops.md)
-section 1).
+section 1). Two more types stand in the Radiant Ruins' blueprints alone (FACT, the install): an updraft source
+(158) keeps its colour, which is its strength, its flags and bits 29 and 30, and still water (19) its turn, both
+turned with their decoration (section 11).
 
 ### What the official worlds hold
 
@@ -294,8 +347,10 @@ and so on).
 - **trvd** (biomes.yaml `plants`): those plants at those shares where a capture holds the biome, the `smalldeco`
   items of the biome elsewhere (ours). A column's own draw picks at most one; it stands above the surface but on
   the shore, under the sea or within the spawn's plateau, a turn drawn too, light 15, and its chunk gets a block
-  entity on it with the body `1E` (`ChunkRecords::encode`, `ColumnData::set_records`). A decoration's cell takes a
-  plant's place, and its block entity goes with it. A plant is a block for the instance, as a captured column's
+  entity on it with the body `1E` (`ChunkRecords::encode`, `ColumnData::set_records`). A row that names a prefab,
+  as the Sky Realm's moon bulb `[63, 0, 0.00004, plant/bulb_moon]`, gives its block entity the body
+  `08 <length> <path> 10 00 1E` (OBSERVED, 38 of 38 moon bulbs). A decoration's cell takes a plant's place, and
+  its block entity goes with it. A plant is a block for the instance, as a captured column's
   model cells are.
 
 s9 section 5 had left the tail's form UNKNOWN because it read the columns two bytes off
@@ -304,9 +359,10 @@ kept are whole: their model cells carry their block entities as the new capture'
 
 ## 8. Caves and ore
 
-Code: `libretrv_world::adventure::underground`, and the ore's drop in `libretrv_world::drops`.
-Under an adventure world's surface run caves, and the resource block lies in clusters, buried, on the caves'
-walls and on the ground, some with souls mixed in.
+Code: `libretrv_world::adventure::underground` (caves), `libretrv_world::adventure::ore` (one ore generator for
+every biome and the Sky Realm), and the ore's drop in `libretrv_world::drops`. Under an adventure world's surface
+run caves, and the resource block lies in nodes, buried, on the caves' walls and on the ground, some with souls
+mixed in.
 
 In a release build a column takes 1.3 to 1.9 ms to make and about 0.5 ms to encode.
 
@@ -368,11 +424,55 @@ biome, a depth counted from the column's highest ground cell:
 - **Surfaces** (`private_ground_of_the_official_worlds`, the same goldens): the biome's grass tops 63 to 94 % of
   the land biomes' columns, stone 1 to 29 % and soil up to 14 %.
 
+### The ore generator
+
+One generator makes every ore node, in the land worlds and in the Sky Realm. Each biome's row of data/biomes.yaml
+names its `ore`: its values (or the tier's mix), its fire share, its soul and its layers of nodes. A zone without a
+layer has no ore, as an official zone without a `biome/gen/ore_*` layer has none (OBSERVED in the Radiant Ruins).
+
+- **A node grows by a star walk of pairs.** From its seed, walks of `walk` steps start at the layer `start`. Each
+  step stamps its cell and one of its four horizontal neighbours, then moves to one of its 18 face-or-edge
+  neighbours inside the band. The node stops at its cap or after `budget` stamps per cell of the cap, so about half
+  of the nodes stop short. Its cells replace the ground's own (grass, dirt, stone) and, on the surface, fill air.
+- **Size:** a fixed cap (the sky's 35) or a geometric cap of a mean (the land's).
+- **Placement:** per 64-block square, candidate seeds at random block columns. A candidate within `spacing` of one of
+  higher priority is dropped, and the candidates' count is solved so that `rate` nodes per 1,000 eligible columns
+  stay. The result depends on no order. A surface seed stands on a column's top, a buried one `depth` under it, a
+  wall one on a tunnel's wall. A buried node's cells show only in solid ground, a wall node's only on the wall. A
+  surface node's cells above the ground stand on the ground or on more ore, unless its layer `hang`s.
+- **Node size option:** `ore.node_scale` in data/tuning.yaml (1, the official size), or a world's
+  `world.ore_node_scale`, 0.25 to 8. At a scale `s`, a cap holds `s` times the cells and a mean is `s` times as
+  large; the walks, the band and the spacing grow by the cube root of `s`, each rounded up by the chance of its
+  fraction. Nodes stand as often as at 1, up to the most their spacing leaves room for (the sky's 0.55 per 1,000
+  columns at 8), so ore per column grows with `s`. A scale other than 1 is in the ground's profile id (` ore=2`).
+
+The model's shape is fitted to the Radiant Ruins capture's 975 nodes (OBSERVED).
+`private_sky_of_the_official_worlds` measures the official world's ore and trvd's for the same seed and the same
+2,430,976 block columns:
+
+| Sky ore (cap 35, budget 1.2, band [-2, +1], start -1, walk 3, rate 1.34, spacing 12) | Official (OBSERVED) | trvd |
+|---|---|---|
+| nodes of 20 cells or more (26-connected) per 1,000 natural tops of the islands' zone | 1.41 | 1.39 |
+| their cells p10, median, p90; share at 35 | 29, 35, 35; 51 % | 30, 34, 35; 49 % |
+| their layers | 3 or 4 | 3 or 4 |
+| ore cells; tops of ore | 29,941; 1.0 % | 32,983; 0.9 % |
+| nearest seed | 11 or more | 12 or more |
+
+The model makes the top layer too thin and none of the 35-cell nodes' lone cells (0.44 a node, OBSERVED). The land
+layers (surface, buried, wall) are INFERRED: section 8's goldens are gone from the machine, so their sizes and rates
+are fitted through the model to the numbers above. Measured on two worlds of trvd
+(`caves_and_ore_lie_where_they_belong`, 36,864 block columns each), the land ore is 0.012 to 0.014 cells per block
+column, 20 to 23 % on the ground, 24 to 31 % in cave walls and 46 to 56 % buried, in 6-connected clusters of a
+median 2 cells and a p90 of 5 or 6, with 1.2 to 1.5 clusters touching the ground per 1,000 block columns; the
+official worlds' are 0.007 to 0.028, 9 to 37 %, 15 to 40 % and 45 to 57 %, clusters of a median 1 or 2 and a p90 of 3
+to 17, and 0.35 to 1.65 on the ground per 1,000. `private_underground_of_the_official_worlds` prints each biome's
+26-connected nodes for the next land capture to re-fit the land rows.
+
 ### What stays ours
 
-The carving, the mouths and every rate and shape. The official caves' generator is the server's; trvd matches
-what the goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting layer the official zones
-name (research/w3-world-data-and-content.md section 5), stay out.
+The carving, the mouths and every rate and shape but the sky ore's. The official caves' generator is the server's;
+trvd matches what the goldens count, not their shapes. The two-level biome's overhang, and the cave harvesting
+layer the official zones name (research/w3-world-data-and-content.md section 5), stay out.
 
 ## 9. Dungeons
 
@@ -436,6 +536,18 @@ An adventure world's dungeons are kits of pieces assembled by the client's gener
   plants' in the chunk, but stations, NPCs, signs, portals and LEDs (kinds 5, 7, 61, 76, 77, 94) are left out with
   theirs, as are the unnamed kinds 66, 72 and 82 until a capture shows them drawn; small spikes
   are hard (value 8) and turrets on.
+- A biome whose row gives `air` (the Sky Realm's islands, section 11) places its lairs in the air instead: the hex's
+  count by the row's weights, each a design not yet used in the hex, at up to 8 points of the hexagon, its record (its
+  boss spot) at a height drawn from the row's deciles, its root's plug where that puts it, no floor and no ramp. Only
+  the spawn's hex holds none; it keeps inside its cell with 3 blocks around it, 6 blocks from the hex's other lairs and
+  within the world's height, with no natural ground over it. Its cells take the place of whatever they meet, and the
+  fill runs between each block column's lowest and highest cell, as the exe's stamper's does; ground, ore, plants and
+  decorations stand around it unchanged. A row with `mobs: false` stands no mob at its dungeons' spots:
+  such a dungeon wakes 64 blocks off (tuning.yaml `dungeons.standing_reach`), so its teleporters stand wherever a player
+  sees it, and places its pieces' stations as the server's objects once; it is not cleared by a boss, its end coming
+  from its quest (`libretrv_world::dungeon_runs::end_marks`, `Registry::end_dungeon_quest`): its completion portals on
+  its tag 8, and the world's quest marker stamped on top of its pieces' box, centred, as one change kept in the world's
+  edits. A tag 10 is a prism's spot (`Spot::Prism`), air like every spot.
 - The world map's list (`worldmapdungeon`) holds the dungeons within 6 rings of the spawn's hex, each of its class's
   type (FACT: a lair 2, a recipe lair 3, a crowd lair 5, a large dungeon 1): a lair's, a recipe lair's or a crowd
   lair's record at its boss spot, the roster's (its first tag 4, else its first tag 3; OBSERVED, the official record
@@ -497,5 +609,191 @@ the goldens' seven adventure worlds (144 lots, counts only):
   the median over 82 plots). Its plot stands on the edge over the lowest ground outside (OBSERVED: 58 of 79
   plots), and the instance takes the plots with the ground.
 
-The ground's profile names the shares' digest. Tests: `adventure::tests::a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot`
+The Sky Realm's lots are section 11's. The ground's profile names the shares' digest. Tests: `adventure::tests::a_novice_worlds_lots_are_pits_of_the_cornerstone_base_each_with_its_plot`
 and, a claim there end to end, `a_plot_of_a_generated_world_takes_a_claim_and_its_lot_comes_back_at_the_pick_up`.
+
+## 11. The Sky Realm
+
+The Radiant Ruins world, kind 12 on the wire, joined from the atlas's `sky` item (OBSERVED, one capture of client
+103-473; the research notes are kept outside the repository). Its layout is the official one
+(`libretrv_world::worlds::Recipe::sky`): hexes of 115 with jitter 1.0, noise 300, a ring pick by draw, and three
+zones, the big island (`biome/radiant_bigisland`, weight 1), the islands (`biome/radiant01`, weight 10, off the
+map) and the arrival's hex fixed at (0, 0). With no ring zone the world has no edge; it streams to ±8,192, the
+client's seed warm-up clamp (OBSERVED columns to z 4,256).
+
+Its ground (`libretrv_world::adventure::sky`, profile `sky/4`) is air of light 15 over the void: no bedrock, sea,
+cave or floor, and nothing below y 26. The arrival island is the dungeon archive's
+`poi/e_g_start_adventure_radiant` read in place, its origin at (64, 76, -64), turned twice, hardened as a kit and
+every cell protected (bits 29 and 30). That is OBSERVED exact: its kinds' counts (10,598 hard stone, 2,993
+structure, 503 hard dirt, 160 glass, 24 updraft sources), its 1,627 island tops and its five stations, spawned as
+their interactive forms at y 99. Players stand at y 99 in the spawn column [64, -1, -64]; the map shows an outpost
+at (63, 107, -65). Without the archive a stand-in of the island's size (an ellipse of 1,632 columns, its top at 95,
+ours) takes its place, with no station. The arrival's hex holds nothing else.
+
+The rest is natural ground (`adventure::sky::land`), by each zone's biome row (`sky` in data/biomes.yaml). No noise
+of the exe's library explains it and no natural island repeats (OBSERVED), so the shapes are ours and the numbers
+the capture's:
+
+- **Islands** (`radiant01`): candidate centres fall on 128-block squares, about one per 6,100 columns; one within 22
+  blocks of a candidate of higher priority is dropped, and one whose centre lies in another zone makes none. Each
+  draws its area and its level from deciles, and its outline is a disc bent by harmonics of 2, 3 and 4 lobes and a
+  noise. Its top is its level with a relief of about ±2, 2 lower at the edge and 1 lower one column in; its
+  thickness is 2, 6, 10, 11 and then 12 by columns from the edge, with lumps of about ±5, at most 24. Grass about a
+  third of the thickness deep (1 to 8) lies on stone, with dirt patches on top. An island's cells stand only in its
+  zone's columns, so islands stop at the zone's warped border.
+- **The slab** (`radiant_bigisland`): one per clump of the zone's hexes, filling it to its warped border. Its top
+  lies near 102 with a slow relief; its underside is a bowl, 6 thick at the border, a block deeper per block inward
+  for 15 blocks, then half a block, to 42, swelling slowly by up to about ±40 % and ragged with spikes. Grass 1 to
+  12 deep lies on stone.
+
+The private measure (`private_sky_of_the_official_worlds` in `crates/libretrv-tools/tests/private_ground.rs`) reads
+the official columns and trvd's for the same seed and block columns (2,430,976) with the same measures; an island is
+a 6-connected piece of ground of 1,000 cells or more, natural without hard stone:
+
+| Measure | Official (OBSERVED) | trvd |
+|---|---|---|
+| terrain below y 20; lowest | none; 26 | none; 26 |
+| empty columns: islands, big island, arrival | 66.1 %, 0.1 %, 91.5 % | 63.7 %, 0.0 %, 93.9 % |
+| islands per zone column | 1 per 7,170 | 1 per 7,222 |
+| nearest centre p10, median, p90 | 24, 49, 76 | 27, 48, 79 |
+| area deciles 10 to 90 | 462, 909, 1,147, 1,445, 1,883, 2,187, 3,032, 4,100, 6,000 | 424, 692, 1,123, 1,448, 1,742, 2,410, 3,034, 4,104, 6,765 |
+| roundness deciles 10 to 90 (%) | 53 to 79 | 52 to 76 |
+| level deciles 10 to 90 | 66, 104, 108, 117, 124, 130, 135, 141, 167 | 60, 90, 106, 117, 124, 131, 136, 154, 177 |
+| top p90 − p10 in an island, deciles 10 to 90 | 2 to 6 | 3 to 6 |
+| top steps 0, ≤ 1, ≥ 5 | 80.9, 97.1, 0.1 % | 77.5, 99.0, 0.2 % |
+| underside steps 0, ≤ 1, ≤ 2 | 30.5, 73.4, 92.4 % | 34.0, 74.9, 90.8 % |
+| thickness median (p10, p90) at 0, 1, 2, 3, 4+ from the edge | 2 (1, 5), 6 (2, 11), 9 (4, 15), 10 (5, 16), 12 (7, 17) | 2 (2, 3), 6 (2, 10), 10 (5, 15), 11 (6, 16), 12 (7, 18) |
+| thickest column per island, deciles 10 to 90 | 18 to 24 | 18 to 24 |
+| stacked island columns; gap median | 8.6 %; 26 | 12.2 %; 29 |
+| slab top p10, median, p90 | 94, 101, 108 | 95, 101, 108 |
+| slab thickness p10, median, p90, max | 12, 36, 59, 67 | 13, 34, 56, 67 |
+| slab underside steps 0, ≤ 1, ≥ 5 | 37.9, 71.0, 2.6 % | 28.6, 67.1, 2.9 % |
+| top cells: grass, dirt, ore | 91.2, 5.8, 1.0 % (and 1.6 % stone) | 93.8, 5.4, 0.9 % |
+
+The capture's island centres and footprints are not trvd's: only the statistics are.
+
+On the natural ground:
+
+- **Ore** (section 8's generator, the `radiant01` row's one layer): Crystallized Cloud (value 8) alone, in mounds of
+  at most 35 cells sunk into the islands' grass and dirt tops, their top layer a block over the ground, hanging over
+  an edge where they meet one; 1.34 per 1,000 grass- or dirt-topped columns of the islands' zones, no two seeds within
+  12 blocks. None on the big island or the arrival's hex: only the islands' zone names `biome/gen/ore_sky`.
+- **Plants** on the grass of both zones, per natural column: radiant grass 1.34 %, the two flowers 0.37 and 0.17 %,
+  turned at random, and a moon bulb (kind 63, its block entity naming `plant/bulb_moon`, as all 38 seen) in 0.004 %.
+- **Cornerstone lots** on the big island alone, 9.9 % of its map columns (OBSERVED: 164 lots), within 2,048 blocks of
+  the spawn (ours: the plots are a fixed list). Each is the land worlds' pit of 51 cells of the cornerstone base
+  (section 10), its floor a block under its ground's median (OBSERVED: the base's top a median 2 under the ground
+  around it), on ground at every column read.
+
+What stands on it (OBSERVED, every built shape of the capture fits a blueprint the install or the archive holds):
+
+- **Trees, rocks and pillars** (section 7): the install's eleven `e_radiant_*` trees, rocks, water rocks and
+  pillars, weighted by the 1,536 seen, no `tree_06`, in both zones alike. One stands at most a grid square, on
+  natural grass or dirt, its base on the ground within a block, under open sky, in its zone and out of the lots;
+  density 17.3 drawn leaves about 15.1 standing per 10,000 natural tops against 15.7 seen. A water rock's still water
+  stands in it and pours (the water, below).
+- **The Dark Heart lairs** (section 9, the `radiant01` row's `air`): only the archive's six `lair/radiant` kits
+  (`medium_islands`, `refuge`, `ships`, `temple`, `tower`, `water`), equal designs, 0, 1 or 2 a hex of the islands'
+  zone by the weights the 21 hexes streamed whole held (9, 9 and 3), none in the arrival's hex; each at a point of
+  its hex, its record (the boss's tag 3 or 4, where the map's type-2 record stands) at a height drawn from the 70
+  records' deciles (54 to 181), turned at random, in the air with no floor or ramp. Its cells fill whole spans of its
+  block columns, as the exe's stamper does, so it cuts an island it meets; one with natural ground over it is
+  refused. No mob stands in it (`mobs: false`): the boss's tag holds the Dark Heart, tag 10 its prisms, tag 7 its
+  teleporters, standing whenever a player is within 64 blocks, and tag 8 (the refuge alone) its completion portals
+  at its quest's end, when the archive's `poi/red_x` (29 × 29 × 6, upright) is stamped on top of it, centred, in one
+  change that stays. Its stations (the wings chassis of `medium_islands`' hollow underground) stand as objects once
+  it first wakes. INFERRED: the quest's box is the layout's, the marker's base just over its highest cell; the
+  marker's colours stand as the palette's nearest. Without the archive there is no lair.
+- **The air currents** (`adventure::sky::lift`): once everything stands, every upward source (kind 158) gets kind
+  159 in the air above it, its value the source's strength less one and one less each cell up, until the value runs
+  out, a cell that is not air or the world's top, each cell with the empty block entity (OBSERVED, 5,881 of 5,881
+  runs). A pillar's sources carry bits 29 and 30, a kit's bit 29.
+- **The Dark Heart** (`libretrv_world::dark_hearts`, tuning.yaml's `dark_heart`): an awake lair stands
+  `quest_spawn_trigger_radiant` at its boss spot's cell + (0.5, 0, 0.5) with its spawn quest (0x1EE: every tag-10
+  cell and its turn, 45 s; its region the lair's box; its marker `poi/red_x`). The Loot key or a hit stands
+  `gameplay/radiantprism` on every tag-10 cell at once, each at health 1 and broken by any hit, its loot its prefab's
+  tags'. 45 s after the start, whatever broke, each living player within 64 blocks gains 46 experience before
+  `xp.slowdown`, `QuestRewardsGranted` names the cell + (0.5, 0, −0.5), the refuge's completion portals and the red X
+  stand, the map marks the lair, and the prisms left go 40 ms later (OBSERVED, both runs: 101 and 84 prisms, ends at
+  44.98 and 45.00 s). An ended Dark Heart stays ended while the world lives (INFERRED), and a lair whose Dark Heart
+  runs stays awake (ours).
+- **The Radiant Giants** (biomes.yaml's `radiant01` `residents`, mob_tiers.yaml's `fixed`): the islands' one mob,
+  `npc/giant_radiant`, at its own numbers whatever the world's level (health 184,999, level 8, stats 0 and 1 12, 6
+  7,170.29, 12 22.49; OBSERVED on all 77 births), alone on island grass or dirt with nothing over it, none on the big
+  island and none within 24 blocks of a lair's footprint, with its zone's `radiant` tag. 45 % are born affixed, drawn
+  1.5 times as large (0x2E f4 and 0x2A), a few of those with a brute's or an agile one's numbers. A killed giant comes
+  back 5 minutes later (ours: none came back within 76 s, OBSERVED).
+- **The loot** (loot_tags.yaml, loot.yaml's `gear.worlds` and `blocks`, mob_tiers.yaml's `experience`): a prism gives
+  a Radiant Shard (110 of 110) and a Radiant Cache 1 time in 100 (ours, 1 of 110). A giant's kill gives 115
+  experience before `xp.slowdown` (28 of 28), one cube of 18, 20, 22 or 24 shards (only even stacks seen), a Radiant
+  Cache at 18 % (5 of 28), its trophy at 1 % (ours, none seen) and one piece of the Sky Realm's own rarity row,
+  Legendary 71 and Relic 29 (20 and 8 of 28), never below its 0x4E f8. A broken radiant plant gives Glim 44 % of the
+  time (39 of 89), and a Sky ore cell its Sky ore and the Golden Vale egg fragment 0.72 % of the time (1 of 139).
+  Test: `dungeon_runs::the_sky_realms_giants_plants_and_ore_give_its_loot`.
+
+| Measure | Official (OBSERVED) | trvd |
+|---|---|---|
+| giants per islands' block column | 1 per 19,000 (INFERRED, 103 column records) | 1 per 19,028 |
+| nearest other giant, median | 46 | 55 |
+| affixed at birth | 23 of 51 | 45 % |
+
+| Measure (same block columns) | Official (OBSERVED) | trvd |
+|---|---|---|
+| updraft sources per 10,000 block columns | 24.4 | 22.2 |
+| air current runs p10, median, p90 | 43, 112, 145 | 30, 97, 132 |
+| runs to y 255; into an island's stone | 87.1 %; 0 | 84.1 %; 0.7 % |
+| decorations per 10,000 natural tops | 15.7 | 15.1 |
+| lairs a hex of the islands, 0, 1, 2 | 9, 9, 3 of 21 | 19, 24, 10 of 53 |
+| lair records' heights p10, median, p90 | 77, 133, 164 | 84, 139, 168 |
+
+The runs are shorter where trvd's islands stand higher (the level deciles above).
+
+**The water** (`libretrv_world::adventure::sky::water`, tuning.yaml's `sky_water`): at generation, the still water of
+the water rocks and the lairs pours by the run-time flow's rules (data/liquids.yaml's water), settled at once. A cell
+over open air falls (kind 65, data 24) to the first block or out under `y` 0; a resting cell feeds the open cells
+beside it a level lower, from 8 beside still water and 7 beside a fall's foot down to 1, but only toward the nearest
+drop within 4 blocks when one lies there (INFERRED: the official levels 1 to 7 lie a cell deep on the ground in like
+numbers, as channels lay them, where an even sheet lays more of the low levels). A pour stays within 40 blocks of its
+springs and lays 4,096 cells at most (ours, past the official 36 blocks and 3,264 cells). One still cell in 1,000 is a
+fishing pool instead, `placeable/fishingpools/water/normal_mix` with its item's body (OBSERVED 6 pools among 6,335
+still cells, each in a rock's water; which pool is ours, the bodies masked). Ours: no still cell forms between two
+still sides, and where two pours cross the higher form stands. The rule's digest is in the ground's profile id
+(` water=`). Test: `a_spring_falls_spreads_and_pours_off_an_edge`.
+
+| Water (same block columns) | Official (OBSERVED) | trvd |
+|---|---|---|
+| still cells; flowing cells | 6,335; 104,233 | 4,522; 126,865 |
+| falls of 8 cells or more per 10,000 natural tops; to `y` 0 | 9.9; 413 | 11.6; 576 |
+| their lengths p10, median, p90, most | 18, 33, 135, 199 | 18, 43, 145, 208 |
+| flowing cells a cell deep on a block, levels 1 to 7 | 3,632 to 2,840 | 3,067 to 4,275 |
+
+While players play, in the hub, the adventure worlds and the Sky Realm (`libretrv_world::grow`, tuning.yaml's
+`turf`; not where players build, ours): within 32 blocks of each living player (a radius) and 16 up and down, a grass
+cell under a solid one turns to the grass block's paired dirt at 0.087 a minute and a dirt cell under air to its
+paired grass at 0.13 a minute, the pairs by block value from the land biomes' rows (grass 9 over dirt 8 here; dirt
+under a cave's air turns too, ours). The turns are the world's edits, told in one block change a tick (every 250 ms).
+OBSERVED: 5,431 and 117 turns, the farthest change 33 blocks away and 18 below to 16 above the player, at those rates (5,345 over 61,514 covered cell-minutes,
+110 over 850 bare ones), kept in the columns sent later. trvd leaves the cells marked no-item or protected, the
+protected areas and the lots alone (ours). Test: `ground_rules::covered_grass_turns_to_dirt_and_bare_dirt_to_grass_at_the_tuned_rates`,
+which measures 243 and 158 turns against the 235 and 165 its rates give. A player who falls below y 0 is put back
+where it last stood (`libretrv_world::void_rescue`, ours; no fall in the capture). Test:
+`ground_rules::a_player_below_the_world_is_put_back_where_it_last_stood`.
+
+Two of the capture's 14,509 map messages are no column (OBSERVED): each is a `WORLD_MAP_DATA` whose 21,664-byte body
+is all zeros, the same length both times, in the middle of a batch of whole columns, and the client went on (all
+other columns decoded, no reconnect). The redactor does not blank bodies, and the frames around them read whole, so
+they are the official server's (INFERRED: an unfilled buffer, not a 473 form). trvd sends nothing like them.
+
+Tests: `the_sky_realm_lays_out_the_official_worlds_zones` in trvd's protocol tests,
+`the_atlas_sky_item_takes_a_player_of_its_power_rank_to_one_sky_realm` in `crates/libretrvd/tests/world_change.rs`,
+`the_sky_realm_is_air_but_its_arrival_island`, `the_sky_realm_floats_islands_and_a_slab_over_the_void`,
+`the_sky_realms_islands_hold_mounds_of_sky_ore_and_the_big_island_its_lots` and
+`the_sky_realms_lairs_stand_in_the_air_and_its_sources_lift_air_currents` in `libretrv_world::adventure`,
+`a_sky_lair_stands_its_teleporters_without_mobs_and_its_quest_end_marks_it` and
+`a_dark_heart_started_by_the_loot_key_stands_its_prisms_and_ends_at_45_s` in
+`crates/libretrv-world/tests/it/dungeon_runs.rs`,
+`a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass` in
+`crates/libretrv-world/tests/it/mobs.rs`, `a_dark_hearts_quest_and_prisms_spawn_in_the_official_form` in trvd's
+protocol tests, and `warped_borders_stay_near_the_straight_ones_and_leave_no_gap`
+in `libretrv_world::zones`. The private measure takes the install (`TRV_INSTALL`) and the archive's `poi` folder
+(`TRV_DUNGEON_ARCHIVE`) for the table above.

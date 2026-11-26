@@ -1,8 +1,9 @@
 //! A player's liquid state, component 0x26, which the authority keeps (FACT `FUN_1408f80a0`,
 //! `FUN_1408f7dc0`). At each move, and when a flow changes that cell or the one below it
 //! ([`crate::flow`]), the cell at its feet + 0.05 gives f1 its kind and f2 its data word when it
-//! holds a liquid ([`block_kinds::liquid`]), else 0 and 0 (ours: the client rewrites f1 and f2
-//! every frame). A change of kind whose environment effect differs ends the old effect and starts
+//! holds a liquid ([`block_kinds::liquid`]) or an air current (159; OBSERVED, the Radiant Ruins
+//! capture: f1 159 six times, f2 the current's value, as for water), else 0 and 0 (ours: the
+//! client rewrites f1 and f2 every frame). A change of kind whose environment effect differs ends the old effect and starts
 //! the new one, its id in f0; a change of data alone sends f2 alone (OBSERVED, the ship capture).
 //! Only water's and acid's effects are read ([`WATER_VFX`], [`PLASMA_VFX`]); acid's damage is a
 //! touch row's ([`crate::traps`]). No gravity goes out: the client sets its own on a new swim
@@ -11,6 +12,7 @@
 
 use std::time::Instant;
 
+use crate::adventure::sky::AIR_CURRENT;
 use crate::block_kinds;
 use crate::effects::{Outcome, Via};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
@@ -63,7 +65,7 @@ impl Instance {
         let cell = Position::new(feet.x, feet.y + PROBE_LIFT, feet.z)
             .block()
             .and_then(|pos| self.cell_at(pos, self.is_open()))
-            .filter(|cell| block_kinds::liquid(cell.kind));
+            .filter(|cell| block_kinds::liquid(cell.kind) || cell.kind == AIR_CURRENT);
         let (kind, data) = cell.map_or((0, 0), |cell| (cell.kind, block_kinds::variant(cell.data)));
         if (kind, data) == (was.kind, was.data) {
             return Vec::new();

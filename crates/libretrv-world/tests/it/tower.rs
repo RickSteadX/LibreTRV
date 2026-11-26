@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use libretrv_content::blueprint::anchor_object_turns;
 use libretrv_content::dungeon::{KitLimits, load_kits, load_rooted};
 use libretrv_content::tables::FloorSets;
 use libretrv_store::{TowerArrival, WorldId};
@@ -704,8 +705,14 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
         });
         placed.collect::<Vec<_>>()
     };
-    // An object turns the other way to its room (libretrv_world::dungeons::PlacedDungeon::objects).
-    let turned = |path: &str| (path.to_owned(), inverse(TURNS));
+    // An unturned anchor's object faces 180°, turned the other way to its room
+    // (libretrv_world::dungeons::PlacedDungeon::objects).
+    let turned = |path: &str| {
+        (
+            path.to_owned(),
+            (anchor_object_turns(0) + inverse(TURNS)) & 3,
+        )
+    };
     let Harness {
         store, registry, ..
     } = &mut t;

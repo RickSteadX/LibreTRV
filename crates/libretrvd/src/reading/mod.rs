@@ -166,6 +166,16 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
                     .collect::<Option<_>>()?,
                 key: zone.text(24)?,
                 two_levels: zone.int::<i64>(29)? == crate::protocol::TWO_LEVELS,
+                dungeon_list: zone.text(8).unwrap_or_default(),
+                layers: zone.texts(9),
+                clouds: zone.text(18).unwrap_or_default(),
+                unknown: (zone.has(22) || zone.has(26)).then(|| {
+                    let f26 = match zone.get(26) {
+                        Some(Val::F32(value)) => value,
+                        _ => 0.0,
+                    };
+                    (zone.int(22).unwrap_or_default(), f26)
+                }),
             })
         })
         .collect::<Option<_>>()?;
@@ -191,6 +201,17 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
         requirement_level: world.int(25)?,
         club: world.int64(17)?,
         scenario: Scenario {
+            name: scenario.text(0).unwrap_or_default(),
+            loot_tables: scenario.texts(1),
+            services: (scenario.list(6).unwrap_or_default().into_iter())
+                .filter_map(|service| {
+                    let Val::Obj(service) = service else {
+                        return None;
+                    };
+                    let service = Fields::new("ScenarioService", service);
+                    Some((service.text(0)?, service.text(1)?))
+                })
+                .collect(),
             display: scenario.text(19)?,
             mode: scenario.int(10)?,
             hex_size: scenario.floats(5)?,
@@ -272,6 +293,22 @@ impl Fields {
             Val::Floats(values) => values.try_into().ok(),
             _ => None,
         }
+    }
+
+    /// Whether the object holds field `num` itself.
+    fn has(&self, num: u64) -> bool {
+        self.obj.get(0, num).is_some()
+    }
+
+    /// The strings of the array field `num`, none when it is left out.
+    fn texts(&self, num: u64) -> Vec<String> {
+        let items = self.list(num).unwrap_or_default().into_iter();
+        items
+            .filter_map(|item| match item {
+                Val::Str(text) => Some(text),
+                _ => None,
+            })
+            .collect()
     }
 
     fn list(&self, num: u64) -> Option<Vec<Val>> {

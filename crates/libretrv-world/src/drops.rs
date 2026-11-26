@@ -5,9 +5,10 @@
 //! A chest gives each of its looters its own loot pieces ([`crate::gear::is_loot`]; `of_chest`):
 //! its 0x4E f7 of them ([`piece_count`]: 2 on a lair chest, 3 on a
 //! dungeon chest, FACT; OBSERVED 21 of 21 small-chest rolls held 2), each its rarity drawn from
-//! data/loot.yaml's row of the zone level, its stars from `gear.stars`, and a hat, a face or one
-//! of the looter's class's weapon types, evenly (OBSERVED: the weapons that fell were the
-//! looter's class's; ours the even pick), made by [`piece`].
+//! data/loot.yaml's row of the world's kind (the Sky Realm's) or else of the zone level, at
+//! least its 0x4E f8 (FACT, the least rarity of its pieces), its stars from `gear.stars`, and a
+//! hat, a face or one of the looter's class's weapon types, evenly (OBSERVED: the weapons that
+//! fell were the looter's class's; ours the even pick), made by [`piece`].
 //!
 //! A made piece, a gearcraft's ([`crate::gearcraft`]), is built by [`piece`]: its rarity and stars,
 //! no pearls, and a look drawn from its item type's loot pool (FACT the pools, ours that a made
@@ -35,8 +36,9 @@
 //! [`crate::adventure::underground::ORE_MODELS`]; INFERRED that a model gives its item; OBSERVED
 //! one cube a block, docs/research/gear-inventory.md section 5.5); the somber soul gives
 //! `item/crafting/darksoul` (FACT, the install's Somber Soul is that item and is "found in ore
-//! veins") and the golden soul `item/crafting/goldensoul` (INFERRED).
-//! Plants give nothing yet.
+//! veins") and the golden soul `item/crafting/goldensoul` (INFERRED). Beside it, [`of_break`]
+//! rolls loot.yaml's `blocks` rows of its model (the Sky ore's egg fragment), and a broken
+//! plant those of the biome it grew in (the Sky Realm's Glim), as cubes for the breaker.
 
 use libretrv_content::kiwi::Cell;
 
@@ -75,11 +77,20 @@ pub fn piece_count(loot: &LootSpec, gear: &LootGear, seed: u64) -> u32 {
     u32::from(Dice(seed).unit() < loot.count * gear.mob_scale)
 }
 
-/// What a chest gives a looter who wears by `wearer` in a world of zone level `level`, drawn
-/// from `seed` (module docs): `count` loot pieces, fewer when the install has none it wears.
+/// Where a source's loot pieces are drawn (module docs): its world's kind, the zone level and
+/// the least rarity of its pieces (its 0x4E f8).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PiecesAt {
+    pub(crate) kind: libretrv_store::WorldKind,
+    pub(crate) level: u8,
+    pub(crate) floor: i64,
+}
+
+/// What a chest gives a looter who wears by `wearer`, its pieces drawn `at`, from `seed`
+/// (module docs): `count` loot pieces, fewer when the install has none it wears.
 pub(crate) fn of_chest(
     content: &WorldContent,
-    level: u8,
+    at: PiecesAt,
     wearer: &Wearer,
     count: u32,
     seed: u64,
@@ -88,7 +99,7 @@ pub(crate) fn of_chest(
     let made = (0..count).filter_map(|turn| {
         let seed = crate::worldgen::mix(seed.wrapping_add(u64::from(turn) + 1));
         let mut dice = Dice(seed);
-        let rarity = rules.rarity_at(level, &mut dice)?;
+        let rarity = rules.rarity_at(at.kind, at.level, &mut dice)?.max(at.floor);
         let stars = rules.stars.draw(&mut dice)?.0;
         let def = content.pick_piece_of(wears(wearer), seed.rotate_left(29))?;
         piece(content, def, rarity, stars, seed.rotate_left(17))
@@ -254,6 +265,33 @@ pub fn of_ore(cell: Cell, items: &ItemCatalog) -> Vec<ItemStack> {
     };
     item.map(|item| vec![ItemStack::new(item, 1)])
         .unwrap_or_default()
+}
+
+/// What breaking `cell`, which stood in `biome`, gives as cubes beside its block (module docs):
+/// an ore's item ([`of_ore`]) and its model's `blocks.ores` rolls, or a plant's of its biome's
+/// `blocks.plants`, drawn from a seed `seed` gives when there are rolls.
+#[must_use]
+pub fn of_break(
+    cell: Cell,
+    biome: Option<crate::worlds::Biome>,
+    content: &WorldContent,
+    seed: impl FnOnce() -> u64,
+) -> Vec<ItemStack> {
+    let blocks = &content.data.loot().blocks;
+    let mut items = of_ore(cell, &content.items);
+    let rolls = if cell.kind == ORE_KIND {
+        let model = ore_name(block_kinds::variant(cell.data));
+        model.and_then(|model| blocks.ores.get(model))
+    } else if blocks.plant_kinds.contains(&cell.kind) {
+        biome.and_then(|biome| blocks.plants.get(&biome))
+    } else {
+        None
+    };
+    if let Some(rolls) = rolls.filter(|rolls| !rolls.is_empty()) {
+        let at = crate::loot_tags::RollAt::new(0, 0);
+        items.extend(crate::loot_tags::LootTags::roll_each(rolls, at, seed(), content).items);
+    }
+    items
 }
 
 #[cfg(test)]

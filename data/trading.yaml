@@ -8,6 +8,46 @@ trade:
   accept_after_s: 1.5
   # A player's Escrow slots: FACT 16 (FUN_140394840 opens the window with 16 a side). Client-fixed.
   escrow_slots: 16
+  # The 0x62 categories (field 2) whose items trade and list though their prefab's f14 says not: ours, the owner's
+  # rule of 2026-11-26, every item of the inventory's materials tab, the currency bag that Currency and Crafting fill
+  # (FACT FUN_1408d4bd0). Officially none of them trades. trvd sends such an item's f14 as true, and the client's
+  # trade and market tests read f14 from the item it was sent (FACT FUN_1407683a0, FUN_14054c0c0). [] keeps the
+  # prefabs' flags.
+  open_categories: [Currency, Crafting]
+  # Items by prefab path (each * any text, case ignored) that trade and list though their prefab says not, sent with
+  # f14 true as above: ours, the owner's rule of 2026-11-26, the chance boxes the store sells or the world drops (the
+  # Chaos Chest family, gem boxes, caches, bomber boxes; 103-457 marks every Chaos Chest untradable). Starter, login,
+  # daily, event, holiday, PvP-reward, class-ring, tiny-quest, tower-trophy and auto-open boxes stay bound.
+  # The item types (0x62 f10, KItemType, FACT 0x1413526B0) that never trade nor list, whatever their prefab says, sent
+  # with f14 false: ours, the owner's rule of 2026-11-26, all equippable gear: Weapon_Pistol 4, Weapon_Bow 5,
+  # Weapon_Staff 6, Weapon_Spear 8, Weapon_Fist 9, Hat 12, Face 13 (masks), Weapon_Melee 14, the rings 15 to 18,
+  # PVPBanner 20 and Gem 21. Food 27 and the auto-use items keep their prefabs' flags.
+  closed_item_types: [4, 5, 6, 8, 9, 12, 13, 14, 15, 16, 17, 18, 20, 21]
+  open_items:
+    - item/lootbox/chaoschest
+    - item/lootbox/chaoschest_notrade
+    - item/lootbox/chaoschest_gold
+    - item/lootbox/chaoschest_gold_notrade
+    - item/lootbox/chaos_megacore
+    - item/lootbox/chaosvault_*
+    - item/lootbox/gems/*
+    - item/lootbox/geode/crystal_greater
+    - item/lootbox/geode/crystal_greater_gold
+    - item/lootbox/geode/crystal_lesser
+    - item/lootbox/geode/geodevug_*
+    - item/lootbox/giantlands
+    - item/lootbox/giantlands_gold
+    - item/lootbox/giantlands_lesser
+    - item/lootbox/neon_*
+    - item/lootbox/mysticism*
+    - item/lootbox/delve_cache*
+    - item/lootbox/delve_flag_cache_*
+    - item/lootbox/delve_memento_cache
+    - item/lootbox/titles*
+    - item/lootbox/dragon/generic_greater
+    - item/lootbox/dragon/generic_greater_notrade
+    - item/lootbox/dragon/generic_lesser*
+    - item/lootbox/battleroyale/bomber_*
 market:
   # TRV mastery the market needs: FACT 20 (FUN_1405ff210). Client-fixed.
   min_mastery: 20

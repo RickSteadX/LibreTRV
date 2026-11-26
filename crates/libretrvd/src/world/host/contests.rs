@@ -259,6 +259,8 @@ impl WorldHost {
                         keys: &keys,
                         claiming: Claiming::Items,
                         text: Some(&text),
+                        adjust: None,
+                        extra: &[],
                     };
                     match self.give_claim_with(store, account, reward, &[(PAID_KEY, &mark)]) {
                         Ok(gave) => {

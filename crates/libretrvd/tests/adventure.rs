@@ -186,11 +186,11 @@ async fn a_player_enters_an_adventure_world_and_walks_into_another_biome() {
     }
 
     // The first border east of the spawn between zones of two biomes, as the client's layout
-    // puts it, on land.
+    // puts it, warped, on land.
     let layout = world.layout().unwrap();
     let biome_at = |x: i32| {
         let zone = layout
-            .zone_at(x as f32 + 0.5, spawn[1] as f32 + 0.5)
+            .warped_zone_at(x as f32 + 0.5, spawn[1] as f32 + 0.5)
             .unwrap();
         recipe.zones[zone].biome
     };

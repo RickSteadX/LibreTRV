@@ -311,6 +311,43 @@ fn zone_at_reads_the_zone_of_the_cell() {
     }
 }
 
+/// The client's warped borders: within the warp's reach of the straight ones, wavy, and the
+/// outlines of neighbours meeting, so that one outline holds each position.
+#[test]
+fn warped_borders_stay_near_the_straight_ones_and_leave_no_gap() {
+    let layout = ZoneLayout::new(&adventure(), 55);
+    let (mut moved, mut near, mut gaps) = (0, 0, 0);
+    for i in -200..200 {
+        for j in -200..200 {
+            let (x, z) = (i as f32 * 2.3 + 0.5, j as f32 * 2.1 + 0.5);
+            let straight = layout.cell_at(x, z);
+            let warped = layout.warped_cell_at(x, z);
+            let distance = layout.border_distance(straight, x, z);
+            if warped != straight {
+                moved += 1;
+                assert!(distance <= 14.2, "({x}, {z}) {distance}");
+            }
+            if distance <= BORDER_REACH {
+                near += 1;
+                let home = Hex::at(x, z, layout.hex_size());
+                let holders = std::iter::once(home)
+                    .chain(home.site_ring(1))
+                    .chain(home.site_ring(2))
+                    .filter(|&hex| layout.outline(hex).holds(x, z))
+                    .count();
+                assert!(holders <= 1, "({x}, {z}) held {holders} times");
+                gaps += usize::from(holders == 0);
+            }
+        }
+    }
+    // Some tenths of the positions near a border change hex, and gaps are hairs.
+    assert!(moved * 10 > near && moved * 2 < near, "{moved} of {near}");
+    assert!(gaps * 1_000 < near, "{gaps} gaps of {near}");
+    // Far from every border, the warp changes nothing.
+    assert_eq!(layout.warped_cell_at(0.0, 0.0), layout.cell_at(0.0, 0.0));
+    assert_eq!(layout.warped_zone_at(0.0, 0.0), layout.zone_at(0.0, 0.0));
+}
+
 /// A scripted source of draws.
 struct Script(std::vec::IntoIter<u32>);
 

@@ -508,7 +508,8 @@ fn damaged_blocks_regrow_unless_they_go() {
     // Stone of 1,200 (mining.md section 2.1), 100 a hit, as trvd works the hits out.
     let stone = BlockPos::new(40, SURFACE - 1, 40);
     assert_eq!(t.registry.wear_block(hub, stone, 1200, 100, start), 100);
-    // Another hit 3 s later, then 5 s of quiet: the whole damage regrows in one step, to both.
+    // Another hit 3 s later, then 5 s of quiet: the damage, under a fifth of the stone's 1,200,
+    // heals in one step, to both.
     let later = start + Duration::from_secs(3);
     assert_eq!(t.registry.wear_block(hub, stone, 1200, 100, later), 100);
     assert_eq!(t.hub().block_wear(stone), 200);

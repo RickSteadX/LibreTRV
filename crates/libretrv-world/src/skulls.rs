@@ -328,8 +328,8 @@ impl Instance {
 
     /// The Loot key or an interaction of the player of `session` at `now`: the waves
     /// of the totem `named`, or without one of the nearest, that may start within the dungeons'
-    /// `portal_reach` begin; `None` when none does (or the player is dead), so that a portal in
-    /// reach takes the key.
+    /// `portal_reach` begin, else a Dark Heart's quest so ([`Instance::use_heart`]); `None` when
+    /// none does (or the player is dead), so that a portal in reach takes the key.
     pub(crate) fn use_skulls(
         &mut self,
         session: SessionId,
@@ -352,14 +352,17 @@ impl Instance {
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut near = near.into_iter();
-        let (_, origin, prop) = near.find(|&(_, origin, prop)| self.may_start(origin, prop))?;
-        Some(self.wave(origin, prop, 0, now))
+        match near.find(|&(_, origin, prop)| self.may_start(origin, prop)) {
+            Some((_, origin, prop)) => Some(self.wave(origin, prop, 0, now)),
+            // Else a Dark Heart's quest (crate::dark_hearts).
+            None => self.use_heart(session, named, now),
+        }
     }
 
     /// The totems players' hits struck since the last call
     /// ([`crate::instance::Sim::struck_totems`]) start their waves at `now` (module docs).
     pub(crate) fn skulls_struck(&mut self, now: Instant) -> Vec<Outgoing> {
-        let mut events = Vec::new();
+        let mut events = self.hearts_struck(now);
         for prop in std::mem::take(&mut self.sim.struck_totems) {
             let run = self.sim.ents.prop.get(&prop).map(|entry| entry.run);
             if let Some(origin) = run.filter(|&origin| self.may_start(origin, prop)) {

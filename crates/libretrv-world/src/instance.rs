@@ -27,6 +27,7 @@ use tracing::{debug, debug_span, info, trace, warn};
 
 use crate::attack::{self, AttackReach};
 use crate::block::Block;
+use crate::block_kinds;
 use libretrv_content::tables::{DamageInfo, InstaGrower, prefab_key};
 
 use crate::abilities::{Interaction, Prediction};
@@ -317,6 +318,9 @@ pub(crate) struct Player {
     /// Its 0x5A unfires heard in the air that wait for its landing, each with when it came
     /// (`crate::effects` trigger docs).
     pub(crate) landing: Vec<(EntityId, Instant)>,
+    /// Where it last stood, for a fall out of the world ([`crate::void_rescue`]): nowhere at its
+    /// join.
+    pub(crate) footing: crate::void_rescue::Footing,
 }
 
 impl Player {
@@ -528,6 +532,9 @@ pub struct Instance {
     /// ([`ObjectView::entity`]), and the cell each occupies.
     objects: BTreeMap<ObjectId, ObjectView>,
     object_cells: HashMap<BlockPos, ObjectId>,
+    /// The cell a player's object holds under it, its item's material (crate::objects): what the
+    /// client is shown there and its block tool targets ([`Instance::cell_at`]).
+    anchors: HashMap<BlockPos, Cell>,
     /// Unordered pairs (smaller session first) of players within the interest radius.
     in_range: BTreeSet<(SessionId, SessionId)>,
     /// What the hit and effects cascade reads and writes, its players and mobs among it ([`Sim`]).
@@ -555,6 +562,10 @@ pub struct Instance {
     world_health: Vec<EntityId>,
     /// For a club's world, its club and building rights ([`crate::Registry::club_world`]).
     club: Option<ClubWorld>,
+    /// What a move below the world does ([`crate::void_rescue`]).
+    pub(crate) void_rescue: crate::void_rescue::VoidRescue,
+    /// The grass and dirt around its players ([`crate::grow`]).
+    pub(crate) turf: crate::grow::Turf,
 }
 
 /// What a club's world builds by: its club, as the book named it when the world loaded, the book,
@@ -595,6 +606,13 @@ fn ground_of(generator: &dyn TerrainGenerator) -> Option<&Arc<crate::AdventureGr
         .columns()
         .and_then(ColumnTerrain::set)
         .and_then(|set| set.adventure_ground())
+}
+
+/// The cell `object` holds under it (crate::objects): a player's object (its own or a
+/// cornerstone's fixture) of an item with a material; none for the server's.
+fn anchor_of(content: &WorldContent, object: &ObjectView) -> Option<Cell> {
+    object.owner?;
+    content.objects.anchor(&object.path, object.rotation)
 }
 
 /// The run's rooms on their pads `generator`'s terrain is made of, if it is.
@@ -672,9 +690,14 @@ impl Instance {
         let (edits, stats) = EditLayer::load(store, world.id, &content.blocks)?;
         let mut objects = BTreeMap::new();
         let mut object_cells = HashMap::new();
+        let mut anchors = HashMap::new();
         for object in store.objects().list(world.id)? {
             let view = ObjectView::from(object);
             object_cells.insert(view.cell, view.id);
+            // An object stored before its cell was kept gets it now.
+            if let Some(cell) = anchor_of(&content, &view) {
+                anchors.insert(view.cell, cell);
+            }
             objects.insert(view.id, view);
         }
         let world = Self::settle_profile(store, world, &*generator, stats.edits, objects.len())?;
@@ -703,6 +726,7 @@ impl Instance {
             world.pvp,
             world_type,
         );
+        let turf = crate::grow::Turf::new(world.id);
         Ok(Self {
             world,
             config,
@@ -716,6 +740,7 @@ impl Instance {
             plots,
             objects,
             object_cells,
+            anchors,
             in_range: BTreeSet::new(),
             sim,
             views,
@@ -728,6 +753,8 @@ impl Instance {
             ticks: (0, Duration::ZERO),
             world_health: Vec::new(),
             club: None,
+            void_rescue: crate::void_rescue::VoidRescue::default(),
+            turf,
         })
     }
 
@@ -1022,6 +1049,7 @@ impl Instance {
             &self.config.bounds,
             &*self.generator,
             (&self.edits, &self.plots, &self.transient, &self.flow.layer),
+            &self.anchors,
             (&self.content.blocks, self.content.data.liquids()),
             self.is_open(),
         )
@@ -1110,6 +1138,16 @@ impl Instance {
         if !edited.is_empty() {
             cells.extend(edited);
             cells.sort_unstable_by_key(|&(index, _)| index);
+        }
+        // The cells players' objects hold, over any of them (crate::objects).
+        for (&pos, &cell) in &self.anchors {
+            let Some(index) = index_in_column(origin, pos) else {
+                continue;
+            };
+            match cells.binary_search_by_key(&index, |&(at, _)| at) {
+                Ok(at) => cells[at].1 = cell,
+                Err(at) => cells.insert(at, (index, cell)),
+            }
         }
         // The flowed cells shown over any of them (crate::flow).
         let shown = self.blocks();
@@ -1416,6 +1454,7 @@ impl Instance {
             mode: 0,
             ride: crate::abilities::Ride::FOOT,
             landing: Vec::new(),
+            footing: crate::void_rescue::Footing::default(),
         };
         let mut events = vec![Outgoing::new(
             session,
@@ -1526,6 +1565,11 @@ impl Instance {
         moved_at: Option<Instant>,
     ) -> Result<Vec<Outgoing>, WorldError> {
         let world = self.world.id;
+        // A fall out of the world is put back before the bounds refuse it (crate::void_rescue).
+        if let Some(rescued) = self.rescue_from_void(session, position, moved_at.or(self.last_tick))
+        {
+            return Ok(rescued);
+        }
         let valid = position.is_finite()
             && rotation.is_finite()
             && position.is_near(&self.config.bounds, self.config.movement_margin);
@@ -1584,6 +1628,7 @@ impl Instance {
             }
         }
         events.extend(self.explore(session, account, position.to_array(), false));
+        self.keep_footing(session);
         if let Some(now) = moved_at.or(self.last_tick) {
             events.extend(self.follow_liquid(session, now));
             events.extend(self.follow_blocks(session, now));
@@ -2142,10 +2187,15 @@ impl Instance {
 
     /// Shows a placed object (stored already) to every player present that holds its column
     /// ([`Instance::has_column`]), its entity id drawn now when one does ([`ObjectView::entity`]);
-    /// the others are shown it when its column reaches them. Returns the object as it stands.
+    /// the others are shown it when its column reaches them, a player's object after the cell it
+    /// holds (crate::objects). Returns the object as it stands.
     pub(crate) fn add_object(&mut self, mut object: ObjectView) -> (ObjectView, Vec<Outgoing>) {
         debug!(world = %self.world.id, object = %object.id, cell = %object.cell, "object placed");
         self.object_cells.insert(object.cell, object.id);
+        let anchor = anchor_of(&self.content, &object);
+        if let Some(cell) = anchor {
+            self.anchors.insert(object.cell, cell);
+        }
         let shown: Vec<SessionId> = self
             .sessions()
             .filter(|&session| self.has_column(session, object.cell))
@@ -2153,7 +2203,20 @@ impl Instance {
         if !shown.is_empty() && object.entity.is_none() {
             object.entity = Some(self.sim.ids.next());
         }
-        let events = Outgoing::each(shown, &WorldEvent::ObjectPlaced(object.clone())).collect();
+        let mut events = Vec::new();
+        if anchor.is_some() {
+            // The block of the change is the world's, air; the cell sent is the one shown.
+            let change = BlockChange {
+                pos: object.cell,
+                block: Block::Air,
+            };
+            let event = WorldEvent::BlocksChanged(vec![change]);
+            events.extend(Outgoing::each(shown.iter().copied(), &event));
+        }
+        events.extend(Outgoing::each(
+            shown,
+            &WorldEvent::ObjectPlaced(object.clone()),
+        ));
         self.objects.insert(object.id, object.clone());
         (object, events)
     }
@@ -2219,6 +2282,7 @@ impl Instance {
             cornerstone.take_fixture(id);
         }
         self.object_cells.remove(&object.cell);
+        self.anchors.remove(&object.cell);
         let entity = object.entity;
         debug!(world = %self.world.id, object = %id, "object removed");
         let events = self.to_all(&WorldEvent::ObjectRemoved {
@@ -2572,6 +2636,7 @@ impl Sim {
             owner: seed.owner,
             from: None,
             ai_flags: i64::from(seed.turn_word()),
+            scale: seed.scale,
         };
         let birth = crate::entities::Birth::Mob {
             seed,
@@ -2691,6 +2756,7 @@ impl Instance {
     fn tick_dungeons(&mut self, now: Instant) -> Vec<Outgoing> {
         let tuning = self.content.data.tuning().dungeons;
         let mut events = self.activate_due(now);
+        events.extend(self.tick_hearts(now));
         events.extend(self.remove_broken(now));
         if self.titan_fell() {
             self.runs.next_check = None;
@@ -2712,18 +2778,19 @@ impl Instance {
             .filter(|player| player.death.is_none())
             .map(|player| player.position.to_array())
             .collect();
-        // Woken by a player near.
+        // Woken by a player near: within the wake reach, or a mob-less dungeon's standing reach.
+        let farthest = tuning.wake_reach.max(self.standing_reach());
         for at in &near {
             let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
-            let reach = tuning.wake_reach;
             let dungeons = ground
                 .iter()
-                .flat_map(|ground| ground.dungeons_covering(x, z, reach));
+                .flat_map(|ground| ground.dungeons_covering(x, z, farthest))
+                .filter(|dungeon| dungeon.covers(x, z, self.reach_of(ground.as_deref(), dungeon)));
             let mut covering: Vec<_> = dungeons.map(|dungeon| (dungeon, None)).collect();
             // A run's rooms, not the lobby's.
             if let Some(pads) = &pads {
                 let rooms = pads.rooms().iter().take(pads.runs().len()).enumerate();
-                let rooms = rooms.filter(|(_, room)| room.covers(x, z, reach));
+                let rooms = rooms.filter(|(_, room)| room.covers(x, z, tuning.wake_reach));
                 covering.extend(rooms.map(|(pad, room)| (Arc::clone(room), Some(pad))));
             }
             for (dungeon, room) in covering {
@@ -2742,16 +2809,21 @@ impl Instance {
         }
         self.runs.fallen.clear();
         for origin in origins {
+            let reach = match self.runs.runs.get(&origin) {
+                Some(run) if run.room.is_none() => self.reach_of(ground.as_deref(), &run.dungeon),
+                _ => tuning.wake_reach,
+            };
             let Some(run) = self.runs.runs.get_mut(&origin) else {
                 continue;
             };
-            let watched = near.iter().any(|at| {
-                run.dungeon.covers(
-                    at[0].floor() as i32,
-                    at[2].floor() as i32,
-                    tuning.wake_reach,
-                )
-            });
+            // A running Dark Heart keeps its lair awake (crate::dark_hearts).
+            let running = run.heart.as_ref();
+            let running = running.is_some_and(|heart| heart.started.is_some() && !heart.ended);
+            let watched = running
+                || near.iter().any(|at| {
+                    run.dungeon
+                        .covers(at[0].floor() as i32, at[2].floor() as i32, reach)
+                });
             if watched {
                 run.quiet_since = None;
             } else if run.quiet_since.is_none() {
@@ -2765,6 +2837,40 @@ impl Instance {
             }
         }
         events
+    }
+
+    /// The standing reach of a mob-less dungeon (tuning.yaml's `dungeons.standing_reach`), within
+    /// what a ground keeps of the dungeons near a column.
+    fn standing_reach(&self) -> i32 {
+        let reach = self.content.data.tuning().dungeons.standing_reach;
+        reach.min(crate::adventure::dungeons::NEAR_MARGIN)
+    }
+
+    /// Whether mobs stand at the spots of `dungeon`, of the adventure ground `ground`: as its
+    /// biome's row says (biomes.yaml `dungeons.mobs`; [`crate::dungeon_runs`]).
+    fn crewed(
+        &self,
+        ground: Option<&crate::AdventureGround>,
+        dungeon: &crate::dungeons::PlacedDungeon,
+    ) -> bool {
+        let [x, _, z] = dungeon.origin;
+        let biome =
+            ground.and_then(|ground| Some(ground.recipe().zones[ground.zone_at(x, z)?].biome));
+        biome.is_none_or(|biome| self.content.data.dungeon_row(biome).mobs)
+    }
+
+    /// How near a player wakes `dungeon`, of the adventure ground `ground`, and keeps it awake:
+    /// the wake reach, or a mob-less dungeon's standing reach.
+    fn reach_of(
+        &self,
+        ground: Option<&crate::AdventureGround>,
+        dungeon: &crate::dungeons::PlacedDungeon,
+    ) -> i32 {
+        if self.crewed(ground, dungeon) {
+            self.content.data.tuning().dungeons.wake_reach
+        } else {
+            self.standing_reach()
+        }
     }
 
     /// Wakes `dungeon`, of the adventure ground `ground` or the run's room `room`: its boss (unless
@@ -2797,8 +2903,24 @@ impl Instance {
             ground.recipe().zones[zone].biome
         });
         let mut level = ground.map_or(0, |ground| ground.world().tier.get());
-        let kinds = self.content.data.biome(biome);
+        let content = Arc::clone(&self.content);
+        let kinds = content.data.biome(biome);
         let mut roster = Roster::of(&dungeon, &self.content.data.tuning().dungeons);
+        // A mob-less dungeon: no mob at its spots, its stations standing, its Dark Heart on its
+        // boss spot (crate::dark_hearts).
+        let mut heart = None;
+        if room.is_none() && !self.crewed(ground, &dungeon) {
+            heart = self.raise_heart(origin, &dungeon);
+            (roster.boss, roster.elites, roster.enemies) = (None, Vec::new(), Vec::new());
+            let source = ground.map(|ground| Arc::clone(ground.kits().source()));
+            match source.map(|source| dungeon.objects(source.as_ref())) {
+                Some(Ok(objects)) => self.runs.standing.extend(objects),
+                Some(Err(error)) => {
+                    warn!(world = %self.world.id, kit = %dungeon.kit.name, %error, "a dungeon's stations do not read");
+                }
+                None => {}
+            }
+        }
         let cleared = self.runs.cleared.contains(&origin);
         let (mut enemies, mut chest) = (vec![kinds.dungeon_mob], Prop::Chest(biome, dungeon.class));
         if let Some(run) = room.and_then(|room| pads.as_ref()?.runs().get(room)) {
@@ -2883,7 +3005,8 @@ impl Instance {
         let skulls = room.and_then(|room| Some(&pads.as_ref()?.runs().get(room)?.skulls));
         let raised = skulls.map(|skulls| self.raise_skulls(origin, &dungeon, skulls));
         let totems = raised.unwrap_or_default();
-        let raised: Vec<EntityId> = totems.iter().map(|totem| totem.prop).collect();
+        let mut raised: Vec<EntityId> = totems.iter().map(|totem| totem.prop).collect();
+        raised.extend(heart.as_ref().map(|heart| heart.quest.trigger));
         let traps = cells
             .traps()
             .iter()
@@ -2901,6 +3024,7 @@ impl Instance {
                 mobs,
                 totems,
                 ended_quests: Vec::new(),
+                heart,
                 traps,
                 gates,
                 elites,
@@ -2987,6 +3111,47 @@ impl Instance {
         std::mem::take(&mut self.runs.opened)
     }
 
+    /// The end of the quest of the awake dungeon at `origin`, a mob-less one's (the Sky Realm's
+    /// Dark Heart; [`crate::dungeon_runs::end_marks`]), once: its completion portals stand at its
+    /// completion spots, and its ground's quest marker is stamped over it as one change, kept in
+    /// the world's edits. Every player present learns of both. Nothing for a dungeon not awake or
+    /// whose quest already ended.
+    pub(crate) fn end_lair_quest(&mut self, origin: [i32; 3]) -> Vec<Outgoing> {
+        use crate::dungeon_runs::{Prop, RunProp, end_marks};
+        let Some(run) = self.runs.runs.get(&origin) else {
+            return Vec::new();
+        };
+        if !self.runs.cleared.insert(origin) {
+            return Vec::new();
+        }
+        let dungeon = Arc::clone(&run.dungeon);
+        let ground = self.adventure_ground();
+        let marker = ground.as_ref().and_then(|ground| ground.quest_marker());
+        let (portals, cells) = end_marks(&dungeon, marker, &self.content.blocks);
+        let mut shown = Vec::new();
+        for at in portals {
+            let id = self.sim.ids.next();
+            let prop = RunProp {
+                prop: Prop::Completion,
+                run: origin,
+                partner: None,
+            };
+            self.spawn_prop(id, prop, at);
+            shown.extend(self.prop_shown(id));
+        }
+        let mut events: Vec<Outgoing> = shown.iter().flat_map(|event| self.to_all(event)).collect();
+        let check = self.check_stamp(&cells);
+        debug!(world = %self.world.id, kit = %dungeon.kit.name, marked = check.changes(), "a dungeon's quest ended");
+        events.extend(self.apply_stamp(check).1);
+        events
+    }
+
+    /// The stations of the mob-less dungeons woken since the last call
+    /// ([`crate::Registry::place_standing_objects`]).
+    pub(crate) fn take_standing(&mut self) -> Vec<ObjectSpec> {
+        std::mem::take(&mut self.runs.standing)
+    }
+
     /// The spawner's part of the tick ([`crate::spawner`]): the residents killed are gone for
     /// good; every spawner `check` (tuning.yaml) the columns new to a living player's stream
     /// circle are populated, the awake residents no living player has been near for long enough
@@ -3012,12 +3177,13 @@ impl Instance {
             .copied()
             .collect();
         for mob in killed {
-            self.spawner.settle(mob, State::Dead);
+            self.spawner.killed(mob, now);
         }
         if self.spawner.next_check.is_some_and(|at| now < at) {
             return Vec::new();
         }
         self.spawner.next_check = Some(now + tuning.check);
+        self.spawner.rested(now);
         let Some(ground) = self.adventure_ground() else {
             return Vec::new();
         };
@@ -3036,7 +3202,7 @@ impl Instance {
             .stream
             .map_or(crate::stream::STREAM_RADIUS, |stream| stream.radius);
         let offsets = crate::stream::stream_offsets(radius);
-        let open = OpenGround {
+        let open = crate::spawner::OpenGround {
             ground: &ground,
             bounds: &self.config.bounds,
         };
@@ -3119,11 +3285,22 @@ impl Instance {
             else {
                 continue;
             };
-            let seed = self
-                .content
-                .mob_seed(resident.kind, level, crate::mobs::MobRole::Normal);
+            // Its affixes by its world and home, the same at every waking; its zone's tags where
+            // its biome's rule gives them (biomes.yaml's `residents`).
+            let [x, y, z] = resident.home.map(|v| u64::from(v.cast_unsigned()));
+            let key = seed ^ crate::worldgen::mix(x ^ (y << 21) ^ (z << 42));
+            let mut mob = self.content.resident_seed(resident.kind, level, key);
+            let zone = ground.zone_at(resident.home[0], resident.home[2]);
+            let zone = zone.map(|zone| &ground.recipe().zones[zone]);
+            let tagged = |zone: &&crate::worlds::ZoneRecipe| {
+                self.content.data.biome(zone.biome).residents.zone_tags
+            };
+            if let Some(zone) = zone.filter(tagged) {
+                mob.tags
+                    .extend(zone.tags.iter().map(|tag| (*tag).to_owned()));
+            }
             let view = self.born(
-                &seed,
+                &mob,
                 crate::dungeon_runs::stand(resident.home),
                 resident.home,
                 resident.yaw,
@@ -3246,13 +3423,19 @@ impl Instance {
     ) {
         let data = &self.content.data;
         let prefab = self.content.prefabs.get(data.prop_prefab(prop.prop));
-        let chest = prop.prop.is_chest();
-        let per_hit = chest.then(|| f64::from(data.chest_per_hit()));
+        // A prism's one hit, whatever its prefab's health (OBSERVED: born at 1.0, 110 of 110 broke
+        // at a hit); a chest its prefab's.
+        let hits = match prop.prop {
+            crate::dungeon_runs::Prop::Prism => crate::dark_hearts::PRISM_HITS,
+            _ => crate::content::whole_hits(prefab),
+        };
+        let per_hit = f64::from(data.chest_per_hit());
+        let vitals = (prop.prop.breaks() && hits > 0).then_some((f64::from(hits), per_hit));
         let birth = crate::entities::Birth::Prop {
             prefab,
             prop,
             at,
-            per_hit,
+            vitals,
         };
         self.sim.ents.spawn(id, birth);
     }
@@ -3262,20 +3445,25 @@ impl Instance {
     pub(crate) fn prop_shown(&self, id: EntityId) -> Option<WorldEvent> {
         let ents = &self.sim.ents;
         let (prop, place) = (ents.prop.get(&id)?, ents.place.get(&id)?);
+        let totem = self.standing(id).map(|(_, totem)| totem.quest);
+        let heart = || self.heart_quest(id);
         Some(WorldEvent::PropSpawned {
             entity: id,
             prop: prop.prop,
             position: place.at,
+            yaw: place.yaw,
             health: ents.vitals.get(&id).map_or(0, Vitals::hits_left),
-            quest: self.standing(id).map(|(_, totem)| totem.quest),
+            quest: totem.or_else(heart),
             lock: self.lock_of(id),
         })
     }
 
-    /// [`Instance::prop_shown`] of the prop `id`, then a totem's [`Instance::quest_shown`].
+    /// [`Instance::prop_shown`] of the prop `id`, then a totem's [`Instance::quest_shown`] or a
+    /// Dark Heart's [`Instance::heart_shown`].
     fn shown_with_quest(&self, id: EntityId) -> Vec<WorldEvent> {
         let shown = self.prop_shown(id).into_iter();
-        shown.chain(self.quest_shown(id)).collect()
+        let quest = self.quest_shown(id).into_iter();
+        shown.chain(quest).chain(self.heart_shown(id)).collect()
     }
 
     /// The live props, run by run in their roots' cells' order and each run's in id order (rule 1
@@ -3456,6 +3644,7 @@ impl Instance {
             entity: totem.quest,
             position: crate::dungeon_runs::stand(totem.at),
         }));
+        gone.extend(run.heart.as_ref().map(crate::dark_hearts::Heart::gone));
         debug!(world = %self.world.id, kit = %run.dungeon.kit.name, "a dungeon slept");
         gone.iter().flat_map(|event| self.to_all(event)).collect()
     }
@@ -3903,6 +4092,7 @@ impl Instance {
         events.extend(self.tick_vanishing(now));
         events.extend(self.regenerate(now));
         events.extend(self.regrow(now));
+        events.extend(self.tick_turf(now));
         events.extend(self.allow_respawns(now));
         events.extend(self.raise_cornerstones(now));
         let present: Vec<SessionId> = self.sim.players.keys().copied().collect();
@@ -4474,13 +4664,15 @@ impl Instance {
             .collect()
     }
 
-    /// Worn blocks not hit for tuning.yaml's `wear.regrow_after_ms` regrow, in position order, and
-    /// every player present is told.
+    /// Worn blocks not hit or healed for tuning.yaml's `wear.regrow_after_ms` heal a step
+    /// (`wear.regrow_share` of their maximum; [`crate::wear`]), in position order, and every
+    /// player present is told.
     fn regrow(&mut self, now: Instant) -> Vec<Outgoing> {
+        let wear = self.content.data.tuning().wear;
         let due = self
             .sim
             .wear
-            .regrown(now, self.content.data.tuning().wear.regrow_after);
+            .regrown(now, wear.regrow_after, wear.regrow_share);
         self.sim
             .players
             .keys()
@@ -4647,7 +4839,8 @@ impl Instance {
 
     /// One hit of the block tool `tool` at `now` by the player of `session` on the placed objects
     /// standing on `positions` that it may take (its own, or any when `takes_any`): each wears
-    /// down against tuning.yaml's `wear.object_max_health` (crate::wear).
+    /// down against the maximum of the cell it holds (crate::objects, FACT
+    /// [`block_kinds::max_health`]), else tuning.yaml's `wear.object_max_health` (crate::wear).
     pub(crate) fn hit_objects(
         &mut self,
         session: SessionId,
@@ -4666,7 +4859,14 @@ impl Instance {
             if !takes {
                 continue;
             }
-            let max = self.content.data.tuning().wear.object_max_health;
+            // The maximum of the cell it holds, as the client wears it (crate::objects); an
+            // object without one tuning.yaml's.
+            let max = self
+                .anchors
+                .get(&pos)
+                .map_or(self.content.data.tuning().wear.object_max_health, |cell| {
+                    block_kinds::max_health(cell.kind, block_kinds::variant(cell.data))
+                });
             let amount = self.sim.wear.hit(pos, max, tool.damage, now);
             if self.sim.wear.damage(pos) >= max {
                 worn_out.push(pos);
@@ -4935,32 +5135,5 @@ impl Instance {
 
     pub(crate) fn cornerstones_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
         self.plots.placed_mut()
-    }
-}
-
-/// The open ground of an adventure world as [`crate::spawner::populate`] reads it.
-struct OpenGround<'a> {
-    ground: &'a crate::AdventureGround,
-    bounds: &'a Aabb,
-}
-
-impl crate::spawner::Ground for OpenGround<'_> {
-    /// On the ground's top, above the sea, out of a cave's mouth, away from the dungeons and
-    /// inside the world's bounds.
-    fn floor(&self, x: i32, z: i32) -> Option<i32> {
-        let height = self.ground.height(x, z);
-        (height > crate::adventure::SEA_LEVEL
-            && !self.ground.open(x, z)
-            && self.ground.dungeons_covering(x, z, 8).is_empty()
-            && self.bounds.contains(x, height + 1, z))
-        .then_some(height + 1)
-    }
-
-    fn biome(&self, x: i32, z: i32) -> crate::worlds::Biome {
-        self.ground
-            .zone_at(x, z)
-            .map_or(crate::worlds::Biome::Sea, |zone| {
-                self.ground.recipe().zones[zone].biome
-            })
     }
 }

@@ -275,6 +275,13 @@ impl WorldHost {
         let content = Arc::clone(self.registry.content());
         let rules = &content.trading.market;
         let wall = self.registry.wall_ms(now);
+        // Typed text that named no item finds nothing (OBSERVED on the real client: f8 empty for
+        // a name no item has, which read as "any" showed every listing).
+        if filter.items.is_empty() && !filter.text.trim().is_empty() {
+            let answer = protocol::market_listings(request, account.0, &[], filter.collected);
+            self.deliver_frame(session, vec![answer], Delivery::Reliable);
+            return;
+        }
         // The Item Type narrows f8, or names the items itself when f8 is empty.
         let mut items = filter.items;
         if let Some(category) = Category::of(&content.auction, &filter.category) {

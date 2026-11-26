@@ -162,6 +162,8 @@ pub enum Event {
         world_id: Option<i64>,
         /// The new world's kind.
         world_kind: Option<u32>,
+        /// The new world's field 6, INFERRED its zone level.
+        zone_level: Option<i32>,
     },
     /// `NM_WORLD_INFO {0: code}`: the server refused a world change; the client stays where it
     /// is.

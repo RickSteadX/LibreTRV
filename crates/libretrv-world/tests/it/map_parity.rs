@@ -30,9 +30,8 @@ fn read(path: &Path) -> Fixture {
             };
             let tier = ZoneLevel::new(u8::try_from(value("tier")).unwrap()).unwrap();
             let made = TierWorld {
-                tier,
-                seed: u32::try_from(value("seed")).unwrap(),
                 recipe: u32::try_from(value("recipe")).unwrap(),
+                ..TierWorld::new(tier, u32::try_from(value("seed")).unwrap())
             };
             world = Some((made, usize::try_from(value("zones")).unwrap()));
         } else {

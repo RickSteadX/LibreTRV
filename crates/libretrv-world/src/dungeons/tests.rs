@@ -87,6 +87,46 @@ fn a_quarter_turn_is_the_client_s() {
     }
 }
 
+/// A piece's objects face as the official server's: an anchor's turns are quarters of +90° from
+/// a yaw of 180°, turned with the piece (OBSERVED, the spawn shrines: the wall sign, unturned on
+/// its anchor, faced 0° on a pad turned 180°; on a pad turned a quarter, turn-1 and turn-3
+/// stations faced 180° and 0°). An object's rotation counts quarters of −90°.
+#[test]
+fn objects_face_as_their_anchors_say_turned_with_their_piece() {
+    use libretrv_content::dungeon::PieceObject;
+    let mut source = MemoryPieces::new();
+    let shape = piece("pad", joint(0, 0, [0; 3]), 1, vec![], vec![], &mut source);
+    let objects = (0..4u8)
+        .map(|turns| PieceObject {
+            pos: [i32::from(turns), 1, 0],
+            prefab: format!("o{turns}"),
+            turns,
+        })
+        .collect();
+    let cells = PieceCells {
+        objects,
+        ..PieceCells::default()
+    };
+    source.insert(shape.path.clone(), cells);
+    let kit = Arc::new(kit(KitKind::Lair, vec![(shape, 1, 1.0)]));
+    let facing = |turns| {
+        let placed = vec![Placed {
+            piece: 0,
+            turns,
+            offset: [0; 3],
+        }];
+        let layout = Layout { placed, queries: 0 };
+        let dungeon = PlacedDungeon::new(Arc::clone(&kit), layout, [0; 3]);
+        let objects = dungeon.objects(&source).unwrap();
+        objects.iter().map(|o| o.rotation).collect::<Vec<_>>()
+    };
+    // Unturned: 180°, 270°, 0° and 90°. Turned 180°: 0°, 90°, 180° and 270°. Turned (x, z) to
+    // (-z, x): 90°, 180°, 270° and 0°.
+    assert_eq!(facing(0), [2, 1, 0, 3]);
+    assert_eq!(facing(2), [0, 3, 2, 1]);
+    assert_eq!(facing(3), [3, 2, 1, 0]);
+}
+
 #[test]
 fn a_child_s_plug_lies_on_its_socket_facing_its_way() {
     let mut source = MemoryPieces::new();

@@ -679,6 +679,10 @@ impl WorldHost {
 
     /// Counts a quest chest of `role` that credited `session`'s player.
     pub(super) fn count_chest(&mut self, session: SessionId, role: ChestRole) {
+        // A vault ends no quest (data/metrics.yaml's QuestsCompleted).
+        if role != ChestRole::Vault {
+            self.adventure_event(session, &libretrv_world::adventures::Event::Quest);
+        }
         self.feed(session, Feed::QuestChest, 1, |c| c.roles.contains(&role));
         self.count_chest_role(session, role);
     }
@@ -744,6 +748,7 @@ impl WorldHost {
         for (session, act) in self.registry.take_acts() {
             match act {
                 Act::Gained(prefab, n) => {
+                    self.adventure_gained(session, &prefab, n);
                     let n = n.into();
                     self.feed(session, Feed::ItemGained, n, |c| {
                         c.item.as_ref() == Some(&prefab)
@@ -751,7 +756,18 @@ impl WorldHost {
                 }
                 Act::PinataThrown => self.feed(session, Feed::PinataThrown, 1, |_| true),
                 Act::PinataLooted => self.feed(session, Feed::PinataLooted, 1, |_| true),
-                Act::Fished => self.feed(session, Feed::Fished, 1, |_| true),
+                Act::Fished(prefab) => {
+                    let caught = libretrv_world::adventures::Event::Fished { prefab: &prefab };
+                    self.adventure_event(session, &caught);
+                    self.feed(session, Feed::Fished, 1, |_| true);
+                }
+                Act::Killed { prefab, tags } => {
+                    let killed = libretrv_world::adventures::Event::Killed {
+                        prefab: &prefab,
+                        tags: &tags,
+                    };
+                    self.adventure_event(session, &killed);
+                }
             }
         }
     }

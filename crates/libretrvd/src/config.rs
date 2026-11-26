@@ -197,6 +197,11 @@ pub struct WorldConfig {
     /// the kits of its `lair` and `shrine` folders as untrusted data, within limits. Absent, none.
     #[serde(default)]
     pub dungeon_archive: Option<PathBuf>,
+    /// The size of every ore node against the official one, 0.25 to 8
+    /// (`libretrv_world::adventure::ore::NodeScale`), in place of data/tuning.yaml's
+    /// `ore.node_scale`. Absent (the default), the tuning's: 1, the official size.
+    #[serde(default)]
+    pub ore_node_scale: Option<libretrv_world::adventure::ore::NodeScale>,
     /// A folder of lairs `trvcap lairs` cut from captures, `{biome}_{number}_{letter}.blueprint`
     /// each: one-piece lair kits in the biomes their names give, beside the kits of `dungeons` or
     /// trvd's own lairs. Read as untrusted data, within limits. Absent (the default), none.
@@ -240,6 +245,10 @@ pub struct WorldConfig {
     /// default, kills it and its client respawns it at the world's spawn; `off` knocks it out.
     #[serde(default)]
     pub player_death: PlayerDeath,
+    /// What a move below the world does ([`libretrv_world::void_rescue`]): `teleport`, the
+    /// default, puts the player back where it last stood; `off` lets it fall.
+    #[serde(default)]
+    pub void_rescue: libretrv_world::void_rescue::VoidRescue,
     /// Read but no longer used: it chose whether badges were earned or owned by all, and each
     /// account's own ownership decides that now. The key can go ([`Config::warnings`]).
     #[serde(default)]

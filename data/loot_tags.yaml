@@ -2,9 +2,10 @@
 # were the server's (UNKNOWN). A roll's difficulty (0 Normal, 1 Hard, 2 Ultra) is the Shadow Tower vault item's, its
 # zones the lowest and highest zone level it holds at (any when left out), its chance a percent (100 when left out), its
 # gear loot pieces of a rarity between the two (one, or a vault loot item's 0x4E f7), its items each a count between the
-# two, its gem_box a count between the two of data/loot.yaml's gem_boxes box for the zone level, its found what its
-# finder is told when it hits. A dungeon chest's prefab's tags roll too, and a dead mob's for its killer and each player
-# near it (but a noloot mob, one with no 0x4E and one in a Shadow Tower room). Tags the file lacks give nothing:
+# two (going up by its step, 1 when left out), its gem_box a count between the two of data/loot.yaml's gem_boxes box for
+# the zone level, its found what its finder is told when it hits. A dungeon chest's prefab's tags roll too (a Radiant
+# prism's among them), and a dead mob's for its killer and each player near it (but a noloot mob, one with no 0x4E and
+# one in a Shadow Tower room). Tags the file lacks give nothing:
 # chaoschestdroplong, astralechoesdroplong, foci_gem_box_timer, later eras' tables, and the Daughter's rareloot, her
 # page naming no mount (WIKI).
 #
@@ -56,6 +57,15 @@ bug: [{chance: 8, items: {item/crafting/buggoo: [1, 2]}}]
 robot: [{chance: 8, items: {item/crafting/robotparts: [1, 2]}}]
 candynpc: [{chance: 8, items: {item/crafting/cupcake: [1, 1]}}]
 fae: [{chance: 8, items: {item/crafting/faeriedust: [1, 1]}}]
+# The Sky Realm's (OBSERVED, the Radiant Ruins capture, one player). A Radiant prism's: a Radiant Shard every break (110
+# of 110) and a Radiant Cache 1 in 110, the round figure ours. A Radiant Giant's: one cube of 18, 20, 22 or 24 shards
+# (28 of 28: 11, 3, 7, 7; only even stacks, a doubler UNKNOWN) and a Radiant Cache (5 of 28); its trophy none in 28,
+# ours 1 %. Its affixes, bindingdarkness and constellation_dragon_fragment tags gave nothing (0 of 28).
+harvestingradiantprism: [{items: {item/crafting/radiantshard: [1, 1]}},
+                         {chance: 1, items: {item/lootbox/radiant: [1, 1]}}]
+radiantgiant: [{items: {item/crafting/radiantshard: [18, 24]}, step: 2},
+               {chance: 18, items: {item/lootbox/radiant: [1, 1]}}]
+radiantgianttrophy: [{chance: 1, items: {placeable/deco/trophy_giant_radiant: [1, 1]}}]
 # On 875 mobs and on both chests (FACT); ours, from Uber 5 (zone 8), with no OBSERVED basis.
 raredrop:
   - {zones: [8, 15], chance: 1, items: {item/lootbox/gearcrafting: [1, 1]}}

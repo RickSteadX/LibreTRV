@@ -1270,6 +1270,7 @@ fn a_rooms_props_and_a_totems_quest_go_out_as_the_world_tells_them() {
         entity,
         prop,
         position: at,
+        yaw: None,
         health,
         quest,
         lock: None,
@@ -4199,7 +4200,7 @@ fn collectables_earned_in_play_pay_their_mastery_with_their_source_and_an_admins
 
 /// A fish at the Loot Collector pays its `_ver1` rule (and a trophy's warp seeds), joins the Fish
 /// collection, 0x1BC field 13, and pays the Fish source's mastery the first time its species comes;
-/// an admin's fish is a fresh one, and a held-back fish is refused.
+/// an admin's fish is a fresh one, and the radiant shardine pays its Radiant Shard.
 #[test]
 fn a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays_mastery_once() {
     use crate::world::content::PlayerBuilder;
@@ -4211,7 +4212,7 @@ fn a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays
 
     const COMMON: &str = "item/fish/water/common_01";
     const UNCOMMON: &str = "item/fish/water/uncommon_bottle";
-    // Held back in data/fishing.yaml: its rules pay Radiant Shards.
+    // Its rules pay Radiant Shards.
     const SHARDINE: &str = "item/fish/water/uncommon_radiantshardine";
     const PASTE: &str = "item/crafting/fish_paste_common";
     const PASTE_UNCOMMON: &str = "item/crafting/fish_paste_uncommon";
@@ -4388,9 +4389,9 @@ fn a_fish_at_the_loot_collector_pays_its_ver1_rule_joins_the_collection_and_pays
     assert_eq!(mastery_granted(&own), paid(UNCOMMON));
 
     let own = collect(&mut f, SHARDINE);
-    assert_eq!(inventory(&f).count_of(SHARDINE), 1, "held back: refused");
-    assert_eq!(inventory(&f).count_of(SHARD), 0);
-    assert!(mastery_granted(&own).is_empty());
+    assert_eq!(inventory(&f).count_of(SHARDINE), 0);
+    assert_eq!(inventory(&f).count_of(SHARD), 1, "radiantfish_ver1");
+    assert_eq!(mastery_granted(&own), paid(SHARDINE));
 }
 
 /// The fastest a client lets `ally` move after the spawn and updates among `messages`: its stat 8,
@@ -5886,8 +5887,8 @@ fn damaged_blocks_regrow_unless_they_go() {
     for session in [1, 2] {
         assert_eq!(damaged(&mut f, session), [hit], "air takes no damage");
     }
-    // Another hit 3 s later, then 5 s of quiet: the whole damage regrows in one step, to
-    // both, without power or hitter.
+    // Another hit 3 s later, then 5 s of quiet: the damage heals a fifth of the stone's 600 at a
+    // time, to both, without power or hitter, the rest 5 s later.
     let later = start + Duration::from_secs(3);
     f.host.build(
         &mut f.store,
@@ -5900,11 +5901,16 @@ fn damaged_blocks_regrow_unless_they_go() {
     for session in [1, 2] {
         assert_eq!(damaged(&mut f, session).len(), 1);
     }
-    f.host
-        .think(&mut f.store, later + tuning().wear.regrow_after);
-    let regrowth = (stone, -2 * tool_damage(), None, None);
-    for session in [1, 2] {
-        assert_eq!(damaged(&mut f, session), [regrowth]);
+    let every = tuning().wear.regrow_after;
+    let step = 120;
+    for (at, healed) in [
+        (later + every, step),
+        (later + every * 2, 2 * tool_damage() - step),
+    ] {
+        f.host.think(&mut f.store, at);
+        for session in [1, 2] {
+            assert_eq!(damaged(&mut f, session), [(stone, -healed, None, None)]);
+        }
     }
 }
 
@@ -6438,6 +6444,110 @@ fn placing_takes_from_the_build_bag_and_an_owners_object_comes_back() {
     let (seen_by_alice, seen_by_bob) = (drain(&mut to_alice), drain(&mut to_bob));
     assert_eq!(deltas(&seen_by_alice, 41, 0x192).len(), 1);
     assert_eq!((cubes(&seen_by_alice), cubes(&seen_by_bob)), (1, 1));
+}
+
+/// A Hub Portal placed in its owner's world holds its item's material cell, kind 5 with its turn,
+/// which the block tool targets: anyone else's break gets the cell back, its owner's takes it
+/// with the item back. Its interaction is a world change to the hub, not cancelled.
+#[test]
+fn a_hub_portal_leads_to_the_hub_and_its_cell_lets_its_owner_take_it() {
+    use libretrv_content::tables::{
+        HUB_PORTAL, ItemCatalog, ItemDef, PlaceableItem, PlaceableItems, PlacedPortal,
+        PlacementMaterial, PortalBook,
+    };
+    use libretrv_world::ItemStack;
+
+    // The install's Hub Portal: a kind-5 material placing `hub_interactive`, a type-4 portal.
+    const PORTAL: &str = "placeable/portal/hub";
+    const SPAWN: &str = "placeable/portal/hub_interactive";
+    let mut content = Arc::unwrap_or_clone(tables::placeholder());
+    let items = PlaceableItems {
+        items: vec![PlaceableItem {
+            path: PORTAL.into(),
+            material: PlacementMaterial {
+                block_type: 5,
+                flags: 0,
+                value: 0,
+            },
+            places: Some(SPAWN.into()),
+        }],
+    };
+    content.objects = libretrv_world::ObjectCatalog::from_items(&items, &content.blocks, |_| true);
+    let hub = PlacedPortal {
+        kind: HUB_PORTAL,
+        level: 0,
+        hub: -1,
+    };
+    content.portals = PortalBook::from_portals([(SPAWN.to_owned(), hub)]);
+    let def = ItemDef {
+        category: "Building".into(),
+        stackable: true,
+        ..ItemDef::new(PORTAL)
+    };
+    content.items = ItemCatalog::from_items(vec![def]).into();
+    let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
+    let (trips, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    f.host.set_trips(trips);
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    let (mut to_alice, _) = f.join(1, alice, 41);
+    let (mut to_bob, _) = f.join(2, bob, 42);
+    f.step(1, [40.0, 0.0, 0.0]);
+    let portal = [ItemStack::new(PORTAL, 1)];
+    f.host
+        .grant_items(
+            &mut f.store,
+            Actor::server(),
+            "inventory.grant",
+            alice,
+            &portal,
+            "test",
+        )
+        .unwrap();
+    drain(&mut to_alice);
+    drain(&mut to_bob);
+    let now = Instant::now();
+
+    // Placed turned once, Bob is shown its cell, kind 5 with the turn in bits 27 and 28, then it.
+    let cell = [105, 85, 66];
+    f.host.build(
+        &mut f.store,
+        SessionId(1),
+        place_object(PORTAL, cell, 1),
+        now,
+    );
+    let cells = changed(&mut f, 2);
+    assert_eq!(cells.len(), 1);
+    assert_eq!(
+        (cells[0].0, cells[0].1.kind, cells[0].1.data),
+        (cell, 5, 1 << 27)
+    );
+    let entity = objects_in(&drain(&mut to_bob)).0[0].entity;
+    drain(&mut to_alice);
+    changed(&mut f, 1);
+
+    // Its use asks for the hub, and the interaction is not cancelled.
+    f.host
+        .world_interaction(&mut f.store, SessionId(1), entity as i64, 7);
+    let to_hub = crate::travel::Trip {
+        account: alice,
+        to: crate::travel::Destination::Hub,
+    };
+    assert_eq!(asked.try_recv().ok(), Some(to_hub));
+    assert!(!names(&drain(&mut to_alice)).contains(&"CancelInteractionRPC".into()));
+
+    // Bob's break leaves it and gives him the cell back; Alice's takes it, the item hers again
+    // and the cell air for Bob.
+    let destroy = BuildRequest::Destroy { pos: cell };
+    f.host
+        .build(&mut f.store, SessionId(2), destroy.clone(), now);
+    let back = changed(&mut f, 2);
+    assert_eq!((back.len(), back[0].1.kind), (1, 5));
+    f.host.build(&mut f.store, SessionId(1), destroy, now);
+    let inventory = f.host.registry.inventory(SessionId(1)).unwrap();
+    assert_eq!(inventory.count_of(PORTAL), 1);
+    let gone = changed(&mut f, 2);
+    assert_eq!((gone.len(), gone[0].0, gone[0].1.kind), (1, cell, 0));
+    assert_eq!(objects_in(&drain(&mut to_bob)).1, [entity]);
 }
 
 #[test]
@@ -8037,7 +8147,7 @@ fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
     const ECHOES: &str = "item/currency/progression/progression_essence";
     const SPHERE: &str = "item/currency/progression/progression_node_unlock";
     const KEY: &str = "purchase_nodes_2";
-    let (celestial, radiant) = (900_001_u64, 900_002_u64);
+    let (celestial, other) = (900_001_u64, 900_002_u64);
     // A form-B spawn of `prefab` whose 0x218 holds one catalog: a sphere for 1,100 echoes, limit 2.
     let spawn = |id: u64, prefab: &str| {
         let requirement = Obj::new()
@@ -8072,7 +8182,7 @@ fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
     };
     let entry = HubEntry::synthetic(None).unwrap();
     let entry = entry.with_spawn(spawn(celestial, "npc/chloromancer_progression_hub"));
-    let entry = entry.with_spawn(spawn(radiant, "npc/merchant_radiant"));
+    let entry = entry.with_spawn(spawn(other, "npc/merchant_geode"));
     let item = |path: &str| ItemDef {
         category: "Currency".into(),
         stackable: true,
@@ -8175,7 +8285,7 @@ fn a_named_merchant_sells_from_its_own_catalog_up_to_its_limit() {
 
     // Another holder of 0x218 is not served: its interaction is cancelled.
     drain(&mut to_alice);
-    interact(&mut f, alice_s, radiant, 9);
+    interact(&mut f, alice_s, other, 9);
     assert_eq!(drain(&mut to_alice), [protocol::cancel_interaction(41, 9)]);
     drain(&mut to_bob);
 
@@ -8726,6 +8836,55 @@ fn an_admin_places_a_dungeon_and_makes_a_world_anew() {
     assert_eq!(discarded, 0);
     assert!(store.worlds().placed_dungeons(world).unwrap().is_empty());
     assert!(anew.spawn.is_some());
+}
+
+/// The Sky Realm's map lists its arrival as an outpost, in the entry's body and in the update a
+/// Dark Heart's end sends ([`WorldEvent::DungeonsCleared`]), so the marker never drops off.
+#[test]
+fn the_sky_realms_map_keeps_its_arrival_in_every_update() {
+    use crate::world::content::{DUNGEON_MAP, DUNGEON_OUTPOST};
+    use libretrv_entity::{ComponentView, Val};
+    let content = tables::placeholder();
+    let mut f = Fixture::start_with_grounds(
+        None,
+        synthetic(),
+        None,
+        FIRST_ID,
+        content,
+        AdventureGrounds::blank(),
+    );
+    let hosted = f.host.serve_sky_world(&mut f.store, 0, 0x5eed).unwrap();
+    let world = hosted.world.id;
+    let arrival = libretrv_world::adventure::sky::ARRIVAL_ORIGIN;
+    let record = libretrv_world::adventure::sky::ARRIVAL_RECORD;
+    let at: Vec<i64> = (0..3)
+        .map(|axis| i64::from(arrival[axis] + record[axis]))
+        .collect();
+    let outpost = (Some(Val::Int(DUNGEON_OUTPOST)), Some(Val::Ints(at)));
+    let records = |body: &[u8]| -> Vec<(Option<Val>, Option<Val>)> {
+        let view = ComponentView::parse(DUNGEON_MAP, body).unwrap();
+        let Some(Val::Map(cells)) = view.field(0) else {
+            panic!("{:?}", view.field(0))
+        };
+        (cells.iter())
+            .filter_map(|(_, cell)| match cell {
+                Val::Obj(cell) => cell.get(0, 0).cloned(),
+                _ => None,
+            })
+            .flat_map(|records| match records {
+                Val::List(records) => records,
+                _ => Vec::new(),
+            })
+            .filter_map(|record| match record {
+                Val::Obj(record) => Some((record.get(0, 0).cloned(), record.get(0, 1).cloned())),
+                _ => None,
+            })
+            .collect()
+    };
+    let entry = hosted.dungeon_map.unwrap();
+    assert_eq!(records(&entry).first(), Some(&outpost));
+    let update = marked_map_of(&f.host.registry, world).unwrap();
+    assert_eq!(records(&update).first(), Some(&outpost));
 }
 
 /// `world.place_object`: an admin places a community chest, by its item or its object, as the
@@ -22727,11 +22886,12 @@ fn a_listing_shows_to_others_after_a_minute() {
         });
     assert_eq!(slot_0, Some(Val::Str(id.clone())));
 
-    // Bob's searches: the filter's f2 the currency, f1 the Item Type, f8 the items.
-    let mut search = |f: &mut Fixture, at: i64, category: &str, items: &[&str]| {
+    // Bob's searches: the filter's f2 the currency, f1 the Item Type, f3 the text, f8 the items.
+    let mut search = |f: &mut Fixture, at: i64, category: &str, text: &str, items: &[&str]| {
         f.host.registry.set_wall_clock(Instant::now(), START + at);
         let mut filter = ObjectBuilder::new("class_14054a0f0").unwrap();
         filter.set(1, Val::Str(category.to_owned())).unwrap();
+        filter.set(3, Val::Str(text.to_owned())).unwrap();
         filter.set(2, Val::Str(FLUX.to_owned())).unwrap();
         let items = items
             .iter()
@@ -22757,10 +22917,14 @@ fn a_listing_shows_to_others_after_a_minute() {
         let found = blob.windows(id.len()).any(|w| w == id.as_bytes());
         (count, found)
     };
-    assert_eq!(search(&mut f, 30_000, "", &[STONE]), (0, false));
-    assert_eq!(search(&mut f, 61_000, "", &[STONE]), (1, true));
-    assert_eq!(search(&mut f, 61_000, "Building", &[STONE]), (0, false));
-    assert_eq!(search(&mut f, 61_000, "Items", &[]), (1, true));
+    assert_eq!(search(&mut f, 30_000, "", "", &[STONE]), (0, false));
+    assert_eq!(search(&mut f, 61_000, "", "", &[STONE]), (1, true));
+    assert_eq!(search(&mut f, 61_000, "Building", "", &[STONE]), (0, false));
+    assert_eq!(search(&mut f, 61_000, "Items", "", &[]), (1, true));
+    // Text the client found items for finds them; text that named none finds nothing.
+    assert_eq!(search(&mut f, 61_000, "", "stone", &[STONE]), (1, true));
+    assert_eq!(search(&mut f, 61_000, "", "libre", &[]), (0, false));
+    assert_eq!(search(&mut f, 61_000, "Items", "libre", &[]), (0, false));
 }
 
 /// A sale on the Marketplace, in the harness's one world (it holds no second): the buyer's flux
@@ -23001,5 +23165,6 @@ fn a_sale_moves_the_flux_and_the_item_once() {
     assert_eq!((held(&f, 2, FLUX), stored(&mut f, bob, FLUX)), (500, 500));
 }
 
+mod adventures;
 mod clubs;
 mod fishing;

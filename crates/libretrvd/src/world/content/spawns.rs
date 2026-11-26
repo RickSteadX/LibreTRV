@@ -256,7 +256,7 @@ impl SpawnTemplates {
         let mut lines = JsonLines::new(open(path, MAX_FILE)?, path);
         let first = lines.first()?;
         let meta: MetaLine = parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
-        if meta.format != FORMAT {
+        if libretrv_content::current_format(&meta.format) != FORMAT {
             return Err(bad(format!("not a {FORMAT} file")));
         }
         let mut templates = Self {

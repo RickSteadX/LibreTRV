@@ -48,6 +48,8 @@ pub const QUICK_SLOT: u64 = 0x5E;
 pub const BEHAVIOUR: u64 = 0x76;
 /// `minionMelee`'s behaviour state machine, the phoenix's: as [`BEHAVIOUR`].
 pub const MINION_BEHAVIOUR: u64 = 0x25C;
+/// A `wanderer` brain's behaviour state machine, a wandering NPC's: as [`BEHAVIOUR`].
+pub const WANDER_BEHAVIOUR: u64 = 0x21A;
 /// Equipment (equipped-slot map): f0 the key bindings, f2 the hide flags.
 pub const EQUIPMENT: u64 = 0x84;
 /// Mount state: f1 the conveyance.

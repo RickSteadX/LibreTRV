@@ -9,7 +9,7 @@
 //!   starting zones fit that (OBSERVED: another lot within a column of 19 of their 60 lots and
 //!   within two of 56; the rule gives 19 and 50); the biomes' spacing is INFERRED (`cornerstones01`
 //!   lots within two columns 6 of 59, within three 17; the rule 14 and 25). None lies on the
-//!   spawn's plateau, near a dungeon or on its ramp.
+//!   spawn's plateau, near a dungeon or a spawn shrine or on its ramp.
 //! - Its floor lies at the median of its ground's surface (OBSERVED: the floor less the median
 //!   ground just outside is 0 at 27 of the 82 plots, its median, −19 to −1 at 29, 1 at 24 and 2 at
 //!   2), over [`LOT_DEPTH`] cells of [`LOT_BASE`] (OBSERVED, every lot), air above but for
@@ -17,6 +17,10 @@
 //!   block columns; 15 of 23 in the highlands, 5 of 46 in the starting zones, 5 of 12 elsewhere).
 //! - Its plot stands on the edge over the lowest ground outside, facing in (OBSERVED: 58 of 79
 //!   plots), a tie going by `FACINGS`.
+//! - In the Sky Realm (docs/worldgen.md section 11) lots lie on the big island alone (OBSERVED:
+//!   only its zone names a `cornerstones` layer, 164 lots on 9.9 % of its columns), the arrival's
+//!   hex none, within the slab row's `lot_reach` of the spawn, each on ground at every column
+//!   read, its floor the slab row's `lot_sink` under its ground's median.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -30,7 +34,7 @@ use crate::columns::{COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::cornerstone::PlotSpec;
 use crate::data::Data;
 use crate::worldgen::mix;
-use crate::worlds::ZoneRole;
+use crate::worlds::{Realm, ZoneRole};
 
 /// The cells of the cornerstone base under a lot's floor (OBSERVED: 51-cell stacks in every lot
 /// of the goldens).
@@ -81,8 +85,8 @@ impl AdventureGround {
             .zones
             .iter()
             .map(|zone| match zone.role {
-                ZoneRole::Start => data.starting_lots(),
-                ZoneRole::Edge | ZoneRole::Biome => data.lots(zone.biome),
+                ZoneRole::Start if self.recipe.realm == Realm::Adventure => data.starting_lots(),
+                _ => data.lots(zone.biome),
             })
             .collect();
         let mut digest = FNV_START;
@@ -101,6 +105,17 @@ impl AdventureGround {
                     high[axis] = high[axis].max(site[axis] + size[axis]);
                 }
             }
+        }
+        // The Sky Realm's zones run on without end: its lots lie within its reach of the spawn.
+        if self.sky.is_some() {
+            let reach = self
+                .sky_slabs()
+                .map(|slab| slab.lot_reach)
+                .max()
+                .unwrap_or(0) as f32;
+            let spawn = self.spawn.map(|v| v as f32);
+            low = [spawn[0] - reach, spawn[1] - reach];
+            high = [spawn[0] + reach, spawn[1] + reach];
         }
         // Within the zones' few rings: the conversions are exact after the floor.
         let [low, high] = [low, high].map(|at| at.map(|v| column_origin(v.floor() as i32, 0)[0]));
@@ -124,12 +139,18 @@ impl AdventureGround {
                     .all(|n| drawn.get(n).is_none_or(|other| other > draw))
             })
             .filter_map(|(&origin, _)| Some((origin, self.lot_at(origin)?)))
-            .collect();
+            .collect::<BTreeMap<[i32; 2], Lot>>();
+        if let Some(sky) = &self.sky {
+            let floors = by_origin.iter().map(|(&at, lot)| (at, lot.floor)).collect();
+            self.sky = Some(Arc::new(
+                super::sky::SkyGround::clone(sky).with_lots(floors),
+            ));
+        }
         self.lots = Arc::new(Lots {
             by_origin,
             digest: Some(digest),
         });
-        self.cells = super::CellMemo::default();
+        self.forget();
         self
     }
 
@@ -170,8 +191,25 @@ impl AdventureGround {
         (draw < threshold).then_some(draw)
     }
 
+    /// The Sky Realm's slab rows of its zones' biomes.
+    fn sky_slabs(&self) -> impl Iterator<Item = &'static super::sky::land::Slab> + '_ {
+        self.recipe
+            .zones
+            .iter()
+            .filter_map(|zone| zone.biome.row().sky.as_ref()?.slab.as_ref())
+    }
+
+    /// The ground's height a lot reads at the block column `(x, z)`: the land's before the
+    /// dungeons' floors, the Sky Realm's natural ground's (-1 over the void).
+    fn lot_ground(&self, x: i32, z: i32) -> i32 {
+        match &self.sky {
+            Some(sky) => sky.land_top(x, z),
+            None => self.unpadded_height(x, z),
+        }
+    }
+
     /// The lot of the map column at `origin`, drawn as one: none on the spawn's plateau, near a
-    /// dungeon, or on the shore or in the sea (module docs).
+    /// dungeon or a spawn shrine, or on the shore or in the sea, nor over the void (module docs).
     fn lot_at(&self, [x, z]: [i32; 2]) -> Option<Lot> {
         let (edge, far) = (f64::from(COLUMN_EDGE), PLATEAU_RADIUS + PLATEAU_RAMP);
         let gap =
@@ -185,7 +223,9 @@ impl AdventureGround {
         }
         // Off each dungeon's ramp, where the ground eases back to its floor.
         let last = COLUMN_EDGE - 1;
-        let near_dungeon = self.dungeons_by_column([x, z]).iter().any(|dungeon| {
+        let near = self.dungeons_by_column([x, z]);
+        let shrines = self.shrines().iter().map(|shrine| &shrine.dungeon);
+        let near_dungeon = near.iter().chain(shrines).any(|dungeon| {
             let m = dungeon.ramp().max(CLEAR_MARGIN);
             let ([x0, z0], [x1, z1]) = dungeon.extent();
             x0 - m <= x + last && x1 + m >= x && z0 - m <= z + last && z1 + m >= z
@@ -197,11 +237,27 @@ impl AdventureGround {
             heights.sort_unstable();
             heights[heights.len() / 2]
         };
-        let ground = SAMPLES
+        let ground: Vec<i32> = SAMPLES
             .iter()
-            .flat_map(|&i| SAMPLES.map(|j| self.unpadded_height(x + i, z + j)))
+            .flat_map(|&i| SAMPLES.map(|j| self.lot_ground(x + i, z + j)))
             .collect();
-        let floor = median(ground);
+        if ground.iter().any(|&y| y < 0) {
+            return None;
+        }
+        let middle = COLUMN_EDGE / 2;
+        let sink = self
+            .zone_at(x + middle, z + middle)
+            .and_then(|zone| {
+                self.recipe.zones[zone]
+                    .biome
+                    .row()
+                    .sky
+                    .as_ref()?
+                    .slab
+                    .as_ref()
+            })
+            .map_or(0, |slab| slab.lot_sink);
+        let floor = median(ground) - sink;
         if floor <= SEA_LEVEL + 2 {
             return None;
         }
@@ -210,10 +266,10 @@ impl AdventureGround {
             median(
                 SAMPLES
                     .map(|i| match facing {
-                        0 => self.unpadded_height(x + i, z + out),
-                        1 => self.unpadded_height(x + out, z + i),
-                        2 => self.unpadded_height(x + i, z + end),
-                        _ => self.unpadded_height(x + end, z + i),
+                        0 => self.lot_ground(x + i, z + out),
+                        1 => self.lot_ground(x + out, z + i),
+                        2 => self.lot_ground(x + i, z + end),
+                        _ => self.lot_ground(x + end, z + i),
                     })
                     .to_vec(),
             )

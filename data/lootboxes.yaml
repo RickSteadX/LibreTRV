@@ -7,7 +7,7 @@
 # may override, and its rows. A row: p, a percent as its source writes it, the row's weight within its table; item, the
 # prefab it gives a stack of; gem {element, empowered, rarity, tier}, a gem it makes, level 1, of the install's of that
 # element, size, rarity word (the first of the rarity's tag) and 0x2D2 tier, each but the size any when left out; gear
-# {item}, a piece it rolls at the prefab's rarity, or gear {vault: true}, the Gearcrafter's Vault's piece by the
+# {item}, a piece it rolls at the prefab's rarity (blank: its rolls at 0), or gear {vault: true}, the Gearcrafter's Vault's piece by the
 # opener's class, power rank and Gearcrafting tier (loot.yaml vault), with otherwise, the table drawn when the vault
 # has no piece for the opener; or table, a table it draws from in turn; n, a stack's amount [lo, hi], its source in
 # the row's comment, left out the defaults (amounts).
@@ -879,7 +879,9 @@ tables:
   lockbox_radiant_common: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/crafting/radiantshard, n: [100, 100]}]}
   lockbox_radiant_uncommon:
     src: DOC-COMMUNITY
-    rows: [{p: 1, item: item/crafting/blankscroll, n: [5, 5]}, {p: 1, gear: {item: equipment/radiant_helm_001}}]
+    # The Radiant Corona: OBSERVED from a cache at rarity 0 and 0 stars, its one roll (maximum health) 0 at 0 and 5 stars.
+    rows: [{p: 1, item: item/crafting/blankscroll, n: [5, 5]},
+           {p: 1, gear: {item: equipment/radiant_helm_001, blank: true}}]
   lockbox_radiant_rare: {src: DOC-COMMUNITY, rows: [{p: 1, item: item/mount/warhorse_radiant}]}
   # Shadow Cache (shadow): 2 to 10 Eyes or a Tentacle / 50 Eyes or 3 Tentacles / Heart of Darkness (one, its text's "the
   # rare material"), Wings of Darkest Night, a Voidwatcher Dragon Egg Fragment and, Very Rare, a Dormant Infineon Dragon

@@ -62,6 +62,7 @@ use crate::protocol::{self, PlotInfo};
 use crate::world::content::{
     HUB_TAG, Look, MOB_SLOTS, MinionBirth, MobCatalog, OwnIds, POLE_HIDES_WEAPON, Part,
     PlayerProfile, dressed_pieces, familiar_birth, minion_birth, minion_states_wire,
+    placed_npc_behaviour,
 };
 
 /// Where the encode table sends a frame ([`WorldHost::encode`], its Delivery column): on the
@@ -294,14 +295,24 @@ pub(crate) fn class_switch_update(entity: u64, components: Vec<(u64, Vec<u8>)>) 
 }
 
 /// The form-A spawn of the placed object `object` ([`protocol::placed_object_spawn`]), with the
-/// entity id libretrv-world gave it when it first showed it ([`ObjectView::entity`]), a key mold's and
-/// an open portal's with their own; `None` for one without an id.
+/// entity id libretrv-world gave it when it first showed it ([`ObjectView::entity`]), a key mold's,
+/// an open portal's with their own, and a creature NPC's with its brain's running
+/// ([`placed_npc_behaviour`]), a giver's offer in its 0x336
+/// ([`super::adventures::placed_offer`]) and a store's catalogs at `now` (Unix ms) in its 0x218
+/// ([`super::merchants::placed_store_component`]); `None` for one without an id, and for a store
+/// trvd has no catalog for, whose window would end the client's game
+/// ([`super::merchants::shows_placed`]).
 fn object_spawn(
     object: &ObjectView,
     content: &WorldContent,
     portal: Option<&Portal>,
+    now: i64,
 ) -> Option<RawMessage> {
     let entity = object.entity?;
+    if !super::merchants::shows_placed(&content.npc_stores, &object.path) {
+        debug!(path = object.path, "a store with no catalog is not shown");
+        return None;
+    }
     let (cell, turns) = (object.cell.to_array(), object.rotation);
     if let Some(portal) = portal.filter(|portal| portal.run.is_some()) {
         match protocol::open_portal_spawn(entity.0, &object.path, cell, turns, portal) {
@@ -322,11 +333,16 @@ fn object_spawn(
             Err(error) => error!(%error, "a key mold's spawn could not be built"),
         }
     }
-    Some(protocol::placed_object_spawn(
-        entity.0,
-        &object.path,
-        object.cell.to_array(),
-        object.rotation,
+    // A creature runs its brain, and a giver shows its offer, only as its spawn tells it.
+    let brain = content.npc_brains.brain(path);
+    let mut more = brain.and_then(placed_npc_behaviour).unwrap_or_default();
+    let source = content.activities.source(path);
+    if let Some(offer) = source.and_then(|source| super::adventures::placed_offer(source, entity)) {
+        more.extend(protocol::objectives::offer_component(offer));
+    }
+    more.extend(super::merchants::placed_store_component(path, now).unwrap_or_default());
+    Some(protocol::placed_object_spawn_with(
+        entity.0, path, cell, turns, &more,
     ))
 }
 
@@ -406,7 +422,7 @@ impl WorldHost {
     /// | `ExperienceGained` | to the others, after a level up: `ApplyLevelUpEffects (level, 0)` ([`protocol::apply_level_up_effects`]) and, when the level changes their view, an update of what it changes in place (`WorldHost::level_up_seen`, `HubEntry::changes`: the abilities it unlocks as new items under fresh ids, every other item kept with its id, the skin of the level); the own client's frames come from the host after the kill (`WorldHost::progress_made`): `GrantExperience (amount)`, then the class progression, or after a level up `ApplyLevelUpEffects` and the same changes with the class progression | world, reliable | the forms OBSERVED (S1's kill frames, s8-combat section 4; level ups on other players); the in-place update ours, after the official answer to `Equip`: a rebuild under fresh ids crashed the real client while an ability ran (FACT, docs/research/client-crashes.md) |
     /// | `RespawnAllowed` | the respawn gate open ([`protocol::respawn_gate_open`]), to the dead player's own client, whose death screen's key then asks to respawn | world, reliable | FACT, the client's gate; when, ours |
     /// | `PlayerRespawned` | to the player's own client the gate closed, `TeleportTo` the spawn, the ground kind 59, `OnPlayerResurrect`, `SetHealthLocal` at its most, the ground kind 0, `ShowDeathUI (false)` and what the death update changed put back ([`protocol::alive_update`]); one the server raised, `OnPlayerResurrect`, `SetHealthLocal` and the put-back alone; to the others `OnPlayerResurrect`, the health bar full and the same put back; in one frame | world, reliable | the stub's respawn, INFERRED for PC; the put-back and `ShowDeathUI (false)` ours; a raise's OBSERVED (103-463 capture, 2 of 2) |
-    /// | `PlayerTaken` | `TeleportTo` the spawn, to the player's own client | world, reliable | OBSERVED (103-463 capture, 2 of 2 wipes) |
+    /// | `PlayerTaken` | `TeleportTo` where it goes, to the player's own client | world, reliable | OBSERVED (103-463 capture, 2 of 2 wipes); a void rescue's the same, ours |
     /// | `LiquidChanged` | `WORLD_ENTITY_UPDATE` of the player's 0x26 with the fields that changed: f0 the environment effect's id or 0, f1 the liquid's kind or 0, f2 its data ([`protocol::liquid_update`]); the effect's `EffectRemoved` and `EffectAdded` come after it | world, reliable | OBSERVED forms (the ship capture); the official server put the 0x26 and the 0x102 in one update |
     /// | `HealthRegenerated` | the health bar's update | world, lossy; reliable for the step to full health, which ends the updates | OBSERVED cadence (s8-mob-attacks section 5) |
     /// | `EquipmentChanged` | `WORLD_ENTITY_UPDATE` of the player with the changed containers' slots, the quick slots that followed, 0x84 field 0's elements of the slot types bound anew and the stats' delta ([`protocol::equipment_change`]): to the owner every changed slot, to the others the slots of the containers they are shown, as libretrv-world addressed them | world, reliable | OBSERVED order of the others' equips (docs/research/gear-items.md section 3.4); the own form INFERRED the same until capture shot 1 |
@@ -586,7 +602,9 @@ impl WorldHost {
                     None => {
                         let portal = self.registry.world_of(to);
                         let portal = portal.and_then(|at| self.registry.portal(at, object.cell));
-                        let spawn = object_spawn(object, self.registry.content(), portal);
+                        let now = self.registry.wall_ms(std::time::Instant::now());
+                        let content = self.registry.content();
+                        let spawn = object_spawn(object, content, portal, now);
                         // A trading post in use carries its state after its spawn (`trade`).
                         let state = object.entity.and_then(|post| self.post_state_of(to, post));
                         spawn.map_or_else(Vec::new, |spawn| {
@@ -895,12 +913,20 @@ impl WorldHost {
                 entity,
                 prop,
                 position,
+                yaw,
                 health,
                 quest,
                 lock,
             } => {
                 let asset = data.prop_prefab(*prop);
                 let quest = quest.map(|quest| quest.0);
+                if *prop == libretrv_world::dungeon_runs::Prop::Prism {
+                    let last = data.tuning().dark_heart.last.as_secs_f64();
+                    let yaw = yaw.unwrap_or(0.0);
+                    let spawn = protocol::prism_spawn(entity.0, asset, *position, yaw);
+                    let life = protocol::prism_lifetime(entity.0, last);
+                    return vec![(vec![spawn, life], world)];
+                }
                 let spawn = match lock {
                     Some(lock) => {
                         protocol::vault_spawn(entity.0, asset, *position, lock, &begun(lock))
@@ -908,6 +934,28 @@ impl WorldHost {
                     None => protocol::prop_spawn(entity.0, asset, *prop, *position, *health, quest),
                 };
                 one(spawn, world)
+            }
+            WorldEvent::HeartShown(quest) => {
+                let trigger = data.prop_prefab(libretrv_world::dungeon_runs::Prop::DarkHeart);
+                let prism = data.prop_prefab(libretrv_world::dungeon_runs::Prop::Prism);
+                let last = data.tuning().dark_heart.last.as_secs_f64();
+                one(protocol::heart_spawn(quest, trigger, prism, last), world)
+            }
+            WorldEvent::HeartChanged {
+                quest,
+                trigger,
+                change,
+            } => {
+                use libretrv_world::dark_hearts::HeartChange;
+                let heart = data.prop_prefab(libretrv_world::dungeon_runs::Prop::DarkHeart);
+                let heart = self.registry.content().prefabs.get(heart);
+                let armed = heart.is_some_and(|heart| heart.rigid_body.is_some());
+                let (started, ended) = match change {
+                    HeartChange::Started(at) => (Some(self.world_time_at(to, *at)), None),
+                    HeartChange::Ended { granted, portals } => (None, Some((*granted, *portals))),
+                };
+                let frame = protocol::heart_change(quest.0, trigger.0, (started, armed), ended);
+                vec![(frame, world)]
             }
             WorldEvent::LockChanged { vault, lock } => {
                 one(protocol::lock_update(vault.0, lock, &begun(lock)), world)
@@ -1468,22 +1516,10 @@ impl WorldHost {
     /// was cleared (OBSERVED); `None` without that service.
     fn dungeon_marks(&self, to: SessionId) -> Option<RawMessage> {
         let world = self.registry.world_of(to)?;
-        let instance = self.registry.instance(world)?;
-        let ground = instance.adventure_ground()?;
         let service = self
             .entry
             .service_holding(crate::world::content::DUNGEON_MAP)?;
-        let mapped: Vec<_> = ground
-            .mapped_dungeons()
-            .iter()
-            .map(|(hex, dungeon)| crate::world::content::MapRecord::of(*hex, dungeon))
-            .collect();
-        let cleared: Vec<[i32; 3]> = mapped
-            .iter()
-            .map(|record| record.origin)
-            .filter(|&origin| instance.dungeon_cleared(origin))
-            .collect();
-        let body = crate::world::content::dungeon_map_body_with(&mapped, &cleared);
+        let body = super::marked_map_of(&self.registry, world)?;
         let mut run = libretrv_entity::UpdateBuilder::new();
         run.push_raw(crate::world::content::DUNGEON_MAP, body);
         Some(protocol::entity_update(service, &[run.bytes()]))

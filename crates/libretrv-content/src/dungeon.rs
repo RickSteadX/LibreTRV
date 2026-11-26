@@ -298,14 +298,14 @@ pub struct PieceCell {
 }
 
 /// An object a piece places: an entity record that names a prefab, on its anchor's cell, turned
-/// by the anchor's `w` bits 3 and 4 (INFERRED, as trvd's stamps read them).
+/// by the anchor's `w` bits 3 and 4 ([`blueprint::anchor_object_turns`] reads them as a facing).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PieceObject {
     /// The anchor's cell, in the piece's own coordinates.
     pub pos: [i32; 3],
     /// The prefab ([`blueprint::BlueprintEntity::prefab_path`]).
     pub prefab: String,
-    /// Its quarter turns.
+    /// Its anchor's quarter-turn bits, as the blueprint holds them.
     pub turns: u8,
 }
 
@@ -941,6 +941,27 @@ pub fn load_lairs(folder: &Path, limits: &KitLimits) -> Result<KitsRead, KitErro
         }
     }
     Ok((kits, failed))
+}
+
+/// Reads the lone blueprint at `path` as a one-piece kit, as [`load_lairs`] reads each of its
+/// folder's: named by its stem in lower case, held by its own box.
+///
+/// # Errors
+///
+/// [`KitError`] when the file does not read within `limits`, or holds no plug of number 0
+/// ([`KitError::NoRoot`]).
+pub fn load_lone(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
+    let stem = path.file_stem().unwrap_or_default();
+    let Some(name) = stem.to_str() else {
+        return Err(KitError::Name(stem.to_string_lossy().into_owned()));
+    };
+    let name = name.to_ascii_lowercase();
+    let blueprint = read_blueprint(path, &name, limits)?;
+    let shape = piece_shape(&name, path, &blueprint)?;
+    if shape.plug.number != 0 {
+        return Err(KitError::NoRoot);
+    }
+    Ok(lair_kit(shape))
 }
 
 /// The one-piece lair kit of `shape`, its bounds the piece's box about its plug under every

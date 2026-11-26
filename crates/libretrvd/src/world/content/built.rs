@@ -346,7 +346,8 @@ impl BaseStats {
                 serde_json::from_str(line).map_err(|_| BaseStatsError::Json(index + 1))?;
             match record.get("type").and_then(serde_json::Value::as_str) {
                 Some("meta") => {
-                    if record.get("format").and_then(serde_json::Value::as_str)
+                    let format = record.get("format").and_then(serde_json::Value::as_str);
+                    if format.map(libretrv_content::current_format).as_deref()
                         != Some(BASE_STATS_FORMAT)
                     {
                         return Err(BaseStatsError::Format);
@@ -2262,9 +2263,14 @@ impl PlayerBuilder {
                         entity.push_raw(wire, ends(sections));
                     }
                 },
-                OBJECTIVES_COMPONENT => {
-                    entity.push(&objectives_body()?);
-                }
+                OBJECTIVES_COMPONENT => match &profile.objectives {
+                    Some(body) => {
+                        entity.push_raw(wire, body.clone());
+                    }
+                    None => {
+                        entity.push(&objectives_body()?);
+                    }
+                },
                 TOWER_COMPONENT if !profile.tower.is_empty() => {
                     entity.push(&tower_body(&profile.tower)?);
                 }

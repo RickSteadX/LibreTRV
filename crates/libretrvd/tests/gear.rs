@@ -1803,7 +1803,12 @@ async fn buy_back_returns_a_collected_hat_for_its_yield_again() {
         name: name.into(),
         params: vec![
             NetParam::List(picks.map(NetParam::Int).to_vec()),
-            NetParam::List(vec![NetParam::Int(1); 2]),
+            // A Buy Back's counts as the real client sends them: 1000 for a record of one piece
+            // (OBSERVED on the rig, 2026-11-26); a collect's the stacks' counts.
+            NetParam::List(vec![
+                NetParam::Int(if name == "BuyBack" { 1000 } else { 1 });
+                2
+            ]),
             NetParam::Int64(station),
         ],
         constant: Some(266),

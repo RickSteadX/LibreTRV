@@ -13,12 +13,13 @@ use libretrv_content::tables::{
     self, AbilityUse, AbilityUses, BlockAttacks, Claims, ClassChannels, ClassGear, CreatureKeys,
     CreatureShots, CreatureSwings, DeconstructBook, FishingBook, FloorSets, GemDusts, GemInsurance,
     GemSlots, GemTiers, ItemCatalog, ItemUpgrades, LanguageTable, MasteryTable, MoveKeys,
-    Multipliers, Plants, PowerRankTable, Prefabs, Professions, ProgressionSystems, Readiness,
-    RecipeBook, ShotKeys, StationBook, ThrowPoints,
+    Multipliers, Plants, PortalBook, PowerRankTable, Prefabs, Professions, ProgressionSystems,
+    Readiness, RecipeBook, ShotKeys, StationBook, ThrowPoints,
 };
 use libretrv_content::tables::{
-    Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses, FuelDefs,
-    LeaderboardTable, LoginSchedule, StarBarTiers, appearance_type, item_type,
+    Activities, Appearance, AppearancePools, Auction, BadgeTable, Challenges, DailyBonuses,
+    FuelDefs, LeaderboardTable, LoginSchedule, NpcBrains, NpcStores, StarBarTiers, appearance_type,
+    item_type,
 };
 
 use crate::block::BlockCatalog;
@@ -123,6 +124,9 @@ pub struct WorldContent {
     pub collections: BTreeMap<String, Vec<(String, Vec<String>)>>,
     /// The crafting stations by prefab path ([`StationBook`]); empty unless read or given.
     pub stations: StationBook,
+    /// The placed portals by prefab path ([`PortalBook`]): where a placed portal leads; empty
+    /// unless read or given.
+    pub portals: PortalBook,
     /// The gear upgrade costs ([`ItemUpgrades`]); empty unless read or given.
     pub upgrades: ItemUpgrades,
     /// The Loot Collector's yields ([`DeconstructBook`]); empty unless read or given.
@@ -176,6 +180,16 @@ pub struct WorldContent {
     /// The TRV mastery a trading post asks (its 0x1DE, [`crate::trade::post_mastery`]); `None`
     /// unless read, when no post asks any (and without an install there is no post).
     pub trade_post_mastery: Option<u32>,
+    /// The activities, their limits and the adventure givers ([`Activities`]); empty unless read
+    /// or given.
+    pub activities: Arc<Activities>,
+    /// The brain class of every NPC creature prefab ([`NpcBrains`]), which a placed creature's
+    /// spawn adds the running of; empty unless read or given.
+    pub npc_brains: Arc<NpcBrains>,
+    /// Every NPC and placeable store prefab by how many catalogs it holds inline
+    /// ([`NpcStores`]): a placed store trvd has no catalog for is not shown; empty unless read or
+    /// given.
+    pub npc_stores: Arc<NpcStores>,
 }
 
 impl WorldContent {
@@ -212,6 +226,7 @@ impl WorldContent {
             recipes: RecipeBook::default(),
             collections: BTreeMap::new(),
             stations: StationBook::default(),
+            portals: PortalBook::default(),
             upgrades: ItemUpgrades::default(),
             deconstruct: DeconstructBook::default(),
             auras: AuraBook::default(),
@@ -235,6 +250,9 @@ impl WorldContent {
             auction: Auction::default(),
             trading: TradingData::builtin().clone(),
             trade_post_mastery: None,
+            activities: Arc::default(),
+            npc_brains: Arc::default(),
+            npc_stores: Arc::default(),
         }
     }
 
@@ -303,10 +321,43 @@ impl WorldContent {
             None => seed,
         };
         let numbers = &crate::tower::TowerData::builtin().titan_stats;
-        match numbers.at(self.data.mob_tiers(), &mob.prefab, level) {
+        let seed = match numbers.at(self.data.mob_tiers(), &mob.prefab, level) {
             Some(numbers) => seed.with_numbers(&numbers),
             None => seed,
+        };
+        // A mob of its own numbers whatever the level (mob_tiers.yaml's `fixed`).
+        match self.data.mob_tiers().fixed(&mob.prefab) {
+            Some(fixed) => {
+                let mut seed = seed.with_numbers(&fixed.numbers(None));
+                seed.level = Some(i32::from(fixed.level));
+                seed
+            }
+            None => seed,
         }
+    }
+
+    /// The seed of an open-ground resident of the data's mob `kind` at zone level `level`
+    /// ([`WorldContent::mob_seed`], [`crate::mobs::MobRole::Normal`]), affixed as its
+    /// mob_tiers.yaml `fixed` row's affixes draw for `key`: the same for the same key.
+    #[must_use]
+    pub fn resident_seed(
+        &self,
+        kind: crate::data::MobId,
+        level: u8,
+        key: u64,
+    ) -> crate::mobs::MobSeed {
+        let seed = self.mob_seed(kind, level, crate::mobs::MobRole::Normal);
+        let fixed = self.data.mob_tiers().fixed(&self.data.mob(kind).prefab);
+        let Some(fixed) = fixed else {
+            return seed;
+        };
+        let unit = |salt: u64| {
+            let bits = crate::worldgen::mix(key ^ salt) >> 11;
+            bits as f64 / (1u64 << 53) as f64
+        };
+        let (scale, affix) = fixed.affix([unit(0xaff1), unit(0xaff2)]);
+        let numbers = affix.map(|affix| fixed.numbers(Some(affix)));
+        seed.affixed(scale, numbers.as_ref())
     }
 
     /// The Titan of the Shadow Tower's floor `floor` (from 1) at `difficulty`, as its birth seeds
@@ -445,6 +496,8 @@ impl WorldContent {
         let catalog = ItemCatalog::load(install)?.items.into_iter();
         let catalog =
             ItemCatalog::from_items(catalog.chain(crate::gear::generated_rings()).collect());
+        // LibreTRV's own items over their prefabs (data/custom_items.yaml).
+        let catalog = crate::custom_items::CustomItems::builtin().apply(catalog);
         let pools = AppearancePools::load(install)?;
         let styles = styles_by_item_type(&pools);
         let looks = pools
@@ -478,6 +531,7 @@ impl WorldContent {
             .chain(&clubs)
             .chain(tiers.map(|level| &level.name))
             .filter_map(|key| Some((key.clone(), language.get(key)?.to_owned())))
+            .chain(crate::custom_items::CustomItems::builtin().english_names(&catalog))
             .collect();
         let shown = Shown::load(install, &language, &catalog)?;
         let gem_tiers = GemTiers::load(install)?;
@@ -553,6 +607,7 @@ impl WorldContent {
         });
         let collections = collections.collect::<Result<_, WorldError>>()?;
         let stations = StationBook::load(install)?;
+        let portals = PortalBook::load(install)?;
         let upgrades = ItemUpgrades::load(install)?;
         let deconstruct = DeconstructBook::load(install)?;
         let lootboxes = LootboxBook::load(&catalog, &gem_tiers, LootboxData::builtin());
@@ -582,6 +637,7 @@ impl WorldContent {
             recipes = recipes.len(),
             default_recipes = recipes.defaults().len(),
             stations = stations.len(),
+            portals = portals.len(),
             weapon_auras,
             hat_auras,
             claims = claims.len(),
@@ -617,6 +673,7 @@ impl WorldContent {
             recipes,
             collections,
             stations,
+            portals,
             upgrades,
             deconstruct,
             auras,
@@ -643,6 +700,9 @@ impl WorldContent {
                 install,
                 crate::trade::TRADING_POST,
             )?),
+            activities: Arc::new(Activities::load(install)?),
+            npc_brains: Arc::new(NpcBrains::load(install)?),
+            npc_stores: Arc::new(NpcStores::load(install)?),
         };
         content.badges = BadgeTable::load(install, &content.items)?;
         for (group, rank, id) in content.badges.unknown_rewards() {
@@ -700,9 +760,9 @@ impl WorldContent {
 /// challenge tier's name.
 pub const CHALLENGE_REWARD: &str = "$ChallengeRewardFormat";
 
-/// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim and the families'
-/// materials, checked against the served mobs at load.
-pub const MOB_DROPS: [&str; 7] = [
+/// The tags whose data/loot_tags.yaml rows are a mob's own drops, Glim, the families' materials
+/// and the Radiant Giant's, checked against the served mobs at load.
+pub const MOB_DROPS: [&str; 9] = [
     "commondrop_npc",
     "mushroomman",
     "skeleton",
@@ -710,6 +770,8 @@ pub const MOB_DROPS: [&str; 7] = [
     "robot",
     "candynpc",
     "fae",
+    "radiantgiant",
+    "radiantgianttrophy",
 ];
 
 /// The texts and images a store product may show (trvd's store): the

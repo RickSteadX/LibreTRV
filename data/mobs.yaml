@@ -131,3 +131,6 @@ roster:
   - {name: bobble_pod_f, prefab: npc/blastflower_gardening_popper_01_f, health: 20}
   - {name: bobble_pod_g, prefab: npc/blastflower_gardening_popper_01_g, health: 20}
   - {name: bobble_pod_h, prefab: npc/blastflower_gardening_popper_01_h, health: 20}
+  # The Sky Realm's islands' one hostile mob (OBSERVED, 51 seen; FACT the prefab, a meleeBasic with a 5-block search and
+  # three moves); its numbers are mob_tiers.yaml's `fixed` row.
+  - {name: radiant_giant, prefab: npc/giant_radiant}

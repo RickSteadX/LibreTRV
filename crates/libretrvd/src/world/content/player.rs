@@ -139,6 +139,9 @@ pub struct PlayerProfile {
     pub tomes: Option<crate::protocol::Tomes>,
     /// Its hourly challenges, 0x250; none for the client's defaults.
     pub challenges: Option<crate::protocol::challenges::ChallengesShown>,
+    /// Its objectives component 0x23A whole, its adventures in it
+    /// ([`crate::protocol::objectives::body`]); none for trvd's fixed one.
+    pub objectives: Option<Vec<u8>>,
     /// Its New Player Rewards' days and their schedule's id, 0x350; none for the client's defaults.
     pub login_rewards: Option<(crate::protocol::LoginDays, i64)>,
     /// Its counters by `KPlayerMetric`, 0x1F2 f0; none for the client's defaults.
@@ -249,6 +252,7 @@ impl PlayerProfile {
             star_bar: None,
             tomes: None,
             challenges: None,
+            objectives: None,
             login_rewards: None,
             metrics: None,
             souls: Vec::new(),
@@ -378,6 +382,13 @@ impl PlayerProfile {
         challenges: Option<crate::protocol::challenges::ChallengesShown>,
     ) -> Self {
         self.challenges = challenges;
+        self
+    }
+
+    /// This profile with its objectives (see [`PlayerProfile::objectives`]).
+    #[must_use]
+    pub fn with_objectives(mut self, objectives: Option<Vec<u8>>) -> Self {
+        self.objectives = objectives;
         self
     }
 

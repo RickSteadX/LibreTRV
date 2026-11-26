@@ -1419,6 +1419,8 @@ pub enum WorldKind {
     TowerLobby,
     /// A club's world, of a club or a vault club, which its club makes.
     Club,
+    /// The Sky Realm, the Radiant Ruins, which trvd makes on a join.
+    SkyRealm,
 }
 
 impl WorldKind {
@@ -1430,6 +1432,7 @@ impl WorldKind {
             Self::Run => "run",
             Self::TowerLobby => "tower_lobby",
             Self::Club => "club",
+            Self::SkyRealm => "sky_realm",
         }
     }
 }

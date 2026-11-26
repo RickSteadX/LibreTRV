@@ -114,6 +114,7 @@ fn mob() -> (MobSeed, MobView) {
         owner: None,
         from: None,
         ai_flags: 0,
+        scale: 1.0,
     };
     (seed, view)
 }

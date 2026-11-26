@@ -748,6 +748,7 @@ impl Machine {
                     address: assignment.address.to_string(),
                     world_id: assignment.world_id,
                     world_kind: assignment.world_kind,
+                    zone_level: assignment.zone_level,
                 });
                 self.assignment = Some(assignment);
                 self.reset_world();

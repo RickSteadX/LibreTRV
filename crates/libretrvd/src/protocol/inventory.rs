@@ -4,9 +4,9 @@
 //! | What | Form | Basis |
 //! |---|---|---|
 //! | a container in the own entity | field 0 a vector of as many slots as the container has, each `{f0: the item, f1: its count}`, an empty one `{f0: 00, f1: 0}`; field 1, the owner's access, only when the container is closed to it | OBSERVED forms and sizes (section 2.1); FACT that the client resizes a container to the vector's count, so one sent empty has no slot |
-//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
+//! | an item in a slot | the pointer form the client builds from its own prefab, `00 path id` ([`Val::prefab_with`]), with the item's own values as overrides: every item's Loot Collector lock (0x62 field 22, its player's choice, else its default, `libretrv_world::deconstruct::lock_default`), field 14 where trvd's trade rule differs from the prefab's (`libretrv_world::trade::flag_override`: true for the materials tab and the chance boxes, false for equippable gear), a rolled piece's rarity (0x62 field 9), trvd's tag of an Uncommon or better piece (0xD4 field 1, `libretrv_world::gear::server_tag`), secondary stats, level and rolls (0x100 fields 3, 6 at 5, 7 and 8, each roll's stat, operation, boosts, 0-star and 5-star values and field 4 on the leading ones; fields 1, 9 and 10 when the piece has its own), stats (0x82 field 1) and look (0x1BA field 0's blueprint, name, description and type, 0x4A field 0, 0x62 fields 1 and 5); a gem's tier, level and rolls (0x2D2 fields 0, 4 and 5, each roll's stat, amount, operation, low and high, fractions and steps, and fractions' count), stats, once a level-up failed, karma (0x2A4), and once it went up a tier, its rarity (0x62 field 9); a caught fish's weight, size class and version (0x26E fields 0, 1 and 2) | FACT the pointer reader `FUN_140762660`, 0x26E's visitor `0x1408f0d70`; the official server sent whole entities (OBSERVED, with field 22 on every own bag item and the tag on 10 of 10 Uncommon and Legendary pieces), and trvd's prefab form OBSERVED to work on the real client for the bar, the weapon and the blocks |
 //! | a decaying item's statuses | 0x3B0 field 6 over the prefab's, one `ItemDecayStatus {f0: elapsed, f1: stamp in Unix ms, f2: kind}` per rule, from which the client's tooltip counts the time left | FACT |
-//! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type and lock, 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
+//! | an item no install prefab holds ([`ItemDef::whole`], a generated ring) | the whole entity, kind 0x36 ([`whole_item`]): 0x00 an empty path, 0x4A its look's blueprint, 0x62 its names, category, stacking, rarity (fields 9 and 17), item type, lock and trade flag (field 14), 0x82 its slot type and stats, 0x100 its secondaries, 6 at 5, level and rolls, 0x1BA empty, every other field at the client's default | OBSERVED (S1: 12 of 12 official rings, whose other fields held the defaults) |
 //! | the gem inventory | field 0 a map from each of the 18 class numbers to `{f0: its 12 slots}` | OBSERVED (the s1b own entity's 0x2D8) |
 //! | the Deleted list | section 0 its slots; section 1 a timepoint and a `DeletedMetaData` (when, and why: reason 2 for a trash, 1 for a Loot Collector's collect) for each slot, in a change those of the changed slots | the schema's classes; OBSERVED that the official list carried the second section |
 //! | a gem slot's change | a delta of field 0's map: each changed class's entry patched in place (op 2), its `{f0}` the 12 slots' sparse form with the changed slots alone (`Val::Elements`), the map's count 18 | OBSERVED that an upgrade patched one class's entry in place (gear-items.md section 5.3); FACT the sparse form, which keeps the other slots' entities (encoding.md section 3.1) |
@@ -30,7 +30,7 @@ use libretrv_world::lootbox::Karma;
 
 use super::entities::entity_update;
 use super::store::wallet_body;
-use libretrv_codec::RawMessage;
+use libretrv_codec::{Message, RawMessage};
 
 /// The component wire id of a container: twice its registry index (FACT, the component
 /// registry; docs/research/gear-inventory.md section 2.1).
@@ -116,6 +116,9 @@ pub(crate) fn item_overrides(
     let mut identity = Delta::new(0x62)?;
     let locked = locked.unwrap_or_else(|| libretrv_world::deconstruct::lock_default(def, data));
     identity.set(DECONSTRUCT_LOCK, Val::Int(i64::from(locked)))?;
+    if let Some(flag) = def.and_then(libretrv_world::trade::flag_override) {
+        identity.set(TRADABLE, Val::Bool(flag))?;
+    }
     match data {
         ItemData::Plain => Ok(vec![(0x62, identity.encode())]),
         ItemData::Gear(gear) => {
@@ -180,6 +183,7 @@ pub(crate) fn whole_item(
         (10, Val::Int(def.item_type)),
         (17, Val::Int(rarity)),
         (DECONSTRUCT_LOCK, Val::Int(i64::from(locked))),
+        (TRADABLE, Val::Bool(libretrv_world::trade::trade_flag(def))),
     ];
     for (field, value) in fields {
         identity.set(field, value)?;
@@ -206,9 +210,34 @@ pub(crate) fn whole_item(
     })
 }
 
+/// The `WORLD_LOCALIZED_NOTICE`s that give LibreTRV's own items their names and descriptions on
+/// the client, one per locale and key of their prefabs' own keys in `items`
+/// (`libretrv_world::custom_items`), sent at every world entry ahead of the own line. The client
+/// takes those of its own locale into its string table (FACT `FUN_1407f74d0`) and ignores the
+/// others.
+#[must_use]
+pub fn custom_item_notices(items: &ItemCatalog) -> Vec<RawMessage> {
+    let custom = libretrv_world::custom_items::CustomItems::builtin();
+    let notice = |(locale, key, text): (&str, &str, &str)| {
+        super::wire::WorldLocalizedNotice {
+            locale: locale.to_owned(),
+            key: key.to_owned(),
+            text: text.to_owned(),
+            unknown_fields: Vec::new(),
+        }
+        .to_raw()
+    };
+    custom.notices(items).map(notice).collect()
+}
+
 /// The item's Loot Collector lock, 0x62 field 22 (FACT: the getter `FUN_140768f60`; a value the
 /// client resolves itself it sends back as `SetDeconstructLocked`, `FUN_140769280`).
 const DECONSTRUCT_LOCK: u64 = 22;
+
+/// Whether the item may trade and list, 0x62 field 14, which the client's tests read from the item
+/// (FACT `FUN_1407682e0` at +0x218): trvd's rule over the prefab's where they differ, and always in a
+/// whole item, whose default is true (`libretrv_world::trade::trade_flag`).
+const TRADABLE: u64 = 14;
 
 /// Components read over some slots' items after their own values, by local slot: a style's look
 /// over a class inventory piece (`crate::world::content`'s look of gear).
@@ -1511,12 +1540,44 @@ mod tests {
     }
 
     #[test]
-    fn every_item_carries_its_loot_collector_lock_and_rolled_gear_its_tag() {
+    fn a_custom_items_prefab_keys_get_its_texts_at_the_entry() {
+        let crate_def = ItemDef {
+            name_key: "$prefabs_zq_crate_name".into(),
+            description_key: "$prefabs_zq_crate_description".into(),
+            ..ItemDef::new("item/lootbox/holiday/sunfest_boss_2019")
+        };
+        let items = ItemCatalog::from_items(vec![crate_def]);
+        let notices: Vec<_> = custom_item_notices(&items)
+            .iter()
+            .map(|raw| super::super::wire::WorldLocalizedNotice::from_raw(raw).unwrap())
+            .collect();
+        let en = |key: &str| {
+            let notice = notices.iter().find(|n| n.locale == "en" && n.key == key);
+            notice.map(|notice| notice.text.clone())
+        };
+        assert_eq!(en("$prefabs_zq_crate_name").as_deref(), Some("Libre Crate"));
+        assert!(
+            en("$prefabs_zq_crate_description")
+                .unwrap()
+                .contains("sign of resistance")
+        );
+        assert_eq!(notices.len(), 16);
+        // Its slot form names no keys of its own: the prefab's keys carry the new text.
+        let overrides =
+            item_overrides(&ItemData::Plain, None, items.get(&items.items[0].path)).unwrap();
+        let (_, identity) = overrides.iter().find(|(wire, _)| *wire == 0x62).unwrap();
+        let identity = ComponentView::parse_delta(0x62, identity).unwrap();
+        assert_eq!((identity.get(0, 1), identity.get(0, 5)), (None, None));
+    }
+
+    #[test]
+    fn every_item_carries_its_loot_collector_lock_rolled_gear_its_tag_and_trvds_trade_flag() {
         use libretrv_content::tables::item_type::{NONE, WEAPON_BOW, WEAPON_MELEE};
         use libretrv_world::deconstruct::UNLOCKED_TAG;
 
-        // A flux rock with the tag that unlocks it, a crafting item without, and a rolled
-        // Uncommon bow and Common sword, in a bag: each body's 0x62 f9 and f22 and 0xD4 f1
+        // A flux rock with the tag that unlocks it, an untradable crafting item without (the
+        // materials tab, opened by trading.yaml), and a rolled Uncommon bow and Common sword
+        // (equippable gear, closed by it), in a bag: each body's 0x62 f9, f22 and f14 and 0xD4 f1
         // (made-up prefabs).
         let def = |path: &str, item_type, tags: &[&str]| ItemDef {
             item_type,
@@ -1534,7 +1595,14 @@ mod tests {
                 def("item/zq_fluxrock", NONE, &[UNLOCKED_TAG]),
                 ItemData::Plain,
             ),
-            (def("item/crafting/zq_ore", NONE, &[]), ItemData::Plain),
+            (
+                ItemDef {
+                    category: "Crafting".into(),
+                    tradable: false,
+                    ..def("item/crafting/zq_ore", NONE, &[])
+                },
+                ItemData::Plain,
+            ),
             (def("equipment/zq_bow", WEAPON_BOW, &[]), rolled(1)),
             (def("equipment/zq_sword", WEAPON_MELEE, &[]), rolled(0)),
         ];
@@ -1565,17 +1633,32 @@ mod tests {
                         .unwrap()
                         .get(0, number)
                 };
-                (field(0x62, 9), field(0x62, 22), field(0xd4, 1))
+                (
+                    field(0x62, 9),
+                    field(0x62, 22),
+                    field(0x62, 14),
+                    field(0xd4, 1),
+                )
             })
             .collect();
         let bow_tag = Val::List(vec![Val::Str("Gear Weapon Bow".into())]);
         assert_eq!(
             shown,
             [
-                (None, Some(Val::Int(0)), None),
-                (None, Some(Val::Int(1)), None),
-                (Some(Val::Int(1)), Some(Val::Int(0)), Some(bow_tag)),
-                (Some(Val::Int(0)), Some(Val::Int(0)), None),
+                (None, Some(Val::Int(0)), None, None),
+                (None, Some(Val::Int(1)), Some(Val::Bool(true)), None),
+                (
+                    Some(Val::Int(1)),
+                    Some(Val::Int(0)),
+                    Some(Val::Bool(false)),
+                    Some(bow_tag)
+                ),
+                (
+                    Some(Val::Int(0)),
+                    Some(Val::Int(0)),
+                    Some(Val::Bool(false)),
+                    None
+                ),
             ]
         );
     }

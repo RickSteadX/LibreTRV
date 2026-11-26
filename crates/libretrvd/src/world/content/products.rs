@@ -165,7 +165,7 @@ impl ProductBooks {
             return Err(bad("line 1: not a meta record".to_owned()));
         }
         let meta: MetaLine = parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
-        if meta.format != FORMAT {
+        if libretrv_content::current_format(&meta.format) != FORMAT {
             return Err(bad(format!("not a {FORMAT} file")));
         }
         let mut books: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();

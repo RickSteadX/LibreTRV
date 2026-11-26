@@ -292,8 +292,9 @@ impl Registry {
         Ok(events)
     }
 
-    /// `BuyBack` of `session`'s player (module docs): each of `picks`, a record's key and count,
-    /// bought back whole or not at all at the station the host found; `now` the wall clock's Unix
+    /// `BuyBack` of `session`'s player (module docs): each of `picks`, a record's key and a count
+    /// at least the record's (the client asks 1000 for one piece), bought back whole or not at
+    /// all at the station the host found; `now` the wall clock's Unix
     /// milliseconds.
     ///
     /// # Errors
@@ -314,11 +315,14 @@ impl Registry {
         let mut log = self.take_log(account);
         let (mut update, mut changes) = (InventoryUpdate::default(), log.prune(now));
         let mut bought = 0;
+        debug!(?picks, ?station, held = log.held.len(), "a Buy Back asked");
         for &(key, count) in picks {
             let key = u64::try_from(key).unwrap_or(u64::MAX);
+            // The client's count is not the record's: it asks 1000 for a record of one piece
+            // (OBSERVED on the rig); a record is bought back whole, for any count that covers it.
             let record = log.held.get(&key).filter(|record| {
                 station.is_some_and(|(_, kind)| kind == record.kind)
-                    && i64::from(record.count) == count
+                    && i64::from(record.count) <= count
             });
             let mut tried = inventory.clone();
             let at = i64::try_from(now).unwrap_or(0);
@@ -454,9 +458,7 @@ fn collect(
         .ok_or(Failure::Unknown)?;
     let default = || lock_default(Some(def), &held.item.data);
     let locked = held.item.locked.unwrap_or_else(default);
-    // A held-back fish pays what waits for its world (data/fishing.yaml), whatever its version.
-    let held_back = content.data.fishing().held_back(&def.path);
-    if content.deconstruct.blacklisted(&def.path) || locked || held_back {
+    if content.deconstruct.blacklisted(&def.path) || locked {
         return Err(Failure::Unknown);
     }
     let yields = content

@@ -284,7 +284,7 @@ impl CapturedEntryContent {
         let mut lines = JsonLines::new(reader, path);
         let first = lines.first()?;
         let meta: MetaLine = parse_line(&first, "meta").map_err(|e| bad(format!("line 1: {e}")))?;
-        let shared = match meta.format.as_str() {
+        let shared = match libretrv_content::current_format(&meta.format).as_ref() {
             FORMAT => false,
             SHARED_FORMAT if meta.own_entity_source.as_deref() == Some(OWN_ENTITY_BUILT) => true,
             SHARED_FORMAT => {

@@ -122,6 +122,9 @@ const STATES: [(u64, &str); 3] = [(1, "idlewander"), (3, "heal"), (6, "return")]
 /// 10 characters long in 6 of 6 Titans' births).
 const BOSS_STATES: [(u64, &str); 3] = [(1, "idlewander"), (2, "meleeattack"), (6, "idlewander")];
 
+/// A creature's box, 0x2A (FACT, its f0 width, height and depth).
+const BOX: u64 = 0x2a;
+
 /// The key of the attack state in 0x76's map (OBSERVED: `meleeattack` or `shootattack`).
 const ATTACK_STATE: u64 = 2;
 
@@ -212,6 +215,11 @@ pub struct MobPrefab {
     /// Whether its brain is a `meleeBoss`'s, a Titan's, whose 0x76 map holds three states (module
     /// docs).
     pub boss: bool,
+    /// The scale it is drawn at, 0x2E f4 (1 where it has none), which an affixed birth scales
+    /// ([`MobView::scale`]).
+    pub scale: f32,
+    /// Its box, 0x2A f0, if it has one, which an affixed birth scales too.
+    pub bounds: Option<[f32; 3]>,
 }
 
 impl MobPrefab {
@@ -223,6 +231,8 @@ impl MobPrefab {
         abilities: Vec::new(),
         team: protocol::MOB_TEAM,
         boss: false,
+        scale: 1.0,
+        bounds: None,
     };
 
     /// What a birth needs of `prefab`, at `path` in the install, if one can be built over it
@@ -270,6 +280,8 @@ impl MobPrefab {
                 .collect(),
             team: prefab.team.unwrap_or(0),
             boss: (prefab.behaviour.as_ref()).is_some_and(|brain| brain.is("meleeBoss")),
+            scale: prefab.scale.unwrap_or(1.0),
+            bounds: prefab.bounds,
         })
     }
 
@@ -311,6 +323,15 @@ impl MobPrefab {
         if view.velocity != [0.0; 3] {
             transform.set(1, Val::Floats(view.velocity.to_vec()))?;
         }
+        // An affixed one's size, drawn and its box (OBSERVED, the Radiant Giants at 1.5: 0x2E f4
+        // 1.23 over the prefab's 0.82, 0x2A f0 1.5 times its; ours to leave 0x0A as it is).
+        let affixed = view.scale.is_finite() && view.scale > 0.0 && view.scale != 1.0;
+        let scaled = affixed.then_some(view.scale);
+        if let Some(scale) = scaled {
+            transform.set(4, Val::F32(self.scale * scale))?;
+        }
+        let bounds = scaled.zip(self.bounds);
+        let bounds = bounds.map(|(scale, bounds)| bounds.map(|side| side * scale));
         let mut abilities = Delta::new(wires::ABILITY_SLOTS)?;
         let first = self.abilities.first().unwrap_or(&mob.ability);
         abilities.set_index(0, self.slots, 0, slot(first, view.ability.0)?)?;
@@ -380,6 +401,11 @@ impl MobPrefab {
             .push(&health)
             .push(&host)
             .push_delta(&states);
+        if let Some(bounds) = bounds {
+            let mut size = Body::new(BOX)?;
+            size.set(0, Val::Floats(bounds.to_vec()))?;
+            run.push(&size);
+        }
         if let Some(owner) = view.owner {
             // A zone spawn's mob names its owner in f0, and in f2 where it came from, else its
             // owner (OBSERVED, the affix summons; the 103-463 capture, the
@@ -587,6 +613,7 @@ pub(crate) fn plain_view(
         owner: None,
         from: None,
         ai_flags: 0,
+        scale: 1.0,
     }
 }
 
@@ -627,15 +654,15 @@ fn states(wire: u64, named: &[(u64, &str)]) -> Result<Delta, BuildError> {
 /// States by key, each with its name.
 type StatesNamed = &'static [(u64, &'static str)];
 
-/// A minion's brain class, the component that runs its states, and the states it has in that
-/// component's map: those the client builds from 0xDE f0 itself (FACT `FUN_14074f4a0` for `turret`,
-/// `FUN_14074de00` for `immobile`, `FUN_14074daf0` for `meleeBasic`, `FUN_14074eb30` for
-/// `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names). A
+/// A brain class, the component that runs its states, and the states it has in that component's
+/// map, a minion's or a placed NPC's ([`placed_npc_behaviour`]): those the client builds from 0xDE
+/// f0 itself (FACT `FUN_14074f4a0` for `turret`, `FUN_14074de00` for `immobile`, `FUN_14074daf0`
+/// for `meleeBasic`, `FUN_14074eb30` for `minionMelee`), which the official birth carried (OBSERVED; INFERRED the last two's names). A
 /// `throwerBasic`'s, a flask's floating eye's, are a mob's ([`STATES`] and its `throwattack`, FACT
 /// `FUN_14074f380`, as the Titans' throwers are born; INFERRED on a minion). A
 /// `minionShooter`'s, the Tomb Raiser's pet3's, are `minionMelee`'s with state 2 a `shootattack`
 /// (FACT `FUN_14074ed20`; INFERRED its name, as a firefly's).
-const MINION_STATES: [(&str, u64, StatesNamed); 6] = [
+const BRAIN_STATES: [(&str, u64, StatesNamed); 7] = [
     (
         "turret",
         wires::BEHAVIOUR,
@@ -648,6 +675,13 @@ const MINION_STATES: [(&str, u64, StatesNamed); 6] = [
         "immobile",
         wires::BEHAVIOUR,
         &[(1, "idleimmobile"), (8, "emote")],
+    ),
+    // An NPC that wanders: an Outpost Merchant's (FACT `FUN_14074f530`, its state 1 type 0 and 7
+    // type 3, an `immobile`'s state 1; OBSERVED, c1's merchant born with these three names).
+    (
+        "wanderer",
+        wires::WANDER_BEHAVIOUR,
+        &[(1, "idlewander"), (7, "idleimmobile"), (8, "emote")],
     ),
     (
         "meleeBasic",
@@ -691,9 +725,9 @@ const MINION_STATES: [(&str, u64, StatesNamed); 6] = [
     ),
 ];
 
-/// The row of [`MINION_STATES`] of the class `brain`.
-fn minion_states(brain: &str) -> Option<(u64, StatesNamed)> {
-    MINION_STATES
+/// The row of [`BRAIN_STATES`] of the class `brain`.
+fn brain_states(brain: &str) -> Option<(u64, StatesNamed)> {
+    BRAIN_STATES
         .iter()
         .find(|(class, ..)| class.eq_ignore_ascii_case(brain))
         .map(|&(_, wire, named)| (wire, named))
@@ -704,7 +738,28 @@ fn minion_states(brain: &str) -> Option<(u64, StatesNamed)> {
 /// FACT `FUN_14074ed20`, the same brain component).
 #[must_use]
 pub fn minion_states_wire(brain: &str) -> u64 {
-    minion_states(brain).map_or(wires::BEHAVIOUR, |(wire, _)| wire)
+    brain_states(brain).map_or(wires::BEHAVIOUR, |(wire, _)| wire)
+}
+
+/// What a placed NPC creature of the brain class `brain` adds to its spawn over its prefab: the
+/// behaviour host's f1, the component that runs the brain, and that component with the brain's
+/// states (`BRAIN_STATES`), as the official server bore c1's outpost NPCs (OBSERVED: the
+/// adventure giver and the pentapod `immobile`, f1 59 and 0x76; the merchant `wanderer`, f1 269
+/// and 0x21A). The prefabs leave f1 at -1 (FACT), and an NPC store's begin reads the brain
+/// through it without a check (FACT `FUN_1406fe2a0`, `FUN_14074d310`), so a merchant without it
+/// ends the game at E. `None` for a class without a row (`scriptable`, whose states are a script
+/// trvd does not hold).
+#[must_use]
+pub fn placed_npc_behaviour(brain: &str) -> Option<Vec<u8>> {
+    let (wire, named) = brain_states(brain)?;
+    let build = || -> Result<Vec<u8>, BuildError> {
+        let mut host = Delta::new(wires::BEHAVIOUR_HOST)?;
+        host.set(1, Val::Int((wire / 2) as i64))?;
+        let mut run = UpdateBuilder::new();
+        run.push_delta(&host).push_delta(&states(wire, named)?);
+        Ok(run.bytes())
+    };
+    Some(build().expect(FORMS))
 }
 
 /// The brain's int 0x56 f10 of a minion's birth (OBSERVED −1 in every plant's; meaning UNKNOWN).
@@ -742,7 +797,7 @@ pub struct MinionBirth<'a> {
     /// The stats it took from its owner, by index.
     pub stats: &'a [(u64, f32)],
     /// Its brain's class, whose states its component gets and whom 0xDE f1 names
-    /// (`MINION_STATES`).
+    /// (`BRAIN_STATES`).
     pub brain: &'a str,
     /// Its birth on the world clock, 0x162 f5, for a prefab that holds a 0x162.
     pub born: Option<f64>,
@@ -836,7 +891,7 @@ fn build_minion_birth(birth: &MinionBirth<'_>) -> Result<Vec<u8>, BuildError> {
         run.push(&body);
     }
     dressed(&mut run, birth.parts, birth.weapon, rigged)?;
-    let (wire, named) = minion_states(birth.brain).unwrap_or((wires::BEHAVIOUR, &[]));
+    let (wire, named) = brain_states(birth.brain).unwrap_or((wires::BEHAVIOUR, &[]));
     let mut host = Body::new(wires::BEHAVIOUR_HOST)?;
     host.set(1, Val::Int((wire / 2) as i64))?;
     run.push(&host);
@@ -1202,6 +1257,33 @@ mod tests {
             .collect();
         assert!(named.contains(&(2, Some(Val::Str("shootattack".into())))));
         assert!(named.contains(&(5, Some(Val::Str("follow".into())))));
+    }
+
+    /// An affixed Radiant Giant is drawn 1.5 times its prefab's 0.82 with its box 1.5 times its
+    /// prefab's (OBSERVED, 23 of 51 giants).
+    #[test]
+    fn an_affixed_birth_is_drawn_larger_with_its_box() {
+        let data = Arc::clone(Data::builtin());
+        let mob = data.find("radiant_giant").unwrap();
+        let prefab = MobPrefab {
+            scale: 0.82,
+            bounds: Some([0.5, 1.5, 0.5]),
+            ..MobPrefab::OBSERVED
+        };
+        let plain = plain_view(&data, mob, 900_001, [0.5, 85.0, 0.5], [0, 85, 0], 0.0);
+        let view = MobView {
+            scale: 1.5,
+            ..plain
+        };
+        let birth = prefab.birth(&data, mob, &view, HUB_TAG);
+        let run = UpdateView::parse(&birth).unwrap();
+        let scale = run.component(wires::TRANSFORM).unwrap().field(4);
+        assert_eq!(scale, Some(Val::F32(0.82 * 1.5)));
+        let size = run.component(BOX).unwrap().field(0);
+        assert_eq!(size, Some(Val::Floats(vec![0.75, 2.25, 0.75])));
+        let plain = prefab.birth(&data, mob, &MobView { scale: 1.0, ..view }, HUB_TAG);
+        let plain = UpdateView::parse(&plain).unwrap();
+        assert!(plain.component(BOX).is_none());
     }
 
     #[test]
@@ -1599,12 +1681,14 @@ mod tests {
         // machine. Counts only.
         for (id, mob) in Data::builtin().roster() {
             // Its ability sequences (`boss_tests`), its team
-            // (`every_mob_of_the_table_is_born_on_the_mobs_team`) and its brain aside.
+            // (`every_mob_of_the_table_is_born_on_the_mobs_team`), its brain and its size aside.
             assert_eq!(
                 catalog.prefab(id).map(|prefab| MobPrefab {
                     abilities: Vec::new(),
                     team: protocol::MOB_TEAM,
                     boss: false,
+                    scale: 1.0,
+                    bounds: None,
                     ..prefab
                 }),
                 Ok(MobPrefab::OBSERVED),

@@ -53,8 +53,8 @@ pub use request::{
     XP_GRANT_MAX, XpGrantParams,
 };
 pub use request::{
-    BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams, CurrencyName,
-    MetricsSetParams, StoreGrantParams, WALLET_GRANT_MAX, WalletGrantParams,
+    AdventureParams, BadgesGrantParams, BoardsClearParams, BoardsShowParams, ClaimsGrantParams,
+    CurrencyName, MetricsSetParams, StoreGrantParams, WALLET_GRANT_MAX, WalletGrantParams,
 };
 pub use request::{CHALLENGE_MINUTES_MAX, ChallengeStartParams};
 pub use request::{ClubParams, CraftingSkillParams, GARDEN_AGE_MAX, GardenAgeParams};

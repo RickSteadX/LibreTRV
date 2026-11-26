@@ -3,7 +3,10 @@
 //!
 //! **What may trade.**
 //!
-//! - [`transferable`] is the client's `FUN_1407682e0` (FACT): the prefab's 0x62 f14;
+//! - [`transferable`] is the client's `FUN_1407682e0` (FACT): the item's 0x62 f14, [`trade_flag`]: the
+//!   prefab's, true for an item data/trading.yaml's `trade.open_categories` or `trade.open_items`
+//!   open (ours: the materials tab and the chance boxes), false for one of `trade.closed_item_types`
+//!   (ours: all equippable gear), which trvd sends as the item's own f14 ([`flag_override`]);
 //!   above rarity 12 (Radiant1) only a piece whose 0x100 f11 is false (trvd's Stellar and higher
 //!   gear never trades); no running decay. The Marketplace lists on it ([`crate::market`]).
 //! - [`tradable`] is `FUN_1407683a0` (FACT), the trade window's test: transferable and no
@@ -77,9 +80,36 @@ pub const CHAOS_TAGS: [&str; 2] = ["chaosLow", "chaosHigh"];
 pub fn transferable(def: &ItemDef, stack: &ItemStack, wall_ms: i64) -> bool {
     let rarity = stack.data.rarity().unwrap_or(def.rarity);
     let unbound = def.gear.as_ref().is_some_and(|gear| !gear.bound);
-    def.tradable
+    trade_flag(def)
         && (rarity <= item_rarity::RADIANT1 || unbound)
         && !decay_runs(def, &stack.decay, wall_ms)
+}
+
+/// The 0x62 f14 trvd holds for an item of `def`, whether it may trade and list: false for an item
+/// type of data/trading.yaml's `trade.closed_item_types` (all equippable gear); a custom item's own
+/// `tradable` (data/custom_items.yaml); true for a category of
+/// `trade.open_categories` (the materials tab) or a path that fits one of `trade.open_items` (the
+/// chance boxes); else the prefab's.
+#[must_use]
+pub fn trade_flag(def: &ItemDef) -> bool {
+    let rules = &TradingData::builtin().trade;
+    if rules.closed_item_types.contains(&def.item_type) {
+        return false;
+    }
+    if let Some(tradable) = crate::custom_items::of(&def.path).and_then(|item| item.tradable) {
+        return tradable;
+    }
+    def.tradable
+        || rules.open_categories.contains(&def.category)
+        || (rules.open_items.iter()).any(|pattern| crate::data::glob(pattern, &def.path))
+}
+
+/// The 0x62 f14 an item of `def` goes to the client with over its prefab's, when [`trade_flag`]
+/// differs from it (`libretrvd`'s item overrides), so the client's tests read trvd's rule.
+#[must_use]
+pub fn flag_override(def: &ItemDef) -> Option<bool> {
+    let flag = trade_flag(def);
+    (flag != def.tradable).then_some(flag)
 }
 
 /// Whether an item of `def` in `stack` may go into a trade at `wall_ms`: [`transferable`] and no
@@ -124,6 +154,13 @@ pub struct TradeRules {
     pub accept_after_s: f64,
     /// A player's Escrow slots, the stacks a side the trade window shows (client-fixed).
     pub escrow_slots: usize,
+    /// The 0x62 categories whose items trade though their prefab says not ([`trade_flag`]).
+    pub open_categories: Vec<String>,
+    /// The prefab paths, `*` standing for any text, whose items trade though their prefab says not
+    /// ([`trade_flag`]).
+    pub open_items: Vec<String>,
+    /// The item types that never trade, whatever their prefab says ([`trade_flag`]).
+    pub closed_item_types: Vec<i64>,
 }
 
 const TRADING_YAML: &str = include_str!("../../../data/trading.yaml");

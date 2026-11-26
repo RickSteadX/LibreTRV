@@ -13,7 +13,6 @@ use crate::ability_entities::{
 };
 use crate::allies::Follow;
 use crate::combat::CombatStats;
-use crate::content::whole_hits;
 use crate::dungeon_runs::RunProp;
 use crate::effects::{MOB_TEAM, PLAYER_TEAM};
 use crate::events::{EntityId, SessionId};
@@ -58,12 +57,13 @@ pub(crate) enum Birth<'a> {
     /// store's, keyed by session (`instance::Sim::add_player`).
     Player { session: SessionId, vitals: Vitals },
     /// A dungeon prop's: its prefab (biomes.yaml's, when the content holds it), what it is and
-    /// where it stands, and for a chest what a hit takes (biomes.yaml's `chest_per_hit`).
+    /// where it stands, and for one hits break its hits and what a hit takes (biomes.yaml's
+    /// `chest_per_hit`).
     Prop {
         prefab: Option<&'a Prefab>,
         prop: RunProp,
         at: [f32; 3],
-        per_hit: Option<f64>,
+        vitals: Option<(f64, f64)>,
     },
     /// A stationary target's: where it stands, tagged [`STATIONARY_TARGET`], and what it goes
     /// with; nothing else (`crate::ability_entities::finder`).
@@ -160,11 +160,10 @@ impl Entities {
                 prefab,
                 prop,
                 at,
-                per_hit,
+                vitals,
             } => {
                 self.place.insert(id, Place { at, yaw: None });
-                let hits = f64::from(whole_hits(prefab));
-                if let Some(loss) = per_hit.filter(|_| hits > 0.0) {
+                if let Some((hits, loss)) = vitals {
                     self.vitals.insert(id, Vitals::fixed(hits, loss));
                 }
                 let team = prefab.and_then(|prefab| prefab.team);
