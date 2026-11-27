@@ -6,7 +6,8 @@
 //! f2 the entitlements (`MTXEntitlement`), what each product grants. [`ClassPage::build`] makes
 //! the class page from trvd's class table: one product and one entitlement per class with a wire
 //! number, each object checked against its class in the component schema
-//! ([`libretrv_entity::ObjectBuilder`]). A class product holds, in the forms of S1's class book
+//! ([`libretrv_entity::ObjectBuilder`]), at the prices and in the order of data/store.yaml's
+//! `class_page` row ([`ClassOffer`]). A class product holds, in the forms of S1's class book
 //! (OBSERVED, read in place; the store's constants, the same for every player, not the account's):
 //!
 //! | Field | Value |
@@ -15,7 +16,7 @@
 //! | f1, f2 | the name and description keys: `$StoreProduct_playerclass_`, the product's name in small letters, then `_name` or `_description` |
 //! | f3 | one image: `ui/classes/ui_class_<image>.dds`, `<image>` the stem but for the four classes of [`IMAGE_NAMES`] |
 //! | f8 | the grant keys: one, the product id, which is its entitlement's id |
-//! | f9 | one price, `MTXPrice {f0 TWC, f1 0, f2 false}`: 0 credits in the currency of S1's class prices ([`PRICE_CURRENCY`]) |
+//! | f9 | the row's prices, `MTXPrice {f0 TWC, f1 credits, f2 false}` then `{f0 TWP, f1 cubits, f2 false}`, as a data product of both lists them (ours: S1's class products list one, in TWC) |
 //! | f20 | the category |
 //! | f28 | 0, Active (INFERRED: the exe's `KProductStatus`, 0 Active, 1 Inactive, 2 VisibleOnly) |
 //! | f33 | `USD` |
@@ -44,11 +45,19 @@
 //! client learns what it owns from its own entity (INFERRED). Another category
 //! gets an empty book ([`empty_book`]). A purchase is answered with an `MTXPurchaseUpdate` in one
 //! of S1's two forms ([`purchase_granted`], [`purchase_refused`] with its [`PurchaseRefusal`]).
+//!
+//! The class window sorts the page's tiles itself, by "release date", level or power rank (FACT,
+//! the store SWF and `FUN_140304a00`, showcase-store.md section 11). Its "release date" is the
+//! tile's place in the book, the first product taken as the newest, and its default sort shows
+//! the book's first product first; so the row's order `reversed` lists the classes newest first,
+//! as S1's book does (OBSERVED).
 
 use std::fmt;
 
 use libretrv_entity::{BuildError, ObjectBuilder, Val};
+use serde::Deserialize;
 
+use super::catalog::{CREDITS, CUBITS};
 use crate::world::classes;
 
 /// The class page's category (OBSERVED: the category of S1's class books, their f0).
@@ -59,9 +68,38 @@ pub const CLASS_PAGE: &str = "PLAYERCLASS";
 /// is UNKNOWN, so it stays the observed bytes.
 pub const PAYMENT_METHODS: [u8; 5] = [0x3e, 0x2e, 0x00, 0x08, 0x1e];
 
-/// The currency of a class product's one price (OBSERVED: every class product's price in S1's
-/// class book).
-pub const PRICE_CURRENCY: &str = "TWC";
+/// data/store.yaml's `class_page` row: what the class page sells every class for, and in which
+/// order it lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassOffer {
+    /// Every class's price in credits; no credit price when left out.
+    pub credits: Option<u32>,
+    /// Every class's price in cubits; no cubit price when left out.
+    pub cubits: Option<u32>,
+    /// The page's order.
+    pub order: ClassOrder,
+    /// Its source.
+    pub src: String,
+}
+
+impl ClassOffer {
+    /// Its prices in credits and in cubits, as a data product holds them.
+    #[must_use]
+    pub fn prices(&self) -> [Option<u32>; 2] {
+        [self.credits, self.cubits]
+    }
+}
+
+/// The order of the class page's products (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassOrder {
+    /// The class table's: the knight first, the oldest class.
+    Table,
+    /// The class table's turned around: the solarion first, the newest class.
+    Reversed,
+}
 
 /// The classes whose product is not named by their file stem: the store gives them the game's
 /// names (OBSERVED, S1's class book). Every other class's product name is its stem in capitals.
@@ -220,10 +258,11 @@ impl ClassProduct {
         })
     }
 
-    /// The product, an `MTXProduct`, on the page of `category`.
-    fn product(&self, category: &str) -> Result<Val, BuildError> {
+    /// The product, an `MTXProduct`, on the page of `category` at `prices`, in credits and in
+    /// cubits, each listed when given.
+    fn product(&self, category: &str, prices: [Option<u32>; 2]) -> Result<Val, BuildError> {
         let keys = [self.id.as_str(), &self.name_key, &self.description_key];
-        let prices = vec![price(PRICE_CURRENCY, 0)?];
+        let prices = prices_of(prices)?;
         Ok(listed(keys, &self.image, prices, category, None, None)?.into_val())
     }
 
@@ -332,6 +371,7 @@ pub(super) fn grant(kind: i64, target: &str, amount: f32) -> Result<Val, BuildEr
 pub struct ClassPage {
     category: String,
     products: Vec<ClassProduct>,
+    prices: [Option<u32>; 2],
     book: Vec<u8>,
 }
 
@@ -347,7 +387,8 @@ impl fmt::Debug for ClassPage {
 
 impl ClassPage {
     /// The page of `category` selling the classes of `classes`, `(wire number, class file stem)`
-    /// pairs, one product per class the exe's class enum names.
+    /// pairs in the class table's order, one product per class the exe's class enum names, at the
+    /// prices and in the order of `offer`.
     ///
     /// # Errors
     ///
@@ -356,6 +397,7 @@ impl ClassPage {
     pub fn build<'a>(
         classes: impl IntoIterator<Item = (i64, &'a str)>,
         category: &str,
+        offer: &ClassOffer,
     ) -> Result<Self, BuildError> {
         let mut products: Vec<ClassProduct> = Vec::new();
         for (wire, stem) in classes {
@@ -365,9 +407,13 @@ impl ClassPage {
                 products.push(product);
             }
         }
+        if offer.order == ClassOrder::Reversed {
+            products.reverse();
+        }
+        let prices = offer.prices();
         let offers = products
             .iter()
-            .map(|product| product.product(category))
+            .map(|product| product.product(category, prices))
             .collect::<Result<Vec<_>, _>>()?;
         let entitlements = products
             .iter()
@@ -377,6 +423,7 @@ impl ClassPage {
         Ok(Self {
             category: category.to_owned(),
             products,
+            prices,
             book,
         })
     }
@@ -385,6 +432,12 @@ impl ClassPage {
     #[must_use]
     pub fn category(&self) -> &str {
         &self.category
+    }
+
+    /// Every class's prices in credits and in cubits, as a data product holds them.
+    #[must_use]
+    pub fn prices(&self) -> [Option<u32>; 2] {
+        self.prices
     }
 
     /// The class products, in the page's order.
@@ -497,6 +550,13 @@ pub(super) fn price(currency: &str, amount: u32) -> Result<Val, BuildError> {
     Ok(price.into_val())
 }
 
+/// The `MTXPrice`s of `prices`, in credits then in cubits, each listed when given.
+pub(super) fn prices_of(prices: [Option<u32>; 2]) -> Result<Vec<Val>, BuildError> {
+    let prices = [CREDITS, CUBITS].into_iter().zip(prices);
+    let prices = prices.filter_map(|(currency, amount)| Some(price(currency, amount?)));
+    prices.collect()
+}
+
 /// An `MTXMetadataBook` of `category` with these products and entitlements.
 pub(super) fn book_of(
     category: &str,
@@ -546,16 +606,19 @@ mod tests {
         doc
     }
 
-    /// The page of every class of the exe's enum, as trvd builds it on the install.
+    /// The page of every class of the exe's enum, as trvd builds it on the install from the
+    /// built-in data's row.
     fn page() -> ClassPage {
-        ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap()
+        let offer = super::super::StoreData::builtin().class_page();
+        ClassPage::build(CLASS_NUMBERS, CLASS_PAGE, offer).unwrap()
     }
 
     #[test]
-    fn the_class_page_sells_every_class_of_the_table_at_zero() {
+    fn the_class_page_sells_every_class_newest_first_at_the_rows_prices() {
         let page = page();
         assert_eq!(page.category(), CLASS_PAGE);
         assert_eq!(page.products().len(), 18);
+        assert_eq!(page.prices(), [Some(500), Some(5000)]);
         let book = page.book(CLASS_PAGE.as_bytes());
         let doc = parse(&book);
         let root = doc.root().unwrap();
@@ -563,11 +626,12 @@ mod tests {
         let products = root.items(1).unwrap();
         let entitlements = root.items(2).unwrap();
         assert_eq!((products.len(), entitlements.len()), (18, 18));
-        let classes = page.products().iter().zip(CLASS_NUMBERS);
-        for ((product, entitlement), (class, (wire, stem))) in
+        let classes = page.products().iter().zip(CLASS_NUMBERS.iter().rev());
+        for ((product, entitlement), (class, &(wire, stem))) in
             products.iter().zip(entitlements).zip(classes)
         {
-            // In the class table's order, with the fields of S1's class products trvd sets.
+            // In the class table's order turned around, the solarion first, with the fields of
+            // S1's class products trvd sets.
             assert_eq!((class.wire, class.stem.as_str()), (wire, stem));
             let product = product.as_object().unwrap();
             let numbers: Vec<u64> = product.fields.iter().map(|f| f.number).collect();
@@ -585,13 +649,21 @@ mod tests {
                 product.items(3).unwrap(),
                 [Value::Bytes(class.image.as_bytes())]
             );
-            // One price: 0 in S1's currency, its flag false.
-            let prices = product.items(9).unwrap();
-            assert_eq!(prices.len(), 1, "{stem}");
-            let price = prices[0].as_object().unwrap();
-            assert_eq!(price.str(0), Some(PRICE_CURRENCY));
-            assert_eq!(price.get(1), Some(&Value::Varint(0)));
-            assert_eq!(price.get(2), Some(&Value::Varint(0)));
+            // The row's two prices, 500 credits then 5,000 cubits, each flag false.
+            let prices = product.items(9).unwrap().iter().map(|price| {
+                let price = price.as_object().unwrap();
+                assert_eq!(price.get(2), Some(&Value::Varint(0)));
+                (
+                    price.str(0).unwrap(),
+                    price.get(1).and_then(Value::as_zigzag),
+                )
+            });
+            let prices: Vec<_> = prices.collect();
+            assert_eq!(
+                prices,
+                [(CREDITS, Some(500)), (CUBITS, Some(5000))],
+                "{stem}"
+            );
             assert_eq!(product.str(20), Some(CLASS_PAGE));
             assert_eq!(product.get(28).and_then(Value::as_zigzag), Some(0));
             assert_eq!(product.str(33), Some("USD"));
@@ -628,7 +700,11 @@ mod tests {
         ] {
             assert!(ids.contains(&id), "{id}");
         }
-        let ice = &page.products()[6];
+        assert_eq!(
+            (ids[0], ids[17]),
+            ("PLAYERCLASS_SOLARION", "PLAYERCLASS_KNIGHT")
+        );
+        let ice = &page.products()[11];
         assert_eq!((ice.stem.as_str(), ice.enum_name), ("icemage", "IceMage"));
         assert_eq!(ice.name_key, "$StoreProduct_playerclass_icesage_name");
         assert_eq!(
@@ -636,7 +712,7 @@ mod tests {
             "$StoreProduct_playerclass_icesage_description"
         );
         assert_eq!(ice.image, "ui/classes/ui_class_icemage.dds");
-        let tank = &page.products()[12];
+        let tank = &page.products()[5];
         assert_eq!(
             (tank.id.as_str(), tank.image.as_str()),
             ("PLAYERCLASS_SPIRITTANK", "ui/classes/ui_class_revenant.dds")
@@ -650,6 +726,13 @@ mod tests {
 
     #[test]
     fn classes_the_enum_does_not_name_get_no_product() {
+        // In the table's order, at a price in credits alone.
+        let offer = ClassOffer {
+            credits: Some(9),
+            cubits: None,
+            order: ClassOrder::Table,
+            src: String::new(),
+        };
         let page = ClassPage::build(
             [
                 (0, "knight"),
@@ -659,6 +742,7 @@ mod tests {
                 (6, "icemage"),
             ],
             CLASS_PAGE,
+            &offer,
         )
         .unwrap();
         let stems: Vec<&str> = page.products().iter().map(|p| p.stem.as_str()).collect();
@@ -666,10 +750,25 @@ mod tests {
         let book = page.book(CLASS_PAGE.as_bytes());
         let doc = parse(&book);
         let root = doc.root().unwrap();
-        assert_eq!(root.items(1).map(<[Value<'_>]>::len), Some(2));
+        let products = root.items(1).unwrap();
+        assert_eq!(products.len(), 2);
         assert_eq!(root.items(2).map(<[Value<'_>]>::len), Some(2));
+        let prices = products[1].as_object().unwrap().items(9).unwrap();
+        let price = prices[0].as_object().unwrap();
+        assert_eq!(prices.len(), 1);
+        assert_eq!(price.str(0), Some(CREDITS));
+        assert_eq!(price.get(1).and_then(Value::as_zigzag), Some(9));
+        // Reversed: the icemage first.
+        let reversed = ClassOffer {
+            order: ClassOrder::Reversed,
+            ..offer.clone()
+        };
+        let page = ClassPage::build([(0, "knight"), (6, "icemage")], CLASS_PAGE, &reversed);
+        let page = page.unwrap();
+        let stems: Vec<&str> = page.products().iter().map(|p| p.stem.as_str()).collect();
+        assert_eq!(stems, ["icemage", "knight"]);
         // Without classes, an empty page.
-        let empty = ClassPage::build([], CLASS_PAGE).unwrap();
+        let empty = ClassPage::build([], CLASS_PAGE, &offer).unwrap();
         assert!(empty.products().is_empty());
         assert_eq!(
             empty.book(CLASS_PAGE.as_bytes()),

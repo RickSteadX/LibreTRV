@@ -4,11 +4,11 @@
 //!
 //! | Client event (field 4 = 83) | Answer |
 //! |---|---|
-//! | `RequestProductList(string category)` | `HandleProductBookResponse(book)`: the [`Catalog`]'s book of the category then (its windows and sales), by the clock a purchase goes by (`crate::world::host::WorldHost::product_list`), for the class page's the [`ClassPage`](crate::world::content::ClassPage) trvd builds from its class table, every class at 0 credits; an empty book for a category with no products; for the Deals tab, the player's own list, after `HandleDealsExpirations` in its frame (`crate::world::host::WorldHost::deals`) |
+//! | `RequestProductList(string category)` | `HandleProductBookResponse(book)`: the [`Catalog`]'s book of the category then (its windows and sales), by the clock a purchase goes by (`crate::world::host::WorldHost::product_list`), for the class page's the [`ClassPage`](crate::world::content::ClassPage) trvd builds from its class table, every class at the prices and in the order of data/store.yaml's `class_page` row; an empty book for a category with no products; for the Deals tab, the player's own list, after `HandleDealsExpirations` in its frame (`crate::world::host::WorldHost::deals`) |
 //! | `RequestBalanceUpdate()` | none: S1 answered none of 15 |
 //! | `UpdateFeaturedProduct()` (field 4 = 109, on another entity) | none: S1 answered none |
 //! | `RequestPaymentMethods()` | `HandlePaymentMethods` with S1's five bytes |
-//! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page: the class is granted and made active (`crate::world::host::WorldHost::purchase_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, and in one frame the grant's class events, `OnGrantComplete` and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet; anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
+//! | `RequestPurchase(string product, string currency, int -1)` | a class product of the page in one of its currencies: its price taken and the class given as a coin gives it, in one store transaction, and made active (`crate::world::host::WorldHost::buy_class`), then `HandlePurchaseUpdate` in S1's form of a purchase that went through, with the price paid, what the grant told the buyer (the class owned, the old one still active: after the switch's update it would undo it), and in one frame the grant's class events, `OnGrantComplete`, the buyer's own update of its items and wallet and, for a built player, the update of the buyer's own entity with its class rebuilt as after a switch; a class already owned: `HandlePurchaseUpdate` alone, nothing taken; a product of the player's books (`Catalog::resolve`) in one of its currencies: what it gives for its price (`crate::world::host::WorldHost::grant_product`), then in one frame `HandlePurchaseUpdate` with the price paid and the buyer's own update of its items and wallet; anything else: `HandlePurchaseUpdate` in S1's refusal form with its reason ([`refusal`]) |
 //!
 //! The purchase's forms and their order follow the class coin's grant of S1 (s1-gameplay-messages
 //! section 2): no class was bought in S1, so the reply to a store purchase of a class is INFERRED
@@ -154,13 +154,19 @@ pub fn refusal(own: u64, product: &[u8], currency: &[u8], reason: PurchaseRefusa
 /// How a purchase ended, as the buyer's connection answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bought {
-    /// The class was granted and made active: its wire number and the update of the buyer's own
-    /// entity that goes with the grant.
+    /// The class was bought and made active: its wire number, the price paid and the updates of
+    /// the buyer's own entity that go with the grant.
     Granted {
         /// The class's wire number.
         class: i64,
         /// Its subclass's wire number, -1 for none ([`protocol::class_grant_reply`]).
         subclass: i64,
+        /// The price paid.
+        paid: u32,
+        /// What the grant told the buyer, which goes before the grant's events.
+        told: Vec<RawMessage>,
+        /// The own update of the buyer's items and wallet, none when it did not build.
+        bought: Option<RawMessage>,
         /// The own update: for a player trvd builds, its class rebuilt as after a switch
         /// (`crate::world::game`). `None`, for content that builds no players, sends none.
         update: Option<RawMessage>,
@@ -186,8 +192,8 @@ pub(crate) fn purchase_frames(
     bought: &Bought,
 ) -> Vec<Vec<RawMessage>> {
     let paid = match bought {
-        Bought::Paid { paid, .. } => *paid,
-        Bought::Granted { .. } | Bought::Owned => 0,
+        Bought::Paid { paid, .. } | Bought::Granted { paid, .. } => *paid,
+        Bought::Owned => 0,
     };
     let granted = purchase_granted(product, currency, paid, &transaction_id());
     let purchased = protocol::purchase_update(own, granted);
@@ -196,15 +202,24 @@ pub(crate) fn purchase_frames(
         Bought::Paid { update, .. } => {
             vec![std::iter::once(purchased).chain(update.clone()).collect()]
         }
+        // What the grant told, then in the order of a coin's grant of a class
+        // (`crate::world::game`).
         Bought::Granted {
             class,
             subclass,
+            told,
+            bought,
             update,
+            ..
         } => {
             let mut grant = protocol::class_grant_reply(own, *class, *subclass);
             grant.push(protocol::grant_complete(own, 0, 0, true));
-            grant.extend(update.iter().cloned());
-            vec![vec![purchased], grant]
+            grant.extend(bought.iter().chain(update).cloned());
+            let told = (!told.is_empty()).then(|| told.clone());
+            std::iter::once(vec![purchased])
+                .chain(told)
+                .chain(std::iter::once(grant))
+                .collect()
         }
     }
 }
@@ -274,7 +289,8 @@ mod tests {
 
     #[test]
     fn lists_and_payment_methods_are_answered_on_the_store_component() {
-        let page = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+        let offer = StoreData::builtin().class_page();
+        let page = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE, offer).unwrap();
         let content = libretrv_world::WorldContent::new(Default::default(), Default::default());
         let players = crate::world::content::PlayerBuilder::synthetic();
         let catalog =
@@ -328,6 +344,14 @@ mod tests {
         let class = vec![0x20, 0x0c, 0x1e];
         let own_update =
             crate::world::host::class_switch_update(77, vec![(0x14, class), (0x194, bar.clone())]);
+        // The own update of the buyer's items and wallet, as a store product's.
+        let wallet = libretrv_store::Wallet {
+            credits: 0,
+            cubits: 3,
+        };
+        let bought = protocol::wallet_update(77, &wallet).unwrap();
+        // What the grant told, here an update of the wallet too.
+        let told = vec![bought.clone()];
         let frames = purchase_frames(
             77,
             b"PLAYERCLASS_ZQ",
@@ -335,11 +359,28 @@ mod tests {
             &Bought::Granted {
                 class: 6,
                 subclass: -1,
+                paid: 500,
+                told: told.clone(),
+                bought: Some(bought.clone()),
                 update: Some(own_update.clone()),
             },
         );
-        assert_eq!(frames.len(), 2);
-        assert_eq!(event_of(&frames[0][0]).0, HANDLE_PURCHASE_UPDATE);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1], told);
+        let frames = [frames[0].clone(), frames[2].clone()];
+        let (name, params, _) = event_of(&frames[0][0]);
+        assert_eq!(name, HANDLE_PURCHASE_UPDATE);
+        let [Param::Text(blob)] = params.as_slice() else {
+            panic!("{params:?}");
+        };
+        // The price paid, in the currency named.
+        let doc = libretrv_content::binfab::parse_sections(blob.expose());
+        let price = doc.root().unwrap().get(1).unwrap().as_object().unwrap();
+        assert_eq!(price.str(0), Some("ZQC"));
+        let paid = price
+            .get(1)
+            .and_then(libretrv_content::binfab::Value::as_zigzag);
+        assert_eq!(paid, Some(500));
         let names: Vec<String> = frames[1][..4].iter().map(|m| event_of(m).0).collect();
         assert_eq!(
             names,
@@ -359,14 +400,15 @@ mod tests {
             panic!("{grant:?}");
         };
         assert_eq!(payload.expose(), &[0x02, 0x02, 0x00]);
-        // The own update closes the grant's frame, as given.
-        assert_eq!(frames[1].len(), 5);
-        assert_eq!(frames[1][4], own_update);
+        // The items and wallet, then the own update close the grant's frame, as given.
+        assert_eq!(frames[1].len(), 6);
+        assert_eq!(frames[1][4], bought);
+        assert_eq!(frames[1][5], own_update);
         assert_eq!(
-            reading::parse_own_class_update(&frames[1][4]),
+            reading::parse_own_class_update(&frames[1][5]),
             Some((77, 6, Some(bar)))
         );
-        // Without one, the grant's events go alone.
+        // Without them, the grant's events go alone.
         let frames = purchase_frames(
             77,
             b"PLAYERCLASS_ZQ",
@@ -374,9 +416,13 @@ mod tests {
             &Bought::Granted {
                 class: 6,
                 subclass: -1,
+                paid: 500,
+                told: Vec::new(),
+                bought: None,
                 update: None,
             },
         );
+        assert_eq!(frames.len(), 2);
         assert_eq!(frames[1].len(), 4);
         // Owned already: the purchase update alone.
         let frames = purchase_frames(77, b"PLAYERCLASS_ZQ", b"ZQC", &Bought::Owned);

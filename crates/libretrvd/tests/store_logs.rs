@@ -54,7 +54,8 @@ async fn store_values_never_reach_the_logs() {
         ..Options::default()
     })
     .await;
-    harness.allow_and_skip(GLYPH, NAME).await;
+    let account = harness.allow_and_skip(GLYPH, NAME).await;
+    harness.give_credits(account, 500).await;
     let tap = Tap::start(&harness, untouched()).await;
     let mut session = login_with(tap.as_addr(), client_config(GLYPH)).await;
     let mut client_output = String::new();
@@ -64,8 +65,10 @@ async fn store_values_never_reach_the_logs() {
         store_event("RequestProductList", &[CLASS_PAGE]),
         store_event("RequestProductList", &[CATEGORY_MARKER]),
         store_event("RequestPaymentMethods", &[]),
+        // Bought for its credits, then owned already, then a class in another currency.
+        purchase_in(KNIGHT_PRODUCT, "TWC"),
         purchase(KNIGHT_PRODUCT),
-        purchase(KNIGHT_PRODUCT),
+        purchase(ICEMAGE_PRODUCT),
         purchase(BUNDLE_PRODUCT),
         purchase("ZQ_NOWHEREMARK"),
         store_event("UpdateFeaturedProduct", &[]),

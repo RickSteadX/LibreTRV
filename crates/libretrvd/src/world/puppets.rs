@@ -1875,8 +1875,8 @@ impl Puppet {
         let switched = self
             .host
             .call_world(move |store, host| {
-                // A class the account does not own is granted first, as the store's purchase
-                // grants one, and made active; an owned one is switched to.
+                // A class the account does not own is granted first, free, and made active; an
+                // owned one is switched to.
                 let (switch, granted) = match host
                     .purchase_class(store, session, &stem)
                     .map_err(|refusal| refusal.to_string())?

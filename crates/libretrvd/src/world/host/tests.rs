@@ -278,6 +278,13 @@ fn synthetic() -> Arc<HubEntry> {
     Arc::new(HubEntry::synthetic(None).unwrap())
 }
 
+/// The class page of every class of the exe's enum at the built-in data's prices and order.
+fn class_page() -> crate::world::content::ClassPage {
+    use crate::world::content::{CLASS_PAGE, ClassPage, StoreData};
+    let offer = StoreData::builtin().class_page();
+    ClassPage::build(crate::world::classes::CLASS_NUMBERS, CLASS_PAGE, offer).unwrap()
+}
+
 fn update(position: [f32; 3]) -> MovementUpdate {
     MovementUpdate {
         position,
@@ -1694,6 +1701,84 @@ fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
         Err(InventoryError::Refused(InventoryRefusal::BadCount))
     );
     assert!(drain(&mut to_alice).is_empty() && drain(&mut to_bob).is_empty());
+}
+
+/// A class bought in the store takes the class page's price with the class, 500 credits or 5,000
+/// cubits; a short balance or another currency is refused with nothing taken or given, and a
+/// class owned already is answered with nothing taken.
+#[test]
+fn a_bought_class_takes_its_price_and_a_short_balance_buys_nothing() {
+    use crate::world::content::testing::{built, entry};
+    use crate::world::content::{Catalog, PlayerBuilder, PurchaseRefusal, StoreData};
+    use libretrv_store::Currency;
+
+    // Knights, gunslingers and ice mages; a new player owns the knight alone.
+    let content = Arc::new(entry::hub(built::builder_of(&[0, 1, 6]), Some(0)));
+    let mut f = Fixture::with_hub_entry(content, Some(0), 900_000);
+    let (data, world) = (StoreData::builtin(), f.host.registry().content());
+    let catalog = Catalog::load(class_page(), data, world, &PlayerBuilder::synthetic()).unwrap();
+    f.host.set_catalog(Arc::new(catalog));
+    let alice = f.account("Alice");
+    let give = |f: &mut Fixture, currency, amount| {
+        let admin = Actor::Admin { uid: 1, pid: 1 };
+        f.store
+            .wallets()
+            .grant(admin, alice, currency, amount)
+            .unwrap();
+    };
+    give(&mut f, Currency::Credits, 499);
+    let _ = f.join(1, alice, 41);
+    let wallet = |f: &mut Fixture| {
+        let wallet = f.store.wallets().get(alice).unwrap();
+        (wallet.credits, wallet.cubits)
+    };
+    let owned = |f: &mut Fixture| f.store.profile().owned_classes(alice).unwrap();
+    let buy = |f: &mut Fixture, id: &str, code: &str| {
+        let (id, code) = (id.as_bytes(), code.as_bytes());
+        f.host.buy_class(&mut f.store, SessionId(1), (id, code))
+    };
+    const ICE: &str = "PLAYERCLASS_ICESAGE";
+    assert_eq!(owned(&mut f), ["knight"]);
+
+    // 499 credits do not buy the ice mage, nor does a currency it has no price in.
+    let short = buy(&mut f, ICE, "TWC").err();
+    assert_eq!(short, Some(PurchaseRefusal::InsufficientFunds));
+    let other = buy(&mut f, ICE, "ZQC").err();
+    assert_eq!(other, Some(PurchaseRefusal::InvalidCurrency));
+    assert_eq!(
+        (wallet(&mut f), owned(&mut f)),
+        ((499, 0), vec!["knight".into()])
+    );
+
+    // 500 do, in the transaction that grants it; it is active, the wallet's update with it.
+    give(&mut f, Currency::Credits, 1);
+    let bought = buy(&mut f, ICE, "TWC").unwrap().expect("not owned before");
+    let switch = bought.switch.expect("switched to");
+    assert_eq!((bought.paid, switch.wire, switch.changed), (500, 6, true));
+    assert!(bought.update.is_some());
+    // What the grant told, the class owned and the knight still active, is held for the
+    // connection to send before the switch's update, which it would otherwise undo.
+    let told = bought.told.iter().filter_map(reading::parse_class_update);
+    assert_eq!(told.collect::<Vec<_>>(), [(41, 0)]);
+    assert_eq!(wallet(&mut f), (0, 0));
+    assert_eq!(owned(&mut f), ["icemage", "knight"]);
+
+    // Owned already: nothing taken.
+    give(&mut f, Currency::Credits, 500);
+    assert!(matches!(buy(&mut f, ICE, "TWC"), Ok(None)));
+    assert_eq!(wallet(&mut f), (500, 0));
+
+    // 5,000 cubits buy the gunslinger, the credits left as they were.
+    give(&mut f, Currency::Cubits, 5000);
+    let bought = buy(&mut f, "PLAYERCLASS_GUNSLINGER", "TWP")
+        .unwrap()
+        .unwrap();
+    assert_eq!(bought.paid, 5000);
+    assert_eq!(wallet(&mut f), (500, 0));
+    assert_eq!(owned(&mut f), ["gunslinger", "icemage", "knight"]);
+    // What no class of the page is is not sold here.
+    let none = buy(&mut f, "ZQ_BUNDLE", "TWC").err();
+    assert_eq!(none, Some(PurchaseRefusal::ProductNotFound));
 }
 
 #[test]
@@ -3881,10 +3966,8 @@ fn a_crafted_recipe_class_or_collectable_is_granted_once() {
 /// collectables the account's own, with what they bring, once; kept after a rejoin.
 #[test]
 fn an_unlocker_a_product_and_a_claim_each_give_their_collectables_once() {
-    use crate::world::classes::CLASS_NUMBERS;
     use crate::world::content::{
-        CLASS_PAGE, Catalog, Claiming, ClassPage, Cost, PlayerBuilder, PurchaseRefusal,
-        SYNTHETIC_MARK, StoreData,
+        Catalog, Claiming, Cost, PlayerBuilder, PurchaseRefusal, SYNTHETIC_MARK, StoreData,
     };
     use libretrv_content::tables::{
         Claim, Claims, Collectable, ItemCatalog, ItemDef, StoreItem, collection_type,
@@ -3895,6 +3978,7 @@ fn an_unlocker_a_product_and_a_claim_each_give_their_collectables_once() {
     // A product of wings, sold as its unlocker alone; a product of what every player owns
     // would give nothing.
     const STORE: &str = "
+class_page: {credits: 500, cubits: 5000, order: reversed, src: made up}
 boxes: []
 products:
   - {home: UNLOCKS, id: ZQ_WINGS, grants: {12: collections/wings/zqsynthetic_1}, src: made up}
@@ -3945,7 +4029,7 @@ new: []
     let mut content = content.with_items(ItemCatalog::from_items(vec![mount_item, unlocker]));
     content.claims = Claims::from_claims([("zq_gift".to_owned(), gift)]);
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let data = StoreData::parse(STORE).unwrap();
     let content = Arc::clone(f.host.registry().content());
     let catalog = Catalog::load(classes, &data, &content, &PlayerBuilder::synthetic()).unwrap();
@@ -7820,8 +7904,7 @@ fn a_subclass_passive_takes_its_slot_and_tier_and_keeps_every_other_id() {
 /// paths kept.
 #[test]
 fn the_star_chart_unlocks_upgrades_and_refunds_through_its_requests() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::net_event::ProgressionAsk::{self, Refund, Touch, Unlock, Upgrade};
     use libretrv_content::tables::{
         Claim, Claims, EffectDetail, Grant, ItemCatalog, ItemDef, Material, Modifier, Node, Param,
@@ -7984,7 +8067,7 @@ fn the_star_chart_unlocks_upgrades_and_refunds_through_its_requests() {
         systems: [("standard".to_owned(), chart)].into(),
     };
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(
         classes,
@@ -15677,8 +15760,7 @@ fn patron_told(messages: &[RawMessage]) -> Vec<(&'static str, i64)> {
 /// A bought Patron shows at once and ends with its days.
 #[test]
 fn a_bought_patron_shows_at_once_and_ends_with_its_days() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, Cost, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, Cost, PlayerBuilder, StoreData};
     use crate::world::shop::{self, Bought};
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_store::Currency;
@@ -15688,7 +15770,7 @@ fn a_bought_patron_shows_at_once_and_ends_with_its_days() {
     let content = Arc::unwrap_or_clone(tables::placeholder());
     let content = content.with_items(ItemCatalog::from_items(vec![ItemDef::new("item/zq_ore")]));
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let players = PlayerBuilder::synthetic();
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -15728,8 +15810,7 @@ fn a_bought_patron_shows_at_once_and_ends_with_its_days() {
 /// A Patron's kill gives the row's ExperienceBoost.
 #[test]
 fn a_patrons_kill_gives_the_rows_experience_boost() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, Cost, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, Cost, PlayerBuilder, StoreData};
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_entity::{Change, UpdateView, Val};
 
@@ -15742,7 +15823,7 @@ fn a_patrons_kill_gives_the_rows_experience_boost() {
     let players = PlayerBuilder::synthetic().with_stats(base);
     let entry = Arc::new(HubEntry::synthetic_with(players, None).unwrap());
     let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let data = StoreData::builtin();
     let catalog = Catalog::load(classes, data, content, &PlayerBuilder::synthetic()).unwrap();
@@ -15864,10 +15945,7 @@ fn deals_told(frame: &[RawMessage]) -> (Vec<String>, Vec<String>, Vec<f32>) {
 /// Deals count down above zero, and a bought weekly deal leaves the list until the week turns.
 #[test]
 fn deals_count_down_above_zero_and_a_bought_deal_leaves_the_list() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, PurchaseRefusal, StoreData,
-    };
+    use crate::world::content::{Catalog, PlayerBuilder, PurchaseRefusal, StoreData};
     use crate::world::shop::Bought;
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_store::Currency;
@@ -15876,6 +15954,7 @@ fn deals_count_down_above_zero_and_a_bought_deal_leaves_the_list() {
     // once deal, two daily deals and one deal of each other group with turns, the week's ending a
     // day after the clock, the flash turn's 95 hours after.
     const STORE: &str = r#"
+class_page: {credits: 500, cubits: 5000, order: reversed, src: made up}
 boxes: []
 products:
   - {tab: DAILY_DEALS, id: ZQ_PACK, gives_credits: 1, credits: 9, src: made up}
@@ -15898,7 +15977,7 @@ deals:
     let content = Arc::unwrap_or_clone(tables::placeholder());
     let content = content.with_items(ItemCatalog::from_items(vec![ItemDef::new("item/zq_ore")]));
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let data = StoreData::parse(STORE).unwrap();
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, &data, content, &PlayerBuilder::synthetic()).unwrap();
@@ -15988,14 +16067,14 @@ deals:
 /// A sale lowers the price shown and paid until it ends.
 #[test]
 fn a_sale_lowers_the_price_shown_and_paid_until_it_ends() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::shop::{self, Bought, Request};
     use libretrv_content::binfab::{self, Value};
     use libretrv_content::tables::{ItemCatalog, ItemDef};
     use libretrv_store::Currency;
 
     const STORE: &str = r#"
+class_page: {credits: 500, cubits: 5000, order: reversed, src: made up}
 boxes: []
 products:
   - {tab: MORE, id: ZQ_SALE, gives_credits: 1, credits: 2500, cubits: 9000, src: made up}
@@ -16011,7 +16090,7 @@ sales:
     let content = Arc::unwrap_or_clone(tables::placeholder());
     let content = content.with_items(ItemCatalog::from_items(vec![ItemDef::new("item/zq_ore")]));
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let data = StoreData::parse(STORE).unwrap().with_file(FILE).unwrap();
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, &data, content, &PlayerBuilder::synthetic()).unwrap();
@@ -16175,8 +16254,7 @@ fn a_one_day_ally_book_goes_once_its_offline_day_has_run() {
 /// The install's Double Experience Potion doubles a kill's experience for an hour.
 #[test]
 fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::shop::Bought;
     use libretrv_content::tables::{ItemCatalog, Prefab, Prefabs, item_def};
     use libretrv_store::Currency;
@@ -16202,7 +16280,7 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
     let content = content.with_items(ItemCatalog::from_items(vec![potion]));
     let content = Arc::new(content.with_prefabs(prefabs));
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, content);
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -16306,10 +16384,9 @@ fn a_double_experience_potion_doubles_a_kills_experience_for_an_hour() {
 /// which stands on the bar's slot 27; the store's MORE tab sells the Lure.
 #[test]
 fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
-    use crate::world::classes::CLASS_NUMBERS;
     use crate::world::content::{
-        CLASS_PAGE, COLLECTION_KINDS, Catalog, ClassPage, Equippable, PlayerBuilder, PlayerProfile,
-        SYNTHETIC_MARK, StoreData,
+        COLLECTION_KINDS, Catalog, Equippable, PlayerBuilder, PlayerProfile, SYNTHETIC_MARK,
+        StoreData,
     };
     use libretrv_content::tables::{
         BAIT_COMPONENT, Bait, Effect, EffectBase, EffectDetail, ItemCatalog, ItemDef, Prefab,
@@ -16387,7 +16464,7 @@ fn a_lure_puts_its_bait_on_and_the_starter_pole_is_on_the_bar() {
     );
     let entry = Arc::new(HubEntry::synthetic_with(players.clone(), None).unwrap());
     let mut f = Fixture::start_with_content(None, entry, None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
     let alice = f.account("Alice");
@@ -18825,10 +18902,7 @@ fn a_grapple_fires_at_its_release_its_attach_holds_and_a_miss_costs_no_cooldown(
 /// A rewards claim that does not fit waits in the window, stored Unclaimed.
 #[test]
 fn a_rewards_claim_that_does_not_fit_waits_in_the_window() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, Claiming, ClassPage, PlayerBuilder, StoreData,
-    };
+    use crate::world::content::{Catalog, Claiming, PlayerBuilder, StoreData};
     use libretrv_content::tables::{Claim, Claims, ItemCatalog, ItemDef};
     use libretrv_entity::{Change, Obj, ObjectBuilder, UpdateView, Val};
     use libretrv_world::inventory::ContainerKind;
@@ -18856,7 +18930,7 @@ fn a_rewards_claim_that_does_not_fit_waits_in_the_window() {
     let mut content = Arc::unwrap_or_clone(tables::placeholder()).with_items(items);
     content.claims = Claims::from_claims([("zq_pinata".to_owned(), template)]);
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -19012,8 +19086,7 @@ fn quest_chests_fill_the_star_bars_of_everyone_in_the_dungeon_to_the_daily_cap()
 /// A full Star Bar pays its tier in one frame.
 #[test]
 fn a_full_star_bar_pays_its_tier_in_one_frame() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, Cost, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, Cost, PlayerBuilder, StoreData};
     use libretrv_content::tables::{Claim, Claims, ItemCatalog, ItemDef, StarBarTiers};
     use libretrv_entity::{Change, ObjectBuilder, UpdateView, Val};
     use libretrv_world::dungeon_runs::{ChestRole, stand};
@@ -19056,7 +19129,7 @@ fn a_full_star_bar_pays_its_tier_in_one_frame() {
     };
     let content = Arc::new(content);
     let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -19284,10 +19357,7 @@ fn a_quest_chest_charges_the_tome_on_the_bar_beside_the_star_bar() {
 /// A full tome pays its claim, and a legendary one sleeps until the week turns.
 #[test]
 fn a_full_tome_pays_its_claim_and_a_legendary_one_sleeps_until_the_week_turns() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, SYNTHETIC_MARK, StoreData,
-    };
+    use crate::world::content::{Catalog, PlayerBuilder, SYNTHETIC_MARK, StoreData};
     use libretrv_content::tables::{Claim, Claims, ItemCatalog, ItemDef, TomeDef};
     use libretrv_entity::{Change, ObjectBuilder, UpdateView, Val};
     use libretrv_world::dungeon_runs::{ChestRole, stand};
@@ -19325,7 +19395,7 @@ fn a_full_tome_pays_its_claim_and_a_legendary_one_sleeps_until_the_week_turns() 
     };
     let content = Arc::new(content);
     let mut f = Fixture::start_with_grounds(None, synthetic(), None, FIRST_ID, content, grounds);
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -19618,10 +19688,7 @@ fn a_full_leaflet_is_used_up_for_a_claim_that_waits_a_day() {
 /// A world entry shows the day's bonus, turning at 11:00 UTC, and a Patron gets it twice.
 #[test]
 fn a_world_entry_shows_the_days_bonus_and_a_patron_gets_it_twice() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, ClassPage, Cost, EntryContext, PlayerBuilder, StoreData,
-    };
+    use crate::world::content::{Catalog, Cost, EntryContext, PlayerBuilder, StoreData};
     use libretrv_content::tables::{DailyBonuses, ItemCatalog, ItemDef, Modifier};
     use libretrv_entity::{Body, Change, EntityBuilder, EntityView, Obj, UpdateView, Val};
 
@@ -19654,7 +19721,7 @@ fn a_world_entry_shows_the_days_bonus_and_a_patron_gets_it_twice() {
     let entry = entry.with_sent_service(SERVICE, service.assemble().into());
     let content = Arc::new(content);
     let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -19755,8 +19822,7 @@ fn a_world_entry_shows_the_days_bonus_and_a_patron_gets_it_twice() {
 /// A new player's first day waits at the entry and pays when its window opens.
 #[test]
 fn a_new_players_first_day_waits_at_the_entry_and_pays_when_its_window_opens() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use libretrv_content::tables::{Claim, Claims, LoginSchedule};
     use libretrv_entity::{Change, EntityView, ObjectBuilder, UpdateView, Val};
 
@@ -19778,7 +19844,7 @@ fn a_new_players_first_day_waits_at_the_entry_and_pays_when_its_window_opens() {
         patron: (1..=7).map(|n| format!("zq_day_patron_{n}")).collect(),
     });
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -20056,8 +20122,7 @@ fn a_game_day_counts_once_at_the_entry_and_across_eleven_utc() {
 /// A badge tier pays once, or waits once in the claims.
 #[test]
 fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::net_event::{Param, parse_params};
     use libretrv_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
     use libretrv_content::tables::{Goal, ItemDef, MasteryTable};
@@ -20150,7 +20215,7 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
             ..MasteryTable::default()
         };
     });
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
     f.host.set_catalog(Arc::new(catalog));
@@ -20268,8 +20333,7 @@ fn a_badge_tier_pays_once_or_waits_once_in_the_claims() {
 /// Souls, boss clears and known recipes pay their badges.
 #[test]
 fn souls_boss_clears_and_known_recipes_pay_their_badges() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::net_event::{Param, parse_params};
     use libretrv_content::tables::{BadgeGroup, BadgeTable, BadgeTier, Claim, Claims, Collectable};
     use libretrv_content::tables::{Goal, ItemDef, Recipe, RecipeBook};
@@ -20365,7 +20429,7 @@ fn souls_boss_clears_and_known_recipes_pay_their_badges() {
         };
         content.recipes = RecipeBook::from_recipes([tome]);
     });
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
     f.host.set_catalog(Arc::new(catalog));
@@ -20902,10 +20966,7 @@ fn friends_rank_among_themselves_and_a_favourite_stays_after_a_relog() {
 /// A contest pays its tiers once after the week, and never for the weeks before.
 #[test]
 fn a_contest_pays_its_tiers_once_after_the_week_and_never_back() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, ClassPage, EntryContext, PlayerBuilder, StoreData,
-    };
+    use crate::world::content::{Catalog, EntryContext, PlayerBuilder, StoreData};
     use libretrv_content::tables::{Board, BoardSource, Claim, Claims, ItemDef, LeaderboardTable};
     use libretrv_entity::{
         Body, Change, EntityBuilder, EntityView, ObjectBuilder, UpdateView, Val,
@@ -20952,7 +21013,7 @@ fn a_contest_pays_its_tiers_once_after_the_week_and_never_back() {
         };
         content.claims = Claims::from_claims(claims);
     });
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = Arc::clone(f.host.registry().content());
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), &content, &players);
@@ -21685,10 +21746,8 @@ fn challenge_fixture() -> Fixture {
 /// [`challenge_fixture`] with the dungeon challenges `more`, `(key, biome path)`, in its table.
 fn challenge_fixture_with(more: &[(&str, &str)]) -> Fixture {
     use crate::protocol::challenges::{CHALLENGE_SERVICE_COMPONENT, service_body};
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, ChallengesData, ClassPage, PlayerBuilder, Schedule, StoreData,
-    };
+
+    use crate::world::content::{Catalog, ChallengesData, PlayerBuilder, Schedule, StoreData};
     use libretrv_content::tables::{
         Challenge, ChallengeGoal, ChallengeLevel, ChallengeShow, Challenges, Claim, Claims,
         ItemCatalog, ItemDef, MasteryTable,
@@ -21781,7 +21840,7 @@ fn challenge_fixture_with(more: &[(&str, &str)]) -> Fixture {
     let content = Arc::new(content);
     let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);
     f.host.set_schedule(Arc::new(schedule));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -22393,10 +22452,7 @@ fn an_admin_start_runs_a_challenge_now_and_stop_ends_it() {
 /// its own 5; every receipt is the template's.
 #[test]
 fn a_dragon_coin_doubler_doubles_claimed_coins_until_its_count_runs_out() {
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{
-        CLASS_PAGE, Catalog, Claiming, ClassPage, PlayerBuilder, StoreData,
-    };
+    use crate::world::content::{Catalog, Claiming, PlayerBuilder, StoreData};
     use libretrv_content::tables::{
         CLAIM_MODIFIER_COMPONENT, Claim, ClaimModifier, Claims, EffectDetail, ItemCatalog, ItemDef,
         Prefabs,
@@ -22439,7 +22495,7 @@ fn a_dragon_coin_doubler_doubles_claimed_coins_until_its_count_runs_out() {
         .with_prefabs(prefabs);
     content.claims = Claims::from_claims([("zq_coins".to_owned(), coins)]);
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let content = f.host.registry().content();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(classes, StoreData::builtin(), content, &players).unwrap();
@@ -22938,8 +22994,8 @@ fn a_sale_moves_the_flux_and_the_item_once() {
     use libretrv_entity::{ComponentView, Val};
 
     use super::market::Sold;
-    use crate::world::classes::CLASS_NUMBERS;
-    use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+
+    use crate::world::content::{Catalog, PlayerBuilder, StoreData};
     use crate::world::net_event::{AddListing, PurchaseListing, SlotAsk};
     use libretrv_store::market::ListingState;
     use libretrv_world::market::MarketRefusal;
@@ -22972,7 +23028,7 @@ fn a_sale_moves_the_flux_and_the_item_once() {
         ..Default::default()
     };
     let mut f = Fixture::start_with_content(None, synthetic(), None, FIRST_ID, Arc::new(content));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = class_page();
     let players = PlayerBuilder::synthetic();
     let catalog = Catalog::load(
         classes,

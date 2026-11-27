@@ -2,7 +2,8 @@
 //! `send_net_event`; a tap between them and trvd reads what trvd answers. The class page is
 //! the one trvd builds from its class table; the harness is also given a synthetic product-book
 //! file (support::store), which trvd loads and does not answer from. trvd serves the
-//! harness's synthetic entry here, with every class available: a bought class gets the grant's
+//! harness's synthetic entry here, with every class available: a class bought for its price
+//! in credits (data/store.yaml's class_page row; another currency is refused) gets the grant's
 //! events and the update of the buyer's own entity, its class rebuilt as after a switch, and the
 //! watcher gets the switch's components.
 //!
@@ -38,7 +39,7 @@ use libretrv_store::{AccountId, ClaimRow, Store};
 use libretrv_world::lootbox::{LootboxBook, LootboxData};
 use libretrvd::protocol::STORE_COMPONENT;
 use libretrvd::reading;
-use libretrvd::world::content::{PRICE_CURRENCY, ProductBooks, StoreData};
+use libretrvd::world::content::{CREDITS, CUBITS, ProductBooks, StoreData};
 use libretrvd::world::net_event::{Param, encode_params};
 
 use support::e2e::*;
@@ -134,20 +135,22 @@ fn own_switches(events: &[Event]) -> Vec<Option<i64>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
+async fn the_class_page_sells_classes_for_credits_and_a_bought_class_switches() {
     let dir = tempfile::tempdir().unwrap();
     let mut harness = Harness::start_with(store_options(dir.path())).await;
     let account_a = harness.allow_and_skip(GLYPH_A, "Zq Buyer").await;
     harness.allow_and_skip(GLYPH_B, "Zq Watcher").await;
+    // The buyer holds the price in credits.
+    harness.give_credits(account_a, 500).await;
     let tap_a = Tap::start(&harness, untouched()).await;
     let mut a = login_with(tap_a.as_addr(), client_config(GLYPH_A)).await;
     let tap_b = Tap::start(&harness, untouched()).await;
     let b = login_with(tap_b.as_addr(), client_config(GLYPH_B)).await;
     let entity_a = a.own_entity_id().unwrap();
 
-    // The class page trvd builds: the 18 classes of its class table in their order, the knight
-    // first, each Active with one price of 0 in S1's currency; nothing of the product books
-    // given. Owned classes are not marked in the book.
+    // The class page trvd builds: the 18 classes of its class table turned around, the newest
+    // first and the knight last, each Active at data/store.yaml's 500 credits and 5,000 cubits;
+    // nothing of the product books given. Owned classes are not marked in the book.
     a.send_net_event(&store_event("RequestBalanceUpdate", &[]))
         .await
         .unwrap();
@@ -158,14 +161,12 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
     let products = book_products(&book);
     assert_eq!(products.len(), 18);
     assert!(
-        products
-            .iter()
-            .all(|(_, prices, status)| prices == &[0] && *status == Some(0)),
+        products.iter().all(|(_, _, status)| *status == Some(0)),
         "{products:?}"
     );
-    assert_eq!(products[0].0, KNIGHT_PRODUCT);
-    assert_eq!(products[1].0, STARTER_PRODUCT);
-    assert_eq!(products[6].0, ICEMAGE_PRODUCT);
+    assert_eq!(products[17].0, KNIGHT_PRODUCT);
+    assert_eq!(products[16].0, STARTER_PRODUCT);
+    assert_eq!(products[11].0, ICEMAGE_PRODUCT);
     assert!(
         products
             .iter()
@@ -174,13 +175,23 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
     );
     let doc = binfab::parse_sections(&book);
     let root = doc.root().unwrap();
-    let ice = root.items(1).unwrap()[6].as_object().unwrap();
-    let price = ice.items(9).unwrap()[0].as_object().unwrap();
-    assert_eq!(price.str(0), Some(PRICE_CURRENCY));
+    for product in root.items(1).unwrap() {
+        let prices = product.as_object().unwrap().items(9).unwrap().iter();
+        let prices: Vec<_> = prices
+            .map(|price| {
+                let price = price.as_object().unwrap();
+                (
+                    price.str(0).unwrap(),
+                    price.get(1).and_then(Value::as_zigzag),
+                )
+            })
+            .collect();
+        assert_eq!(prices, [(CREDITS, Some(500)), (CUBITS, Some(5000))]);
+    }
     // Each class product's entitlement grants its class (PlayerClass, 6) by the enum's name.
     let entitlements = root.items(2).unwrap();
     assert_eq!(entitlements.len(), 18);
-    let ice = entitlements[6].as_object().unwrap();
+    let ice = entitlements[11].as_object().unwrap();
     assert_eq!(ice.str(0), Some(ICEMAGE_PRODUCT));
     let grant = ice.items(2).unwrap()[0].as_object().unwrap();
     assert_eq!(grant.get(0).and_then(Value::as_zigzag), Some(6));
@@ -199,17 +210,31 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
         [0x3e, 0x2e, 0x00, 0x08, 0x1e]
     );
 
-    // Bought: the purchase update, then in one frame the grant's class events, OnGrantComplete
-    // and the update of the buyer's own entity, its class rebuilt by the builder; the watcher
-    // learns of it as of any class switch.
+    // In a currency it has no price in: S1's refusal form, failed (1) for InvalidCurrency (6),
+    // nothing given.
     a.send_net_event(&purchase(ICEMAGE_PRODUCT)).await.unwrap();
-    let update = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 1).await);
+    let refused = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 1).await);
+    let doc = binfab::parse_sections(&refused);
+    let root = doc.root().unwrap();
+    assert_eq!(root.get(2).and_then(Value::as_zigzag), Some(1));
+    assert_eq!(root.get(3).and_then(Value::as_zigzag), Some(6));
+    assert_eq!(count_events(&tap_a, "ReceiveItemRPC"), 0);
+
+    // Bought in credits: the purchase update with the price paid, then in one frame the grant's
+    // class events, OnGrantComplete, the own update of the buyer's items and wallet, the 500
+    // credits taken, and the update of the buyer's own entity, its class rebuilt by the builder;
+    // the watcher learns of it as of any class switch.
+    a.send_net_event(&purchase_in(ICEMAGE_PRODUCT, CREDITS))
+        .await
+        .unwrap();
+    let update = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 2).await);
     let doc = binfab::parse_sections(&update);
     let root = doc.root().unwrap();
     assert_eq!(root.str(0), Some(ICEMAGE_PRODUCT));
+    assert_eq!(root.get(2).and_then(Value::as_zigzag), Some(0));
     let price = root.get(1).unwrap().as_object().unwrap();
-    assert_eq!(price.str(0), Some(CURRENCY));
-    assert_eq!(price.get(1).unwrap().as_varint(), Some(0));
+    assert_eq!(price.str(0), Some(CREDITS));
+    assert_eq!(price.get(1).and_then(Value::as_zigzag), Some(500));
     assert_eq!(root.str(5).map(str::len), Some(36));
     nth_event(&tap_a, "ReceiveItemRPC", 1).await;
     let events = events_of(&received(&tap_a));
@@ -228,13 +253,17 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
     assert_eq!(events[at + 2].1, [Param::Int(-1)]);
     let framing = tap_a.framing(Leg::World, Dir::ToClient);
     assert!(
-        framing.iter().any(|(_, names)| names.len() == 5
+        framing.iter().any(|(_, names)| names.len() == 6
             && names[..4].iter().all(|name| name == "WORLD_NET_EVENT")
-            && names[4] == "WORLD_ENTITY_UPDATE"),
+            && names[4..].iter().all(|name| name == "WORLD_ENTITY_UPDATE")),
         "{framing:?}"
     );
+    assert_eq!(given(&received(&tap_a), entity_a).credits, Some(0));
+    // Before the grant's frame, the class owned, the old one active and no bar.
     let own = class_updates(&tap_a, entity_a);
-    assert_eq!(own.len(), 1);
+    assert_eq!(own.len(), 2);
+    assert!(own[0].0 != ICEMAGE && own[0].1.is_none(), "{own:?}");
+    let own = own[1..].to_vec();
     assert_eq!(own[0].0, ICEMAGE);
     assert!(own[0].1.is_some(), "the ability bar leads the own update");
     // The client reports the switch once.
@@ -250,18 +279,23 @@ async fn the_class_page_sells_classes_at_zero_and_a_bought_class_switches() {
         .collect();
     assert_eq!(plain, [(entity_a, ICEMAGE)]);
 
-    // Bought again: owned already, the purchase update alone.
-    a.send_net_event(&purchase(ICEMAGE_PRODUCT)).await.unwrap();
-    nth_event(&tap_a, "HandlePurchaseUpdate", 2).await;
+    // Bought again: owned already, the purchase update alone, nothing taken.
+    a.send_net_event(&purchase_in(ICEMAGE_PRODUCT, CREDITS))
+        .await
+        .unwrap();
+    let again = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 3).await);
+    let doc = binfab::parse_sections(&again);
+    let price = doc.root().unwrap().get(1).unwrap().as_object().unwrap();
+    assert_eq!(price.get(1).and_then(Value::as_zigzag), Some(0));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(count_events(&tap_a, "ReceiveItemRPC"), 1);
-    assert_eq!(class_updates(&tap_a, entity_a).len(), 1);
+    assert_eq!(class_updates(&tap_a, entity_a).len(), 2);
     assert_eq!(class_updates(&tap_b, entity_a).len(), 1);
 
     // Something that is no class of the page and no product: S1's refusal form, failed (1) for
     // ProductNotFound (5).
     a.send_net_event(&purchase(BUNDLE_PRODUCT)).await.unwrap();
-    let refused = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 3).await);
+    let refused = blob_of(&nth_event(&tap_a, "HandlePurchaseUpdate", 4).await);
     let doc = binfab::parse_sections(&refused);
     let root = doc.root().unwrap();
     assert_eq!(root.str(0), Some(BUNDLE_PRODUCT));
@@ -354,13 +388,6 @@ amounts: {src: ours, material: {common: [1, 1], uncommon: [1, 1], rare: [1, 1]},
 tables: {zq_chest: {src: ours, rows: [{p: 1, item: item/crafting/zq_ore, n: [1, 1]}]}}
 ";
 
-/// `RequestPurchase(product, currency, -1)`.
-fn buy(product: &str, currency: &str) -> libretrv_client::NetEvent {
-    let mut event = store_event("RequestPurchase", &[product, currency]);
-    event.params.push(NetParam::Int(-1));
-    event
-}
-
 /// The status, reason, currency and amount of the `n`th `HandlePurchaseUpdate`, and what else its
 /// frame held.
 async fn purchase_answer(tap: &Tap, n: usize) -> ((i64, i64, String, i64), Vec<RawMessage>) {
@@ -435,7 +462,10 @@ async fn credits_buy_eleven_chaos_chests_once() {
     let mut player = login_with(tap.as_addr(), client_config(GLYPH_BUYER)).await;
     let own = player.own_entity_id().unwrap();
 
-    player.send_net_event(&buy(CHESTS_11, "TWC")).await.unwrap();
+    player
+        .send_net_event(&purchase_in(CHESTS_11, "TWC"))
+        .await
+        .unwrap();
     let (answer, rest) = purchase_answer(&tap, 1).await;
     assert_eq!(answer, (0, 0, "TWC".into(), 500));
     let [update] = &rest[..] else {
@@ -474,10 +504,13 @@ async fn credits_buy_eleven_chaos_chests_once() {
     let receipt = (claim.get(0, 2), claim.get(0, 4), claim.get(0, 10));
     assert_eq!(receipt, (Some(&Val::Int(2)), Some(&text), None));
 
-    player.send_net_event(&buy(CHESTS_11, "TWC")).await.unwrap();
+    player
+        .send_net_event(&purchase_in(CHESTS_11, "TWC"))
+        .await
+        .unwrap();
     let refused = ((1, 1, "TWC".into(), 0), Vec::new());
     assert_eq!(purchase_answer(&tap, 2).await, refused);
-    let pouch = buy("TRADABLE_CREDITS_250_CONVEYANCE", "USD");
+    let pouch = purchase_in("TRADABLE_CREDITS_250_CONVEYANCE", "USD");
     player.send_net_event(&pouch).await.unwrap();
     let refused = ((1, 5, String::new(), 0), Vec::new());
     assert_eq!(purchase_answer(&tap, 3).await, refused);
@@ -488,6 +521,7 @@ const PACK_EMAIL: &str = "zq.pack@example.invalid";
 /// A made-up pack of no tab, which only an admin grants: the icemage, fifty of a made-up box
 /// that opens (so that the store sells it) and 750 credits.
 const PACK_STORE: &str = "
+class_page: {credits: 500, cubits: 5000, order: reversed, src: made up}
 boxes: []
 products:
   - {home: STARTERPACK, id: ZQ_PACK, grants: {6: IceMage}, items: {item/lootbox/zq_crystal: 50}, gives_credits: 750, src: ours}

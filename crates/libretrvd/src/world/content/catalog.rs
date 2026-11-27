@@ -39,8 +39,8 @@ use tracing::{info, warn};
 use super::deals::{DEALS, DealBook, DealView, Deals, DealsRow, Group, open, unix_ms};
 use super::sales::{SaleRow, Sales};
 use super::store::{
-    CLASS_PAGE, GRANT_PLAYER_CLASS, PurchaseRefusal, book_of, class_of_grant, conveyance,
-    entitlement, grant, listed, price,
+    CLASS_PAGE, ClassOffer, GRANT_PLAYER_CLASS, PurchaseRefusal, book_of, class_of_grant,
+    conveyance, entitlement, grant, listed, prices_of,
 };
 use super::{ClassPage, PlayerBuilder};
 use crate::telemetry::lists::List::ProductBook;
@@ -130,6 +130,8 @@ const STORE_YAML: &str = include_str!("../../../../../data/store.yaml");
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreData {
+    /// The class page's prices and order.
+    pub(crate) class_page: ClassOffer,
     /// The boxes, three products each.
     pub(crate) boxes: Vec<BoxRow>,
     /// The products, one each.
@@ -342,6 +344,12 @@ impl StoreData {
     /// The YAML's error, for text of another form.
     pub fn parse(text: &str) -> Result<Self, serde_norway::Error> {
         serde_norway::from_str(text)
+    }
+
+    /// What the class page sells every class for and in which order ([`ClassPage::build`]).
+    #[must_use]
+    pub fn class_page(&self) -> &ClassOffer {
+        &self.class_page
     }
 
     /// These rows and those of the runtime file `text` (`world.store`) after them: its boxes,
@@ -654,9 +662,7 @@ impl Product {
     /// its sticker's in f24 (FACT).
     fn objects(&self, boost: bool) -> Result<(Val, Option<Val>), BuildError> {
         let [name, description] = &self.keys;
-        let prices = [CREDITS, CUBITS].into_iter().zip(self.prices);
-        let prices = prices.filter_map(|(currency, amount)| Some(price(currency, amount?)));
-        let prices = prices.collect::<Result<Vec<_>, _>>()?;
+        let prices = prices_of(self.prices)?;
         let keys = [self.id.as_str(), name, description];
         let grants = self.grants()?;
         let (home, once) = (&self.home, self.once.as_deref());
@@ -1249,6 +1255,17 @@ impl Catalog {
     pub fn class_of(&self, product: &[u8]) -> Option<&str> {
         self.classes.class_of(product)
     }
+
+    /// What a purchase of the class product `id` buys: the product an item gives of it
+    /// ([`Catalog::unlock`]) at the class page's prices ([`ClassPage::prices`]), and its class's
+    /// file stem; `None` for any other product.
+    #[must_use]
+    pub(crate) fn class_sale(&self, id: &[u8]) -> Option<(Product, &str)> {
+        let stem = self.classes.class_of(id)?;
+        let mut product = self.unlock(std::str::from_utf8(id).ok()?, None)?;
+        product.prices = self.classes.prices();
+        Some((product, stem))
+    }
 }
 
 #[cfg(test)]
@@ -1281,8 +1298,8 @@ mod tests {
         let stats = BaseStats::of(libretrv_world::data::Data::builtin());
         let players = PlayerBuilder::load(&install, stats).expect("the players load");
         let players = players.with_world(&content);
-        let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
         let data = StoreData::builtin();
+        let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE, data.class_page()).unwrap();
         let catalog = Catalog::load(classes.clone(), data, &content, &players).unwrap();
         Some((content, players, classes, catalog))
     }

@@ -12,6 +12,13 @@
 # its id in small letters), then _name, _description; or the name or description key as given. A product of items only
 # names its entitlement, which holds them (f8); any other lists its grants (f11).
 
+# The class page (PLAYERCLASS, trvd world::content::store): every class of the class table at these prices, credits
+# (TWC) then cubits (TWP) as a product row lists them, a purchase paying the one in the currency it names. Order
+# reversed lists the classes newest first, the class table's order turned around, as S1's class book does (OBSERVED);
+# table lists the knight first. The class window shows the book's first class first: its default "release date" sort
+# is the place in the book (FACT, docs/research/showcase-store.md section 11).
+class_page: {credits: 500, cubits: 5000, order: reversed, src: "ours: the owner's price, 2026-11-27"}
+
 # Boxes: <id><single> one box at the row's price (and its cubits), <id>_11 eleven at ten times, <id>_33 thirty-three
 # and the bonus at thirty times (OBSERVED, every store box); its images in that order.
 boxes:

@@ -167,9 +167,14 @@ pub fn store_event(name: &str, texts: &[&str]) -> NetEvent {
     }
 }
 
-/// `RequestPurchase(product, currency, -1)`.
+/// `RequestPurchase(product, currency, -1)` in the made-up currency, which no price is in.
 pub fn purchase(product: &str) -> NetEvent {
-    let mut event = store_event("RequestPurchase", &[product, CURRENCY]);
+    purchase_in(product, CURRENCY)
+}
+
+/// `RequestPurchase(product, currency, -1)`.
+pub fn purchase_in(product: &str, currency: &str) -> NetEvent {
+    let mut event = store_event("RequestPurchase", &[product, currency]);
     event.params.push(NetParam::Int(-1));
     event
 }

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use libretrv_content::binfab::{self, Element, Field, Object, Value};
 use libretrv_entity::{FieldDef, FieldType, Schema};
 use libretrvd::world::classes::CLASS_NUMBERS;
-use libretrvd::world::content::{CLASS_PAGE, ClassPage, ProductBooks, empty_book};
+use libretrvd::world::content::{CLASS_PAGE, ClassPage, ProductBooks, StoreData, empty_book};
 
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from)
@@ -296,9 +296,10 @@ impl Comparison {
     }
 }
 
-/// The class page trvd builds on the install: every class of the exe's enum.
+/// The class page trvd builds on the install: every class of the exe's enum, at the built-in
+/// data's prices and in its order.
 fn built_page() -> Vec<u8> {
-    ClassPage::build(CLASS_NUMBERS, CLASS_PAGE)
+    ClassPage::build(CLASS_NUMBERS, CLASS_PAGE, StoreData::builtin().class_page())
         .expect("the class page builds")
         .book(CLASS_PAGE.as_bytes())
 }

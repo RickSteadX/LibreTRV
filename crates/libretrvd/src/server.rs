@@ -810,21 +810,26 @@ impl ServerBuilder {
         if starter_class.is_some() {
             info!("classes are owned: a new player owns the starter class only");
         }
-        // The store's class page: every class of the class table at 0 credits, the same for
-        // every player (crate::world::shop).
+        // The store's class page: every class of the class table at the prices and in the order
+        // of the store data's class_page row, the same for every player (crate::world::shop).
+        let data = self.store_data.as_deref().unwrap_or(StoreData::builtin());
+        let offer = data.class_page();
         let class_page = ClassPage::build(
             classes
                 .iter()
                 .filter_map(|(wire, class)| Some((wire, content.classes.get(class)?.key.as_str()))),
             CLASS_PAGE,
+            offer,
         )
         .map_err(|error| StartError::Invalid(format!("the store's class page: {error}")))?;
         info!(
             classes = class_page.products().len(),
-            "the store sells the class page trvd builds from its class table: every class at 0 \
-             credits"
+            credits = ?offer.credits,
+            cubits = ?offer.cubits,
+            order = ?offer.order,
+            "the store sells the class page trvd builds from its class table: every class at the \
+             class_page row's prices"
         );
-        let data = self.store_data.as_deref().unwrap_or(StoreData::builtin());
         let catalog = Catalog::load(class_page, data, &content, entry.players())
             .map_err(|error| StartError::Invalid(format!("the store's catalogue: {error}")))?;
         let catalog = Arc::new(catalog);

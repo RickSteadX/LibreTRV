@@ -424,6 +424,17 @@ impl Harness {
         account.id.0
     }
 
+    /// Gives the local account `account` `credits` credits, as an admin's `wallet.grant` does.
+    pub async fn give_credits(&self, account: u64, credits: i64) {
+        let grant = Request::WalletGrant(libretrv_admin::WalletGrantParams {
+            account: AccountRef::Id(libretrv_admin::AccountId(account)),
+            currency: libretrv_admin::CurrencyName::Credits,
+            amount: credits,
+        });
+        let _: libretrv_admin::results::WalletReport =
+            self.admin().await.call_as(&grant).await.unwrap();
+    }
+
     /// `account` earns the collectable `key`, as an admin's `collection.grant` gives it (trvd's
     /// world host's collections).
     pub async fn collect(&self, account: u64, key: &str) {

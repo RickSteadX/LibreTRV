@@ -2,8 +2,7 @@
 //! track, kills that meet the goal and the completion's payout, the day's cap, and the entry after.
 
 use super::*;
-use crate::world::classes::CLASS_NUMBERS;
-use crate::world::content::{CLASS_PAGE, Catalog, ClassPage, PlayerBuilder, StoreData};
+use crate::world::content::{Catalog, PlayerBuilder, StoreData};
 use libretrv_content::tables::{
     Activities, Activity, AdventureSource, Claim, Claims, ItemCatalog, ItemDef, Objective,
 };
@@ -99,7 +98,7 @@ fn a_pebble_adventure_runs_from_its_giver_to_its_payout_and_the_next_entry() {
         .with_spawn(giver_spawn(giver));
     let mut f =
         Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, Arc::new(content()));
-    let classes = ClassPage::build(CLASS_NUMBERS, CLASS_PAGE).unwrap();
+    let classes = super::class_page();
     let players = PlayerBuilder::synthetic();
     let world_content = f.host.registry().content();
     let catalog = Catalog::load(classes, StoreData::builtin(), world_content, &players).unwrap();

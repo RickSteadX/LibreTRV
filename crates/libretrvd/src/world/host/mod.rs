@@ -175,6 +175,7 @@ pub(crate) use progress::{
     MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal, STAFF_PRIVILEGE,
 };
 pub(crate) use tally::{DRAGONS, SOULS_ROW, row_name};
+pub(crate) use wallet::ClassBought;
 
 /// Most movement ticks of one session waiting for the store thread; ours.
 pub(crate) const TICKS_IN_FLIGHT: usize = 32;
@@ -698,6 +699,15 @@ pub(crate) struct ClassSwitch {
     /// reply (`crate::world::game`): empty when the class did not change, or without the
     /// player's profile.
     pub(crate) own: Vec<(u64, Vec<u8>)>,
+}
+
+impl ClassSwitch {
+    /// The update of the switcher's own entity ([`ClassSwitch::own`]); `None` when the class did
+    /// not change or nothing was built.
+    pub(crate) fn own_update(&self) -> Option<RawMessage> {
+        (self.changed && !self.own.is_empty())
+            .then(|| class_switch_update(self.ids.entity, self.own.clone()))
+    }
 }
 
 /// Who hears a player speak ([`WorldHost::listeners`]).
@@ -3970,7 +3980,8 @@ impl WorldHost {
         self.switch_to(store, session, class, wire, &InventoryUpdate::default())
     }
 
-    /// A class bought in the store: the class of file stem `key` is granted
+    /// A class given free, as a puppet's switch to a class it lacks gives it (the store's
+    /// purchase takes its price, [`WorldHost::buy_class`]): the class of file stem `key` is granted
     /// to the player of `session` with its starter weapon in its empty weapon slot
     /// ([`Registry::grant_class`]) and made active, the others told and the ids reported as for a
     /// switch ([`WorldHost::switch_class`]), the weapon's slot in the switch's own update. `None`

@@ -69,6 +69,19 @@ pub(crate) struct ItemGiven {
     pub(crate) switch: Option<ClassSwitch>,
 }
 
+/// What [`WorldHost::buy_class`] did.
+pub(crate) struct ClassBought {
+    /// The price paid.
+    pub(crate) paid: u32,
+    /// What the grant told the buyer (the update of its unlocks: the class owned, the old one
+    /// still active), held for its connection to send before the switch's.
+    pub(crate) told: Vec<RawMessage>,
+    /// The own update of the buyer's items (the class's starter weapon) and wallet.
+    pub(crate) update: Option<RawMessage>,
+    /// The switch to the class bought; `None` when it was given but not switched to.
+    pub(crate) switch: Option<ClassSwitch>,
+}
+
 impl WorldHost {
     /// Shows `account`'s player in a world its `wallet`, an own update of 0xA6; whether it is in
     /// one (else its next entry shows it).
@@ -412,6 +425,64 @@ impl WorldHost {
             update: given.update,
             switch,
         })
+    }
+
+    /// `session`'s player's purchase of the class product `id` of the class page in the currency
+    /// `code`: its price there taken and the class given as an item gives it
+    /// ([`WorldHost::grant_product`]: in one store transaction, the starter weapon in its empty
+    /// slot), then made active as a switch makes it ([`WorldHost::switch_class`]). What the grant
+    /// tells the buyer is held for its connection ([`ClassBought::told`]), which sends it before
+    /// the switch's own update: it shows the old class still active, and after the switch's
+    /// update it would undo it. `None`, nothing taken, when the account owns the class already.
+    ///
+    /// # Errors
+    ///
+    /// The [`PurchaseRefusal`] the purchase gets, nothing taken and nothing given:
+    /// `ProductNotFound` for a product that is no class of the page, `InvalidCurrency` for a
+    /// currency it has no price in, [`WorldHost::grant_product`]'s (`InsufficientFunds` when the
+    /// balance does not hold the price).
+    pub(crate) fn buy_class(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        (id, code): (&[u8], &[u8]),
+    ) -> Result<Option<ClassBought>, PurchaseRefusal> {
+        use PurchaseRefusal::{InvalidCurrency, NotAllowed, ProductNotFound};
+        let catalog = self.catalog.clone().ok_or(ProductNotFound)?;
+        let (product, key) = catalog.class_sale(id).ok_or(ProductNotFound)?;
+        let account = self.members.get(&session).ok_or(NotAllowed)?.account;
+        let classes = &self.registry.content().classes;
+        let class = classes.by_key(key).map(|class| class.id);
+        let class = class.ok_or(ProductNotFound)?;
+        let wire = self.classes.wire(class).ok_or(ProductNotFound)?;
+        let owned = store
+            .profile()
+            .owned_classes(account)
+            .map_err(|_| NotAllowed)?;
+        if owned.iter().any(|owned| owned == key) {
+            return Ok(None);
+        }
+        let (currency, paid) = product.cost(code).ok_or(InvalidCurrency)?;
+        let cost = Cost::Paid(session, currency, paid);
+        // The grant as one pass, the buyer's part of it held; the others' goes now.
+        self.end_pass();
+        self.pass = Some(BTreeMap::new());
+        let given = self.grant_product(store, account, &product, cost);
+        let held = self.pass.as_mut().and_then(|pass| pass.get_mut(&session));
+        let told = held.map(|held| std::mem::take(&mut held.world));
+        self.end_pass();
+        let given = given?;
+        let switch = self.switch_to(store, session, class, wire, &InventoryUpdate::default());
+        let switch = switch
+            .inspect_err(|error| warn!(%error, "a bought class not switched to"))
+            .ok();
+        let told = told.unwrap_or_default().into_iter();
+        Ok(Some(ClassBought {
+            paid,
+            told: told.map(|(message, _)| message).collect(),
+            update: given.update,
+            switch,
+        }))
     }
 }
 

@@ -49,7 +49,7 @@ use tracing::{debug, info, trace};
 use zeroize::Zeroize;
 
 use super::actions::{self, Actions, EngineAbilities};
-use super::host::{self, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate};
+use super::host::{self, ClassBought, ClassRefusal, ClassSwitch, EquipRequest, Join, TickGate};
 use super::inbox::Inbox;
 use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
@@ -2563,8 +2563,7 @@ async fn answer_subclass(
 /// its class active ([`ClassSwitch::own`]); `None` when the class did not change or nothing was
 /// built.
 fn own_class_update(switch: &ClassSwitch) -> Option<RawMessage> {
-    (switch.changed && !switch.own.is_empty())
-        .then(|| host::class_switch_update(switch.ids.entity, switch.own.clone()))
+    switch.own_update()
 }
 
 /// A store event ([`shop`]): payment methods are answered at once, a list and a purchase through
@@ -2623,8 +2622,9 @@ async fn store_event(
     conn.send_all(&answer).await
 }
 
-/// `RequestPurchase` (module docs of [`shop`]): a class product of the class page grants and
-/// activates its class through the world host; anything else is a store product ([`buy`]).
+/// `RequestPurchase` (module docs of [`shop`]): a class product of the class page is bought for
+/// its price and its class activated through the world host ([`host::WorldHost::buy_class`]);
+/// anything else is a store product ([`buy`]).
 async fn purchase(
     player: &Player<'_>,
     conn: &mut Conn,
@@ -2633,30 +2633,36 @@ async fn purchase(
     currency: &bytes::Bytes,
 ) -> Result<(), ConnError> {
     let own = player.entity.0;
-    let Some(key) = player.shared.catalog.class_of(product) else {
+    if player.shared.catalog.class_of(product).is_none() {
         return buy(player, conn, entry, product, currency).await;
-    };
-    let key = key.to_owned();
+    }
     let session = player.session;
-    let granted = player
+    let (id, code) = (product.clone(), currency.clone());
+    let bought = player
         .instance
         .host
-        .call_world(move |store, world| world.purchase_class(store, session, &key))
+        .call_world(move |store, world| world.buy_class(store, session, (&id, &code)))
         .await;
-    let granted = match granted {
-        Ok(Ok(granted)) => granted,
-        Ok(Err(error)) => {
-            refused(player, &error);
-            info!(%error, "purchase of a class refused");
-            return Ok(());
+    let bought = match bought {
+        Ok(Ok(bought)) => bought,
+        Ok(Err(reason)) => {
+            refused(player, &reason);
+            note_event(entry, shop::REQUEST_PURCHASE, "a class purchase refused");
+            let refusal = shop::refusal(own, product, currency, reason);
+            return conn.send(&refusal).await;
         }
         Err(gone) => {
             debug!(%gone, "purchase not done");
             return Ok(());
         }
     };
-    let bought = match granted {
-        Some(switch) => {
+    let bought = match bought {
+        Some(ClassBought {
+            paid,
+            told,
+            update: bought,
+            switch: Some(switch),
+        }) => {
             let (class, subclass) = (switch.wire, switch.subclass);
             let update = own_class_update(&switch);
             let abilities = update.is_some();
@@ -2664,19 +2670,41 @@ async fn purchase(
             info!(
                 account = %player.account,
                 class,
+                paid,
                 abilities,
                 "class bought in the store: granted and active"
             );
             shop::Bought::Granted {
                 class,
                 subclass,
+                paid,
+                told,
+                bought,
                 update,
             }
+        }
+        Some(ClassBought {
+            paid,
+            told,
+            update,
+            switch: None,
+        }) => {
+            info!(account = %player.account, paid, "class bought in the store, not switched to");
+            // What the grant told follows the purchase's answer, as a store product's does.
+            let bought = shop::Bought::Paid { paid, update };
+            for frame in shop::purchase_frames(own, product, currency, &bought) {
+                conn.send_frame(&frame).await?;
+            }
+            return if told.is_empty() {
+                Ok(())
+            } else {
+                conn.send_frame(&told).await
+            };
         }
         None => {
             info!(
                 account = %player.account,
-                "class bought in the store, owned already: nothing granted"
+                "class bought in the store, owned already: nothing taken or granted"
             );
             shop::Bought::Owned
         }

@@ -87,8 +87,8 @@ pub use self::rewards::{CapRow, ChestRow, ClaimsRow, RewardsData};
 pub use self::sales::Sales;
 pub use self::spawns::{SpawnTemplates, SpawnTemplatesError, SpawnTemplatesSummary};
 pub use self::store::{
-    CLASS_PAGE, ClassPage, ClassProduct, GRANT_PLAYER_CLASS, IMAGE_NAMES, PAYMENT_METHODS,
-    PRICE_CURRENCY, PRODUCT_NAMES, PurchaseRefusal, class_of_entitlement, class_of_grant,
+    CLASS_PAGE, ClassOffer, ClassOrder, ClassPage, ClassProduct, GRANT_PLAYER_CLASS, IMAGE_NAMES,
+    PAYMENT_METHODS, PRODUCT_NAMES, PurchaseRefusal, class_of_entitlement, class_of_grant,
     class_product, empty_book, image_name, product_name, purchase_granted, purchase_refused,
     transaction_id,
 };
