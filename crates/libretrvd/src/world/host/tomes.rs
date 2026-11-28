@@ -180,7 +180,7 @@ impl WorldHost {
                 .add_marked(account, rows, marks, (filled, emptied));
             seqs.map_err(|error| GrantError::World(WorldError::Store(error)))
         };
-        let given = (Some(item), &[][..], &[][..]);
+        let given = (Some(item), &[][..], &[][..], None);
         let used = (self.registry).grant_items_with(store, account, given, &starter, commit);
         let used = used.inspect_err(|error| warn!(%error, "an auto-use item's fill not given"));
         let (change, seqs) = used.map_err(|_| refused)?;

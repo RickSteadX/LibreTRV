@@ -143,8 +143,9 @@ impl Backend {
 
     /// Runs `job` on the thread of the world `target` names: the one serving it, else the one
     /// serving it now when trvd serves it on demand, a club's world or one stopped idle
-    /// ([`crate::travel::serve_named`]), else the store thread's host. No idle stop lands until
-    /// the job has run, so the world stays served for it.
+    /// ([`crate::travel::serve_named`]), else the store thread's host. One stopped idle that has
+    /// expired since is refused ([`Backend::served_for`]). No idle stop lands until the job has
+    /// run, so the world stays served for it.
     async fn on_world<T, F>(&self, target: WorldRef, job: F) -> Result<T, AdminError>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
@@ -181,29 +182,39 @@ impl Backend {
         if self.shared.worlds.get(world.id).is_some() {
             return None;
         }
-        let stopped = self.shared.worlds.stopped(world.id);
-        let expired = || {
-            let now = crate::travel::unix_now();
-            libretrv_world::world_expired(world, self.shared.world_lifetime, now)
-        };
-        if stopped && expired() {
-            return Some(format!(
-                "world #{} {:?} stopped idle and has expired; its tier's next visit makes a fresh \
-                 world",
-                world.id, world.name
-            ));
+        if let Some(expired) = self.stopped_and_expired(world) {
+            return Some(expired);
         }
+        let stopped = self.shared.worlds.stopped(world.id);
         let club = self.shared.clubs.read().club_of_world(world.id).is_some();
         (!stopped && !club).then(|| format!("world #{} {:?} is not served", world.id, world.name))
     }
 
+    /// Why `world`, stopped idle, is not served again: it has expired since. `None` for any
+    /// other world.
+    fn stopped_and_expired(&self, world: &World) -> Option<String> {
+        let now = crate::travel::unix_now();
+        let expired = || libretrv_world::world_expired(world, self.shared.world_lifetime, now);
+        (self.shared.worlds.stopped(world.id) && expired()).then(|| {
+            format!(
+                "world #{} {:?} stopped idle and has expired; its tier's next visit makes a fresh \
+                 world",
+                world.id, world.name
+            )
+        })
+    }
+
     /// The instance serving `world` for an admin's command, served now when trvd serves it on
     /// demand ([`crate::travel::serve_named`]); `None` for a world it does not serve
-    /// ([`Backend::unserved`]). The caller holds the idle lock to read.
+    /// ([`Backend::unserved`]). One stopped idle and expired since is refused, so that no command
+    /// loads it where no port serves it. The caller holds the idle lock to read.
     async fn served_for(
         &self,
         world: &World,
     ) -> Result<Option<Arc<crate::world::Instance>>, AdminError> {
+        if let Some(expired) = self.stopped_and_expired(world) {
+            return Err(AdminError::invalid_state(expired));
+        }
         if self.unserved(world).is_some() {
             return Ok(None);
         }
@@ -2686,8 +2697,9 @@ impl Backend {
                     .accounts()
                     .get(id)?
                     .ok_or(StoreError::AccountNotFound(id))?;
-                // Inventory changes a failed write left unsaved must not come back over the wipe.
-                host.discard_unsaved_items(id);
+                // Changes a failed write left unsaved must not come back over the wipe: a leave
+                // hands them, with the seat, to this host (`world::host::unsaved`).
+                host.discard_unsaved(id);
                 let report = store.profile().reset(actor, id)?;
                 Ok(Some((account, report)))
             })

@@ -43,6 +43,7 @@ use libretrv_admin::CollectionKindName;
 use libretrv_content::tables::{Modifier, collection_type};
 use libretrv_store::{AccountId, Actor, MarkerWork, RECIPE_COLLECTION};
 use libretrv_store::{Store, StoreError};
+use libretrv_world::new_start;
 use libretrv_world::stats::Granted;
 use libretrv_world::{Outgoing, SessionId, WorldError};
 use tracing::{debug, error, info, warn};
@@ -183,14 +184,28 @@ pub(super) fn chosen_bonuses(
 }
 
 impl WorldHost {
+    /// Whether `account` begins in the tutorial (`world.tutorial`): it is on the new-account
+    /// start ([`new_start`]) and new accounts begin there. It goes without what the tutorial
+    /// gives, trvd's stand-ins ([`Collected::no_stand_ins`]), until play gives it.
+    pub(super) fn begins_in_tutorial(&self, store: &mut Store, account: AccountId) -> bool {
+        if !self.entry.new_start().is_some_and(|start| start.tutorial) {
+            return false;
+        }
+        new_start::is_new_start(store, account)
+            .inspect_err(|error| warn!(%error, "a player's start did not read"))
+            .unwrap_or_default()
+    }
+
     /// What `account` earned of the collectables and its all-collections switch (module docs):
-    /// its rows of every kind but recipes and classes, each as the builder spells it.
+    /// its rows of every kind but recipes and classes, each as the builder spells it, and whether
+    /// it goes without the stand-ins ([`WorldHost::begins_in_tutorial`]).
     pub(super) fn stored_collected(&self, store: &mut Store, account: AccountId) -> Collected {
         let players = self.entry.players();
         let rows = store.profile().collection_rows(account);
         let rows = rows.inspect_err(|error| warn!(%error, "a player's collectables not read"));
         let mut collected = Collected {
             all: self.stored_extra(store, account, COLLECTIONS_ALL_KEY),
+            no_stand_ins: self.begins_in_tutorial(store, account),
             keys: BTreeMap::new(),
         };
         for (kind, key) in rows.unwrap_or_default() {
@@ -294,10 +309,17 @@ impl WorldHost {
         given: impl IntoIterator<Item = (i64, &'a str)>,
     ) -> Result<Vec<(i64, String)>, StoreError> {
         let mut new = Vec::new();
-        for (kind, key) in self.entry.players().collectables_given(given) {
+        // What its account owns already, a stand-in among it, is no grant
+        // (`PlayerBuilder::is_stand_in`).
+        let earned = self.stored_collected(store, account);
+        let players = self.entry.players();
+        for (kind, key) in players.collectables_given(given) {
             let Some(name) = CollectionKindName::of(kind) else {
                 continue;
             };
+            if players.earned_of(&earned, kind, &key) {
+                continue;
+            }
             if store
                 .profile()
                 .grant_collection_local(account, name.as_str(), &key)?

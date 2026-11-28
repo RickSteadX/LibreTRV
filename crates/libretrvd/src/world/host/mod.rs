@@ -98,7 +98,7 @@ use libretrv_world::{
     AdventureGround, Block, BlockId, BlockPos, ClassId, ColumnSet, ColumnTerrain, EditApplied,
     EntityId, EntityIds, FlatWorlds, InventoryError, InventoryRequest, ObjectView, Outgoing,
     PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId, ShellTemplate,
-    StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, provisional,
+    StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec,
 };
 use libretrv_world::{InitialArea, InstanceSetup, Rest};
 use tokio::sync::mpsc::UnboundedSender;
@@ -158,6 +158,7 @@ mod tally;
 mod tomes;
 mod trade;
 mod unlocks;
+mod unsaved;
 mod usage;
 mod wallet;
 
@@ -559,7 +560,6 @@ impl HostRecipe {
     pub(crate) fn build(&self, store: &mut Store) -> Result<WorldHost, WorldError> {
         // Players at any distance, as the official server replicates them.
         let mut host = WorldHost::empty(
-            store,
             Arc::clone(&self.content),
             Arc::clone(&self.entry),
             self.classes.clone(),
@@ -1119,6 +1119,9 @@ pub(crate) struct WorldHost {
     /// wire number: written on the store thread's timer, at a leave and at shutdown
     /// ([`WorldHost::write_progress`]), not at each kill.
     progress_due: BTreeMap<(AccountId, u32), Progress>,
+    /// The seats of the accounts whose changes a leave left unsaved, held until they are written
+    /// (`unsaved`).
+    held_seats: BTreeMap<AccountId, crate::world_threads::SeatGuard>,
     /// When the members were last told their changed counters (`tally`).
     tallies_told: Option<Instant>,
     /// The recipes the gardening badge's tier asks known (`badges`); none when its items teach
@@ -1361,27 +1364,6 @@ fn event_kind(event: &WorldEvent) -> &'static str {
     }
 }
 
-/// The name of the hub libretrv-world looks up: the newest hub when one exists (the one that took
-/// over from the expired ones, `world.lifetime`), else `hub`, or `hub-<n>` when another kind of
-/// world already took that name.
-fn hub_name(store: &mut Store) -> Result<String, StoreError> {
-    let worlds = store.worlds().list()?;
-    if let Some(hub) = worlds
-        .iter()
-        .filter(|world| world.kind == WorldKind::Hub)
-        .max_by_key(|world| world.id)
-    {
-        return Ok(hub.name.clone());
-    }
-    let mut name = provisional::HUB_WORLD_NAME.to_owned();
-    let mut suffix = 1;
-    while worlds.iter().any(|world| world.name == name) {
-        suffix += 1;
-        name = format!("{}-{suffix}", provisional::HUB_WORLD_NAME);
-    }
-    Ok(name)
-}
-
 impl WorldHost {
     /// Sets the worlds up: the hub (created on first start, its protected centre defined once,
     /// both audited as the server), then every other world of the store, loaded now so that one
@@ -1407,7 +1389,6 @@ impl WorldHost {
         ids: EntityIds,
     ) -> Result<(Self, Vec<HostedWorld>), WorldError> {
         let mut host = Self::empty(
-            store,
             world_content,
             entry,
             classes,
@@ -1426,7 +1407,6 @@ impl WorldHost {
     /// serves no world (`crate::store_actor`).
     #[allow(clippy::too_many_arguments)] // the host's parts, each a separate input
     pub(crate) fn empty(
-        store: &mut Store,
         world_content: Arc<WorldContent>,
         entry: Arc<HubEntry>,
         classes: ClassNumbering,
@@ -1442,7 +1422,6 @@ impl WorldHost {
         let mut flat = FlatWorlds::new(&world_content.blocks)?;
         flat.hub.config.interest_radius = interest_radius;
         flat.adventure.config.interest_radius = interest_radius;
-        let hub_name = hub_name(store)?;
         let tiered = flat.clone();
         let factory: Box<dyn WorldFactory> = match &map {
             None => Box::new(flat),
@@ -1538,11 +1517,12 @@ impl WorldHost {
         });
         let options = RegistryOptions {
             server: Actor::server(),
-            hub_name,
             starter_class,
             ..RegistryOptions::default()
         };
         let mut registry = Registry::new(world_content, factory, options, ids);
+        // A fresh account starts as the official new account does (libretrv_world::new_start).
+        registry.set_new_start(entry.new_start().cloned());
         // The wall clock, by which the crafting histories reset (libretrv_world::crafting) and the
         // store's books change (`deals`), keeps to the system clock.
         registry.set_system_clock(Instant::now(), crate::tower::now_ms());
@@ -1603,6 +1583,7 @@ impl WorldHost {
             think_phases: ThinkPhases::default(),
             tallies_due: None,
             progress_due: BTreeMap::new(),
+            held_seats: BTreeMap::new(),
             tallies_told: None,
             badge_recipes,
             traffic: HashMap::new(),
@@ -1768,12 +1749,6 @@ impl WorldHost {
         self.admins = admins.into_iter().collect();
     }
 
-    /// Forgets the inventory changes libretrv-world has not yet written for `account`
-    /// ([`Registry::discard_unsaved_items`]): before an admin resets its profile.
-    pub(crate) fn discard_unsaved_items(&mut self, account: AccountId) -> bool {
-        self.registry.discard_unsaved_items(account)
-    }
-
     /// The registry, for reads.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
@@ -1844,6 +1819,9 @@ impl WorldHost {
             );
             self.leave(store, stale);
         }
+        // A fresh account goes on the new-account start first, so that everything the join
+        // reads sees its marker (libretrv_world::new_start).
+        self.registry.on_new_start(store, join.account)?;
         // A player with a map-data connection holds map columns, the entry's from its entry on
         // (libretrv-world's column view of it, the `mapdata` module's docs); a puppet holds every
         // column.
@@ -1899,7 +1877,7 @@ impl WorldHost {
         }
         let star_bar = self.star_bar_at_join(store, join.account);
         let tomes = self.tomes_at_join(store, join.account);
-        let new_player = self.new_player_at_join(store, join.account);
+        let new_player = self.new_player_at_join(store, join.account, join.world);
         let boosts: BTreeMap<String, u64> =
             self.stored_extra(store, join.account, lootbox::BOOSTS_KEY);
         let progression = self.stored_progression(store, join.account);
@@ -3243,6 +3221,10 @@ impl WorldHost {
         self.keep_flask(store, session);
         self.minigame_left(session);
         let Some(mut member) = self.members.remove(&session) else {
+            // One libretrv-world took in before its join stopped half-way (a panic) goes too.
+            if let Ok(departure) = self.registry.leave(store, session) {
+                self.route_joined(departure.events);
+            }
             return;
         };
         self.by_entity.remove(&member.entity);
@@ -3978,12 +3960,26 @@ impl WorldHost {
 
     /// The progress the store holds of `account`'s classes ([`libretrv_store::Character`], whose
     /// class ids are wire numbers), as libretrv-world's classes; a class the numbering lacks is left
-    /// out, and a store that cannot be read gives none, logged.
+    /// out, and a store that cannot be read gives none, logged. The progress waiting for the store
+    /// is written first, and what still waits goes over what was read.
     fn stored_progress(
-        &self,
+        &mut self,
         store: &mut Store,
         account: AccountId,
     ) -> BTreeMap<ClassId, Progress> {
+        self.write_progress(store, Some(account));
+        let mut progress = self.read_progress(store, account);
+        let waiting: Vec<u32> = self.pending_classes(account).collect();
+        for wire in waiting {
+            if let Some(class) = self.classes.class(i64::from(wire)) {
+                progress.insert(class, self.progress_due[&(account, wire)]);
+            }
+        }
+        progress
+    }
+
+    /// The progress the store holds of `account`'s classes ([`WorldHost::stored_progress`]).
+    fn read_progress(&self, store: &mut Store, account: AccountId) -> BTreeMap<ClassId, Progress> {
         match store.profile().load(account) {
             Ok(profile) => profile
                 .characters
@@ -4482,7 +4478,7 @@ impl WorldHost {
 
     /// Whether anything waits for [`WorldHost::flush_due`].
     pub(crate) fn unsaved(&self) -> bool {
-        !self.members.is_empty() || self.registry.unsaved()
+        !self.members.is_empty() || self.registry.unsaved() || !self.progress_due.is_empty()
     }
 
     /// The times of the thinks' phases so far.
@@ -4776,7 +4772,7 @@ impl WorldHost {
         let held = self
             .registry
             .inventory(session)
-            .and_then(|held| held.find(EntityId(item)));
+            .and_then(|held| held.usable(EntityId(item)));
         let Some((kind, at, slot)) = held.filter(|(kind, ..)| kind.index() == container) else {
             let bar = self.usable_bar(session).unwrap_or_default();
             let on_bar = bar.iter().find(|(_, id)| *id == item);
@@ -5131,7 +5127,8 @@ impl WorldHost {
     }
 
     /// `session`'s player's active class gained `amount` experience and is at `progress` now,
-    /// `levels` higher (libretrv_world::progress): the store keeps it, and its own client gets
+    /// `levels` higher (libretrv_world::progress): the store keeps it (a level up at once, before
+    /// the mastery it pays; else at the next flush), and its own client gets
     /// `GrantExperience`, its class progression and, after a level up, `ApplyLevelUpEffects` and
     /// what the new level changes in place ([`HubEntry::changes`]): the class progression, the
     /// abilities it unlocks as new items at their slots ([`WorldHost::renew_unlocked`]) and the
@@ -5177,7 +5174,13 @@ impl WorldHost {
             ));
         }
         self.deliver_frame(session, frame, Delivery::Reliable);
-        self.progress_later(account, profile.active_class, progress);
+        if levels > 0 {
+            // Stored before the mastery the levels pay, which is stored at once: a crash between
+            // the two may lose that mastery but never pays it twice.
+            self.store_progress(store, account, profile.active_class, progress);
+        } else {
+            self.progress_later(account, profile.active_class, progress);
+        }
         self.score(session, boards::Source::Xp, f64::from(amount));
         self.count_paragon(session, &profile.progress, false);
         if levels > 0 {

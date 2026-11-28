@@ -216,8 +216,17 @@ impl Files {
                     if first_day.is_some_and(|first| day.to_string().as_str() < first) {
                         continue;
                     }
-                    if let Ok(file) = fs::File::open(&path) {
-                        io::BufReader::new(file).lines().for_each(&mut take);
+                    let Ok(file) = fs::File::open(&path) else {
+                        continue;
+                    };
+                    // A read error repeats at the same place (a bad sector): the file's rest is
+                    // skipped, once.
+                    for line in io::BufReader::new(file).lines() {
+                        let failed = line.is_err();
+                        take(line);
+                        if failed {
+                            break;
+                        }
                     }
                 }
             }
@@ -246,7 +255,8 @@ impl Dir {
         file.write_all(&bytes)
     }
 
-    /// The daily files, oldest first.
+    /// The daily files, oldest first: regular files only, so that nothing else named like one
+    /// (a directory) is read or pruned.
     fn files(&self) -> Vec<(Date, PathBuf)> {
         let format = time::macros::format_description!("[year]-[month]-[day]");
         let Ok(entries) = fs::read_dir(&self.path) else {
@@ -254,6 +264,7 @@ impl Dir {
         };
         let mut files: Vec<(Date, PathBuf)> = entries
             .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
             .filter_map(|entry| {
                 let name = entry.file_name().into_string().ok()?;
                 let day = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
@@ -327,6 +338,27 @@ mod tests {
             }],
             ..Record::default()
         }
+    }
+
+    #[test]
+    fn a_directory_named_like_a_day_file_is_neither_read_nor_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Dir {
+            path: dir.path().join("telemetry"),
+            keep_days: 3,
+            max_bytes: u64::MAX,
+        };
+        let today = date!(2026 - 11 - 24);
+        Files::Dir(files.clone())
+            .write(&record("2026-11-24T10:01Z", 1, 1).line(), today)
+            .unwrap();
+        // Every read of it fails (EISDIR), and it is past keep_days.
+        let odd = files.file(date!(2026 - 11 - 01));
+        fs::create_dir(&odd).unwrap();
+        let (records, skipped) = Files::Dir(files.clone()).read(None);
+        assert_eq!((records.len(), skipped), (1, 0));
+        files.prune(today).unwrap();
+        assert!(odd.is_dir());
     }
 
     #[test]

@@ -66,14 +66,15 @@ fn turned(at: [f32; 3], bone: [f32; 3], yaw: f32, scale: f32) -> [f32; 3] {
 
 impl Sim {
     /// Runs the turret `id`'s brain at `now`: its due volleys, its pick, its turn and its attack;
-    /// nothing for one not yet active or of another class.
+    /// nothing for one not yet active, of another class, or dead (it neither picks nor fires
+    /// while its corpse lingers).
     pub(super) fn turret(&mut self, blocks: &Blocks, id: EntityId, now: Instant) -> Vec<Outgoing> {
         let turret = self
             .ents
             .minion
             .get(&id)
             .is_some_and(|minion| minion.active && minion.behaviour.is(TURRET));
-        if !turret {
+        if !turret || self.ents.dead(id) {
             return Vec::new();
         }
         let mut events = self.volleys(blocks, id, now);

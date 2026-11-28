@@ -18,12 +18,12 @@ const NEIGHBOURS: [[i32; 3]; 6] = [
 
 /// Fixed parts from a synthetic captured column: chunks with cells up to its ground, without
 /// above.
-fn template() -> ShellTemplate {
+pub(super) fn template() -> ShellTemplate {
     let column = captured([0, 0], None, false, layered(40));
     ShellTemplate::from_shells(&[column.shell()])
 }
 
-fn ground(tier: u8, seed: u32) -> AdventureGround {
+pub(super) fn ground(tier: u8, seed: u32) -> AdventureGround {
     AdventureGround::new(
         TierWorld::new(ZoneLevel::new(tier).unwrap(), seed),
         template(),
@@ -39,6 +39,15 @@ fn allowed(ground: &AdventureGround, zone: usize) -> Vec<Cell> {
     cells.extend(row.patches.iter().map(|patch| patch.cell));
     cells.extend(row.sub.map(|sub| sub.surface));
     cells
+}
+
+/// Whether every zone of `g` whose row is `row` keeps the legacy shape. The per-biome expectations
+/// of the tests below are the legacy ground's; a family's own tests take its paths over as its
+/// shape lands (design wg2 section 9).
+fn legacy_row(g: &AdventureGround, row: &str) -> bool {
+    (g.recipe().zones.iter().zip(&g.shapes))
+        .filter(|(zone, _)| zone.row_name() == row)
+        .all(|(_, shape)| shape.legacy.is_some())
 }
 
 /// Block columns along rows and columns of the world, `span` blocks either side of the spawn,
@@ -93,8 +102,6 @@ fn every_biome_grows_the_installs_blocks() {
         }
         assert!(ground.relief > 0.0 && ground.wavelength > 0.0, "{biome}");
         assert!(ground.base > f64::from(MIN_GROUND) && ground.base < f64::from(MAX_GROUND));
-        // Only the two-level biome has a sub-biome: its lower level of giantlands stone.
-        assert_eq!(ground.sub.is_some(), biome.row().two_levels, "{biome}");
         if let Some(sub) = ground.sub {
             assert_eq!((sub.surface.kind, sub.surface.data), (3, 17));
             assert!(sub.base + 40.0 < ground.base);
@@ -121,12 +128,32 @@ fn adventure_ground_is_deterministic() {
         (0..64).any(|i| a.height(i * 37, 500 - i * 11) != other.height(i * 37, 500 - i * 11));
     assert!(differs);
     assert_ne!(a.profile(), other.profile());
-    // Bare ground: the digest of no decoration, FNV-1a's start.
+    // Its form: the version, the world, bare ground's decorations (FNV-1a's start), the shapes'
+    // and the harvest layers' digests; the same for the same world.
+    let id = a.profile();
+    let words: Vec<&str> = id.split(' ').collect();
+    let start = format!("adventure/{ADVENTURE_VERSION}");
     assert_eq!(
-        a.profile(),
-        "adventure/20 tier=3 seed=77 recipe=4 decor=cbf29ce484222325 harvest=ba0d481d682c8308"
+        words[..5],
+        [
+            start.as_str(),
+            "tier=3",
+            "seed=77",
+            "recipe=4",
+            "decor=cbf29ce484222325"
+        ],
+        "{id}"
     );
-    assert_ne!(a.profile(), ground(4, 77).profile());
+    for (word, key) in words[5..].iter().zip(["shapes=", "harvest="]) {
+        let digest = word.strip_prefix(key).unwrap_or_else(|| panic!("{id}"));
+        assert!(
+            digest.len() == 16 && u64::from_str_radix(digest, 16).is_ok(),
+            "{id}"
+        );
+    }
+    assert_eq!(words.len(), 7, "{id}");
+    assert_eq!(id, b.profile());
+    assert_ne!(id, ground(4, 77).profile());
 }
 
 #[test]
@@ -141,9 +168,10 @@ fn the_surface_switches_where_the_zone_does() {
                 .collect();
             for (&(x, z), (zone, surface, _)) in line.iter().zip(&columns) {
                 let zone = zone.unwrap();
-                // Every column shows its own zone's ground, which the map shows there.
+                // Every column shows its own zone's ground, which the map shows there; a redone
+                // zone's own cells (its data/shapes row's) are its family's tests' to check.
                 assert!(
-                    allowed(&g, zone).contains(surface),
+                    allowed(&g, zone).contains(surface) || g.shapes[zone].legacy.is_none(),
                     "tier {tier} at ({x}, {z}): zone {zone}, {surface:?}"
                 );
             }
@@ -193,10 +221,12 @@ fn heights_run_on_across_zone_borders() {
                 let [(a_zone, a), (b_zone, b)] = pair else {
                     unreachable!();
                 };
-                let two_levels = [a_zone, b_zone]
-                    .iter()
-                    .any(|zone| g.recipe().zones[**zone].biome.row().two_levels);
-                if two_levels {
+                // Two levels, and a shape stepped by design (flat levels, lattices), step.
+                let stepped = [a_zone, b_zone].iter().any(|zone| {
+                    g.recipe().zones[**zone].biome.row().two_levels
+                        || g.shapes[**zone].shape.stepped()
+                });
+                if stepped {
                     continue;
                 }
                 let step = (a - b).abs();
@@ -244,7 +274,8 @@ fn the_ground_has_hills_ridges_and_cliffs() {
                 };
                 let biome = g.recipe().zones[zone].biome;
                 let height = g.height(x, z);
-                if biome == Biome::Sea || height <= SEA_LEVEL {
+                let legacy = g.shapes[zone].legacy.is_some();
+                if biome == Biome::Sea || height <= SEA_LEVEL || !legacy {
                     continue;
                 }
                 heights.entry(biome).or_default().push(height);
@@ -394,7 +425,8 @@ fn columns_of(g: &AdventureGround, row: &str, most: usize) -> Vec<(i32, i32)> {
 #[test]
 fn the_official_paths_grow_their_own_ground() {
     // Uber 5 holds the swamp and the Primal Preserve, Frigga's Fjord, the Volcanic Fields, Neon
-    // City and the Lost Isles (OBSERVED, its zone list).
+    // City and the Lost Isles (OBSERVED, its zone list). Each path's part while it keeps the legacy
+    // shape ([`legacy_row`]).
     let g = ground(8, 4242);
     // The Primal Preserve's canopy (kind 30) stands well clear of its floor over most of it; the
     // swamp has none.
@@ -404,119 +436,147 @@ fn the_official_paths_grow_their_own_ground() {
             .find(|&y| g.cell(x, y, z).kind == 30)
             .map(|y| y - height)
     };
-    let forest = columns_of(&g, "dinosaur_forest_01", 600);
-    let covered: Vec<i32> = forest.iter().filter_map(canopy).collect();
-    assert!(
-        covered.len() * 10 > forest.len() * 6,
-        "{} of {}",
-        covered.len(),
-        forest.len()
-    );
-    assert!(covered.iter().all(|&gap| gap > 12));
-    let swamp = columns_of(&g, "dino", 400);
-    assert!(swamp.len() >= 300 && swamp.iter().all(|at| canopy(at).is_none()));
+    if legacy_row(&g, "dinosaur_forest_01") && legacy_row(&g, "dino") {
+        let forest = columns_of(&g, "dinosaur_forest_01", 600);
+        let covered: Vec<i32> = forest.iter().filter_map(canopy).collect();
+        assert!(
+            covered.len() * 10 > forest.len() * 6,
+            "{} of {}",
+            covered.len(),
+            forest.len()
+        );
+        assert!(covered.iter().all(|&gap| gap > 12));
+        let swamp = columns_of(&g, "dino", 400);
+        assert!(swamp.len() >= 300 && swamp.iter().all(|at| canopy(at).is_none()));
+    }
     // The fjord's lakes: water to y 106 in beds 6 deep, each held by ground as high or more
     // water of its own beside it.
-    let mut lake = 0;
-    for (x, z) in columns_of(&g, "highlands_oxbow", 20_000) {
-        let height = g.height(x, z);
-        if g.water_top(x, z) != 106 || height >= 106 {
-            continue;
-        }
-        lake += 1;
-        assert!(106 - height <= 6, "({x}, {z}): {height}");
-        assert_eq!(
-            (g.cell(x, 106, z).kind, g.cell(x, 107, z)),
-            (WATER_KIND, AIR_CELL)
-        );
-        for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
-            let held = g.height(nx, nz) >= 106 || g.water_top(nx, nz) == 106;
-            assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
-        }
-    }
-    assert!(lake > 20, "{lake}");
-    // The Volcanic Fields' caverns: air some 20 under much of their surface (OBSERVED 62 %).
-    let fields = columns_of(&g, "dragon03", 400);
-    let hollow = fields
-        .iter()
-        .filter(|&&(x, z)| g.cell(x, g.height(x, z) - 20, z) == CAVE_AIR);
-    assert!(hollow.count() * 10 > fields.len() * 3);
-    // The Lost Isles' water on sand, its edge against ground as high or water as high, the
-    // land's beside them too; Neon City's own ground holds no water.
-    let isles = columns_of(&g, "pirate", 400);
-    let wet = isles
-        .iter()
-        .filter(|&&(x, z)| g.height(x, z) < SEA_LEVEL)
-        .collect::<Vec<_>>();
-    assert!(
-        wet.len() * 10 > isles.len() * 7,
-        "{} of {}",
-        wet.len(),
-        isles.len()
-    );
-    for &&(x, z) in &wet {
-        let height = g.height(x, z);
-        assert_eq!(
-            (g.cell(x, height, z), g.cell(x, SEA_LEVEL, z)),
-            (SAND, water(0))
-        );
-    }
-    let mut shore = 0;
-    for hex in Hex::ORIGIN.ring(11).into_iter().take(24) {
-        let [sx, sz] = g.layout().site(hex).map(|v| v as i32);
-        let around = (sx - 64..sx + 64).step_by(2);
-        for (x, z) in around.flat_map(|x| (sz - 64..sz + 64).step_by(2).map(move |z| (x, z))) {
-            if g.water_top(x, z) != SEA_LEVEL || g.height(x, z) >= SEA_LEVEL {
+    if legacy_row(&g, "highlands_oxbow") {
+        let mut lake = 0;
+        for (x, z) in columns_of(&g, "highlands_oxbow", 20_000) {
+            let height = g.height(x, z);
+            if g.water_top(x, z) != 106 || height >= 106 {
                 continue;
             }
-            for (nx, nz) in [(x + 1, z), (x, z + 1)] {
-                let other = g.zone_at(nx, nz) != g.zone_at(x, z);
-                shore += usize::from(other);
-                let held = g.height(nx, nz) >= SEA_LEVEL || g.water_top(nx, nz) == SEA_LEVEL;
+            lake += 1;
+            assert!(106 - height <= 6, "({x}, {z}): {height}");
+            assert_eq!(
+                (g.cell(x, 106, z).kind, g.cell(x, 107, z)),
+                (WATER_KIND, AIR_CELL)
+            );
+            for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+                let held = g.height(nx, nz) >= 106 || g.water_top(nx, nz) == 106;
                 assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
             }
         }
+        assert!(lake > 20, "{lake}");
     }
-    assert!(shore > 10, "{shore}");
-    let neon = columns_of(&g, "neoncity", 400);
-    let dry = neon
-        .iter()
-        .filter(|&&(x, z)| g.water_top(x, z) == DRY)
-        .count();
-    assert!(
-        neon.len() >= 300 && dry * 10 > neon.len() * 9,
-        "{dry} of {}",
-        neon.len()
-    );
+    // The Volcanic Fields' caverns: air some 20 under much of their surface (OBSERVED 62 %).
+    if legacy_row(&g, "dragon03") {
+        let fields = columns_of(&g, "dragon03", 400);
+        let hollow = fields
+            .iter()
+            .filter(|&&(x, z)| g.cell(x, g.height(x, z) - 20, z) == CAVE_AIR);
+        assert!(hollow.count() * 10 > fields.len() * 3);
+    }
+    // The Lost Isles' water on sand, its edge against ground as high or water as high, the
+    // land's beside them too; Neon City's own ground holds no water.
+    if legacy_row(&g, "pirate") {
+        let isles = columns_of(&g, "pirate", 400);
+        let wet = isles
+            .iter()
+            .filter(|&&(x, z)| g.height(x, z) < SEA_LEVEL)
+            .collect::<Vec<_>>();
+        assert!(
+            wet.len() * 10 > isles.len() * 7,
+            "{} of {}",
+            wet.len(),
+            isles.len()
+        );
+        for &&(x, z) in &wet {
+            let height = g.height(x, z);
+            assert_eq!(
+                (g.cell(x, height, z), g.cell(x, SEA_LEVEL, z)),
+                (SAND, water(0))
+            );
+        }
+        let mut shore = 0;
+        for hex in Hex::ORIGIN.ring(11).into_iter().take(24) {
+            let [sx, sz] = g.layout().site(hex).map(|v| v as i32);
+            let around = (sx - 64..sx + 64).step_by(2);
+            for (x, z) in around.flat_map(|x| (sz - 64..sz + 64).step_by(2).map(move |z| (x, z))) {
+                if g.water_top(x, z) != SEA_LEVEL || g.height(x, z) >= SEA_LEVEL {
+                    continue;
+                }
+                for (nx, nz) in [(x + 1, z), (x, z + 1)] {
+                    let other = g.zone_at(nx, nz) != g.zone_at(x, z);
+                    shore += usize::from(other);
+                    let held = g.height(nx, nz) >= SEA_LEVEL || g.water_top(nx, nz) == SEA_LEVEL;
+                    assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
+                }
+            }
+        }
+        assert!(shore > 10, "{shore}");
+    }
+    if legacy_row(&g, "neoncity") {
+        let neon = columns_of(&g, "neoncity", 400);
+        let dry = neon
+            .iter()
+            .filter(|&&(x, z)| g.water_top(x, z) == DRY)
+            .count();
+        assert!(
+            neon.len() >= 300 && dry * 10 > neon.len() * 9,
+            "{dry} of {}",
+            neon.len()
+        );
+    }
 }
 
 #[test]
 fn the_spawn_stands_on_a_plateau() {
-    // Novice's peaceful starting zone, Uber 4's swamp, Long Shade's two-level biome.
-    for (tier, seed) in [(0, 0), (7, 0x8000_0000), (15, u32::MAX)] {
-        let g = ground(tier, seed);
+    // Novice's peaceful starting zone, Uber 4's swamp, Long Shade's Sundered Uplands, and a made-up
+    // two-level shape, the arrivals of the last two standing on their upper levels.
+    let worlds = [(0, 0), (7, 0x8000_0000), (15, u32::MAX)].map(|(tier, seed)| ground(tier, seed));
+    let two_levels = shapes::tests::two_level_ground(15, u32::MAX);
+    for g in worlds.into_iter().chain([two_levels]) {
+        let tier = g.world().tier.get();
         let [sx, sz] = g.spawn_column();
         let zone = g.zone_at(sx, sz).unwrap();
         assert_eq!(g.recipe().zones[zone].role, ZoneRole::Start);
-        let base = g.recipe().zones[zone].biome.row().ground.base.round() as i32;
-        let plateau = g.plateau();
+        let base = g.shapes[zone].shape.base().round() as i32;
         assert_eq!(
-            plateau,
+            g.plateau_base,
             base.clamp(SEA_LEVEL + 2, MAX_GROUND),
             "its zone's base"
         );
+        let plateau = g.plateau();
+        let upper = g.levels_planned(sx, sz).upper.is_some();
         let reach = PLATEAU_RADIUS as i32 - 1;
         for x in -reach..=reach {
             for z in -reach..=reach {
                 if f64::from(x * x + z * z) < (PLATEAU_RADIUS - 1.5) * (PLATEAU_RADIUS - 1.5) {
-                    assert_eq!(
-                        g.height(sx + x, sz + z),
-                        plateau,
-                        "tier {tier} at ({x}, {z})"
-                    );
+                    let (wx, wz) = (sx + x, sz + z);
+                    let levels = g.levels(wx, wz);
+                    let stands = if upper {
+                        levels.upper
+                    } else {
+                        Some(levels.base)
+                    };
+                    assert_eq!(stands, Some(plateau), "tier {tier} at ({x}, {z})");
+                    if upper {
+                        // A solid slab over air, no tower from the floor.
+                        assert!(g.solid(wx, plateau, wz) && !g.solid(wx, plateau + 1, wz));
+                        let under = (levels.base + 1..plateau).filter(|&y| !g.solid(wx, y, wz));
+                        assert!(under.count() > 10, "tier {tier} at ({x}, {z})");
+                    }
                 }
             }
         }
+        if upper {
+            assert_ne!(plateau, g.plateau_base, "its arrival floor, not its base");
+            continue;
+        }
+        assert_eq!(plateau, g.plateau_base);
         // The starting zone's ground, no cave running under it near the spawn.
         assert!(allowed(&g, zone).contains(&g.surface(sx, sz)));
         let mut columns = BTreeMap::new();
@@ -534,55 +594,6 @@ fn the_spawn_stands_on_a_plateau() {
             }
         }
     }
-}
-
-#[test]
-fn the_two_level_biome_shows_its_lower_level_in_patches() {
-    let mut seen = 0;
-    for seed in [0, 77, 0xdead_beef] {
-        let g = ground(15, seed);
-        let giantlands = &Biome::Giantlands.row().ground;
-        let sub = giantlands.sub.unwrap();
-        let (mut upper, mut lower) = (0u32, 0u32);
-        let (mut upper_heights, mut lower_heights) = (0i64, 0i64);
-        for x in (-1_600..=1_600).step_by(8) {
-            for z in (-1_600..=1_600).step_by(8) {
-                let zone = g.zone_at(x, z).unwrap();
-                let surface = g.surface(x, z);
-                let in_two_levels = g.recipe().zones[zone].biome.row().two_levels;
-                // The lower level's stone is no other biome's surface: it never leaves the zone.
-                if surface == sub.surface {
-                    assert!(in_two_levels, "({x}, {z})");
-                }
-                if !in_two_levels || g.height(x, z) <= SEA_LEVEL + 1 {
-                    continue;
-                }
-                let height = i64::from(g.height(x, z));
-                if surface == sub.surface {
-                    lower += 1;
-                    lower_heights += height;
-                } else {
-                    assert_eq!(surface, giantlands.surface);
-                    upper += 1;
-                    upper_heights += height;
-                }
-            }
-        }
-        let share = f64::from(lower) / f64::from(lower + upper).max(1.0);
-        assert!(
-            (0.15..=0.35).contains(&share),
-            "seed {seed:#x}: {lower} of {}",
-            lower + upper
-        );
-        // The lower level lies well below the upper one.
-        let mean = |sum: i64, n: u32| sum as f64 / f64::from(n.max(1));
-        assert!(
-            mean(lower_heights, lower) + 30.0 < mean(upper_heights, upper),
-            "seed {seed:#x}"
-        );
-        seen += lower + upper;
-    }
-    assert!(seen >= 500, "{seen}");
 }
 
 /// A made-up decoration for every name the biomes' growth lists: a trunk, a crown and a root, its
@@ -1368,7 +1379,7 @@ fn a_node_is_one_of_its_zones_kinds() {
 /// A made-up lair kit of every biome's name it stands in: one room, 9 × 4 × 9 with hollow walls on
 /// a floor, its plug at the floor's corner, a pillar of stone under dirt in each inner corner, the
 /// boss's tag inside, a carve under the floor.
-fn made_up_kits() -> crate::dungeons::Kits {
+pub(super) fn made_up_kits() -> crate::dungeons::Kits {
     let mut cells = Vec::new();
     for x in 0..9 {
         for z in 0..9 {
@@ -1752,7 +1763,7 @@ fn a_dungeons_edges_ease_back_to_the_ground_around_it() {
     use crate::worldgen::smoothstep;
     use dungeons::{FLOOR_RAMP_MOST, eased};
     // Alone over flat ground, from its floor to the ground at its ramp + 1, by 3 a column at most.
-    let alone: Vec<i32> = (0..=9).map(|r| eased(0, [(r, 8, 16)])).collect();
+    let alone: Vec<i32> = (0..=9).map(|r| eased(0, [(r, 8, 16)]).0).collect();
     assert_eq!((alone[0], alone[9]), (16, 0));
     let falls = |w: &[i32]| w[1] <= w[0] && w[0] - w[1] <= 3;
     assert!(alone.windows(2).all(falls), "{alone:?}");
@@ -1760,7 +1771,7 @@ fn a_dungeons_edges_ease_back_to_the_ground_around_it() {
     // the blend steps 8 a column at most, where the nearest's floor would step 26.
     for far in [8, FLOOR_RAMP_MOST] {
         let between: Vec<i32> = (0..=6)
-            .map(|r| eased(0, [(r, 8, 16), (6 - r, far, -16)]))
+            .map(|r| eased(0, [(r, 8, 16), (6 - r, far, -16)]).0)
             .collect();
         assert_eq!((between[0], between[6]), (16, -16));
         assert!(
@@ -3011,6 +3022,7 @@ pub(crate) fn made_up_pads() -> shrines::ShrinePads {
     let pads = [
         "shrine/highlands/spawn_pad_01",
         "shrine/peaceful/spawn_pad_01",
+        "shrine/giantlands/spawn_pad_01",
     ];
     let data = crate::data::KitData::builtin().spawn_shrines.clone();
     let kits = pads.map(|pad| (pad.to_owned(), Arc::clone(&kit)));
@@ -3459,17 +3471,20 @@ fn column_digest(g: &AdventureGround, origin: [i32; 2]) -> u64 {
     digest
 }
 
+/// The pins of [`the_ground_gives_what_it_gave_before_its_memos`], one line per pinned world.
+const GROUND_PINS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/ground_pins.txt"
+);
+
 #[test]
 fn the_ground_gives_what_it_gave_before_its_memos() {
-    // Pinned from the ground as it was before its decoration, column and height memos: the
-    // reads alone, then the columns, then the reads again after the columns were made.
-    let pinned: [(u64, u64); 3] = [
-        (0x0f10_f897_613f_903b, 0x530d_c5b9_3ed8_b1da),
-        (0x0c91_b376_2c49_88c3, 0xed6c_adb9_4b3d_eb2e),
-        (0x5e23_28bf_3adf_c6a0, 0xc6cf_081b_d16e_018d),
-    ];
+    // The reads alone, then the columns, then the reads again after the columns were made: the
+    // memos never change a value, and the ground gives what its pins hold (TRV_REPIN=1 rewrites
+    // them after a change meant to change the ground).
+    let names = ["novice-t0-s31", "uber4-t7-s11", "longshade-t15-sdeadbeef"];
     let mut got = Vec::new();
-    for (alone, after) in pinned_worlds().into_iter().zip(pinned_worlds()) {
+    for ((alone, after), name) in pinned_worlds().into_iter().zip(pinned_worlds()).zip(names) {
         let origins = pinned_origins(&alone);
         let (mut reads, mut columns) = (FNV_START, FNV_START);
         for &origin in &origins {
@@ -3480,8 +3495,23 @@ fn the_ground_gives_what_it_gave_before_its_memos() {
         for &origin in &origins {
             fold(&mut again, &reads_digest(&after, origin).to_le_bytes());
         }
-        assert_eq!(reads, again, "the reads after the columns");
-        got.push((reads, columns));
+        assert_eq!(reads, again, "{name}: the reads after the columns");
+        got.push(format!("{name} {reads:016x} {columns:016x}"));
     }
-    assert_eq!(got, pinned, "{got:x?}");
+    let text = std::fs::read_to_string(GROUND_PINS).unwrap_or_default();
+    let header: Vec<&str> = text
+        .lines()
+        .take_while(|line| line.starts_with('#'))
+        .collect();
+    if std::env::var_os("TRV_REPIN").is_some_and(|value| value == "1") {
+        let lines = header.iter().map(|line| (*line).to_owned()).chain(got);
+        let pins: String = lines.map(|line| line + "\n").collect();
+        std::fs::write(GROUND_PINS, pins).expect("the pins file is writable");
+        return;
+    }
+    let pinned: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    assert_eq!(
+        pinned, got,
+        "{GROUND_PINS}: a change meant to change the ground: TRV_REPIN=1"
+    );
 }

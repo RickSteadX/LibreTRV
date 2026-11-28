@@ -10,7 +10,9 @@
 //!   shows and drops the rest ([`Instance::sweep_sights`]).
 //! - Every event about a mob goes to the players shown it ([`Sim::to_all`], [`about`]), and what a
 //!   mob's chain casts goes to those shown the mob at the cast's birth, and so does every event
-//!   about it after (its `told`, [`Sim::told_of_cast`]).
+//!   about it after (its `told`, [`Sim::told_of_cast`]). A standing cast (an area, a beam, a
+//!   minion; not a flight) is shown with its mob to a player shown the mob later, its birth again,
+//!   and told gone when the mob leaves that player's sight ([`Sim::keep_birth`]).
 //! - A mob of the world health bar is shown to every player wherever it stands.
 //! - `mob_view_leave` 0 shows every mob to every player, as before.
 
@@ -201,6 +203,77 @@ impl Sim {
         }
     }
 
+    /// Keeps the birth `event` of the cast `id` where a mob's chain cast it and it stands (an
+    /// area, a beam, a minion; not a flight), for the players shown its mob later (module docs).
+    pub(crate) fn keep_birth(&mut self, id: EntityId, event: &WorldEvent) {
+        let stands = match event {
+            WorldEvent::AbilityEntitySpawned(view) => !view.flies,
+            WorldEvent::MinionSpawned(_) => true,
+            _ => false,
+        };
+        if stands && self.sights.band.is_some() && self.cast_by_mob(id) {
+            self.ents.birth.insert(id, event.clone());
+        }
+    }
+
+    /// The standing casts of the chain rooted at the mob `mob`, in id order.
+    fn casts_of(&self, mob: EntityId) -> Vec<EntityId> {
+        let kept = self.ents.birth.keys().copied();
+        kept.filter(|&id| root_of(&self.ents, id) == mob).collect()
+    }
+
+    /// Whether the player of `session` is told of the cast `id`.
+    fn told_cast(&self, session: SessionId, id: EntityId) -> bool {
+        (self.ents.told.get(&id)).is_some_and(|told| told.contains(&session))
+    }
+
+    /// The player of `session`, now shown the mob `mob`, is told of its standing casts from now
+    /// on: those it was not told of.
+    fn tell_casts(&mut self, session: SessionId, mob: EntityId) -> Vec<EntityId> {
+        let new: Vec<EntityId> = (self.casts_of(mob).into_iter())
+            .filter(|&id| !self.told_cast(session, id))
+            .collect();
+        for &id in &new {
+            self.ents.told.entry(id).or_default().push(session);
+        }
+        new
+    }
+
+    /// The standing cast `id` as a player who comes after its birth is shown it: its birth, then
+    /// a minion's activation once it is active.
+    fn shown_cast(&self, id: EntityId) -> Vec<WorldEvent> {
+        let Some(birth) = self.ents.birth.get(&id) else {
+            return Vec::new();
+        };
+        let active = self.ents.minion.get(&id).filter(|minion| minion.active);
+        let activation = active.map(|minion| minion.activation(id));
+        [birth.clone()].into_iter().chain(activation).collect()
+    }
+
+    /// The player of `session`, no longer shown the mob `mob`, is told its standing casts are
+    /// gone, where they stopped or stand, and nothing of them after.
+    fn drop_casts(&mut self, session: SessionId, mob: EntityId) -> Vec<Outgoing> {
+        let mut events = Vec::new();
+        for id in self.casts_of(mob) {
+            let Some(told) = self.ents.told.get_mut(&id) else {
+                continue;
+            };
+            let before = told.len();
+            told.retain(|&other| other != session);
+            if told.len() == before {
+                continue;
+            }
+            let place = self.ents.place.get(&id).map(|place| place.at);
+            let position = self.ents.stopped.get(&id).copied().or(place);
+            let gone = WorldEvent::AbilityEntityGone {
+                entity: id,
+                position: position.unwrap_or_default(),
+            };
+            events.push(Outgoing::new(session, gone));
+        }
+        events
+    }
+
     /// Whether every player is shown the mob of `id` wherever it stands: one of the world health
     /// bar.
     fn shown_everywhere(&self, id: EntityId) -> bool {
@@ -235,8 +308,13 @@ enum Change {
 impl Instance {
     /// The player of `session` who just joined is shown the live mobs within the enter radius of
     /// where it stands and those of the world health bar, where they stood at the last tick (their
-    /// births' places before any): what its join's [`Instance::show_mobs`] then shows it.
+    /// births' places before any), and their standing casts: what its join's
+    /// [`Instance::show_mobs`] then shows it. It was told of no cast before, though its session
+    /// was here once.
     pub(crate) fn sight_at_join(&mut self, session: SessionId) {
+        for told in self.sim.ents.told.values_mut() {
+            told.retain(|&other| other != session);
+        }
         let sim = &self.sim;
         let (Some((enter, _)), Some(player)) = (sim.sights.band, sim.players.get(&session)) else {
             return;
@@ -254,7 +332,16 @@ impl Instance {
             .collect();
         for mob in near {
             self.sim.sights.admit(session, mob);
+            self.sim.tell_casts(session, mob);
         }
+    }
+
+    /// The standing casts of the mob `mob` that the player of `session` is told of, as it is
+    /// shown them after their births ([`Sim::shown_cast`]).
+    pub(crate) fn shown_casts(&self, session: SessionId, mob: EntityId) -> Vec<WorldEvent> {
+        let told = self.sim.casts_of(mob).into_iter();
+        let told = told.filter(|&id| self.sim.told_cast(session, id));
+        told.flat_map(|id| self.sim.shown_cast(id)).collect()
     }
 
     /// The sight sweep of the tick at `now` (module docs): the mobs removed since drop out of every
@@ -295,12 +382,15 @@ impl Instance {
             match change {
                 Change::Drop(session, mob, position) => {
                     self.sim.sights.drop_mob(session, mob);
+                    events.extend(self.sim.drop_casts(session, mob));
                     let gone = WorldEvent::MobRemoved { mob, position };
                     events.push(Outgoing::new(session, gone));
                 }
                 Change::Show(session, mob) => {
                     self.sim.sights.admit(session, mob);
-                    let shown = self.shown_mob(mob, now);
+                    self.sim.tell_casts(session, mob);
+                    let mut shown = self.shown_mob(mob, now);
+                    shown.extend(self.shown_casts(session, mob));
                     events.extend(shown.into_iter().map(|event| Outgoing::new(session, event)));
                 }
             }

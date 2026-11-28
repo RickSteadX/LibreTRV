@@ -115,6 +115,17 @@ pub(crate) struct Playing {
 }
 
 impl Minion {
+    /// What tells this minion `id`'s activation: a walker's, naming its brain, else the plain one.
+    pub(crate) fn activation(&self, id: EntityId) -> WorldEvent {
+        match &self.walker {
+            Some(_) => WorldEvent::WalkerActivated {
+                minion: id,
+                brain: self.behaviour.class.clone(),
+            },
+            None => WorldEvent::MinionActivated { minion: id },
+        }
+    }
+
     /// A minion of `behaviour` at `home`, its slot 0's ability `item`, not yet active.
     pub(crate) fn new(behaviour: Behaviour, home: [i32; 3], item: Option<EntityId>) -> Self {
         Self {
@@ -327,6 +338,7 @@ impl Sim {
         };
         debug!(entity = %id, prefab = %prefab.path, "minion spawned");
         let event = WorldEvent::MinionSpawned(view);
+        self.keep_birth(id, &event);
         let mut events: Vec<Outgoing> = told
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()))
@@ -491,13 +503,7 @@ impl Sim {
             return Vec::new();
         };
         minion.active = true;
-        let event = match &minion.walker {
-            Some(_) => WorldEvent::WalkerActivated {
-                minion: id,
-                brain: minion.behaviour.class.clone(),
-            },
-            None => WorldEvent::MinionActivated { minion: id },
-        };
+        let event = minion.activation(id);
         let told = self.ents.told.get(&id).map_or(&[][..], Vec::as_slice);
         self.to_told(told, &event)
     }

@@ -238,7 +238,7 @@ impl WorldHost {
         let (account, entity) = (member.account, member.entity);
         let held = u64::try_from(item)
             .ok()
-            .and_then(|id| self.registry.inventory(session)?.find(EntityId(id)))
+            .and_then(|id| self.registry.inventory(session)?.usable(EntityId(id)))
             .map(|(kind, at, slot)| (kind, at, slot.item.prefab.clone()));
         let Some((kind, at, prefab)) = held else {
             debug!(session = %session, "a consume of an item the player does not hold");

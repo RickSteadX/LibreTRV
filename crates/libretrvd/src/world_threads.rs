@@ -10,7 +10,9 @@
 //!
 //! A player that changes world leaves its old world on that world's thread and joins the new one
 //! on another, so the join waits for the leave: the account's [`Seats`] seat is taken at the join
-//! and given back once the leave ran, its writes done, and the next join reads what it wrote.
+//! and given back once the leave ran, its writes done, and the next join reads what it wrote. A
+//! write the leave could not do goes with the seat to the store thread's host, which gives the
+//! seat back once it is written (`crate::world::host`'s `unsaved` module).
 //!
 //! The world connections run no checkpoint of their own: a commit past 1,000 pages of WAL would
 //! first copy them into the database file on the world's thread, tens of milliseconds on an SD
@@ -24,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use libretrv_store::{AccountId, Store};
-use libretrv_world::WorldError;
+use libretrv_world::{SessionId, WorldError};
 use tokio::sync::OwnedMutexGuard;
 use tracing::{debug, info, warn};
 
@@ -189,18 +191,37 @@ impl WorldThreads {
     }
 }
 
+/// The job that takes `session`'s player, of `account`, out of its world on the world's thread
+/// (module docs): `seat` goes back once the leave ran, or, with what the leave could not write,
+/// to the host of `store_thread`, which gives it back once that is written.
+pub(crate) fn leave_job(
+    store_thread: WorldHandle,
+    session: SessionId,
+    account: AccountId,
+    seat: Option<SeatGuard>,
+) -> impl FnOnce(&mut Store, &mut WorldHost) + Send + 'static {
+    move |store, world| {
+        world.leave(store, session);
+        let Some(unsaved) = world.hand_over(account) else {
+            return drop(seat);
+        };
+        if !store_thread.post_world(move |store, host| host.carry(store, unsaved, seat)) {
+            warn!(%account, "the store thread is gone; what the leave could not write is lost");
+        }
+    }
+}
+
 /// Each account's seat in the worlds (module docs): taken at its player's join, given back once
 /// its leave of that world ran.
 #[derive(Default)]
 pub(crate) struct Seats(Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>);
 
+/// An account's seat, held.
+pub(crate) type SeatGuard = OwnedMutexGuard<()>;
+
 impl Seats {
     /// `account`'s seat, once its last leave ran; `None` past `wait`.
-    pub(crate) async fn take(
-        &self,
-        account: AccountId,
-        wait: Duration,
-    ) -> Option<OwnedMutexGuard<()>> {
+    pub(crate) async fn take(&self, account: AccountId, wait: Duration) -> Option<SeatGuard> {
         let seat = Arc::clone(lock(&self.0).entry(account).or_default());
         tokio::time::timeout(wait, seat.lock_owned()).await.ok()
     }

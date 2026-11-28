@@ -22,6 +22,7 @@ use libretrv_schema::ParamKind;
 use crate::limits::{FieldBudget, ParseLimits, field_vec};
 use crate::raw::{
     FieldsError, RawField, RawMessage, WireHints, encode_fields, parse_fields, parse_fields_hinted,
+    parse_fields_with,
 };
 
 /// The fields a typed value is decoded from: borrowed from a message the caller keeps, or owned.
@@ -239,6 +240,12 @@ impl EnvelopePayload {
     /// ([`EnvelopePayload::parse_hinted`] reads the inner type's Floats and Results).
     pub fn parse(&self) -> Result<Vec<RawField>, FieldsError> {
         parse_fields(&self.0)
+    }
+
+    /// [`EnvelopePayload::parse`] within `limits` ([`parse_fields_with`]): a sequence over them
+    /// is refused before its fields are allocated.
+    pub fn parse_with(&self, limits: ParseLimits) -> Result<Vec<RawField>, FieldsError> {
+        parse_fields_with(&self.0, limits)
     }
 
     /// Parses the inner fields laid out as type `type_id`, the inner type the envelope's type field

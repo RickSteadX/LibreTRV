@@ -49,8 +49,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use libretrv_codec::typed::Message;
 use libretrv_codec::{Blob, RawMessage};
+use libretrv_content::tables::ItemCatalog;
 use libretrv_entity::{ComponentView, EntityView, UpdateView, Val};
 use libretrv_world::inventory::ContainerKind;
+use libretrv_world::new_start::NewStart;
 use libretrv_world::{ItemStack, PlotSpec};
 use tracing::{error, warn};
 
@@ -685,6 +687,8 @@ pub struct HubEntry {
     highest_entity_id: u64,
     players: Arc<PlayerBuilder>,
     starter: Option<i64>,
+    /// The new-account start a fresh account is put on ([`HubEntry::with_new_start`]).
+    new_start: Option<NewStart>,
     /// The Daily Bonus service's index in `services` and it on each weekday ([`daily_bonus_days`]).
     daily_bonus: Option<(usize, Vec<Part<ServiceEntity>>)>,
     /// The contests service's index in `services` ([`service_taking`]).
@@ -875,6 +879,7 @@ impl HubEntry {
             highest_entity_id: file.max_entity_id(),
             players,
             starter,
+            new_start: None,
             daily_bonus,
             contests,
             challenge,
@@ -1188,6 +1193,7 @@ impl HubEntry {
             highest_entity_id: self.highest_entity_id,
             players: Arc::clone(&self.players),
             starter: self.starter,
+            new_start: self.new_start.clone(),
             daily_bonus,
             contests,
             challenge,
@@ -1664,6 +1670,36 @@ impl HubEntry {
     #[must_use]
     pub fn starter_items(&self) -> Vec<(ContainerKind, usize, ItemStack)> {
         self.players.starter_items(self.starter)
+    }
+
+    /// This entry putting each account trvd first loads holding nothing on the new-account start
+    /// (`libretrv_world::new_start`, `world.new_account_start`): data/new_account.yaml's, with
+    /// the weapons of [`HubEntry::starter_items`] (new accounts start owning the starter class),
+    /// and only the stacks of items `items` has (every stack for content that read no items);
+    /// with `tutorial` its accounts begin in the tutorial (`world.tutorial`,
+    /// [`NewStart::tutorial`]). Without it, as [`HubEntry::new`] makes it, every account keeps
+    /// the older start.
+    #[must_use]
+    pub fn with_new_start(mut self, items: &ItemCatalog, tutorial: bool) -> Self {
+        let weapons = self.starter_items().into_iter();
+        let weapons = weapons.filter(|(kind, ..)| *kind == ContainerKind::Class);
+        let mut start = NewStart::builtin().clone().with_starter(weapons);
+        start.tutorial = tutorial;
+        let start = start.keeping(|stack| {
+            let kept = items.is_empty() || items.get(&stack.prefab).is_some();
+            if !kept {
+                warn!(item = %stack.prefab, "a new account's starter item the install lacks; left out");
+            }
+            kept
+        });
+        self.new_start = Some(start);
+        self
+    }
+
+    /// The new-account start ([`HubEntry::with_new_start`]), when fresh accounts go on it.
+    #[must_use]
+    pub fn new_start(&self) -> Option<&NewStart> {
+        self.new_start.as_ref()
     }
 
     /// The profile of an entry trvd did not fill in: no name, the starter class (without one the

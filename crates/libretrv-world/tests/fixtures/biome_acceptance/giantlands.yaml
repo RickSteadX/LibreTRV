@@ -1,0 +1,35 @@
+# Acceptance statistics of the Sundered Uplands' layers (design wg2 section 6.3; unit G1). OBSERVED values of the
+# capture of 2026-11-26 (biome/giantlands_01, worlds 30 and 32; survey-giantlands-layers sections 2 and 5), metric
+# names as the wg2 toolkit's. Statistics only: no column, map or position. The ramps' rows are
+# giantlands-connectors.yaml's.
+#
+# quick: per-column rules that hold on any sample, checked by the default `cargo test`
+#   (adventure::shapes::giantlands::tests).
+# full: distributions over at least 256 contiguous map columns per seed, 4 seeds (TRV_BIOME_FULL=1); they need the
+#   ramps too, so they are judged on the layers and the ramps together.
+giantlands_01:
+  status: active
+  tiers: [10, 13]                            # the official columns' tiers (worlds 30 and 32)
+  official_pure: 5724                        # the official pure map columns: the full sample's size
+  exclude: [ramp_discs, spawn_plateau]       # discs are r <= R + 2; the plateau is the spawn's radius and ramp
+  quick:
+    solid_through_pct:  {official: 0.0, max: 0.2}                # floor solid through y 80-121 (connectors 7)
+    top_80_119_pct:     {official: 1.4, max: 1.0, where: "outside discs, >= 24 from other zones"}  # 1.4 overall, mostly treads
+    slope_2_31_pct:     {official: 2.0, max: 3.0}                # steps of 2 to 31 between neighbouring tops
+    floor_ge_100_pct:   {official: 0.005, max: 0.1, where: ">= 24 from other zones"}
+    vertical_rule_pct:  {official: 100, min: 95}                 # bottom = 127 - floor(T/3), top = bottom + T - 1
+    slab_near_zone_border: {official: 0, max: 0, within: 4}      # warped outline
+    plants_by_level_pct: {official: 100, min: 95}                # upper kinds only on plate tops, lower on the floor
+  full:
+    covered_pct:        {official: 66.1, range: [60, 71]}
+    layers_major:       {official: [33.9, 63.6, 2.5], tol: [5, 5, "<= 5"]}
+    major_2_0_bottom_q: {official: [124, 126, 127], tol: 1}
+    major_2_0_top_q:    {official: [127, 129, 132], tol: 1}
+    major_2_1_top_q:    {official: [52, 61, 69], tol: 3}         # the floor under the slab
+    major_1_0_top_q:    {official: [56, 64, 72], tol: 3}         # the open floor
+    t_share:            {official: [19.0, 17.6, 15.3, 11.9, 28.1, 8.1], tol: 5}   # T 1/2/3/4/5-8/9+
+    gap_bins_32_64:     {official: [45.1, 45.4], tol: 6}
+    thick_all_bins:     {official: [7.9, 14.5, 14.5, 7.1], tol: [3, 4, 4, 3]}
+    slope_bins_0_1_32:  {official: [80.0, 13.8, 4.1], tol: [5, 6, 1.2]}
+    surface_q_10_50_90: {official: [61, 128, 132], tol: [3, 1, 1]}
+    edge_profile_t:     {official: [1.4, 2.7, 4.6, 6.4, 7.7], tol: [0.4, 0.6, 0.8, 1.0, 1.2]}

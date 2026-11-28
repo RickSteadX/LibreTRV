@@ -1,0 +1,1160 @@
+//! Per-biome ground shapes (the wg2 redo, docs/worldgen.md section 6): each zone's ground comes
+//! from a [`Shape`], built from its row of `data/shapes/<family>.yaml` ([`data`]), else the legacy
+//! shape of its data/biomes.yaml `ground` row ([`legacy::Legacy`]).
+//!
+//! A block column runs: zone (warped) -> blend of the sites' [`Shape::field`]s -> legacy lakes ->
+//! plateau -> [`Shape::settle`] (height, liquid, `extra`, stored in the column's `Natural`) ->
+//! floors ([`Pad`]) -> [`Shape::compose`] ([`Layers`]) -> the profile. Whatever plans (dungeons,
+//! lots, shrines, [`Shape::spawn_floor`]) reads only the stored `Natural`, through
+//! [`Shape::plan_height`] and [`Shape::upper`], never the profile, so planning cannot recurse
+//! through the floors it plans.
+//!
+//! Determinism (as the rest of the ground): integer draws through `mix`, `f64` operations each
+//! exactly rounded or [`toolbox::detmath`], no libm transcendental, no hash-map order in any output.
+#![allow(
+    dead_code,
+    reason = "the contract the wave-1 shape units build on (design wg2 section 7); unit X drops it"
+)]
+
+use std::any::Any;
+use std::cell::{OnceCell, RefCell};
+use std::fmt;
+use std::sync::Arc;
+
+use libretrv_content::kiwi::Cell;
+
+use super::{
+    AIR_CELL, AdventureGround, CAVE_AIR, Heights, MAX_GROUND, Natural, Plant, PointMap, Sites,
+    water,
+};
+use crate::columns::{FNV_START, column_origin, fnv};
+use crate::worldgen::{mix, smoothstep};
+use crate::worlds::{Biome, BiomeGen, ZoneRecipe};
+use crate::zones::ZoneLayout;
+
+pub(crate) mod data;
+pub(crate) mod legacy;
+pub(crate) mod toolbox;
+
+#[cfg(test)]
+mod harness;
+#[cfg(test)]
+pub(super) mod tests;
+
+mod candy;
+mod dino;
+mod dragon;
+mod fae;
+mod frontier;
+mod giantlands;
+mod highlands;
+mod isles;
+mod neon;
+mod peaceful;
+mod spires;
+mod tundra;
+mod undead;
+
+pub(crate) use data::ShapeRow;
+pub(crate) use legacy::Legacy;
+
+/// How far a new shape's field reaches into its neighbours' side of a border, in blocks, where its
+/// row sets no `blend` (design wg2 2.3: the official interior level comes back 16 to 24 blocks in).
+pub(crate) const DEFAULT_REACH: f64 = 24.0;
+
+/// A shape family: one module under `shapes/`, one file `data/shapes/<name>.yaml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Family {
+    Giantlands,
+    Highlands,
+    Peaceful,
+    Undead,
+    Fae,
+    Frontier,
+    Tundra,
+    Candy,
+    Dragon,
+    Dino,
+    Isles,
+    Spires,
+    Neon,
+}
+
+impl Family {
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Giantlands,
+        Self::Highlands,
+        Self::Peaceful,
+        Self::Undead,
+        Self::Fae,
+        Self::Frontier,
+        Self::Tundra,
+        Self::Candy,
+        Self::Dragon,
+        Self::Dino,
+        Self::Isles,
+        Self::Spires,
+        Self::Neon,
+    ];
+
+    /// Its data file's and module's name.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Giantlands => "giantlands",
+            Self::Highlands => "highlands",
+            Self::Peaceful => "peaceful",
+            Self::Undead => "undead",
+            Self::Fae => "fae",
+            Self::Frontier => "frontier",
+            Self::Tundra => "tundra",
+            Self::Candy => "candy",
+            Self::Dragon => "dragon",
+            Self::Dino => "dino",
+            Self::Isles => "isles",
+            Self::Spires => "spires",
+            Self::Neon => "neon",
+        }
+    }
+
+    /// The family of a biome's zones; none for the sea, Radiant Ruins land and the Sky Realm,
+    /// which keep their own grounds.
+    pub(crate) fn of(biome: Biome) -> Option<Self> {
+        Some(match biome {
+            Biome::Highlands => Self::Highlands,
+            Biome::Peaceful => Self::Peaceful,
+            Biome::Undead => Self::Undead,
+            Biome::Fae => Self::Fae,
+            Biome::Frontier => Self::Frontier,
+            Biome::Tundra => Self::Tundra,
+            Biome::Candy => Self::Candy,
+            Biome::Dragon => Self::Dragon,
+            Biome::Dino => Self::Dino,
+            Biome::Giantlands => Self::Giantlands,
+            Biome::Isles => Self::Isles,
+            Biome::Spires => Self::Spires,
+            Biome::NeonCity => Self::Neon,
+            Biome::Sea | Biome::Radiant | Biome::RadiantIslands | Biome::RadiantBigIsland => {
+                return None;
+            }
+        })
+    }
+
+    /// The shape its row `build.row` names, built by its module.
+    fn build(self, build: &Build) -> Result<Arc<dyn Shape>, String> {
+        match self {
+            Self::Giantlands => giantlands::build(build),
+            Self::Highlands => highlands::build(build),
+            Self::Peaceful => peaceful::build(build),
+            Self::Undead => undead::build(build),
+            Self::Fae => fae::build(build),
+            Self::Frontier => frontier::build(build),
+            Self::Tundra => tundra::build(build),
+            Self::Candy => candy::build(build),
+            Self::Dragon => dragon::build(build),
+            Self::Dino => dino::build(build),
+            Self::Isles => isles::build(build),
+            Self::Spires => spires::build(build),
+            Self::Neon => neon::build(build),
+        }
+    }
+}
+
+/// The seeds a shape's noises take (design wg2 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Seeds {
+    /// The ground's own seed (the world's, mixed).
+    pub(crate) world: u64,
+    /// The zone's row's, as the legacy fields take it: `mix(world ^ FNV(row name))`.
+    pub(crate) zone: u64,
+    /// The shape row's key's, `mix(world ^ FNV(key))`, so two paths of one family differ.
+    pub(crate) key: u64,
+    /// The family's, `mix(world ^ FNV(file name))`, for the fields its paths share.
+    pub(crate) family: u64,
+}
+
+/// What a family's module builds a shape from.
+pub(crate) struct Build {
+    /// The row's key: a biome path's last part or the family's biome name.
+    pub(crate) key: &'static str,
+    pub(crate) row: &'static ShapeRow,
+    /// The family file's `shared:` block, if it has one.
+    pub(crate) shared: Option<&'static serde_norway::Value>,
+    /// The zone's data/biomes.yaml row: its cells, plants and look.
+    pub(crate) biome: &'static BiomeGen,
+    pub(crate) seeds: Seeds,
+}
+
+/// The level of a column a floor, a seat or a plant stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Level {
+    /// The ground under the column's height.
+    Base,
+    /// The highest `level` run over it ([`Add::level`]): a slab, a canopy.
+    Upper,
+}
+
+/// A column's floor from the dungeons, lots and shrines near it (design wg2 3.3 step 7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pad {
+    /// The level the floors stand on.
+    pub(crate) level: Level,
+    /// The height the floors ease the column to: its Base height for a Base pad (as before the
+    /// shapes), the top a shape flattens its upper run to for an Upper pad.
+    pub(crate) y: i32,
+    /// How strongly the floors pull, 0 (the column's own ground) to 1 (on a floor).
+    pub(crate) ease: f64,
+}
+
+impl Pad {
+    /// The column's own ground at `y`, no floor near.
+    pub(crate) fn none(y: i32) -> Self {
+        Self {
+            level: Level::Base,
+            y,
+            ease: 0.0,
+        }
+    }
+
+    /// The column's Base height under this pad, `natural` its own: an Upper pad leaves it.
+    pub(crate) fn base(&self, natural: &Natural) -> i32 {
+        match self.level {
+            Level::Base => self.y,
+            Level::Upper => natural.height,
+        }
+    }
+}
+
+/// The levels of a block column: its Base height and the top of its upper run, if it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Levels {
+    pub(crate) base: i32,
+    pub(crate) upper: Option<i32>,
+}
+
+/// The kind of a column's liquid top: three bits in the packed `Natural`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LiquidKind {
+    #[default]
+    Water,
+    Lava,
+    Plasma,
+    Chocolate,
+}
+
+impl LiquidKind {
+    pub(crate) const ALL: [Self; 4] = [Self::Water, Self::Lava, Self::Plasma, Self::Chocolate];
+
+    /// Its still kind (FACT, data/liquids.yaml's rows).
+    pub(crate) fn still(self) -> u16 {
+        match self {
+            Self::Water => super::WATER_KIND,
+            Self::Lava => 67,
+            Self::Plasma => 70,
+            Self::Chocolate => 80,
+        }
+    }
+
+    /// Its cell `depth` blocks under its top: the sea's water ([`water`]); the other kinds' still
+    /// cell, value and light 0 (ours until their units measure them).
+    pub(crate) fn cell(self, depth: i32) -> Cell {
+        match self {
+            Self::Water => water(depth),
+            other => Cell {
+                kind: other.still(),
+                data: 0,
+                light: 0,
+            },
+        }
+    }
+
+    pub(crate) fn bits(self) -> u8 {
+        match self {
+            Self::Water => 0,
+            Self::Lava => 1,
+            Self::Plasma => 2,
+            Self::Chocolate => 3,
+        }
+    }
+
+    pub(crate) fn of_bits(bits: u8) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.bits() == bits & 7)
+            .unwrap_or_default()
+    }
+}
+
+/// A run of another stone under the soil, `from_depth` to `to_depth` blocks under the top, both
+/// inclusive: the 3:0 hex-border wedge, a residual band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AltStone {
+    pub(crate) from_depth: i32,
+    pub(crate) to_depth: i32,
+    pub(crate) cell: Cell,
+}
+
+/// A ground whose stone is strata by absolute `y` (candy's): `cell(height, y)` for every cell under
+/// the soil.
+pub(crate) struct Strata {
+    pub(crate) cell: fn(i32, i32) -> Cell,
+}
+
+impl fmt::Debug for Strata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Strata")
+    }
+}
+
+impl PartialEq for Strata {
+    /// The same rule: the same static.
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+/// What a band holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum BandKind {
+    /// Covered air: [`CAVE_AIR`], light 0.
+    Air,
+    /// Liquid of `kind` up to `top`, covered air above it within the band.
+    Liquid { top: u8, kind: LiquidKind },
+    /// A run of another solid cell.
+    Solid(Cell),
+}
+
+/// A band of absolute `y`, `low` to `high` inclusive, at or under a column's height: a void (lens,
+/// hall, cave layer), a flooded hall, a stratum. The foundation cuts every band under the column's
+/// floor ([`Layers::clip_bands`]); a void's floor takes cave plants and floor ore at any depth, and
+/// nothing digs a liquid band's cells.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Band {
+    pub(crate) low: u8,
+    pub(crate) high: u8,
+    pub(crate) kind: BandKind,
+}
+
+impl Band {
+    /// Whether it holds `y`.
+    pub(crate) fn holds(&self, y: i32) -> bool {
+        (i32::from(self.low)..=i32::from(self.high)).contains(&y)
+    }
+
+    fn cell(&self, y: i32) -> Option<Cell> {
+        if !self.holds(y) {
+            return None;
+        }
+        Some(match self.kind {
+            BandKind::Air => CAVE_AIR,
+            BandKind::Liquid { top, kind } if y <= i32::from(top) => kind.cell(i32::from(top) - y),
+            BandKind::Liquid { .. } => CAVE_AIR,
+            BandKind::Solid(cell) => cell,
+        })
+    }
+}
+
+/// A solid run above a column's height, `low` to `high` inclusive: `top` its highest cell, `body`
+/// the rest, air at `low + k` where bit `k` of `holes` is set. A `level` run is walked on: a
+/// slab, a canopy, the ground of the column's upper level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Add {
+    pub(crate) low: u8,
+    pub(crate) high: u8,
+    pub(crate) top: Cell,
+    pub(crate) body: Cell,
+    pub(crate) holes: u16,
+    pub(crate) level: bool,
+}
+
+impl Add {
+    /// A run of `cell` from `low` to `high`, `None` where it would be empty or leave the column.
+    pub(crate) fn of(low: i32, high: i32, cell: Cell, level: bool) -> Option<Self> {
+        let (low, high) = (u8::try_from(low).ok()?, u8::try_from(high).ok()?);
+        (high >= low).then_some(Self {
+            low,
+            high,
+            top: cell,
+            body: cell,
+            holes: 0,
+            level,
+        })
+    }
+
+    /// Whether it holds a block at `y`.
+    pub(crate) fn holds(&self, y: i32) -> bool {
+        let (low, high) = (i32::from(self.low), i32::from(self.high));
+        if y < low || y > high {
+            return false;
+        }
+        let k = y - low;
+        k >= 16 || self.holes & (1 << k) == 0
+    }
+
+    fn cell(&self, y: i32) -> Option<Cell> {
+        self.holds(y).then_some(if y == i32::from(self.high) {
+            self.top
+        } else {
+            self.body
+        })
+    }
+}
+
+/// What a column is made of besides its height (design wg2 3.4): fixed size and `Copy`, so the
+/// profile memo keeps it whole. The plain ground's fields come first and [`Layers::seal`] notes
+/// what else it holds, so that a column's cells, read for every `y`, touch one cache line where
+/// it holds nothing else (most columns).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C)]
+pub(crate) struct Layers {
+    pub(crate) surface: Cell,
+    pub(crate) soil: Cell,
+    pub(crate) stone: Cell,
+    /// The first stone's depth under the top.
+    pub(crate) soil_depth: i32,
+    /// The kind of the column's liquid top.
+    pub(crate) liquid: LiquidKind,
+    /// Nothing grows on the column's top (a shore's sand).
+    pub(crate) plantless: bool,
+    /// What it holds besides the plain ground, bits of `HOLDS_*` ([`Layers::seal`]).
+    holds: u8,
+    /// A cell that takes the surface's place (plasma, mesa rock, a cover's dirt).
+    pub(crate) top: Option<Cell>,
+    /// Other stones in depth ranges under the soil, the first that holds a depth taking it.
+    pub(crate) alt: [Option<AltStone>; 2],
+    pub(crate) strata: Option<&'static Strata>,
+    /// Bands at or under the height, the first that holds a `y` taking it.
+    pub(crate) bands: [Option<Band>; 3],
+    /// Runs above the height, the first that holds a `y` taking it.
+    pub(crate) adds: [Option<Add>; 4],
+    /// The plant on the upper level, at its top + 1; the foundation sets it ([`Shape::plants`]).
+    pub(crate) upper_plant: Option<(Cell, &'static Plant)>,
+}
+
+/// [`Layers::seal`]'s bits: runs, bands, another top or stone under the soil, an upper plant.
+const HOLDS_ADDS: u8 = 1;
+const HOLDS_BANDS: u8 = 2;
+const HOLDS_DEEP: u8 = 4;
+const HOLDS_UPPER_PLANT: u8 = 8;
+
+impl Layers {
+    /// Surface over `soil_depth - 1` cells of soil over stone, nothing else.
+    pub(crate) fn plain(surface: Cell, soil: Cell, soil_depth: i32, stone: Cell) -> Self {
+        Self {
+            surface,
+            soil,
+            stone,
+            soil_depth,
+            liquid: LiquidKind::Water,
+            plantless: false,
+            holds: 0,
+            top: None,
+            alt: [None; 2],
+            strata: None,
+            bands: [None; 3],
+            adds: [None; 4],
+            upper_plant: None,
+        }
+    }
+
+    /// Notes what it holds besides the plain ground, for [`Layers::cell`]: the foundation seals
+    /// a column's layers once they are made.
+    pub(crate) fn seal(&mut self) {
+        let any = |held: bool, bit: u8| if held { bit } else { 0 };
+        let deep =
+            self.top.is_some() || self.strata.is_some() || self.alt.iter().any(Option::is_some);
+        self.holds = any(self.adds.iter().any(Option::is_some), HOLDS_ADDS)
+            | any(self.bands.iter().any(Option::is_some), HOLDS_BANDS)
+            | any(deep, HOLDS_DEEP)
+            | any(self.upper_plant.is_some(), HOLDS_UPPER_PLANT);
+    }
+
+    /// The cell at `y` of a sealed column whose top lies at `height`, its liquid's at `water` and
+    /// whose plant is `plant` (design wg2 3.4): above the height its runs, its liquid, its plant,
+    /// its upper level's plant, air; at or under it its bands, then its ground. The floor's layers
+    /// are the profile's. Every cell of a column made comes here: the plain ground's inline.
+    #[inline]
+    pub(crate) fn cell(
+        &self,
+        height: i32,
+        water: i32,
+        plant: Option<(Cell, &'static Plant)>,
+        y: i32,
+    ) -> Cell {
+        if self.holds != 0 {
+            return self.cell_held(height, water, plant, y);
+        }
+        if y > height {
+            if y <= water {
+                return self.liquid.cell(water - y);
+            }
+            return match plant {
+                Some((plant, _)) if y == height + 1 => plant,
+                _ => AIR_CELL,
+            };
+        }
+        match height - y {
+            0 => self.surface,
+            depth if depth < self.soil_depth => self.soil,
+            _ => self.stone,
+        }
+    }
+
+    /// [`Layers::cell`] where the column holds more than the plain ground.
+    #[inline(never)]
+    fn cell_held(
+        &self,
+        height: i32,
+        water: i32,
+        plant: Option<(Cell, &'static Plant)>,
+        y: i32,
+    ) -> Cell {
+        if y > height {
+            if self.holds & HOLDS_ADDS != 0
+                && let Some(cell) = self.add_cell(y)
+            {
+                return cell;
+            }
+            if y <= water {
+                return self.liquid.cell(water - y);
+            }
+            if y == height + 1
+                && let Some((plant, _)) = plant
+            {
+                return plant;
+            }
+            if self.holds & HOLDS_UPPER_PLANT != 0
+                && let Some((plant, _)) = self.upper_plant
+                && Some(y - 1) == self.upper_top()
+            {
+                return plant;
+            }
+            return AIR_CELL;
+        }
+        if self.holds & HOLDS_BANDS != 0
+            && let Some(cell) = self.band_cell(y)
+        {
+            return cell;
+        }
+        if self.holds & HOLDS_DEEP != 0 {
+            return self.ground_cell(height, y);
+        }
+        match height - y {
+            0 => self.surface,
+            depth if depth < self.soil_depth => self.soil,
+            _ => self.stone,
+        }
+    }
+
+    /// `add` in the first free slot; `false` when all four are taken.
+    pub(crate) fn push_add(&mut self, add: Add) -> bool {
+        match self.adds.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => {
+                *slot = Some(add);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `band` in the first free slot; `false` when all three are taken.
+    pub(crate) fn push_band(&mut self, band: Band) -> bool {
+        match self.bands.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => {
+                *slot = Some(band);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The cell of the first run holding `y`.
+    pub(crate) fn add_cell(&self, y: i32) -> Option<Cell> {
+        self.adds.iter().flatten().find_map(|add| add.cell(y))
+    }
+
+    /// Whether a run holds a block at `y`.
+    pub(crate) fn in_add(&self, y: i32) -> bool {
+        self.adds.iter().flatten().any(|add| add.holds(y))
+    }
+
+    /// The cell of the first band holding `y`.
+    pub(crate) fn band_cell(&self, y: i32) -> Option<Cell> {
+        self.bands.iter().flatten().find_map(|band| band.cell(y))
+    }
+
+    /// Its bands once sealed: none at one test where it holds none (most columns), as the caves
+    /// and the ore ask for every cell under a column's top.
+    #[inline]
+    fn sealed_bands(&self) -> impl Iterator<Item = &Band> {
+        let bands: &[Option<Band>] = if self.holds & HOLDS_BANDS != 0 {
+            &self.bands
+        } else {
+            &[]
+        };
+        bands.iter().flatten()
+    }
+
+    /// The kind of the first band holding `y`, of a sealed column.
+    #[inline]
+    fn band_kind(&self, y: i32) -> Option<BandKind> {
+        self.sealed_bands()
+            .find(|band| band.holds(y))
+            .map(|band| band.kind)
+    }
+
+    /// Whether `y` lies in a void band's covered air, of a sealed column.
+    #[inline]
+    pub(crate) fn band_air(&self, y: i32) -> bool {
+        self.band_kind(y) == Some(BandKind::Air)
+    }
+
+    /// Whether `y` lies in a liquid band, its liquid or the covered air over it, of a sealed
+    /// column: no cave, ore or plant takes those cells.
+    #[inline]
+    pub(crate) fn in_liquid_band(&self, y: i32) -> bool {
+        matches!(self.band_kind(y), Some(BandKind::Liquid { .. }))
+    }
+
+    /// Its void bands, of a sealed column.
+    #[inline]
+    pub(crate) fn air_bands(&self) -> impl Iterator<Item = &Band> {
+        self.sealed_bands()
+            .filter(|band| band.kind == BandKind::Air)
+    }
+
+    /// Its bands cut under a roof at `roof`, each band's highest `y` at most that and a band left
+    /// empty dropped; all dropped where the column is `cleared` (design wg2 3.4): a floor that
+    /// lowers the column after its shape settled it then opens no void under the floor, nor
+    /// under a dungeon's pieces or a lot.
+    pub(crate) fn clip_bands(&mut self, roof: i32, cleared: bool) {
+        for slot in &mut self.bands {
+            let Some(band) = slot else {
+                continue;
+            };
+            if cleared || roof < i32::from(band.low) {
+                *slot = None;
+            } else if roof < i32::from(band.high) {
+                // At least the band's `low` here: it fits.
+                band.high = roof as u8;
+            }
+        }
+    }
+
+    /// Whether its top cell is a liquid's, flush with the ground (neon's plasma): no plant grows
+    /// on it, no body stands on it.
+    pub(crate) fn flush(&self) -> bool {
+        self.top
+            .is_some_and(|top| crate::block_kinds::liquid(top.kind))
+    }
+
+    /// The ground's cell `height - y` blocks under a top at `height`, bands aside.
+    pub(crate) fn ground_cell(&self, height: i32, y: i32) -> Cell {
+        let depth = height - y;
+        if depth == 0 {
+            return self.top.unwrap_or(self.surface);
+        }
+        if depth < self.soil_depth {
+            return self.soil;
+        }
+        let alt = self.alt.iter().flatten();
+        if let Some(alt) = alt
+            .clone()
+            .find(|alt| (alt.from_depth..=alt.to_depth).contains(&depth))
+        {
+            return alt.cell;
+        }
+        match self.strata {
+            Some(strata) => (strata.cell)(height, y),
+            None => self.stone,
+        }
+    }
+
+    /// The top of the highest `level` run: the upper level's ground (design wg2 3.6).
+    pub(crate) fn upper_top(&self) -> Option<i32> {
+        (self.adds.iter().flatten())
+            .filter(|add| add.level)
+            .map(|add| i32::from(add.high))
+            .max()
+    }
+
+    /// The `level` runs: each upper ground's lowest and highest `y`.
+    pub(crate) fn levels(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        (self.adds.iter().flatten())
+            .filter(|add| add.level)
+            .map(|add| (i32::from(add.low), i32::from(add.high)))
+    }
+
+    /// The highest `y` any run reaches.
+    pub(crate) fn highest_add(&self) -> Option<i32> {
+        (self.adds.iter().flatten())
+            .map(|add| i32::from(add.high))
+            .max()
+    }
+}
+
+/// What [`Shape::settle`] gives a column: its height, its liquid top and its shape's own bits,
+/// kept in its `Natural`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Settled {
+    pub(crate) height: i32,
+    /// Its liquid's top and kind: liquid over the height up to the top; a top at the height with
+    /// a liquid [`Layers::top`] is a flush one (neon's plasma).
+    pub(crate) liquid: Option<(i32, LiquidKind)>,
+    pub(crate) extra: u32,
+}
+
+impl Settled {
+    /// The blended height rounded, no liquid, no bits.
+    pub(crate) fn plain(blended: f64) -> Self {
+        Self {
+            // Within the column's height after the foundation's clamp: the conversion is exact.
+            height: blended.round() as i32,
+            liquid: None,
+            extra: 0,
+        }
+    }
+}
+
+/// The settled cells of a map column whose liquids flowed at generation (design wg2 3.10): neon's
+/// spills, dragon02's springs. The column puts them in its air over the ground, under the
+/// decorations, the surface ore and the wild plants.
+#[derive(Debug, Default)]
+pub(crate) struct Overlay {
+    /// Cells by world `x`, `y`, `z`, sorted.
+    pub(crate) cells: Vec<([i32; 3], Cell)>,
+}
+
+impl Overlay {
+    /// Its cell at the world's `(x, y, z)`, if it settled one there.
+    pub(crate) fn cell(&self, x: i32, y: i32, z: i32) -> Option<Cell> {
+        let found = self.cells.binary_search_by(|(at, _)| at.cmp(&[x, y, z]));
+        found.ok().map(|index| self.cells[index].1)
+    }
+
+    /// The overlays `all` as one, the first's cell where two settled one in the same place.
+    pub(crate) fn merged(all: &[Arc<Self>]) -> Self {
+        let mut cells: Vec<([i32; 3], Cell)> = (all.iter())
+            .flat_map(|overlay| overlay.cells.iter().copied())
+            .collect();
+        // Stable: of the same place's cells, the first overlay's stays first and is kept.
+        cells.sort_by_key(|&(at, _)| at);
+        cells.dedup_by_key(|&mut (at, _)| at);
+        Self { cells }
+    }
+}
+
+/// A stamp kept per lattice cell (design wg2 3.9).
+pub(crate) type Stamp = Option<Arc<dyn Any + Send + Sync>>;
+
+/// A stamp's key: its lattice's salt and the cell.
+pub(crate) type StampKey = (u64, i32, i32);
+
+/// The stamps a reading kept, so that it takes the ground's lock once per lattice cell.
+pub(crate) type StampCache = RefCell<PointMap<StampKey, Stamp>>;
+
+/// What a shape may read of the ground besides its own parameters: the zones, the layout, the
+/// borders, the spawn, the stamps and the seeds; never a height, a cell, a profile or a floor,
+/// so a shape's reads cannot recurse into the column being made.
+#[derive(Clone, Copy)]
+pub(crate) struct GroundCtx<'a> {
+    ground: &'a AdventureGround,
+    zone: Option<usize>,
+    local: Option<&'a StampCache>,
+    /// Whether it serves a compose, which may read the dungeons', lots' and shrines' plans.
+    plans: bool,
+}
+
+impl<'a> GroundCtx<'a> {
+    pub(crate) fn new(ground: &'a AdventureGround, zone: Option<usize>) -> Self {
+        Self {
+            ground,
+            zone,
+            local: None,
+            plans: false,
+        }
+    }
+
+    /// What an overlay reads ([`Shape::overlay`]): the plans too, as nothing that plans reads an
+    /// overlay.
+    pub(crate) fn overlaying(ground: &'a AdventureGround, zone: Option<usize>) -> Self {
+        Self {
+            plans: true,
+            ..Self::new(ground, zone)
+        }
+    }
+
+    /// The zone whose shape asks.
+    pub(crate) fn zone(&self) -> Option<usize> {
+        self.zone
+    }
+
+    /// The zone of the block column `(x, z)` (warped borders, as the client's).
+    pub(crate) fn zone_at(&self, x: i32, z: i32) -> Option<usize> {
+        self.ground.zone_at(x, z)
+    }
+
+    /// The zones' layout.
+    pub(crate) fn layout(&self) -> &'a ZoneLayout {
+        &self.ground.layout
+    }
+
+    /// The zone's seeds.
+    pub(crate) fn seeds(&self) -> Option<Seeds> {
+        self.zone.map(|zone| self.ground.shapes[zone].seeds)
+    }
+
+    /// The spawn, `x` and `z` in blocks.
+    pub(crate) fn spawn(&self) -> [f64; 2] {
+        self.ground.spawn
+    }
+
+    /// The plateau's weight at the block column `(x, z)`: 0 within its radius, 1 past its ramp.
+    pub(crate) fn plateau_weight(&self, x: i32, z: i32) -> f64 {
+        self.ground.plateau_weight(x, z)
+    }
+
+    /// The block column `(x, z)`'s distances to its borders ([`toolbox::borders`]).
+    pub(crate) fn borders(&self, x: i32, z: i32) -> toolbox::borders::Borders {
+        let origin = column_origin(x, z);
+        let ground = self.ground;
+        let sites = ground.naturals.sites(origin, || ground.sites(origin));
+        toolbox::borders::of(ground, &sites, x, z)
+    }
+
+    /// The stamp of the lattice `salt`'s cell `cell`, `make` deciding it the first time; kept for
+    /// the ground's next reads (design wg2 3.9 rule 1). `None` where the cell holds none.
+    pub(crate) fn stamp<T: Any + Send + Sync>(
+        &self,
+        salt: u64,
+        cell: [i32; 2],
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<Arc<T>> {
+        let key = (salt, cell[0], cell[1]);
+        let local = self
+            .local
+            .and_then(|local| local.borrow().get(&key).cloned());
+        let stamp = match local.or_else(|| self.ground.stamps.get(&key)) {
+            Some(stamp) => stamp,
+            None => {
+                let made: Stamp = make().map(|value| Arc::new(value) as Arc<dyn Any + Send + Sync>);
+                self.ground.stamps.put(key, made.clone());
+                made
+            }
+        };
+        if let Some(local) = self.local {
+            local.borrow_mut().insert(key, stamp.clone());
+        }
+        stamp.and_then(|stamp| stamp.downcast::<T>().ok())
+    }
+
+    /// Whether the box of block columns from `low` to `high` comes within `margin` of a dungeon's
+    /// or a spawn shrine's footprint or lies in a lot. Compose-level stamps only: a settle-level
+    /// one would recurse, as planning reads what settle gives (design wg2 3.9 rule 2).
+    pub(crate) fn meets_footprint(&self, low: [i32; 2], high: [i32; 2], margin: i32) -> bool {
+        debug_assert!(self.plans, "settle-level stamps never read the plans");
+        self.ground.meets_footprint(low, high, margin)
+    }
+}
+
+/// What [`Shape::settle`] reads of a block column.
+pub(crate) struct SettleAt<'a> {
+    pub(crate) x: i32,
+    pub(crate) z: i32,
+    /// The blended height, flattened toward the plateau, before rounding.
+    pub(crate) blended: f64,
+    /// The plateau's weight: 0 on it, 1 past its ramp.
+    pub(crate) plateau: f64,
+    pub(crate) ctx: GroundCtx<'a>,
+    sites: Option<&'a Sites>,
+    borders: OnceCell<toolbox::borders::Borders>,
+}
+
+impl<'a> SettleAt<'a> {
+    pub(crate) fn new(
+        ctx: GroundCtx<'a>,
+        sites: Option<&'a Sites>,
+        [x, z]: [i32; 2],
+        blended: f64,
+        plateau: f64,
+    ) -> Self {
+        Self {
+            x,
+            z,
+            blended,
+            plateau,
+            ctx,
+            sites,
+            borders: OnceCell::new(),
+        }
+    }
+
+    /// The column's border distances, worked out once when asked.
+    pub(crate) fn borders(&self) -> &toolbox::borders::Borders {
+        self.borders.get_or_init(|| match self.sites {
+            Some(sites) => toolbox::borders::of(self.ctx.ground, sites, self.x, self.z),
+            None => self.ctx.borders(self.x, self.z),
+        })
+    }
+
+    /// The distance to the column's warped zone outline, infinite far from it (design wg2 3.11):
+    /// what a settle's changes fade to 0 toward.
+    pub(crate) fn border(&self) -> f64 {
+        self.borders().warped_zone
+    }
+}
+
+/// What [`Shape::compose`] reads of a block column.
+pub(crate) struct ComposeAt<'a, 'b> {
+    pub(crate) x: i32,
+    pub(crate) z: i32,
+    pub(crate) natural: Natural,
+    /// The padded Base height: the profile's height.
+    pub(crate) height: i32,
+    /// The Upper pad, where floors stand on the upper level.
+    pub(crate) upper: Option<Pad>,
+    /// The column's liquid top (`DRY` for none).
+    pub(crate) water: i32,
+    /// Within a dungeon's clear margin.
+    pub(crate) bare: bool,
+    /// Bare, or in a lot: nothing natural grows or digs there.
+    pub(crate) cleared: bool,
+    pub(crate) heights: &'a mut Heights<'b>,
+}
+
+impl ComposeAt<'_, '_> {
+    /// What the shape may read of the ground ([`GroundCtx`]), the reading's stamps kept with it.
+    pub(crate) fn ctx(&self) -> GroundCtx<'_> {
+        GroundCtx {
+            ground: self.heights.ground,
+            zone: self.natural.zone,
+            local: Some(&self.heights.stamps),
+            plans: true,
+        }
+    }
+
+    /// The padded Base height of the block column `(x, z)`, a neighbour's as the reading has it.
+    pub(crate) fn height_at(&mut self, x: i32, z: i32) -> i32 {
+        self.heights.get(x, z)
+    }
+}
+
+/// A zone's ground (design wg2 3.2).
+pub(crate) trait Shape: Send + Sync + fmt::Debug {
+    /// The blend's scalar at `(x, z)`, `inner` how far into the zone (negative outside): cheap,
+    /// independent of the column's zone, defined within twice the reach of the zone's cells.
+    fn field(&self, x: i32, z: i32, inner: f64) -> f64;
+
+    /// For a column whose warped zone is this one: its height, liquid and `extra` from the
+    /// blended, plateau-flattened height. Every change fades to 0 toward the warped border
+    /// ([`SettleAt::border`]) and the plateau; it never reads a neighbour's `Natural`.
+    fn settle(&self, at: &SettleAt<'_>) -> Settled {
+        Settled::plain(at.blended)
+    }
+
+    /// The column's layers from its `Natural`, its padded height and its Upper pad.
+    fn compose(&self, at: &mut ComposeAt<'_, '_>) -> Layers;
+
+    /// The Base height planners read (dungeons, lots, shrines): a pure function of the `Natural`.
+    fn plan_height(&self, natural: &Natural) -> i32 {
+        natural.height
+    }
+
+    /// The top of the upper level as planners read it, if the column has one.
+    fn upper(&self, natural: &Natural) -> Option<i32> {
+        let _ = natural;
+        None
+    }
+
+    /// The level a floor at `floor` over this column stands on.
+    fn pad_level(&self, natural: &Natural, floor: i32) -> Level {
+        let _ = (natural, floor);
+        Level::Base
+    }
+
+    /// How far around a footprint its floor eases from [`Shape::plan_height`] instead of the
+    /// column's height (design wg2 3.9), in blocks; 0 for none.
+    fn keep_out(&self) -> i32 {
+        0
+    }
+
+    /// How far its field reaches into a neighbour's side of a border, in blocks (design wg2 3.12).
+    fn reach(&self) -> f64;
+
+    /// The height the plateau flattens toward when the spawn stands in its zone.
+    fn base(&self) -> f64;
+
+    /// Where an arrival stands when the spawn stands in its zone, if not on the plateau's base.
+    fn spawn_floor(&self, at: &SettleAt<'_>) -> Option<i32> {
+        let _ = at;
+        None
+    }
+
+    /// Its plants on `level`; `None` takes its biomes.yaml row's, on any level.
+    fn plants(&self, level: Level) -> Option<&'static [Plant]> {
+        let _ = level;
+        None
+    }
+
+    /// Whether the box from `low` to `high` is kept clear of lots (a ramp's disc).
+    fn reserved(&self, ctx: &GroundCtx<'_>, low: [i32; 2], high: [i32; 2]) -> bool {
+        let _ = (ctx, low, high);
+        false
+    }
+
+    /// The settled liquid cells of the map column at `origin` (design wg2 3.10), of its own zone
+    /// or flowed out of it: asked once per map column of every zone near it and kept.
+    fn overlay(&self, origin: [i32; 2], ctx: &GroundCtx<'_>) -> Option<Arc<Overlay>> {
+        let _ = (origin, ctx);
+        None
+    }
+
+    /// The highest `y` it puts a cell at.
+    fn ceiling(&self) -> i32 {
+        MAX_GROUND
+    }
+
+    /// Whether its ground steps by design (flat levels, lattices): the generic smoothness tests
+    /// skip it.
+    fn stepped(&self) -> bool {
+        false
+    }
+
+    /// The least ground over a band, in blocks: the foundation cuts every band this far under the
+    /// column's floor ([`Layers::clip_bands`]).
+    fn min_roof(&self) -> i32 {
+        2
+    }
+
+    /// Its family module's `VERSION`, in the ground's profile id: a change of its code bumps it.
+    fn version(&self) -> u32;
+
+    /// Whether water fills its ground to the sea's level, and its neighbours' as far as it reaches.
+    fn floods(&self) -> bool;
+
+    /// The sand of its shore, a sea's ground: its field reaches less far into land.
+    fn shore(&self) -> Option<Cell>;
+
+    /// The radius of its tunnels in the cave fields' units, 0 for none.
+    fn tunnels(&self) -> f64;
+
+    /// The legacy shape behind it, whose rows keep their own code paths (lakes, sub-biome, caverns).
+    fn legacy(&self) -> Option<&Legacy> {
+        None
+    }
+}
+
+/// A zone's ground: its shape, the seeds it was given, and what the blend and the profile read of
+/// it for every column, read once (its legacy shape's code is then called without dispatch).
+#[derive(Debug, Clone)]
+pub(crate) struct ZoneShape {
+    pub(crate) shape: Arc<dyn Shape>,
+    pub(crate) legacy: Option<Legacy>,
+    pub(crate) seeds: Seeds,
+    pub(crate) floods: bool,
+    pub(crate) shore: bool,
+    pub(crate) reach: f64,
+    pub(crate) tunnels: f64,
+}
+
+impl ZoneShape {
+    pub(crate) fn new(shape: Arc<dyn Shape>, seeds: Seeds) -> Self {
+        Self {
+            legacy: shape.legacy().copied(),
+            seeds,
+            floods: shape.floods(),
+            shore: shape.shore().is_some(),
+            reach: shape.reach(),
+            tunnels: shape.tunnels(),
+            shape,
+        }
+    }
+}
+
+/// The shape of a zone (design wg2 3.1): its path's row of its family's file, else its family's
+/// row, else the legacy shape of `row`, its data/biomes.yaml row; `seeds` its world's and its
+/// row's, the shape row's key's and its family's added.
+///
+/// # Panics
+///
+/// When its row names a shape its family does not build: the data is the crate's own, and the
+/// shapes' tests build every row.
+pub(crate) fn shape_of(zone: &ZoneRecipe, row: &'static BiomeGen, seeds: Seeds) -> ZoneShape {
+    let legacy = || ZoneShape::new(Arc::new(Legacy::new(row, seeds)), seeds);
+    let Some(family) = Family::of(zone.biome) else {
+        return legacy();
+    };
+    let file = data::file(family);
+    let path = zone
+        .official
+        .and_then(|official| official.path.rsplit('/').next());
+    let found = path
+        .and_then(|key| file.rows.get_key_value(key))
+        .or_else(|| file.rows.get_key_value(zone.biome.name()));
+    let Some((key, shape_row)) = found else {
+        return legacy();
+    };
+    let build = Build {
+        key: key.as_str(),
+        row: shape_row,
+        shared: file.shared.as_ref(),
+        biome: row,
+        seeds: Seeds {
+            key: mix(seeds.world ^ salt(key)),
+            family: mix(seeds.world ^ salt(family.name())),
+            ..seeds
+        },
+    };
+    let shape = (family.build(&build))
+        .unwrap_or_else(|error| panic!("data/shapes/{}.yaml: {key}: {error}", family.name()));
+    ZoneShape::new(shape, build.seeds)
+}
+
+/// FNV-1a of `name`, as the ground salts its rows.
+pub(crate) fn salt(name: &str) -> u64 {
+    let mut digest = FNV_START;
+    fnv(&mut digest, name.as_bytes());
+    digest
+}
+
+/// The shapes' part of the profile id: the 13 data files and each zone's shape's version.
+pub(crate) fn digest(shapes: &[ZoneShape]) -> u64 {
+    let mut digest = FNV_START;
+    fnv(&mut digest, &data::digest().to_le_bytes());
+    for zone in shapes {
+        fnv(&mut digest, &zone.shape.version().to_le_bytes());
+    }
+    digest
+}
+
+/// The weights of the sites `near` in a column's blend by the continuous rule (design wg2 3.12),
+/// `reach_of` a site's row's reach: each site's provisional weight at reach [`DEFAULT_REACH`]
+/// weighs the rows' reaches into the column's, and each site reaches the lesser of its own and
+/// the column's. A site's weight is a continuous function of the position, so no weight jumps
+/// where the nearest site changes.
+pub(crate) fn blend_weights(
+    distances: &[f64],
+    reach_of: impl Fn(usize) -> f64,
+) -> [f64; crate::zones::NEIGHBOURHOOD] {
+    let nearest = distances.iter().copied().fold(f64::INFINITY, f64::min);
+    let (mut provisional, mut weighed) = (0.0, 0.0);
+    for (site, &distance) in distances.iter().enumerate() {
+        let behind = distance - nearest;
+        if behind >= 2.0 * DEFAULT_REACH {
+            continue;
+        }
+        let p = smoothstep(1.0 - behind / (2.0 * DEFAULT_REACH));
+        provisional += p;
+        weighed += p * reach_of(site);
+    }
+    // The nearest site's provisional weight is 1.
+    let column = weighed / provisional;
+    let mut weights = [0.0; crate::zones::NEIGHBOURHOOD];
+    for (site, &distance) in distances.iter().enumerate() {
+        let reach = reach_of(site).min(column);
+        let behind = distance - nearest;
+        if behind < 2.0 * reach {
+            weights[site] = smoothstep(1.0 - behind / (2.0 * reach));
+        }
+    }
+    weights
+}

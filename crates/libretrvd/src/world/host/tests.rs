@@ -97,6 +97,23 @@ impl Fixture {
         self.host.entry.starter_items().len() as u64
     }
 
+    /// This host putting fresh accounts on the new-account start, as trvd's does
+    /// (`world.new_account_start`); the synthetic entry keeps every account on the older start,
+    /// whose starter items hold the synthetic builder's placeables the tests place.
+    fn on_new_start(self) -> Self {
+        self.on_start(false)
+    }
+
+    /// [`Fixture::on_new_start`], new accounts beginning in the tutorial with `tutorial`
+    /// (`world.tutorial`).
+    fn on_start(mut self, tutorial: bool) -> Self {
+        let entry = (*self.host.entry).clone();
+        let entry = entry.with_new_start(&self.host.registry.content().items, tutorial);
+        self.host.registry.set_new_start(entry.new_start().cloned());
+        self.host.entry = Arc::new(entry);
+        self
+    }
+
     /// A host whose players see each other as the hub entry `entry` builds them; with
     /// `starter` (a wire number) classes are owned, as trvd starts the host for an entry
     /// with a starter class. Its entity ids start at `first`.
@@ -1757,7 +1774,7 @@ fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
     );
     assert!(drain(&mut to_bob).is_empty());
     // A change of the active class's slots, which the others are shown: both get it, with the
-    // bindings of the two slot types it touched.
+    // binding of the slot type it touched. (No plain move reaches those slots: a trash does.)
     let class = f
         .host
         .player_profile(&mut f.store, SessionId(1))
@@ -1767,10 +1784,9 @@ fn an_inventory_request_answers_its_player_and_shows_the_others_their_part() {
     f.host
         .inventory_request(
             SessionId(1),
-            InventoryRequest::Swap {
+            InventoryRequest::Trash {
                 container: ContainerKind::Class,
-                from: weapon,
-                to: weapon + 1,
+                at: weapon,
                 count: 1,
             },
             Instant::now(),
@@ -5126,12 +5142,7 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
             .map(|row| (row.value.class_id, row.value.level, row.value.xp))
             .collect()
     };
-    // The kill's progress waits for the store thread's flush, and is stored by it.
-    assert_eq!(
-        stored(&mut f),
-        [(class_id, 19, i64::from(XP_TO_NEXT[19] - kill))]
-    );
-    f.host.flush_due(&mut f.store, Instant::now());
+    // A level up is stored at once, with no flush, before the mastery it pays.
     assert_eq!(stored(&mut f), [(class_id, 20, 0)]);
 }
 
@@ -15850,7 +15861,7 @@ fn shown_bar(f: &mut Fixture) -> Vec<u64> {
 fn patron_told(messages: &[RawMessage]) -> Vec<(&'static str, i64)> {
     use libretrv_entity::{UpdateView, Val};
 
-    let key = u64::from(libretrv_content::trv_hash(b"TROVE_PATRON"));
+    let key = protocol::entitlement_key("TROVE_PATRON");
     let mut told = Vec::new();
     for message in messages {
         if let Ok(event) = wire::WorldNetEvent::from_raw(message) {
@@ -23394,6 +23405,23 @@ async fn an_empty_host_rests_and_a_job_wakes_it_with_a_think() {
     actor.shutdown().await;
 }
 
+/// A join that stopped half-way, the player in its world but not yet the host's member (a panic
+/// in the join job), is undone by the leave its connection posts: no player stays behind.
+#[test]
+fn a_leave_takes_out_a_player_whose_join_stopped_half_way() {
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let seed = PlayerSeed::new(alice).with_entity(EntityId(41));
+    (f.host.registry)
+        .join(&mut f.store, f.hub, SessionId(1), seed)
+        .unwrap();
+    assert_eq!(f.host.player_count(f.hub), 1);
+    f.host.leave(&mut f.store, SessionId(1));
+    assert_eq!(f.host.player_count(f.hub), 0);
+}
+
 mod adventures;
 mod clubs;
 mod fishing;
+mod new_start;
+mod unsaved;

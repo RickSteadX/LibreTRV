@@ -4,6 +4,7 @@
 use std::fmt;
 
 use bytes::{Bytes, BytesMut};
+use zeroize::Zeroize;
 
 use crate::cfb::{CfbDecryptor, CfbEncryptor};
 use crate::error::FrameError;
@@ -322,6 +323,12 @@ impl RecvDirection {
         self.poisoned
     }
 
+    /// Sets the most bytes one received [`Flag::Deflated`] frame may inflate to, from the next
+    /// frame on: a connection keeps it low until its peer has logged in.
+    pub fn set_max_inflated_len(&mut self, max_inflated_len: usize) {
+        self.max_inflated_len = max_inflated_len;
+    }
+
     /// Opens the next frame of this direction: decrypts the body (continuing the register),
     /// removes the padding, and inflates a [`Flag::Deflated`] chunk into the direction's zlib
     /// stream.
@@ -455,8 +462,15 @@ impl RecvDirection {
             // Padding only: nothing is fed to the zlib stream.
             Flag::Deflated if body.is_empty() => (flag, Bytes::new(), Bytes::new()),
             Flag::Deflated => {
+                let mut inflated = match self.inflate(&body, anomalies) {
+                    Ok(inflated) => inflated,
+                    Err(error) => {
+                        // A refused frame may hold a login's ticket: what was decrypted goes.
+                        body.zeroize();
+                        return Err(error);
+                    }
+                };
                 let chunk = body.freeze();
-                let mut inflated = self.inflate(&chunk, anomalies)?;
                 // The buffer grows ahead of the output, and `Bytes` would keep all of it alive
                 // for as long as the payload lives.
                 inflated.shrink_to_fit();
@@ -543,6 +557,7 @@ impl RecvDirection {
                         });
                         Ok(out)
                     } else {
+                        out.zeroize();
                         Err(FrameError::Inflate {
                             kind,
                             consumed,
@@ -556,6 +571,7 @@ impl RecvDirection {
                         anomalies.push(Anomaly::InflateLimit { limit });
                         Ok(out)
                     } else {
+                        out.zeroize();
                         Err(FrameError::InflateLimit { limit })
                     }
                 }

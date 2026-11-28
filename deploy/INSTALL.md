@@ -79,7 +79,7 @@ sudo systemctl enable --now trvd
 journalctl -u trvd -f
 ```
 
-`trvd check-config` validates the configuration, fingerprints the install, finds the protocol profile for its build, checks the key and IV digests, reads the world content and checks the store path, and prints a summary without secrets; it exits non-zero on any problem and changes nothing. The `BindReadOnlyPaths=` path in the unit and `install.path` in `trvd.yaml` must be the same directory. `Type=notify` means `systemctl start` returns once trvd reports ready, which it does only after every listener and the admin socket are bound. If the admin endpoint stops while trvd runs, trvd logs an error, shuts down and exits with status 1, so `Restart=on-failure` brings it back with a working `trvctl`.
+`trvd check-config` validates the configuration, fingerprints the install, finds the protocol profile for its build, checks the key and IV digests, reads the world content, the props, dungeon, archive and lair folders as startup does, and checks the store path, and prints a summary without secrets; it exits non-zero on any problem and changes nothing. The `BindReadOnlyPaths=` path in the unit and `install.path` in `trvd.yaml` must be the same directory. `Type=notify` means `systemctl start` returns once trvd reports ready, which it does only after every listener and the admin socket are bound. If the admin endpoint stops while trvd runs, trvd logs an error, shuts down and exits with status 1, so `Restart=on-failure` brings it back with a working `trvctl`.
 
 How the unit is hardened (details in comments in `trvd.service`):
 

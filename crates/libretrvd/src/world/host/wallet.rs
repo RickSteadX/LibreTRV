@@ -19,6 +19,7 @@ use libretrv_store::{
     RECIPE_COLLECTION, Store, StoreError, Timed, Wallet,
 };
 use libretrv_world::inventory::InventoryUpdate;
+use libretrv_world::new_start;
 use libretrv_world::stats::Granted;
 use libretrv_world::{
     EntityId, GrantError, InventoryRefusal, ItemStack, SessionId, WorldError, WorldEvent,
@@ -30,8 +31,8 @@ use super::doublers::Doubled;
 use super::{ClassSwitch, Delivery, WorldHost};
 use crate::protocol;
 use crate::world::content::{
-    Catalog, Cost, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product, PurchaseRefusal,
-    granted_collectable,
+    Catalog, Cost, GRANT_EXPANSION, GRANT_ITEM, GRANT_PLAYER_CLASS, GRANT_RECIPE, Product,
+    PurchaseRefusal, granted_collectable,
 };
 
 /// The reset kind of a day (FACT, `FUN_140758d60`: 1, daily; [`libretrv_world::crafting::next_reset`]).
@@ -214,6 +215,7 @@ impl WorldHost {
         let mut given: Vec<(i64, &str)> = (product.collectables.iter())
             .map(|(kind, key)| (*kind, key.as_str()))
             .collect();
+        let mut expansions = 0_u32;
         for (kind, target, count) in &product.grants {
             let recipe = content.recipes.get(target);
             let lacked = recipe.filter(|r| r.needs_unlock && !known.contains(&r.id));
@@ -221,6 +223,7 @@ impl WorldHost {
             match *kind {
                 GRANT_ITEM => *items.entry(target).or_default() += count,
                 GRANT_RECIPE if lacked.is_some() => unlocks.push(entry(RECIPE_COLLECTION, target)),
+                GRANT_EXPANSION => expansions = expansions.saturating_add(*count),
                 GRANT_PLAYER_CLASS if !owned.contains(&class) => {
                     unlocks.push(entry(CLASS_COLLECTION, &class));
                     let id = content.classes.by_key(&class).map(|class| class.id);
@@ -233,7 +236,7 @@ impl WorldHost {
         let earned = self.stored_collected(store, account);
         let collected = players.collectables_given(given).into_iter();
         let collected: Vec<(i64, String)> = collected
-            .filter(|(kind, key)| !earned.holds(*kind, key))
+            .filter(|(kind, key)| !players.earned_of(&earned, *kind, key))
             .collect();
         let names = collected
             .iter()
@@ -246,7 +249,14 @@ impl WorldHost {
             *items.entry(item).or_default() += extra;
         }
         let doubled_marks = doubled.iter().flat_map(|doubled| &doubled.marks);
+        // A bag expansion grows a new account's bags a step, its size kept with the purchase
+        // (libretrv_world::new_start); bags at their largest take none.
+        let bags = self.registry.expanded_bags(store, account, expansions);
+        let bags = bags.map_err(|_| Refused(NotAllowed))?;
+        let bag_mark = bags.map(|size| serde_json::json!(size));
+        let bag_marks = bag_mark.iter().map(|size| (new_start::BAG_SLOTS_KEY, size));
         let marks: Vec<(&str, &serde_json::Value)> = (marks.iter().copied())
+            .chain(bag_marks)
             .chain(doubled_marks.map(|(key, value)| (*key, value)))
             .collect();
         // A boost bought while one of its kind runs (FACT reason 12).
@@ -264,7 +274,8 @@ impl WorldHost {
         let timed = patron.filter(|_| days > 0);
         let timed = timed.map(|(key, _)| Timed { key, days, now_ms });
         let gives_money = product.gives_credits > 0 || product.gives_cubits > 0;
-        if items.is_empty() && unlocks.is_empty() && !gives_money && timed.is_none() {
+        let nothing = items.is_empty() && unlocks.is_empty() && bags.is_none();
+        if nothing && !gives_money && timed.is_none() {
             return Err(Refused(PurchaseRefusal::AlreadyOwn));
         }
         let receipt = matches!(cost, Cost::Paid(..)) && !items.is_empty();
@@ -309,7 +320,7 @@ impl WorldHost {
             let wallet = store.wallets().buy(account, &product.id, price, &purchase);
             wallet.map_err(|error| GrantError::World(WorldError::Store(error)))
         };
-        let stacks = (spent, &stacks[..], &weapons[..]);
+        let stacks = (spent, &stacks[..], &weapons[..], bags);
         let granted = self
             .registry
             .grant_items_with(store, account, stacks, &starter, commit);
@@ -396,7 +407,7 @@ impl WorldHost {
         let catalog = self.catalog.clone()?;
         let account = self.members.get(&session)?.account;
         let item = EntityId(u64::try_from(item).ok()?);
-        let (_, _, slot) = self.registry.inventory(session)?.find(item)?;
+        let (_, _, slot) = self.registry.inventory(session)?.usable(item)?;
         let content = Arc::clone(self.registry.content());
         let def = content.items.get(&slot.item.prefab)?;
         let product = match (def.store_item.as_ref()?, pick) {

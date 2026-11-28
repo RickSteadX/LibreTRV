@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use libretrv_content::tables::LoginSchedule;
 use libretrv_entity::UpdateBuilder;
-use libretrv_store::{AccountId, Store, StoreError};
-use libretrv_world::SessionId;
+use libretrv_store::{AccountId, Store, StoreError, WorldId, WorldKind};
+use libretrv_world::{SessionId, new_start};
 use tracing::warn;
 
 use super::{Delivery, WorldHost, wallet};
@@ -40,12 +40,13 @@ impl WorldHost {
         days.refresh(schedule.days.len(), began, now)
     }
 
-    /// `account`'s days for its player entering a world, a day unlocked and stored if one is due;
+    /// `account`'s days for its player entering `world`, a day unlocked and stored if one is due;
     /// `None`, its window then shut, when the schedule does not run or the stored days do not read.
     pub(super) fn new_player_at_join(
         &self,
         store: &mut Store,
         account: AccountId,
+        world: WorldId,
     ) -> Option<LoginDays> {
         let schedule = self.new_player_schedule()?;
         let days: Option<LoginDays> = self.read_extra(store, account, NEW_PLAYER_KEY);
@@ -54,6 +55,9 @@ impl WorldHost {
         }
         let stored = days?;
         let mut days = stored;
+        if self.rewards_wait(store, account, world, &days) {
+            return Some(days);
+        }
         if self.refresh_login(&mut days, &schedule) {
             let value = serde_json::to_value(days).unwrap_or_default();
             let set = store
@@ -65,6 +69,29 @@ impl WorldHost {
             }
         }
         Some(days)
+    }
+
+    /// Whether `account`'s `days`, in `world`, wait for its first hub entry: an account on the
+    /// new-account start ([`new_start`]) begins them there, not in the tutorial or a world it
+    /// was sent to first (OBSERVED: day 1 unlocked at the new account's first hub entry, the
+    /// tutorial's entry not started).
+    fn rewards_wait(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        world: WorldId,
+        days: &LoginDays,
+    ) -> bool {
+        if *days != LoginDays::default() {
+            return false;
+        }
+        let kind = store
+            .worlds()
+            .get(world)
+            .ok()
+            .flatten()
+            .map(|world| world.kind);
+        kind != Some(WorldKind::Hub) && new_start::is_new_start(store, account).unwrap_or_default()
     }
 
     /// `session`'s player's `RefreshDailyRewards`, or its `NotifyOpenedUI` when `opened` (module
@@ -81,6 +108,10 @@ impl WorldHost {
             return;
         };
         let (account, patron) = (member.account, member.patron.is_some());
+        let world = self.registry.world_of(session);
+        if world.is_some_and(|world| self.rewards_wait(store, account, world, &before)) {
+            return;
+        }
         let mut days = before;
         self.refresh_login(&mut days, &schedule);
         let mut keys = Vec::new();

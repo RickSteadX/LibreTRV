@@ -284,17 +284,34 @@ impl Traffic {
         let links = self.live();
         let samples: Vec<Option<TcpSample>> = match diag {
             Some(diag) => links.iter().map(|link| sample(diag, link)).collect(),
-            None => Vec::new(),
+            None => vec![None; links.len()],
         };
+        self.fold_links(links.into_iter().zip(samples).collect(), now)
+    }
+
+    /// [`Traffic::fold`] of `links`, live when the caller listed them, each with its TCP state
+    /// when read. A link that closed since is [`Traffic::close`]'s to fold: under the book's lock
+    /// it is skipped, else its bytes would count twice and its entry stay behind. (The book's
+    /// lock is taken before the links', which `close` never holds together.)
+    fn fold_links(
+        &self,
+        links: Vec<(Arc<Link>, Option<TcpSample>)>,
+        now: Instant,
+    ) -> Option<BudgetWarning> {
         let today = today();
         let mut book = lock(&self.book);
-        for (index, link) in links.iter().enumerate() {
+        let open = lock(&self.links);
+        let links: Vec<_> = (links.into_iter())
+            .filter(|(link, _)| open.contains_key(&link.id))
+            .collect();
+        drop(open);
+        for (link, sample) in &links {
             let moved = link.moved();
             let seen = book.seen.entry(link.id).or_default();
             let delta = moved.since(seen.folded);
             seen.folded = moved;
             push(&mut seen.history, now, moved);
-            if let Some(Some(sample)) = samples.get(index) {
+            if let Some(sample) = sample {
                 seen.tcp = Some(*sample);
             }
             book.fold(delta, today);
@@ -302,7 +319,9 @@ impl Traffic {
         let total = book.total;
         push(&mut book.history, now, total);
         // A player's session ends with its last connection.
-        let accounts: Vec<AccountId> = links.iter().filter_map(|link| link.account()).collect();
+        let accounts: Vec<AccountId> = (links.iter())
+            .filter_map(|(link, _)| link.account())
+            .collect();
         book.sessions
             .retain(|account, _| accounts.contains(account));
         let budget = self.budget?;
@@ -312,8 +331,10 @@ impl Traffic {
     /// The totals for `trvctl net`, the players' names left for the caller.
     pub(crate) fn report(&self) -> NetView {
         let now_day = today();
-        let links = self.live();
+        // The links listed under the book's lock: one closed before is in its session's bytes
+        // alone (`fold_links`).
         let book = lock(&self.book);
+        let links = self.live();
         let mut players: BTreeMap<AccountId, PlayerView> = BTreeMap::new();
         let mut anonymous = 0;
         for link in &links {
@@ -696,5 +717,23 @@ mod tests {
         // A closed connection's bytes stay in the totals.
         traffic.close(&link);
         assert_eq!(traffic.report().total.written, 5000);
+    }
+
+    /// A connection that closes while a fold reads the TCP state of the links it listed is
+    /// counted once, by its close, and leaves no entry in the book.
+    #[test]
+    fn a_link_closed_during_a_fold_counts_once() {
+        let traffic = Traffic::new(None, None);
+        let link = traffic.open(None, Role::World);
+        link.written.store(300, Ordering::Relaxed);
+        let listed: Vec<_> = traffic
+            .live()
+            .into_iter()
+            .map(|link| (link, None))
+            .collect();
+        traffic.close(&link);
+        traffic.fold_links(listed, Instant::now());
+        assert_eq!(traffic.report().total.written, 300);
+        assert!(lock(&traffic.book).seen.is_empty());
     }
 }

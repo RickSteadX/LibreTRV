@@ -67,7 +67,8 @@ impl Sim {
     /// 0x108, a delayed 0x5C, a drain ([`super::drain`]) or a taunt's finder ([`super::taunt`]),
     /// whose next fire `now` reached fires, in id order (module docs); what the players are told
     /// and the spawns asked for. The damage over time's hits these queue land with the tick's own
-    /// ([`Sim::tick_damage`]).
+    /// ([`Sim::tick_damage`]). One whose holder died since the tick's ends (a trigger's hit, an
+    /// earlier fire) fires nothing: the next tick's ends take it.
     pub(crate) fn tick_periodic(&mut self, now: Instant) -> Landed {
         let mut landed = Landed::default();
         let due: Vec<EntityId> = self
@@ -78,7 +79,13 @@ impl Sim {
             .collect();
         let content = Arc::clone(&self.content);
         for id in due {
-            // An apply before it may have ended it.
+            // An apply before it may have ended it, or killed its holder.
+            let Some(holder) = self.effects.get(id).map(|effect| effect.holder) else {
+                continue;
+            };
+            if self.ents.dead(holder) && self.effects.mourned != Some(holder) {
+                continue;
+            }
             let Some(effect) = self.effects.get_mut(id) else {
                 continue;
             };

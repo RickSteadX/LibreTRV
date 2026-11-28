@@ -21,6 +21,7 @@
 //!   only its zone names a `cornerstones` layer, 164 lots on 9.9 % of its columns), the arrival's
 //!   hex none, within the slab row's `lot_reach` of the spawn, each on ground at every column
 //!   read, its floor the slab row's `lot_sink` under its ground's median.
+//! - None lies where its zone's shape keeps the ground clear (`Shape::reserved`: a ramp's disc).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use std::sync::Arc;
 use libretrv_content::kiwi::Cell;
 
 use super::dungeons::CLEAR_MARGIN;
+use super::shapes::GroundCtx;
 use super::underground::unit;
 use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL, solid};
 use crate::columns::{COLUMN_EDGE, FNV_START, column_origin, fnv};
@@ -168,6 +170,11 @@ impl AdventureGround {
             .collect()
     }
 
+    /// Whether it has no lot.
+    pub(super) fn plots_empty(&self) -> bool {
+        self.lots.by_origin.is_empty()
+    }
+
     /// The lot whose column holds the block column `(x, z)`.
     pub(super) fn lot_of(&self, x: i32, z: i32) -> Option<Lot> {
         self.lots.by_origin.get(&column_origin(x, z)).copied()
@@ -233,6 +240,13 @@ impl AdventureGround {
         if near_dungeon {
             return None;
         }
+        // Off what its zone's shape keeps clear (a ramp's disc).
+        let middle = COLUMN_EDGE / 2;
+        let zone = self.zone_at(x + middle, z + middle);
+        let ctx = GroundCtx::new(self, zone);
+        if (self.shape_of(zone)).reserved(&ctx, [x, z], [x + last, z + last]) {
+            return None;
+        }
         let median = |mut heights: Vec<i32>| {
             heights.sort_unstable();
             heights[heights.len() / 2]
@@ -244,7 +258,6 @@ impl AdventureGround {
         if ground.iter().any(|&y| y < 0) {
             return None;
         }
-        let middle = COLUMN_EDGE / 2;
         let sink = self
             .zone_at(x + middle, z + middle)
             .and_then(|zone| {
@@ -258,7 +271,8 @@ impl AdventureGround {
             })
             .map_or(0, |slab| slab.lot_sink);
         let floor = median(ground) - sink;
-        if floor <= SEA_LEVEL.max(self.water_top(x + middle, z + middle)) + 2 {
+        let liquid = (self.liquid_top(x + middle, z + middle)).map_or(SEA_LEVEL, |(top, _)| top);
+        if floor <= SEA_LEVEL.max(liquid) + 2 {
             return None;
         }
         let outside = |facing: u8| {

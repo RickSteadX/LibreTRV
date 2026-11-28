@@ -317,6 +317,27 @@ pub fn system_line(connection: u64, text: &str) -> RawMessage {
     net_nm(connection, info_line(text))
 }
 
+/// `CHAT_ERROR` code `$ChatError_TooManyMessages` (FACT, `FUN_1404bf840`).
+pub const CHAT_TOO_MANY_MESSAGES: i32 = 8;
+
+/// `CHAT_ERROR` code `$ChatError_TextTooLong` (FACT, `FUN_1404bf840`).
+pub const CHAT_TEXT_TOO_LONG: i32 = 10;
+
+/// A refused chat line's answer: `NET_NM` carrying `CHAT_ERROR {0: code}`, which the client shows
+/// in its `#INFO` channel as the code's text (FACT, `FUN_1404bf840`; neither text above takes
+/// an argument). Carried in `NET_NM` as the other chat messages of its handler's registrar are
+/// (INFERRED; no capture holds one).
+#[must_use]
+pub fn chat_error(connection: u64, code: i32) -> RawMessage {
+    net_nm(
+        connection,
+        wire::ChatError {
+            code: Some(code),
+            ..wire::ChatError::default()
+        },
+    )
+}
+
 /// [`system_line`]'s `CHAT_MESSAGE` at top level, as a world connection carries it: the official
 /// world server sent a quest notice so (OBSERVED, s1-gameplay-messages section 2, the dungeon
 /// clear).

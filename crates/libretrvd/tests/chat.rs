@@ -462,6 +462,62 @@ async fn chat_commands_are_off_by_default() {
     watcher.world.stays_open(Duration::from_millis(10)).await;
 }
 
+/// Reads a `CHAT_ERROR` on the AS connection: its code.
+async fn expect_chat_error(conn: &mut Client) -> i32 {
+    let message = conn.expect(wire::NetNm::TYPE_ID).await;
+    match wire::NetNm::from_raw(&message).unwrap().inner() {
+        Ok(wire::NetNmInner::ChatError(error)) => error.code.expect("a code"),
+        other => panic!("not a chat error: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_lines_are_held_to_the_clients_length_and_a_pace() {
+    // The default length and burst; a refill slower than any test run, so the pace stays spent.
+    let limits = libretrvd::ChatLimits {
+        refill: Duration::from_secs(600),
+        ..libretrvd::ChatLimits::default()
+    };
+    let harness = Harness::start_with(Options {
+        limits: libretrvd::Limits {
+            chat: limits,
+            ..libretrvd::Limits::default()
+        },
+        ..Options::default()
+    })
+    .await;
+    harness.allow_and_skip(WATCHER, "Watcher").await;
+    harness.allow_and_skip(LATER, "Later").await;
+    let mut speaker = enter(&harness, WATCHER, EMAIL_B, 1).await;
+    let mut other = enter(&harness, LATER, EMAIL_C, 2).await;
+    expect_arrival(&mut other.world).await;
+    expect_arrival(&mut speaker.world).await;
+    let longest = "é".repeat(limits.line as usize);
+
+    // One UTF-16 unit over the client's own input length: refused, heard by no one.
+    speaker
+        .as_conn
+        .send(&chat_line(&format!("{longest}!")))
+        .await;
+    assert_eq!(expect_chat_error(&mut speaker.as_conn).await, 10);
+    // The longest line the client sends is relayed, and so are the rest of the burst.
+    for _ in 1..limits.burst {
+        speaker.as_conn.send(&chat_line(&longest)).await;
+        for listener in [&mut other, &mut speaker] {
+            assert_eq!(
+                expect_player_line(&mut listener.as_conn).await,
+                said("Watcher", &longest, HUB_SAY)
+            );
+        }
+    }
+    // One line past the burst: refused, heard by no one.
+    speaker.as_conn.send(&chat_line("too fast")).await;
+    assert_eq!(expect_chat_error(&mut speaker.as_conn).await, 8);
+    other.as_conn.stays_open(Duration::from_millis(300)).await;
+    speaker.world.stays_open(Duration::from_millis(10)).await;
+    other.world.stays_open(Duration::from_millis(10)).await;
+}
+
 /// Joins the global chat channel `name` and reads the AS's confirmation.
 async fn join_global(conn: &mut Client, name: &str) {
     conn.send(&global_join(name)).await;

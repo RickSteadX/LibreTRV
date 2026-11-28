@@ -1,0 +1,45 @@
+# The giantlands family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
+# data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
+rows:
+  # The Sundered Uplands (biome/giantlands_01): a rolling stone floor about y 66 and a slab of thin domed plates about
+  # y 124 to 134 over it, open along every hex border. Fitted to the capture of 2026-11-26 (worlds 30 and 32, 1.5 M
+  # block columns; survey-giantlands-layers section 4), OBSERVED unless marked.
+  giantlands_01: &giantlands_01
+    shape: giantlands
+    # The floor comes back to its own level 20 to 25 blocks in from a neighbour's ground.
+    blend: 24
+    # Upper kinds only on plate tops, lower kinds only on the floor, open or covered (shares of each level's columns).
+    plants:
+      upper: [[8, 11, 0.0078], [8, 13, 0.0069], [8, 12, 0.0066]]
+      lower: [[8, 29, 0.0026], [8, 28, 0.0026], [106, 4, 0.0025], [34, 234, 0.0013], [34, 235, 0.0013], [34, 236, 0.0013],
+        [34, 237, 0.0013], [34, 238, 0.0013], [34, 239, 0.0013], [34, 240, 0.0013]]
+    params:
+      # F0 = floor + T: mean 66, sd 5.8, rms step 2.9 at 16 blocks and 6.5 at 128; open floor flat between 86 % of
+      # neighbours. Five octaves from 256 at gain 0.65 (sd 0.233, so relief 24.9 gives 5.8); base 65.5 measures 65.9
+      # with the neighbours' blend and splits the gaps under the slab at 64 as the capture does.
+      floor: {base: 65.5, relief: 24.9, wavelength: 256, octaves: 5, gain: 0.65}
+      # Floor stone: 3:0 down the whole column on 2.1 % of floor columns; 51:17 on 6.5 %, from the top down a median 9
+      # blocks (90th percentile 57). `level` is the noise's quantile for the share (ours).
+      patches:
+        - {cell: [3, 0], wavelength: 64, level: 0.58}
+        - {cell: [51, 17], wavelength: 96, level: 0.46, depth: {median: 9, spread: 4.3}}
+      # Bottom = mid - floor(T/3), top = bottom + T - 1 (exact on the capture's slab columns); T up to 14. The arrival's
+      # plate (ours) is 8 thick: its top, the spawn's floor, at y 132.
+      slab: {mid: 127, most: 14, arrival: 8}
+      # The plates as a sum of warped elliptical domes, one per 35-block cell, peaked (shape 0.7) so plates are thin
+      # at saddles and thick far from their rims. Fitted against the capture with the toolkit (official in brackets):
+      # cover 65.4 % (66.1), T shares 1/2/3/4/5-8/9+ 16.0/15.6/14.4/12.8/30.7/10.4 (19.0/17.6/15.3/11.9/28.1/8.1), mean
+      # T at edge distance 1/4/8/12/16 1.2/2.9/4.8/6.1/6.9 (1.4/2.7/4.6/6.4/7.7). The warp's wavelength is the value
+      # noise's match of the survey's simplex warp at 64 (the same spread and gradient).
+      domes: {cell: 35, radius: 21.1, radius_spread: 0.45, aspect: 1.6, height: 11.0, height_spread: 0.35, shape: 0.7,
+        warp: 12, warp_wavelength: 27}
+      # No plate within 4 blocks of another zone (warped border), a leaky corridor between a zone's own hexes (cover
+      # 24-29 % at the border, 58 % at 8, 79 % past 20). The leaky corridor keeps an open line 3 blocks wide (ours), so
+      # the open floor is one network as the capture's is (its largest piece 76 % of the open floor; 73-89 % here, the
+      # survey's prototype without the line 34 %).
+      borders:
+        zone: {core: 4, within: 4, cut: 9, fade: 4.5}
+        hex: {core: 1.5, within: 4, cut: 5, fade: 4.5}
+  # trvd's own recipes' giantlands zones.
+  giantlands: *giantlands_01

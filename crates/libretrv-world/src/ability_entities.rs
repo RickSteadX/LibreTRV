@@ -773,17 +773,13 @@ pub(crate) fn spawn_effects(at_spawn: &AtSpawn, ranked: bool) -> Vec<&String> {
 }
 
 /// The player or mob that cast `entity`'s chain: an ability entity's caster, followed back
-/// through the entities that cast entities; `entity` itself for any other (module docs).
+/// through the entities that cast entities as they stood at its birth, so that a turret's
+/// bullets stay its player's once the turret is gone ([`crate::entities::Spawned`]'s root);
+/// `entity` itself for any other (module docs).
 pub(crate) fn root_of(ents: &Entities, entity: EntityId) -> EntityId {
-    let mut root = entity;
-    // At most one hop an entity, against a chain that loops.
-    for _ in 0..=MAX_ENTITIES {
-        match ents.owner.get(&root) {
-            Some(&caster) if caster != root => root = caster,
-            _ => break,
-        }
-    }
-    root
+    ents.spawned
+        .get(&entity)
+        .map_or(entity, |spawned| spawned.root)
 }
 
 impl Sim {
@@ -2404,11 +2400,15 @@ impl Sim {
             self.ids.next()
         };
         let team = spawn.team.unwrap_or_else(|| self.ents.team(spawn.caster));
-        let inherited = spawn.inherit.as_ref().and_then(|listed| {
+        // A minion's cast keeps its minion's stats from its birth, which its hits take once the
+        // minion is gone (`Sim::dealer_of`); none of them is listed, so none is told.
+        let minions = self.ents.minion.contains_key(&spawn.caster);
+        let listed = spawn.inherit.clone().or_else(|| minions.then(Vec::new));
+        let inherited = listed.and_then(|listed| {
             let stats = self.combat_stats(spawn.caster)?;
             Some(InheritedStats {
                 values: Box::new(std::array::from_fn(|stat| stats.stat(stat))),
-                listed: listed.clone(),
+                listed,
                 whole: prefab.stats.is_none(),
             })
         });
@@ -2485,6 +2485,7 @@ impl Sim {
             }),
         };
         debug!(entity = %id, prefab = %prefab.path, "ability entity spawned");
+        self.keep_birth(id, &event);
         let mut events: Vec<Outgoing> = told
             .iter()
             .map(|&to| Outgoing::new(to, event.clone()))

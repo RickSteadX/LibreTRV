@@ -34,6 +34,7 @@ NET_NM:
     type_field: 2
     inner:
       - CHANNEL_JOIN
+      - CHAT_ERROR
       - CHAT_MESSAGE
       - CLUB_STATE
       - NM_ACCOUNT_ID

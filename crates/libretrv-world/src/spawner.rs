@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::adventure::LiquidKind;
 use crate::columns::COLUMN_EDGE;
 use crate::data::{Data, DataError, MobDraw, MobId};
 use crate::events::EntityId;
@@ -865,12 +866,16 @@ impl Ground for OpenGround<'_> {
                 .then(|| sky.land().natural_top(x, z) == Some((height, true)))
                 .and_then(|top| top.then_some(height + 1)),
             None => {
-                let wet = height <= self.ground.water_top(x, z);
+                // Under a liquid of any kind, or in a flush one's top cell; the sea floor's under
+                // water only.
+                let liquid = (self.ground.liquid_top(x, z)).filter(|&(top, _)| height <= top);
+                let wet = liquid.is_some();
+                let water = liquid.is_some_and(|(_, kind)| kind == LiquidKind::Water);
                 let open = self.ground.open(x, z);
                 match place {
                     Place::Ground if !wet && !open && within(&(height + 1)) => Some(height + 1),
                     Place::Ground => self.ground.canopy_top(x, z).map(|top| top + 1),
-                    Place::SeaFloor => (wet && !open).then_some(height + 1),
+                    Place::SeaFloor => (water && !open).then_some(height + 1),
                 }
             }
         };

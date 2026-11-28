@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 
 use libretrv_content::Install;
 use libretrv_content::tables::{
-    Auction, ItemCatalog, ItemDef, Prefab, Prefabs, interaction_requirements, item_rarity,
+    Auction, GemTiers, ItemCatalog, ItemDef, Lockbox, Material, Prefab, Prefabs, UnlockRule,
+    interaction_requirements, item_rarity, lockbox_rule,
 };
-use libretrv_store::{AccountId, ListingState, MovedStack, ObjectId, Store};
+use libretrv_store::{AccountId, ItemRow, ListingState, MovedStack, ObjectId, Store};
 use libretrv_world::chests::{COMMUNITY_CHESTS, ChestMove};
 use libretrv_world::inventory::{GearData, ItemData};
+use libretrv_world::lootbox::{Karma, LootboxBook, LootboxData};
 
 use libretrv_world::market::{ListingAsk, MarketRefusal, PurchaseAsk, Unlistable, listable};
 use libretrv_world::trade::{
@@ -20,8 +22,8 @@ use libretrv_world::trade::{
     post_mastery, tradable, transferable,
 };
 use libretrv_world::{
-    BlockPos, ContainerKind, EntityId, InventoryRequest, ItemStack, Outgoing, Position, Rotation,
-    SessionId, WorldError, WorldEvent,
+    BlockPos, ContainerKind, EntityId, GrantError, InventoryRequest, ItemStack, Outgoing, Position,
+    Rotation, SessionId, WorldError, WorldEvent,
 };
 
 /// A wall clock for the decay tests: 2023-11-14.
@@ -166,17 +168,48 @@ const STONE: &str = "item/zq_stone";
 const SCROLL: &str = "item/zq_scroll";
 const POTION: &str = "item/zq_potion";
 const FLUX: &str = "item/zq_flux";
+/// A chest that opens free, its every tier one stone.
+const CHEST: &str = "item/lootbox/zq_chest";
 const BAG: ContainerKind = ContainerKind::Adventure;
 
-/// A file-backed harness whose items are four bag items and whose prefabs hold the community
-/// chest, 16 slots as the install's, and the trading post.
+/// [`CHEST`]'s tables: each tier's one row a stone.
+const CHEST_TABLES: &str = "
+split: {src: ours, common: 86, uncommon: 13, rare: 1}
+amounts: {src: ours, material: {common: [1, 1], uncommon: [1, 1], rare: [1, 1]}, other: [1, 1]}
+tables:
+  zq_common: {src: ours, rows: [{p: 1, item: item/zq_stone, n: [1, 1]}]}
+  zq_uncommon: {src: ours, rows: [{p: 1, item: item/zq_stone, n: [1, 1]}]}
+  zq_rare: {src: ours, rows: [{p: 1, item: item/zq_stone, n: [1, 1]}]}
+";
+
+/// A file-backed harness whose items are four bag items and [`CHEST`], and whose prefabs hold the
+/// community chest, 16 slots as the install's, and the trading post.
 fn on_file(path: &Path) -> Harness {
     let item = |path: &str| ItemDef {
         category: "Items".into(),
         stackable: true,
         ..ItemDef::new(path)
     };
-    let items = ItemCatalog::from_items([STONE, SCROLL, POTION, FLUX].map(item).to_vec());
+    let free = UnlockRule {
+        kind: lockbox_rule::FREE,
+        tiers: (0, 2),
+        costs: Vec::new(),
+        step: 0,
+        patron: 0,
+    };
+    let chest_box = ItemDef {
+        category: "Items".into(),
+        lockbox: Some(Lockbox {
+            rules: vec![free],
+            tiers: ["zq_common", "zq_uncommon", "zq_rare"].map(str::to_owned),
+        }),
+        ..ItemDef::new(CHEST)
+    };
+    let mut items = [STONE, SCROLL, POTION, FLUX].map(item).to_vec();
+    items.push(chest_box);
+    let items = ItemCatalog::from_items(items);
+    let tables = LootboxData::parse(CHEST_TABLES).unwrap();
+    let book = LootboxBook::load(&items, &GemTiers::default(), &tables);
     let chest = Prefab {
         path: COMMUNITY_CHESTS[0].to_owned(),
         slots: Some(16),
@@ -188,6 +221,7 @@ fn on_file(path: &Path) -> Harness {
     };
     let content = Arc::unwrap_or_clone(crate::common::content())
         .with_items(items)
+        .with_lootboxes(book)
         .with_prefabs(Prefabs::from_prefabs([chest, post]));
     let content = Arc::new(content);
     let factory = crate::common::flat_worlds(&content.blocks);
@@ -459,6 +493,68 @@ fn an_escrow_goes_back_at_the_next_join() {
     assert_eq!(scrolls, 4);
 }
 
+/// A potion and ten flux moved within the bag, unflushed; then the potion spent as a pouch is,
+/// its claim stored at once, and the flux paid for a stone as a progression's exchange is, its
+/// status stored at once. After a crash (the registry dropped without a flush) the store holds
+/// the stone and the status alone: each spend went with the moves before it.
+#[test]
+fn a_spend_is_stored_with_the_moves_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trvd.db");
+    let alice;
+    {
+        let mut t = on_file(&path);
+        alice = t.account("Alice");
+        t.join(1, alice);
+        let stacks = [ItemStack::new(POTION, 1), ItemStack::new(FLUX, 10)];
+        t.registry
+            .grant_items(&mut t.store, alice, &stacks, &[])
+            .unwrap();
+        t.registry.flush_all(&mut t.store).unwrap();
+        for (from, to, count) in [(0, 9, 1), (1, 10, 10)] {
+            let moved = InventoryRequest::Swap {
+                container: BAG,
+                from,
+                to,
+                count,
+            };
+            t.registry
+                .inventory_request(SessionId(1), moved, Instant::now(), 0)
+                .unwrap();
+        }
+        let held = t.registry.inventory(SessionId(1)).unwrap();
+        let potion = held.container(BAG).unwrap().get(9).unwrap().item.id;
+        let write = |store: &mut Store, filled: &[ItemRow], emptied: &[(u32, u32)]| {
+            let written = store.items().write(alice, filled, emptied);
+            written.map_err(|error| GrantError::World(error.into()))
+        };
+        let spent = (Some(potion), &[][..], &[][..], None);
+        t.registry
+            .grant_items_with(&mut t.store, alice, spent, &[], write)
+            .unwrap();
+        let flux = [Material {
+            prefab: FLUX.to_owned(),
+            count: 10,
+        }];
+        let status = serde_json::json!({"zq": 1});
+        let paid = |store: &mut Store, filled: &[ItemRow], emptied: &[(u32, u32)]| {
+            let extras = [("zq_status", &status)];
+            let stored = (store.profile()).set_extras_with_items(alice, &extras, (filled, emptied));
+            stored.map_err(|error| GrantError::World(error.into()))
+        };
+        let exchange = (&flux[..], &[ItemStack::new(STONE, 1)][..]);
+        t.registry
+            .exchange_items(&mut t.store, alice, exchange, &[], paid)
+            .unwrap();
+        // A crash: the registry dropped without a flush.
+    }
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(stored_by(&mut store, &[alice]), tally([(STONE, 1)]));
+    let meta = store.profile().load(alice).unwrap().meta.unwrap();
+    let extra = meta.value.extra.unwrap();
+    assert_eq!(extra["zq_status"], serde_json::json!({"zq": 1}));
+}
+
 // The trade's session at a post
 
 /// Two players near each other in the hub of [`on_file`]'s store, and a trading post the first
@@ -706,6 +802,83 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     drop(t);
     let mut store = Store::open(&path).unwrap();
     assert_eq!(stored_by(&mut store, &[alice, bob]), live);
+}
+
+/// Alice offers a chest for Bob's 500 flux; both lock and Bob accepts. Her LOOT BOX open sent on
+/// the offered chest (field 4 = 113, the Escrow) is refused: the offer stays as Bob accepted it, and
+/// her accept gives him the chest.
+#[test]
+fn an_offered_item_cannot_be_used_while_the_partner_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trvd.db");
+    let AtPost {
+        mut t,
+        accounts: [alice, bob],
+        entities,
+        post,
+        ..
+    } = at_post(&path);
+    let grant = |t: &mut Harness, account, stack| {
+        let granted = t.registry.grant_items(&mut t.store, account, &[stack], &[]);
+        granted.unwrap();
+    };
+    grant(&mut t, alice, ItemStack::new(CHEST, 1));
+    grant(&mut t, bob, ItemStack::new(FLUX, 500));
+    let start = Instant::now();
+    for session in [1, 2] {
+        t.registry
+            .use_post(SessionId(session), post, 20, start)
+            .unwrap();
+    }
+    t.registry
+        .initiate_trade(SessionId(1), post, entities[1], start)
+        .unwrap();
+    t.registry
+        .escrow_give(SessionId(1), BAG, 0, 1, start)
+        .unwrap();
+    t.registry
+        .escrow_give(SessionId(2), BAG, 0, 500, start)
+        .unwrap();
+    for session in [1, 2] {
+        t.registry.lock_trade(SessionId(session)).unwrap();
+    }
+    let later = start + Duration::from_secs(2);
+    t.registry
+        .accept_trade(&mut t.store, SessionId(2), later)
+        .unwrap();
+    let offered = |t: &Harness| {
+        let held = t.registry.inventory(SessionId(1)).unwrap();
+        held.container(ContainerKind::Escrow)
+            .unwrap()
+            .get(0)
+            .cloned()
+    };
+    let chest = offered(&t).unwrap();
+    assert_eq!(chest.item.prefab, CHEST);
+
+    let id = i64::try_from(chest.item.id.0).unwrap();
+    let escrow = ContainerKind::Escrow.index();
+    let karma = &mut Karma::new();
+    let open = t.registry.open_box(
+        SessionId(1),
+        id,
+        escrow,
+        lockbox_rule::FREE,
+        (karma, false),
+        7,
+    );
+    let opened = |out: &Outgoing| matches!(out.event, WorldEvent::LockboxOpened { .. });
+    assert!(!open.unwrap().iter().any(opened));
+    assert_eq!(offered(&t), Some(chest));
+
+    let events = t
+        .registry
+        .accept_trade(&mut t.store, SessionId(1), later)
+        .unwrap();
+    assert_eq!(ended(&events, Reason::Done), [SessionId(1), SessionId(2)]);
+    let held = |session| t.registry.inventory(SessionId(session)).unwrap();
+    assert_eq!((held(2).count_of(CHEST), held(2).count_of(FLUX)), (1, 0));
+    assert_eq!((held(1).count_of(FLUX), held(1).count_of(STONE)), (500, 0));
 }
 
 // A buy and a claim, each one commit

@@ -73,8 +73,8 @@ pub use libretrv_world;
 pub use net::canonical_ip;
 pub use notify::{NoopNotifier, Notification, Notifier, RecordingNotifier, SystemdNotifier};
 pub use server::{
-    Budget, BudgetPeriod, Limits, RunError, RunningServer, ServerBuilder, StartError, Timeouts,
-    WorldEndpoint,
+    Budget, BudgetPeriod, ChatLimits, Limits, RunError, RunningServer, ServerBuilder, StartError,
+    Timeouts, WorldEndpoint,
 };
 pub use world::classes::{ClassNumbering, ClassNumberingError};
 pub use world::columns::{

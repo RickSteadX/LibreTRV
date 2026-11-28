@@ -579,9 +579,9 @@ fn given(messages: &[RawMessage], entity: u64) -> Given {
 }
 
 /// Whether 0xA6 `store` holds the icemage's product in f8, as once the class is owned: keyed by
-/// its id's hash, the entry naming the id.
+/// its id's djb2, the entry naming the id.
 fn held(store: &ComponentView<'_>) -> bool {
-    let key = u64::from(libretrv_content::trv_hash(ICEMAGE_HELD.as_bytes()));
+    let key = libretrvd::protocol::entitlement_key(ICEMAGE_HELD);
     let Some(Val::Obj(set)) = store.get(0, 8) else {
         return false;
     };

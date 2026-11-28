@@ -353,6 +353,27 @@ impl ZoneLayout {
         bisector_distance(around[0], &around[1..], x, z)
     }
 
+    /// The edges of `hex`'s warped outline ([`ZoneLayout::warped_cell_at`]'s), in order: each its
+    /// warped points, its far corner left out (the next edge's first point), and the hex across it
+    /// (`None` where the outline's box cuts the cell).
+    pub(crate) fn warped_edges(&self, hex: Hex) -> Vec<(Vec<[f32; 2]>, Option<Hex>)> {
+        let around = hex.within_two();
+        let others: Vec<[f32; 2]> = (around[1..].iter())
+            .map(|&other| self.grid.site(other))
+            .collect();
+        let [cx, cz] = hex.centre(self.grid.size);
+        let [sx, sz] = self.grid.size.map(|v| 2.0 * v);
+        let edges = warp::edges(
+            self.grid.site(hex),
+            &others,
+            [cx - sx, cz - sz],
+            [cx + sx, cz + sz],
+        );
+        (edges.into_iter())
+            .map(|(points, along)| (points, along.map(|index| around[index + 1])))
+            .collect()
+    }
+
     /// The warped outline of `hex`'s cell: its Voronoi cell among the sites within two rings,
     /// clipped to its centre ± two sizes (FACT, w2 section 4.1), warped ([`warp`]).
     fn outline(&self, hex: Hex) -> Arc<Outline> {

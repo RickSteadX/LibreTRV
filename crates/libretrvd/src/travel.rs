@@ -34,23 +34,24 @@
 //! visit of its tier (or of the Sky Realm, OBSERVED a world made for the join, its clock 1.45 s at
 //! the player's `WORLD_DATA`) makes a fresh world with a new seed, and the next login or way home a fresh
 //! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
-//! areas. Its players stay until they leave; then it goes with its rows and its port
-//! ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
+//! areas. Its players stay until they leave, and it waits for those on their way; then it goes
+//! with its rows and its port ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
 //!
 //! With `world.idle_stop`, an adventure world, the Sky Realm or the lobby that no session has
 //! been in or on its way to for that long stops, its thread and port freed
-//! ([`end_idle_worlds`]), when it can come back as it was: the next visit within its lifetime
-//! loads it again from its rows and its keepsake (`libretrv_world::Registry::stop_idle`). What
+//! ([`end_idle_worlds`]), when it can come back as it was and, the lobby, no station of it stands
+//! open on a run: the next visit within its lifetime loads it again from its rows and its
+//! keepsake (`libretrv_world::Registry::stop_idle`). What
 //! names such a world by its id (an admin's `world tp`, its world commands, a puppet's world, a
 //! `world assign`ed login) serves it again the same way, as it serves a club's world
 //! ([`serve_named`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use libretrv_codec::RawField;
 use libretrv_codec::generated::exe_103_457 as wire;
+use libretrv_codec::{ParseLimits, RawField};
 use libretrv_content::tables::{ADVENTURE_PORTAL, GEODE_HUB, HUB_PORTAL, PlacedPortal, SKY_PORTAL};
 use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::WorldError;
@@ -62,7 +63,7 @@ use tracing::{info, warn};
 
 use crate::protocol::{self, WORLD_INFO_AFTER_TRANSFER};
 use crate::server::Shared;
-use crate::sessions::{Assignment, Session};
+use crate::sessions::{Assignment, ChangeRefusal, Session};
 use crate::world::Instance;
 use crate::world::host::{HostedWorld, WorldHost};
 
@@ -452,11 +453,12 @@ pub(crate) async fn serve_run(
     .await
 }
 
-/// The game of the coin game the hub's run is now, for a player on its way in: the open one while
-/// its lobby has a seat for it, else one made now ([`WorldHost::serve_minigame`]) and open from
-/// then on; either way a fresh linger. `Err` holds the refusal's code: no coin game runs, or its
-/// world cannot be made.
-async fn serve_minigame(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+/// The game of the coin game the hub's run is now, for `account`'s player on its way in: the open
+/// one while its lobby has a seat for it, else one made now ([`WorldHost::serve_minigame`]) and
+/// open from then on; either way a fresh linger. The seat is held until the player's world login
+/// is due ([`WorldHost::minigame_seat`]). `Err` holds the refusal's code: no coin game runs, or
+/// its world cannot be made.
+async fn serve_minigame(shared: &Arc<Shared>, account: AccountId) -> Result<Arc<Instance>, i32> {
     let Some(minigames) = &shared.minigames else {
         return Err(protocol::WORLD_NOT_FOUND);
     };
@@ -471,6 +473,7 @@ async fn serve_minigame(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     let Some(run) = run.filter(|run| minigames.plays(&run.key)) else {
         return Err(protocol::WORLD_NOT_FOUND);
     };
+    let hold = WORLD_INFO_AFTER_TRANSFER + shared.timeouts.world_login;
     let _creating = shared.worlds.creation_lock().lock().await;
     let open = *shared
         .open_minigame
@@ -478,7 +481,9 @@ async fn serve_minigame(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(instance) = open.and_then(|world| served(shared, world)) {
         let (world, wanted) = (instance.world.id, run.clone());
-        let seat = move |_: &mut Store, host: &mut WorldHost| host.minigame_seat(world, &wanted);
+        let seat = move |_: &mut Store, host: &mut WorldHost| {
+            host.minigame_seat(world, &wanted, account, hold)
+        };
         if instance.host.call_world(seat).await.unwrap_or(false) {
             instance
                 .host
@@ -494,7 +499,7 @@ async fn serve_minigame(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     let world = instance.world.id;
     let seat = move |_: &mut Store, host: &mut WorldHost| {
         host.keep_minigame(world);
-        host.minigame_seat(world, &wanted)
+        host.minigame_seat(world, &wanted, account, hold)
     };
     let _ = instance.host.call_world(seat).await;
     *shared
@@ -673,22 +678,42 @@ where
     }
 }
 
+/// The worlds a session is in or on its way to, which neither an idle stop nor an expiry ends.
+fn in_use(shared: &Shared) -> BTreeSet<WorldId> {
+    let mut worlds = shared.registry.assigned_worlds();
+    worlds.extend(shared.worlds.occupied());
+    worlds
+}
+
 /// Ends the hubs and adventure worlds that have expired at the Unix second `now` and have no
-/// player ([`WorldHost::end_expired_worlds`]): their rows deleted, their ports and slots freed.
+/// player, and no session on its way there ([`WorldHost::end_expired_worlds`]): their rows
+/// deleted, their ports and slots freed.
 pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
-    if shared.world_lifetime.is_none() {
+    let lifetime = shared.world_lifetime;
+    let expired = |i: &Instance| libretrv_world::world_expired(&i.world, lifetime, now);
+    // The hub that logins go to stays until a fresh one takes over (`live_hub`).
+    let hub = shared.worlds.hub().map(|hub| hub.world.id);
+    let due = |used: &BTreeSet<WorldId>| {
+        let ends = |i: &Arc<Instance>| Some(i.world.id) != hub && !used.contains(&i.world.id);
+        shared.worlds.all().iter().any(|i| expired(i) && ends(i))
+    };
+    if lifetime.is_none() || !due(&in_use(shared)) {
         return;
     }
     let ended = {
-        // Never between a world's making and its serving, which hold the lock.
+        // As an idle stop: never while a world change picks its world and assigns it, which holds
+        // the idle lock to read, nor between a world's making and its serving.
+        let _stopping = shared.worlds.idle_lock().write().await;
         let _creating = shared.worlds.creation_lock().lock().await;
-        let lifetime = shared.world_lifetime;
-        let expired = |i: &Instance| libretrv_world::world_expired(&i.world, lifetime, now);
-        let expired = shared.worlds.hosts_of(expired);
-        let ends = expired.into_iter().map(|host| async move {
-            host.call_chore(move |store, host| host.end_expired_worlds(store, now))
-                .await
-                .unwrap_or_default()
+        let used = in_use(shared);
+        let ends = shared.worlds.hosts_of(expired).into_iter().map(|host| {
+            let used = used.clone();
+            async move {
+                let end = move |store: &mut Store, host: &mut WorldHost| {
+                    host.end_expired_worlds(store, now, &used)
+                };
+                host.call_chore(end).await.unwrap_or_default()
+            }
         });
         futures::future::join_all(ends).await
     };
@@ -712,11 +737,6 @@ pub(crate) async fn end_idle_worlds(
         return;
     };
     let stops = |instance: &Instance| libretrv_world::stops_idle(instance.world.kind);
-    let in_use = || {
-        let mut worlds = shared.registry.assigned_worlds();
-        worlds.extend(shared.worlds.occupied());
-        worlds
-    };
     let candidates: Vec<WorldId> = shared
         .worlds
         .all()
@@ -724,7 +744,7 @@ pub(crate) async fn end_idle_worlds(
         .filter(|i| stops(i))
         .map(|i| i.world.id)
         .collect();
-    let used = in_use();
+    let used = in_use(shared);
     empty.retain(|world, _| candidates.contains(world) && !used.contains(world));
     let mut due = Vec::new();
     for world in candidates.into_iter().filter(|world| !used.contains(world)) {
@@ -736,7 +756,8 @@ pub(crate) async fn end_idle_worlds(
     for world in due {
         let _stopping = shared.worlds.idle_lock().write().await;
         let _creating = shared.worlds.creation_lock().lock().await;
-        let Some(instance) = served(shared, world).filter(|_| !in_use().contains(&world)) else {
+        let Some(instance) = served(shared, world).filter(|_| !in_use(shared).contains(&world))
+        else {
             empty.remove(&world);
             continue;
         };
@@ -772,8 +793,13 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     });
 }
 
+/// [`change_world`]'s code for a change asked while another goes out on the world connection: the
+/// client is told nothing, and gets the transfer and the assignment of the change under way alone,
+/// as for one request (ours, as the Shadow Tower's stations do; `crate::tower`).
+pub(crate) const CHANGE_UNDER_WAY: i32 = i32::MIN;
+
 /// Moves `session`'s player to `to` (module docs). On a refusal its AS connection sends
-/// `NM_WORLD_INFO {0: code}` and `Err` holds the code.
+/// `NM_WORLD_INFO {0: code}`, but for [`CHANGE_UNDER_WAY`], and `Err` holds the code.
 pub(crate) async fn change_world(
     shared: &Arc<Shared>,
     session: &Arc<Session>,
@@ -782,7 +808,9 @@ pub(crate) async fn change_world(
     let result = change(shared, session, to).await;
     if let Err(code) = result {
         info!(session = session.id, ?to, code, "world change refused");
-        refuse(session, code);
+        if code != CHANGE_UNDER_WAY {
+            refuse(session, code);
+        }
     }
     result
 }
@@ -824,7 +852,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         Destination::Run(world) => {
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
         }
-        Destination::Minigame => Some(serve_minigame(shared).await?),
+        Destination::Minigame => Some(serve_minigame(shared, session.account.id).await?),
         Destination::Club(club) => {
             if !crate::clubs::admits(shared, session, club) {
                 return Err(protocol::WORLD_NOT_FOUND);
@@ -858,7 +886,10 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         .map_err(|refusal| {
             info!(session = session.id, %refusal, "no world change");
             shared.telemetry.refused(&refusal);
-            protocol::WORLD_ACCESS_DENIED
+            match refusal {
+                ChangeRefusal::ChangeUnderWay => CHANGE_UNDER_WAY,
+                _ => protocol::WORLD_ACCESS_DENIED,
+            }
         })?;
     let info = protocol::WorldInfo {
         host: shared.worlds.public_address().to_owned(),
@@ -888,9 +919,13 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
 
 /// Reads the inner fields of an `AUTH_SESSION_DATA` whose inner message is a world-change
 /// request, without its typed form: `SD_JOIN_WORLD`'s typed form asks for fields the atlas's hub
-/// join leaves out (FACT, w1 section 3.2).
-pub(crate) fn request_fields(envelope: &wire::AuthSessionData) -> Option<Vec<RawField>> {
-    envelope.body.parse().ok()
+/// join leaves out (FACT, w1 section 3.2). Within `limits`, the connection's, as every other
+/// inner message is read: `None` for a body over them, refused before its fields are allocated.
+pub(crate) fn request_fields(
+    envelope: &wire::AuthSessionData,
+    limits: ParseLimits,
+) -> Option<Vec<RawField>> {
+    envelope.body.parse_with(limits).ok()
 }
 
 #[cfg(test)]
@@ -901,6 +936,21 @@ mod tests {
 
     fn int(num: u32, value: i64) -> RawField {
         RawField::int(num, value)
+    }
+
+    #[test]
+    fn a_join_request_over_the_parse_limits_is_refused_unread() {
+        use libretrv_codec::Message;
+
+        // 2,000 one-byte fields (field 0, wire 0): ~96 KB of fields from a 2 KB body.
+        let mut body = vec![0u8; 2000];
+        body.push(0x0f);
+        let envelope = wire::AuthSessionData {
+            body: libretrv_codec::EnvelopePayload(body.into()),
+            inner_type: Some(wire::SdJoinWorld::TYPE_ID),
+            ..wire::AuthSessionData::default()
+        };
+        assert!(request_fields(&envelope, protocol::IN_GAME_LIMITS).is_none());
     }
 
     #[test]
@@ -1116,6 +1166,95 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// With a store on disk, each fresh hub made on a thread of its own, the hub's renewals name
+    /// it "hub" or "hub-2" while the expired one keeps the other, never one more number each time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hubs_renewals_keep_its_name() {
+        use libretrv_frame::FramingKeys;
+
+        let dir = tempfile::tempdir().unwrap();
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store_path(dir.path().join("trvd.db"))
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .world_lifetime(Some(Duration::from_secs(1)))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let mut old = live_hub(&shared).await.unwrap();
+        let mut names = Vec::new();
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let fresh = live_hub(&shared).await.unwrap();
+            assert_ne!(fresh.world.id, old.world.id);
+            // trvd's own check ends the empty expired one.
+            let mut waited = Duration::ZERO;
+            while served(&shared, old.world.id).is_some() {
+                assert!(waited < RUN_CHECK * 5, "the expired hub is still served");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                waited += Duration::from_millis(100);
+            }
+            names.push(fresh.world.name.clone());
+            old = fresh;
+        }
+        assert!(
+            names.iter().all(|name| name == "hub" || name == "hub-2"),
+            "{names:?}"
+        );
+        server.shutdown().await;
+    }
+
+    /// An expired adventure world that a session was just sent to stays until that session has
+    /// gone elsewhere, then ends.
+    #[tokio::test]
+    async fn an_expired_world_stays_while_a_player_is_on_the_way_to_it() {
+        use libretrv_frame::FramingKeys;
+        use libretrv_store::Actor;
+
+        use crate::sessions::AccountInfo;
+
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .world_lifetime(Some(Duration::from_secs(3600)))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let made = serve_tier(&shared, ZoneLevel::NOVICE).await.unwrap();
+        let world = made.world.id;
+        let allow = |store: &mut Store| {
+            let admin = Actor::Admin { uid: 1, pid: 1 };
+            store
+                .accounts()
+                .allow(admin, "test-glyph-late", None)
+                .unwrap()
+                .id
+        };
+        let account = shared.store.call(allow).await.unwrap();
+        // Logged in to it, not yet arrived.
+        let glyph = 918_273_645_778;
+        let claim = shared.registry.begin_login(glyph, 1).unwrap();
+        let info = AccountInfo {
+            id: account,
+            label: None,
+        };
+        let assignment = Assignment {
+            world,
+            world_name: made.world.name.clone(),
+        };
+        let (session, _as_guard, _) = (shared.registry)
+            .complete_login(claim, info, assignment)
+            .unwrap();
+        let expired = unix_now() + 7200;
+        end_expired_worlds(&shared, expired).await;
+        assert!(served(&shared, world).is_some(), "a player is on the way");
+        shared.registry.end(&session, "gone elsewhere");
+        end_expired_worlds(&shared, expired).await;
+        assert!(served(&shared, world).is_none());
+        server.shutdown().await;
+    }
+
     /// The Shadow Tower's lobby, nobody in it or on the way for `world.idle_stop`, stops, its port
     /// freed, and its next visit serves the same world again; one a session is assigned to stays.
     #[tokio::test]
@@ -1314,6 +1453,51 @@ mod tests {
         let again = served(&shared, world).expect("served again for the player");
         assert_eq!(again.world.seed, seed);
         assert_eq!(list(&backend).await.as_deref(), Some("lair (cleared)"));
+        server.shutdown().await;
+    }
+
+    /// An admin's world command on a world stopped idle that has expired since is refused with
+    /// that reason, and the world stays stopped rather than loaded where no port serves it.
+    #[tokio::test]
+    async fn an_admin_command_on_a_world_stopped_idle_and_expired_since_is_refused() {
+        use libretrv_admin::{AdminBackend, AdminError, Request, WorldRef, WorldRegenParams};
+        use libretrv_frame::FramingKeys;
+
+        let (idle, lifetime) = (Duration::from_secs(600), Duration::from_secs(3));
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .world_idle_stop(Some(idle))
+            .world_lifetime(Some(lifetime))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let world = serve_tier(&shared, ZoneLevel::NOVICE)
+            .await
+            .unwrap()
+            .world
+            .id;
+        let (mut empty, now) = (HashMap::new(), Instant::now());
+        end_idle_worlds(&shared, &mut empty, now).await;
+        end_idle_worlds(&shared, &mut empty, now + idle).await;
+        assert!(shared.worlds.stopped(world), "it stopped");
+        tokio::time::sleep(lifetime + Duration::from_millis(100)).await;
+        let backend = crate::admin::Backend::new(Arc::clone(&shared));
+        let peer = libretrv_admin::Actor {
+            uid: 1,
+            gid: 1,
+            pid: Some(1),
+        };
+        let regen = Request::WorldRegen(WorldRegenParams {
+            world: WorldRef::Id(libretrv_admin::WorldId(u64::try_from(world.0).unwrap())),
+            seed: None,
+            confirm: true,
+        });
+        let refused = backend.handle(peer, regen).await.unwrap_err();
+        assert_eq!(refused.code, AdminError::INVALID_STATE, "{refused:?}");
+        assert!(refused.message.contains("has expired"), "{refused:?}");
+        assert!(shared.worlds.stopped(world), "its keepsake is kept");
         server.shutdown().await;
     }
 

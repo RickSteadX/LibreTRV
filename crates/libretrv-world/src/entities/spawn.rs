@@ -127,6 +127,7 @@ impl Entities {
                         trap: false,
                         mask: None,
                         chain: Chain::Player,
+                        root: id,
                         parent: None,
                     };
                     self.spawned.insert(id, spawned);
@@ -196,7 +197,8 @@ impl Entities {
             } => {
                 let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
                 // A player's minion is a summon; a mob's (an affix turret) is not.
-                let chain = if self.session.contains_key(&root_of(self, spawn.caster)) {
+                let root = root_of(self, spawn.caster);
+                let chain = if self.session.contains_key(&root) {
                     Chain::Summon
                 } else {
                     Chain::Player
@@ -209,6 +211,7 @@ impl Entities {
                         trap,
                         mask,
                         chain,
+                        root,
                         parent: spawn.parent,
                     },
                 );
@@ -246,6 +249,7 @@ impl Entities {
             } => {
                 let (path, trap, mask) = (prefab.path.clone(), spawn.trap, spawn.mask);
                 let chain = self.chain_of(spawn);
+                let root = root_of(self, spawn.caster);
                 self.spawned.insert(
                     id,
                     Spawned {
@@ -254,6 +258,7 @@ impl Entities {
                         trap,
                         mask,
                         chain,
+                        root,
                         parent: spawn.parent,
                     },
                 );
@@ -267,7 +272,7 @@ impl Entities {
                     self.vitals.insert(id, Vitals::full(f64::from(sheet[2])));
                     self.stats.insert(id, CombatStats::from_values(sheet));
                 }
-                let players = self.session.contains_key(&root_of(self, spawn.caster));
+                let players = self.session.contains_key(&root);
                 if players && prefab.on_mob_side() {
                     self.sided.insert(id, prefab.clamp);
                     let body = prefab.rigid_body.as_ref().and_then(Body::of);

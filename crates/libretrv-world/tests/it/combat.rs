@@ -613,6 +613,39 @@ fn mobs_can_kill_a_player_and_leave_the_dead_alone() {
 }
 
 #[test]
+fn in_a_pvp_world_a_player_still_loading_the_world_takes_no_strike() {
+    let mut t = Harness::new();
+    let (alice, bob) = (t.account("Alice"), t.account("Bob"));
+    t.join(1, alice);
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(2),
+            PlayerSeed::new(bob).with_loading(true),
+        )
+        .unwrap();
+    let spawn = t.hub().spawn();
+    step(&mut t, 2, [spawn.x + 2.0, spawn.y, spawn.z]);
+    let hub = t.hub;
+    t.registry
+        .set_pvp(&mut t.store, server(), hub, true, None)
+        .unwrap();
+    let now = Instant::now();
+    let strike = |t: &mut Harness, now| {
+        t.registry
+            .strike(SessionId(1), Strike::Ability, None, now, &everyone)
+            .unwrap()
+            .hits
+    };
+    // Behind his loading screen, Bob is no target.
+    assert_eq!(strike(&mut t, now), 0);
+    assert_eq!(t.registry.player_health(SessionId(2)).unwrap().now, 1000.0);
+    // Loaded, he is.
+    assert!(t.registry.client_loaded(SessionId(2)).unwrap());
+    assert_eq!(strike(&mut t, now + tuning().combat.hit_window), 1);
+}
+
+#[test]
 fn with_deaths_off_a_hit_to_0_is_a_knockout() {
     let mut t = Harness::new();
     let (alice, bob) = (t.account("Alice"), t.account("Bob"));

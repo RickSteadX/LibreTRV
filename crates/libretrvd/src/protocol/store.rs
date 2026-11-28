@@ -12,7 +12,6 @@
 use std::collections::BTreeSet;
 
 use libretrv_codec::RawMessage;
-use libretrv_content::trv_hash;
 use libretrv_entity::{Body, BuildError, Obj, UpdateBuilder, Val};
 use libretrv_store::Wallet;
 
@@ -45,9 +44,21 @@ pub fn wallet_body(wallet: &Wallet, held: &BTreeSet<String>) -> Result<Body, Bui
     Ok(body)
 }
 
+/// The key of the product id `id` in 0xA6 field 8's map: its djb2 hash, `h = h * 33 + byte` from
+/// 5381 in 32 bits (OBSERVED, the new-account capture of 2026-11-28 on 103-473: the keys of
+/// `PLAYERCLASS_CANDYBARBARIAN`, `PLAYERCLASS_BOOMERANGER`, `DEAL_FREE_CLASS_COIN` and
+/// `MOUNT_BALL_BUNDT`; the TRV checksum matched none of its keys).
+#[must_use]
+pub fn entitlement_key(id: &str) -> u64 {
+    let hash = (id.bytes()).fold(5381u32, |h, byte| {
+        h.wrapping_mul(33).wrapping_add(u32::from(byte))
+    });
+    u64::from(hash)
+}
+
 /// 0xA6 with field 8, the `CommerceEntitlementSet` the client finds an owned product's keys in,
-/// holding `held` whole: each by the hash of its id (FACT, `FUN_140533ae0`), with one instance of
-/// count 1 and no time window (OBSERVED form).
+/// holding `held` whole: each by its [`entitlement_key`], with one instance of count 1 and no time
+/// window (OBSERVED form).
 ///
 /// # Errors
 ///
@@ -62,7 +73,7 @@ pub fn entitlements_body(held: &BTreeSet<String>) -> Result<Body, BuildError> {
             .with(0, Val::Str(id.clone()))
             .with(3, instance.clone());
         (
-            u64::from(trv_hash(id.as_bytes())),
+            entitlement_key(id),
             Val::Obj(entry.with(5, Val::Bool(false))),
         )
     };
@@ -237,4 +248,32 @@ pub fn product_loaded(own: u64, item: i64, product: Vec<u8>) -> RawMessage {
 #[must_use]
 pub fn class_grant_reply(entity: u64, class: i64, subclass: i64) -> Vec<RawMessage> {
     class_switch_reply(entity, class, subclass)
+}
+
+#[cfg(test)]
+mod tests {
+    use libretrv_entity::{Body, Val};
+
+    use super::*;
+
+    /// The keys of 0xA6 field 8's map in `body`.
+    fn keys(body: &Body) -> Vec<u64> {
+        let Some(Val::Obj(set)) = body.get(0, 8) else {
+            panic!("field 8");
+        };
+        let Some(Val::Map(held)) = set.get(0, 0) else {
+            panic!("the entitlement map");
+        };
+        held.iter().map(|(key, _)| *key).collect()
+    }
+
+    #[test]
+    fn entitlements_are_keyed_by_the_djb2_of_their_product_id() {
+        let held = ["PLAYERCLASS_CANDYBARBARIAN", "DEAL_FREE_CLASS_COIN"];
+        let held = held.map(str::to_owned).into_iter().collect();
+        let body = entitlements_body(&held).unwrap();
+        // The na capture's keys (OBSERVED).
+        assert_eq!(keys(&body), [819_545_401, 1_677_962_936]);
+        assert_eq!(entitlement_key("MOUNT_BALL_BUNDT"), 3_019_398_894);
+    }
 }

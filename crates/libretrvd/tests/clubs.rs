@@ -137,6 +137,9 @@ async fn an_invite_joins_a_club() {
 
     // A invites B by name: both hold the invite, B at rank 1 (the client's prompt).
     let mut b = enter(&harness, GLYPH_B, EMAIL_B, 62).await;
+    // B's entry is done once A is shown to it: its clubs went out before (`clubs::entered_world`),
+    // so they cannot follow the invite as a second state.
+    expect_arrival(&mut b.world).await;
     let invite = wire::ClubCommand {
         word: Some(4),
         rest: Some(libretrv_codec::Secret::new("zqb Zq Crew".to_owned())),

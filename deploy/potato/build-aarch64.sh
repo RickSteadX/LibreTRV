@@ -14,13 +14,14 @@
 # on the potato. The binaries land in $CARGO_TARGET_DIR (default target/)/aarch64-unknown-linux-gnu/
 # potato/.
 set -euo pipefail
-cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.."
 
 if (($# < 1)); then
 	echo "usage: deploy/potato/build-aarch64.sh SYSROOT [generic|pi4|pi5 [CARGO FLAGS]]" >&2
 	exit 2
 fi
+# From where the script is run, before it moves to the repository.
 sysroot=$(readlink -f -- "$1")
+cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../.."
 case ${2:-generic} in
 generic) cpu=() ;;
 pi4) cpu=(-C target-cpu=cortex-a72 -C target-feature=-aes,-sha2) ;;

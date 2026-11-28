@@ -56,6 +56,7 @@ use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
 use tokio_util::codec::{Decoder, FramedRead, FramedWrite};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -260,10 +261,14 @@ pub(crate) struct ConnSettings {
     /// Body and payload limit for client-to-server frames until the connection has logged in.
     pub(crate) max_login_frame: u32,
     pub(crate) max_anomalies: u32,
-    /// How long one send may wait for the client to take the data.
+    /// How long a send may wait for the client to take data, from its last progress
+    /// ([`crate::server::send_timeout`]).
     pub(crate) send_timeout: Duration,
     /// Where each connection's bytes are counted (`crate::traffic`); `None` counts them nowhere.
     pub(crate) traffic: Option<Arc<Traffic>>,
+    /// Cancelled when trvd shuts down: a send waiting for its client gives up then, so that its
+    /// connection ends and its player's leave runs within the shutdown's grace.
+    pub(crate) shutdown: CancellationToken,
 }
 
 /// Bytes a login-phase frame body may exceed `limits.max_login_frame` by: its padding (at most
@@ -287,18 +292,17 @@ pub(crate) enum ConnError {
     #[error("message could not be encoded: {0}")]
     Encode(#[from] libretrv_codec::EncodeError),
     /// Before login, a frame carried more than a login needs (`limits.max_login_frame`).
-    #[error(
-        "a frame of {len} payload bytes before login, over the {limit}-byte limit \
-         (limits.max_login_frame)"
-    )]
+    #[error("a frame over the {limit}-byte payload limit before login (limits.max_login_frame)")]
     LoginFrameTooLarge {
-        /// The payload length.
-        len: usize,
         /// The limit in force.
         limit: usize,
     },
     /// The client took none of the data for the send timeout: it stopped reading.
-    #[error("the client took no data for {} s (timeouts.idle); it stopped reading", .0.as_secs_f32())]
+    #[error(
+        "the client took no data for {} s (timeouts.idle, else timeouts.dead_peer); it stopped \
+         reading",
+        .0.as_secs_f32()
+    )]
     SendTimeout(Duration),
     /// trvd ends the connection for a reason of its own (logged where it arose).
     #[error("{0}")]
@@ -367,6 +371,11 @@ impl OwnedFrameDecoder {
     /// Sets the body limit; it never exceeds the receiving direction's own.
     pub(crate) fn set_max_body_len(&mut self, max_body_len: u32) {
         self.max_body_len = max_body_len.min(self.inner.recv().max_body_len());
+    }
+
+    /// Sets the most one deflated frame inflates to.
+    pub(crate) fn set_max_inflated_len(&mut self, max_inflated_len: usize) {
+        self.inner.recv_mut().set_max_inflated_len(max_inflated_len);
     }
 }
 
@@ -499,6 +508,8 @@ pub(crate) struct Conn {
     unparsed: u64,
     max_client_frame: u32,
     send_timeout: Duration,
+    /// [`ConnSettings::shutdown`].
+    shutdown: CancellationToken,
     /// The flag of every frame sent: plain until [`Conn::deflate_sends`].
     send_flag: Flag,
     /// What the telemetry counts of this connection's calls (`crate::telemetry`); `None` when
@@ -514,10 +525,12 @@ impl Conn {
         role: Role,
         tally: Option<ConnTally>,
     ) -> Self {
+        let login_frame = settings.max_login_frame.min(settings.max_client_frame);
+        // Until the login, a deflated frame inflates no further than a login needs.
         let recv_config = FrameConfig {
             strictness: Strictness::Strict,
             max_body_len: settings.max_client_frame,
-            max_inflated_len: usize::try_from(settings.max_client_frame).unwrap_or(usize::MAX),
+            max_inflated_len: usize::try_from(login_frame).unwrap_or(usize::MAX),
             ..FrameConfig::default()
         };
         let send_config = FrameConfig::default();
@@ -529,7 +542,6 @@ impl Conn {
             None => Arc::new(Link::detached(addresses, role)),
         };
         let (read_half, write_half) = stream.into_split();
-        let login_frame = settings.max_login_frame.min(settings.max_client_frame);
         let mut decoder = OwnedFrameDecoder::new(recv);
         decoder.set_max_body_len(login_frame.saturating_add(LOGIN_BODY_SLACK));
         let metered = |inner| Metered {
@@ -560,6 +572,7 @@ impl Conn {
             unparsed: 0,
             max_client_frame: settings.max_client_frame,
             send_timeout: settings.send_timeout,
+            shutdown: settings.shutdown.clone(),
             send_flag: Flag::Plain,
             tally,
         }
@@ -608,8 +621,9 @@ impl Conn {
     }
 
     /// The connection has logged in: from now on frames up to `limits.max_client_frame` are
-    /// read, messages parsed within [`crate::protocol::IN_GAME_LIMITS`], and a message whose
-    /// fields do not parse is skipped rather than counted as an anomaly (module docs).
+    /// read and inflated, messages parsed within [`crate::protocol::IN_GAME_LIMITS`], and a
+    /// message whose fields do not parse is skipped rather than counted as an anomaly (module
+    /// docs).
     pub(crate) fn logged_in(&mut self) {
         self.logged_in = true;
         if let Some(tally) = &mut self.tally {
@@ -617,9 +631,9 @@ impl Conn {
         }
         self.payload_limit = usize::try_from(self.max_client_frame).unwrap_or(usize::MAX);
         self.parse_limits = crate::protocol::IN_GAME_LIMITS;
-        self.reader
-            .decoder_mut()
-            .set_max_body_len(self.max_client_frame);
+        let decoder = self.reader.decoder_mut();
+        decoder.set_max_body_len(self.max_client_frame);
+        decoder.set_max_inflated_len(self.payload_limit);
     }
 
     /// The parse limits in force, for decoding a received message into its typed form.
@@ -662,6 +676,11 @@ impl Conn {
             }
             let segment = match self.reader.next().await {
                 None => return Err(ConnError::Closed),
+                // Before the login the frame layer stops inflating at the login limit.
+                Some(Err(FrameError::InflateLimit { limit })) if !self.logged_in => {
+                    self.misuse("login_frame_too_large", 1);
+                    return Err(ConnError::LoginFrameTooLarge { limit });
+                }
                 Some(Err(error)) => return Err(error.into()),
                 Some(Ok(segment)) => segment,
             };
@@ -682,13 +701,11 @@ impl Conn {
                 continue;
             }
             if segment.payload.len() > self.payload_limit {
-                let len = segment.payload.len();
                 // Never parsed; it may still hold a ticket, so wipe it.
                 wipe(segment.payload);
                 wipe(segment.compressed);
                 self.misuse("login_frame_too_large", 1);
                 return Err(ConnError::LoginFrameTooLarge {
-                    len,
                     limit: self.payload_limit,
                 });
             }
@@ -813,10 +830,13 @@ impl Conn {
             [] if !queued.is_empty() => &[&[]],
             frames => frames,
         };
-        let flag = self.send_flag;
+        let (flag, timeout) = (self.send_flag, self.send_timeout);
         let writer = &mut self.writer;
         let tally = &mut self.tally;
-        let sent = tokio::time::timeout(self.send_timeout, async move {
+        let shutdown = &self.shutdown;
+        // The send timeout runs from the socket's last progress: each frame it took starts it
+        // anew, so a slow link that keeps taking data never times out.
+        let sent = async move {
             let mut first = Some(queued.as_slice()).filter(|queued| !queued.is_empty());
             for messages in frames {
                 let parts = [first.take().unwrap_or_default(), messages];
@@ -824,14 +844,13 @@ impl Conn {
                 if let Some(tally) = tally.as_mut() {
                     tally.sent(&parts, len);
                 }
-                writer.feed(frame).await?;
+                within(timeout, writer.feed(frame)).await?;
             }
-            writer.flush().await?;
-            Ok::<(), ConnError>(())
-        });
-        match sent.await {
-            Ok(sent) => sent,
-            Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
+            within(timeout, writer.flush()).await
+        };
+        tokio::select! {
+            sent = sent => sent,
+            () = shutdown.cancelled() => Err(ConnError::Ended("trvd is shutting down")),
         }
     }
 
@@ -880,6 +899,21 @@ impl Conn {
         }
         let sent = self.write_frames(&[&[]]).await;
         self.noted(sent)
+    }
+}
+
+/// `step`, a part of a send, within `timeout`: [`ConnError::SendTimeout`] when the socket took
+/// nothing for that long.
+async fn within<E>(
+    timeout: Duration,
+    step: impl Future<Output = Result<(), E>>,
+) -> Result<(), ConnError>
+where
+    ConnError: From<E>,
+{
+    match tokio::time::timeout(timeout, step).await {
+        Ok(done) => done.map_err(ConnError::from),
+        Err(_) => Err(ConnError::SendTimeout(timeout)),
     }
 }
 
@@ -1119,6 +1153,7 @@ mod tests {
             max_anomalies: 8,
             send_timeout: Duration::from_secs(5),
             traffic: Some(Arc::clone(traffic)),
+            shutdown: CancellationToken::new(),
         };
         let conn = Conn::new(accepted.unwrap().0, &settings, Role::World, None);
         let codec = libretrv_frame::FrameCodec::new(&keys, libretrv_frame::Role::Client);
@@ -1141,6 +1176,52 @@ mod tests {
             }
         }
         (frames, read)
+    }
+
+    /// A send waiting for a client that stopped reading gives up as trvd shuts down, long before
+    /// its send timeout: its connection ends and posts its leave within the grace.
+    #[tokio::test]
+    async fn a_send_stuck_on_a_client_that_stopped_reading_ends_at_the_shutdown() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        // A client with a small window that never reads.
+        let client =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        client.set_recv_buffer_size(4096).unwrap();
+        client
+            .connect(&listener.local_addr().unwrap().into())
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        SockRef::from(&server).set_send_buffer_size(4096).unwrap();
+        let shutdown = CancellationToken::new();
+        let settings = ConnSettings {
+            keys: FramingKeys::new([7; 16], [9; 16]),
+            max_client_frame: 1 << 20,
+            max_login_frame: 1 << 16,
+            max_anomalies: 8,
+            send_timeout: Duration::from_secs(600),
+            traffic: None,
+            shutdown: shutdown.clone(),
+        };
+        let mut conn = Conn::new(server, &settings, Role::World, None);
+        let sending = tokio::spawn(async move {
+            use libretrv_codec::Message as _;
+            let big = libretrv_codec::generated::exe_103_457::WorldMapData {
+                column: vec![7u8; 1 << 20].into(),
+                ..Default::default()
+            };
+            conn.send(&big.to_raw()).await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!sending.is_finished(), "the send waits for the client");
+        shutdown.cancel();
+        let ended = tokio::time::timeout(Duration::from_secs(2), sending)
+            .await
+            .expect("the send gives up at the shutdown")
+            .unwrap();
+        assert!(matches!(ended, Err(ConnError::Ended(_))), "{ended:?}");
+        drop(client);
     }
 
     #[tokio::test]
@@ -1173,6 +1254,28 @@ mod tests {
             read as u64,
             "counted at the close"
         );
+    }
+
+    #[tokio::test]
+    async fn before_login_a_deflated_frame_inflates_no_further_than_the_login_limit() {
+        use tokio::io::AsyncWriteExt;
+        use tokio_util::codec::Encoder;
+        let traffic = Arc::new(Traffic::new(None, None));
+        let (mut conn, mut client, mut codec) = loopback(&traffic).await;
+        // A few hundred bytes on the wire that inflate to 100 KiB, over the 64 KiB login limit.
+        let mut wire = BytesMut::new();
+        let payload = Bytes::from(vec![0u8; 100 << 10]);
+        codec
+            .encode(libretrv_frame::OutFrame::deflated(payload), &mut wire)
+            .unwrap();
+        client.write_all(&wire).await.unwrap();
+        let refused = conn.recv().await.unwrap_err();
+        assert!(matches!(
+            refused,
+            ConnError::LoginFrameTooLarge { limit: 65_536 }
+        ));
+        // Refused by the frame layer while inflating, not after the whole payload was inflated.
+        assert!(conn.reader.decoder().inner.recv().is_poisoned());
     }
 
     #[test]

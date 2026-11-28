@@ -493,8 +493,10 @@ impl WorldHost {
         let count = u32::try_from(offer.count).unwrap_or(0);
         let give = [ItemStack::new(&offer.item, count)];
         let starter = self.entry.starter_items();
-        let commit = |store: &mut Store| {
-            let stored = (store.profile()).set_extras(account, &[(NPC_PURCHASES_KEY, &kept)]);
+        let commit = |store: &mut Store, filled: &[_], emptied: &[_]| {
+            let extras = [(NPC_PURCHASES_KEY, &kept)];
+            let stored =
+                (store.profile()).set_extras_with_items(account, &extras, (filled, emptied));
             stored.map_err(|error| libretrv_world::GrantError::World(error.into()))
         };
         let take = [offer.price.clone()];

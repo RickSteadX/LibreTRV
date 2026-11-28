@@ -305,6 +305,18 @@ fn area_note(area_id: AreaId, bounds: &Aabb, label: Option<&str>) -> String {
     }
 }
 
+/// Refuses a world name that is empty, has surrounding whitespace or holds control characters:
+/// the name is logged as is, so newlines and NUL are refused too.
+fn check_world_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        return Err(StoreError::InvalidInput(
+            "world name must be non-empty, without surrounding whitespace or control characters"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Deletes `world`'s chunk edits and its placed objects with what they hold; returns how many
 /// of each went.
 fn discard_edits(conn: &Connection, world: WorldId) -> Result<WorldReset> {
@@ -326,16 +338,7 @@ pub struct Worlds<'s> {
 impl Worlds<'_> {
     /// Creates a world. Audited as `world.create`.
     pub fn create(&mut self, actor: Actor, world: &NewWorld) -> Result<World> {
-        // The name is logged as is, so control characters (newlines, NUL) are refused too.
-        if world.name.trim().is_empty()
-            || world.name.trim() != world.name
-            || world.name.chars().any(char::is_control)
-        {
-            return Err(StoreError::InvalidInput(
-                "world name must be non-empty, without surrounding whitespace or control characters"
-                    .into(),
-            ));
-        }
+        check_world_name(&world.name)?;
         match (world.tier, world.recipe) {
             (None, None) => {}
             // The Sky Realm has a recipe and no tier.
@@ -385,6 +388,31 @@ impl Worlds<'_> {
         tx.commit()?;
         info!(world = %id, name = %created.name, kind = %created.kind, %actor, "world created");
         Ok(created)
+    }
+
+    /// Gives `world` the name `name`, which no other world holds. Audited as `world.rename`.
+    pub fn rename(&mut self, actor: Actor, world: WorldId, name: &str) -> Result<World> {
+        check_world_name(name)?;
+        let tx = self.store.conn.transaction()?;
+        let old = load_world(&tx, world)?;
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM worlds WHERE name = ?1 AND id != ?2)",
+            params![name, world],
+            |row| row.get(0),
+        )?;
+        if taken {
+            return Err(StoreError::WorldNameTaken(name.to_owned()));
+        }
+        tx.execute(
+            "UPDATE worlds SET name = ?1 WHERE id = ?2",
+            params![name, world],
+        )?;
+        let note = format!("{:?} to {name:?}", old.name);
+        audit::note(&tx, actor, "world.rename", &world.audit_target(), &note)?;
+        let renamed = load_world(&tx, world)?;
+        tx.commit()?;
+        info!(world = %world, from = %old.name, to = name, %actor, "world renamed");
+        Ok(renamed)
     }
 
     /// Every world, ordered by id.

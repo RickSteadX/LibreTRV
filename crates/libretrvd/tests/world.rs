@@ -775,7 +775,9 @@ async fn a_client_that_stops_reading_is_dropped_without_stalling_the_others() {
     // B's world connection cannot take more data. trvd gives up on it within the send
     // timeout instead of waiting in the send forever (deaf to session ends, idle checks and
     // shutdown), and B leaves the world; B's writes start failing once trvd closed its side.
-    harness.wait_for_players(2).await;
+    // The socket buffers fill first, megabytes of A's relays: on a loaded host that alone
+    // takes several seconds, so the wait is longer than the usual one.
+    harness.wait_for_players_within(2, TIMEOUT * 3).await;
     let b = tokio::time::timeout(TIMEOUT, b_writes)
         .await
         .expect("trvd closed B's world connection")

@@ -1435,13 +1435,9 @@ impl Puppet {
         self.shared.worlds.left(session);
         // The seat goes back once the leave ran, even if this task stops waiting.
         let seat = self.seat.take();
-        let _ = self
-            .host
-            .call_world(move |store, world| {
-                world.leave(store, session);
-                drop(seat);
-            })
-            .await;
+        let store_thread = WorldHandle::from(self.shared.store.clone());
+        let leave = crate::world_threads::leave_job(store_thread, session, self.account, seat);
+        let _ = self.host.call_world(leave).await;
         lock(&self.view).mode = "gone";
     }
 

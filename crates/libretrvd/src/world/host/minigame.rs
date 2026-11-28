@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use libretrv_codec::RawMessage;
 use libretrv_content::dungeon::{KitLimits, load_poi};
-use libretrv_store::{Store, WorldId, WorldKind};
+use libretrv_store::{AccountId, Store, WorldId, WorldKind};
 use libretrv_world::dungeons::FilePieces;
 use libretrv_world::minigame::{self, Coin, SPAWN_TAG};
 use libretrv_world::pads::Pads;
@@ -131,19 +131,58 @@ pub(super) struct Game {
     next: Beat,
     next_waiting: Option<Instant>,
     next_sync: Option<Instant>,
-    /// Seats promised to players on their way in.
-    seats: usize,
+    /// The seats promised to accounts on their way in, each until its world login is due.
+    promised: BTreeMap<AccountId, Instant>,
     players: BTreeMap<SessionId, Player>,
 }
 
 impl Game {
+    /// A game of `run` in its lobby, no one in it yet.
+    fn new(run: Run, thresholds: Vec<f32>, coins: Vec<Coin>, spawns: Vec<[f32; 3]>) -> Self {
+        Self {
+            run,
+            thresholds,
+            takers: vec![Vec::new(); coins.len()],
+            coins,
+            spawns,
+            game_service: 0,
+            board: 0,
+            state: State::Lobby,
+            starts: None,
+            next: Beat::Close,
+            next_waiting: None,
+            next_sync: None,
+            promised: BTreeMap::new(),
+            players: BTreeMap::new(),
+        }
+    }
+
     /// Whether it takes another player: in its lobby, with a seat left, and more than its
     /// countdown's length before the lobby ends (ours: a player arriving after would miss it).
     fn open(&self, data: &MinigamesData, now: Instant) -> bool {
         let soon = Duration::from_secs(u64::from(data.countdown_s));
         self.state == State::Lobby
-            && self.seats.max(self.players.len()) < data.capacity
+            && self.promised.len() + self.players.len() < data.capacity
             && self.starts.is_none_or(|starts| now + soon < starts)
+    }
+
+    /// A seat for `account` on its way in until `until`, while the game takes one at `now`
+    /// ([`Game::open`]); whether it holds one. A promise not kept by `now` is given back, and an
+    /// account's new promise takes the place of its old one.
+    fn promise(
+        &mut self,
+        account: AccountId,
+        data: &MinigamesData,
+        now: Instant,
+        until: Instant,
+    ) -> bool {
+        self.promised
+            .retain(|holder, due| *holder != account && *due > now);
+        let open = self.open(data, now);
+        if open {
+            self.promised.insert(account, until);
+        }
+        open
     }
 
     fn team_score(&self) -> i64 {
@@ -214,25 +253,12 @@ impl WorldHost {
             services.extend(teams.inspect_err(|e| error!(%e, "no team for a coin game")));
         }
         info!(world = %id, key = game.key, coins = coins.len(), spawns = spawns.len(), "a coin game's world is made");
-        self.games.insert(
-            id,
-            Game {
-                run,
-                thresholds: game.thresholds.clone(),
-                takers: vec![Vec::new(); coins.len()],
-                coins,
-                spawns,
-                game_service,
-                board,
-                state: State::Lobby,
-                starts: None,
-                next: Beat::Close,
-                next_waiting: None,
-                next_sync: None,
-                seats: 0,
-                players: BTreeMap::new(),
-            },
-        );
+        let made = Game {
+            game_service,
+            board,
+            ..Game::new(run, game.thresholds.clone(), coins, spawns)
+        };
+        self.games.insert(id, made);
         Ok(HostedWorld {
             services,
             map: Some(game.map.clone()),
@@ -240,9 +266,15 @@ impl WorldHost {
         })
     }
 
-    /// A seat in the game of `world` of the run `run` for a player on its way in, while it takes
-    /// one ([`Game::open`]); whether it was given.
-    pub(crate) fn minigame_seat(&mut self, world: WorldId, run: &Run) -> bool {
+    /// A seat in the game of `world` of the run `run` for `account`'s player on its way in, held
+    /// for `hold`, while it takes one ([`Game::promise`]); whether it was given.
+    pub(crate) fn minigame_seat(
+        &mut self,
+        world: WorldId,
+        run: &Run,
+        account: AccountId,
+        hold: Duration,
+    ) -> bool {
         let Some(data) = self
             .minigames
             .as_ref()
@@ -253,11 +285,8 @@ impl WorldHost {
         let Some(game) = self.games.get_mut(&world) else {
             return false;
         };
-        let open = game.run == *run && game.open(&data, Instant::now());
-        if open {
-            game.seats += 1;
-        }
-        open
+        let now = Instant::now();
+        game.run == *run && game.promise(account, &data, now, now + hold)
     }
 
     /// The world's clock at `now`, 0 before a client joined it.
@@ -291,6 +320,7 @@ impl WorldHost {
         let Some(game) = self.games.get_mut(&world) else {
             return;
         };
+        game.promised.remove(&account);
         let starts = *game
             .starts
             .get_or_insert(now + Duration::from_secs_f64(data.lobby_s));
@@ -749,6 +779,42 @@ fn coin_changes(bodies: &[([i32; 3], Vec<u8>)]) -> Vec<RawMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game's seats: ten promises fill it and a repeat takes none; promises not kept and players
+    /// who left give theirs back.
+    #[test]
+    fn a_games_seats_come_back_from_no_shows_and_leavers() {
+        let data = MinigamesData::builtin();
+        let run = Run {
+            key: "minigame_collect_zq".into(),
+            starts_ms: 0,
+            ends_ms: 1,
+        };
+        let mut game = Game::new(run, Vec::new(), Vec::new(), vec![[0.0; 3]]);
+        let now = Instant::now();
+        let hold = Duration::from_secs(30);
+        let promise =
+            |game: &mut Game, account, at| game.promise(AccountId(account), data, at, at + hold);
+        for account in 1..=data.capacity as i64 {
+            assert!(promise(&mut game, account, now), "seat {account}");
+        }
+        assert!(promise(&mut game, 1, now), "a repeat holds its seat");
+        assert!(!promise(&mut game, 11, now), "full");
+        // The first arrives and leaves; the others never come.
+        game.promised.remove(&AccountId(1));
+        let player = Player {
+            entity: 1,
+            score: 0,
+            counts: BTreeMap::new(),
+            last: None,
+        };
+        game.players.insert(SessionId(1), player);
+        assert!(!promise(&mut game, 11, now), "still full");
+        game.players.remove(&SessionId(1));
+        assert!(promise(&mut game, 11, now), "the leaver's seat");
+        assert!(!promise(&mut game, 12, now));
+        assert!(promise(&mut game, 12, now + hold), "the no-shows' seats");
+    }
 
     /// A game's course from its lobby's end, by the built-in data: the countdown's numbers a
     /// second apart after the spawn, "BEGIN!" after the last, the warning and the end.

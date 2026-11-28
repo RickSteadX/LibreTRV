@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use libretrv_content::pack::{self, Keep, PackStats};
 use libretrv_content::{Entry, Install};
@@ -43,8 +43,7 @@ pub fn write_content_pack(config_path: &Path, out_dir: &Path, out: &mut dyn Writ
 fn write(config_path: &Path, out_dir: &Path, out: &mut dyn Write) -> Result<(), String> {
     let config = Config::load(config_path).map_err(|error| error.to_string())?;
     let root = &config.install.path;
-    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    if absolute(out_dir).starts_with(absolute(root)) {
+    if resolved(out_dir).starts_with(resolved(root)) {
         return Err(format!(
             "{} lies inside the install, which trvd never writes",
             out_dir.display()
@@ -63,6 +62,29 @@ fn write(config_path: &Path, out_dir: &Path, out: &mut dyn Write) -> Result<(), 
         pack::write(&install, |entry| keep(entry), out_dir).map_err(|error| error.to_string())?;
     report(out, out_dir, &stats);
     Ok(())
+}
+
+/// `path` as the system resolves it once its missing part is made: `..` and every symlink of
+/// its existing part followed, so that no spelling of a folder inside the install passes for
+/// one outside it.
+fn resolved(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            part => {
+                resolved.push(part);
+                if let Ok(real) = resolved.canonicalize() {
+                    resolved = real;
+                }
+            }
+        }
+    }
+    resolved
 }
 
 /// What the pack keeps of each entry: whole when a start read it or [`WHOLE`] names it, its
@@ -130,4 +152,37 @@ fn report(out: &mut dyn Write, dir: &Path, stats: &PackStats) {
         "next: set install.path to {} and run trvd check-config; keep the pack to yourself",
         dir.display()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pack_inside_the_install_is_refused_however_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("Live");
+        let beside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&beside).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&install, &link).unwrap();
+        let config = dir.path().join("trvd.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "install:\n  path: {}\nlisten:\n  as: [127.0.0.1:6560]\n  world: [127.0.0.1]\n\
+                 world:\n  public_world_address: 127.0.0.1\n  entry_content: {}\n",
+                install.display(),
+                dir.path().join("hub.jsonl").display()
+            ),
+        )
+        .unwrap();
+        for out_dir in [beside.join("../Live/pack"), link.join("pack")] {
+            let mut said = Vec::new();
+            assert!(!write_content_pack(&config, &out_dir, &mut said));
+            let said = String::from_utf8(said).unwrap();
+            assert!(said.contains("lies inside the install"), "{said}");
+        }
+    }
 }

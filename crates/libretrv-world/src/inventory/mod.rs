@@ -483,6 +483,19 @@ impl Inventory {
         self.items().find(|(_, _, slot)| slot.item.id == id)
     }
 
+    /// The item whose entity id is `id` where a use may take it (an open, a boost, a bait, a key,
+    /// a pouch, a consume): not in the Deleted list or the overflow, which hold what went, nor in
+    /// the Escrow, whose offer stays as the partner accepted it ([`ContainerKind::Escrow`]).
+    #[must_use]
+    pub fn usable(&self, id: EntityId) -> Option<(ContainerKind, usize, &Slot)> {
+        let unusable = [
+            ContainerKind::Deleted,
+            ContainerKind::Overflow,
+            ContainerKind::Escrow,
+        ];
+        self.find(id).filter(|(kind, ..)| !unusable.contains(kind))
+    }
+
     fn open(&self, kind: ContainerKind) -> Result<&Container, InventoryRefusal> {
         let container = self
             .containers
@@ -533,13 +546,15 @@ impl Inventory {
 
     /// `SwapItemsWithinInventory` on `kind` (FACT, `FUN_1408d0c20`): the count moves to `to` where
     /// it may (`Container::can_place`), else the two slots swap, each stack keeping its entity, the
-    /// quick slots following.
+    /// quick slots following. In the Deleted list a part keeps its slot's note, onto an empty slot
+    /// or a stack noted for the same reason only (ours: a collected copy stays one).
     ///
     /// # Errors
     ///
     /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoAccess`],
     /// [`InventoryRefusal::BadCount`] for a count of 0 and [`InventoryRefusal::InvalidSlot`],
-    /// where the client's authority does nothing.
+    /// where the client's authority does nothing; [`InventoryRefusal::CannotHold`] in a container
+    /// that takes no plain move ([`ContainerKind::takes_plain_moves`]).
     pub fn swap_within(
         &mut self,
         kind: ContainerKind,
@@ -550,7 +565,7 @@ impl Inventory {
         ids: &EntityIds,
     ) -> Result<InventoryUpdate, InventoryRefusal> {
         let container = self.open(kind)?;
-        if kind == ContainerKind::Escrow {
+        if !kind.takes_plain_moves() {
             return Err(InventoryRefusal::CannotHold);
         }
         if count < 1 {
@@ -560,9 +575,12 @@ impl Inventory {
             return Err(InventoryRefusal::InvalidSlot);
         }
         let mut touched = Touched::of(self);
+        let empty = container.get(to).is_none();
         let moves_part = match container.get(from) {
             Some(held)
-                if count <= held.count && (count != held.count || container.get(to).is_some()) =>
+                if count <= held.count
+                    && (count != held.count || !empty)
+                    && (empty || container.same_reason(from, to)) =>
             {
                 let stackable = stacks(items, &held.item.prefab);
                 container
@@ -575,12 +593,16 @@ impl Inventory {
         match moves_part {
             Some(item) => {
                 let container = self.open_mut(kind)?;
-                let clone = if container.get(to).is_none() {
+                let note = container.trashed(from).filter(|_| empty);
+                let clone = if empty {
                     item.clone_as(ids.next())
                 } else {
                     item
                 };
                 container.add_at(to, clone, count);
+                if let Some(note) = note {
+                    container.note_trashed(to, note);
+                }
                 container.remove(from, count);
                 touched.slot(kind, from);
                 touched.slot(kind, to);
@@ -601,8 +623,9 @@ impl Inventory {
     /// collected item's copy, [`DECONSTRUCT_REASON`]) or the overflow, or a crafting material goes
     /// from the bag to the currency bag (FACT, the same-owner cases of `FUN_140749530`); and a
     /// target bag takes only what its category puts there: the build, geode and discovery bags
-    /// their own, the bag its own and the currency bag's (FACT, `FUN_14074b920`). Not modelled:
-    /// the gems, which the gem window sockets through `TakeFrom`, and items that may move anywhere.
+    /// their own, the bag its own and the currency bag's (FACT, `FUN_14074b920`). Neither side may
+    /// be the class gear or the gems ([`ContainerKind::takes_plain_moves`]): the equip and socket
+    /// requests change those, with their checks. Not modelled: items that may move anywhere.
     /// Another entity's containers go through [`Inventory::give_to_container`].
     ///
     /// # Errors
@@ -682,7 +705,7 @@ impl Inventory {
         if count < 1 || count > held.count {
             return Err(InventoryRefusal::BadCount);
         }
-        if self.collected(from, at) || from == ContainerKind::Escrow {
+        if self.collected(from, at) || !from.takes_plain_moves() {
             return Err(InventoryRefusal::CannotHold);
         }
         let item = held.item.clone();
@@ -900,13 +923,28 @@ impl Inventory {
     }
 
     /// Takes `count` of the item in slot `at` of `kind` away for good, the Deleted list keeping
-    /// nothing: an admin's removal (the client has no such request), or what a placement takes.
+    /// nothing: an admin's removal (the client has no such request), or what a placement or a use
+    /// takes. Never from the Escrow, which only the trade's own moves empty
+    /// (`Inventory::take_offer`).
     ///
     /// # Errors
     ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`] and
-    /// [`InventoryRefusal::BadCount`].
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoItem`],
+    /// [`InventoryRefusal::BadCount`] and [`InventoryRefusal::CannotHold`] for the Escrow.
     pub fn take(
+        &mut self,
+        kind: ContainerKind,
+        at: usize,
+        count: u32,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        if kind == ContainerKind::Escrow {
+            return Err(InventoryRefusal::CannotHold);
+        }
+        self.take_any(kind, at, count)
+    }
+
+    /// [`Inventory::take`] from any container, the Escrow too.
+    fn take_any(
         &mut self,
         kind: ContainerKind,
         at: usize,
@@ -1172,6 +1210,24 @@ impl Inventory {
         Ok(touched.finish(self))
     }
 
+    /// Grows the container of `kind` to `size` slots, the new ones empty (a bag expansion): the
+    /// update names them, so that the client's copy takes the new size. Nothing for a container
+    /// that holds `size` already, or none of that kind.
+    pub fn grow(&mut self, kind: ContainerKind, size: usize) -> InventoryUpdate {
+        let mut touched = Touched::of(self);
+        let Some(container) = self.containers.get_mut(&kind) else {
+            return InventoryUpdate::default();
+        };
+        let before = container.len();
+        if !container.extend_to(size) {
+            return InventoryUpdate::default();
+        }
+        for at in before..size {
+            touched.slot(kind, at);
+        }
+        touched.finish(self)
+    }
+
     /// `TrashItem (slot, count)` on `kind` (FACT, `FUN_140749ea0`): [`Inventory::destroy`] for
     /// [`TRASH_REASON`].
     ///
@@ -1282,8 +1338,9 @@ impl Inventory {
     ///
     /// # Errors
     ///
-    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::TooSoon`] and
-    /// [`InventoryRefusal::InvalidRange`].
+    /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::TooSoon`],
+    /// [`InventoryRefusal::InvalidRange`] and [`InventoryRefusal::CannotHold`] for a container that
+    /// takes no plain move ([`ContainerKind::takes_plain_moves`]).
     pub fn sort(
         &mut self,
         kind: ContainerKind,
@@ -1297,7 +1354,7 @@ impl Inventory {
             .containers
             .get(&kind)
             .ok_or(InventoryRefusal::NoContainer)?;
-        if kind == ContainerKind::Escrow {
+        if !kind.takes_plain_moves() {
             return Err(InventoryRefusal::CannotHold);
         }
         if container
@@ -1356,7 +1413,8 @@ impl Inventory {
     }
 
     /// The range's stacks of each stackable item, the first ones filled from the later ones up to
-    /// the stack limit, in slot order (FACT, `FUN_140744e80`).
+    /// the stack limit, in slot order (FACT, `FUN_140744e80`); in the Deleted list only stacks
+    /// noted for the same reason (`Container::same_reason`).
     fn merge_stacks(
         &mut self,
         kind: ContainerKind,
@@ -1383,9 +1441,10 @@ impl Inventory {
             let head = &head.item;
             let group: Vec<usize> = (start..end)
                 .filter(|&at| {
-                    container
+                    let same = container
                         .get(at)
-                        .is_some_and(|slot| slot.item.same_as(&head.prefab, &head.data))
+                        .is_some_and(|slot| slot.item.same_as(&head.prefab, &head.data));
+                    same && container.same_reason(start, at)
                 })
                 .collect();
             grouped.extend(group.iter().copied());
@@ -1453,8 +1512,9 @@ fn stacks(items: &ItemCatalog, prefab: &str) -> bool {
 
 /// Whether an item may go from `from` to `to` of one owner ([`Inventory::give_to`]).
 fn may_move(from: ContainerKind, to: ContainerKind, def: Option<&ItemDef>) -> bool {
-    // Only the trade's own moves fill and empty the Escrow (Inventory::into_escrow).
-    if [from, to].contains(&ContainerKind::Escrow) {
+    // Only the trade's own moves change the Escrow (Inventory::into_escrow), and only the equip
+    // and socket requests the class gear and the gems.
+    if !from.takes_plain_moves() || !to.takes_plain_moves() {
         return false;
     }
     let category = def.map_or("", |def| def.category.as_str());

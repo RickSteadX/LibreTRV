@@ -101,13 +101,13 @@ pub(crate) use abilities::{FuelEntry, fuel_body, fuel_update, on_fuel_changed};
 pub use auth::{
     AUTH_PING_STEP, GLOBAL_CHANNEL, RESP2_TOKEN_MIN, SAY_CHANNEL, WORLD_CHANNEL,
     auth_handshake_accepted, auth_handshake_rejected, auth_ping_answer, auth_resp1, auth_resp2,
-    keepalive, login_notices, logout_reason, net_nm, player_line, system_line, world_address,
-    world_channel_name, world_info,
+    chat_error, keepalive, login_notices, logout_reason, net_nm, player_line, system_line,
+    world_address, world_channel_name, world_info,
 };
 pub(crate) use auth::{
-    GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL, LoginNotices, MAX_CHANNEL_NAME, PLAYER_LINE_KIND,
-    SYSTEM_LINE_KIND, WorldInfo, account_name, global_channel_joined, world_kind_number,
-    world_line,
+    CHAT_TEXT_TOO_LONG, CHAT_TOO_MANY_MESSAGES, GLOBAL_CHANNEL_PREFIX, INFO_CHANNEL, LoginNotices,
+    MAX_CHANNEL_NAME, PLAYER_LINE_KIND, SYSTEM_LINE_KIND, WorldInfo, account_name,
+    global_channel_joined, world_kind_number, world_line,
 };
 pub(crate) use boards::{
     BOARD_OK, BOARD_THROTTLED, BOARD_UNAVAILABLE, BoardRow, CONTESTS_COMPONENT, ContestTier,
@@ -227,9 +227,9 @@ pub use stats::{
 pub use store::{
     ABILITY_BAR_COMPONENT, BONUS_COMPONENT_ID, GRANT_COMPLETE_STATUS, GRANT_CONTAINER_ID,
     STORE_COMPONENT, STORE_COMPONENT_ID, class_grant_reply, deal_update, deals_expirations,
-    entitlements_body, grant_complete, item_rpc_reply, patron_level_change, payment_methods,
-    product_book_response, product_loaded, purchase_update, scheduled_event, store_event,
-    wallet_body, wallet_update,
+    entitlement_key, entitlements_body, grant_complete, item_rpc_reply, patron_level_change,
+    payment_methods, product_book_response, product_loaded, purchase_update, scheduled_event,
+    store_event, wallet_body, wallet_update,
 };
 pub use tomes::{TOMES_COMPONENT, Tomes, tome_filled, tome_nag, tomes_body, tomes_delta};
 pub use travel::{

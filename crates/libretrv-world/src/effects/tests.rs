@@ -2763,6 +2763,52 @@ fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
     assert!(held.contains(&Outcome::Refused(Refusal::Held)), "{held:?}");
 }
 
+/// A pulse due on a mob killed earlier in the same tick fires nothing; a live mob's fires.
+#[test]
+fn a_pulse_due_on_a_mob_killed_earlier_in_the_tick_fires_nothing() {
+    use libretrv_content::tables::{MeleeShape, Pulse};
+    const PULSE: &str = "abilities/test/pulse";
+    let fires = Pulse {
+        applies: by_holder(MARK),
+        period: 100.0,
+        shape: Some(MeleeShape::Sphere { radius: 20.0 }),
+        bone: String::new(),
+        offset: [0.0; 3],
+        at_holder: false,
+        keeps_holder: false,
+        delay: 0.5,
+    };
+    let mut rig = Rig::new([
+        bare(MARK, NEVER),
+        prefab(PULSE, 0x108, base(NEVER), EffectDetail::Pulse(fires)),
+    ]);
+    let alice = rig.join(1);
+    let doomed = rig.mobs(1, MobSeed::new("testmob", Data::builtin(), 1.0), 1)[0];
+    let lives = rig.mob(1);
+    for mob in [doomed, lives] {
+        rig.apply(mob, mob, None, PULSE, Via::Applier, 0);
+    }
+    // The tick at 0.5 s, when both are due: its ends, a strike that kills one, then its timers.
+    rig.tick_effects(500);
+    let now = rig.at(500);
+    let struck = rig
+        .registry
+        .strike(SessionId(1), Strike::Ability, None, now, &|_| true)
+        .unwrap();
+    assert!(to(&struck.events, 1).iter().any(|event| matches!(
+        event,
+        WorldEvent::MobHit { mob, died: true, .. } if *mob == doomed
+    )));
+    rig.instance().sim.tick_periodic(now);
+    let marked_by: Vec<EntityId> = rig
+        .effects()
+        .on(alice)
+        .filter(|effect| effect.prefab == prefab_key(MARK))
+        .map(|effect| effect.caster)
+        .collect();
+    assert_eq!(marked_by, [lives]);
+}
+
 /// The holders' index answers [`EffectStore::on`] as a walk of every effect did: the same effects
 /// in the same order, through adds, ends and an id held again by another holder.
 #[test]

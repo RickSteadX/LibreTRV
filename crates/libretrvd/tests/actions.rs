@@ -658,6 +658,13 @@ async fn a_player_killed_in_pvp_respawns_when_its_client_asks() {
 
     let harness = Harness::start().await;
     let (mut a, mut b) = two_players(&harness, (900_000_000_000_331, 900_000_000_000_332)).await;
+    // B's client has loaded the world, which its first movement says, at the spawn: no strike
+    // hurts a player still loading. A sees it move once the world heard it.
+    let [x, y, z] = harness.server().worlds()[0].spawn.map(|axis| axis as f32);
+    b.world
+        .send(&movement_update(b.entity, [x + 0.5, y, z + 0.5], 1.0))
+        .await;
+    events_until(&mut a.world, net_event::SET_VELOCITY).await;
     let pvp: WorldPvpReport = harness
         .admin()
         .await

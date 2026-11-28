@@ -7,6 +7,10 @@
 # hotspot's smaller MTU. Allow 51820/udp (or the port wg0.conf listens on) in the VPS provider's
 # firewall too.
 #
+# The table judges only what crosses the tunnel: the forward to trvd going in and its replies
+# coming out, nothing new either way. Every other forward on the VPS (Docker, a phone's WireGuard,
+# an exit node) is left to its own rules.
+#
 # Render, check and load (and enable nftables.service so it loads at boot):
 #   sed -e 's|@PUBLIC_IF@|eth0|' -e 's|@WG_IF@|wg0|' -e 's|@POTATO_ADDR@|10.66.0.2|' \
 #       deploy/potato/vps/forward.nft | sudo tee /etc/nftables.d/trvd-forward.nft >/dev/null
@@ -28,9 +32,15 @@ table inet trvd_forward {
 	}
 
 	chain forward {
-		type filter hook forward priority filter; policy drop;
+		type filter hook forward priority filter; policy accept;
+		iifname "@WG_IF@" jump through_tunnel
+		oifname "@WG_IF@" jump through_tunnel
+	}
+
+	chain through_tunnel {
 		tcp flags syn tcp option maxseg size set rt mtu
 		ct state established,related accept
 		iifname "@PUBLIC_IF@" oifname "@WG_IF@" ip daddr @POTATO_ADDR@ tcp dport @trvd_ports ct status dnat accept
+		drop
 	}
 }

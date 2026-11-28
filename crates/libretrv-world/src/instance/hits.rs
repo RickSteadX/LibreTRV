@@ -85,6 +85,10 @@ pub(crate) enum HitPath {
 pub(crate) struct Dealer {
     /// Its entity, the attacker the events name.
     pub(crate) entity: EntityId,
+    /// The player or mob that roots its chain ([`root_of`]), read through the entity whose hit it
+    /// is, which outlives a middle caster gone since that entity's birth: its entity itself for a
+    /// player's or a mob's own hit.
+    pub(crate) root: EntityId,
     /// Its player's session, which a landing that took nothing tells; `None` for a mob, or a
     /// caster that is neither.
     pub(crate) session: Option<SessionId>,
@@ -112,6 +116,7 @@ impl Dealer {
     fn nobody() -> Self {
         Self {
             entity: NO_CASTER,
+            root: NO_CASTER,
             session: None,
             stats: base_stats(),
             at: None,
@@ -456,8 +461,10 @@ impl Sim {
     /// The dealer of an engine's hit by `caster` at `now`, through `by`, the ability entity whose
     /// hit it is, if any (module docs): a player's or a mob's of the instance, dead or not, a
     /// shot's through an entity. Else, through an entity only: `by`'s inherited stats (a mob's
-    /// neutral ones without), type 4 from its chain's player (FACT `FUN_140931d80`; ours further
-    /// back) and no player to tell. `None` skips an effect's hit whose caster is neither.
+    /// neutral ones without; a minion's bullet keeps its minion's, [`Sim::spawn_at`]), type 4
+    /// from its chain's player (FACT `FUN_140931d80`; ours further back) and no player to tell.
+    /// Its chain is `by`'s where there is one, which stays its player's once its caster is gone.
+    /// `None` skips an effect's hit whose caster is neither.
     pub(crate) fn dealer_of(
         &self,
         caster: EntityId,
@@ -465,7 +472,8 @@ impl Sim {
         now: Instant,
     ) -> Option<Dealer> {
         // A Shadow Tower member's class bonus, its chain's player's at the hit.
-        let chain = self.player_of(root_of(&self.ents, caster));
+        let root = root_of(&self.ents, by.unwrap_or(caster));
+        let chain = self.player_of(root);
         let bonus = chain.map_or(1.0, |(_, player)| self.class_bonus(player.class));
         // An owned mob's hit takes its owner's stats while its owner is in the world (FACT
         // `FUN_140765e60`), but its own stat 12, which the target's half
@@ -496,6 +504,7 @@ impl Sim {
             };
             return Some(Dealer {
                 entity: caster,
+                root,
                 session: player.map(|(session, _)| session),
                 stats: stats.dealing(bonus),
                 at: self.at(caster, now),
@@ -513,6 +522,7 @@ impl Sim {
         let stats = self.ents.stats.get(&by).copied().unwrap_or_else(base_stats);
         Some(Dealer {
             entity: caster,
+            root,
             session: None,
             stats: stats.dealing(bonus),
             at: self.at(caster, now).or_else(|| self.at(by, now)),
@@ -617,7 +627,7 @@ impl Sim {
         mut rolls: Rolls<'_>,
         moved: Option<i64>,
     ) -> Option<Landing> {
-        let root = root_of(&self.ents, hit.dealer.entity);
+        let root = hit.dealer.root;
         let struck = self.is_totem(target) && self.player_of(root).is_some();
         if struck && !self.struck_totems.contains(&target) {
             self.struck_totems.push(target);
@@ -777,7 +787,7 @@ impl Sim {
                 }
                 self.hear(dealer.entity, dealt);
                 // A minion's or an ability entity's is its chain's player's too.
-                let root = root_of(&self.ents, dealer.entity);
+                let root = dealer.root;
                 if root != dealer.entity && self.player_of(root).is_some() {
                     self.hear(root, dealt);
                 }
@@ -948,7 +958,7 @@ impl Sim {
         loss: f64,
         now: Instant,
     ) -> Vec<Outgoing> {
-        let Some((by, _)) = self.player_of(root_of(&self.ents, dealer.entity)) else {
+        let Some((by, _)) = self.player_of(dealer.root) else {
             return Vec::new();
         };
         let ents = &mut self.ents;
@@ -988,8 +998,11 @@ impl Sim {
         // mobs aggro a plant and swing at it for nothing, OBSERVED, which is left out).
         let minion =
             |entity: Option<EntityId>| entity.is_some_and(|e| self.ents.minion.contains_key(&e));
-        let owner = (minion(Some(dealer.entity)) || minion(dealer.by))
-            .then(|| root_of(&self.ents, dealer.entity));
+        // A minion gone since its bullet's birth: the bullet stays stamped a summon's.
+        let gone = dealer.entity != dealer.root && !self.ents.spawned.contains_key(&dealer.entity);
+        let summons = dealer.by.is_some_and(|by| self.ents.is_summon(by));
+        let owner = (minion(Some(dealer.entity)) || minion(dealer.by) || (gone && summons))
+            .then_some(dealer.root);
         let Some(mind) = self.ents.brain.get_mut(&target) else {
             return true;
         };
@@ -1237,8 +1250,7 @@ impl Sim {
         out: &mut Landing,
     ) -> bool {
         let dealer = &struck.hit.dealer;
-        let root = root_of(&self.ents, dealer.entity);
-        let mobs = self.ents.brain.contains_key(&root);
+        let mobs = self.ents.brain.contains_key(&dealer.root);
         let saveless = mobs && struck.hit.damage.passes_shields;
         let blow = (amount, saveless, struck.moved);
         let Some((before, after, wounded)) = self.wound(session, blow, struck.now) else {

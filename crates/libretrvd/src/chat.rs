@@ -1,4 +1,6 @@
-//! Players' chat lines and admin chat commands. A chat line the client sends on the AS
+//! Players' chat lines and admin chat commands. Every line is first held to `limits.chat_line`
+//! and the session's pace ([`refusal`]); one refused gets `CHAT_ERROR` and goes no further. A
+//! chat line the client sends on the AS
 //! (`SD_SEND_CHAT`) that starts with `!` and comes from an account in `admin.chat_accounts` is a
 //! command: trvd carries it out and answers with a system line on the same AS connection
 //! ([`protocol::system_line`]). An empty `admin.chat_accounts`, the default, turns commands off.
@@ -1260,6 +1262,26 @@ fn audience(session: &Session, channel: &str) -> Option<Audience> {
     } else {
         None
     }
+}
+
+/// The `CHAT_ERROR` code that refuses `session`'s chat line `text` before anything else reads it,
+/// a command included: `$ChatError_TooManyMessages` past its pace, `$ChatError_TextTooLong` over
+/// `limits.chat_line` UTF-16 units ([`crate::ChatLimits`]); `None` for a line that may go on.
+pub(crate) fn refusal(shared: &Shared, session: &Session, text: &str) -> Option<i32> {
+    let limits = &shared.chat_limits;
+    if !shared.chat_accounts.contains(session.account.id) && !session.pace_chat_line(limits) {
+        debug!(session = session.id, "a chat line past the pace; refused");
+        return Some(protocol::CHAT_TOO_MANY_MESSAGES);
+    }
+    let longest = usize::try_from(limits.line).unwrap_or(usize::MAX);
+    if text.encode_utf16().nth(longest).is_some() {
+        debug!(
+            session = session.id,
+            "a chat line over limits.chat_line; refused"
+        );
+        return Some(protocol::CHAT_TEXT_TOO_LONG);
+    }
+    None
 }
 
 /// Relays `session`'s chat line `text`, which holds no command, on `channel` to those who hear it

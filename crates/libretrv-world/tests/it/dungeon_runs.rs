@@ -2793,6 +2793,98 @@ fn a_cleared_dungeons_completion_portals_stand_again_after_an_idle_stop() {
     assert_eq!(quest_portals(&mut t, 2, at), before);
 }
 
+/// A cleared lair's boss chest that nobody broke outlives the lair's sleep and its world's idle
+/// stop, its hits as they were, and breaks at its last hit.
+#[test]
+fn a_cleared_lairs_unbroken_chest_outlives_its_sleep_and_an_idle_stop() {
+    use libretrv_world::Rest;
+    let sleep_after = tuning().dungeons.sleep_after;
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let start = Instant::now();
+    let (_, cleared) = lair_cleared(&mut t, &[(1, 1.5, 0.0)], start);
+    let chest_at = (to(&cleared, 1).into_iter())
+        .find_map(|event| match event {
+            WorldEvent::PropSpawned {
+                prop: Prop::Chest(..),
+                position,
+                ..
+            } => Some(position),
+            _ => None,
+        })
+        .expect("the boss's chest");
+    // The hits it has left after a swing of the player of `session` beside it at `now`.
+    let swing = |t: &mut Harness, session: u64, now| {
+        put(t, session, [chest_at[0] + 0.5, chest_at[1], chest_at[2]]);
+        let struck = t.registry.strike(
+            SessionId(session),
+            Strike::Swing { yaw: None },
+            None,
+            now,
+            &everyone,
+        );
+        let left = to(&struck.unwrap().events, session).into_iter();
+        let left = left.filter_map(|event| match event {
+            WorldEvent::PropHit { health_after, .. } => Some(health_after),
+            _ => None,
+        });
+        left.collect::<Vec<_>>()
+    };
+    let now = start + Duration::from_secs(2);
+    assert_eq!(swing(&mut t, 1, now), [2]);
+    // She goes 400 blocks off for longer than the lair sleeps after: the chest stays.
+    put(
+        &mut t,
+        1,
+        [chest_at[0] + 400.0, chest_at[1] + 40.0, chest_at[2] + 400.0],
+    );
+    let away = now + Duration::from_secs(1);
+    t.registry.tick(away);
+    let slept = to(
+        &t.registry.tick(away + sleep_after + Duration::from_secs(1)),
+        1,
+    );
+    assert!(
+        !slept
+            .iter()
+            .any(|event| matches!(event, WorldEvent::PropRemoved { .. })),
+        "{slept:?}"
+    );
+    // She leaves, the world rests and stops; loaded again, the chest stands with its 2 hits.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let mut at = away + sleep_after + Duration::from_secs(2);
+    while t.registry.rest(at) == Rest::Busy && at < start + Duration::from_secs(400) {
+        at += Duration::from_secs(1);
+        t.registry.tick(at);
+    }
+    assert!(t.registry.stop_idle(&mut t.store, world, at), "it stops");
+    t.registry.load(&mut t.store, world).unwrap();
+    t.registry
+        .join(&mut t.store, world, SessionId(2), PlayerSeed::new(alice))
+        .unwrap();
+    let shown = t.registry.show_mobs(SessionId(2), at).unwrap();
+    let chests: Vec<_> = (to(&shown, 2).into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::PropSpawned {
+                prop: Prop::Chest(..),
+                position,
+                health,
+                ..
+            } => Some((position, health)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(chests, [(chest_at, 2)]);
+    let now = at + Duration::from_secs(1);
+    assert_eq!(swing(&mut t, 2, now), [1]);
+    assert_eq!(swing(&mut t, 2, now + Duration::from_secs(1)), [0]);
+}
+
 #[test]
 fn a_join_lays_its_waking_reach_at_once_and_its_stream_circle_a_budget_a_tick() {
     let mut t = harness();

@@ -30,7 +30,7 @@ world:
   port_base: 37001
   # Minutes a hub or an adventure world lives: past it newcomers get a fresh world (new land for a
   # tier's), and it goes once its last player leaves. The Shadow Tower's lobby and runs never
-  # expire. 0 keeps every world.
+  # expire. 0 keeps every world; ten years (5256000) at most, as for idle_stop.
   lifetime: 120
   # Minutes an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty before
   # it stops, freeing its thread and port; its next visit within its lifetime brings it back as
@@ -64,6 +64,16 @@ world:
   # ...); knight by default. Classes are owned: a player gets the others by buying them on the
   # store's class page, which trvd builds from its class table at data/store.yaml's class_page price.
   starter_class: knight
+  # A new account (first loaded holding no item, class or imported profile) starts as the
+  # official new account does (data/new_account.yaml): 45-slot bags the store's bag expansion
+  # grows, a 45-slot build bag, 900 of each Primal block, 10 flux and the four discovery modules.
+  # On by default; false keeps new accounts on the older start (150-slot bags, a 55-slot build
+  # bag, 100 of each Primal block). An account keeps the start it was made under either way.
+  # new_account_start: true
+  # New accounts begin in the tutorial: a new account goes without the starter horse, minecart
+  # and fishing pole every other player owns until play gives them. Leave it off until trvd serves
+  # the tutorial world, or new players have no mount.
+  # tutorial: false
   # The base stats every player gets (its stats component's base array), the trv-base-stats/1
   # file `trvcap base-stats` cut from a redacted capture: the one array the official server gave
   # every player. Without it trvd uses its own, which differs from the official one in 18 stats
@@ -278,6 +288,14 @@ limits:
   # Refused logins of unknown accounts kept in memory for `trvctl account pending`; the one seen
   # least recently is dropped when the list is full.
   pending_logins: 32
+  # The longest chat line relayed, in UTF-16 units: the client's own chat input holds 256. A longer
+  # line is refused with the client's "Message too long to deliver."
+  chat_line: 256
+  # Chat lines a session may send at once, then one more each chat_refill_ms milliseconds; a line
+  # past that is refused with the client's "too many messages" notice. Accounts in
+  # admin.chat_accounts are not paced.
+  chat_burst: 8
+  chat_refill_ms: 1000
 
 timeouts:
   # Seconds from connect until the handshake and login are done (AS: world assignment sent; world:
@@ -288,7 +306,8 @@ timeouts:
   # keepalive and sends 5 movement updates a second in game), and it ends its whole run when the
   # AS connection closes: dropping it for silence would end its session. Dead peers are found by
   # dead_peer below instead. It is also how long trvd waits for a client that has stopped
-  # reading to take data before it closes the connection (60 s when this is 0).
+  # reading to take data before it closes the connection (when this is 0, dead_peer below, at
+  # least 60 s), counted from the last data the client took.
   idle: 0
   # Seconds after which a peer that has vanished (power loss, a dropped link) counts as dead: data
   # trvd sent that its TCP stack has not acknowledged for this long ends the connection

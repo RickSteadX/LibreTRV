@@ -1,0 +1,7 @@
+# The adventure ground's pinned digests (libretrv_world::adventure tests,
+# the_ground_gives_what_it_gave_before_its_memos): per pinned world, FNV-1a of its single reads and of
+# its encoded columns. A change meant to change the ground rewrites them with TRV_REPIN=1; a merge
+# conflict here is settled by running that repin on the merge, never by hand.
+novice-t0-s31 0f10f897613f903b 530dc5b93ed8b1da
+uber4-t7-s11 b4040e9b8b2e4730 5a99018620de9ae2
+longshade-t15-sdeadbeef 63b58b7e469ef5a1 597eb7990eca38a4

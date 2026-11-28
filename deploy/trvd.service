@@ -19,6 +19,10 @@ Group=trvd
 ExecStart=/usr/local/bin/trvd --config /etc/trvd/trvd.yaml
 Restart=on-failure
 RestartSec=5s
+# Open files: every connection and world port holds one, about 3 a player and 23 for the rest, and
+# systemd's default soft limit of 1024 would stop trvd near 330 players. trvd also raises its soft
+# limit to the hard one at start.
+LimitNOFILE=65536
 
 # State and runtime directories, created by systemd and owned by trvd:trvd.
 # /var/lib/trvd holds trvd.db (and golden/, group trvd-admin, see tmpfiles.d/trvd.conf);

@@ -7,6 +7,7 @@
 //! their prefabs ([`MobCatalog`]), activated [`protocol::ACTIVATION_DELAY`] later. The mobs live in
 //! memory and do not survive a restart.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -439,7 +440,18 @@ impl WorldHost {
             warn!(%error, "writing world edits failed; they stay pending");
         }
         self.write_progress(store, None);
+        self.release_seats();
         self.flush_tallies(store, now);
+    }
+
+    /// Takes every player still here out of its world as its leave would, before a world
+    /// thread's last write: what only a leave writes (boosts, bait, flask charges, adventure
+    /// steps, a craft) is then written whatever became of the connections (`crate::store_actor`).
+    pub(crate) fn leave_everyone(&mut self, store: &mut Store) {
+        let sessions: Vec<SessionId> = self.members.keys().copied().collect();
+        for session in sessions {
+            self.leave(store, session);
+        }
     }
 
     /// Writes everything unsaved (shutdown, and the `flush` operation).
@@ -447,6 +459,7 @@ impl WorldHost {
         self.write_progress(store, None);
         self.write_tallies(store, None);
         let report = self.registry.flush_all(store);
+        self.release_seats();
         match &report {
             Ok(report) => debug!(
                 chunks = report.chunks_written,
@@ -847,6 +860,14 @@ impl WorldHost {
         }
     }
 
+    /// At startup, before the worlds load: a live hub that the renewals of old named "hub-2-2-…"
+    /// takes its plain name back ([`libretrv_world::Registry::restore_hub_name`]).
+    pub(crate) fn restore_hub_name(&mut self, store: &mut Store, now: i64) {
+        if let Err(error) = self.registry.restore_hub_name(store, now) {
+            warn!(%error, "the hub keeps its numbered name");
+        }
+    }
+
     /// How long a hub or an adventure world lives (`world.lifetime`;
     /// [`libretrv_world::RegistryOptions::world_lifetime`]); at startup the expired worlds are ended.
     pub(crate) fn set_world_lifetime(&mut self, lifetime: Option<std::time::Duration>) {
@@ -854,9 +875,15 @@ impl WorldHost {
     }
 
     /// The hubs and adventure worlds that have expired at the Unix second `now` and have no
-    /// player, ended ([`libretrv_world::Registry::end_expired_worlds`]).
-    pub(crate) fn end_expired_worlds(&mut self, store: &mut Store, now: i64) -> Vec<WorldId> {
-        let ended = self.registry.end_expired_worlds(store, now);
+    /// player, ended, but those of `in_use`, which a session is on its way to
+    /// ([`libretrv_world::Registry::end_expired_worlds`]).
+    pub(crate) fn end_expired_worlds(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+        in_use: &BTreeSet<WorldId>,
+    ) -> Vec<WorldId> {
+        let ended = self.registry.end_expired_worlds(store, now, in_use);
         for world in &ended {
             self.clocks.remove(world);
             self.forget_challenge(*world);

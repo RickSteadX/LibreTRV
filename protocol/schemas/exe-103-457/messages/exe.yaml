@@ -15,7 +15,9 @@ CHAT_CHANNEL_LIST_REQUEST:
   fields: [{num: 0, name: unknown_0, kind: string, optional: true, sensitive: personal}]
 CHAT_ERROR:
   fields:
-    - {num: 0, name: unknown_0, kind: int, int: i32, optional: true}
+    - {num: 0, name: code, kind: int, int: i32, optional: true, notes: 'the error the client shows in #INFO: 0 ChannelDoesNotExist,
+        1 PlayerOffline, 2 TargetDND, 3 MasteryRequiredForChat, 4 InvalidForChannel, 5 SpamReported, 6 TooManyChannels,
+        7 MasteryRequiredToJoin, 8 TooManyMessages, 9 MuteInChannel, 10 TextTooLong, 11 UnknownError (FACT FUN_1404bf840)'}
     - {num: 1, name: unknown_1, kind: string, optional: true, sensitive: personal}
     - {num: 2, name: unknown_2, kind: int, int: i32, optional: true}
 CLUB_COMMAND:

@@ -27,8 +27,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use libretrv_content::dungeon::Kit;
 use libretrv_content::kiwi::Cell;
 
+use super::shapes::{Level, Pad};
 use super::sky::land;
-use super::{AdventureGround, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
+use super::{AdventureGround, Natural, PLATEAU_RADIUS, PLATEAU_RAMP, SEA_LEVEL};
 use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
 use crate::dungeons::{DungeonCells, KitClass, Kits, Layout, PlacedDungeon, assemble};
@@ -305,12 +306,13 @@ fn drawn_kit<'a>(
 /// its ramp + 1, and weighs `(1 − s) / reach`. Alone, that is its smoothstep, and the natural
 /// ground at its ramp + 1; as a ramp ends its weight falls to 0, so no step opens there. Where two
 /// ramps meet the height steps more than either alone: two floors 32 apart and 6 blocks apart step
-/// 8 a column at most.
-pub(super) fn eased(natural: i32, near: impl IntoIterator<Item = (i32, i32, i32)>) -> i32 {
-    let (mut sum, mut weight) = (0.0, 0.0);
+/// 8 a column at most. With it, how strongly the floors pull there ([`Pad::ease`]): 1 in a
+/// footprint, `1 − s` of the nearest ramp's smoothstep `s` on the ramps, 0 past them.
+pub(super) fn eased(natural: i32, near: impl IntoIterator<Item = (i32, i32, i32)>) -> (i32, f64) {
+    let (mut sum, mut weight, mut pull) = (0.0, 0.0, 0.0_f64);
     for (reach, ramp, floor) in near {
         if reach <= 0 {
-            return floor;
+            return (floor, 1.0);
         }
         if reach > ramp {
             continue;
@@ -319,12 +321,13 @@ pub(super) fn eased(natural: i32, near: impl IntoIterator<Item = (i32, i32, i32)
         let w = (1.0 - s) / f64::from(reach);
         sum += w * (f64::from(floor) + f64::from(natural - floor) * s);
         weight += w;
+        pull = pull.max(1.0 - s);
     }
     if weight <= 0.0 {
-        return natural;
+        return (natural, 0.0);
     }
     // Between the lowest and the highest height given: the conversion is exact.
-    (sum / weight).round() as i32
+    ((sum / weight).round() as i32, pull)
 }
 
 /// Whether every footprint of `a` stays `gap` blocks clear of every footprint of `b`.
@@ -625,12 +628,14 @@ impl AdventureGround {
     /// `placed` on the ground, and the natural ground around it ([`AdventureGround::ground_around`]):
     /// its root's plug one cell above that ground's median, its ramp ([`FLOOR_RAMP`]) half the
     /// largest step from its floor to that ground. `None` where the floor would lie on the shore
-    /// or in the sea.
+    /// or in the sea, or at or under its site's liquid of any kind
+    /// ([`AdventureGround::liquid_top`]).
     pub(super) fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
         let around = self.ground_around(&placed);
         let floor = *around.get(around.len() / 2)?;
         let [x, _, z] = placed.origin;
-        if floor <= SEA_LEVEL.max(self.water_top(x, z)) + 1 {
+        let liquid = self.liquid_top(x, z).map_or(SEA_LEVEL, |(top, _)| top);
+        if floor <= SEA_LEVEL.max(liquid) + 1 {
             return None;
         }
         // Sorted: the largest step is to the lowest or the highest.
@@ -848,25 +853,94 @@ impl AdventureGround {
             .collect()
     }
 
-    /// The height at `(x, z)` with the floors, `height` the natural one: under a lot's floor in
-    /// its column ([`super::lots`]), a dungeon's or a spawn shrine's ([`super::shrines`]) floor
-    /// within its pieces' footprints, easing back to `height` over their ramps around them
-    /// ([`eased`]), `height` elsewhere.
-    pub(super) fn padded(&self, x: i32, z: i32, height: i32) -> i32 {
+    /// The floor at `(x, z)`, `natural` its column's own ground (design wg2 3.3 step 7): under a
+    /// lot's floor in its column ([`super::lots`]), a dungeon's or a spawn shrine's
+    /// ([`super::shrines`]) floor within its pieces' footprints, easing back to the column's own
+    /// height over their ramps around them ([`eased`]), its own height elsewhere. A floor on an
+    /// upper level ([`Level::Upper`], a shrine on a slab) gives an Upper pad, eased from the
+    /// column's upper top, and leaves its Base height. Within its shape's keep-out of a
+    /// footprint or a lot, the column's own height is its shape's plan height.
+    pub(super) fn padded(&self, x: i32, z: i32, natural: &Natural) -> Pad {
         if let Some(lot) = self.lot_of(x, z) {
-            return lot.floor - 1;
+            return Pad::none(lot.floor - 1);
         }
-        if self.dungeons.is_empty() && !self.has_shrines() {
-            return height;
+        let bare = self.dungeons.is_empty() && !self.has_shrines();
+        if bare && self.plots_empty() {
+            return Pad::none(natural.height);
+        }
+        let shape = self.shape_of(natural.zone);
+        let keep = shape.keep_out();
+        let height = if keep > 0 && self.meets_footprint([x, z], [x, z], keep) {
+            shape.plan_height(natural)
+        } else {
+            natural.height
+        };
+        if bare {
+            return Pad::none(height);
         }
         let near = if self.dungeons.is_empty() {
             Vec::new()
         } else {
             self.dungeons_covering(x, z, FLOOR_RAMP_MOST)
         };
-        let dungeons =
-            (near.iter()).map(|dungeon| (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor()));
-        eased(height, self.shrine_floors(x, z).chain(dungeons))
+        // The floors on `level`: the dungeons stand on the Base level (the levels unit sets
+        // theirs).
+        let on = |level: Level| {
+            let shrines = (self.shrine_floors(x, z))
+                .filter(move |&(_, _, _, on)| on == level)
+                .map(|(reach, ramp, floor, _)| (reach, ramp, floor));
+            let dungeons = (near.iter())
+                .filter(move |_| level == Level::Base)
+                .map(|dungeon| (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor()));
+            shrines.chain(dungeons)
+        };
+        let upper = || on(Level::Upper).filter(|&(reach, ramp, _)| reach <= ramp);
+        if let Some((_, _, floor)) = upper().next() {
+            let from = shape.upper(natural).unwrap_or(floor);
+            let (y, ease) = eased(from, upper());
+            return Pad {
+                level: Level::Upper,
+                y,
+                ease,
+            };
+        }
+        let (y, ease) = eased(height, on(Level::Base));
+        Pad {
+            level: Level::Base,
+            y,
+            ease,
+        }
+    }
+
+    /// Whether the box of block columns from `low` to `high` comes within `margin` of a dungeon's
+    /// or a spawn shrine's footprint, or of a lot's column; `margin` at most [`NEAR_MARGIN`] less
+    /// half the box.
+    pub(super) fn meets_footprint(&self, low: [i32; 2], high: [i32; 2], margin: i32) -> bool {
+        let wide = (
+            [low[0] - margin, low[1] - margin],
+            [high[0] + margin, high[1] + margin],
+        );
+        let mut lots = (column_origin(wide.0[0], 0)[0]..=wide.1[0]).step_by(COLUMN_EDGE as usize);
+        let in_lot = lots.any(|x| {
+            (column_origin(0, wide.0[1])[1]..=wide.1[1])
+                .step_by(COLUMN_EDGE as usize)
+                .any(|z| self.lot_of(x, z).is_some())
+        });
+        if in_lot
+            || self
+                .shrines()
+                .iter()
+                .any(|s| s.dungeon.meets(low, high, margin))
+        {
+            return true;
+        }
+        if self.dungeons.is_empty() {
+            return false;
+        }
+        let centre = [low[0] / 2 + high[0] / 2, low[1] / 2 + high[1] / 2];
+        self.dungeons_by_column(column_origin(centre[0], centre[1]))
+            .iter()
+            .any(|dungeon| dungeon.meets(low, high, margin))
     }
 
     /// Whether nothing grows at `(x, z)`: in a lot, or [`AdventureGround::near_dungeon`].

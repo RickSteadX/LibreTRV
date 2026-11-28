@@ -1581,6 +1581,34 @@ struct BiomeRow {
 
 const MOBS_YAML: &str = include_str!("../../../data/mobs.yaml");
 pub(crate) const BIOMES_YAML: &str = include_str!("../../../data/biomes.yaml");
+/// The ground shapes' files (`crate::adventure::shapes`), in `Family::ALL`'s order.
+pub(crate) const SHAPES_YAML: [(&str, &str); 13] = [
+    (
+        "giantlands",
+        include_str!("../../../data/shapes/giantlands.yaml"),
+    ),
+    (
+        "highlands",
+        include_str!("../../../data/shapes/highlands.yaml"),
+    ),
+    (
+        "peaceful",
+        include_str!("../../../data/shapes/peaceful.yaml"),
+    ),
+    ("undead", include_str!("../../../data/shapes/undead.yaml")),
+    ("fae", include_str!("../../../data/shapes/fae.yaml")),
+    (
+        "frontier",
+        include_str!("../../../data/shapes/frontier.yaml"),
+    ),
+    ("tundra", include_str!("../../../data/shapes/tundra.yaml")),
+    ("candy", include_str!("../../../data/shapes/candy.yaml")),
+    ("dragon", include_str!("../../../data/shapes/dragon.yaml")),
+    ("dino", include_str!("../../../data/shapes/dino.yaml")),
+    ("isles", include_str!("../../../data/shapes/isles.yaml")),
+    ("spires", include_str!("../../../data/shapes/spires.yaml")),
+    ("neon", include_str!("../../../data/shapes/neon.yaml")),
+];
 const TUNING_YAML: &str = include_str!("../../../data/tuning.yaml");
 const TRAPS_YAML: &str = include_str!("../../../data/traps.yaml");
 const LOOT_YAML: &str = include_str!("../../../data/loot.yaml");

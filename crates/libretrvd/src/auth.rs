@@ -586,7 +586,7 @@ async fn session_data(
             // The atlas's join: a world change (crate::travel). Its fields are read raw, and only
             // the item's id (SD_ATLAS_JOIN) or kind (SD_JOIN_WORLD); the account and location
             // fields are not looked at.
-            let fields = travel::request_fields(envelope).unwrap_or_default();
+            let fields = travel::request_fields(envelope, conn.parse_limits()).unwrap_or_default();
             let to = if inner == wire::SdAtlasJoin::TYPE_ID {
                 travel::atlas_destination(&fields)
             } else {
@@ -616,6 +616,9 @@ async fn session_data(
                 }
             };
             let text = line.chat.text.expose();
+            if let Some(code) = crate::chat::refusal(shared, session, text) {
+                return conn.send(&protocol::chat_error(session.id, code)).await;
+            }
             let data = &shared.world_content.data;
             if let Some(reply) = crate::tower::floor_line(shared, session.account.id, text).await {
                 return conn.send(&protocol::system_line(session.id, &reply)).await;

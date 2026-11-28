@@ -53,7 +53,8 @@ pub use self::captured::{CapturedEntryContent, CapturedError, CapturedSummary};
 pub(crate) use self::captured::{decode_base64, parse_line};
 pub use self::catalog::{CREDITS, CUBITS, Catalog, StoreData};
 pub(crate) use self::catalog::{
-    Claiming, Cost, GRANT_ITEM, GRANT_RECIPE, Product, granted_collectable, item_refusal,
+    Claiming, Cost, GRANT_EXPANSION, GRANT_ITEM, GRANT_RECIPE, Product, granted_collectable,
+    item_refusal,
 };
 pub(crate) use self::challenges::splitmix64;
 pub use self::challenges::{ChallengesData, Override, Run, Schedule};

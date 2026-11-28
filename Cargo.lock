@@ -948,6 +948,7 @@ dependencies = [
  "libretrv-world",
  "regex",
  "rusqlite",
+ "rustix",
  "sd-notify",
  "serde",
  "serde_json",

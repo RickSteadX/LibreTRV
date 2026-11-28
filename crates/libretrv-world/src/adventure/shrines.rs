@@ -44,6 +44,7 @@ use libretrv_content::dungeon::{Kit, KitError, KitLimits, load_lone};
 use libretrv_content::kiwi::Cell;
 
 use super::dungeons::{CLEAR_MARGIN, FLOOR_RAMP, FLOOR_RAMP_MOST};
+use super::shapes::Level;
 use super::{AdventureGround, sky};
 use crate::columns::{FNV_START, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, fnv};
 use crate::data::SpawnShrines;
@@ -147,6 +148,8 @@ pub struct Shrine {
     pub pad: String,
     /// The pad placed: an outpost, its plug one cell above its floor.
     pub dungeon: Arc<PlacedDungeon>,
+    /// The level its floor stands on ([`super::shapes::Shape::pad_level`]).
+    pub(crate) level: Level,
     /// Its cells, protected.
     cells: Arc<DungeonCells>,
 }
@@ -224,6 +227,11 @@ impl AdventureGround {
             let Some(dungeon) = self.shrine_at(hex, kit, pads.data.turns) else {
                 continue;
             };
+            let [x, _, z] = dungeon.origin;
+            let natural = self.natural_at(x, z);
+            let level = self
+                .shape_of(natural.zone)
+                .pad_level(&natural, dungeon.floor());
             let source = pads.source.as_ref();
             let Ok(cells) = dungeon.cells(source, true) else {
                 tracing::warn!(
@@ -252,6 +260,7 @@ impl AdventureGround {
                 hex,
                 pad: pad.to_owned(),
                 dungeon: Arc::new(dungeon),
+                level,
                 cells: Arc::new(cells),
             });
         }
@@ -285,7 +294,7 @@ impl AdventureGround {
                 .with_class(KitClass::Outpost)
         };
         if spawn {
-            let placed = at(self.spawn_column()).with_floor(self.plateau);
+            let placed = at(self.spawn_column()).with_floor(self.plateau());
             return Some(placed.with_ramp(FLOOR_RAMP));
         }
         // Within a few hundred blocks of the origin: the conversions are exact.
@@ -329,13 +338,22 @@ impl AdventureGround {
             .is_some()
     }
 
-    /// The shrines whose ramps reach the block column `(x, z)`, each as its reach, ramp and floor
-    /// ([`super::dungeons::eased`]).
-    pub(super) fn shrine_floors(&self, x: i32, z: i32) -> impl Iterator<Item = (i32, i32, i32)> {
+    /// The shrines whose ramps reach the block column `(x, z)`, each as its reach, ramp, floor
+    /// ([`super::dungeons::eased`]) and level.
+    pub(super) fn shrine_floors(
+        &self,
+        x: i32,
+        z: i32,
+    ) -> impl Iterator<Item = (i32, i32, i32, Level)> {
         let reaching = self.shrines.meeting([x, z], [x, z], FLOOR_RAMP_MOST);
         reaching.map(move |shrine| {
             let dungeon = &shrine.dungeon;
-            (dungeon.reach(x, z), dungeon.ramp(), dungeon.floor())
+            (
+                dungeon.reach(x, z),
+                dungeon.ramp(),
+                dungeon.floor(),
+                shrine.level,
+            )
         })
     }
 

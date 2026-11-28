@@ -26,8 +26,9 @@ impl Inventory {
     ///
     /// [`InventoryRefusal::NoContainer`], [`InventoryRefusal::NoAccess`],
     /// [`InventoryRefusal::NoItem`], [`InventoryRefusal::BadCount`] for a count of 0 or above the
-    /// stack, [`InventoryRefusal::CannotHold`] from the Escrow itself or for a collected item's
-    /// copy, and [`InventoryRefusal::NoRoom`] when the Escrow's slots are all taken.
+    /// stack, [`InventoryRefusal::CannotHold`] from a container that takes no plain move (the
+    /// Escrow itself, the class gear, the gems) or for a collected item's copy, and
+    /// [`InventoryRefusal::NoRoom`] when the Escrow's slots are all taken.
     pub fn into_escrow(
         &mut self,
         from: ContainerKind,
@@ -40,7 +41,7 @@ impl Inventory {
         if count < 1 || count > held.count {
             return Err(InventoryRefusal::BadCount);
         }
-        if from == ESCROW || self.collected(from, at) {
+        if !from.takes_plain_moves() || self.collected(from, at) {
             return Err(InventoryRefusal::CannotHold);
         }
         let item = held.item.clone();
@@ -122,6 +123,20 @@ impl Inventory {
         touched.slot(ESCROW, at);
         update.merge(touched.finish(self));
         Ok(update)
+    }
+
+    /// Takes `count` of the Escrow's slot `at` away for good: a done trade's offer, which the
+    /// partner receives.
+    ///
+    /// # Errors
+    ///
+    /// As [`Inventory::take`].
+    pub(crate) fn take_offer(
+        &mut self,
+        at: usize,
+        count: u32,
+    ) -> Result<InventoryUpdate, InventoryRefusal> {
+        self.take_any(ESCROW, at, count)
     }
 
     /// Empties the Escrow into the containers the stacks' categories name

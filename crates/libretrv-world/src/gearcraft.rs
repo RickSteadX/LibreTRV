@@ -443,13 +443,13 @@ fn swapped(
 
 impl Registry {
     /// The effects `session`'s player's use of its gearcraft item `item` runs ([`item_roots`]);
-    /// `None` when it holds no such item out of the Deleted list and the overflow.
+    /// `None` when it holds no such item where a use may take it
+    /// ([`crate::inventory::Inventory::usable`]).
     #[must_use]
     pub fn gearcraft_of(&self, session: SessionId, item: i64) -> Option<Vec<String>> {
         let id = EntityId(u64::try_from(item).ok()?);
-        let (bag, _, slot) = self.player(session)?.inventory.find(id)?;
-        let kept = !matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow);
-        kept.then(|| item_roots(&self.content().recipes, &slot.item.prefab))?
+        let (_, _, slot) = self.player(session)?.inventory.usable(id)?;
+        item_roots(&self.content().recipes, &slot.item.prefab)
     }
 
     /// `session`'s player's use at `now` of its gearcraft item `item` (module docs), its pieces
@@ -482,7 +482,7 @@ impl Registry {
         let used = EntityId(u64::try_from(item).unwrap_or_default());
         let (bag, at, slot) = player
             .inventory
-            .find(used)
+            .usable(used)
             .ok_or(InventoryRefusal::NoItem)?;
         let path = slot.item.prefab.clone();
         let consumable = content

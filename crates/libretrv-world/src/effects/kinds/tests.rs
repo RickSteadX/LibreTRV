@@ -1750,6 +1750,7 @@ fn a_hit_taken_from_a_brain_fires_f8_but_a_players_no_ones_or_a_zero_one_does_no
     // Each past the cooldown: Bob's, no one's, the mob's 0.
     let nobody: fn(Dealer) -> Dealer = |dealer| Dealer {
         entity: NO_CASTER,
+        root: NO_CASTER,
         ..dealer
     };
     assert_eq!(blow(&mut rig, (bob, None, own), 5, 2_200), any_mark);

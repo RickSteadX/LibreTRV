@@ -1,0 +1,4 @@
+# The highlands family's ground shapes (libretrv_world::adventure::shapes, docs/worldgen.md section 6). A row's key is a
+# biome path's last part or the family's biome name; a zone takes its path's row, else its family's, else its
+# data/biomes.yaml `ground` row (the legacy shape). Keys: shape, blend, tunnels, soil, wedge, plants, params.
+rows: {}

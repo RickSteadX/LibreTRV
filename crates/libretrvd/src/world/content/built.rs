@@ -473,6 +473,9 @@ pub struct PlayerBuilder {
     /// What the game gives every player ([`PlayerBuilder::with_unlocks`]): each kind's keys, as
     /// the builder spells them.
     defaults: BTreeMap<i64, BTreeSet<String>>,
+    /// trvd's stand-ins for what the tutorial gives, with what they bring, the defaults left out
+    /// ([`PlayerBuilder::is_stand_in`]).
+    stand_ins: BTreeSet<(i64, String)>,
     /// What owning a collectable brings ([`PlayerBuilder::with_unlocks`]), by kind and key.
     children: BTreeMap<(i64, String), Vec<(i64, String)>>,
     /// The look of gear on the model, and the styles (`super::look`).
@@ -851,6 +854,7 @@ impl PlayerBuilder {
             collections,
             owned_only,
             defaults: BTreeMap::new(),
+            stand_ins: BTreeSet::new(),
             children: BTreeMap::new(),
             looks,
             costumes,
@@ -881,6 +885,7 @@ impl PlayerBuilder {
             collections: vec![Vec::new(); COLLECTION_KINDS.len()],
             owned_only: vec![Vec::new(); OWNED_KINDS.len()],
             defaults: BTreeMap::new(),
+            stand_ins: BTreeSet::new(),
             children: BTreeMap::new(),
             looks: GearLooks::default(),
             costumes: Costumes::default(),
@@ -1171,10 +1176,12 @@ impl PlayerBuilder {
             .with_unlocks(&unlocks)
     }
 
-    /// This builder with what `unlocks` gives (`libretrv_content::tables::Unlocks`): its defaults,
-    /// [`DEFAULT_MOUNT`], [`DEFAULT_MAGRIDER`] and [`default_pole`] what every player owns, with
-    /// what they bring, and its rules what owning a collectable brings. A collectable the builder
-    /// lacks is left out, logged once (103-457: the misspelt `crimefigter_lvl1`).
+    /// This builder with what `unlocks` gives (`libretrv_content::tables::Unlocks`): its defaults
+    /// what every player owns and [`DEFAULT_MOUNT`], [`DEFAULT_MAGRIDER`] and [`default_pole`]
+    /// what every player owns but one that begins in the tutorial
+    /// ([`PlayerBuilder::is_stand_in`]), each with what it brings, and its rules what owning a
+    /// collectable brings. A collectable the builder lacks is left out, logged once (103-457: the
+    /// misspelt `crimefigter_lvl1`).
     #[must_use]
     pub fn with_unlocks(mut self, unlocks: &tables::Unlocks) -> Self {
         let resolve = |builder: &Self, found: &tables::Collectable| {
@@ -1196,7 +1203,10 @@ impl PlayerBuilder {
                 key: key.to_owned(),
             }
         });
-        let defaults: Vec<(i64, String)> = (unlocks.defaults.iter().chain(&ours))
+        let defaults: Vec<(i64, String)> = (unlocks.defaults.iter())
+            .filter_map(|found| resolve(&self, found))
+            .collect();
+        let stand_ins: Vec<(i64, String)> = (ours.iter())
             .filter_map(|found| resolve(&self, found))
             .collect();
         let children = (unlocks.children.iter())
@@ -1210,6 +1220,10 @@ impl PlayerBuilder {
         for (kind, key) in self.with_children(defaults) {
             self.defaults.entry(kind).or_default().insert(key);
         }
+        let stand_ins = self.with_children(stand_ins).into_iter();
+        self.stand_ins = stand_ins
+            .filter(|(kind, key)| !self.is_default(*kind, key))
+            .collect();
         self
     }
 
@@ -1236,7 +1250,8 @@ impl PlayerBuilder {
 
     /// What `given` (each `(KCollectionType, key)`) gives a player to keep: each collectable
     /// the builder has, as it spells it, with what it brings, each once, the defaults left out
-    /// (every player owns them already).
+    /// (every player owns them already); a stand-in stays, which a player that begins in the
+    /// tutorial lacks.
     #[must_use]
     pub fn collectables_given<'a>(
         &self,
@@ -1258,6 +1273,15 @@ impl PlayerBuilder {
         self.defaults
             .get(&kind)
             .is_some_and(|keys| keys.contains(key))
+    }
+
+    /// Whether the collectable of kind `kind` keyed `key` is one of trvd's stand-ins for what the
+    /// tutorial gives, which every player owns but an account that begins in the tutorial
+    /// ([`super::Collected::no_stand_ins`]): [`DEFAULT_MOUNT`], [`DEFAULT_MAGRIDER`],
+    /// [`default_pole`] and what they bring.
+    #[must_use]
+    pub fn is_stand_in(&self, kind: i64, key: &str) -> bool {
+        self.stand_ins.contains(&(kind, key.to_owned()))
     }
 
     /// Whether `profile`'s player owns the collectable of kind `kind` keyed `key`, as the builder
@@ -1290,7 +1314,8 @@ impl PlayerBuilder {
     /// aside.
     #[must_use]
     pub fn earned_of(&self, collected: &Collected, kind: i64, key: &str) -> bool {
-        self.is_default(kind, key) || collected.holds(kind, key)
+        let stand_in = !collected.no_stand_ins && self.is_stand_in(kind, key);
+        self.is_default(kind, key) || stand_in || collected.holds(kind, key)
     }
 
     /// Whether `key` is a skin of kind `kind` that `profile`'s classes give
@@ -1475,9 +1500,12 @@ impl PlayerBuilder {
     fn selected(&self, profile: Option<&PlayerProfile>, index: usize) -> Option<&Equippable> {
         let items = self.collections.get(index)?;
         let kind = COLLECTION_KINDS.get(index)?;
+        let given = |item: &Equippable| {
+            self.is_default(kind.kind, &item.path) || self.is_stand_in(kind.kind, &item.path)
+        };
         let owns = |item: &&Equippable| match profile {
             Some(profile) => self.owns(profile, kind.kind, &item.path),
-            None => self.is_default(kind.kind, &item.path),
+            None => given(item),
         };
         let chosen = profile.and_then(|p| match emblem_slot(kind) {
             Some(slot) => p.emblems.get(slot),
@@ -1487,9 +1515,7 @@ impl PlayerBuilder {
             if kind.pick == NONE_BY_DEFAULT {
                 return None;
             }
-            let default = items
-                .iter()
-                .find(|item| self.is_default(kind.kind, &item.path));
+            let default = items.iter().find(|item| given(item) && owns(item));
             default.or_else(|| items.iter().find(|item| owns(item)))
         };
         match chosen {
@@ -3887,13 +3913,14 @@ mod tests {
                 .all(|block| block.slot_type == Some(PLACEABLE_SLOT_TYPE))
         );
         // What every player owns: the unlocks' defaults the builder has (FACT 103-457: 73 rows,
-        // the Destral bow's twice and `crimefigter_lvl1` misspelt, so 71) with the default mount,
-        // magrider and pole, each resolved; of the 1,000 and more styles, only those.
+        // the Destral bow's twice and `crimefigter_lvl1` misspelt, so 71), and the stand-ins, the
+        // default mount, magrider and pole, each resolved; of the 1,000 and more styles, only
+        // those.
         assert!(players.looks().styles().count() > 1_000);
         let defaults: usize = players.defaults.values().map(BTreeSet::len).sum();
-        assert_eq!(defaults, 71 + 3);
-        assert!(players.is_default(2, DEFAULT_MOUNT) && players.is_default(5, DEFAULT_MAGRIDER));
-        assert!(players.is_default(11, default_pole()));
+        assert_eq!((defaults, players.stand_ins.len()), (71, 3));
+        assert!(players.is_stand_in(2, DEFAULT_MOUNT) && players.is_stand_in(5, DEFAULT_MAGRIDER));
+        assert!(players.is_stand_in(11, default_pole()));
         let new = PlayerProfile::new("Zq", 0, [0.0; 3]);
         let styles = players.looks().styles();
         let owned = styles

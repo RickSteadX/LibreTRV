@@ -122,7 +122,7 @@ impl Registry {
         let used = EntityId(u64::try_from(item).unwrap_or_default());
         let (bag, at, slot) = player
             .inventory
-            .find(used)
+            .usable(used)
             .ok_or(InventoryRefusal::NoItem)?;
         let path = slot.item.prefab.clone();
         let mut tried = player.inventory.clone();

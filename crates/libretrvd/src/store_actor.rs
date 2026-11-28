@@ -18,8 +18,9 @@
 //! and at least every [`FLUSH_TICK`], the thread writes the world edits that are due
 //! (`Registry::flush_due`), and every [`libretrv_world::mobs::TICK`] it runs libretrv-world's tick
 //! (`WorldHost::think`, which calls `Registry::tick`: the mobs think, players heal, worn blocks
-//! regrow). [`StoreActor::shutdown`] runs everything already queued, writes every unsaved world
-//! change (`Registry::flush_all`), then closes the database (SQLite checkpoints the WAL on close).
+//! regrow). [`StoreActor::shutdown`] runs everything already queued, takes the players still in
+//! its worlds out as their leaves would, writes every unsaved world change (`Registry::flush_all`),
+//! then closes the database (SQLite checkpoints the WAL on close).
 //!
 //! A host whose worlds rest (`WorldHost::rest`: no member, nothing moving or queued) is thought
 //! only when something it holds comes due, and the thread sleeps on its queue in between, waking
@@ -468,6 +469,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         }
     }
     if let Some(world) = core.world.as_mut() {
+        world.leave_everyone(&mut core.store);
         let _ = world.flush_all(&mut core.store);
         world.merge_telemetry();
     }

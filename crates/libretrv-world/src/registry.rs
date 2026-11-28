@@ -53,6 +53,7 @@ use crate::inventory::{ContainerKind, Inventory, InventoryUpdate, QUICK_SLOTS_KE
 use crate::loot::{ItemStack, LootDrop};
 use crate::loot_tags::{Drawn, RollAt};
 use crate::mobs::{MobSeed, MobView};
+use crate::new_start::{self, NewStart};
 use crate::objects::{ObjectItem, ObjectSpec, ObjectView};
 use crate::pads::Pads;
 use crate::progress::Progress;
@@ -207,7 +208,9 @@ pub struct RegistryOptions {
     /// The actor recorded for the server's own audited writes (creating the hub and its protected
     /// centre). Default: [`Actor::server`].
     pub server: Actor,
-    /// Name of the hub world. Default: [`provisional::HUB_WORLD_NAME`].
+    /// The name a hub is made with: the first hub's, and a fresh one's that takes over from an
+    /// expired one ([`Registry::renew_hub`]), with a number while another world holds it.
+    /// Default: [`provisional::HUB_WORLD_NAME`].
     pub hub_name: String,
     /// With a starter class, classes are owned (libretrv-store's class collection): a player owns
     /// the starter from its first join and the classes granted since ([`Registry::grant_class`]),
@@ -720,8 +723,10 @@ pub struct FlushReport {
 
 /// An account's inventory changes not yet written ([`Registry::flush_due`]): each changed slot's
 /// latest row by container and slot, `None` once emptied, and the quick slots when they changed.
+/// Another registry takes them over with [`Registry::take_unsaved_items`] and
+/// [`Registry::carry_unsaved_items`].
 #[derive(Debug, Default)]
-struct UnsavedItems {
+pub struct UnsavedItems {
     slots: BTreeMap<(u32, u32), Option<ItemRow>>,
     quick_slots: Option<Value>,
     /// Whether the store refused the slots' last write ([`Registry::write_items`]).
@@ -787,6 +792,8 @@ pub struct Registry {
     unsaved_items: BTreeMap<AccountId, UnsavedItems>,
     /// Each class's block of the class and gem inventories ([`Registry::set_class_blocks`]).
     class_blocks: BTreeMap<ClassId, usize>,
+    /// The new-account start a fresh account is put on ([`Registry::set_new_start`]).
+    new_start: Option<NewStart>,
     /// The wall clock: an instant and its Unix milliseconds ([`Registry::set_wall_clock`]).
     wall: Option<(Instant, i64)>,
     /// Whether the wall clock keeps to the system clock ([`Registry::set_system_clock`]).
@@ -961,6 +968,13 @@ fn free_name(store: &mut Store, base: &str) -> Result<String, WorldError> {
         name = format!("{base}-{n}");
     }
     Ok(name)
+}
+
+/// Whether `suffix` is one or more `-<n>`, as [`free_name`] appends.
+fn numbers(suffix: &str) -> bool {
+    let mut parts = suffix.split('-');
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    suffix.len() > 1 && parts.next() == Some("") && parts.all(digits)
 }
 
 fn require_admin(actor: Actor, action: &'static str) -> Result<(), WorldError> {
@@ -1143,6 +1157,7 @@ impl Registry {
             void_rescue: crate::void_rescue::VoidRescue::default(),
             unsaved_items: BTreeMap::new(),
             class_blocks: BTreeMap::new(),
+            new_start: None,
             wall: None,
             wall_system: false,
             decayed: None,
@@ -1306,6 +1321,13 @@ impl Registry {
         self.player(session).map(|player| &player.inventory)
     }
 
+    /// Puts each account the registry loads holding nothing on `start`
+    /// ([`crate::new_start`], [`Registry::on_new_start`]); `None`, the default, keeps every
+    /// account on the older start (the seed's layout and starter items).
+    pub fn set_new_start(&mut self, start: Option<NewStart>) {
+        self.new_start = start;
+    }
+
     /// `session`'s player, when it is in a world.
     pub fn set_class_blocks(&mut self, blocks: BTreeMap<ClassId, usize>) {
         for instance in self.instances.values_mut() {
@@ -1445,23 +1467,18 @@ impl Registry {
 
     // worlds
 
-    /// Loads the hub, creating it on first start with the factory's initial protected areas,
-    /// audited with [`RegistryOptions::server`]; they are added once per hub, as the audit log
-    /// tells, so an area an admin removed stays removed.
+    /// Loads the hub, the store's newest (the one that took over from the expired ones), creating
+    /// it on first start, named after [`RegistryOptions::hub_name`], with the factory's initial
+    /// protected areas, audited with [`RegistryOptions::server`]; they are added once per hub, as
+    /// the audit log tells, so an area an admin removed stays removed.
     pub fn ensure_hub(&mut self, store: &mut Store) -> Result<WorldId, WorldError> {
-        let name = self.options.hub_name.clone();
-        let world = match store.worlds().get_by_name(&name)? {
-            Some(world) if world.kind == WorldKind::Hub => {
+        let world = match store.worlds().newest_of_kind(WorldKind::Hub)? {
+            Some(world) => {
                 self.define_initial_areas_once(store, &world)?;
                 world
             }
-            Some(world) => {
-                return Err(WorldError::InvalidConfig(format!(
-                    "world {name:?} ({}) is a {} world, not a hub",
-                    world.id, world.kind
-                )));
-            }
             None => {
+                let name = free_name(store, &self.options.hub_name)?;
                 let actor = self.options.server;
                 self.create(store, actor, &WorldSpec::new(&name, WorldKind::Hub, None))?
             }
@@ -1469,6 +1486,29 @@ impl Registry {
         self.load(store, world.id)?;
         self.hub = Some(world.id);
         Ok(world.id)
+    }
+
+    /// Before [`Registry::ensure_hub`] at startup: the store's newest hub, named after
+    /// [`RegistryOptions::hub_name`] with numbers appended ("hub-2-2-2", as renewals named hubs
+    /// when each took the name of the one before), takes the plain name back while no world holds
+    /// it, audited as `world.rename`. One that has expired at the Unix second `now` keeps its
+    /// name, so the fresh hub that takes over from it gets the plain one. Returns the hub renamed.
+    pub fn restore_hub_name(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+    ) -> Result<Option<WorldId>, WorldError> {
+        let base = self.options.hub_name.clone();
+        let Some(hub) = store.worlds().newest_of_kind(WorldKind::Hub)? else {
+            return Ok(None);
+        };
+        let numbered = hub.name.strip_prefix(base.as_str()).is_some_and(numbers);
+        if !numbered || self.expired(&hub, now) || store.worlds().get_by_name(&base)?.is_some() {
+            return Ok(None);
+        }
+        store.worlds().rename(self.options.server, hub.id, &base)?;
+        info!(world = %hub.id, from = %hub.name, to = %base, "the hub takes its plain name back");
+        Ok(Some(hub.id))
     }
 
     /// Defines the factory's initial protected areas of an existing world unless any protected
@@ -1672,7 +1712,7 @@ impl Registry {
 
     /// The hub that logins and the way home go to, made anew when it has expired at the Unix
     /// second `now` ([`Registry::expired`]): a hub named after [`RegistryOptions::hub_name`]
-    /// (with a number while the expired one keeps the name), with its PvP and protection
+    /// (with a number while an expired one keeps that name), with its PvP and protection
     /// switches and its protected areas (audited as `world.renew`), loaded. The expired hub keeps its
     /// players until they leave ([`Registry::end_expired_worlds`]). Returns the new hub, or
     /// `None` when the hub is live.
@@ -2116,14 +2156,21 @@ impl Registry {
 
     /// Ends the hubs and adventure worlds that have expired at the Unix second `now`
     /// ([`Registry::expired`]) and have no player: each is unloaded and deleted with its rows, as a
-    /// run's world is. The hub that logins go to stays until [`Registry::renew_hub`] replaces it.
+    /// run's world is. The hub that logins go to stays until [`Registry::renew_hub`] replaces it,
+    /// and so does a world of `in_use`, which trvd has sent a player to who has not arrived.
     /// Returns them.
-    pub fn end_expired_worlds(&mut self, store: &mut Store, now: i64) -> Vec<WorldId> {
+    pub fn end_expired_worlds(
+        &mut self,
+        store: &mut Store,
+        now: i64,
+        in_use: &BTreeSet<WorldId>,
+    ) -> Vec<WorldId> {
         let ended: Vec<WorldId> = self
             .instances
             .iter()
             .filter(|&(&world, instance)| {
                 Some(world) != self.hub
+                    && !in_use.contains(&world)
                     && instance.player_count() == 0
                     && self.expired(instance.world(), now)
             })
@@ -2156,14 +2203,18 @@ impl Registry {
 
     /// Stops `world`, an adventure world, the Sky Realm or the Shadow Tower's lobby, that trvd
     /// found empty long enough (`world.idle_stop`), when it can come back as it is
-    /// (`Instance::stops_whole`): its edits written, its keepsake kept for its next load
-    /// (`crate::instance`'s rest module), unloaded with its rows kept. Whether it stopped.
+    /// (`Instance::stops_whole`) and none of its stations stands open (their portals live here
+    /// alone, until their runs end: [`Registry::close_portals`]): its edits written, its keepsake
+    /// kept for its next load (`crate::instance`'s rest module), unloaded with its rows kept.
+    /// Whether it stopped.
     pub fn stop_idle(&mut self, store: &mut Store, world: WorldId, now: Instant) -> bool {
+        let portals = self.has_portals(world);
         let Some(instance) = self.instances.get_mut(&world) else {
             return false;
         };
         let kind = instance.kind();
-        if !stops_idle(kind) || instance.player_count() > 0 || !instance.stops_whole(now) {
+        if !stops_idle(kind) || portals || instance.player_count() > 0 || !instance.stops_whole(now)
+        {
             return false;
         }
         let kept = instance.keepsake();
@@ -2322,6 +2373,66 @@ impl Registry {
             .is_some_and(|entry| owned.iter().any(|key| key.eq_ignore_ascii_case(&entry.key)))
     }
 
+    /// Whether `account` is on the new-account start ([`crate::new_start`]): its marker read, or
+    /// written at its fresh seed, when it holds nothing ([`new_start::is_fresh`], its unsaved
+    /// items written first). Always false without a start ([`Registry::set_new_start`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the store fails.
+    pub fn on_new_start(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+    ) -> Result<bool, WorldError> {
+        let Some(version) = self.new_start.as_ref().map(|start| start.version.clone()) else {
+            return Ok(false);
+        };
+        if new_start::is_new_start(store, account)? {
+            return Ok(true);
+        }
+        // An account in a world was loaded before: it holds what its start gave it.
+        if self.world_of_account(account).is_some() {
+            return Ok(false);
+        }
+        self.write_items(store, account)?;
+        if !new_start::is_fresh(store, account)? {
+            return Ok(false);
+        }
+        let marker = serde_json::Value::String(version);
+        store
+            .profile()
+            .set_extras(account, &[(new_start::START_KEY, &marker)])?;
+        info!(account = %account, start = %marker, "a fresh account is put on the new-account start");
+        Ok(true)
+    }
+
+    /// The size `account`'s bag and geode bag grow to with `count` expansions
+    /// ([`NewStart::expanded`], its bags as its `profile_meta` extra records them); `None` for
+    /// an account not on the new-account start, whose bags hold 150 already, and for bags at
+    /// their largest. A grant of the size writes it in its commit ([`new_start::BAG_SLOTS_KEY`])
+    /// and grows the bags ([`Registry::grant_items_with`]).
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError`] when the store fails.
+    pub fn expanded_bags(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        count: u32,
+    ) -> Result<Option<usize>, WorldError> {
+        if count == 0 || !self.on_new_start(store, account)? {
+            return Ok(None);
+        }
+        let Some(start) = &self.new_start else {
+            return Ok(None);
+        };
+        let extra = store.profile().load(account)?.meta;
+        let extra = extra.and_then(|meta| meta.value.extra);
+        Ok(start.expanded(start.bag_slots(extra.as_ref()), count))
+    }
+
     /// The active class `account` has stored (`profile_meta.active_class_id`), else the default
     /// class: the class its player joins in.
     ///
@@ -2358,6 +2469,8 @@ impl Registry {
     /// `account`'s inventory at its join: `layout`, the seed's, with the stored items over it,
     /// each under a new id from the registry's counter, and the stored quick slots; for an
     /// account with no stored item at all, `starter` in their empty slots, noted for the store.
+    /// An account on the new-account start ([`Registry::on_new_start`]) has the start's layout
+    /// over `layout` and its starter items in place of `starter`.
     /// The changes a write failed to store when it last left are written first. A stored item
     /// that does not fit the layout stays in the store and out of the inventory
     /// ([`Inventory::fill`]).
@@ -2365,14 +2478,25 @@ impl Registry {
         &mut self,
         store: &mut Store,
         account: AccountId,
-        mut layout: Inventory,
+        layout: Inventory,
         starter: &[(ContainerKind, usize, ItemStack)],
     ) -> Result<Inventory, WorldError> {
         self.write_items(store, account)?;
+        // An account on the new-account start has its layout and starter items.
+        let start = self.on_new_start(store, account)?;
+        let (mut layout, starter) = match self.new_start.clone().filter(|_| start) {
+            Some(start) => {
+                let extra = store.profile().load(account)?.meta;
+                let extra = extra.and_then(|meta| meta.value.extra);
+                let bag = start.bag_slots(extra.as_ref());
+                (start.lay_out(layout, bag), start.starter)
+            }
+            None => (layout, starter.to_vec()),
+        };
         let rows = store.items().load(account)?;
         if rows.is_empty() {
             let mut given = InventoryUpdate::default();
-            for (kind, at, stack) in starter {
+            for (kind, at, stack) in &starter {
                 match layout.put_new(*kind, *at, stack, &self.ids) {
                     Ok(update) => given.merge(update),
                     Err(refusal) => {
@@ -2435,6 +2559,9 @@ impl Registry {
         if !account.allowed {
             return Err(WorldError::AccountDenied(seed.account));
         }
+        // A fresh account goes on the new-account start before its starter class makes it hold
+        // something.
+        self.on_new_start(store, seed.account)?;
         let class = self.stored_class(store, seed.account)?;
         let class = self.owned_class(store, seed.account, class)?;
         let mut inventory =
@@ -5080,7 +5207,11 @@ impl Registry {
 
     /// Writes `account`'s unsaved inventory changes and returns the slots written; what fails
     /// stays unsaved for the next attempt.
-    pub(crate) fn write_items(
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::Store`] when the write fails.
+    pub fn write_items(
         &mut self,
         store: &mut Store,
         account: AccountId,
@@ -5136,6 +5267,26 @@ impl Registry {
     /// resets the profile, which they must not outlive. Returns whether there were any.
     pub fn discard_unsaved_items(&mut self, account: AccountId) -> bool {
         self.unsaved_items.remove(&account).is_some()
+    }
+
+    /// Whether `account` has inventory changes not yet written.
+    pub fn holds_unsaved_items(&self, account: AccountId) -> bool {
+        self.unsaved_items.contains_key(&account)
+    }
+
+    /// Takes `account`'s inventory changes not yet written out of this registry, for another to
+    /// write ([`Registry::carry_unsaved_items`]): a player that left this registry's worlds for good.
+    pub fn take_unsaved_items(&mut self, account: AccountId) -> Option<UnsavedItems> {
+        self.unsaved_items.remove(&account)
+    }
+
+    /// Takes over `items`, `account`'s changes another registry did not write, newer than any
+    /// this one holds of it; the next write stores them.
+    pub fn carry_unsaved_items(&mut self, account: AccountId, items: UnsavedItems) {
+        let held = self.unsaved_items.entry(account).or_default();
+        held.slots.extend(items.slots);
+        held.quick_slots = items.quick_slots.or(held.quick_slots.take());
+        held.refused |= items.refused;
     }
 
     // switches
@@ -5687,6 +5838,36 @@ mod tests {
         assert_eq!(join(bob), Some(true));
         assert_eq!(join(carol), Some(false), "the party is full");
         assert_eq!(join(alice), Some(true), "a member comes back");
+    }
+
+    /// An empty world that stops idle, as the Shadow Tower's lobby does, stays while a station of
+    /// it stands open on a run, so the run's members can still come back through it; with no
+    /// station open it stops. (The flat factory makes no lobby; an adventure world stands in.)
+    #[test]
+    fn an_empty_world_with_a_station_open_on_a_run_does_not_stop_idle() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut registry = registry(&mut store);
+        let lobby = registry
+            .tier_world(&mut store, crate::worlds::ZoneLevel::NOVICE, 0, 1)
+            .unwrap();
+        let run = registry.hub().unwrap();
+        let portal = Portal {
+            run: Some(run),
+            floor: 1,
+            difficulty: crate::tower::Difficulty::Normal,
+            levels: [1, 1],
+            opener: String::new(),
+            members: BTreeSet::new(),
+            closed: String::new(),
+        };
+        registry
+            .portals
+            .insert((lobby, BlockPos::new(0, 0, 0)), portal);
+        let now = Instant::now();
+        assert!(!registry.stop_idle(&mut store, lobby, now));
+        assert!(registry.instance(lobby).is_some());
+        registry.portals.clear();
+        assert!(registry.stop_idle(&mut store, lobby, now));
     }
 
     #[test]

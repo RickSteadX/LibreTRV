@@ -122,6 +122,7 @@ pub mod minigame;
 pub mod mobs;
 pub mod motion;
 mod moves;
+pub mod new_start;
 mod objects;
 pub mod pads;
 pub mod progress;
@@ -203,8 +204,8 @@ pub use registry::{
     FlatWorlds, FlushReport, MAX_STAMP_CELLS, MobsRemoved, MobsSpawned, ObjectPlacement,
     ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry,
     RegistryOptions, ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits,
-    TransferDecision, TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
-    stops_idle, world_expired,
+    TransferDecision, TransferOutcome, UnsavedItems, UnstampOutcome, WorldFactory, WorldSpec,
+    WorldTarget, stops_idle, world_expired,
 };
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};

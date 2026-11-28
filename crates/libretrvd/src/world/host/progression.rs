@@ -279,7 +279,7 @@ impl WorldHost {
     }
 
     /// Takes `change`'s cost and gives its refund to `account`'s player, its status of `system`
-    /// kept in the store in the same step; nothing changes on an error.
+    /// stored in the same transaction as the player's slots; nothing changes on an error.
     fn pay_progression(
         &mut self,
         store: &mut Store,
@@ -300,10 +300,10 @@ impl WorldHost {
             })
             .collect();
         let starter = self.entry.starter_items();
-        let commit = |store: &mut Store| {
-            let stored = store
-                .profile()
-                .set_extras(account, &[(PROGRESSION_KEY, &kept)]);
+        let commit = |store: &mut Store, filled: &[_], emptied: &[_]| {
+            let extras = [(PROGRESSION_KEY, &kept)];
+            let stored =
+                (store.profile()).set_extras_with_items(account, &extras, (filled, emptied));
             stored.map_err(|error| GrantError::World(error.into()))
         };
         let (held, ()) = self.registry.exchange_items(

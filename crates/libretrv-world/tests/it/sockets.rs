@@ -14,7 +14,9 @@ use libretrv_world::inventory::gem_slot;
 use libretrv_world::inventory::{GemData, GemRoll};
 use libretrv_world::sockets::SocketRefusal;
 use libretrv_world::stats::GEM_LABEL;
-use libretrv_world::{ContainerKind, ItemData, ItemStack, PlayerSeed, SessionId, WorldEvent};
+use libretrv_world::{
+    ContainerKind, InventoryRequest, ItemData, ItemStack, PlayerSeed, SessionId, WorldEvent,
+};
 
 use crate::common::{Harness, content, flat_worlds, joined_entity, recipients, to};
 
@@ -278,4 +280,33 @@ fn refused_gems_change_nothing_and_a_gem_not_kept_is_destroyed() {
         .unwrap();
     let inventory = t.registry.inventory(SessionId(1)).unwrap();
     assert_eq!(inventory.count_of(SWAP), 0);
+}
+
+/// A socketed gem trashed from its slot (`TrashItem` on the gems) takes its stats and power rank
+/// with it, as a removal does.
+#[test]
+fn a_gem_trashed_from_its_slot_takes_its_stats() {
+    let mut t = harness();
+    let (_, block) = alice_and_bob(&mut t);
+    let stood = |t: &Harness| {
+        let health = t.registry.stats(SessionId(1)).unwrap().value(2);
+        (t.registry.power_rank(SessionId(1)), health)
+    };
+    let before = stood(&t);
+    t.registry.socket_gem(SessionId(1), 0, 0, BAG).unwrap();
+    assert_ne!(stood(&t), before);
+    let trash = InventoryRequest::Trash {
+        container: ContainerKind::Gems,
+        at: gem_slot(block, 0).unwrap(),
+        count: 1,
+    };
+    let now = std::time::Instant::now();
+    t.registry
+        .inventory_request(SessionId(1), trash, now, 0)
+        .unwrap();
+    assert_eq!(
+        t.registry.inventory(SessionId(1)).unwrap().count_of(BLUE),
+        0
+    );
+    assert_eq!(stood(&t), before);
 }

@@ -2,6 +2,7 @@
 //! and kept, made anew only by an admin, or by a visit once it has expired (`world_lifetime`);
 //! and, against the user's install, the names and assets the built-in recipes take.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use libretrv_content::Install;
@@ -94,6 +95,37 @@ fn the_world_of_a_tier_is_made_once_and_kept() {
     assert!(seen.lock().unwrap().contains(&Some(expected)));
 }
 
+/// A hub that renewals named "hub-2-2-2" takes the plain name back at startup while it is live,
+/// audited; an expired one keeps its name, and the hub made at that start to take over gets the
+/// plain one.
+#[test]
+fn a_numbered_hub_takes_the_plain_name_back_at_startup() {
+    const LIFETIME: i64 = 2 * 60 * 60;
+    let start = |name: &str, age: i64| {
+        let mut store = Store::open_in_memory().unwrap();
+        let spec = libretrv_store::NewWorld::new(name, WorldKind::Hub);
+        let hub = store.worlds().create(server(), &spec).unwrap();
+        let options = RegistryOptions {
+            world_lifetime: Some(std::time::Duration::from_secs(LIFETIME as u64)),
+            ..options()
+        };
+        let content = content();
+        let factory = Box::new(flat_worlds(&content.blocks));
+        let mut registry = libretrv_world::Registry::new(content, factory, options, ids());
+        let now = hub.created_at.unix_timestamp() + age;
+        registry.restore_hub_name(&mut store, now).unwrap();
+        assert_eq!(registry.ensure_hub(&mut store).unwrap(), hub.id);
+        registry.renew_hub(&mut store, now).unwrap();
+        let live = registry.hub().unwrap();
+        let [kept, live] = [hub.id, live].map(|id| store.worlds().get(id).unwrap().unwrap().name);
+        let renamed = store.audit().tail(1, Some("world.rename")).unwrap().len();
+        (kept, live, renamed)
+    };
+    let names = |kept: &str, live: &str, renamed| (kept.to_owned(), live.to_owned(), renamed);
+    assert_eq!(start("hub-2-2-2", 60), names("hub", "hub", 1));
+    assert_eq!(start("hub-2-2", LIFETIME), names("hub-2-2", "hub", 0));
+}
+
 #[test]
 fn an_expired_world_hands_newcomers_to_a_fresh_one_and_goes_once_empty() {
     const LIFETIME: i64 = 2 * 60 * 60;
@@ -177,11 +209,19 @@ fn an_expired_world_hands_newcomers_to_a_fresh_one_and_goes_once_empty() {
     t.registry
         .join(&mut t.store, fresh, SessionId(2), PlayerSeed::new(bob))
         .unwrap();
-    assert_eq!(t.registry.end_expired_worlds(&mut t.store, at), [hub]);
+    assert_eq!(
+        t.registry
+            .end_expired_worlds(&mut t.store, at, &BTreeSet::new()),
+        [hub]
+    );
     assert!(t.store.worlds().get(hub).unwrap().is_none());
     assert!(t.registry.instance(old).is_some(), "Alice is still in it");
     t.registry.leave(&mut t.store, SessionId(1)).unwrap();
-    assert_eq!(t.registry.end_expired_worlds(&mut t.store, at), [old]);
+    assert_eq!(
+        t.registry
+            .end_expired_worlds(&mut t.store, at, &BTreeSet::new()),
+        [old]
+    );
     assert!(t.store.worlds().get(old).unwrap().is_none());
     assert!(t.registry.instance(old).is_none());
     assert!(t.store.worlds().get(fresh).unwrap().is_some());

@@ -248,12 +248,14 @@ pub struct WorldConfig {
     #[serde(default)]
     pub port_count: Option<u16>,
     /// Minutes a hub or an adventure world lives from its making: past it newcomers get a fresh
-    /// world and it goes once its last player has left; 0 keeps every world, 120 by default.
+    /// world and it goes once its last player has left; 0 keeps every world, 120 by default, ten
+    /// years at most.
     #[serde(default = "default_world_lifetime")]
     pub lifetime: u64,
     /// Minutes an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty
     /// before it stops, its thread and port freed; it comes back as it was at its next visit
-    /// within its lifetime (`libretrv_world::Registry::stop_idle`). 0 keeps them; 10 by default.
+    /// within its lifetime (`libretrv_world::Registry::stop_idle`). 0 keeps them; 10 by default,
+    /// ten years at most.
     /// Every empty world sleeps whatever this says.
     #[serde(default = "default_world_idle_stop")]
     pub idle_stop: u64,
@@ -276,6 +278,21 @@ pub struct WorldConfig {
     /// ...). `knight` by default.
     #[serde(default = "default_starter_class")]
     pub starter_class: String,
+    /// Puts each account trvd first loads holding nothing (no item, owned class or imported
+    /// profile row) on the official new-account start (data/new_account.yaml,
+    /// `libretrv_world::new_start`): 45-slot bags the store's `INVENTORY_EXPANSION` grows, a
+    /// 45-slot build bag, 900 of each Primal block, 10 flux and the four discovery modules, beside
+    /// the starter class and its weapon. On by default; `false` keeps every new account on the
+    /// older start (150-slot bags, a 55-slot build bag, 100 of each Primal block). An account
+    /// keeps the start it was made under either way.
+    #[serde(default = "default_new_account_start")]
+    pub new_account_start: bool,
+    /// New accounts begin in the tutorial: an account on the new-account start does not hold
+    /// what the tutorial gives (the starter horse, the starter minecart and the basic fishing
+    /// pole, which every other player owns) until play gives it. Off by default; leave it off
+    /// until trvd serves the tutorial world, or new players have no mount.
+    #[serde(default)]
+    pub tutorial: bool,
     /// The base stats every player gets (0x0E field 0): a `trv-base-stats/1` file that
     /// `trvcap base-stats` cut from a redacted capture; without it, trvd's own
     /// ([`crate::world::content::BaseStats::of`]).
@@ -575,6 +592,18 @@ pub struct LimitsConfig {
     /// Refused logins of unknown accounts kept in memory for `trvctl account pending`.
     #[serde(default = "default_pending_logins")]
     pub pending_logins: u32,
+    /// The longest chat line relayed, in UTF-16 units as the client counts them; the client's own
+    /// input holds 256 (FACT). A longer one gets `$ChatError_TextTooLong`.
+    #[serde(default = "default_chat_line")]
+    pub chat_line: u32,
+    /// Chat lines a session may send at once; past them, one more each `chat_refill_ms`, and a
+    /// line beyond gets `$ChatError_TooManyMessages`. The accounts of `admin.chat_accounts` are
+    /// spared.
+    #[serde(default = "default_chat_burst")]
+    pub chat_burst: u32,
+    /// Milliseconds after which a session may send one more chat line, up to `chat_burst`.
+    #[serde(default = "default_chat_refill_ms")]
+    pub chat_refill_ms: u64,
 }
 
 impl Default for LimitsConfig {
@@ -585,6 +614,9 @@ impl Default for LimitsConfig {
             max_login_frame: default_max_login_frame(),
             max_anomalies: default_max_anomalies(),
             pending_logins: default_pending_logins(),
+            chat_line: default_chat_line(),
+            chat_burst: default_chat_burst(),
+            chat_refill_ms: default_chat_refill_ms(),
         }
     }
 }
@@ -651,7 +683,14 @@ fn default_world_lifetime() -> u64 {
     120
 }
 
+/// The most minutes `world.lifetime` and `world.idle_stop` take: ten years.
+const MAX_WORLD_MINUTES: u64 = 10 * 365 * 24 * 60;
+
 fn default_map_deflate() -> bool {
+    true
+}
+
+fn default_new_account_start() -> bool {
     true
 }
 
@@ -730,6 +769,23 @@ fn default_max_anomalies() -> u32 {
 fn default_pending_logins() -> u32 {
     32
 }
+
+fn default_chat_line() -> u32 {
+    crate::ChatLimits::default().line
+}
+
+fn default_chat_burst() -> u32 {
+    crate::ChatLimits::default().burst
+}
+
+fn default_chat_refill_ms() -> u64 {
+    u64::try_from(crate::ChatLimits::default().refill.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The most `limits.chat_line`, `limits.chat_burst` and `limits.chat_refill_ms` take.
+const CHAT_LINE_MAX: u32 = 65_536;
+const CHAT_BURST_MAX: u32 = 1_000;
+const CHAT_REFILL_MS_MAX: u64 = 3_600_000;
 
 fn default_login_timeout() -> u64 {
     30
@@ -1015,6 +1071,11 @@ impl Config {
             max_login_frame: self.limits.max_login_frame,
             max_anomalies: self.limits.max_anomalies,
             pending_logins: usize::try_from(self.limits.pending_logins).unwrap_or(usize::MAX),
+            chat: crate::ChatLimits {
+                line: self.limits.chat_line,
+                burst: self.limits.chat_burst,
+                refill: Duration::from_millis(self.limits.chat_refill_ms),
+            },
         };
         let timeouts = crate::Timeouts {
             login: Duration::from_secs(self.timeouts.login),
@@ -1090,6 +1151,18 @@ impl Config {
         }
         if let Err(message) = check_public_address(&world.public_world_address) {
             issues.push("world.public_world_address", message);
+        }
+        // trvd turns them into seconds, which a larger number would overflow.
+        for (key, minutes) in [
+            ("world.lifetime", world.lifetime),
+            ("world.idle_stop", world.idle_stop),
+        ] {
+            if minutes > MAX_WORLD_MINUTES {
+                issues.push(
+                    key,
+                    format!("must not exceed ten years ({MAX_WORLD_MINUTES} minutes); 0 keeps"),
+                );
+            }
         }
         // Nothing of a captured profile reaches a player, so no listen address is refused for the
         // entry. Two refusals wait for startup (crate::startup::load_hub_entry): a
@@ -1300,6 +1373,21 @@ impl Config {
             issues.push(
                 "limits.pending_logins",
                 format!("must be 1 to {MAX_PENDING_LOGINS}"),
+            );
+        }
+        if !(1..=CHAT_LINE_MAX).contains(&limits.chat_line) {
+            issues.push("limits.chat_line", format!("must be 1 to {CHAT_LINE_MAX}"));
+        }
+        if !(1..=CHAT_BURST_MAX).contains(&limits.chat_burst) {
+            issues.push(
+                "limits.chat_burst",
+                format!("must be 1 to {CHAT_BURST_MAX}"),
+            );
+        }
+        if !(1..=CHAT_REFILL_MS_MAX).contains(&limits.chat_refill_ms) {
+            issues.push(
+                "limits.chat_refill_ms",
+                format!("must be 1 to {CHAT_REFILL_MS_MAX}"),
             );
         }
     }
@@ -1666,6 +1754,11 @@ admin:
             // The world ports start above the AS.
             (world("port_base: 6000"), &["listen.as[0]"]),
             (world("port_base: 0"), &["world.port_base"]),
+            // Minutes that trvd's seconds would overflow.
+            (
+                world("lifetime: 307445734561825861\n  idle_stop: 5256001"),
+                &["world.lifetime", "world.idle_stop"],
+            ),
             // The login frame limit stays within the client frame limit.
             (
                 section("limits", "max_login_frame: 8"),

@@ -5037,6 +5037,164 @@ fn a_full_turret_fires_one_burst_at_the_mob_in_reach_and_one_with_none_fires_not
     assert_eq!(did(far), [(7_360, "gone".to_owned())]);
 }
 
+/// A mob's standing cast is shown, after the mob, to a player who comes into the mob's sight after
+/// the cast's birth, told gone before the mob when the mob leaves that sight, and shown again.
+#[test]
+fn a_mobs_standing_cast_is_shown_with_the_mob_to_a_player_who_comes_into_its_sight_later() {
+    const PATCH: &str = "abilities/test/burn_patch";
+    let patch = Prefab {
+        path: prefab_key(PATCH),
+        components: vec![0x2E, 0x142],
+        lifetime: Some(30.0),
+        ..Prefab::default()
+    };
+    let mut rig = Rig::new(Vec::new(), vec![patch]);
+    rig.join(1);
+    rig.join(2);
+    let mut seed = testmob();
+    (seed.search, seed.ai.p_start) = (0.0, 0.0);
+    let mob = rig.mob_at(seed, 0.5, 0.5);
+    let [x, _, z] = rig.view().sim.ents.brain[&mob].view.position;
+    let walk = |rig: &mut Rig, away: f32, ms| {
+        rig.place(2, x + away, z);
+        rig.tick(ms)
+    };
+    // Bob far off when the mob lays its patch: not told of it.
+    walk(&mut rig, 150.0, 40);
+    let laid = rig.spawn(EntitySpawn::new(PATCH, [x, GROUND, z], mob), 60);
+    let patch = to(&laid, 1)
+        .into_iter()
+        .find_map(|event| match event {
+            WorldEvent::AbilityEntitySpawned(view) => Some(view.entity),
+            _ => None,
+        })
+        .expect("Alice is told of the patch");
+    assert!(to(&laid, 2).is_empty());
+    // What Bob is told of the mob and its patch: births, then removals.
+    let told = |events: &[Outgoing]| -> Vec<(&str, EntityId)> {
+        to(events, 2)
+            .into_iter()
+            .filter_map(|event| match event {
+                WorldEvent::MobSpawned(view) => Some(("born", view.entity)),
+                WorldEvent::AbilityEntitySpawned(view) => Some(("born", view.entity)),
+                WorldEvent::AbilityEntityGone { entity, .. } => Some(("gone", *entity)),
+                WorldEvent::MobRemoved { mob, .. } => Some(("gone", *mob)),
+                _ => None,
+            })
+            .collect()
+    };
+    let came = [("born", mob), ("born", patch)];
+    assert_eq!(told(&walk(&mut rig, 60.0, 80)), came);
+    assert_eq!(
+        told(&walk(&mut rig, 150.0, 120)),
+        [("gone", patch), ("gone", mob)]
+    );
+    assert_eq!(told(&walk(&mut rig, 60.0, 160)), came);
+}
+
+/// A turret's bullet still flying when the turret goes hits as one that landed while it stood:
+/// its player's minion's hit, of the turret's stats, a type-4 bolt landing too.
+#[test]
+fn a_turrets_bullet_in_flight_when_the_turret_goes_still_hits_as_its_players_minions() {
+    const BOLT: &str = "abilities/test/plant_bolt";
+    // Type 4, of its dealer's physical damage alone.
+    let mut bolt = projectile(BOLT, 0x40F, None, hit(0, ""), 0.0);
+    if let Some(projectile) = &mut bolt.projectile {
+        let hit = &mut projectile.hit.hit;
+        (hit.damage_type, hit.stat, hit.factor) = (4, PHYSICAL_DAMAGE as i64, 1.0);
+    }
+    let mut rig = turret_garden(vec![bolt], Vec::new());
+    let alice = rig.join_seeded(1, |mut seed| {
+        seed.base_stats[PHYSICAL_DAMAGE] = 50.0;
+        seed
+    });
+    rig.join(2);
+    let mob = rig.mob_at(testmob(), 8.5, 0.5);
+    // The plant takes Alice's physical damage.
+    let spawn = EntitySpawn {
+        inherit: Some(vec![PHYSICAL_DAMAGE as i64]),
+        ..EntitySpawn::new(SEEDLING_PLANT, [0.5, GROUND, 4.5], alice)
+    };
+    let plant = sown(&rig.spawn(spawn, 0))[0].entity;
+    rig.place(1, 0.5, 60.5);
+    rig.place(2, 30.5, 60.5);
+    // A bolt from the plant 3 blocks short of the mob, flying at it; with `goes` the plant goes
+    // as it leaves. Its hits on the mob: amount and owner.
+    let shoot = |rig: &mut Rig, ms, goes| {
+        let spawn = EntitySpawn {
+            velocity: [25.0, 0.0, 0.0],
+            life: Some(1.0),
+            ..EntitySpawn::new(BOLT, [5.5, 33.0, 0.5], plant)
+        };
+        let mut events = rig.spawn(spawn, ms);
+        if goes {
+            rig.outside(ms, |instance, _| instance.sim.despawn(plant));
+        }
+        for ms in (ms + 40..=ms + 200).step_by(40) {
+            events.extend(rig.tick(ms));
+        }
+        to(&events, 1)
+            .into_iter()
+            .filter_map(|event| match *event {
+                WorldEvent::MobHit {
+                    mob: hit,
+                    amount,
+                    owner,
+                    ..
+                } if hit == mob => Some((amount, owner)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let stood = shoot(&mut rig, 40, false);
+    assert_eq!(stood, [(50.0, Some(alice))]);
+    assert_eq!(shoot(&mut rig, 400, true), stood);
+}
+
+/// A turret killed with its volleys due neither picks, uses nor fires while its corpse lingers.
+#[test]
+fn a_turret_killed_with_its_volleys_due_fires_none_of_them() {
+    let mut rig = turret_rig();
+    let (_, _) = (rig.join(1), rig.join(2));
+    rig.mob_at(testmob(), 8.5, 0.5);
+    let mut events = sow(&mut rig, 1, 0.5, [0.0, -1.0, 0.0], 0);
+    rig.place(1, 0.5, 60.5);
+    rig.place(2, 30.5, 60.5);
+    let mut ms = 0;
+    let plant = loop {
+        if let Some(view) = sown(&events).first() {
+            break view.entity;
+        }
+        ms += 40;
+        events = rig.tick(ms);
+    };
+    // Its use is 3.12 s after its birth and its volleys 3.72 s and 4.12 s: it dies just before
+    // the first volley.
+    let born = ms;
+    for ms in (born + 40..=born + 3_680).step_by(40) {
+        rig.tick(ms);
+    }
+    let died = rig.outside(born + 3_680, |instance, now| {
+        instance.sim.drain_minion(plant, 1e9, now)
+    });
+    assert!(!died.is_empty());
+    let after: Vec<Outgoing> = (born + 3_720..=born + 4_400)
+        .step_by(40)
+        .flat_map(|ms| rig.tick(ms))
+        .collect();
+    let acted: Vec<&WorldEvent> = to(&after, 1)
+        .into_iter()
+        .filter(|event| match event {
+            WorldEvent::MinionTargeted { minion, .. } | WorldEvent::MinionUsed { minion, .. } => {
+                *minion == plant
+            }
+            WorldEvent::BulletFired { owner, .. } => *owner == plant,
+            _ => false,
+        })
+        .collect();
+    assert!(acted.is_empty(), "{acted:?}");
+}
+
 // the lasher's spin
 
 const BULB_FULL: &str = "abilities/test/bulb_full";
@@ -14410,8 +14568,14 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     }
     assert_eq!(gone_at, Some(at + 12_040));
     // Since the liquid flow wakes on every change, the pit's acid, which stands till
-    // 13 s, runs into the freed cells beside it a step (0.5 s) after the next tick.
-    let [(when, changes), (flowed_at, flowed)] = &back[..] else {
+    // 13 s, runs into the freed cells beside it a step (0.5 s) after the next tick, and
+    // they go back with it, in its batch.
+    let [
+        (when, changes),
+        (flowed_at, flowed),
+        (with_pit_at, with_pit),
+    ] = &back[..]
+    else {
         panic!("{back:?}");
     };
     assert!((at + 12_000..=at + 12_040).contains(when), "{when}");
@@ -14422,6 +14586,10 @@ fn the_installs_hydrakken_pool_lays_acid_round_it_splashes_and_bears_a_snake() {
     assert_eq!(cells(flowed), BTreeSet::from(beside_pit));
     let (put, back_at) = (Block::Palette(acid), at + 13_000);
     assert_eq!(over_pit, [(at + 1_000, put), (back_at, Block::Air)]);
+    assert_eq!(
+        (*with_pit_at, cells(with_pit)),
+        (back_at, BTreeSet::from(beside_pit))
+    );
     // A pool where no one stands, the dice on its snake.
     let told = rig.outside(at + 13_040, |instance, now| {
         instance.sim.dice = Dice::landing_at(0.9);
@@ -19003,6 +19171,82 @@ fn a_triggers_f20_takes_off_what_its_begin_put_on_at_any_end_of_that_use() {
     };
     let gone = rig.registry.cancel_gone(SessionId(1), &[], rig.at(20_360));
     assert_eq!(removed(&gone), [last]);
+}
+
+/// Water a converter's patch feeds goes back with that patch, even where another patch's revert
+/// woke it: a 2 by 2 of one holder's water for 2 s inside a ring of another's for 4 s leaves no
+/// pool behind (the Uplands' plasma mortars, side by side on a slab, left one that ran for good).
+#[test]
+fn water_a_patch_feeds_goes_back_with_it_whatever_woke_it() {
+    let mut rig = Rig::with_content(Vec::new(), Vec::new(), |mut content| {
+        let mut palette = palette();
+        palette.entries.push(PaletteEntry {
+            index: 4,
+            path: "placeable/block/gameplay/water".to_owned(),
+            block_type: None,
+            flags: None,
+            value: None,
+            raw: [Some(38), Some(0), Some(0)],
+        });
+        content.blocks = BlockCatalog::from_palette(&palette).unwrap();
+        content
+    });
+    let holders = [rig.join(1), rig.join(2)];
+    rig.place(1, 0.5, 0.5);
+    rig.place(2, 0.5, 2.5);
+    let water = |lasts| libretrv_content::tables::BlockTransformer {
+        shape: MeleeShape::Sphere { radius: 0.1 },
+        offset: [0.0; 3],
+        air: true,
+        kinds: [Vec::new(), Vec::new()],
+        supported: false,
+        refused_flags: 0,
+        block: "placeable/block/gameplay/water".to_owned(),
+        flags: [0, 0],
+        lasts: Some(lasts),
+        period: 100.0,
+        refused: Vec::new(),
+        allowed: Vec::new(),
+    };
+    // On the stone, y 32: the hole x and z 10 to 11, the ring round it 9 to 12.
+    let hole: Vec<BlockPos> = [(10, 10), (11, 10), (10, 11), (11, 11)]
+        .map(|(x, z)| BlockPos::new(x, 32, z))
+        .into();
+    let ring: Vec<BlockPos> = (9..=12)
+        .flat_map(|x| (9..=12).map(move |z| BlockPos::new(x, 32, z)))
+        .filter(|pos| !hole.contains(pos))
+        .collect();
+    rig.outside(0, |instance, _| {
+        for (cells, holder, lasts) in [(&hole, holders[0], 2.0), (&ring, holders[1], 4.0)] {
+            for pos in cells {
+                let at = [pos.x, pos.y, pos.z].map(|v| v as f32 + 0.5);
+                instance.sim.converting.push(crate::converters::Conversion {
+                    transformer: water(lasts),
+                    holder,
+                    at,
+                    yaw: 0.0,
+                });
+            }
+        }
+    });
+    let kind = |rig: &Rig, pos: BlockPos| rig.view().cell_at(pos, true).map(|cell| cell.kind);
+    rig.tick(40);
+    assert!(
+        hole.iter()
+            .chain(&ring)
+            .all(|&pos| kind(&rig, pos) == Some(19))
+    );
+    // The hole's water gone at 2 s, the ring's still cells fill it again; at 4 s the ring goes,
+    // and every cell its water fed goes with it.
+    for ms in (80..=12_000).step_by(40) {
+        rig.tick(ms);
+    }
+    assert_eq!(rig.view().flow_counts().layer, 0);
+    assert!(
+        hole.iter()
+            .chain(&ring)
+            .all(|&pos| kind(&rig, pos) == Some(0))
+    );
 }
 
 // what is told of held splitters and drains

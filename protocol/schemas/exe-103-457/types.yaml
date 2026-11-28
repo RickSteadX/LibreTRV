@@ -116,7 +116,7 @@ CHAT_CHANNEL_LIST_REQUEST:
 CHAT_ERROR:
   id: '0x0E5ED082'
   direction: s2c
-  connection: unknown
+  connection: as
   provenance:
     source: 'Trove_x64.exe of STABLE-103-457-A-339204: a type registered with the message base constructor, with its reader,
       writer and descriptors (FACT, protocol/seeds/exe-103-457/messages.json)'
@@ -124,7 +124,8 @@ CHAT_ERROR:
     exe: {ctor: '0x14095b350', vtable: '0x14116a218', struct_vtable: '0x14116a9d8', schema_builder: '0x1409606a0', handlers: ['0x1404bf840'], builders: []}
   notes: 'Name proposed from the client''s code (INFERRED: handler strings $ChatError_PlayerOffline, $ChatError_TooManyMessages,
     $ChatError_TextTooLong ...). The direction is from the client''s code: the client registers a receive handler for it
-    (FACT).'
+    (FACT). A NET_NM inner on the AS (INFERRED: its handler is registered by the same chat registrar, FUN_1404bdc80, as
+    CHAT_MESSAGE, CHANNEL_JOIN and NM_CHANNEL_LEFT, which S1 saw only as NET_NM inners).'
 CHAT_MESSAGE:
   id: '0x08380FE1'
   direction: s2c

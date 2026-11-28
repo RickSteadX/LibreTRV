@@ -2606,8 +2606,8 @@ impl Instance {
     }
 
     /// [`WorldEvent::ColumnsDue`] of `origins` for the player of `session`, in the variant in
-    /// force, then the plots, placed objects and dungeon portals ([`Instance::portal_shown`]) in
-    /// them; nothing for no origins.
+    /// force, then the plots, placed objects, dungeon portals ([`Instance::portal_shown`]) and
+    /// rewards in them; nothing for no origins.
     fn columns_shown(&mut self, session: SessionId, origins: Vec<[i32; 2]>) -> Vec<Outgoing> {
         if origins.is_empty() {
             return Vec::new();
@@ -2628,7 +2628,7 @@ impl Instance {
             due.contains(&column_origin(object.cell.x, object.cell.z))
         }));
         let props = self.props_by_run().into_iter();
-        let portals = props.filter(|(_, prop)| prop.prop.is_portal());
+        let portals = props.filter(|(_, prop)| prop.prop.goes_with_column());
         let in_due = |id: &EntityId| {
             let place = self.sim.ents.place.get(id);
             let at = place.map(|place| place.at.map(|v| v.floor() as i32));
@@ -3976,9 +3976,22 @@ impl Instance {
         }
     }
 
-    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props but its portals go,
-    /// a vault's lock with it ([`crate::dungeon_runs::PortalPlan`]: the portals stand until the
-    /// world goes).
+    /// Whether the dungeon prop `id` is a reward nobody took yet ([`crate::dungeon_runs`]): a chest
+    /// with hits left, a vault a member may still open.
+    fn unopened(&self, id: EntityId) -> bool {
+        use crate::dungeon_runs::Prop;
+        match self.sim.ents.prop.get(&id).map(|prop| prop.prop) {
+            Some(Prop::Vault) => {
+                (self.runs.vaults.get(&id)).is_some_and(crate::locks::Vault::waits)
+            }
+            Some(prop) if prop.is_chest() => self.sim.takes_hits(id),
+            _ => false,
+        }
+    }
+
+    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props go, a vault's lock
+    /// with it, but its portals and the rewards nobody took yet ([`crate::dungeon_runs`]: they
+    /// stand until the world goes, or until taken).
     fn sleep(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.remove(&origin) else {
             return Vec::new();
@@ -3999,7 +4012,10 @@ impl Instance {
             }
         }
         let props = self.props_by_run().into_iter();
-        let props = props.filter(|(_, prop)| prop.run == origin && !prop.prop.is_portal());
+        let props: Vec<(EntityId, _)> = (props.filter(|&(entity, prop)| {
+            prop.run == origin && !prop.prop.is_portal() && !self.unopened(entity)
+        }))
+        .collect();
         for (entity, _) in props {
             self.runs.vaults.remove(&entity);
             if let Some(position) = self.sim.remove_prop(entity) {
@@ -4157,14 +4173,16 @@ impl Instance {
 
     /// What the player of `session`, who comes after the births, is shown at `now` of each live
     /// mob it is shown (`sight`: those near it at its join), in spawn order
-    /// ([`Instance::shown_mob`]), then the props and the world health bar's list.
+    /// ([`Instance::shown_mob`]), each followed by its standing casts, then the props and the
+    /// world health bar's list.
     pub(crate) fn show_mobs(&self, session: SessionId, now: Instant) -> Vec<Outgoing> {
         let mut events = Vec::new();
         let ents = &self.sim.ents;
         let shown = (ents.brain.keys().copied())
             .filter(|&id| !ents.dead(id) && self.sim.sights.sees(session, id));
         for mob in shown {
-            let shown = self.shown_mob(mob, now);
+            let mut shown = self.shown_mob(mob, now);
+            shown.extend(self.shown_casts(session, mob));
             events.extend(shown.into_iter().map(|event| Outgoing::new(session, event)));
         }
         events.extend(self.show_props(session));
@@ -4290,13 +4308,14 @@ impl Instance {
             .map(|(id, position)| (ents.brain[id].view.kind.as_str(), *position))
             .collect();
         trace!(session = %session, ?strike, ?at, ?near, "a strike's reach");
-        // In a PvP world, the other living players the attacker sees are targets too.
+        // In a PvP world, the other players in play the attacker sees are targets too: alive,
+        // and done loading the world (`Player::loading`).
         let players: Vec<(EntityId, [f32; 3])> = if self.sim.pvp {
             self.sim
                 .players
                 .iter()
                 .filter(|&(&other, player)| {
-                    other != session && player.death.is_none() && sees(player.entity)
+                    other != session && player.in_play() && sees(player.entity)
                 })
                 .map(|(_, player)| (player.entity, player.position.to_array()))
                 .collect()
@@ -4369,6 +4388,7 @@ impl Instance {
         let damage = resolved.as_ref().unwrap_or(damage);
         let dealer = Dealer {
             entity: attacker_entity,
+            root: attacker_entity,
             session: Some(session),
             stats: attacker_stats,
             at: Some(at),
@@ -4992,6 +5012,7 @@ impl Sim {
         // Its hit's target side is `hits`', on today's path (crate::combat).
         let dealer = Dealer {
             entity: mob,
+            root: mob,
             session: None,
             stats: mob_stats,
             at: Some(from),

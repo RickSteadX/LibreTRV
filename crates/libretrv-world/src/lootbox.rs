@@ -1136,9 +1136,9 @@ impl Registry {
         let due = pity.filter(|_| counted.is_some_and(|counted| counted >= LOCKBOX_KARMA_BAR));
         let rule = lockbox.rules.iter().find(|rule| rule.kind == kind);
         let rule = due.or(rule.filter(|rule| rule.kind != lockbox_rule::KARMA));
-        // A trashed box, or one in the overflow, is refused (ours).
-        let trashed = matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow);
-        let rule = rule.filter(|rule| !trashed && book.serves(lockbox, rule));
+        // A trashed box, one in the overflow or an offered one is refused (ours).
+        let usable = player.inventory.usable(slot.item.id).is_some();
+        let rule = rule.filter(|rule| usable && book.serves(lockbox, rule));
         let wearer = self.wearer(session);
         let subject = Subject::of(self, session, content.data.vault_route());
         let opener = Opener {
@@ -1214,12 +1214,8 @@ impl Registry {
         let (content, ids) = (Arc::clone(self.content()), self.entity_ids().clone());
         let player = self.player(session).ok_or(InventoryError::NotInWorld)?;
         let held = u64::try_from(item).ok().map(EntityId);
-        let held = held.and_then(|id| player.inventory.find(id));
-        let trashed =
-            |bag: &ContainerKind| matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow);
-        let (bag, at, slot) = held
-            .filter(|(bag, ..)| !trashed(bag))
-            .ok_or(InventoryRefusal::NoItem)?;
+        let held = held.and_then(|id| player.inventory.usable(id));
+        let (bag, at, slot) = held.ok_or(InventoryRefusal::NoItem)?;
         let def = content.items.get(&slot.item.prefab);
         let ring = def.and_then(|def| content.lootboxes.ring(&content, def, seed));
         let ring = ring.ok_or(InventoryRefusal::NoItem)?;

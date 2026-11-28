@@ -27,7 +27,7 @@ use tracing::debug;
 use crate::effects::{Outcome, Via, end_of};
 use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
 use crate::instance::{Instance, Player};
-use crate::inventory::{ContainerKind, InventoryRefusal};
+use crate::inventory::InventoryRefusal;
 use crate::moves::{InventoryError, inventory_events};
 use crate::registry::Registry;
 use crate::stats::EXPERIENCE_BOOST;
@@ -72,23 +72,21 @@ fn runs(player: &Player, path: &str, now: Instant) -> bool {
 }
 
 impl Registry {
-    /// The effect of the boost `item` that `session`'s player holds out of the Deleted list and the
-    /// overflow; `None` for another item or one it does not hold.
+    /// The effect of the boost `item` that `session`'s player holds where a use may take it
+    /// ([`crate::inventory::Inventory::usable`]); `None` for another item or one it does not hold
+    /// there.
     #[must_use]
     pub fn boost_of(&self, session: SessionId, item: i64) -> Option<String> {
         let def = self.kept_item_def(session, item)?;
         Some(boost(&self.content().prefabs, def)?.path.clone())
     }
 
-    /// The definition of the item `item` that `session`'s player holds out of the Deleted list and
-    /// the overflow; `None` for one it does not hold there.
+    /// The definition of the item `item` that `session`'s player holds where a use may take it
+    /// ([`crate::inventory::Inventory::usable`]); `None` for one it does not hold there.
     pub(crate) fn kept_item_def(&self, session: SessionId, item: i64) -> Option<&ItemDef> {
         let player = self.player(session)?;
         let id = EntityId(u64::try_from(item).ok()?);
-        let (bag, _, slot) = player.inventory.find(id)?;
-        if matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow) {
-            return None;
-        }
+        let (_, _, slot) = player.inventory.usable(id)?;
         self.content().items.get(&slot.item.prefab)
     }
 
@@ -125,7 +123,7 @@ impl Registry {
         let used = EntityId(u64::try_from(item).unwrap_or_default());
         let (bag, at, slot) = player
             .inventory
-            .find(used)
+            .usable(used)
             .ok_or(InventoryRefusal::NoItem)?;
         let path = slot.item.prefab.clone();
         let mut tried = player.inventory.clone();

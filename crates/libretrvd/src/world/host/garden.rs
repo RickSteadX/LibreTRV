@@ -31,7 +31,6 @@ use std::time::{Duration, Instant};
 use libretrv_content::tables::{ItemDef, MeleeShape, Prefabs};
 use libretrv_store::Store;
 use libretrv_world::garden::Reach;
-use libretrv_world::inventory::ContainerKind;
 use libretrv_world::mobs::TICK;
 use libretrv_world::{EntityId, Position};
 use tracing::debug;
@@ -153,10 +152,8 @@ impl WorldHost {
     /// `session`'s player's hold of its item `item` done at `now`: the item's work, then one
     /// taken when it is used up (module docs). Nothing for an item it no longer holds.
     fn finish_hold(&mut self, store: &mut Store, session: SessionId, item: EntityId, now: Instant) {
-        let held = (self.registry.inventory(session)).and_then(|held| held.find(item));
-        let kept = held
-            .filter(|(bag, ..)| !matches!(bag, ContainerKind::Deleted | ContainerKind::Overflow));
-        let Some((bag, at, slot)) = kept else {
+        let held = (self.registry.inventory(session)).and_then(|held| held.usable(item));
+        let Some((bag, at, slot)) = held else {
             return;
         };
         let path = slot.item.prefab.clone();

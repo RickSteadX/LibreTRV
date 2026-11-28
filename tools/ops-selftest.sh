@@ -209,6 +209,7 @@ test_static() {
 	for f in "$REPO"/tools/*.sh "$REPO"/deploy/potato/*.sh; do
 		expect_rc 0 "bash -n ${f#"$REPO"/}" bash -n "$f"
 	done
+	test_build_aarch64
 	check "dns/hostnames.txt lists 13 names" test "${#HOSTNAMES[@]}" -eq 13
 	want=$(names_sorted)
 	rendered=$(awk '/^# BEGIN trv-redirect$/ { on = 1 } on && $1 == "@ADDR@" { print $2 } /^# END trv-redirect$/ { on = 0 }' "$REPO/dns/hosts.block.template" | LC_ALL=C sort)
@@ -220,6 +221,13 @@ test_static() {
 	rendered=$(awk '/# BEGIN names/ { on = 1; next } /# END names/ { on = 0 } on { gsub(/[\r\047 ]/, ""); if ($0 != "") print }' "$REPO/tools/redirect.bat" | LC_ALL=C sort)
 	check "redirect.bat lists exactly dns/hostnames.txt" test "$rendered" == "$want"
 	check "redirect.bat has CRLF line ends" bash -c "! grep -q \$'[^\r]\$' '$REPO/tools/redirect.bat'"
+	# No PowerShell here to run it: that it reads the hosts file's bytes and writes them back
+	# through the same byte-for-byte encoding, so no line outside its block changes.
+	check "redirect.bat reads and writes the hosts file byte for byte (Latin-1)" bash -c \
+		"grep -qF 'GetString([IO.File]::ReadAllBytes(\$Hosts))' '$REPO/tools/redirect.bat' &&
+		grep -qF 'WriteAllLines(\$Hosts, [string[]]\$lines, \$Latin1)' '$REPO/tools/redirect.bat' &&
+		grep -qF 'GetEncoding(28591)' '$REPO/tools/redirect.bat' &&
+		! grep -qE 'ReadAllLines|UTF8Encoding' '$REPO/tools/redirect.bat'"
 	check "dnsmasq template: no whole-domain entries" bash -c "! grep -qE '^(address|local)=/\\.' '$REPO/dns/dnsmasq-trv.conf.template'"
 	if have dnsmasq; then
 		sed 's/@ADDR@/10.0.1.12/g' "$REPO/dns/dnsmasq-trv.conf.template" >"$T/dnsmasq.conf"
@@ -233,7 +241,8 @@ test_static() {
 		'RuntimeDirectoryMode=0750' 'ExecStart=/usr/local/bin/trvd --config /etc/trvd/trvd.yaml' \
 		'NoNewPrivileges=yes' 'PrivateTmp=yes' 'CapabilityBoundingSet=' 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
 		'SystemCallFilter=@system-service' 'ProtectSystem=strict' 'ProtectHome=tmpfs' 'BindReadOnlyPaths=@INSTALL@' \
-		'IPAddressAllow=127.0.0.0/8 10.0.1.0/24' 'IPAddressDeny=any' 'SupplementaryGroups=trvd-admin'; do
+		'IPAddressAllow=127.0.0.0/8 10.0.1.0/24' 'IPAddressDeny=any' 'SupplementaryGroups=trvd-admin' \
+		'LimitNOFILE=65536'; do
 		check "trvd.service has '$line'" grep -qxF -- "$line" "$unit"
 	done
 	check "trvd.service leaves ProtectProc/PrivateUsers unset (admin group check reads /proc)" \
@@ -284,6 +293,11 @@ test_static() {
 		else
 			skip "nft behaviour (ip or python3 missing)"
 		fi
+		if have ip && have nsenter && python3 -I -c 'import os; os.setns' 2>/dev/null; then
+			test_forward_behaviour
+		else
+			skip "VPS forward behaviour (ip, nsenter or Python 3.12's os.setns missing)"
+		fi
 	else
 		skip "nft check (nft or unprivileged namespaces unavailable)"
 	fi
@@ -319,6 +333,32 @@ assert all(a.endswith(":6560") for a in d["listen"]["as"])
 	fi
 }
 
+# build-aarch64.sh takes a relative SYSROOT from where it is run, as the runbook's sysroot steps
+# end inside the sysroot. A fake clang, lld, llvm-ar, rustup and cargo stand in for the toolchain;
+# the fake cargo writes down the sysroot the C code would be built against.
+test_build_aarch64() {
+	local fake=$T/crossbin sys=$T/sysroot-arm64 out=$T/crosstarget/aarch64-unknown-linux-gnu/potato tool
+	mkdir -p "$fake" "$sys/usr/include" "$sys/usr/lib/aarch64-linux-gnu" "$out"
+	: >"$sys/usr/include/stdio.h"
+	: >"$sys/usr/lib/aarch64-linux-gnu/crt1.o"
+	: >"$out/trvd"
+	: >"$out/trvctl"
+	for tool in clang ld.lld llvm-ar; do
+		printf '#!/bin/sh\nexit 0\n' >"$fake/$tool"
+	done
+	printf '#!/bin/sh\necho aarch64-unknown-linux-gnu\n' >"$fake/rustup"
+	printf '#!/bin/sh\nprintf "%%s\\n" "$CFLAGS_aarch64_unknown_linux_gnu" >"%s/cross.log"\n' "$T" >"$fake/cargo"
+	chmod 0755 "$fake"/*
+	# shellcheck disable=SC2016 # expanded by the inner bash
+	run bash -c 'cd "$1" && PATH="$2:$PATH" CARGO_TARGET_DIR="$3" "$4" . pi4' _ \
+		"$sys" "$fake" "$T/crosstarget" "$REPO/deploy/potato/build-aarch64.sh"
+	if ((RC == 0)) && grep -qxF -- "--target=aarch64-linux-gnu --sysroot=$(readlink -f -- "$sys")" "$T/cross.log" 2>/dev/null; then
+		ok "build-aarch64.sh takes a relative SYSROOT from where it is run"
+	else
+		bad "build-aarch64.sh takes a relative SYSROOT from where it is run (exit $RC)" "$OUT"
+	fi
+}
+
 # The user tmpfiles backstop, with its age shortened to 2 s: stale raw data goes, fresh data stays.
 test_user_tmpfiles() {
 	local d=$T/agetest/trvcap/20261018T000000Z_s1
@@ -331,6 +371,96 @@ test_user_tmpfiles() {
 	run systemd-tmpfiles --clean "$T/user-tmpfiles.conf"
 	check "user-tmpfiles rule deletes stale raw data" test ! -e "$d/raw.pcap"
 	check "user-tmpfiles rule keeps recently modified files" test -e "$d/meta.yaml"
+}
+
+# What the VPS's forward table lets through, in throwaway namespaces: the outer one is the VPS,
+# A the internet on pub0, P the potato behind wg0 and D a container behind docker0. trvd's ports
+# reach the potato and nothing else crosses the tunnel, while the VPS's other forwarding passes.
+test_forward_behaviour() {
+	local rendered=$T/forward-behaviour.nft spec want
+	sed -e 's|@PUBLIC_IF@|pub0|' -e 's|@WG_IF@|wg0|' -e 's|@POTATO_ADDR@|10.66.0.2|' \
+		"$REPO/deploy/potato/vps/forward.nft" >"$rendered"
+	cat >"$T/fwdprobe.py" <<'EOF'
+"""Each argument CLIENT>ADDR:PORT>SERVER: a listener on PORT in the netns SERVER, a connection to
+ADDR:PORT from the netns CLIENT (NS_<name> holds each one's path); prints whether it opened."""
+import os, socket, sys
+
+def enter(name):
+    fd = os.open(os.environ["NS_" + name], os.O_RDONLY)
+    try:
+        os.setns(fd, os.CLONE_NEWNET)
+    finally:
+        os.close(fd)
+
+for spec in sys.argv[1:]:
+    client, target, server = spec.split(">")
+    host, port = target.rsplit(":", 1)
+    enter(server)
+    srv = socket.socket()
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", int(port)))
+    srv.listen(1)
+    enter(client)
+    cli = socket.socket()
+    cli.settimeout(1.5)
+    try:
+        cli.connect((host, int(port)))
+        result = "open"
+    except OSError:
+        result = "dropped"
+    finally:
+        cli.close()
+        srv.close()
+    print(spec, result)
+EOF
+	cat >"$T/fwdrig.sh" <<'EOF'
+set -e
+table=$1 probe=$2
+shift 2
+own=$(readlink /proc/self/ns/net)
+unshare -n sleep 30 & A=$!
+unshare -n sleep 30 & P=$!
+unshare -n sleep 30 & D=$!
+trap 'kill "$A" "$P" "$D" 2>/dev/null' EXIT
+for pid in "$A" "$P" "$D"; do
+	while [ "$(readlink "/proc/$pid/ns/net")" = "$own" ]; do sleep 0.05; done
+done
+ip link set lo up
+ip link add pub0 type veth peer name eth0 netns "$A"
+ip link add wg0 type veth peer name eth0 netns "$P"
+ip link add docker0 type veth peer name eth0 netns "$D"
+ip addr add 203.0.113.1/24 dev pub0 && ip link set pub0 up
+ip addr add 10.66.0.1/24 dev wg0 && ip link set wg0 up
+ip addr add 172.17.0.1/16 dev docker0 && ip link set docker0 up
+inside() { nsenter -t "$1" -n sh -c "ip link set lo up && ip addr add $2 dev eth0 && ip link set eth0 up && $3"; }
+inside "$A" 203.0.113.2/24 'ip route add 172.17.0.0/16 via 203.0.113.1 && ip route add 10.66.0.0/24 via 203.0.113.1'
+inside "$P" 10.66.0.2/24 'ip route add default via 10.66.0.1'
+inside "$D" 172.17.0.2/16 'ip route add default via 172.17.0.1'
+echo 1 >/proc/sys/net/ipv4/ip_forward
+nft -f "$table"
+NS_A=/proc/$A/ns/net NS_P=/proc/$P/ns/net NS_D=/proc/$D/ns/net python3 -I "$probe" "$@"
+EOF
+	local -A cases=(
+		['A>203.0.113.1:6560>P']=open    # the AS, forwarded to the potato
+		['A>203.0.113.1:37050>P']=open   # a world port
+		['A>10.66.0.2:2222>P']=dropped   # anything else into the tunnel
+		['P>203.0.113.2:8080>A']=dropped # anything new out of it
+		['D>203.0.113.2:8080>A']=open    # the VPS's other forwarding, out ...
+		['A>172.17.0.2:8081>D']=open     # ... and in
+	)
+	run unshare -rn bash "$T/fwdrig.sh" "$rendered" "$T/fwdprobe.py" "${!cases[@]}"
+	if ((RC != 0)); then
+		bad "VPS forward behaviour probe ran (exit $RC)" "$OUT"
+		return
+	fi
+	for spec in "${!cases[@]}"; do
+		want=${cases[$spec]}
+		if grep -qxF -- "$spec $want" <<<"$OUT"; then
+			ok "VPS forward: $spec is $want"
+		else
+			bad "VPS forward: $spec should be $want" "$OUT"
+		fi
+	done
 }
 
 # What the rendered nftables table lets through, tested over loopback in a throwaway user+net

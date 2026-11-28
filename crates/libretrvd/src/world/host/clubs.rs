@@ -20,7 +20,8 @@ use crate::protocol::clubs::{
 use crate::world::content::ServiceEntity;
 
 impl WorldHost {
-    /// The Club Card `item` that `account`'s player holds, or with `None` the first Club Card or
+    /// The Club Card `item` that `account`'s player holds where a use may take it
+    /// ([`libretrv_world::inventory::Inventory::usable`]), or with `None` the first Club Card or
     /// Vault Club Card of its bag, and the type of club it makes (0x19E s1 f0, FACT).
     pub(crate) fn club_card(
         &self,
@@ -31,15 +32,15 @@ impl WorldHost {
         let inventory = self.registry.inventory(session)?;
         let items = &self.registry.content().items;
         let card = |prefab: &str| items.get(prefab)?.club_card;
-        let mut held = inventory.items().filter_map(|(kind, _, slot)| {
-            let id = i64::try_from(slot.item.id.0).ok()?;
-            Some((kind, id, card(&slot.item.prefab)?))
-        });
-        match item {
-            Some(item) => held.find(|&(_, id, _)| id == item),
-            None => held.find(|&(kind, _, _)| kind == ContainerKind::Adventure),
+        if let Some(item) = item {
+            let (_, _, slot) = inventory.usable(EntityId(u64::try_from(item).ok()?))?;
+            return Some((item, card(&slot.item.prefab)?));
         }
-        .map(|(_, id, kind)| (id, kind))
+        let mut bag = inventory.items().filter_map(|(kind, _, slot)| {
+            let id = i64::try_from(slot.item.id.0).ok()?;
+            (kind == ContainerKind::Adventure).then_some((id, card(&slot.item.prefab)?))
+        });
+        bag.next()
     }
 
     /// Takes the Club Card `item` from `account`'s player, its own update in place; `false` when
@@ -57,7 +58,7 @@ impl WorldHost {
             return false;
         };
         let found = u64::try_from(item).ok().and_then(|id| {
-            let (kind, at, _) = self.registry.inventory(session)?.find(EntityId(id))?;
+            let (kind, at, _) = self.registry.inventory(session)?.usable(EntityId(id))?;
             Some((kind, at))
         });
         let Some((kind, at)) = found else {

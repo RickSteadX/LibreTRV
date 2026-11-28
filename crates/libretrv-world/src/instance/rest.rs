@@ -11,8 +11,10 @@ use std::time::Instant;
 
 use libretrv_store::AccountId;
 
-use super::Instance;
+use super::{Instance, Vitals};
+use crate::dungeon_runs::RunProp;
 use crate::geom::BlockPos;
+use crate::locks::Vault;
 
 /// When a world, or a thread's worlds, must think next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,21 +47,32 @@ impl Rest {
 }
 
 /// What a stopped world held in memory alone, given back at its next load (module docs): the
-/// fog each account has seen, the dungeons cleared and their ended quests, the traps' clock and
-/// the cells they changed, the fished pools and the dice. A cleared dungeon's completion portals
-/// and the teleporters stood are entities, not kept: the completion portals stand again at the
-/// load, from the dungeons cleared ([`Instance::come_back`]), the teleporters as a player comes
-/// near.
+/// fog each account has seen, the dungeons cleared and their ended quests, the rewards nobody took
+/// yet, the traps' clock and the cells they changed, the fished pools and the dice. A cleared
+/// dungeon's completion portals and the teleporters stood are entities, not kept: the completion
+/// portals stand again at the load, from the dungeons cleared ([`Instance::come_back`]), the
+/// teleporters as a player comes near.
 #[derive(Debug)]
 pub(crate) struct Keepsake {
     explored: BTreeMap<AccountId, crate::explored::Explored>,
     cleared: BTreeSet<[i32; 3]>,
     ended: BTreeSet<[i32; 3]>,
+    rewards: Vec<Reward>,
     epoch: Option<Instant>,
     transient: crate::traps::Transient,
     pools: BTreeMap<BlockPos, crate::fishing::PoolLeft>,
     dice: crate::combat::Dice,
     turf: crate::grow::Turf,
+}
+
+/// A reward nobody took yet ([`crate::dungeon_runs::Prop::is_reward`]), kept across a stop: what
+/// it is and where it stood, a chest's hits left and a vault's lock with its members.
+#[derive(Debug)]
+struct Reward {
+    prop: RunProp,
+    at: [f32; 3],
+    vitals: Option<Vitals>,
+    vault: Option<Vault>,
 }
 
 impl Instance {
@@ -73,13 +86,16 @@ impl Instance {
             && !self.spawner.resting_past(now)
     }
 
-    /// What it holds in memory alone, taken out ([`Keepsake`]).
+    /// What it holds in memory alone, taken out ([`Keepsake`]); its rewards copied, as entities
+    /// that still stand.
     pub(crate) fn keepsake(&mut self) -> Keepsake {
+        let rewards = self.rewards();
         let runs = &mut self.runs;
         Keepsake {
             explored: std::mem::take(&mut self.explored),
             cleared: std::mem::take(&mut runs.cleared),
             ended: std::mem::take(&mut runs.ended),
+            rewards,
             epoch: runs.epoch.take(),
             transient: std::mem::take(&mut self.transient),
             pools: std::mem::take(&mut self.sim.pools),
@@ -88,12 +104,38 @@ impl Instance {
         }
     }
 
-    /// A stopped world loaded again: `kept` given back ([`Instance::restore`]), and the quest
-    /// portals of its cleared dungeons standing again where and as their clears stood them
-    /// (`Instance::stand_cleared_portals`).
-    pub(crate) fn come_back(&mut self, kept: Keepsake) {
+    /// A stopped world loaded again: `kept` given back ([`Instance::restore`]), the quest portals
+    /// of its cleared dungeons standing again where and as their clears stood them
+    /// (`Instance::stand_cleared_portals`), and its rewards nobody took where they stood, with
+    /// new ids. The world is empty, so nobody is told.
+    pub(crate) fn come_back(&mut self, mut kept: Keepsake) {
+        let rewards = std::mem::take(&mut kept.rewards);
         self.restore(kept);
         self.stand_cleared_portals();
+        for reward in rewards {
+            let id = self.sim.ids.next();
+            self.spawn_prop(id, reward.prop, reward.at);
+            self.sim.ents.vitals.extend(reward.vitals.map(|v| (id, v)));
+            self.runs
+                .vaults
+                .extend(reward.vault.map(|vault| (id, vault)));
+        }
+    }
+
+    /// The rewards standing that nobody took yet, as a stop keeps them.
+    fn rewards(&self) -> Vec<Reward> {
+        let ents = &self.sim.ents;
+        let props = self.props_by_run().into_iter();
+        let unopened = props.filter(|&(id, _)| self.unopened(id));
+        let kept = unopened.filter_map(|(id, prop)| {
+            Some(Reward {
+                prop,
+                at: ents.place.get(&id)?.at,
+                vitals: ents.vitals.get(&id).copied(),
+                vault: self.runs.vaults.get(&id).cloned(),
+            })
+        });
+        kept.collect()
     }
 
     /// `kept` given back, as it was taken ([`Instance::keepsake`]); its entities still stand.

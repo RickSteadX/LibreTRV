@@ -54,8 +54,9 @@ pub const CUBITS: &str = "TWP";
 pub const GRANT_RECIPE: i64 = 1;
 /// `KGrantType` Item (FACT, as [`GRANT_RECIPE`]).
 pub const GRANT_ITEM: i64 = 5;
-/// `KGrantType` InventoryExpansion (FACT, as [`GRANT_RECIPE`]).
-const GRANT_EXPANSION: i64 = 22;
+/// `KGrantType` InventoryExpansion (FACT, as [`GRANT_RECIPE`]): a new account's bags a step
+/// bigger (`libretrv_world::new_start`).
+pub const GRANT_EXPANSION: i64 = 22;
 /// A product id's ending that names the product before it (FACT, the exe strips it).
 const DEAL_CONVEYANCE: &str = "_DEAL_CONVEYANCE";
 /// A product id's ending that buys the product before it for trade (FACT string; OBSERVED, both

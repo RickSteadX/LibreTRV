@@ -30,7 +30,10 @@
 //!   liquid until a change beside it or its lot standing again.
 //! - A block converter's liquid (the Hydrakken's acid, `crate::converters`) wakes the flow as its
 //!   holder's patch, and the cells the patch flowed go back in its revert's batch whatever they
-//!   show (OBSERVED 103-463: 155 cells in one batch).
+//!   show (OBSERVED 103-463: 155 cells in one batch). A new flowed cell belongs to what feeds it,
+//!   a flowed cell's disturbance or the patch of a converter's cell, and only else to the change
+//!   that woke it (ours), so a patch's liquid never outlives it where another change woke it (the
+//!   Uplands' plasma mortars, side by side on a slab, once left a pool that ran for good).
 //! - A source shows on, its data word's bit 0 set and every other bit kept, its rotation bits 27
 //!   and 28 too (OBSERVED: every golden source on, 0x18000001 and 0x08000001; ours until a toggle
 //!   is served). A player's press on one is answered by its cell sent again
@@ -850,14 +853,14 @@ impl Instance {
         );
         let want = self.evaluate(pos, liquids);
         let base = blocks.base_cell(pos, self.is_open());
-        let after = want.map(|want| {
-            let fed = self.flow.layer.get(want.feeder).map(|feeder| feeder.origin);
-            Entry {
-                cell: want.cell,
-                level: want.level,
-                origin: had.map_or(fed.unwrap_or(origin), |had| had.origin),
-                liquid: want.liquid,
-            }
+        let after = want.map(|want| Entry {
+            cell: want.cell,
+            level: want.level,
+            origin: had.map_or_else(
+                || self.feed_origin(want.feeder).unwrap_or(origin),
+                |had| had.origin,
+            ),
+            liquid: want.liquid,
         });
         let shown = (
             after.map_or(base, |entry| Some(entry.cell)),
@@ -896,6 +899,14 @@ impl Instance {
             None => self.unlay(pos),
         }
         Settled::Written(liquid, by.map_or(origin, |entry| entry.origin))
+    }
+
+    /// The disturbance a new flowed cell fed by `feeder` belongs to (module docs): a flowed
+    /// feeder's, or the patch of the converter whose cell it is; else none, and the cell takes
+    /// the disturbance that woke it.
+    fn feed_origin(&self, feeder: BlockPos) -> Option<Origin> {
+        let flowed = self.flow.layer.get(feeder).map(|entry| entry.origin);
+        flowed.or_else(|| self.patch_at(feeder).map(Origin::Patch))
     }
 
     /// Takes the flowed cell at `pos` away, and off its disturbance's count.

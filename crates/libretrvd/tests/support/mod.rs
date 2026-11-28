@@ -479,8 +479,13 @@ impl Harness {
 
     /// Waits until `world.list` reports `count` players across all worlds.
     pub async fn wait_for_players(&self, count: u32) {
+        self.wait_for_players_within(count, TIMEOUT).await;
+    }
+
+    /// [`Harness::wait_for_players`], at most `limit`.
+    pub async fn wait_for_players_within(&self, count: u32, limit: Duration) {
         let mut admin = self.admin().await;
-        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             let worlds: Vec<libretrv_admin::results::WorldSummary> =
                 admin.call_as(&Request::WorldList).await.unwrap();

@@ -6,8 +6,9 @@
 //!
 //! The block column `(x, z)` takes the cell and zone of its centre, the cell whose warped outline
 //! holds it as the client's own ([`ZoneLayout::warped_cell_at`]):
-//! 1. Each zone's row (its official path's, else its biome's) has its own height field
-//!    ([`BiomeGround`], [`Hills`], [`SubBiome`]), with its lakes, caverns and canopy.
+//! 1. Each zone has its own ground (`shapes`): its family's shape where `data/shapes/` gives
+//!    its path one, else the legacy height field of its row (its official path's, else its
+//!    biome's: [`BiomeGround`], [`Hills`], [`SubBiome`]), with its lakes, caverns and canopy.
 //! 2. The height blends the fields of the cells near the column, reaching [`BLEND`] blocks into
 //!    each side of a border, a sea's [`SHORE_BLEND`] into the land.
 //! 3. Around the spawn the ground is flat within [`PLATEAU_RADIUS`], then ramps over
@@ -43,7 +44,7 @@ use crate::columns::{
     AIR_CELL, COLUMN_EDGE, ColumnData, FNV_START, SOLID_LIGHT, ShellTemplate, column_origin, fnv,
 };
 use crate::error::WorldError;
-use crate::worldgen::{TintField, mix, smoothstep, value_noise};
+use crate::worldgen::{TintField, mix, smoothstep};
 use crate::worlds::{Biome, BiomeGen, Realm, Recipe, TierWorld, ZoneRecipe};
 use crate::zones::{Hex, NEIGHBOURHOOD, Placement, ZoneLayout};
 
@@ -52,6 +53,8 @@ pub mod dungeons;
 pub mod harvest;
 pub mod lots;
 pub mod ore;
+mod seats;
+mod shapes;
 pub mod shrines;
 pub mod sky;
 pub mod spaced;
@@ -59,6 +62,7 @@ pub mod underground;
 
 pub use decorations::{Decoration, Decorations, Growth, PLANT_BODY, Plant};
 pub use lots::{LOT_BASE, LOT_DEPTH};
+pub(crate) use shapes::LiquidKind;
 pub use underground::ORE_KIND;
 pub(crate) use underground::{CAVE_AIR, ore_cell, ore_name};
 
@@ -66,15 +70,17 @@ use harvest::{
     Grown, HarvestField, HarvestGround, HarvestLayer, HarvestObject, HarvestTable, Seat, Spot,
 };
 use ore::{NodeKind, NodeScale, OreField, OreGround, OreLayer, OreNode, OreTable, Place};
+use shapes::{ComposeAt, GroundCtx, Layers, Level, Overlay, SettleAt, Shape, StampCache, StampKey};
 use underground::{
     CAVE_DEPTH, CAVE_FLOOR, CAVE_LINTEL, CAVE_MIN_HEIGHT, CAVE_MOUTH_DROP, CAVE_MOUTH_LEAST,
     CAVE_MOUTH_SPAN, CAVE_PILLAR_REACH, CAVE_REGION_EDGE, CAVE_REGION_LEVEL, CAVE_REGION_WAVE,
     CAVE_ROOF, CAVE_SHEET, CAVE_SIZE, CAVE_SLOPE, CAVE_SLOPE_SPAN, CaveField, narrowing,
 };
 
-/// The ground's version, in the terrain's profile id (`adventure/20`): a change to the algorithm
-/// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes.
-pub const ADVENTURE_VERSION: u32 = 20;
+/// The ground's version, in the terrain's profile id (`adventure/21`): a change to the algorithm
+/// or to a biome's ground or growth bumps it, since stored edits sit on the ground it makes. A
+/// shape family's own change bumps its own version, which the id also holds (`shapes`).
+pub const ADVENTURE_VERSION: u32 = 21;
 
 /// The side of the decorations' grid squares, in blocks (ours): one decoration at most each.
 pub const DECOR_GRID: i32 = 24;
@@ -127,21 +133,9 @@ pub(crate) const SOIL_SPREAD: f64 = 2.0;
 /// The longest wavelength of the soil depth's noise, in blocks (ours).
 const SOIL_WAVELENGTH: f64 = 48.0;
 
-/// How sharply a sub-biome's ground meets its biome's: the noise steps over which the one turns
-/// into the other (ours).
-const SUB_EDGE: f64 = 0.08;
-
 /// The blocks over which a biome's lakes fade out before its zone's border, and around the
 /// spawn's plateau (ours): within this of the border none lies.
 const LAKE_MARGIN: f64 = 24.0;
-
-/// Over how much of its noise past the level a canopy thickens from its holes' edges (ours).
-const CANOPY_EDGE: f64 = 0.12;
-
-/// The blocks inside a zone's border over which its sub-biome gives way to its noise (ours): a
-/// two-level biome's lower level runs along its zones' borders, where the official one's shows
-/// more often too (OBSERVED, docs/worldgen.md section 6).
-const SUB_RIM: f64 = 16.0;
 
 /// A solid cell of `kind` and material value `value`, light 0.
 const fn solid(kind: u16, value: u32) -> Cell {
@@ -468,36 +462,37 @@ struct Blend {
     wet: Wet,
 }
 
-/// The water a block column's blend gives it ([`AdventureGround::water_of`]).
+/// The liquid a block column's blend and settle give it ([`AdventureGround::water_of`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Wet {
-    /// The top of the lake whose bed it lies in, if it does ([`Lakes`]).
-    lake: Option<i32>,
+pub(crate) struct Wet {
+    /// Its own liquid's top and kind: a lake's whose bed it lies in ([`Lakes`]), a shape's.
+    pub(crate) liquid: Option<(i32, LiquidKind)>,
     /// Whether a flooding zone's cell weighs in its blend ([`BiomeGround::floods`]): the sea's
     /// water fills its ground below the sea's level, on either side of the zone's border.
-    sea: bool,
+    pub(crate) sea: bool,
 }
 
 /// The water's top of a column that holds none: under the floor (ours).
 pub const DRY: i32 = 0;
 
-/// What a block column is made of: its height and its cells from the top down.
+/// What a block column is made of: its height and its cells from the top down. What every cell
+/// read takes comes first ([`Layers`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C)]
 struct Profile {
     /// The surface's `y`.
     height: i32,
-    /// The surface cell.
-    surface: Cell,
-    /// The soil's cell.
-    soil: Cell,
-    /// The first stone's depth below the surface.
-    stone_at: i32,
-    /// The stone.
-    stone: Cell,
+    /// Its liquid's top ([`AdventureGround::liquid_top`]), of the kind its layers name.
+    water: i32,
     /// Whether the bedrock reaches `y` 2.
     deep_floor: bool,
     /// The plant above the surface, if one grows there.
     plant: Option<(Cell, &'static Plant)>,
+    /// Its cells under and over the height ([`Layers`]).
+    layers: Layers,
+    /// Whether its shape gives it an upper level ([`Shape::upper`]): its plants, ore and seats
+    /// stand on both levels. A legacy canopy is a level run, but its ground keeps to the floor.
+    two_levels: bool,
     /// The column's caves: their radius and roof.
     caves: CaveColumn,
     /// The lowest `y` of the opening a cave makes down from the surface, `height + 1` where none
@@ -506,16 +501,12 @@ struct Profile {
     /// Whether it lies within [`CLEAR_MARGIN`](dungeons::CLEAR_MARGIN) of a dungeon's pieces: its
     /// ground then holds its own cells only, no cave or ore at any depth.
     bare: bool,
-    /// Its water's top ([`AdventureGround::water_top`]).
-    water: i32,
     /// Its caverns' void, its lowest and highest `y` ([`Caverns`]).
     cavern: Option<(i32, i32)>,
-    /// Its canopy, its lowest and highest `y` and its cell ([`Canopy`]).
-    canopy: Option<(i32, i32, Cell)>,
 }
 
 impl Profile {
-    /// The cell at height `y`.
+    /// The cell at height `y`: the floor, then its layers' ([`Layers::cell`]).
     fn cell(&self, y: i32) -> Cell {
         match y {
             0 | 1 => BEDROCK,
@@ -523,27 +514,28 @@ impl Profile {
             2 => FLOOR_TOP,
             3 if self.deep_floor => FLOOR_TOP,
             y if y < 0 => AIR_CELL,
-            y if y > self.height => {
-                if y <= self.water {
-                    water(self.water - y)
-                } else if let Some((low, high, cell)) = self.canopy
-                    && (low..=high).contains(&y)
-                {
-                    cell
-                } else if y == self.height + 1
-                    && let Some((plant, _)) = self.plant
-                {
-                    plant
-                } else {
-                    AIR_CELL
-                }
-            }
-            y => match self.height - y {
-                0 => self.surface,
-                depth if depth < self.stone_at => self.soil,
-                _ => self.stone,
-            },
+            y => self.layers.cell(self.height, self.water, self.plant, y),
         }
+    }
+
+    /// The top of its upper level, where its shape gives it one ([`Profile::two_levels`]).
+    fn upper(&self) -> Option<i32> {
+        if self.two_levels {
+            self.layers.upper_top()
+        } else {
+            None
+        }
+    }
+
+    /// The highest top its ground stands on: its upper level's, else its height.
+    fn top_level(&self) -> i32 {
+        self.upper().map_or(self.height, |top| top.max(self.height))
+    }
+
+    /// Whether `y` lies inside its ground: at or under its height, or in a run of an upper
+    /// level's ([`Profile::two_levels`]).
+    fn inside(&self, y: i32) -> bool {
+        y <= self.height || self.two_levels && self.layers.in_add(y)
     }
 }
 
@@ -658,6 +650,11 @@ fn ore_of(nodes: &[Arc<OreNode>], x: i32, y: i32, z: i32) -> Option<u32> {
     nodes.iter().find_map(|node| node.at(x, y, z))
 }
 
+/// Whether `cell` holds a block ([`AdventureGround::solid`]): not air, a liquid or an air current.
+fn holds_block(cell: Cell) -> bool {
+    cell.kind != 0 && !crate::block_kinds::liquid(cell.kind) && cell.kind != sky::AIR_CURRENT
+}
+
 /// A cell near a map column: its zone and its site.
 #[derive(Debug, Clone, Copy)]
 struct Site {
@@ -706,6 +703,13 @@ pub struct AdventureGround {
     rows: Vec<&'static BiomeGen>,
     /// Per zone index, a seed of its row's noise.
     seeds: Vec<u64>,
+    /// Per zone index, its ground's shape ([`shapes::shape_of`]).
+    shapes: Vec<shapes::ZoneShape>,
+    /// The ground off the zones' layout: Peaceful's cells on the plateau's height.
+    off_layout: shapes::Legacy,
+    /// Whether every zone's shape is the legacy one: the blend is then the one before the shapes
+    /// (design wg2 3.12).
+    all_legacy: bool,
     /// The zone of every hex up to two past the farthest the recipe places; past them the
     /// layout's own answer, which needs no noise there.
     zones: PointMap<Hex, Option<usize>>,
@@ -714,7 +718,9 @@ pub struct AdventureGround {
     /// The spawn, x and z in blocks, and its hex.
     spawn: [f64; 2],
     spawn_hex: Hex,
-    /// The plateau's height.
+    /// The height the plateau flattens the ground to: the spawn zone's shape's base.
+    plateau_base: i32,
+    /// The floor players arrive on: the spawn zone's shape's spawn floor, else the base.
     plateau: i32,
     template: ShellTemplate,
     tint: TintField,
@@ -739,6 +745,14 @@ pub struct AdventureGround {
     placed: Recent<(i32, i32), Option<Placed>>,
     /// The blends of the block columns read lately ([`AdventureGround::natural_at`]).
     naturals: Naturals,
+    /// The shapes' stamps of the lattice cells read lately ([`GroundCtx::stamp`]).
+    stamps: Recent<StampKey, shapes::Stamp>,
+    /// The warped outlines of the hex cells whose border distances were read lately
+    /// ([`shapes::toolbox::borders`]).
+    outlines: Recent<Hex, Arc<shapes::toolbox::borders::Pieces>>,
+    /// The liquids settled at generation over the map columns read lately
+    /// ([`AdventureGround::overlay`]).
+    overlays: Recent<(i32, i32), Option<Arc<Overlay>>>,
     /// For the Sky Realm, its ground ([`sky`]), which takes the place of the land's.
     sky: Option<Arc<sky::SkyGround>>,
     /// Its ore ([`ore`]).
@@ -829,40 +843,52 @@ const PROFILE_MEMO: usize = 4_096;
 /// generation (ours): some 1,500 by 1,500 blocks, about 0.2 MiB.
 const DECOR_MEMO: usize = 4_096;
 
-/// The map columns whose blends [`Naturals`] keeps a generation (ours): 2.5 KiB each, 1.3 MiB.
+/// The map columns whose blends [`Naturals`] keeps a generation (ours): 3 KiB each, 1.5 MiB.
 const NATURAL_MEMO: usize = 512;
 
 /// The props of the squares read lately, by prop row and square ([`AdventureGround::prop_square`]).
 type PropMemo = Recent<(usize, i32, i32), Arc<[Placed]>>;
 
+/// The lattice cells whose stamps the ground keeps a generation (ours): a few per map column.
+const STAMP_MEMO: usize = 16_384;
+
+/// The hex cells whose warped outlines the ground keeps a generation (ours).
+const OUTLINE_MEMO: usize = 1_024;
+
 /// The squares [`PropMemo`] keeps a generation (ours).
 const PROP_MEMO: usize = 4_096;
 
-/// What the blend gives a block column before the floors ([`AdventureGround::natural_at`]): its
-/// zone, its height with the plateau, the water its blend gives it and whether its zone's
-/// sub-biome takes its ground.
+/// The map columns whose overlays the ground keeps a generation (ours).
+const OVERLAY_MEMO: usize = 1_024;
+
+/// What the blend and its zone's shape give a block column before the floors
+/// ([`AdventureGround::natural_at`]): its zone, its height with the plateau, its liquid, whether
+/// its zone's sub-biome takes its ground (legacy) and its shape's own bits ([`Shape::settle`]).
+/// Whatever plans reads only this ([`shapes`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Natural {
-    zone: Option<usize>,
-    height: i32,
-    wet: Wet,
-    sub: bool,
+pub(crate) struct Natural {
+    pub(crate) zone: Option<usize>,
+    pub(crate) height: i32,
+    pub(crate) wet: Wet,
+    pub(crate) sub: bool,
+    pub(crate) extra: u32,
 }
 
-/// A [`Natural`] in 8 bytes, as [`Naturals`] keeps it; height 0 (under [`MIN_GROUND`]) where none
-/// is kept yet.
+/// A [`Natural`] in 12 bytes, as [`Naturals`] keeps it; height 0 (under [`MIN_GROUND`]) where
+/// none is kept yet.
 #[derive(Clone, Copy, Default)]
 struct Packed {
     height: i16,
-    lake: i16,
+    liquid: i16,
     zone: u16,
-    sea: bool,
-    sub: bool,
+    /// Bit 0 the sea, bit 1 the sub-biome, bits 2 to 4 the liquid's kind.
+    flags: u8,
+    extra: u32,
 }
 
 impl Packed {
     const NO_ZONE: u16 = u16::MAX;
-    const NO_LAKE: i16 = i16::MIN;
+    const NO_LIQUID: i16 = i16::MIN;
 
     /// `natural` packed, where each of its numbers fits.
     fn of(natural: Natural) -> Option<Self> {
@@ -872,19 +898,23 @@ impl Packed {
                 .filter(|&zone| zone != Self::NO_ZONE)?,
             None => Self::NO_ZONE,
         };
-        let lake = match natural.wet.lake {
-            Some(top) => i16::try_from(top)
-                .ok()
-                .filter(|&top| top != Self::NO_LAKE)?,
-            None => Self::NO_LAKE,
+        let (liquid, kind) = match natural.wet.liquid {
+            Some((top, kind)) => (
+                i16::try_from(top)
+                    .ok()
+                    .filter(|&top| top != Self::NO_LIQUID)?,
+                kind,
+            ),
+            None => (Self::NO_LIQUID, LiquidKind::Water),
         };
         let height = i16::try_from(natural.height).ok().filter(|&h| h > 0)?;
+        let flags = u8::from(natural.wet.sea) | u8::from(natural.sub) << 1 | kind.bits() << 2;
         Some(Self {
             height,
-            lake,
+            liquid,
             zone,
-            sea: natural.wet.sea,
-            sub: natural.sub,
+            flags,
+            extra: natural.extra,
         })
     }
 
@@ -893,10 +923,12 @@ impl Packed {
             zone: (self.zone != Self::NO_ZONE).then_some(usize::from(self.zone)),
             height: i32::from(self.height),
             wet: Wet {
-                lake: (self.lake != Self::NO_LAKE).then_some(i32::from(self.lake)),
-                sea: self.sea,
+                liquid: (self.liquid != Self::NO_LIQUID)
+                    .then(|| (i32::from(self.liquid), LiquidKind::of_bits(self.flags >> 2))),
+                sea: self.flags & 1 == 1,
             },
-            sub: self.sub,
+            sub: self.flags & 2 == 2,
+            extra: self.extra,
         })
     }
 }
@@ -975,6 +1007,8 @@ struct Heights<'a> {
     at: PointMap<(i32, i32), (i32, Wet)>,
     caves: PointMap<(i32, i32), (CaveColumn, i32)>,
     mouths: PointMap<(i32, i32), bool>,
+    /// The shapes' stamps it read ([`GroundCtx::stamp`]).
+    stamps: StampCache,
     /// Whether the reading is of a cell or a column alone, whose caves the ground keeps.
     alone: bool,
 }
@@ -987,6 +1021,7 @@ impl<'a> Heights<'a> {
             at: PointMap::default(),
             caves: PointMap::default(),
             mouths: PointMap::default(),
+            stamps: StampCache::default(),
             alone: false,
         }
     }
@@ -1018,7 +1053,10 @@ impl<'a> Heights<'a> {
             return both;
         }
         let natural = self.natural(x, z);
-        let both = (self.ground.padded(x, z, natural.height), natural.wet);
+        let both = (
+            self.ground.padded(x, z, &natural).base(&natural),
+            natural.wet,
+        );
         self.at.insert((x, z), both);
         both
     }
@@ -1127,15 +1165,7 @@ fn salt_of(name: &str) -> u64 {
 
 /// [`OCTAVES`] octaves of value noise of `seed` with the longest wavelength `wave`, in -1 to 1.
 fn fractal(seed: u64, x: i32, z: i32, wave: f64) -> f64 {
-    let (x, z) = (f64::from(x), f64::from(z));
-    let (mut sum, mut weight, mut total, mut wave) = (0.0, 1.0, 0.0, wave);
-    for octave in 0..OCTAVES {
-        sum += weight * value_noise(seed, octave, x, z, wave);
-        total += weight;
-        weight *= 0.5;
-        wave *= 0.5;
-    }
-    sum / total
+    shapes::toolbox::fbm::fbm(seed, x, z, wave, OCTAVES, 0.5)
 }
 
 impl AdventureGround {
@@ -1153,10 +1183,21 @@ impl AdventureGround {
         let seed = mix(u64::from(world.seed) ^ 0xAD7E_4E70_0000_0001);
         let rows: Vec<&'static BiomeGen> = recipe.zones.iter().map(ZoneRecipe::row).collect();
         let (ore_layers, harvest_layers) = Self::layers_of(&recipe);
-        let seeds = recipe
+        let seeds: Vec<u64> = recipe
             .zones
             .iter()
             .map(|zone| mix(seed ^ salt_of(zone.row_name())))
+            .collect();
+        let shapes: Vec<shapes::ZoneShape> = (recipe.zones.iter().zip(&rows).zip(&seeds))
+            .map(|((zone, &row), &zone_seed)| {
+                let seeds = shapes::Seeds {
+                    world: seed,
+                    zone: zone_seed,
+                    key: zone_seed,
+                    family: zone_seed,
+                };
+                shapes::shape_of(zone, row, seeds)
+            })
             .collect();
         // The farthest ring a zone's placement names: a fixed hex's distance, a weighted zone's
         // first ring, a ring zone's or a scattered zone's last. Past it the ring rule decides,
@@ -1197,10 +1238,14 @@ impl AdventureGround {
             layout,
             rows,
             seeds,
+            all_legacy: shapes.iter().all(|zone| zone.legacy.is_some()),
+            shapes,
+            off_layout: shapes::Legacy::off_layout(seed),
             zones,
             seed,
             spawn,
             spawn_hex,
+            plateau_base: 0,
             plateau: 0,
             template,
             tint: TintField::flat(),
@@ -1213,6 +1258,9 @@ impl AdventureGround {
             profiles: Recent::new(PROFILE_MEMO),
             placed: Recent::new(DECOR_MEMO),
             naturals: Naturals::new(),
+            stamps: Recent::new(STAMP_MEMO),
+            outlines: Recent::new(OUTLINE_MEMO),
+            overlays: Recent::new(OVERLAY_MEMO),
             dungeons: Arc::default(),
             lots: Arc::default(),
             sky: None,
@@ -1241,13 +1289,58 @@ impl AdventureGround {
             ground.sky = Some(Arc::new(island));
             return Ok(ground);
         }
-        let base = ground
-            .zone_at(spawn_column[0], spawn_column[1])
-            .map_or(f64::from(SEA_LEVEL + 2), |zone| {
-                ground.rows[zone].ground.base
-            });
-        ground.plateau = (base.round() as i32).clamp(SEA_LEVEL + 2, MAX_GROUND);
+        ground.settle_plateau();
         Ok(ground)
+    }
+
+    /// Works out the plateau's base and its arrival floor from the spawn zone's shape.
+    fn settle_plateau(&mut self) {
+        let [x, z] = self.spawn_column();
+        let zone = self.zone_at(x, z);
+        let base = zone.map_or(f64::from(SEA_LEVEL + 2), |zone| {
+            self.shapes[zone].shape.base()
+        });
+        // Within the column's height after the clamp: the conversion is exact.
+        self.plateau_base = (base.round() as i32).clamp(SEA_LEVEL + 2, MAX_GROUND);
+        let floor = self.shape_of(zone).spawn_floor(&SettleAt::new(
+            GroundCtx::new(self, zone),
+            None,
+            [x, z],
+            f64::from(self.plateau_base),
+            0.0,
+        ));
+        self.plateau = floor.unwrap_or(self.plateau_base);
+    }
+
+    /// The ground with each zone's shape as `shape` gives it, `None` keeping its own: a test's
+    /// made-up shapes. Before the dungeons, whose plan it keeps.
+    #[cfg(test)]
+    fn with_shapes(mut self, shape: impl Fn(usize, &ZoneRecipe) -> Option<Arc<dyn Shape>>) -> Self {
+        for (zone, recipe) in self.recipe.zones.iter().enumerate() {
+            if let Some(made) = shape(zone, recipe) {
+                self.shapes[zone] = shapes::ZoneShape::new(made, self.shapes[zone].seeds);
+            }
+        }
+        self.all_legacy = self.shapes.iter().all(|zone| zone.legacy.is_some());
+        self.forget();
+        self.settle_plateau();
+        self
+    }
+
+    /// The shape of the zone `zone`, the ground off the layout's for none.
+    fn shape_of(&self, zone: Option<usize>) -> &dyn Shape {
+        match zone {
+            Some(zone) => self.shapes[zone].shape.as_ref(),
+            None => &self.off_layout,
+        }
+    }
+
+    /// The legacy shape the zone `zone`'s is, if it is one.
+    fn legacy_of(&self, zone: Option<usize>) -> Option<&shapes::Legacy> {
+        match zone {
+            Some(zone) => self.shapes[zone].legacy.as_ref(),
+            None => Some(&self.off_layout),
+        }
     }
 
     /// The Sky Realm's ground with its arrival island stamped from `kit`, the dungeon archive's
@@ -1320,13 +1413,16 @@ impl AdventureGround {
     }
 
     /// Lets go of what it keeps of what it read, a resting world's (`crate::Instance::shed`): the
-    /// cells, profiles, decorations, blends, caves and props read lately and the dungeons' cells,
-    /// each made again the same when read again.
+    /// cells, profiles, decorations, blends, stamps, outlines, overlays, caves and props read
+    /// lately and the dungeons' cells, each made again the same when read again.
     pub(crate) fn shed(&self) {
         self.cells.clear();
         self.profiles.clear();
         self.placed.clear();
         self.naturals.0.clear();
+        self.stamps.clear();
+        self.outlines.clear();
+        self.overlays.clear();
         self.prop_memo.clear();
         *self.memo() = PointMap::default();
         self.shed_dungeon_cells();
@@ -1338,6 +1434,8 @@ impl AdventureGround {
         self.profiles = self.profiles.clone();
         self.placed = self.placed.clone();
         self.naturals = self.naturals.clone();
+        self.stamps = self.stamps.clone();
+        self.overlays = self.overlays.clone();
         self.ore = self.ore.clone();
         self.prop_memo = self.prop_memo.clone();
         self.read_alone = Arc::default();
@@ -1450,7 +1548,8 @@ impl AdventureGround {
     /// and the lots, its base on the ground and its footprint in the column's zone cell.
     fn stand(&self, x: i32, z: i32, chosen: &Arc<Decoration>, turns: u8) -> Option<Placed> {
         let height = self.height(x, z);
-        if height <= self.water_top(x, z) + 1 || self.open(x, z) {
+        let wet = (self.liquid_top(x, z)).is_some_and(|(top, _)| height <= top + 1);
+        if wet || self.open(x, z) {
             return None;
         }
         let reach = chosen.reach();
@@ -1662,27 +1761,18 @@ impl AdventureGround {
         })
     }
 
-    /// The height field of the zone `zone` at `(x, z)`, before the blend, with how far into the
-    /// sub-biome the column lies (0 to 1); `inner` ([`inner`]) fades a sub-biome in over
-    /// [`SUB_RIM`] so the blend holds no step.
+    /// The height field of the zone `zone` at `(x, z)`, before the blend ([`Shape::field`]), with
+    /// how far into a legacy row's sub-biome the column lies (0 to 1); `inner` ([`inner`]) how far
+    /// inside the zone. Off the layout, the plateau's base.
     fn field(&self, zone: Option<usize>, x: i32, z: i32, inner: f64) -> (f64, f64) {
         let Some(zone) = zone else {
-            return (f64::from(self.plateau), 0.0);
+            return (f64::from(self.plateau_base), 0.0);
         };
-        let ground = &self.rows[zone].ground;
-        let seed = self.seeds[zone];
-        let own = ground.base
-            + ground.relief * fractal(seed, x, z, ground.wavelength)
-            + ground.hills.at(seed, x, z);
-        let Some(sub) = ground.sub else {
-            return (own, 0.0);
-        };
-        let level = fractal(mix(seed ^ 0x5B), x, z, sub.wavelength);
-        let noise = smoothstep(0.5 - (level - sub.threshold) / SUB_EDGE);
-        let rim = 1.0 - smoothstep(inner / (2.0 * SUB_RIM));
-        let into = noise.max(rim);
-        let lower = sub.base + sub.relief * fractal(mix(seed ^ 0x5C), x, z, sub.wavelength);
-        (own + into * (lower - own), into)
+        let shape = &self.shapes[zone];
+        match &shape.legacy {
+            Some(legacy) => legacy.field_into(x, z, inner),
+            None => (shape.shape.field(x, z, inner), 0.0),
+        }
     }
 
     /// The blended height at `(x, z)` (module docs, step 2), with its zone's lakes but before the
@@ -1707,36 +1797,62 @@ impl AdventureGround {
                 nearest = (cell.distance, cell.zone);
             }
         }
-        let shore =
-            |zone: Option<usize>| zone.is_none_or(|zone| self.rows[zone].ground.shore.is_some());
-        let on_land = !shore(nearest.1);
+        let floods = |zone: Option<usize>| zone.is_none_or(|zone| self.shapes[zone].floods);
         let (mut sum, mut weights, mut sea) = (0.0, 0.0, false);
-        for cell in &near {
-            // Twice the distance to the border with the nearest cell, on the line through the
-            // two sites: the weight runs on as the nearest cell changes, and is 1 on the border
-            // whatever its reach.
-            let behind = cell.distance - nearest.0;
-            let reach = if on_land && shore(cell.zone) {
-                SHORE_BLEND
-            } else {
-                BLEND
-            };
-            if behind >= 2.0 * reach {
-                continue;
+        if self.all_legacy {
+            let shore = |zone: Option<usize>| zone.is_none_or(|zone| self.shapes[zone].shore);
+            let on_land = !shore(nearest.1);
+            for cell in &near {
+                // Twice the distance to the border with the nearest cell, on the line through the
+                // two sites: the weight runs on as the nearest cell changes, and is 1 on the
+                // border whatever its reach.
+                let behind = cell.distance - nearest.0;
+                let reach = if on_land && shore(cell.zone) {
+                    SHORE_BLEND
+                } else {
+                    BLEND
+                };
+                if behind >= 2.0 * reach {
+                    continue;
+                }
+                let weight = smoothstep(1.0 - behind / (2.0 * reach));
+                let field = field_of(cell.zone).0;
+                sum += weight * field;
+                weights += weight;
+                sea |= floods(cell.zone);
             }
-            let weight = smoothstep(1.0 - behind / (2.0 * reach));
-            let field = field_of(cell.zone).0;
-            sum += weight * field;
-            weights += weight;
-            sea |= cell.zone.is_none_or(|zone| self.rows[zone].ground.floods);
+        } else {
+            let distances = near.map(|cell| cell.distance);
+            let reach_of = |site: usize| {
+                near[site]
+                    .zone
+                    .map_or(SHORE_BLEND, |zone| self.shapes[zone].reach)
+            };
+            let blend = shapes::blend_weights(&distances, reach_of);
+            for (cell, &weight) in near.iter().zip(&blend) {
+                if weight <= 0.0 {
+                    continue;
+                }
+                sum += weight * field_of(cell.zone).0;
+                weights += weight;
+                sea |= floods(cell.zone);
+            }
         }
         let into = field_of(zone).1;
         let own = nearest.1;
-        let (height, lake) = self.with_lakes(own, x, z, sum / weights, inner(&near, own));
+        let mut height = sum / weights;
+        let mut lake = None;
+        // Lakes are the legacy rows' alone.
+        if self.legacy_of(own).is_some() {
+            (height, lake) = self.with_lakes(own, x, z, height, inner(&near, own));
+        }
         Blend {
             height,
             into,
-            wet: Wet { lake, sea },
+            wet: Wet {
+                liquid: lake.map(|top| (top, LiquidKind::Water)),
+                sea,
+            },
         }
     }
 
@@ -1786,22 +1902,34 @@ impl AdventureGround {
     /// the adventure worlds' capture: across the Lost Isles' borders the land's ground holds water
     /// as often as the isles' beside it, and water stands against no dry ground there.
     fn water_of(&self, zone: Option<usize>, wet: Wet) -> i32 {
-        let floods = zone.is_none_or(|zone| self.rows[zone].ground.floods);
-        wet.lake
+        let floods = zone.is_none_or(|zone| self.shapes[zone].floods);
+        wet.liquid
+            .map(|(top, _)| top)
             .unwrap_or(if floods || wet.sea { SEA_LEVEL } else { DRY })
     }
 
-    /// The height at `(x, z)` from the blended height `blended`: flat around the spawn (module
-    /// docs, step 3), within [`MIN_GROUND`] and [`MAX_GROUND`].
-    fn with_plateau(&self, x: i32, z: i32, blended: f64) -> i32 {
+    /// The plateau's weight at the block column `(x, z)`: 0 within its radius, 1 past its ramp.
+    fn plateau_weight(&self, x: i32, z: i32) -> f64 {
         let (dx, dz) = (
             f64::from(x) + 0.5 - self.spawn[0],
             f64::from(z) + 0.5 - self.spawn[1],
         );
         let away = (dx * dx + dz * dz).sqrt();
-        let plateau = f64::from(self.plateau);
-        let s = smoothstep((away - PLATEAU_RADIUS) / PLATEAU_RAMP);
-        let height = plateau + s * (blended - plateau);
+        smoothstep((away - PLATEAU_RADIUS) / PLATEAU_RAMP)
+    }
+
+    /// The blended height `blended` at `(x, z)` flattened toward the plateau's base (module docs,
+    /// step 3), and the plateau's weight there.
+    fn flattened(&self, x: i32, z: i32, blended: f64) -> (f64, f64) {
+        let plateau = f64::from(self.plateau_base);
+        let s = self.plateau_weight(x, z);
+        (plateau + s * (blended - plateau), s)
+    }
+
+    /// The height at `(x, z)` from the blended height `blended`: flat around the spawn (module
+    /// docs, step 3), within [`MIN_GROUND`] and [`MAX_GROUND`].
+    fn with_plateau(&self, x: i32, z: i32, blended: f64) -> i32 {
+        let (height, _) = self.flattened(x, z, blended);
         // Within the column's height after the clamp, so the conversion is exact.
         (height
             .round()
@@ -1814,25 +1942,42 @@ impl AdventureGround {
         if let Some(sky) = &self.sky {
             return self.sky_made(sky, x, z).top_solid();
         }
-        self.padded(x, z, self.natural_at(x, z).height)
+        let natural = self.natural_at(x, z);
+        self.padded(x, z, &natural).base(&natural)
     }
 
     /// The top of the water over the block column `(x, z)`: a lake's ([`Lakes`]), the sea's,
     /// [`SEA_LEVEL`], where its zone floods or a flooding zone's field reaches, else [`DRY`]; the
-    /// column holds water where its ground lies under it.
+    /// column holds water where its ground lies under it. Another liquid's column (a shape's lava,
+    /// plasma or chocolate) is dry here: `AdventureGround::liquid_top` has it.
     #[must_use]
     pub fn water_top(&self, x: i32, z: i32) -> i32 {
-        if self.sky.is_some() {
-            return SEA_LEVEL;
+        match self.liquid_top(x, z) {
+            Some((top, LiquidKind::Water)) => top,
+            _ => DRY,
         }
-        self.natural(x, z).1
     }
 
-    /// The ground's height at the block column `(x, z)` before the dungeons' floors, and its
-    /// water's top.
-    fn natural(&self, x: i32, z: i32) -> (i32, i32) {
-        let natural = self.natural_at(x, z);
-        (natural.height, self.water_of(natural.zone, natural.wet))
+    /// The top and kind of the liquid over the block column `(x, z)`'s natural ground, none where
+    /// it holds none (design wg2 3.7): [`AdventureGround::water_top`]'s water, or its shape's
+    /// liquid. The column holds it where its ground lies under the top, and where the top is its
+    /// height and its top cell the liquid's (a flush one, [`Layers::flush`]); a planner may read
+    /// it, as it reads the `Natural` alone. In the Sky Realm, the sea's.
+    pub(crate) fn liquid_top(&self, x: i32, z: i32) -> Option<(i32, LiquidKind)> {
+        if self.sky.is_some() {
+            return Some((SEA_LEVEL, LiquidKind::Water));
+        }
+        self.liquid_of(&self.natural_at(x, z))
+    }
+
+    /// The liquid's top and kind over a column whose blend and settle give it `natural`.
+    fn liquid_of(&self, natural: &Natural) -> Option<(i32, LiquidKind)> {
+        let top = self.water_of(natural.zone, natural.wet);
+        let kind = natural
+            .wet
+            .liquid
+            .map_or(LiquidKind::Water, |(_, kind)| kind);
+        (top != DRY).then_some((top, kind))
     }
 
     /// What the blend gives the block column `(x, z)` ([`Natural`]), kept for the next reads.
@@ -1846,35 +1991,55 @@ impl AdventureGround {
     }
 
     /// [`AdventureGround::natural_at`] worked out, `sites` the cells near its map column, and
-    /// kept.
+    /// kept: the blend, flattened toward the plateau, then settled by its warped zone's shape
+    /// ([`Shape::settle`]).
     fn natural_of(&self, sites: &Sites, x: i32, z: i32) -> Natural {
         let zone = self.zone_anew(x, z);
         let blend = self.blended(sites, x, z, zone);
-        let natural = Natural {
-            zone,
-            height: self.with_plateau(x, z, blend.height),
-            wet: blend.wet,
-            sub: blend.into >= 0.5,
+        let natural = if self.legacy_of(zone).is_some() {
+            Natural {
+                zone,
+                height: self.with_plateau(x, z, blend.height),
+                wet: blend.wet,
+                sub: blend.into >= 0.5,
+                extra: 0,
+            }
+        } else {
+            let (flat, weight) = self.flattened(x, z, blend.height);
+            let at = SettleAt::new(
+                GroundCtx::new(self, zone),
+                Some(sites),
+                [x, z],
+                flat,
+                weight,
+            );
+            let settled = self.shape_of(zone).settle(&at);
+            Natural {
+                zone,
+                height: settled.height.clamp(MIN_GROUND, MAX_GROUND),
+                wet: Wet {
+                    liquid: settled.liquid,
+                    sea: blend.wet.sea,
+                },
+                sub: false,
+                extra: settled.extra,
+            }
         };
         self.naturals.put(x, z, natural);
         natural
     }
 
-    /// The ground's height at the block column `(x, z)` before the dungeons' floors.
+    /// The ground's height at the block column `(x, z)` before the dungeons' floors, as planners
+    /// read it ([`AdventureGround::levels_planned`]).
     fn unpadded_height(&self, x: i32, z: i32) -> i32 {
-        if let Some(natural) = self.naturals.get(x, z) {
-            return natural.height;
-        }
-        // The blend's height is the same whatever its zone: a height alone needs none.
-        let origin = column_origin(x, z);
-        let sites = self.naturals.sites(origin, || self.sites(origin));
-        self.with_plateau(x, z, self.blended(&sites, x, z, None).height)
+        self.levels_planned(x, z).base
     }
 
-    /// Whether the block column `(x, z)`'s natural ground lies on the shore or under water.
+    /// Whether the block column `(x, z)`'s natural ground lies on the shore or under a liquid, of
+    /// any kind ([`AdventureGround::liquid_top`]).
     fn wet(&self, x: i32, z: i32) -> bool {
-        let (height, water) = self.natural(x, z);
-        height <= water + 1
+        let natural = self.natural_at(x, z);
+        (self.liquid_of(&natural)).is_some_and(|(top, _)| natural.height <= top + 1)
     }
 
     /// The block column's profile: its height and cells, and its caves' opening to the sky.
@@ -1887,39 +2052,12 @@ impl AdventureGround {
         samples: &mut Samples<'_>,
     ) -> Profile {
         let natural = heights.natural(x, z);
-        let (zone, height) = (natural.zone, self.padded(x, z, natural.height));
+        let zone = natural.zone;
+        let shape = self.shape_of(zone);
+        let pad = self.padded(x, z, &natural);
+        let height = pad.base(&natural);
         heights.at.insert((x, z), (height, natural.wet));
         let water = self.water_of(zone, natural.wet);
-        let ground = &zone
-            .map_or(Biome::Peaceful.row(), |zone| self.rows[zone])
-            .ground;
-        let (mut surface, mut soil) = (ground.surface, ground.soil);
-        let sub = ground.sub.filter(|_| natural.sub);
-        if let Some(sub) = sub {
-            (surface, soil) = (sub.surface, sub.soil);
-        }
-        let soil_noise = fractal(mix(self.seed ^ 0x501), x, z, SOIL_WAVELENGTH);
-        // A few blocks either way: the conversion is exact.
-        let mut stone_at = SOIL_DEPTH + (SOIL_SPREAD * soil_noise).round() as i32;
-        let mut shore = false;
-        if let Some(sand) = ground.shore
-            && height <= SEA_LEVEL + 1
-            && (height >= SEA_LEVEL || height < water)
-        {
-            (surface, soil, stone_at, shore) = (sand, sand, SAND_DEPTH, true);
-        } else if height < water {
-            // A bed under the water shows the soil.
-            surface = soil;
-        } else if height < SEA_LEVEL {
-            // Dry ground below the sea's level shows its stone (OBSERVED, docs/worldgen.md section
-            // 6).
-            (surface, soil) = (ground.stone, ground.stone);
-        } else if sub.is_none()
-            && let Some(zone) = zone
-            && let Some(cell) = self.patch_at(zone, heights, x, z, height)
-        {
-            surface = cell;
-        }
         let floor = mix(self.seed ^ mix((x as u64) ^ mix(z as u64)));
         let (caves, mut shaft) = self.caves_of(heights, samples, x, z);
         let bare = self.near_dungeon(x, z);
@@ -1928,22 +2066,50 @@ impl AdventureGround {
             // No cave opens a dungeon's ground.
             shaft = height + 1;
         }
-        let plant = if shaft <= height || cleared || shore || height < water.max(SEA_LEVEL) {
+        let legacy = self.legacy_of(zone);
+        let mut at = ComposeAt {
+            x,
+            z,
+            natural,
+            height,
+            upper: (pad.level == Level::Upper).then_some(pad),
+            water,
+            bare,
+            cleared,
+            heights,
+        };
+        let mut layers = match legacy {
+            Some(legacy) => legacy.compose(&mut at),
+            None => shape.compose(&mut at),
+        };
+        if layers.bands.iter().any(Option::is_some) {
+            layers.clip_bands(height - shape.min_roof(), cleared);
+        }
+        layers.liquid = natural
+            .wet
+            .liquid
+            .map_or(LiquidKind::Water, |(_, kind)| kind);
+        let bare_top = layers.plantless || layers.flush();
+        let plant = if shaft <= height || cleared || bare_top || height < water.max(SEA_LEVEL) {
             None
         } else {
-            self.small_plant_at(x, z, zone, height)
+            self.small_plant_at(x, z, zone, height, Level::Base)
         };
-        let cavern = (zone.zip(ground.caverns))
+        let two_levels = legacy.is_none() && shape.upper(&natural).is_some();
+        if two_levels && !cleared {
+            layers.upper_plant = (layers.upper_top())
+                .filter(|&top| top >= water)
+                .and_then(|top| self.small_plant_at(x, z, zone, top, Level::Upper));
+        }
+        layers.seal();
+        let caverns = legacy.and_then(|legacy| legacy.ground().caverns);
+        let cavern = (zone.zip(caverns))
             .filter(|_| !cleared)
             .and_then(|(zone, caverns)| self.cavern_at(zone, &caverns, x, z, height, water));
-        let canopy = (zone.zip(ground.canopy))
-            .and_then(|(zone, canopy)| self.canopy_at(zone, &canopy, x, z, height.max(water)));
         Profile {
             height,
-            surface,
-            soil,
-            stone_at,
-            stone: ground.stone,
+            layers,
+            two_levels,
             deep_floor: floor & 1 == 1,
             plant,
             caves,
@@ -1951,48 +2117,7 @@ impl AdventureGround {
             bare,
             water,
             cavern,
-            canopy,
         }
-    }
-
-    /// The cell of the first of its zone's patches ([`Patch`]) that holds the block column `(x,
-    /// z)` of the zone `zone`, its surface at `height`, if one does.
-    fn patch_at(
-        &self,
-        zone: usize,
-        heights: &mut Heights<'_>,
-        x: i32,
-        z: i32,
-        height: i32,
-    ) -> Option<Cell> {
-        let patches = &self.rows[zone].ground.patches;
-        let mut steep = None;
-        for (index, patch) in patches.iter().enumerate() {
-            if patch.steep > 0 {
-                let step = match steep {
-                    Some(step) => step,
-                    None => {
-                        let mut most = 0;
-                        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                            most = i32::max(most, (heights.get(x + dx, z + dz) - height).abs());
-                        }
-                        *steep.insert(most)
-                    }
-                };
-                if step < patch.steep {
-                    continue;
-                }
-            }
-            if patch.level > -1.0 {
-                let salt = 0x9A7C_0000 ^ index as u64;
-                let noise = fractal(mix(self.seeds[zone] ^ salt), x, z, patch.wave);
-                if noise <= patch.level {
-                    continue;
-                }
-            }
-            return Some(patch.cell);
-        }
-        None
     }
 
     /// The void of the caverns ([`Caverns`]) of the zone `zone` under the block column `(x, z)`,
@@ -2024,34 +2149,6 @@ impl AdventureGround {
         );
         let low = low.max(CAVE_FLOOR);
         (high > low).then_some((low, high))
-    }
-
-    /// The canopy ([`Canopy`]) of the zone `zone` over the block column `(x, z)`, its ground or
-    /// water's top at `floor`: its lowest and highest `y` and its cell, where it is not holed.
-    fn canopy_at(
-        &self,
-        zone: usize,
-        canopy: &Canopy,
-        x: i32,
-        z: i32,
-        floor: i32,
-    ) -> Option<(i32, i32, Cell)> {
-        let seed = self.seeds[zone];
-        let holes = fractal(mix(seed ^ 0xCA40), x, z, canopy.wavelength);
-        if holes <= canopy.level {
-            return None;
-        }
-        // It thins to its holes' edges.
-        let edge = smoothstep((holes - canopy.level) / CANOPY_EDGE);
-        let bottom =
-            canopy.bottom + canopy.relief * fractal(mix(seed ^ 0xCA41), x, z, canopy.wavelength);
-        let thickness = edge
-            * (canopy.thickness
-                + canopy.relief * fractal(mix(seed ^ 0xCA42), x, z, canopy.wavelength / 2.0));
-        // Within the column's height: the conversions are exact.
-        let low = (bottom.round() as i32).max(floor + canopy.clear);
-        let high = ((bottom + thickness).round() as i32 - 1).min(255);
-        (high >= low).then_some((low, high, canopy.cell))
     }
 
     /// The caves of the block column `(x, z)` and the lowest `y` of their opening to the sky,
@@ -2140,7 +2237,7 @@ impl AdventureGround {
             allowed: false,
             roof: CAVE_ROOF,
         };
-        if let Some(radius) = zone.map(|zone| self.rows[zone].caves)
+        if let Some(radius) = zone.map(|zone| self.shapes[zone].tunnels)
             && radius > 0.0
             && self.caves_allowed(x, z, height, water)
             && !self.near_dungeon(x, z)
@@ -2375,42 +2472,44 @@ impl AdventureGround {
         }
     }
 
-    /// The `y` of a floor node's seed under the block column `(x, z)`: one of its covered floors,
-    /// a cell of ground under a cave's or a cavern's covered air within `kind`'s heights, `draw`
-    /// choosing among them; none near a dungeon or a lot, or where no cave runs.
+    /// The `y` of a floor node's seed under the block column `(x, z)`: one of its covered floors
+    /// ([`AdventureGround::cave_floors`]) within `kind`'s heights, `draw` choosing among them;
+    /// none in a lot.
     fn floor_seat(&self, kind: &NodeKind, draw: u64, x: i32, z: i32) -> Option<i32> {
         let profile = self.profile_alone(x, z);
-        let caveless = profile.caves.radius <= 0.0 && profile.cavern.is_none();
-        if profile.bare || caveless || self.cleared(x, z) {
+        let fits = |y: &i32| {
+            kind.heights
+                .is_none_or(|[low, high]| (low..high).contains(y))
+        };
+        let floors: Vec<i32> = (self.cave_floors(&profile, x, z).into_iter())
+            .filter(fits)
+            .collect();
+        if floors.is_empty() || self.cleared(x, z) {
             return None;
         }
-        let mut samples = Samples::new(&self.caves);
-        let fits = |y: i32| {
-            kind.heights
-                .is_none_or(|[low, high]| (low..high).contains(&y))
-        };
-        // The covered cells lie under the surface and under a mouth's opening.
-        let top = profile.height.min(profile.shaft - 1);
-        let mut above = Self::covered(&mut samples, &profile, x, top, z);
-        let mut floors = Vec::new();
-        for y in (CAVE_FLOOR.max(profile.height - CAVE_DEPTH)..top).rev() {
-            let covered = Self::covered(&mut samples, &profile, x, y, z);
-            if above && !covered && fits(y) {
-                floors.push(y);
-            }
-            above = covered;
-        }
         // A few dozen floors at most: the conversions are exact.
-        (!floors.is_empty()).then(|| floors[(draw % floors.len() as u64) as usize])
+        Some(floors[(draw % floors.len() as u64) as usize])
     }
 
     /// Whether the cell `(x, y, z)` under the surface of the column `profile` is covered air: a
-    /// cave's or a cavern's.
+    /// cave's, a cavern's or a void band's ([`shapes::Band`]); not a liquid band's.
     fn covered(samples: &mut Samples<'_>, profile: &Profile, x: i32, y: i32, z: i32) -> bool {
         profile
             .cavern
             .is_some_and(|(low, high)| (low..=high).contains(&y))
+            || profile.layers.band_air(y)
             || Self::carved(samples, &profile.caves, x, y, z)
+    }
+
+    /// Whether the caves and the ore may change the cell at `y`, at or under the top of the column
+    /// `profile`: within [`AdventureGround::under_reach`] of its top, or in a void band or as far
+    /// under it as a floor node sinks, at any depth.
+    fn digs(&self, profile: &Profile, y: i32) -> bool {
+        // How far a floor node sinks under its seed, its seed's cell included.
+        let sink = self.under_reach - CAVE_DEPTH;
+        profile.height - y <= self.under_reach
+            || (profile.layers.air_bands())
+                .any(|band| (i32::from(band.low) - sink..=i32::from(band.high)).contains(&y))
     }
 
     /// The ore of the floor nodes `floors` in the covered cell `(x, y, z)` of the column
@@ -2438,7 +2537,8 @@ impl AdventureGround {
     /// The ore of the surface nodes `surface` above the column `(x, z)` of the profile
     /// `profile`, at `y` above its surface: in the air only, never on the sea or a cave's
     /// opening, and where its node does not hang, only on the ground or on more ore, so that no
-    /// cell floats.
+    /// cell floats. On an upper level ([`Profile::two_levels`]) the nodes seeded on its top do
+    /// the same over it, and sink into its run as into the ground (design wg2 3.6).
     fn ore_above(
         &self,
         surface: &[Arc<OreNode>],
@@ -2448,12 +2548,43 @@ impl AdventureGround {
         z: i32,
     ) -> Option<Cell> {
         let height = profile.height;
-        if y <= height.max(profile.water) || y > height + self.ore_rise || profile.shaft <= height {
+        let over_floor =
+            y > height.max(profile.water) && y <= height + self.ore_rise && profile.shaft > height;
+        if over_floor {
+            let found = Self::ore_over(surface, |_| true, height, x, y, z);
+            if found.is_some() || !profile.two_levels {
+                return found;
+            }
+        }
+        if !profile.two_levels {
             return None;
         }
-        let node = surface.iter().find(|node| node.at(x, y, z).is_some())?;
-        let held = |at: i32| surface.iter().any(|node| node.at(x, at, z).is_some());
-        if !node.hang && !(height + 1..y).all(held) {
+        profile.layers.levels().find_map(|(low, top)| {
+            let seeded = |node: &OreNode| node.seed[1] == top;
+            if (low..=top).contains(&y) {
+                let mut sunk = surface.iter().filter(|node| seeded(node));
+                return sunk.find_map(|node| node.at(x, y, z)).map(ore_cell);
+            }
+            let over = y > top.max(profile.water) && y <= top + self.ore_rise;
+            over.then(|| Self::ore_over(surface, seeded, top, x, y, z))
+                .flatten()
+        })
+    }
+
+    /// The ore of the first of `nodes` that `counts` and that holds `(x, y, z)`, `y` over a top at
+    /// `top`: where it hangs, or every cell under it down to the top holds a counted node's.
+    fn ore_over(
+        nodes: &[Arc<OreNode>],
+        counts: impl Fn(&OreNode) -> bool,
+        top: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<Cell> {
+        let counted = || nodes.iter().filter(|node| counts(node));
+        let node = counted().find(|node| node.at(x, y, z).is_some())?;
+        let held = |at: i32| counted().any(|node| node.at(x, at, z).is_some());
+        if !node.hang && !(top + 1..y).all(held) {
             return None;
         }
         node.at(x, y, z).map(ore_cell)
@@ -2470,21 +2601,37 @@ impl AdventureGround {
         y: i32,
         z: i32,
     ) -> Cell {
-        let cell = profile.cell(y);
-        if y > profile.height || profile.height - y > self.under_reach {
-            return cell;
+        (self.dug(profile, samples, nodes, x, y, z)).unwrap_or_else(|| profile.cell(y))
+    }
+
+    /// What the caves and the ore make of the cell `(x, y, z)` under or at the surface of the
+    /// column `profile` where they change its ground's cell: the cave's air, the ore, the soil
+    /// under a node; `None` where its ground's cell stays.
+    fn dug(
+        &self,
+        profile: &Profile,
+        samples: &mut Samples<'_>,
+        nodes: &Nodes,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<Cell> {
+        if y > profile.height || !self.digs(profile, y) {
+            return None;
         }
         if y >= profile.shaft {
-            return AIR_CELL;
+            return Some(AIR_CELL);
         }
-        if profile.bare {
-            return cell;
+        // A liquid band's cells stay as they are: no ore fills its liquid or the air over it.
+        if profile.bare || profile.layers.in_liquid_band(y) {
+            return None;
         }
         if Self::covered(samples, profile, x, y, z) {
-            return Self::floor_ore(&nodes.floors, profile, samples, x, y, z).unwrap_or(CAVE_AIR);
+            let ore = Self::floor_ore(&nodes.floors, profile, samples, x, y, z);
+            return Some(ore.unwrap_or(CAVE_AIR));
         }
         if y < 4 {
-            return cell;
+            return None;
         }
         // A surface node sinks into the ground, its surface cell included; a floor node into its
         // floor, never above its seed's layer.
@@ -2493,32 +2640,39 @@ impl AdventureGround {
         };
         let ore = ore_of(&nodes.surface, x, y, z).or_else(floor);
         if let Some(value) = ore {
-            return ore_cell(value);
+            return Some(ore_cell(value));
         }
         // Grass under a surface node's ore shows its soil (OBSERVED: dirt under 76 % of the
         // official nodes' lowest cells, grass under 6 %).
         let covered = y == profile.height
-            && cell.kind == GRASS_KIND
+            && profile.cell(y).kind == GRASS_KIND
             && !self.cleared(x, z)
             && self
                 .ore_above(&nodes.surface, profile, x, y + 1, z)
                 .is_some();
-        if covered { profile.soil } else { cell }
+        covered.then_some(profile.layers.soil)
     }
 
-    /// The plant above the block column `(x, z)` of the zone `zone`, whose surface lies at
-    /// `height` out of the water and off the shore (module docs, step 5).
+    /// The plant above the block column `(x, z)` of the zone `zone` on `level`, whose top lies at
+    /// `height` out of the water and off the shore (module docs, step 5): its shape's plants of
+    /// that level ([`Shape::plants`]), else its row's on any level.
     fn small_plant_at(
         &self,
         x: i32,
         z: i32,
         zone: Option<usize>,
         height: i32,
+        level: Level,
     ) -> Option<(Cell, &'static Plant)> {
         if height + 1 >= 256 {
             return None;
         }
-        let plants = &self.rows[zone?].plants;
+        let zone = zone?;
+        let row: &'static [Plant] = &self.rows[zone].plants;
+        let plants = match &self.shapes[zone].legacy {
+            Some(_) => row,
+            None => self.shapes[zone].shape.plants(level).unwrap_or(row),
+        };
         if plants.is_empty() {
             return None;
         }
@@ -2529,9 +2683,14 @@ impl AdventureGround {
         if dx * dx + dz * dz <= PLATEAU_RADIUS * PLATEAU_RADIUS {
             return None;
         }
+        // The upper level's draw its own, so the two levels' plants stand apart.
+        let salt = match level {
+            Level::Base => 0x9_1A47,
+            Level::Upper => 0x9_1A48,
+        };
         decorations::plant_of(
             plants,
-            mix(self.seed ^ mix(0x9_1A47 ^ mix((x as u64) ^ mix(z as u64)))),
+            mix(self.seed ^ mix(salt ^ mix((x as u64) ^ mix(z as u64)))),
         )
     }
 
@@ -2556,7 +2715,8 @@ impl AdventureGround {
             return cell;
         }
         if let Some(cell) = self.dungeon_cell(x, y, z) {
-            if cell.kind == 0 && y <= self.height(x, z) {
+            // A carve's air inside the ground, at any level, is covered.
+            if cell.kind == 0 && self.inside(x, y, z) {
                 return CAVE_AIR;
             }
             return cell;
@@ -2578,8 +2738,16 @@ impl AdventureGround {
         if y <= profile.height.max(profile.water) {
             return cell;
         }
-        let plant = || self.harvest_cell(x, y, z, false).unwrap_or(cell);
-        if y > profile.height + reach {
+        // A wild plant, else a liquid settled at generation, else the column's own cell.
+        let plant = || {
+            (self.harvest_cell(x, y, z, false))
+                .or_else(|| {
+                    let overlay = self.overlay(column_origin(x, z))?;
+                    Self::overlaid(&profile, y).then(|| overlay.cell(x, y, z))?
+                })
+                .unwrap_or(cell)
+        };
+        if y > profile.top_level() + reach {
             return plant();
         }
         // A decoration's cell first, then a surface node's ore, then a harvest layer's plant.
@@ -2600,6 +2768,42 @@ impl AdventureGround {
             .unwrap_or_else(plant)
     }
 
+    /// The liquids settled at generation over the map column at `origin` (design wg2 3.10): the
+    /// overlays of the shapes of the zones near it, the lowest zone's cell where two settled one
+    /// in the same place; kept for the next reads. None where every zone keeps the legacy ground.
+    fn overlay(&self, origin: [i32; 2]) -> Option<Arc<Overlay>> {
+        if self.all_legacy {
+            return None;
+        }
+        let key = (origin[0], origin[1]);
+        if let Some(kept) = self.overlays.get(&key) {
+            return kept;
+        }
+        let sites = self.naturals.sites(origin, || self.sites(origin));
+        let mut zones: Vec<usize> = sites.iter().filter_map(|site| site.zone).collect();
+        zones.sort_unstable();
+        zones.dedup();
+        let mut made: Vec<Arc<Overlay>> = (zones.into_iter())
+            .filter(|&zone| self.shapes[zone].legacy.is_none())
+            .filter_map(|zone| {
+                let ctx = GroundCtx::overlaying(self, Some(zone));
+                self.shapes[zone].shape.overlay(origin, &ctx)
+            })
+            .collect();
+        let overlay = match made.len() {
+            0 | 1 => made.pop(),
+            _ => Some(Arc::new(Overlay::merged(&made))),
+        };
+        self.overlays.put(key, overlay.clone());
+        overlay
+    }
+
+    /// Whether an overlay's cell at `y` takes the place of the column `profile`'s own: in its air
+    /// over its ground and its liquid, out of its runs.
+    fn overlaid(profile: &Profile, y: i32) -> bool {
+        y > profile.height.max(profile.water) && y < 256 && !profile.layers.in_add(y)
+    }
+
     /// The cell of the harvest layers' plant at `(x, y, z)`, in a cave's covered air when `cave`,
     /// if one stands there.
     fn harvest_cell(&self, x: i32, y: i32, z: i32, cave: bool) -> Option<Cell> {
@@ -2609,6 +2813,12 @@ impl AdventureGround {
         let grown = self.harvest.grown_in(self, [x, z], [x, z]);
         let plant = grown.iter().find(|g| g.at == [x, y, z] && g.cave == cave)?;
         plant.cell()
+    }
+
+    /// Whether the cell `(x, y, z)` lies inside the ground at any level ([`Profile::inside`]).
+    fn inside(&self, x: i32, y: i32, z: i32) -> bool {
+        y <= self.height(x, z)
+            || self.levels_planned(x, z).upper.is_some() && self.profile_alone(x, z).inside(y)
     }
 
     /// The harvest layers' plants ([`harvest`]) in the box from `low` to `high` (block columns,
@@ -2668,30 +2878,33 @@ impl AdventureGround {
     }
 
     /// Whether the cell at `(x, y, z)` holds a block: the ground's and the decorations' do, the
-    /// water, the air and the air currents do not.
+    /// liquids ([`crate::block_kinds::liquid`]: water, lava, plasma, chocolate and the rest), the
+    /// air and the air currents do not.
     #[must_use]
     pub fn solid(&self, x: i32, y: i32, z: i32) -> bool {
         if !(0..256).contains(&y) {
             return false;
         }
-        let cell = self.cell(x, y, z);
-        cell.kind != 0 && cell.kind != WATER_KIND && cell.kind != sky::AIR_CURRENT
+        holds_block(self.cell(x, y, z))
     }
 
-    /// The highest `y` holding a block at the block column `(x, z)`: the ground's surface, or a
-    /// decoration's cell above it.
+    /// The highest `y` holding a block at the block column `(x, z)` ([`AdventureGround::solid`]):
+    /// the ground's surface, or a decoration's cell above it.
     #[must_use]
     pub fn top_solid(&self, x: i32, z: i32) -> i32 {
         if let Some(sky) = &self.sky {
             return self.sky_made(sky, x, z).top_solid();
         }
         let profile = self.profile_alone(x, z);
-        // A cave open to the sky: the ground's top lies under its shaft.
-        let mut height = profile.shaft - 1;
+        // A cave open to the sky: the ground's top lies under its shaft; a flush liquid's top
+        // cell holds no block.
+        let flush = profile.layers.flush() && profile.shaft > profile.height;
+        let mut height = profile.shaft - 1 - i32::from(flush);
         let floor = profile.height.max(profile.water);
         let surface = self.ore_nodes([x, z], [x, z]).surface;
-        // A surface node's ore over the ground (in a shaft, the cave's air wins).
-        if let Some(y) = (profile.height + 1..=profile.height + self.ore_rise)
+        // A surface node's ore over the ground, an upper level's too (in a shaft, the cave's air
+        // wins).
+        if let Some(y) = (profile.height + 1..=profile.top_level() + self.ore_rise)
             .rev()
             .find(|&y| self.ore_above(&surface, &profile, x, y, z).is_some())
             .filter(|_| !self.cleared(x, z))
@@ -2707,7 +2920,7 @@ impl AdventureGround {
         let cells: Vec<_> = cells.collect();
         let columns = cells.iter().map(|cells| cells.column(x, z));
         for &(y, cell) in std::iter::once(&shrine[..]).chain(columns).flatten() {
-            if cell.is_some_and(|cell| cell.kind != 0 && cell.kind != sky::AIR_CURRENT) {
+            if cell.is_some_and(holds_block) {
                 solid.push(y);
             } else {
                 air.insert(y);
@@ -2717,14 +2930,14 @@ impl AdventureGround {
             height -= 1;
         }
         let mut height = solid.into_iter().fold(height, i32::max);
-        if let Some((_, high, _)) = profile.canopy {
+        if let Some(high) = profile.layers.highest_add() {
             height = height.max(high);
         }
         self.placed_near([x, z], [x, z])
             .iter()
-            .flat_map(|placed| placed.column(x, z).map(|(y, _)| y).collect::<Vec<_>>())
-            .filter(|&y| y > floor && y < 256)
-            .fold(height, i32::max)
+            .flat_map(|placed| placed.column(x, z).collect::<Vec<_>>())
+            .filter(|&(y, cell)| y > floor && y < 256 && !crate::block_kinds::liquid(cell.kind))
+            .fold(height, |height, (y, _)| height.max(y))
     }
 
     /// The surface cell of the block column `(x, z)`: its zone's biome's, its sub-biome's, or the
@@ -2735,17 +2948,18 @@ impl AdventureGround {
             let made = self.sky_made(sky, x, z);
             return made.cell(made.top_solid());
         }
-        self.profile_alone(x, z).surface
+        let layers = self.profile_alone(x, z).layers;
+        layers.top.unwrap_or(layers.surface)
     }
 
     /// The highest `y` of the canopy over the block column `(x, z)` ([`Canopy`]), where one covers
-    /// it: never in the Sky Realm.
+    /// it: the top of its upper level's run (`AdventureGround::levels`); never in the Sky Realm.
     #[must_use]
     pub fn canopy_top(&self, x: i32, z: i32) -> Option<i32> {
         if self.sky.is_some() {
             return None;
         }
-        self.profile_alone(x, z).canopy.map(|(_, high, _)| high)
+        self.levels(x, z).upper
     }
 
     /// Whether a cave opens the surface of the block column `(x, z)`: never in the Sky Realm.
@@ -2799,17 +3013,20 @@ impl AdventureGround {
             }
         }
         let edge = COLUMN_EDGE as usize;
-        // The caves' air and the ore under each surface.
+        // The caves' air and the ore under each surface, and in and under its void bands.
         let nodes = self.ore_nodes(origin, top);
+        let sink = self.under_reach - CAVE_DEPTH;
         let mut below: PointMap<(usize, usize, i32), Cell> = PointMap::default();
         for x in 0..edge {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
                 let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
-                let lowest = (profile.height - self.under_reach).max(4);
+                let bands = profile.layers.air_bands();
+                let lowest = (bands.map(|band| i32::from(band.low) - sink))
+                    .fold(profile.height - self.under_reach, i32::min)
+                    .max(4);
                 for y in lowest..=profile.height {
-                    let cell = self.under(profile, &mut samples, &nodes, wx, y, wz);
-                    if cell != profile.cell(y) {
+                    if let Some(cell) = self.dug(profile, &mut samples, &nodes, wx, y, wz) {
                         below.insert((x, z, y), cell);
                     }
                 }
@@ -2845,7 +3062,8 @@ impl AdventureGround {
                 if self.cleared(wx, wz) {
                     continue;
                 }
-                for y in profile.height + 1..=profile.height + self.ore_rise {
+                // Over the ground and on and in an upper level's run.
+                for y in profile.height + 1..=profile.top_level() + self.ore_rise {
                     if !grown.contains_key(&(x, z, y))
                         && let Some(ore) = self.ore_above(&nodes.surface, profile, wx, y, wz)
                     {
@@ -2866,7 +3084,13 @@ impl AdventureGround {
             );
             let profile = &profiles[x * edge + z];
             let key = (x, z, plant.at[1]);
-            if plant.cave && below.get(&key) == Some(&CAVE_AIR) {
+            let under = || {
+                below
+                    .get(&key)
+                    .copied()
+                    .unwrap_or_else(|| profile.cell(key.2))
+            };
+            if plant.cave && under() == CAVE_AIR {
                 below.insert(key, cell);
             } else if !plant.cave
                 && plant.at[1] > profile.height.max(profile.water)
@@ -2877,6 +3101,21 @@ impl AdventureGround {
                 continue;
             }
             harvested.push((key, body));
+        }
+        // The liquids settled at generation in the air left over the ground (design wg2 3.10).
+        if let Some(overlay) = self.overlay(origin) {
+            for &([wx, y, wz], cell) in &overlay.cells {
+                let (x, z) = (wx - origin[0], wz - origin[1]);
+                if !(0..COLUMN_EDGE).contains(&x) || !(0..COLUMN_EDGE).contains(&z) {
+                    continue;
+                }
+                // Within the column: the conversions are exact.
+                let key = (x as usize, z as usize, y);
+                let profile = &profiles[key.0 * edge + key.1];
+                if Self::overlaid(profile, y) && !grown.contains_key(&key) {
+                    grown.insert(key, cell);
+                }
+            }
         }
         // The dungeons' cells over all of it, and the records they carry (no two dungeons meet).
         let mut built: PointMap<(usize, usize, i32), Cell> = PointMap::default();
@@ -2892,8 +3131,8 @@ impl AdventureGround {
                 for z in 0..edge {
                     let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
                     for &(y, cell) in cells.column(wx, wz) {
-                        let floor = profiles[x * edge + z].height;
-                        let air = if y <= floor { CAVE_AIR } else { AIR_CELL };
+                        let inside = profiles[x * edge + z].inside(y);
+                        let air = if inside { CAVE_AIR } else { AIR_CELL };
                         built.entry((x, z, y)).or_insert(cell.unwrap_or(air));
                     }
                     let records = cells.records(wx, wz).iter();
@@ -2907,9 +3146,13 @@ impl AdventureGround {
                 for z in 0..edge {
                     let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
                     let (cells, records) = self.shrine_column(wx, wz);
-                    let floor = profiles[x * edge + z].height;
+                    let profile = &profiles[x * edge + z];
                     for (y, cell) in cells {
-                        let air = if y <= floor { CAVE_AIR } else { AIR_CELL };
+                        let air = if profile.inside(y) {
+                            CAVE_AIR
+                        } else {
+                            AIR_CELL
+                        };
                         built.insert((x, z, y), cell.unwrap_or(air));
                     }
                     carried.extend(records.into_iter().map(|(y, body)| ((x, z, y), body)));
@@ -2917,12 +3160,17 @@ impl AdventureGround {
             }
         }
         let in_lot = self.lot_of(origin[0], origin[1]).is_some();
-        // The highest cell that may hold a block: a profile's water, plant or canopy, or a cell
-        // put over it. A lot's base lies under its floor, the surface.
+        // The highest cell that may hold a block: a profile's water, plant, runs or upper level's
+        // plant, or a cell put over it. A lot's base lies under its floor, the surface.
         let mut highest = 0;
         for profile in &profiles {
             highest = highest.max(profile.height.max(profile.water) + 1);
-            highest = highest.max(profile.canopy.map_or(0, |(_, high, _)| high));
+            highest = highest.max(profile.layers.highest_add().unwrap_or(0));
+            if profile.layers.upper_plant.is_some()
+                && let Some(top) = profile.layers.upper_top()
+            {
+                highest = highest.max(top + 1);
+            }
         }
         for &(_, _, y) in (grown.keys()).chain(built.keys()).chain(below.keys()) {
             highest = highest.max(y);
@@ -2946,7 +3194,7 @@ impl AdventureGround {
                 // under it.
                 let held = if y > profile.height {
                     grown.get(&(x, z, y))
-                } else if profile.height - y <= self.under_reach {
+                } else if self.digs(profile, y) {
                     below.get(&(x, z, y))
                 } else {
                     None
@@ -2960,17 +3208,19 @@ impl AdventureGround {
         for x in 0..edge {
             for z in 0..edge {
                 let profile = &profiles[x * edge + z];
-                let y = profile.height + 1;
-                let Some((_, plant)) = profile.plant else {
-                    continue;
-                };
-                if y <= profile.water
-                    || grown.contains_key(&(x, z, y))
-                    || built.contains_key(&(x, z, y))
-                {
-                    continue;
+                let upper = profile.layers.upper_top().map(|top| top + 1);
+                let on_floor = profile.plant.map(|(_, plant)| (profile.height + 1, plant));
+                let on_upper =
+                    (profile.layers.upper_plant.zip(upper)).map(|((_, plant), y)| (y, plant));
+                for (y, plant) in on_floor.into_iter().chain(on_upper) {
+                    if y <= profile.water
+                        || grown.contains_key(&(x, z, y))
+                        || built.contains_key(&(x, z, y))
+                    {
+                        continue;
+                    }
+                    plants.push(((x, z, y), plant.body()));
                 }
-                plants.push(((x, z, y), plant.body()));
             }
         }
         let harvested = harvested
@@ -3042,18 +3292,19 @@ impl AdventureGround {
     }
 
     /// The ground's part of the terrain's profile id: its version, the world's tier, seed and
-    /// recipe version, and a digest of its decorations ([`Decorations::digest`]), its dungeons'
-    /// kits and its lots' shares.
+    /// recipe version, and a digest of its decorations ([`Decorations::digest`]), its shapes
+    /// (`shapes::digest`), its dungeons' kits and its lots' shares.
     #[must_use]
     pub fn profile(&self) -> String {
         let mut profile = match &self.sky {
             Some(sky) => sky.profile(self.world.seed, self.world.recipe),
             None => format!(
-                "adventure/{ADVENTURE_VERSION} tier={} seed={} recipe={} decor={:016x}",
+                "adventure/{ADVENTURE_VERSION} tier={} seed={} recipe={} decor={:016x} shapes={:016x}",
                 self.world.tier.get(),
                 self.world.seed,
                 self.world.recipe,
-                self.decorations.digest()
+                self.decorations.digest(),
+                shapes::digest(&self.shapes)
             ),
         };
         if !self.dungeons.is_empty() {
@@ -3161,6 +3412,13 @@ impl OreGround for AdventureGround {
                     return None;
                 }
                 let profile = self.profile_alone(x, z);
+                // On an upper level by a draw where the column has one (design wg2 3.6).
+                if let Some(top) = profile.upper().filter(|_| draw & 1 == 1) {
+                    let fits = kind
+                        .heights
+                        .is_none_or(|[low, high]| (low..high).contains(&top));
+                    return (top > profile.water + 1 && fits).then_some(top);
+                }
                 let open = profile.shaft <= profile.height;
                 let height = profile.height;
                 let fits = kind
@@ -3214,7 +3472,7 @@ impl HarvestGround for AdventureGround {
             floors: 0,
         };
         let canopy = || {
-            let (_, high, _) = profile.canopy?;
+            let high = profile.layers.upper_top()?;
             (high < 255).then(|| open(high + 1))
         };
         match spot {
@@ -3222,15 +3480,16 @@ impl HarvestGround for AdventureGround {
             Spot::Canopy => canopy(),
             Spot::Top => {
                 let height = profile.height;
-                let shore = ground.shore == Some(profile.surface);
+                let shore = self.shapes[zone].shape.shore() == Some(profile.layers.surface);
                 // Dry ground, a hollow below the sea's level too (INFERRED: the official rates
-                // are per land column, the spires' dry hollows among them).
-                let dry = height >= profile.water && height + 1 < 256;
+                // are per land column, the spires' dry hollows among them); no liquid over the
+                // top nor in its cell ([`AdventureGround::liquid_top`]).
+                let dry = height >= profile.water && !profile.layers.flush() && height + 1 < 256;
                 (dry && !shore && profile.shaft > height && !profile.bare).then(|| open(height + 1))
             }
             Spot::Sea => {
-                let wet = profile.water == SEA_LEVEL && profile.height < SEA_LEVEL - 1;
-                wet.then(|| open(SEA_LEVEL))
+                let sea = profile.water == SEA_LEVEL && profile.layers.liquid == LiquidKind::Water;
+                (sea && profile.height < SEA_LEVEL - 1).then(|| open(SEA_LEVEL))
             }
             Spot::CaveFloor => {
                 let floors = self.cave_floors(&profile, x, z);
@@ -3247,24 +3506,48 @@ impl HarvestGround for AdventureGround {
 }
 
 impl AdventureGround {
-    /// The covered floors of the block column `(x, z)` of `profile`: the cells of ground under a
-    /// cave's or a cavern's covered air, from the top down; none near a dungeon or where no cave
-    /// runs.
+    /// The covered floors of the block column `(x, z)` of `profile`, from the top down: the cells
+    /// of ground under covered air, a cave's or a cavern's within [`CAVE_DEPTH`] of its top
+    /// where caves run there, a void band's at any depth (design wg2 3.4); none near a dungeon.
     fn cave_floors(&self, profile: &Profile, x: i32, z: i32) -> Vec<i32> {
-        let caveless = profile.caves.radius <= 0.0 && profile.cavern.is_none();
-        if profile.bare || caveless {
+        if profile.bare {
             return Vec::new();
         }
         let mut samples = Samples::new(&self.caves);
+        // The covered cells lie under the surface and under a mouth's opening.
         let top = profile.height.min(profile.shaft - 1);
-        let mut above = Self::covered(&mut samples, profile, x, top, z);
+        let caveless = profile.caves.radius <= 0.0 && profile.cavern.is_none();
+        let scanned = if caveless {
+            top
+        } else {
+            CAVE_FLOOR.max(profile.height - CAVE_DEPTH)
+        };
         let mut floors = Vec::new();
-        for y in (CAVE_FLOOR.max(profile.height - CAVE_DEPTH)..top).rev() {
+        let mut above = scanned < top && Self::covered(&mut samples, profile, x, top, z);
+        for y in (scanned..top).rev() {
             let covered = Self::covered(&mut samples, profile, x, y, z);
-            if above && !covered {
+            if above && !covered && !profile.layers.in_liquid_band(y) {
                 floors.push(y);
             }
             above = covered;
+        }
+        // The void bands' floors the scan did not reach.
+        let scanned_floors = floors.len();
+        let bands: Vec<i32> = (profile.layers.air_bands())
+            .map(|band| i32::from(band.low) - 1)
+            .filter(|&y| (CAVE_FLOOR..scanned.min(top)).contains(&y))
+            .collect();
+        for y in bands {
+            let floor = Self::covered(&mut samples, profile, x, y + 1, z)
+                && !Self::covered(&mut samples, profile, x, y, z)
+                && !profile.layers.in_liquid_band(y);
+            if floor {
+                floors.push(y);
+            }
+        }
+        if floors.len() > scanned_floors {
+            floors.sort_unstable_by(|a, b| b.cmp(a));
+            floors.dedup();
         }
         floors
     }

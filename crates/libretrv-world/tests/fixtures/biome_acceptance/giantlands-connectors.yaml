@@ -1,0 +1,44 @@
+# The Sundered Uplands' helical ramps (design wg2 6.4; read by libretrv_world's
+# adventure::shapes::giantlands::helix tests). OBSERVED statistics of the official ramps (the
+# 103-473 capture, worlds 30 and 32, 80 ramps, as the wg2 connectors survey's section 7 measures
+# them; names as its toolkit's pooled keys) and the band a faithful generator stays in. Statistics
+# only: no position, column or seed of the capture.
+#
+# A row: `official` (a value, or a list at the points `at`: quantiles, or thicknesses), and any of `min`, `max` (a value for
+# every point, or a list with null for none) and `tol` (the most a value may stray from the
+# official one).
+giantlands_01:
+  status: active
+  # The quick test (design wg2 section 4): a wholly giantlands cell of the pinned world, off the
+  # spawn's keep-out, holds one ramp whose treads rise from the floor to a head in this range, and
+  # no slab within `slab_free_within` blocks inside its rim.
+  quick:
+    world: {tier: 15, seed: 0xdeadbeef}
+    head: {official: 135, min: 133, max: 136}
+    slab_free_within: 2
+  # Full mode (TRV_BIOME_FULL=1), from the ramps the generator places and the columns in their
+  # discs: the official columns' tiers (worlds 30 and 32) and the toolkit's trvd seeds.
+  full:
+    tiers: [10, 13]
+    seeds: 4
+    rows:
+      cols_per_helix: {official: 18793, min: 15500, max: 21500}
+      full_cells_one_share: {official: 0.958, min: 0.90}
+      max_per_cell: {official: 1, max: 1}
+      cell_local_x: {at: [0.0, 1.0], official: [13.9, 116.0], min: [10, null], max: [null, 118]}
+      cell_local_z: {at: [0.0, 1.0], official: [11.9, 116.8], min: [10, null], max: [null, 118]}
+      nn_q:
+        at: [0.0, 0.1, 0.25, 0.5, 0.75, 0.9]
+        official: [36.75, 58.26, 75.41, 87.54, 119.84, 138.82]
+        min: [22, null, null, 76, null, 120]
+        max: [null, null, null, 100, null, 160]
+      rmax_q: {at: [0.1, 0.5, 0.9], official: [9.45, 11.19, 13.19], tol: 0.8}
+      twist_abs_q: {at: [0.1, 0.5, 0.9], official: [7.12, 8.22, 9.74], tol: 0.5}
+      right_hand_share: {official: 0.463, min: 0.38, max: 0.62}
+      top_mode: {official: 135, min: 135, max: 135}
+      top_at_mode_share: {official: 0.525, min: 0.40}
+      top_q: {at: [0.1, 0.9], official: [132, 136], min: [130, null], max: [null, 136]}
+      thickness_mid_pct: {at: [2, 3, 4], official: [15.9, 66.1, 17.1], tol: 6}
+      wall_minus_rmax_q: {at: [0.5], official: [-1.48], min: [-2.3], max: [-0.7]}
+      axis_fill_mean: {official: 0.008, max: 0.02}
+      head_meets_slab_share: {official: 0.625, min: 0.45, max: 0.80}

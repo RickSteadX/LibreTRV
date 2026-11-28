@@ -170,6 +170,11 @@ pub struct PlayerProfile {
 pub struct Collected {
     /// Whether the switch is on.
     pub all: bool,
+    /// Whether the account goes without trvd's stand-ins for the tutorial
+    /// ([`super::PlayerBuilder::is_stand_in`]): an account on the new-account start while
+    /// new accounts begin in the tutorial (`world.tutorial`), which owns one only once play
+    /// gives it.
+    pub no_stand_ins: bool,
     /// The keys it earned, by kind.
     pub keys: BTreeMap<i64, BTreeSet<String>>,
 }

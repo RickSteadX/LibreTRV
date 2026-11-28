@@ -24,7 +24,7 @@ use crate::allies::Follow;
 use crate::combat::CombatStats;
 use crate::dungeon_runs::RunProp;
 use crate::effects::{NO_CASTER, PLAYER_TEAM};
-use crate::events::{EntityId, SessionId};
+use crate::events::{EntityId, SessionId, WorldEvent};
 use crate::instance::Vitals;
 use crate::mobs::Mind;
 use crate::mobs::parts::Parts;
@@ -62,6 +62,9 @@ pub(crate) struct Entities {
     pub(crate) sided: BTreeMap<EntityId, Option<HitClamp>>,
     /// An ability entity's 0x216 that hides, and whose flags it sets (its owner's or its own).
     pub(crate) hide: BTreeMap<EntityId, (EntityId, SlotHide)>,
+    /// A standing cast of a mob's chain, its birth as told, which a player shown the mob after
+    /// it is shown too (`crate::instance::sight`).
+    pub(crate) birth: BTreeMap<EntityId, WorldEvent>,
 }
 
 /// What a stationary target goes with: the woken dungeon at this origin, or this mob.
@@ -84,6 +87,10 @@ pub(crate) struct Spawned {
     pub(crate) mask: Option<i64>,
     /// Whose chain it is of, stamped at its birth ([`Entities::chain_of`]).
     pub(crate) chain: Chain,
+    /// The player or mob that roots its chain, its caster's root at its birth (itself for a
+    /// mob), which the removal of an entity between them leaves as it is
+    /// ([`crate::ability_entities::root_of`]).
+    pub(crate) root: EntityId,
     /// The entity it came from, its 0x0C f2, which its impact names too
     /// (`crate::ability_entities`).
     pub(crate) parent: Option<EntityId>,
@@ -162,6 +169,7 @@ impl Entities {
             marker,
             sided,
             hide,
+            birth,
         } = self;
         let cast = owner.remove(&id).is_some();
         spawned.remove(&id);
@@ -188,6 +196,7 @@ impl Entities {
         ally.remove(&id);
         marker.remove(&id);
         sided.remove(&id);
+        birth.remove(&id);
         let hide = hide.remove(&id);
         let at = stop.or(last);
         // Every cast is placed at its birth, so no despawn tells the origin for want of a place.

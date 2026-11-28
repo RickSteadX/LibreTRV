@@ -26,7 +26,8 @@ pub enum ContainerKind {
     /// The ability bar (`Transient`): abilities and the chosen collectables. trvd's player
     /// builder fills it; [`super::Inventory::new`] leaves it out.
     Bar,
-    /// `ClassInventory`: each class's gear, six slots a class ([`super::class_slot`]).
+    /// `ClassInventory`: each class's gear, six slots a class ([`super::class_slot`]); the equip
+    /// requests fill it, no plain move ([`ContainerKind::takes_plain_moves`]).
     Class,
     /// `CurrencyInventory`: currencies and crafting materials.
     Currency,
@@ -36,7 +37,8 @@ pub enum ContainerKind {
     Discovery,
     /// `EquippedModuleInventory`.
     Modules,
-    /// `GemInventory`: each class's socketed gems ([`super::gem_slot`]).
+    /// `GemInventory`: each class's socketed gems ([`super::gem_slot`]); the socket requests
+    /// fill it, no plain move ([`ContainerKind::takes_plain_moves`]).
     Gems,
     /// `PersonalChest1`.
     PersonalChest1,
@@ -204,6 +206,16 @@ impl ContainerKind {
         )
     }
 
+    /// Whether the plain moves (`SwapItemsWithinInventory`, `GiveTo` and `TakeFrom`,
+    /// `ReorderAndCleanUp`, a chest's deposit and withdrawal, an offer) may fill or empty it: not
+    /// the Escrow, which only the trade's own moves change, nor the class gear and the gems, which
+    /// only the equip and socket paths change, after their checks (`crate::gear::check`,
+    /// `crate::sockets::check`).
+    #[must_use]
+    pub const fn takes_plain_moves(self) -> bool {
+        !matches!(self, Self::Escrow | Self::Class | Self::Gems)
+    }
+
     /// Whether it is one of the six personal chests.
     #[must_use]
     pub const fn is_personal_chest(self) -> bool {
@@ -344,6 +356,19 @@ impl Container {
     #[must_use]
     pub fn get(&self, at: usize) -> Option<&Slot> {
         self.slots.get(at).and_then(Option::as_deref)
+    }
+
+    /// Grows it to `size` slots, the new ones empty (a bag expansion); whether it grew. A size
+    /// it holds already leaves it as it is.
+    pub fn extend_to(&mut self, size: usize) -> bool {
+        if size <= self.slots.len() {
+            return false;
+        }
+        self.slots.resize(size, None);
+        if self.kind == ContainerKind::Deleted {
+            self.trashed.resize(size, None);
+        }
+        true
     }
 
     /// Whether its owner may use it ([`Container::set_open`]).
@@ -577,6 +602,14 @@ impl Container {
             .iter()
             .rposition(Option::is_some)
             .map_or(0, |at| at + 1)
+    }
+
+    /// Whether the Deleted list notes the slots `a` and `b` for the same reason (any other
+    /// container notes none): part of a stack joins another only then, so that a collected copy
+    /// ([`super::DECONSTRUCT_REASON`]) never joins a trashed one and leaves with it (ours).
+    pub(super) fn same_reason(&self, a: usize, b: usize) -> bool {
+        let reason = |at| self.trashed(at).map(|note| note.reason);
+        reason(a) == reason(b)
     }
 
     /// Notes when the item at `at` came into the Deleted list.

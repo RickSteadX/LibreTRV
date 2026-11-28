@@ -150,6 +150,11 @@ impl Vault {
     pub(crate) fn opening(&self) -> bool {
         !self.openings.is_empty()
     }
+
+    /// Whether a member may still open it.
+    pub(crate) fn waits(&self) -> bool {
+        !self.kit.lock.reserved.is_empty()
+    }
 }
 
 /// A member's opening under way: its session and entity, its key item and the interaction that
@@ -246,7 +251,7 @@ impl Instance {
         let Some(player) = player.filter(|player| player.death.is_none()) else {
             return false;
         };
-        let Some((_, _, slot)) = player.inventory.find(item) else {
+        let Some((_, _, slot)) = player.inventory.usable(item) else {
             return false;
         };
         let (key, member, at) = (&slot.item.prefab, player.entity, player.position);
@@ -325,7 +330,7 @@ impl Instance {
                     continue;
                 }
                 lock.opening.retain(|&(opener, _)| opener != member);
-                let found = player.inventory.find(opening.key);
+                let found = player.inventory.usable(opening.key);
                 let found = found.map(|(kind, slot, _)| (kind, slot));
                 let taken = found.map(|(kind, slot)| player.inventory.take(kind, slot, 1));
                 if let Some(Ok(taken)) = taken {

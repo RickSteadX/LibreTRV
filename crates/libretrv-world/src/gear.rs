@@ -475,7 +475,9 @@ impl Registry {
     /// it touched the active class's gear slots, or `rebound` names slot types whose binding
     /// changed, one [`WorldEvent::EquipmentChanged`] each, with the bindings of those slot types
     /// and the stats the gear now gives ([`Registry::restat`]), then the player's power rank when
-    /// it changed; else [`WorldEvent::InventoryChanged`] (`moves::inventory_events`).
+    /// it changed; when it touched the gems, what a gem's removal tells
+    /// (`Registry::gem_outcome`); else [`WorldEvent::InventoryChanged`]
+    /// (`moves::inventory_events`).
     pub(crate) fn gear_outcome(
         &mut self,
         session: SessionId,
@@ -506,6 +508,12 @@ impl Registry {
             }
         }
         if types.is_empty() {
+            // A gem that left its slot (a trash) takes its stats with it, as a removal does.
+            let gems =
+                (update.changes.iter()).any(|change| change.container == ContainerKind::Gems);
+            if gems {
+                return self.gem_outcome(session, update, false);
+            }
             return inventory_events(session, entity, update, others);
         }
         let bindings: Vec<(i64, i64)> = types

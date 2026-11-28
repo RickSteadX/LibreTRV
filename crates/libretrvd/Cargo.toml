@@ -46,6 +46,8 @@ regex.workspace = true
 # TCP_USER_TIMEOUT and SO_KEEPALIVE on accepted sockets (dead-peer detection), through socket2's safe
 # API; the version and the `all` feature are the ones tokio already pulls in (Cargo.lock).
 socket2 = { version = "0.6.5", features = ["all"] }
+# The soft open-file limit raised to the hard one at start (startup::raise_open_files), safely.
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

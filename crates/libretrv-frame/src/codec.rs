@@ -136,6 +136,11 @@ impl FrameDecoder {
         &self.recv
     }
 
+    /// The receiving half, to change its limits.
+    pub fn recv_mut(&mut self) -> &mut RecvDirection {
+        &mut self.recv
+    }
+
     /// Stream offset of the next frame's header.
     #[must_use]
     pub fn stream_offset(&self) -> u64 {

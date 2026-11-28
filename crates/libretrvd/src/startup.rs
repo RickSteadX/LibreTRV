@@ -614,9 +614,14 @@ pub fn load_hub_entry(
     };
     let players = PlayerBuilder::load(install, base).map_err(|error| unreadable(&error))?;
     let players = (players.with_world(content)).with_swapped_swings(install, &content.abilities);
-    HubEntry::new(shared, Arc::new(players), Some(starter))
-        .map(Arc::new)
-        .map_err(StartupError::HubEntry)
+    let entry = HubEntry::new(shared, Arc::new(players), Some(starter));
+    let entry = entry.map_err(StartupError::HubEntry)?;
+    let entry = if config.world.new_account_start {
+        entry.with_new_start(&content.items, config.world.tutorial)
+    } else {
+        entry
+    };
+    Ok(Arc::new(entry))
 }
 
 /// Step 6: the mobs an admin's `!spawn` brings into being, born from the prefabs of `content`
@@ -1121,6 +1126,27 @@ fn content_mode_warnings(key: &str, path: &Path, holds: &str) -> Vec<String> {
     warnings
 }
 
+/// Raises the soft limit of open files to the hard one: every connection and world port holds a
+/// descriptor, about 3 a player and 23 for the rest, and a soft limit of 1024, systemd's
+/// default, would stop new players near 330. Gives the soft limit after the raise, `None` when
+/// unlimited.
+///
+/// # Errors
+///
+/// The `setrlimit` error, the limit left as it was.
+pub fn raise_open_files() -> std::io::Result<Option<u64>> {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    if limit.current != limit.maximum {
+        let raised = Rlimit {
+            current: limit.maximum,
+            maximum: limit.maximum,
+        };
+        setrlimit(Resource::Nofile, raised)?;
+    }
+    Ok(getrlimit(Resource::Nofile).current)
+}
+
 /// Steps 1 to 8 of the module docs. On the placeholder content the players are left unbuilt
 /// ([`Prepared::hub_entry`]), for a dry run.
 ///
@@ -1360,7 +1386,8 @@ fn check_store_path(path: &Path) -> Result<String, String> {
 }
 
 /// `trvd check-config`: validates the configuration, the install fingerprint, the profile
-/// match, the key digests and the store path, and prints a summary without secrets to `out`.
+/// match, the key digests, the content startup reads (the adventure worlds' folders included)
+/// and the store path, and prints a summary without secrets to `out`.
 /// Returns whether everything checked out.
 pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     let mut report = String::new();
@@ -1664,6 +1691,27 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         // The world content's problem is reported above.
         None => {}
     }
+    // The adventure worlds' decorations and dungeon kits, read as startup reads them: a folder
+    // startup would stop at (world.props, world.dungeons, world.dungeon_archive, world.lairs) is
+    // a problem here too. Nothing to read on the placeholder content.
+    match load_decorations(&config, &install) {
+        Ok(Some(_)) => {
+            let _ = writeln!(report, "the adventure worlds' decorations: read");
+        }
+        Ok(None) => {}
+        Err(error) => problem(&mut report, error.to_string()),
+    }
+    match load_dungeons(&config, &install) {
+        Ok(Some(kits)) => {
+            let _ = writeln!(
+                report,
+                "the adventure worlds' dungeon kits: {}",
+                kits.list().len()
+            );
+        }
+        Ok(None) => {}
+        Err(error) => problem(&mut report, error.to_string()),
+    }
     if let Some(path) = config.world.spawn_templates.as_deref() {
         match SpawnTemplates::load(path) {
             Ok(templates) => {
@@ -1831,6 +1879,23 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_soft_open_file_limit_is_raised_to_the_hard_one() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        let limit = getrlimit(Resource::Nofile);
+        // One under the hard limit, so that there is something to raise (and nothing the other
+        // tests of this process could miss).
+        if let Some(hard) = limit.maximum {
+            let lowered = Rlimit {
+                current: Some(hard - 1),
+                maximum: Some(hard),
+            };
+            setrlimit(Resource::Nofile, lowered).unwrap();
+        }
+        assert_eq!(raise_open_files().unwrap(), limit.maximum);
+        assert_eq!(getrlimit(Resource::Nofile).current, limit.maximum);
+    }
 
     #[test]
     fn store_path_checks() {

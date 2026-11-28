@@ -505,7 +505,7 @@ fn empty_escrow(inventory: &mut Inventory) -> Result<InventoryUpdate, InventoryR
         })
         .unwrap_or_default();
     for (at, count) in held.into_iter().rev() {
-        update.merge(inventory.take(ContainerKind::Escrow, at, count)?);
+        update.merge(inventory.take_offer(at, count)?);
     }
     Ok(update)
 }

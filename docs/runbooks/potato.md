@@ -101,7 +101,8 @@ and 5 with these changes.
 - **VPS:** `deploy/potato/vps/wg0.conf` (`sudo systemctl enable --now wg-quick@wg0`), `vps/sysctl.conf` for
   forwarding, and `vps/forward.nft`. It forwards TCP 6560 and 37001-37999 into the tunnel without masquerade, so trvd
   sees each player's own address, and clamps every new connection's segment size to the path's MTU, so the big
-  entry frames never black-hole. Open UDP 51820 in the provider's firewall; where hotspots block odd UDP ports, use
+  entry frames never black-hole. It judges only what crosses the tunnel, so the VPS's other forwarding (Docker, a
+  VPN) keeps its own rules. Open UDP 51820 in the provider's firewall; where hotspots block odd UDP ports, use
   443.
 - **Potato:** `deploy/potato/wg0.conf`. MTU 1380, a keepalive every 25 s for the hotspot's NAT, and only trvd's
   replies use the tunnel (packets from 10.66.0.2 go to routing table 200). When the potato moves to another wifi,

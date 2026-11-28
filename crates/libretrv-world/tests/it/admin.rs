@@ -140,7 +140,7 @@ fn a_hub_with_an_admin_area_gets_no_second_centre() {
 }
 
 #[test]
-fn a_world_named_like_the_hub_must_be_a_hub() {
+fn a_world_named_like_the_hub_leaves_the_hub_a_numbered_name() {
     let mut store = libretrv_store::Store::open_in_memory().unwrap();
     store
         .worlds()
@@ -156,11 +156,9 @@ fn a_world_named_like_the_hub_must_be_a_hub() {
         crate::common::options(),
         crate::common::ids(),
     );
-    assert!(matches!(
-        registry.ensure_hub(&mut store),
-        Err(WorldError::InvalidConfig(_))
-    ));
-    assert!(registry.hub().is_none());
+    let hub = registry.ensure_hub(&mut store).unwrap();
+    let row = store.worlds().get(hub).unwrap().unwrap();
+    assert_eq!((row.name.as_str(), row.kind), ("hub-2", WorldKind::Hub));
 }
 
 #[test]

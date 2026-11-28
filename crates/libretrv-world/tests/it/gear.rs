@@ -10,10 +10,10 @@ use libretrv_content::tables::{
 };
 use libretrv_store::Store;
 use libretrv_world::gear::roll;
-use libretrv_world::inventory::{class_slot, global_slot};
+use libretrv_world::inventory::{class_slot, gem_slot, global_slot};
 use libretrv_world::{
-    ClassId, ContainerKind, EquipRefusal, InventoryRefusal, ItemData, ItemStack, PlayerSeed,
-    SessionId, WorldEvent,
+    ClassId, ContainerKind, EquipRefusal, InventoryError, InventoryRefusal, InventoryRequest,
+    ItemData, ItemStack, PlayerSeed, SessionId, WorldEvent,
 };
 
 use crate::common::{Harness, content, flat_worlds, joined_entity, mob, recipients, to, tuning};
@@ -297,6 +297,89 @@ fn the_rules_refuse_and_nothing_changes() {
         t.registry.unequip_and_remove(SessionId(1), bag(0)),
         Err(EquipRefusal::NoPlace)
     );
+}
+
+/// The plain moves put nothing into the class gear or the gems, as the client's crafted requests
+/// would: a Shadow hat refused at level 1, trashed and given from the Deleted list to the hat slot;
+/// a potion given from a personal chest to a gem slot; a swap within the class gear; a sort of the
+/// gems. Each is refused, and the inventory and the stats stay as they were.
+#[test]
+fn plain_moves_put_nothing_into_the_class_gear_or_the_gems() {
+    let mut t = harness();
+    let (_, alice) = alice_and_bob(&mut t);
+    let more = [ItemStack::new(SHADOW_HAT, 1), ItemStack::new(POTION, 3)];
+    t.registry
+        .grant_items(&mut t.store, alice, &more, &[])
+        .unwrap();
+    assert_eq!(
+        t.registry.equip(SessionId(1), bag(1)),
+        Err(EquipRefusal::Level { needs: 10 })
+    );
+    let request = |t: &mut Harness, request: InventoryRequest| {
+        let now = std::time::Instant::now();
+        t.registry
+            .inventory_request(SessionId(1), request, now, 5_000)
+    };
+    let bag = ContainerKind::Adventure;
+    let chest = ContainerKind::PersonalChest1;
+    let trash = InventoryRequest::Trash {
+        container: bag,
+        at: 1,
+        count: 1,
+    };
+    request(&mut t, trash).unwrap();
+    let potions = InventoryRequest::Give {
+        from: bag,
+        at: 2,
+        count: 3,
+        to: chest,
+        target: Some(0),
+    };
+    request(&mut t, potions).unwrap();
+    let held = t.registry.inventory(SessionId(1)).unwrap().clone();
+    let deleted = held.container(ContainerKind::Deleted).unwrap();
+    assert_eq!(deleted.get(0).unwrap().item.prefab, SHADOW_HAT);
+    let (power_rank, health) = (
+        t.registry.power_rank(SessionId(1)),
+        t.registry.stats(SessionId(1)).unwrap().value(2),
+    );
+
+    let block = first_class().0 as usize;
+    let hat = class_slot(block, slot_type::HAT).unwrap();
+    let refused = Err(InventoryError::Refused(InventoryRefusal::CannotHold));
+    for crafted in [
+        InventoryRequest::Give {
+            from: ContainerKind::Deleted,
+            at: 0,
+            count: 1,
+            to: ContainerKind::Class,
+            target: Some(hat),
+        },
+        InventoryRequest::Give {
+            from: chest,
+            at: 0,
+            count: 1,
+            to: ContainerKind::Gems,
+            target: gem_slot(block, 0),
+        },
+        InventoryRequest::Swap {
+            container: ContainerKind::Class,
+            from: hat + 1,
+            to: hat,
+            count: 1,
+        },
+        InventoryRequest::Sort {
+            container: ContainerKind::Gems,
+            first: 0,
+            end: 12,
+            order: Vec::new(),
+        },
+    ] {
+        assert_eq!(request(&mut t, crafted.clone()), refused, "{crafted:?}");
+    }
+    assert_eq!(t.registry.inventory(SessionId(1)), Some(&held));
+    assert_eq!(t.registry.power_rank(SessionId(1)), power_rank);
+    assert_eq!(t.registry.stats(SessionId(1)).unwrap().value(2), health);
 }
 
 #[test]

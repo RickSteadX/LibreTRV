@@ -142,48 +142,80 @@ pub(crate) fn outline(
     low: [f32; 2],
     high: [f32; 2],
 ) -> Outline {
-    let mut polygon: Vec<[f64; 2]> = vec![
-        [f64::from(low[0]), f64::from(low[1])],
-        [f64::from(high[0]), f64::from(low[1])],
-        [f64::from(high[0]), f64::from(high[1])],
-        [f64::from(low[0]), f64::from(high[1])],
+    let edges = edges(site, others, low, high);
+    Outline {
+        points: edges.into_iter().flat_map(|(points, _)| points).collect(),
+    }
+}
+
+/// The edges of [`outline`]'s polygon in order, each its warped points (its far corner left out:
+/// the next edge's first point) and the index in `others` of the site whose bisector it runs
+/// along, `None` for the box's.
+pub(crate) fn edges(
+    site: [f32; 2],
+    others: &[[f32; 2]],
+    low: [f32; 2],
+    high: [f32; 2],
+) -> Vec<(Vec<[f32; 2]>, Option<usize>)> {
+    let mut polygon: Vec<([f64; 2], Option<usize>)> = vec![
+        ([f64::from(low[0]), f64::from(low[1])], None),
+        ([f64::from(high[0]), f64::from(low[1])], None),
+        ([f64::from(high[0]), f64::from(high[1])], None),
+        ([f64::from(low[0]), f64::from(high[1])], None),
     ];
     let s = [f64::from(site[0]), f64::from(site[1])];
-    for other in others {
+    for (index, other) in others.iter().enumerate() {
         let o = [f64::from(other[0]), f64::from(other[1])];
         // Kept: the side of the bisector nearer the site, (p − m)·(o − s) <= 0.
         let normal = [o[0] - s[0], o[1] - s[1]];
         let middle = [(o[0] + s[0]) * 0.5, (o[1] + s[1]) * 0.5];
         let side = |p: [f64; 2]| (p[0] - middle[0]) * normal[0] + (p[1] - middle[1]) * normal[1];
-        polygon = clip(&polygon, side);
+        polygon = clip(&polygon, side, Some(index));
         if polygon.is_empty() {
             break;
         }
     }
-    let corners: Vec<[f32; 2]> = polygon.iter().map(|p| [p[0] as f32, p[1] as f32]).collect();
-    let mut points = Vec::new();
-    for (at, &a) in corners.iter().enumerate() {
-        let b = corners[(at + 1) % corners.len()];
-        points.extend(subdivide(a, b).map(|p| warp(p[0], p[1])));
+    let corners: Vec<([f32; 2], Option<usize>)> = (polygon.iter())
+        .map(|&(p, along)| ([p[0] as f32, p[1] as f32], along))
+        .collect();
+    let mut edges = Vec::with_capacity(corners.len());
+    for (at, &(a, along)) in corners.iter().enumerate() {
+        let (b, _) = corners[(at + 1) % corners.len()];
+        edges.push((subdivide(a, b).map(|p| warp(p[0], p[1])).collect(), along));
     }
-    Outline { points }
+    edges
 }
 
-/// One pass of Sutherland and Hodgman: the part of `polygon` where `side` is at most 0.
-fn clip(polygon: &[[f64; 2]], side: impl Fn([f64; 2]) -> f64) -> Vec<[f64; 2]> {
-    let mut out = Vec::with_capacity(polygon.len() + 1);
-    for (at, &a) in polygon.iter().enumerate() {
-        let b = polygon[(at + 1) % polygon.len()];
+/// One pass of Sutherland and Hodgman: the part of `polygon` where `side` is at most 0, each
+/// corner with the line its edge to the next runs along, `line` this pass's.
+fn clip(
+    polygon: &[([f64; 2], Option<usize>)],
+    side: impl Fn([f64; 2]) -> f64,
+    line: Option<usize>,
+) -> Vec<([f64; 2], Option<usize>)> {
+    let mut out: Vec<([f64; 2], Option<usize>)> = Vec::with_capacity(polygon.len() + 1);
+    let mut push = |p: [f64; 2], along: Option<usize>| match out.last_mut() {
+        // A corner a hair from the last: the last stays, the edge on from it is this one's.
+        Some((last, last_along))
+            if (p[0] - last[0]).abs() < 1e-9 && (p[1] - last[1]).abs() < 1e-9 =>
+        {
+            *last_along = along;
+        }
+        _ => out.push((p, along)),
+    };
+    for (at, &(a, along)) in polygon.iter().enumerate() {
+        let (b, _) = polygon[(at + 1) % polygon.len()];
         let (sa, sb) = (side(a), side(b));
         if sa <= 0.0 {
-            out.push(a);
+            push(a, along);
         }
         if (sa <= 0.0) != (sb <= 0.0) {
             let t = sa / (sa - sb);
-            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            // Leaving, the edge on runs along the clip's line; entering, along a's edge.
+            push(p, if sa <= 0.0 { line } else { along });
         }
     }
-    out.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9);
     out
 }
 

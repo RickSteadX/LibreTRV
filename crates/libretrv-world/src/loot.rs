@@ -218,14 +218,6 @@ impl LootClock {
         self.waiting.insert(at, waiting);
     }
 
-    /// When the waiting cube `cube` would have gone.
-    fn waiting_until(&self, cube: EntityId) -> Option<Instant> {
-        self.waiting
-            .iter()
-            .find(|waiting| waiting.cube.cube == cube)
-            .map(|waiting| waiting.until)
-    }
-
     /// The cubes waiting in this world, oldest first (for a newcomer's view and tests).
     pub(crate) fn waiting(&self) -> impl Iterator<Item = &LootCube> {
         self.waiting.iter().map(|waiting| &waiting.cube)
@@ -613,11 +605,8 @@ impl Registry {
                 }
                 player.account
             };
-            for mut waiting in kept {
-                waiting.until = instance
-                    .loot_clock()
-                    .waiting_until(waiting.cube.cube)
-                    .unwrap_or(now + content.data.tuning().loot.lifetime);
+            // A cube its owner could not hold keeps its own lifetime.
+            for waiting in kept {
                 instance.loot_clock().rewait(waiting);
             }
             for cube in &outcome.cubes {

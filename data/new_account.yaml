@@ -1,0 +1,39 @@
+# The official new-account start (trvd libretrv_world::new_start), from the new-account capture of 2026-11-28 (client
+# 103-473, one account, its 10 world entries). An account trvd first loads holding nothing (no item, no class, no
+# imported profile row) is put on it: its profile's extra gets `start` = version, and every value below is read for
+# it from then on. An account without the marker keeps trvd's older start: 150-slot bags, a 55-slot build bag, every
+# chest open and 100 of each Primal block. src per row: FACT | OBSERVED | INFERRED | ours.
+version: "103-473"
+
+# The bag (0x196) and the geode bag (0x368), which grow together: OBSERVED 45 slots at all 10 entries.
+bag: {slots: 45, src: OBSERVED}
+
+# The build bag (0x192): OBSERVED 45 slots at all 10 entries. It does not grow with the bag (ours: no capture shows one
+# that did).
+build: {slots: 45, src: OBSERVED}
+
+# What one bag expansion (the store's INVENTORY_EXPANSION, grant type 22) adds to the bag and the geode bag, and the
+# largest they get. OBSERVED: other players' bags were 45 to 150 slots, every size a step of 5 (gear-inventory.md
+# section 2.1); INFERRED that one expansion is one step.
+expansion: {step: 5, max: 150, src: OBSERVED sizes; INFERRED one step an expansion}
+
+# Whether each personal chest (0xF2, 0xF4, 0xF6, 0xF8, 0x390, 0x82E) is open to the new account. OBSERVED [true, false,
+# false, false, true, false] at all 10 entries. Ours all open: trvd sells no chest unlock, so a closed chest would stay
+# closed for good.
+personal_chests: {open: [true, true, true, true, true, true], src: OBSERVED closed ones; ours all open}
+
+# What the account holds at its fresh seed, each stack in its container's slot (OBSERVED, the first entry's own
+# entity). trvd adds the starter class's weapon at its class slot while new accounts start owning world.starter_class.
+starter:
+  - {container: build, at: 0, item: placeable/block/primal/grey, count: 900, src: OBSERVED}
+  - {container: build, at: 1, item: placeable/block/primal/blue, count: 900, src: OBSERVED}
+  - {container: build, at: 2, item: placeable/block/primal/green, count: 900, src: OBSERVED}
+  - {container: build, at: 3, item: placeable/block/primal/orange, count: 900, src: OBSERVED}
+  - {container: build, at: 4, item: placeable/block/primal/purple, count: 900, src: OBSERVED}
+  - {container: build, at: 5, item: placeable/block/primal/red, count: 900, src: OBSERVED}
+  - {container: build, at: 6, item: placeable/block/primal/yellow, count: 900, src: OBSERVED}
+  - {container: currency, at: 0, item: item/crafting/flux, count: 10, src: OBSERVED}
+  - {container: discovery, at: 0, item: abilities/discovery/omni_tool, count: 1, src: OBSERVED}
+  - {container: discovery, at: 1, item: abilities/discovery/hookshot, count: 1, src: OBSERVED}
+  - {container: discovery, at: 2, item: abilities/discovery/battery, count: 1, src: OBSERVED}
+  - {container: discovery, at: 3, item: abilities/discovery/ncharge, count: 1, src: OBSERVED}

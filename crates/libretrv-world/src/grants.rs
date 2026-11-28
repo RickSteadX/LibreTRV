@@ -11,6 +11,11 @@
 //! when that fails. Who asked, and the audit row, are the caller's. Items that decay go the same
 //! way ([`Registry::decay`]).
 //!
+//! A change that its caller stores at once beside something else (a purchase's credits, a used
+//! pouch's claim, a progression status, an NPC purchase count) gets the account's whole unsaved
+//! slots with its own over them, to write in that commit ([`Saved::AtCommit`]): else an unflushed
+//! move of a spent item would leave it in its old stored slot after a crash, the price paid.
+//!
 //! [`Registry::commit_held`] is the one commit for every move that crosses owners: a trade's swap,
 //! and the Marketplace's listings, buys, cancels and claims. Play's own moves reach the store
 //! lazily, at the flush, and the flush writes community chests and players in separate
@@ -50,13 +55,25 @@ pub struct HeldChange {
     pub events: Vec<Outgoing>,
 }
 
-/// What [`Registry::grant_items_with`] gives: the item it first takes one of, the stacks, and
-/// what it puts in an empty slot of its own.
+/// What [`Registry::grant_items_with`] gives: the item it first takes one of, the stacks, what it
+/// puts in an empty slot of its own, and the size the bag and the geode bag grow to first (a bag
+/// expansion, [`Registry::expanded_bags`]).
 pub type Given<'a> = (
     Option<EntityId>,
     &'a [ItemStack],
     &'a [(ContainerKind, usize, ItemStack)],
+    Option<usize>,
 );
+
+/// When a change of an account's items reaches the store (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    /// In its commit, which writes the rows it is given: the account's whole unsaved slots with
+    /// the change's over them.
+    AtCommit,
+    /// At the next flush, as play's own moves do; its commit is given no rows.
+    AtFlush,
+}
 
 /// A session's inventory as a [`Registry::commit_held`] change tries it.
 struct Tried {
@@ -128,27 +145,43 @@ impl Registry {
             _ => stack.clone(),
         };
         let stacks: Vec<ItemStack> = stacks.iter().map(fresh).collect();
-        let given = (None, &stacks[..], &[][..]);
-        let (change, ()) = self.grant_items_with(store, account, given, starter, done)?;
+        let given = (None, &stacks[..], &[][..], None);
+        let (change, ()) =
+            self.grant_given(store, account, given, starter, Saved::AtFlush, done)?;
         Ok(change)
     }
 
-    /// Gives `stacks` as [`Registry::grant_items`] does once `commit` has stored the rows it fills
-    /// and empties, first taking one of the item `spent` names (a Credit Pouch's use) and putting
-    /// each of `placed` in its slot when that is empty (the starter weapon of a class a product
-    /// grants, as [`Registry::grant_class`] puts it; a filled slot keeps what it holds); returns
-    /// `commit`'s result beside the change.
+    /// Gives `stacks` as [`Registry::grant_items`] does once `commit` has stored the rows it is
+    /// given, the account's whole unsaved slots with the change's over them (module docs), first
+    /// taking one of the item `spent` names (a Credit Pouch's use) and putting each of `placed` in
+    /// its slot when that is empty (the starter weapon of a class a product grants, as
+    /// [`Registry::grant_class`] puts it; a filled slot keeps what it holds); returns `commit`'s
+    /// result beside the change.
     ///
     /// # Errors
     ///
     /// As [`Registry::grant_items`], [`InventoryRefusal::NoItem`] when the account holds no item
-    /// `spent` outside the deleted and overflow lists, and `commit`'s error; nothing changes then.
+    /// `spent` where a use may take it ([`Inventory::usable`]), and `commit`'s error; nothing
+    /// changes then.
     pub fn grant_items_with<T>(
         &mut self,
         store: &mut Store,
         account: AccountId,
-        (spent, stacks, placed): Given<'_>,
+        given: Given<'_>,
         starter: &[(ContainerKind, usize, ItemStack)],
+        commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
+    ) -> Result<(HeldChange, T), GrantError> {
+        self.grant_given(store, account, given, starter, Saved::AtCommit, commit)
+    }
+
+    /// [`Registry::grant_items_with`], the change `saved` as it says.
+    fn grant_given<T>(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        (spent, stacks, placed, bags): Given<'_>,
+        starter: &[(ContainerKind, usize, ItemStack)],
+        saved: Saved,
         commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
     ) -> Result<(HeldChange, T), GrantError> {
         let items = self.content().items.clone();
@@ -156,11 +189,12 @@ impl Registry {
         let now = self.wall_ms(Instant::now());
         let add = |inventory: &mut Inventory| {
             let mut update = InventoryUpdate::default();
+            if let Some(size) = bags {
+                update.merge(inventory.grow(ContainerKind::Adventure, size));
+                update.merge(inventory.grow(ContainerKind::Geode, size));
+            }
             if let Some(spent) = spent {
-                let held = inventory.find(spent).map(|(kind, at, _)| (kind, at));
-                let trashed =
-                    |kind| matches!(kind, ContainerKind::Deleted | ContainerKind::Overflow);
-                let held = held.filter(|(kind, _)| !trashed(*kind));
+                let held = inventory.usable(spent).map(|(kind, at, _)| (kind, at));
                 let (kind, at) = held.ok_or(InventoryRefusal::NoItem)?;
                 update.merge(inventory.take(kind, at, 1)?);
                 update.merge(inventory.clear_quick_slots(kind, at));
@@ -171,10 +205,7 @@ impl Registry {
             }
             Ok(update)
         };
-        self.change_items(store, account, starter, add, |store, update| {
-            let (filled, emptied) = update.rows();
-            commit(store, &filled, &emptied)
-        })
+        self.change_items(store, account, starter, add, saved, commit)
     }
 
     /// Takes `count` of the item in slot `at` of `kind` from `account`'s player for good
@@ -193,7 +224,9 @@ impl Registry {
         starter: &[(ContainerKind, usize, ItemStack)],
     ) -> Result<HeldChange, GrantError> {
         let take = |inventory: &mut Inventory| Ok(inventory.take(kind, at, count)?);
-        let (change, ()) = self.change_items(store, account, starter, take, |_, _| Ok(()))?;
+        let flush = |_: &mut Store, _: &[ItemRow], _: &[(u32, u32)]| Ok(());
+        let (change, ()) =
+            self.change_items(store, account, starter, take, Saved::AtFlush, flush)?;
         Ok(change)
     }
 
@@ -214,14 +247,17 @@ impl Registry {
     ) -> Result<HeldChange, GrantError> {
         let items = self.content().items.clone();
         let take = |inventory: &mut Inventory| Ok(inventory.take_prefab(prefab, count, &items)?);
-        let (change, ()) = self.change_items(store, account, starter, take, |_, _| Ok(()))?;
+        let flush = |_: &mut Store, _: &[ItemRow], _: &[(u32, u32)]| Ok(());
+        let (change, ()) =
+            self.change_items(store, account, starter, take, Saved::AtFlush, flush)?;
         Ok(change)
     }
 
     /// Takes `take` from `account`'s player as a craft takes its ingredients
     /// ([`Inventory::take_prefab`]), then gives it `give` ([`Inventory::add`]), all of it or
-    /// nothing, once `commit` has stored what goes with it: a progression request's cost and
-    /// refund ([`crate::progression`]). `starter` is what a new account holds (module docs).
+    /// nothing, once `commit` has stored what goes with it and the rows it is given, the account's
+    /// whole unsaved slots with the change's over them (module docs): a progression request's cost
+    /// and refund ([`crate::progression`]), an NPC purchase. `starter` is what a new account holds.
     ///
     /// # Errors
     ///
@@ -233,7 +269,7 @@ impl Registry {
         account: AccountId,
         (take, give): (&[Material], &[ItemStack]),
         starter: &[(ContainerKind, usize, ItemStack)],
-        commit: impl FnOnce(&mut Store) -> Result<T, GrantError>,
+        commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
     ) -> Result<(HeldChange, T), GrantError> {
         let items = self.content().items.clone();
         let ids = self.entity_ids().clone();
@@ -249,7 +285,7 @@ impl Registry {
             }
             Ok(update)
         };
-        self.change_items(store, account, starter, exchange, |store, _| commit(store))
+        self.change_items(store, account, starter, exchange, Saved::AtCommit, commit)
     }
 
     /// Applies `change` to the live inventories of `sessions` (players in one world), one update
@@ -450,32 +486,27 @@ impl Registry {
     }
 
     /// Applies `change` to `account`'s items, live or stored (module docs), once `commit` took
-    /// its update; nothing changes when either refuses.
+    /// it, the change `saved` as it says; nothing changes when either refuses.
     fn change_items<T>(
         &mut self,
         store: &mut Store,
         account: AccountId,
         starter: &[(ContainerKind, usize, ItemStack)],
         change: impl FnOnce(&mut Inventory) -> Result<InventoryUpdate, GrantError>,
-        commit: impl FnOnce(&mut Store, &InventoryUpdate) -> Result<T, GrantError>,
+        saved: Saved,
+        commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
     ) -> Result<(HeldChange, T), GrantError> {
         if let Some(session) = self.session_of(account) {
-            let world = self
-                .world_of(session)
-                .ok_or(WorldError::UnknownAccount(account))?;
-            let instance = self
-                .instance_mut(world)
-                .ok_or(WorldError::UnknownWorld(world))?;
-            let player = instance
-                .player_mut(session)
-                .ok_or(WorldError::UnknownSession(session))?;
-            let mut tried = player.inventory.clone();
+            let held = self.inventory(session);
+            let mut tried = held.ok_or(WorldError::UnknownSession(session))?.clone();
             let update = change(&mut tried)?;
-            let committed = commit(store, &update)?;
+            let committed = self.commit_change(store, account, &update, saved, commit)?;
+            let player = self.player_mut(session);
+            let player = player.ok_or(WorldError::UnknownSession(session))?;
             player.inventory = tried;
             let quick_slots =
                 (!update.quick_slots.is_empty()).then(|| player.inventory.quick_slots_json());
-            self.note_inventory(account, &update, quick_slots);
+            self.note_saved(account, &update, quick_slots, saved);
             let events = self.gear_outcome(session, update.clone(), &[]);
             let change = HeldChange {
                 online: true,
@@ -486,9 +517,9 @@ impl Registry {
         }
         let mut inventory = self.stored_inventory(store, account, Inventory::new(), starter)?;
         let update = change(&mut inventory)?;
-        let committed = commit(store, &update)?;
+        let committed = self.commit_change(store, account, &update, saved, commit)?;
         let quick_slots = (!update.quick_slots.is_empty()).then(|| inventory.quick_slots_json());
-        self.note_inventory(account, &update, quick_slots);
+        self.note_saved(account, &update, quick_slots, saved);
         // Committed and noted: what fails to be written now waits for the next flush.
         if let Err(error) = self.write_items(store, account) {
             tracing::warn!(account = %account, %error, "an item change stays unsaved");
@@ -499,6 +530,41 @@ impl Registry {
             events: Vec::new(),
         };
         Ok((change, committed))
+    }
+
+    /// `commit` of `update`, a change of `account`'s items: given the account's whole unsaved
+    /// slots with the update's over them when it is `saved` [`Saved::AtCommit`], else nothing.
+    fn commit_change<T>(
+        &self,
+        store: &mut Store,
+        account: AccountId,
+        update: &InventoryUpdate,
+        saved: Saved,
+        commit: impl FnOnce(&mut Store, &[ItemRow], &[(u32, u32)]) -> Result<T, GrantError>,
+    ) -> Result<T, GrantError> {
+        if saved == Saved::AtFlush {
+            return commit(store, &[], &[]);
+        }
+        let rows = self.held_rows(&[account], &[(account, update)]);
+        match rows.first() {
+            Some(rows) => commit(store, &rows.filled, &rows.emptied),
+            None => commit(store, &[], &[]),
+        }
+    }
+
+    /// Notes `update` of `account`'s items ([`Registry::note_inventory`]); the slots a commit
+    /// wrote ([`Saved::AtCommit`]: all of the account's) are forgotten then, its quick slots kept.
+    fn note_saved(
+        &mut self,
+        account: AccountId,
+        update: &InventoryUpdate,
+        quick_slots: Option<serde_json::Value>,
+        saved: Saved,
+    ) {
+        self.note_inventory(account, update, quick_slots);
+        if saved == Saved::AtCommit {
+            self.mark_slots_written(account);
+        }
     }
 
     /// Takes from each player in a world what decayed by `now` ([`Inventory::decay`], the tick's

@@ -1086,6 +1086,31 @@ fn the_binary_does_not_play_on_the_placeholder_content() {
     );
 }
 
+/// A dungeon archive startup cannot read fails `check-config` by its key, as it fails startup.
+#[test]
+fn check_config_reads_the_dungeon_folders_as_startup_does() {
+    let fixture = Fixture::new();
+    let missing = fixture.dir.path().join("no-archive");
+    let text = fixture
+        .config_text()
+        .replace("  content: placeholder\n", "  content: install\n")
+        .replace(
+            "world:\n",
+            &format!("world:\n  dungeon_archive: {}\n", missing.display()),
+        );
+    let path = fixture.dir.path().join("archive.yaml");
+    std::fs::write(&path, text).unwrap();
+    let (code, stdout) = check_config(&path);
+    assert_eq!(code, Some(1), "{stdout}");
+    assert!(
+        stdout.contains(&format!(
+            "error: world.dungeon_archive: {}: no such folder",
+            missing.display()
+        )),
+        "{stdout}"
+    );
+}
+
 /// What `trvd check-config` prints for the configuration file `path`, and its exit code.
 fn check_config(path: &Path) -> (Option<i32>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_trvd"))

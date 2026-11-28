@@ -22,6 +22,9 @@
 //!   it wakes or not, its quest portals from its quest's end; neither goes when it sleeps
 //!   (OBSERVED: the same ids on view re-entry, the portals of dungeons cleared earlier standing).
 //!   A portal takes a player standing within `portal_reach` to its next one's place exactly.
+//! - A reward nobody took yet ([`Prop::is_reward`]: a chest with hits left, a vault a member may
+//!   still open) stands across its dungeon's sleep and its world's idle stop as a portal does, its
+//!   hits and lock as they were (ours: no capture leaves a chest unbroken).
 //! - A Shadow Tower room ([`crate::pads::RoomRun`]) wakes with its floor's mobs and its
 //!   Cursed Skulls ([`crate::skulls`]), and is cleared with its boss spot's quest: a shadow chest
 //!   ([`Prop::ShadowChest`]), its completion portals to the room's exit or, in a quiet part, its
@@ -85,6 +88,20 @@ impl Prop {
     #[must_use]
     pub const fn is_portal(self) -> bool {
         matches!(self, Self::Completion | Self::Outside | Self::Teleporter)
+    }
+
+    /// Whether it is a reward its players take, a chest or a vault, which stands until taken
+    /// (module docs).
+    #[must_use]
+    pub const fn is_reward(self) -> bool {
+        self.is_chest() || matches!(self, Self::Vault)
+    }
+
+    /// Whether a client drops it with its map column, so that it is shown again with the column:
+    /// a portal or a reward ([`crate::Instance`]'s columns).
+    #[must_use]
+    pub const fn goes_with_column(self) -> bool {
+        self.is_portal() || self.is_reward()
     }
 
     /// Whether the Loot key or a hit starts its quest: a Cursed Skulls totem or a Dark Heart.

@@ -62,6 +62,11 @@ fn run(cli: &Cli) -> ExitCode {
     for warning in config.warnings() {
         warn!(key = %warning.key, "{}", warning.message);
     }
+    match startup::raise_open_files() {
+        Ok(Some(open_files)) => info!(open_files, "open-file limit"),
+        Ok(None) => info!("open-file limit: unlimited"),
+        Err(error) => warn!(%error, "the open-file limit could not be raised to the hard limit"),
+    }
     let notifier: Arc<dyn Notifier> = Arc::new(SystemdNotifier);
     notifier.status("starting: checking the install and the protocol profile");
     // Until every listener is bound: a cold start on a small machine is slow.

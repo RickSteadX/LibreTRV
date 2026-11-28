@@ -313,6 +313,51 @@ fn loot_without_room_waits_as_a_cube_until_there_is_room() {
     assert_eq!(t.registry.waiting_loot(world).len(), 1);
 }
 
+#[test]
+fn a_cube_looted_with_a_full_bag_still_goes_at_the_end_of_its_lifetime() {
+    let mut t = harness();
+    let alice = t.account("Alice");
+    let full = Inventory::empty().with(libretrv_world::inventory::Container::new(
+        ContainerKind::Adventure,
+        0,
+    ));
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_inventory(full),
+        )
+        .unwrap();
+    let world = hub(&t.registry);
+    let at = standing(&t, 1);
+    let born = Instant::now();
+    let drop = LootDrop {
+        owner: SessionId(1),
+        at,
+        items: vec![ItemStack::new(POTION, 1)],
+    };
+    let cube = t.registry.drop_loot(world, drop, born).unwrap().waiting[0].cube;
+    let lifetime = crate::common::tuning().loot.lifetime;
+    let gone = |events: Vec<libretrv_world::Outgoing>| {
+        events
+            .iter()
+            .any(|out| matches!(out.event, WorldEvent::LootGone { cube: c, .. } if c == cube))
+    };
+    // Tries at a third and two thirds of its lifetime, each refused for room.
+    for third in [1, 2] {
+        let now = born + lifetime * third / 3;
+        assert!(!gone(t.registry.tick(now)));
+        let tried = t
+            .registry
+            .loot(SessionId(1), LootPick::All { min_rarity: 0 }, now)
+            .unwrap();
+        assert!(tried.cubes.is_empty());
+    }
+    // It goes when its own lifetime ends.
+    assert!(gone(t.registry.tick(born + lifetime)));
+    assert!(t.registry.waiting_loot(world).is_empty());
+}
+
 /// Where the player of `session` stands.
 fn standing(t: &Harness, session: u64) -> Position {
     t.registry

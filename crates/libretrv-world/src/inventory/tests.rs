@@ -23,6 +23,9 @@ const BLOCK: &str = "placeable/zq_block";
 const COMPANION: &str = "item/zq_companion";
 /// An ability, which belongs on the bar.
 const ABILITY: &str = "abilities/zq_ability";
+/// A Shadow item that equips and stacks, as the install's one such item the Loot Collector takes
+/// (`placeable/matchmaker/events/oct2021_shadowseve_wolvesden`).
+const MATCHMAKER: &str = "placeable/zq_matchmaker";
 
 fn def(path: &str, category: &str, stackable: bool) -> ItemDef {
     ItemDef {
@@ -65,6 +68,11 @@ fn catalog() -> ItemCatalog {
             ..def(COMPANION, "Items", false)
         },
         def(ABILITY, "Abilities", false),
+        ItemDef {
+            rarity: item_rarity::SHADOW1,
+            equip: equip(slot_type::NONE),
+            ..def(MATCHMAKER, "Items", true)
+        },
     ])
 }
 
@@ -572,6 +580,48 @@ fn trashing_keeps_valuable_gear_in_the_deleted_list() {
         inventory.trash(BAG, 0, 4, &items, &ids, 4_000),
         Err(InventoryRefusal::BadCount)
     );
+}
+
+/// A collected copy of two in the Deleted list stays collected, all of it: a part split off keeps
+/// the note and may not leave, a part onto a trashed stack of the same item swaps the two stacks
+/// instead, and a sort merges it only with its own kind.
+#[test]
+fn a_collected_copy_stays_collected_when_split() {
+    let (items, ids) = (catalog(), ids());
+    let deleted = ContainerKind::Deleted;
+    let mut inventory = small();
+    put(&mut inventory, BAG, 0, MATCHMAKER, 3, &ids);
+    inventory
+        .destroy(BAG, 0, 2, DECONSTRUCT_REASON, &items, &ids, 1_000)
+        .unwrap();
+    inventory.trash(BAG, 0, 1, &items, &ids, 2_000).unwrap();
+    let collected = |inventory: &Inventory| {
+        let list = inventory.container(deleted).unwrap();
+        let noted = |at: &usize| list.trashed(*at).map(|note| note.reason);
+        (0..list.len())
+            .filter(|at| noted(at) == Some(DECONSTRUCT_REASON))
+            .filter_map(|at| list.get(at))
+            .map(|slot| slot.count)
+            .sum::<u32>()
+    };
+    assert_eq!(collected(&inventory), 2);
+
+    inventory
+        .swap_within(deleted, 0, 2, 1, &items, &ids)
+        .unwrap();
+    assert_eq!(collected(&inventory), 2);
+    assert_eq!(
+        inventory.give_to(deleted, 2, 1, BAG, None, &items, &ids),
+        Err(InventoryRefusal::CannotHold)
+    );
+    inventory
+        .swap_within(deleted, 0, 1, 1, &items, &ids)
+        .unwrap();
+    assert_eq!(collected(&inventory), 2);
+    inventory
+        .sort(deleted, 0, 3, &[], &items, Instant::now())
+        .unwrap();
+    assert_eq!(collected(&inventory), 2);
 }
 
 #[test]

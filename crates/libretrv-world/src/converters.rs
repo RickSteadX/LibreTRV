@@ -179,7 +179,20 @@ impl Instance {
             }
             changes.push(BlockChange { pos, block });
         }
+        if let Some(first) = changes.first() {
+            let (holder, cells) = (act.holder, changes.len());
+            debug!(?holder, block = %transformer.block, cells, at = ?first.pos, "a converter put its cells");
+        }
         changes
+    }
+
+    /// The holder whose converted cell `pos` shows, while it shows it and goes back: the patch a
+    /// flow fed by that cell belongs to ([`crate::flow`]).
+    pub(crate) fn patch_at(&self, pos: BlockPos) -> Option<EntityId> {
+        let shown = self.transient.get(pos)?;
+        (self.reverts.iter().rev())
+            .find(|revert| revert.pos == pos && revert.put == shown)
+            .map(|revert| revert.holder)
     }
 
     /// The converted cells due by `now` go back where they still hold what was put, and the cells

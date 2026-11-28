@@ -6,7 +6,7 @@
 //! exits with an error and systemd (`Restart=on-failure`) restarts it rather than leaving a server
 //! nobody can administer.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -104,6 +104,8 @@ pub struct Limits {
     pub max_anomalies: u32,
     /// Refused logins of unknown accounts kept in memory.
     pub pending_logins: usize,
+    /// The chat lines a session may send.
+    pub chat: ChatLimits,
 }
 
 impl Default for Limits {
@@ -114,6 +116,32 @@ impl Default for Limits {
             max_login_frame: crate::protocol::DEFAULT_MAX_LOGIN_FRAME,
             max_anomalies: 8,
             pending_logins: 32,
+            chat: ChatLimits::default(),
+        }
+    }
+}
+
+/// The length and pace of a session's chat lines (`limits.chat_line`, `limits.chat_burst`,
+/// `limits.chat_refill_ms`). A longer line is refused with `$ChatError_TextTooLong`, one past the
+/// pace with `$ChatError_TooManyMessages`, and neither goes further; the pace spares the accounts
+/// of `admin.chat_accounts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatLimits {
+    /// The longest line, in UTF-16 units as the client counts them: 256 by default, what the
+    /// client's own chat input holds (FACT, chat.swf's input field and `ChatInput.setInput`).
+    pub line: u32,
+    /// Lines a session may send at once.
+    pub burst: u32,
+    /// The time after which one more line may be sent, up to `burst`.
+    pub refill: Duration,
+}
+
+impl Default for ChatLimits {
+    fn default() -> Self {
+        Self {
+            line: 256,
+            burst: 8,
+            refill: Duration::from_secs(1),
         }
     }
 }
@@ -122,9 +150,17 @@ impl Default for Limits {
 /// (`crate::traffic`).
 pub(crate) const TRAFFIC_FILE: &str = "traffic.json";
 
-/// How long a send may wait for a client that stopped reading when `timeouts.idle` is off:
+/// The shortest a send may wait for a client that stopped reading when `timeouts.idle` is off:
 /// P1 gives up on a connection after 60 s without data (p1-message-layer.md section 4.9).
 pub(crate) const SEND_TIMEOUT_WITHOUT_IDLE: Duration = Duration::from_secs(60);
+
+/// How long a send may wait for a client that takes no data: `timeouts.idle` when it is set,
+/// which ends a silent connection anyway; else as long as the kernel keeps a peer that
+/// acknowledges nothing (`timeouts.dead_peer`), at least [`SEND_TIMEOUT_WITHOUT_IDLE`]. A link
+/// that drops for less keeps its player.
+pub(crate) fn send_timeout(timeouts: &Timeouts) -> Duration {
+    (timeouts.idle).unwrap_or(timeouts.dead_peer.max(SEND_TIMEOUT_WITHOUT_IDLE))
+}
 
 /// Timeouts and the keepalive and ping cadences (`timeouts` in `trvd.yaml`; the first map-data
 /// ping and the world time timings are not configurable there).
@@ -133,7 +169,8 @@ pub struct Timeouts {
     /// From connect until the handshake and login are done.
     pub login: Duration,
     /// Client silence after which a connection counts as lost; `None`, the default, disables
-    /// the check. It is also the send timeout; with `None`, 60 s.
+    /// the check. It is also the send timeout; with `None`, `dead_peer`, at least 60 s
+    /// (`server::send_timeout`).
     pub idle: Option<Duration>,
     /// How dead peers are found instead (crate::net, `tune_socket`): data trvd sent that the
     /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`).
@@ -1169,18 +1206,19 @@ impl ServerBuilder {
                 host.prune_board_scores(store);
                 // Before anyone joins: what store migration 18 left (world::host's collections).
                 host.settle_collections(store);
+                let now = crate::travel::unix_now();
+                host.restore_hub_name(store, now);
                 // Each world loads on its own thread after this, its entry's columns encoded
                 // there.
                 let mut worlds = host.load_all(store, !threaded)?;
                 // Nobody is in a world yet: an expired hub is made anew, the expired worlds go
                 // before they take a port.
-                let now = crate::travel::unix_now();
                 match host.serve_new_hub(store, now) {
                     Ok(Some(hub)) => worlds.push(hub),
                     Ok(None) => {}
                     Err(error) => warn!(%error, "the expired hub could not be made anew"),
                 }
-                let ended = host.end_expired_worlds(store, now);
+                let ended = host.end_expired_worlds(store, now, &BTreeSet::new());
                 worlds.retain(|hosted| !ended.contains(&hosted.world.id));
                 let column_world = host.column_world();
                 let hub = host.registry().hub();
@@ -1291,14 +1329,16 @@ impl ServerBuilder {
         let resp2_constant = Token::positive_i63()
             .map_err(|error| StartError::Invalid(format!("no session value: {error}")))?;
         let traffic = Arc::new(Traffic::new(self.budget, self.traffic_file.clone()));
+        let shutdown = CancellationToken::new();
         let shared = Arc::new(Shared {
             conn: ConnSettings {
                 keys: self.keys.clone(),
                 max_client_frame: self.limits.max_client_frame,
                 max_login_frame: self.limits.max_login_frame,
                 max_anomalies: self.limits.max_anomalies,
-                send_timeout: self.timeouts.idle.unwrap_or(SEND_TIMEOUT_WITHOUT_IDLE),
+                send_timeout: send_timeout(&self.timeouts),
                 traffic: Some(Arc::clone(&traffic)),
+                shutdown: shutdown.clone(),
             },
             relaying: self.relaying,
             traffic,
@@ -1314,6 +1354,7 @@ impl ServerBuilder {
             limiter: ConnLimiter::new(self.limits.connections_per_ip),
             timeouts: self.timeouts,
             chat_accounts,
+            chat_limits: self.limits.chat,
             mobs: self.mobs.clone(),
             catalog,
             blueprints: self.blueprints.clone(),
@@ -1325,7 +1366,7 @@ impl ServerBuilder {
             hub_entry: entry,
             notifier: Arc::clone(&notifier),
             tracker: TaskTracker::new(),
-            shutdown: CancellationToken::new(),
+            shutdown,
             fatal: CancellationToken::new(),
             failure: Mutex::new(None),
             started: Instant::now(),
@@ -1535,6 +1576,8 @@ pub(crate) struct Shared {
     pub(crate) timeouts: Timeouts,
     /// The accounts whose `!` chat lines are commands (`crate::chat`).
     pub(crate) chat_accounts: ChatAccounts,
+    /// The length and pace of the chat lines a session may send (`limits.chat_*`).
+    pub(crate) chat_limits: ChatLimits,
     /// The mobs `!spawn` brings into being (`crate::chat`).
     pub(crate) mobs: Option<Arc<MobCatalog>>,
     /// The store's catalogue, its class page among it (`crate::world::shop`).
@@ -1934,6 +1977,23 @@ mod tests {
             .start()
             .await
             .unwrap()
+    }
+
+    /// The potato's `dead_peer: 180` with `idle` off: a send waits 3 minutes, as long as the
+    /// kernel keeps the socket, so a link drop that short keeps the player.
+    #[test]
+    fn a_send_waits_as_long_as_the_kernel_keeps_a_silent_peer() {
+        let potato = Timeouts {
+            dead_peer: Duration::from_secs(180),
+            ..Timeouts::default()
+        };
+        assert_eq!(send_timeout(&potato), Duration::from_secs(180));
+        assert_eq!(send_timeout(&Timeouts::default()), Duration::from_secs(60));
+        let idle = Timeouts {
+            idle: Some(Duration::from_secs(30)),
+            ..potato
+        };
+        assert_eq!(send_timeout(&idle), Duration::from_secs(30));
     }
 
     #[tokio::test]

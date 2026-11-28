@@ -43,7 +43,6 @@ use libretrv_codec::{Message, RawMessage};
 use libretrv_entity::UpdateBuilder;
 use libretrv_store::{AccountId, mask_glyph_id};
 use libretrv_world::{EntityId, SessionId};
-use tokio::sync::OwnedMutexGuard;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace};
@@ -56,7 +55,9 @@ use super::{Instance, inventory, log_end, net_event, shop};
 use crate::net::{Conn, ConnError};
 use crate::server::Shared;
 use crate::sessions::{Session, WorldGrant, WorldRefusal};
+use crate::store_actor::WorldHandle;
 use crate::telemetry::{self, Outcome};
+use crate::world_threads::{SeatGuard, leave_job};
 use crate::{printable, protocol, sleep_until_opt, type_name};
 
 /// Event names logged at info level per connection, the first time each is seen; later ones,
@@ -259,7 +260,7 @@ struct Entry {
     /// The global inventory slot of the block the player chose with `EquipItem`.
     placeable: Option<i64>,
     /// The account's seat (`crate::world_threads`), from the join until the leave ran.
-    seat: Option<OwnedMutexGuard<()>>,
+    seat: Option<SeatGuard>,
     /// The Claims window's looks waiting for their one answer ([`answer_looks`]), and when it is due.
     looks: u64,
     looks_due: Option<Instant>,
@@ -405,14 +406,14 @@ async fn in_game(
         }
     }
     if entry.joined {
-        let world_session = player.session;
-        // The seat goes back once the leave ran: the account's next join reads what it wrote.
-        let seat = entry.seat.take();
-        shared.worlds.left(world_session);
-        instance.host.post_world(move |store, world| {
-            world.leave(store, world_session);
-            drop(seat);
-        });
+        shared.worlds.left(player.session);
+        post_leave(
+            shared,
+            instance,
+            player.session,
+            player.account,
+            entry.seat.take(),
+        );
         instance.clock.left();
         info!(account = %session.account.id, entity, "left the world");
     }
@@ -442,6 +443,21 @@ async fn in_game(
     drop(inbox);
     // The map-data connection follows this one.
     grant.game.cancel();
+}
+
+/// Takes `session`'s player out of `instance`'s world on its thread, the account's seat given
+/// back as [`leave_job`] says.
+fn post_leave(
+    shared: &Shared,
+    instance: &Instance,
+    session: SessionId,
+    account: AccountId,
+    seat: Option<SeatGuard>,
+) {
+    let store_thread = WorldHandle::from(shared.store.clone());
+    instance
+        .host
+        .post_world(leave_job(store_thread, session, account, seat));
 }
 
 /// Most outbox frames [`send_outbox`] writes at once; ours.
@@ -663,7 +679,10 @@ async fn enter(
             return Err(ConnError::Ended("the player could not enter its world"));
         }
         Err(gone) => {
+            // A join job that panicked may have put the player in its world already: its leave
+            // takes it out again, the seat held until it ran, as at any other leave.
             debug!(%gone, "the world host is gone");
+            post_leave(shared, player.instance, session, player.account, Some(seat));
             return Err(ConnError::Ended("the world host is gone"));
         }
     };
@@ -1536,7 +1555,8 @@ async fn inventory_event(
             note_event(
                 entry,
                 name,
-                "bag expansion asked for; every bag is at its largest, nothing answers it",
+                "bag expansion asked for; bags grow through the store's INVENTORY_EXPANSION, \
+                 nothing answers it",
             );
             return;
         }
@@ -3052,6 +3072,7 @@ mod tests {
             max_anomalies: 8,
             send_timeout: Duration::from_secs(5),
             traffic: None,
+            shutdown: CancellationToken::new(),
         };
         let mut conn = Conn::new(server, &settings, crate::traffic::Role::World, None);
         if conn

@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use libretrv_codec::RawMessage;
 use libretrv_store::{AccountId, WorldId, mask_glyph_id};
@@ -96,6 +96,8 @@ pub(crate) struct Session {
     /// under (`crate::clubs`), kept apart from the global ones and not counted in
     /// [`MAX_CHANNELS`].
     club_channels: Mutex<BTreeMap<ClubId, String>>,
+    /// When its chat pace is whole again ([`Session::pace_chat_line`]); `None` while it is.
+    chat_paced_until: Mutex<Option<Instant>>,
     state: Mutex<State>,
 }
 
@@ -184,9 +186,15 @@ impl Departure {
         lock(&self.transfer).take()
     }
 
+    /// Hands the world connection `transfer` to send.
     fn leave(&self, transfer: RawMessage) {
         *lock(&self.transfer) = Some(transfer);
         self.go.cancel();
+    }
+
+    /// Whether a world change already went to the world connection: it takes one alone.
+    fn started(&self) -> bool {
+        self.go.is_cancelled()
     }
 }
 
@@ -257,6 +265,20 @@ impl Session {
     /// The receiving side of [`Session::post_line`], for the AS connection, once.
     pub(crate) fn take_lines(&self) -> Option<mpsc::Receiver<RawMessage>> {
         lock(&self.lines.rx).take()
+    }
+
+    /// Counts one chat line against its pace, `limits.burst` lines at once and one more each
+    /// `limits.refill` (a token bucket kept as the time it is whole again): `false`, and nothing
+    /// is counted, for a line past it.
+    pub(crate) fn pace_chat_line(&self, limits: &crate::ChatLimits) -> bool {
+        let now = Instant::now();
+        let mut until = lock(&self.chat_paced_until);
+        let next = until.filter(|until| *until > now).unwrap_or(now) + limits.refill;
+        if next > now + limits.refill.saturating_mul(limits.burst) {
+            return false;
+        }
+        *until = Some(next);
+        true
     }
 
     /// Notes that its client joined the global chat channel `name`: `false`, and nothing is
@@ -352,6 +374,8 @@ pub(crate) enum ChangeRefusal {
     NotInWorld,
     #[error("the session has no world connection open")]
     NoWorldConnection,
+    #[error("a world change of the session is under way")]
+    ChangeUnderWay,
 }
 
 /// The right to finish a login for one account; dropping it without
@@ -555,6 +579,7 @@ impl Registry {
             loaded: AtomicBool::new(false),
             channels: Mutex::new(Vec::new()),
             club_channels: Mutex::new(BTreeMap::new()),
+            chat_paced_until: Mutex::new(None),
             state: Mutex::new(State {
                 phase: Phase::AwaitingWorld,
                 resp1: Some(resp1),
@@ -739,14 +764,16 @@ impl Registry {
 
     /// Starts `session`'s change to the world `to`: its next world login is for `to`, and its open
     /// world connection is handed `transfer` to send ([`Departure`]). Returns the assignment it
-    /// leaves; refused when the session is not in a world with a world connection open.
+    /// leaves; refused when the session is not in a world with a world connection open, or while
+    /// another change goes out on that connection (until the next world login).
     pub(crate) fn change_world(
         &self,
         session: &Arc<Session>,
         to: Assignment,
         transfer: RawMessage,
     ) -> Result<Assignment, ChangeRefusal> {
-        let departure = {
+        let from = {
+            // Under the state's lock, so that of two changes at once one alone starts.
             let state = lock(&session.state);
             if state.phase != Phase::InWorld {
                 return Err(ChangeRefusal::NotInWorld);
@@ -758,11 +785,14 @@ impl Registry {
             else {
                 return Err(ChangeRefusal::NoWorldConnection);
             };
-            Arc::clone(&world.departure)
+            if world.departure.started() {
+                return Err(ChangeRefusal::ChangeUnderWay);
+            }
+            let from = std::mem::replace(&mut *lock(&session.assignment), to);
+            session.set_loaded(false);
+            world.departure.leave(transfer);
+            from
         };
-        let from = std::mem::replace(&mut *lock(&session.assignment), to);
-        session.set_loaded(false);
-        departure.leave(transfer);
         info!(
             session = session.id,
             account = %session.account.id,
@@ -1102,6 +1132,28 @@ mod tests {
         let (session, _guard, _) = registry.complete_login(claim, account(), hub()).unwrap();
         assert_eq!(registry.deny(Some(GLYPH), AccountId(3), "denied"), 1);
         assert!(session.cancel.is_cancelled());
+    }
+
+    /// A second world change while the first goes out is refused, and the first's target holds.
+    #[test]
+    fn a_second_world_change_under_way_is_refused() {
+        let registry = registry();
+        let claim = registry.begin_login(GLYPH, 1).unwrap();
+        let (session, _as_guard, resp1) = registry.complete_login(claim, account(), hub()).unwrap();
+        let _grant = registry
+            .world_login(GLYPH, WorldId(1), *resp1, 1, 1)
+            .unwrap();
+        let to = |id: i64| Assignment {
+            world: WorldId(id),
+            world_name: format!("w{id}"),
+        };
+        let transfer = || RawMessage::empty(1);
+        assert!(registry.change_world(&session, to(2), transfer()).is_ok());
+        assert_eq!(
+            registry.change_world(&session, to(3), transfer()),
+            Err(ChangeRefusal::ChangeUnderWay)
+        );
+        assert_eq!(session.assignment().world, WorldId(2));
     }
 
     #[test]

@@ -858,10 +858,27 @@ impl Profiles<'_> {
     /// one transaction that reads and writes the `profile_meta` row alone; marks it modified
     /// locally.
     pub fn set_extras(&mut self, account: AccountId, extras: &[(&str, &Value)]) -> Result<()> {
+        self.set_extras_with_items(account, extras, (&[], &[]))
+    }
+
+    /// [`Profiles::set_extras`] with a gameplay write of `account`'s slots
+    /// ([`crate::Items::write`]: `filled` and `emptied`) in the same transaction, all or none: a
+    /// change its items pay for, stored with them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Profiles::set_extras`] and [`crate::Items::write`].
+    pub fn set_extras_with_items(
+        &mut self,
+        account: AccountId,
+        extras: &[(&str, &Value)],
+        (filled, emptied): (&[ItemRow], &[(u32, u32)]),
+    ) -> Result<()> {
         let tx = self.store.conn.transaction()?;
         for &(key, value) in extras {
             set_extra(&tx, account, key, value.clone())?;
         }
+        items::write(&tx, account, filled, emptied)?;
         tx.commit()?;
         Ok(())
     }
