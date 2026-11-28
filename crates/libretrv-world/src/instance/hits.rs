@@ -979,7 +979,7 @@ impl Sim {
         })
     }
 
-    /// A landing of `amount` of `struck` on its mob, every player present told: it loses health
+    /// A landing of `amount` of `struck` on its mob, those shown it told: it loses health
     /// and chases the dealer, or dies ([`Sim::mob_dies`]), heard by the f9 triggers near it
     /// ([`Sim::hear_near_death`]). Whether the hit ends there.
     fn mob_hurt(&mut self, struck: &Struck<'_>, amount: f64, out: &mut Landing) -> bool {
@@ -1037,8 +1037,8 @@ impl Sim {
         };
         // A provoking hit takes the walking slow off its sheet (crate::mobs::sheet).
         mind.sheet.follow(&mut event);
-        out.events
-            .extend(Outgoing::each(struck.sessions.iter().copied(), &event));
+        // To those shown the mob (`super::sight`).
+        out.events.extend(self.to_all(&event));
         // Its 0x12C's f3 hears a hit of at least 1 it lives through ([`Hit::heard`]).
         if !died && amount >= 1.0 && struck.hit.heard() {
             let fell = Heard::Fell {

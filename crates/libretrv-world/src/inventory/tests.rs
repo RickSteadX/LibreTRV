@@ -611,7 +611,6 @@ fn a_full_deleted_list_gives_up_its_lowest_rarity_or_an_old_item() {
             .container(deleted)
             .unwrap()
             .slots()
-            .iter()
             .map(|slot| match slot.as_ref().map(|slot| &slot.item.data) {
                 Some(ItemData::Gear(gear)) => gear.rarity,
                 _ => -1,

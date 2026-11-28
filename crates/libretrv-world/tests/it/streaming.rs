@@ -299,7 +299,7 @@ fn a_requested_column_goes_again_first_when_the_player_holds_it() {
 fn a_switch_while_a_player_entered_sends_its_entry_again_from_its_join() {
     let mut t = harness(None, true);
     let hub = t.hub;
-    let accounts: Vec<_> = ["Alice", "Bob", "Carol", "Dave"]
+    let accounts: Vec<_> = ["Alice", "Bob"]
         .into_iter()
         .map(|name| t.account(name))
         .collect();
@@ -329,39 +329,13 @@ fn a_switch_while_a_player_entered_sends_its_entry_again_from_its_join() {
     assert!(t.hub().has_column(SessionId(1), cell_in([160, 160])));
     assert!(t.registry.columns_due(SessionId(1), 16).is_empty());
 
-    // An entry sent without asking (trvd: the store thread was slow), as captured: protected.
-    // Carol joined already: in the open variant now in force, she gets her columns again.
-    join(&mut t, 3, 503);
-    assert_eq!(
-        t.registry.entry_columns_sent(hub, EntityId(503), false),
-        Some(SessionId(3))
-    );
-    assert_eq!(
-        sent(&t.registry.resend_due(SessionId(3), 16), 3).due.len(),
-        4
-    );
-    assert_eq!(
-        t.registry.entry_columns_sent(hub, EntityId(503), true),
-        None
-    );
-    // Dave's is recorded for his join.
-    assert_eq!(
-        t.registry.entry_columns_sent(hub, EntityId(504), false),
-        None
-    );
-    join(&mut t, 4, 504);
-    assert_eq!(
-        sent(&t.registry.resend_due(SessionId(4), 16), 4).due.len(),
-        4
-    );
-
     // A world whose terrain is not made of map columns records nothing.
     let adventure = t
         .registry
         .create_world(&mut t.store, "adventure-1", WorldKind::Adventure, None)
         .unwrap()
         .id;
-    assert_eq!(t.registry.entry_columns(adventure, EntityId(505)), None);
+    assert_eq!(t.registry.entry_columns(adventure, EntityId(503)), None);
 }
 
 #[test]
@@ -463,6 +437,87 @@ fn placed_objects_follow_their_columns_with_one_entity_id() {
             cell: far.cell,
             entity: Some(entity)
         }));
+}
+
+/// `session`'s player stands on the block column `(x, z)`.
+fn stand(t: &mut Harness, session: u64, x: i32, z: i32) {
+    let y = t.hub().spawn().y;
+    t.registry
+        .move_player(
+            SessionId(session),
+            Position::new(x as f32 + 0.5, y, z as f32 + 0.5),
+            Rotation::default(),
+            [0.0; 3],
+        )
+        .unwrap();
+}
+
+/// A hub streaming within `radius` whose one player, of entity 601, reported the draw distance
+/// `draw` before it joined and stands on the block column (40, 40), in the column (32, 32).
+fn reported(radius: u32, draw: u32) -> Harness {
+    let mut t = streaming(radius);
+    let alice = t.account("Alice");
+    let hub = t.hub;
+    t.registry.set_draw_distance(hub, EntityId(601), draw);
+    t.registry
+        .join_hub(
+            &mut t.store,
+            SessionId(1),
+            PlayerSeed::new(alice).with_entity(EntityId(601)),
+        )
+        .unwrap();
+    stand(&mut t, 1, 40, 40);
+    t
+}
+
+#[test]
+fn a_held_column_is_forgotten_only_once_the_client_may_have_dropped_it() {
+    // Radius 32, the circle of two columns; the client's draw distance 96 drops a column past
+    // 1.15 x 96^2 = 10,598 blocks squared, origin to origin (FACT).
+    let mut t = reported(32, 96);
+    assert_eq!(stream_all(&mut t, 1, 16).len(), 13 - ENTRY.len());
+    // 64 east, in the column (96, 32): the circle's new part comes. The column (16, 32), five
+    // columns behind, stays held: the client keeps it from any column it may stand in, up to
+    // 8 blocks past where it was seen.
+    stand(&mut t, 1, 104, 40);
+    let east = stream_all(&mut t, 1, 16);
+    assert!(east.contains(&[128, 32]) && !east.contains(&[16, 32]));
+    assert!(t.hub().has_column(SessionId(1), cell_in([16, 32])));
+    // The column (0, 32) lies 96 blocks from the column it stands in, which the client keeps,
+    // but 112 from the next one east, 8 blocks on: it is forgotten.
+    assert!(!t.hub().has_column(SessionId(1), cell_in([0, 32])));
+    // Back home only that one goes again.
+    stand(&mut t, 1, 40, 40);
+    assert_eq!(stream_all(&mut t, 1, 16), [[0, 32]]);
+}
+
+#[test]
+fn the_reported_draw_distance_sets_the_radius_and_a_change_streams_or_forgets_the_ring() {
+    let reach = |origins: &[[i32; 2]]| {
+        origins
+            .iter()
+            .map(|&origin| column_distance(origin, [32, 32]) / 16)
+            .max()
+    };
+    // Radius 160, draw distance 32: the client's own floor of 96 holds, six columns.
+    let mut t = reported(160, 32);
+    let first = stream_all(&mut t, 1, 16);
+    assert_eq!(reach(&first), Some(6));
+    assert!(first.contains(&[128, 32]) && !first.contains(&[144, 32]));
+    // 128: the ring out to eight columns comes, nothing inside it twice.
+    let hub = t.hub;
+    t.registry.set_draw_distance(hub, EntityId(601), 128);
+    let ring = stream_all(&mut t, 1, 16);
+    assert!(ring.contains(&[160, 32]) && ring.contains(&[144, 32]));
+    assert!(ring.iter().all(|origin| !first.contains(origin)));
+    // The rim six columns west waited for it: 112 blocks from the column east of the player's,
+    // past the drop distance of 96, inside that of 128.
+    assert!(!first.contains(&[-64, 32]) && ring.contains(&[-64, 32]));
+    // Back to 96: the columns past its drop distance are forgotten, the others kept.
+    t.registry.set_draw_distance(hub, EntityId(601), 96);
+    assert!(stream_all(&mut t, 1, 16).is_empty());
+    assert!(!t.hub().has_column(SessionId(1), cell_in([160, 32])));
+    assert!(t.hub().has_column(SessionId(1), cell_in([112, 32])));
 }
 
 #[test]

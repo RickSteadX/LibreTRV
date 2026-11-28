@@ -27,6 +27,7 @@
 //! Nothing here prints or logs key bytes, ticket data or account identifiers; the entry content
 //! and the spawn templates, which come from private captures, are described by counts only.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Write;
@@ -496,17 +497,54 @@ pub fn load_keys(
     })
 }
 
+/// The install of `install.path`, opened by the first step of startup that reads it and shared by
+/// the later ones; dropped with it, so that startup holds one index at a time and none after.
+pub struct SharedInstall<'a> {
+    path: &'a Path,
+    opened: OnceCell<Result<Install, String>>,
+}
+
+impl<'a> SharedInstall<'a> {
+    /// The install `config` names, not opened yet.
+    #[must_use]
+    pub fn new(config: &'a Config) -> Self {
+        Self {
+            path: &config.install.path,
+            opened: OnceCell::new(),
+        }
+    }
+
+    /// The install, opened on the first call, or why it could not be.
+    ///
+    /// # Errors
+    ///
+    /// The open's error, as text.
+    pub fn get(&self) -> Result<&Install, &str> {
+        let opened = self
+            .opened
+            .get_or_init(|| Install::open(self.path).map_err(|error| error.to_string()));
+        opened.as_ref().map_err(String::as_str)
+    }
+}
+
 /// Step 4: the world content `world.content` names.
 ///
 /// # Errors
 ///
 /// [`StartupError::Content`].
-pub(crate) fn load_world_content(config: &Config) -> Result<Arc<WorldContent>, StartupError> {
+pub(crate) fn load_world_content(
+    config: &Config,
+    install: &SharedInstall<'_>,
+) -> Result<Arc<WorldContent>, StartupError> {
     let content = config.world.content;
-    tables::load(content, &config.install.path).map_err(|error| StartupError::Content {
-        content,
-        error: error.to_string(),
-    })
+    let failed = |error: String| StartupError::Content { content, error };
+    match content {
+        ContentSource::Placeholder => Ok(tables::placeholder()),
+        ContentSource::Install => {
+            let install = install.get().map_err(|error| failed(error.to_owned()))?;
+            tables::of_install(install).map_err(|error| failed(error.to_string()))
+        }
+    }
 }
 
 /// Step 5: the hub entry `world.entry_content` names, as the file holds it.
@@ -545,6 +583,7 @@ pub fn load_hub_entry(
     config: &Config,
     shared: &CapturedEntryContent,
     content: &WorldContent,
+    install: &SharedInstall<'_>,
 ) -> Result<Arc<HubEntry>, StartupError> {
     if !shared.is_shared() {
         return Err(StartupError::HubEntry(HubEntryError::NotShared));
@@ -568,13 +607,13 @@ pub fn load_hub_entry(
             config.install.path.display()
         ))
     };
-    let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
+    let install = install.get().map_err(|error| unreadable(&error))?;
     let base = match &config.world.base_stats {
         Some(path) => BaseStats::load(path).map_err(StartupError::BaseStats)?,
         None => BaseStats::of(Data::builtin()),
     };
-    let players = PlayerBuilder::load(&install, base).map_err(|error| unreadable(&error))?;
-    let players = (players.with_world(content)).with_swapped_swings(&install, &content.abilities);
+    let players = PlayerBuilder::load(install, base).map_err(|error| unreadable(&error))?;
+    let players = (players.with_world(content)).with_swapped_swings(install, &content.abilities);
     HubEntry::new(shared, Arc::new(players), Some(starter))
         .map(Arc::new)
         .map_err(StartupError::HubEntry)
@@ -596,7 +635,10 @@ pub fn load_mobs(config: &Config, content: &WorldContent) -> Option<Arc<MobCatal
 /// # Errors
 ///
 /// [`StartupError::Decorations`] when the install cannot be opened or a blueprint does not read.
-pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, StartupError> {
+pub fn load_decorations(
+    config: &Config,
+    install: &SharedInstall<'_>,
+) -> Result<Option<Arc<Decorations>>, StartupError> {
     if config.world.content == ContentSource::Placeholder {
         return Ok(None);
     }
@@ -606,8 +648,8 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
             config.install.path.display()
         ))
     };
-    let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
-    let mut decorations = Decorations::load(&install).map_err(|error| unreadable(&error))?;
+    let install = install.get().map_err(|error| unreadable(&error))?;
+    let mut decorations = Decorations::load(install).map_err(|error| unreadable(&error))?;
     if let Some(folder) = &config.world.props {
         let (props, failed) = Decorations::load_props(folder).map_err(|error| {
             StartupError::Decorations(format!("world.props {}: {error}", folder.display()))
@@ -634,15 +676,20 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
 /// [`StartupError::Dungeons`], [`StartupError::DungeonArchive`] or [`StartupError::Lairs`] when a
 /// folder is missing or cannot be listed; [`StartupError::Decorations`] when the install cannot
 /// be opened.
-pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
+pub fn load_dungeons(
+    config: &Config,
+    install: &SharedInstall<'_>,
+) -> Result<Option<Kits>, StartupError> {
     if config.world.content == ContentSource::Placeholder {
         return Ok(None);
     }
     let live = &config.world.live_events;
     info!(live_events = ?live, "the adventure worlds draw an event's dungeons only while it is live");
-    let mut kits = kits_of_dungeons(config, live)?;
+    // One cache of piece cells for every source (tuning.yaml's `caches.piece_cells`).
+    let pieces = Arc::new(FilePieces::new(KitLimits::DEFAULT));
+    let mut kits = kits_of_dungeons(config, live, install, &pieces)?;
     if let Some(root) = &config.world.dungeon_archive {
-        let (archive, unreadable, refused) = kits_of_archive(root, live)?;
+        let (archive, unreadable, refused) = kits_of_archive(root, live, &pieces)?;
         let names: HashSet<String> = archive.list().iter().map(|kit| kit.name.clone()).collect();
         // Counted once joined, where a kit an earlier source holds shows as a copy.
         kits = kits.join(archive);
@@ -665,10 +712,12 @@ pub fn load_dungeons(config: &Config) -> Result<Option<Kits>, StartupError> {
     for (path, error) in &failed {
         warn!(file = %path.display(), %error, "a lair of world.lairs did not read");
     }
-    let mut lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(limits)), live);
+    let mut lairs = Kits::lairs(lairs, Arc::clone(&pieces) as _, live);
     let mut links = Vec::new();
     if config.world.dungeon_archive.is_some() {
         (lairs, links) = lairs.linked(&kits, live);
+        // The worlds read what they place again; the rest is not kept.
+        pieces.forget();
     }
     for link in &links {
         match &link.kit {
@@ -807,11 +856,11 @@ pub fn load_tower(
     config: &Config,
     kits: Option<&Kits>,
     recipes: &RecipeBook,
+    install: &SharedInstall<'_>,
 ) -> Option<Arc<Tower>> {
     let (folder, kits) = (config.world.dungeons.as_ref()?, kits?);
-    let sets = Install::open(&config.install.path)
-        .and_then(|install| FloorSets::load(&install))
-        .map_err(|error| error.to_string());
+    let sets = (install.get().map_err(str::to_owned))
+        .and_then(|install| FloorSets::load(install).map_err(|error| error.to_string()));
     let read = |rooted: &libretrv_world::tower::Rooted| {
         let limits = KitLimits::DEFAULT;
         load_rooted(&folder.join(&rooted.kit), &rooted.root, &limits).map_err(|e| e.to_string())
@@ -834,14 +883,19 @@ pub fn load_tower(
 
 /// The kits of `world.dungeons`, `live` the events on; trvd's own lairs without it and
 /// `world.dungeon_archive`.
-fn kits_of_dungeons(config: &Config, live: &[String]) -> Result<Kits, StartupError> {
+fn kits_of_dungeons(
+    config: &Config,
+    live: &[String],
+    install: &SharedInstall<'_>,
+    pieces: &Arc<FilePieces>,
+) -> Result<Kits, StartupError> {
     if let Some(folder) = &config.world.dungeons {
         let limits = KitLimits::DEFAULT;
         let (kits, failed) = load_kits(folder, &limits)
             .map_err(|error| StartupError::Dungeons(format!("{}: {error}", folder.display())))?;
         let skipped: usize = kits.iter().map(|kit| kit.skipped.len()).sum();
         let refused = refused_names(&failed);
-        let kits = Kits::new(kits, Arc::new(FilePieces::new(limits)), live);
+        let kits = Kits::new(kits, Arc::clone(pieces) as _, live);
         let (drawn, out) = draw_counts(kits.draws());
         info!(
             kits = kits.list().len(),
@@ -857,13 +911,13 @@ fn kits_of_dungeons(config: &Config, live: &[String]) -> Result<Kits, StartupErr
     if config.world.dungeon_archive.is_some() {
         return Ok(Kits::none());
     }
-    let install = Install::open(&config.install.path).map_err(|error| {
+    let install = install.get().map_err(|error| {
         StartupError::Decorations(format!(
             "install.path {}: {error}",
             config.install.path.display()
         ))
     })?;
-    let kits = own_lairs(&install);
+    let kits = own_lairs(install);
     info!(
         kits = kits.list().len(),
         "the adventure worlds hold trvd's own lairs (world.dungeons names no folder)"
@@ -873,7 +927,11 @@ fn kits_of_dungeons(config: &Config, live: &[String]) -> Result<Kits, StartupErr
 
 /// The kits of the dungeon archive at `root`, `live` the events on, with how many did not read and
 /// how many names were refused.
-fn kits_of_archive(root: &Path, live: &[String]) -> Result<(Kits, usize, usize), StartupError> {
+fn kits_of_archive(
+    root: &Path,
+    live: &[String],
+    pieces: &Arc<FilePieces>,
+) -> Result<(Kits, usize, usize), StartupError> {
     let refused = |why: String| StartupError::DungeonArchive(format!("{}: {why}", root.display()));
     if !root.is_dir() {
         return Err(refused("no such folder".to_owned()));
@@ -895,7 +953,7 @@ fn kits_of_archive(root: &Path, live: &[String]) -> Result<(Kits, usize, usize),
         debug!(folder = ?path, error = ?error, "a kit of world.dungeon_archive did not read");
     }
     let refused = refused_names(&failed);
-    let kits = Kits::archive(kits, Arc::new(FilePieces::new(limits)), live);
+    let kits = Kits::archive(kits, Arc::clone(pieces) as _, live);
     Ok((kits, failed.len() - refused, refused))
 }
 
@@ -1084,7 +1142,9 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
         "protocol profile selected"
     );
     let (keys, key_source) = load_keys(config, &profile)?;
-    let content = load_world_content(config)?;
+    // Read by steps 4 to 6, dropped when this returns.
+    let install = SharedInstall::new(config);
+    let content = load_world_content(config, &install)?;
     if config.world.content == ContentSource::Placeholder {
         warn!("world.content is the placeholder: never for play, see deploy/trvd.example.yaml");
     }
@@ -1130,7 +1190,7 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
     for warning in entry_content_mode_warnings(path) {
         warn!("{warning}");
     }
-    let hub_entry = match load_hub_entry(config, &entry_content, &content) {
+    let hub_entry = match load_hub_entry(config, &entry_content, &content, &install) {
         Ok(hub_entry) => {
             info!(
                 classes = CLASS_NUMBERS.len(),
@@ -1164,12 +1224,13 @@ pub fn prepare(config: &Config) -> Result<Prepared, StartupError> {
             }
         }
     }
-    let decorations = load_decorations(config)?;
-    let dungeons = load_dungeons(config)?;
+    let decorations = load_decorations(config, &install)?;
+    let dungeons = load_dungeons(config, &install)?;
     let sky_arrival = load_sky_arrival(config);
     let sky_marker = load_sky_marker(config);
     let spawn_shrines = load_spawn_shrines(config);
-    let tower = load_tower(config, dungeons.as_ref(), &content.recipes);
+    let tower = load_tower(config, dungeons.as_ref(), &content.recipes, &install);
+    drop(install);
     if let Some(decorations) = &decorations {
         info!(
             decorations = decorations.len(),
@@ -1399,7 +1460,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
         }
     }
 
-    let content = match load_world_content(&config) {
+    let install = SharedInstall::new(&config);
+    let content = match load_world_content(&config, &install) {
         Ok(content) => {
             let _ = writeln!(
                 report,
@@ -1545,7 +1607,8 @@ pub fn check_config(path: &Path, out: &mut dyn Write) -> bool {
     // placeholder content this says that the builder needs the install.
     if let Some(captured) = &loaded_entry {
         let placeholder = tables::placeholder();
-        match load_hub_entry(&config, captured, content.as_ref().unwrap_or(&placeholder)) {
+        let content = content.as_ref().unwrap_or(&placeholder);
+        match load_hub_entry(&config, captured, content, &install) {
             Ok(hub_entry) => {
                 let _ = writeln!(
                     report,

@@ -1146,7 +1146,7 @@ fn a_swing_fills_fuel_by_each_mob_it_hits_and_a_shot_empties_it_after_its_bullet
     let star = Prefab {
         path: "abilities/test/star".into(),
         components: vec![0x2E, 0xAE],
-        projectile: Some(Projectile::default()),
+        projectile: Some(Box::new(Projectile::default())),
         gravity: Some(0.0),
         ..Prefab::default()
     };

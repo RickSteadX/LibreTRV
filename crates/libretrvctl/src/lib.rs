@@ -333,6 +333,7 @@ fn plan(command: Command) -> Result<Plan, Failure> {
     let request = match command {
         Command::Status => Request::Status,
         Command::Server(ServerCommand::Metrics) => Request::ServerMetrics,
+        Command::Net => Request::ServerNet,
         Command::Telemetry(verb) => {
             let (section, window, all, unanswered) = match verb {
                 TelemetryCommand::Summary(arg) => (TelemetrySection::Summary, arg, false, false),
@@ -1291,6 +1292,7 @@ fn print_result(
     match request {
         Request::Status => show(out, err, value, render::status),
         Request::ServerMetrics => show(out, err, value, render::metrics),
+        Request::ServerNet => show(out, err, value, render::net),
         Request::TelemetryReport(_) => show(out, err, value, render::telemetry),
         Request::AccountList => show(out, err, value, |out, list: &Vec<AccountSummary>| {
             render::accounts(out, list)
@@ -1451,6 +1453,56 @@ mod tests {
         );
         let printed: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(printed, json!({"odd": true}));
+    }
+
+    #[test]
+    fn net_shows_each_player_the_totals_and_the_budget() {
+        use libretrv_admin::results::{AccountLabel, NetBudget, NetBytes, NetPlayer, NetReport};
+        let bytes = |inbound, outbound| NetBytes { inbound, outbound };
+        let report = NetReport {
+            uptime_s: 90,
+            players: vec![NetPlayer {
+                account: AccountLabel {
+                    id: libretrv_admin::AccountId(3),
+                    label: Some("Rick".to_owned()),
+                },
+                world: Some("hub".to_owned()),
+                connections: 3,
+                bytes: bytes(2048, 3 << 20),
+                rate: bytes(100, 4096),
+                rtt_ms: Some(62.4),
+                rttvar_ms: Some(8.0),
+                retransmit_percent: Some(0.25),
+            }],
+            anonymous: 0,
+            total: bytes(4096, 5 << 20),
+            rate: bytes(100, 4096),
+            day: "2026-11-28".to_owned(),
+            today: bytes(8192, 7 << 20),
+            budget: Some(NetBudget {
+                bytes: 10 << 20,
+                period: "day".to_owned(),
+                used: (7 << 20) + 8192,
+                projected: 9 << 20,
+                ends: libretrv_admin::Timestamp::from_unix_seconds(1_764_374_400).unwrap(),
+            }),
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let value = serde_json::to_value(&report).unwrap();
+        print_result(&mut out, &mut err, false, &Request::ServerNet, &value).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for wanted in [
+            "#3 (Rick)",
+            "2.0 KiB / 3.0 MiB",
+            "100 B/s / 4.0 KiB/s",
+            "62 ±8 ms",
+            "0.2 %",
+            "today (2026-11-28 UTC): in / out 8.0 KiB / 7.0 MiB",
+            "budget: 7.0 MiB of 10.0 MiB this day (70 %), projected 9.0 MiB (90 %)",
+        ] {
+            assert!(text.contains(wanted), "{wanted:?} in\n{text}");
+        }
+        assert!(err.is_empty());
     }
 
     #[test]

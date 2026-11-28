@@ -83,7 +83,7 @@ impl CreatureShots {
                 .sequences
                 .iter()
                 .flat_map(|sequence| &sequence.abilities)
-                .filter_map(|ability| Some((ability, prefabs.get(ability)?.shooter.as_ref()?)))
+                .filter_map(|ability| Some((ability, prefabs.get(ability)?.shooter.as_deref()?)))
                 .collect();
             if shooters.is_empty() {
                 continue;

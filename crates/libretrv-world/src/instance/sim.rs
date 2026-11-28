@@ -122,6 +122,8 @@ pub(crate) struct Sim {
     /// While set, a slot cooldown 0x322 that goes on starts nothing: a respawn's re-wear
     /// (`Instance::put_on_worn`).
     pub(crate) quiet_slots: bool,
+    /// Which mobs each player is shown (`super::sight`).
+    pub(crate) sights: super::sight::Sights,
 }
 
 impl Sim {
@@ -138,6 +140,7 @@ impl Sim {
         let level = (ground.as_ref()).map_or(0, |ground| u32::from(ground.world().tier.get()));
         let wear = BlockWear::new(content.data.tuning().wear.max_worn_blocks);
         let walks = crate::walks::Budget::new(content.data.tuning().walks.pops_per_tick);
+        let sights = super::sight::Sights::new(&content.data.tuning().world);
         Self {
             ids,
             dice: Dice::default(),
@@ -173,6 +176,7 @@ impl Sim {
             walks,
             taken: BTreeMap::new(),
             quiet_slots: false,
+            sights,
         }
     }
 
@@ -229,12 +233,26 @@ impl Sim {
         first.into_iter().chain(others).take(most).collect()
     }
 
-    /// `event` to every player present.
+    /// `event` to every player present, but an event about a mob to those shown it, and one about
+    /// what a mob's chain cast to those told of its birth (`super::sight`).
     pub(crate) fn to_all(&self, event: &WorldEvent) -> Vec<Outgoing> {
-        self.players
-            .keys()
-            .map(|&to| Outgoing::new(to, event.clone()))
+        use super::sight::Audience;
+        let players = self.players.keys().copied();
+        let audience = self.audience(event);
+        let told = |to: &SessionId| match audience {
+            Audience::All => true,
+            Audience::Seers(mob) => self.sights.sees(*to, mob),
+            Audience::Told(told) => told.contains(to),
+        };
+        players
+            .filter(told)
+            .map(|to| Outgoing::new(to, event.clone()))
             .collect()
+    }
+
+    /// Each of `events` as [`Sim::to_all`] sends it, in order.
+    pub(crate) fn to_all_each(&self, events: &[WorldEvent]) -> Vec<Outgoing> {
+        events.iter().flat_map(|event| self.to_all(event)).collect()
     }
 
     /// Adds `player` of `session` with `vitals`: its entity's birth ([`Birth::Player`]) and its
@@ -250,6 +268,7 @@ impl Sim {
         debug_assert_eq!(vitals.alive(), player.death.is_none(), "two alive bits");
         self.ents.spawn(id, Birth::Player { session, vitals });
         self.players.insert(session, player);
+        self.sights.forget(session);
     }
 
     /// Takes the player of `session` away (rule 4 of `entities.rs`), telling nobody: the player
@@ -257,6 +276,7 @@ impl Sim {
     pub(crate) fn take_player(&mut self, session: SessionId) -> Option<Player> {
         let player = self.players.remove(&session)?;
         self.ents.despawn(player.entity);
+        self.sights.forget(session);
         Some(player)
     }
 
@@ -388,6 +408,7 @@ impl Sim {
         let position = self.ents.brain.get(&id)?.ai.position(now);
         self.ents.despawn(id);
         self.unmark(Marked::Mob(id));
+        self.sights.removed(id);
         Some(position)
     }
 

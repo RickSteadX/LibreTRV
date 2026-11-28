@@ -59,7 +59,8 @@ pub(crate) async fn serve(
 }
 
 async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
-    let mut conn = Conn::new(stream, &shared.conn, shared.telemetry.conn_tally(Role::As));
+    let tally = shared.telemetry.conn_tally(Role::As);
+    let mut conn = Conn::new(stream, &shared.conn, crate::traffic::Role::As, tally);
     debug!("connected");
     let deadline = Instant::now() + shared.timeouts.login;
     let login = tokio::select! {
@@ -87,6 +88,7 @@ async fn run(shared: &Arc<Shared>, stream: TcpStream, conn_id: u64) {
         Ok(Ok(accepted)) => accepted,
     };
     conn.logged_in();
+    conn.count_for(session.account.id);
     if let Some(tally) = conn.tally() {
         tally.set_session(session.tag, session.started);
     }
@@ -243,7 +245,9 @@ async fn login(
         AccountDecision::NeedsRelay(id, state) => return Err(Refusal::ImportNeeded(id, state)),
         AccountDecision::Local(account) => account,
     };
-    // The hub, or the world an admin sent the account to (`world.assign`).
+    // The hub, or the world an admin sent the account to (`world.assign`); no idle stop lands
+    // before the session is assigned there (`crate::travel::end_idle_worlds`).
+    let changing = shared.worlds.idle_lock().read().await;
     let hub = shared.assigned(account.id).await.ok_or(Refusal::NoHub)?;
     let assignment = Assignment {
         world: hub.world.id,
@@ -258,6 +262,7 @@ async fn login(
             CompleteError::Revoked => Refusal::Denied(account_id),
             CompleteError::Random(_) => Refusal::Random,
         })?;
+    drop(changing);
     let followup = Token::in_range(protocol::RESP2_TOKEN_MIN).map_err(|_| Refusal::Random)?;
     let answer = [
         protocol::auth_resp1(*resp1),

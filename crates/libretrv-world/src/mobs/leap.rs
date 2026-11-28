@@ -91,7 +91,7 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let used = (self.ents.brain.get(&id)).and_then(|mind| mind.uses.item(slot));
         let used = used.and_then(|(item, path)| Some((item, content.prefabs.get(path)?)));
-        let Some((item, ability, leap)) = used.and_then(|(i, a)| Some((i, a, a.leap.as_ref()?)))
+        let Some((item, ability, leap)) = used.and_then(|(i, a)| Some((i, a, a.leap.as_deref()?)))
         else {
             return Vec::new();
         };
@@ -121,7 +121,7 @@ impl Sim {
     fn leap_target(&mut self, id: EntityId, ability: &Prefab, now: Instant) -> Option<[f32; 3]> {
         let target = self.ents.brain.get(&id)?.ai.target()?;
         self.player_of(target).filter(|(_, p)| p.in_play())?;
-        let found = *finder::find(self, id, ability.gate_finder.as_ref()?, now).first()?;
+        let found = *finder::find(self, id, ability.gate_finder.as_deref()?, now).first()?;
         self.box_centre(found, now).or_else(|| self.at(found, now))
     }
 

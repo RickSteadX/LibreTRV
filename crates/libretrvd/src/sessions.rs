@@ -853,6 +853,14 @@ impl Registry {
             .find(|session| session.account.id == account && session.phase() == Phase::InWorld)
     }
 
+    /// The worlds the live sessions are assigned to, those on their way among them.
+    pub(crate) fn assigned_worlds(&self) -> std::collections::BTreeSet<WorldId> {
+        let slots = lock(&self.inner.slots);
+        let sessions = slots.values().filter_map(|slot| slot.session.as_ref());
+        let live = sessions.filter(|session| session.phase() != Phase::Ended);
+        live.map(|session| session.assignment().world).collect()
+    }
+
     /// Every session whose world login succeeded, oldest first.
     pub(crate) fn in_world_sessions(&self) -> Vec<Arc<Session>> {
         let mut sessions: Vec<Arc<Session>> = lock(&self.inner.slots)

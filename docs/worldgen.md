@@ -467,7 +467,16 @@ every zone and the Sky Realm), data/ore_layers.yaml (the ore layers), and the or
 `libretrv_world::drops` with data/loot.yaml `blocks`. Under an adventure world's surface run caves; the resource
 block lies in mounds on the ground and on the caves' floors, by the ore layers each zone lists.
 
-In a release build a column takes 1.3 to 1.9 ms to make and about 0.5 ms to encode.
+In a release build a column takes about 0.8 ms to make and encode and 0.4 ms to deflate at level 6 (0.7 ms at 9,
+`world.column_deflate_level`), 1.46 KB on the wire at 6 and 1.36 KB at 9 (2026-11-28, one column of each of 13
+biomes, real decorations; the official server's were about 4.7 KB). The ground keeps what reads cost most: each
+decoration grid square's decoration, each block column's blend (zone, height, water) by map column, and the
+profiles of the block columns read alone, so a body's single-cell reads and the columns made share them; each is
+bounded (at most about 4 MiB a world together) and never changes what the ground gives
+(`the_ground_gives_what_it_gave_before_its_memos`). The ground pool makes a world's entry columns at once on all
+its threads and the world's, then the streams' columns, the worlds in turn and each player's nearest first,
+dropping those no stream asked for in 2 s, at a lower priority than the world threads
+(`libretrv_world::ground_pool`).
 
 ### What the official worlds hold
 
@@ -690,6 +699,10 @@ joined by `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS`, counts only), holding 6 to 9 M 
 cell; it gives each biome's lairs and large dungeons a hex beside its row's, the lair sites' points refused, by why,
 and with every event live each biome's event kits in its draw. A ground keeps its dungeons' cells up to tuning.yaml's
 `dungeons.cells_budget` (4 M cells, ours), the least recently read going first and the one being read always kept.
+The kits' pieces are read from their files through one cache for every kit source, tuning.yaml's
+`caches.piece_cells` (16 M cells, the least recently read going first), emptied after startup's lair links; a world's
+encoded columns and its columns' cell classes have caps of their own there too (`caches.column_memo_mib`,
+`caches.kept_class_columns`). What a cache drops is made again, the same, when it is read.
 The ground's profile names a digest of the kits, the rows, the tuning and how the ground places its dungeons
 (`PLACING_VERSION`), so stored edits sit on the ground they were made on. A world without kits keeps its ground and
 its profile as before.

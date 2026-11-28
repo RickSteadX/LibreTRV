@@ -859,11 +859,11 @@ pub async fn mapdata_ack(conn: &mut ServerConn) -> msgs::WorldPostLoginAck {
 pub async fn joins(world: &mut ServerConn) -> msgs::WorldChannelJoin {
     let join = world.expect(msgs::WorldChannelJoin::TYPE_ID).await;
     let typed = msgs::WorldChannelJoin::from_raw(&join.raw).expect("typed join");
-    let join2 = world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
+    let draw = world.expect(msgs::WorldChannelJoin2::TYPE_ID).await;
     assert_eq!(
-        msgs::WorldChannelJoin2::from_raw(&join2.raw)
-            .expect("typed join2")
-            .unknown_0,
+        msgs::WorldChannelJoin2::from_raw(&draw.raw)
+            .expect("typed draw distance")
+            .draw_distance,
         192
     );
     typed

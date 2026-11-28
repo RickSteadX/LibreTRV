@@ -70,7 +70,7 @@ ProtectHostname=yes
 # AccessPolicy); hiding other users' processes or remapping ids would lock every admin out.
 
 # System calls and sockets.
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallArchitectures=native
 SystemCallErrorNumber=EPERM

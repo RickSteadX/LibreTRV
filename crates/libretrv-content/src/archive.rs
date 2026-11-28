@@ -12,16 +12,20 @@
 //! `prefabs/class/gunslinger.binfab` (doc §1.1). Each `.tfa` is one zlib stream, sync-flushed and
 //! never finished, and an entry's offset and size address the inflated stream (doc §1.4).
 //!
-//! [`Install::open`] walks the install root and parses every index; archives are inflated lazily,
-//! as a whole, on the first read of one of their entries, and kept in a byte-bounded LRU. Every read
-//! is bounds-checked and, by default, verified against the index hash ([`crate::trv_hash`]).
+//! [`Install::open`] walks the install root and parses every index. An archive whose stream is
+//! all stored blocks (every archive of most directories, doc §1.4) is read in place: a file's
+//! bytes are copied out of the blocks that hold them, skipping each block's 5-byte header, with
+//! nothing kept between reads. Any other archive is inflated lazily, as a whole, on the first read
+//! of one of its entries, and kept in a byte-bounded LRU. Every read is bounds-checked and, by
+//! default, verified against the index hash ([`crate::trv_hash`]).
 //!
 //! Only `index.tfi` and `archive<N>.tfa` files are opened, read-only. Directories named `Logs` are
 //! not entered.
 
-use std::collections::{BTreeMap, HashMap, btree_map, hash_map};
+use std::collections::{BTreeMap, btree_map};
 use std::fmt;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -41,8 +45,9 @@ use crate::varint::VarintError;
 /// File name of an archive directory's index.
 pub const INDEX_FILE_NAME: &str = "index.tfi";
 
-/// Default budget of the inflated-archive cache: 512 MiB.
-pub const DEFAULT_CACHE_BUDGET: u64 = 512 << 20;
+/// Default budget of the inflated-archive cache: 64 MiB. Only archives that are not all stored
+/// blocks go through it, stored ones being read in place: 191 of the 3,311 of build 103-457.
+pub const DEFAULT_CACHE_BUDGET: u64 = 64 << 20;
 
 /// Output allowed past the length an archive's index implies before inflating stops with an error.
 /// In build 103-455 every archive inflates to exactly the end of its last file rounded up to 4
@@ -333,7 +338,9 @@ pub struct Install {
     options: InstallOptions,
     archives: Vec<Archive>,
     entries: Vec<Entry>,
-    by_path: HashMap<Box<str>, usize>,
+    /// Entry ids sorted by ASCII-lowercased path, a path repeated (ignoring case) only by its
+    /// first in path order: the lookup by path, without a lowercased copy of every path.
+    by_path: Vec<usize>,
     /// Entry ids sorted by ASCII-lowercased file name, then path; built on first use.
     by_name: OnceLock<Vec<usize>>,
     index_files: usize,
@@ -344,8 +351,37 @@ pub struct Install {
     unreferenced_archives: Vec<String>,
     duplicate_paths: Vec<String>,
     cache: Mutex<ByteLru>,
+    /// Per archive, how its file holds its stream; found on its first read.
+    layouts: Box<[OnceLock<Layout>]>,
     archives_inflated: AtomicU64,
     inflated_bytes: AtomicU64,
+}
+
+/// How an archive's file holds its zlib stream ([`Install::layout`]).
+#[derive(Debug)]
+enum Layout {
+    /// Every block stored and none final, the stream exactly as long as the index implies: its
+    /// files are read in place.
+    Stored(Vec<StoredBlock>),
+    /// Anything else, or a file that could not be looked at: inflated whole.
+    Deflated,
+}
+
+/// One stored block of an archive's stream that holds data.
+#[derive(Debug, Clone, Copy)]
+struct StoredBlock {
+    /// Where its data starts in the inflated stream.
+    start: u64,
+    /// And in the file.
+    file: u64,
+    /// Its length.
+    len: u64,
+}
+
+impl StoredBlock {
+    fn end(&self) -> u64 {
+        self.start + self.len
+    }
 }
 
 impl fmt::Debug for Install {
@@ -436,17 +472,29 @@ impl Install {
         }
 
         entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        let mut by_path = HashMap::with_capacity(entries.len());
-        let mut duplicate_paths = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             archives[entry.archive].entries.push(i);
-            match by_path.entry(entry.path.to_ascii_lowercase().into_boxed_str()) {
-                hash_map::Entry::Vacant(slot) => {
-                    slot.insert(i);
-                }
-                hash_map::Entry::Occupied(_) => duplicate_paths.push(entry.path.to_string()),
-            }
         }
+        // Ids are in path order: of paths equal but for case, the first in path order leads.
+        let mut by_path: Vec<usize> = (0..entries.len()).collect();
+        let lower_path = |&i: &usize| &*entries[i].path;
+        by_path.sort_unstable_by(|a, b| {
+            cmp_ignore_ascii_case(lower_path(a), lower_path(b)).then(a.cmp(b))
+        });
+        let mut repeated = Vec::new();
+        by_path.dedup_by(|later, first| {
+            let same = entries[*later]
+                .path
+                .eq_ignore_ascii_case(&entries[*first].path);
+            if same {
+                repeated.push(*later);
+            }
+            same
+        });
+        repeated.sort_unstable();
+        let duplicate_paths: Vec<String> = (repeated.iter())
+            .map(|&i| entries[i].path.to_string())
+            .collect();
         if let Some(first) = duplicate_paths.first() {
             tracing::warn!(
                 count = duplicate_paths.len(),
@@ -472,6 +520,7 @@ impl Install {
         );
         Ok(Self {
             cache: Mutex::new(ByteLru::new(options.cache_budget_bytes)),
+            layouts: archives.iter().map(|_| OnceLock::new()).collect(),
             root,
             options,
             archives,
@@ -518,9 +567,10 @@ impl Install {
     /// The entry at an install-relative path. Case is ignored, `\` counts as `/`, and a leading
     /// `./` or `/` is dropped.
     pub fn entry(&self, path: &str) -> Option<&Entry> {
-        self.by_path
-            .get(normalize_path(path).as_str())
-            .and_then(|&i| self.entries.get(i))
+        let path = normalize_path(path);
+        let found = (self.by_path)
+            .binary_search_by(|&i| cmp_ignore_ascii_case(&self.entries[i].path, &path));
+        found.ok().map(|at| &self.entries[self.by_path[at]])
     }
 
     /// Entries whose path matches a glob, in path order. Matching ignores case and `*` also
@@ -550,7 +600,8 @@ impl Install {
         let ids = self.by_name.get_or_init(|| {
             let mut ids: Vec<usize> = (0..self.entries.len()).collect();
             // Ids are in path order, so they order entries of the same name by path.
-            ids.sort_by_cached_key(|&i| (self.entries[i].name().to_ascii_lowercase(), i));
+            let name = |&i: &usize| self.entries[i].name();
+            ids.sort_unstable_by(|a, b| cmp_ignore_ascii_case(name(a), name(b)).then(a.cmp(b)));
             ids
         });
         let first =
@@ -602,8 +653,8 @@ impl Install {
         self.read_entry(entry)
     }
 
-    /// Reads one entry through the archive cache, bounds-checked and (unless disabled) verified
-    /// against its index hash.
+    /// Reads one entry, in place from an archive of stored blocks, else through the archive
+    /// cache; bounds-checked and (unless disabled) verified against its index hash.
     pub fn read_entry(&self, entry: &Entry) -> Result<Bytes, Error> {
         if !self.owns_entry(entry) {
             return Err(Error::ForeignHandle);
@@ -612,6 +663,11 @@ impl Install {
             .archives
             .get(entry.archive)
             .ok_or(Error::ForeignHandle)?;
+        if let Layout::Stored(blocks) = self.layout(entry.archive, archive) {
+            let path = self.archive_file(archive);
+            let file = File::open(&path).map_err(Error::io(&path))?;
+            return self.read_stored(&file, blocks, entry, archive);
+        }
         let data = self.cached_archive(entry.archive, archive)?;
         let file = self.extract(&data, entry, archive)?;
         if file.len().saturating_mul(2) >= data.len() {
@@ -621,6 +677,13 @@ impl Install {
         }
     }
 
+    /// Whether `archive` is read in place: its stream is all stored blocks, none final, exactly
+    /// as long as its index implies. Looks at the file on the first call.
+    pub fn in_place(&self, archive: &Archive) -> bool {
+        let id = self.archives.iter().position(|a| std::ptr::eq(a, archive));
+        id.is_some_and(|id| matches!(self.layout(id, archive), Layout::Stored(_)))
+    }
+
     /// Inflates a whole archive from disk, bypassing the cache.
     ///
     /// Fails if the stream is corrupt, shorter than its index needs, or over 1 MiB longer.
@@ -628,10 +691,7 @@ impl Install {
         if !self.owns_archive(archive) {
             return Err(Error::ForeignHandle);
         }
-        let file = self
-            .root
-            .join(&*archive.dir)
-            .join(archive_file_name(archive.number));
+        let file = self.archive_file(archive);
         let compressed = fs::read(&file).map_err(Error::io(&file))?;
         let expected = usize::try_from(archive.expected_len()).unwrap_or(usize::MAX);
         let inflated = inflate::inflate_zlib(
@@ -670,7 +730,8 @@ impl Install {
     }
 
     /// Reads many entries with one inflation per archive, in offset order, bypassing the cache;
-    /// each item is the entry and its checked bytes, which share the archive buffer.
+    /// each item is the entry and its checked bytes, which share the archive buffer. An archive of
+    /// stored blocks is read in place instead, a file at a time.
     pub fn scan<'a>(&'a self, entries: impl IntoIterator<Item = &'a Entry>) -> Scan<'a> {
         let mut queue: Vec<&'a Entry> = entries.into_iter().collect();
         queue.sort_by_key(|entry| (entry.archive, entry.offset, entry.size));
@@ -721,6 +782,79 @@ impl Install {
             .contains(&std::ptr::from_ref(archive))
     }
 
+    /// The `.tfa` file of `archive`.
+    fn archive_file(&self, archive: &Archive) -> PathBuf {
+        self.root
+            .join(&*archive.dir)
+            .join(archive_file_name(archive.number))
+    }
+
+    /// How the archive `id`'s file holds its stream, looked at on the first call: a file that
+    /// cannot be opened or read counts as deflated, so that the inflating read reports why.
+    fn layout(&self, id: usize, archive: &Archive) -> &Layout {
+        self.layouts[id].get_or_init(|| {
+            let found = File::open(self.archive_file(archive)).and_then(|file| {
+                let len = file.metadata()?.len();
+                stored_blocks(&file, len, archive.expected_len())
+            });
+            match found {
+                Ok(Some(blocks)) => Layout::Stored(blocks),
+                Ok(None) | Err(_) => Layout::Deflated,
+            }
+        })
+    }
+
+    /// The entry's bytes read in place from `file`, the archive's file whose stream is `blocks`,
+    /// optionally hash-verified.
+    fn read_stored(
+        &self,
+        file: &File,
+        blocks: &[StoredBlock],
+        entry: &Entry,
+        archive: &Archive,
+    ) -> Result<Bytes, Error> {
+        let start = u64::from(entry.offset);
+        let end = start + u64::from(entry.size);
+        let held = blocks.last().map_or(0, StoredBlock::end);
+        if end > held {
+            return Err(Error::ArchiveTooShort {
+                archive: archive.path(),
+                actual: held,
+                required: end,
+            });
+        }
+        let mut out = vec![0u8; entry.size as usize];
+        let (mut at, mut filled) = (start, 0);
+        let mut block = blocks.partition_point(|block| block.end() <= start);
+        while filled < out.len() {
+            let Some(held) = blocks.get(block) else {
+                break;
+            };
+            let within = at - held.start;
+            let n = usize::try_from((held.len - within).min(end - at)).unwrap_or(usize::MAX);
+            read_exact_at(file, &mut out[filled..filled + n], held.file + within)
+                .map_err(Error::io(self.archive_file(archive)))?;
+            (at, filled, block) = (at + n as u64, filled + n, block + 1);
+        }
+        self.verified(entry, Bytes::from(out))
+    }
+
+    /// `file`, the bytes of `entry`, unless they fail the hash check.
+    fn verified(&self, entry: &Entry, file: Bytes) -> Result<Bytes, Error> {
+        if self.options.verify_hashes {
+            let actual = trv_hash(&file);
+            if actual != entry.hash {
+                return Err(Error::HashMismatch {
+                    path: entry.path.to_string(),
+                    expected: entry.hash,
+                    actual,
+                });
+            }
+        }
+        crate::pack::note_read(&entry.path);
+        Ok(file)
+    }
+
     fn lock_cache(&self) -> MutexGuard<'_, ByteLru> {
         // The cache holds no invariant a panic elsewhere could break; keep using it.
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
@@ -751,19 +885,67 @@ impl Install {
                 required: end,
             });
         };
-        let file = data.slice(start..end);
-        if self.options.verify_hashes {
-            let actual = trv_hash(&file);
-            if actual != entry.hash {
-                return Err(Error::HashMismatch {
-                    path: entry.path.to_string(),
-                    expected: entry.hash,
-                    actual,
-                });
-            }
-        }
-        Ok(file)
+        self.verified(entry, data.slice(start..end))
     }
+}
+
+/// The data blocks of the zlib stream in `file` (`len` bytes) when every block is stored and none
+/// is final, and their data come to exactly `expected` bytes; `None` otherwise. Each header is
+/// read in place: stored blocks keep every later header on a byte boundary, and the bits after a
+/// header's three are padding, which inflaters ignore.
+fn stored_blocks(file: &File, len: u64, expected: u64) -> io::Result<Option<Vec<StoredBlock>>> {
+    let mut zlib = [0u8; 2];
+    if len < 2 {
+        return Ok(None);
+    }
+    read_exact_at(file, &mut zlib, 0)?;
+    let [cmf, flg] = zlib;
+    let deflate = cmf & 0x0F == 8 && cmf >> 4 <= 7;
+    if !deflate || flg & 0x20 != 0 || u16::from_be_bytes(zlib) % 31 != 0 {
+        return Ok(None);
+    }
+    let (mut blocks, mut pos, mut start) = (Vec::new(), 2u64, 0u64);
+    while pos < len {
+        let mut header = [0u8; 5];
+        if len - pos < 5 {
+            return Ok(None);
+        }
+        read_exact_at(file, &mut header, pos)?;
+        let [kind, l0, l1, n0, n1] = header;
+        let size = u16::from_le_bytes([l0, l1]);
+        // Final bit 0, type 00 (stored), and the length's complement.
+        if kind & 0b111 != 0 || size != !u16::from_le_bytes([n0, n1]) {
+            return Ok(None);
+        }
+        let (data, size) = (pos + 5, u64::from(size));
+        if size > len - data {
+            return Ok(None);
+        }
+        if size > 0 {
+            blocks.push(StoredBlock {
+                start,
+                file: data,
+                len: size,
+            });
+        }
+        (pos, start) = (data + size, start + size);
+    }
+    Ok((start == expected).then_some(blocks))
+}
+
+/// Reads exactly `buf.len()` bytes of `file` at `offset`.
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)
+}
+
+/// Reads exactly `buf.len()` bytes of `file` at `offset` (each caller opens its own handle).
+#[cfg(not(unix))]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = file;
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(buf)
 }
 
 impl<'a> IntoIterator for &'a Install {
@@ -779,8 +961,18 @@ impl<'a> IntoIterator for &'a Install {
 pub struct Scan<'a> {
     install: &'a Install,
     queue: std::vec::IntoIter<&'a Entry>,
-    /// The archive being read: its id and its data, or `None` after it failed.
-    current: Option<(usize, Option<Bytes>)>,
+    /// The archive being read: its id and how.
+    current: Option<(usize, Held<'a>)>,
+}
+
+/// How a [`Scan`] holds the archive it reads.
+enum Held<'a> {
+    /// Inflated whole.
+    Inflated(Bytes),
+    /// Open, its stored blocks read in place.
+    Stored(File, &'a [StoredBlock]),
+    /// Failed for an earlier entry.
+    Failed,
 }
 
 impl fmt::Debug for Scan<'_> {
@@ -804,16 +996,30 @@ impl<'a> Iterator for Scan<'a> {
             return Some((entry, Err(Error::ForeignHandle)));
         };
         if self.current.as_ref().map(|(id, _)| *id) != Some(entry.archive) {
-            match install.inflate_archive(archive) {
-                Ok(inflated) => self.current = Some((entry.archive, Some(inflated.data))),
+            let held = match install.layout(entry.archive, archive) {
+                Layout::Stored(blocks) => {
+                    let path = install.archive_file(archive);
+                    File::open(&path)
+                        .map(|file| Held::Stored(file, blocks))
+                        .map_err(Error::io(&path))
+                }
+                Layout::Deflated => install
+                    .inflate_archive(archive)
+                    .map(|inflated| Held::Inflated(inflated.data)),
+            };
+            match held {
+                Ok(held) => self.current = Some((entry.archive, held)),
                 Err(err) => {
-                    self.current = Some((entry.archive, None));
+                    self.current = Some((entry.archive, Held::Failed));
                     return Some((entry, Err(err)));
                 }
             }
         }
         let extracted = match &self.current {
-            Some((_, Some(data))) => install.extract(data, entry, archive),
+            Some((_, Held::Inflated(data))) => install.extract(data, entry, archive),
+            Some((_, Held::Stored(file, blocks))) => {
+                install.read_stored(file, blocks, entry, archive)
+            }
             _ => Err(Error::ArchiveUnavailable {
                 archive: archive.path(),
             }),
@@ -1044,6 +1250,12 @@ pub(crate) mod tests {
     /// index per directory, `.blueprint` files in `archive1.tfa` (to exercise several archives per
     /// directory) and the rest in `archive0.tfa`, each file 4-byte aligned.
     pub(crate) fn write_install(root: &Path, files: &[(&str, Vec<u8>)]) {
+        write_install_at(root, files, 6);
+    }
+
+    /// [`write_install`] with the archives deflated at `level`: 0 gives stored blocks, as most of
+    /// the client's directories hold.
+    fn write_install_at(root: &Path, files: &[(&str, Vec<u8>)], level: u32) {
         type Members<'a> = Vec<(&'a str, &'a [u8])>;
         let mut layout: BTreeMap<(&str, u32), Members<'_>> = BTreeMap::new();
         for (path, data) in files {
@@ -1065,7 +1277,7 @@ pub(crate) mod tests {
             fs::create_dir_all(&path).expect("mkdir");
             fs::write(
                 path.join(archive_file_name(*number)),
-                sync_flushed(&stream, 6),
+                sync_flushed(&stream, level),
             )
             .expect("write");
             indexes.entry(d).or_default().extend(index_bytes(&records));
@@ -1177,6 +1389,77 @@ pub(crate) mod tests {
         assert_eq!(stats.cache.archives_held, 3);
         install.read("prefabs/class/knight.binfab").expect("read");
         assert_eq!(install.stats().archives_inflated, 3);
+    }
+
+    #[test]
+    fn stored_archives_read_in_place_as_inflated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // A file over several stored blocks, and small ones on either side of it.
+        let big: Vec<u8> = (0..300_001u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        let files = vec![
+            ("prefabs/a.binfab", b"\x08\x05$Gun!\x1e".to_vec()),
+            ("prefabs/big.binfab", big),
+            ("prefabs/c.binfab", vec![0x1E; 70_000]),
+            ("prefabs/d.blueprint", Vec::new()),
+            ("models/e.gr2", b"granny".to_vec()),
+        ];
+        write_install_at(dir.path(), &files, 0);
+        let install = Install::open(dir.path()).expect("open");
+        for (id, archive) in install.archives().iter().enumerate() {
+            assert!(matches!(install.layout(id, archive), Layout::Stored(_)));
+            // Each entry as the whole inflated archive holds it.
+            let inflated = install.inflate_archive(archive).expect("inflate").data;
+            for entry in install.archive_entries(archive) {
+                let (start, end) = (
+                    entry.offset() as usize,
+                    (entry.offset() + entry.size()) as usize,
+                );
+                let read = install.read_entry(entry).expect("read");
+                assert_eq!(read.as_ref(), &inflated[start..end], "{}", entry.path());
+            }
+        }
+        for (entry, data) in install.scan(install.iter()) {
+            let expected = &files
+                .iter()
+                .find(|(p, _)| *p == entry.path())
+                .expect("known")
+                .1;
+            assert_eq!(data.expect("data").as_ref(), expected.as_slice());
+        }
+        assert_eq!(install.stats().cache.archives_held, 0);
+        // A cut stored stream is inflated instead, which tells what is wrong.
+        let path = dir.path().join("prefabs/archive0.tfa");
+        let whole = fs::read(&path).expect("read");
+        fs::write(&path, &whole[..whole.len() / 2]).expect("write");
+        let cut = Install::open(dir.path()).expect("open");
+        let (id, archive) = (cut.archives().iter().enumerate())
+            .find(|(_, a)| a.path() == "prefabs/archive0.tfa")
+            .expect("archive");
+        assert!(matches!(cut.layout(id, archive), Layout::Deflated));
+        assert!(matches!(
+            cut.read("prefabs/c.binfab"),
+            Err(Error::ArchiveTooShort { .. })
+        ));
+    }
+
+    #[test]
+    fn a_path_repeated_but_for_case_finds_the_first_in_path_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = vec![
+            ("prefabs/a/x.binfab", b"lower".to_vec()),
+            ("Prefabs/A/X.binfab", b"upper".to_vec()),
+            ("Prefabs/b.binfab", b"b".to_vec()),
+        ];
+        write_install(dir.path(), &files);
+        let install = Install::open(dir.path()).expect("open");
+        assert_eq!(install.duplicate_paths(), ["prefabs/a/x.binfab"]);
+        let found = install.entry("PREFABS\\a\\x.BINFAB").expect("entry");
+        assert_eq!(found.path(), "Prefabs/A/X.binfab");
+        assert_eq!(
+            install.read("prefabs/b.binfab").expect("read").as_ref(),
+            b"b"
+        );
+        assert!(install.entry("prefabs/a").is_none());
     }
 
     #[test]

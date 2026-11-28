@@ -33,7 +33,9 @@
 //!
 //! trvd only listens: it never opens an outbound connection. Every accepted connection is
 //! checked against `access.allowed_cidrs` (IPv4-mapped peers as IPv4) and a per-address
-//! connection cap before a byte is read; the frame, message and silence limits are `net`'s.
+//! connection cap before a byte is read; the frame, message and silence limits are `net`'s. The
+//! byte accounting (`traffic`) reads its connections' TCP state from the local kernel over a
+//! netlink socket, no network connection.
 
 #![warn(missing_docs)]
 
@@ -43,6 +45,7 @@ pub(crate) mod chat;
 pub mod cli;
 pub(crate) mod clubs;
 pub mod config;
+pub mod content_pack;
 pub mod logging;
 pub(crate) mod net;
 pub mod notify;
@@ -53,9 +56,11 @@ pub mod server;
 pub(crate) mod sessions;
 pub mod startup;
 pub(crate) mod store_actor;
+pub(crate) mod tcp_state;
 pub mod telemetry;
 pub(crate) mod token;
 pub(crate) mod tower;
+pub(crate) mod traffic;
 pub(crate) mod travel;
 pub mod world;
 pub(crate) mod world_threads;
@@ -68,7 +73,8 @@ pub use libretrv_world;
 pub use net::canonical_ip;
 pub use notify::{NoopNotifier, Notification, Notifier, RecordingNotifier, SystemdNotifier};
 pub use server::{
-    Limits, RunError, RunningServer, ServerBuilder, StartError, Timeouts, WorldEndpoint,
+    Budget, BudgetPeriod, Limits, RunError, RunningServer, ServerBuilder, StartError, Timeouts,
+    WorldEndpoint,
 };
 pub use world::classes::{ClassNumbering, ClassNumberingError};
 pub use world::columns::{

@@ -35,6 +35,7 @@ ai:
   birth_drop: 16.0            # most a birth is set down onto the ground under it; ours
   boss_recovery_ms: 900       # a boss rests this long after a move's hit; ours
   crowd_step: 0.2             # a crowd's push is told anew when it changes by more, in blocks a second; ours
+  transform_on_steer: true    # whether a mob's every start and steer carries where it is (0x2E) and restarts its transform_period, as ours did; false: they leave it to the transform's own timer, its stops alone carry it, as the official server sent them (OBSERVED aw capture 2026-11-26: 525 of 16,034 mob SetVelocity frames held a 0x2E; s8-mob-motion 3.2, 4.1)
 
 # An admin's !spawn: where its mobs stand beside the player, one to an offset.
 admin_spawn:
@@ -45,6 +46,8 @@ admin_spawn:
 world:
   max_mobs: 160               # the most one world keeps; ours: the spawner's awake_cap and the dungeons' woken mobs
   titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; ours
+  mob_view_enter: 86.0        # a player is shown a mob once it is this near on the ground plane (libretrv_world::instance's sight); OBSERVED aw capture 2026-11-26: 8,100 mob spawns 66 to 99 blocks out, median 86, q90 92
+  mob_view_leave: 92.0        # and told it is gone once it is farther; 0 shows every mob to every player; OBSERVED: 7,975 drops 64 to 111 blocks out, median 92, q90 99
 
 # The columns' residents (libretrv_world::spawner); where they live is data/spawn_layers.yaml's and biomes.yaml's.
 spawner:
@@ -54,6 +57,7 @@ spawner:
   sleep_after_ms: 15000       # for this long; ours
   awake_per_player: 24        # the most awake a living player, the nearest first; ours: a lone player in the densest zones (0.42 to 0.49 points a column) has about 24 points within the wake radius
   awake_cap: 128              # the most awake in one world; ours: a few players in the densest zones, the mobs' AI cost bounded
+  populate_per_tick: 32       # columns of the stream circles laid ahead a tick, nearest first; each check lays the waking reach whole; ours
 
 # Where a hex's lairs may stand (libretrv_world::adventure::dungeons), the dungeons' runs
 # (libretrv_world::dungeon_runs), and the cells of them a ground keeps.
@@ -254,3 +258,10 @@ turf:
   height: 16                  # blocks up and down around a player; OBSERVED 18 below to 16 above
   to_dirt: 0.087              # a minute, each grass cell under a solid one; OBSERVED 5,345 changes over 61,514 cell-minutes
   to_grass: 0.13              # a minute, each dirt cell under air; OBSERVED 110 changes over 850 cell-minutes
+
+# The most trvd's caches keep; what one drops it remakes, the same, when it is read again. A small
+# machine sets these lower and spends the remaking's CPU instead.
+caches:
+  piece_cells: 16000000       # cells of dungeon pieces read from their files, 16 bytes each, every kit source's together, the least recently read dropped past it, and none kept from startup's lair links; ours, as the source the placements read through before the sources shared one
+  column_memo_mib: 64         # encoded map columns a world keeps, the least recently read dropped past it; ours
+  kept_class_columns: null    # map columns whose cell classes a world keeps for walks and stands, the least recently read dropped past it; null keeps every one (ours)

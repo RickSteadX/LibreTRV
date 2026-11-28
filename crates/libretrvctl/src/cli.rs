@@ -109,6 +109,9 @@ pub enum Command {
     /// Show what trvd measured of its own work.
     #[command(subcommand)]
     Server(ServerCommand),
+    /// Show the bytes each player's connections moved on the wire, their round trips and
+    /// resends, the totals and the budget (network.budget) with its projection; it only reads.
+    Net,
     /// Read trvd's telemetry: the client calls it left unanswered, its potential issues and
     /// what players use, over a window; it only reads.
     #[command(subcommand)]

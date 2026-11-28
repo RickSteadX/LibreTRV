@@ -2,7 +2,8 @@
 //! is first made for the world, and keeps them while the world is loaded.
 //!
 //! A column's residents ([`populate`]) are drawn from the world's seed and the column alone, when
-//! it first lies in a living player's stream circle. An official adventure zone's come from the
+//! it first lies in a living player's stream circle: up to `populate_per_tick` columns a tick,
+//! nearest first, and at each check every column a waking player might reach at once. An official adventure zone's come from the
 //! spawn layers its template lists (WORLD_DATA f9; data/spawn_layers.yaml, [`SpawnLayers`]): each
 //! layer lays its density of single-mob points per column, 6 or more blocks apart, each mob drawn
 //! by weight, on the ground's top, the canopy's within a layer's band, or the sea floor; some are
@@ -744,6 +745,13 @@ pub(crate) struct Spawner {
     pub(crate) buried: HashSet<[i32; 3]>,
     /// The homes of the residents killed since the last write ([`Spawner::unsaved`]).
     unsaved: Vec<[i32; 3]>,
+    /// The stream circle's column offsets, nearest first (`crate::stream::stream_offsets`), made
+    /// at the first need.
+    pub(crate) circle: Vec<[i32; 2]>,
+    /// The column each living player stood in when every column of its circle had its residents.
+    pub(crate) laid_around: HashMap<crate::events::SessionId, [i32; 2]>,
+    /// The columns populated since the last check, for its log.
+    pub(crate) laid: usize,
 }
 
 impl Spawner {
@@ -790,6 +798,12 @@ impl Spawner {
                 *state = State::Asleep;
             }
         }
+    }
+
+    /// Whether a resident rests till after `now`.
+    pub(crate) fn resting_past(&self, now: Instant) -> bool {
+        let mut states = self.columns.values().flatten().map(|(_, state)| *state);
+        states.any(|state| matches!(state, State::Resting(due) if due > now))
     }
 
     /// The resident of the mob `entity`, awake, set to `state`.

@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use libretrv_content::Install;
 use libretrv_content::blueprint::{self, Blueprint};
@@ -362,10 +362,11 @@ struct Opened {
 }
 
 enum Source {
-    /// Read from the install at `root`, opened and indexed on first use.
+    /// Read from the install at `root`, opened and indexed for each use and dropped after it
+    /// ([`Blueprints::hold`] keeps it for several).
     Install {
         root: PathBuf,
-        opened: OnceLock<Result<Box<Opened>, String>>,
+        opened: Mutex<Weak<Opened>>,
     },
     /// A fixed set, by folded name (the name as given, and the blueprint).
     Fixed(BTreeMap<String, (String, Arc<Blueprint>)>),
@@ -376,13 +377,18 @@ pub struct Blueprints {
     source: Source,
 }
 
+/// The install of a [`Blueprints`], kept open while this lives ([`Blueprints::hold`]).
+pub(crate) struct Held {
+    _opened: Option<Arc<Opened>>,
+}
+
 impl std::fmt::Debug for Blueprints {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.source {
             Source::Install { root, opened } => f
                 .debug_struct("Blueprints")
                 .field("install", root)
-                .field("opened", &opened.get().map(|opened| opened.is_ok()))
+                .field("open", &Self::open_now(opened))
                 .finish(),
             Source::Fixed(set) => f
                 .debug_struct("Blueprints")
@@ -393,13 +399,14 @@ impl std::fmt::Debug for Blueprints {
 }
 
 impl Blueprints {
-    /// The blueprints of the install at `root` (read-only), opened and indexed on first use.
+    /// The blueprints of the install at `root` (read-only), opened and indexed at each use, so
+    /// that its index is not kept between an admin's commands.
     #[must_use]
     pub fn from_install(root: impl AsRef<Path>) -> Self {
         Self {
             source: Source::Install {
                 root: root.as_ref().to_owned(),
-                opened: OnceLock::new(),
+                opened: Mutex::new(Weak::new()),
             },
         }
     }
@@ -421,31 +428,47 @@ impl Blueprints {
         }
     }
 
-    fn opened<'a>(
-        root: &Path,
-        opened: &'a OnceLock<Result<Box<Opened>, String>>,
-    ) -> Result<&'a Opened, BlueprintError> {
-        opened
-            .get_or_init(|| {
-                let install = Install::open(root).map_err(|error| error.to_string())?;
-                let index = BlueprintIndex::from_paths(
-                    install
-                        .entries(BLUEPRINT_PATTERN)
-                        .map_err(|error| error.to_string())?
-                        .map(libretrv_content::Entry::path),
-                );
-                tracing::info!(
-                    blueprints = index.len(),
-                    "blueprint index built from the install"
-                );
-                Ok(Box::new(Opened { install, index }))
-            })
-            .as_deref()
-            .map_err(|error| BlueprintError::Unavailable(error.clone()))
+    /// Keeps the install open, for several uses in a row (a stamp's blueprint, then its
+    /// prefabs), until the result is dropped. Blocking: it may open the install.
+    pub(crate) fn hold(&self) -> Result<Held, BlueprintError> {
+        let opened = match &self.source {
+            Source::Fixed(_) => None,
+            Source::Install { root, opened } => Some(Self::opened(root, opened)?),
+        };
+        Ok(Held { _opened: opened })
     }
 
-    /// The blueprint `name` (its file stem, case ignored), decoded. Blocking: the first call
-    /// opens the install, and each reads an archive.
+    /// The install open now, else opened and indexed: kept only while a use holds it.
+    fn opened(root: &Path, opened: &Mutex<Weak<Opened>>) -> Result<Arc<Opened>, BlueprintError> {
+        let mut weak = opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(open) = weak.upgrade() {
+            return Ok(open);
+        }
+        let unavailable =
+            |error: libretrv_content::Error| BlueprintError::Unavailable(error.to_string());
+        let install = Install::open(root).map_err(unavailable)?;
+        let paths = install.entries(BLUEPRINT_PATTERN).map_err(unavailable)?;
+        let index = BlueprintIndex::from_paths(paths.map(libretrv_content::Entry::path));
+        tracing::debug!(
+            blueprints = index.len(),
+            "blueprint index built from the install"
+        );
+        let open = Arc::new(Opened { install, index });
+        *weak = Arc::downgrade(&open);
+        Ok(open)
+    }
+
+    /// Whether a use holds the install open now.
+    fn open_now(opened: &Mutex<Weak<Opened>>) -> bool {
+        opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .strong_count()
+            > 0
+    }
+
+    /// The blueprint `name` (its file stem, case ignored), decoded. Blocking: it opens the
+    /// install unless a [`Blueprints::hold`] keeps it, and reads an archive.
     pub(crate) fn load(&self, name: &str) -> Result<Arc<Blueprint>, BlueprintError> {
         match &self.source {
             Source::Fixed(set) => set
@@ -467,8 +490,8 @@ impl Blueprints {
     }
 
     /// Whether the prefab `path` (relative to `prefabs/`, no extension) is in the install, so that
-    /// a stamp's object can be spawned from it: always for a fixed set, and when the install is
-    /// not open. Blocking on first use, like [`Blueprints::load`].
+    /// a stamp's object can be spawned from it: always for a fixed set, and when the install
+    /// does not open. Blocking, like [`Blueprints::load`].
     pub(crate) fn has_prefab(&self, path: &str) -> bool {
         match &self.source {
             Source::Fixed(_) => true,
@@ -482,7 +505,7 @@ impl Blueprints {
     }
 
     /// At most `max` names starting with `prefix` (case ignored), in order, and how many do.
-    /// Blocking on first use, like [`Blueprints::load`].
+    /// Blocking, like [`Blueprints::load`].
     pub(crate) fn names(
         &self,
         prefix: &str,
@@ -913,5 +936,36 @@ mod tests {
             missing.names("t", 10),
             Err(BlueprintError::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn the_install_is_kept_open_only_while_a_use_holds_it() {
+        use libretrv_content::{inflate, trv_hash, varint};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("blueprints");
+        std::fs::create_dir_all(&folder).unwrap();
+        let body = b"not decoded".to_vec();
+        let name = b"hut.blueprint";
+        let mut index = Vec::new();
+        varint::write_uleb(name.len() as u64, &mut index);
+        index.extend_from_slice(name);
+        for value in [0, 0, body.len() as u64, u64::from(trv_hash(&body))] {
+            varint::write_uleb(value, &mut index);
+        }
+        std::fs::write(folder.join("index.tfi"), index).unwrap();
+        let stream = inflate::deflate_unfinished(&body, 0).unwrap();
+        std::fs::write(folder.join("archive0.tfa"), stream).unwrap();
+        let blueprints = Blueprints::from_install(dir.path());
+        let open = || match &blueprints.source {
+            Source::Install { opened, .. } => Blueprints::open_now(opened),
+            Source::Fixed(_) => true,
+        };
+        assert_eq!(blueprints.names("h", 10), Ok((vec!["hut".to_owned()], 1)));
+        assert!(!open(), "dropped after the use");
+        let held = blueprints.hold().unwrap();
+        assert!(open());
+        assert!(!blueprints.has_prefab("nothing/here") && open());
+        drop(held);
+        assert!(!open());
     }
 }

@@ -36,7 +36,7 @@ use super::walker::{self, Walker};
 use super::{EntitySpawn, InheritedStats, distance};
 use crate::effects::{NO_CASTER, Via};
 use crate::entities::Birth;
-use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+use crate::events::{EntityId, Outgoing, WorldEvent};
 use crate::instance::{Sim, Vitals};
 use crate::mobs::sheet::{MOVEMENT_SPEED, MobSheet, SheetChange};
 use crate::mobs::{Act, TICK};
@@ -281,7 +281,7 @@ impl Sim {
             let walker = Walker::born(id, prefab, &spawn, stands, &sheet, now, data);
             minion.walker = Some(Box::new(walker.with(&items)));
         }
-        let told: Vec<SessionId> = self.players.keys().copied().collect();
+        let told = self.told_of_cast(spawn.caster);
         let birth = Birth::Minion {
             prefab,
             spawn: &spawn,

@@ -194,7 +194,7 @@ fn stand_ins(data: &Data) -> Prefabs {
         };
         let ability = shoots.then(|| Prefab {
             path: prefab_key(&mob.ability),
-            shooter: Some(firefly_shooter()),
+            shooter: Some(Box::new(firefly_shooter())),
             ..Prefab::default()
         });
         std::iter::once(body).chain(ability)
@@ -235,20 +235,16 @@ fn stand_ins(data: &Data) -> Prefabs {
 ///
 /// [`WorldError`] when the install or one of its tables cannot be read.
 pub fn from_install(install: &Path) -> Result<Arc<WorldContent>, WorldError> {
-    let install = Install::open(install)?;
-    Ok(Arc::new(WorldContent::from_install(&install, LOCALE)?))
+    of_install(&Install::open(install)?)
 }
 
-/// The content `source` names.
+/// [`from_install`] of an install already open.
 ///
 /// # Errors
 ///
-/// As [`from_install`].
-pub fn load(source: ContentSource, install: &Path) -> Result<Arc<WorldContent>, WorldError> {
-    match source {
-        ContentSource::Install => from_install(install),
-        ContentSource::Placeholder => Ok(placeholder()),
-    }
+/// [`WorldError`] when one of its tables cannot be read.
+pub fn of_install(install: &Install) -> Result<Arc<WorldContent>, WorldError> {
+    Ok(Arc::new(WorldContent::from_install(install, LOCALE)?))
 }
 
 #[cfg(test)]
@@ -283,6 +279,5 @@ mod tests {
     fn a_missing_install_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(from_install(&dir.path().join("nowhere")).is_err());
-        assert!(load(ContentSource::Placeholder, &dir.path().join("nowhere")).is_ok());
     }
 }

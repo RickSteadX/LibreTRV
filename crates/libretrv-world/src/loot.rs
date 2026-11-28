@@ -161,6 +161,11 @@ pub(crate) struct LootClock {
 }
 
 impl LootClock {
+    /// Whether no cube flies or waits and no item waits to be noticed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.flying.is_empty() && self.unnoticed.is_empty() && self.waiting.is_empty()
+    }
+
     /// `cube` at `at` flies until `until`.
     pub(crate) fn fly(&mut self, cube: EntityId, at: Position, until: Instant) {
         self.flying.push((until, cube, at));

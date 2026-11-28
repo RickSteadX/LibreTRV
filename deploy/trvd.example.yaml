@@ -32,6 +32,14 @@ world:
   # tier's), and it goes once its last player leaves. The Shadow Tower's lobby and runs never
   # expire. 0 keeps every world.
   lifetime: 120
+  # Minutes an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty before
+  # it stops, freeing its thread and port; its next visit within its lifetime brings it back as
+  # it was (edits, cleared dungeons, fog). 0 keeps them loaded. Every empty world sleeps anyway.
+  idle_stop: 10
+  # Whether a world that falls asleep (nobody in it, nothing moving) lets go of its ground's
+  # caches, made again the same when a player comes back, at some CPU then. Worth it on a small
+  # machine.
+  shed_on_rest: false
   # Address handed to clients in the world assignment (NM_WORLD_INFO, "<address>:<port>"). Every
   # player must reach it, including the client on this host, so use the LAN or WireGuard address
   # rather than 127.0.0.1 once a second machine plays. The official server sends a trovegame.com
@@ -120,9 +128,18 @@ world:
   # default.
   # map_stream: false
   # How far around a player columns are streamed, in blocks (16 to 512): a circle of whole
-  # columns, 12 of them at 192 as the official hub had. A column that leaves the circle goes again
-  # when it comes back, as the official server sent it.
+  # columns, 12 of them at 192 as the official hub had, or less when the player's client reports
+  # a smaller draw distance (at least 96). A column counts as held until the client may have
+  # dropped it (1.15 x the draw distance, squared), and goes again when it comes back.
   # map_stream_radius: 192
+  # The deflate level of the generated map columns, 1 to 9: 6, the official server's, by default.
+  # 9 sends about 7 % fewer column bytes for about 0.3 ms more of a core per new column; on a
+  # metered uplink take 9.
+  # column_deflate_level: 6
+  # Compress the map-data frames after the entry's map data (flag 1), as the official server
+  # compressed its map-data frames: about 10 to 25 % fewer column bytes, for some 40 µs of CPU a
+  # column and about 300 KiB a player. On by default; false sends them plain.
+  # map_deflate: true
   # The official hub's columns past the entry's: every column a capture's walk around the hub
   # received, cut by `trvcap map-columns` from the redacted session. With generated ground they
   # bring the plaza's columns past the entry's, and trvd leaves the others out. With map_beyond:
@@ -282,9 +299,38 @@ timeouts:
   # or killed is not a dead peer: its sockets close at once.
   dead_peer: 60
   # Seconds between the NET_KEEPALIVE messages trvd sends on the AS connection, the only one
-  # they travel on; the client answers each with a ping. The official AS sends one every 2 s. Must
-  # stay below 60.
-  keepalive: 2
+  # they travel on; the client answers each with a ping. The official AS sent one every 2 s, but
+  # the client only echoes them and watches no silence, so 30 keeps the AS quiet. Must stay below
+  # 60, and below idle when that is on (the answers are the client's only AS traffic).
+  keepalive: 30
   # Seconds a world assignment waits for the client's world connection; the session (and its AS
   # connection) ends when none arrives.
   world_login: 60
+  # Milliseconds between the pings trvd sends on each map-data connection (100 to 60000). 527, the
+  # official cadence, by default. The client only echoes them and watches nothing: 10000 to 30000
+  # saves some 1.1 MB an hour a player on a metered link, and the map round trip trvctl shows is
+  # then sampled that seldom.
+  # mapdata_ping_ms: 527
+
+network:
+  # One world frame per player per 40 ms think: the movement relays of a think, the Confirms and
+  # the Ping answers join, as the official server sent one world frame about every 40.7 ms. Fewer,
+  # fuller packets (a hub crowd sends 4 to 12 times fewer relay frames) for at most one think more
+  # latency on what others see and on the ping shown. Off by default.
+  frame_per_think: false
+  # A moving player's velocity goes to the others once it differs from the one they were last told
+  # by more than this, in blocks per second, 0 to 8: 1, the client authority's own rule, drops
+  # about a third of the velocity relays. 0 sends one with every movement update.
+  velocity_deadband: 1.0
+  # Milliseconds of a connection's measured drain its outbox may hold before the movement relays
+  # waiting for it are replaced by newer ones (a slow link then sees fresh movement, not stale), 0
+  # (only past half the outbox) or 20 to 5000. It binds only while the socket holds the connection
+  # back, which net.ipv4.tcp_notsent_lowat makes early (deploy/sysctl.d).
+  outbox_latency_ms: 250
+  # The bytes trvd may move in a period, both ways (TCP payload: a metered link also counts the
+  # packet headers, and a tunnel's). The first time the period passes 50, 75 and 90 % of it, trvd
+  # logs a warning, counts it in the telemetry and tells the admin chat accounts in game; nothing is
+  # ever held back. `trvctl net` shows the use and the projection. Absent, the default, no budget.
+  # budget:
+  #   mb: 5120
+  #   period: day      # or month (UTC)

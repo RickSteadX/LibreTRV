@@ -265,7 +265,7 @@ pub(crate) fn authorize_plot(
     entity: EntityId,
     plot: EntityId,
 ) -> Result<PlotPermit, CornerstoneRejection> {
-    let building = rules.plots.iter().any(|found| {
+    let building = rules.plots.standing().any(|found| {
         found.state() == PlotState::Building
             && found
                 .cornerstone

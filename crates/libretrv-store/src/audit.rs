@@ -120,10 +120,11 @@ pub(crate) fn append(conn: &Connection, actor: Actor, record: &AuditRecord<'_>) 
             "audit action must not be empty".into(),
         ));
     }
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO audit_log (ts, actor_kind, actor_uid, actor_pid, action, target, before_hash, after_hash, note)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
+    )?
+    .execute(params![
             Ts(ts::now()),
             actor.kind_str(),
             actor.uid(),

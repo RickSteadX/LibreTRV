@@ -1,0 +1,36 @@
+#!/usr/sbin/nft -f
+# The VPS's forward to the potato (docs/runbooks/potato.md): TCP 6560 and 37001-37999 arriving on
+# the public interface go through the WireGuard tunnel to trvd. Destination NAT only, no
+# masquerade: trvd sees each player's own address, and its replies come back through the tunnel
+# (the potato routes them there) and leave here with the VPS's address. The segment size of every
+# new connection is clamped to the path's MTU, so the big world-entry frames never black-hole on a
+# hotspot's smaller MTU. Allow 51820/udp (or the port wg0.conf listens on) in the VPS provider's
+# firewall too.
+#
+# Render, check and load (and enable nftables.service so it loads at boot):
+#   sed -e 's|@PUBLIC_IF@|eth0|' -e 's|@WG_IF@|wg0|' -e 's|@POTATO_ADDR@|10.66.0.2|' \
+#       deploy/potato/vps/forward.nft | sudo tee /etc/nftables.d/trvd-forward.nft >/dev/null
+#   sudo nft -c -f /etc/nftables.d/trvd-forward.nft && sudo nft -f /etc/nftables.d/trvd-forward.nft
+
+table inet trvd_forward
+delete table inet trvd_forward
+
+table inet trvd_forward {
+	set trvd_ports {
+		type inet_service
+		flags interval
+		elements = { 6560, 37001-37999 }
+	}
+
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname "@PUBLIC_IF@" tcp dport @trvd_ports dnat ip to @POTATO_ADDR@
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		tcp flags syn tcp option maxseg size set rt mtu
+		ct state established,related accept
+		iifname "@PUBLIC_IF@" oifname "@WG_IF@" ip daddr @POTATO_ADDR@ tcp dport @trvd_ports ct status dnat accept
+	}
+}

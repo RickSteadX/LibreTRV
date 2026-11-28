@@ -120,8 +120,13 @@ mod tests {
                 ("knight_ultimate", None, true)
             ]
         );
-        // One inflation for the language archive and one for the class archive.
-        assert_eq!(install.stats().archives_inflated, 2);
+        // One inflation for the language archive and one for the class archive, unless that one
+        // is stored blocks (as these few small files deflate to), which are read in place.
+        let knight = install
+            .entry("prefabs/class/knight.binfab")
+            .expect("knight");
+        let in_place = install.in_place(install.archive_of(knight).expect("archive"));
+        assert_eq!(install.stats().archives_inflated, 2 - u64::from(in_place));
     }
 
     #[test]

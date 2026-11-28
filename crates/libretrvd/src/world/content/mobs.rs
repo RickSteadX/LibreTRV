@@ -1731,10 +1731,10 @@ mod tests {
             // (not its hit, which the stand-in leaves at the schema's default).
             if mob.shot.is_some() {
                 let ability = content.prefabs.get(&mob.ability).unwrap();
-                let shooter = ability.shooter.as_ref().unwrap();
+                let shooter = ability.shooter.as_deref().unwrap();
                 assert_eq!(shooter.bullets, firefly_shooter().bullets);
                 let pinned = |bullet: &Prefab| {
-                    let p = bullet.projectile.as_ref().unwrap();
+                    let p = bullet.projectile.as_deref().unwrap();
                     let numbers = (p.mask, p.group, p.life, p.pierce, p.faces_flight);
                     (numbers, p.shape.is_none(), bullet.gravity)
                 };

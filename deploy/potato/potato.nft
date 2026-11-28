@@ -1,0 +1,39 @@
+#!/usr/sbin/nft -f
+# The potato's firewall for trvd (docs/runbooks/potato.md), in place of deploy/nftables/trvd.nft:
+# trvd's ports (TCP 6560 and the world range 37001-37999) take connections only from the WireGuard
+# tunnel and loopback. The players' own addresses arrive unchanged through the VPS, so there is
+# no source list: accounts gate who plays. Nothing else is touched (policy accept).
+#
+# The nat chain is for an owner who plays on the potato itself: the client is handed the VPS's
+# address, and without this rule its traffic would go out over the café link to the VPS and back
+# through the tunnel, counting twice against the meter. It sends that traffic to trvd directly.
+#
+# Render, check and load:
+#   sed -e 's|@WG_IF@|wg0|' -e 's|@WG_ADDR@|10.66.0.2|' -e 's|@VPS_ADDR@|203.0.113.7|' \
+#       deploy/potato/potato.nft | sudo tee /etc/nftables.d/trvd.nft >/dev/null
+#   sudo nft -c -f /etc/nftables.d/trvd.nft && sudo nft -f /etc/nftables.d/trvd.nft
+# Re-running the file replaces the table, so it is safe to reload.
+
+table inet trvd
+delete table inet trvd
+
+table inet trvd {
+	set trvd_ports {
+		type inet_service
+		flags interval
+		elements = { 6560, 37001-37999 }
+	}
+
+	chain input {
+		type filter hook input priority filter - 10; policy accept;
+		iif "lo" accept
+		ct state established,related accept
+		iifname "@WG_IF@" tcp dport @trvd_ports accept
+		tcp dport @trvd_ports counter drop comment "trvd: only through the tunnel"
+	}
+
+	chain local_play {
+		type nat hook output priority dstnat; policy accept;
+		ip daddr @VPS_ADDR@ tcp dport @trvd_ports dnat ip to @WG_ADDR@
+	}
+}

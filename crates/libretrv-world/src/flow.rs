@@ -419,6 +419,11 @@ pub(crate) struct Flow {
 }
 
 impl Flow {
+    /// Whether no cell waits to flow.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.queued.is_empty() && self.woken.is_empty()
+    }
+
     /// A new disturbance.
     pub(crate) fn origin(&mut self) -> Origin {
         self.last_origin += 1;

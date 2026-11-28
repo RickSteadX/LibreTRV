@@ -170,9 +170,12 @@ impl Instance {
                 let Some(cell) = self.cell_at(pos, open) else {
                     continue;
                 };
-                if cell.data & (NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT) != 0 {
+                if cell.data & (NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT) != 0
+                    || !matches!(cell.kind, GRASS | DIRT)
+                {
                     continue;
                 }
+                // The cell above is read for grass and dirt alone: most draws meet neither.
                 let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
                 let above = self.cell_at(above, open).map_or(AIR, |cell| cell.kind);
                 let (due, rate) = match cell.kind {
@@ -180,8 +183,7 @@ impl Instance {
                         block_kinds::collides(above) && above != AIR_CURRENT,
                         tuning.to_dirt,
                     ),
-                    DIRT => (above == AIR, tuning.to_grass),
-                    _ => continue,
+                    _ => (above == AIR, tuning.to_grass),
                 };
                 let into = turned(cell.kind, block_kinds::variant(cell.data));
                 let block = into.and_then(|into| natural(&self.content().blocks, into));

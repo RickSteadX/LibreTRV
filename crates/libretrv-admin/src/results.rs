@@ -1224,6 +1224,73 @@ pub struct AuditEntry {
     pub note: Option<String>,
 }
 
+/// Result of `server.net`: the bytes trvd's connections moved on the wire (TCP payload, after
+/// deflate and framing), per player and in all, with the budget it warns about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetReport {
+    /// Seconds since trvd started.
+    pub uptime_s: u64,
+    /// Each player with a connection, its session's bytes (across world changes).
+    pub players: Vec<NetPlayer>,
+    /// Connections that have not logged in yet.
+    pub anonymous: u64,
+    /// Every connection's bytes since trvd started ...
+    pub total: NetBytes,
+    /// ... and bytes a second over the last seconds.
+    pub rate: NetBytes,
+    /// The UTC day, `YYYY-MM-DD` ...
+    pub day: String,
+    /// ... and its bytes, restarts included.
+    pub today: NetBytes,
+    /// `network.budget`, when set.
+    pub budget: Option<NetBudget>,
+}
+
+/// Bytes both ways, in [`NetReport`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetBytes {
+    /// From the clients.
+    pub inbound: u64,
+    /// To the clients.
+    pub outbound: u64,
+}
+
+/// One player in [`NetReport`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetPlayer {
+    /// Its account.
+    pub account: AccountLabel,
+    /// The world it is in, if any.
+    pub world: Option<String>,
+    /// Its connections now (AS, world, map data).
+    pub connections: u64,
+    /// Its session's bytes.
+    pub bytes: NetBytes,
+    /// Bytes a second over the last seconds.
+    pub rate: NetBytes,
+    /// Its world connection's smoothed round trip, in milliseconds, from the kernel's TCP state.
+    pub rtt_ms: Option<f64>,
+    /// Its variation, in milliseconds.
+    pub rttvar_ms: Option<f64>,
+    /// The share of what its connections sent that went again, in percent.
+    pub retransmit_percent: Option<f64>,
+}
+
+/// The budget in [`NetReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetBudget {
+    /// Its bytes, both ways.
+    pub bytes: u64,
+    /// `day` or `month`, in UTC.
+    pub period: String,
+    /// The period's bytes so far, restarts included.
+    pub used: u64,
+    /// What the period ends at, at this run's average rate in it.
+    pub projected: u64,
+    /// When the period ends.
+    pub ends: Timestamp,
+}
+
 /// Result of `server.metrics`: what trvd measured of its own work, cumulative since it
 /// started, so that a window is the difference of two readings. Nothing in it names a player.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

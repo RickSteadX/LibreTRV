@@ -100,9 +100,10 @@ pub const TOME_CHARGE_MAX: u32 = 100_000;
 pub const CHALLENGE_MINUTES_MAX: u32 = 120;
 
 /// Every method name, as it appears on the wire.
-pub const METHODS: [&str; 87] = [
+pub const METHODS: [&str; 88] = [
     "status",
     "server.metrics",
+    "server.net",
     "telemetry.report",
     "telemetry.export",
     "account.list",
@@ -191,10 +192,11 @@ pub const METHODS: [&str; 87] = [
 ];
 
 /// Methods without parameters: `params` may be absent, `null` or `{}`.
-const PARAMLESS: [&str; 11] = [
+const PARAMLESS: [&str; 12] = [
     "status",
     "club.list",
     "server.metrics",
+    "server.net",
     "mob.list",
     "account.list",
     "account.pending",
@@ -221,6 +223,10 @@ pub enum Request {
     /// returns [`Metrics`](crate::results::Metrics).
     #[serde(rename = "server.metrics")]
     ServerMetrics,
+    /// `server.net`: the bytes trvd's connections moved, per player and in all, their round
+    /// trips and the budget, read only; returns [`NetReport`](crate::results::NetReport).
+    #[serde(rename = "server.net")]
+    ServerNet,
     /// `telemetry.report`: trvd's telemetry over a window (client calls it left unanswered,
     /// potential issues, use counts), read only; returns
     /// [`TelemetryReport`](crate::results::TelemetryReport).
@@ -1993,6 +1999,7 @@ impl Request {
         match self {
             Self::Status => "status",
             Self::ServerMetrics => "server.metrics",
+            Self::ServerNet => "server.net",
             Self::TelemetryReport(_) => "telemetry.report",
             Self::TelemetryExport(_) => "telemetry.export",
             Self::AccountList => "account.list",
@@ -2088,6 +2095,7 @@ impl Request {
         match self {
             Self::Status
             | Self::ServerMetrics
+            | Self::ServerNet
             | Self::TelemetryReport(_)
             | Self::TelemetryExport(_)
             | Self::AccountList
@@ -2541,6 +2549,7 @@ mod tests {
         vec![
             (Request::Status, json!({"method": "status"})),
             (Request::ServerMetrics, json!({"method": "server.metrics"})),
+            (Request::ServerNet, json!({"method": "server.net"})),
             (
                 Request::TelemetryReport(TelemetryReportParams {
                     section: TelemetrySection::Calls,

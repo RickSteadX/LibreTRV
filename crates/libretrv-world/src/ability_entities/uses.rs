@@ -177,8 +177,8 @@ impl Sim {
         let second = ability.and_then(|ability| content.swings.second(creature, &ability.path));
         let shots = ability.and_then(|ability| content.shots.get(creature, &ability.path));
         let (mut struck, mut worn, mut fired) = (swing.struck, swing.worn, swing.fired);
-        let channel = ability.and_then(|ability| ability.channel.as_ref());
-        let cast = ability.and_then(|ability| ability.self_cast.as_ref());
+        let channel = ability.and_then(|ability| ability.channel.as_deref());
+        let cast = ability.and_then(|ability| ability.self_cast.as_deref());
         if let Some(cast) = cast.filter(|_| fired == 0) {
             fired = 1;
             for effect in &cast.effects {
@@ -226,7 +226,8 @@ impl Sim {
             if let Some(reach) = &reach {
                 events.extend(self.swung_blocks(blocks, id, reach, hit, &mut worn, now));
             }
-        } else if let Some((times, shooter)) = shots.zip(ability.and_then(|a| a.shooter.as_ref())) {
+        } else if let Some((times, shooter)) = shots.zip(ability.and_then(|a| a.shooter.as_deref()))
+        {
             let due = times.shots.iter().skip(fired);
             for shot in due.take_while(|shot| shot.time <= elapsed) {
                 events.extend(self.volley(blocks, id, (shooter, shot.origin, fired), 1, now));
@@ -242,8 +243,8 @@ impl Sim {
             .or(shots
                 .map(|shots| (shots.interruptible.filter(|_| released)).unwrap_or(shots.duration)));
         let ends = !lasts.is_some_and(|duration| elapsed < duration);
-        let shooter = ability.and_then(|ability| ability.shooter.as_ref());
-        let swung = ability.and_then(|ability| ability.swing.as_ref());
+        let shooter = ability.and_then(|ability| ability.shooter.as_deref());
+        let swung = ability.and_then(|ability| ability.swing.as_deref());
         let mods = [
             shooter.map(|shooter| &shooter.cast_modifiers[..]),
             channel.map(|channel| &channel.mods[..]),

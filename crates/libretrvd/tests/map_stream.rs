@@ -223,8 +223,8 @@ async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
             .get(origin)
             .unwrap_or_else(|| panic!("captured column {origin:?} streamed"));
         assert_eq!(
-            blob.as_slice(),
-            captured_blob.as_ref(),
+            kiwi::inflate_column(blob).unwrap(),
+            kiwi::inflate_column(&captured_blob).unwrap(),
             "{origin:?} as captured"
         );
     }
@@ -242,11 +242,130 @@ async fn a_walk_east_is_sent_the_captured_columns_where_the_file_has_them() {
     walker.close().await;
 }
 
-/// A captured column as trvd sends it: the same, but its field 3 in its cells. The entry's
-/// overrides here change no cell, so the blob stays the captured one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_clients_draw_distance_bounds_the_stream_and_a_change_brings_the_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry.jsonl");
+    write_shared_entry(&path, &ENTRY, GROUND);
+    let harness = Harness::start_with(Options {
+        content: Some(support::entry::built(&path)),
+        map_stream: Some(MapStreamSettings { radius: 160 }),
+        map_beyond: Some(MapBeyond::Captured),
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_409;
+    harness.allow_and_skip(glyph, "Shortsighted").await;
+    let mut walker = login(&harness, glyph).await;
+    // Standing at the spawn, in the column (48, 64), every column due comes.
+    async fn stand(walker: &mut libretrv_client::Session) -> Vec<((i32, i32), Vec<u8>)> {
+        let (mut got, mut notices) = (Vec::new(), 0);
+        for _ in 0..12 {
+            let step = Movement {
+                position: Vec3::new(63.5, 41.0, 64.5),
+                velocity: Vec3::new(0.0, 0.0, 0.0),
+            };
+            walker.send_movement(&step).await.unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(60);
+            columns_in(&drain_until(walker, deadline).await, &mut got, &mut notices);
+        }
+        got
+    }
+    let square = |(x, z): (i32, i32)| ((x - 48) / 16).pow(2) + ((z - 64) / 16).pow(2);
+    // The client tells 96 (the radius is 160): six columns, not ten.
+    walker.set_draw_distance(96).await.unwrap();
+    let near = stand(&mut walker).await;
+    assert!(near.iter().all(|&(origin, _)| square(origin) <= 36));
+    assert!(near.iter().any(|&(origin, _)| origin == (144, 64)));
+    // 128: the ring out to eight columns, nothing twice.
+    walker.set_draw_distance(128).await.unwrap();
+    let ring = stand(&mut walker).await;
+    assert!(ring.iter().any(|&(origin, _)| square(origin) == 64));
+    assert!(ring.iter().all(|&(origin, _)| square(origin) <= 64));
+    let mut all: Vec<(i32, i32)> = near
+        .iter()
+        .chain(&ring)
+        .map(|(origin, _)| *origin)
+        .collect();
+    let count = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), count, "no column twice");
+    walker.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_columns_after_the_entry_go_in_compressed_frames_that_decode() {
+    use libretrv_frame::Flag::{Deflated, Plain};
+    use support::e2e::{Dir, Leg, Tap, client_config, login_with, untouched};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry.jsonl");
+    write_shared_entry(&path, &ENTRY, GROUND);
+    let harness = Harness::start_with(Options {
+        content: Some(support::entry::built(&path)),
+        map_stream: Some(MapStreamSettings { radius: 32 }),
+        map_beyond: Some(MapBeyond::Captured),
+        ..Options::default()
+    })
+    .await;
+    let glyph = 900_000_000_000_408;
+    harness.allow_and_skip(glyph, "Squeezed").await;
+    let tap = Tap::start(&harness, untouched()).await;
+    let mut walker = login_with(tap.as_addr(), client_config(glyph)).await;
+    let (mut got, mut notices) = (Vec::new(), 0);
+    for n in 0..8 {
+        let step = Movement {
+            position: Vec3::new(63.5 + 16.0 * n as f32, 41.0, 64.5),
+            velocity: Vec3::new(40.0, 0.0, 0.0),
+        };
+        walker.send_movement(&step).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(80);
+        columns_in(
+            &drain_until(&mut walker, deadline).await,
+            &mut got,
+            &mut notices,
+        );
+    }
+    // The entry plain, as the official server sent its columns; every frame after it
+    // compressed (world.map_deflate), and the client read the columns in them.
+    let framing = tap.framing(Leg::MapData, Dir::ToClient);
+    let column = |flag| (flag, vec!["WORLD_MAP_DATA".to_owned()]);
+    let mut entry = vec![(Plain, vec!["WORLD_POST_LOGIN_ACK_ACK".to_owned()])];
+    entry.extend(ENTRY.iter().map(|_| column(Plain)));
+    assert_eq!(framing[..entry.len()], entry);
+    let after = &framing[entry.len()..];
+    assert!(after.iter().all(|frame| frame.0 == Deflated), "{after:?}");
+    let names = after.iter().flat_map(|frame| frame.1.iter());
+    assert!(names.clone().all(|name| name == "WORLD_MAP_DATA"));
+    assert_eq!(names.count(), got.len());
+    // A batch shares a frame, as the official server sent 12 to 25 columns a frame.
+    assert!(after.iter().any(|frame| frame.1.len() > 1));
+    assert!(got.len() > 8);
+    for (origin, blob) in &got {
+        let column = KiwiColumn::decode(&kiwi::inflate_column(blob).unwrap()).unwrap();
+        assert_eq!(column.top_solid_y(4, 4), Some(GROUND), "{origin:?}");
+    }
+    walker.close().await;
+}
+
+/// A captured column as trvd sends it, its column inflated ([`content`]): the same, but its
+/// field 3 in its cells. The entry's overrides here change no cell, so the column stays the
+/// captured one.
 fn as_the_model_sends(captured: &RawMessage) -> RawMessage {
-    let mut message = captured.clone();
+    let mut message = content(captured);
     message.fields.retain(|field| field.num != 3);
+    message
+}
+
+/// `message` with its column inflated: trvd compresses the hub's own columns at zlib's best
+/// level, so their content, not their bytes, is the captured one.
+fn content(message: &RawMessage) -> RawMessage {
+    let mut message = message.clone();
+    for field in &mut message.fields {
+        if let (2, Some(blob)) = (field.num, field.value.as_bytes()) {
+            *field = libretrv_codec::RawField::bytes(2, kiwi::inflate_column(blob).unwrap());
+        }
+    }
     message
 }
 
@@ -290,7 +409,7 @@ async fn the_protection_switch_reaches_the_players_present_and_those_who_enter()
     let mut present = enter(&harness, first, "present@example.invalid", 41).await;
     for column in &columns[1..] {
         assert_eq!(
-            present.mapdata.expect(wire::WorldMapData::TYPE_ID).await,
+            content(&present.mapdata.expect(wire::WorldMapData::TYPE_ID).await),
             as_the_model_sends(column)
         );
     }
@@ -343,7 +462,7 @@ async fn the_protection_switch_reaches_the_players_present_and_those_who_enter()
         let data = wire::WorldMapData::from_raw(&message).unwrap();
         back.insert((data.x.unwrap_or(0), data.z.unwrap_or(0)), message);
     }
-    assert_eq!(back[&(48, 64)], as_the_model_sends(&columns[2]));
+    assert_eq!(content(&back[&(48, 64)]), as_the_model_sends(&columns[2]));
     assert_eq!(ground_of(&back[&(48, 64)]), (PLAZA_CELL, Some(1), Some(1)));
 }
 
@@ -457,8 +576,8 @@ async fn a_walk_east_from_the_plaza_is_sent_generated_ground() {
         ground_blob(GROUND),
         "generated, not the captured ground"
     );
-    assert_eq!(entry[1], as_the_model_sends(&columns[2]));
-    assert_eq!(entry[2], as_the_model_sends(&columns[3]));
+    assert_eq!(content(&entry[1]), as_the_model_sends(&columns[2]));
+    assert_eq!(content(&entry[2]), as_the_model_sends(&columns[3]));
 
     // A walk east: every column generated, none twice, none of the entry's again.
     harness.allow_and_skip(walker_glyph, "Wanderer").await;

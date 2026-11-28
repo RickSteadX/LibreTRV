@@ -559,10 +559,19 @@ pub fn inflate_column(blob: &[u8]) -> Result<Vec<u8>, KiwiError> {
     Ok(inflated.data)
 }
 
+/// The deflate level the official server sends columns at (OBSERVED: the `78 9c` header).
+pub const COLUMN_DEFLATE_LEVEL: u32 = 6;
+
 /// Compresses a column the way the official server sends it (OBSERVED): a zlib stream ending in a
-/// sync flush, without a final block. Level 6, the `78 9c` header.
+/// sync flush, without a final block, at [`COLUMN_DEFLATE_LEVEL`].
 pub fn deflate_column(column: &[u8]) -> Result<Vec<u8>, KiwiError> {
-    inflate::deflate_unfinished(column, 6).map_err(|e| KiwiError::Deflate(e.to_string()))
+    deflate_column_at(column, COLUMN_DEFLATE_LEVEL)
+}
+
+/// [`deflate_column`] at deflate level `level` (at most 9): the client inflates any level
+/// (OBSERVED: the official columns came at fast and default levels, `78 5e` and `78 9c`).
+pub fn deflate_column_at(column: &[u8], level: u32) -> Result<Vec<u8>, KiwiError> {
+    inflate::deflate_unfinished(column, level).map_err(|e| KiwiError::Deflate(e.to_string()))
 }
 
 impl KiwiColumn {

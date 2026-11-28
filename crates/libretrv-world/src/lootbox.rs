@@ -850,7 +850,7 @@ pub fn thrown_creatures<'a>(
         return Vec::new();
     };
     let bullet = prefabs.get(&throw.bullet);
-    let Some(impact) = bullet.and_then(|bullet| prefabs.get(&bullet.spawner.as_ref()?.prefab))
+    let Some(impact) = bullet.and_then(|bullet| prefabs.get(&bullet.spawner.as_deref()?.prefab))
     else {
         return Vec::new();
     };
@@ -1077,7 +1077,7 @@ fn open(
     }
     let free = |kind| {
         let held = inventory.container(kind);
-        held.is_some_and(|held| held.slots().iter().any(Option::is_none))
+        held.is_some_and(|held| held.slots().any(|slot| slot.is_none()))
     };
     if !book.routes(items, lockbox, rule).into_iter().all(free) {
         return None;

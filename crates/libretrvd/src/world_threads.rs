@@ -11,6 +11,11 @@
 //! A player that changes world leaves its old world on that world's thread and joins the new one
 //! on another, so the join waits for the leave: the account's [`Seats`] seat is taken at the join
 //! and given back once the leave ran, its writes done, and the next join reads what it wrote.
+//!
+//! The world connections run no checkpoint of their own: a commit past 1,000 pages of WAL would
+//! first copy them into the database file on the world's thread, tens of milliseconds on an SD
+//! card. A connection of [`serve_checkpoints`] copies them back passively instead, off every
+//! world's thread; the store thread's connection keeps its own.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,7 +26,7 @@ use std::time::Duration;
 use libretrv_store::{AccountId, Store};
 use libretrv_world::WorldError;
 use tokio::sync::OwnedMutexGuard;
-use tracing::info;
+use tracing::{debug, info, warn};
 
 use crate::net::lock;
 use crate::store_actor::{StoreActor, StoreHandle, WorldHandle};
@@ -61,6 +66,40 @@ impl WorldThread {
             actor.shutdown().await;
         }
     }
+}
+
+/// How often [`serve_checkpoints`] copies the WAL back into the database file.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(30);
+
+/// The world connections' checkpoints (module docs): every [`CHECKPOINT_EVERY`] until trvd stops,
+/// on a connection of its own to the database at `path`.
+pub(crate) fn serve_checkpoints(shared: &crate::server::Shared, path: PathBuf) {
+    let stop = shared.shutdown.clone();
+    shared.tracker.spawn(async move {
+        let opened = tokio::task::spawn_blocking(move || Store::open(path)).await;
+        let Ok(Ok(mut store)) = opened else {
+            warn!("the checkpoint connection did not open; the world connections' WAL grows");
+            return;
+        };
+        loop {
+            tokio::select! {
+                () = stop.cancelled() => break,
+                () = tokio::time::sleep(CHECKPOINT_EVERY) => {}
+            }
+            let done = tokio::task::spawn_blocking(move || {
+                let done = store.checkpoint();
+                (store, done)
+            });
+            let Ok((back, done)) = done.await else {
+                break;
+            };
+            store = back;
+            match done {
+                Ok((frames, copied)) => debug!(frames, copied, "the WAL was checkpointed"),
+                Err(error) => warn!(%error, "a WAL checkpoint failed; the next one tries again"),
+            }
+        }
+    });
 }
 
 /// A world could not be made or loaded on a thread.
@@ -110,10 +149,14 @@ impl WorldThreads {
             return Ok((hosted, WorldThread::on_store(store)));
         };
         let n = self.next.fetch_add(1, Ordering::Relaxed);
-        let opened = tokio::task::spawn_blocking(move || Store::open(path))
-            .await
-            .map_err(|error| MakeError::Thread(error.to_string()))?
-            .map_err(WorldError::from)?;
+        let opened = tokio::task::spawn_blocking(move || {
+            let store = Store::open(path)?;
+            store.stop_auto_checkpoints()?;
+            Ok::<_, libretrv_store::StoreError>(store)
+        })
+        .await
+        .map_err(|error| MakeError::Thread(error.to_string()))?
+        .map_err(WorldError::from)?;
         let actor = StoreActor::spawn_world(opened, n)
             .map_err(|error| MakeError::Thread(error.to_string()))?;
         let handle = actor.handle();

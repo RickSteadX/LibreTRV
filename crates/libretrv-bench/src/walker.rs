@@ -1,9 +1,10 @@
 //! A player's random walk: legs on a bearing drawn uniformly, each kept for an exponential time,
 //! some of them pauses, inside a disc around the world's spawn clipped to the adventure worlds'
-//! bounds, and above the spawn, clear of the ground. Its height carries a tag that names each
-//! `MovementUpdate`.
+//! bounds, and above the spawn, clear of the ground, or on it ([`Walk::ground`]). Its height
+//! carries a tag that names each `MovementUpdate`.
 
 use std::f32::consts::{PI, TAU};
+use std::sync::Arc;
 use std::time::Duration;
 
 use libretrv_client::{Movement, Vec3};
@@ -43,6 +44,16 @@ pub struct Walk {
     /// together (`crate::swarm::Swarm::restart_rays`); trvd's tier worlds' bounds alone hold it.
     #[serde(default)]
     pub rays: bool,
+    /// On the ground instead of [`Walk::hover`] above the spawn: the feet on the land's surface
+    /// (or the water's) under the player, by the world's ground made from its tier and seed as
+    /// trvd makes it. trvd then reads the cells round a walker's feet, as a real player's.
+    #[serde(default)]
+    pub ground: bool,
+    /// With [`Walk::rays`], into fresh land only: each ray starts where the pre-explore grid ends
+    /// and goes out to the world's edge, then the next on a bearing no ray took before
+    /// ([`Walker::fresh_out`]), so trvd makes new columns all the time.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 /// The bearing of the ray of a world's `index`-th player: `index` golden angles, so that the rays
@@ -85,6 +96,29 @@ struct Ray {
     outward: bool,
 }
 
+/// A fresh walker's rays ([`Walk::fresh`]): its rank among its world's players, how many rays it
+/// began, and how far from the spawn each starts.
+#[derive(Debug, Clone, Copy)]
+struct Fresh {
+    nth: usize,
+    legs: usize,
+    from: f32,
+}
+
+/// Fresh rays' bearings: player `nth`'s `k`-th takes golden angle `nth + k × STRIDE`, never
+/// another player's while a world has fewer players.
+const STRIDE: usize = 1024;
+/// A fresh ray goes at least this far past its start, or its bearing is passed over; after this
+/// many passed over in a row, a ray starts at the spawn.
+const FRESH_LEG: f32 = 64.0;
+const FRESH_TRIES: usize = 64;
+
+/// The height of feet on the ground at `(x, z)`: on the land's surface or the water's.
+fn feet(ground: &AdventureGround, x: f32, z: f32) -> f32 {
+    let (x, z) = (x.floor() as i32, z.floor() as i32);
+    (ground.height(x, z).max(ground.water_top(x, z)) + 1) as f32
+}
+
 impl Default for Walk {
     fn default() -> Self {
         Self {
@@ -97,6 +131,8 @@ impl Default for Walk {
             pauses: 0.15,
             cadence: true,
             rays: false,
+            ground: false,
+            fresh: false,
         }
     }
 }
@@ -118,6 +154,9 @@ pub struct Walker {
     hopping: bool,
     /// Its ray, with [`Walk::rays`] ([`Walker::ray_out`]).
     ray: Option<Ray>,
+    /// Its world's ground, for [`Walk::ground`] and [`Walk::fresh`] ([`Walker::with_ground`]).
+    ground: Option<Arc<AdventureGround>>,
+    fresh: Option<Fresh>,
 }
 
 impl Walker {
@@ -136,6 +175,8 @@ impl Walker {
             left: 0.0,
             hopping: false,
             ray: None,
+            ground: None,
+            fresh: None,
         };
         let (distance, angle) = (walk.radius * walker.unit().sqrt(), TAU * walker.unit());
         walker.at = [
@@ -147,11 +188,21 @@ impl Walker {
         walker
     }
 
+    /// Walks on `ground`, the world's, for [`Walk::ground`] and [`Walk::fresh`].
+    pub fn with_ground(mut self, ground: Option<Arc<AdventureGround>>) -> Self {
+        self.ground = ground;
+        self
+    }
+
     /// The step to send, its height carrying `tag` in its lowest 8 mantissa bits: under 0.002
     /// blocks near y 100, below trvd's 1-block drift rule, and copied as it is into every
     /// transform trvd relays.
     pub fn movement(&self, tag: u8) -> Movement {
-        let y = f32::from_bits((self.y.to_bits() & !0xFF) | u32::from(tag));
+        let y = match &self.ground {
+            Some(ground) if self.walk.ground => feet(ground, self.at[0], self.at[1]),
+            _ => self.y,
+        };
+        let y = f32::from_bits((y.to_bits() & !0xFF) | u32::from(tag));
         Movement {
             position: Vec3::new(self.at[0], y, self.at[1]),
             velocity: Vec3::new(self.velocity[0], 0.0, self.velocity[1]),
@@ -172,12 +223,63 @@ impl Walker {
         self.left = f32::INFINITY;
     }
 
-    /// Starts its ray again from the spawn, unless it stands at a hop
-    /// (`crate::swarm::Swarm::restart_rays`); nothing without a ray.
+    /// Walks fresh rays ([`Walk::fresh`]) as its world's `nth` player, each from `from` blocks
+    /// past the spawn, where the pre-explore grid ends: out to the world's edge on its ground
+    /// ([`edge_of`]), then the next.
+    pub fn fresh_out(&mut self, nth: usize, from: f32) {
+        self.fresh = Some(Fresh { nth, legs: 0, from });
+        self.next_leg();
+    }
+
+    /// Its next fresh ray: the first of the next bearings whose edge lies at least [`FRESH_LEG`]
+    /// past the start, else one from the spawn.
+    fn next_leg(&mut self) {
+        let (Some(mut fresh), Some(ground)) = (self.fresh, self.ground.clone()) else {
+            return;
+        };
+        let mut leg = None;
+        for _ in 0..FRESH_TRIES {
+            let bearing = ray_bearing(fresh.nth + fresh.legs * STRIDE);
+            fresh.legs += 1;
+            let stop = edge_of(&ground, self.centre, bearing);
+            leg = Some((bearing, stop, fresh.from));
+            if stop >= fresh.from + FRESH_LEG {
+                break;
+            }
+            leg = leg.map(|(bearing, stop, _)| (bearing, stop, 0.0));
+        }
+        self.fresh = Some(fresh);
+        if let Some((bearing, stop, out)) = leg {
+            self.ray_out(bearing, stop);
+            self.ray = self.ray.map(|ray| Ray { out, ..ray });
+            self.at = [
+                self.centre[0] + out * bearing.sin(),
+                self.centre[1] + out * bearing.cos(),
+            ];
+        }
+    }
+
+    /// Starts its ray again, unless it stands at a hop (`crate::swarm::Swarm::restart_rays`): from
+    /// the spawn, or a fresh ray from its start; nothing without a ray.
     pub fn restart_ray(&mut self) {
         if let Some(ray) = self.ray.filter(|_| !self.hopping) {
-            self.ray_out(ray.bearing, ray.stop);
+            self.ray_from_start(ray);
         }
+    }
+
+    fn ray_from_start(&mut self, ray: Ray) {
+        let out = self.fresh.map_or(0.0, |fresh| fresh.from);
+        let out = if ray.stop >= out + FRESH_LEG {
+            out
+        } else {
+            0.0
+        };
+        self.ray_out(ray.bearing, ray.stop);
+        self.ray = self.ray.map(|ray| Ray { out, ..ray });
+        self.at = [
+            self.centre[0] + out * ray.bearing.sin(),
+            self.centre[1] + out * ray.bearing.cos(),
+        ];
     }
 
     /// Walks on for `elapsed`, unless it stands at a hop; returns whether a leg began on the way.
@@ -196,7 +298,10 @@ impl Walker {
                 let part = walked.min(room);
                 ray.out += if ray.outward { part } else { -part };
                 walked -= part;
-                if part >= room {
+                if part >= room && ray.outward && self.fresh.is_some() {
+                    self.next_leg();
+                    ray = self.ray.unwrap_or(ray);
+                } else if part >= room {
                     ray.outward = !ray.outward;
                 }
             }
@@ -250,7 +355,7 @@ impl Walker {
     pub fn walk_on(&mut self) {
         self.hopping = false;
         if let Some(ray) = self.ray {
-            self.ray_out(ray.bearing, ray.stop);
+            self.ray_from_start(ray);
             return;
         }
         self.keep_inside();
@@ -341,6 +446,8 @@ pub fn tag_of(position: Vec3) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -393,6 +500,78 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[1] - pair[0] > 2f32.to_radians())
         );
+    }
+
+    fn novice_ground() -> Arc<AdventureGround> {
+        let tier = libretrv_world::worlds::ZoneLevel::new(0).unwrap();
+        let world = libretrv_world::worlds::TierWorld::new(tier, 0x7B00);
+        let ground = AdventureGround::new(world, libretrv_world::ShellTemplate::blank()).unwrap();
+        Arc::new(ground)
+    }
+
+    #[test]
+    fn a_ground_walker_keeps_its_feet_on_the_land_under_it() {
+        let ground = novice_ground();
+        let [x, z] = ground.spawn_column().map(|at| at as f32 + 8.0);
+        let walk = Walk {
+            ground: true,
+            ..Walk::default()
+        };
+        let spawn = Vec3::new(x, 200.0, z);
+        let mut walker = Walker::new(walk, 7, 0, spawn).with_ground(Some(ground.clone()));
+        let mut heights = BTreeSet::new();
+        for _ in 0..600 {
+            walker.advance(Duration::from_millis(205));
+            let at = walker.movement(0).position;
+            let (bx, bz) = (at.x.floor() as i32, at.z.floor() as i32);
+            let feet = ground.height(bx, bz).max(ground.water_top(bx, bz)) + 1;
+            assert!((at.y - feet as f32).abs() < 0.01, "{at:?} over {feet}");
+            heights.insert(feet);
+        }
+        // It walks over hills, not on one level.
+        assert!(heights.len() > 3, "{heights:?}");
+    }
+
+    #[test]
+    fn a_fresh_walker_walks_out_past_the_grid_and_never_back() {
+        let ground = novice_ground();
+        let [x, z] = ground.spawn_column().map(|at| at as f32 + 8.0);
+        let walk = Walk {
+            speed: 24.0,
+            rays: true,
+            fresh: true,
+            ..Walk::default()
+        };
+        let mut walker =
+            Walker::new(walk, 7, 0, Vec3::new(x, 40.0, z)).with_ground(Some(ground.clone()));
+        let from = 150.0;
+        walker.fresh_out(0, from);
+        let out = |at: Vec3| (at.x - x).hypot(at.z - z);
+        let (mut last, mut legs, mut bearings) = (out(walker.movement(0).position), 0, Vec::new());
+        assert!((last - from).abs() < 0.5, "starts at {last}");
+        // Rays to the novice world's edge run hundreds to thousands of blocks.
+        for _ in 0..12_000 {
+            walker.advance(Duration::from_millis(205));
+            let at = walker.movement(0);
+            let now = out(at.position);
+            if now + 1.0 < last {
+                // A new ray, from where the grid ends, on a bearing of its own.
+                assert!((now - from).abs() < 5.0 * 24.0 * 0.205, "back to {now}");
+                legs += 1;
+            } else {
+                assert!(
+                    at.velocity.x * (at.position.x - x) + at.velocity.z * (at.position.z - z)
+                        >= 0.0
+                );
+            }
+            let bearing = (at.velocity.x.atan2(at.velocity.z) * 100.0).round() as i32;
+            if !bearings.contains(&bearing) {
+                bearings.push(bearing);
+            }
+            last = now;
+        }
+        assert!(legs >= 3, "{legs} rays");
+        assert!(bearings.len() > legs, "{bearings:?}");
     }
 
     #[test]

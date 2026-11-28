@@ -290,7 +290,7 @@ fn a_position_belongs_to_the_nearest_site() {
             let home = Hex::at(x, z, layout.hex_size());
             let mut near: Vec<(f64, Hex)> = (0..=3)
                 .flat_map(|n| home.ring(n))
-                .map(|h| (layout.distance_to_site(h, x, z), h))
+                .map(|h| (squared_to(layout.site(h), x, z), h))
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
             if near[1].0 - near[0].0 > 1e-2 {

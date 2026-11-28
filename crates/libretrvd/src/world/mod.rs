@@ -15,7 +15,7 @@
 //! them on the AS only. What both send during the entry comes from the hub entry
 //! ([`content::HubEntry`]).
 
-mod actions;
+pub(crate) mod actions;
 pub(crate) mod build;
 pub mod classes;
 pub mod columns;
@@ -33,7 +33,7 @@ pub(crate) mod stamp;
 pub mod tables;
 mod walker;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -204,6 +204,10 @@ pub(crate) struct WorldManager {
     /// that the other worlds keep their ports across restarts.
     reserved: Mutex<Vec<u16>>,
     creating: tokio::sync::Mutex<()>,
+    /// Held to read by a world change from its target's choice to its assignment, and to write
+    /// by an idle world's stop, which so never stops a world a player is on its way to
+    /// (`crate::travel::end_idle_worlds`).
+    idle: tokio::sync::RwLock<()>,
     /// Which world each player is in, by session, with its account: where the jobs that concern
     /// it go ([`WorldManager::of_session`], [`WorldManager::of_account`]).
     present: Mutex<HashMap<SessionId, (AccountId, Arc<Instance>)>>,
@@ -220,6 +224,7 @@ impl WorldManager {
             instances: Mutex::new(Vec::new()),
             reserved: Mutex::new(Vec::new()),
             creating: tokio::sync::Mutex::new(()),
+            idle: tokio::sync::RwLock::new(()),
             present: Mutex::new(HashMap::new()),
             seats: Seats::default(),
             served,
@@ -255,8 +260,14 @@ impl WorldManager {
     /// The thread of every served world, each once (with the store in memory, the store thread
     /// alone): for the jobs that concern every world.
     pub(crate) fn hosts(&self) -> Vec<WorldHandle> {
+        self.hosts_of(|_| true)
+    }
+
+    /// The thread of every served world `pick` takes, each once: for the world watch's chores,
+    /// which wake no thread that holds no world they concern (`crate::travel::watch_worlds`).
+    pub(crate) fn hosts_of(&self, pick: impl Fn(&Instance) -> bool) -> Vec<WorldHandle> {
         let mut hosts: Vec<WorldHandle> = Vec::new();
-        for instance in self.all() {
+        for instance in self.all().into_iter().filter(|instance| pick(instance)) {
             if !hosts.iter().any(|host| host.same_thread(&instance.host)) {
                 hosts.push(instance.host.clone());
             }
@@ -284,6 +295,26 @@ impl WorldManager {
     /// The address world assignments carry.
     pub(crate) fn public_address(&self) -> &str {
         &self.net.public_address
+    }
+
+    /// The lock between world changes and idle worlds' stops ([`WorldManager`]'s `idle`).
+    pub(crate) fn idle_lock(&self) -> &tokio::sync::RwLock<()> {
+        &self.idle
+    }
+
+    /// Whether `world` stopped idle and waits for its next load
+    /// (`libretrv_world::ServedWorlds::stopped`).
+    pub(crate) fn stopped(&self, world: WorldId) -> bool {
+        self.served.stopped(world)
+    }
+
+    /// The worlds a player is in.
+    pub(crate) fn occupied(&self) -> BTreeSet<WorldId> {
+        let present = lock(&self.present);
+        present
+            .values()
+            .map(|(_, instance)| instance.world.id)
+            .collect()
     }
 
     /// Serializes `world.create` requests, so two cannot take the same slot.
@@ -598,7 +629,7 @@ async fn serve_connection(
     );
     async {
         let tally = shared.telemetry.conn_tally(crate::telemetry::Role::World);
-        let mut conn = Conn::new(stream, &shared.conn, tally);
+        let mut conn = Conn::new(stream, &shared.conn, crate::traffic::Role::World, tally);
         let deadline = Instant::now() + shared.timeouts.login;
         let first = tokio::select! {
             () = shared.shutdown.cancelled() => return,
@@ -613,9 +644,7 @@ async fn serve_connection(
                     game::serve(&shared, &instance, conn, message, deadline, conn_id).await;
                 }
                 wire::WorldPostLoginAck::TYPE_ID => {
-                    if let Some(tally) = conn.tally() {
-                        tally.set_role(crate::telemetry::Role::Map);
-                    }
+                    conn.carries_map_data();
                     mapdata::serve(&shared, &instance, conn, message).await;
                 }
                 other => {

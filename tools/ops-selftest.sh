@@ -206,7 +206,7 @@ names_sorted() { printf '%s\n' "${HOSTNAMES[@]}" | LC_ALL=C sort; }
 test_static() {
 	local f rendered want
 	printf '\n## static checks\n'
-	for f in "$REPO"/tools/*.sh; do
+	for f in "$REPO"/tools/*.sh "$REPO"/deploy/potato/*.sh; do
 		expect_rc 0 "bash -n ${f#"$REPO"/}" bash -n "$f"
 	done
 	check "dns/hostnames.txt lists 13 names" test "${#HOSTNAMES[@]}" -eq 13
@@ -231,7 +231,7 @@ test_static() {
 	local unit=$REPO/deploy/trvd.service line
 	for line in 'Type=notify' 'User=trvd' 'Group=trvd' 'StateDirectory=trvd' 'RuntimeDirectory=trvd' \
 		'RuntimeDirectoryMode=0750' 'ExecStart=/usr/local/bin/trvd --config /etc/trvd/trvd.yaml' \
-		'NoNewPrivileges=yes' 'PrivateTmp=yes' 'CapabilityBoundingSet=' 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' \
+		'NoNewPrivileges=yes' 'PrivateTmp=yes' 'CapabilityBoundingSet=' 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK' \
 		'SystemCallFilter=@system-service' 'ProtectSystem=strict' 'ProtectHome=tmpfs' 'BindReadOnlyPaths=@INSTALL@' \
 		'IPAddressAllow=127.0.0.0/8 10.0.1.0/24' 'IPAddressDeny=any' 'SupplementaryGroups=trvd-admin'; do
 		check "trvd.service has '$line'" grep -qxF -- "$line" "$unit"
@@ -242,6 +242,13 @@ test_static() {
 		sed -e "s|@INSTALL@|$INST|" -e 's|^ExecStart=.*|ExecStart=/usr/bin/true|' "$unit" >"$T/trvd.service"
 		run systemd-analyze verify "$T/trvd.service"
 		if ((RC == 0)) && [[ -z $OUT ]]; then ok "systemd-analyze verify (rendered unit)"; else bad "systemd-analyze verify (rendered unit)" "$OUT"; fi
+		# The potato's drop-in on the same unit, with a stand-in for the tunnel's unit it binds to.
+		mkdir -p "$T/potato/trvd.service.d"
+		cp "$T/trvd.service" "$T/potato/trvd.service"
+		cp "$REPO/deploy/potato/trvd.service.d/potato.conf" "$T/potato/trvd.service.d/"
+		printf '[Service]\nType=oneshot\nExecStart=/usr/bin/true\n' >"$T/potato/wg-quick@.service"
+		run systemd-analyze verify "$T/potato/trvd.service"
+		if ((RC == 0)) && [[ -z $OUT ]]; then ok "systemd-analyze verify (unit with the potato drop-in)"; else bad "systemd-analyze verify (unit with the potato drop-in)" "$OUT"; fi
 	else
 		skip "systemd-analyze verify (not installed)"
 	fi
@@ -268,6 +275,10 @@ test_static() {
 		sed -e 's|@LAN_CIDR@|10.0.1.0/24|' -e 's|@FRIEND_ADDR@|127.0.0.1|' "$REPO/deploy/nftables/trvd.nft" >"$T/trvd-nofriend.nft"
 		expect_rc 0 "nft accepts and reloads the rendered table (throwaway user+net namespace)" \
 			unshare -rn sh -c "nft -c -f '$T/trvd.nft' && nft -f '$T/trvd.nft' && nft -f '$T/trvd.nft' && nft -f '$T/trvd-nofriend.nft'"
+		sed -e 's|@WG_IF@|wg0|' -e 's|@WG_ADDR@|10.66.0.2|' -e 's|@VPS_ADDR@|203.0.113.7|' "$REPO/deploy/potato/potato.nft" >"$T/potato.nft"
+		sed -e 's|@PUBLIC_IF@|eth0|' -e 's|@WG_IF@|wg0|' -e 's|@POTATO_ADDR@|10.66.0.2|' "$REPO/deploy/potato/vps/forward.nft" >"$T/forward.nft"
+		expect_rc 0 "nft accepts and reloads the potato's and the VPS's tables" \
+			unshare -rn sh -c "nft -c -f '$T/potato.nft' && nft -f '$T/potato.nft' && nft -f '$T/potato.nft' && nft -c -f '$T/forward.nft' && nft -f '$T/forward.nft' && nft -f '$T/forward.nft'"
 		if have ip && have python3; then
 			test_nft_behaviour
 		else
@@ -280,6 +291,11 @@ test_static() {
 	reserved=$(sed -nE 's/^net\.ipv4\.ip_local_reserved_ports[[:space:]]*=[[:space:]]*([0-9,-]+)[[:space:]]*$/\1/p' "$REPO/deploy/sysctl.d/trvd.conf")
 	nft_ports=$(sed -nE '/set trvd_ports/,/\}/ s/^[[:space:]]*elements = \{([^}]*)\}.*/\1/p' "$REPO/deploy/nftables/trvd.nft" | tr -d ' \t')
 	check "sysctl.d reserves exactly the ports the nftables table guards ($nft_ports)" test "${reserved:-none}" == "$nft_ports"
+	local potato_ports
+	for f in potato/potato.nft potato/vps/forward.nft; do
+		potato_ports=$(sed -nE '/set trvd_ports/,/\}/ s/^[[:space:]]*elements = \{([^}]*)\}.*/\1/p' "$REPO/deploy/$f" | tr -d ' \t')
+		check "deploy/$f guards the same ports ($nft_ports)" test "${potato_ports:-none}" == "$nft_ports"
+	done
 	if have python3 && python3 -I -c 'import yaml' 2>/dev/null; then
 		expect_rc 0 "trvd.example.yaml parses and has the documented defaults" python3 -I -c '
 import sys, yaml

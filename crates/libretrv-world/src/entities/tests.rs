@@ -34,7 +34,7 @@ fn prefab(components: &[u64]) -> Prefab {
     Prefab {
         path: prefab_key("abilities/test/entity"),
         components: components.to_vec(),
-        projectile: has(0xAE).then(|| Projectile {
+        projectile: (has(0xAE).then(|| Projectile {
             life: 1.0,
             hit: hit(),
             impact_vfx: String::new(),
@@ -43,14 +43,16 @@ fn prefab(components: &[u64]) -> Prefab {
             shape: None,
             field_19: -1,
             ..Projectile::default()
-        }),
-        explosion: has(0xB2).then(|| Explosion {
+        }))
+        .map(Box::new),
+        explosion: (has(0xB2).then(|| Explosion {
             hit: hit(),
             shape: None,
             offset: [0.0; 3],
             max_targets: 1,
             removes: true,
-        }),
+        }))
+        .map(Box::new),
         at_spawn: has(0x140).then(AtSpawn::default),
         lifetime: has(0x142).then_some(1.0),
         ..Prefab::default()

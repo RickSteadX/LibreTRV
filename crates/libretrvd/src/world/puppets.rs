@@ -274,16 +274,28 @@ impl Puppets {
         let Some(target) = target else {
             return Err(PuppetError::Refused("there is no hub".to_owned()));
         };
-        let Some(instance) = shared.worlds.get(target) else {
-            return Err(PuppetError::Refused(format!(
-                "world {target} is not served"
-            )));
-        };
         if shared.worlds.of_account(account).is_some() {
             return Err(PuppetError::Refused(format!(
                 "account {account} is in a world"
             )));
         }
+        // A club's world, or one stopped idle, is served on demand; no idle stop lands before the
+        // puppet is in (`crate::travel::end_idle_worlds`).
+        let _changing = shared.worlds.idle_lock().read().await;
+        let instance = match crate::travel::serve_named(shared, target).await {
+            Ok(Some(instance)) => instance,
+            Ok(None) => {
+                return Err(PuppetError::Refused(format!(
+                    "world {target} is not served"
+                )));
+            }
+            Err(code) => {
+                return Err(PuppetError::Refused(format!(
+                    "world {target} cannot be served again (NM_WORLD_INFO code {code}); see \
+                     trvd's log"
+                )));
+            }
+        };
         // As a client's join: the account's seat, until its leave ran (`crate::world_threads`).
         let Some(seat) = shared
             .worlds
@@ -333,11 +345,7 @@ impl Puppets {
             .map_err(PuppetError::Refused)?;
         let (world, direct, position, max_health, bar, ability_inbox) = joined;
         shared.worlds.entered(session, account, &instance);
-        let engine = EngineAbilities::of(
-            &shared.world_content.abilities,
-            &shared.world_content.prefabs,
-            &shared.world_content.items,
-        );
+        let engine = shared.engine_abilities();
         let view = Arc::new(Mutex::new(View::new(position, max_health)));
         let now = Instant::now();
         {
@@ -976,7 +984,7 @@ struct Routing {
     /// The puppet's entity id.
     entity: u64,
     actions: Actions,
-    engine: EngineAbilities,
+    engine: Arc<EngineAbilities>,
     /// A game connection's world clock, which none of these events reads.
     clock: WorldClock,
     /// Its ability inbox, which the world host drains (`crate::world::inbox`).
@@ -1065,7 +1073,7 @@ struct Played {
 type UseEvent = (&'static str, Vec<Param>);
 
 impl Routing {
-    fn new(entity: u64, engine: EngineAbilities, inbox: Option<Inbox>) -> Self {
+    fn new(entity: u64, engine: Arc<EngineAbilities>, inbox: Option<Inbox>) -> Self {
         Self {
             entity,
             actions: Actions::default(),
@@ -2307,7 +2315,7 @@ mod tests {
             (CRASH, ShotHit::Full),
             (SEEDS, ShotHit::Full),
         ]);
-        let mut routing = Routing::new(41, engine, None);
+        let mut routing = Routing::new(41, Arc::new(engine), None);
         let objects = ObjectCatalog::default();
         let now = Instant::now();
         let mut inputs = |path: &str, rpc: UseRpc| -> Vec<AbilityInput> {

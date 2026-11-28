@@ -696,6 +696,21 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    /// The radius of a ball about its feet that holds its body ([`sweep`]'s broad phase): its
+    /// capsules' ends and radii, its box's corners; `None` without a body.
+    pub(crate) fn reach(&self) -> Option<f32> {
+        let body = self.body.as_ref()?;
+        let cores = self.cores().map(|core| {
+            let ends = distance(self.feet, core.from).max(distance(self.feet, core.to));
+            ends + core.radius
+        });
+        let boxed = body.aabb().map(|aabb| {
+            let [x, y, z] = aabb.half;
+            distance([0.0; 3], [x, 2.0 * y, z])
+        });
+        Some(cores.chain(boxed).fold(0.0, f32::max))
+    }
+
     /// Its body's capsules where it stands ([`Body::cores`]); none without a body.
     pub(crate) fn cores(&self) -> impl Iterator<Item = Core> + '_ {
         let body = self.body.iter();
@@ -1038,7 +1053,7 @@ impl Sim {
             .content
             .prefabs
             .get(&ranged.bullet)
-            .and_then(|prefab| prefab.projectile.as_ref())
+            .and_then(|prefab| prefab.projectile.as_deref())
             .is_some_and(|projectile| projectile.faces_flight);
         let spawn = EntitySpawn {
             yaw: Some(shot_yaw(faces_flight, mind.ai.yaw(), velocity)),
@@ -1214,7 +1229,7 @@ impl Sim {
         let Some((prefab, projectile)) = launch
             .bullet
             .and_then(|bullet| self.content.prefabs.get(bullet))
-            .and_then(|prefab| Some((prefab, prefab.projectile.as_ref()?)))
+            .and_then(|prefab| Some((prefab, prefab.projectile.as_deref()?)))
         else {
             debug!(owner = %owner, "a bullet the content does not hold; no bullet");
             return None;
@@ -1577,7 +1592,7 @@ impl Sim {
         let Some(explosion) = content
             .prefabs
             .get(&spawned.prefab)
-            .and_then(|prefab| prefab.explosion.as_ref())
+            .and_then(|prefab| prefab.explosion.as_deref())
         else {
             return Vec::new();
         };
@@ -2400,7 +2415,7 @@ impl Sim {
         let told: Vec<SessionId> = if spawn.untold {
             Vec::new()
         } else {
-            self.players.keys().copied().collect()
+            self.told_of_cast(spawn.caster)
         };
         let sheet = prefab.is_body().then(|| minion::sheet_of(prefab));
         let birth = Birth::Ability {

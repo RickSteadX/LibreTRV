@@ -90,7 +90,7 @@ impl Sim {
         let Some(beam) = content
             .prefabs
             .get(&spawned.prefab)
-            .and_then(|prefab| prefab.beam.as_ref())
+            .and_then(|prefab| prefab.beam.as_deref())
         else {
             return Vec::new();
         };

@@ -292,6 +292,16 @@ pub fn prefab_key(path: &str) -> String {
     path.trim_end().to_owned()
 }
 
+/// Whether `path` is its own [`prefab_key`]: trimmed, lowercase, with no `prefabs/` folder and
+/// no file ending.
+fn is_key(path: &str) -> bool {
+    path.trim() == path
+        && !path.bytes().any(|byte| byte.is_ascii_uppercase())
+        && !path.starts_with("prefabs/")
+        && !path.ends_with(".binfab")
+        && !path.ends_with(".prefab")
+}
+
 /// The prefabs read ([`Prefab::read`], module docs), by [`prefab_key`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Prefabs {
@@ -358,13 +368,22 @@ impl Prefabs {
     /// a 0x140's ([`InlineEffect::prefab`]), then its 0x164's ([`super::TimedUse::held`]).
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&Prefab> {
+        // A path that is its own key already, as the content and the mobs keep theirs, is read
+        // with no copy (the hot paths ask for those every tick).
+        if is_key(path) && !path.contains(INLINE_MARK) {
+            return self.by_path.get(path);
+        }
         let key = prefab_key(path);
         let Some((holder, index)) = key.split_once(INLINE_MARK) else {
             return self.by_path.get(&key);
         };
         let holder = self.by_path.get(holder)?;
         let inline = holder.at_spawn.iter().flat_map(|at_spawn| &at_spawn.inline);
-        let timed = holder.timed.iter().map(|timed| timed.held.as_deref());
+        let timed = holder
+            .timed
+            .as_deref()
+            .into_iter()
+            .map(|timed| timed.held.as_deref());
         let mut held = inline.map(|inline| inline.prefab.as_deref()).chain(timed);
         held.nth(index.parse::<usize>().ok()?).flatten()
     }
@@ -460,8 +479,8 @@ impl Prefabs {
                         zoned.extend(spawn.prefabs.iter().cloned());
                     }
                     let ranked = |s: &&Spawner| mob && s.spawn_type == NPC_RANKED;
-                    let impact =
-                        (prefab.spawner.iter()).filter(|s| s.spawn_type == NPC_ZONE || ranked(s));
+                    let impact = (prefab.spawner.as_deref().into_iter())
+                        .filter(|s| s.spawn_type == NPC_ZONE || ranked(s));
                     zoned.extend(impact.map(|s| s.prefab.clone()));
                     let apart = if judged { prefab.drawn_apart() } else { &[] };
                     let next = prefab.reaches().into_iter().map(prefab_key);
@@ -570,21 +589,21 @@ pub struct Prefab {
     /// component and field each sits in.
     pub hits: Vec<(u64, u64, DamageParameters)>,
     /// 0x1F4 in its `Destroyer` mode.
-    pub converter: Option<super::BlockConverter>,
+    pub converter: Option<Box<super::BlockConverter>>,
     /// 0x3A4's own section; what it reaches is its [`Prefab::finder`].
     pub gardening: Option<super::Gardening>,
     /// 0x1A0, a thrown sponge's pick-up.
     pub sponge: Option<super::Sponge>,
     /// 0xAE.
-    pub projectile: Option<Projectile>,
+    pub projectile: Option<Box<Projectile>>,
     /// 0x2E f3, when it has the transform (default −10).
     pub gravity: Option<f32>,
     /// 0x2E f4, when it has the transform (default 1): the scale it is drawn at.
     pub scale: Option<f32>,
     /// 0xB2.
-    pub explosion: Option<Explosion>,
+    pub explosion: Option<Box<Explosion>>,
     /// 0x244.
-    pub beam: Option<Beam>,
+    pub beam: Option<Box<Beam>>,
     /// 0x158.
     pub area_effect: Option<AreaEffect>,
     /// 0x142 f0: the seconds after which it removes itself (default −1, never).
@@ -601,9 +620,9 @@ pub struct Prefab {
     pub at_spawn: Option<AtSpawn>,
     /// 0x146: what it spawns; on a projectile, its impact entity, spawned where it hits or lands
     /// (FACT `FUN_140784670`, on the authority only; the note's sections 3.7 and 4.2).
-    pub spawner: Option<Spawner>,
+    pub spawner: Option<Box<Spawner>>,
     /// 0x1B0.
-    pub finder: Option<Finder>,
+    pub finder: Option<Box<Finder>>,
     /// 0x4A.
     pub model: Option<Model>,
     /// 0x02 f22: its health (default −1, which the client takes for dead).
@@ -679,7 +698,7 @@ pub struct Prefab {
     /// (FACT, the install's three chest interactives; the window's branch `FUN_14026c0c0`).
     pub chest_kind: Option<i64>,
     /// 0xBA s1: its use, a shooter's.
-    pub shooter: Option<super::Shooter>,
+    pub shooter: Option<Box<super::Shooter>>,
     /// 0x11E f0's class: how a brain uses it ([`BRAIN_USE_COMPONENT`]).
     pub brain_use: Option<String>,
     /// 0x11E s1: an `AreaPhysics` use's shape, which must find the brain's target (ours; FACT
@@ -690,22 +709,22 @@ pub struct Prefab {
     /// which the engine does not run.
     pub throws: Option<String>,
     /// 0x10E s1: its use, a self-cast's.
-    pub self_cast: Option<super::SelfCast>,
+    pub self_cast: Option<Box<super::SelfCast>>,
     /// 0x6C: the volume its melee hit covers.
     pub melee: Option<super::MeleeVolume>,
     /// 0x6C: what it does beside that, as a brain's ability.
-    pub swing: Option<super::BrainSwing>,
+    pub swing: Option<Box<super::BrainSwing>>,
     /// 0x164: its timed state, a brain's use.
-    pub timed: Option<super::TimedUse>,
+    pub timed: Option<Box<super::TimedUse>>,
     /// 0x184 s1: its channel, a brain's use.
-    pub channel: Option<super::ChannelUse>,
+    pub channel: Option<Box<super::ChannelUse>>,
     /// 0x78 s1: its leap, a brain's use.
-    pub leap: Option<super::LeapUse>,
+    pub leap: Option<Box<super::LeapUse>>,
     /// 0x72 s1: its throw, a brain's use.
-    pub thrower: Option<super::BrainThrow>,
+    pub thrower: Option<Box<super::BrainThrow>>,
     /// A `finder` use's own EntityFinder (f1, its filter and sort beside it), which must find
     /// someone about the brain (FACT `FUN_140701640`: the class's finder at +0x70).
-    pub gate_finder: Option<Finder>,
+    pub gate_finder: Option<Box<Finder>>,
     /// 0x1D8 f0: on a pickup item, what it applies to who takes it.
     pub pickup_effects: Vec<String>,
     /// 0x172 f12: the items its lock takes, each key's f0.
@@ -1243,7 +1262,7 @@ impl Prefab {
             let own = own_fields(class);
             let finder = own.get(1)?.as_object()?;
             let finds = text(class, 0).eq_ignore_ascii_case("finder");
-            finds.then(|| Finder::of(finder, &own))
+            finds.then(|| Box::new(Finder::of(finder, &own)))
         });
         let floats = |object: &Object<'_>, number| -> Vec<f32> {
             let items = object.items(number).unwrap_or_default();
@@ -1277,18 +1296,20 @@ impl Prefab {
             hits: hits_of(&entity),
             converter: doc(super::BLOCK_CONVERTER)
                 .as_ref()
-                .and_then(super::converter::read),
+                .and_then(super::converter::read)
+                .map(Box::new),
             gardening: doc(super::GARDENING_COMPONENT)
                 .and_then(|doc| Some(super::Gardening::read(doc.sections.get(1)?))),
             sponge: first_of(super::SPONGE_COMPONENT).map(|own| super::Sponge::read(&own)),
             projectile: first_of(PROJECTILE)
                 .map(|object| Projectile::read(&object))
-                .or_else(|| doc(RETURNER).map(|doc| Projectile::returning(&doc))),
+                .or_else(|| doc(RETURNER).map(|doc| Projectile::returning(&doc)))
+                .map(Box::new),
             gravity: first_of(TRANSFORM_COMPONENT)
                 .map(|object| float(&object, 3).unwrap_or(DEFAULT_GRAVITY)),
             scale: first_of(TRANSFORM_COMPONENT).map(|object| float(&object, 4).unwrap_or(1.0)),
-            explosion: first_of(EXPLOSION).map(|object| Explosion::read(&object)),
-            beam: first_of(BEAM_COMPONENT).map(|object| Beam::read(&object)),
+            explosion: first_of(EXPLOSION).map(|object| Box::new(Explosion::read(&object))),
+            beam: first_of(BEAM_COMPONENT).map(|object| Box::new(Beam::read(&object))),
             area_effect: first_of(AREA_EFFECT_COMPONENT).map(|object| AreaEffect {
                 effect: object.str(0).map(prefab_key).unwrap_or_default(),
                 by_holder: boolean(&object, 1, true),
@@ -1315,8 +1336,8 @@ impl Prefab {
                 .map(|object| TextKey::read_list(&object))
                 .unwrap_or_default(),
             at_spawn,
-            spawner: first_of(SPAWNER_COMPONENT).map(|object| Spawner::read(&object)),
-            finder: first_of(FINDER_COMPONENT).map(|object| Finder::read(&object)),
+            spawner: first_of(SPAWNER_COMPONENT).map(|object| Box::new(Spawner::read(&object))),
+            finder: first_of(FINDER_COMPONENT).map(|object| Box::new(Finder::read(&object))),
             model: first_of(MODEL_COMPONENT).map(|object| Model::read(&object)),
             health: first_of(HEALTH).map(|object| double(&object, 22).unwrap_or(-1.0)),
             hittable: first_of(HEALTH).is_some_and(|object| boolean(&object, 6, false)),
@@ -1376,8 +1397,10 @@ impl Prefab {
                 let own = doc.sections.get(1).cloned().unwrap_or_default();
                 whole(&own, 0).unwrap_or(0)
             }),
-            shooter: doc(super::SHOOTER_USE)
-                .map(|doc| super::Shooter::read(doc.sections.get(1).unwrap_or(&Object::default()))),
+            shooter: doc(super::SHOOTER_USE).map(|doc| {
+                let own = doc.sections.get(1).cloned().unwrap_or_default();
+                Box::new(super::Shooter::read(&own))
+            }),
             brain_shape: brain_use
                 .as_deref()
                 .filter(|class| class.eq_ignore_ascii_case("AreaPhysics"))
@@ -1393,16 +1416,17 @@ impl Prefab {
             brain_use,
             throws,
             self_cast: doc(super::SELF_CAST_USE)
-                .and_then(|doc| Some(super::SelfCast::read(doc.sections.get(1)?))),
+                .and_then(|doc| Some(Box::new(super::SelfCast::read(doc.sections.get(1)?)))),
             melee: super::melee::volume_of(&entity),
-            swing: super::melee::swing_of(&entity),
-            timed: doc(super::TIMED_USE).map(|doc| super::TimedUse::read(&doc.sections, &held)),
+            swing: super::melee::swing_of(&entity).map(Box::new),
+            timed: (doc(super::TIMED_USE))
+                .map(|doc| Box::new(super::TimedUse::read(&doc.sections, &held))),
             channel: doc(super::CHANNEL_USE)
-                .and_then(|doc| Some(super::ChannelUse::read(doc.sections.get(1)?))),
+                .and_then(|doc| Some(Box::new(super::ChannelUse::read(doc.sections.get(1)?)))),
             leap: doc(super::DASH_COMPONENT)
-                .and_then(|doc| Some(super::LeapUse::read(doc.sections.get(1)?))),
+                .and_then(|doc| Some(Box::new(super::LeapUse::read(doc.sections.get(1)?)))),
             thrower: doc(super::THROWER_USE)
-                .and_then(|doc| Some(super::BrainThrow::read(doc.sections.get(1)?))),
+                .and_then(|doc| Some(Box::new(super::BrainThrow::read(doc.sections.get(1)?)))),
             gate_finder,
             pickup_effects: first_of(PICKUP_COMPONENT)
                 .map(|object| paths(&object, 0))
@@ -1474,17 +1498,42 @@ impl Prefab {
     /// The states a brain's use of it plays: its 0x6C's, its 0x164's, its 0x10E's, its 0x184's,
     /// its 0xBA's, its 0x78's, its 0x72's.
     pub fn use_states(&self) -> impl Iterator<Item = &str> {
-        let throw = self.thrower.iter().map(|throw| throw.state.as_str());
-        let swing = self.swing.iter().map(|swing| swing.state.as_str());
-        let cast = self.self_cast.iter().map(|cast| cast.state.as_str());
-        let channel = self.channel.iter().map(|channel| channel.state.as_str());
-        let shot = self.shooter.iter().map(|shooter| shooter.state.as_str());
+        let throw = self
+            .thrower
+            .as_deref()
+            .into_iter()
+            .map(|throw| throw.state.as_str());
+        let swing = self
+            .swing
+            .as_deref()
+            .into_iter()
+            .map(|swing| swing.state.as_str());
+        let cast = self
+            .self_cast
+            .as_deref()
+            .into_iter()
+            .map(|cast| cast.state.as_str());
+        let channel = self
+            .channel
+            .as_deref()
+            .into_iter()
+            .map(|channel| channel.state.as_str());
+        let shot = self
+            .shooter
+            .as_deref()
+            .into_iter()
+            .map(|shooter| shooter.state.as_str());
         let leap = self
             .leap
             .iter()
             .flat_map(|leap| leap.states.iter().map(String::as_str));
         swing
-            .chain(self.timed.iter().flat_map(super::TimedUse::states))
+            .chain(
+                self.timed
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(super::TimedUse::states),
+            )
             .chain(cast)
             .chain(channel)
             .chain(shot)
@@ -1519,8 +1568,8 @@ impl Prefab {
     /// shooter's lone slow ([`super::Shooter::slow`]).
     #[must_use]
     pub fn use_slow(&self) -> Option<f32> {
-        let swing = self.swing.as_ref().and_then(|swing| swing.slow);
-        swing.or_else(|| self.shooter.as_ref()?.slow())
+        let swing = self.swing.as_deref().and_then(|swing| swing.slow);
+        swing.or_else(|| self.shooter.as_deref()?.slow())
     }
 
     /// Whether a spawn of it is a lure: its 0x140 writes a [`super::REDIRECT_AGGRO_EFFECT`] inline
@@ -1648,7 +1697,7 @@ impl Prefab {
             }
             out.extend(at_spawn.effects.iter().map(String::as_str));
         }
-        let held = self.timed.as_ref().and_then(|timed| timed.held.as_ref());
+        let held = self.timed.as_deref().and_then(|timed| timed.held.as_ref());
         if let Some(effect) = held.and_then(|held| held.effect.as_ref()) {
             effect.reaches(&mut out);
         }
@@ -1676,7 +1725,11 @@ impl Prefab {
                 .iter()
                 .map(|throw| throw.thrower.bullet.as_str()),
         );
-        let cast = self.self_cast.iter().flat_map(|cast| &cast.effects);
+        let cast = self
+            .self_cast
+            .as_deref()
+            .into_iter()
+            .flat_map(|cast| &cast.effects);
         out.extend(cast.map(String::as_str));
         out.extend(self.upgrades.iter().flat_map(FuelUpgrades::effects));
         out.retain(|path| !path.is_empty());
@@ -5143,6 +5196,14 @@ pub(super) fn floats<const N: usize>(
 pub(super) mod tests {
     use super::*;
     use crate::binfab::{Element, Entity, Field, assemble_entity, encode_sections};
+
+    #[test]
+    fn a_prefab_boxes_its_rare_large_components() {
+        // 4,528 bytes with every component inline, for each of 103-457's 13,874 prefabs; 1,832
+        // with the fourteen that few prefabs hold boxed.
+        let size = std::mem::size_of::<Prefab>();
+        assert!(size <= 1_900, "{size} bytes");
+    }
     use crate::varint::zigzag;
 
     pub(in crate::tables) fn field(number: u64, value: Value<'static>) -> Field<'static> {
@@ -5268,6 +5329,21 @@ pub(super) mod tests {
         );
         assert_eq!(prefab_key(" abilities/zq/x "), "abilities/zq/x");
         assert_eq!(prefab_key(""), "");
+        // A path its own key is read as it is; any other one is keyed first.
+        for path in ["abilities/zq/x", "", "a b/c", "abilities/zq/x#0"] {
+            assert!(is_key(path) && prefab_key(path) == path, "{path}");
+        }
+        for path in [
+            "Abilities/x",
+            " a",
+            "a ",
+            "prefabs/a",
+            "a.binfab",
+            "a.prefab",
+            "x .binfab",
+        ] {
+            assert!(!is_key(path), "{path}");
+        }
     }
 
     #[test]
@@ -5826,7 +5902,7 @@ pub(super) mod tests {
                 body(vec![vec![string(0, "zq_chunk"), real(1, 0.5)]]),
             ),
         ]);
-        let projectile = shot.projectile.as_ref().unwrap();
+        let projectile = shot.projectile.as_deref().unwrap();
         assert_eq!(
             (projectile.life, projectile.mask, projectile.field_19),
             (4.0, 1, 1)
@@ -5842,8 +5918,8 @@ pub(super) mod tests {
         );
         assert_eq!(shot.gravity, Some(-12.0));
         assert_eq!(
-            shot.spawner,
-            Some(Spawner {
+            shot.spawner.as_deref(),
+            Some(&Spawner {
                 prefab: "abilities/zq/impact".into(),
                 spawn_type: 1,
                 rank: -1,
@@ -6007,7 +6083,7 @@ pub(super) mod tests {
                 vec![],
             ]),
         )]);
-        let finder = shifted.finder.unwrap();
+        let finder = *shifted.finder.unwrap();
         assert_eq!(
             finder,
             Finder {

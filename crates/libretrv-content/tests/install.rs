@@ -197,6 +197,15 @@ fn every_hash_verifies() {
                                 tally.add("hash_mismatch", 1);
                             }
                         }
+                        // The reads trvd makes, in place for stored archives, give the same bytes.
+                        tally.add("in_place", u64::from(install.in_place(archive)));
+                        for (entry, read) in install.scan(install.archive_entries(archive)) {
+                            let start = entry.offset() as usize;
+                            let end = start + entry.size() as usize;
+                            if read.ok().as_deref() != Some(&inflated.data[start..end]) {
+                                tally.add("read_differs", 1);
+                            }
+                        }
                     }
                     tally
                 })
@@ -209,6 +218,8 @@ fn every_hash_verifies() {
     });
     let tally = Tally::merge(parts);
     assert_eq!(tally.get("hash_mismatch"), 0);
+    assert_eq!(tally.get("read_differs"), 0);
+    assert!(tally.get("in_place") > 0);
     assert_eq!(tally.get("unexpected_length"), 0);
     assert_eq!(
         tally.get("finished_streams"),
@@ -218,7 +229,7 @@ fn every_hash_verifies() {
 }
 
 #[test]
-fn reads_through_the_cache() {
+fn reads_stored_archives_in_place() {
     let install = require_install!();
     let before = install.stats().cache;
     let gunslinger = install
@@ -232,8 +243,9 @@ fn reads_through_the_cache() {
         .read("Prefabs\\Class\\GUNSLINGER.binfab")
         .expect("read");
     assert_eq!(gunslinger, again);
+    // prefabs/class is all stored blocks: read in place, nothing cached.
     let after = install.stats().cache;
-    assert!(after.hits > before.hits);
+    assert_eq!((after.hits, after.misses), (before.hits, before.misses));
     assert!(after.held_bytes <= after.budget_bytes);
     let classes: Vec<&str> = install
         .entries("prefabs/class/*.binfab")

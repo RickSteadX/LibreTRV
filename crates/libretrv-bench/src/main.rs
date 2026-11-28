@@ -98,6 +98,13 @@ struct RunArgs {
     /// Without the real client's world Ping and SetInput cadence.
     #[arg(long)]
     no_client_cadence: bool,
+    /// The players walk on the ground's surface instead of 32 blocks above the spawn.
+    #[arg(long)]
+    ground: bool,
+    /// The players walk rays into fresh land past the pre-explore grid, out to the world's edge,
+    /// each on a bearing no ray took before.
+    #[arg(long)]
+    fresh: bool,
     /// A step's limit `NAME=VALUE`, a field of trv-bench's judge::Limits, e.g.
     /// `staleness_ms=2000`; again for each.
     #[arg(long, value_name = "NAME=VALUE")]
@@ -123,8 +130,9 @@ struct Setup {
     /// The protocol/ folder with the build profiles and schemas.
     #[arg(long, value_name = "DIR", default_value = "protocol")]
     protocol: PathBuf,
-    /// How trvd and the players share the bench's 6 CPUs; auto takes what the newest smoke run
-    /// of this commit recommends, else 4+2.
+    /// How trvd and the players share the bench's 6 CPUs, or a potato's 4 (3+1) or 2 (1+1) with
+    /// the potato's guards and caps; auto takes what the newest smoke run of this commit
+    /// recommends, else 4+2.
     #[arg(long, value_enum, default_value_t = SplitArg::Auto)]
     split: SplitArg,
     /// The bench trvd's AS port.
@@ -148,6 +156,12 @@ enum SplitArg {
     /// The whole machine.
     #[value(name = "12+4")]
     Machine,
+    /// A 4-core potato.
+    #[value(name = "3+1")]
+    PotatoFour,
+    /// A dual-core potato.
+    #[value(name = "1+1")]
+    PotatoTwo,
 }
 
 fn main() -> ExitCode {
@@ -197,6 +211,8 @@ impl Setup {
             SplitArg::FourTwo => (Split::FourTwo, SplitFrom::Asked),
             SplitArg::ThreeThree => (Split::ThreeThree, SplitFrom::Asked),
             SplitArg::Machine => (Split::Machine, SplitFrom::Asked),
+            SplitArg::PotatoFour => (Split::PotatoFour, SplitFrom::Asked),
+            SplitArg::PotatoTwo => (Split::PotatoTwo, SplitFrom::Asked),
             SplitArg::Auto => match folder::recommended_split(root, &folder::commit().0) {
                 Some(split) => (split, SplitFrom::SmokeRun),
                 None => (Split::FourTwo, SplitFrom::Default),
@@ -216,9 +232,14 @@ fn run(args: &RunArgs) -> Result<ExitCode> {
     }
     let setup = &args.setup;
     let root = root(setup.out.as_deref())?;
-    let (split, split_from) = setup.split(&root);
+    let (split, split_from) = match setup.split(&root) {
+        (_, SplitFrom::SmokeRun | SplitFrom::Default) if args.profile == Profile::Potato => {
+            (Split::PotatoFour, SplitFrom::Asked)
+        }
+        chosen => chosen,
+    };
     println!("split {split} ({})", split_from.why());
-    let mut limits = Limits::default();
+    let mut limits = Limits::of(split);
     for limit in &args.limit {
         set_limit(&mut limits, limit)?;
     }
@@ -234,6 +255,9 @@ fn run(args: &RunArgs) -> Result<ExitCode> {
         walk: Walk {
             radius: args.radius.unwrap_or(args.profile.windows().radius),
             cadence: !args.no_client_cadence,
+            ground: args.ground,
+            rays: args.profile.walk().rays || args.fresh,
+            fresh: args.fresh,
             ..args.profile.walk()
         },
         seed: args.seed,

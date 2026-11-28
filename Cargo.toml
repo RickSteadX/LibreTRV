@@ -46,6 +46,9 @@ roxmltree = "0.21"
 sha2 = "0.11"
 hex = "0.4"
 
+# the ground threads' priority (libretrv-world::ground_pool), a safe wrapper of the system calls
+rustix = { version = "1.1", default-features = false, features = ["std", "process", "thread"] }
+
 # networking and session tokens
 ipnet = { version = "2.12", features = ["serde"] }
 getrandom = "0.4"
@@ -92,3 +95,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# A small machine's build (deploy/potato, docs/runbooks/potato.md): one codegen unit and fat LTO for
+# the CPU, symbols stripped for the disk. Panics still unwind: the store jobs, the world threads and
+# the ground pool catch a job's panic and go on.
+[profile.potato]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

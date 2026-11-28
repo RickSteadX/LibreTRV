@@ -17,7 +17,7 @@
 //! than `ready_after` (INFERRED, 8 short builds and 1 tall one), then its [`LIT_CHUNKS`] chunks are
 //! relit. The voxel blob uses [`crate::voxels`] with [`LOT_DIMS`] as its box.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -318,6 +318,8 @@ pub struct PlotView {
 pub(crate) struct Plot {
     pub(crate) id: EntityId,
     pub(crate) spec: PlotSpec,
+    /// Placed and taken by [`Plots::stand`] and [`Plots::take`] alone, which keep the index of
+    /// the standing ones.
     pub(crate) cornerstone: Option<PlacedCornerstone>,
 }
 
@@ -331,9 +333,17 @@ impl Plot {
     }
 }
 
-/// The plots of an instance, by their lot's column.
+/// The plots of an instance, by their lot's column. An adventure world holds every lot of its
+/// zones, often a thousand or more, so what runs often looks a plot up by its id or walks the
+/// standing cornerstones alone.
 #[derive(Debug, Default)]
-pub(crate) struct Plots(BTreeMap<[i32; 2], Plot>);
+pub(crate) struct Plots {
+    by_origin: BTreeMap<[i32; 2], Plot>,
+    /// Each plot's column by its id, fixed for the instance's life.
+    by_id: HashMap<EntityId, [i32; 2]>,
+    /// The columns of the plots a cornerstone stands on.
+    standing: BTreeSet<[i32; 2]>,
+}
 
 impl Plots {
     /// The plots of `specs` in `world`, with ids from `ids`. A plot out of the `i32` range, off
@@ -375,44 +385,76 @@ impl Plots {
                 },
             );
         }
-        Self(plots)
+        let by_id = plots
+            .values()
+            .map(|plot| (plot.id, plot.spec.origin))
+            .collect();
+        Self {
+            by_origin: plots,
+            by_id,
+            standing: BTreeSet::new(),
+        }
     }
 
     /// The plot whose column holds `pos`.
     pub(crate) fn at(&self, pos: BlockPos) -> Option<&Plot> {
-        self.0.get(&column_origin(pos.x, pos.z))
+        self.by_origin.get(&column_origin(pos.x, pos.z))
     }
 
     pub(crate) fn get(&self, id: EntityId) -> Option<&Plot> {
-        self.0.values().find(|plot| plot.id == id)
+        self.by_origin.get(self.by_id.get(&id)?)
     }
 
     pub(crate) fn get_mut(&mut self, id: EntityId) -> Option<&mut Plot> {
-        self.0.values_mut().find(|plot| plot.id == id)
+        self.by_origin.get_mut(self.by_id.get(&id)?)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Plot> {
-        self.0.values()
+        self.by_origin.values()
+    }
+
+    /// The plots a cornerstone stands on, by their columns.
+    pub(crate) fn standing(&self) -> impl Iterator<Item = &Plot> {
+        let plots = self.standing.iter();
+        plots.filter_map(|origin| self.by_origin.get(origin))
     }
 
     /// The cornerstones standing on them.
     pub(crate) fn placed(&self) -> impl Iterator<Item = &PlacedCornerstone> {
-        self.0.values().filter_map(|plot| plot.cornerstone.as_ref())
+        self.standing().filter_map(|plot| plot.cornerstone.as_ref())
     }
 
     pub(crate) fn placed_mut(&mut self) -> impl Iterator<Item = &mut PlacedCornerstone> {
-        self.0
+        self.by_origin
             .values_mut()
             .filter_map(|plot| plot.cornerstone.as_mut())
     }
 
     /// The plot `owner`'s cornerstone stands on.
     pub(crate) fn of_mut(&mut self, owner: AccountId) -> Option<&mut Plot> {
-        self.0.values_mut().find(|plot| {
-            plot.cornerstone
-                .as_ref()
-                .is_some_and(|cornerstone| cornerstone.owner == owner)
-        })
+        let owns = |plot: &&Plot| {
+            (plot.cornerstone.as_ref()).is_some_and(|cornerstone| cornerstone.owner == owner)
+        };
+        let origin = self.standing().find(owns)?.spec.origin;
+        self.by_origin.get_mut(&origin)
+    }
+
+    /// `cornerstone` stands on the plot `id`; nothing for no such plot.
+    pub(crate) fn stand(&mut self, id: EntityId, cornerstone: PlacedCornerstone) {
+        if let Some(plot) = self.get_mut(id) {
+            plot.cornerstone = Some(cornerstone);
+            let origin = plot.spec.origin;
+            self.standing.insert(origin);
+        }
+    }
+
+    /// The cornerstone of `owner` taken off its plot, with the plot's id.
+    pub(crate) fn take(&mut self, owner: AccountId) -> Option<(EntityId, PlacedCornerstone)> {
+        let plot = self.of_mut(owner)?;
+        let (id, origin) = (plot.id, plot.spec.origin);
+        let cornerstone = plot.cornerstone.take()?;
+        self.standing.remove(&origin);
+        Some((id, cornerstone))
     }
 
     /// What the cornerstone standing in the column of `pos` shows there, if it shows it.
@@ -1104,8 +1146,14 @@ impl PlacedCornerstone {
 
     /// What its claim's reply sends next, if that is due by `now` on `timing`.
     pub(crate) fn due(&self, timing: &Cornerstones, now: Instant) -> Option<Due> {
+        let (at, due) = self.next(timing)?;
+        (at <= now).then_some(due)
+    }
+
+    /// When its next reply falls due, and which it is; `None` once its every chunk is lit.
+    pub(crate) fn next(&self, timing: &Cornerstones) -> Option<(Instant, Due)> {
         let step_at = |step: u32| self.claimed + timing.layer_step * step;
-        let (at, due) = match self.stage {
+        let next = match self.stage {
             Stage::Building { sent, steps } if sent < steps => (step_at(sent), Due::Step(sent)),
             Stage::Building { steps, .. } => {
                 let ready = step_at(steps).max(self.claimed + timing.ready_after);
@@ -1116,7 +1164,13 @@ impl PlacedCornerstone {
             }
             Stage::Ready { .. } => return None,
         };
-        (at <= now).then_some(due)
+        Some(next)
+    }
+
+    /// When its garden is next due to grow, Unix ms: `i64::MIN` at the next sweep, `i64::MAX`
+    /// for never ([`PlacedCornerstone::tend`]).
+    pub(crate) fn garden_due(&self) -> i64 {
+        self.garden_due
     }
 
     /// Records that `due` went out.

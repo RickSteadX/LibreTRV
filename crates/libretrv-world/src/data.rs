@@ -644,6 +644,7 @@ pub struct Ai {
     #[serde(rename = "boss_recovery_ms", deserialize_with = "millis")]
     pub boss_recovery: Duration,
     pub crowd_step: f32,
+    pub transform_on_steer: bool,
     /// A mob's MovementSpeed: stat 8 of mobs.yaml's birth stats.
     #[serde(skip)]
     pub speed: f32,
@@ -693,6 +694,8 @@ pub struct AdminSpawn {
 pub struct WorldMobs {
     pub max_mobs: usize,
     pub titan_summons: usize,
+    pub mob_view_enter: f32,
+    pub mob_view_leave: f32,
 }
 
 /// The columns' residents (tuning.yaml's `spawner`).
@@ -708,6 +711,7 @@ pub struct Spawner {
     pub sleep_after: Duration,
     pub awake_per_player: usize,
     pub awake_cap: usize,
+    pub populate_per_tick: usize,
 }
 
 /// The dungeons' runs, where a hex's lairs may stand and the cells of them a ground keeps
@@ -1096,6 +1100,29 @@ pub struct Tuning {
     pub void: VoidTuning,
     pub turf: TurfTuning,
     pub sky_water: SkyWaterTuning,
+    pub caches: Caches,
+}
+
+/// The most trvd's caches keep (tuning.yaml's `caches`): what each drops it remakes when it is
+/// read again, the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Caches {
+    /// The cells of dungeon pieces read from their files, every kit source's together
+    /// (`crate::dungeons::FilePieces`).
+    pub piece_cells: usize,
+    /// The MiB of encoded map columns a world keeps.
+    pub column_memo_mib: usize,
+    /// The map columns whose cell classes a world keeps; `None` keeps every one.
+    pub kept_class_columns: Option<usize>,
+}
+
+impl Caches {
+    /// [`Caches::column_memo_mib`] in bytes.
+    #[must_use]
+    pub fn column_memo_bytes(&self) -> usize {
+        self.column_memo_mib.saturating_mul(1 << 20)
+    }
 }
 
 /// The Sky Realm's water at generation (tuning.yaml's `sky_water`,

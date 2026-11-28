@@ -2248,6 +2248,51 @@ fn glass_topped_trees() -> Arc<Decorations> {
 }
 
 #[test]
+fn a_shed_terrain_makes_its_columns_and_cells_again_the_same() {
+    use crate::block::{BlockCatalog, BlockKey};
+    use crate::columns::{ColumnSet, ColumnTerrain};
+    use crate::geom::BlockPos;
+    let g = ground(3, 77)
+        .with_decorations(glass_topped_trees())
+        .with_dungeons(made_up_kits());
+    let catalog = BlockCatalog::from_keys([BlockKey::path("placeable/block/color/b")]).unwrap();
+    let set = ColumnSet::adventure(g.clone(), []).unwrap();
+    let terrain = ColumnTerrain::from_set(set, &catalog, g.spawn_column()).unwrap();
+    let (_, dungeon) = &g.mapped_dungeons()[0];
+    let ([x0, z0], _) = dungeon.extent();
+    let [sx, sz] = g.spawn_column();
+    let origins = [column_origin(sx, sz), column_origin(x0, z0)];
+    let cells: Vec<BlockPos> = (0..40)
+        .map(|y| BlockPos::new(x0 + 1, dungeon.floor() - 10 + y, z0 + 1))
+        .collect();
+    let read = || {
+        let blobs: Vec<Vec<u8>> = origins
+            .iter()
+            .map(|&origin| {
+                terrain
+                    .encode_column(origin, false, &[])
+                    .unwrap()
+                    .column
+                    .to_vec()
+            })
+            .collect();
+        let cells: Vec<_> = cells.iter().map(|&pos| terrain.cell_at(pos)).collect();
+        (blobs, cells)
+    };
+    let before = read();
+    let made = terrain.memo_counts().made;
+    assert_eq!(read(), before);
+    assert_eq!(terrain.memo_counts().made, made, "kept the second time");
+    terrain.shed();
+    assert_eq!(read(), before);
+    assert_eq!(
+        terrain.memo_counts().made,
+        made + origins.len() as u64,
+        "made again"
+    );
+}
+
+#[test]
 fn a_dungeon_wall_and_floor_reach_the_client_with_the_no_item_bit_and_a_leaf_does_not() {
     use crate::block::{BlockCatalog, BlockKey};
     use crate::columns::{ColumnSet, ColumnTerrain, NO_ITEM_CELL_BIT};
@@ -3274,4 +3319,169 @@ fn props_stand_in_their_paths_zones_with_their_plants_bodies() {
             .decorations_in([-2_500, -2_500], [2_500, 2_500])
             .is_empty()
     );
+}
+
+/// FNV-1a of `bytes` folded into `digest`.
+fn fold(digest: &mut u64, bytes: &[u8]) {
+    fnv(digest, bytes);
+}
+
+/// The worlds [`the_ground_gives_what_it_gave_before_its_memos`] reads, each made anew: one of
+/// every kind of thing the ground holds (decorations, props, dungeons, lots, shrines), one of
+/// other biomes and one bare.
+fn pinned_worlds() -> Vec<AdventureGround> {
+    use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
+    let voxel = |pos: [i32; 3], block_type: u16| Voxel {
+        pos,
+        block_type,
+        colour: Colour {
+            r: 0x20,
+            g: 0x80,
+            b: 0x10,
+        },
+        flags: 0x20,
+    };
+    let mut voxels: Vec<Voxel> = (0..6).map(|y| voxel([0, y, 0], 23)).collect();
+    voxels.extend([voxel([1, 5, 0], 63), voxel([-1, 5, 0], 63)]);
+    let body = decorations::prefab_body("plant/bulb_sun");
+    let records = [[1, 5, 0], [-1, 5, 0]].map(|pos| BlueprintEntity {
+        pos,
+        data: body.clone(),
+    });
+    let prop = Decoration::from_prop(
+        "made_up_sunflower",
+        &Blueprint::from_voxels(voxels, records.to_vec()),
+    );
+    let both = Decorations::clone(&made_up_decorations())
+        .with_props([("peaceful_sunflower".to_owned(), prop)]);
+    vec![
+        ground(0, 31)
+            .with_decorations(Arc::new(both))
+            .with_dungeons(made_up_kits())
+            .with_lots(crate::data::Data::builtin())
+            .with_shrines(&made_up_pads()),
+        decorated(7, 11).with_dungeons(made_up_kits()),
+        ground(15, 0xdead_beef),
+    ]
+}
+
+/// The map columns of `g` the pinned digests read: the spawn's, two dungeons', a lot's, and one
+/// away from all of them.
+fn pinned_origins(g: &AdventureGround) -> Vec<[i32; 2]> {
+    let [sx, sz] = g.spawn_column();
+    let mut origins = vec![column_origin(sx, sz), column_origin(sx + 400, sz - 416)];
+    for (_, dungeon) in g.mapped_dungeons().iter().take(2) {
+        origins.push(column_origin(dungeon.origin[0], dungeon.origin[2]));
+    }
+    origins.extend(g.plots().first().map(|plot| plot.origin));
+    // Two decorations', a prop's and a harvest plant's near the spawn.
+    let (low, high) = ([sx - 300, sz - 300], [sx + 300, sz + 300]);
+    let placed = g.decorations_in(low, high);
+    let prop = placed.iter().find(|p| p.name == "made_up_sunflower");
+    for p in placed.iter().step_by(7).take(2).chain(prop) {
+        origins.push(column_origin(p.origin[0], p.origin[2]));
+    }
+    let grown = g.harvest_in([sx - 100, sz - 100], [sx + 100, sz + 100]);
+    origins.extend(
+        grown
+            .first()
+            .map(|plant| column_origin(plant.at[0], plant.at[2])),
+    );
+    origins
+}
+
+/// The digest of every single read of `g` in the map column at `origin`: cells around each
+/// fourth block column's surface, its heights, tops and surface, the decorations and harvest
+/// objects of the column.
+fn reads_digest(g: &AdventureGround, origin: [i32; 2]) -> u64 {
+    let mut digest = FNV_START;
+    for dx in (0..16).step_by(4) {
+        for dz in (0..16).step_by(4) {
+            let (x, z) = (origin[0] + dx + dz / 4, origin[1] + dz + dx / 4);
+            let height = g.height(x, z);
+            for y in (height - 4).max(0)..=(height + 20).min(255) {
+                let cell = g.cell(x, y, z);
+                fold(&mut digest, &cell.kind.to_le_bytes());
+                fold(&mut digest, &cell.data.to_le_bytes());
+                fold(&mut digest, &cell.light.to_le_bytes());
+                fold(
+                    &mut digest,
+                    g.plant_at(x, y, z).unwrap_or_default().as_bytes(),
+                );
+            }
+            let surface = g.surface(x, z);
+            let tops = [
+                height,
+                g.water_top(x, z),
+                g.top_solid(x, z),
+                g.canopy_top(x, z).unwrap_or(-1),
+                i32::from(g.open(x, z)),
+                i32::from(surface.kind),
+            ];
+            for value in tops {
+                fold(&mut digest, &value.to_le_bytes());
+            }
+        }
+    }
+    let top = [origin[0] + 15, origin[1] + 15];
+    for placed in g.decorations_in(origin, top) {
+        // Its trunk's and a crown's cells, read alone.
+        let [x, y, z] = placed.origin;
+        for (cx, cz) in [(x, z), (x + 1, z + 1)] {
+            for cy in y - 3..y + 8 {
+                let cell = g.cell(cx, cy, cz);
+                fold(&mut digest, &cell.kind.to_le_bytes());
+                fold(&mut digest, &cell.data.to_le_bytes());
+            }
+        }
+        fold(&mut digest, placed.name.as_bytes());
+        for value in placed.origin {
+            fold(&mut digest, &value.to_le_bytes());
+        }
+        fold(&mut digest, &[placed.turns]);
+    }
+    for object in g.harvest_objects(origin) {
+        fold(&mut digest, format!("{object:?}").as_bytes());
+    }
+    digest
+}
+
+/// The digest of the column at `origin` as encoded before its deflate.
+fn column_digest(g: &AdventureGround, origin: [i32; 2]) -> u64 {
+    let bytes = g
+        .column(origin)
+        .unwrap()
+        .to_kiwi(false, &[])
+        .encode()
+        .unwrap();
+    let mut digest = FNV_START;
+    fold(&mut digest, &bytes);
+    digest
+}
+
+#[test]
+fn the_ground_gives_what_it_gave_before_its_memos() {
+    // Pinned from the ground as it was before its decoration, column and height memos: the
+    // reads alone, then the columns, then the reads again after the columns were made.
+    let pinned: [(u64, u64); 3] = [
+        (0x0f10_f897_613f_903b, 0x530d_c5b9_3ed8_b1da),
+        (0x0c91_b376_2c49_88c3, 0xed6c_adb9_4b3d_eb2e),
+        (0x5e23_28bf_3adf_c6a0, 0xc6cf_081b_d16e_018d),
+    ];
+    let mut got = Vec::new();
+    for (alone, after) in pinned_worlds().into_iter().zip(pinned_worlds()) {
+        let origins = pinned_origins(&alone);
+        let (mut reads, mut columns) = (FNV_START, FNV_START);
+        for &origin in &origins {
+            fold(&mut reads, &reads_digest(&alone, origin).to_le_bytes());
+            fold(&mut columns, &column_digest(&after, origin).to_le_bytes());
+        }
+        let mut again = FNV_START;
+        for &origin in &origins {
+            fold(&mut again, &reads_digest(&after, origin).to_le_bytes());
+        }
+        assert_eq!(reads, again, "the reads after the columns");
+        got.push((reads, columns));
+    }
+    assert_eq!(got, pinned, "{got:x?}");
 }

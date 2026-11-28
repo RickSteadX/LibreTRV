@@ -13,9 +13,10 @@ use libretrv_admin::results::{
     ClubSummary, CollectionListReport, CollectionReport, CornerstoneImported, DungeonList,
     DungeonPlaced, DungeonSummary, Given, HeldItem, Histogram, ImportStatus, InventoryReport,
     ItemMatch, ItemMatches, MadeItem, MasteryProgress, MasteryReport, MessageCount, Metrics,
-    ObjectPlaced, OutboxCounts, PendingLogin, ProfileResetReport, ProtectedArea, PuppetStatus,
-    ServerStatus, TelemetryReport, WorldAssignment, WorldProtectionReport, WorldPvpReport,
-    WorldRegenReport, WorldResetReport, WorldSummary, WorldTravel, ZoneReport,
+    NetBytes, NetReport, ObjectPlaced, OutboxCounts, PendingLogin, ProfileResetReport,
+    ProtectedArea, PuppetStatus, ServerStatus, TelemetryReport, WorldAssignment,
+    WorldProtectionReport, WorldPvpReport, WorldRegenReport, WorldResetReport, WorldSummary,
+    WorldTravel, ZoneReport,
 };
 use libretrv_admin::results::{ListingCancelled, ListingReport, TradePostReport};
 
@@ -191,6 +192,97 @@ pub(crate) fn status(out: &mut dyn Write, status: &ServerStatus) -> io::Result<(
         ]);
     }
     table.write(out)
+}
+
+/// `1.2 KiB`: bytes for a person, in binary units.
+fn bytes(count: u64) -> String {
+    const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+    if count < 1024 {
+        return format!("{count} B");
+    }
+    let mut value = count as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// `in / out`.
+fn both(moved: NetBytes, unit: fn(u64) -> String) -> String {
+    format!("{} / {}", unit(moved.inbound), unit(moved.outbound))
+}
+
+/// `net`: each player's bytes, rates, round trip and resends, then the totals and the budget.
+pub(crate) fn net(out: &mut dyn Write, report: &NetReport) -> io::Result<()> {
+    let rate = |count: u64| format!("{}/s", bytes(count));
+    if report.players.is_empty() {
+        writeln!(out, "no players connected")?;
+    } else {
+        let mut table = Table::new([
+            "ACCOUNT",
+            "WORLD",
+            "CONNS",
+            "IN / OUT",
+            "RATE IN / OUT",
+            "RTT",
+            "RESENT",
+        ]);
+        for player in &report.players {
+            let rtt = match (player.rtt_ms, player.rttvar_ms) {
+                (Some(rtt), Some(var)) => format!("{rtt:.0} ±{var:.0} ms"),
+                (Some(rtt), None) => format!("{rtt:.0} ms"),
+                _ => "-".to_owned(),
+            };
+            table.row([
+                player.account.to_string(),
+                clean(&or_dash(player.world.as_deref())),
+                player.connections.to_string(),
+                both(player.bytes, bytes),
+                both(player.rate, rate),
+                rtt,
+                or_dash(
+                    player
+                        .retransmit_percent
+                        .map(|share| format!("{share:.1} %")),
+                ),
+            ]);
+        }
+        table.write(out)?;
+    }
+    if report.anonymous > 0 {
+        writeln!(out, "{} connection(s) not logged in", report.anonymous)?;
+    }
+    writeln!(
+        out,
+        "since start ({}): in / out {}, now {}",
+        duration(report.uptime_s),
+        both(report.total, bytes),
+        both(report.rate, rate)
+    )?;
+    writeln!(
+        out,
+        "today ({} UTC): in / out {}",
+        clean(&report.day),
+        both(report.today, bytes)
+    )?;
+    match &report.budget {
+        None => writeln!(out, "budget: none (network.budget)"),
+        Some(budget) => {
+            let share = budget.used as f64 * 100.0 / budget.bytes.max(1) as f64;
+            let projected = budget.projected as f64 * 100.0 / budget.bytes.max(1) as f64;
+            writeln!(
+                out,
+                "budget: {} of {} this {} ({share:.0} %), projected {} ({projected:.0} %) by {}",
+                bytes(budget.used),
+                bytes(budget.bytes),
+                clean(&budget.period),
+                bytes(budget.projected),
+                budget.ends
+            )
+        }
+    }
 }
 
 /// `server metrics`: the store thread's work and each world's since trvd started.

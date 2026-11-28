@@ -33,6 +33,22 @@ pub struct ChunkEdit {
     pub updated_at: OffsetDateTime,
 }
 
+/// Stores a chunk's blob and bumps its revision, which it returns.
+const UPSERT: &str = "INSERT INTO chunk_edits (world_id, cx, cy, cz, edit_blob, rev, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
+     ON CONFLICT (world_id, cx, cy, cz) DO UPDATE SET
+         edit_blob = excluded.edit_blob, rev = chunk_edits.rev + 1, updated_at = excluded.updated_at
+     RETURNING rev";
+
+/// A failed upsert's error: a world that is not there as such.
+fn upsert_error(err: rusqlite::Error, world: WorldId) -> StoreError {
+    if encoding::is_foreign_key_violation(&err) {
+        StoreError::WorldNotFound(world)
+    } else {
+        err.into()
+    }
+}
+
 /// Chunk edit operations; obtained from [`Store::chunk_edits`].
 pub struct ChunkEdits<'s> {
     pub(crate) store: &'s mut Store,
@@ -50,21 +66,33 @@ impl ChunkEdits<'_> {
     ) -> Result<i64> {
         self.store
             .conn
-            .prepare_cached(
-                "INSERT INTO chunk_edits (world_id, cx, cy, cz, edit_blob, rev, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
-                 ON CONFLICT (world_id, cx, cy, cz) DO UPDATE SET
-                     edit_blob = excluded.edit_blob, rev = chunk_edits.rev + 1, updated_at = excluded.updated_at
-                 RETURNING rev",
-            )?
-            .query_row(params![world, cx, cy, cz, edit_blob, Ts(ts::now())], |row| row.get(0))
-            .map_err(|err| {
-                if encoding::is_foreign_key_violation(&err) {
-                    StoreError::WorldNotFound(world)
-                } else {
-                    err.into()
-                }
-            })
+            .prepare_cached(UPSERT)?
+            .query_row(
+                params![world, cx, cy, cz, edit_blob, Ts(ts::now())],
+                |row| row.get(0),
+            )
+            .map_err(|err| upsert_error(err, world))
+    }
+
+    /// [`ChunkEdits::upsert`] of each `(cx, cy, cz, blob)` of `edits`, in one transaction:
+    /// all are written, or none when one fails.
+    pub fn upsert_all<'b>(
+        &mut self,
+        world: WorldId,
+        edits: impl IntoIterator<Item = (i32, i32, i32, &'b [u8])>,
+    ) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        {
+            let mut put = tx.prepare_cached(UPSERT)?;
+            for (cx, cy, cz, blob) in edits {
+                put.query_row(params![world, cx, cy, cz, blob, Ts(ts::now())], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .map_err(|err| upsert_error(err, world))?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Every edited chunk of a world, ordered by `(cx, cy, cz)`.

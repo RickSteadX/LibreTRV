@@ -157,13 +157,13 @@ fn projectile(
     Prefab {
         path: prefab_key(path),
         components: vec![0x2E, 0xAE],
-        projectile: Some(Projectile {
+        projectile: Some(Box::new(Projectile {
             life: 9.0,
             hit,
             mask,
             shape,
             ..Projectile::default()
-        }),
+        })),
         gravity: Some(gravity),
         ..Prefab::default()
     }
@@ -200,11 +200,11 @@ fn icicle() -> Prefab {
         },
         -24.0,
     );
-    icicle.spawner = Some(Spawner {
+    icicle.spawner = Some(Box::new(Spawner {
         prefab: prefab_key(IMPACT),
         stats: vec![1, 7],
         ..Spawner::default()
-    });
+    }));
     icicle
 }
 
@@ -231,13 +231,13 @@ fn blast_with(path: &str, radius: f32, most: i64, on_hit: &str) -> Prefab {
     Prefab {
         path: prefab_key(path),
         components: vec![0x2E, 0xB2],
-        explosion: Some(Explosion {
+        explosion: Some(Box::new(Explosion {
             hit: hit(50, on_hit),
             shape: Some(MeleeShape::Sphere { radius }),
             offset: [0.0; 3],
             max_targets: most,
             removes: true,
-        }),
+        })),
         ..Prefab::default()
     }
 }
@@ -957,10 +957,10 @@ fn crash() -> AbilityUse {
 /// A rig of [`crash`], whose [`ICICLE`] lands as [`BLAST`], which puts [`CHILL`] on what it hits.
 fn crash_rig() -> Rig {
     let mut falling = icicle();
-    falling.spawner = Some(Spawner {
+    falling.spawner = Some(Box::new(Spawner {
         prefab: prefab_key(BLAST),
         ..Spawner::default()
-    });
+    }));
     let chill = blast_with(BLAST, 3.2, 100, CHILL);
     Rig::new(vec![crash()], vec![falling, chill, bare(CHILL, 2.0)])
 }
@@ -1107,10 +1107,10 @@ fn ice_crash_summons_over_its_clamped_point_and_its_chain_lands_in_order() {
 #[test]
 fn an_impact_rests_off_the_face_and_a_spawners_turn_stands_the_spear_up() {
     let mut shot = bullet(0.25, "");
-    shot.spawner = Some(Spawner {
+    shot.spawner = Some(Box::new(Spawner {
         prefab: prefab_key(IMPACT),
         ..Spawner::default()
-    });
+    }));
     let mut rig = Rig::new(vec![shooter(30.0, 1.0)], vec![shot, impact(1.0, None)]);
     let alice = rig.join(1);
     rig.wall(&[[5, 33, 0]]);
@@ -1128,11 +1128,11 @@ fn an_impact_rests_off_the_face_and_a_spawners_turn_stands_the_spear_up() {
     let turn = [90.0, 0.0, 0.0];
     turned.spawner.as_mut().unwrap().turn = turn;
     let mut falling = icicle();
-    falling.spawner = Some(Spawner {
+    falling.spawner = Some(Box::new(Spawner {
         prefab: prefab_key(BLAST),
         turn,
         ..Spawner::default()
-    });
+    }));
     let mut rig = Rig::new(vec![turned], vec![falling, blast(BLAST, 1.0, 1)]);
     rig.join(1);
     let facing = Rotation::new(30_f32.to_radians(), 0.0);
@@ -1877,13 +1877,13 @@ fn explosion(path: &str, hit: DamageParameters) -> Prefab {
     Prefab {
         path: prefab_key(path),
         components: vec![0x2E, 0xB2],
-        explosion: Some(Explosion {
+        explosion: Some(Box::new(Explosion {
             hit,
             shape: Some(MeleeShape::Sphere { radius: 3.2 }),
             offset: [0.0; 3],
             max_targets: 100,
             removes: true,
-        }),
+        })),
         ..Prefab::default()
     }
 }
@@ -3825,14 +3825,20 @@ fn a_finder_of_type_39_finds_its_casters_body_whose_aura_casts_as_its_owner() {
         )
     };
     let prefabs = vec![
-        found("find", 0.1, "aura", 100.0, bodies(vec![CHUNK_ENTITY])),
-        found("find_44", 0.1, "aura", 100.0, bodies(vec![44])),
+        found(
+            "find",
+            0.1,
+            "aura",
+            100.0,
+            Box::new(bodies(vec![CHUNK_ENTITY])),
+        ),
+        found("find_44", 0.1, "aura", 100.0, Box::new(bodies(vec![44]))),
         found(
             "aura",
             2.0,
             "buff",
             1.0,
-            finder_of(-1, 5.0, &[FRIENDLY], NONE),
+            Box::new(finder_of(-1, 5.0, &[FRIENDLY], NONE)),
         ),
         refreshable(bare(&path("buff"), 30.0)),
         body_of(&path("body"), &path("dying"), &["t"]),
@@ -4403,12 +4409,12 @@ fn garden(
         path: prefab_key(PLANT_SHOOT),
         components: vec![0xBA],
         brain_use: Some("Shoot".into()),
-        shooter: Some(Shooter {
+        shooter: Some(Box::new(Shooter {
             speed: 25.0,
             life: 0.7,
             bullets: vec![prefab_key(PLANT_BULLET)],
             ..Shooter::default()
-        }),
+        })),
         ..Prefab::default()
     };
     let mut prefabs = vec![
@@ -5067,7 +5073,7 @@ fn lasher_rig() -> Rig {
         ..still_pulse()
     };
     let aura = Prefab {
-        finder: Some(finder_of(16, 5.0, &[HOSTILE], NONE)),
+        finder: Some(Box::new(finder_of(16, 5.0, &[HOSTILE], NONE))),
         ..refreshable(effect(
             BULB_AURA,
             0x108,
@@ -5439,7 +5445,7 @@ fn bloom_rig() -> Rig {
         ..still_pulse()
     });
     let aura = Prefab {
-        finder: Some(finder_of(16, 5.0, &[FRIENDLY], NONE)),
+        finder: Some(Box::new(finder_of(16, 5.0, &[FRIENDLY], NONE))),
         ..effect(&path("flower_aura"), 0x108, 0.01, &[], pulse)
     };
     let whole = Prefab {
@@ -5831,10 +5837,10 @@ fn a_launchers_shell_flies_its_lifted_aim_under_f4_and_its_blast_wears_the_groun
 fn returner(distance: f32, out: DamageParameters, back: DamageParameters) -> Prefab {
     let mut prefab = projectile(BULLET, 0x40F, None, out, 0.0);
     prefab.components = vec![0x2E, 0x22A, 0x146];
-    prefab.spawner = Some(Spawner {
+    prefab.spawner = Some(Box::new(Spawner {
         prefab: prefab_key(BLAST),
         ..Spawner::default()
-    });
+    }));
     if let Some(projectile) = &mut prefab.projectile {
         projectile.returner = Some(Returner {
             distance,
@@ -6291,7 +6297,7 @@ fn a_catch_buffs_its_owner_within_its_finder_alone_and_a_second_refreshes_and_cu
             ..still_pulse()
         };
         Prefab {
-            finder: Some(finder_of(-1, 1.0, &[IS_OWNER], NONE)),
+            finder: Some(Box::new(finder_of(-1, 1.0, &[IS_OWNER], NONE))),
             ..effect(name, 0x108, f32::MIN, &[], EffectDetail::Pulse(pulse))
         }
     };
@@ -6711,7 +6717,7 @@ fn a_ring_stands_its_spawns_evenly_round_their_holder_and_they_fall_on_their_way
 fn a_beam_pulses_at_its_first_tick_and_each_period_as_it_grows_and_a_cap_takes_the_oldest() {
     let pulsing = hit(5, "");
     let beam = Prefab {
-        beam: Some(Beam {
+        beam: Some(Box::new(Beam {
             period: 0.1,
             grow: 0.1,
             stays: true,
@@ -6726,7 +6732,7 @@ fn a_beam_pulses_at_its_first_tick_and_each_period_as_it_grows_and_a_cap_takes_t
                 },
                 ..pulsing
             },
-        }),
+        })),
         area_cap: Some(AreaCap {
             count: 3,
             radius: 30.0,
@@ -7308,11 +7314,11 @@ fn brain_swing(ability: &str, hit: DamageInfo, shape: MeleeShape, cooldown: f64)
         path: prefab_key(ability),
         hits: vec![(0x6C, 0, hit)],
         melee: Some(MeleeVolume { shape, bone: None }),
-        swing: Some(BrainSwing {
+        swing: Some(Box::new(BrainSwing {
             state: "melee".into(),
             cooldown,
             ..BrainSwing::default()
-        }),
+        })),
         ..Prefab::default()
     }
 }
@@ -7566,11 +7572,11 @@ fn a_chicken_hits_what_its_use_reaches_once_a_use_with_its_stats_under_its_spawn
             shape: MeleeShape::Sphere { radius: 2.0 },
             bone: None,
         }),
-        swing: Some(BrainSwing {
+        swing: Some(Box::new(BrainSwing {
             state: "melee".into(),
             slow: Some(0.5),
             ..BrainSwing::default()
-        }),
+        })),
         ..Prefab::default()
     };
     let path = swing_path(PECK, 0.8, &[(0.2, "hit_begin"), (0.6, "hit_end")]);
@@ -7670,10 +7676,10 @@ fn a_creature_draws_a_sequence_by_weight_and_uses_each_ability_in_turn_in_its_sl
     };
     let fling = Prefab {
         path: prefab_key(FLING),
-        shooter: Some(Shooter {
+        shooter: Some(Box::new(Shooter {
             bullets: vec![STAR.into()],
             ..thrower
-        }),
+        })),
         ..Prefab::default()
     };
     let star = projectile(STAR, 0x40F, None, hit(0, ""), 0.0);
@@ -7888,7 +7894,7 @@ fn flaming_creature(tags: &[&str], mob: bool, more: Vec<Prefab>) -> (Rig, Entity
         path: prefab_key(FLAME),
         components: vec![0x184],
         hits: vec![(0x184, 6, hit)],
-        channel: Some(ChannelUse {
+        channel: Some(Box::new(ChannelUse {
             state: "melee".into(),
             volume: Some(MeleeVolume {
                 shape: MeleeShape::Sphere { radius: 3.0 },
@@ -7901,7 +7907,7 @@ fn flaming_creature(tags: &[&str], mob: bool, more: Vec<Prefab>) -> (Rig, Entity
             most: 50,
             heal: HealingParameters::default(),
             unread: false,
-        }),
+        })),
         ..Prefab::default()
     };
     let drain = Drain {
@@ -8070,7 +8076,7 @@ fn exploding_walker(gate: BrainShape) -> (Rig, EntityId, EntityId) {
     let explode = Prefab {
         path: prefab_key(EXPLODE),
         components: vec![SELF_CAST_USE, 0x11E],
-        self_cast: Some(cast),
+        self_cast: Some(Box::new(cast)),
         brain_use: Some("AreaPhysics".into()),
         brain_shape: Some(gate),
         ..Prefab::default()
@@ -8481,7 +8487,7 @@ fn a_finders_tree_tests_owners_sets_and_tags_and_an_owner_test_takes_past_its_co
             ..still_pulse()
         };
         prefabs.push(Prefab {
-            finder: Some(finder),
+            finder: Some(Box::new(finder)),
             ..effect(&path(name), 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
         });
         prefabs.push(bare(&path(&format!("{name}_mark")), -1.0));
@@ -8589,7 +8595,7 @@ fn an_entity_type_sort_orders_a_finders_finds_by_its_list_before_the_cut() {
             ..still_pulse()
         };
         prefabs.push(Prefab {
-            finder: Some(finder),
+            finder: Some(Box::new(finder)),
             ..effect(&path(name), 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
         });
         prefabs.push(bare(&path(&format!("{name}_mark")), -1.0));
@@ -8650,7 +8656,7 @@ fn a_taunts_finder_turns_its_casters_walkers_to_its_holder_and_its_end_clears_th
         ..chicken()
     };
     let focus = Prefab {
-        finder: Some(Finder {
+        finder: Some(Box::new(Finder {
             types: vec![44],
             filter: Filter::Class {
                 name: HAS_TAG.to_owned(),
@@ -8658,7 +8664,7 @@ fn a_taunts_finder_turns_its_casters_walkers_to_its_holder_and_its_end_clears_th
                 owner: TagOwner::Searcher,
             },
             ..finder_of(-1, 25.0, &[], NONE)
-        }),
+        })),
         ..effect(
             FOCUS,
             TAUNT_COMPONENT,
@@ -9102,10 +9108,10 @@ fn a_basic_place_with_a_velocity_drops_its_shell_on_the_victim_and_its_impact_bl
         second_effect: String::new(),
     };
     let mut shell = projectile(&path("shell"), 0x40F, None, nothing, -14.0);
-    shell.spawner = Some(Spawner {
+    shell.spawner = Some(Box::new(Spawner {
         prefab: path("blast"),
         ..Spawner::default()
-    });
+    }));
     let prefabs = vec![
         projectile(
             BULLET,
@@ -9334,7 +9340,7 @@ fn a_hostile_death_near_its_holder_and_a_minions_drain_death_fire_their_triggers
             trigger("find", true, false),
         ),
         Prefab {
-            finder: Some(owner),
+            finder: Some(Box::new(owner)),
             ..effect(&path("find"), 0x108, -1.0, &[], EffectDetail::Pulse(find))
         },
         effect(&path("spend"), 0x20C, 0.0, &[], fuel(1, -1.0)),
@@ -9614,10 +9620,10 @@ fn a_minions_pool_fills_from_its_absorbs_and_its_hits_take_its_held_mods() {
             owner,
         };
         Prefab {
-            finder: Some(Finder {
+            finder: Some(Box::new(Finder {
                 filter,
                 ..finder_of(-1, 10.0, &[], NONE)
-            }),
+            })),
             ..effect(&path(name), 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
         }
     };
@@ -10497,7 +10503,7 @@ fn a_players_re_apply_adds_a_copy_where_its_bases_rule_refuses_a_refresh() {
         effect(&path("timer"), 0x13C, 1.0, &[], timer),
         effect(&path("x"), 0x2FE, 1.0, &[], shaped),
         Prefab {
-            finder: Some(finder_of(-1, 4.0, &[HOSTILE, HURTABLE], NONE)),
+            finder: Some(Box::new(finder_of(-1, 4.0, &[HOSTILE, HURTABLE], NONE))),
             ..effect(&path("pulse"), 0x108, 1.9, &[], pulse)
         },
         effect(&path("d"), 0x5C, 1.5, &[], delayed),
@@ -10690,7 +10696,7 @@ fn a_players_re_apply_refreshes_the_first_copy_its_base_lets_from_any_caster() {
     let sphere = Some(MeleeShape::Sphere { radius: 4.0 });
     let prefabs = vec![
         Prefab {
-            finder: Some(finder_of(-1, 5.0, &[HOSTILE, HURTABLE], NONE)),
+            finder: Some(Box::new(finder_of(-1, 5.0, &[HOSTILE, HURTABLE], NONE))),
             ..effect(&path("p"), 0x108, 0.1, &[], pulse("b", 100.0, None))
         },
         effect(&path("b"), 0x110, f32::MIN, &[], stats()),
@@ -11100,10 +11106,10 @@ fn pot(path: &str, gravity: f32, impact: &str) -> Prefab {
     let mut hit = hit(0, "");
     hit.hit.damage_type = NEVER_APPLIED;
     Prefab {
-        spawner: Some(Spawner {
+        spawner: Some(Box::new(Spawner {
             prefab: prefab_key(impact),
             ..Spawner::default()
-        }),
+        })),
         ..projectile(path, 0x40F, None, hit, gravity)
     }
 }
@@ -11460,10 +11466,10 @@ fn a_minion_shooter_follows_its_owner_holds_within_its_reach_and_shoots() {
     };
     let shoot = Prefab {
         path: prefab_key(SHOOT),
-        shooter: Some(Shooter {
+        shooter: Some(Box::new(Shooter {
             bullets: vec![DART.into()],
             ..thrower
-        }),
+        })),
         ..Prefab::default()
     };
     let dart = projectile(DART, 0x40F, None, hit(0, ""), 0.0);
@@ -12433,9 +12439,17 @@ fn a_random_finder_of_a_negative_count_keeps_one_names_ignore_case_and_a_fire_dr
         ..finder_of(0, 20.0, &["hostilevalidtarget"], "random")
     };
     let finders = [
-        pulse("a", 5.0, finder_of(-1, 20.0, &[HURTABLE, HOSTILE], RANDOM)),
-        pulse("upper", 100.0, finder_of(0, 20.0, &[HOSTILE], RANDOM)),
-        pulse("lower", 100.0, lower),
+        pulse(
+            "a",
+            5.0,
+            Box::new(finder_of(-1, 20.0, &[HURTABLE, HOSTILE], RANDOM)),
+        ),
+        pulse(
+            "upper",
+            100.0,
+            Box::new(finder_of(0, 20.0, &[HOSTILE], RANDOM)),
+        ),
+        pulse("lower", 100.0, Box::new(lower)),
     ];
     let minion = Prefab {
         path: path("minion"),
@@ -12648,7 +12662,8 @@ fn finders_in(prefab: &Prefab) -> Vec<&Finder> {
         Some(EffectDetail::Spawn(spawn)) => spawn.target.as_deref().map(|place| &place.finder),
         _ => None,
     };
-    (prefab.finder.iter().chain(&prefab.gate_finder).chain(own)).collect()
+    let finders = prefab.finder.as_deref().into_iter();
+    (finders.chain(prefab.gate_finder.as_deref()).chain(own)).collect()
 }
 
 // a Doubloon's turrets and its drop off a kill
@@ -12695,7 +12710,7 @@ fn a_doubloons_finder_fuels_its_takers_own_turrets_alone_and_a_kill_still_drops_
             ..finder_of(10, 30.0, &[], NONE)
         };
         Prefab {
-            finder: Some(finder),
+            finder: Some(Box::new(finder)),
             ..effect(&path(name), 0x108, 1.0, &[], EffectDetail::Pulse(pulse))
         }
     };
@@ -13031,14 +13046,14 @@ fn a_players_turret_throws_its_own_shell_as_a_mob_throws_on_its_action_time() {
         components: vec![THROWER_USE, BRAIN_USE_COMPONENT],
         brain_use: Some("Throw".into()),
         throws: Some(String::new()),
-        thrower: Some(BrainThrow {
+        thrower: Some(Box::new(BrainThrow {
             thrower,
             state: "throw".into(),
             plays: false,
             unknown: false,
             lead: 1.0,
             arc: 0,
-        }),
+        })),
         ..Prefab::default()
     };
     let mut shell = icicle();
@@ -13185,14 +13200,14 @@ fn a_turrets_shells_and_shots_meet_a_walking_mobs_box_centre_where_it_will_be() 
         components: vec![THROWER_USE, BRAIN_USE_COMPONENT],
         brain_use: Some("Throw".into()),
         throws: Some(String::new()),
-        thrower: Some(BrainThrow {
+        thrower: Some(Box::new(BrainThrow {
             thrower,
             state: "throw".into(),
             plays: false,
             unknown: false,
             lead: 1.0,
             arc: 0,
-        }),
+        })),
         ..Prefab::default()
     };
     let UseKind::Shooter(shooter) = shooter(25.0, 1.0).kind else {
@@ -13201,10 +13216,10 @@ fn a_turrets_shells_and_shots_meet_a_walking_mobs_box_centre_where_it_will_be() 
     let shoot = Prefab {
         path: path("shoot"),
         components: vec![0xBA],
-        shooter: Some(Shooter {
+        shooter: Some(Box::new(Shooter {
             lead: 1.0,
             ..shooter
-        }),
+        })),
         ..Prefab::default()
     };
     let mut stats = vec![0.0; STAT_COUNT];
@@ -13701,9 +13716,9 @@ fn seeking_walker(foe: bool, life: f64, gate: f32) -> (Rig, EntityId, Option<Ent
     let explode = Prefab {
         path: path("explode"),
         components: vec![SELF_CAST_USE, 0x11E],
-        self_cast: Some(cast),
+        self_cast: Some(Box::new(cast)),
         brain_use: Some("finder".into()),
-        gate_finder: Some(gate),
+        gate_finder: Some(Box::new(gate)),
         ..Prefab::default()
     };
     let all = DamageParameters {
@@ -14740,7 +14755,7 @@ fn the_installs_effects_a_mobs_periodic_spawner_fires_are_refreshed_as_their_bas
         };
         let path = format!("abilities/test/aura_{}", fires.rsplit('/').next().unwrap());
         Prefab {
-            finder: finds.then(|| finder_of(16, 8.0, &[HOSTILE], NONE)),
+            finder: (finds.then(|| finder_of(16, 8.0, &[HOSTILE], NONE))).map(Box::new),
             ..effect(&path, 0x108, -1.0, &[], EffectDetail::Pulse(pulse))
         }
     };
@@ -14931,7 +14946,7 @@ fn the_installs_hydrakken_pulls_everyone_near_then_stomps_round_its_feet() {
     let blast = content
         .prefabs
         .get(&stomp)
-        .and_then(|p| p.explosion.as_ref());
+        .and_then(|p| p.explosion.as_deref());
     let hit = &blast.unwrap().hit.hit;
     let damage = hit.flat as f64 + f64::from(hit.factor) * 10.0;
     let rampage = content
@@ -15212,7 +15227,7 @@ fn the_installs_dreadnought_shields_itself_at_its_salvo_whose_rockets_burst_and_
     let (landed, fired) = fire.expect("24 fires");
     let damage = |hit: &DamageInfo| hit.flat as f64 + f64::from(hit.factor) * 10.0;
     let burst = content.prefabs.get(&npc("salvo_effect_explosion")).unwrap();
-    let burst = damage(&burst.explosion.as_ref().unwrap().hit.hit);
+    let burst = damage(&burst.explosion.as_deref().unwrap().hit.hit);
     let pulse = content.prefabs.get(&npc("salvo_effect_damage")).unwrap();
     let Some(EffectDetail::Damage(pulse)) = pulse.effect.as_ref().map(|e| &e.detail) else {
         panic!("the fire's damage");
@@ -15260,7 +15275,7 @@ fn the_installs_dreadnought_stomps_skewers_and_blasts_from_its_posed_bones() {
     let npc = |path: &str| prefab_key(&format!("abilities/npc/shadowtitan/dreadnought_{path}"));
     let creature = content.prefabs.get("npc/shadowtitan/dreadnought").unwrap();
     let state = |used: &str| {
-        let timed = content.prefabs.get(&npc(used)).unwrap().timed.as_ref();
+        let timed = content.prefabs.get(&npc(used)).unwrap().timed.as_deref();
         content
             .keys
             .get(&creature.path, &timed.unwrap().begin)
@@ -15401,7 +15416,7 @@ fn the_installs_dreadnought_sweeps_its_autocannon_and_incinerates_from_its_posed
     let npc = |path: &str| prefab_key(&format!("abilities/npc/shadowtitan/dreadnought_{path}"));
     let creature = content.prefabs.get("npc/shadowtitan/dreadnought").unwrap();
     let state = |used: &str| {
-        let timed = content.prefabs.get(&npc(used)).unwrap().timed.as_ref();
+        let timed = content.prefabs.get(&npc(used)).unwrap().timed.as_deref();
         content
             .keys
             .get(&creature.path, &timed.unwrap().begin)
@@ -16900,7 +16915,7 @@ fn pull_rig() -> (Rig, EntityId, [EntityId; 4]) {
     });
     let prefabs = vec![
         Prefab {
-            finder: Some(finder_of(16, 10.0, &[HOSTILE, HURTABLE], NONE)),
+            finder: Some(Box::new(finder_of(16, 10.0, &[HOSTILE, HURTABLE], NONE))),
             ..effect(VACUUM, 0x108, 1.0, &[], vacuum)
         },
         effect(PULL, PULL_COMPONENT, 1.5, &[Pull::IMMUNE], pull),
@@ -19306,7 +19321,7 @@ fn an_aura_holds_its_buff_on_a_friend_while_its_pulse_finds_him() {
     use libretrv_content::tables::Aura;
     let path = |name: &str| prefab_key(&format!("abilities/test/ll6_{name}"));
     let pulse = |name: &str| Prefab {
-        finder: Some(finder_of(10, 6.0, &[FRIENDLY], NONE)),
+        finder: Some(Box::new(finder_of(10, 6.0, &[FRIENDLY], NONE))),
         ..effect(
             &path(name),
             0x108,
@@ -19432,10 +19447,10 @@ fn a_held_grapple_pulls_its_player_and_lands_with_its_blast_and_a_jump_cuts_it_s
         ..AbilityUse::default()
     };
     let mut hook = projectile(HOOK, 0x40F, None, hit(0, ""), 0.0);
-    hook.spawner = Some(Spawner {
+    hook.spawner = Some(Box::new(Spawner {
         prefab: prefab_key(ATTACH),
         ..Spawner::default()
-    });
+    }));
     let holds = EffectDetail::GrappleAttach(GrappleAttach {
         slot_types: vec![19],
         takes_off: false,

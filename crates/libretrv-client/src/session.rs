@@ -576,6 +576,21 @@ impl Session {
         self.send_queued().await
     }
 
+    /// Tells the server the player changed its draw distance to `blocks`
+    /// (`WORLD_CHANNEL_JOIN2`, [`choices::draw_distance`]), as the real client does on every change
+    /// of the setting; map streaming follows it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::send_net_event`].
+    pub async fn set_draw_distance(&mut self, blocks: i32) -> Result<(), ClientError> {
+        if self.failed {
+            return Err(ClientError::Ended);
+        }
+        self.machine.queue_draw_distance(blocks, Instant::now())?;
+        self.send_queued().await
+    }
+
     /// Switches the player's class: `SetClass` with `(int class, uint 0)` ([`NetEvent::set_class`]),
     /// the class as its wire number ([`choices::CLASS_NUMBERS`]). The official server answers the
     /// switcher with `PlayInitSound`, `OnClassChangeComplete` and `OnSubclassChangeComplete`, which

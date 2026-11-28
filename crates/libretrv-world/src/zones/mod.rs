@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use hex::Hex;
+pub(crate) use hex::NEIGHBOURHOOD;
 use rng::{Draw, TinyMt32, XorShift128, lcg};
 pub use warp::warp;
 use warp::{BORDER_REACH, Outline};
@@ -288,21 +289,26 @@ impl ZoneLayout {
     /// that holds the point.
     #[must_use]
     pub fn cell_at(&self, x: f32, z: f32) -> Hex {
+        self.nearest(&Around::new(&self.grid, x, z), x, z)
+    }
+
+    /// [`ZoneLayout::cell_at`] among `around`, the neighbourhood of the position (x, z).
+    fn nearest(&self, around: &Around, x: f32, z: f32) -> Hex {
         let size = self.grid.size;
-        let home = Hex::at(x, z, size);
-        let neighbourhood = std::iter::once(home)
-            .chain(home.site_ring(1))
-            .chain(home.site_ring(2))
-            .map(|hex| {
-                let [sx, sz] = self.grid.site(hex);
-                Hex::at(sx, sz, size)
-            });
+        let home = around.hexes[0];
         let mut best = home;
-        let mut best_distance = self.distance_to_site(home, x, z);
-        for hex in neighbourhood {
-            let distance = self.distance_to_site(hex, x, z);
+        let mut best_distance = squared_to(around.sites[0], x, z);
+        // Each hex of the neighbourhood stands for the hex its site rounds to.
+        for (&hex, &site) in around.hexes.iter().zip(&around.sites) {
+            let rounded = Hex::at(site[0], site[1], size);
+            let at = if rounded == hex {
+                site
+            } else {
+                self.grid.site(rounded)
+            };
+            let distance = squared_to(at, x, z);
             if distance < best_distance {
-                best = hex;
+                best = rounded;
                 best_distance = distance;
             }
         }
@@ -316,14 +322,18 @@ impl ZoneLayout {
     /// outline; in a gap between outlines (a hair wide at most) it is too.
     #[must_use]
     pub fn warped_cell_at(&self, x: f32, z: f32) -> Hex {
-        let straight = self.cell_at(x, z);
-        if self.border_distance(straight, x, z) > BORDER_REACH {
+        let around = Around::new(&self.grid, x, z);
+        let straight = self.nearest(&around, x, z);
+        // The position's own hex's neighbourhood is the one around it.
+        let border = if straight == around.hexes[0] {
+            bisector_distance(around.sites[0], &around.sites[1..], x, z)
+        } else {
+            self.border_distance(straight, x, z)
+        };
+        if border > BORDER_REACH {
             return straight;
         }
-        let home = Hex::at(x, z, self.grid.size);
-        std::iter::once(home)
-            .chain(home.site_ring(1))
-            .chain(home.site_ring(2))
+        (around.hexes.into_iter())
             .find(|&hex| self.outline(hex).holds(x, z))
             .unwrap_or(straight)
     }
@@ -339,19 +349,8 @@ impl ZoneLayout {
     /// distance to the nearest bisector between `hex`'s site and the sites within two rings.
     #[must_use]
     pub fn border_distance(&self, hex: Hex, x: f32, z: f32) -> f64 {
-        let [sx, sz] = self.grid.site(hex).map(f64::from);
-        let (px, pz) = (f64::from(x), f64::from(z));
-        let squared = |dx: f64, dz: f64| dx * dx + dz * dz;
-        let own = squared(px - sx, pz - sz);
-        hex.site_ring(1)
-            .into_iter()
-            .chain(hex.site_ring(2))
-            .map(|other| {
-                let [ox, oz] = self.grid.site(other).map(f64::from);
-                let theirs = squared(px - ox, pz - oz);
-                (theirs - own) / (2.0 * squared(ox - sx, oz - sz).sqrt())
-            })
-            .fold(f64::INFINITY, f64::min)
+        let around = hex.within_two().map(|hex| self.grid.site(hex));
+        bisector_distance(around[0], &around[1..], x, z)
     }
 
     /// The warped outline of `hex`'s cell: its Voronoi cell among the sites within two rings,
@@ -361,8 +360,8 @@ impl ZoneLayout {
         if let Some(outline) = lock().get(&hex) {
             return Arc::clone(outline);
         }
-        let others: Vec<[f32; 2]> = (hex.site_ring(1).into_iter().chain(hex.site_ring(2)))
-            .map(|other| self.grid.site(other))
+        let others: Vec<[f32; 2]> = (hex.within_two()[1..].iter())
+            .map(|&other| self.grid.site(other))
             .collect();
         let [cx, cz] = hex.centre(self.grid.size);
         let [sx, sz] = self.grid.size.map(|v| 2.0 * v);
@@ -378,13 +377,6 @@ impl ZoneLayout {
         }
         outlines.insert(hex, Arc::clone(&built));
         built
-    }
-
-    fn distance_to_site(&self, hex: Hex, x: f32, z: f32) -> f64 {
-        let [sx, sz] = self.grid.site(hex);
-        let dx = f64::from(sx) - f64::from(x);
-        let dz = f64::from(sz) - f64::from(z);
-        dx * dx + dz * dz
     }
 
     /// The index of the zone at the position (x, z), `None` when the scenario has no zones (the
@@ -467,6 +459,47 @@ impl ZoneLayout {
         let weights: Vec<i32> = candidates.iter().map(|&i| self.zones[i].a).collect();
         Some(candidates[weighted_pick(&weights, drawn)])
     }
+}
+
+/// The hex a position rounds to and the hexes within two rings of it ([`Hex::within_two`]),
+/// with their sites.
+struct Around {
+    hexes: [Hex; NEIGHBOURHOOD],
+    sites: [[f32; 2]; NEIGHBOURHOOD],
+}
+
+impl Around {
+    fn new(grid: &Grid, x: f32, z: f32) -> Self {
+        let hexes = Hex::at(x, z, grid.size).within_two();
+        Self {
+            hexes,
+            sites: hexes.map(|hex| grid.site(hex)),
+        }
+    }
+}
+
+/// The distance from the position (x, z) to the nearest bisector between the site `own` and
+/// each of `others`.
+fn bisector_distance(own: [f32; 2], others: &[[f32; 2]], x: f32, z: f32) -> f64 {
+    let [sx, sz] = own.map(f64::from);
+    let (px, pz) = (f64::from(x), f64::from(z));
+    let squared = |dx: f64, dz: f64| dx * dx + dz * dz;
+    let own = squared(px - sx, pz - sz);
+    others
+        .iter()
+        .map(|&other| {
+            let [ox, oz] = other.map(f64::from);
+            let theirs = squared(px - ox, pz - oz);
+            (theirs - own) / (2.0 * squared(ox - sx, oz - sz).sqrt())
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The squared distance from the site `[sx, sz]` to the position (x, z).
+fn squared_to([sx, sz]: [f32; 2], x: f32, z: f32) -> f64 {
+    let dx = f64::from(sx) - f64::from(x);
+    let dz = f64::from(sz) - f64::from(z);
+    dx * dx + dz * dz
 }
 
 /// The weighted walk of `FUN_140947520`: the draw is reduced by each weight in turn and the first

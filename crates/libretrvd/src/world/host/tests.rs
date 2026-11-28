@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use libretrv_codec::generated::exe_103_457 as wire;
 use libretrv_codec::typed::Message;
-use libretrv_store::Store;
+use libretrv_store::{Character, Store};
 use libretrv_world::data::{Data, Tuning};
 use libretrv_world::mobs::{self, mob_place};
 
@@ -379,9 +379,10 @@ fn players_arrive_move_within_the_interest_radius_and_leave() {
     assert_eq!(at, [f.spawn[0] + 3.0, f.spawn[1], f.spawn[2] - 1.0]);
     assert!(drain(&mut to_bob).is_empty(), "nothing back to the mover");
 
-    // Bob walks far away: Alice gets the last update (his velocity and transform), then nothing.
+    // Bob walks far away: Alice gets the last update (his transform; his velocity did not
+    // change), then nothing.
     f.step(2, [190.0, 0.0, 0.0]);
-    assert_eq!(drain(&mut to_alice).len(), 2);
+    assert_eq!(drain(&mut to_alice).len(), 1);
     f.step(2, [191.0, 0.0, 0.0]);
     assert!(drain(&mut to_alice).is_empty(), "out of range");
     // Alice moves meanwhile; Bob, out of range, hears nothing.
@@ -605,9 +606,12 @@ fn columns_that_leave_the_circle_go_again_as_the_model_has_them() {
         }
     }
     assert_eq!(back.len(), ENTRY.len());
-    let captured = columns::tests::sample_entry();
+    let captured: Vec<RawMessage> = columns::tests::sample_entry()
+        .iter()
+        .map(columns::tests::inflated)
+        .collect();
     for message in &back {
-        assert!(captured.contains(message));
+        assert!(captured.contains(&columns::tests::inflated(message)));
     }
 }
 
@@ -689,20 +693,42 @@ fn a_new_velocity_goes_to_the_others_as_set_velocity_and_a_stop_reliably() {
     drain(&mut to_alice);
     let spawn = f.spawn;
     let at = |x: f32| [spawn[0] + x, spawn[1], spawn[2]];
-    // Bob walks: SetVelocity before the transform, in one frame, and only when it changes (the
-    // official relay, s7-net-events section 3.5).
+    // Bob walks: SetVelocity before the transform, in one frame (the official relay,
+    // s7-net-events section 3.5).
     f.moved_at(2, at(1.0), [4.0, 0.0, 0.0]);
     let frames = drain_frames(&mut to_alice);
     assert_eq!(frames.len(), 1);
     assert_eq!(set_velocity_of(&frames[0][0]), Some((42, [4.0, 0.0, 0.0])));
     assert_eq!(frames[0].len(), 2);
+    // Then only once it is more than 1 block a second from the one told (the client authority's
+    // rule, FACT FUN_1408fa410): not at the same velocity nor 0.9 off, but 1.1 off.
     f.moved_at(2, at(2.0), [4.0, 0.0, 0.0]);
-    let again = drain(&mut to_alice);
-    assert_eq!(
-        set_velocity_of(&again[0]),
-        Some((42, [4.0, 0.0, 0.0])),
-        "a moving player's velocity is refreshed"
-    );
+    f.moved_at(2, at(3.0), [4.9, 0.0, 0.0]);
+    let within: Vec<_> = drain(&mut to_alice)
+        .iter()
+        .filter_map(set_velocity_of)
+        .collect();
+    assert!(within.is_empty(), "{within:?}");
+    f.moved_at(2, at(4.0), [5.1, 0.0, 0.0]);
+    let past: Vec<_> = drain(&mut to_alice)
+        .iter()
+        .filter_map(set_velocity_of)
+        .collect();
+    assert_eq!(past, [(42, [5.1, 0.0, 0.0])]);
+    // Without a deadband (`network.velocity_deadband: 0`) it goes with every update.
+    f.host.set_relaying(Relaying {
+        velocity_deadband: None,
+        ..Relaying::default()
+    });
+    f.moved_at(2, at(5.0), [5.1, 0.0, 0.0]);
+    let again: Vec<_> = drain(&mut to_alice)
+        .iter()
+        .filter_map(set_velocity_of)
+        .collect();
+    assert_eq!(again, [(42, [5.1, 0.0, 0.0])], "refreshed");
+    f.host.set_relaying(Relaying::default());
+    f.moved_at(2, at(1.0), [4.0, 0.0, 0.0]);
+    drain(&mut to_alice);
     // Carol comes: after the players present, the velocity Bob walks at; Alice stands.
     let (mut to_carol, direct) = f.join(3, carol, 43);
     let velocities: Vec<_> = direct.iter().filter_map(set_velocity_of).collect();
@@ -751,26 +777,22 @@ fn a_moving_players_transform_goes_about_once_a_second_and_at_its_stop() {
     let first = drain(&mut to_alice);
     assert_eq!((first.len(), transforms(&first)), (2, 1));
     // Walking on at the same velocity, within the period and within MAX_DRIFT of where Alice's
-    // client carries Bob (the test's ticks take no time): his velocity alone, refreshed with
-    // each update, and no transform; the client carries him on.
+    // client carries Bob (the test's ticks take no time): nothing, the client carries him on.
     for step in 1..5 {
         f.moved_at(2, at(1.0 + step as f32 * 0.2), [4.0, 0.0, 0.0]);
     }
     let walked = drain(&mut to_alice);
-    assert_eq!((walked.len(), transforms(&walked)), (4, 0));
+    assert_eq!((walked.len(), transforms(&walked)), (0, 0));
     // A new velocity alone: SetVelocity without a transform.
     f.moved_at(2, at(1.9), [0.0, 0.0, 4.0]);
     let turned = drain(&mut to_alice);
     assert_eq!((turned.len(), transforms(&turned)), (1, 0));
     assert_eq!(set_velocity_of(&turned[0]), Some((42, [0.0, 0.0, 4.0])));
-    // Far from where Alice's client has him (a teleport): the transform at once.
+    // Far from where Alice's client has him (a teleport): the transform at once, his velocity
+    // told already.
     f.moved_at(2, at(9.0), [0.0, 0.0, 4.0]);
     let jumped = drain(&mut to_alice);
-    assert_eq!(
-        (jumped.len(), transforms(&jumped)),
-        (2, 1),
-        "its velocity and transform"
-    );
+    assert_eq!((jumped.len(), transforms(&jumped)), (1, 1), "its transform");
     // The stop: its SetVelocity 0 and the transform of where Bob stands, reliably.
     f.moved_at(2, at(9.2), [0.0; 3]);
     let stop = drain_frames(&mut to_alice);
@@ -875,7 +897,7 @@ fn players_see_each_others_built_entity() {
     // A new player holds its starter class's weapon alone.
     let weapons = |f: &Fixture| -> Vec<(usize, String)> {
         let held = f.host.registry().inventory(SessionId(1)).unwrap();
-        let gear = held.container(ContainerKind::Class).unwrap().slots().iter();
+        let gear = held.container(ContainerKind::Class).unwrap().slots();
         let gear = gear.enumerate();
         gear.filter_map(|(at, slot)| Some((at, slot.as_ref()?.item.prefab.clone())))
             .collect()
@@ -1126,6 +1148,77 @@ fn a_crowds_push_goes_lossy_and_a_mobs_stop_reliable() {
     assert_eq!(
         stop,
         [(vec![protocol::set_velocity(70_000, [0.0; 3])], reliable)]
+    );
+}
+
+/// A mob's locomotion state (0x58) goes to each player only when it changed for that player's
+/// client, and a steer of [`WorldEvent::MobSteered`] carries no transform.
+#[test]
+fn a_mobs_locomotion_goes_only_when_it_changed_for_each_player() {
+    let mut f = Fixture::new();
+    let (alice, bob) = (f.account("Alice"), f.account("Bob"));
+    f.join(1, alice, 41);
+    f.join(2, bob, 42);
+    let (mob, at) = (EntityId(70_000), [1.5, 32.0, -0.5]);
+    let told = |f: &mut Fixture, event: &WorldEvent, to: u64| {
+        let size = f.host.note_told(SessionId(to), event);
+        let frames = f
+            .host
+            .encode(event, SessionId(to), &Default::default(), size);
+        let [(frame, via)] = &frames[..] else {
+            panic!("{frames:?}");
+        };
+        assert_eq!(*via, Via::World(Delivery::Reliable));
+        frame.clone()
+    };
+    let moved = |velocity: [f32; 3]| WorldEvent::MobMoved {
+        mob,
+        position: at,
+        yaw: 0.0,
+        look: 0.0,
+        velocity,
+    };
+    let (run, stop) = ([0.0, 0.0, 6.8], [0.0; 3]);
+    let full = |velocity| protocol::mob_motion(70_000, at, 0.0, 0.0, velocity);
+    assert_eq!(told(&mut f, &moved(run), 1), full(run), "its start");
+    let mut again = full([0.0, 0.0, 6.0]);
+    again.remove(2);
+    assert_eq!(
+        told(&mut f, &moved([0.0, 0.0, 6.0]), 1),
+        again,
+        "the same state"
+    );
+    let steer = WorldEvent::MobSteered {
+        mob,
+        yaw: 0.1,
+        look: 0.1,
+        velocity: [0.6, 0.0, 6.7],
+    };
+    let steered = vec![
+        protocol::rotation_local(70_000, 0.1),
+        protocol::set_velocity(70_000, [0.6, 0.0, 6.7]),
+    ];
+    assert_eq!(
+        told(&mut f, &steer, 1),
+        steered,
+        "no transform, the same state"
+    );
+    assert_eq!(
+        told(&mut f, &moved(run), 2),
+        full(run),
+        "Bob's client never had it"
+    );
+    assert_eq!(
+        told(&mut f, &moved(stop), 1),
+        full(stop),
+        "its stop changes it"
+    );
+    let gone = WorldEvent::MobRemoved { mob, position: at };
+    told(&mut f, &gone, 1);
+    assert_eq!(
+        told(&mut f, &moved(stop), 1),
+        full(stop),
+        "shown again, told again"
     );
 }
 
@@ -5027,25 +5120,19 @@ fn a_kill_that_takes_a_class_up_a_level_is_stored_and_shown() {
     // Every item keeps its id: an ability that runs stays the entity the client holds.
     assert_eq!(f.host.own_ids(EntityId(41)).embedded, embedded_before);
     assert_eq!(f.host.level(SessionId(1)), 20);
-    let stored: Vec<Character> = f
-        .store
-        .profile()
-        .load(alice)
-        .unwrap()
-        .characters
-        .into_iter()
-        .map(|row| row.value)
-        .collect();
+    let stored = |f: &mut Fixture| -> Vec<(u32, u32, i64)> {
+        let rows = f.store.profile().load(alice).unwrap().characters;
+        rows.into_iter()
+            .map(|row| (row.value.class_id, row.value.level, row.value.xp))
+            .collect()
+    };
+    // The kill's progress waits for the store thread's flush, and is stored by it.
     assert_eq!(
-        stored,
-        [Character {
-            class_id,
-            level: 20,
-            xp: 0,
-            prestige: 0,
-            gear: None,
-        }]
+        stored(&mut f),
+        [(class_id, 19, i64::from(XP_TO_NEXT[19] - kill))]
     );
+    f.host.flush_due(&mut f.store, Instant::now());
+    assert_eq!(stored(&mut f), [(class_id, 20, 0)]);
 }
 
 #[test]
@@ -7241,8 +7328,7 @@ fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
     let entry = plaza_entry();
     let mut f = Fixture::with_entry(&entry, None);
     let hub = f.hub;
-    // Alice's entry goes out protected, before the switch; Bob's after it, opened; Carol's
-    // map-data connection gave up waiting for the host and sent hers as captured, protected.
+    // Alice's entry goes out protected, before the switch; Bob's after it, opened.
     let alice_entry = f.host.entry_map_data(hub, EntityId(41), entry.clone());
     assert_eq!(alice_entry.len(), ENTRY.len());
     assert!(alice_entry.iter().any(|message| message.field(4).is_some()));
@@ -7251,7 +7337,6 @@ fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
         .unwrap();
     let bob_entry = f.host.entry_map_data(hub, EntityId(42), entry);
     assert!(bob_entry.iter().all(|message| message.field(4).is_none()));
-    f.host.entry_map_data_sent(hub, EntityId(43), false);
     let joined = |f: &mut Fixture, session: u64, name: &str| {
         let account = f.account(name);
         let (outbox, _reader) = outbox();
@@ -7280,7 +7365,49 @@ fn a_switch_while_a_player_entered_reaches_it_at_its_join() {
     assert_eq!(again.len(), ENTRY.len());
     assert!(again.iter().all(|(_, message)| message.field(4).is_none()));
     assert!(joined(&mut f, 2, "Bob").is_empty());
-    assert_eq!(joined(&mut f, 3, "Carol").len(), ENTRY.len());
+}
+
+#[tokio::test]
+async fn a_busy_world_thread_holds_the_entry_back_instead_of_sending_it_twice() {
+    // The hub's protection off: its entry goes opened, from the model.
+    let entry = plaza_entry();
+    let mut f = Fixture::with_entry(&entry, None);
+    let hub = f.hub;
+    f.host
+        .set_protection(&mut f.store, Actor::server(), hub, false, None)
+        .unwrap();
+    let Fixture { store, host, .. } = f;
+    let actor = crate::store_actor::StoreActor::spawn(store).unwrap();
+    let handle = actor.handle();
+    handle
+        .start_worlds(move |_| Ok::<_, ()>((host, ())))
+        .await
+        .unwrap()
+        .unwrap();
+    // A job on the world's thread past the one second the map-data connection used to wait
+    // before it sent the entry as captured, protected, and the join sent it again.
+    let busy = handle.clone();
+    let job = tokio::spawn(async move {
+        busy.call(|_| std::thread::sleep(Duration::from_millis(1500)))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let started = std::time::Instant::now();
+    let world = crate::store_actor::WorldHandle::from(handle);
+    let sent = crate::world::mapdata::entry_map_data(&world, hub, EntityId(41), entry.clone())
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(1200),
+        "behind the job"
+    );
+    assert_eq!(sent.len(), ENTRY.len());
+    assert!(
+        sent.iter().all(|message| message.field(4).is_none()),
+        "opened"
+    );
+    job.await.unwrap().unwrap();
+    actor.shutdown().await;
 }
 
 #[test]
@@ -10542,7 +10669,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
         };
         let mut aura = effect(AURA, 0x108, 12.0, aura);
         aura.components.push(0x1B0);
-        aura.finder = Some(Finder {
+        aura.finder = Some(Box::new(Finder {
             count: 5,
             source: "Chunk".into(),
             shape: Some(MeleeShape::Sphere { radius: 7.0 }),
@@ -10553,7 +10680,7 @@ fn empowered_growth_swaps_in_place_for_its_effects_life_and_the_class_gems_aura_
             filter: Filter::class("Friendly"),
             sort: "None".into(),
             sort_types: Vec::new(),
-        });
+        }));
         let prefabs = content.prefabs.iter().cloned().chain([
             wearing_bullet(),
             effect(EMPOWER, 0x5C, 2.0, empower),
@@ -10675,12 +10802,12 @@ fn wearing_bullet() -> libretrv_content::tables::Prefab {
     Prefab {
         path: prefab_key("abilities/zq/wearing_bullet"),
         components: vec![0x2E, 0xAE],
-        projectile: Some(Projectile {
+        projectile: Some(Box::new(Projectile {
             life: 9.0,
             hit: hit_of(hit),
             mask: 0x40F,
             ..Projectile::default()
-        }),
+        })),
         gravity: Some(0.0),
         ..Prefab::default()
     }
@@ -10930,13 +11057,13 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
     let (mut f, mut to_alice, mut to_bob, _, _) = engine_fixture_with(|path, content| {
         // The shell wears nothing itself; where it hits, a blast of its hit in a sphere of 4.
         let mut shell = wearing_bullet();
-        let hit = shell.projectile.as_ref().unwrap().hit.clone();
+        let hit = shell.projectile.as_deref().unwrap().hit.clone();
         shell.projectile.as_mut().unwrap().hit.hit.block_damage = 0;
         let prefab = prefab_key(BLAST);
-        shell.spawner = Some(Spawner {
+        shell.spawner = Some(Box::new(Spawner {
             prefab,
             ..Spawner::default()
-        });
+        }));
         let shape = Some(MeleeShape::Sphere { radius: 4.0 });
         let explosion = Explosion {
             hit,
@@ -10948,7 +11075,7 @@ fn a_thrown_bomb_draws_once_takes_one_and_its_blast_breaks_a_block() {
         let blast = Prefab {
             path: prefab_key(BLAST),
             components: vec![0x2E, 0xB2],
-            explosion: Some(explosion),
+            explosion: Some(Box::new(explosion)),
             ..Prefab::default()
         };
         let prefabs = content.prefabs.iter().cloned().chain([shell, blast]);
@@ -11554,7 +11681,7 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
         content.blocks = BlockCatalog::from_keys(keys).unwrap();
         let converter = |path, hardness, y| Prefab {
             path: prefab_key(path),
-            converter: Some(BlockConverter {
+            converter: Some(Box::new(BlockConverter {
                 hardness,
                 refused_flags: 2,
                 shape: MeleeShape::Box { size: [1.0; 3] },
@@ -11562,7 +11689,7 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
                 period: 1.0 / 60.0,
                 refused: Vec::new(),
                 allowed: Vec::new(),
-            }),
+            })),
             ..Prefab::default()
         };
         let harvester = converter(HARVESTER, [100, 100], 0.5);
@@ -14396,7 +14523,7 @@ fn a_blast_leap_pays_at_its_begin_and_blasts_the_ground_below_once_before_anythi
         Prefab {
             path: prefab_key(BLAST),
             components: vec![0x2E, 0xB2],
-            explosion: Some(explosion),
+            explosion: Some(Box::new(explosion)),
             ..Prefab::default()
         },
         effect_prefab(FALL, vec![SLOW_FALL_COMPONENT], 3.25, EffectDetail::Other),
@@ -17724,7 +17851,7 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
             period: 0.5,
             harvests: false,
         }),
-        finder: Some(Finder {
+        finder: Some(Box::new(Finder {
             count: -1,
             source: "Chunk".to_owned(),
             shape: Some(MeleeShape::Box {
@@ -17737,7 +17864,7 @@ fn a_mount_a_can_a_golden_can_and_the_insta_grower_tend_the_own_garden() {
             filter: Filter::default(),
             sort: String::new(),
             sort_types: Vec::new(),
-        }),
+        })),
         ..Prefab::default()
     };
     let origin = [96, 64];
@@ -18047,7 +18174,7 @@ fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its
             period: 0.5,
             harvests: true,
         }),
-        finder: Some(Finder {
+        finder: Some(Box::new(Finder {
             count: -1,
             source: "Chunk".to_owned(),
             shape: Some(MeleeShape::Box {
@@ -18060,7 +18187,7 @@ fn a_ready_plant_is_harvested_by_its_owner_and_a_grown_mushroom_broken_gives_its
             filter: Filter::default(),
             sort: String::new(),
             sort_types: Vec::new(),
-        }),
+        })),
         ..Prefab::default()
     };
     let origin = [96, 64];
@@ -18308,12 +18435,12 @@ fn a_heap_gives_compost_a_bobble_pod_breaks_for_seeds_and_the_last_alchemy_recip
     let bullet = Prefab {
         path: BULLET.into(),
         components: vec![0x2E, 0xAE, 0x146],
-        projectile: Some(Projectile::default()),
-        spawner: Some(Spawner {
+        projectile: Some(Box::new(Projectile::default())),
+        spawner: Some(Box::new(Spawner {
             prefab: POP.into(),
             owned: [true, true],
             ..Spawner::default()
-        }),
+        })),
         ..Prefab::default()
     };
     let pop = Prefab {
@@ -18593,12 +18720,12 @@ fn a_throw_of_a_creature_the_world_does_not_bear_keeps_its_item() {
     let shell = Prefab {
         path: SHELL.into(),
         components: vec![0x2E, 0xAE, 0x146],
-        projectile: Some(Projectile::default()),
-        spawner: Some(Spawner {
+        projectile: Some(Box::new(Projectile::default())),
+        spawner: Some(Box::new(Spawner {
             prefab: POP.into(),
             owned: [true, true],
             ..Spawner::default()
-        }),
+        })),
         ..Prefab::default()
     };
     // Its impact's birth spawns a creature of no piñata's tag, whose health (0x02) leaves the
@@ -18752,10 +18879,10 @@ fn a_grapple_fires_at_its_release_its_attach_holds_and_a_miss_costs_no_cooldown(
             effects: Vec::new(),
             prefab: Some(Box::new(held)),
         }];
-        let spawner = Some(Spawner {
+        let spawner = Some(Box::new(Spawner {
             prefab: attach.clone(),
             ..Spawner::default()
-        });
+        }));
         let at_spawn = Some(AtSpawn {
             inline,
             effects: Vec::new(),
@@ -23222,6 +23349,49 @@ fn a_sale_moves_the_flux_and_the_item_once() {
     assert_eq!(f.store.wallets().get(bob).unwrap().credits, credits + 250);
     assert_eq!((held(&f, 2, POUCH), stored(&mut f, bob, POUCH)), (0, 0));
     assert_eq!((held(&f, 2, FLUX), stored(&mut f, bob, FLUX)), (500, 500));
+}
+
+/// An empty host rests: it is busy while a member is here, then rests till its boards' period
+/// end, and on its thread it is thought only before a job on its worlds, not before a chore.
+#[tokio::test]
+async fn an_empty_host_rests_and_a_job_wakes_it_with_a_think() {
+    use crate::store_actor::{StoreActor, WorldHandle};
+    let mut f = Fixture::new();
+    let alice = f.account("Alice");
+    let now = Instant::now();
+    f.host.think(&mut f.store, now);
+    assert!(matches!(f.host.rest(now), Rest::Until(Some(_))));
+    let (_to_alice, _) = f.join(1, alice, 41);
+    assert_eq!(f.host.rest(now), Rest::Busy);
+    f.host.leave(&mut f.store, SessionId(1));
+    f.host.think(&mut f.store, now);
+    let Rest::Until(Some(due)) = f.host.rest(now) else {
+        panic!("an empty host rests till a due");
+    };
+    assert!(
+        due > now + Duration::from_secs(60),
+        "the boards' period end"
+    );
+
+    let Fixture { store, host, .. } = f;
+    let actor = StoreActor::spawn(store).unwrap();
+    let handle = actor.handle();
+    handle
+        .start_worlds(move |_| Ok::<_, ()>((host, ())))
+        .await
+        .unwrap()
+        .unwrap();
+    let thinks = |handle: &crate::store_actor::StoreHandle| handle.metrics().store.think.count;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The first think after the install, then none (a busy host thinks 10 times in that time).
+    assert_eq!(thinks(&handle), 1);
+    let world = WorldHandle::from(handle.clone());
+    world.call_chore(|_, _| ()).await.unwrap();
+    assert_eq!(thinks(&handle), 1, "a chore wakes no think");
+    world.call_world(|_, _| ()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(thinks(&handle), 2, "a job on the worlds has a think first");
+    actor.shutdown().await;
 }
 
 mod adventures;

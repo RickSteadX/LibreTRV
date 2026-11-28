@@ -489,7 +489,7 @@ fn stack_of(slot: &Slot, count: u32) -> ItemStack {
 fn offered(inventory: &Inventory) -> Vec<Slot> {
     let escrow = inventory.container(ContainerKind::Escrow);
     escrow.map_or_else(Vec::new, |escrow| {
-        escrow.slots().iter().flatten().cloned().collect()
+        escrow.slots().flatten().cloned().collect()
     })
 }
 
@@ -498,7 +498,7 @@ fn empty_escrow(inventory: &mut Inventory) -> Result<InventoryUpdate, InventoryR
     let mut update = InventoryUpdate::default();
     let held: Vec<(usize, u32)> = (inventory.container(ContainerKind::Escrow))
         .map(|escrow| {
-            let slots = escrow.slots().iter().enumerate();
+            let slots = escrow.slots().enumerate();
             slots
                 .filter_map(|(at, slot)| Some((at, slot.as_ref()?.count)))
                 .collect()

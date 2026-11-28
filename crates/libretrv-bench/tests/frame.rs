@@ -207,5 +207,17 @@ fn a_column_is_written_for_trvd_and_its_unit_runs_only_inside_the_caps() {
     let held = held.local_addr().unwrap();
     assert!(!preflight::bindable(held.ip(), held.port()));
 
+    // A Raspberry Pi 4 of 2 GB: refused on the PC's split (memory, disk, CPUs), taken on a
+    // potato's.
+    let pi = Facts {
+        disk_free: 8 << 30,
+        memory_available: 1536 << 20,
+        cpus_online: (0..4).collect(),
+        ..quiet.clone()
+    };
+    assert_eq!(refusals(&pi, Ports::default()).len(), 3);
+    let potato = preflight::judge(&pi, Ports::default(), Split::PotatoFour, true).refusals;
+    assert_eq!(potato, Vec::<String>::new());
+
     std::fs::remove_dir_all(&scratch).unwrap();
 }

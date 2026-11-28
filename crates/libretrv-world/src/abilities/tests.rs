@@ -366,7 +366,7 @@ fn shards_bullet() -> Prefab {
     Prefab {
         path: prefab_key(SHARDS_BULLET),
         components: vec![0x2E, 0xAE],
-        projectile: Some(Projectile {
+        projectile: Some(Box::new(Projectile {
             life: 9.0,
             hit: DamageParameters {
                 hit: DamageInfo::DEFAULT,
@@ -379,7 +379,7 @@ fn shards_bullet() -> Prefab {
             shape: None,
             field_19: -1,
             ..Projectile::default()
-        }),
+        })),
         ..Prefab::default()
     }
 }

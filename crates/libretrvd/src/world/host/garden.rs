@@ -72,7 +72,7 @@ pub(super) fn tenders(conveyance: Option<&ItemDef>, prefabs: &Prefabs) -> Vec<Te
     let tender = |path: &String| {
         let prefab = prefabs.get(path)?;
         let effect = prefab.gardening?;
-        let finder = prefab.finder.as_ref()?;
+        let finder = prefab.finder.as_deref()?;
         let Some(MeleeShape::Box { size }) = finder.shape else {
             return None;
         };

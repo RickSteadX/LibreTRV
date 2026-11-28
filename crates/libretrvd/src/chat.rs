@@ -751,6 +751,8 @@ async fn stamp(
     let wanted = name.clone();
     // The blueprint, and the prefabs its entities name that the install lacks (not placed).
     let loaded = tokio::task::spawn_blocking(move || {
+        // The install stays open for the prefab checks, and is dropped after them.
+        let _held = blueprints.hold()?;
         let blueprint = blueprints.load(&wanted)?;
         let missing: HashSet<String> = blueprint
             .entities

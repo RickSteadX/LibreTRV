@@ -2,8 +2,9 @@
 //! connections.
 //!
 //! Events go back through each player's [`Outbox`], bounded in frames and bytes, which the host
-//! fills through a [`Lane`] and never waits on. Past half the outbox's frames or bytes, messages
-//! wait in the lane, and go out joined, in order, as soon as it is back under half; the host
+//! fills through a [`Lane`] and never waits on. Past half the outbox's frames or bytes, or past
+//! [`LaneSettings::latency`] of what the connection drains a second ([`OutboxReader::wrote`]),
+//! messages wait in the lane, and go out joined, in order, as soon as it is back under; the host
 //! flushes every lane at each tick. While they wait, a newer movement relay replaces the older one
 //! of the same entity ([`relay_key`]): its velocity, its turn, its transform or a health step,
 //! nothing else. So a client that keeps reading misses nothing. Only once what waits passes the
@@ -11,10 +12,16 @@
 //! not enough the connection closes; the client reconnects with a fresh view. One slow client
 //! therefore never stalls the others. Each lane counts what it did, for `server.metrics`
 //! ([`Lane::take_counts`]).
+//!
+//! A lane sends what it is given at once, or, with [`LaneSettings::per_think`]
+//! (`network.frame_per_think`), only at the tick's flush: a player's world events of one think then
+//! go in one frame, as the official server sent one world frame per tick of about 40.7 ms
+//! (OBSERVED, docs/research/s7-net-events.md section 3.5).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use libretrv_admin::results::{Occupancy, OutboxCounts};
 use libretrv_codec::generated::exe_103_457 as wire;
@@ -47,6 +54,18 @@ pub(crate) const FRAME_BYTES: usize = crate::world::build::MAP_FRAME_BYTES;
 /// frame and 423 in a map-data frame (OBSERVED, the S1 and hub-world goldens); ours, under both.
 pub(crate) const FRAME_MESSAGES: usize = 400;
 
+/// How a [`Lane`] hands its messages to the outbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LaneSettings {
+    /// Whether what it is given waits for the tick's [`Lane::flush`], so that one think's messages
+    /// share one frame, rather than going at once (`network.frame_per_think`).
+    pub(crate) per_think: bool,
+    /// The most of its connection's measured drain the outbox may hold before messages wait in
+    /// the lane, where a newer relay replaces an older one (`network.outbox_latency_ms`); `None`
+    /// holds them back only past half the outbox.
+    pub(crate) latency: Option<Duration>,
+}
+
 /// How a message is delivered to an outbox; a frame goes as its most reliable message, the
 /// variants in order of reliability (`Ord`, [`Lane::take_frame`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,6 +93,9 @@ pub(crate) struct Outbox {
     queued_bytes: Arc<AtomicUsize>,
     max_bytes: usize,
     behind: CancellationToken,
+    /// What the connection drains a second, its messages' bytes, while its socket holds it back;
+    /// 0 while the socket takes all it is given ([`OutboxReader::wrote`]).
+    drain: Arc<AtomicU64>,
 }
 
 /// The receiving side (held by the player's game connection).
@@ -81,7 +103,24 @@ pub(crate) struct OutboxReader {
     pub(super) rx: mpsc::Receiver<Vec<RawMessage>>,
     pub(super) queued_bytes: Arc<AtomicUsize>,
     behind: CancellationToken,
+    drain: Arc<AtomicU64>,
+    meter: DrainMeter,
 }
+
+/// What [`OutboxReader::wrote`] measured in the window under way.
+struct DrainMeter {
+    since: Instant,
+    bytes: u64,
+    busy: Duration,
+}
+
+/// How often the drain is measured anew ([`OutboxReader::wrote`]); ours.
+const DRAIN_WINDOW: Duration = Duration::from_secs(1);
+
+/// The share of a window the connection must spend in its writes for the socket to count as what
+/// holds it back, as a divisor: a tenth; ours. Below it the drain counts as unknown and binds
+/// nothing.
+const DRAIN_BUSY_DIVISOR: u32 = 10;
 
 /// A new outbox of [`OUTBOX_MESSAGES`] messages and [`OUTBOX_BYTES`] bytes, for a player's world
 /// connection.
@@ -100,17 +139,25 @@ fn outbox_with(frames: usize, max_bytes: usize) -> (Outbox, OutboxReader) {
     let (tx, rx) = mpsc::channel(frames);
     let queued_bytes = Arc::new(AtomicUsize::new(0));
     let behind = CancellationToken::new();
+    let drain = Arc::new(AtomicU64::new(0));
     (
         Outbox {
             tx,
             queued_bytes: Arc::clone(&queued_bytes),
             max_bytes,
             behind: behind.clone(),
+            drain: Arc::clone(&drain),
         },
         OutboxReader {
             rx,
             queued_bytes,
             behind,
+            drain,
+            meter: DrainMeter {
+                since: Instant::now(),
+                bytes: 0,
+                busy: Duration::ZERO,
+            },
         },
     )
 }
@@ -156,11 +203,21 @@ impl Outbox {
     pub(crate) fn below(&self, frames: usize, bytes: usize) -> bool {
         self.tx.capacity() >= frames && self.queued_bytes.load(Ordering::Acquire) < bytes
     }
+
+    /// Whether what is queued drains within `latency` at the connection's measured rate: always
+    /// when nothing is queued or no rate binds ([`OutboxReader::wrote`]).
+    fn drains_within(&self, latency: Duration) -> bool {
+        let queued = self.queued_bytes.load(Ordering::Acquire) as u64;
+        let rate = self.drain.load(Ordering::Acquire);
+        let allowed = u128::from(rate) * latency.as_millis() / 1000;
+        queued == 0 || rate == 0 || u128::from(queued) <= allowed
+    }
 }
 
 /// The host's end of a player's outbox, with the messages waiting for it (module docs).
 pub(crate) struct Lane {
     outbox: Outbox,
+    settings: LaneSettings,
     /// What waits, in order; `None` where a newer relay replaced the message ([`relay_key`]).
     waiting: VecDeque<Option<(RawMessage, Delivery)>>,
     /// The number of `waiting`'s front: each message that waits takes the next.
@@ -176,9 +233,15 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
+    /// A lane that sends what it is given at once, held back only past half its outbox.
     pub(crate) fn new(outbox: Outbox) -> Self {
+        Self::with(outbox, LaneSettings::default())
+    }
+
+    pub(crate) fn with(outbox: Outbox, settings: LaneSettings) -> Self {
         Self {
             outbox,
+            settings,
             waiting: VecDeque::new(),
             front: 0,
             waiting_bytes: 0,
@@ -188,8 +251,9 @@ impl Lane {
         }
     }
 
-    /// Queues `messages` after what waits ([`Lane::flush`]); a lossy relay replaces the one of the
-    /// same key still waiting ([`relay_key`]).
+    /// Queues `messages` after what waits and sends it ([`Lane::flush`]), or with
+    /// [`LaneSettings::per_think`] leaves it for the tick's flush; a lossy relay replaces the one
+    /// of the same key still waiting ([`relay_key`]).
     pub(crate) fn send(&mut self, messages: Vec<(RawMessage, Delivery)>) -> Pushed {
         if self.outbox.tx.is_closed() || self.outbox.behind.is_cancelled() {
             return Pushed::Gone;
@@ -216,24 +280,38 @@ impl Lane {
             self.counts.bytes += len as u64;
             self.waiting.push_back(Some((message, delivery)));
         }
+        if self.settings.per_think {
+            let pushed = self.limit_waiting();
+            self.counts.closed += u64::from(pushed == Pushed::FellBehind);
+            return pushed;
+        }
         let pushed = self.flush();
         // What waits now ends with these messages.
         self.counts.waited += u64::from(!self.waiting.is_empty());
         pushed
     }
 
-    /// Sends what waits while the outbox holds at most half its frames and bytes, in order
-    /// ([`Lane::take_frame`]). When what is left passes the outbox's byte limit, drops the lossy
-    /// messages, and closes the connection if that is not enough: the client stopped reading.
+    /// Sends what waits while the outbox holds at most half its frames and bytes and drains within
+    /// [`LaneSettings::latency`], in order ([`Lane::take_frame`]). When what is left passes the
+    /// outbox's byte limit, drops the lossy messages, and closes the connection if that is not
+    /// enough: the client stopped reading.
     pub(crate) fn flush(&mut self) -> Pushed {
         let pushed = self.push_waiting();
+        if self.settings.per_think {
+            // What the outbox's limits held back past the tick.
+            self.counts.waited += u64::from(!self.waiting.is_empty());
+        }
         self.counts.closed += u64::from(pushed == Pushed::FellBehind);
         pushed
     }
 
     fn push_waiting(&mut self) -> Pushed {
         let half = (self.outbox.tx.max_capacity() / 2, self.outbox.max_bytes / 2);
-        while !self.waiting.is_empty() && self.outbox.below(half.0, half.1) {
+        let latency = self.settings.latency;
+        while !self.waiting.is_empty()
+            && self.outbox.below(half.0, half.1)
+            && latency.is_none_or(|latency| self.outbox.drains_within(latency))
+        {
             let (frame, delivery) = self.take_frame();
             if frame.is_empty() {
                 continue;
@@ -251,6 +329,12 @@ impl Lane {
         if self.waiting.is_empty() {
             self.relays.clear();
         }
+        self.limit_waiting()
+    }
+
+    /// When what waits passes the outbox's byte limit, drops its lossy messages, and closes the
+    /// connection if that is not enough ([`Lane::flush`]).
+    fn limit_waiting(&mut self) -> Pushed {
         if self.waiting_bytes <= self.outbox.max_bytes {
             return Pushed::Queued;
         }
@@ -380,6 +464,41 @@ impl OutboxReader {
         Some(frame)
     }
 
+    /// The next queued frame if one is there now ([`OutboxReader::recv`]).
+    pub(crate) fn try_recv(&mut self) -> Option<Vec<RawMessage>> {
+        let frame = self.rx.try_recv().ok()?;
+        self.queued_bytes
+            .fetch_sub(frame_len(&frame), Ordering::AcqRel);
+        Some(frame)
+    }
+
+    /// The connection wrote frames of `bytes` (their messages' bytes, as the outbox counts them)
+    /// in `took`: what the host's lane measures [`LaneSettings::latency`] against. Over each
+    /// [`DRAIN_WINDOW`], the bytes written per second spent writing, while the writes took at
+    /// least a [`DRAIN_BUSY_DIVISOR`]th of it (the socket held the connection back); otherwise
+    /// none, and nothing binds.
+    pub(crate) fn wrote(&mut self, bytes: usize, took: Duration) {
+        let meter = &mut self.meter;
+        meter.bytes = meter.bytes.saturating_add(bytes as u64);
+        meter.busy += took;
+        let window = meter.since.elapsed();
+        if window < DRAIN_WINDOW {
+            return;
+        }
+        let busy = meter.busy.as_micros().max(1);
+        let rate = if meter.busy * DRAIN_BUSY_DIVISOR >= window {
+            u64::try_from(u128::from(meter.bytes) * 1_000_000 / busy).unwrap_or(u64::MAX)
+        } else {
+            0
+        };
+        self.drain.store(rate, Ordering::Release);
+        *meter = DrainMeter {
+            since: Instant::now(),
+            bytes: 0,
+            busy: Duration::ZERO,
+        };
+    }
+
     /// Cancelled when the client stopped reading (module docs): the connection closes.
     pub(crate) fn fell_behind(&self) -> &CancellationToken {
         &self.behind
@@ -388,5 +507,87 @@ impl OutboxReader {
     #[cfg(test)]
     pub(crate) fn queued_bytes(&self) -> usize {
         self.queued_bytes.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol;
+
+    fn drain(reader: &mut OutboxReader) -> Vec<Vec<RawMessage>> {
+        std::iter::from_fn(|| reader.try_recv()).collect()
+    }
+
+    fn step(x: f32) -> (RawMessage, Delivery) {
+        let update = protocol::transform_update(42, [x; 3], None, None);
+        (update, Delivery::Lossy)
+    }
+
+    /// `network.frame_per_think`: what a think gives a lane goes at the tick's flush, in one
+    /// frame, a newer relay of an entity in place of the older one.
+    #[test]
+    fn a_per_think_lane_sends_a_think_s_messages_in_one_frame_at_the_flush() {
+        let (outbox, mut reader) = outbox();
+        let settings = LaneSettings {
+            per_think: true,
+            latency: None,
+        };
+        let mut lane = Lane::with(outbox, settings);
+        let gone = protocol::player_removed(43);
+        assert_eq!(lane.send(vec![step(1.0)]), Pushed::Queued);
+        assert_eq!(
+            lane.send(vec![(gone.clone(), Delivery::Reliable)]),
+            Pushed::Queued
+        );
+        assert_eq!(lane.send(vec![step(2.0)]), Pushed::Queued);
+        assert!(drain(&mut reader).is_empty(), "nothing before the flush");
+        assert_eq!(lane.flush(), Pushed::Queued);
+        assert_eq!(drain(&mut reader), [vec![gone, step(2.0).0]]);
+        let counts = lane.take_counts();
+        assert_eq!((counts.frames, counts.replaced, counts.waited), (3, 1, 0));
+    }
+
+    /// `network.outbox_latency_ms`: past a quarter second of what the connection drains, relays
+    /// wait in the lane, where a newer one replaces the older; nothing reliable is lost, and once
+    /// the connection took what was queued, what waits goes.
+    #[test]
+    fn past_the_latency_bound_relays_wait_and_are_replaced() {
+        let (outbox, mut reader) = outbox();
+        let settings = LaneSettings {
+            per_think: false,
+            latency: Some(Duration::from_millis(250)),
+        };
+        let mut lane = Lane::with(outbox, settings);
+        // The socket held the connection to 4,000 bytes a second: a quarter second is 1,000.
+        reader.meter.since = Instant::now() - DRAIN_WINDOW;
+        reader.wrote(4000, DRAIN_WINDOW);
+        let len = step(0.0).0.encoded_len();
+        let gone = protocol::player_removed(43);
+        for x in 0..100 {
+            lane.send(vec![step(x as f32)]);
+            if x == 50 {
+                lane.send(vec![(gone.clone(), Delivery::Reliable)]);
+            }
+        }
+        let held = lane.occupancy();
+        assert!(held.bytes <= 1000 + len as u64, "{held:?}");
+        assert_eq!(held.waiting, 2, "the reliable message and the newest relay");
+        assert!(lane.take_counts().replaced > 0);
+        let queued = drain(&mut reader);
+        lane.flush();
+        let after = drain(&mut reader).concat();
+        assert_eq!(after, [gone, step(99.0).0]);
+        assert!(queued.len() < 100);
+        // A socket that takes everything binds nothing.
+        reader.meter.since = Instant::now() - DRAIN_WINDOW;
+        reader.wrote(4000, Duration::from_millis(1));
+        for x in 0..100 {
+            lane.send(vec![step(x as f32)]);
+        }
+        assert_eq!(
+            (lane.occupancy().waiting, drain(&mut reader).len()),
+            (0, 100)
+        );
     }
 }

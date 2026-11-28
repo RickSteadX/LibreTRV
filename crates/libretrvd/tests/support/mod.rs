@@ -1408,7 +1408,7 @@ pub async fn enter(harness: &Harness, glyph: u64, email: &str, nonce: i64) -> Pl
     .await;
     conn.send(
         &wire::WorldChannelJoin2 {
-            unknown_0: 192,
+            draw_distance: 192,
             unknown_fields: Vec::new(),
         }
         .to_raw(),

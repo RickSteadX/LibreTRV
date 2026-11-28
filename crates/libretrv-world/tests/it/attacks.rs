@@ -174,7 +174,6 @@ fn a_shot_wears_the_first_block_and_a_broken_block_goes_to_the_build_bag() {
     assert!(
         build
             .slots()
-            .iter()
             .flatten()
             .any(|slot| slot.item.prefab == DIRT_ITEM)
     );

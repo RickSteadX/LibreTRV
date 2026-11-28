@@ -14,13 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::probe::{Cgroup, Task};
 use crate::sampler::{Clients, Snapshot};
 
-/// The run ends with less memory available than this, ...
-pub const MIN_MEMORY: u64 = 6 << 30;
-/// ... with the system's memory pressure, some avg10 in percent, over this, ...
+/// The run ends with less memory available than [`Limits::abort_memory_mib`], with the system's
+/// memory pressure, some avg10 in percent, over this, ...
 const MAX_MEMORY_PRESSURE: f64 = 20.0;
-/// ... with less disk free in the run's folder, ...
-pub const MIN_DISK: u64 = 10 << 30;
-/// ... with trvd's log over this, ...
+/// ... with less disk free in the run's folder than [`Limits::abort_disk_mib`], with trvd's log
+/// over this, ...
 const MAX_LOG: u64 = 1 << 30;
 /// ... or with trvd's `status` unanswered this long, in nanoseconds.
 const MAX_SILENCE: u64 = 10_000_000_000;
@@ -557,6 +555,33 @@ pub struct Limits {
     pub early_ticks_dropped_pct: f64,
     pub early_disconnects_pct: f64,
     pub early_memory_pct: f64,
+    /// The run ends with less memory available or disk free than these, in MiB ([`abort`]); a
+    /// potato's split takes 256 and 1,024.
+    #[serde(default = "abort_memory_mib")]
+    pub abort_memory_mib: u64,
+    #[serde(default = "abort_disk_mib")]
+    pub abort_disk_mib: u64,
+}
+
+fn abort_memory_mib() -> u64 {
+    6 << 10
+}
+
+fn abort_disk_mib() -> u64 {
+    10 << 10
+}
+
+impl Limits {
+    /// The limits of a run on `split`: a potato's guard less memory and disk, and its memory
+    /// check is of the potato's trvd cap.
+    pub fn of(split: crate::units::Split) -> Self {
+        let mut limits = Self::default();
+        if split.potato() {
+            limits.memory_max = crate::units::Caps::trvd(split).memory_gib.1 << 30;
+            (limits.abort_memory_mib, limits.abort_disk_mib) = (256, 1 << 10);
+        }
+        limits
+    }
 }
 
 impl Default for Limits {
@@ -587,6 +612,8 @@ impl Default for Limits {
             early_ticks_dropped_pct: 5.0,
             early_disconnects_pct: 5.0,
             early_memory_pct: 95.0,
+            abort_memory_mib: abort_memory_mib(),
+            abort_disk_mib: abort_disk_mib(),
         }
     }
 }
@@ -793,34 +820,30 @@ pub fn early_stop(last: &Summary, limits: &Limits) -> Option<Breach> {
 }
 
 /// Why the run must end now to keep the machine safe, by the sampler's `first` snapshot and its
-/// newest, `now`; none while it may go on. The time cap and Ctrl-C are the driver's.
-pub fn abort(first: &Snapshot, now: &Snapshot) -> Option<String> {
+/// newest, `now`, within `limits`; none while it may go on. The time cap and Ctrl-C are the
+/// driver's.
+pub fn abort(first: &Snapshot, now: &Snapshot, limits: &Limits) -> Option<String> {
     let machine = now.machine;
     let kills = |snapshot: &Snapshot| {
         let cgroups = [snapshot.trvd_cgroup, snapshot.bench_cgroup];
         let cgroups = cgroups.iter().flatten().map(|cgroup| cgroup.oom_kills);
         snapshot.machine.oom_kills + cgroups.sum::<u64>()
     };
-    let gib = |bytes: u64| bytes >> 30;
+    let mib = |bytes: u64| bytes >> 20;
+    let (min_memory, min_disk) = (limits.abort_memory_mib, limits.abort_disk_mib);
     let reasons = [
-        (machine.memory_available < MIN_MEMORY).then(|| {
-            let available = gib(machine.memory_available);
-            format!(
-                "{available} GiB of memory available, under {}",
-                gib(MIN_MEMORY)
-            )
+        (mib(machine.memory_available) < min_memory).then(|| {
+            let available = mib(machine.memory_available);
+            format!("{available} MiB of memory available, under {min_memory}")
         }),
         (machine.memory_pressure > MAX_MEMORY_PRESSURE).then(|| {
             let pressure = machine.memory_pressure;
             format!("memory pressure {pressure:.1} %, over {MAX_MEMORY_PRESSURE}")
         }),
         (kills(now) > kills(first)).then(|| "the OOM killer ended a process".to_owned()),
-        (now.disk_free < MIN_DISK).then(|| {
-            let free = gib(now.disk_free);
-            format!(
-                "{free} GiB free in the run's folder, under {}",
-                gib(MIN_DISK)
-            )
+        (mib(now.disk_free) < min_disk).then(|| {
+            let free = mib(now.disk_free);
+            format!("{free} MiB free in the run's folder, under {min_disk}")
         }),
         (now.log.bytes > MAX_LOG).then(|| "trvd's log is over 1 GiB".to_owned()),
         now.process.is_none().then(|| "trvd exited".to_owned()),

@@ -423,3 +423,27 @@ fn a_kit_the_shadow_tower_places_stands_in_no_draw_and_stays_listed() {
     // A guard for the tower's pool, which reads `list()`: it holds today too.
     assert_eq!(kits.list().len(), 4);
 }
+
+#[test]
+fn the_piece_cache_drops_the_least_recently_read_past_its_budget() {
+    let cells = |n: usize| {
+        Arc::new(PieceCells {
+            carves: vec![[0; 3]; n],
+            ..PieceCells::default()
+        })
+    };
+    let mut cache = PieceCache::default();
+    let path = |name: &str| Path::new(name).to_owned();
+    cache.put(path("a"), &cells(4), 10);
+    cache.put(path("b"), &cells(4), 10);
+    assert!(cache.get(&path("a")).is_some());
+    // c's 4 cells pass the 10: b, read longest ago, goes.
+    cache.put(path("c"), &cells(4), 10);
+    assert!(cache.get(&path("b")).is_none());
+    assert!(cache.get(&path("a")).is_some() && cache.get(&path("c")).is_some());
+    assert_eq!(cache.cells, 8);
+    // A piece over the whole budget is read each time, never kept.
+    cache.put(path("d"), &cells(11), 10);
+    assert!(cache.get(&path("d")).is_none());
+    assert_eq!(cache.cells, 8);
+}

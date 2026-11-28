@@ -3,21 +3,41 @@
 //!
 //! A world of map columns that keeps column views ([`crate::InstanceConfig::column_views`]) keeps a
 //! view for each player receiving them ([`crate::PlayerSeed::columns`]).
-//! [`crate::Registry::columns_due`] forgets the held columns outside the circle around the player's
-//! column ([`within_reach`]) and names those inside it it does not hold, nearest first, within the
-//! budget the caller gives (OBSERVED, the hub capture: a circle of 12 columns,
-//! docs/research/protocol-map/world.md section 2.4). A protection switch queues every held column
-//! again ([`crate::Registry::resend_due`]); the client asks for a column it lacks while it holds
-//! the four beside it (`WORLD_COLUMN_REQUEST`, FACT). The caller keeps the flow control, and a
-//! budget of 0 sends nothing. Without streaming a player counts as holding every column
-//! ([`crate::Instance::has_column`]).
+//! [`crate::Registry::columns_due`] names the columns within the radius around the player's column
+//! it does not hold, nearest first, within the budget the caller gives (OBSERVED, the hub capture:
+//! a circle of 12 columns, docs/research/protocol-map/world.md section 2.4). A protection switch
+//! queues every held column again ([`crate::Registry::resend_due`]); the client asks for a column
+//! it lacks while it holds the four beside it (`WORLD_COLUMN_REQUEST`, FACT). The caller keeps the
+//! flow control, and a budget of 0 sends nothing. Without streaming a player counts as holding
+//! every column ([`crate::Instance::has_column`]).
+//!
+//! # The client's draw distance
+//!
+//! The client reports its draw distance at every world entry and on every change (`0x0E7F02AC`
+//! f0, FACT: FUN_140442150, FUN_1403d10f0; [`crate::Registry::set_draw_distance`]). It drops a
+//! column once the column's origin lies farther than `int(1.15·max(drawDistance, 96)²)` blocks
+//! squared from the origin of the player's column, with no count, memory or time cap (FACT:
+//! FUN_140526310; [`drop_limit`]). Once it reported:
+//!
+//! - columns go to it within the smaller of the world's radius and its draw distance, at least 96
+//!   blocks ([`DROP_FLOOR`]);
+//! - a held column is forgotten only once the client may have dropped it: from any column it may
+//!   stand in, `FORGET_MARGIN` blocks each way around where trvd last saw it, the column lies past
+//!   its drop distance. The client keeps the columns just past the radius anyway, so walking back
+//!   sends them no second time; and trvd never counts as held a column the client dropped while
+//!   it moved less than the margin past its last reported position;
+//! - a column the margin would forget at once is not sent until the player stands clear of the
+//!   column's edge.
+//!
+//! Before a report, the radius is the world's and a column is forgotten as it leaves the circle
+//! ([`within_reach`]).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use libretrv_store::Aabb;
 
-use crate::columns::COLUMN_EDGE;
+use crate::columns::{COLUMN_EDGE, column_origin};
 use crate::events::{EntityId, SessionId};
 
 /// How far around a player map streaming sends columns by default, in blocks: 192, the official
@@ -32,12 +52,32 @@ pub const MAX_STREAM_RADIUS: u32 = 4096;
 /// (ours: a player joins within seconds of its entry, and trvd serves 2 to 10).
 pub const MAX_PENDING_ENTRIES: usize = 64;
 
+/// The draw distance below which the client drops columns as at this one, in blocks (FACT:
+/// FUN_140526310 takes `max(drawDistance, 96)`); also the smallest radius a reported draw
+/// distance streams (module docs).
+pub const DROP_FLOOR: u32 = 96;
+
+/// How far the client may stand from where trvd last saw it, in blocks along each axis, when trvd
+/// works out which columns it may have dropped (module docs; ours). A model of walks at 8 to 40
+/// blocks a second, positions every 0.17 s arriving 0.15 s late, left no hole the client could
+/// see with 8 blocks, where 4 left some past 25 blocks a second and the old rule (forget at the
+/// circle) left some on sharp turns.
+pub const FORGET_MARGIN: i32 = 8;
+
+/// The client's drop distance squared for the draw distance `draw`, in blocks squared:
+/// `int(1.15·max(draw, 96)²)` (FACT, FUN_140526310). A column whose origin lies farther than
+/// this from the origin of the player's column is dropped.
+pub fn drop_limit(draw: u32) -> i64 {
+    let reach = i64::from(draw.clamp(DROP_FLOOR, MAX_STREAM_RADIUS));
+    reach * reach * 115 / 100
+}
+
 /// What map streaming does in a world ([`crate::InstanceConfig::stream`]; trvd:
 /// `world.map_stream` and `world.map_stream_radius`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSettings {
-    /// Columns within this many blocks of a player are sent to it, and a column it holds is
-    /// forgotten once it lies farther ([`within_reach`]).
+    /// Columns within this many blocks of a player are sent to it ([`within_reach`]), or within
+    /// its draw distance when that is smaller (module docs).
     pub radius: u32,
 }
 
@@ -85,18 +125,88 @@ pub fn column_distance(a: [i32; 2], b: [i32; 2]) -> u64 {
     dx.max(dz)
 }
 
+/// Where a player stands as streaming sees it: its column, and the columns it may stand in, the
+/// corners of those within [`FORGET_MARGIN`] of where trvd last saw it (its column alone before
+/// its client reported a draw distance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spot {
+    here: [i32; 2],
+    low: [i32; 2],
+    high: [i32; 2],
+}
+
+impl Spot {
+    /// The spot of a player in the block column `at` (x and z), with `margin` blocks each way.
+    fn new(at: [i32; 2], margin: i32) -> Self {
+        let [x, z] = at;
+        Self {
+            here: column_origin(x, z),
+            low: column_origin(x.saturating_sub(margin), z.saturating_sub(margin)),
+            high: column_origin(x.saturating_add(margin), z.saturating_add(margin)),
+        }
+    }
+
+    /// The square of the farthest distance in blocks from the columns the player may stand in to
+    /// the column at `origin`, origin to origin.
+    fn farthest(&self, origin: [i32; 2]) -> i64 {
+        let far = |at: i32, low: i32, high: i32| {
+            let (a, b) = (
+                i64::from(at) - i64::from(low),
+                i64::from(at) - i64::from(high),
+            );
+            (a * a).max(b * b)
+        };
+        far(origin[0], self.low[0], self.high[0]) + far(origin[1], self.low[1], self.high[1])
+    }
+}
+
 /// The map columns one player holds (module docs).
 #[derive(Debug, Default)]
 struct ColumnView {
     /// The columns it holds, by origin: the entry's from its entry on, and with streaming those
-    /// streamed to it since, less those that left the circle.
+    /// streamed to it since, less those forgotten.
     held: HashSet<[i32; 2]>,
-    /// With streaming, the column it stood in when every column within the radius had been sent:
-    /// nothing is due until it stands in another.
-    settled: Option<[i32; 2]>,
+    /// With streaming, where it stood when every column due had been sent: nothing is due until
+    /// it stands elsewhere.
+    settled: Option<Spot>,
+    /// Where it stood when the held columns were last forgotten.
+    forgot: Option<Spot>,
+    /// The draw distance its client reported, in blocks (module docs).
+    draw: Option<u32>,
     /// The columns it holds that go to it again in the variant in force, after a protection
     /// switch: the farthest first, so the nearest pops first.
     resend: Vec<[i32; 2]>,
+}
+
+impl ColumnView {
+    /// The spot of a player in the block column `at`: with the margin once its client reported
+    /// a draw distance.
+    fn spot(&self, at: [i32; 2]) -> Spot {
+        Spot::new(
+            at,
+            if self.draw.is_some() {
+                FORGET_MARGIN
+            } else {
+                0
+            },
+        )
+    }
+
+    /// The streaming radius for this player in a world streaming `stream` (module docs).
+    fn radius(&self, stream: StreamSettings) -> u32 {
+        self.draw.map_or(stream.radius, |draw| {
+            stream.radius.min(draw.max(DROP_FLOOR))
+        })
+    }
+
+    /// Whether the player at `spot` still holds the column at `origin` it was sent, in a world
+    /// streaming `stream` (module docs).
+    fn keeps(&self, spot: &Spot, origin: [i32; 2], stream: StreamSettings) -> bool {
+        match self.draw {
+            Some(draw) => spot.farthest(origin) <= drop_limit(draw),
+            None => within_reach(spot.here, origin, stream.radius),
+        }
+    }
 }
 
 /// The column views of one world (module docs): one per player that receives map columns, and
@@ -111,6 +221,9 @@ pub(crate) struct ColumnViews {
     /// The variant each entry went out in (whether open), by the entity id of its player, until
     /// the player joins.
     entries: BTreeMap<EntityId, bool>,
+    /// The draw distance each client reported before its player joined, by the entity id of its
+    /// player.
+    draws: BTreeMap<EntityId, u32>,
 }
 
 impl ColumnViews {
@@ -142,6 +255,7 @@ impl ColumnViews {
             session,
             ColumnView {
                 held: entry.iter().copied().collect(),
+                draw: self.draws.remove(&entity),
                 ..ColumnView::default()
             },
         );
@@ -164,6 +278,15 @@ impl ColumnViews {
         view.map_or_else(Vec::new, |view| view.held.iter().copied().collect())
     }
 
+    /// Whether columns may still be due to the player of `session`: it has a view in a world that
+    /// streams, and the last call of [`ColumnViews::columns_due_ready`] did not find every column
+    /// due sent where it stood (it left some unmade or past its budget, or had no budget and saw
+    /// the player somewhere new). Before the first call, which streaming starts with, none waits.
+    pub(crate) fn waits(&self, session: SessionId) -> bool {
+        let view = self.views.get(&session).filter(|_| self.stream.is_some());
+        view.is_some_and(|view| view.forgot.is_some() && view.settled != view.forgot)
+    }
+
     /// Whether the player of `session` holds the column at `origin`: always without streaming,
     /// and for a player without a view.
     pub(crate) fn holds(&self, session: SessionId, origin: [i32; 2]) -> bool {
@@ -181,6 +304,30 @@ impl ColumnViews {
         self.entries.insert(entity, open);
         while self.entries.len() > MAX_PENDING_ENTRIES {
             self.entries.pop_first();
+        }
+    }
+
+    /// The client of the player of `session` reported the draw distance `draw`, in blocks
+    /// (module docs): streaming takes it from the next call on. Returns whether the player has a
+    /// view.
+    pub(crate) fn set_draw(&mut self, session: SessionId, draw: u32) -> bool {
+        let Some(view) = self.views.get_mut(&session) else {
+            return false;
+        };
+        if view.draw != Some(draw) {
+            view.draw = Some(draw);
+            view.settled = None;
+            view.forgot = None;
+        }
+        true
+    }
+
+    /// The client of `entity`'s player reported the draw distance `draw` before its join: its
+    /// view takes it ([`ColumnViews::open`]). Past [`MAX_PENDING_ENTRIES`] the oldest goes.
+    pub(crate) fn record_draw(&mut self, entity: EntityId, draw: u32) {
+        self.draws.insert(entity, draw);
+        while self.draws.len() > MAX_PENDING_ENTRIES {
+            self.draws.pop_first();
         }
     }
 
@@ -229,13 +376,14 @@ impl ColumnViews {
         due
     }
 
-    /// What streaming sends the player of `session` in the column `here` within `bounds`, at most
-    /// `budget` columns (module docs): those due that `ready` passes, nearest first; the first
-    /// [`WARM_AHEAD`] it does not pass go to `missing` ([`crate::ColumnTerrain::warm`]).
+    /// What streaming sends the player of `session` standing in the block column `at` (x and z)
+    /// within `bounds`, at most `budget` columns (module docs): first the held columns it may
+    /// have dropped are forgotten, then those due that `ready` passes go, nearest first; the
+    /// first [`WARM_AHEAD`] it does not pass go to `missing` ([`crate::ColumnTerrain::warm`]).
     pub(crate) fn columns_due_ready(
         &mut self,
         session: SessionId,
-        here: [i32; 2],
+        at: [i32; 2],
         bounds: &Aabb,
         budget: usize,
         ready: &mut dyn FnMut([i32; 2]) -> bool,
@@ -244,55 +392,64 @@ impl ColumnViews {
         let (Some(stream), Some(view)) = (self.stream, self.views.get_mut(&session)) else {
             return Vec::new();
         };
-        if view.settled == Some(here) {
+        let spot = view.spot(at);
+        if view.forgot != Some(spot) {
+            let mut held = std::mem::take(&mut view.held);
+            held.retain(|&origin| view.keeps(&spot, origin, stream));
+            view.held = held;
+            view.forgot = Some(spot);
+        }
+        // No budget (the player's connection has no room, or the caller paces): nothing goes.
+        if budget == 0 || view.settled == Some(spot) {
             return Vec::new();
         }
-        view.held
-            .retain(|&origin| within_reach(here, origin, stream.radius));
+        let reach = reach_of(view.radius(stream));
+        let square = |[dx, dz]: [i32; 2]| i64::from(dx).pow(2) + i64::from(dz).pow(2);
+        let circle = self
+            .offsets
+            .partition_point(|&offset| square(offset) <= reach * reach);
+        let (min, max) = (bounds.min(), bounds.max());
+        // Columns wholly outside the world's bounds stay unsent.
+        let inside = |at: i32, low: i32, high: i32| {
+            at <= high && at.checked_add(COLUMN_EDGE - 1).is_none_or(|end| end >= low)
+        };
+        let [hx, hz] = spot.here;
         let mut due = Vec::new();
-        // No budget: the player's connection has no room; it stays unsettled.
-        let mut left = budget == 0;
-        if !left {
-            let (min, max) = (bounds.min(), bounds.max());
-            // Columns wholly outside the world's bounds stay unsent.
-            let inside = |at: i32, low: i32, high: i32| {
-                at <= high && at.checked_add(COLUMN_EDGE - 1).is_none_or(|end| end >= low)
+        let mut left = false;
+        for &[dx, dz] in &self.offsets[..circle] {
+            let Some(origin) = dx
+                .checked_mul(COLUMN_EDGE)
+                .and_then(|dx| hx.checked_add(dx))
+                .zip(
+                    dz.checked_mul(COLUMN_EDGE)
+                        .and_then(|dz| hz.checked_add(dz)),
+                )
+                .map(|(x, z)| [x, z])
+            else {
+                continue;
             };
-            let [hx, hz] = here;
-            for &[dx, dz] in &self.offsets {
-                let Some(origin) = dx
-                    .checked_mul(COLUMN_EDGE)
-                    .and_then(|dx| hx.checked_add(dx))
-                    .zip(
-                        dz.checked_mul(COLUMN_EDGE)
-                            .and_then(|dz| hz.checked_add(dz)),
-                    )
-                    .map(|(x, z)| [x, z])
-                else {
-                    continue;
-                };
-                if !inside(origin[0], min[0], max[0]) || !inside(origin[1], min[2], max[2]) {
-                    continue;
-                }
-                if view.held.contains(&origin) {
-                    continue;
-                }
-                if due.len() == budget {
-                    left = true;
-                    break;
-                }
-                if !ready(origin) {
-                    left = true;
-                    if missing.len() < budget * WARM_AHEAD {
-                        missing.push(origin);
-                    }
-                    continue;
-                }
-                view.held.insert(origin);
-                due.push(origin);
+            if !inside(origin[0], min[0], max[0]) || !inside(origin[1], min[2], max[2]) {
+                continue;
             }
+            // Held, or one the margin would forget at once.
+            if view.held.contains(&origin) || !view.keeps(&spot, origin, stream) {
+                continue;
+            }
+            if due.len() == budget {
+                left = true;
+                break;
+            }
+            if !ready(origin) {
+                left = true;
+                if missing.len() < budget * WARM_AHEAD {
+                    missing.push(origin);
+                }
+                continue;
+            }
+            view.held.insert(origin);
+            due.push(origin);
         }
-        view.settled = (!left).then_some(here);
+        view.settled = (!left).then_some(spot);
         due
     }
 }
@@ -342,6 +499,29 @@ mod tests {
     }
 
     #[test]
+    fn the_drop_limit_is_the_client_s() {
+        // At the default 192 the client keeps dx² + dz² up to 165 columns squared.
+        assert_eq!(drop_limit(192), 42_393);
+        assert!(165 * 256 <= drop_limit(192) && 166 * 256 > drop_limit(192));
+        assert_eq!(drop_limit(32), drop_limit(96));
+        // Whether the client multiplies in floats or not, it drops the same columns at every
+        // draw distance it allows (32 to 210): only sums of two squares are column distances.
+        let sums: Vec<i64> = (0..16i64)
+            .flat_map(|dx| (0..16i64).map(move |dz| dx * dx + dz * dz))
+            .collect();
+        for draw in 32..=210u32 {
+            let reach = draw.max(DROP_FLOOR) as f32;
+            let floats = [1.15f32 * (reach * reach), 1.15f32 * reach * reach].map(|v| v as i64);
+            for float in floats {
+                for &sum in &sums {
+                    let dropped = |limit: i64| sum * 256 > limit;
+                    assert_eq!(dropped(float), dropped(drop_limit(draw)), "{draw} {sum}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pending_entries_are_bounded_oldest_first() {
         let mut views = ColumnViews::new(None);
         for n in 0..(MAX_PENDING_ENTRIES as u64 + 3) {
@@ -357,5 +537,33 @@ mod tests {
         assert_eq!(views.open(SessionId(1), EntityId(104), &[]), Some(true));
         assert_eq!(views.open(SessionId(2), EntityId(1), &[]), None);
         assert_eq!(views.entries.len(), MAX_PENDING_ENTRIES - 1);
+    }
+
+    #[test]
+    fn a_view_waits_until_a_call_sent_every_column_due_where_it_stands() {
+        let mut views = ColumnViews::new(Some(StreamSettings { radius: 32 }));
+        let bounds = Aabb::from_corners([-1_024, 0, -1_024], [1_023, 255, 1_023]);
+        let me = SessionId(1);
+        assert!(!views.waits(me));
+        views.open(me, EntityId(7), &[]);
+        assert!(!views.waits(me), "streaming starts with the first call");
+        let mut missing = Vec::new();
+        let mut call = |views: &mut ColumnViews, at, budget, ready: &dyn Fn([i32; 2]) -> bool| {
+            let mut ready = |origin| ready(origin);
+            (views.columns_due_ready(me, at, &bounds, budget, &mut ready, &mut missing)).len()
+        };
+        // The pool has not made the column east of it yet: that one waits, with no move to come.
+        let unmade = |origin| origin != [16, 0];
+        assert_eq!(call(&mut views, [0, 0], 16, &unmade), 12);
+        assert!(views.waits(me));
+        assert_eq!(call(&mut views, [0, 0], 16, &|_| true), 1);
+        assert!(!views.waits(me));
+        // A move out of turn sends nothing: its new ring waits; past a budget, the rest does.
+        assert_eq!(call(&mut views, [16, 0], 0, &|_| true), 0);
+        assert!(views.waits(me));
+        assert_eq!(call(&mut views, [16, 0], 1, &|_| true), 1);
+        assert!(views.waits(me));
+        assert_eq!(call(&mut views, [16, 0], 16, &|_| true), 4);
+        assert!(!views.waits(me));
     }
 }

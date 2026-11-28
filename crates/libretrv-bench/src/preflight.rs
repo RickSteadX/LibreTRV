@@ -9,10 +9,22 @@ use crate::folder::lock_path;
 use crate::units::{self, Split, cpu_list, parse_cpu_list};
 use crate::{ADDRESS, Ports};
 
-/// The least memory available for a run to start.
+/// The least memory available for a run to start, and the least disk free under the run root;
+/// on a potato's split, [`POTATO_MIN_MEMORY`] and [`POTATO_MIN_DISK`] ([`guards`]).
 pub const MIN_MEMORY: u64 = 12 << 30;
-/// The least disk free under the run root.
 pub const MIN_DISK: u64 = 20 << 30;
+/// A potato's: a 2 GB board has about 1.5 GiB available, and a small card a few GiB free.
+pub const POTATO_MIN_MEMORY: u64 = 1 << 30;
+pub const POTATO_MIN_DISK: u64 = 2 << 30;
+
+/// The least memory available and disk free for a run on `split` to start.
+pub fn guards(split: Split) -> (u64, u64) {
+    if split.potato() {
+        (POTATO_MIN_MEMORY, POTATO_MIN_DISK)
+    } else {
+        (MIN_MEMORY, MIN_DISK)
+    }
+}
 /// System CPU pressure, some avg60 in percent, from which a run waits: a build or dev-checks runs.
 pub const MAX_CPU_PRESSURE: f64 = 20.0;
 /// The live server's AS port, and the first of its world ports, which go up without a limit.
@@ -129,18 +141,20 @@ pub fn judge(facts: &Facts, ports: Ports, split: Split, refuse_if_busy: bool) ->
             facts.root_fs
         ));
     }
-    if facts.disk_free < MIN_DISK {
+    let (min_memory, min_disk) = guards(split);
+    let mib = |bytes: u64| bytes >> 20;
+    if facts.disk_free < min_disk {
         refuse.push(format!(
-            "{} GiB free at {root}, under {}",
-            facts.disk_free >> 30,
-            MIN_DISK >> 30
+            "{} MiB free at {root}, under {}",
+            mib(facts.disk_free),
+            mib(min_disk)
         ));
     }
-    if facts.memory_available < MIN_MEMORY {
-        let available = facts.memory_available >> 30;
+    if facts.memory_available < min_memory {
+        let available = mib(facts.memory_available);
         refuse.push(format!(
-            "{available} GiB of memory available, under {}",
-            MIN_MEMORY >> 30
+            "{available} MiB of memory available, under {}",
+            mib(min_memory)
         ));
     }
     if facts.cpu_pressure >= MAX_CPU_PRESSURE {

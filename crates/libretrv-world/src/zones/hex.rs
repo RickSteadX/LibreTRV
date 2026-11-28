@@ -98,17 +98,15 @@ impl Hex {
         out
     }
 
-    /// The cells at distance `n` in the order of the client's site neighbourhood (FACT,
-    /// `FUN_14088a600`): the walk starts at `(q - n, r + n)`, keeps the cell and then steps, `n`
-    /// times along each of `(1, 0)`, `(1, -1)`, `(0, -1)`, `(-1, 0)`, `(-1, 1)` and `(0, 1)`. Ring
-    /// 0 is empty here.
+    /// The cells at distance `n` in the order of the client's site neighbourhood
+    /// ([`Hex::within_two`]'s walk). Ring 0 is empty here.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn site_ring(self, n: u32) -> Vec<Self> {
-        const SIDES: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
         let n = n as i32;
         let mut cell = Self::new(self.q - n, self.r + n);
         let mut out = Vec::with_capacity(6 * n.max(0) as usize);
-        for (dq, dr) in SIDES {
+        for (dq, dr) in SITE_SIDES {
             for _ in 0..n {
                 out.push(cell);
                 cell = Self::new(cell.q + dq, cell.r + dr);
@@ -116,7 +114,34 @@ impl Hex {
         }
         out
     }
+
+    /// The hex and the cells of its site rings 1 and 2, in the order of the client's site
+    /// neighbourhood (FACT, `FUN_14088a600`): ring `n`'s walk starts at `(q - n, r + n)`, keeps
+    /// the cell and then steps, `n` times along each of `(1, 0)`, `(1, -1)`, `(0, -1)`,
+    /// `(-1, 0)`, `(-1, 1)` and `(0, 1)`.
+    #[must_use]
+    pub(crate) fn within_two(self) -> [Self; NEIGHBOURHOOD] {
+        let mut out = [self; NEIGHBOURHOOD];
+        let mut at = 1;
+        for n in 1..=2 {
+            let mut cell = Self::new(self.q - n, self.r + n);
+            for (dq, dr) in SITE_SIDES {
+                for _ in 0..n {
+                    out[at] = cell;
+                    at += 1;
+                    cell = Self::new(cell.q + dq, cell.r + dr);
+                }
+            }
+        }
+        out
+    }
 }
+
+/// The hexes of [`Hex::within_two`]: the hex, 6 of ring 1 and 12 of ring 2.
+pub(crate) const NEIGHBOURHOOD: usize = 19;
+
+/// The steps of a site ring's walk ([`Hex::within_two`]).
+const SITE_SIDES: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
 
 /// Rounds fractional grid coordinates (a position divided by the hex size) to a hex, as
 /// `FUN_14088a4a0` does: `q = (√3/3) x − z/3`, `r = (2/3) z`, `s = −q − r`, each rounded half
@@ -244,6 +269,11 @@ mod tests {
                 Hex::new(4, 5),
             ]
         );
+        let chained: Vec<Hex> = std::iter::once(ring[0])
+            .chain(ring[0].site_ring(1))
+            .chain(ring[0].site_ring(2))
+            .collect();
+        assert_eq!(ring[0].within_two().to_vec(), chained);
         let mut a = Hex::ORIGIN.site_ring(3);
         let mut b = Hex::ORIGIN.ring(3);
         a.sort();

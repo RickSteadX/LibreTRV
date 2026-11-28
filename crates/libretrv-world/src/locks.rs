@@ -145,6 +145,13 @@ pub(crate) struct Vault {
     openings: Vec<Opening>,
 }
 
+impl Vault {
+    /// Whether an opening is under way.
+    pub(crate) fn opening(&self) -> bool {
+        !self.openings.is_empty()
+    }
+}
+
 /// A member's opening under way: its session and entity, its key item and the interaction that
 /// uses it, its begin, how long the key channels, and whether the client ended the use.
 #[derive(Debug, Clone)]

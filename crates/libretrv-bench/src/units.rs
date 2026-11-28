@@ -25,7 +25,8 @@ pub const SLICE: &str = "trv_bench.slice";
 pub const NICE: i32 = 19;
 
 /// How trvd and the players share the bench's 6 logical CPUs, cores 5, 6 and 7 with their SMT
-/// siblings n + 8, the other 10 untouched; or the whole machine's 16.
+/// siblings n + 8, the other 10 untouched; or the whole machine's 16; or on a potato, a 4-core
+/// board (a Raspberry Pi 4) or a dual-core laptop, all of its CPUs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Split {
     /// trvd on cores 6 and 7, the players on core 5.
@@ -37,6 +38,12 @@ pub enum Split {
     /// trvd on core 6 and half of core 7, the players on core 5 and the other half of core 7.
     #[serde(rename = "3+3")]
     ThreeThree,
+    /// A 4-core potato: trvd on CPUs 0 to 2, the players on CPU 3.
+    #[serde(rename = "3+1")]
+    PotatoFour,
+    /// A dual-core potato: trvd on CPU 0, the players on CPU 1.
+    #[serde(rename = "1+1")]
+    PotatoTwo,
 }
 
 impl Split {
@@ -47,16 +54,24 @@ impl Split {
             Self::FourTwo => (vec![6, 7, 14, 15], vec![5, 13]),
             Self::ThreeThree => (vec![6, 7, 14], vec![5, 13, 15]),
             Self::Machine => ((0..6).chain(8..14).collect(), vec![6, 7, 14, 15]),
+            Self::PotatoFour => (vec![0, 1, 2], vec![3]),
+            Self::PotatoTwo => (vec![0], vec![1]),
         }
     }
 
-    /// trvd's tokio workers: one of its CPUs stays for the world thread; on the whole
-    /// machine, a third of them, the others for its world and ground threads.
+    /// trvd's tokio workers: one of its CPUs stays for the world thread, and at least one
+    /// worker; on the whole machine, a third of them, the others for its world and ground
+    /// threads.
     pub fn trvd_workers(self) -> usize {
         match self {
             Self::Machine => self.cpus().0.len() / 3,
-            Self::FourTwo | Self::ThreeThree => self.cpus().0.len() - 1,
+            _ => (self.cpus().0.len() - 1).max(1),
         }
+    }
+
+    /// Whether it is a potato's, with a potato's guards ([`crate::preflight::guards`]) and caps.
+    pub fn potato(self) -> bool {
+        matches!(self, Self::PotatoFour | Self::PotatoTwo)
     }
 }
 
@@ -66,6 +81,8 @@ impl fmt::Display for Split {
             Self::FourTwo => "4+2",
             Self::ThreeThree => "3+3",
             Self::Machine => "12+4",
+            Self::PotatoFour => "3+1",
+            Self::PotatoTwo => "1+1",
         })
     }
 }
@@ -100,12 +117,13 @@ pub struct Caps {
 
 impl Caps {
     /// trvd's: its CPUs of `split`, 4 GiB high, 5 GiB at most, 1024 tasks; on the whole
-    /// machine 12 GiB high, 16 at most, 4096 tasks.
+    /// machine 12 GiB high, 16 at most, 4096 tasks; on a potato 1 GiB high, 2 at most.
     pub fn trvd(split: Split) -> Self {
         let cpus = split.cpus().0;
         let (memory_gib, tasks) = match split {
             Split::Machine => ((12, 16), 4096),
             Split::FourTwo | Split::ThreeThree => ((4, 5), 1024),
+            Split::PotatoFour | Split::PotatoTwo => ((1, 2), 1024),
         };
         Self {
             cpus,
@@ -115,12 +133,13 @@ impl Caps {
     }
 
     /// The driver's, the players among it: their CPUs of `split`, 2 GiB high, 3 GiB at most; on
-    /// the whole machine 4 and 6.
+    /// the whole machine 4 and 6; on a potato 1 and 1.
     pub fn bench(split: Split) -> Self {
         let cpus = split.cpus().1;
         let memory_gib = match split {
             Split::Machine => (4, 6),
             Split::FourTwo | Split::ThreeThree => (2, 3),
+            Split::PotatoFour | Split::PotatoTwo => (1, 1),
         };
         Self {
             cpus,

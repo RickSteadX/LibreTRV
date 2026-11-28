@@ -18,8 +18,14 @@
 //!   a whole type of AS pings, docs/research/s2b-s7a-login-anatomy.md section 3.5), and nothing of
 //!   them is kept. Anomalies are logged by kind and offset, never with numbers read from the
 //!   payload.
+//! - Bytes: every connection counts what its socket took and gave, after deflate, encryption and
+//!   framing, into its [`Link`] (`crate::traffic`, `trvctl net`).
+//! - Joined frames: [`Conn::queue`] holds the connection's own answers (a `Confirm`, a `Ping`
+//!   answer) for its next frame, at most [`JOIN_WINDOW`] later, and [`Conn::send_packed`] joins
+//!   messages in frames within the limits of the world host's lanes, as the official server joined
+//!   its world messages (OBSERVED: 49 to 347 messages an entry frame, up to 431 in one).
 //! - Dead peers: [`tune_socket`] sets `SO_KEEPALIVE` and `TCP_USER_TIMEOUT` on every accepted
-//!   socket from `timeouts.dead_peer`. trvd writes on the AS (keepalives every 2 s) and map data
+//!   socket from `timeouts.dead_peer`. trvd writes on the AS (keepalives every 30 s) and map data
 //!   (pings every 0.527 s) at its own cadence, so a peer that vanished (power loss, a dropped
 //!   link) leaves that data unacknowledged and the kernel ends the connection after the dead-peer
 //!   time; the probes cover a connection trvd has nothing to write on, such as a quiet world
@@ -30,7 +36,10 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -42,6 +51,7 @@ use libretrv_frame::{
     OutFrame, RecvDirection, Segment, SendDirection, Strictness,
 };
 use socket2::{SockRef, TcpKeepalive};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::Instant;
@@ -51,6 +61,16 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::telemetry::conn::{PEER_CLOSED, PEER_RESET};
 use crate::telemetry::{ConnTally, Outcome};
+use crate::traffic::{Link, Role, Traffic};
+use crate::world::host::{FRAME_BYTES, FRAME_MESSAGES};
+
+/// How long [`Conn::queue`] holds the connection's own answers for its next frame at most: one
+/// think, the official server's frame cadence (OBSERVED: one world frame about every 40.7 ms).
+pub(crate) const JOIN_WINDOW: Duration = libretrv_world::mobs::TICK;
+
+/// Most messages [`Conn::queue`] holds: more go at once, so that a joined frame stays within the
+/// official server's largest (431 messages, OBSERVED) whatever the client sends; ours.
+const QUEUED_MAX: usize = 16;
 
 /// The address a peer is checked and counted by: IPv4-mapped IPv6 addresses become IPv4.
 #[must_use]
@@ -242,6 +262,8 @@ pub(crate) struct ConnSettings {
     pub(crate) max_anomalies: u32,
     /// How long one send may wait for the client to take the data.
     pub(crate) send_timeout: Duration,
+    /// Where each connection's bytes are counted (`crate::traffic`); `None` counts them nowhere.
+    pub(crate) traffic: Option<Arc<Traffic>>,
 }
 
 /// Bytes a login-phase frame body may exceed `limits.max_login_frame` by: its padding (at most
@@ -386,10 +408,81 @@ impl Decoder for OwnedFrameDecoder {
     }
 }
 
+/// A socket half that counts the bytes it moves into its connection's [`Link`].
+struct Metered<T> {
+    inner: T,
+    link: Arc<Link>,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for Metered<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = polled {
+            let read = (buf.filled().len() - before) as u64;
+            self.link.read.fetch_add(read, Ordering::Relaxed);
+        }
+        polled
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for Metered<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(written)) = polled {
+            self.link
+                .written
+                .fetch_add(written as u64, Ordering::Relaxed);
+        }
+        polled
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let polled = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        if let Poll::Ready(Ok(written)) = polled {
+            self.link
+                .written
+                .fetch_add(written as u64, Ordering::Relaxed);
+        }
+        polled
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// One framed TCP connection, server side.
 pub(crate) struct Conn {
-    reader: FramedRead<OwnedReadHalf, OwnedFrameDecoder>,
-    writer: FramedWrite<OwnedWriteHalf, FrameEncoder>,
+    reader: FramedRead<Metered<OwnedReadHalf>, OwnedFrameDecoder>,
+    writer: FramedWrite<Metered<OwnedWriteHalf>, FrameEncoder>,
+    /// Its socket's bytes ([`Metered`]), and the accounting that counts them.
+    link: Arc<Link>,
+    traffic: Option<Arc<Traffic>>,
+    /// Its own answers waiting for its next frame ([`Conn::queue`]) ...
+    queued: Vec<RawMessage>,
+    /// ... and when the first of them came.
+    queued_at: Option<Instant>,
     inbox: VecDeque<RawMessage>,
     anomalies: u32,
     max_anomalies: u32,
@@ -414,10 +507,11 @@ pub(crate) struct Conn {
 }
 
 impl Conn {
-    /// A connection of `stream`, its calls counted in `tally`.
+    /// A connection of `stream` carrying `role`, its calls counted in `tally`.
     pub(crate) fn new(
         stream: TcpStream,
         settings: &ConnSettings,
+        role: Role,
         tally: Option<ConnTally>,
     ) -> Self {
         let recv_config = FrameConfig {
@@ -429,13 +523,32 @@ impl Conn {
         let send_config = FrameConfig::default();
         let recv = RecvDirection::new(&settings.keys, Direction::ClientToServer, &recv_config);
         let send = SendDirection::new(&settings.keys, Direction::ServerToClient, &send_config);
+        let addresses = stream.local_addr().ok().zip(stream.peer_addr().ok());
+        let link = match &settings.traffic {
+            Some(traffic) => traffic.open(addresses, role),
+            None => Arc::new(Link::detached(addresses, role)),
+        };
         let (read_half, write_half) = stream.into_split();
         let login_frame = settings.max_login_frame.min(settings.max_client_frame);
         let mut decoder = OwnedFrameDecoder::new(recv);
         decoder.set_max_body_len(login_frame.saturating_add(LOGIN_BODY_SLACK));
+        let metered = |inner| Metered {
+            inner,
+            link: Arc::clone(&link),
+        };
         Self {
-            reader: FramedRead::new(read_half, decoder),
-            writer: FramedWrite::new(write_half, FrameEncoder::new(send)),
+            reader: FramedRead::new(
+                Metered {
+                    inner: read_half,
+                    link: Arc::clone(&link),
+                },
+                decoder,
+            ),
+            writer: FramedWrite::new(metered(write_half), FrameEncoder::new(send)),
+            link,
+            traffic: settings.traffic.clone(),
+            queued: Vec::new(),
+            queued_at: None,
             inbox: VecDeque::new(),
             anomalies: 0,
             max_anomalies: settings.max_anomalies,
@@ -455,6 +568,19 @@ impl Conn {
     /// The telemetry's tally of this connection, when telemetry is on.
     pub(crate) fn tally(&mut self) -> Option<&mut ConnTally> {
         self.tally.as_mut()
+    }
+
+    /// The connection turned out to carry map data: the telemetry and the accounting count it so.
+    pub(crate) fn carries_map_data(&mut self) {
+        if let Some(tally) = &mut self.tally {
+            tally.set_role(crate::telemetry::Role::Map);
+        }
+        self.link.set_role(Role::Map);
+    }
+
+    /// Its login named `account`: the accounting counts its bytes for that player.
+    pub(crate) fn count_for(&self, account: libretrv_store::AccountId) {
+        self.link.set_account(account);
     }
 
     /// The connection ends for `reason`, trvd's own word, unless a reason was given before
@@ -644,67 +770,152 @@ impl Conn {
         }
     }
 
+    /// A probe of this connection's TCP state ([`crate::tcp_state`]); `None` where the kernel
+    /// gives none.
+    pub(crate) fn tcp_probe(&self) -> Option<crate::tcp_state::Probe> {
+        let socket = &self.writer.get_ref().inner;
+        crate::tcp_state::Probe::open(socket.local_addr().ok()?, socket.peer_addr().ok()?)
+    }
+
     /// From now on, sends every frame compressed (flag 1), as the official world server does from
     /// its `WORLD_HANDSHAKE_ACK` on (docs/research/s2b-s7a-login-anatomy.md section 4.1, step 2).
     pub(crate) fn deflate_sends(&mut self) {
         self.send_flag = Flag::Deflated;
     }
 
-    /// Sends one message in its own frame, within the send timeout.
+    /// Sends one message in its own frame, within the send timeout; what [`Conn::queue`] holds
+    /// goes first in it.
     pub(crate) async fn send(&mut self, message: &RawMessage) -> Result<(), ConnError> {
-        let sent = self.send_one_frame(std::slice::from_ref(message)).await;
+        let sent = self.write_frames(&[std::slice::from_ref(message)]).await;
         self.noted(sent)
-    }
-
-    async fn send_one_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
-        let (frame, len) = frame_of(messages, self.send_flag)?;
-        if let Some(tally) = &mut self.tally {
-            tally.sent(messages, len);
-        }
-        match tokio::time::timeout(self.send_timeout, self.writer.send(frame)).await {
-            Ok(sent) => Ok(sent?),
-            Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
-        }
     }
 
     /// Sends several messages in one frame, within the send timeout: how the official AS
-    /// sends messages it queued together (docs/research/s2b-s7a-login-anatomy.md section 8).
+    /// sends messages it queued together (docs/research/s2b-s7a-login-anatomy.md section 8);
+    /// what [`Conn::queue`] holds goes first in it.
     pub(crate) async fn send_frame(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
-        let sent = self.send_one_frame(messages).await;
+        let sent = self.write_frames(&[messages]).await;
         self.noted(sent)
     }
 
-    /// Sends several messages, one frame each, with a single flush, all within the send
-    /// timeout.
-    pub(crate) async fn send_all(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+    /// Sends `frames`, each one frame, the first after what [`Conn::queue`] holds, with a single
+    /// flush, all within the send timeout: several frames that waited go in one write.
+    pub(crate) async fn send_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
+        let sent = self.write_frames(frames).await;
+        self.noted(sent)
+    }
+
+    async fn write_frames(&mut self, frames: &[&[RawMessage]]) -> Result<(), ConnError> {
+        let queued = std::mem::take(&mut self.queued);
+        self.queued_at = None;
+        // What is held goes even with no frame to join.
+        let frames: &[&[RawMessage]] = match frames {
+            [] if !queued.is_empty() => &[&[]],
+            frames => frames,
+        };
         let flag = self.send_flag;
         let writer = &mut self.writer;
         let tally = &mut self.tally;
         let sent = tokio::time::timeout(self.send_timeout, async move {
-            for message in messages {
-                let message = std::slice::from_ref(message);
-                let (frame, len) = frame_of(message, flag)?;
+            let mut first = Some(queued.as_slice()).filter(|queued| !queued.is_empty());
+            for messages in frames {
+                let parts = [first.take().unwrap_or_default(), messages];
+                let (frame, len) = frame_of(&parts, flag)?;
                 if let Some(tally) = tally.as_mut() {
-                    tally.sent(message, len);
+                    tally.sent(&parts, len);
                 }
                 writer.feed(frame).await?;
             }
             writer.flush().await?;
             Ok::<(), ConnError>(())
         });
-        let sent = match sent.await {
+        match sent.await {
             Ok(sent) => sent,
             Err(_) => Err(ConnError::SendTimeout(self.send_timeout)),
-        };
+        }
+    }
+
+    /// Sends several messages, one frame each, with a single flush, all within the send
+    /// timeout; what [`Conn::queue`] holds goes first, in a frame of its own.
+    pub(crate) async fn send_all(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+        let mut frames: Vec<&[RawMessage]> = messages.iter().map(std::slice::from_ref).collect();
+        if !self.queued.is_empty() {
+            frames.insert(0, &[]);
+        }
+        let sent = self.write_frames(&frames).await;
+        self.noted(sent)
+    }
+
+    /// Sends `messages` in order, joined in frames of at most [`FRAME_MESSAGES`] and
+    /// [`FRAME_BYTES`] (a longer message alone), with a single flush, all within the send timeout:
+    /// the official server joined its world messages so (module docs). What [`Conn::queue`] holds
+    /// goes first.
+    pub(crate) async fn send_packed(&mut self, messages: &[RawMessage]) -> Result<(), ConnError> {
+        let frames = packed(messages, self.queued.len());
+        let sent = self.write_frames(&frames).await;
+        self.noted(sent)
+    }
+
+    /// Holds `message`, an answer of the connection's own, for its next frame (module docs): it
+    /// goes first in whatever it sends next, or alone at [`Conn::queued_due`]. Past
+    /// [`QUEUED_MAX`] held, what is held goes now.
+    pub(crate) async fn queue(&mut self, message: RawMessage) -> Result<(), ConnError> {
+        if self.queued.len() >= QUEUED_MAX {
+            self.send_queued().await?;
+        }
+        self.queued_at.get_or_insert_with(Instant::now);
+        self.queued.push(message);
+        Ok(())
+    }
+
+    /// When what [`Conn::queue`] holds must go, if it holds anything.
+    pub(crate) fn queued_due(&self) -> Option<Instant> {
+        self.queued_at.map(|at| at + JOIN_WINDOW)
+    }
+
+    /// Sends what [`Conn::queue`] holds, in one frame.
+    pub(crate) async fn send_queued(&mut self) -> Result<(), ConnError> {
+        if self.queued.is_empty() {
+            return Ok(());
+        }
+        let sent = self.write_frames(&[&[]]).await;
         self.noted(sent)
     }
 }
 
+/// `messages` in frames for [`Conn::send_packed`], the first after `queued` messages already
+/// held; none for none, unless some are held.
+fn packed(messages: &[RawMessage], queued: usize) -> Vec<&[RawMessage]> {
+    let mut frames = Vec::new();
+    if messages.is_empty() {
+        if queued > 0 {
+            frames.push(messages);
+        }
+        return frames;
+    }
+    let (mut start, mut count, mut bytes) = (0, queued, 0);
+    for (index, message) in messages.iter().enumerate() {
+        let len = message.encoded_len();
+        if index > start && (count >= FRAME_MESSAGES || bytes + len > FRAME_BYTES) {
+            frames.push(&messages[start..index]);
+            (start, count, bytes) = (index, 0, 0);
+        }
+        count += 1;
+        bytes += len;
+    }
+    frames.push(&messages[start..]);
+    frames
+}
+
 impl Drop for Conn {
     /// The tally goes to the book a last time; the requests still waiting were never answered.
+    /// The accounting takes the connection's last bytes.
     fn drop(&mut self) {
         if let Some(tally) = &mut self.tally {
             tally.finish();
+        }
+        if let Some(traffic) = &self.traffic {
+            traffic.close(&self.link);
         }
     }
 }
@@ -731,10 +942,12 @@ fn is_unparsed_body(anomaly: &Anomaly) -> bool {
     )
 }
 
-/// One frame with `flag` holding `messages`. The encoded bytes are wiped when the frame is
-/// dropped, since server messages carry session tokens. Given with its payload's length.
-fn frame_of(messages: &[RawMessage], flag: Flag) -> Result<(OutFrame, usize), ConnError> {
-    let len = messages.iter().map(RawMessage::encoded_len).sum();
+/// One frame with `flag` holding the messages of `parts`, in order. The encoded bytes are wiped
+/// when the frame is dropped, since server messages carry session tokens. Given with its
+/// payload's length.
+fn frame_of(parts: &[&[RawMessage]], flag: Flag) -> Result<(OutFrame, usize), ConnError> {
+    let messages = parts.iter().flat_map(|part| part.iter());
+    let len = messages.clone().map(RawMessage::encoded_len).sum();
     let mut encoded = Zeroizing::new(Vec::with_capacity(len));
     for message in messages {
         message.encode_into(&mut encoded)?;
@@ -888,6 +1101,78 @@ mod tests {
         assert_eq!(socket.tcp_keepalive_time().unwrap(), one);
         assert_eq!(socket.tcp_keepalive_interval().unwrap(), one);
         drop(client);
+    }
+
+    /// A server [`Conn`] on loopback with a plain client end that decodes what it sends, the
+    /// server's link counted in `traffic`.
+    async fn loopback(traffic: &Arc<Traffic>) -> (Conn, TcpStream, libretrv_frame::FrameCodec) {
+        let keys = FramingKeys::new([7; 16], [9; 16]);
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let settings = ConnSettings {
+            keys: keys.clone(),
+            max_client_frame: 1 << 20,
+            max_login_frame: 1 << 16,
+            max_anomalies: 8,
+            send_timeout: Duration::from_secs(5),
+            traffic: Some(Arc::clone(traffic)),
+        };
+        let conn = Conn::new(accepted.unwrap().0, &settings, Role::World, None);
+        let codec = libretrv_frame::FrameCodec::new(&keys, libretrv_frame::Role::Client);
+        (conn, client.unwrap(), codec)
+    }
+
+    /// The frames the client end reads until `count` came, each as its messages.
+    async fn frames(
+        client: &mut TcpStream,
+        codec: &mut libretrv_frame::FrameCodec,
+        count: usize,
+    ) -> (Vec<Vec<RawMessage>>, usize) {
+        use tokio::io::AsyncReadExt;
+        let (mut buffer, mut frames, mut read) = (BytesMut::new(), Vec::new(), 0);
+        while frames.len() < count {
+            read += client.read_buf(&mut buffer).await.unwrap();
+            while let Some(segment) = codec.decode(&mut buffer).unwrap() {
+                let split = libretrv_codec::split_messages(segment.payload);
+                frames.push(split.map(|split| split.message.unwrap()).collect());
+            }
+        }
+        (frames, read)
+    }
+
+    #[tokio::test]
+    async fn own_answers_join_the_next_frame_and_packed_messages_share_frames() {
+        let traffic = Arc::new(Traffic::new(None, None));
+        let (mut conn, mut client, mut codec) = loopback(&traffic).await;
+        let message = |n: u64| crate::protocol::confirm_event(n, n as f64);
+        // A Confirm and a Ping answer wait for the next frame, which carries them first.
+        conn.queue(message(1)).await.unwrap();
+        conn.queue(message(2)).await.unwrap();
+        assert!(conn.queued_due().is_some());
+        conn.send_frame(&[message(3)]).await.unwrap();
+        assert_eq!(conn.queued_due(), None);
+        // Alone, at their time.
+        conn.queue(message(4)).await.unwrap();
+        conn.send_queued().await.unwrap();
+        // 450 messages joined: as many as a frame takes, then the rest.
+        let many: Vec<RawMessage> = (10..460).map(message).collect();
+        conn.send_packed(&many).await.unwrap();
+        let (got, read) = frames(&mut client, &mut codec, 4).await;
+        assert_eq!(got[0], [message(1), message(2), message(3)]);
+        assert_eq!(got[1], [message(4)]);
+        assert_eq!(got[2].len(), FRAME_MESSAGES);
+        assert_eq!([&got[2][..], &got[3][..]].concat(), many);
+        // Every byte on the wire is counted, after framing.
+        assert_eq!(conn.link.written.load(Ordering::Relaxed), read as u64);
+        drop(conn);
+        assert_eq!(
+            traffic.report().total.written,
+            read as u64,
+            "counted at the close"
+        );
     }
 
     #[test]

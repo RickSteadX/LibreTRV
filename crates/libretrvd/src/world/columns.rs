@@ -2116,6 +2116,21 @@ pub(crate) mod tests {
         protocol::map_column(x, z, Bytes::from(blob), None, true)
     }
 
+    /// `message` with the column of a `WORLD_MAP_DATA` inflated, to compare content whatever the
+    /// zlib level: the set's own columns go out at level 9 (`ColumnTerrain::encode_column`).
+    pub(crate) fn inflated(message: &RawMessage) -> RawMessage {
+        let mut message = message.clone();
+        if message.type_id == wire::WorldMapData::TYPE_ID {
+            for field in &mut message.fields {
+                if let (2, Some(blob)) = (field.num, field.value.as_bytes()) {
+                    let column = kiwi::inflate_column(blob).unwrap();
+                    *field = libretrv_codec::RawField::bytes(2, column);
+                }
+            }
+        }
+        message
+    }
+
     /// A 2 x 2 entry around (63, 64): ground at 40, one column bumped.
     pub(crate) fn sample_entry() -> Vec<RawMessage> {
         vec![
@@ -3057,8 +3072,8 @@ pub(crate) mod tests {
         let encode = |origin| Some(terrain.encode_column(origin, false, &[]));
         let sent = entry_map_data(&terrain, encode, &none, false, phase.clone());
         assert_eq!(
-            (&sent[0], &sent[2], &sent[3]),
-            (&manifest, &entry[0], &change)
+            (&sent[0], &inflated(&sent[2]), &sent[3]),
+            (&manifest, &inflated(&entry[0]), &change)
         );
         let plaza = &sent[1];
         assert!(plaza.field(3).is_none());
@@ -3100,7 +3115,7 @@ pub(crate) mod tests {
             }],
         );
         assert_eq!(sent[3], opened);
-        assert_eq!(sent[2], open_message(&entry[0]));
+        assert_eq!(inflated(&sent[2]), inflated(&open_message(&entry[0])));
     }
 
     /// [`plaza_overrides`]'s kind-23 cell with the data word `data`.
@@ -3205,8 +3220,8 @@ pub(crate) mod tests {
                 let column =
                     protocol::encoded_column(&terrain.encode_column(at, open, &[]).unwrap());
                 assert_eq!(
-                    column,
-                    older.column(origin, open),
+                    inflated(&column),
+                    inflated(&older.column(origin, open)),
                     "{origin:?} {open} ({i})"
                 );
             }
@@ -3214,8 +3229,8 @@ pub(crate) mod tests {
         for open in [false, true] {
             let flat = terrain.encode_column([-32, 1024], open, &[]).unwrap();
             assert_eq!(
-                protocol::encoded_column(&flat),
-                older.column((-32, 1024), open)
+                inflated(&protocol::encoded_column(&flat)),
+                inflated(&older.column((-32, 1024), open))
             );
         }
         // The refused edit's cell: the older path's native cells where field 3 set none.
@@ -3274,13 +3289,15 @@ pub(crate) mod tests {
         // Streamed as captured, the wide owner included; released when open.
         let protected =
             protocol::encoded_column(&terrain.encode_column([80, 48], false, &[]).unwrap());
-        assert_eq!(protected, owned);
+        assert_eq!(inflated(&protected), inflated(&owned));
         let open = protocol::encoded_column(&terrain.encode_column([80, 48], true, &[]).unwrap());
         assert!(open.field(OWNER_FIELD).is_none());
-        assert_eq!(open.field(2), owned.field(2), "nothing to open");
+        assert_eq!(open.field(2), protected.field(2), "nothing to open");
         assert_eq!(
-            protocol::encoded_column(&terrain.encode_column([-16, 0], false, &[]).unwrap()),
-            captured(-16, 0, 30)
+            inflated(&protocol::encoded_column(
+                &terrain.encode_column([-16, 0], false, &[]).unwrap()
+            )),
+            inflated(&captured(-16, 0, 30))
         );
     }
 
@@ -3473,6 +3490,7 @@ pub(crate) mod tests {
             terrain.profile_id(),
             terrain.spawn()
         );
+        let sent: Vec<RawMessage> = sent.iter().map(inflated).collect();
         (messages_digest(&sent), text)
     }
 
@@ -3523,8 +3541,10 @@ pub(crate) mod tests {
         let mut model = HubModel::from_entry(&pinned_entry()).unwrap();
         model.add_captured(&pinned_file());
         let (digest, text) = captured_path(model);
-        // As before world generation (79e6875): every message byte for byte.
-        assert_eq!(format!("{digest:016x}"), "3dcd823a689f60a4");
+        // As before world generation (79e6875): every message byte for byte, the columns
+        // inflated (the set's own go out at level 9 since; at level 6, the messages as sent hashed
+        // to 3dcd823a689f60a4 as before).
+        assert_eq!(format!("{digest:016x}"), "cb1f2c25909d835b");
         assert_eq!(text, PINNED_TEXT);
     }
 

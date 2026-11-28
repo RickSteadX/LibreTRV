@@ -363,7 +363,7 @@ async fn sample(watch: &Watch, players: &Reader, limits: &Limits, shared: &Share
             bench_cpus: watch.bench_cpus,
         };
         let baseline = first.get_or_insert_with(|| snapshot.clone());
-        if let Some(reason) = judge::abort(baseline, &snapshot) {
+        if let Some(reason) = judge::abort(baseline, &snapshot, limits) {
             lock(&shared.abort).get_or_insert(reason);
         }
         let mut recent = lock(&shared.recent);

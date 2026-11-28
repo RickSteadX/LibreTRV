@@ -368,6 +368,16 @@ const TABS = {
       show(holder, table(reply.result, [['When', (r) => r.ts], ['uid', (r) => r.actor_uid], ['Action', (r) => r.action], ['Target', (r) => r.target], ['Note', (r) => r.note]]));
     }, wide: true }),
     card({ title: 'World thread', method: 'server.metrics', note: 'How busy the thread that runs every world was since trvd started, and on what, and what each world sent its players. It only reads.' }),
+    card({ title: 'Network', method: 'server.net', note: 'The bytes each player\'s connections moved on the wire (both ways, after deflate and framing), their rate, round trip and resent share, the totals and the budget (network.budget). It only reads.', after: (reply, holder) => {
+      if (!reply.ok) return;
+      const r = reply.result;
+      const budget = r.budget ? `; budget ${r.budget.used} of ${r.budget.bytes} B this ${r.budget.period}, projected ${r.budget.projected} B` : '';
+      const rtt = (p) => (p.rtt_ms == null ? '-' : p.rtt_ms.toFixed(0));
+      const resent = (p) => (p.retransmit_percent == null ? '-' : p.retransmit_percent.toFixed(1));
+      show(holder, el('div', {},
+        el('p', { class: 'note' }, `since start in ${r.total.inbound} B, out ${r.total.outbound} B; ${r.day} (UTC) in ${r.today.inbound} B, out ${r.today.outbound} B${budget}`),
+        table(r.players, [['Account', (p) => `#${p.account.id} ${p.account.label || ''}`], ['World', (p) => p.world], ['In B', (p) => p.bytes.inbound], ['Out B', (p) => p.bytes.outbound], ['Out B/s', (p) => p.rate.outbound], ['RTT ms', rtt], ['Resent %', resent]])));
+    }, wide: true }),
     info('Config check', 'trvd check-config is a trvd command, not an admin method: run "trvd --config PATH check-config" on the server.'),
   ],
 

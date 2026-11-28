@@ -289,7 +289,7 @@ fn blast_harness() -> Harness {
     let blast = Prefab {
         path: prefab_key("abilities/zq/blast"),
         components: vec![0x2E, 0xB2],
-        explosion: Some(Explosion {
+        explosion: Some(Box::new(Explosion {
             hit: DamageParameters {
                 hit,
                 on_hit: String::new(),
@@ -299,7 +299,7 @@ fn blast_harness() -> Harness {
             offset: [0.0; 3],
             max_targets: 100,
             removes: true,
-        }),
+        })),
         ..Prefab::default()
     };
     let spawn = SpawnPrefabs {

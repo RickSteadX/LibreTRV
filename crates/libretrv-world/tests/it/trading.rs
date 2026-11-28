@@ -302,7 +302,6 @@ fn a_move_then_a_trade_before_the_flush_duplicates_nothing() {
             rows.extend(
                 chest
                     .slots()
-                    .iter()
                     .flatten()
                     .map(|s| (s.item.prefab.clone(), s.count)),
             );
@@ -622,10 +621,8 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
         .unwrap();
     let bag_slot = |t: &Harness, prefab: &str| {
         let bag = t.registry.inventory(SessionId(1)).unwrap().container(BAG);
-        let slots = bag.unwrap().slots();
-        slots
-            .iter()
-            .position(|slot| slot.as_ref().is_some_and(|s| s.item.prefab == prefab))
+        let mut slots = bag.unwrap().slots();
+        slots.position(|slot| slot.is_some_and(|s| s.item.prefab == prefab))
     };
     let offer = |t: &mut Harness| {
         for session in [1, 2] {
@@ -644,12 +641,7 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     let in_escrow = |t: &Harness| {
         let held = t.registry.inventory(SessionId(1)).unwrap();
         let escrow = held.container(ContainerKind::Escrow).unwrap();
-        escrow
-            .slots()
-            .iter()
-            .flatten()
-            .map(|s| s.count)
-            .sum::<u32>()
+        escrow.slots().flatten().map(|s| s.count).sum::<u32>()
     };
     let before = live_by(&t);
 
@@ -680,7 +672,7 @@ fn an_escrow_goes_back_at_a_cancel_and_a_full_bag_blocks_the_next_post() {
     // A full bag: the offer stays in the Escrow at the cancel, and the next use is refused.
     offer(&mut t);
     let bag = t.registry.inventory(SessionId(1)).unwrap().container(BAG);
-    let free = bag.unwrap().slots().iter().filter(|s| s.is_none()).count();
+    let free = bag.unwrap().slots().filter(|s| s.is_none()).count();
     let potions = u32::try_from(free).unwrap() * 9_999;
     t.registry
         .grant_items(&mut t.store, alice, &[ItemStack::new(POTION, potions)], &[])

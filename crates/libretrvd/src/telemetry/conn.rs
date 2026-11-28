@@ -780,23 +780,25 @@ impl ConnTally {
         }
     }
 
-    /// A frame of `messages`, `bytes` long, goes out on the connection: its kind and size, the
-    /// answers it holds to requests that wait, and the cancels of interactions begun here.
-    pub(crate) fn sent(&mut self, messages: &[RawMessage], bytes: usize) {
-        self.frame_out(messages, bytes);
+    /// A frame of the messages of `parts`, `bytes` long, goes out on the connection: its kind and
+    /// size, the answers it holds to requests that wait, and the cancels of interactions begun
+    /// here.
+    pub(crate) fn sent(&mut self, parts: &[&[RawMessage]], bytes: usize) {
+        self.frame_out(parts, bytes);
         self.forget_begins();
         if self.open.is_empty() && self.begins.is_empty() {
             return;
         }
-        for message in messages {
+        for message in parts.iter().flat_map(|part| part.iter()) {
             self.sent_one(message);
         }
     }
 
     /// The frame's kind, its first message's, into the flight; a frame from [`FRAME_FLOOR`] on
     /// by its largest message, the most bytes kept, and one past `big_frame_bytes` counted.
-    fn frame_out(&mut self, messages: &[RawMessage], bytes: usize) {
-        let Some(first) = messages.first() else {
+    fn frame_out(&mut self, parts: &[&[RawMessage]], bytes: usize) {
+        let messages = || parts.iter().flat_map(|part| part.iter());
+        let Some(first) = messages().next() else {
             return;
         };
         let size = u64::try_from(bytes).unwrap_or(u64::MAX);
@@ -805,7 +807,7 @@ impl ConnTally {
         if bytes < FRAME_FLOOR {
             return;
         }
-        let largest = messages.iter().max_by_key(|message| message.encoded_len());
+        let largest = messages().max_by_key(|message| message.encoded_len());
         let name = largest.map_or_else(|| sent_name(first), sent_name);
         let name = name.text(catalog()).into_owned();
         if size > self.telemetry.thresholds().big_frame_bytes {

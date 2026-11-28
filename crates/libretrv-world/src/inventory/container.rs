@@ -279,7 +279,8 @@ pub struct Trashed {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Container {
     kind: ContainerKind,
-    slots: Vec<Option<Slot>>,
+    /// A pointer a slot, each item boxed: a player's 1,646 slots are mostly empty.
+    slots: Vec<Option<Box<Slot>>>,
     /// Whether its owner may put into it and take from it: field 1, which gives the owner the
     /// access mask 7 (FACT, `FUN_1405f3330`); without it requests that need access 2 fail.
     open: bool,
@@ -306,16 +307,25 @@ impl Container {
         }
     }
 
+    /// The same container with nothing in it: its kind, size and access.
+    #[must_use]
+    pub fn emptied(&self) -> Self {
+        let mut empty = Self::new(self.kind, self.slots.len());
+        empty.open = self.open;
+        empty
+    }
+
     /// Its kind.
     #[must_use]
     pub fn kind(&self) -> ContainerKind {
         self.kind
     }
 
-    /// Its slots, empty ones as `None`.
-    #[must_use]
-    pub fn slots(&self) -> &[Option<Slot>] {
-        &self.slots
+    /// Its slots in order, empty ones as `None`.
+    pub fn slots(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Option<&Slot>> + ExactSizeIterator + Clone + '_ {
+        self.slots.iter().map(Option::as_deref)
     }
 
     /// Its size.
@@ -333,7 +343,7 @@ impl Container {
     /// The slot `at`, `None` when it is empty or outside.
     #[must_use]
     pub fn get(&self, at: usize) -> Option<&Slot> {
-        self.slots.get(at).and_then(Option::as_ref)
+        self.slots.get(at).and_then(Option::as_deref)
     }
 
     /// Whether its owner may use it ([`Container::set_open`]).
@@ -359,7 +369,7 @@ impl Container {
     ///
     /// When `at` lies outside the container.
     pub fn put(&mut self, at: usize, slot: Option<Slot>) {
-        self.slots[at] = slot;
+        self.slots[at] = slot.map(Box::new);
     }
 
     /// The item at `at`, to change its values in place.
@@ -497,10 +507,10 @@ impl Container {
             } else {
                 item.clone_as(ids.next())
             };
-            self.slots[at] = Some(Slot {
+            self.slots[at] = Some(Box::new(Slot {
                 item: this,
                 count: n,
-            });
+            }));
             left -= n;
             changed.push(at);
         }
@@ -513,7 +523,7 @@ impl Container {
     pub(super) fn add_at(&mut self, at: usize, item: Item, count: u32) {
         match &mut self.slots[at] {
             Some(held) => held.count += count,
-            empty @ None => *empty = Some(Slot { item, count }),
+            empty @ None => *empty = Some(Box::new(Slot { item, count })),
         }
     }
 
@@ -574,5 +584,17 @@ impl Container {
         if let Some(slot) = self.trashed.get_mut(at) {
             *slot = Some(note);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_slot_costs_a_pointer() {
+        // 344 bytes a slot when slots held their items inline: 566 KB for a new player's 1,646.
+        let bag = Container::new(ContainerKind::Currency, 500);
+        assert_eq!(size_of_val(bag.slots.as_slice()), 500 * size_of::<usize>());
     }
 }

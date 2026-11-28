@@ -203,13 +203,13 @@ fn a_step_is_judged_by_what_the_players_saw_and_apart_when_the_bench_or_machine_
     );
 
     // 5 GiB of memory available, or a process the OOM killer ended, abort the run.
-    assert_eq!(judge::abort(&start, &end), None);
+    assert_eq!(judge::abort(&start, &end, &limits), None);
     let mut short = end.clone();
     short.machine.memory_available = 5 << 30;
-    let why = judge::abort(&start, &short).unwrap_or_default();
+    let why = judge::abort(&start, &short, &limits).unwrap_or_default();
     assert!(why.contains("memory available"), "{why}");
     let mut killed = end;
     killed.machine.oom_kills += 1;
-    let why = judge::abort(&start, &killed).unwrap_or_default();
+    let why = judge::abort(&start, &killed, &limits).unwrap_or_default();
     assert!(why.contains("OOM killer"), "{why}");
 }

@@ -517,11 +517,11 @@ impl CreatureSwings {
                 .flat_map(|sequence| &sequence.abilities)
                 .filter_map(|ability| {
                     let used = prefabs.get(ability)?;
-                    let swing = (used.swing.as_ref()).map(|swing| {
+                    let swing = (used.swing.as_deref()).map(|swing| {
                         let second = swing.second.as_deref();
                         (&swing.state, used.melee.as_ref(), second, true)
                     });
-                    let channel = (used.channel.as_ref())
+                    let channel = (used.channel.as_deref())
                         .map(|channel| (&channel.state, channel.volume.as_ref(), None, false));
                     Some((ability, swing.or(channel)?))
                 })

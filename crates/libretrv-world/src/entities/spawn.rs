@@ -293,7 +293,10 @@ impl Entities {
                 // at their f8's 30 s against their 0x142's 20, 8 of 8, its ring at its f8's 10
                 // against 15, 3 of 3; the first-timer reading of the exe does not hold, why
                 // UNKNOWN), else a mob's chain's at its held end, a blast that stays among them.
-                let removes = prefab.explosion.as_ref().is_none_or(|blast| blast.removes);
+                let removes = prefab
+                    .explosion
+                    .as_deref()
+                    .is_none_or(|blast| blast.removes);
                 let mob = chain == Chain::Mob;
                 let blasts = self.blast.contains_key(&id) && (removes || !mob);
                 let still = !self.projectile.contains_key(&id) && !blasts;

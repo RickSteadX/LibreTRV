@@ -173,7 +173,7 @@ impl Playing {
                 }
                 (None, None, None, None) => Self {
                     throw: Some(slot),
-                    ..Self::new(&used.thrower.as_ref()?.state, now)
+                    ..Self::new(&used.thrower.as_deref()?.state, now)
                 },
                 (None, None, shooter, _) => Self::new(&shooter.as_ref()?.state, now),
             },
@@ -432,7 +432,7 @@ impl Sim {
         let content = Arc::clone(&self.content);
         let mind = self.ents.brain.get(&id);
         let used = mind.and_then(|mind| mind.uses.item(slot));
-        let timed = |path| content.prefabs.get(path)?.timed.as_ref();
+        let timed = |path| content.prefabs.get(path)?.timed.as_deref();
         let Some((item, timed)) = used.and_then(|(item, path)| Some((item, timed(path)?))) else {
             return Vec::new();
         };
@@ -559,7 +559,7 @@ impl Sim {
         };
         let creature = self.ents.spawned.get(&id).map_or("", |s| s.prefab.as_str());
         let path = self.content.swings.get(creature, ability);
-        let hand = (used.melee.as_ref()).or_else(|| used.channel.as_ref()?.volume.as_ref());
+        let hand = (used.melee.as_ref()).or_else(|| used.channel.as_deref()?.volume.as_ref());
         let on_hand = gate.bone.is_some() && hand.is_some_and(|hand| hand.bone == gate.bone);
         let anchor = match (path, gate.bone.as_deref()) {
             (Some(path), Some(_)) if on_hand => path.at(0.0).map(|pose| {
@@ -598,11 +598,11 @@ impl Sim {
         used: &Prefab,
         now: Instant,
     ) -> bool {
-        if let Some(gate) = used.gate_finder.as_ref() {
+        if let Some(gate) = used.gate_finder.as_deref() {
             return finder::finds(self, id, gate, now);
         }
         let shoots = (used.brain_use.as_deref()).is_some_and(|c| c.eq_ignore_ascii_case("Shoot"));
-        if let Some(shooter) = used.shooter.as_ref().filter(|_| shoots) {
+        if let Some(shooter) = used.shooter.as_deref().filter(|_| shoots) {
             return self.sights(blocks, id, (&used.path, shooter), now);
         }
         let thrown = (used.throws.as_deref()).and_then(|path| self.content.prefabs.get(path));
@@ -835,7 +835,7 @@ impl Sim {
             .uses
             .ability(slot)
             .and_then(|path| content.prefabs.get(path));
-        let Some(thrown) = used.and_then(|used| used.thrower.as_ref()) else {
+        let Some(thrown) = used.and_then(|used| used.thrower.as_deref()) else {
             return Vec::new();
         };
         let (here, yaw, target) = (mind.ai.position(now), mind.ai.yaw(), mind.ai.target());

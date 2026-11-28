@@ -235,27 +235,28 @@ impl EditLayer {
         self.dirty.len()
     }
 
-    /// Writes every unsaved cell. Returns the number written; on error the cells not yet written
-    /// stay unsaved.
+    /// Writes every unsaved cell, in one transaction. Returns the number written; on error none
+    /// is, and every one stays unsaved.
     pub(crate) fn flush(
         &mut self,
         store: &mut Store,
         world: WorldId,
         blocks: &BlockCatalog,
     ) -> Result<usize, WorldError> {
-        let pending: Vec<ChunkPos> = self.dirty.iter().copied().collect();
         let empty = BTreeMap::new();
-        let mut written = 0;
-        for cell in pending {
-            let edits = self.cells.get(&cell).unwrap_or(&empty);
-            let blob =
-                voxels::encode(STORAGE_CELL.size(), edits, blocks).map_err(WorldError::Encode)?;
-            store
-                .chunk_edits()
-                .upsert(world, cell.x, cell.y, cell.z, &blob)?;
-            self.dirty.remove(&cell);
-            written += 1;
-        }
+        let blobs = (self.dirty.iter())
+            .map(|cell| {
+                let edits = self.cells.get(cell).unwrap_or(&empty);
+                let blob = voxels::encode(STORAGE_CELL.size(), edits, blocks);
+                Ok((*cell, blob.map_err(WorldError::Encode)?))
+            })
+            .collect::<Result<Vec<_>, WorldError>>()?;
+        let rows = blobs
+            .iter()
+            .map(|(c, blob)| (c.x, c.y, c.z, blob.as_slice()));
+        store.chunk_edits().upsert_all(world, rows)?;
+        let written = blobs.len();
+        self.dirty.clear();
         self.dirty_seen = None;
         if written > 0 {
             debug!(world = %world, cells = written, "block edits written");

@@ -36,7 +36,16 @@
 //! hub ([`live_hub`]), each keeping the expired one's PvP and protection switches and its protected
 //! areas. Its players stay until they leave; then it goes with its rows and its port
 //! ([`watch_worlds`]). The Shadow Tower's lobby and runs do not expire.
+//!
+//! With `world.idle_stop`, an adventure world, the Sky Realm or the lobby that no session has
+//! been in or on its way to for that long stops, its thread and port freed
+//! ([`end_idle_worlds`]), when it can come back as it was: the next visit within its lifetime
+//! loads it again from its rows and its keepsake (`libretrv_world::Registry::stop_idle`). What
+//! names such a world by its id (an admin's `world tp`, its world commands, a puppet's world, a
+//! `world assign`ed login) serves it again the same way, as it serves a club's world
+//! ([`serve_named`]).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -67,7 +76,8 @@ pub(crate) enum Destination {
     Hub,
     /// The adventure world of a tier, made on its first visit.
     Tier(ZoneLevel),
-    /// A world served by id (an admin's `world.tp`).
+    /// A world named by its id (an admin's `world.tp`), served on demand when trvd serves it so
+    /// ([`serve_named`]).
     World(WorldId),
     /// The Shadow Tower's lobby, made on its first visit.
     Lobby,
@@ -495,6 +505,46 @@ async fn serve_minigame(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
     Ok(instance)
 }
 
+/// The world named by its id, `world`: the instance that serves it, else one served now when trvd
+/// serves it on demand, a club's world ([`serve_club`]) or one that stopped idle
+/// ([`serve_stopped`]); `Ok(None)` for any other world. The caller holds the idle lock to read
+/// until it has used the world, so that no idle stop lands before then ([`end_idle_worlds`]).
+/// `Err` holds the refusal's code.
+pub(crate) async fn serve_named(
+    shared: &Arc<Shared>,
+    world: WorldId,
+) -> Result<Option<Arc<Instance>>, i32> {
+    if let Some(instance) = served(shared, world) {
+        return Ok(Some(instance));
+    }
+    let club = shared.clubs.read().club_of_world(world);
+    if let Some(club) = club {
+        return serve_club(shared, club).await.map(Some);
+    }
+    if shared.worlds.stopped(world) {
+        return serve_stopped(shared, world).await.map(Some);
+    }
+    Ok(None)
+}
+
+/// `world`, an adventure world, the Sky Realm or the lobby that stopped idle, served again on the
+/// next free world port from its rows and its keepsake, as its next visit serves it, unless it has
+/// expired ([`WorldHost::serve_stopped`]). `Err` holds the refusal's code.
+async fn serve_stopped(shared: &Arc<Shared>, world: WorldId) -> Result<Arc<Instance>, i32> {
+    let _creating = shared.worlds.creation_lock().lock().await;
+    // A visit may have served it while this one waited.
+    if let Some(instance) = served(shared, world) {
+        return Ok(instance);
+    }
+    let now = unix_now();
+    let instance = serve_made(shared, "a world stopped idle", move |store, host| {
+        host.serve_stopped(store, world, now)
+    })
+    .await?;
+    info!(world = %world, port = instance.port, "a world stopped idle is served again by its id");
+    Ok(instance)
+}
+
 /// The world `make` makes on the world host, served on the next free world port; `what` names it
 /// in the log. The caller holds the creation lock. `Err` holds the refusal's code.
 async fn serve_made<F>(shared: &Arc<Shared>, what: &str, make: F) -> Result<Arc<Instance>, i32>
@@ -546,10 +596,13 @@ where
         // Never between a run's making and its serving, which hold the lock (`serve_run`):
         // an end there would leave its world served with no instance in the registry.
         let _creating = shared.worlds.creation_lock().lock().await;
-        let ends = shared.worlds.hosts().into_iter().map(|host| {
+        // The lobby's thread too: its stations close once their runs are gone.
+        let tower = |i: &Instance| matches!(i.world.kind, WorldKind::Run | WorldKind::TowerLobby);
+        let runs = shared.worlds.hosts_of(tower);
+        let ends = runs.into_iter().map(|host| {
             let now = now.clone();
             async move {
-                host.call_world(move |store, host| host.end_idle_runs(store, now(), linger))
+                host.call_chore(move |store, host| host.end_idle_runs(store, now(), linger))
                     .await
                     .unwrap_or_default()
             }
@@ -579,7 +632,7 @@ where
                 let end = move |store: &mut Store, host: &mut WorldHost| {
                     host.end_idle_clubs(store, now(), linger)
                 };
-                instance.host.call_world(end).await.unwrap_or_default()
+                instance.host.call_chore(end).await.unwrap_or_default()
             }
         });
         futures::future::join_all(ends).await
@@ -602,10 +655,13 @@ where
     let ended = {
         // Never between a game's making and its serving, which hold the lock.
         let _creating = shared.worlds.creation_lock().lock().await;
-        let ends = shared.worlds.hosts().into_iter().map(|host| {
+        let games = shared
+            .worlds
+            .hosts_of(|i| i.world.kind == WorldKind::Minigame);
+        let ends = games.into_iter().map(|host| {
             let now = now.clone();
             async move {
-                host.call_world(move |store, host| host.end_idle_minigames(store, now()))
+                host.call_chore(move |store, host| host.end_idle_minigames(store, now()))
                     .await
                     .unwrap_or_default()
             }
@@ -626,8 +682,11 @@ pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
     let ended = {
         // Never between a world's making and its serving, which hold the lock.
         let _creating = shared.worlds.creation_lock().lock().await;
-        let ends = shared.worlds.hosts().into_iter().map(|host| async move {
-            host.call_world(move |store, host| host.end_expired_worlds(store, now))
+        let lifetime = shared.world_lifetime;
+        let expired = |i: &Instance| libretrv_world::world_expired(&i.world, lifetime, now);
+        let expired = shared.worlds.hosts_of(expired);
+        let ends = expired.into_iter().map(|host| async move {
+            host.call_chore(move |store, host| host.end_expired_worlds(store, now))
                 .await
                 .unwrap_or_default()
         });
@@ -638,12 +697,66 @@ pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
     }
 }
 
-/// Runs [`end_idle_runs`], [`end_idle_minigames`], [`end_idle_club_worlds`] and [`end_expired_worlds`] every
-/// [`RUN_CHECK`] until trvd shuts down.
+/// Stops the adventure worlds, the Sky Realm and the lobby that no session has been in or on
+/// its way to for `world.idle_stop` at `now`, counted in `empty` from the first check that found
+/// each so ([`WorldHost::stop_idle`]): their threads and ports freed, their rows and keepsakes
+/// kept. One that cannot come back as it was, or holds a player trvd did not count (a puppet),
+/// waits another `idle_stop`. The check runs here, so a sleeping world's thread is woken only for
+/// its stop.
+pub(crate) async fn end_idle_worlds(
+    shared: &Shared,
+    empty: &mut HashMap<WorldId, Instant>,
+    now: Instant,
+) {
+    let Some(linger) = shared.world_idle_stop else {
+        return;
+    };
+    let stops = |instance: &Instance| libretrv_world::stops_idle(instance.world.kind);
+    let in_use = || {
+        let mut worlds = shared.registry.assigned_worlds();
+        worlds.extend(shared.worlds.occupied());
+        worlds
+    };
+    let candidates: Vec<WorldId> = shared
+        .worlds
+        .all()
+        .into_iter()
+        .filter(|i| stops(i))
+        .map(|i| i.world.id)
+        .collect();
+    let used = in_use();
+    empty.retain(|world, _| candidates.contains(world) && !used.contains(world));
+    let mut due = Vec::new();
+    for world in candidates.into_iter().filter(|world| !used.contains(world)) {
+        let since = *empty.entry(world).or_insert(now);
+        if now.saturating_duration_since(since) >= linger {
+            due.push(world);
+        }
+    }
+    for world in due {
+        let _stopping = shared.worlds.idle_lock().write().await;
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let Some(instance) = served(shared, world).filter(|_| !in_use().contains(&world)) else {
+            empty.remove(&world);
+            continue;
+        };
+        let stop = move |store: &mut Store, host: &mut WorldHost| host.stop_idle(store, world, now);
+        if instance.host.call_chore(stop).await.unwrap_or(false) {
+            shared.worlds.stop(world).await;
+            empty.remove(&world);
+        } else {
+            empty.insert(world, now);
+        }
+    }
+}
+
+/// Runs [`end_idle_runs`], [`end_idle_minigames`], [`end_idle_club_worlds`],
+/// [`end_expired_worlds`] and [`end_idle_worlds`] every [`RUN_CHECK`] until trvd shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
     shared.tracker.spawn(async move {
         let mut check = tokio::time::interval(RUN_CHECK);
+        let mut empty = HashMap::new();
         loop {
             tokio::select! {
                 () = watched.shutdown.cancelled() => break,
@@ -652,6 +765,7 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                     end_idle_minigames(&watched, Instant::now).await;
                     end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
+                    end_idle_worlds(&watched, &mut empty, Instant::now()).await;
                 }
             }
         }
@@ -685,6 +799,8 @@ pub(crate) fn refuse(session: &Session, code: i32) {
 }
 
 async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -> Result<(), i32> {
+    // No idle stop between the target's choice and the assignment (`end_idle_worlds`).
+    let _changing = shared.worlds.idle_lock().read().await;
     let target = match to {
         Destination::Hub => live_hub(shared).await,
         Destination::Tier(tier) => {
@@ -694,17 +810,8 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
                 None => Some(serve_tier(shared, tier).await?),
             }
         }
-        // An admin's `world.tp`: a club's world is served on demand.
-        Destination::World(world) => match served(shared, world) {
-            Some(instance) => Some(instance),
-            None => {
-                let club = shared.clubs.read().club_of_world(world);
-                match club {
-                    Some(club) => Some(serve_club(shared, club).await?),
-                    None => None,
-                }
-            }
-        },
+        // An admin's `world.tp`: a club's world, or one stopped idle, is served on demand.
+        Destination::World(world) => serve_named(shared, world).await?,
         Destination::Lobby => {
             admit(shared, session, crate::world::content::LOBBY_LEVEL).await?;
             Some(serve_lobby(shared).await?)
@@ -1006,6 +1113,207 @@ mod tests {
             .store
             .call(move |store| store.worlds().get(id).unwrap());
         assert_eq!(row.await.unwrap(), None);
+        server.shutdown().await;
+    }
+
+    /// The Shadow Tower's lobby, nobody in it or on the way for `world.idle_stop`, stops, its port
+    /// freed, and its next visit serves the same world again; one a session is assigned to stays.
+    #[tokio::test]
+    async fn an_idle_lobby_stops_and_its_next_visit_serves_it_again() {
+        use libretrv_frame::FramingKeys;
+
+        let kits = crate::world::host::tests::one_room_kits();
+        let idle = Duration::from_secs(600);
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store(Store::open_in_memory().unwrap())
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .tower(one_room_tower(&kits, 60))
+            .world_idle_stop(Some(idle))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let lobby = serve_lobby(&shared).await.unwrap();
+        let (world, port) = (lobby.world.id, lobby.port);
+        let mut empty = HashMap::new();
+        let start = Instant::now();
+        end_idle_worlds(&shared, &mut empty, start).await;
+        end_idle_worlds(&shared, &mut empty, start + idle / 2).await;
+        assert!(served(&shared, world).is_some(), "not idle long enough yet");
+        end_idle_worlds(&shared, &mut empty, start + idle).await;
+        assert!(served(&shared, world).is_none());
+        let addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
+        tokio::net::TcpListener::bind(addr).await.unwrap();
+        let again = serve_lobby(&shared).await.unwrap();
+        assert_eq!(again.world.id, world);
+        let session = libretrv_world::SessionId(9);
+        shared
+            .worlds
+            .entered(session, libretrv_store::AccountId(1), &again);
+        end_idle_worlds(&shared, &mut empty, start + idle * 2).await;
+        end_idle_worlds(&shared, &mut empty, start + idle * 4).await;
+        assert!(served(&shared, world).is_some(), "a player is in it");
+        server.shutdown().await;
+    }
+
+    /// An adventure world with a cleared lair stops idle; an admin's `world dungeon list` serves
+    /// it again with the lair still cleared, it stops again, and `world tp` serves it again and
+    /// sends a player there: the same world, its seed and its clear kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_admin_names_a_world_stopped_idle_and_gets_it_back_as_it_was() {
+        use libretrv_admin::results::{DungeonList, WorldTravel};
+        use libretrv_admin::{
+            AccountRef, AdminBackend, Request, WorldParams, WorldRef, WorldTpParams,
+        };
+        use libretrv_frame::FramingKeys;
+        use libretrv_store::Actor;
+        use libretrv_world::dungeons::Spot;
+        use libretrv_world::{EntityId, Rest, SessionId, Strike};
+
+        use crate::sessions::AccountInfo;
+        use crate::world::host::{Join, Seat, TickGate, outbox};
+        use crate::world::net_event::MovementUpdate;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idle = Duration::from_secs(600);
+        // A store on disk, so that each world runs on a thread of its own.
+        let server = crate::ServerBuilder::new(FramingKeys::new([1; 16], [2; 16]), "TEST-1")
+            .store_path(dir.path().join("trvd.db"))
+            .hub_entry(Arc::new(crate::HubEntry::synthetic(None).unwrap()))
+            .dungeons(crate::world::host::tests::one_room_kits())
+            .world_idle_stop(Some(idle))
+            .start()
+            .await
+            .unwrap();
+        let shared = Arc::clone(&server.shared);
+        let admin = Actor::Admin { uid: 1, pid: 1 };
+        let allow = move |store: &mut Store| {
+            let fighter = store.accounts().allow(admin, "test-glyph-fighter", None);
+            let traveller = store.accounts().allow(admin, "test-glyph-traveller", None);
+            (fighter.unwrap().id, traveller.unwrap().id)
+        };
+        let (fighter, traveller) = shared.store.call(allow).await.unwrap();
+        let adept = ZoneLevel::new(1).unwrap();
+        let made = serve_tier(&shared, adept).await.unwrap();
+        let (world, seed) = (made.world.id, made.world.seed);
+
+        // A puppet beside the first lair's boss strikes until it falls, leaves, and the world
+        // thinks on until nothing in it is busy.
+        let clear = move |store: &mut Store, host: &mut WorldHost| {
+            let session = SessionId(1);
+            let join = Join {
+                world,
+                session,
+                account: fighter,
+                entity: EntityId(41),
+                outbox: outbox().0,
+                map: None,
+                seat: Seat::Puppet { visible: true },
+                embedded: Vec::new(),
+                shown_name: None,
+                clock: None,
+                started: None,
+            };
+            host.join(store, join).unwrap();
+            let instance = host.registry().instance(world).unwrap();
+            let (_, lair) = instance.adventure_ground().unwrap().mapped_dungeons()[0].clone();
+            let spots = lair.spots();
+            let (_, boss) = *spots.iter().find(|(spot, _)| *spot == Spot::Boss).unwrap();
+            let [x, y, z] = libretrv_world::dungeon_runs::stand(boss);
+            let update = MovementUpdate {
+                position: [x + 1.5, y, z],
+                velocity: [0.0; 3],
+                time: 1.0,
+                interval: 0.2,
+            };
+            host.tick(TickGate::default().tick(session, &update).unwrap());
+            let cleared = |host: &WorldHost| {
+                let instance = host.registry().instance(world).unwrap();
+                instance.dungeon_cleared(lair.origin)
+            };
+            let mut now = Instant::now();
+            host.think(store, now);
+            for _ in 0..5_000 {
+                if cleared(host) {
+                    break;
+                }
+                now += Duration::from_millis(10);
+                host.strike(store, session, Strike::Ability, None, now);
+                host.think(store, now);
+            }
+            assert!(cleared(host), "the boss lives");
+            host.leave(store, session);
+            let end = now + Duration::from_secs(600);
+            while host.registry().rest(now) == Rest::Busy && now < end {
+                now += Duration::from_secs(1);
+                host.think(store, now);
+            }
+            (lair.origin, now)
+        };
+        let (lair, at) = made.host.call_world(clear).await.unwrap();
+
+        // `empty` counts each world from the first check that finds it empty.
+        let stop = async |at: Instant| {
+            let mut empty = HashMap::new();
+            end_idle_worlds(&shared, &mut empty, at).await;
+            end_idle_worlds(&shared, &mut empty, at + idle).await;
+            assert!(served(&shared, world).is_none(), "it stopped");
+            assert!(shared.worlds.stopped(world));
+        };
+        stop(at).await;
+
+        let backend = crate::admin::Backend::new(Arc::clone(&shared));
+        let peer = libretrv_admin::Actor {
+            uid: 1,
+            gid: 1,
+            pid: Some(1),
+        };
+        let named = WorldRef::Id(libretrv_admin::WorldId(u64::try_from(world.0).unwrap()));
+        let list = async |backend: &crate::admin::Backend| {
+            let asked = Request::WorldDungeons(WorldParams {
+                world: named.clone(),
+            });
+            let listed = backend.handle(peer, asked).await.unwrap();
+            let list: DungeonList = serde_json::from_value(listed).unwrap();
+            assert_eq!(Some(list.world.seed.cast_signed()), seed);
+            let kind = list.dungeons.iter().find(|dungeon| dungeon.origin == lair);
+            kind.map(|dungeon| dungeon.kind.clone())
+        };
+        assert_eq!(list(&backend).await.as_deref(), Some("lair (cleared)"));
+        let again = served(&shared, world).expect("served again for the list");
+        assert_eq!(again.world.seed, seed);
+
+        stop(at + idle * 4).await;
+        // A player in the hub, its client loaded, sent there.
+        let hub = shared.worlds.hub().unwrap();
+        let glyph = 918_273_645_777;
+        let claim = shared.registry.begin_login(glyph, 1).unwrap();
+        let account = AccountInfo {
+            id: traveller,
+            label: None,
+        };
+        let assignment = Assignment {
+            world: hub.world.id,
+            world_name: hub.world.name.clone(),
+        };
+        let completed = shared.registry.complete_login(claim, account, assignment);
+        let (session, _as_guard, resp1) = completed.unwrap();
+        let _grant = (shared.registry)
+            .world_login(glyph, hub.world.id, *resp1, 1, 1)
+            .unwrap();
+        session.set_loaded(true);
+        let tp = Request::WorldTp(WorldTpParams {
+            account: AccountRef::Id(libretrv_admin::AccountId(traveller.0.cast_unsigned())),
+            world: named.clone(),
+            position: None,
+        });
+        let travel = backend.handle(peer, tp).await.unwrap();
+        let travel: WorldTravel = serde_json::from_value(travel).unwrap();
+        assert!(travel.changed);
+        assert_eq!(session.assignment().world, world);
+        let again = served(&shared, world).expect("served again for the player");
+        assert_eq!(again.world.seed, seed);
+        assert_eq!(list(&backend).await.as_deref(), Some("lair (cleared)"));
         server.shutdown().await;
     }
 

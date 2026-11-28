@@ -70,7 +70,7 @@
 //! Research, "the note" below: docs/research/abilities-icemage.md, section 3.6. No effect's values,
 //! nor any player's health, energy or stats, go to a log.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -458,6 +458,8 @@ impl Application {
 #[derive(Clone, Debug, Default)]
 pub struct EffectStore {
     effects: BTreeMap<EntityId, Effect>,
+    /// Each holder's effects, by id: [`EffectStore::on`] without a walk of every effect.
+    by_holder: BTreeMap<EntityId, BTreeSet<EntityId>>,
     /// The damage over time's hits waiting to land: start hits from adds, end hits from ends,
     /// which the instance lands where it has its whole self (`dot`).
     hits: Vec<dot::EffectHit>,
@@ -496,9 +498,8 @@ impl EffectStore {
 
     /// The effects `holder` holds, in id order.
     pub fn on(&self, holder: EntityId) -> impl Iterator<Item = &Effect> {
-        self.effects
-            .values()
-            .filter(move |effect| effect.holder == holder)
+        let held = self.by_holder.get(&holder).into_iter().flatten();
+        held.filter_map(|id| self.effects.get(id))
     }
 
     /// The effect of id `id`.
@@ -514,12 +515,34 @@ impl EffectStore {
 
     /// Holds `effect` as the effect of id `id`.
     fn insert(&mut self, id: EntityId, effect: Effect) {
-        self.effects.insert(id, effect);
+        self.by_holder.entry(effect.holder).or_default().insert(id);
+        if let Some(was) = self.effects.insert(id, effect) {
+            self.unindex(id, was.holder);
+        }
     }
 
     /// Takes the effect of id `id` out of the store.
     fn remove(&mut self, id: EntityId) -> Option<Effect> {
-        self.effects.remove(&id)
+        let effect = self.effects.remove(&id)?;
+        self.unindex(id, effect.holder);
+        Some(effect)
+    }
+
+    /// Takes `id` out of `holder`'s index, unless the effect of `id` is still `holder`'s.
+    fn unindex(&mut self, id: EntityId, holder: EntityId) {
+        if self
+            .effects
+            .get(&id)
+            .is_some_and(|effect| effect.holder == holder)
+        {
+            return;
+        }
+        if let Some(held) = self.by_holder.get_mut(&holder) {
+            held.remove(&id);
+            if held.is_empty() {
+                self.by_holder.remove(&holder);
+            }
+        }
     }
 
     /// How many effects it holds.

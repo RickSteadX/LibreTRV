@@ -34,7 +34,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use libretrv_content::kiwi::Cell;
 
@@ -843,7 +843,13 @@ pub struct Generator {
     seam: SeamField,
     template: ShellTemplate,
     tint: TintField,
+    /// The highest ground of the map columns read lately ([`Generator::column_top`]): a body in
+    /// the air over the generated ground reads it at every cell.
+    tops: Arc<Mutex<HashMap<[i32; 2], i32>>>,
 }
+
+/// The map columns whose highest ground a generator keeps before it starts anew (ours).
+const TOPS_MEMO: usize = 4_096;
 
 impl fmt::Debug for Generator {
     // Counts and heights only.
@@ -924,6 +930,7 @@ impl Generator {
             seam,
             template,
             tint,
+            tops: Arc::default(),
         })
     }
 
@@ -958,13 +965,23 @@ impl Generator {
         }
     }
 
-    /// The highest ground of the column at `origin`.
+    /// The highest ground of the column at `origin`, kept for the next reads.
     fn column_top(&self, origin: [i32; 2]) -> i32 {
-        (0..COLUMN_EDGE)
+        let tops = || self.tops.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&top) = tops().get(&origin) {
+            return top;
+        }
+        let top = (0..COLUMN_EDGE)
             .flat_map(|dx| (0..COLUMN_EDGE).map(move |dz| (dx, dz)))
             .map(|(dx, dz)| self.height(origin[0].saturating_add(dx), origin[1].saturating_add(dz)))
             .max()
-            .unwrap_or(self.lowest)
+            .unwrap_or(self.lowest);
+        let mut kept = tops();
+        if kept.len() >= TOPS_MEMO {
+            kept.clear();
+        }
+        kept.insert(origin, top);
+        top
     }
 
     /// The generated column at `origin` (a multiple of 16 on both axes): its 16 × 16 heights, then

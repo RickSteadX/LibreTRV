@@ -84,7 +84,7 @@ impl Sim {
             return;
         };
         let found = content.prefabs.get(&effect.prefab);
-        let Some(finder) = found.and_then(|found| found.finder.as_ref()) else {
+        let Some(finder) = found.and_then(|found| found.finder.as_deref()) else {
             return;
         };
         let caster = effect.caster;

@@ -20,20 +20,28 @@
 //! (`WorldHost::think`, which calls `Registry::tick`: the mobs think, players heal, worn blocks
 //! regrow). [`StoreActor::shutdown`] runs everything already queued, writes every unsaved world
 //! change (`Registry::flush_all`), then closes the database (SQLite checkpoints the WAL on close).
+//!
+//! A host whose worlds rest (`WorldHost::rest`: no member, nothing moving or queued) is thought
+//! only when something it holds comes due, and the thread sleeps on its queue in between, waking
+//! for the edit writes only while something is unsaved. A job on the host wakes it with a think
+//! first, so that what came due while it rested is current; the world watch's chores
+//! ([`WorldHandle::call_chore`]) and the store's own jobs do not. While it rests, its numbers stay
+//! as they were copied when it fell asleep, which [`StoreHandle::metrics`] reads as current.
 
 use std::any::type_name;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use libretrv_admin::results::{Metrics, StoreMetrics};
 use libretrv_store::Store;
+use libretrv_world::Rest;
 use libretrv_world::mobs::TICK as THINK_PERIOD;
 use tokio::sync::oneshot;
-use tracing::{debug, error};
+use tracing::{debug, error, trace};
 
 use crate::net::lock;
 use crate::world::host::{Tick, WorldHost};
@@ -54,17 +62,21 @@ type Job = Box<dyn FnOnce(&mut Core) + Send>;
 
 enum Msg {
     /// A job and its label: the type name of its sender's closure, which names the function it
-    /// was written in.
-    Job(&'static str, Job),
+    /// was written in; and whether it reads or changes the worlds, so that a resting host
+    /// thinks before it (module docs).
+    Job(&'static str, Job, bool),
     Tick(Tick),
     Stop,
 }
 
 /// What the store thread shows other threads: the items waiting, counted up by their senders
-/// and down by the thread, and its numbers as it last copied them, with the instant of the copy.
+/// and down by the thread, and its numbers as it last copied them, with the instant of the copy;
+/// whether it rests, and when it started.
 struct Watch {
     waiting: AtomicU64,
     copy: Mutex<(Instant, Metrics)>,
+    resting: AtomicBool,
+    started: Instant,
 }
 
 /// The store is closed (trvd is shutting down), its thread died, or the worlds are not set up.
@@ -116,7 +128,23 @@ impl WorldHandle {
                 job(&mut core.store, world);
             }
         });
-        self.0.send(Msg::Job(type_name::<F>(), job))
+        self.0.send(Msg::Job(type_name::<F>(), job, true))
+    }
+
+    /// [`WorldHandle::call_world`] for a chore of the world watch, which needs no think of a
+    /// resting host first (module docs).
+    pub(crate) fn call_chore<T, F>(
+        &self,
+        job: F,
+    ) -> impl Future<Output = Result<T, StoreGone>> + Send + use<T, F>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let job =
+            move |core: &mut Core| core.world.as_mut().map(|world| job(&mut core.store, world));
+        let done = self.0.call_core(type_name::<F>(), false, job);
+        async move { done.await?.ok_or(StoreGone) }
     }
 
     /// Queues a movement tick; `false` when the thread is gone.
@@ -147,6 +175,7 @@ impl StoreHandle {
     fn call_core<T, F>(
         &self,
         label: &'static str,
+        world: bool,
         job: F,
     ) -> impl Future<Output = Result<T, StoreGone>> + Send + use<T, F>
     where
@@ -157,7 +186,7 @@ impl StoreHandle {
         let job: Job = Box::new(move |core| {
             let _ = reply_tx.send(job(core));
         });
-        let sent = self.send(Msg::Job(label, job));
+        let sent = self.send(Msg::Job(label, job, world));
         async move {
             if !sent {
                 return Err(StoreGone);
@@ -178,11 +207,15 @@ impl StoreHandle {
     }
 
     /// The store thread's numbers as it last copied them, with the items waiting now
-    /// (`server.metrics`). Queues nothing.
+    /// (`server.metrics`); while it rests, they are current. Queues nothing.
     pub(crate) fn metrics(&self) -> Metrics {
         let (at, mut metrics) = lock(&self.watch.copy).clone();
         let store = &mut metrics.store;
-        store.age_ms = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if self.watch.resting.load(Ordering::Acquire) {
+            store.at_ns = nanos(self.watch.started.elapsed());
+        } else {
+            store.age_ms = u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        }
         store.queue_depth = self.watch.waiting.load(Ordering::Relaxed);
         metrics
     }
@@ -196,7 +229,7 @@ impl StoreHandle {
         F: FnOnce(&mut Store) -> T + Send + 'static,
         T: Send + 'static,
     {
-        self.call_core(type_name::<F>(), move |core| job(&mut core.store))
+        self.call_core(type_name::<F>(), false, move |core| job(&mut core.store))
     }
 
     /// Runs `job` on the thread's host (with the store it writes) and returns its result: on the
@@ -210,7 +243,7 @@ impl StoreHandle {
         F: FnOnce(&mut Store, &mut WorldHost) -> T + Send + 'static,
         T: Send + 'static,
     {
-        let done = self.call_core(type_name::<F>(), move |core| {
+        let done = self.call_core(type_name::<F>(), true, move |core| {
             core.world.as_mut().map(|world| job(&mut core.store, world))
         });
         async move { done.await?.ok_or(StoreGone) }
@@ -223,7 +256,7 @@ impl StoreHandle {
         T: Send + 'static,
         E: Send + 'static,
     {
-        self.call_core(type_name::<F>(), move |core| {
+        self.call_core(type_name::<F>(), true, move |core| {
             start(&mut core.store).map(|(host, value)| {
                 core.world = Some(host);
                 value
@@ -258,6 +291,8 @@ impl StoreActor {
         let watch = Arc::new(Watch {
             waiting: AtomicU64::new(0),
             copy: Mutex::new((Instant::now(), Metrics::default())),
+            resting: AtomicBool::new(false),
+            started: Instant::now(),
         });
         let watched = Arc::clone(&watch);
         let thread = thread::Builder::new().name(name).spawn(move || {
@@ -307,25 +342,58 @@ enum Item {
 }
 
 fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
-    let started = Instant::now();
+    let started = watch.started;
     let mut metrics = StoreMetrics::default();
     let mut next_flush = started + FLUSH_TICK;
     let mut next_think = started + THINK_PERIOD;
     let mut next_copy = started + COPY_PERIOD;
     // The last job's label, which a slow think's sample names.
     let mut last_job = "-";
+    // Whether the installed host thought once, and so may rest.
+    let mut thought = false;
     loop {
-        let wait = next_flush
-            .min(next_think)
-            .saturating_duration_since(Instant::now());
-        let received = rx.recv_timeout(wait);
+        let now = Instant::now();
+        let rest = rest_of(&core, thought, now);
+        let resting = rest != Rest::Busy;
+        let unsaved = core.world.as_ref().is_some_and(WorldHost::unsaved);
+        let think_at = due_think(rest, next_think);
+        let flush_at = (!resting || unsaved).then_some(next_flush);
+        let deadline = think_at.into_iter().chain(flush_at).min();
+        if resting {
+            // Its numbers as it falls asleep, which stay current while it rests.
+            let mut copy = lock(&watch.copy);
+            if !watch.resting.load(Ordering::Acquire) {
+                if let Some(world) = core.world.as_mut() {
+                    world.fell_asleep();
+                }
+                *copy = (now, copy_metrics(&mut core, &mut metrics, now, started));
+                watch.resting.store(true, Ordering::Release);
+                trace!(due = ?think_at.map(|at| at - now), "the worlds rest");
+            }
+        }
+        let received = match deadline {
+            Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(now)),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
         let began = Instant::now();
+        if watch.resting.load(Ordering::Acquire) {
+            // Nothing changed while it rested: the copy holds as of now.
+            let mut copy = lock(&watch.copy);
+            copy.0 = began;
+            copy.1.store.at_ns = nanos(began - started);
+            watch.resting.store(false, Ordering::Release);
+        }
         if let Ok(Msg::Job(..) | Msg::Tick(_)) = received {
             let waiting = watch.waiting.fetch_sub(1, Ordering::Relaxed);
             metrics.queue_max = metrics.queue_max.max(waiting);
         }
+        // A resting host thinks before a job on its worlds, which then finds them current.
+        if resting && matches!(received, Ok(Msg::Job(_, _, true) | Msg::Tick(_))) {
+            think(&mut core, &mut metrics, (began, None), last_job);
+            next_think = began + THINK_PERIOD;
+        }
         let item = match received {
-            Ok(Msg::Job(label, job)) => {
+            Ok(Msg::Job(label, job, _)) => {
                 let had_host = core.world.is_some();
                 if catch_unwind(AssertUnwindSafe(|| job(&mut core))).is_err() {
                     error!("a store job panicked; its caller gets an error, the store stays open");
@@ -337,6 +405,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
                 // A host just installed: its world's numbers are read at once.
                 if !had_host && core.world.is_some() {
                     next_copy = began;
+                    thought = false;
                 }
                 Item::Job(label)
             }
@@ -371,19 +440,7 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             Item::Nothing => {}
         }
         if now >= next_copy {
-            let mut worlds = Vec::new();
-            if let Some(world) = core.world.as_mut() {
-                metrics.think_phases = world.think_phases().clone();
-                worlds = world.metrics();
-                world.merge_telemetry();
-            }
-            metrics.at_ns = u64::try_from((now - started).as_nanos()).unwrap_or(u64::MAX);
-            let copy = Metrics {
-                store: metrics.clone(),
-                worlds,
-                ..Metrics::default()
-            };
-            *lock(&watch.copy) = (now, copy);
+            *lock(&watch.copy) = (now, copy_metrics(&mut core, &mut metrics, now, started));
             metrics.queue_max = 0;
             next_copy = now + COPY_PERIOD;
         }
@@ -399,19 +456,13 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
             }
             next_flush = now + FLUSH_TICK;
         }
-        if now >= next_think {
-            if let Some(world) = core.world.as_mut() {
-                let thinking = Instant::now();
-                let late = thinking.saturating_duration_since(next_think);
-                metrics.think_late.record_duration(late);
-                metrics.think_overruns += u64::from(late > THINK_PERIOD);
-                if catch_unwind(AssertUnwindSafe(|| world.think(&mut core.store, now))).is_err() {
-                    error!("the mobs' thinking panicked; they think again next time");
-                    world.tally_panic("think");
-                }
-                let took = thinking.elapsed();
-                metrics.think.record_duration(took);
-                world.after_think(took, last_job);
+        // Due at every tick, or for a resting host when what it holds comes due.
+        if let Some(due) = due_think(rest_of(&core, thought, now), next_think)
+            && now >= due
+        {
+            if core.world.is_some() {
+                think(&mut core, &mut metrics, (now, Some(due)), last_job);
+                thought = true;
             }
             next_think = now + THINK_PERIOD;
         }
@@ -421,6 +472,78 @@ fn run(mut core: Core, rx: &mpsc::Receiver<Msg>, watch: &Watch) {
         world.merge_telemetry();
     }
     drop(core);
+}
+
+/// When the host must think next ([`WorldHost::rest`]): busy until it thought once after its
+/// install, resting with no host.
+fn rest_of(core: &Core, thought: bool, now: Instant) -> Rest {
+    match core.world.as_ref() {
+        Some(world) if thought => world.rest(now),
+        Some(_) => Rest::Busy,
+        None => Rest::Until(None),
+    }
+}
+
+/// The next think: at the next tick when busy, else at the rest's due but never before the next
+/// tick; `None` when nothing is due.
+fn due_think(rest: Rest, next_think: Instant) -> Option<Instant> {
+    match rest {
+        Rest::Busy => Some(next_think),
+        Rest::Until(due) => due.map(|due| due.max(next_think)),
+    }
+}
+
+/// One think of the host at `now`, late by `now` past `due`, or a resting host's catch-up with
+/// no due, which is never late ([`run`]).
+fn think(
+    core: &mut Core,
+    metrics: &mut StoreMetrics,
+    (now, due): (Instant, Option<Instant>),
+    last_job: &'static str,
+) {
+    let Some(world) = core.world.as_mut() else {
+        return;
+    };
+    let thinking = Instant::now();
+    let late = due.map_or(Duration::ZERO, |due| {
+        thinking.saturating_duration_since(due)
+    });
+    metrics.think_late.record_duration(late);
+    metrics.think_overruns += u64::from(late > THINK_PERIOD);
+    if catch_unwind(AssertUnwindSafe(|| world.think(&mut core.store, now))).is_err() {
+        error!("the mobs' thinking panicked; they think again next time");
+        world.tally_panic("think");
+    }
+    let took = thinking.elapsed();
+    metrics.think.record_duration(took);
+    world.after_think(took, last_job);
+}
+
+/// The thread's numbers at `now` for other threads ([`Watch`]), its world's merged into its
+/// telemetry.
+fn copy_metrics(
+    core: &mut Core,
+    metrics: &mut StoreMetrics,
+    now: Instant,
+    started: Instant,
+) -> Metrics {
+    let mut worlds = Vec::new();
+    if let Some(world) = core.world.as_mut() {
+        metrics.think_phases = world.think_phases().clone();
+        worlds = world.metrics();
+        world.merge_telemetry();
+    }
+    metrics.at_ns = nanos(now - started);
+    Metrics {
+        store: metrics.clone(),
+        worlds,
+        ..Metrics::default()
+    }
+}
+
+/// `time` in nanoseconds, saturated.
+fn nanos(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

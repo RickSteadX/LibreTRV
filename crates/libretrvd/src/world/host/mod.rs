@@ -19,11 +19,15 @@
 //! The real client moves with the `MovementUpdate` net event (OBSERVED,
 //! docs/research/s1-gameplay-messages.md section 3.1), which the game connection posts as a
 //! [`Tick`]; libretrv-world keeps the position and names who should hear of it. They get a
-//! `SetVelocity` of the mover with every update while it moves and once at its stop, as the
-//! official server relayed movement (OBSERVED, docs/research/s7-net-events.md section 3.5; the
-//! client's motion step moves the player by it, FACT, `FUN_1408fa410`), and its transform at the
-//! first update, at a stop and every [`TRANSFORM_PERIOD`]. A velocity goes along only when finite
-//! and at most [`MAX_SPEED`].
+//! `SetVelocity` of the mover once its velocity differs from the one they were last told by more
+//! than [`Relaying::velocity_deadband`] (1 block a second, the client authority's own rule, FACT
+//! `FUN_1408fa410` and `DAT_141364138`; 99.7 % of the official relays' consecutive pairs differ by
+//! more, OBSERVED in the 103-473 capture of 2026-11-26) and once at its stop (the client's motion
+//! step moves the player by it, FACT, `FUN_1408fa410`; the official relay sent it about every
+//! 41 ms while the player moved, OBSERVED, docs/research/s7-net-events.md section 3.5), and
+//! its transform at the first update, at a stop and every [`TRANSFORM_PERIOD`], or at once past
+//! [`MAX_DRIFT`]. A velocity goes along only when finite and at most [`MAX_SPEED`]. The mover's
+//! relay is built once and given to each player in range.
 //!
 //! # Block edits
 //!
@@ -71,7 +75,7 @@ use libretrv_content::tables::{
     prefab_key,
 };
 use libretrv_store::{
-    Aabb, AccountId, Actor, Character, Store, StoreError, Wallet, World, WorldId, WorldKind,
+    Aabb, AccountId, Actor, Store, StoreError, Wallet, World, WorldId, WorldKind,
 };
 use libretrv_world::abilities::{AbilityInput, CLASS_WORN, PickedBy, engine_begins};
 use libretrv_world::ability_entities::ShotHit;
@@ -96,7 +100,7 @@ use libretrv_world::{
     PlayerSeed, Position, Progress, Registry, RegistryOptions, Rotation, SessionId, ShellTemplate,
     StreamSettings, WorldContent, WorldError, WorldEvent, WorldFactory, WorldSpec, provisional,
 };
-use libretrv_world::{InitialArea, InstanceSetup};
+use libretrv_world::{InitialArea, InstanceSetup, Rest};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, error, info, trace, warn};
 
@@ -169,8 +173,8 @@ pub(crate) use forge::UpgradeItem;
 pub(crate) use mapdata::MapStream;
 pub(crate) use market::Sold;
 pub(crate) use outbox::{
-    Delivery, Lane, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES, Outbox, OutboxReader, Pushed, map_outbox,
-    outbox,
+    Delivery, FRAME_BYTES, FRAME_MESSAGES, Lane, LaneSettings, MAP_OUTBOX_BYTES, MAP_OUTBOX_FRAMES,
+    Outbox, OutboxReader, Pushed, map_outbox, outbox,
 };
 pub(crate) use progress::{
     MasteryMade, PLAYER_PRIVILEGE, ProgressMade, ProgressRefusal, STAFF_PRIVILEGE,
@@ -195,6 +199,58 @@ pub(crate) const TRANSFORM_PERIOD: std::time::Duration = std::time::Duration::fr
 /// transform along the velocities told since) before its transform goes at once, a teleport say;
 /// ours.
 pub(crate) const MAX_DRIFT: f32 = 1.0;
+
+/// How the host relays movement and hands each player's world events to its connection
+/// (`network` in trvd.yaml).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Relaying {
+    /// The players' world lanes ([`LaneSettings`]); their map-data lanes always send at once.
+    pub(crate) lanes: LaneSettings,
+    /// A moving player's velocity goes to the others once it differs from the one they were last
+    /// told by more than this, in blocks per second (`network.velocity_deadband`); `None` sends it
+    /// with every update while the player moves. A stop always goes.
+    pub(crate) velocity_deadband: Option<f32>,
+}
+
+impl Default for Relaying {
+    /// trvd.yaml's defaults: lanes that send at once, held back past
+    /// [`DEFAULT_OUTBOX_LATENCY`] of the drain, and the authority's deadband of 1 block a second.
+    fn default() -> Self {
+        Self {
+            lanes: LaneSettings {
+                per_think: false,
+                latency: Some(DEFAULT_OUTBOX_LATENCY),
+            },
+            velocity_deadband: Some(DEFAULT_VELOCITY_DEADBAND),
+        }
+    }
+}
+
+/// The client authority's `SetVelocity` threshold, in blocks per second (FACT, `FUN_1408fa410`,
+/// `DAT_141364138`): `network.velocity_deadband`'s default.
+pub(crate) const DEFAULT_VELOCITY_DEADBAND: f32 = 1.0;
+
+/// `network.outbox_latency_ms`'s default: about a quarter second of what the connection drains
+/// (potato study net.md section 2, finding 4; ours).
+pub(crate) const DEFAULT_OUTBOX_LATENCY: std::time::Duration =
+    std::time::Duration::from_millis(250);
+
+/// Whether a velocity `now` must be told to the others, who were last told `told` (`f32` bits):
+/// at the first, at a stop, and past `deadband` of difference, or at any change without one
+/// ([`Relaying::velocity_deadband`]).
+fn velocity_due(told: Option<[u32; 3]>, now: [f32; 3], deadband: Option<f32>) -> bool {
+    let Some(told) = told else {
+        return true;
+    };
+    match deadband {
+        Some(deadband) if now != [0.0; 3] => {
+            let told = told.map(f32::from_bits);
+            let squared: f32 = (0..3).map(|i| (now[i] - told[i]).powi(2)).sum();
+            squared > deadband * deadband
+        }
+        _ => told != now.map(f32::to_bits),
+    }
+}
 
 /// One movement tick on its way to the host. Holding it holds one of its session's
 /// [`TICKS_IN_FLIGHT`] slots.
@@ -322,6 +378,8 @@ pub(crate) struct AdventureGrounds {
     /// The threads that make its generated columns ahead of the stream
     /// ([`libretrv_world::ground_pool`]); none in tests, which make a column when it is sent.
     pub(crate) pool: Option<Arc<GroundPool>>,
+    /// The deflate level of the columns its terrains encode (`world.column_deflate_level`).
+    pub(crate) column_level: u32,
 }
 
 impl AdventureGrounds {
@@ -340,14 +398,17 @@ impl AdventureGrounds {
             stream: StreamSettings::default(),
             ore_scale: None,
             pool: None,
+            column_level: libretrv_content::kiwi::COLUMN_DEFLATE_LEVEL,
         }
     }
 
-    /// `terrain`, with its generated columns made by the pool, if there is one.
+    /// `terrain`, with its generated columns made by the pool, if there is one, at the column
+    /// deflate level.
     fn pooled(&self, terrain: ColumnTerrain) -> ColumnTerrain {
         if let Some(pool) = &self.pool {
             terrain.attach_pool(pool);
         }
+        terrain.set_deflate_level(self.column_level);
         terrain
     }
 
@@ -462,9 +523,12 @@ pub(crate) struct HostRecipe {
     pub(crate) ids: EntityIds,
     pub(crate) lifetime: Option<std::time::Duration>,
     pub(crate) stream_pacing: StreamPacing,
+    pub(crate) relaying: Relaying,
     pub(crate) player_health: f64,
     pub(crate) player_death: bool,
     pub(crate) void_rescue: libretrv_world::void_rescue::VoidRescue,
+    /// `world.shed_on_rest` ([`WorldHost::fell_asleep`]).
+    pub(crate) shed_on_rest: bool,
     pub(crate) contests: Option<Arc<Contests>>,
     pub(crate) admins: Vec<AccountId>,
     pub(crate) catalog: Arc<Catalog>,
@@ -507,9 +571,11 @@ impl HostRecipe {
         )?;
         host.set_world_lifetime(self.lifetime);
         host.set_stream_pacing(self.stream_pacing);
+        host.set_relaying(self.relaying);
         host.set_player_health(self.player_health);
         host.set_player_death(self.player_death);
         host.registry.set_void_rescue(self.void_rescue);
+        host.shed_on_rest = self.shed_on_rest;
         host.set_admins(self.admins.iter().copied());
         host.set_catalog(Arc::clone(&self.catalog));
         host.set_contests(store, self.contests.clone());
@@ -1029,6 +1095,8 @@ pub(crate) struct WorldHost {
     /// How map streaming paces the columns past a player's entry ([`StreamPacing::OFFICIAL`];
     /// trvd's tests stream at once).
     stream_pacing: StreamPacing,
+    /// How movement is relayed and world events handed out ([`WorldHost::set_relaying`]).
+    relaying: Relaying,
     /// The messages of the engine pass under way, by player, which go out at its end
     /// ([`WorldHost::route_engine`]); `None` outside one.
     pass: Option<BTreeMap<SessionId, Pass>>,
@@ -1047,6 +1115,10 @@ pub(crate) struct WorldHost {
     think_phases: ThinkPhases,
     /// When the members' counters are written next (`tally`); `None` before the first timer.
     tallies_due: Option<Instant>,
+    /// The class progress of members the store has not been given yet, by account and class
+    /// wire number: written on the store thread's timer, at a leave and at shutdown
+    /// ([`WorldHost::write_progress`]), not at each kill.
+    progress_due: BTreeMap<(AccountId, u32), Progress>,
     /// When the members were last told their changed counters (`tally`).
     tallies_told: Option<Instant>,
     /// The recipes the gardening badge's tier asks known (`badges`); none when its items teach
@@ -1060,6 +1132,8 @@ pub(crate) struct WorldHost {
     /// ([`WorldHost::prune_board_scores`]).
     boards: Arc<boards::Boards>,
     boards_end: Option<i64>,
+    /// Whether falling asleep sheds the worlds' ground caches ([`WorldHost::fell_asleep`]).
+    shed_on_rest: bool,
     rankings: HashMap<i64, (Instant, Arc<Vec<protocol::BoardRow>>)>,
     prunes_boards: bool,
     /// The contests it lists and pays and since when they pay, `None` while they are off
@@ -1519,6 +1593,7 @@ impl WorldHost {
             admins: HashSet::new(),
             transform_period: TRANSFORM_PERIOD,
             stream_pacing: StreamPacing::OFFICIAL,
+            relaying: Relaying::default(),
             pass: None,
             tower: None,
             trips: None,
@@ -1527,11 +1602,13 @@ impl WorldHost {
             store_changes: None,
             think_phases: ThinkPhases::default(),
             tallies_due: None,
+            progress_due: BTreeMap::new(),
             tallies_told: None,
             badge_recipes,
             traffic: HashMap::new(),
             boards,
             boards_end: None,
+            shed_on_rest: false,
             rankings: HashMap::new(),
             prunes_boards: false,
             contests: None,
@@ -1634,9 +1711,10 @@ impl WorldHost {
 
     /// Encodes the entry's columns of the adventure world `world` once, when it is loaded, so that
     /// its entry's map data is made at once ([`WorldHost::entry_map_data`], within the map-data
-    /// connection's wait): a column of generated ground takes a millisecond or two in a release
-    /// build (docs/worldgen.md section 8), the terrain's memo keeps what it encodes. Nothing for a
-    /// world without map columns.
+    /// connection's wait): a column of generated ground takes about a millisecond in a release
+    /// build (docs/worldgen.md section 8), made on the ground pool's threads and this one
+    /// together; the terrain's memo keeps what it encodes. Nothing for a world without map
+    /// columns.
     pub(crate) fn warm_adventure(&self, world: WorldId) {
         let Some(terrain) = self
             .registry
@@ -1646,8 +1724,10 @@ impl WorldHost {
             return;
         };
         let origins = terrain.set().map(|set| set.entry_origins().to_vec());
+        let origins = origins.unwrap_or_default();
+        terrain.make_now(&origins);
         let mut encoded = 0usize;
-        for origin in origins.unwrap_or_default() {
+        for origin in origins {
             match terrain.encode_column(origin, false, &[]) {
                 Ok(_) => encoded += 1,
                 Err(error) => warn!(world = %world, %error, "an entry column does not encode"),
@@ -1847,7 +1927,7 @@ impl WorldHost {
             Member {
                 account: join.account,
                 entity: join.entity,
-                world: Lane::new(join.outbox),
+                world: Lane::with(join.outbox, self.relaying.lanes),
                 dropped: 0,
                 relayed: 0,
                 streamed: 0,
@@ -3175,6 +3255,7 @@ impl WorldHost {
         let now = Instant::now();
         let at = (now, self.registry.wall_ms(now));
         tally::write(store, left.into_iter().collect(), at);
+        self.write_progress(store, Some(member.account));
         let (adventurer, moved) = (member.adventurer.as_ref(), member.adventures_moved);
         self.keep_adventures_at_leave(store, member.account, adventurer, moved);
         self.keep_crafting_at_leave(store, session, member.account);
@@ -3289,11 +3370,16 @@ impl WorldHost {
                 from[2] + told[2] * dt,
             ]
         });
-        // A new velocity goes out as `SetVelocity`, as the official server's relay did: the
-        // others' clients move and animate the player by it (module docs).
+        // A new velocity goes out as `SetVelocity`, as the official server's relay did, once it
+        // is past the deadband: the others' clients move and animate the player by it (module
+        // docs).
+        let deadband = self.relaying.velocity_deadband;
         let sped = velocity.filter(|velocity| {
-            let bits = velocity.map(f32::to_bits);
-            member.told_velocity.replace(bits) != Some(bits)
+            let due = velocity_due(member.told_velocity, *velocity, deadband);
+            if due {
+                member.told_velocity = Some(velocity.map(f32::to_bits));
+            }
+            due
         });
         // The transform goes at the first update, at a stop and then every TRANSFORM_PERIOD, as
         // the official relay sent it, or at once when the player stands more than MAX_DRIFT from
@@ -3324,6 +3410,17 @@ impl WorldHost {
             && self.members.get_mut(&session).is_some_and(|member| {
                 member.told_yaw.replace(rotation.yaw.to_bits()) != Some(rotation.yaw.to_bits())
             });
+        // A moving player's velocity goes with every update without a deadband, as trvd relayed
+        // it before; a stop goes once.
+        let told = sped.or(deadband.is_none().then_some(moving).flatten());
+        // A stop must not be missed: the others would see the player run on the spot.
+        let delivery = if stopped {
+            Delivery::Reliable
+        } else {
+            Delivery::Lossy
+        };
+        // The mover's own relay, built at its first update for every player in range.
+        let mut relay: Option<Vec<RawMessage>> = None;
         // The movement relays this tick sent, counted on the mover ([`WorldHost::metrics`]).
         let mut relayed = 0;
         for outgoing in events {
@@ -3357,36 +3454,21 @@ impl WorldHost {
                 }
                 continue;
             }
-            // The mover's own update relays its movement: the velocity of its tick and a turn,
-            // which libretrv-world does not keep.
-            if !self.shown_to(mover.0, outgoing.to) {
+            // The mover's own update relays its movement: the velocity told and, when due, its
+            // transform with a turn, which libretrv-world does not keep.
+            let relay = relay.get_or_insert_with(|| {
+                let at = [position.x, position.y, position.z];
+                let velocity_told = told.map(|told| protocol::set_velocity(mover.0, told));
+                let transform = due.then(|| {
+                    let yaw = turned.then_some(rotation.yaw);
+                    protocol::transform_update(mover.0, at, velocity, yaw)
+                });
+                velocity_told.into_iter().chain(transform).collect()
+            });
+            if relay.is_empty() || !self.shown_to(mover.0, outgoing.to) {
                 continue;
             }
-            let at = [position.x, position.y, position.z];
-            let mut frame = Vec::with_capacity(2);
-            // A moving player's velocity goes with every update, as the official server refreshed
-            // it (every 41 ms, OBSERVED, s7-net-events section 3.5); a stop goes once.
-            if let Some(velocity) = sped.or(moving) {
-                frame.push(protocol::set_velocity(mover.0, velocity));
-            }
-            if due {
-                frame.push(protocol::transform_update(
-                    mover.0,
-                    at,
-                    velocity,
-                    turned.then_some(rotation.yaw),
-                ));
-            }
-            if frame.is_empty() {
-                continue;
-            }
-            // A stop must not be missed: the others would see the player run on the spot.
-            let delivery = if stopped {
-                Delivery::Reliable
-            } else {
-                Delivery::Lossy
-            };
-            self.deliver_frame(outgoing.to, frame, delivery);
+            self.deliver_frame(outgoing.to, relay.clone(), delivery);
             relayed += 1;
         }
         if let Some(member) = self.members.get_mut(&session) {
@@ -3418,6 +3500,12 @@ impl WorldHost {
     /// Sets how map streaming paces the columns past a player's entry ([`StreamPacing`]).
     pub(crate) fn set_stream_pacing(&mut self, pacing: StreamPacing) {
         self.stream_pacing = pacing;
+    }
+
+    /// Sets how movement is relayed and the players' world events handed out ([`Relaying`]);
+    /// players who join later get its lanes.
+    pub(crate) fn set_relaying(&mut self, relaying: Relaying) {
+        self.relaying = relaying;
     }
 
     /// Sets how often a moving player's transform goes to the others ([`TRANSFORM_PERIOD`]).
@@ -3925,26 +4013,44 @@ impl WorldHost {
 
     /// Keeps `progress` of the class of wire number `wire` for `account` in the store, its Paragon
     /// levels as the row's prestige and its gear as it was; a failed write is logged.
-    fn store_progress(&self, store: &mut Store, account: AccountId, wire: i64, progress: Progress) {
-        let Ok(class_id) = u32::try_from(wire) else {
+    fn store_progress(
+        &mut self,
+        store: &mut Store,
+        account: AccountId,
+        wire: i64,
+        progress: Progress,
+    ) {
+        self.progress_later(account, wire, progress);
+        self.write_progress(store, Some(account));
+    }
+
+    /// [`WorldHost::store_progress`] at the next [`WorldHost::write_progress`]: a member's
+    /// progress, which libretrv-world holds meanwhile.
+    fn progress_later(&mut self, account: AccountId, wire: i64, progress: Progress) {
+        if let Ok(class_id) = u32::try_from(wire) {
+            self.progress_due.insert((account, class_id), progress);
+        }
+    }
+
+    /// Writes the progress waiting for the store, of every account or of `account`'s alone, in
+    /// one transaction; a failed write is logged and the progress waits for the next.
+    pub(crate) fn write_progress(&mut self, store: &mut Store, account: Option<AccountId>) {
+        let due: Vec<(AccountId, u32, u32, i64, u32)> = (self.progress_due.iter())
+            .filter(|((owner, _), _)| account.is_none_or(|only| *owner == only))
+            .map(|(&(owner, class), p)| (owner, class, p.level, i64::from(p.xp), p.paragon))
+            .collect();
+        if due.is_empty() {
             return;
-        };
-        let before = store.profile().load(account).ok().and_then(|profile| {
-            profile
-                .characters
-                .into_iter()
-                .map(|row| row.value)
-                .find(|row| row.class_id == class_id)
-        });
-        let character = Character {
-            class_id,
-            level: progress.level,
-            xp: i64::from(progress.xp),
-            prestige: progress.paragon,
-            gear: before.and_then(|row| row.gear),
-        };
-        if let Err(error) = store.profile().upsert_character_local(account, &character) {
-            warn!(account = %account, %error, "the class's progress could not be stored");
+        }
+        match store.profile().upsert_progress_local(&due) {
+            Ok(()) => {
+                for (owner, class, ..) in due {
+                    self.progress_due.remove(&(owner, class));
+                }
+            }
+            Err(error) => {
+                warn!(%error, "the classes' progress could not be stored; it is tried again")
+            }
         }
     }
 
@@ -4281,7 +4387,8 @@ impl WorldHost {
     /// ([`WorldHost::new_bonus_days`]), the hourly challenge's start or end is told
     /// ([`WorldHost::follow_challenges`]), the items that decayed go ([`Registry::decay`]), and a
     /// flash deal's start or end and a change of the store's books are told
-    /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]). Its events go out as the encode
+    /// ([`WorldHost::tell_flash`], [`WorldHost::tell_store`]), and the players whose map columns
+    /// still wait are streamed them ([`WorldHost::stream_waiting`]). Its events go out as the encode
     /// table says ([`WorldHost::encode`]): a mob's moves, states and swings must not be missed (a
     /// lost stop would leave it walking on in that client), the positions on the way may be. A
     /// block a bullet or a blast wore out goes after them ([`WorldHost::route_engine`]). Last,
@@ -4324,6 +4431,7 @@ impl WorldHost {
         self.tell_flash(now);
         self.tell_store(now);
         self.tell_tallies(now);
+        self.stream_waiting();
         let routed = Instant::now();
         for member in self.members.values_mut() {
             let pushed = member.world.flush();
@@ -4345,6 +4453,36 @@ impl WorldHost {
         phases.route.record_duration(times[2]);
         phases.flush.record_duration(times[3]);
         self.last_think = (times, routed_events);
+    }
+
+    /// When the host must think next ([`Rest`]): at every tick while a member is here, a pass is
+    /// open or a coin game runs; else as its worlds say (`Registry::rest`), and at the latest at
+    /// the boards' period end ([`WorldHost::roll_boards`]). What the thinks between would only
+    /// have told members catches up at the next think, which the store thread runs before it
+    /// hands the host anything (`crate::store_actor`).
+    pub(crate) fn rest(&self, now: Instant) -> Rest {
+        if !self.members.is_empty() || self.pass.is_some() || self.games_running() {
+            return Rest::Busy;
+        }
+        let wall = self.registry.wall_ms(now);
+        let boards = self.boards_end.map_or(now, |end| {
+            let ms = u64::try_from(end.saturating_sub(wall)).unwrap_or(0);
+            now + std::time::Duration::from_millis(ms)
+        });
+        self.registry.rest(now).until(Some(boards))
+    }
+
+    /// The host fell asleep (`crate::store_actor`): with `world.shed_on_rest`, its worlds let go
+    /// of their ground's caches (`Registry::shed`).
+    pub(crate) fn fell_asleep(&mut self) {
+        if self.shed_on_rest {
+            self.registry.shed();
+        }
+    }
+
+    /// Whether anything waits for [`WorldHost::flush_due`].
+    pub(crate) fn unsaved(&self) -> bool {
+        !self.members.is_empty() || self.registry.unsaved()
     }
 
     /// The times of the thinks' phases so far.
@@ -5016,7 +5154,6 @@ impl WorldHost {
         let Some(profile) = self.player_profile(store, session) else {
             return;
         };
-        self.store_progress(store, account, profile.active_class, progress);
         let mut frame = vec![protocol::grant_experience(entity.0, amount)];
         if levels > 0 {
             frame.push(protocol::apply_level_up_effects(entity.0, progress.level));
@@ -5040,6 +5177,7 @@ impl WorldHost {
             ));
         }
         self.deliver_frame(session, frame, Delivery::Reliable);
+        self.progress_later(account, profile.active_class, progress);
         self.score(session, boards::Source::Xp, f64::from(amount));
         self.count_paragon(session, &profile.progress, false);
         if levels > 0 {
@@ -5324,7 +5462,7 @@ impl WorldHost {
         let converters = conveyance
             .iter()
             .flat_map(|conveyance| &conveyance.riding_abilities)
-            .filter_map(|path| content.prefabs.get(path)?.converter.clone())
+            .filter_map(|path| content.prefabs.get(path)?.converter.as_deref().cloned())
             .collect();
         let tenders = garden::tenders(conveyance.as_ref(), &content.prefabs);
         let boat = conveyance

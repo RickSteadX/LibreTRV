@@ -205,6 +205,9 @@ impl Walker {
             close_in: hold,
             attack_period: Duration::try_from_secs_f32(action).unwrap_or_default(),
             give_up: if returns { ai.give_up } else { Duration::MAX },
+            // A walker's every move carries where it is, as before (`crate::instance`'s `steered`
+            // turns a mob's alone).
+            transform_on_steer: true,
             ..ai
         };
         let seed = MobSeed {
@@ -569,8 +572,8 @@ impl Sim {
                 slow = ability.and_then(Prefab::use_slow);
             }
             let cooldown = ability.and_then(|ability| {
-                let channel = ability.channel.as_ref().map(|channel| channel.cooldown);
-                let cast = ability.self_cast.as_ref().map(|cast| cast.cooldown);
+                let channel = ability.channel.as_deref().map(|channel| channel.cooldown);
+                let cast = ability.self_cast.as_deref().map(|cast| cast.cooldown);
                 ability
                     .swing
                     .as_ref()

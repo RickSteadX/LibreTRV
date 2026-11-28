@@ -283,6 +283,26 @@ impl Store {
             .map(PathBuf::from)
     }
 
+    /// Stops this connection's automatic checkpoints, which a commit past 1,000 pages of WAL
+    /// otherwise runs before it returns; another connection's [`Store::checkpoint`] does them
+    /// instead. The connection keeps it until it closes.
+    pub fn stop_auto_checkpoints(&self) -> Result<()> {
+        self.conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        Ok(())
+    }
+
+    /// A passive checkpoint: copies what the WAL holds into the database file as far as no
+    /// reader needs the older pages, without waiting for any connection. Returns the WAL's frames
+    /// and how many of them are now in the database file.
+    pub fn checkpoint(&self) -> Result<(i64, i64)> {
+        let (log, done) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                Ok((row.get(1)?, row.get(2)?))
+            })?;
+        Ok((log, done))
+    }
+
     /// Schema version of the open database (`PRAGMA user_version`).
     pub fn schema_version(&self) -> Result<u32> {
         migrate::current_version(&self.conn)
@@ -448,6 +468,35 @@ mod tests {
         let path = store.path().unwrap();
         assert!(path.ends_with("trvd.db"));
         assert_eq!(Store::open_in_memory().unwrap().path(), None);
+    }
+
+    #[test]
+    fn a_connection_without_automatic_checkpoints_leaves_them_to_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trvd.db");
+        let mut world = Store::open(&path).unwrap();
+        world.stop_auto_checkpoints().unwrap();
+        let pages: i64 = world
+            .conn
+            .pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))
+            .unwrap();
+        assert_eq!(pages, 0);
+        // Past 1,000 pages of WAL, nothing is copied back until the other connection does it.
+        let blob = vec![7u8; 4096];
+        let actor = Actor::Server { pid: 1 };
+        let id = (world
+            .worlds()
+            .create(actor, &NewWorld::new("w", WorldKind::Hub)))
+        .unwrap()
+        .id;
+        for cy in 0..1_200 {
+            world.chunk_edits().upsert(id, 0, cy, 0, &blob).unwrap();
+        }
+        let checkpointer = Store::open(&path).unwrap();
+        let (log, done) = checkpointer.checkpoint().unwrap();
+        assert!(log > 1_000, "{log} frames");
+        assert_eq!(done, log);
+        assert_eq!(world.chunk_edits().load_all(id).unwrap().len(), 1_200);
     }
 
     #[test]

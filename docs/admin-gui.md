@@ -26,7 +26,7 @@ One tab per area; each card is one admin method, and every call's JSON result go
 
 | Tab | Methods |
 |---|---|
-| Server | `status`, `audit.tail`, `server.metrics` |
+| Server | `status`, `audit.tail`, `server.metrics`, `server.net` |
 | Telemetry | `telemetry.report` as four cards (summary, calls with an "unanswered only" box, issues with their samples, usage with the histograms), each with a window of 1h, 24h, 7d, 30d or all; `telemetry.export`, the JSON shown with a copy button. Telemetry holds no player, account, address or health |
 | Accounts | `account.list`, `import.status`, `account.privilege`, `account.collections` (the all-collections test switch), `account.reset_profile`, `account.allow`, `account.deny`, `account.pending`, `account.allow_pending`, `import.arm`, `import.cancel`, `import.apply`, `import.skip` |
 | Players | who is online and where (`status` with `player.where`), `xp.grant`, `level.set`, `subclass.set`, `progression.show`, `progression.set`, `mastery.grant`, `mastery.set`, `wallet.grant`, `store.grant`, `claims.list`, `claims.grant`, `metrics.show`, `metrics.set` (a dragon's souls as `DragonSouls4`), `badges.list`, `badges.grant`, `adventures.show`, `adventures.grant`, `adventures.complete`, `boards.show`, `boards.clear`, `daily.set`, `tome.set` |

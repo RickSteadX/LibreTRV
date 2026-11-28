@@ -2365,7 +2365,7 @@ fn an_at_once_timer_fires_inside_its_add_even_when_its_list_ends_at_the_next_tic
         trigger(&path("trigger"), &r, |low| low.energy_at_most = Some(0.0)),
         prefab(&r, 0x2F6, base(0.0), remove),
         Prefab {
-            finder: Some(finder),
+            finder: Some(Box::new(finder)),
             ..prefab(&path("taunt"), TAUNT_COMPONENT, base(3.0), taunt)
         },
     ]);
@@ -2761,4 +2761,50 @@ fn base_f9_starts_at_every_apply_that_lands_and_a_silent_one_ends_silent() {
     assert!(matches!(z_outcomes[2], Some(Outcome::Refreshed(_))));
     assert_eq!([&z_outcomes[1], &z_outcomes[3]], [&refused, &refused]);
     assert!(held.contains(&Outcome::Refused(Refusal::Held)), "{held:?}");
+}
+
+/// The holders' index answers [`EffectStore::on`] as a walk of every effect did: the same effects
+/// in the same order, through adds, ends and an id held again by another holder.
+#[test]
+fn the_holders_index_answers_as_a_walk_of_every_effect() {
+    let start = Instant::now();
+    let effect = |id: u64, holder: u64| Effect {
+        id: EntityId(id),
+        prefab: String::new(),
+        component: 0,
+        holder: EntityId(holder),
+        caster: EntityId(holder),
+        source: None,
+        map: EffectMap::F1,
+        transient: false,
+        tags: Vec::new(),
+        parent: None,
+        told: true,
+        rpc_refresh: false,
+        start,
+        end: None,
+        removal: None,
+        refreshes: 0,
+        state: KindState::default(),
+    };
+    let mut store = EffectStore::new();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    for _ in 0..20_000 {
+        let id = 100 + draw(300);
+        if draw(3) == 0 {
+            store.remove(EntityId(id));
+        } else {
+            store.insert(EntityId(id), effect(id, 1 + draw(12)));
+        }
+        let holder = EntityId(1 + draw(12));
+        let indexed: Vec<EntityId> = store.on(holder).map(|held| held.id).collect();
+        let walked = store.iter().filter(|held| held.holder == holder);
+        assert_eq!(indexed, walked.map(|held| held.id).collect::<Vec<_>>());
+    }
 }

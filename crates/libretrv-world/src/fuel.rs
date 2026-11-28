@@ -52,6 +52,11 @@ pub(crate) struct Fuel {
 }
 
 impl Fuel {
+    /// Whether it holds no pool and no spawn waits.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pools.is_empty() && self.spawns.is_empty()
+    }
+
     /// `entity`'s pools, by rising type.
     pub(crate) fn of(&self, entity: EntityId) -> impl Iterator<Item = (u32, Pool)> + '_ {
         let held = self.pools.range((entity, 0)..=(entity, u32::MAX));

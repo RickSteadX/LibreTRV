@@ -244,7 +244,8 @@ fn frames(expected: &[(Flag, &[&str])]) -> Vec<(Flag, Vec<String>)> {
 async fn the_wire_framing_matches_docs_flows() {
     // The frames as they cross the wire, seen from the server's side through a tap: flags, the
     // padding-only leads of the login and raw pairs, trvd's messages one per frame except the
-    // AS's NET_NM groups (docs/flows.md, the frame table and sections 1 to 3).
+    // AS's NET_NM groups and the world entry's, which share frames (docs/flows.md, the frame
+    // table and sections 1 to 3).
     let harness = Harness::start().await;
     let glyph = 900_000_000_001_003;
     harness.allow_and_skip(glyph, "Framed").await;
@@ -312,8 +313,7 @@ async fn the_wire_framing_matches_docs_flows() {
             (Deflated, &["WORLD_PRE_CHALLENGE"]),
             (Deflated, &["WORLD_LOGIN_FINISHED"]),
             (Deflated, &["WORLD_DATA"]),
-            (Deflated, &["WORLD_LOCAL_PLAYER_LOADED"]),
-            (Deflated, &["WORLD_NET_EVENT"]),
+            (Deflated, &["WORLD_LOCAL_PLAYER_LOADED", "WORLD_NET_EVENT"]),
         ])
     );
     assert_eq!(

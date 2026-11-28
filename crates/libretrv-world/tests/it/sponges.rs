@@ -46,15 +46,15 @@ pub(crate) fn sponge_content() -> Arc<WorldContent> {
     let shell = Prefab {
         path: SHELL.into(),
         components: vec![0x2E, 0xAE, 0x146],
-        projectile: Some(Projectile {
+        projectile: Some(Box::new(Projectile {
             meets_liquids: true,
             ..Projectile::default()
-        }),
-        spawner: Some(Spawner {
+        })),
+        spawner: Some(Box::new(Spawner {
             prefab: POP.into(),
             owned: [true, true],
             ..Spawner::default()
-        }),
+        })),
         ..Prefab::default()
     };
     let pop = Prefab {

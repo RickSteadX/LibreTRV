@@ -676,7 +676,7 @@ fn swings(prefab: &Prefab) -> bool {
 /// Whether `used` swings whole as a brain's ability: an [`AREA_PHYSICS`] over a melee shape, its
 /// 0x6C one a walker runs all of.
 fn swings_whole(used: &Prefab) -> bool {
-    swings(used) && used.melee.is_some() && used.swing.as_ref().is_some_and(|swing| !swing.unread)
+    swings(used) && used.melee.is_some() && used.swing.as_deref().is_some_and(|swing| !swing.unread)
 }
 
 /// Whether a walker casts `used` on itself when its [`AREA_PHYSICS`] shape meets a hostile, its
@@ -698,7 +698,7 @@ fn casts_on_finding(used: &Prefab, effects: &Prefabs) -> bool {
 /// to its end (FACT `FUN_1407426d0`) and so passes only where an effect of its f2 has its holder
 /// removed, its end.
 fn casts_whole(used: &Prefab, effects: &Prefabs) -> bool {
-    let Some(cast) = used.self_cast.as_ref() else {
+    let Some(cast) = used.self_cast.as_deref() else {
         return false;
     };
     let removes = |path: &String| effects.get(path).is_some_and(|e| e.sets_removal.is_some());
@@ -735,12 +735,12 @@ fn walker_uses(prefab: &Prefab, effects: &Prefabs) -> Option<Vec<String>> {
                 let slows = shooter.cast_modifiers.is_empty() || shooter.slow().is_some();
                 slows && shooter.cooldown == 0.0
             };
-            let shoots = used.shooter.as_ref().is_some_and(plain)
+            let shoots = used.shooter.as_deref().is_some_and(plain)
                 && used
                     .brain_use
                     .as_deref()
                     .is_some_and(|class| class.eq_ignore_ascii_case("Shoot"));
-            let channels = used.channel.as_ref().is_some_and(ChannelUse::runs_whole);
+            let channels = used.channel.as_deref().is_some_and(ChannelUse::runs_whole);
             let casts = casts_on_touch(used, effects) || casts_on_finding(used, effects);
             if !(whole || shoots || channels || casts) {
                 return None;
@@ -1403,7 +1403,7 @@ impl Readiness {
         // its facing (FACT `FUN_14086bbc0`).
         let reach = effects.reach_by(ability.reaches(), false, true);
         let creature = |path: &str| effects.get(path).is_some_and(|own| own.kind == CREATURE);
-        let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_ref());
+        let mut impacts = reach.prefabs.iter().filter_map(|p| p.spawner.as_deref());
         let bears = impacts.any(|impact| impact.spawn_type == NPC_ZONE && creature(&impact.prefab));
         let mob_only = reach
             .prefabs
@@ -1441,18 +1441,18 @@ impl Readiness {
             path: prefab_key(path),
             ..AbilityUse::default()
         };
-        let timed = |used: &Prefab| used.timed.as_ref().is_some_and(|timed| !timed.unread);
+        let timed = |used: &Prefab| used.timed.as_deref().is_some_and(|timed| !timed.unread);
         let cast = |used: &Prefab| {
-            let runs = used.self_cast.as_ref().is_some_and(SelfCast::runs_on_mob);
+            let runs = used.self_cast.as_deref().is_some_and(SelfCast::runs_on_mob);
             runs && used.finder.is_none()
         };
         let shoots = |used: &Prefab| {
             let class = used.brain_use.as_deref();
             used.shooter.is_some() && class.is_some_and(|class| class.eq_ignore_ascii_case("Shoot"))
         };
-        let channels = |used: &Prefab| used.channel.as_ref().is_some_and(ChannelUse::runs_whole);
-        let leaps = |used: &Prefab| used.leap.as_ref().is_some_and(|leap| !leap.unread);
-        let throws = |used: &Prefab| used.thrower.as_ref().is_some_and(BrainThrow::runs_on_mob);
+        let channels = |used: &Prefab| used.channel.as_deref().is_some_and(ChannelUse::runs_whole);
+        let leaps = |used: &Prefab| used.leap.as_deref().is_some_and(|leap| !leap.unread);
+        let throws = |used: &Prefab| used.thrower.as_deref().is_some_and(BrainThrow::runs_on_mob);
         let whole = effects.get(path).is_some_and(|used| {
             let runs = timed(used) || cast(used) || shoots(used) || channels(used) || leaps(used);
             let runs = runs || throws(used);
@@ -1578,14 +1578,14 @@ impl Readiness {
             .filter_map(|prefab| effects.turret_throw(prefab))
             .filter(|used| {
                 used.thrower
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(BrainThrow::runs_on_turret)
             })
             .map(|used| used.path.as_str())
             .collect();
         // A drain takes health of a minion alone: one its 0x140 puts on, or what a 0x108 finding minions puts on.
         let found_by_owner = (reach.prefabs.iter()).filter_map(|prefab| {
-            let finds = prefab.finder.as_ref().is_some_and(Finder::owned);
+            let finds = prefab.finder.as_deref().is_some_and(Finder::owned);
             match &prefab.effect.as_ref()?.detail {
                 EffectDetail::Pulse(pulse) if finds => Some(pulse.applies.effect.as_str()),
                 _ => None,
@@ -1654,7 +1654,11 @@ impl Readiness {
                 Some(EffectDetail::Spawn(spawn)) => spawn.target.as_ref().map(|t| &t.finder),
                 _ => None,
             };
-            let own = prefab.finder.iter().chain(prefab.gate_finder.as_ref());
+            let own = prefab
+                .finder
+                .as_deref()
+                .into_iter()
+                .chain(prefab.gate_finder.as_deref());
             finders.extend(own.chain(shaped).chain(targeted));
             if let Some(at_spawn) = &prefab.at_spawn {
                 classes.extend(at_spawn.inline.iter().map(|inline| inline.class.as_str()));
@@ -1663,7 +1667,8 @@ impl Readiness {
             let unrun_trigger = details.chain(prefab.inline_details()).any(|detail| {
                 matches!(detail, EffectDetail::Trigger(trigger) if !trigger.unread.is_empty())
             });
-            let finder_shapeless = (prefab.finder.iter().chain(shaped)).any(Finder::shapeless);
+            let finder_shapeless =
+                (prefab.finder.as_deref().into_iter().chain(shaped)).any(Finder::shapeless);
             let explosion_shapeless = prefab
                 .explosion
                 .as_ref()
@@ -1689,7 +1694,7 @@ impl Readiness {
             // An impact's zone mob is its caster's, on its team, of rank 0 (f3, f4, f2), and takes
             // neither its caster's stats (f7) nor f9, whose use is UNKNOWN; a mob's ranked one is
             // its caster's and on its team, of any rank, its f7 taken.
-            let unrun_impact = prefab.spawner.as_ref().is_some_and(|impact| {
+            let unrun_impact = prefab.spawner.as_deref().is_some_and(|impact| {
                 let ranked = mob && impact.spawn_type == super::NPC_RANKED;
                 let zone = impact.spawn_type == NPC_ZONE && creature(&impact.prefab);
                 let owned = impact.owned == [true; 2] && impact.field_9.is_empty();
@@ -1776,7 +1781,7 @@ impl Readiness {
                     .iter()
                     .filter(|kind| !(**kind == HEALTH && (prefab.is_body() || unhurt)))
                     .any(|kind| prefab.has(*kind));
-            let unrun_beam = prefab.beam.as_ref().is_some_and(|beam| !beam.runs_all());
+            let unrun_beam = prefab.beam.as_deref().is_some_and(|beam| !beam.runs_all());
             let unrun_gate =
                 throws_unrun(prefab, effects) && !turret_thrown.contains(prefab.path.as_str());
             let unrun_brain = (walks && walker_uses(prefab, effects).is_none())
@@ -5021,7 +5026,7 @@ mod tests {
                     shape: tables::MeleeShape::Sphere { radius: 1.0 },
                     bone: None,
                 }),
-                swing: Some(swing.clone()),
+                swing: Some(Box::new(swing.clone())),
                 ..tables::Prefab::default()
             });
             change(&mut changed);

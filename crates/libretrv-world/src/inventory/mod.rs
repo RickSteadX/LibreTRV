@@ -165,7 +165,6 @@ impl InventoryChange {
 fn ids_of(container: &Container) -> Vec<(usize, EntityId)> {
     container
         .slots()
-        .iter()
         .enumerate()
         .filter_map(|(at, slot)| Some((at, slot.as_ref()?.item.id)))
         .collect()
@@ -397,6 +396,26 @@ impl Inventory {
         self
     }
 
+    /// What the other players are shown of it: each container whose slots they see
+    /// ([`ContainerKind::shown_to_others`]) as it is, every other one emptied
+    /// ([`Container::emptied`]). The others' entity of a player builds the same from it as from
+    /// the whole, at a fraction of a copy's memory.
+    #[must_use]
+    pub fn seen_by_others(&self) -> Self {
+        let seen = |(kind, held): (&ContainerKind, &Container)| {
+            let held = if kind.shown_to_others() {
+                held.clone()
+            } else {
+                held.emptied()
+            };
+            (*kind, held)
+        };
+        Self {
+            containers: self.containers.iter().map(seen).collect(),
+            quick_slots: self.quick_slots.clone(),
+        }
+    }
+
     /// The container of `kind`.
     #[must_use]
     pub fn container(&self, kind: ContainerKind) -> Option<&Container> {
@@ -444,9 +463,8 @@ impl Inventory {
         self.containers.values().flat_map(|container| {
             container
                 .slots()
-                .iter()
                 .enumerate()
-                .filter_map(move |(at, slot)| Some((container.kind(), at, slot.as_ref()?)))
+                .filter_map(move |(at, slot)| Some((container.kind(), at, slot?)))
         })
     }
 
@@ -1230,7 +1248,8 @@ impl Inventory {
         let Some(deleted) = self.containers.get_mut(&ContainerKind::Deleted) else {
             return;
         };
-        let at = match deleted.slots().iter().position(Option::is_none) {
+        let free = deleted.slots().position(|slot| slot.is_none());
+        let at = match free {
             Some(at) => Some(at),
             None => {
                 let given_up = given_up(deleted, items, note.at);
@@ -1294,7 +1313,6 @@ impl Inventory {
         // The client's order: a map of entity id to slot, kept as the swaps go.
         let mut where_is: HashMap<EntityId, usize> = container
             .slots()
-            .iter()
             .enumerate()
             .filter_map(|(at, slot)| Some((slot.as_ref()?.item.id, at)))
             .collect();
@@ -1489,7 +1507,6 @@ fn given_up(deleted: &Container, items: &ItemCatalog, now: u64) -> Option<usize>
     };
     let held: Vec<(usize, u64, i64)> = deleted
         .slots()
-        .iter()
         .enumerate()
         .filter_map(|(at, slot)| {
             let slot = slot.as_ref()?;

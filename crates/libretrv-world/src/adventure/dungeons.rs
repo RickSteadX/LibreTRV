@@ -816,9 +816,7 @@ impl AdventureGround {
             origin,
             [origin[0] + COLUMN_EDGE - 1, origin[1] + COLUMN_EDGE - 1],
         );
-        let found: Vec<Arc<PlacedDungeon>> = std::iter::once(home)
-            .chain(home.site_ring(1))
-            .chain(home.site_ring(2))
+        let found: Vec<Arc<PlacedDungeon>> = (home.within_two().into_iter())
             .flat_map(|hex| self.dungeons_of(hex).to_vec())
             .filter(|dungeon| {
                 let ([x0, z0], [x1, z1]) = dungeon.extent();
@@ -897,6 +895,16 @@ impl AdventureGround {
         self.dungeons_by_column(column_origin(centre[0], centre[1]))
             .iter()
             .any(|dungeon| dungeon.meets(low, high, CLEAR_MARGIN))
+    }
+
+    /// Lets go of the placed dungeons' cells kept ([`AdventureGround::shed`]).
+    pub(super) fn shed_dungeon_cells(&self) {
+        let memo = &mut *self
+            .dungeons
+            .cells
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *memo = CellsMemo::default();
     }
 
     /// A placed dungeon's cells, kept within the ground's budget of cells ([`CellsMemo`]).

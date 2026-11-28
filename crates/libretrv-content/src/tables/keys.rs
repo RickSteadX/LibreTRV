@@ -277,18 +277,18 @@ impl CreatureKeys {
             let used = creature.brain_abilities().into_iter().filter(|_| own);
             let used: Vec<&Prefab> = used.filter_map(|ability| prefabs.get(ability)).collect();
             let uses: BTreeSet<&str> = used.iter().copied().flat_map(Prefab::use_states).collect();
-            let timed = used.iter().filter_map(|used| used.timed.as_ref());
+            let timed = used.iter().filter_map(|used| used.timed.as_deref());
             let channels: BTreeSet<&str> = (timed.filter(|timed| timed.holds()))
                 .map(|timed| timed.begin.as_str())
                 .collect();
             let casts: BTreeSet<&str> = (used.iter())
-                .filter_map(|used| Some(used.self_cast.as_ref()?.state.as_str()))
+                .filter_map(|used| Some(used.self_cast.as_deref()?.state.as_str()))
                 .collect();
-            let leaps: BTreeSet<&str> = (used.iter().filter_map(|used| used.leap.as_ref()))
+            let leaps: BTreeSet<&str> = (used.iter().filter_map(|used| used.leap.as_deref()))
                 .flat_map(|leap| [leap.states[0].as_str(), leap.states[2].as_str()])
                 .collect();
             let throws: BTreeSet<&str> = (used.iter())
-                .filter_map(|used| Some(used.thrower.as_ref()?.state.as_str()))
+                .filter_map(|used| Some(used.thrower.as_deref()?.state.as_str()))
                 .collect();
             // Its own's skeleton, the bones it follows and their rest pose.
             let skeleton = (creature.rig.as_ref().filter(|_| own))

@@ -1,6 +1,6 @@
 # Installing trvd
 
-This sets up trvd as a hardened systemd service on this host (CachyOS, systemd 262), with trvctl for administration. The game client keeps running under Proton as your own user; only its AuthServer names are redirected (dns/README.md). Commands are run from the repository root and work in bash and fish.
+This sets up trvd as a hardened systemd service on this host (CachyOS, systemd 262), with trvctl for administration. The game client keeps running under Proton as your own user; only its AuthServer names are redirected (dns/README.md). Commands are run from the repository root and work in bash and fish. For a Raspberry Pi or an old laptop on café wifi, `docs/runbooks/potato.md` lists what changes (`deploy/potato/`).
 
 ## 1. Build
 
@@ -83,7 +83,7 @@ journalctl -u trvd -f
 
 How the unit is hardened (details in comments in `trvd.service`):
 
-- `User=trvd`, no capabilities at all (`CapabilityBoundingSet=` is empty; every port is above 1024), `NoNewPrivileges`, `PrivateTmp`, `PrivateDevices`, `ProtectSystem=strict`, `SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`.
+- `User=trvd`, no capabilities at all (`CapabilityBoundingSet=` is empty; every port is above 1024), `NoNewPrivileges`, `PrivateTmp`, `PrivateDevices`, `ProtectSystem=strict`, `SystemCallFilter=@system-service`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` (netlink only for the kernel's own TCP state of trvd's sockets: `trvctl net`'s round trips and the world change's wait for the client's acknowledgement).
 - `IPAddressAllow=127.0.0.0/8 10.0.1.0/24` with `IPAddressDeny=any`: trvd can talk to loopback and the LAN only. The WireGuard subnet and, during a relay import, the official servers are added by drop-ins.
 - The admin socket `/run/trvd/admin.sock` is mode 0660, group `trvd-admin`. trvd joins that group (`SupplementaryGroups=`) so it may hand the socket to it, and `ExecStartPre=+` gives the 0750 runtime directory the same group so admins can reach the socket.
 - `ProtectProc=invisible`, `PrivateUsers=` and `PrivatePIDs=` are left off on purpose. trvd checks an admin's supplementary groups through the connecting process's `/proc/<pid>/status`, and those options would hide it.
@@ -121,6 +121,8 @@ trvctl account list
 An allowed account's first entrance is meant to run through a relay import of its official profile, but this build has no relay: trvd refuses the first entrance and logs why (`relay.upstream_as` and `deploy/relay-import.conf` are for that relay). `trvctl import skip <account> --yes` marks the account imported with an empty profile, so its next login reaches the hub; a real import can follow later through `trvctl import arm` and `import apply`, whose merge policy keeps what was played locally in between.
 
 trvd builds every player from the install's class files and its own records, into the hub entry of `world.entry_content`; a new player owns one starter class, `world.starter_class` (the knight by default). `trvctl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. trvd refuses it while the account is online. The account's next login starts from the starter class again.
+
+`trvctl net` shows what each player's connections moved on the wire (after deflate and framing, both ways), their rate, the world connection's round trip and the share of bytes the kernel sent again, then the totals since the start and for the UTC day. The day totals survive restarts in `traffic.json` beside the database. With `network.budget` in trvd.yaml, it also shows the budget's use and where the period will end at the current pace, and trvd warns (log, telemetry, a chat line to `admin.chat_accounts`) the first time the period passes 50, 75 and 90 %; it never holds anything back.
 
 trvd keeps its telemetry (client calls it left unanswered, potential issues, what players use; nothing that names a player, an account or an address) in `/var/lib/trvd/telemetry`, one file a day, kept 30 days (`telemetry` in trvd.yaml). `trvctl telemetry summary` reads it, and `trvctl telemetry export -o telemetry.json` writes the last week as one file to hand on.
 

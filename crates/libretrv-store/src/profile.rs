@@ -603,6 +603,38 @@ impl Profiles<'_> {
             .map_err(|err| map_account_fk(err, account))
     }
 
+    /// Gameplay writes of classes' level, experience and prestige, in one transaction: each row
+    /// is `(account, class_id, level, xp, prestige)`, keeps the gear its class has stored (none
+    /// for a new row) and is marked modified locally. Nothing is written when one row fails.
+    pub fn upsert_progress_local(
+        &mut self,
+        rows: &[(AccountId, u32, u32, i64, u32)],
+    ) -> Result<()> {
+        let tx = self.store.conn.transaction()?;
+        {
+            let mut put = tx.prepare_cached(
+                "INSERT INTO characters (account_id, class_id, level, xp, prestige, modified_locally)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 1)
+                 ON CONFLICT (account_id, class_id) DO UPDATE SET
+                     level = excluded.level, xp = excluded.xp, prestige = excluded.prestige,
+                     modified_locally = 1",
+            )?;
+            for &(account, class_id, level, xp, prestige) in rows {
+                validate_character(&Character {
+                    class_id,
+                    level,
+                    xp,
+                    prestige,
+                    gear: None,
+                })?;
+                put.execute(params![account, class_id, level, xp, prestige])
+                    .map_err(|err| map_account_fk(err, account))?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Gameplay write of an inventory slot (`item_blob: None` empties it); marks it modified
     /// locally.
     pub fn upsert_inventory_local(

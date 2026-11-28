@@ -12,17 +12,26 @@
 //! (OBSERVED, docs/research/s2b-s7a-login-anatomy.md section 4.1).
 //!
 //! For a hub with columns of its own the world host encodes the entry's columns in the variant
-//! its protection switch puts in force ([`super::host::WorldHost::entry_map_data`]). The wait is
-//! bounded by [`ENTRY_MAP_DATA_WAIT`] so a busy store thread cannot hold the login up: past it the
-//! captured (protected) entry goes out and the host is told
-//! ([`super::host::WorldHost::entry_map_data_sent`]), so the join resends the columns when the
-//! switch is off.
+//! its protection switch puts in force ([`super::host::WorldHost::entry_map_data`]); the
+//! connection waits for it however busy the world's thread is, so that the entry's columns go
+//! out once, from the model, and never as captured first and again at the join (the client allows
+//! its world login 120 s, FACT: FUN_14043bda0).
+//!
+//! After the entry's map data, every frame goes out compressed (flag 1, one zlib stream) unless
+//! `world.map_deflate` is off: the official server sent its map-data frames flag 1, all but its
+//! `WORLD_MAP_DATA` (OBSERVED, s2b-s7a-login-anatomy.md section 8); the client inflates by the
+//! flag, whatever the frame holds, as it takes trvd's flag-1 `WORLD_PLAYER_FULL_DATA` on the world
+//! connection, which the official server sent flag 0. Whatever the world host has queued goes out
+//! in one write and shares a frame, so that a batch of streamed columns is one frame, as the
+//! official server sent them.
 //!
 //! The connection lives as long as the player's world connection
 //! ([`crate::protocol::MAP_DATA_LIFETIME`], OBSERVED). No keepalive, as the official server sends
 //! none; it pings with [`crate::protocol::mapdata_ping`] (first after
 //! `timeouts.mapdata_first_ping`, then every `timeouts.mapdata_ping`) and the client echoes each
-//! ping (OBSERVED, docs/research/s1-capture-results.md section 4.2).
+//! ping (OBSERVED, docs/research/s1-capture-results.md section 4.2). The client only echoes, with
+//! no watchdog (FACT), so a longer period saves bytes; trvd reads the echoes for the map round trip
+//! of `trvctl` and the telemetry only.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -45,11 +54,6 @@ use crate::protocol::{self, MAP_DATA_AFTER_WORLD_DATA, MAP_DATA_LIFETIME, MapDat
 use crate::server::Shared;
 use crate::store_actor::{StoreGone, WorldHandle};
 use crate::type_name;
-
-/// How long the map-data connection waits for the world host to make the entry's map data
-/// ([`super::host::WorldHost::entry_map_data`]) before it sends the entry as captured: 1 s, ours,
-/// inside the 1.2 to 1.4 s the official server took (OBSERVED, s2b-s7a section 4.1).
-const ENTRY_MAP_DATA_WAIT: Duration = Duration::from_secs(1);
 
 pub(super) async fn serve(
     shared: &Arc<Shared>,
@@ -91,6 +95,7 @@ pub(super) async fn serve(
         tally.in_world(world, None, grant.session.tag, None);
     }
     conn.logged_in();
+    conn.count_for(grant.session.account.id);
     if let Err(error) = conn.send(&protocol::post_login_ack_ack()).await {
         log_end(&error);
         return;
@@ -119,18 +124,12 @@ pub(super) async fn serve(
     // world host knows and records for the player's join; an adventure world's are its model's
     // (module docs).
     if instance.columns {
-        let made = entry_map_data(
-            &instance.host,
-            instance.world.id,
-            EntityId(grant.entity),
-            map_data,
-            ENTRY_MAP_DATA_WAIT,
-            || instance.current_entry().map_data_messages(&entry),
-        );
+        let entity = EntityId(grant.entity);
+        let made = entry_map_data(&instance.host, instance.world.id, entity, map_data);
         map_data = tokio::select! {
             made = made => match made {
-                Some(map_data) => map_data,
-                None => {
+                Ok(map_data) => map_data,
+                Err(StoreGone) => {
                     conn.end_reason("host_gone");
                     debug!("the world host is gone; closing the map-data connection");
                     return;
@@ -147,9 +146,9 @@ pub(super) async fn serve(
             }
         };
     }
-    // A stub the hub's model did not fill (it did not answer in time, or the hub has no model)
-    // is no column the client could take: it goes, and the client waits for that column as
-    // before world generation (crate::world::columns, "The ground behind the plaza").
+    // A stub the hub's model did not fill (the hub has no model) is no column the client could
+    // take: it goes, and the client waits for that column as before world generation
+    // (crate::world::columns, "The ground behind the plaza").
     let unfilled = columns::drop_stubs(&mut map_data);
     if unfilled > 0 {
         debug!(
@@ -165,6 +164,9 @@ pub(super) async fn serve(
     if MAP_DATA_LIFETIME == MapDataLifetime::CloseAfterMapData {
         conn.end_reason("map_data_sent");
         return;
+    }
+    if shared.map_deflate {
+        conn.deflate_sends();
     }
     let period = shared.timeouts.mapdata_ping;
     let mut ping = tokio::time::interval_at(opened + shared.timeouts.mapdata_first_ping, period);
@@ -192,7 +194,11 @@ pub(super) async fn serve(
                 break;
             }
             frame = next_frame(&mut inbox) => match frame {
-                Some(frame) => conn.send_frame(&frame).await,
+                Some(frame) => {
+                    let frames = ready_frames(frame, inbox.as_mut());
+                    let frames: Vec<&[RawMessage]> = frames.iter().map(Vec::as_slice).collect();
+                    conn.send_frames(&frames).await
+                }
                 None => {
                     // The world host let go of this player; the world connection ends too.
                     inbox = None;
@@ -238,40 +244,61 @@ async fn next_frame(inbox: &mut Option<OutboxReader>) -> Option<Vec<RawMessage>>
     }
 }
 
+/// `messages`, the hub entry's map data, as the world host makes it of the entry's columns of
+/// `world` for `entity`'s player, waited for however long the world's thread takes (module docs).
+pub(super) async fn entry_map_data(
+    host: &WorldHandle,
+    world: WorldId,
+    entity: EntityId,
+    messages: Vec<RawMessage>,
+) -> Result<Vec<RawMessage>, StoreGone> {
+    host.call_world(move |_, host| host.entry_map_data(world, entity, messages))
+        .await
+}
+
+/// Most frames of the map-data outbox one write takes (ours): a full stream batch and the block
+/// changes beside it, without holding the pings up behind a long queue.
+const FRAMES_PER_WRITE: usize = 64;
+
+/// Most message bytes the frames of one write share a wire frame up to (ours, well under the
+/// official 459 KB frame of 64 columns, OBSERVED, s2b-s7a-login-anatomy.md section 4.1).
+const SHARED_FRAME_BYTES: usize = 256 * 1024;
+
+/// `first` and the frames queued behind it in `inbox`, at most [`FRAMES_PER_WRITE`], for one write
+/// (module docs), joined into as few wire frames as [`SHARED_FRAME_BYTES`] allows, in order: a
+/// batch of streamed columns goes as one frame, as the official server sent 12 to 25 columns a
+/// frame (OBSERVED, docs/flows.md section 3, step 5).
+fn ready_frames(first: Vec<RawMessage>, inbox: Option<&mut OutboxReader>) -> Vec<Vec<RawMessage>> {
+    let bytes = |frame: &[RawMessage]| frame.iter().map(RawMessage::encoded_len).sum::<usize>();
+    let mut size = bytes(&first);
+    let mut joined = vec![first];
+    let Some(inbox) = inbox else {
+        return joined;
+    };
+    for _ in 1..FRAMES_PER_WRITE {
+        let Some(frame) = inbox.try_recv() else {
+            break;
+        };
+        let len = bytes(&frame);
+        match joined.last_mut() {
+            Some(last) if size + len <= SHARED_FRAME_BYTES => {
+                last.extend(frame);
+                size += len;
+            }
+            _ => {
+                joined.push(frame);
+                size = len;
+            }
+        }
+    }
+    joined
+}
+
 /// Waits for `token`; never, without one.
 async fn cancelled(token: Option<&CancellationToken>) {
     match token {
         Some(token) => token.cancelled().await,
         None => std::future::pending().await,
-    }
-}
-
-/// `messages`, the hub entry's map data, as the world host makes it of the entry's columns of
-/// `world` for `entity`'s player, waited for at most `wait` (module docs); past it the entry goes
-/// as `captured` gives it, the host told so ([`super::host::WorldHost::entry_map_data_sent`]).
-/// `None` when the world host is gone.
-async fn entry_map_data(
-    store: &WorldHandle,
-    world: WorldId,
-    entity: EntityId,
-    messages: Vec<RawMessage>,
-    wait: Duration,
-    captured: impl FnOnce() -> Vec<RawMessage>,
-) -> Option<Vec<RawMessage>> {
-    let made = store.call_world(move |_, host| host.entry_map_data(world, entity, messages));
-    match tokio::time::timeout(wait, made).await {
-        Ok(Ok(map_data)) => Some(map_data),
-        Ok(Err(StoreGone)) => None,
-        Err(_) => {
-            info!(
-                ?wait,
-                "the world host did not make the entry's map data in time (the store thread is \
-                 busy); the entry goes out as captured, protected"
-            );
-            let told =
-                store.post_world(move |_, host| host.entry_map_data_sent(world, entity, false));
-            told.then(captured)
-        }
     }
 }
 
@@ -356,51 +383,5 @@ mod tests {
             pings.sent(at(2000 + n));
         }
         assert_eq!(pings.outstanding.len(), PINGS_OUTSTANDING);
-    }
-
-    #[tokio::test]
-    async fn a_busy_store_thread_does_not_hold_the_entry_up() {
-        let actor =
-            crate::store_actor::StoreActor::spawn(libretrv_store::Store::open_in_memory().unwrap())
-                .unwrap();
-        let store = actor.handle();
-        let world_host = crate::store_actor::WorldHandle::from(store.clone());
-        let (world, entity) = (WorldId(1), EntityId(7));
-        // Without a world host (trvd stopping) the connection closes.
-        let gone = entry_map_data(
-            &world_host,
-            world,
-            entity,
-            Vec::new(),
-            ENTRY_MAP_DATA_WAIT,
-            || panic!("not when the host answers"),
-        )
-        .await;
-        assert_eq!(gone, None);
-        // A store job longer than the wait: the entry goes out as captured, at the wait's end.
-        let busy = store.clone();
-        let job = tokio::spawn(async move {
-            busy.call(|_| std::thread::sleep(Duration::from_millis(400)))
-                .await
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let captured = vec![protocol::post_login_ack_ack()];
-        let started = Instant::now();
-        let sent = entry_map_data(
-            &world_host,
-            world,
-            entity,
-            Vec::new(),
-            Duration::from_millis(100),
-            || captured.clone(),
-        )
-        .await;
-        assert_eq!(sent, Some(captured.clone()));
-        assert!(
-            started.elapsed() < Duration::from_millis(350),
-            "not behind the job"
-        );
-        job.await.unwrap().unwrap();
-        actor.shutdown().await;
     }
 }

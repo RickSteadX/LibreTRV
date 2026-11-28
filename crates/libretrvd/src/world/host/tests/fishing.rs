@@ -68,26 +68,26 @@ fn fishing_content() -> libretrv_world::WorldContent {
     let projectile = Prefab {
         path: PROJECTILE.into(),
         components: vec![0x2E, 0xAE, 0x146],
-        projectile: Some(Projectile {
+        projectile: Some(Box::new(Projectile {
             life: 5.0,
             mask: 0x40F,
             group: 0x40,
             ..Projectile::default()
-        }),
-        spawner: Some(Spawner {
+        })),
+        spawner: Some(Box::new(Spawner {
             prefab: EXPLOSION.into(),
             ..Spawner::default()
-        }),
+        })),
         gravity: Some(-10.0),
         ..Prefab::default()
     };
     let explosion = Prefab {
         path: EXPLOSION.into(),
         components: vec![0x2E, LURE_CHECK_COMPONENT, 0x146],
-        spawner: Some(Spawner {
+        spawner: Some(Box::new(Spawner {
             prefab: BOBBER.into(),
             ..Spawner::default()
-        }),
+        })),
         ..Prefab::default()
     };
     let bobber = Prefab {

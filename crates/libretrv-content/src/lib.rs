@@ -11,8 +11,9 @@
 //! # Read-only
 //!
 //! [`Install`] opens only `index.tfi` and `archive<N>.tfa` files, and [`BuildFingerprint`] only
-//! `manifest.txt` (for its first line) and `Trove_x64.exe`, all read-only. Nothing is written anywhere, and
-//! per-user files (`Trove.cfg`, `GlyphClient.cfg`, `Logs/`) are never opened.
+//! `manifest.txt` (for its first line) and `Trove_x64.exe`, all read-only. Nothing is written anywhere
+//! but the new folder a content pack goes to ([`pack::write`]), and per-user files (`Trove.cfg`,
+//! `GlyphClient.cfg`, `Logs/`) are never opened.
 //!
 //! # Not supported
 //!
@@ -48,6 +49,7 @@ pub mod granny;
 pub mod hash;
 pub mod inflate;
 pub mod kiwi;
+pub mod pack;
 mod reader;
 pub mod tables;
 pub mod varint;

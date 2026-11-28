@@ -1,0 +1,110 @@
+# trvd.yaml preset for a small machine on a metered link (docs/runbooks/potato.md): a Raspberry Pi 4
+# or an old dual-core laptop behind café wifi, reached through a WireGuard tunnel to a VPS. Only the
+# keys a potato sets differently are explained here; deploy/trvd.example.yaml explains every key.
+#
+# 10.66.0.2 is the potato's tunnel address (deploy/potato/wg0.conf) and 203.0.113.7 stands for
+# the VPS's public IPv4: put in yours, install it as /etc/trvd/trvd.yaml (root:trvd 0640) and run
+#   sudo trvd check-config --config /etc/trvd/trvd.yaml
+# check-config warns that public_world_address is not listened on: expected, the VPS forwards it.
+#
+# Nothing here trades game behaviour for savings: the stream radius, the mob caps and the frame
+# rate stay at the official values. A shorter stream radius (world.map_stream_radius 160 or 128)
+# saves bytes but shows less land; keep it for an emergency.
+
+install:
+  # The content pack `trvd content-pack --out DIR` wrote from your own install (about 50 MB
+  # instead of 1.6 GB), or a trimmed install (deploy/potato/trim-install.sh), owned by root and
+  # readable by trvd. Render deploy/trvd.service with this path as @INSTALL@.
+  path: /opt/trv/pack
+
+listen:
+  # The WireGuard address only: players come through the VPS, and the café's other guests can't
+  # reach trvd on the wifi address.
+  as:
+    - 10.66.0.2:6560
+  world:
+    - 10.66.0.2
+
+world:
+  port_base: 37001
+  lifetime: 120
+  # The VPS's public IPv4: every client, the owner's own included (deploy/potato/potato.nft keeps
+  # the owner's traffic off the café link).
+  public_world_address: 203.0.113.7
+  content: install
+  entry_content: /var/lib/trvd/hub.world-shared.jsonl
+  # base_stats: /var/lib/trvd/hub-world.base-stats.jsonl
+  # dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
+  map_stream: true
+  map_stream_radius: 192
+  # Map-data frames after the entry go compressed (on by default; kept here so it stays on).
+  map_deflate: true
+  # Generated columns at zlib level 9 instead of the official 6: about 7 % fewer column bytes for
+  # about 0.3 ms more of a core per new column, paid once a column.
+  column_deflate_level: 9
+  # An empty adventure world, the Sky Realm or a lobby stops after 5 minutes instead of 10 and
+  # comes back from its rows at the next join; a resting world lets go of its ground caches.
+  idle_stop: 5
+  shed_on_rest: true
+
+telemetry:
+  enabled: true
+  # One write an hour into at most 20 MiB: an SD card writes less.
+  flush_every_s: 3600
+  keep_days: 30
+  max_mb: 20
+
+store:
+  db_path: /var/lib/trvd/trvd.db
+
+admin:
+  socket: /run/trvd/admin.sock
+  group: trvd-admin
+  chat_accounts: []
+
+access:
+  # Players keep their own addresses through the VPS (DNAT without SNAT), so these are the
+  # internet's; accounts stay allow-listed (trvctl account allow).
+  allowed_cidrs:
+    - 0.0.0.0/0
+    - 127.0.0.0/8
+
+protocol:
+  profiles_dir: /usr/local/share/trv/protocol/profiles
+  schemas_dir: /usr/local/share/trv/protocol/schemas
+  secrets_dir: /etc/trvd/secrets
+
+logging:
+  # info writes about ten lines a session; debug and trace flood a small disk.
+  level: info
+  format: text
+
+limits:
+  connections_per_ip: 16
+
+timeouts:
+  # A café link drops for tens of seconds at a time: a player whose packets stop for up to 3
+  # minutes keeps their session (the game client itself never times a world connection out).
+  dead_peer: 180
+  # The AS keepalive's default, 30 s (the official AS sent one every 2 s; the client watches none).
+  keepalive: 30
+  # A map-data ping every 15 s instead of the official 0.527 s: the client only echoes them, and
+  # each player saves about 1.1 MB an hour.
+  mapdata_ping_ms: 15000
+
+network:
+  # A player's world events of one think go in one frame, its Confirm and Ping answers joining the
+  # next, at most a think (40 ms) later, as the official server sent one world frame about every
+  # 40.7 ms: about half the frames and their headers with a crowd.
+  frame_per_think: true
+  # The default deadband and outbox bound, named here because a thin uplink leans on them: a
+  # velocity goes to the others only when it changed by more than 1 block a second (the client's
+  # own rule), and lossy relays are replaced once 250 ms of the measured drain rate waits (this
+  # needs net.ipv4.tcp_notsent_lowat from deploy/potato/sysctl.d).
+  velocity_deadband: 1.0
+  outbox_latency_ms: 250
+  # The metered allowance, both ways: warnings at 50, 75 and 90 % in the log, the telemetry and
+  # the admin chat accounts' game; `trvctl net` shows the use. Nothing is ever held back.
+  # budget:
+  #   mb: 5120
+  #   period: month    # or day (UTC)

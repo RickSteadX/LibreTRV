@@ -27,11 +27,18 @@ pub struct Cli {
 }
 
 /// Commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum Command {
     /// Check the configuration, the install fingerprint, the protocol profile, the key digests
     /// and the store path; print a summary without secrets; exit non-zero on any problem.
     CheckConfig,
+    /// Write a content pack: a mini-install of only what trvd reads from the configured install,
+    /// for a small machine's disk. It is game content: keep it to yourself.
+    ContentPack {
+        /// The new folder, or an empty one, outside the install.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+    },
 }
 
 #[cfg(test)]
@@ -56,5 +63,8 @@ mod tests {
             assert_eq!(cli.command, Some(Command::CheckConfig));
             assert_eq!(cli.config, PathBuf::from("/y.yaml"));
         }
+        let cli = Cli::try_parse_from(["trvd", "content-pack", "--out", "/p"]).unwrap();
+        let out = PathBuf::from("/p");
+        assert_eq!(cli.command, Some(Command::ContentPack { out }));
     }
 }

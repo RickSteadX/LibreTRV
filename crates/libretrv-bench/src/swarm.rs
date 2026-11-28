@@ -92,7 +92,8 @@ pub struct Plan {
     /// The run's seed, which each player's walk and the sampled pairs follow.
     pub seed: u64,
     /// The ground of each world by the run's world index, whose edge the rays stop at
-    /// ([`Walk::rays`], [`crate::walker::edge_of`]); none for a flat world or without rays.
+    /// ([`Walk::rays`], [`crate::walker::edge_of`]) and whose surface ground walkers stand on
+    /// ([`Walk::ground`]); none for a flat world or without either.
     pub grounds: Vec<Option<Arc<AdventureGround>>>,
 }
 
@@ -119,7 +120,8 @@ pub struct Numbers {
     /// Logins tried, and how long the one that got in took.
     pub login_attempts: u32,
     pub login: Option<u64>,
-    /// `MovementUpdate`s sent, and those with a velocity.
+    /// `MovementUpdate`s sent, and those with a velocity trvd tells the others (its default
+    /// `network.velocity_deadband`).
     pub updates: u64,
     pub moving_updates: u64,
     /// How late each update went against its schedule.
@@ -454,6 +456,8 @@ struct Player<'a> {
     walker: Walker,
     own: u64,
     tag: u8,
+    /// The velocity trvd last told the others of this player ([`velocity_due`]).
+    told: Option<Vec3>,
     entered: Instant,
     /// When each update and each world ping still unanswered went.
     confirms: VecDeque<Instant>,
@@ -484,15 +488,17 @@ impl<'a> Player<'a> {
         let seat = &board.seats[index];
         seat.entity.store(own, Relaxed);
         seat.playing.store(true, Relaxed);
-        let mut walker = Walker::new(plan.walk, plan.seed, index, spawn);
-        if plan.walk.rays {
-            // The world's players are dealt round the worlds: this one is its world's `nth`.
-            let world = plan.worlds[index];
-            let nth = index / plan.grounds.len().max(1);
+        let ground = plan.grounds.get(plan.worlds[index]).and_then(Option::clone);
+        let mut walker =
+            Walker::new(plan.walk, plan.seed, index, spawn).with_ground(ground.clone());
+        // The world's players are dealt round the worlds: this one is its world's `nth`.
+        let nth = index / plan.grounds.len().max(1);
+        if plan.walk.rays && plan.walk.fresh && ground.is_some() {
+            walker.fresh_out(nth, crate::plan::explore_reach(plan.walk.radius));
+        } else if plan.walk.rays {
             let bearing = crate::walker::ray_bearing(nth);
-            let ground = plan.grounds.get(world).and_then(Option::as_ref);
             let from = [spawn.x, spawn.z];
-            let stop = ground.map_or(plan.walk.radius, |ground| {
+            let stop = ground.as_deref().map_or(plan.walk.radius, |ground| {
                 crate::walker::edge_of(ground, from, bearing)
             });
             walker.ray_out(bearing, stop);
@@ -521,6 +527,7 @@ impl<'a> Player<'a> {
             walker,
             own,
             tag: 0,
+            told: None,
             entered: Instant::now(),
             confirms: VecDeque::new(),
             pings: VecDeque::new(),
@@ -607,7 +614,11 @@ impl<'a> Player<'a> {
         self.tag = self.tag.wrapping_add(1);
         let mut numbers = self.numbers();
         numbers.updates += 1;
-        numbers.moving_updates += u64::from(movement.velocity != Vec3::default());
+        let due = velocity_due(self.told, movement.velocity);
+        if due {
+            self.told = Some(movement.velocity);
+        }
+        numbers.moving_updates += u64::from(due && movement.velocity != Vec3::default());
         numbers.pacing_lag.record_duration(lag);
         Ok(())
     }
@@ -747,19 +758,39 @@ impl<'a> Player<'a> {
     }
 
     /// Once a second, from the first column on: the columns held within stream reach of where
-    /// the player stands (those farther are forgotten, as trvd forgets them).
+    /// the player stands. Those past the client's drop distance for the draw distance it reported
+    /// are forgotten, as the real client drops them and trvd counts them dropped
+    /// ([`libretrv_world::stream::drop_limit`]); those between are kept, not counted.
     fn count_reach(&mut self) {
         let traffic = self.session.traffic();
-        let at = self.walker.movement(0).position;
-        let here = libretrv_world::column_origin(at.x.floor() as i32, at.z.floor() as i32);
-        self.held
-            .retain(|&origin| within_reach(here, origin, STREAM_RADIUS));
+        let here = self.here();
+        let limit = libretrv_world::stream::drop_limit(STREAM_RADIUS);
+        self.held.retain(|&origin| {
+            let (dx, dz) = (
+                i64::from(origin[0]) - i64::from(here[0]),
+                i64::from(origin[1]) - i64::from(here[1]),
+            );
+            dx * dx + dz * dz <= limit
+        });
+        let held = self.held_in_reach(here);
         let mut numbers = self.numbers();
         numbers.traffic = traffic;
         if numbers.first_column.is_some() {
-            numbers.held += self.held.len() as u64;
+            numbers.held += held;
             numbers.in_reach += self.in_reach;
         }
+    }
+
+    /// The origin of the column the player stands in.
+    fn here(&self) -> [i32; 2] {
+        let at = self.walker.movement(0).position;
+        libretrv_world::column_origin(at.x.floor() as i32, at.z.floor() as i32)
+    }
+
+    /// How many of the columns held lie within stream reach of the column at `here`.
+    fn held_in_reach(&self, here: [i32; 2]) -> u64 {
+        let reach = |origin: &&[i32; 2]| within_reach(here, **origin, STREAM_RADIUS);
+        self.held.iter().filter(reach).count() as u64
     }
 
     /// At a hop: on to the next once 95 % of the columns in reach have come, or 30 s passed, while
@@ -768,7 +799,7 @@ impl<'a> Player<'a> {
         if !self.walker.hopping() || self.board.paused.load(Relaxed) {
             return;
         }
-        let fetched = self.held.len() as f64 >= 0.95 * self.in_reach as f64;
+        let fetched = self.held_in_reach(self.here()) as f64 >= 0.95 * self.in_reach as f64;
         if !fetched && now - self.hopped < HOP_WAIT {
             return;
         }
@@ -865,6 +896,20 @@ async fn tick(board: Arc<Board>) {
         tokio::time::sleep_until(next).await;
         lock(&board.ticker).record_duration(next.elapsed());
     }
+}
+
+/// Whether trvd tells the others a moving player's velocity `now`, `told` the last it told: at
+/// the first, and past 1 block a second of difference (trvd's default
+/// `network.velocity_deadband`; a smaller one tells more, so the count stays a floor).
+fn velocity_due(told: Option<Vec3>, now: Vec3) -> bool {
+    let Some(told) = told else {
+        return true;
+    };
+    if now == Vec3::default() {
+        return told != now;
+    }
+    let [dx, dy, dz] = [now.x - told.x, now.y - told.y, now.z - told.z];
+    dx * dx + dy * dy + dz * dz > 1.0
 }
 
 fn bits(position: Vec3) -> [u32; 3] {

@@ -251,7 +251,7 @@ fn the_ice_mage_bullets_and_snares_hold_the_notes_numbers() {
     // The bullets: 350 + 2.25 × spell, power 200 and 20 a block, a sphere of 0.5; the basic one
     // pushes (0.5 × 1, at least 0.1) and snares, the shard puts the spawner on.
     let bullet = icemage(effects, "basic_attack_effect_bullet");
-    let projectile = bullet.projectile.as_ref().unwrap();
+    let projectile = bullet.projectile.as_deref().unwrap();
     let hit = projectile.hit.hit;
     assert_eq!((hit.flat, hit.factor, hit.damage_type), (350, 2.25, 1));
     assert_eq!((hit.power, hit.block_damage), (Some(200), 20));
@@ -417,7 +417,7 @@ fn the_ice_mage_explosions_and_their_spawners_hold_the_notes_numbers() {
         ("iceshards_npc_effect_explosion", 6.25, 0.5),
         ("icicledrop_effect_explosion", 7.5, 2.0),
     ] {
-        let explosion = icemage(effects, name).explosion.as_ref().unwrap();
+        let explosion = icemage(effects, name).explosion.as_deref().unwrap();
         let hit = explosion.hit.hit;
         assert_eq!(
             (hit.flat, hit.factor, hit.knockback),
@@ -451,14 +451,14 @@ fn ice_crash_drops_an_icicle_whose_impact_spawns_the_explosion() {
     // spawner, handing on the same five.
     let icicle = icemage(effects, "icicledrop_effect_icicle");
     assert!(icicle.stats.is_none());
-    let handed = icicle.spawner.as_ref().map(|s| s.stats.as_slice());
+    let handed = icicle.spawner.as_deref().map(|s| s.stats.as_slice());
     assert_eq!(handed, Some(&[45, 46, 1, 7, 22][..]));
-    let projectile = icicle.projectile.as_ref().unwrap();
+    let projectile = icicle.projectile.as_deref().unwrap();
     assert_eq!(projectile.hit.hit.damage_type, -1);
     assert!(!projectile.hit.hit.deals_damage());
     assert_eq!((icicle.gravity, projectile.shape), (Some(-24.0), None));
     assert_eq!(
-        icicle.spawner.as_ref().map(|s| s.prefab.as_str()),
+        icicle.spawner.as_deref().map(|s| s.prefab.as_str()),
         Some("abilities/icemage/icicledrop_effect_spawner")
     );
     assert_eq!(
@@ -616,7 +616,7 @@ fn the_knights_redirect_spawner_finds_its_friends_within_eight_blocks() {
     let spawner = effects
         .get("abilities/knight/shield_heal_redirect_spawner")
         .expect("reached from the knight's bar");
-    let finder = spawner.finder.as_ref().expect("a finder on an effect");
+    let finder = spawner.finder.as_deref().expect("a finder on an effect");
     assert_eq!(finder.source, "Chunk");
     assert_eq!(finder.shape, Some(MeleeShape::Sphere { radius: 8.0 }));
     assert_eq!(finder.filters().collect::<Vec<_>>(), ["Friendly"]);
@@ -1237,7 +1237,7 @@ fn finder_trees_and_the_holders_s2_f4_read() {
     // The finders taking players anywhere, kind 0 over a `Chunk` f1: the Tomb Raiser's two.
     let anywhere = (effects.iter())
         .filter(|prefab| {
-            (prefab.finder.as_ref()).is_some_and(|f| f.everywhere && f.shape.is_none())
+            (prefab.finder.as_deref()).is_some_and(|f| f.everywhere && f.shape.is_none())
         })
         .map(|prefab| prefab.path.as_str());
     let finds_owner = ["heal_minion", "throw_minion"]
@@ -1257,7 +1257,7 @@ fn finder_trees_and_the_holders_s2_f4_read() {
                     prefab.effect.as_ref().map(|e| &e.detail),
                     Some(EffectDetail::Pulse(_))
                 );
-                pulse && prefab.finder.as_ref().is_some_and(not_hostile)
+                pulse && prefab.finder.as_deref().is_some_and(not_hostile)
             })
         })
         .collect();
@@ -1272,7 +1272,7 @@ fn finder_trees_and_the_holders_s2_f4_read() {
         let Some(EffectDetail::Pulse(pulse)) = prefab.effect.as_ref().map(|e| &e.detail) else {
             panic!("{path}: no 0x108")
         };
-        assert!(pulse.keeps_holder && prefab.finder.as_ref().is_some_and(not_hostile));
+        assert!(pulse.keeps_holder && prefab.finder.as_deref().is_some_and(not_hostile));
     }
 }
 
@@ -1283,11 +1283,11 @@ fn the_entity_type_sort_reads_its_list() {
     let (_, _, effects) = require_tables!();
     let sorted = |finder: &tables::Finder| finder.sort == "EntityType";
     let holders: Vec<&Prefab> = (effects.iter())
-        .filter(|prefab| prefab.finder.as_ref().is_some_and(sorted))
+        .filter(|prefab| prefab.finder.as_deref().is_some_and(sorted))
         .collect();
     let gem = "abilities/solarion/prismatic_burst_gem_finder";
     assert!(holders.iter().map(|prefab| prefab.path.as_str()).eq([gem]));
-    assert_eq!(holders[0].finder.as_ref().expect(gem).sort_types, [44, 0]);
+    assert_eq!(holders[0].finder.as_deref().expect(gem).sort_types, [44, 0]);
 }
 
 /// The Solarion, read from the install: the taunts with a finder of their own, Solar Flare's and an
@@ -1313,7 +1313,7 @@ fn the_taunts_with_a_finder_read() {
         flare.effect.as_ref().map(|e| &e.detail),
         Some(&EffectDetail::Taunt(taunt))
     );
-    let finder = flare.finder.as_ref().expect("its finder");
+    let finder = flare.finder.as_deref().expect("its finder");
     let phoenix = tables::Filter::Class {
         name: "HasTag".into(),
         tag: "solarionminion".into(),
@@ -1565,7 +1565,7 @@ fn the_big_bomb_and_the_boomerangers_bomb_are_fuses_by_their_data() {
             panic!("{lit:?}");
         };
         let blast = prefabs.get(&spawn.prefabs[0]).expect("its explosion");
-        let blast = blast.explosion.as_ref().expect("0xB2");
+        let blast = blast.explosion.as_deref().expect("0xB2");
         (
             blast.shape,
             blast.offset,
@@ -1776,7 +1776,7 @@ fn the_cyclone_reads_and_the_passive_no_longer_waits_on_it() {
     assert_eq!(ring.offset, [0.0, 0.5, 0.0]);
     assert_eq!(spawn.prefabs, [revamp("basic_melee_cyclone_damage")]);
     let cyclone = prefabs.get(&revamp("basic_melee_cyclone_damage")).unwrap();
-    let beam = cyclone.beam.as_ref().unwrap();
+    let beam = cyclone.beam.as_deref().unwrap();
     assert_eq!((beam.period, beam.grow, beam.stays), (0.5, 0.5, true));
     assert!(beam.runs_all());
     let upright = MeleeShape::Upright {

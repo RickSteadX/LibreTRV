@@ -12,7 +12,7 @@
 //!                                          <-  WORLD_LOGIN_FINISHED {1: token}   (never WORLD_XC_CHALLENGE)
 //!                                              or {0: 00 00, 1: 0} refused, closed
 //!   ... map-data connection, see mapdata.rs: WORLD_POST_LOGIN_ACK_ACK ...
-//!   WORLD_CHANNEL_JOIN {0: world id}, WORLD_CHANNEL_JOIN2 {0: 192}  ->
+//!   WORLD_CHANNEL_JOIN {0: world id}, WORLD_CHANNEL_JOIN2 {0: draw distance}  ->
 //!                                          <-  HubEntry::world_data_messages (WORLD_DATA, spawns)
 //!   ... then the map data, on the map-data connection ...
 //!   WORLD_READY                            ->   the player enters the world (libretrv-world)
@@ -22,7 +22,8 @@
 //!   in game: MovementUpdate (answered by Confirm), SetClass (answered by the class-switch reply
 //!            and the own update with the player's class rebuilt), the store's events of
 //!            shop.rs, the game actions of actions.rs (Ping, jumps, SetInput, mounts,
-//!            interactions), WORLD_COLUMN_REQUEST (the map column goes again, on the map data)
+//!            interactions), WORLD_COLUMN_REQUEST (the map column goes again, on the map data),
+//!            WORLD_CHANNEL_JOIN2 on a change of the draw distance (map streaming follows it)
 //! ```
 //!
 //! The handshake answers the version only, and every question about the session (is a login of
@@ -154,6 +155,7 @@ pub(super) async fn serve(
         tally.watch_session(grant.session.cancel.clone());
     }
     conn.logged_in();
+    conn.count_for(grant.session.account.id);
     in_game(shared, instance, conn, grant, entity, conn_id).await;
 }
 
@@ -247,8 +249,9 @@ struct Entry {
     events_seen: HashSet<String>,
     /// The game actions' state ([`super::actions`]).
     actions: Actions,
-    /// The abilities the engine runs, of the world's content ([`actions::EngineAbilities`]).
-    engine: EngineAbilities,
+    /// The abilities the engine runs, of the world's content ([`actions::EngineAbilities`]),
+    /// shared by every connection ([`crate::server::Shared::engine_abilities`]).
+    engine: Arc<EngineAbilities>,
     /// The player's ability inbox, from its entry on (`crate::world::inbox`).
     inbox: Option<Inbox>,
     /// The player's active class, as its entry gave it and its switches changed it.
@@ -317,27 +320,36 @@ async fn in_game(
     let fell_behind = inbox.fell_behind().clone();
     let mut outbox = Some(outbox);
     let mut entry = Entry {
-        engine: EngineAbilities::of(
-            &shared.world_content.abilities,
-            &shared.world_content.prefabs,
-            &shared.world_content.items,
-        ),
+        engine: shared.engine_abilities(),
         ..Entry::default()
     };
+    // The futures every turn of the loop waits on, made once.
+    let (game, departure) = (grant.game.cancelled(), grant.departure.wait());
+    let (shutdown, behind) = (shared.shutdown.cancelled(), fell_behind.cancelled());
+    let idle_timer = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(game, departure, shutdown, behind, idle_timer);
+    let mut idle_at = None;
     loop {
         let idle = shared.timeouts.idle.map(|idle| conn.last_rx() + idle);
+        if idle != idle_at
+            && let Some(at) = idle
+        {
+            idle_timer.as_mut().reset(at);
+        }
+        idle_at = idle;
         let joined = entry.joined;
         let due = entry.actions.next_due();
         let looks_due = entry.looks_due;
         let subclass_due = entry.subclass_due.map(|(due, _)| due);
+        let queued_due = conn.queued_due();
         let step: Result<(), ConnError> = tokio::select! {
-            () = grant.game.cancelled() => {
+            () = &mut game => {
                 let ended = session.cancel.is_cancelled();
                 conn.end_reason(if ended { "session_ended" } else { "replaced" });
                 debug!("session ended or replaced; closing the world connection");
                 break;
             }
-            transfer = grant.departure.wait() => {
+            transfer = &mut departure => {
                 // A world change: the transfer goes out, then the map data and this connection
                 // close, after the client has had the time to take the transfer
                 // (crate::travel, [`after_transfer`]).
@@ -359,21 +371,22 @@ async fn in_game(
                 }
                 break;
             }
-            () = shared.shutdown.cancelled() => {
+            () = &mut shutdown => {
                 conn.end_reason("shutdown");
                 break;
             }
-            () = fell_behind.cancelled() => {
+            () = &mut behind => {
                 conn.end_reason("fell_behind");
                 info!("the client stopped reading world events; closing its world connection");
                 break;
             }
-            () = sleep_until_opt(idle) => {
+            () = &mut idle_timer, if idle.is_some() => {
                 conn.end_reason("idle_timeout");
                 info!("no data from the client within timeouts.idle; closing");
                 break;
             }
-            Some(frame) = inbox.recv(), if joined => conn.send_frame(&frame).await,
+            Some(frame) = inbox.recv(), if joined => send_outbox(&mut conn, &mut inbox, frame).await,
+            () = sleep_until_opt(queued_due) => conn.send_queued().await,
             () = sleep_until_opt(due) => actions_due(&player, &mut conn, &mut entry).await,
             () = sleep_until_opt(looks_due) => {
                 answer_looks(&player, &mut entry);
@@ -431,29 +444,85 @@ async fn in_game(
     grant.game.cancel();
 }
 
+/// Most outbox frames [`send_outbox`] writes at once; ours.
+const FRAMES_PER_WRITE: usize = 16;
+
+/// Sends `first`, a frame of the world host's outbox, with the frames queued behind it, in one
+/// write (what the connection holds of its own first, [`Conn::queue`]), and tells the outbox how
+/// long the socket took them ([`host::OutboxReader::wrote`]).
+async fn send_outbox(
+    conn: &mut Conn,
+    inbox: &mut host::OutboxReader,
+    first: Vec<RawMessage>,
+) -> Result<(), ConnError> {
+    let mut frames = vec![first];
+    while frames.len() < FRAMES_PER_WRITE
+        && let Some(frame) = inbox.try_recv()
+    {
+        frames.push(frame);
+    }
+    let bytes = frames.iter().flatten().map(RawMessage::encoded_len).sum();
+    let parts: Vec<&[RawMessage]> = frames.iter().map(Vec::as_slice).collect();
+    let began = Instant::now();
+    let sent = conn.send_frames(&parts).await;
+    inbox.wrote(bytes, began.elapsed());
+    sent
+}
+
 /// After `WORLD_TRANSFER`, how long the map-data connection stays open: the official server
 /// closed it 0.29 s after the transfer (OBSERVED, S1; docs/research/w1-world-change-and-atlas.md
-/// section 1).
+/// section 1). trvd counts from the client's acknowledgement of the transfer where the kernel
+/// tells it ([`after_transfer`]).
 const MAP_DATA_OPEN_AFTER_TRANSFER: Duration = Duration::from_millis(290);
 
-/// After `WORLD_TRANSFER`, how long the world connection waits at most for the client to close it.
+/// After `WORLD_TRANSFER`, how long the world connection waits at most for the client to close it,
+/// before the round trip stretches it ([`after_transfer`]).
 const WORLD_OPEN_AFTER_TRANSFER: Duration = Duration::from_millis(3000);
 
-/// Keeps the world connection open after `WORLD_TRANSFER` while the client takes it: the map-data
-/// connection closes after [`MAP_DATA_OPEN_AFTER_TRANSFER`], this one when the client closes it
-/// or after [`WORLD_OPEN_AFTER_TRANSFER`]; what the client sends meanwhile is read and dropped.
-/// Gives how long it waited and whether the client closed it.
+/// How often [`after_transfer`] asks the kernel whether the client acknowledged the transfer.
+const ACK_POLL: Duration = Duration::from_millis(10);
+
+/// The round trip [`after_transfer`] stretches the world wait by at most, eight times over.
+const MAX_STRETCH_RTT: Duration = Duration::from_millis(1500);
+
+/// Keeps the world connection open after `WORLD_TRANSFER` while the client takes it; what the
+/// client sends meanwhile is read and dropped. Gives how long it waited and whether the client
+/// closed it.
+///
+/// A map-data close that reaches the client before the transfer ends its session: it is still in
+/// game and takes the close as a disconnect (docs/research/client-crashes.md section 7), which a
+/// lost and resent transfer makes likely on a lossy link. So where the kernel tells this connection's state ([`crate::tcp_state`]), the
+/// map-data connection closes [`MAP_DATA_OPEN_AFTER_TRANSFER`] after the client's TCP stack
+/// acknowledged everything sent here, the transfer last, and this one when the client closes it
+/// or after [`WORLD_OPEN_AFTER_TRANSFER`] plus eight round trips. Elsewhere the fixed timings
+/// hold: the map data closes 0.29 s after the transfer, this connection after 3 s.
 async fn after_transfer(conn: &mut Conn, game: &CancellationToken) -> (Duration, bool) {
     let start = Instant::now();
-    let map_data = tokio::time::sleep_until(start + MAP_DATA_OPEN_AFTER_TRANSFER);
-    let world = tokio::time::sleep_until(start + WORLD_OPEN_AFTER_TRANSFER);
-    tokio::pin!(map_data, world);
+    let mut probe = conn.tcp_probe();
+    let first = probe.as_mut().and_then(crate::tcp_state::Probe::state);
+    let stretch = first.map_or(Duration::ZERO, |state| state.rtt.min(MAX_STRETCH_RTT) * 8);
+    let world = tokio::time::sleep_until(start + WORLD_OPEN_AFTER_TRANSFER + stretch);
+    tokio::pin!(world);
+    // Until the acknowledgement, no time is set; without the kernel's word, the fixed one.
+    let mut map_data = match first {
+        Some(state) if state.unacked > 0 => None,
+        Some(_) | None => Some(start + MAP_DATA_OPEN_AFTER_TRANSFER),
+    };
+    let mut poll = tokio::time::interval(ACK_POLL);
     let mut map_data_open = true;
     let closed = loop {
         tokio::select! {
-            () = &mut map_data, if map_data_open => {
+            () = sleep_until_opt(map_data), if map_data_open => {
                 game.cancel();
                 map_data_open = false;
+            }
+            _ = poll.tick(), if map_data_open && map_data.is_none() => {
+                let now = Instant::now();
+                match probe.as_mut().and_then(crate::tcp_state::Probe::state) {
+                    Some(state) if state.unacked > 0 => {}
+                    Some(_) => map_data = Some(now + MAP_DATA_OPEN_AFTER_TRANSFER),
+                    None => map_data = Some((start + MAP_DATA_OPEN_AFTER_TRANSFER).max(now)),
+                }
             }
             () = &mut world => {
                 info!(waited_ms = start.elapsed().as_millis(), "world change: the client kept the world connection; closing it");
@@ -500,7 +569,10 @@ async fn handle(
             }
             send_world_data(player, conn, entry).await?;
         }
-        wire::WorldChannelJoin2::TYPE_ID => send_world_data(player, conn, entry).await?,
+        wire::WorldChannelJoin2::TYPE_ID => {
+            draw_distance(player, conn, &message);
+            send_world_data(player, conn, entry).await?;
+        }
         wire::WorldReady::TYPE_ID => {
             send_world_data(player, conn, entry).await?;
             if !entry.joined
@@ -628,11 +700,11 @@ async fn enter(
     context.challenge = challenge;
     context.world_permissions = permissions;
     // LibreTRV's own items' names, defined before the own entity shows them.
-    conn.send_all(&protocol::custom_item_notices(
+    conn.send_packed(&protocol::custom_item_notices(
         &player.shared.world_content.items,
     ))
     .await?;
-    conn.send_all(
+    conn.send_packed(
         &player
             .instance
             .current_entry()
@@ -643,7 +715,7 @@ async fn enter(
     if let Some(session) = player.shared.registry.in_world(player.account) {
         crate::clubs::entered_world(shared, &session);
     }
-    conn.send_all(&present).await?;
+    conn.send_packed(&present).await?;
     // An admin's world.tp to a place in this world.
     if let Some(at) = player.login.take_arrival() {
         conn.send(&protocol::teleport_to(player.entity.0, at))
@@ -1062,8 +1134,16 @@ async fn game_action(
             now,
         )
         .await;
-    for frame in &own {
-        conn.send_frame(frame).await?;
+    let ping = event.event_name == net_event::PING;
+    for frame in own {
+        if ping && player.shared.relaying.lanes.per_think {
+            // The answer joins the next frame, at most a think later ([`movement`]'s `Confirm`).
+            for message in frame {
+                conn.queue(message).await?;
+            }
+        } else {
+            conn.send_frame(&frame).await?;
+        }
     }
     // Leaving build mode puts the chosen block away: no Placeable is bound outside build mode, as
     // on the official entry (OBSERVED: slot type 9 at -1).
@@ -1079,7 +1159,7 @@ async fn game_action(
             .call_world(move |store, world| world.equipment(store, session, None))
             .await;
         if let Ok(Some(body)) = body {
-            conn.send_all(&[equipment_update(player.entity.0, body)])
+            conn.send_packed(&[equipment_update(player.entity.0, body)])
                 .await?;
         }
     }
@@ -1220,8 +1300,13 @@ async fn movement(
             counted.ticks_dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
-    conn.send(&protocol::confirm_event(player.entity.0, update.time))
-        .await
+    let confirm = protocol::confirm_event(player.entity.0, update.time);
+    if player.shared.relaying.lanes.per_think {
+        // In the next frame, at most a think later, as the official server answered.
+        conn.queue(confirm).await
+    } else {
+        conn.send(&confirm).await
+    }
 }
 
 /// `EquipItem (int global slot)`: the player chose the item in that inventory slot. An item of its
@@ -1272,7 +1357,7 @@ async fn equip_item(
     };
     entry.placeable = Some(slot);
     debug!(slot, "block chosen");
-    conn.send_all(&[equipment_update(player.entity.0, body)])
+    conn.send_packed(&[equipment_update(player.entity.0, body)])
         .await?;
     Ok(())
 }
@@ -2460,7 +2545,7 @@ async fn set_class(
             let mut reply = protocol::class_switch_reply(player.entity.0, number, switch.subclass);
             reply.extend(update);
             entry.class = Some(number);
-            conn.send_all(&reply).await?;
+            conn.send_packed(&reply).await?;
         }
         Ok(Err(refusal @ ClassRefusal::UnknownNumber(number))) => {
             refused(player, &refusal);
@@ -2619,7 +2704,7 @@ async fn store_event(
         return Ok(());
     }
     debug!(event = %name, "store event answered");
-    conn.send_all(&answer).await
+    conn.send_packed(&answer).await
 }
 
 /// `RequestPurchase` (module docs of [`shop`]): a class product of the class page is bought for
@@ -2788,13 +2873,35 @@ fn note_unhandled(entry: &mut Entry, name: &str, params: &[u8]) {
 
 /// The hub entry's world data, once per connection; the map-data connection's map data follows
 /// it (module docs).
+/// The client's draw distance (`WORLD_CHANNEL_JOIN2` f0, at the entry and on every change of the
+/// setting, FACT): map streaming follows it from now on (`libretrv_world::stream`), and the
+/// telemetry keeps the values clients use. One that does not decode changes nothing.
+fn draw_distance(player: &Player<'_>, conn: &mut Conn, message: &RawMessage) {
+    let draw = match wire::WorldChannelJoin2::from_raw_with(message, conn.parse_limits()) {
+        Ok(report) => u32::try_from(report.draw_distance).unwrap_or(0),
+        Err(error) => {
+            conn.outcome(wire::WorldChannelJoin2::TYPE_ID, Outcome::Undecodable);
+            debug!(%error, "WORLD_CHANNEL_JOIN2 does not decode; ignored");
+            return;
+        }
+    };
+    if let Some(tally) = conn.tally() {
+        tally.record("draw_distance", u64::from(draw));
+    }
+    let (world, entity) = (player.instance.world.id, player.entity);
+    _ = player
+        .instance
+        .host
+        .post_world(move |_, host| host.draw_distance(world, entity, draw));
+}
+
 async fn send_world_data(
     player: &Player<'_>,
     conn: &mut Conn,
     entry: &mut Entry,
 ) -> Result<(), ConnError> {
     if !entry.world_data_sent {
-        conn.send_all(
+        conn.send_packed(
             &player
                 .instance
                 .current_entry()
@@ -2918,5 +3025,78 @@ mod tests {
         let (entity, framed) = components(&equipment_update(41, body.clone()));
         assert_eq!(entity, Some(41));
         assert_eq!(framed, [(protocol::EQUIPMENT_COMPONENT, body)]);
+    }
+
+    #[tokio::test]
+    async fn the_map_data_closes_only_after_the_client_acknowledged_the_transfer() {
+        use tokio::io::AsyncReadExt;
+        // A client with a small window that reads nothing yet, and a world connection whose
+        // kernel takes far more than that.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        client.set_recv_buffer_size(4096).unwrap();
+        client
+            .connect(&listener.local_addr().unwrap().into())
+            .unwrap();
+        client.set_nonblocking(true).unwrap();
+        let mut client = tokio::net::TcpStream::from_std(client.into()).unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        socket2::SockRef::from(&server)
+            .set_send_buffer_size(1 << 20)
+            .unwrap();
+        let settings = crate::net::ConnSettings {
+            keys: libretrv_frame::FramingKeys::new([1; 16], [2; 16]),
+            max_client_frame: 1 << 20,
+            max_login_frame: 4096,
+            max_anomalies: 8,
+            send_timeout: Duration::from_secs(5),
+            traffic: None,
+        };
+        let mut conn = Conn::new(server, &settings, crate::traffic::Role::World, None);
+        if conn
+            .tcp_probe()
+            .and_then(|mut probe| probe.state())
+            .is_none()
+        {
+            eprintln!("no inet_diag here: the fixed timings hold");
+            return;
+        }
+        // The transfer, behind 200 KB the client has not taken.
+        let behind = wire::WorldMapData {
+            column: vec![7u8; 200_000].into(),
+            ..Default::default()
+        };
+        conn.send(&behind.to_raw()).await.unwrap();
+        conn.send(&RawMessage::empty(wire::WorldTransfer::TYPE_ID))
+            .await
+            .unwrap();
+        let game = CancellationToken::new();
+        let waiting = tokio::spawn({
+            let game = game.clone();
+            async move { after_transfer(&mut conn, &game).await }
+        });
+        // Twice the official 0.29 s on, the map data is still open.
+        tokio::time::sleep(MAP_DATA_OPEN_AFTER_TRANSFER * 2).await;
+        assert!(!game.is_cancelled(), "closed before the acknowledgement");
+        // The client takes it all; the map data closes 0.29 s after its acknowledgement.
+        let mut taken = 0;
+        let mut buf = vec![0u8; 65536];
+        while taken < 200_000 {
+            taken += client.read(&mut buf).await.unwrap();
+        }
+        let read = Instant::now();
+        tokio::time::timeout(Duration::from_secs(2), game.cancelled())
+            .await
+            .expect("closed after the acknowledgement");
+        let after = read.elapsed();
+        assert!(
+            after >= Duration::from_millis(200) && after < Duration::from_secs(1),
+            "{after:?}"
+        );
+        // The client closes the world connection: done.
+        drop(client);
+        let (_, closed) = waiting.await.unwrap();
+        assert!(closed);
     }
 }

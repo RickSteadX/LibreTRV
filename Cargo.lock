@@ -906,6 +906,7 @@ dependencies = [
  "libretrv-content",
  "libretrv-store",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "serde_norway",

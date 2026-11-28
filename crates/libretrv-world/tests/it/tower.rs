@@ -1644,7 +1644,7 @@ fn an_engine_bullet_starts_the_cursed_skulls_and_passes_a_started_totem() {
     let bullet = Prefab {
         path: "abilities/test/bullet".into(),
         components: vec![0x2E, 0xAE],
-        projectile: Some(projectile),
+        projectile: Some(Box::new(projectile)),
         gravity: Some(0.0),
         ..Prefab::default()
     };

@@ -13,6 +13,8 @@
 //!   (INFERRED, the liquid types' flags 0x1001).
 //! - The contacts are sorted by squared distance (`FUN_1408bcd70`), blocks before bodies at a tie
 //!   (INFERRED from its partition), bodies by id.
+//! - Ours, a broad phase: a body whose bounding ball the step passes wide of is not searched for a
+//!   touch, which it could not find there (`may_meet`); what a step meets is the same.
 //! - A step that ends below `FALL_OUT_Y` removes the projectile with no impact (`FUN_140786630`).
 //! - Bodies are a mob's capsule, a Titan's compound shapes, a prop's capsule or box
 //!   (`Body::of_prop`; INFERRED), else [`Body::MOB`]; a player's [`Body::PLAYER`]. Whether a dead
@@ -40,6 +42,10 @@ pub(crate) const FALL_OUT_Y: f32 = -10.0;
 
 /// The most cells one step's walk visits (ours: a step of 170 blocks/s crosses about 17).
 pub(crate) const MAX_CELLS: usize = 4096;
+
+/// How much wider than a body's bounding ball and the flight's radius the broad phase looks, in
+/// blocks (ours: far above the rounding of the touch search's distances).
+const BROAD_SLACK: f32 = 0.25;
 
 /// A body's capsule: every point within `radius` of a vertical core from `low` to `high` above
 /// its feet.
@@ -544,6 +550,7 @@ pub(crate) fn contacts(
 ) -> Vec<Contact> {
     let mut met: Vec<Contact> = targets
         .iter()
+        .filter(|target| may_meet(step, flight, target))
         .filter_map(|target| body_contact(step, flight, target))
         .collect();
     if flight.mask & TERRAIN_MASK != 0 {
@@ -561,6 +568,30 @@ pub(crate) fn contacts(
             .then(order(x).cmp(&order(y)))
     });
     met
+}
+
+/// Whether `step` of `flight` passes near enough the body of `target` for [`body_contact`] to
+/// find a contact (module docs): within the body's bounding ball about its feet, widened by the
+/// flight's radius and the probe's. A target with no body meets nothing.
+fn may_meet(step: &Step, flight: &Flight, target: &Target) -> bool {
+    let Some(reach) = target.reach() else {
+        return false;
+    };
+    let wide = reach + flight.radius.max(0.0) + PROBE_RADIUS + BROAD_SLACK;
+    segment_gap(step.from, step.to, target.feet) <= wide
+}
+
+/// How far `point` lies from the segment from `from` to `to`.
+fn segment_gap(from: [f32; 3], to: [f32; 3], point: [f32; 3]) -> f32 {
+    let way = [0, 1, 2].map(|axis| to[axis] - from[axis]);
+    let length = (0..3).map(|axis| way[axis] * way[axis]).sum::<f32>();
+    let along = if length > 0.0 {
+        let dot = (0..3).map(|axis| (point[axis] - from[axis]) * way[axis]);
+        (dot.sum::<f32>() / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(point, lerp(from, to, along))
 }
 
 /// The contact of `step` with the body of `target`, when `flight` meets it (module docs).
@@ -671,4 +702,110 @@ fn cells(from: [f32; 3], to: [f32; 3]) -> Vec<(BlockPos, f32, [f32; 3])> {
         next[axis] += delta[axis];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ability_entities::{ShotHit, Touched};
+
+    /// A flight of `radius` that meets every body group.
+    fn flight(radius: f32) -> Flight {
+        Flight {
+            origin: [0.0; 3],
+            velocity: [0.0; 3],
+            gravity: 0.0,
+            life: 1.0,
+            mask: -1,
+            group: -1,
+            pierce: 0,
+            area: None,
+            radius,
+            liquids: false,
+            hit: ShotHit::Full,
+            swing: None,
+            touched: Touched::default(),
+            steps: 0,
+            since: 0.0,
+            returner: None,
+            held_turns: Vec::new(),
+        }
+    }
+
+    /// The broad phase never leaves out a contact: over many steps near and through capsules,
+    /// boxes and turned, scaled compound bodies, every one [`body_contact`] finds passes
+    /// [`may_meet`], and most far ones do not.
+    #[test]
+    fn the_broad_phase_keeps_every_contact() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut unit = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let part = |bone: &str, offset: [f32; 3], half: [f32; 3], radius: f32| Part {
+            bone: bone.into(),
+            pose: UNPOSED,
+            offset,
+            half,
+            radius,
+        };
+        let shapes = [
+            Shape::Capsule(Capsule::of_prefab(0.8, 1.8)),
+            Shape::Capsule(Capsule::PLAYER),
+            Shape::Capsule(Capsule::standing(1.0, 2.0)),
+            Shape::Box(Aabb::of_prefab([2.0, 1.5, 3.0])),
+            Shape::Compound(Arc::from(vec![
+                part("a", [0.0, 40.0, 10.0], [0.0, 0.0, 1.5], 0.7),
+                part("b", [30.0, 80.0, -20.0], [0.5, 1.0, 0.0], 1.2),
+            ])),
+        ];
+        let (mut met, mut skipped) = (0, 0);
+        for round in 0..40_000 {
+            let shape = shapes[round % shapes.len()].clone();
+            let feet = [unit() * 20.0 - 10.0, unit() * 6.0, unit() * 20.0 - 10.0];
+            let target = Target {
+                entity: EntityId(1),
+                feet,
+                yaw: unit() * 6.3,
+                scale: 0.05 + unit() * 0.1,
+                hostile: true,
+                body: Some(Body {
+                    shape,
+                    group: 4,
+                    mask: 208,
+                }),
+            };
+            // Half the steps start near the body, half anywhere about it.
+            let spread = if round % 2 == 0 { 6.0 } else { 30.0 };
+            let off = [unit() - 0.5, unit() - 0.5, unit() - 0.5].map(|axis| axis * spread);
+            let from = [0, 1, 2].map(|axis| feet[axis] + off[axis]);
+            let length = unit() * 8.0;
+            let way = unit_way(&mut unit);
+            let to = [0, 1, 2].map(|axis| from[axis] + way[axis] * length);
+            let step = Step {
+                from,
+                to,
+                velocity: way,
+            };
+            let flight = flight(if round % 3 == 0 { 0.0 } else { unit() * 1.5 });
+            let contact = body_contact(&step, &flight, &target).is_some();
+            let near = may_meet(&step, &flight, &target);
+            assert!(!contact || near, "{step:?} {target:?} {}", flight.radius);
+            met += usize::from(contact);
+            skipped += usize::from(!near);
+        }
+        assert!(met > 1_000, "{met} contacts");
+        assert!(skipped > 10_000, "{skipped} left out");
+    }
+
+    fn unit_way(unit: &mut impl FnMut() -> f32) -> [f32; 3] {
+        loop {
+            let way = [unit() * 2.0 - 1.0, unit() * 2.0 - 1.0, unit() * 2.0 - 1.0];
+            if let Some(way) = super::unit(way) {
+                return way;
+            }
+        }
+    }
 }

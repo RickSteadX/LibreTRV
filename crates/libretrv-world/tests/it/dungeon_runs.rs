@@ -198,7 +198,7 @@ fn content_with_fireball() -> Arc<libretrv_world::WorldContent> {
     let fireball = Prefab {
         path: FIREBALL.into(),
         components: vec![0x2E, 0xAE],
-        projectile: Some(projectile),
+        projectile: Some(Box::new(projectile)),
         gravity: Some(0.0),
         ..Default::default()
     };
@@ -234,7 +234,7 @@ fn content_for_shots(size: f32, health: f32) -> Arc<libretrv_world::WorldContent
     let bullet = Prefab {
         path: "abilities/test/bullet".into(),
         components: vec![0x2E, 0xAE],
-        projectile: Some(projectile),
+        projectile: Some(Box::new(projectile)),
         gravity: Some(0.0),
         ..Default::default()
     };
@@ -1278,10 +1278,10 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
     let bomb = Prefab {
         path: BOMB.into(),
         components: vec![0x2E, 0xAE, 0x146],
-        projectile: Some(projectile),
+        projectile: Some(Box::new(projectile)),
         gravity: Some(-10.0),
         team: Some(2),
-        spawner: Some(spawner),
+        spawner: Some(Box::new(spawner)),
         ..Default::default()
     };
     let shape = Some(MeleeShape::Sphere { radius: 2.75 });
@@ -1295,7 +1295,7 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
     let blast = Prefab {
         path: BLAST.into(),
         components: vec![0x2E, 0xB2],
-        explosion: Some(explosion),
+        explosion: Some(Box::new(explosion)),
         team: Some(0),
         ..Default::default()
     };
@@ -1461,7 +1461,7 @@ fn a_falling_trap_warns_as_the_player_walks_under_it_and_drops_its_bomb_a_second
     let bomb = Prefab {
         path: BOMB.into(),
         components: vec![0x2E, 0xAE],
-        projectile: Some(Projectile::default()),
+        projectile: Some(Box::new(Projectile::default())),
         gravity: Some(-20.0),
         ..Default::default()
     };
@@ -2492,7 +2492,8 @@ fn experience_goes_by_tier_and_class_level_to_the_players_near_a_kill_and_in_a_c
     for paced in [xp, uncapped, official] {
         let with = Arc::new(Data::clone(data).with_xp(paced).unwrap());
         let (mut t, [alice, bob, carol]) = xp_world(with);
-        let (struck, after) = lair_cleared(&mut t, now);
+        let placed = [(1, 1.5, 0.0), (2, 0.0, 2.5), (3, 0.0, 20.0)];
+        let (struck, after) = lair_cleared(&mut t, &placed, now);
         for (player, counted, kills) in [(alice, eight, 1), (bob, zone, 0), (carol, zone, 0)] {
             let boss = (pay(&paced, paced.kill, counted, paced.boss.lair), kills);
             let got = grants(&struck, player);
@@ -2543,11 +2544,13 @@ const FELLING: DamageInfo = DamageInfo {
     ..BLOW
 };
 
-/// Alice beside the first lair's boss of [`xp_world`]'s world, Bob in the lair and Carol 20
-/// blocks outside it from `start`; she strikes until the boss falls: the events of the strike
-/// that felled it, then of a second of ticks.
+/// The players of `placed`, each a session and its x and z off the first lair's boss's spot of
+/// the world of session 1, put there from `start` (in [`xp_world`]'s world: Alice beside it, Bob
+/// in the lair and Carol 20 blocks outside it); session 1 strikes until the boss falls: the events
+/// of the strike that felled it, then of a second of ticks.
 fn lair_cleared(
     t: &mut Harness,
+    placed: &[(u64, f32, f32)],
     start: Instant,
 ) -> (Vec<libretrv_world::Outgoing>, Vec<libretrv_world::Outgoing>) {
     let world = t.registry.world_of(SessionId(1)).unwrap();
@@ -2557,7 +2560,7 @@ fn lair_cleared(
     let spots = dungeon.spots();
     let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
     let here = stand(*boss_at);
-    for (session, x, z) in [(1, 1.5, 0.0), (2, 0.0, 2.5), (3, 0.0, 20.0)] {
+    for &(session, x, z) in placed {
         put(t, session, [here[0] + x, here[1], here[2] + z]);
     }
     let woke = t.registry.tick(start);
@@ -2680,6 +2683,148 @@ fn an_adventure_world_tells_its_player_what_it_has_seen() {
 }
 
 #[test]
+fn an_empty_adventure_world_rests_then_stops_and_comes_back_as_it_was() {
+    use libretrv_world::Rest;
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let start = Instant::now();
+    assert_eq!(t.registry.rest(start), Rest::Busy);
+    let instance = t.registry.instance(world).unwrap();
+    let spawn = instance.player(SessionId(1)).unwrap().position;
+    let far = Position::new(spawn.x + 600.0, spawn.y, spawn.z);
+    (t.registry)
+        .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
+        .unwrap();
+    t.registry.tick(start);
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    // Its residents fall asleep (spawner.sleep_after); then nothing moves or waits in it.
+    let mut at = start;
+    while t.registry.rest(at) == Rest::Busy && at < start + Duration::from_secs(60) {
+        at += Duration::from_secs(1);
+        t.registry.tick(at);
+    }
+    assert!(matches!(t.registry.rest(at), Rest::Until(_)), "it rests");
+    assert!(t.registry.stop_idle(&mut t.store, world, at));
+    assert!(t.registry.instance(world).is_none());
+    // Its next load takes back what it held in memory alone: the fog Alice cleared, both places.
+    t.registry.load(&mut t.store, world).unwrap();
+    let again = t
+        .registry
+        .join(&mut t.store, world, SessionId(2), PlayerSeed::new(alice))
+        .unwrap();
+    let seen: Vec<_> = (to(&again, 2).into_iter())
+        .filter_map(|event| match event {
+            WorldEvent::Explored { regions } => Some(regions),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut known = libretrv_world::explored::Explored::default();
+    known.reveal(spawn.to_array());
+    known.reveal(far.to_array());
+    assert_eq!(seen, known.regions());
+}
+
+/// A world whose lair was cleared stops idle and comes back with the lair's completion portals
+/// standing from its load at the same cells, each leading where it led.
+#[test]
+fn a_cleared_dungeons_completion_portals_stand_again_after_an_idle_stop() {
+    use libretrv_world::Rest;
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let start = Instant::now();
+    lair_cleared(&mut t, &[(1, 1.5, 0.0)], start);
+    // The quest portals the player of `session` is shown, in their order, and where each takes
+    // her from beside it.
+    let quest_portals = |t: &mut Harness, session: u64, now| {
+        let shown = t.registry.show_mobs(SessionId(session), now).unwrap();
+        let portals: Vec<_> = (to(&shown, session).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::PropSpawned {
+                    entity,
+                    prop: prop @ (Prop::Completion | Prop::Outside),
+                    position,
+                    ..
+                } => Some((entity, prop, position)),
+                _ => None,
+            })
+            .collect();
+        let led = portals.into_iter().map(|(entity, prop, at)| {
+            put(t, session, [at[0], at[1], at[2] + 1.0]);
+            let to = t.registry.portal_use(SessionId(session), Some(entity));
+            (prop, at, to.expect("it takes her"))
+        });
+        led.collect::<Vec<_>>()
+    };
+    let before = quest_portals(&mut t, 1, start);
+    let [
+        (Prop::Completion, one, to_other),
+        (Prop::Outside, other, to_one),
+    ] = before[..]
+    else {
+        panic!("{before:?}");
+    };
+    assert_eq!([to_other, to_one], [other, one], "each to the other");
+    // She leaves; its lair and residents fall asleep, and it stops.
+    t.registry.leave(&mut t.store, SessionId(1)).unwrap();
+    let mut at = start + Duration::from_secs(2);
+    while t.registry.rest(at) == Rest::Busy && at < start + Duration::from_secs(300) {
+        at += Duration::from_secs(1);
+        t.registry.tick(at);
+    }
+    assert!(t.registry.stop_idle(&mut t.store, world, at), "it stops");
+    assert!(t.registry.instance(world).is_none());
+    // Loaded again, before anyone comes near the lair: the same portals at the same cells, each
+    // leading where it led.
+    t.registry.load(&mut t.store, world).unwrap();
+    t.registry
+        .join(&mut t.store, world, SessionId(2), PlayerSeed::new(alice))
+        .unwrap();
+    assert_eq!(quest_portals(&mut t, 2, at), before);
+}
+
+#[test]
+fn a_join_lays_its_waking_reach_at_once_and_its_stream_circle_a_budget_a_tick() {
+    let mut t = harness();
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let laid = |t: &Harness| t.registry.instance(world).unwrap().laid_columns();
+    let spawner = tuning().spawner;
+    let reach = (spawner.wake_radius / 16.0).ceil() as usize + 1;
+    let start = Instant::now();
+    t.registry.tick(start);
+    // The squares of columns a waking player might reach, and a budget of its circle.
+    let first = laid(&t);
+    assert!(
+        first <= (2 * reach + 1).pow(2) + spawner.populate_per_tick,
+        "{first}"
+    );
+    let circle = libretrv_world::stream::stream_offsets(libretrv_world::stream::STREAM_RADIUS);
+    let tick = libretrv_world::mobs::TICK;
+    for step in 1..=40 {
+        t.registry.tick(start + tick * step);
+    }
+    let whole = laid(&t);
+    assert!(whole >= circle.len(), "{whole} of {}", circle.len());
+    t.registry.tick(start + tick * 41);
+    assert_eq!(laid(&t), whole, "nothing more to lay where it stands");
+}
+
+#[test]
 fn attacks_wear_an_adventure_worlds_ground() {
     use libretrv_world::attack::AttackReach;
     use libretrv_world::wear::BlockTool;
@@ -2786,16 +2931,24 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
     // Standing still, nothing new comes: the columns are populated and their residents awake.
     let (again, _) = residents_over(&mut t, start + spawn_check * 2, 5, &[]);
     assert!(again.is_empty(), "{again:?}");
-    // Far away, those left behind go to sleep, and the residents there wake.
+    // Far away, those left behind leave her sight at once and go to sleep, and the residents
+    // there wake.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
     t.registry
         .move_player(SessionId(1), far, Rotation::default(), [0.0; 3])
         .unwrap();
+    let kept = |t: &Harness| {
+        let instance = t.registry.instance(world).unwrap();
+        born.iter()
+            .filter(|view| instance.mob(view.entity).is_some())
+            .count()
+    };
     let later = start + spawn_check * 7;
-    let (_, slept) = residents_over(&mut t, later, 2, &born);
-    assert_eq!(slept, 0, "not before sleep_after");
-    let (_, slept) = residents_over(&mut t, later + sleep_after + spawn_check, 2, &born);
-    assert_eq!(slept, born.len());
+    let (_, gone) = residents_over(&mut t, later, 2, &born);
+    assert_eq!(gone, born.len(), "out of her sight");
+    assert_eq!(kept(&t), born.len(), "not asleep before sleep_after");
+    residents_over(&mut t, later + sleep_after + spawn_check, 2, &born);
+    assert_eq!(kept(&t), 0);
     // Back at the spawn, the same residents wake at their homes, and no others.
     t.registry
         .move_player(SessionId(1), spawn, Rotation::default(), [0.0; 3])

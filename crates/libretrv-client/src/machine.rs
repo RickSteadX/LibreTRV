@@ -550,6 +550,18 @@ impl Machine {
         Ok(())
     }
 
+    /// Queues the draw distance `blocks` (in game only), as the real client tells a change of the
+    /// setting.
+    pub(crate) fn queue_draw_distance(
+        &mut self,
+        blocks: i32,
+        now: Instant,
+    ) -> Result<(), ClientError> {
+        self.in_game_entity("a draw distance change is sent in game only")?;
+        self.send(Outgoing::DrawDistance, choices::draw_distance(blocks), now);
+        Ok(())
+    }
+
     /// Queues `message`, an `AUTH_SESSION_DATA` (an atlas join), on the AS connection (in game
     /// only).
     pub(crate) fn queue_session_data(
@@ -1196,7 +1208,11 @@ impl Machine {
                 }
             };
             self.send(Outgoing::ChannelJoin, choices::channel_join(world_id), now);
-            self.send(Outgoing::ChannelJoin2, choices::channel_join2(), now);
+            self.send(
+                Outgoing::DrawDistance,
+                choices::draw_distance(choices::DRAW_DISTANCE),
+                now,
+            );
         }
         // WORLD_READY needs WORLD_DATA, then map data or the timer it started: in S1 it always
         // followed both (login §4.1).

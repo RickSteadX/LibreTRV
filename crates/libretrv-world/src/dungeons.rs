@@ -111,51 +111,97 @@ pub trait PieceSource: Send + Sync {
     fn cells(&self, shape: &PieceShape) -> Result<Arc<PieceCells>, WorldError>;
 }
 
-/// Pieces read from their files, kept while their bytes stay under a budget (ours).
+/// Pieces read from their files, kept within a budget of cells (tuning.yaml's
+/// `caches.piece_cells`), the least recently read dropped past it. trvd's kit sources share one.
 #[derive(Debug)]
 pub struct FilePieces {
     limits: KitLimits,
     budget: usize,
-    cache: Mutex<(HashMap<PathBuf, Arc<PieceCells>>, usize)>,
+    cache: Mutex<PieceCache>,
+}
+
+/// The pieces a [`FilePieces`] keeps, each with when it was last read, and their cells.
+#[derive(Debug, Default)]
+struct PieceCache {
+    pieces: HashMap<PathBuf, (Arc<PieceCells>, u64)>,
+    cells: usize,
+    clock: u64,
+}
+
+impl PieceCache {
+    fn get(&mut self, path: &PathBuf) -> Option<Arc<PieceCells>> {
+        self.clock += 1;
+        let (cells, used) = self.pieces.get_mut(path)?;
+        *used = self.clock;
+        Some(Arc::clone(cells))
+    }
+
+    /// Keeps `cells` under `path`, the least recently read going first while the cells pass
+    /// `budget`; a piece larger than the whole budget is not kept.
+    fn put(&mut self, path: PathBuf, cells: &Arc<PieceCells>, budget: usize) {
+        let size = cells.cells.len() + cells.carves.len();
+        if size > budget {
+            return;
+        }
+        while self.cells + size > budget {
+            let Some(oldest) = (self.pieces.iter())
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(path, _)| path.clone())
+            else {
+                break;
+            };
+            if let Some((gone, _)) = self.pieces.remove(&oldest) {
+                self.cells -= gone.cells.len() + gone.carves.len();
+            }
+        }
+        self.clock += 1;
+        if let Some((old, _)) = (self.pieces).insert(path, (Arc::clone(cells), self.clock)) {
+            self.cells -= old.cells.len() + old.carves.len();
+        }
+        self.cells += size;
+    }
 }
 
 impl FilePieces {
-    /// The cells kept at most, in cells (16 bytes each), before the cache starts over (ours).
-    const BUDGET: usize = 16_000_000;
-
-    /// A source reading within `limits`.
+    /// A source reading within `limits`, keeping tuning.yaml's `caches.piece_cells`.
     #[must_use]
     pub fn new(limits: KitLimits) -> Self {
+        Self::with_budget(
+            limits,
+            crate::data::Data::builtin().tuning().caches.piece_cells,
+        )
+    }
+
+    /// A source reading within `limits`, keeping at most `budget` cells.
+    #[must_use]
+    pub fn with_budget(limits: KitLimits, budget: usize) -> Self {
         Self {
             limits,
-            budget: Self::BUDGET,
-            cache: Mutex::new((HashMap::new(), 0)),
+            budget,
+            cache: Mutex::new(PieceCache::default()),
         }
+    }
+
+    /// Drops every piece kept: after startup's lair links, which read many a piece no world
+    /// may place.
+    pub fn forget(&self) {
+        *self.cache() = PieceCache::default();
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, PieceCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl PieceSource for FilePieces {
     fn cells(&self, shape: &PieceShape) -> Result<Arc<PieceCells>, WorldError> {
-        if let Some(cells) = self
-            .cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-            .get(&shape.path)
-        {
-            return Ok(Arc::clone(cells));
+        if let Some(cells) = self.cache().get(&shape.path) {
+            return Ok(cells);
         }
         let cells = Arc::new(load_piece_cells(shape, &self.limits).map_err(|error| {
             WorldError::InvalidContent(format!("dungeon piece {}: {error}", shape.name))
         })?);
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        let size = cells.cells.len() + cells.carves.len();
-        if cache.1 + size > self.budget {
-            cache.0.clear();
-            cache.1 = 0;
-        }
-        cache.1 += size;
-        cache.0.insert(shape.path.clone(), Arc::clone(&cells));
+        self.cache().put(shape.path.clone(), &cells, self.budget);
         Ok(cells)
     }
 }

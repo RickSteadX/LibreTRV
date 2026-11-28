@@ -1,0 +1,310 @@
+//! Which mobs each player is shown: those near it, as the official server spawned and dropped
+//! mobs per player (OBSERVED, the aw capture of 2026-11-26: mob spawns 66 to 99 blocks out on the
+//! ground plane, median 86; drops 64 to 111, median 92; the 3D distances spread far wider).
+//!
+//! - A player is shown a mob once the mob stands within tuning.yaml's `world.mob_view_enter` of it
+//!   on the ground plane, and told it is gone ([`WorldEvent::MobRemoved`]) once it is farther than
+//!   `world.mob_view_leave`. The band between the two keeps a mob at the edge from flickering.
+//! - A birth goes to the players within the enter radius ([`Sim::admit_near`]); a join is shown
+//!   the mobs within it ([`Instance::sight_at_join`], [`Instance::show_mobs`]); each tick's sweep
+//!   shows and drops the rest ([`Instance::sweep_sights`]).
+//! - Every event about a mob goes to the players shown it ([`Sim::to_all`], [`about`]), and what a
+//!   mob's chain casts goes to those shown the mob at the cast's birth, and so does every event
+//!   about it after (its `told`, [`Sim::told_of_cast`]).
+//! - A mob of the world health bar is shown to every player wherever it stands.
+//! - `mob_view_leave` 0 shows every mob to every player, as before.
+
+use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
+
+use super::{Instance, Sim};
+use crate::ability_entities::root_of;
+use crate::data::WorldMobs;
+use crate::events::{EntityId, Outgoing, SessionId, WorldEvent};
+
+/// Which mobs each player is shown (module docs).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Sights {
+    /// The squared enter and leave radii; `None` shows every mob to every player.
+    band: Option<(f32, f32)>,
+    /// Per player, the mobs it was shown and not since told gone.
+    shown: BTreeMap<SessionId, HashSet<EntityId>>,
+    /// The mobs removed since the last sweep, whose removal still goes to those shown them.
+    gone: HashSet<EntityId>,
+}
+
+impl Sights {
+    /// The sights of tuning.yaml's `world`: its enter radius at most its leave radius, none at a
+    /// leave radius of 0.
+    pub(crate) fn new(world: &WorldMobs) -> Self {
+        let leave = world.mob_view_leave;
+        let band = (leave > 0.0).then(|| {
+            let enter = world.mob_view_enter.clamp(0.0, leave);
+            (enter * enter, leave * leave)
+        });
+        Self {
+            band,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the player of `session` is shown the mob `mob`.
+    pub(crate) fn sees(&self, session: SessionId, mob: EntityId) -> bool {
+        self.band.is_none() || (self.shown.get(&session)).is_some_and(|shown| shown.contains(&mob))
+    }
+
+    /// The player of `session` holds no sight: it joined or left.
+    pub(crate) fn forget(&mut self, session: SessionId) {
+        self.shown.remove(&session);
+    }
+
+    /// The mob `mob` was removed: those shown it are told so, and the next sweep drops it.
+    pub(crate) fn removed(&mut self, mob: EntityId) {
+        if self.band.is_some() {
+            self.gone.insert(mob);
+        }
+    }
+
+    fn admit(&mut self, session: SessionId, mob: EntityId) {
+        self.shown.entry(session).or_default().insert(mob);
+    }
+
+    fn drop_mob(&mut self, session: SessionId, mob: EntityId) {
+        if let Some(shown) = self.shown.get_mut(&session) {
+            shown.remove(&mob);
+        }
+    }
+
+    /// Drops the removed mobs from every sight, telling no one: their removals went out.
+    fn settle_gone(&mut self) {
+        if self.gone.is_empty() {
+            return;
+        }
+        for shown in self.shown.values_mut() {
+            shown.retain(|mob| !self.gone.contains(mob));
+        }
+        self.gone.clear();
+    }
+}
+
+/// Who is told an event ([`Sim::to_all`]).
+pub(crate) enum Audience<'s> {
+    /// Every player present.
+    All,
+    /// Those shown this mob.
+    Seers(EntityId),
+    /// Those told of the birth of the cast it is about, still present.
+    Told(&'s [SessionId]),
+}
+
+/// The entity an event is about when it may be a mob or what a mob's chain cast: the mob of a
+/// mob's event, the holder of an effect's, the entity of a scale's, a bullet's or a minion's.
+pub(crate) fn about(event: &WorldEvent) -> Option<EntityId> {
+    use WorldEvent as E;
+    Some(match event {
+        E::MobSpawned(view) => view.entity,
+        E::MobActivated { mob, .. }
+        | E::MobAwoke { mob, .. }
+        | E::MobMoved { mob, .. }
+        | E::MobSteered { mob, .. }
+        | E::MobPosition { mob, .. }
+        | E::MobPlaced { mob, .. }
+        | E::MobVelocity { mob, .. }
+        | E::MobPushed { mob, .. }
+        | E::MobPace { mob, .. }
+        | E::MobCast { mob, .. }
+        | E::MobLeapt { mob, .. }
+        | E::MobTurned { mob, .. }
+        | E::MobState { mob, .. }
+        | E::MobAttack { mob, .. }
+        | E::MobCooled { mob, .. }
+        | E::MobHealed { mob, .. }
+        | E::MobHealth { mob, .. }
+        | E::MobPartsLost { mob, .. }
+        | E::MobHit { mob, .. }
+        | E::MobRemoved { mob, .. }
+        | E::MobSheetChanged { mob, .. }
+        | E::MobAiFlags { mob, .. } => *mob,
+        E::EffectAdded { holder, .. }
+        | E::EffectRefreshed { holder, .. }
+        | E::EffectRemoved { holder, .. }
+        | E::DamageModified { holder, .. } => *holder,
+        E::Scaled { entity, .. } | E::AbilityEntityGone { entity, .. } => *entity,
+        E::BulletStopped { bullet, .. } | E::BulletTurned { bullet, .. } => *bullet,
+        E::MinionActivated { minion }
+        | E::WalkerActivated { minion, .. }
+        | E::WalkerState { minion, .. }
+        | E::MinionTargeted { minion, .. }
+        | E::MinionTurned { minion, .. }
+        | E::MinionUsed { minion, .. }
+        | E::MinionCooled { minion, .. } => *minion,
+        _ => return None,
+    })
+}
+
+/// The squared distance from `a` to `b` on the ground plane.
+fn flat(a: [f32; 3], b: [f32; 3]) -> f64 {
+    let (dx, dz) = (
+        f64::from(a[0]) - f64::from(b[0]),
+        f64::from(a[2]) - f64::from(b[2]),
+    );
+    dx * dx + dz * dz
+}
+
+impl Sim {
+    /// Whether `id` is a mob as the sights count it: one the world keeps, or one removed since
+    /// the last sweep.
+    fn is_sighted_mob(&self, id: EntityId) -> bool {
+        self.ents.brain.contains_key(&id) || self.sights.gone.contains(&id)
+    }
+
+    /// Who is told `event` (module docs): every player present but for an event about a mob or
+    /// what a mob's chain cast.
+    pub(crate) fn audience(&self, event: &WorldEvent) -> Audience<'_> {
+        if self.sights.band.is_none() {
+            return Audience::All;
+        }
+        let Some(id) = about(event) else {
+            return Audience::All;
+        };
+        if self.is_sighted_mob(id) {
+            return Audience::Seers(id);
+        }
+        match self.ents.told.get(&id) {
+            Some(told) if self.cast_by_mob(id) => Audience::Told(told),
+            _ => Audience::All,
+        }
+    }
+
+    /// Whether a mob's chain cast `id`: its root is a mob, or its spawn says so once that mob is
+    /// gone.
+    fn cast_by_mob(&self, id: EntityId) -> bool {
+        let spawned = self.ents.spawned.get(&id);
+        spawned.is_some_and(crate::entities::Spawned::mob)
+            || self.is_sighted_mob(root_of(&self.ents, id))
+    }
+
+    /// The players present shown the mob `mob`, in session order.
+    pub(crate) fn seers(&self, mob: EntityId) -> impl Iterator<Item = SessionId> + '_ {
+        let players = self.players.keys().copied();
+        players.filter(move |&session| self.sights.sees(session, mob))
+    }
+
+    /// Who is told of the birth of an entity `caster` casts, and of all it does after: those
+    /// shown the mob its chain is rooted at, else every player present.
+    pub(crate) fn told_of_cast(&self, caster: EntityId) -> Vec<SessionId> {
+        let root = root_of(&self.ents, caster);
+        if self.sights.band.is_some() && self.is_sighted_mob(root) {
+            self.seers(root).collect()
+        } else {
+            self.players.keys().copied().collect()
+        }
+    }
+
+    /// Whether every player is shown the mob of `id` wherever it stands: one of the world health
+    /// bar.
+    fn shown_everywhere(&self, id: EntityId) -> bool {
+        (self.ents.brain.get(&id)).is_some_and(|mind| mind.world_health)
+    }
+
+    /// The mob `mob` born at `at` is shown to the players within the enter radius, or to every
+    /// player for one of the world health bar; its birth then goes to them.
+    pub(crate) fn admit_near(&mut self, mob: EntityId, at: [f32; 3]) {
+        let Some((enter, _)) = self.sights.band else {
+            return;
+        };
+        let everywhere = self.shown_everywhere(mob);
+        let near: Vec<SessionId> = (self.players.iter())
+            .filter(|(_, player)| {
+                everywhere || flat(player.position.to_array(), at) <= f64::from(enter)
+            })
+            .map(|(&session, _)| session)
+            .collect();
+        for session in near {
+            self.sights.admit(session, mob);
+        }
+    }
+}
+
+/// A change of one player's sight that a sweep found.
+enum Change {
+    Show(SessionId, EntityId),
+    Drop(SessionId, EntityId, [f32; 3]),
+}
+
+impl Instance {
+    /// The player of `session` who just joined is shown the live mobs within the enter radius of
+    /// where it stands and those of the world health bar, where they stood at the last tick (their
+    /// births' places before any): what its join's [`Instance::show_mobs`] then shows it.
+    pub(crate) fn sight_at_join(&mut self, session: SessionId) {
+        let sim = &self.sim;
+        let (Some((enter, _)), Some(player)) = (sim.sights.band, sim.players.get(&session)) else {
+            return;
+        };
+        let feet = player.position.to_array();
+        let near: Vec<EntityId> = (sim.ents.brain.iter())
+            .filter(|&(&id, _)| !sim.ents.dead(id))
+            .filter(|&(_, mind)| {
+                let at = self
+                    .last_tick
+                    .map_or(mind.view.position, |now| mind.ai.position(now));
+                mind.world_health || flat(feet, at) <= f64::from(enter)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for mob in near {
+            self.sim.sights.admit(session, mob);
+        }
+    }
+
+    /// The sight sweep of the tick at `now` (module docs): the mobs removed since drop out of every
+    /// sight, then each player, in session order, is told gone the mobs past the leave radius and
+    /// shown those within the enter radius, each mob in spawn order.
+    pub(crate) fn sweep_sights(&mut self, now: Instant) -> Vec<Outgoing> {
+        self.sim.sights.settle_gone();
+        let Some((enter, leave)) = self.sim.sights.band else {
+            return Vec::new();
+        };
+        if self.sim.players.is_empty() {
+            return Vec::new();
+        }
+        let (enter, leave) = (f64::from(enter), f64::from(leave));
+        let sim = &self.sim;
+        let mobs: Vec<(EntityId, [f32; 3], bool, bool)> = (sim.ents.brain.iter())
+            .map(|(&id, mind)| {
+                let everywhere = mind.world_health;
+                (id, mind.ai.position(now), everywhere, sim.ents.dead(id))
+            })
+            .collect();
+        let mut changes = Vec::new();
+        for (&session, player) in &sim.players {
+            let feet = player.position.to_array();
+            for &(mob, at, everywhere, dead) in &mobs {
+                let distance = flat(feet, at);
+                if sim.sights.sees(session, mob) {
+                    if !everywhere && distance > leave {
+                        changes.push(Change::Drop(session, mob, at));
+                    }
+                } else if !dead && (everywhere || distance <= enter) {
+                    changes.push(Change::Show(session, mob));
+                }
+            }
+        }
+        let mut events = Vec::new();
+        for change in changes {
+            match change {
+                Change::Drop(session, mob, position) => {
+                    self.sim.sights.drop_mob(session, mob);
+                    let gone = WorldEvent::MobRemoved { mob, position };
+                    events.push(Outgoing::new(session, gone));
+                }
+                Change::Show(session, mob) => {
+                    self.sim.sights.admit(session, mob);
+                    let shown = self.shown_mob(mob, now);
+                    events.extend(shown.into_iter().map(|event| Outgoing::new(session, event)));
+                }
+            }
+        }
+        events
+    }
+}

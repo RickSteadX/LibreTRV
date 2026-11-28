@@ -49,12 +49,12 @@ fn pinata_content() -> Arc<libretrv_world::WorldContent> {
     let bullet = Prefab {
         path: BULLET.into(),
         components: vec![0x2E, 0xAE, 0x146],
-        projectile: Some(projectile),
-        spawner: Some(Spawner {
+        projectile: Some(Box::new(projectile)),
+        spawner: Some(Box::new(Spawner {
             prefab: CREATURE.into(),
             spawn_type: 1,
             ..Spawner::default()
-        }),
+        })),
         ..Prefab::default()
     };
     // MaxHealth, and the damage taken factors at 1 (FACT, the install's piñatas).

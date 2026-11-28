@@ -68,6 +68,92 @@ pub struct Config {
     /// What trvd records of the client's calls, its own issues and what players use.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
+    /// How trvd frames and relays what it sends, and the byte budget it warns about.
+    #[serde(default)]
+    pub network: NetworkConfig,
+}
+
+/// `network`: how the world connection's frames and relays go out, and the optional budget the
+/// byte accounting warns about (`trvctl net`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct NetworkConfig {
+    /// One world frame per player per think (40 ms): the relays of a think, the `Confirm`s and
+    /// `Ping` answers join, as the official server sent one frame about every 40.7 ms. Fewer,
+    /// fuller packets for at most a think more latency. Off by default.
+    pub frame_per_think: bool,
+    /// A moving player's velocity goes to the others once it differs from the one they were last
+    /// told by more than this, in blocks per second, 0 to 8; 1 by default, the client authority's
+    /// own rule. 0 sends it with every movement update.
+    pub velocity_deadband: f32,
+    /// How many milliseconds of a connection's measured drain its outbox may hold before the
+    /// movement relays waiting for it are replaced by newer ones, 0 (off: only past half the
+    /// outbox) or 20 to 5000; 250 by default. It binds only while the socket holds the
+    /// connection back (`net.ipv4.tcp_notsent_lowat` makes that early).
+    pub outbox_latency_ms: u64,
+    /// The bytes trvd may move in a period, both ways; warned about at 50, 75 and 90 %, never
+    /// enforced. Absent (the default), none.
+    pub budget: Option<BudgetConfig>,
+}
+
+impl Eq for NetworkConfig {}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            frame_per_think: false,
+            velocity_deadband: crate::world::host::DEFAULT_VELOCITY_DEADBAND,
+            outbox_latency_ms: u64::try_from(
+                crate::world::host::DEFAULT_OUTBOX_LATENCY.as_millis(),
+            )
+            .unwrap_or(250),
+            budget: None,
+        }
+    }
+}
+
+/// `network.budget`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetConfig {
+    /// The bytes, in MiB, at least 1.
+    pub mb: u64,
+    /// `day` (the default) or `month`, in UTC.
+    #[serde(default = "default_budget_period")]
+    pub period: crate::traffic::BudgetPeriod,
+}
+
+fn default_budget_period() -> crate::traffic::BudgetPeriod {
+    crate::traffic::BudgetPeriod::Day
+}
+
+/// The largest `network.velocity_deadband`, in blocks per second; ours.
+const MAX_VELOCITY_DEADBAND: f32 = 8.0;
+
+/// The range of a non-zero `network.outbox_latency_ms`; ours.
+const OUTBOX_LATENCY_RANGE: std::ops::RangeInclusive<u64> = 20..=5000;
+
+impl NetworkConfig {
+    /// How the world host relays movement and hands world events out.
+    pub(crate) fn relaying(&self) -> crate::world::host::Relaying {
+        crate::world::host::Relaying {
+            lanes: crate::world::host::LaneSettings {
+                per_think: self.frame_per_think,
+                latency: (self.outbox_latency_ms > 0)
+                    .then(|| Duration::from_millis(self.outbox_latency_ms)),
+            },
+            velocity_deadband: (self.velocity_deadband > 0.0).then_some(self.velocity_deadband),
+        }
+    }
+
+    /// The budget as the accounting takes it.
+    #[must_use]
+    pub fn budget(&self) -> Option<crate::Budget> {
+        self.budget.map(|budget| crate::Budget {
+            bytes: budget.mb.saturating_mul(1 << 20),
+            period: budget.period,
+        })
+    }
 }
 
 /// `telemetry`: trvd's own record of the client calls it leaves unanswered, its potential
@@ -165,6 +251,17 @@ pub struct WorldConfig {
     /// world and it goes once its last player has left; 0 keeps every world, 120 by default.
     #[serde(default = "default_world_lifetime")]
     pub lifetime: u64,
+    /// Minutes an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty
+    /// before it stops, its thread and port freed; it comes back as it was at its next visit
+    /// within its lifetime (`libretrv_world::Registry::stop_idle`). 0 keeps them; 10 by default.
+    /// Every empty world sleeps whatever this says.
+    #[serde(default = "default_world_idle_stop")]
+    pub idle_stop: u64,
+    /// Whether a world that falls asleep lets go of its ground's caches (the encoded columns, the
+    /// cell classes, the cell, cave and prop memos and the dungeons' cells), made again the same
+    /// when a player comes back, at some CPU then. Off by default; on for a small machine.
+    #[serde(default)]
+    pub shed_on_rest: bool,
     /// Address (IP literal or host name) put in the world assignment sent to clients.
     pub public_world_address: String,
     /// Where the block palette and the class table come from. trvd builds its players from the
@@ -230,10 +327,24 @@ pub struct WorldConfig {
     #[serde(default)]
     pub map_stream: bool,
     /// How far around a player columns are streamed, in blocks, a circle of whole columns
-    /// ([`libretrv_world::stream::within_reach`]); a column that leaves it is forgotten and goes again
-    /// when it comes back. 16 to 512, 192 by default (the official hub's circle of 12 columns).
+    /// ([`libretrv_world::stream::within_reach`]), or the player's draw distance when its client
+    /// reports a smaller one (at least 96); a column is forgotten once the client may have dropped
+    /// it ([`libretrv_world::stream`]), and goes again when it comes back. 16 to 512, 192 by
+    /// default (the official hub's circle of 12 columns).
     #[serde(default = "default_map_stream_radius")]
     pub map_stream_radius: u32,
+    /// The deflate level of the generated map columns trvd sends, 1 to 9
+    /// (`libretrv_world::ColumnTerrain::set_deflate_level`): 6 by default, the official
+    /// server's; 9 sends about 7 % fewer column bytes for about 0.3 ms more of a core per new
+    /// column (docs/worldgen.md section 8).
+    #[serde(default = "default_column_deflate_level")]
+    pub column_deflate_level: u32,
+    /// Sends the frames of every map-data connection after the entry's map data compressed
+    /// (flag 1), as the official server sent its map-data frames (`crate::world::mapdata`):
+    /// about 10 to 25 % fewer column bytes, for some 40 µs of CPU a column and about 300 KiB a
+    /// player of zlib state. On by default; `false` sends them plain, as before.
+    #[serde(default = "default_map_deflate")]
+    pub map_deflate: bool,
     /// A map-column file written by `trvcap map-columns`: the official columns a capture's walk
     /// around the hub received ([`crate::world::columns::CapturedColumns`]). Needs
     /// `map_stream: true`. Absent (the default), every column past the entry's plaza is generated.
@@ -500,6 +611,12 @@ pub struct TimeoutsConfig {
     /// How long a world assignment waits for the client's world connection.
     #[serde(default = "default_world_login_timeout")]
     pub world_login: u64,
+    /// Interval of the pings trvd sends on each map-data connection, in milliseconds: 527 by
+    /// default, the official cadence (OBSERVED). The client only echoes them, with no watchdog
+    /// (FACT): 10000 to 30000 saves some 1.1 MB an hour a player both ways; the map round trip
+    /// that `trvctl` and the telemetry show is then sampled that seldom. 100 to 60000.
+    #[serde(default = "default_mapdata_ping_ms")]
+    pub mapdata_ping_ms: u64,
 }
 
 impl Default for TimeoutsConfig {
@@ -510,9 +627,17 @@ impl Default for TimeoutsConfig {
             dead_peer: default_dead_peer(),
             keepalive: default_keepalive(),
             world_login: default_world_login_timeout(),
+            mapdata_ping_ms: default_mapdata_ping_ms(),
         }
     }
 }
+
+fn default_mapdata_ping_ms() -> u64 {
+    u64::try_from(crate::protocol::MAPDATA_PING_PERIOD.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The shortest and longest map-data ping interval `timeouts.mapdata_ping_ms` takes, in ms.
+const MAPDATA_PING_MS: std::ops::RangeInclusive<u64> = 100..=60_000;
 
 fn default_contests() -> bool {
     true
@@ -526,8 +651,20 @@ fn default_world_lifetime() -> u64 {
     120
 }
 
+fn default_map_deflate() -> bool {
+    true
+}
+
+fn default_world_idle_stop() -> u64 {
+    10
+}
+
 fn default_map_stream_radius() -> u32 {
     crate::world::columns::STREAM_RADIUS
+}
+
+fn default_column_deflate_level() -> u32 {
+    libretrv_content::kiwi::COLUMN_DEFLATE_LEVEL
 }
 
 fn default_starter_class() -> String {
@@ -611,10 +748,13 @@ fn default_dead_peer() -> u64 {
     60
 }
 
-/// The official AS sends a keepalive every 2.0 s and the client answers each with a ping (S1,
-/// docs/research/s1-capture-results.md section 4.2).
+/// The official AS sent a keepalive every 2.0 s and the client answers each with a ping (S1,
+/// docs/research/s1-capture-results.md section 4.2), but the client watches no silence: its
+/// `NET_KEEPALIVE` handler only echoes, and its connections keep no receive timer (FACT,
+/// `FUN_140285100`, the network poll's three timer lists). Nothing in trvd needs the 2 s either
+/// (dead peers are `dead_peer`'s), so the default keeps the AS quiet: 30 s.
 fn default_keepalive() -> u64 {
-    2
+    30
 }
 
 fn default_world_login_timeout() -> u64 {
@@ -751,7 +891,33 @@ impl Config {
         self.check_limits(&mut issues);
         self.check_timeouts(&mut issues);
         self.check_telemetry(&mut issues);
+        self.check_network(&mut issues);
         issues.0
+    }
+
+    fn check_network(&self, issues: &mut Issues) {
+        let network = &self.network;
+        let deadband = network.velocity_deadband;
+        if !(0.0..=MAX_VELOCITY_DEADBAND).contains(&deadband) {
+            issues.push(
+                "network.velocity_deadband",
+                format!("must be 0 to {MAX_VELOCITY_DEADBAND} blocks per second"),
+            );
+        }
+        let latency = network.outbox_latency_ms;
+        if latency != 0 && !OUTBOX_LATENCY_RANGE.contains(&latency) {
+            issues.push(
+                "network.outbox_latency_ms",
+                format!(
+                    "must be 0 (off) or {} to {} ms",
+                    OUTBOX_LATENCY_RANGE.start(),
+                    OUTBOX_LATENCY_RANGE.end()
+                ),
+            );
+        }
+        if network.budget.is_some_and(|budget| budget.mb == 0) {
+            issues.push("network.budget.mb", "must be at least 1 MiB");
+        }
     }
 
     /// Where the telemetry files go: `telemetry.dir`, else `telemetry` beside the database.
@@ -856,6 +1022,7 @@ impl Config {
             dead_peer: Duration::from_secs(self.timeouts.dead_peer),
             keepalive: Duration::from_secs(self.timeouts.keepalive),
             world_login: Duration::from_secs(self.timeouts.world_login),
+            mapdata_ping: Duration::from_millis(self.timeouts.mapdata_ping_ms),
             ..crate::Timeouts::default()
         };
         (limits, timeouts)
@@ -1020,6 +1187,12 @@ impl Config {
                 "needs world.map_stream: true: the captured columns are streamed past the entry's",
             );
         }
+        if !(1..=9).contains(&world.column_deflate_level) {
+            issues.push(
+                "world.column_deflate_level",
+                format!("must be 1 to 9, not {}", world.column_deflate_level),
+            );
+        }
         let range = crate::world::columns::STREAM_RADIUS_RANGE;
         if !range.contains(&world.map_stream_radius) {
             issues.push(
@@ -1168,6 +1341,13 @@ impl Config {
                 ),
             );
         }
+        if timeouts.idle > 0 && timeouts.keepalive >= timeouts.idle {
+            issues.push(
+                "timeouts.keepalive",
+                "must be below timeouts.idle: the client's answers to the keepalives are all it \
+                 sends on the AS connection",
+            );
+        }
         if timeouts.world_login == 0 {
             issues.push("timeouts.world_login", "must be at least 1 second");
         }
@@ -1175,6 +1355,16 @@ impl Config {
             issues.push(
                 "timeouts.dead_peer",
                 "must be at least 1 second: it is how dead peers are found",
+            );
+        }
+        if !MAPDATA_PING_MS.contains(&timeouts.mapdata_ping_ms) {
+            issues.push(
+                "timeouts.mapdata_ping_ms",
+                format!(
+                    "must be {} to {} ms",
+                    MAPDATA_PING_MS.start(),
+                    MAPDATA_PING_MS.end()
+                ),
             );
         }
         for (key, value) in [
@@ -1348,6 +1538,7 @@ world:
             config.telemetry_dir(),
             PathBuf::from("/var/lib/trvd/telemetry")
         );
+        assert_eq!(config.network, NetworkConfig::default());
     }
 
     #[test]
@@ -1368,7 +1559,18 @@ world:
         assert_eq!(limits.max_client_frame, 1 << 20);
         assert_eq!(timeouts.idle, None, "no client-silence limit by default");
         assert_eq!(timeouts.dead_peer, Duration::from_secs(60));
-        assert_eq!(timeouts.keepalive, Duration::from_secs(2));
+        assert_eq!(timeouts.keepalive, Duration::from_secs(30), "a quiet AS");
+        assert_eq!(timeouts.mapdata_ping, crate::protocol::MAPDATA_PING_PERIOD);
+        assert!(config.world.map_deflate, "map-data frames compressed");
+        assert_eq!(config.network, NetworkConfig::default());
+        let relaying = config.network.relaying();
+        assert!(!relaying.lanes.per_think, "frames as they come");
+        assert_eq!(
+            relaying.velocity_deadband,
+            Some(1.0),
+            "the authority's rule"
+        );
+        assert_eq!(config.network.budget(), None);
         assert_eq!(config.world.content, ContentSource::Install);
         assert_eq!(config.world.starter_class, "knight", "the default starter");
         assert_eq!(config.world.spawn_templates, None, "no spawn templates");
@@ -1480,6 +1682,14 @@ admin:
                 &["timeouts.dead_peer"],
             ),
             (
+                section("timeouts", "mapdata_ping_ms: 99"),
+                &["timeouts.mapdata_ping_ms"],
+            ),
+            (
+                section("timeouts", "mapdata_ping_ms: 60001"),
+                &["timeouts.mapdata_ping_ms"],
+            ),
+            (
                 section("admin", "chat_accounts: [2, 0, -4, 2]"),
                 &[
                     "admin.chat_accounts[1]",
@@ -1496,6 +1706,14 @@ admin:
             (
                 MINIMAL.replace("/srv/trv/content/hub.world-shared.jsonl", "''"),
                 &["world.entry_content"],
+            ),
+            (
+                world("column_deflate_level: 0"),
+                &["world.column_deflate_level"],
+            ),
+            (
+                world("column_deflate_level: 10"),
+                &["world.column_deflate_level"],
             ),
             (world("starter_class: wizard"), &["world.starter_class"]),
             (world("starter_class: Knight"), &["world.starter_class"]),
@@ -1592,6 +1810,46 @@ admin:
         let (_, timeouts) = parse(&text).unwrap().runtime_limits();
         assert_eq!(timeouts.idle, Some(Duration::from_secs(90)));
         assert_eq!(timeouts.dead_peer, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn the_map_data_ping_interval_is_set_in_milliseconds() {
+        let text = format!("{MINIMAL}timeouts:\n  mapdata_ping_ms: 15000\n");
+        let (_, timeouts) = parse(&text).unwrap().runtime_limits();
+        assert_eq!(timeouts.mapdata_ping, Duration::from_secs(15));
+    }
+
+    #[test]
+    fn network_keys_are_checked_and_a_keepalive_stays_below_the_idle_limit() {
+        let text = format!(
+            "{MINIMAL}network:\n  frame_per_think: true\n  velocity_deadband: 0\n  \
+             outbox_latency_ms: 0\n  budget: {{mb: 5120, period: month}}\n"
+        );
+        let config = parse(&text).unwrap();
+        let relaying = config.network.relaying();
+        assert!(relaying.lanes.per_think);
+        assert_eq!(
+            (relaying.lanes.latency, relaying.velocity_deadband),
+            (None, None)
+        );
+        let budget = config.network.budget().unwrap();
+        assert_eq!(budget.bytes, 5120 << 20);
+        assert_eq!(budget.period, crate::BudgetPeriod::Month);
+        let text = format!(
+            "{MINIMAL}network:\n  velocity_deadband: 9\n  outbox_latency_ms: 5\n  \
+             budget: {{mb: 0}}\n"
+        );
+        assert_eq!(
+            issue_keys(&text),
+            [
+                "network.velocity_deadband",
+                "network.outbox_latency_ms",
+                "network.budget.mb"
+            ]
+        );
+        // The client's AS answers come only after keepalives.
+        let text = format!("{MINIMAL}timeouts:\n  idle: 20\n");
+        assert_eq!(issue_keys(&text), ["timeouts.keepalive"]);
     }
 
     #[test]

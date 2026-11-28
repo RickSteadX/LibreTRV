@@ -37,7 +37,7 @@
 //!
 //! Research: docs/research/s8-mob-motion.md and docs/research/s8-mob-attacks.md.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -197,6 +197,38 @@ pub fn crowding(here: [f32; 3], others: impl IntoIterator<Item = [f32; 3]>) -> [
     }
 }
 
+/// The live mobs by the square of [`CROWD_RADIUS`] they stand in on the ground plane: what may
+/// crowd a mob stands in the squares about its own ([`crowding`] counts none farther).
+pub(crate) struct CrowdSquares(HashMap<[i32; 2], Vec<usize>>);
+
+impl CrowdSquares {
+    /// The squares of `live`, each mob by its index there.
+    pub(crate) fn new<T>(live: &[(T, [f32; 3])]) -> Self {
+        let mut squares: HashMap<[i32; 2], Vec<usize>> = HashMap::new();
+        for (index, (_, at)) in live.iter().enumerate() {
+            squares.entry(Self::square(*at)).or_default().push(index);
+        }
+        Self(squares)
+    }
+
+    fn square(at: [f32; 3]) -> [i32; 2] {
+        [at[0], at[2]].map(|axis| (axis / CROWD_RADIUS).floor() as i32)
+    }
+
+    /// The indices of the mobs in the squares about `at`'s, rising: in their order in `live`.
+    pub(crate) fn near(&self, at: [f32; 3]) -> impl Iterator<Item = usize> {
+        let [x, z] = Self::square(at);
+        let about = (x - 1..=x + 1).flat_map(|x| (z - 1..=z + 1).map(move |z| [x, z]));
+        let mut near: Vec<usize> = about
+            .filter_map(|at| self.0.get(&at))
+            .flatten()
+            .copied()
+            .collect();
+        near.sort_unstable();
+        near.into_iter()
+    }
+}
+
 /// How a mob attacks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobAttack {
@@ -291,7 +323,7 @@ pub fn firefly_bullet() -> Prefab {
     Prefab {
         path: "abilities/npc/firefly_shoot_bullet".to_owned(),
         components: vec![TRANSFORM_COMPONENT, PROJECTILE_COMPONENT],
-        projectile: Some(Projectile::default()),
+        projectile: Some(Box::new(Projectile::default())),
         gravity: Some(0.0),
         ..Prefab::default()
     }
@@ -815,7 +847,7 @@ impl MobKind {
         let mut moves = boss_moves(mob, prefab, reach, prefabs, tables, data).into_iter();
         let boss = behaviour.is_some_and(|behaviour| behaviour.is("meleeBoss"));
         let casts = |used: &Prefab| {
-            let cast = used.self_cast.as_ref();
+            let cast = used.self_cast.as_deref();
             cast.is_some_and(|cast| cast_ends(keys, prefab, cast).is_some())
         };
         // A state read runs whole what its keys apply; a timed use's states must be read.
@@ -937,7 +969,7 @@ impl MobKind {
         });
         let shooter = prefabs
             .get(&mob.ability)
-            .and_then(|ability| ability.shooter.as_ref())
+            .and_then(|ability| ability.shooter.as_deref())
             .filter(|shooter| {
                 let bullet = shooter.bullets.first().and_then(|path| prefabs.get(path));
                 bullet.is_some_and(|bullet| bullet.projectile.is_some())
@@ -1053,9 +1085,9 @@ fn boss_moves(
                 _ => tuning.power,
             };
             let own = prefabs.get(ability);
-            let timed = own.and_then(|own| own.timed.as_ref());
-            let cast = own.and_then(|own| own.self_cast.as_ref());
-            let channel = own.and_then(|own| own.channel.as_ref());
+            let timed = own.and_then(|own| own.timed.as_deref());
+            let cast = own.and_then(|own| own.self_cast.as_deref());
+            let channel = own.and_then(|own| own.channel.as_deref());
             let interruptible = cast.and_then(|cast| cast_ends(keys, prefab, cast));
             let shot = shots.get(&prefab.path, ability);
             let ends = swings
@@ -1074,12 +1106,12 @@ fn boss_moves(
                     .and_then(|own| throw_ends(keys, prefab, own))
                     .map(f64::from))
                 .map(secs);
-            let cooldown = own.and_then(|own| own.swing.as_ref().map(|swing| swing.cooldown));
+            let cooldown = own.and_then(|own| own.swing.as_deref().map(|swing| swing.cooldown));
             let cooldown = cooldown.or(cast.map(|cast| cast.cooldown));
             let cooldown = cooldown.or(channel.map(|channel| channel.cooldown));
             let cooldown = cooldown.or(timed.map(|timed| timed.lasts() + timed.cooldown));
-            let cooldown = cooldown.or(own.and_then(|own| Some(own.leap.as_ref()?.cooldown)));
-            let thrown_cools = own.and_then(|own| Some(own.thrower.as_ref()?.thrower.cooldown));
+            let cooldown = cooldown.or(own.and_then(|own| Some(own.leap.as_deref()?.cooldown)));
+            let thrown_cools = own.and_then(|own| Some(own.thrower.as_deref()?.thrower.cooldown));
             let cooldown = cooldown.or(thrown_cools);
             Some(BossMove {
                 slot,
@@ -1101,7 +1133,7 @@ fn boss_moves(
 /// When `creature`'s use of `used`'s throw ends, its state read: at its `interruptible` once its
 /// `throw` has fired (FACT `LAB_1407aa750`); `None` for a state of neither, which holds its use.
 fn throw_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f32> {
-    let times = keys.get(&creature.path, &used.thrower.as_ref()?.state)?;
+    let times = keys.get(&creature.path, &used.thrower.as_deref()?.state)?;
     let [throw, end] = THROW_EVENTS.map(|event| times.first(event));
     Some(throw?.max(end?))
 }
@@ -1109,7 +1141,7 @@ fn throw_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f
 /// The latest `creature`'s use of `used`'s leap ends, its states read: at its landing's hit after
 /// its jump and its flight's [`leap::LEAP_LONGEST`] (FACT `FUN_14075d820`, `FUN_14075bfc0`).
 fn leap_ends(keys: &CreatureKeys, creature: &Prefab, used: &Prefab) -> Option<f32> {
-    let [begin, flight, landing] = &used.leap.as_ref()?.states;
+    let [begin, flight, landing] = &used.leap.as_deref()?.states;
     let jump = keys.get(&creature.path, begin)?.first(LEAP_EVENTS[0])?;
     keys.get(&creature.path, flight)?;
     let hit = keys.get(&creature.path, landing)?.first(LEAP_EVENTS[1])?;
@@ -1773,6 +1805,41 @@ impl Drawing {
 }
 
 /// One mob's mind.
+/// A brain's course over the terrain as it last set it: where it was at `since`, `since`, its
+/// velocity and whether it stood on the ground ([`Brain::over_terrain`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Course {
+    origin: [f32; 3],
+    since: Instant,
+    velocity: [f32; 3],
+    grounded: bool,
+}
+
+impl Course {
+    fn of(brain: &Brain) -> Self {
+        Self {
+            origin: brain.origin,
+            since: brain.since,
+            velocity: brain.velocity,
+            grounded: brain.grounded,
+        }
+    }
+}
+
+/// Whether a box of `bounds` goes from `from` to `to` by the axis sweeps, y then x then z, with
+/// nothing in its way.
+fn course_clear(from: [f32; 3], to: [f32; 3], bounds: [f32; 3], terrain: &impl Terrain) -> bool {
+    let mut at = from;
+    for k in [1, 0, 2] {
+        let delta = to[k] - at[k];
+        if sweep(body_box(at, bounds), k, delta, terrain).1 {
+            return false;
+        }
+        at[k] = to[k];
+    }
+    true
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Brain {
     /// The centre of its home block, at its floor.
@@ -1781,6 +1848,9 @@ pub(crate) struct Brain {
     origin: [f32; 3],
     velocity: [f32; 3],
     since: Instant,
+    /// How far its last sweep over the terrain went on its course from `origin` with nothing in
+    /// its way, and the course it was (`Brain::over_terrain`).
+    swept: Option<(Course, [f32; 3])>,
     yaw: f32,
     state: State,
     /// When it was born, plus its AI's `wake`.
@@ -1937,6 +2007,7 @@ impl Brain {
             origin: position,
             velocity: [0.0; 3],
             since: now,
+            swept: None,
             yaw,
             state: State::Idle,
             awake: now + seed.ai.wake,
@@ -2697,12 +2768,33 @@ impl Brain {
             (vy + self.gravity * dt).max(FALL_LIMIT)
         };
         let want = [vx * dt, vy * dt, vz * dt];
+        let course = Course::of(self);
+        // On a course it already swept clear, only the leg since is swept; clear, it ends where the
+        // whole sweep would, and a meeting is swept whole as before.
+        let clear = (self.swept)
+            .filter(|(swept, _)| *swept == course)
+            .is_some_and(|(_, from)| {
+                let to = [0, 1, 2].map(|k| self.origin[k] + want[k]);
+                course_clear(from, to, bounds, terrain)
+            });
         let mut at = self.origin;
-        let (fall, hit_y) = sweep(body_box(at, bounds), 1, want[1], terrain);
+        let (fall, hit_y) = if clear {
+            (want[1], false)
+        } else {
+            sweep(body_box(at, bounds), 1, want[1], terrain)
+        };
         at[1] += fall;
-        let (along_x, hit_x) = sweep(body_box(at, bounds), 0, want[0], terrain);
+        let (along_x, hit_x) = if clear {
+            (want[0], false)
+        } else {
+            sweep(body_box(at, bounds), 0, want[0], terrain)
+        };
         at[0] += along_x;
-        let (along_z, hit_z) = sweep(body_box(at, bounds), 2, want[2], terrain);
+        let (along_z, hit_z) = if clear {
+            (want[2], false)
+        } else {
+            sweep(body_box(at, bounds), 2, want[2], terrain)
+        };
         at[2] += along_z;
         let mut velocity = [vx, vy, vz];
         let mut stepped = false;
@@ -2778,10 +2870,14 @@ impl Brain {
             (self.pulled, self.pull_blocked) = ([0.0; 2], [0.0; 2]);
         }
         if at == self.position(now) && velocity == self.velocity && grounded == self.grounded {
+            // The same course on: the next tick sweeps on from here.
+            let swept = !(hit_x || hit_y || hit_z || stepped);
+            self.swept = swept.then_some((course, at));
             return;
         }
         self.origin = at;
         self.since = now;
+        self.swept = None;
         self.grounded = grounded;
         if velocity != self.velocity {
             self.velocity = velocity;
@@ -3642,6 +3738,7 @@ impl Brain {
         } else {
             [velocity[0], self.velocity[1], velocity[2]]
         };
+        let was_moving = self.moving();
         // The pace it means, which its decisions compare against, before its effects' factor.
         self.told_speed = velocity[0].hypot(velocity[2]);
         self.meant = velocity;
@@ -3653,6 +3750,13 @@ impl Brain {
             velocity[2] * factor + push[1] + pull[1],
         ];
         (self.velocity_factor, self.pushed, self.walled) = (factor, push, false);
+        // A steer of a moving mob leaves its transform to the timer where tuning.yaml's
+        // `ai.transform_on_steer` is off (`crate::instance`'s `steered`); a start restarts the
+        // timer, a stop tells where it stands.
+        let steers = was_moving && velocity[0].hypot(velocity[2]) > 0.0;
+        if self.ai.transform_on_steer || !steers {
+            self.told_position = now;
+        }
         self.pulled = pull;
         self.origin = at;
         self.velocity = velocity;
@@ -3662,7 +3766,6 @@ impl Brain {
         if let Some(route) = &mut self.route {
             route.steered_at = at;
         }
-        self.told_position = now;
         acts.push(Act::Move {
             position: at,
             yaw: self.yaw,
@@ -3839,10 +3942,15 @@ impl Brain {
         }
     }
 
+    /// Whether crowding pushes it now ([`Brain::crowd`]).
+    pub(crate) fn crowds(&self) -> bool {
+        self.crowds && !self.dead()
+    }
+
     /// Its crowd at `now`, the live mobs but itself at `others`: the push it gives a mob crowding
     /// pushes ([`crowding`]), which its think takes up.
     pub(crate) fn crowd(&mut self, now: Instant, others: impl IntoIterator<Item = [f32; 3]>) {
-        if self.crowds && !self.dead() {
+        if self.crowds() {
             self.crowd = crowding(self.position(now), others);
         }
     }

@@ -111,6 +111,7 @@ mod grow;
 mod guard;
 mod instance;
 pub mod inventory;
+mod kept;
 pub mod liquids;
 pub mod locks;
 pub mod loot;
@@ -157,10 +158,9 @@ pub use block::{
 pub use class::{ClassCatalog, ClassEntry, ClassId};
 pub use columns::{
     AIR_CELL, BaseColumn, Beyond, COLUMN_EDGE, COLUMN_HEIGHT, ColumnData, ColumnOverride,
-    ColumnSet, ColumnTerrain, ENCODED_COLUMNS_BYTES, EncodedColumn, FlatSummary, HARD_PLAZA_KIND,
-    KiwiShell, MARKED_KINDS, MemoCounts, NO_ITEM_CELL_BIT, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT,
-    SKY_LIGHT, SOLID_LIGHT, ShellTemplate, block_cell, column_index, column_origin, marked_cell,
-    material_cell, open_cell,
+    ColumnSet, ColumnTerrain, EncodedColumn, FlatSummary, HARD_PLAZA_KIND, KiwiShell, MARKED_KINDS,
+    MemoCounts, NO_ITEM_CELL_BIT, OPEN_PLAZA_KIND, PROTECTED_CELL_BIT, SKY_LIGHT, SOLID_LIGHT,
+    ShellTemplate, block_cell, column_index, column_origin, marked_cell, material_cell, open_cell,
 };
 pub use combat::{EngineMelee, HitForm, HitKind, RespawnRefusal, Strike, StrikeOutcome};
 pub use content::{CHALLENGE_REWARD, MOB_DROPS, Shown, WorldContent};
@@ -184,7 +184,7 @@ pub use geom::{
 pub use grants::{GrantError, HeldChange};
 pub use guard::{EditCause, EditTarget, PLACE_DAMAGE_TYPE, Protection};
 pub use instance::{
-    EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, StampedCell,
+    EditApplied, Health, InitialArea, Instance, InstanceConfig, InstanceSetup, Rest, StampedCell,
 };
 pub use inventory::{
     ContainerKind, FishData, Inventory, InventoryChange, InventoryRefusal, InventoryUpdate, Item,
@@ -204,7 +204,7 @@ pub use registry::{
     ObjectRemoval, ObjectsPlaced, ObjectsRemoved, PlayerSeed, ProtectionSwitch, Registry,
     RegistryOptions, ResetOutcome, SaveSummary, ServedWorlds, StampOutcome, ToolHits,
     TransferDecision, TransferOutcome, UnstampOutcome, WorldFactory, WorldSpec, WorldTarget,
-    world_expired,
+    stops_idle, world_expired,
 };
 pub use stream::StreamSettings;
 pub use terrain::{FlatTerrain, TerrainGenerator};

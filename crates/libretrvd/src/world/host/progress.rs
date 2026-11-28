@@ -191,6 +191,8 @@ impl WorldHost {
             Some(session) => {
                 let gain = matches!(change, ProgressChange::Gain(_));
                 self.progress_told(store, session, class, wire, (before, after), (gained, gain));
+                // An admin's change is stored at once, a kill's at the next flush.
+                self.write_progress(store, Some(account));
             }
             None => self.store_progress(store, account, wire, after),
         }
@@ -244,7 +246,7 @@ impl WorldHost {
                 return;
             }
         };
-        self.store_progress(store, account, wire, after);
+        self.progress_later(account, wire, after);
         if gain {
             self.score(session, super::boards::Source::Xp, f64::from(gained));
         }

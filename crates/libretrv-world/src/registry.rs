@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use libretrv_content::tables::{DamageInfo, Modifier, SPROUT_KIND};
@@ -841,9 +841,14 @@ pub enum Act {
 
 /// The worlds trvd serves, each in a registry of its own on a thread of its own: trvd keeps
 /// the set and every registry reads it, so that a lobby's portal stays open on a run another
-/// registry holds ([`Registry::close_portals`]). Cheap to clone: the clones share the set.
+/// registry holds ([`Registry::close_portals`]); and the keepsakes of the worlds stopped idle,
+/// which their next load takes back wherever it runs ([`Registry::stop_idle`]). Cheap to clone:
+/// the clones share them.
 #[derive(Debug, Clone, Default)]
-pub struct ServedWorlds(Arc<std::sync::RwLock<BTreeSet<WorldId>>>);
+pub struct ServedWorlds {
+    served: Arc<std::sync::RwLock<BTreeSet<WorldId>>>,
+    kept: Arc<Mutex<BTreeMap<WorldId, crate::instance::Keepsake>>>,
+}
 
 impl ServedWorlds {
     /// `world` is served.
@@ -859,16 +864,26 @@ impl ServedWorlds {
     /// Whether `world` is served.
     pub fn contains(&self, world: WorldId) -> bool {
         let set = self
-            .0
+            .served
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         set.contains(&world)
     }
 
+    /// Whether `world` stopped idle and waits for its next load, which takes back its keepsake
+    /// ([`Registry::stop_idle`]).
+    pub fn stopped(&self, world: WorldId) -> bool {
+        self.kept().contains_key(&world)
+    }
+
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, BTreeSet<WorldId>> {
-        self.0
+        self.served
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, BTreeMap<WorldId, crate::instance::Keepsake>> {
+        (self.kept.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -907,6 +922,16 @@ impl Drop for Registry {
             );
         }
     }
+}
+
+/// Whether a world of `kind` stops once it has been empty for `world.idle_stop` and comes back as
+/// it was ([`Registry::stop_idle`]): an adventure world, the Sky Realm, the Shadow Tower's lobby.
+#[must_use]
+pub fn stops_idle(kind: WorldKind) -> bool {
+    matches!(
+        kind,
+        WorldKind::Adventure | WorldKind::SkyRealm | WorldKind::TowerLobby
+    )
 }
 
 /// Whether `world` is past `lifetime` from its making at the Unix second `now`: only a hub, an
@@ -1586,7 +1611,9 @@ impl Registry {
                 let made = TierWorld::new(tier, seed);
                 let name = free_name(store, &tier.world_name())?;
                 let spec = WorldSpec::tier(&name, made);
-                self.renew(store, &spec, previous.as_ref())?.id
+                let world = self.renew(store, &spec, previous.as_ref())?.id;
+                self.drop_stopped(store, previous.as_ref());
+                world
             }
         };
         self.load(store, world)?;
@@ -1609,11 +1636,27 @@ impl Registry {
             previous => {
                 let name = free_name(store, SKY_WORLD_NAME)?;
                 let spec = WorldSpec::tier(&name, TierWorld::sky(seed));
-                self.renew(store, &spec, previous.as_ref())?.id
+                let world = self.renew(store, &spec, previous.as_ref())?.id;
+                self.drop_stopped(store, previous.as_ref());
+                world
             }
         };
         self.load(store, world)?;
         Ok(world)
+    }
+
+    /// The expired `previous` a fresh world took over from goes with its rows, as an expired world
+    /// does once empty ([`Registry::end_expired_worlds`]), when no registry serves it: one stopped
+    /// idle ([`Registry::stop_idle`]).
+    fn drop_stopped(&mut self, store: &mut Store, previous: Option<&World>) {
+        let Some(previous) = previous else {
+            return;
+        };
+        let world = previous.id;
+        if !self.instances.contains_key(&world) && !self.served.contains(world) {
+            self.drop_world(store, world);
+            info!(world = %world, "an expired world stopped idle ended");
+        }
     }
 
     /// Whether `world` is past [`RegistryOptions::world_lifetime`] at the Unix second `now`
@@ -1793,6 +1836,8 @@ impl Registry {
             Recipe::of(tier, version)?.validate()?;
         }
         self.unload(store, world)?;
+        // What an idle stop kept of the old ground goes with it (Registry::stop_idle).
+        self.served.kept().remove(&world);
         let removed = store
             .worlds()
             .regenerate(actor, world, i64::from(seed), recipe)?;
@@ -1861,6 +1906,10 @@ impl Registry {
         instance.set_void_rescue(self.void_rescue);
         instance.set_class_numbers(self.class_blocks.clone());
         instance.set_club(club);
+        // A world stopped idle comes back as it was (Registry::stop_idle).
+        if let Some(kept) = self.served.kept().remove(&world) {
+            instance.come_back(kept);
+        }
         // Its community chests' storage, which their spawns show (crate::chests).
         let chests: Vec<ObjectId> = instance
             .objects()
@@ -2091,6 +2140,7 @@ impl Registry {
     /// its rows (`libretrv_store::Worlds::delete`, audited with [`RegistryOptions::server`]).
     fn drop_world(&mut self, store: &mut Store, world: WorldId) {
         self.vacant.remove(&world);
+        self.served.kept().remove(&world);
         self.initial_objects.remove(&world);
         // No player is left, so no post is in use (Registry::leave ended its trades).
         self.posts.remove(&world);
@@ -2102,6 +2152,70 @@ impl Registry {
         if let Err(error) = store.worlds().delete(self.options.server, world) {
             warn!(world = %world, %error, "a world is gone; its rows stay until trvd starts");
         }
+    }
+
+    /// Stops `world`, an adventure world, the Sky Realm or the Shadow Tower's lobby, that trvd
+    /// found empty long enough (`world.idle_stop`), when it can come back as it is
+    /// (`Instance::stops_whole`): its edits written, its keepsake kept for its next load
+    /// (`crate::instance`'s rest module), unloaded with its rows kept. Whether it stopped.
+    pub fn stop_idle(&mut self, store: &mut Store, world: WorldId, now: Instant) -> bool {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return false;
+        };
+        let kind = instance.kind();
+        if !stops_idle(kind) || instance.player_count() > 0 || !instance.stops_whole(now) {
+            return false;
+        }
+        let kept = instance.keepsake();
+        match self.unload(store, world) {
+            Ok(_) => {
+                self.served.kept().insert(world, kept);
+                info!(world = %world, %kind, "an idle world stopped; it comes back as it was");
+                true
+            }
+            Err(error) => {
+                if let Some(instance) = self.instances.get_mut(&world) {
+                    instance.restore(kept);
+                }
+                warn!(world = %world, %error, "an idle world stays loaded");
+                false
+            }
+        }
+    }
+
+    /// Loads `world`, stopped idle ([`Registry::stop_idle`]), again by its id, for what names the
+    /// world rather than its tier (an admin's command): from its rows and its keepsake, as its
+    /// next visit loads it. A world that has expired at the Unix second `now`
+    /// ([`Registry::expired`]) is not loaded: its tier's next visit makes a fresh one.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidConfig`] for a world that did not stop idle or has expired; else as
+    /// [`Registry::load`].
+    pub fn load_stopped(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        now: i64,
+    ) -> Result<(), WorldError> {
+        if self.instances.contains_key(&world) {
+            return Ok(());
+        }
+        if !self.served.stopped(world) {
+            return Err(WorldError::InvalidConfig(format!(
+                "world {world} did not stop idle"
+            )));
+        }
+        let row = store
+            .worlds()
+            .get(world)?
+            .ok_or(WorldError::UnknownWorld(world))?;
+        if self.expired(&row, now) {
+            return Err(WorldError::InvalidConfig(format!(
+                "world {world} stopped idle and has expired; its tier's next visit makes a fresh one"
+            )));
+        }
+        self.load(store, world)
     }
 
     /// Writes a world's edits and unloads it. Refused while players are in it, and for a run's
@@ -2751,7 +2865,7 @@ impl Registry {
             .player_state(session)
             .and_then(|player| player.inventory.container(ContainerKind::Build));
         bag.and_then(|bag| {
-            bag.slots().iter().position(|slot| {
+            bag.slots().position(|slot| {
                 slot.as_ref()
                     .is_some_and(|slot| slot.item.prefab.eq_ignore_ascii_case(item))
             })
@@ -2947,28 +3061,7 @@ impl Registry {
     /// the join sends the player its columns again ([`crate::stream`]). `None`, and nothing
     /// recorded, where the world is not loaded or keeps no column views.
     pub fn entry_columns(&mut self, world: WorldId, entity: EntityId) -> Option<bool> {
-        self.instances
-            .get_mut(&world)?
-            .entry_columns(entity, None)
-            .map(|(open, _)| open)
-    }
-
-    /// The entry's map columns of `world` went to the player of `entity` in the variant `open`
-    /// names without [`Registry::entry_columns`] (trvd: its map-data connection gave up waiting
-    /// for the store thread and sent the entry as captured, the protected variant). Recorded for
-    /// the player's join as [`Registry::entry_columns`] records; for a player that joined already
-    /// and holds columns, a variant other than the one in force queues its columns to go again,
-    /// and its session is returned ([`Registry::resend_due`]).
-    pub fn entry_columns_sent(
-        &mut self,
-        world: WorldId,
-        entity: EntityId,
-        open: bool,
-    ) -> Option<SessionId> {
-        self.instances
-            .get_mut(&world)?
-            .entry_columns(entity, Some(open))
-            .and_then(|(_, stale)| stale)
+        self.instances.get_mut(&world)?.entry_columns(entity)
     }
 
     /// The next map columns the player of `session` is sent again after a protection switch
@@ -2981,6 +3074,16 @@ impl Registry {
         self.located_mut(session)
             .map(|instance| instance.resend_due(session, budget))
             .unwrap_or_default()
+    }
+
+    /// The client of `entity`'s player in `world` reported its draw distance, `draw` blocks
+    /// (`0x0E7F02AC` f0, FACT): map streaming sends it columns within that distance and forgets a
+    /// column only once the client may have dropped it ([`crate::stream`]). Before the player
+    /// joins, its join takes it. Nothing where the world is not loaded or keeps no column views.
+    pub fn set_draw_distance(&mut self, world: WorldId, entity: EntityId, draw: u32) {
+        if let Some(instance) = self.instances.get_mut(&world) {
+            instance.set_draw_distance(entity, draw);
+        }
     }
 
     /// The player of `session` lacks the map column at `origin` (`WORLD_COLUMN_REQUEST`, FACT,
@@ -2996,8 +3099,10 @@ impl Registry {
 
     /// What map streaming sends the player of `session` now ([`crate::stream`]): the columns due,
     /// nearest first, at most `budget` ([`crate::WorldEvent::ColumnsDue`]), then their objects; a
-    /// `budget` of 0 sends none and keeps it unsettled. A trade or listing of the player's at a
-    /// placed post whose column it no longer holds is cancelled then (`crate::trade`; ours).
+    /// `budget` of 0 sends none and only forgets the columns its client may have dropped (trvd
+    /// calls with every movement update, so that no position goes unseen). A trade or listing of
+    /// the player's at a placed post whose column it no longer holds is cancelled then
+    /// (`crate::trade`; ours).
     pub fn columns_due(&mut self, session: SessionId, budget: usize) -> Vec<Outgoing> {
         let mut events = self
             .located_mut(session)
@@ -3005,6 +3110,17 @@ impl Registry {
             .unwrap_or_default();
         events.extend(self.leave_posts_out_of_view(session, Instant::now()));
         events
+    }
+
+    /// Whether map streaming may still have columns due to the player of `session`
+    /// ([`crate::stream`]): its last [`Registry::columns_due`] left some unsent (the ground pool
+    /// had not made them yet, or they were past its budget), or had no budget where it stood
+    /// then. A column the pool makes goes at the next call, so trvd calls again at every think
+    /// while this holds, not only with a movement update; false before the first call, for a
+    /// player in no world and in a world that streams nothing.
+    pub fn stream_waits(&self, session: SessionId) -> bool {
+        self.located(session)
+            .is_ok_and(|(_, instance)| instance.stream_waits(session))
     }
 
     // spawned mobs (crate::mobs)
@@ -3049,8 +3165,10 @@ impl Registry {
     }
 
     /// The live mobs of the world of `session`'s player as a newcomer is shown them at `now`, in
-    /// spawn order: birth ([`crate::WorldEvent::MobSpawned`]), activation, effects, then its move,
-    /// state and health where they differ.
+    /// spawn order: those it is shown, the ones near it at its join (tuning.yaml's
+    /// `world.mob_view_enter`; the others as it comes near them), each its birth
+    /// ([`crate::WorldEvent::MobSpawned`]), activation, effects, then its move, state and health
+    /// where they differ.
     ///
     /// # Errors
     ///
@@ -3916,6 +4034,62 @@ impl Registry {
         events.extend(self.craft_due(now));
         events.extend(self.tend_gardens(now));
         events
+    }
+
+    /// When its worlds must think next ([`crate::Rest`]): busy while one of them is
+    /// (`Instance::rest`) or acts or trade ends wait for the host; else until the earliest
+    /// cornerstone reply and the first gardens' sweep (`Registry::tend_gardens`) that grows a
+    /// standing garden.
+    pub fn rest(&self, now: Instant) -> crate::Rest {
+        use crate::Rest;
+        if !self.acts.is_empty() || !self.trade_ends.is_empty() {
+            return Rest::Busy;
+        }
+        let mut rest = Rest::Until(None);
+        for instance in self.instances.values() {
+            rest = rest.and(instance.rest());
+            if rest == Rest::Busy {
+                return rest;
+            }
+        }
+        // The next sweep, now when this period's has not run, else the next period's start; a
+        // garden due later grows at the first period's start at or after its due.
+        let sweep = self.content.data.tuning().gardening.sweep_ms.max(1);
+        let wall = self.wall_ms(now);
+        let period = wall.div_euclid(sweep);
+        let next = if self.garden_swept == Some(period) {
+            (period + 1) * sweep
+        } else {
+            wall
+        };
+        let grows = |due: i64| {
+            if due <= next {
+                next
+            } else {
+                due.div_euclid(sweep) * sweep + if due.rem_euclid(sweep) == 0 { 0 } else { sweep }
+            }
+        };
+        let dues = self.instances.values().flat_map(Instance::garden_dues);
+        let swept = dues.map(grows).min().map(|at| {
+            let ms = u64::try_from(at.saturating_sub(wall)).unwrap_or(0);
+            now + std::time::Duration::from_millis(ms)
+        });
+        rest.until(swept)
+    }
+
+    /// Its adventure worlds let go of their ground's caches (`Instance::shed`), each made again
+    /// the same when read again: what resting worlds give back (`world.shed_on_rest`).
+    pub fn shed(&self) {
+        self.instances.values().for_each(Instance::shed);
+    }
+
+    /// Whether anything waits for [`Registry::flush_due`]: a world's edit, killed resident or
+    /// cornerstone, a pending save, a player's items or a community chest's slots.
+    pub fn unsaved(&self) -> bool {
+        self.instances.values().any(Instance::unsaved)
+            || !self.pending_saves.is_empty()
+            || !self.unsaved_items.is_empty()
+            || self.chests.is_unsaved()
     }
 
     /// The standing cornerstones' gardens grown to the wall clock at `now` (crate::garden), once

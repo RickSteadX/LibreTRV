@@ -3313,7 +3313,7 @@ fn container_of(inventory: &Inventory, wire: u64) -> Option<&Container> {
         .into_iter()
         .find(|kind| protocol::container_wire(*kind) == wire)?;
     let container = inventory.container(kind)?;
-    let empty = || container.slots().iter().all(Option::is_none);
+    let empty = || container.slots().all(|slot| slot.is_none());
     (kind != ContainerKind::Escrow || !empty()).then_some(container)
 }
 
@@ -3834,6 +3834,29 @@ mod tests {
             return None;
         }
         Some(Install::open(root).expect("the install opens"))
+    }
+
+    #[test]
+    fn the_others_build_the_same_entity_from_what_they_are_shown() {
+        let players = PlayerBuilder::synthetic();
+        let inventory = starters(&players);
+        // The block inventory holds the starter blocks, and its slots are the owner's alone.
+        let blocks = inventory.container(ContainerKind::Build).unwrap();
+        assert!(!ContainerKind::Build.shown_to_others() && blocks.slots().any(|s| s.is_some()));
+        let ids = OwnIds {
+            entity: 9,
+            embedded: (100..100 + players.max_embedded() as u64).collect(),
+        };
+        let profile = |inventory| PlayerProfile::new("Zq", 6, [0.0; 3]).with_inventory(inventory);
+        let (whole, seen) = (
+            profile(inventory.clone()),
+            profile(inventory.seen_by_others()),
+        );
+        assert_eq!(
+            players.others_entity(&whole, &ids, 7).unwrap(),
+            players.others_entity(&seen, &ids, 7).unwrap()
+        );
+        assert_eq!(players.look(&whole), players.look(&seen));
     }
 
     #[test]

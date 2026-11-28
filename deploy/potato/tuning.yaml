@@ -1,0 +1,28 @@
+# The potato's values of data/tuning.yaml (docs/runbooks/potato.md). trvd compiles data/tuning.yaml
+# in, so set these in the tree the potato binary is built from; every key not named here keeps its
+# value. Nothing here changes how the game plays: each key bounds a cache (a dropped entry is made
+# again, the same, when next needed) or sends what the official server sent.
+
+dungeons:
+  # The cells of its placed dungeons a ground keeps (default 4 M, about 95 MiB).
+  cells_budget: 1000000
+
+caches:
+  # Dungeon pieces read from their files, every kit source's together (default 16 M cells).
+  piece_cells: 2000000
+  # Encoded map columns a world keeps (default 64 MiB); a dropped one is encoded again, about
+  # 5 to 10 ms of a Pi core.
+  column_memo_mib: 16
+  # Map columns whose cell classes a world keeps for walks and stands (default: every one).
+  kept_class_columns: 4096
+
+# A mob's chase sends its position (0x2E) only on the 1.05 s refresh, not at every start and
+# steer, as the official server did (OBSERVED s8-mob-motion): 43 % fewer bytes a chase.
+ai:
+  transform_on_steer: false
+
+# Fewer stream-circle columns' residents laid ahead a tick (default 32), nearest first: a Pi's
+# world thread never spends a whole think on a player's arrival. The waking reach is always laid
+# whole, so nothing near a player is missing.
+spawner:
+  populate_per_tick: 8

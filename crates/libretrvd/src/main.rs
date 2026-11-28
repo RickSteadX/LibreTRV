@@ -1,5 +1,6 @@
 //! The `trvd` binary: `trvd [--config PATH]` runs the server, `trvd check-config` checks
-//! a configuration. The work is in the `trvd` library.
+//! a configuration, `trvd content-pack --out DIR` writes a content pack of its install. The work
+//! is in the `trvd` library.
 //!
 //! Exit status: 0 after SIGTERM or SIGINT, 1 when startup failed or trvd stopped on its own
 //! (its admin endpoint failed; systemd's `Restart=on-failure` then restarts it), 2 for a
@@ -10,6 +11,7 @@ use std::sync::Arc;
 
 use clap::Parser;
 use libretrvd::cli::{Cli, Command};
+use libretrvd::notify::StartGrace;
 use libretrvd::{Config, Notifier, ServerBuilder, SystemdNotifier, logging, startup};
 use tracing::{error, info, warn};
 
@@ -20,16 +22,18 @@ const EXIT_FAILURE: u8 = 1;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli.command {
-        Some(Command::CheckConfig) => {
-            let mut stdout = std::io::stdout();
-            if startup::check_config(&cli.config, &mut stdout) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(EXIT_FAILURE)
-            }
+    let mut stdout = std::io::stdout();
+    let done = match &cli.command {
+        Some(Command::CheckConfig) => startup::check_config(&cli.config, &mut stdout),
+        Some(Command::ContentPack { out }) => {
+            libretrvd::content_pack::write_content_pack(&cli.config, out, &mut stdout)
         }
-        None => run(&cli),
+        None => return run(&cli),
+    };
+    if done {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_FAILURE)
     }
 }
 
@@ -60,6 +64,8 @@ fn run(cli: &Cli) -> ExitCode {
     }
     let notifier: Arc<dyn Notifier> = Arc::new(SystemdNotifier);
     notifier.status("starting: checking the install and the protocol profile");
+    // Until every listener is bound: a cold start on a small machine is slow.
+    let grace = StartGrace::start(Arc::clone(&notifier));
     // The hub entry with the players trvd builds: refused on the placeholder content, which
     // builds none.
     let loaded = startup::prepare(&config)
@@ -125,6 +131,7 @@ fn run(cli: &Cli) -> ExitCode {
             builder = builder.map_columns(columns);
         }
         let server = builder.start().await?;
+        drop(grace);
         Ok::<_, libretrvd::StartError>(server.run_until(shutdown_signal()).await)
     });
     match outcome {

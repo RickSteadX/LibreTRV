@@ -45,7 +45,7 @@ use crate::columns::{
 use crate::error::WorldError;
 use crate::worldgen::{TintField, mix, smoothstep, value_noise};
 use crate::worlds::{Biome, BiomeGen, Realm, Recipe, TierWorld, ZoneRecipe};
-use crate::zones::{Hex, Placement, ZoneLayout};
+use crate::zones::{Hex, NEIGHBOURHOOD, Placement, ZoneLayout};
 
 pub mod decorations;
 pub mod dungeons;
@@ -665,6 +665,9 @@ struct Site {
     at: [f64; 2],
 }
 
+/// The cells near a map column ([`AdventureGround::sites`]).
+type Sites = [Site; NEIGHBOURHOOD];
+
 /// A cell near a block column: its zone and its site's distance from the column's centre.
 #[derive(Debug, Clone, Copy)]
 struct Near {
@@ -705,7 +708,7 @@ pub struct AdventureGround {
     seeds: Vec<u64>,
     /// The zone of every hex up to two past the farthest the recipe places; past them the
     /// layout's own answer, which needs no noise there.
-    zones: HashMap<Hex, Option<usize>>,
+    zones: PointMap<Hex, Option<usize>>,
     /// The noise's seed, from the world's.
     seed: u64,
     /// The spawn, x and z in blocks, and its hex.
@@ -729,7 +732,13 @@ pub struct AdventureGround {
     /// Its cornerstone lots ([`lots`]).
     lots: Arc<lots::Lots>,
     /// The cells read alone lately ([`AdventureGround::cell`]).
-    cells: CellMemo,
+    cells: Recent<(i32, i32, i32), Cell>,
+    /// The profiles of the block columns read alone lately ([`AdventureGround::profile_alone`]).
+    profiles: Recent<(i32, i32), Profile>,
+    /// The decorations of the grid squares read lately ([`AdventureGround::placed_kept`]).
+    placed: Recent<(i32, i32), Option<Placed>>,
+    /// The blends of the block columns read lately ([`AdventureGround::natural_at`]).
+    naturals: Naturals,
     /// For the Sky Realm, its ground ([`sky`]), which takes the place of the land's.
     sky: Option<Arc<sky::SkyGround>>,
     /// Its ore ([`ore`]).
@@ -760,73 +769,195 @@ pub struct AdventureGround {
 /// The caves of block columns and the lowest `y` of their openings, by column.
 type CaveMemo = Mutex<PointMap<(i32, i32), (CaveColumn, i32)>>;
 
-/// The cells [`AdventureGround::cell`] read lately.
-#[derive(Default)]
-struct CellMemo(Mutex<CellGenerations>);
-
-#[derive(Default)]
-struct CellGenerations {
-    newer: PointMap<(i32, i32, i32), Cell>,
-    older: PointMap<(i32, i32, i32), Cell>,
+/// What was read lately, in two generations: once the newer holds `bound` entries it becomes
+/// the older and the older is dropped, so at most twice `bound` stay. Shared by the threads that
+/// read the ground; a clone starts empty.
+struct Recent<K, V> {
+    kept: Mutex<[PointMap<K, V>; 2]>,
+    bound: usize,
 }
 
-/// The cells of each of [`CellMemo`]'s generations (ours): some thousands of block columns'
+impl<K: std::hash::Hash + Eq, V: Clone> Recent<K, V> {
+    fn new(bound: usize) -> Self {
+        Self {
+            kept: Mutex::new([PointMap::default(), PointMap::default()]),
+            bound,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, [PointMap<K, V>; 2]> {
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        let kept = self.lock();
+        kept[0].get(key).or_else(|| kept[1].get(key)).cloned()
+    }
+
+    /// Forgets everything it keeps.
+    fn clear(&self) {
+        *self.lock() = [PointMap::default(), PointMap::default()];
+    }
+
+    fn put(&self, key: K, value: V) {
+        let mut kept = self.lock();
+        if kept[0].len() >= self.bound {
+            kept[1] = std::mem::take(&mut kept[0]);
+        }
+        kept[0].insert(key, value);
+    }
+}
+
+impl<K, V> Clone for Recent<K, V> {
+    fn clone(&self) -> Self {
+        Self {
+            kept: Mutex::new([PointMap::default(), PointMap::default()]),
+            bound: self.bound,
+        }
+    }
+}
+
+/// The cells [`AdventureGround::cell`] keeps a generation (ours): some thousands of block columns'
 /// worth around the players and the mobs, about 1 MiB.
 const CELL_MEMO: usize = 32_768;
 
-impl Clone for CellMemo {
-    fn clone(&self) -> Self {
-        Self::default()
-    }
-}
+/// The block columns whose profiles [`AdventureGround::profile_alone`] keeps a generation (ours):
+/// the columns around the players and the mobs, whose cells they read one by one, about 0.7 MiB.
+const PROFILE_MEMO: usize = 4_096;
 
-impl CellMemo {
-    fn lock(&self) -> std::sync::MutexGuard<'_, CellGenerations> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// The decoration grid squares whose decoration [`AdventureGround::placed_kept`] keeps a
+/// generation (ours): some 1,500 by 1,500 blocks, about 0.2 MiB.
+const DECOR_MEMO: usize = 4_096;
 
-    fn get(&self, at: (i32, i32, i32)) -> Option<Cell> {
-        let memo = self.lock();
-        memo.newer.get(&at).or_else(|| memo.older.get(&at)).copied()
-    }
-
-    fn put(&self, at: (i32, i32, i32), cell: Cell) {
-        let mut memo = self.lock();
-        if memo.newer.len() >= CELL_MEMO {
-            memo.older = std::mem::take(&mut memo.newer);
-        }
-        memo.newer.insert(at, cell);
-    }
-}
+/// The map columns whose blends [`Naturals`] keeps a generation (ours): 2.5 KiB each, 1.3 MiB.
+const NATURAL_MEMO: usize = 512;
 
 /// The props of the squares read lately, by prop row and square ([`AdventureGround::prop_square`]).
-#[derive(Default)]
-struct PropMemo(Mutex<HashMap<PropKey, Arc<[Placed]>>>);
+type PropMemo = Recent<(usize, i32, i32), Arc<[Placed]>>;
 
-/// A prop row's index and a square.
-type PropKey = (usize, i32, i32);
-
-/// The squares [`PropMemo`] keeps before it starts anew (ours).
+/// The squares [`PropMemo`] keeps a generation (ours).
 const PROP_MEMO: usize = 4_096;
 
-impl Clone for PropMemo {
-    fn clone(&self) -> Self {
-        Self::default()
+/// What the blend gives a block column before the floors ([`AdventureGround::natural_at`]): its
+/// zone, its height with the plateau, the water its blend gives it and whether its zone's
+/// sub-biome takes its ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Natural {
+    zone: Option<usize>,
+    height: i32,
+    wet: Wet,
+    sub: bool,
+}
+
+/// A [`Natural`] in 8 bytes, as [`Naturals`] keeps it; height 0 (under [`MIN_GROUND`]) where none
+/// is kept yet.
+#[derive(Clone, Copy, Default)]
+struct Packed {
+    height: i16,
+    lake: i16,
+    zone: u16,
+    sea: bool,
+    sub: bool,
+}
+
+impl Packed {
+    const NO_ZONE: u16 = u16::MAX;
+    const NO_LAKE: i16 = i16::MIN;
+
+    /// `natural` packed, where each of its numbers fits.
+    fn of(natural: Natural) -> Option<Self> {
+        let zone = match natural.zone {
+            Some(zone) => u16::try_from(zone)
+                .ok()
+                .filter(|&zone| zone != Self::NO_ZONE)?,
+            None => Self::NO_ZONE,
+        };
+        let lake = match natural.wet.lake {
+            Some(top) => i16::try_from(top)
+                .ok()
+                .filter(|&top| top != Self::NO_LAKE)?,
+            None => Self::NO_LAKE,
+        };
+        let height = i16::try_from(natural.height).ok().filter(|&h| h > 0)?;
+        Some(Self {
+            height,
+            lake,
+            zone,
+            sea: natural.wet.sea,
+            sub: natural.sub,
+        })
+    }
+
+    fn natural(self) -> Option<Natural> {
+        (self.height > 0).then(|| Natural {
+            zone: (self.zone != Self::NO_ZONE).then_some(usize::from(self.zone)),
+            height: i32::from(self.height),
+            wet: Wet {
+                lake: (self.lake != Self::NO_LAKE).then_some(i32::from(self.lake)),
+                sea: self.sea,
+            },
+            sub: self.sub,
+        })
     }
 }
 
-impl PropMemo {
-    fn get(&self, key: PropKey) -> Option<Arc<[Placed]>> {
-        let memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        memo.get(&key).cloned()
+/// A map column's 16 × 16 blends, by `x * 16 + z` within it, and the cells near it.
+struct NaturalTile {
+    blends: [Packed; (COLUMN_EDGE * COLUMN_EDGE) as usize],
+    sites: Option<Sites>,
+}
+
+/// The blends of the block columns read lately, by map column: the movement reads, the
+/// decorations' placing and the columns made share them.
+#[derive(Clone)]
+struct Naturals(Recent<(i32, i32), Arc<Mutex<NaturalTile>>>);
+
+impl Naturals {
+    fn new() -> Self {
+        Self(Recent::new(NATURAL_MEMO))
     }
 
-    fn put(&self, key: PropKey, placed: Arc<[Placed]>) {
-        let mut memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if memo.len() >= PROP_MEMO {
-            memo.clear();
-        }
-        memo.insert(key, placed);
+    /// The map column of the block column `(x, z)` and its index within it.
+    fn spot(x: i32, z: i32) -> ((i32, i32), usize) {
+        let [ox, oz] = column_origin(x, z);
+        // Within the column: 0 to 255.
+        ((ox, oz), ((x - ox) * COLUMN_EDGE + (z - oz)) as usize)
+    }
+
+    fn get(&self, x: i32, z: i32) -> Option<Natural> {
+        let (origin, index) = Self::spot(x, z);
+        let tile = self.0.get(&origin)?;
+        let packed = tile.lock().unwrap_or_else(PoisonError::into_inner).blends[index];
+        packed.natural()
+    }
+
+    fn put(&self, x: i32, z: i32, natural: Natural) {
+        let Some(packed) = Packed::of(natural) else {
+            return;
+        };
+        let (origin, index) = Self::spot(x, z);
+        self.tile(origin)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .blends[index] = packed;
+    }
+
+    /// The cells near the map column at `origin`, `sites` working them out the first time.
+    fn sites(&self, origin: [i32; 2], sites: impl FnOnce() -> Sites) -> Sites {
+        let tile = self.tile((origin[0], origin[1]));
+        let mut tile = tile.lock().unwrap_or_else(PoisonError::into_inner);
+        *tile.sites.get_or_insert_with(sites)
+    }
+
+    fn tile(&self, origin: (i32, i32)) -> Arc<Mutex<NaturalTile>> {
+        self.0.get(&origin).unwrap_or_else(|| {
+            let tile = Arc::new(Mutex::new(NaturalTile {
+                blends: [Packed::default(); 256],
+                sites: None,
+            }));
+            self.0.put(origin, Arc::clone(&tile));
+            tile
+        })
     }
 }
 
@@ -839,7 +970,7 @@ const CAVE_MEMO: usize = 65_536;
 /// ([`AdventureGround::mouth`]).
 struct Heights<'a> {
     ground: &'a AdventureGround,
-    sites: PointMap<(i32, i32), Vec<Site>>,
+    sites: PointMap<(i32, i32), Sites>,
     /// The heights and the water their blends give them.
     at: PointMap<(i32, i32), (i32, Wet)>,
     caves: PointMap<(i32, i32), (CaveColumn, i32)>,
@@ -869,10 +1000,11 @@ impl<'a> Heights<'a> {
     }
 
     /// The cells near the map column at `origin`.
-    fn sites(&mut self, origin: [i32; 2]) -> &[Site] {
+    fn sites(&mut self, origin: [i32; 2]) -> &Sites {
+        let ground = self.ground;
         self.sites
             .entry((origin[0], origin[1]))
-            .or_insert_with(|| self.ground.sites(origin))
+            .or_insert_with(|| ground.naturals.sites(origin, || ground.sites(origin)))
     }
 
     /// The ground's height at the block column `(x, z)` ([`AdventureGround::height`]).
@@ -885,10 +1017,19 @@ impl<'a> Heights<'a> {
         if let Some(&both) = self.at.get(&(x, z)) {
             return both;
         }
-        let ground = self.ground;
-        let both = ground.height_among(self.sites(column_origin(x, z)), x, z);
+        let natural = self.natural(x, z);
+        let both = (self.ground.padded(x, z, natural.height), natural.wet);
         self.at.insert((x, z), both);
         both
+    }
+
+    /// What the blend gives the block column `(x, z)` ([`AdventureGround::natural_at`]).
+    fn natural(&mut self, x: i32, z: i32) -> Natural {
+        let ground = self.ground;
+        match ground.naturals.get(x, z) {
+            Some(natural) => natural,
+            None => ground.natural_of(self.sites(column_origin(x, z)), x, z),
+        }
     }
 }
 
@@ -1036,7 +1177,7 @@ impl AdventureGround {
             .unwrap_or(0)
             .clamp(0, 64)
             .saturating_add(2);
-        let mut zones = HashMap::new();
+        let mut zones = PointMap::default();
         for ring in 0..=reach.unsigned_abs() {
             let hexes = if ring == 0 {
                 vec![Hex::ORIGIN]
@@ -1068,7 +1209,10 @@ impl AdventureGround {
             reach: 0,
             rise: 0,
             read_alone: Arc::default(),
-            cells: CellMemo::default(),
+            cells: Recent::new(CELL_MEMO),
+            profiles: Recent::new(PROFILE_MEMO),
+            placed: Recent::new(DECOR_MEMO),
+            naturals: Naturals::new(),
             dungeons: Arc::default(),
             lots: Arc::default(),
             sky: None,
@@ -1077,7 +1221,7 @@ impl AdventureGround {
             harvest: HarvestField::new(seed),
             harvest_layers,
             prop_reach: 0,
-            prop_memo: PropMemo::default(),
+            prop_memo: PropMemo::new(PROP_MEMO),
             marker: None,
             ore_rise: 0,
             under_reach: CAVE_DEPTH,
@@ -1175,11 +1319,28 @@ impl AdventureGround {
         (self.ore_rise, self.under_reach) = (rise, under);
     }
 
+    /// Lets go of what it keeps of what it read, a resting world's (`crate::Instance::shed`): the
+    /// cells, profiles, decorations, blends, caves and props read lately and the dungeons' cells,
+    /// each made again the same when read again.
+    pub(crate) fn shed(&self) {
+        self.cells.clear();
+        self.profiles.clear();
+        self.placed.clear();
+        self.naturals.0.clear();
+        self.prop_memo.clear();
+        *self.memo() = PointMap::default();
+        self.shed_dungeon_cells();
+    }
+
     /// Forgets the cells and the ore read so far, once what the ground is made of changed.
     fn forget(&mut self) {
-        self.cells = CellMemo::default();
+        self.cells = self.cells.clone();
+        self.profiles = self.profiles.clone();
+        self.placed = self.placed.clone();
+        self.naturals = self.naturals.clone();
         self.ore = self.ore.clone();
-        self.prop_memo = PropMemo::default();
+        self.prop_memo = self.prop_memo.clone();
+        self.read_alone = Arc::default();
     }
 
     /// How far above a column's ground its ore stands at most.
@@ -1233,6 +1394,16 @@ impl AdventureGround {
     #[must_use]
     pub fn decorations(&self) -> &Arc<Decorations> {
         &self.decorations
+    }
+
+    /// [`AdventureGround::placed`], kept for the next reads.
+    fn placed_kept(&self, gx: i32, gz: i32) -> Option<Placed> {
+        if let Some(placed) = self.placed.get(&(gx, gz)) {
+            return placed;
+        }
+        let placed = self.placed(gx, gz);
+        self.placed.put((gx, gz), placed.clone());
+        placed
     }
 
     /// The decoration of the grid square `(gx, gz)`, if one stands there (module docs, step 6).
@@ -1346,11 +1517,15 @@ impl AdventureGround {
         if self.decorations.is_empty() {
             return found;
         }
-        let reach = self.reach + DECOR_GRID;
+        // A square's spot lies DECOR_MARGIN to DECOR_GRID - 1 - DECOR_MARGIN into it and a
+        // footprint within `reach` of its spot, so only these squares' may reach the box.
+        let reach = self.reach;
+        let first = |v: i32| v.saturating_sub(reach).saturating_add(DECOR_MARGIN);
+        let last = |v: i32| v.saturating_add(reach).saturating_sub(DECOR_MARGIN);
         let square = |v: i32| v.div_euclid(DECOR_GRID);
-        for gx in square(low[0].saturating_sub(reach))..=square(high[0].saturating_add(reach)) {
-            for gz in square(low[1].saturating_sub(reach))..=square(high[1].saturating_add(reach)) {
-                let Some(placed) = self.placed(gx, gz) else {
+        for gx in square(first(low[0]))..=square(last(high[0])) {
+            for gz in square(first(low[1]))..=square(last(high[1])) {
+                let Some(placed) = self.placed_kept(gx, gz) else {
                     continue;
                 };
                 let ([x0, z0], [x1, z1]) = placed.bounds();
@@ -1392,7 +1567,7 @@ impl AdventureGround {
     /// sampler: a candidate stands one of its family's props, drawn, in a zone of a path it names
     /// where [`AdventureGround::stand`] takes it.
     fn prop_square(&self, at: usize, row: &harvest::PropRow, gx: i32, gz: i32) -> Arc<[Placed]> {
-        if let Some(found) = self.prop_memo.get((at, gx, gz)) {
+        if let Some(found) = self.prop_memo.get(&(at, gx, gz)) {
             return found;
         }
         let props = self.decorations.props(&row.family);
@@ -1445,45 +1620,46 @@ impl AdventureGround {
     /// borders warped ([`ZoneLayout::warped_cell_at`]).
     #[must_use]
     pub fn zone_at(&self, x: i32, z: i32) -> Option<usize> {
+        match self.naturals.get(x, z) {
+            Some(natural) => natural.zone,
+            None => self.zone_anew(x, z),
+        }
+    }
+
+    /// [`AdventureGround::zone_at`], worked out.
+    fn zone_anew(&self, x: i32, z: i32) -> Option<usize> {
         let hex = self.layout.warped_cell_at(x as f32 + 0.5, z as f32 + 0.5);
         self.zone_of(hex)
     }
 
     /// The cells near the map column at `origin`: the hex its centre rounds to and the hexes of
     /// two rings around it, each with its zone and its site.
-    fn sites(&self, origin: [i32; 2]) -> Vec<Site> {
+    fn sites(&self, origin: [i32; 2]) -> Sites {
         let half = COLUMN_EDGE / 2;
         let (cx, cz) = (
             origin[0].saturating_add(half),
             origin[1].saturating_add(half),
         );
         let home = Hex::at(cx as f32, cz as f32, self.layout.hex_size());
-        std::iter::once(home)
-            .chain(home.site_ring(1))
-            .chain(home.site_ring(2))
-            .map(|hex| {
-                let [sx, sz] = self.layout.site(hex);
-                Site {
-                    zone: self.zone_of(hex),
-                    at: [f64::from(sx), f64::from(sz)],
-                }
-            })
-            .collect()
+        home.within_two().map(|hex| {
+            let [sx, sz] = self.layout.site(hex);
+            Site {
+                zone: self.zone_of(hex),
+                at: [f64::from(sx), f64::from(sz)],
+            }
+        })
     }
 
     /// The cells of `sites` with their sites' distances from the block column `(x, z)`'s centre.
-    fn near(sites: &[Site], x: i32, z: i32) -> Vec<Near> {
+    fn near(sites: &Sites, x: i32, z: i32) -> [Near; NEIGHBOURHOOD] {
         let (px, pz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
-        sites
-            .iter()
-            .map(|site| {
-                let (dx, dz) = (px - site.at[0], pz - site.at[1]);
-                Near {
-                    zone: site.zone,
-                    distance: (dx * dx + dz * dz).sqrt(),
-                }
-            })
-            .collect()
+        sites.map(|site| {
+            let (dx, dz) = (px - site.at[0], pz - site.at[1]);
+            Near {
+                zone: site.zone,
+                distance: (dx * dx + dz * dz).sqrt(),
+            }
+        })
     }
 
     /// The height field of the zone `zone` at `(x, z)`, before the blend, with how far into the
@@ -1511,8 +1687,20 @@ impl AdventureGround {
 
     /// The blended height at `(x, z)` (module docs, step 2), with its zone's lakes but before the
     /// plateau, how far into its sub-biome the zone `zone` lies there, and its water's top.
-    fn blended(&self, sites: &[Site], x: i32, z: i32, zone: Option<usize>) -> Blend {
+    fn blended(&self, sites: &Sites, x: i32, z: i32, zone: Option<usize>) -> Blend {
         let near = Self::near(sites, x, z);
+        // Each zone's field once: its cells share it, as they share its `inner`.
+        let mut fields = [(None, (0.0, 0.0)); NEIGHBOURHOOD + 1];
+        let mut known = 0;
+        let mut field_of = |zone: Option<usize>| {
+            if let Some(&(_, field)) = fields[..known].iter().find(|(of, _)| *of == zone) {
+                return field;
+            }
+            let field = self.field(zone, x, z, inner(&near, zone));
+            fields[known] = (zone, field);
+            known += 1;
+            field
+        };
         let mut nearest = (f64::INFINITY, None);
         for cell in &near {
             if cell.distance < nearest.0 {
@@ -1537,12 +1725,12 @@ impl AdventureGround {
                 continue;
             }
             let weight = smoothstep(1.0 - behind / (2.0 * reach));
-            let field = self.field(cell.zone, x, z, inner(&near, cell.zone)).0;
+            let field = field_of(cell.zone).0;
             sum += weight * field;
             weights += weight;
             sea |= cell.zone.is_none_or(|zone| self.rows[zone].ground.floods);
         }
-        let into = self.field(zone, x, z, inner(&near, zone)).1;
+        let into = field_of(zone).1;
         let own = nearest.1;
         let (height, lake) = self.with_lakes(own, x, z, sum / weights, inner(&near, own));
         Blend {
@@ -1626,7 +1814,7 @@ impl AdventureGround {
         if let Some(sky) = &self.sky {
             return self.sky_made(sky, x, z).top_solid();
         }
-        self.height_among(&self.sites(column_origin(x, z)), x, z).0
+        self.padded(x, z, self.natural_at(x, z).height)
     }
 
     /// The top of the water over the block column `(x, z)`: a lake's ([`Lakes`]), the sea's,
@@ -1643,14 +1831,44 @@ impl AdventureGround {
     /// The ground's height at the block column `(x, z)` before the dungeons' floors, and its
     /// water's top.
     fn natural(&self, x: i32, z: i32) -> (i32, i32) {
-        let blend = self.blended(&self.sites(column_origin(x, z)), x, z, None);
-        let water = self.water_of(self.zone_at(x, z), blend.wet);
-        (self.with_plateau(x, z, blend.height), water)
+        let natural = self.natural_at(x, z);
+        (natural.height, self.water_of(natural.zone, natural.wet))
+    }
+
+    /// What the blend gives the block column `(x, z)` ([`Natural`]), kept for the next reads.
+    fn natural_at(&self, x: i32, z: i32) -> Natural {
+        if let Some(natural) = self.naturals.get(x, z) {
+            return natural;
+        }
+        let origin = column_origin(x, z);
+        let sites = self.naturals.sites(origin, || self.sites(origin));
+        self.natural_of(&sites, x, z)
+    }
+
+    /// [`AdventureGround::natural_at`] worked out, `sites` the cells near its map column, and
+    /// kept.
+    fn natural_of(&self, sites: &Sites, x: i32, z: i32) -> Natural {
+        let zone = self.zone_anew(x, z);
+        let blend = self.blended(sites, x, z, zone);
+        let natural = Natural {
+            zone,
+            height: self.with_plateau(x, z, blend.height),
+            wet: blend.wet,
+            sub: blend.into >= 0.5,
+        };
+        self.naturals.put(x, z, natural);
+        natural
     }
 
     /// The ground's height at the block column `(x, z)` before the dungeons' floors.
     fn unpadded_height(&self, x: i32, z: i32) -> i32 {
-        self.natural(x, z).0
+        if let Some(natural) = self.naturals.get(x, z) {
+            return natural.height;
+        }
+        // The blend's height is the same whatever its zone: a height alone needs none.
+        let origin = column_origin(x, z);
+        let sites = self.naturals.sites(origin, || self.sites(origin));
+        self.with_plateau(x, z, self.blended(&sites, x, z, None).height)
     }
 
     /// Whether the block column `(x, z)`'s natural ground lies on the shore or under water.
@@ -1659,34 +1877,24 @@ impl AdventureGround {
         height <= water + 1
     }
 
-    /// The ground's height at the block column `(x, z)` and the water its blend gives it,
-    /// `sites` the cells near its map column.
-    fn height_among(&self, sites: &[Site], x: i32, z: i32) -> (i32, Wet) {
-        let blend = self.blended(sites, x, z, None);
-        let height = self.padded(x, z, self.with_plateau(x, z, blend.height));
-        (height, blend.wet)
-    }
-
     /// The block column's profile: its height and cells, and its caves' opening to the sky.
-    /// `sites` are the cells near its map column, `heights` the heights read so far.
+    /// `heights` are the heights read so far.
     fn profile_at(
         &self,
-        sites: &[Site],
         heights: &mut Heights<'_>,
         x: i32,
         z: i32,
         samples: &mut Samples<'_>,
     ) -> Profile {
-        let zone = self.zone_at(x, z);
-        let blend = self.blended(sites, x, z, zone);
-        let height = self.padded(x, z, self.with_plateau(x, z, blend.height));
-        heights.at.insert((x, z), (height, blend.wet));
-        let water = self.water_of(zone, blend.wet);
+        let natural = heights.natural(x, z);
+        let (zone, height) = (natural.zone, self.padded(x, z, natural.height));
+        heights.at.insert((x, z), (height, natural.wet));
+        let water = self.water_of(zone, natural.wet);
         let ground = &zone
             .map_or(Biome::Peaceful.row(), |zone| self.rows[zone])
             .ground;
         let (mut surface, mut soil) = (ground.surface, ground.soil);
-        let sub = ground.sub.filter(|_| blend.into >= 0.5);
+        let sub = ground.sub.filter(|_| natural.sub);
         if let Some(sub) = sub {
             (surface, soil) = (sub.surface, sub.soil);
         }
@@ -2331,7 +2539,7 @@ impl AdventureGround {
     /// ([`AdventureGround::column`]), kept for the next reads of it.
     #[must_use]
     pub fn cell(&self, x: i32, y: i32, z: i32) -> Cell {
-        if let Some(cell) = self.cells.get((x, y, z)) {
+        if let Some(cell) = self.cells.get(&(x, y, z)) {
             return cell;
         }
         let cell = self.cell_anew(x, y, z);
@@ -2353,16 +2561,9 @@ impl AdventureGround {
             }
             return cell;
         }
-        let mut samples = Samples::new(&self.caves);
-        let mut heights = Heights::alone(self);
-        let profile = self.profile_at(
-            &self.sites(column_origin(x, z)),
-            &mut heights,
-            x,
-            z,
-            &mut samples,
-        );
+        let profile = self.profile_alone(x, z);
         if y <= profile.height {
+            let mut samples = Samples::new(&self.caves);
             let nodes = self.ore_nodes([x, z], [x, z]);
             let cell = self.under(&profile, &mut samples, &nodes, x, y, z);
             if cell == CAVE_AIR
@@ -2557,17 +2758,16 @@ impl AdventureGround {
         profile.shaft <= profile.height
     }
 
-    /// The profile of the block column `(x, z)` read alone.
+    /// The profile of the block column `(x, z)` read alone, kept for the next reads.
     fn profile_alone(&self, x: i32, z: i32) -> Profile {
+        if let Some(profile) = self.profiles.get(&(x, z)) {
+            return profile;
+        }
         let mut samples = Samples::new(&self.caves);
         let mut heights = Heights::alone(self);
-        self.profile_at(
-            &self.sites(column_origin(x, z)),
-            &mut heights,
-            x,
-            z,
-            &mut samples,
-        )
+        let profile = self.profile_at(&mut heights, x, z, &mut samples);
+        self.profiles.put((x, z), profile);
+        profile
     }
 
     /// The column at `origin` (a multiple of 16 on both axes): its 16 × 16 profiles, then
@@ -2583,15 +2783,14 @@ impl AdventureGround {
             return sky::column_of(origin, &self.template, &self.tint, made);
         }
         let mut profiles = Vec::with_capacity((COLUMN_EDGE * COLUMN_EDGE) as usize);
-        let sites = self.sites(origin);
+        let sites = self.naturals.sites(origin, || self.sites(origin));
         let mut samples = Samples::new(&self.caves);
         let top = [origin[0] + COLUMN_EDGE - 1, origin[1] + COLUMN_EDGE - 1];
         let mut heights = Heights::new(self);
-        heights.sites.insert((origin[0], origin[1]), sites.clone());
+        heights.sites.insert((origin[0], origin[1]), sites);
         for dx in 0..COLUMN_EDGE {
             for dz in 0..COLUMN_EDGE {
                 profiles.push(self.profile_at(
-                    &sites,
                     &mut heights,
                     origin[0].saturating_add(dx),
                     origin[1].saturating_add(dz),
@@ -2718,8 +2917,22 @@ impl AdventureGround {
             }
         }
         let in_lot = self.lot_of(origin[0], origin[1]).is_some();
-        let mut column =
-            ColumnData::generated(origin, &self.template, Some(&self.tint), |x, y, z| {
+        // The highest cell that may hold a block: a profile's water, plant or canopy, or a cell
+        // put over it. A lot's base lies under its floor, the surface.
+        let mut highest = 0;
+        for profile in &profiles {
+            highest = highest.max(profile.height.max(profile.water) + 1);
+            highest = highest.max(profile.canopy.map_or(0, |(_, high, _)| high));
+        }
+        for &(_, _, y) in (grown.keys()).chain(built.keys()).chain(below.keys()) {
+            highest = highest.max(y);
+        }
+        let mut column = ColumnData::generated_below(
+            origin,
+            &self.template,
+            Some(&self.tint),
+            highest,
+            |x, y, z| {
                 let y = i32::try_from(y).unwrap_or(i32::MAX);
                 let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
                 if in_lot && let Some(base) = self.lot_cell(wx, y, wz) {
@@ -2739,7 +2952,8 @@ impl AdventureGround {
                     None
                 };
                 held.copied().unwrap_or_else(|| profile.cell(y))
-            })?;
+            },
+        )?;
         // A block entity on every plant a decoration, ore or dungeon left and on every dungeon cell
         // that carries one.
         let mut plants = Vec::new();
@@ -2907,9 +3121,7 @@ pub(crate) fn layers_around(
     zone_of: impl Fn(Hex) -> Option<usize>,
     layers: &[Vec<&'static OreLayer>],
 ) -> Vec<&'static OreLayer> {
-    let mut found: Vec<&'static OreLayer> = std::iter::once(home)
-        .chain(home.site_ring(1))
-        .chain(home.site_ring(2))
+    let mut found: Vec<&'static OreLayer> = (home.within_two().into_iter())
         .filter_map(zone_of)
         .flat_map(|zone| layers[zone].iter().copied())
         .collect();
@@ -2971,9 +3183,7 @@ impl HarvestGround for AdventureGround {
 
     fn harvest_near(&self, x: i32, z: i32) -> Vec<&'static HarvestLayer> {
         let home = Hex::at(x as f32, z as f32, self.layout.hex_size());
-        let mut found: Vec<&'static HarvestLayer> = std::iter::once(home)
-            .chain(home.site_ring(1))
-            .chain(home.site_ring(2))
+        let mut found: Vec<&'static HarvestLayer> = (home.within_two().into_iter())
             .filter_map(|hex| self.zone_of(hex))
             .flat_map(|zone| self.harvest_layers[zone].iter().copied())
             .collect();

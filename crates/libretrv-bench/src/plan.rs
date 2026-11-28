@@ -15,6 +15,8 @@ pub const LOGIN_RATE: usize = 8;
 pub const CALIBRATION: usize = 16;
 /// The most explorers a world has.
 const EXPLORERS: usize = 4;
+/// The fight profile's puppets, trvd's most ([`Profile::fighters`]).
+pub const FIGHTERS: usize = 8;
 /// The pre-explore grid's spacing in blocks, and how far past the disc its points go. Points
 /// 256 apart leave no spot farther than 181 blocks from one, under the stream reach of 192 with
 /// room for whole columns; within the disc's radius plus 300 they reach every column a walker
@@ -47,6 +49,14 @@ pub enum Profile {
     #[value(name = "world1")]
     #[serde(rename = "world1")]
     World1,
+    /// 1 tier world from 16 players up until a step fails, with one step halfway back, its
+    /// players walking on the disc of 64 round 8 puppets that fight mobs near the spawn
+    /// ([`Profile::fighters`]): the combat path and its fan-out.
+    Fight,
+    /// A potato's (a Raspberry Pi 4 or a dual-core laptop, `--split 3+1` or `1+1`, with the
+    /// potato's guards): 1 tier world from 2 players up until a step fails, with one step halfway
+    /// back, on the disc of 128.
+    Potato,
 }
 
 /// Tier worlds, with ground, mobs and streaming, or flat ones with none.
@@ -167,7 +177,29 @@ impl Profile {
                 refine: true,
                 cap: s(60 * 60),
             },
+            Self::Fight => Windows {
+                warmup: (s(15), s(60)),
+                steady: s(45),
+                baseline: s(20),
+                radius: 64.0,
+                refine: true,
+                cap: s(60 * 60),
+            },
+            Self::Potato => Windows {
+                warmup: (s(15), s(90)),
+                steady: s(45),
+                baseline: s(20),
+                radius: 128.0,
+                refine: true,
+                cap: s(60 * 60),
+            },
         }
+    }
+
+    /// The puppets that fight in each step of its tier world, shown to its players: 8 for fight,
+    /// else none.
+    pub fn fighters(self) -> usize {
+        if self == Self::Fight { FIGHTERS } else { 0 }
     }
 
     /// Its columns in the order they run, the flat ones last so that a cap cut loses them first.
@@ -189,6 +221,14 @@ impl Profile {
             }
             Self::World1 => {
                 let ladder = vec![16, 32, 48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512];
+                return vec![ColumnPlan::new(Series::Tier, 1, ladder)];
+            }
+            Self::Fight => {
+                let ladder = vec![16, 24, 32, 48, 64, 96, 128];
+                return vec![ColumnPlan::new(Series::Tier, 1, ladder)];
+            }
+            Self::Potato => {
+                let ladder = vec![2, 4, 8, 12, 16, 24, 32, 48, 64];
                 return vec![ColumnPlan::new(Series::Tier, 1, ladder)];
             }
         };
@@ -277,10 +317,16 @@ impl Ladder {
     }
 }
 
-/// The points pre-explore hops over, offsets from a world's spawn: a grid around it out to the
-/// disc of `radius` plus 300 blocks, the spawn first. 13 at the default 256, 9 at the smoke's 64.
+/// How far from a world's spawn pre-explore makes the ground for the disc of `radius`: 300 blocks
+/// past it.
+pub fn explore_reach(radius: f32) -> f32 {
+    radius + PAST_DISC
+}
+
+/// The points pre-explore hops over, offsets from a world's spawn: a grid around it out to
+/// [`explore_reach`], the spawn first. 13 at the default 256, 9 at the smoke's 64.
 pub fn explore_points(radius: f32) -> Vec<[f32; 2]> {
-    let limit = radius + PAST_DISC;
+    let limit = explore_reach(radius);
     let n = (limit / SPACING) as i32;
     let grid = (-n..=n).flat_map(|i| (-n..=n).map(move |j| [i as f32, j as f32]));
     let mut points: Vec<[f32; 2]> = grid

@@ -663,21 +663,21 @@ fn floating_eye() -> Vec<Prefab> {
     let shoot = Prefab {
         path: prefab_key(EYE_SHOOT),
         components: vec![0xBA, 0x11E],
-        shooter: Some(Shooter {
+        shooter: Some(Box::new(Shooter {
             speed: 45.0,
             life: 1.0,
             state: "melee".into(),
             bullets: vec![prefab_key(EYE_BULLET)],
             cast_modifiers: vec![modifier(8, 4, 0.6, "")],
             ..Shooter::default()
-        }),
+        })),
         brain_use: Some("Shoot".into()),
         ..Prefab::default()
     };
     let bullet = Prefab {
         path: prefab_key(EYE_BULLET),
         components: vec![0x2E, 0xAE],
-        projectile: Some(Projectile {
+        projectile: Some(Box::new(Projectile {
             life: 1.0,
             hit: DamageParameters {
                 hit: DamageInfo {
@@ -690,7 +690,7 @@ fn floating_eye() -> Vec<Prefab> {
             mask: 0x40F,
             shape: Some(MeleeShape::Sphere { radius: 0.5 }),
             ..Projectile::default()
-        }),
+        })),
         gravity: Some(0.0),
         ..Prefab::default()
     };

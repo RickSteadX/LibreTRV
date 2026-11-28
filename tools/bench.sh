@@ -2,12 +2,14 @@
 # bench.sh: trvd's load benchmark: rising numbers of made-up players walking in rising numbers
 # of worlds of a trvd of its own, on 127.0.0.2 (design: crates/libretrv-bench).
 #
-#   tools/bench.sh [smoke|standard|large|worlds64|world1] [trv-bench run flags]
+#   tools/bench.sh [smoke|standard|large|worlds64|world1|fight|potato] [trv-bench run flags]
 #   tools/bench.sh report [RUN] | compare RUN_A RUN_B [--force] | stop [RUN] | check [flags]
 #
 # standard by default, about 40 minutes; smoke about 7; large up to 3 hours and only with --yes;
 # worlds64, 1 to 8 worlds of up to 64 players each, about 25 minutes, and world1, one world up from
-# 64 players until a step fails, each with --split 12+4 (the whole machine).
+# 64 players until a step fails, each with --split 12+4 (the whole machine); fight, one world with
+# 8 fighting puppets; potato, on a small machine itself (--split 3+1 by default, or 1+1), with
+# TRV_BENCH_BIN naming a folder of cross-built trvd and trv-bench (docs/runbooks/potato.md).
 # At absolute nice 19 and with room for 65,536 open files it builds trvd and trv-bench into
 # target/agents/bench, runs `trv-bench check`, which starts nothing, and runs the sweep in a scope of its own in
 # trv_bench.slice at idle CPU weight, on the players' CPUs of the split with 3 GiB at most.
@@ -22,23 +24,28 @@ export CARGO_TARGET_DIR=$PWD/target/agents/bench
 
 # A run's report written again, two runs compared, a run's units stopped by the names its run.json
 # records, or the check: only trv-bench is built, and nothing starts.
+# TRV_BENCH_BIN: binaries built elsewhere (a potato never builds), used as they are.
+bin=${TRV_BENCH_BIN:-$CARGO_TARGET_DIR/release}
+build() { [[ -n ${TRV_BENCH_BIN-} ]] || "${low[@]}" cargo build --quiet --release -j 6 "$@"; }
 case ${1-} in
 report | compare | stop | check)
-	"${low[@]}" cargo build --quiet --release -j 6 -p libretrv-bench
-	exec "${low[@]}" "$CARGO_TARGET_DIR/release/trv-bench" "$@"
+	build -p libretrv-bench
+	exec "${low[@]}" "$bin/trv-bench" "$@"
 	;;
 esac
 
 profile=standard
 case ${1-} in
-smoke | standard | large | worlds64 | world1)
+smoke | standard | large | worlds64 | world1 | fight | potato)
 	profile=$1
 	shift
 	;;
 esac
-# The smoke runs 4+2 unless told otherwise; check and run resolve auto for the others alike.
+# The smoke runs 4+2 and the potato 3+1 unless told otherwise; check and run resolve auto for the
+# others alike.
 split=()
 [[ $profile == smoke ]] && split=(--split 4+2)
+[[ $profile == potato ]] && split=(--split 3+1)
 check=() run=()
 while (($# > 0)); do
 	case $1 in
@@ -68,8 +75,8 @@ if ! ulimit -Sn 65536; then
 	echo "bench.sh: the open-file limit cannot be raised to 65536" >&2
 	exit 1
 fi
-"${low[@]}" cargo build --quiet --release -j 6 -p libretrvd -p libretrv-bench
-bench=$CARGO_TARGET_DIR/release/trv-bench
+build -p libretrvd -p libretrv-bench
+bench=$bin/trv-bench
 
 if ! words=$("${low[@]}" "$bench" check --print-split "${split[@]}" "${check[@]}"); then
 	printf '%s\n' "$words"
@@ -85,4 +92,4 @@ stamp=$(date -u +%Y%m%dT%H%M%SZ)
 exec systemd-run --user --scope --quiet --slice trv_bench.slice \
 	--unit "trv-bench-$stamp-driver" -p "AllowedCPUs=$cpus" -p "CPUQuota=$((100 * workers))%" \
 	-p CPUWeight=idle -p "MemoryHigh=$high" -p "MemoryMax=$max" -p MemorySwapMax=0 \
-	-- "${low[@]}" "$bench" run "$profile" "${split[@]}" --trvd "$CARGO_TARGET_DIR/release/trvd" "${run[@]}"
+	-- "${low[@]}" "$bench" run "$profile" "${split[@]}" --trvd "$bin/trvd" "${run[@]}"

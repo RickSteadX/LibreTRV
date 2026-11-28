@@ -2146,7 +2146,7 @@ fn a_periodic_spawner_hits_what_its_finder_finds_at_each_fire_on_its_own_period_
         delay: 0.0,
     };
     let mut aura = Prefab {
-        finder: Some(finder_of(16, 5.0, &["Hostile"], "None")),
+        finder: Some(Box::new(finder_of(16, 5.0, &["Hostile"], "None"))),
         ..prefab(AURA, 0x108, base(10.0), EffectDetail::Pulse(pulse))
     };
     // Refreshable (f6), as a refresh needs.

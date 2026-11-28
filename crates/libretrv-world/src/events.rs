@@ -439,6 +439,19 @@ pub enum WorldEvent {
         /// Its velocity, in blocks per second.
         velocity: [f32; 3],
     },
+    /// The mob turned to `yaw` and moves at `velocity` from where its client carries it: a start or
+    /// a steer of its brain, which leaves where it is to its next [`WorldEvent::MobPosition`]
+    /// (tuning.yaml's `ai.transform_on_steer` off; OBSERVED, the official server's).
+    MobSteered {
+        /// The mob.
+        mob: EntityId,
+        /// The way it faces.
+        yaw: f32,
+        /// The way it looks, as [`WorldEvent::MobMoved`]'s.
+        look: f32,
+        /// Its velocity, in blocks per second.
+        velocity: [f32; 3],
+    },
     /// Where a moving mob is now: a correction of the client's own reckoning, which may be
     /// missed.
     MobPosition {

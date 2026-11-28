@@ -393,7 +393,6 @@ fn slots(
 ) -> Result<Vec<Val>, BuildError> {
     container
         .slots()
-        .iter()
         .enumerate()
         .map(|(at, slot)| match slot {
             None => Ok(empty_slot()),
@@ -875,7 +874,7 @@ pub fn chest_spawn(
     items: &ItemCatalog,
 ) -> Result<RawMessage, BuildError> {
     let mut run = UpdateBuilder::new();
-    if held.slots().iter().any(Option::is_some) {
+    if held.slots().any(|slot| slot.is_some()) {
         run.push(&container_body(held, items)?);
     }
     let more = run.bytes();

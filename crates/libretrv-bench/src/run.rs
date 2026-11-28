@@ -15,10 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use libretrv_admin::results::{AccountSummary, Histogram, Metrics, ServerStatus, WorldSummary};
+use libretrv_admin::results::{
+    AccountSummary, Histogram, Metrics, PuppetStatus, SeenMob, ServerStatus, WorldSummary,
+};
 use libretrv_admin::{
-    AccountAllowParams, AccountRef, AdminClient, DisplayName, GlyphAccountId, ImportSkipParams,
-    Request, WorldAssignParams, WorldCreateParams, WorldId, WorldKind, WorldName, WorldRef,
+    AccountAllowParams, AccountId, AccountRef, AdminClient, DisplayName, GlyphAccountId,
+    ImportSkipParams, MobName, PUPPET_SPAWN_MAX, PuppetActParams, PuppetAction, PuppetAddParams,
+    PuppetParams, Request, WorldAssignParams, WorldCreateParams, WorldId, WorldKind, WorldName,
+    WorldRef,
 };
 use libretrv_client::FramingKeys;
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -30,7 +34,7 @@ use crate::column::{Column, ColumnSpec};
 use crate::folder::{self, RunFolder, RunRecord, SplitFrom};
 use crate::judge::{self, Judgement, Limits, Outcome, Summary};
 use crate::plan::{
-    self, CALIBRATION, ColumnPlan, LOGIN_RATE, Ladder, Profile, Series, Step, Windows,
+    self, CALIBRATION, ColumnPlan, FIGHTERS, LOGIN_RATE, Ladder, Profile, Series, Step, Windows,
 };
 use crate::preflight::{self, Facts};
 use crate::probe::{self, LogCounts};
@@ -142,6 +146,15 @@ impl Phase {
     fn took(&mut self, part: &str, since: Instant) {
         self.times
             .insert(part.to_owned(), since.elapsed().as_secs_f64());
+    }
+}
+
+/// A task aborted when this is dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -417,6 +430,13 @@ impl Driver {
             self.halted()?;
             account(&mut admin, &mut setup, index, worlds[index % worlds.len()]).await?;
         }
+        // The fighters' accounts follow the players'.
+        let mut fighters = Vec::new();
+        for index in top..top + self.options.profile.fighters() {
+            self.halted()?;
+            fighters.push(account(&mut admin, &mut setup, index, worlds[0]).await?);
+        }
+        let fighters = (!fighters.is_empty()).then(|| (column.socket(), fighters, worlds[0]));
         setup.took("setup", began);
         self.record(&setup)?;
 
@@ -443,7 +463,7 @@ impl Driver {
             bench_cpus: self.options.split.cpus().1.len(),
         };
         let sampler = Sampler::start(watch, swarm.reader(), self.options.limits.clone())?;
-        let loaded = self.load(&mut swarm, &sampler, plan).await;
+        let loaded = self.load(&mut swarm, &sampler, plan, fighters).await;
         let mut used = Phase::new(plan, Kind::BaselineUsed, 0);
         let leaving = Instant::now();
         swarm.stop().await;
@@ -462,12 +482,14 @@ impl Driver {
         measured
     }
 
-    /// The fresh baseline, pre-explore of tier ground, and the ladder.
+    /// The fresh baseline, pre-explore of tier ground, the fighters (their admin socket, accounts
+    /// and world) and the ladder.
     async fn load(
         &mut self,
         swarm: &mut Swarm,
         sampler: &Sampler,
         plan: &ColumnPlan,
+        fighters: Option<(PathBuf, Vec<AccountId>, WorldId)>,
     ) -> Result<()> {
         let mut fresh = Phase::new(plan, Kind::BaselineFresh, 0);
         self.baseline(sampler, &mut fresh).await?;
@@ -477,6 +499,15 @@ impl Driver {
         if plan.series == Series::Tier {
             joined = self.explore(swarm, sampler, plan).await?;
         }
+        // Ended with the ladder; their puppets go with trvd's stop.
+        let _fight = fighters.map(|(socket, accounts, world)| {
+            let task = tokio::spawn(async move {
+                if let Err(error) = fight(socket, accounts, world).await {
+                    println!("the fighters stopped: {error:#}");
+                }
+            });
+            AbortOnDrop(task)
+        });
         let mut ladder = Ladder::new(plan.ladder.clone(), self.windows.refine);
         let mut last = None;
         while let Some(step) = ladder.next(last) {
@@ -880,14 +911,15 @@ async fn timed<T: DeserializeOwned>(
 }
 
 /// The ground of the world `world` of a column of `series` as trvd makes it, from the same tier
-/// and seed ([`world_params`]), for the rays' stops ([`Walk::rays`]); none for a flat world or
-/// without rays. Its zones are all a ray reads, so its fixed parts are blank.
+/// and seed ([`world_params`]), for the rays' stops ([`Walk::rays`]) and the ground walkers'
+/// height ([`Walk::ground`]); none for a flat world or without either. Its zones and heights are
+/// all they read, so its fixed parts are blank.
 fn ground_of(
     series: Series,
     world: usize,
     walk: Walk,
 ) -> Result<Option<Arc<libretrv_world::AdventureGround>>> {
-    if series != Series::Tier || !walk.rays {
+    if series != Series::Tier || !(walk.rays || walk.ground) {
         return Ok(None);
     }
     let params = world_params(series, world)?;
@@ -920,14 +952,14 @@ fn world_params(series: Series, world: usize) -> Result<WorldCreateParams> {
     })
 }
 
-/// Allows player `index`'s made-up account, skips its import and assigns it to `world`. A failure
-/// names the player by index only, never its account.
+/// Allows player `index`'s made-up account, skips its import and assigns it to `world`; gives its
+/// local id. A failure names the player by index only, never its account.
 async fn account(
     admin: &mut AdminClient,
     phase: &mut Phase,
     index: usize,
     world: WorldId,
-) -> Result<()> {
+) -> Result<AccountId> {
     let failed = |method: &str| anyhow!("{method} of player {} failed", index + 1);
     let allow = Request::AccountAllow(AccountAllowParams {
         glyph_account_id: GlyphAccountId::new(swarm::glyph(index).to_string())?,
@@ -950,7 +982,63 @@ async fn account(
     let _: IgnoredAny = timed(admin, phase, assign)
         .await
         .map_err(|_| failed("world.assign"))?;
-    Ok(())
+    Ok(account.id)
+}
+
+/// The fight profile's mob: the hub's fae, which every install's `!spawn` builds.
+const FIGHT_MOB: &str = "fae";
+/// A fighter is given 5 more mobs beside it when it sees fewer than 2 alive within 24 blocks,
+/// looked at every 5 s.
+const FIGHT_FEW: usize = 2;
+const FIGHT_REACH: f32 = 24.0;
+const FIGHT_CHECK: Duration = Duration::from_secs(5);
+/// The fighters stand on a ring this far round the spawn.
+const FIGHT_RING: f32 = 12.0;
+
+/// The fighters of `world` ([`Profile::fighters`]): a puppet of each of `accounts`, shown to the
+/// players, on a ring round the spawn, fighting the fae it spawns beside it, supplied with more
+/// every 5 s until the task ends. Errors end it, and the steps then measure no fight.
+async fn fight(socket: PathBuf, accounts: Vec<AccountId>, world: WorldId) -> Result<()> {
+    let mut admin = ready(&socket).await?;
+    let mob = MobName::new(FIGHT_MOB.to_owned())?;
+    let act =
+        |puppet: u32, action: PuppetAction| Request::PuppetAct(PuppetActParams { puppet, action });
+    let mut puppets = Vec::new();
+    for (k, account) in accounts.into_iter().enumerate() {
+        let add = Request::PuppetAdd(PuppetAddParams {
+            account: AccountRef::Id(account),
+            world: Some(WorldRef::Id(world)),
+            name: None,
+            visible: true,
+        });
+        let added: PuppetStatus = admin.call_as(&add).await?;
+        let angle = std::f32::consts::TAU * k as f32 / FIGHTERS as f32;
+        let [x, y, z] = added.position;
+        let (x, z) = (x + FIGHT_RING * angle.sin(), z + FIGHT_RING * angle.cos());
+        let _: IgnoredAny = admin
+            .call_as(&act(added.id, PuppetAction::Teleport { x, y, z }))
+            .await?;
+        puppets.push(added.id);
+    }
+    loop {
+        for &puppet in &puppets {
+            let status: PuppetStatus = admin
+                .call_as(&Request::PuppetStatus(PuppetParams { puppet }))
+                .await?;
+            let near = |seen: &&SeenMob| !seen.dying && seen.distance <= FIGHT_REACH;
+            if status.mobs.iter().filter(near).count() < FIGHT_FEW {
+                let spawn = PuppetAction::Spawn {
+                    mob: mob.clone(),
+                    count: PUPPET_SPAWN_MAX,
+                };
+                let _: IgnoredAny = admin.call_as(&act(puppet, spawn)).await?;
+            }
+            if status.mode != "fighting" {
+                let _: IgnoredAny = admin.call_as(&act(puppet, PuppetAction::Fight)).await?;
+            }
+        }
+        sleep(FIGHT_CHECK).await;
+    }
 }
 
 /// The sha256 of the file at `path`, in hex.

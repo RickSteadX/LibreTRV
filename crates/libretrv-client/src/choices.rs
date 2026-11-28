@@ -43,7 +43,7 @@
 //! | mapdata | connect to the world socket's peer IP and port; `WORLD_POST_LOGIN_ACK {0: account id, 1: nonce, 2: token}` | login §5 |
 //! | mapdata | each map-data ping (0x0D5E6671) is echoed byte for byte | capture §4.2 |
 //! | mapdata | in game, `WORLD_MAP_DATA`, `MAPDATA_COLUMN_NOTICE` and `MAPDATA_BLOCK_CHANGE` are reported with their fields; the column blob is not read | s9-map-columns §1, §6 (see [`map_event`]) |
-//! | world | on `WORLD_POST_LOGIN_ACK_ACK`: `WORLD_CHANNEL_JOIN {0: world id}` and `WORLD_CHANNEL_JOIN2 {0: 192}` | login §3.2, §5 |
+//! | world | on `WORLD_POST_LOGIN_ACK_ACK`: `WORLD_CHANNEL_JOIN {0: world id}` and `WORLD_CHANNEL_JOIN2 {0: 192}` (the draw distance) | login §3.2, §5 |
 //! | world | `WORLD_READY` once, when the first `WORLD_DATA` and the first `WORLD_MAP_DATA` are both in, or 1.5 s after that `WORLD_DATA` | login §4.1; msg §3.2 for the timer |
 //! | world | `WORLD_LOCAL_PLAYER_LOADED` field 0 (wire 3, non-zero) is the own entity, field 2 its whole state with the own position | game §3.4, §12 |
 //! | world | in game once `WORLD_READY` went out and the own entity is known | INFERRED (see [`IN_GAME_NEEDS_LOCAL_PLAYER`]) |
@@ -171,8 +171,8 @@ pub enum Outgoing {
     MapDataPingEcho,
     /// `WORLD_CHANNEL_JOIN`.
     ChannelJoin,
-    /// `WORLD_CHANNEL_JOIN2`.
-    ChannelJoin2,
+    /// `WORLD_CHANNEL_JOIN2`, the draw distance.
+    DrawDistance,
     /// `WORLD_READY`.
     WorldReady,
     /// `WORLD_NET_EVENT`.
@@ -200,7 +200,7 @@ pub const fn framing(out: Outgoing) -> SendFraming {
         | Outgoing::PostLoginAck
         | Outgoing::MapDataPingEcho
         | Outgoing::ChannelJoin
-        | Outgoing::ChannelJoin2
+        | Outgoing::DrawDistance
         | Outgoing::WorldReady
         | Outgoing::NetEvent
         | Outgoing::ColumnRequest => SendFraming::Plain,
@@ -226,7 +226,7 @@ pub const fn connection(out: Outgoing) -> Conn {
         | Outgoing::WorldHandshakeDone
         | Outgoing::WorldLogin
         | Outgoing::ChannelJoin
-        | Outgoing::ChannelJoin2
+        | Outgoing::DrawDistance
         | Outgoing::WorldReady
         | Outgoing::NetEvent
         | Outgoing::ColumnRequest => Conn::World,
@@ -679,15 +679,16 @@ pub fn channel_join(world_id: i64) -> RawMessage {
     .to_raw()
 }
 
-/// The constant of `WORLD_CHANNEL_JOIN2`: 192 in all three joins of S1 (login §3.2), where P1
-/// sends 210. Its meaning is UNKNOWN.
-pub const CHANNEL_JOIN2_CONSTANT: u32 = 192;
+/// The draw distance this client reports, in blocks: 192, the game's default, in all three joins
+/// of S1 (login §3.2), where P1 sends 210.
+pub const DRAW_DISTANCE: i32 = 192;
 
-/// `WORLD_CHANNEL_JOIN2 {0: 192}`, right after `WORLD_CHANNEL_JOIN` (login §5).
+/// `WORLD_CHANNEL_JOIN2 {0: blocks}`, the draw distance: right after `WORLD_CHANNEL_JOIN` with [`DRAW_DISTANCE`]
+/// (login §5), and again whenever the player changes the setting.
 #[must_use]
-pub fn channel_join2() -> RawMessage {
+pub fn draw_distance(blocks: i32) -> RawMessage {
     msgs::WorldChannelJoin2 {
-        unknown_0: CHANNEL_JOIN2_CONSTANT,
+        draw_distance: blocks,
         unknown_fields: Vec::new(),
     }
     .to_raw()
@@ -2234,7 +2235,7 @@ mod tests {
             "0 is left out"
         );
         assert_eq!(
-            channel_join2().encode().expect("encodes"),
+            draw_distance(DRAW_DISTANCE).encode().expect("encodes"),
             hex("08 00 00 00 ac 02 7f 0e 03 c0 01 0f")
         );
         assert_eq!(

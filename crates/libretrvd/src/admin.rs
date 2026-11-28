@@ -26,9 +26,9 @@ use libretrv_admin::results::{
     ClassProgressReport, CollectionKindHeld, CollectionListReport, CollectionReport,
     CornerstoneImported, GardenAged, GardenCount, GardenReport, HeldCollectable, HeldItem,
     ImportStatus, InventoryReport, ItemMatch, ItemMatches, ListingCancelled, ListingReport,
-    MadeItem, MasteryProgress, MasteryReport, ProfileResetReport, ProtectedArea, PuppetStatus,
-    ServerStatus, SessionInfo, SkillSet, TableChanges, WorldProtectionReport, WorldPvpReport,
-    WorldResetReport, WorldSummary,
+    MadeItem, MasteryProgress, MasteryReport, NetBudget, NetBytes, NetPlayer, NetReport,
+    ProfileResetReport, ProtectedArea, PuppetStatus, ServerStatus, SessionInfo, SkillSet,
+    TableChanges, WorldProtectionReport, WorldPvpReport, WorldResetReport, WorldSummary,
 };
 use libretrv_admin::types::mask_identifier;
 use libretrv_admin::{
@@ -141,9 +141,29 @@ impl Backend {
         Self::run_on(self.shared.store.clone().into(), job).await
     }
 
-    /// Runs `job` on the thread of the world `target` names while it is served, else on the
-    /// store thread's host.
+    /// Runs `job` on the thread of the world `target` names: the one serving it, else the one
+    /// serving it now when trvd serves it on demand, a club's world or one stopped idle
+    /// ([`crate::travel::serve_named`]), else the store thread's host. No idle stop lands until
+    /// the job has run, so the world stays served for it.
     async fn on_world<T, F>(&self, target: WorldRef, job: F) -> Result<T, AdminError>
+    where
+        F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let world = self
+            .store(move |store| resolve_world(store, &target))
+            .await?;
+        let _changing = self.shared.worlds.idle_lock().read().await;
+        let host = match self.served_for(&world).await? {
+            Some(instance) => instance.host.clone(),
+            None => self.shared.store.clone().into(),
+        };
+        Self::run_on(host, job).await
+    }
+
+    /// Runs `job` on the thread of the world `target` names while it is served, else on the
+    /// store thread's host, without serving it: for what reads the world's rows alone.
+    async fn on_world_rows<T, F>(&self, target: WorldRef, job: F) -> Result<T, AdminError>
     where
         F: FnOnce(&mut Store, &mut WorldHost) -> Result<T, JobError> + Send + 'static,
         T: Send + 'static,
@@ -152,6 +172,50 @@ impl Backend {
             .store(move |store| Ok(resolve_world(store, &target)?.id))
             .await?;
         Self::run_on(self.host_of_world(world), job).await
+    }
+
+    /// Why trvd does not serve `world` for an admin's command that names it: not served now and
+    /// served on demand neither as a club's world nor as one stopped idle, or stopped idle and
+    /// expired since ([`crate::travel::serve_named`]). `None` when it is served or will be.
+    fn unserved(&self, world: &World) -> Option<String> {
+        if self.shared.worlds.get(world.id).is_some() {
+            return None;
+        }
+        let stopped = self.shared.worlds.stopped(world.id);
+        let expired = || {
+            let now = crate::travel::unix_now();
+            libretrv_world::world_expired(world, self.shared.world_lifetime, now)
+        };
+        if stopped && expired() {
+            return Some(format!(
+                "world #{} {:?} stopped idle and has expired; its tier's next visit makes a fresh \
+                 world",
+                world.id, world.name
+            ));
+        }
+        let club = self.shared.clubs.read().club_of_world(world.id).is_some();
+        (!stopped && !club).then(|| format!("world #{} {:?} is not served", world.id, world.name))
+    }
+
+    /// The instance serving `world` for an admin's command, served now when trvd serves it on
+    /// demand ([`crate::travel::serve_named`]); `None` for a world it does not serve
+    /// ([`Backend::unserved`]). The caller holds the idle lock to read.
+    async fn served_for(
+        &self,
+        world: &World,
+    ) -> Result<Option<Arc<crate::world::Instance>>, AdminError> {
+        if self.unserved(world).is_some() {
+            return Ok(None);
+        }
+        crate::travel::serve_named(&self.shared, world.id)
+            .await
+            .map_err(|code| {
+                AdminError::invalid_state(format!(
+                    "world #{} {:?} cannot be served again (NM_WORLD_INFO code {code}); see \
+                     trvd's log",
+                    world.id, world.name
+                ))
+            })
     }
 
     /// Runs `job` on each world thread's host while worlds have threads of their own; the store
@@ -1149,6 +1213,58 @@ fn dungeon_summary(
 }
 
 impl Backend {
+    /// `server.net`: the accounting's totals (`crate::traffic`), the players named as `status`
+    /// names them.
+    fn net(&self) -> NetReport {
+        let view = self.shared.traffic.report();
+        let sessions = self.shared.registry.summaries();
+        let bytes = |moved: crate::traffic::Moved| NetBytes {
+            inbound: moved.read,
+            outbound: moved.written,
+        };
+        let ms = |us: u32| f64::from(us) / 1000.0;
+        let players = (view.players.iter())
+            .map(|player| {
+                let session = sessions.iter().find(|s| s.account.id == player.account);
+                NetPlayer {
+                    account: AccountLabel {
+                        id: admin_account(player.account),
+                        label: session.and_then(|s| s.account.label.clone()),
+                    },
+                    world: session.and_then(|s| s.world_name.clone()),
+                    connections: player.connections,
+                    bytes: bytes(player.moved),
+                    rate: bytes(player.rate),
+                    rtt_ms: player.tcp_rtt.map(|(rtt, _)| ms(rtt)),
+                    rttvar_ms: player.tcp_rtt.map(|(_, var)| ms(var)),
+                    retransmit_percent: (player.sent > 0)
+                        .then(|| player.retransmitted as f64 * 100.0 / player.sent as f64),
+                }
+            })
+            .collect();
+        let budget = view.budget.map(|budget| NetBudget {
+            bytes: budget.budget.bytes,
+            period: match budget.budget.period {
+                crate::traffic::BudgetPeriod::Day => "day",
+                crate::traffic::BudgetPeriod::Month => "month",
+            }
+            .to_owned(),
+            used: budget.used.both(),
+            projected: budget.projected,
+            ends: timestamp(budget.ends),
+        });
+        NetReport {
+            uptime_s: view.uptime.as_secs(),
+            players,
+            anonymous: view.anonymous,
+            total: bytes(view.total),
+            rate: bytes(view.rate),
+            day: view.day.to_string(),
+            today: bytes(view.today),
+            budget,
+        }
+    }
+
     fn status(&self) -> ServerStatus {
         let sessions = self
             .shared
@@ -1197,6 +1313,7 @@ impl Backend {
         let actor = actor(peer);
         match request {
             Request::Status => to_result(&self.status()),
+            Request::ServerNet => to_result(&self.net()),
             Request::ServerMetrics => {
                 let mut metrics = self.shared.store.metrics();
                 // Each world thread's numbers and its world's (`crate::world_threads`).
@@ -1545,9 +1662,10 @@ impl Backend {
                 to_result(&area(&removed)?)
             }
             Request::WorldAreas(params) => {
-                // Read on the world host, where every change of them is made.
+                // Read on the world host, where every change of them is made; the rows alone, so
+                // a world stopped idle is not served for them.
                 let areas = self
-                    .on_world(params.world.clone(), move |store, _host| {
+                    .on_world_rows(params.world.clone(), move |store, _host| {
                         let world = resolve_world(store, &params.world)?;
                         Ok(store.worlds().protected_areas(world.id)?)
                     })
@@ -2772,17 +2890,10 @@ impl Backend {
             .await?;
         let summary = match &world {
             Some(world) => {
-                let served = self
-                    .shared
-                    .worlds
-                    .all()
-                    .into_iter()
-                    .any(|instance| instance.world.id == world.id);
-                if !served {
-                    return Err(AdminError::invalid_state(format!(
-                        "world #{} {:?} is not served",
-                        world.id, world.name
-                    )));
+                // A club's world, or one stopped idle, is served on demand by the login
+                // (`crate::server::Shared::assigned`).
+                if let Some(refusal) = self.unserved(world) {
+                    return Err(AdminError::invalid_state(refusal));
                 }
                 let id = world.id;
                 let areas = self
@@ -2914,18 +3025,10 @@ impl Backend {
                 Ok((account, resolve_world(store, &params.world)?))
             })
             .await?;
-        let instance = self
-            .shared
-            .worlds
-            .all()
-            .into_iter()
-            .find(|instance| instance.world.id == world.id);
-        // A club's world is served on demand, by the world change.
-        if instance.is_none() && !world.kind.is_club() {
-            return Err(AdminError::invalid_state(format!(
-                "world #{} {:?} is not served",
-                world.id, world.name
-            )));
+        let instance = self.shared.worlds.get(world.id);
+        // A club's world, or one stopped idle, is served on demand by the world change.
+        if let Some(refusal) = self.unserved(&world) {
+            return Err(AdminError::invalid_state(refusal));
         }
         let session = self.shared.registry.in_world(account).ok_or_else(|| {
             AdminError::invalid_state(format!("account #{} is not in a world", account.0))

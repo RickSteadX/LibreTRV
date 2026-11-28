@@ -14,7 +14,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::hash::BuildHasherDefault;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use libretrv_content::kiwi::{self, Anchor, Cell, ChunkCells, KiwiChunk, KiwiColumn};
@@ -26,7 +27,7 @@ use crate::block::{Block, BlockCatalog, BlockId};
 use crate::block_kinds::{self, CellClass};
 use crate::error::WorldError;
 use crate::geom::{BlockPos, Position};
-use crate::ground_pool::GroundPool;
+use crate::ground_pool::{GroundPool, Need};
 use crate::pads::Pads;
 use crate::provisional;
 use crate::terrain::TerrainGenerator;
@@ -315,18 +316,20 @@ enum ChunkStore {
 
 impl ChunkStore {
     fn pack(cells: &ChunkCells) -> Self {
-        let mut ids: HashMap<Cell, u16> = HashMap::new();
-        let mut palette: Vec<Cell> = Vec::new();
+        let mut palette = Palette::default();
         let mut indices: Vec<u16> = Vec::with_capacity(CHUNK_CELLS);
+        let mut last = None;
         for i in 0..CHUNK_CELLS {
             let cell = cells.get(i).unwrap_or_default();
-            let id = *ids.entry(cell).or_insert_with(|| {
-                palette.push(cell);
-                // At most 4,096 distinct cells, so the id fits.
-                u16::try_from(palette.len() - 1).unwrap_or(u16::MAX)
-            });
+            // Runs of one cell are the most common.
+            let id = match last {
+                Some((was, id)) if was == cell => id,
+                _ => palette.id(cell),
+            };
+            last = Some((cell, id));
             indices.push(id);
         }
+        let palette = palette.cells;
         if let [only] = palette.as_slice() {
             return Self::Uniform(*only);
         }
@@ -384,7 +387,12 @@ impl ChunkStore {
                     .all(|&cell| class(cell) == first)
                     .then_some(first)
             }
-            Self::Plain(_) => None,
+            Self::Plain(cells) => {
+                let first = class(cells.get(0).unwrap_or_default());
+                (0..CHUNK_CELLS)
+                    .all(|i| class(cells.get(i).unwrap_or_default()) == first)
+                    .then_some(first)
+            }
         };
         one.map_or_else(
             || ChunkClasses::packed(|i| class(self.get(i))),
@@ -430,6 +438,73 @@ impl ChunkStore {
     }
 }
 
+/// A chunk's distinct cells in the order they first come, each with its id, its index
+/// ([`ChunkStore::pack`]): looked up one by one while few, by a map past [`Palette::FEW`].
+#[derive(Default)]
+struct Palette {
+    cells: Vec<Cell>,
+    ids: HashMap<Cell, u16, BuildHasherDefault<CellHasher>>,
+}
+
+impl Palette {
+    /// The cells looked up one by one.
+    const FEW: usize = 16;
+
+    /// The id of `cell`, a new one the first time.
+    fn id(&mut self, cell: Cell) -> u16 {
+        let found = if self.cells.len() <= Self::FEW {
+            self.cells.iter().position(|&known| known == cell)
+        } else {
+            self.ids.get(&cell).map(|&id| usize::from(id))
+        };
+        // At most 4,096 distinct cells, so an id fits.
+        let id = |at: usize| u16::try_from(at).unwrap_or(u16::MAX);
+        if let Some(at) = found {
+            return id(at);
+        }
+        self.cells.push(cell);
+        if self.cells.len() > Self::FEW {
+            if self.ids.is_empty() {
+                self.ids = (self.cells.iter().enumerate())
+                    .map(|(at, &cell)| (cell, id(at)))
+                    .collect();
+            } else {
+                self.ids.insert(cell, id(self.cells.len() - 1));
+            }
+        }
+        id(self.cells.len() - 1)
+    }
+}
+
+/// The hasher of [`Palette`]'s map: a multiply and a rotation a word (std's default hasher took
+/// a tenth of a generated column's time).
+#[derive(Default)]
+struct CellHasher(u64);
+
+impl std::hash::Hasher for CellHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u16(&mut self, value: u16) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517C_C1B7_2722_0A95);
+    }
+}
+
 /// The classes of one chunk's cells ([`CellClass`]): one for the chunk, or two bits a cell in
 /// index order, from the low bits up.
 enum ChunkClasses {
@@ -463,8 +538,9 @@ impl ChunkClasses {
 /// ([`block_kinds::refuses_walk`]).
 pub(crate) struct ColumnClasses(Vec<ChunkClasses>, bool);
 
-/// A terrain's columns' classes by where they are kept.
-type KeptClasses = HashMap<ClassKey, Arc<ColumnClasses>>;
+/// A terrain's columns' classes by where they are kept, at most tuning.yaml's
+/// `caches.kept_class_columns`.
+type KeptClasses = crate::kept::Kept<ClassKey, Arc<ColumnClasses>>;
 
 /// Where a terrain keeps a column's classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -617,22 +693,59 @@ impl ColumnData {
         tint: Option<&TintField>,
         cell: impl Fn(usize, usize, usize) -> Cell,
     ) -> Result<Self, WorldError> {
+        Self::generate(
+            origin,
+            template,
+            tint,
+            COLUMN_HEIGHT - 1,
+            ChunkStore::pack,
+            cell,
+        )
+    }
+
+    /// [`ColumnData::generated`] for a column encoded once and dropped: its chunks' cells kept as
+    /// made, unpacked, and every cell above `top` air (kind 0), as `cell` gives it, so that the
+    /// chunks wholly above `top` are not read and hold no cells, as such a chunk does.
+    pub(crate) fn generated_below(
+        origin: [i32; 2],
+        template: &ShellTemplate,
+        tint: Option<&TintField>,
+        top: i32,
+        cell: impl Fn(usize, usize, usize) -> Cell,
+    ) -> Result<Self, WorldError> {
+        let unpacked = |cells: &ChunkCells| ChunkStore::Plain(Box::new(cells.clone()));
+        Self::generate(origin, template, tint, top, unpacked, cell)
+    }
+
+    /// [`ColumnData::generated_below`] with each chunk's cells kept as `store` keeps them.
+    fn generate(
+        origin: [i32; 2],
+        template: &ShellTemplate,
+        tint: Option<&TintField>,
+        top: i32,
+        store: impl Fn(&ChunkCells) -> ChunkStore,
+        cell: impl Fn(usize, usize, usize) -> Cell,
+    ) -> Result<Self, WorldError> {
         check_origin(origin)?;
         let edge = kiwi::CHUNK_EDGE;
         let mut chunks = Vec::with_capacity(CHUNKS);
         let mut cells = Vec::with_capacity(CHUNKS);
+        let mut chunk = ChunkCells::filled(Cell::default());
         for k in 0..CHUNKS {
-            let mut chunk = ChunkCells::filled(Cell::default());
-            for y in 0..edge {
-                for z in 0..edge {
-                    for x in 0..edge {
-                        if let Some(index) = ChunkCells::index(x, y, z) {
-                            chunk.set(index, cell(x, k * edge + y, z));
+            // A chunk's bottom is within the column's height: the conversion is exact.
+            let above = (k * edge) as i32 > top;
+            if !above {
+                for y in 0..edge {
+                    for z in 0..edge {
+                        for x in 0..edge {
+                            if let Some(index) = ChunkCells::index(x, y, z) {
+                                chunk.set(index, cell(x, k * edge + y, z));
+                            }
                         }
                     }
                 }
             }
-            let solid = chunk.solid_count();
+            let solid = if above { 0 } else { chunk.solid_count() };
             let tinted = |mut fixed: [u8; kiwi::CHUNK_FIXED_LEN]| {
                 if let Some(tint) = tint {
                     set_floats(&mut fixed, &tint.chunk_floats(origin, k));
@@ -656,7 +769,7 @@ impl ColumnData {
                     cells: true,
                     tail: kiwi::NO_RECORDS.to_vec(),
                 });
-                cells.push(Some(ChunkStore::pack(&chunk)));
+                cells.push(Some(store(&chunk)));
             }
         }
         Ok(Self {
@@ -1024,15 +1137,17 @@ impl ColumnData {
     ///
     /// [`WorldError::InvalidContent`] when the column does not encode (kiwi's reason, no values).
     pub fn encode(&self, open: bool, baked: &[(u32, Cell)]) -> Result<Vec<u8>, WorldError> {
-        self.encode_with(open, baked, &[])
+        self.encode_at(open, baked, &[], kiwi::COLUMN_DEFLATE_LEVEL)
     }
 
-    /// [`ColumnData::encode`] of [`ColumnData::to_kiwi_with`], failing as that one does.
-    pub(crate) fn encode_with(
+    /// [`ColumnData::encode`] of [`ColumnData::to_kiwi_with`] at deflate level `level`
+    /// ([`kiwi::deflate_column_at`]), failing as that one does.
+    pub(crate) fn encode_at(
         &self,
         open: bool,
         baked: &[(u32, Cell)],
         bodies: &[CellBody],
+        level: u32,
     ) -> Result<Vec<u8>, WorldError> {
         let bad = |error: kiwi::KiwiError| {
             WorldError::InvalidContent(format!(
@@ -1044,7 +1159,7 @@ impl ColumnData {
             .to_kiwi_with(open, baked, bodies)
             .encode()
             .map_err(bad)?;
-        kiwi::deflate_column(&bytes).map_err(bad)
+        kiwi::deflate_column_at(&bytes, level).map_err(bad)
     }
 
     /// The column's cells as one bit each (solid or not), 64 to a word, in index order, as
@@ -1863,15 +1978,11 @@ pub(crate) fn fnv(hash: &mut u64, bytes: &[u8]) {
 /// The FNV-1a offset basis.
 pub(crate) const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
 
-/// Most bytes of encoded columns a terrain keeps ([`ColumnTerrain::encode_column`]), with the
-/// cells baked into them; ours: some thousands of columns of 2 to 20 KB, every column of the
-/// hub capture in both variants (OBSERVED sizes, docs/research/s9-map-columns.md
-/// section 1).
-pub const ENCODED_COLUMNS_BYTES: usize = 64 << 20;
-
 /// The memo of encoded columns: one per origin, variant and whether edits are baked in, kept
 /// while the baked cells stay the same, the least recently used dropped past its budget,
-/// [`ENCODED_COLUMNS_BYTES`].
+/// tuning.yaml's `caches.column_memo_mib`: by default some thousands of columns of 2 to 20 KB,
+/// every column of the hub capture in both variants (OBSERVED sizes,
+/// docs/research/s9-map-columns.md section 1).
 struct Memo {
     entries: HashMap<MemoKey, MemoEntry>,
     bytes: usize,
@@ -1886,7 +1997,10 @@ impl Default for Memo {
             entries: HashMap::new(),
             bytes: 0,
             clock: 0,
-            budget: ENCODED_COLUMNS_BYTES,
+            budget: crate::data::Data::builtin()
+                .tuning()
+                .caches
+                .column_memo_bytes(),
             counts: MemoCounts::default(),
         }
     }
@@ -1919,11 +2033,16 @@ struct MemoEntry {
     baked: Vec<(u32, Cell)>,
     blob: Arc<[u8]>,
     used: u64,
+    /// Kept for good, outside the budget: a column of the set without edits.
+    fixed: bool,
 }
 
 impl MemoEntry {
-    /// What it counts against the memo's budget: its blob and its baked cells.
+    /// What it counts against the memo's budget: its blob and its baked cells; nothing when fixed.
     fn bytes(&self) -> usize {
+        if self.fixed {
+            return 0;
+        }
         self.blob.len() + self.baked.len() * std::mem::size_of::<(u32, Cell)>()
     }
 }
@@ -1940,12 +2059,13 @@ impl Memo {
         Some(Arc::clone(&entry.blob))
     }
 
-    fn put(&mut self, key: MemoKey, baked: &[(u32, Cell)], blob: &Arc<[u8]>) {
+    fn put(&mut self, key: MemoKey, baked: &[(u32, Cell)], blob: &Arc<[u8]>, fixed: bool) {
         self.clock += 1;
         let entry = MemoEntry {
             baked: baked.to_vec(),
             blob: Arc::clone(blob),
             used: self.clock,
+            fixed,
         };
         self.bytes += entry.bytes();
         if let Some(old) = self.entries.insert(key, entry) {
@@ -1955,7 +2075,7 @@ impl Memo {
             let Some(oldest) = self
                 .entries
                 .iter()
-                .filter(|(k, _)| **k != key)
+                .filter(|(k, entry)| **k != key && !entry.fixed)
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(k, _)| *k)
             else {
@@ -1988,6 +2108,10 @@ struct Inner {
     pool: OnceLock<Arc<GroundPool>>,
     /// The columns the pool is making, and those it failed to make.
     warming: Mutex<Warming>,
+    /// Told each time a column leaves [`Warming::making`].
+    settled: Condvar,
+    /// The deflate level of the columns it encodes ([`ColumnTerrain::set_deflate_level`]).
+    level: OnceLock<u32>,
 }
 
 /// The pool's columns of a terrain ([`ColumnTerrain::warm`]).
@@ -1998,23 +2122,33 @@ struct Warming {
     /// Whose making failed or panicked: ready, so the stream makes it when it sends it and logs
     /// why it cannot, as without a pool, instead of asking the pool again at every call.
     failed: HashSet<[i32; 2]>,
+    /// When the stream last asked for each column being made ahead of it.
+    asked: HashMap<[i32; 2], Instant>,
 }
 
+/// How long the stream may leave a column it asked the pool for unasked before the pool drops it
+/// unmade (ours): the stream asks again at each think while a player wants it.
+const STALE_AFTER: Duration = Duration::from_secs(2);
+
 /// Takes a column out of [`Warming::making`] when the pool's job ends, panic or not, into
-/// [`Warming::failed`] unless it was made.
+/// [`Warming::failed`] unless it was made or dropped as stale.
 struct Warmed {
     terrain: ColumnTerrain,
     origin: [i32; 2],
     made: bool,
+    stale: bool,
 }
 
 impl Drop for Warmed {
     fn drop(&mut self) {
         let mut warming = self.terrain.warming();
         warming.making.remove(&self.origin);
-        if !self.made {
+        warming.asked.remove(&self.origin);
+        if !self.made && !self.stale {
             warming.failed.insert(self.origin);
         }
+        drop(warming);
+        self.terrain.inner.settled.notify_all();
     }
 }
 
@@ -2164,6 +2298,8 @@ impl ColumnTerrain {
             classes: RwLock::default(),
             pool: OnceLock::new(),
             warming: Mutex::new(Warming::default()),
+            settled: Condvar::new(),
+            level: OnceLock::new(),
         };
         // On the top block of the spawn's column. Over an adventure world's spawn shrine that is
         // its beam (kind 59), which stops no player: the arrival falls onto the shrine's floor,
@@ -2260,7 +2396,11 @@ impl ColumnTerrain {
             .classes
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(kept.entry(key).or_insert(classes))
+        let cap = crate::data::Data::builtin()
+            .tuning()
+            .caches
+            .kept_class_columns;
+        Arc::clone(kept.keep(key, classes, cap))
     }
 
     fn kept_classes(&self) -> std::sync::RwLockReadGuard<'_, KeptClasses> {
@@ -2400,6 +2540,9 @@ impl ColumnTerrain {
                 edited: !baked.is_empty(),
             },
         };
+        // The set's own columns without edits never change: compressed at zlib's best level once
+        // (trvd encodes them all at startup) and kept for good.
+        let fixed = matches!(spot, Spot::Column(_)) && baked.is_empty() && bodies.is_empty();
         let kept = {
             let mut memo = self.memo();
             // A column with block entities is made anew each time.
@@ -2411,14 +2554,17 @@ impl ColumnTerrain {
             Some(blob) => blob,
             None => {
                 let began = Instant::now();
-                let encode = |data: &ColumnData, open| data.encode_with(open, baked, bodies);
-                // Generated ground keeps its classes as it is made.
+                let official = kiwi::COLUMN_DEFLATE_LEVEL;
+                let encode =
+                    |data: &ColumnData, open, level| data.encode_at(open, baked, bodies, level);
+                // Generated ground keeps its classes as it is made, at the terrain's level; the
+                // set's own columns without edits go at zlib's best level, once.
                 let made = |data: ColumnData| {
                     self.keep_classes(ClassKey::Column(origin), &data);
-                    encode(&data, false)
+                    encode(&data, false, *self.inner.level.get().unwrap_or(&official))
                 };
                 let blob: Arc<[u8]> = match spot {
-                    Spot::Column(data) => encode(data, open)?,
+                    Spot::Column(data) => encode(data, open, if fixed { 9 } else { official })?,
                     Spot::Generated(generator) => made(generator.column(origin)?)?,
                     Spot::Adventure(ground) => made(ground.column(origin)?)?,
                     Spot::Pads(pads, template) => made(pads.column(origin, template)?)?,
@@ -2428,7 +2574,7 @@ impl ColumnTerrain {
                 memo.counts.made += 1;
                 memo.counts.made_time += began.elapsed();
                 if bodies.is_empty() {
-                    memo.put(key, baked, &blob);
+                    memo.put(key, baked, &blob, fixed);
                 }
                 blob
             }
@@ -2451,6 +2597,14 @@ impl ColumnTerrain {
     /// ([`crate::ground_pool`]). Every clone shares it; a second pool is ignored.
     pub fn attach_pool(&self, pool: &Arc<GroundPool>) {
         let _ = self.inner.pool.set(Arc::clone(pool));
+    }
+
+    /// Compresses the columns of generated ground this terrain encodes at deflate level `level`,
+    /// 1 to 9, from now on (`world.column_deflate_level`): higher sends fewer bytes for more work
+    /// once per column. [`kiwi::COLUMN_DEFLATE_LEVEL`], the official one, until set and for the
+    /// model's own columns; every clone shares it, and a second level is ignored.
+    pub fn set_deflate_level(&self, level: u32) {
+        let _ = self.inner.level.set(level.clamp(1, 9));
     }
 
     /// Whether the stream may send the column at `origin` without making it now: always without a
@@ -2477,33 +2631,81 @@ impl ColumnTerrain {
         }
     }
 
-    /// Has the pool make the columns at `origins` that are not ready and not already being made,
-    /// in their order ([`ColumnTerrain::is_ready`]); nothing without a pool.
+    /// Has the pool make the columns at `origins` that are not ready and not already being made
+    /// ([`ColumnTerrain::is_ready`]), ahead of the stream, the first first ([`Need::Ahead`]);
+    /// nothing without a pool. The pool drops a column the stream stopped asking for 2 s
+    /// before, and every column of a world that is gone.
     pub fn warm(&self, origins: &[[i32; 2]]) {
         let Some(pool) = self.inner.pool.get() else {
             return;
         };
+        // The terrain's address tells the worlds apart.
+        let world = Arc::as_ptr(&self.inner) as usize;
+        let now = Instant::now();
+        for (rank, &origin) in (0u64..).zip(origins) {
+            if self.is_ready(origin) {
+                continue;
+            }
+            let mut warming = self.warming();
+            warming.asked.insert(origin, now);
+            if !warming.making.insert(origin) {
+                continue;
+            }
+            drop(warming);
+            let terrain = Arc::downgrade(&self.inner);
+            pool.queue(Need::Ahead { world, rank }, move || {
+                if let Some(inner) = terrain.upgrade() {
+                    ColumnTerrain { inner }.make_queued(origin, true);
+                }
+            });
+        }
+    }
+
+    /// Makes the columns at `origins` that are neither ready nor being made now, on the pool's
+    /// threads and this one ([`Need::Now`]), and waits for them; without a pool, nothing: they
+    /// are made when sent.
+    pub fn make_now(&self, origins: &[[i32; 2]]) {
+        let Some(pool) = self.inner.pool.get() else {
+            return;
+        };
+        let mut queued = Vec::new();
         for &origin in origins {
             if self.is_ready(origin) || !self.warming().making.insert(origin) {
                 continue;
             }
             let terrain = self.clone();
-            pool.spawn(move || {
-                let mut done = Warmed {
-                    terrain,
-                    origin,
-                    made: false,
-                };
-                match done.terrain.encode_column(origin, false, &[]) {
-                    Ok(_) => {
-                        done.terrain.memo().counts.warmed += 1;
-                        done.made = true;
-                    }
-                    Err(error) => {
-                        tracing::warn!(?origin, %error, "a column of ground could not be made");
-                    }
-                }
-            });
+            pool.spawn(move || terrain.make_queued(origin, false));
+            queued.push(origin);
+        }
+        pool.help();
+        let mut warming = self.warming();
+        while queued.iter().any(|origin| warming.making.contains(origin)) {
+            warming = (self.inner.settled.wait(warming)).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// The pool's job of making the column at `origin`, unless made `ahead` of the stream and no
+    /// longer asked for.
+    fn make_queued(&self, origin: [i32; 2], ahead: bool) {
+        let mut done = Warmed {
+            terrain: self.clone(),
+            origin,
+            made: false,
+            stale: false,
+        };
+        let asked = self.warming().asked.get(&origin).copied();
+        if ahead && asked.is_none_or(|at| at.elapsed() > STALE_AFTER) {
+            done.stale = true;
+            return;
+        }
+        match self.encode_column(origin, false, &[]) {
+            Ok(_) => {
+                self.memo().counts.warmed += 1;
+                done.made = true;
+            }
+            Err(error) => {
+                tracing::warn!(?origin, %error, "a column of ground could not be made");
+            }
         }
     }
 
@@ -2512,6 +2714,19 @@ impl ColumnTerrain {
             .warming
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of what it keeps to serve again faster, a resting world's (`crate::Instance::shed`):
+    /// its encoded columns, its columns' cell classes and its adventure ground's memos, each made
+    /// again the same when asked again. Its counts stay.
+    pub(crate) fn shed(&self) {
+        let memo = &mut *self.memo();
+        (memo.entries, memo.bytes) = (HashMap::new(), 0);
+        let classes = self.inner.classes.write();
+        *classes.unwrap_or_else(PoisonError::into_inner) = KeptClasses::default();
+        if let Some(ground) = self.set().and_then(ColumnSet::adventure_ground) {
+            ground.shed();
+        }
     }
 
     /// What its columns cost it since it was made ([`ColumnTerrain::encode_column`]).
@@ -3688,6 +3903,45 @@ mod tests {
         assert_eq!(terrain.block_at(BlockPos::new(x, height, z)), Block::Air);
         assert_eq!(terrain.block_at(BlockPos::new(x, top, z)), block);
         assert_eq!(terrain.cell_at(BlockPos::new(x, height, z)), Some(AIR_CELL));
+    }
+
+    #[test]
+    fn a_terrain_compresses_its_generated_columns_at_its_level() {
+        let (terrain, ground) = adventure_terrain();
+        terrain.set_deflate_level(9);
+        let raw = ground
+            .column([0, 0])
+            .unwrap()
+            .to_kiwi(false, &[])
+            .encode()
+            .unwrap();
+        let blob = terrain.encode_column([0, 0], false, &[]).unwrap().column;
+        assert_eq!(*blob, *kiwi::deflate_column_at(&raw, 9).unwrap());
+        assert!(blob.len() <= kiwi::deflate_column(&raw).unwrap().len());
+        assert_eq!(kiwi::inflate_column(&blob).unwrap(), raw);
+    }
+
+    #[test]
+    fn the_pool_makes_an_entry_now_and_drops_a_column_no_longer_asked_for() {
+        let (terrain, _) = adventure_terrain();
+        let pool = GroundPool::new(2).unwrap();
+        terrain.attach_pool(&pool);
+        let entry = [[0, 0], [-16, 0], [0, 16], [16, 16]];
+        assert!(!entry.iter().any(|&origin| terrain.is_ready(origin)));
+        terrain.make_now(&entry);
+        assert!(entry.iter().all(|&origin| terrain.is_ready(origin)));
+        assert!(terrain.warming().making.is_empty());
+        // A column the stream asked for long ago is dropped unmade when its turn comes, and is
+        // asked for again later, not taken as failed.
+        let far = [1_600, 1_600];
+        let long_ago = Instant::now() - 2 * STALE_AFTER;
+        terrain.warming().making.insert(far);
+        terrain.warming().asked.insert(far, long_ago);
+        terrain.make_queued(far, true);
+        let warming = terrain.warming();
+        assert!(!warming.making.contains(&far) && !warming.failed.contains(&far));
+        drop(warming);
+        assert!(!terrain.is_ready(far));
     }
 
     #[test]

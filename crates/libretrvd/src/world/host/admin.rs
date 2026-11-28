@@ -432,16 +432,19 @@ impl WorldHost {
 
     // persistence
 
-    /// The store thread's timer: writes the edits that are due, and the players' counters.
+    /// The store thread's timer: writes the edits that are due, the players' class progress
+    /// and their counters.
     pub(crate) fn flush_due(&mut self, store: &mut Store, now: Instant) {
         if let Err(error) = self.registry.flush_due(store, now) {
             warn!(%error, "writing world edits failed; they stay pending");
         }
+        self.write_progress(store, None);
         self.flush_tallies(store, now);
     }
 
     /// Writes everything unsaved (shutdown, and the `flush` operation).
     pub(crate) fn flush_all(&mut self, store: &mut Store) -> Result<FlushReport, WorldError> {
+        self.write_progress(store, None);
         self.write_tallies(store, None);
         let report = self.registry.flush_all(store);
         match &report {
@@ -666,6 +669,19 @@ impl WorldHost {
         self.serve_made(store, id)
     }
 
+    /// A command that names `world`, stopped idle ([`WorldHost::stop_idle`]), by its id (an
+    /// admin's): the world loaded again from its rows and its keepsake, as its next visit loads
+    /// it, unless it has expired at `now` ([`libretrv_world::Registry::load_stopped`]).
+    pub(crate) fn serve_stopped(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        now: i64,
+    ) -> Result<HostedWorld, WorldError> {
+        self.registry.load_stopped(store, world, now)?;
+        self.serve_made(store, world)
+    }
+
     /// The loaded generated world `id`, its entry's columns encoded, with its map's dungeons.
     fn serve_made(&mut self, store: &mut Store, id: WorldId) -> Result<HostedWorld, WorldError> {
         let world = store
@@ -797,6 +813,18 @@ impl WorldHost {
             self.forget_challenge(*world);
         }
         ended
+    }
+
+    /// Stops `world` found empty long enough when it can come back as it was
+    /// ([`libretrv_world::Registry::stop_idle`]), its clock and challenge forgotten as an idle
+    /// club's are; whether it stopped.
+    pub(crate) fn stop_idle(&mut self, store: &mut Store, world: WorldId, now: Instant) -> bool {
+        let stopped = self.registry.stop_idle(store, world, now);
+        if stopped {
+            self.clocks.remove(&world);
+            self.forget_challenge(world);
+        }
+        stopped
     }
 
     /// A player is on its way into the club's world `world`: it gets a fresh linger

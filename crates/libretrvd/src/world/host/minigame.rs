@@ -498,6 +498,11 @@ impl WorldHost {
         self.minigame_portal = Some(wanted);
     }
 
+    /// Whether a coin game here has started its lobby's clock and has beats left.
+    pub(super) fn games_running(&self) -> bool {
+        (self.games.values()).any(|game| game.starts.is_some() && game.next != Beat::Done)
+    }
+
     /// The hub's portal and each coin game here, at `now` (module docs).
     pub(super) fn follow_minigames(&mut self, store: &mut Store, now: Instant) {
         self.follow_minigame_portal(store);

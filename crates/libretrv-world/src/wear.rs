@@ -148,7 +148,6 @@ impl BlockWear {
     }
 
     /// Whether no block is worn.
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.blocks.is_empty()
     }

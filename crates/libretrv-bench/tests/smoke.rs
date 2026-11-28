@@ -166,8 +166,9 @@ async fn two_players_walk_the_hub_and_see_each_other() {
     }
     assert!(reading.ticker.count > 0);
 
-    // The window of 3 or 4 s: both players walking and seeing each other, and trvd's store
-    // thread running their ticks and answering for itself.
+    // The window of 3 or 4 s: both players walking and seeing each other, the hub's world thread
+    // running their ticks and trvd answering for itself (its store thread, with no world of its
+    // own, sleeps on its queue).
     let report = format!("{window:?}");
     assert!(
         seconds.len() >= 3 && window.wall_ns >= 3_000_000_000,
@@ -188,5 +189,5 @@ async fn two_players_walk_the_hub_and_see_each_other() {
         "{report}"
     );
     assert!(window.store_busy.is_some_and(|busy| busy > 0.0), "{report}");
-    assert!(window.trvd_alive && window.store_cpu > 0.0, "{report}");
+    assert!(window.trvd_alive && window.world_cpu > 0.0, "{report}");
 }

@@ -78,14 +78,19 @@ WORLD_CHANNEL_JOIN:
 WORLD_CHANNEL_JOIN2:
   fields:
     - num: 0
-      name: unknown_0
+      name: draw_distance
       kind: int
-      int: u32
-      const: 192
-      notes: 192 in all three S1 joins (OBSERVED); P1 sends 210; meaning unknown
-  examples: [{hex: 08 00 00 00 ac 02 7f 0e 03 c0 01 0f, note: the constant 192}]
-  notes: One flag-0 segment, right after WORLD_CHANNEL_JOIN.
-  cite: 'P1/src/world/world_messages.cpp:119-125; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.2 and 5'
+      int: i32
+      notes: the client's draw distance in blocks, (int) of Rendering/DrawDistance (32 to 210, default 192), written at
+        every world entry and on every change of the setting (FACT, FUN_140442150 and FUN_1403d10f0); 192 in all three S1
+        joins (OBSERVED); P1 sends 210
+  examples: [{hex: 08 00 00 00 ac 02 7f 0e 03 c0 01 0f, note: the default 192}]
+  notes: One flag-0 segment, right after WORLD_CHANNEL_JOIN at an entry, and again whenever the player changes the draw
+    distance; P1's name, kept as every P1 name is here (docs/research/protocol-map/messages.md calls it
+    WORLD_DRAW_DISTANCE). The client drops a map column past 1.15 x max(draw distance, 96) squared
+    (FACT, FUN_140526310; crates/libretrv-world/src/stream.rs).
+  cite: 'P1/src/world/world_messages.cpp:119-125; S1: docs/research/s2b-s7a-login-anatomy.md sections 3.2 and 5; exe
+    103-457: FUN_140442150, FUN_1403d10f0, FUN_140526310'
 WORLD_DATA:
   fields:
     - num: 0

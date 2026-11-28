@@ -396,7 +396,8 @@ impl WorldHost {
     /// | `MobSpawned` | the form-A `WORLD_SPAWN_ENTITY` ([`protocol::object_spawn`]) whose override list the mob catalog builds over the mob's prefab ([`MobCatalog::birth`]), with the hub's biome tag | world, reliable | OBSERVED (s7-spawn-and-chat sections 3 and 5) |
     /// | `MobActivated` | `WORLD_ENTITY_UPDATE` with the activation ([`protocol::object_activation`], [`MobCatalog::activation`]; one born fighting's [`MobCatalog::fighting_activation`]) | world, reliable | OBSERVED (section 4.1; the 103-463 capture) |
     /// | `MobAwoke` | `WORLD_ENTITY_UPDATE` of 0x56 f6, f8 and f18, with a target the walking slow and 0x76's attack state ([`protocol::mob_awoke`]) | world, reliable | OBSERVED (the 103-463 capture, 8 of 8 Titans) |
-    /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1); the states FACT and OBSERVED (`mob_locomotion`) |
+    /// | `MobMoved` | `SetRotationLocal`, `SetVelocity`, the locomotion update with where the mob looks against its facing ([`protocol::mob_locomotion`]) when that changed for the recipient ([`Told`]), and the transform, in one frame ([`protocol::mob_motion`]) | world, reliable: a lost stop leaves the mob walking on | OBSERVED forms (s8-mob-motion section 4.1), the locomotion update at starts and stops alone (the aw capture); the states FACT and OBSERVED (`mob_locomotion`) |
+    /// | `MobSteered` | as `MobMoved`, without the transform: the mob's next timed `MobPosition` carries it | world, reliable | OBSERVED (the aw capture of 2026-11-26: 525 of 16,034 mob `SetVelocity` frames held a transform) |
     /// | `MobPosition` | the transform with position, velocity and facing ([`protocol::mob_position`]) | world, lossy | OBSERVED |
     /// | `MobPlaced` | the transform with its position alone ([`protocol::transform_update`]) | world, lossy | OBSERVED (the 103-463 capture: the Spike Walker's roll, 2 of 2 snapshots); at a drive's end ours |
     /// | `BulletStopped` | `SetVelocity` on the bullet ([`protocol::set_velocity`]), the velocity along its way that takes it to where it stops within a tick, at most its speed | world, reliable: the client carries the bullet on without it | OBSERVED (in the hit's frame, scaled down to the impact, 5 of 5 of the firefly's bullets); ours the cap |
@@ -749,16 +750,31 @@ impl WorldHost {
                 ),
                 world,
             ),
+            // Its locomotion state goes when it changed for `to`'s client ([`WorldHost::note_told`]
+            // gives 0 for the same one).
             WorldEvent::MobMoved {
                 mob,
                 position,
                 yaw,
                 look,
                 velocity,
-            } => vec![(
-                protocol::mob_motion(mob.0, *position, *yaw, *look, *velocity),
-                world,
-            )],
+            } => {
+                let changed = told_size != Some(0);
+                let moved = (*yaw, *look, *velocity);
+                vec![(mob_moves(mob.0, Some(*position), moved, changed), world)]
+            }
+            WorldEvent::MobSteered {
+                mob,
+                yaw,
+                look,
+                velocity,
+            } => {
+                let changed = told_size != Some(0);
+                vec![(
+                    mob_moves(mob.0, None, (*yaw, *look, *velocity), changed),
+                    world,
+                )]
+            }
             WorldEvent::MobPosition {
                 mob,
                 position,
@@ -1598,7 +1614,7 @@ impl WorldHost {
             .map(|health| health.now);
         let inventory = session
             .and_then(|session| self.registry.inventory(session))
-            .cloned()
+            .map(libretrv_world::inventory::Inventory::seen_by_others)
             .unwrap_or_default();
         let name = member
             .and_then(|member| member.shown_name.clone())
@@ -1758,18 +1774,48 @@ impl WorldHost {
 // the ability engine's events
 
 /// What a player's client was told of the maps whose deltas carry their size: its own 0x112
-/// cooldowns and each holder's 0x102 maps, so that a delta's count is the size that client holds.
+/// cooldowns and each holder's 0x102 maps, so that a delta's count is the size that client holds;
+/// and each mob's locomotion state (0x58), which a move sends only when it changed (OBSERVED: the
+/// official server sent it at starts and stops alone, 132 of 13,974 the same as the last, the aw
+/// capture of 2026-11-26; s8-mob-motion 3.3).
 #[derive(Debug, Default)]
 pub(super) struct Told {
     cooldowns: BTreeSet<String>,
     effects: BTreeMap<(u64, u64), BTreeSet<u64>>,
+    locomotion: BTreeMap<u64, i64>,
 }
 
 impl Told {
-    /// The holder `holder` went: nothing more is told of its effects.
+    /// The holder `holder` went: nothing more is told of its effects or its locomotion.
     fn forget(&mut self, holder: u64) {
         self.effects.retain(|(of, _), _| *of != holder);
+        self.locomotion.remove(&holder);
     }
+}
+
+/// A mob's move `(yaw, look, velocity)` as the frame of [`protocol::mob_motion`]: its facing, its
+/// velocity, its locomotion state when `changed`, and its transform from `position` when it goes
+/// (a start or a steer of [`WorldEvent::MobSteered`] leaves it to the transform's timer).
+fn mob_moves(
+    mob: u64,
+    position: Option<[f32; 3]>,
+    (yaw, look, velocity): (f32, f32, [f32; 3]),
+    changed: bool,
+) -> Vec<RawMessage> {
+    if let (true, Some(at)) = (changed, position) {
+        return protocol::mob_motion(mob, at, yaw, look, velocity);
+    }
+    let mut frame = vec![
+        protocol::rotation_local(mob, yaw),
+        protocol::set_velocity(mob, velocity),
+    ];
+    if changed {
+        let state = protocol::mob_locomotion(yaw, look, velocity);
+        let update = protocol::mob_motion_component(state);
+        frame.push(protocol::entity_update(mob, &[update]));
+    }
+    frame.extend(position.map(|at| protocol::mob_position(mob, at, velocity, yaw)));
+    frame
 }
 
 /// The wire's map of an effect map of libretrv-world's.
@@ -1800,6 +1846,24 @@ impl WorldHost {
         let told = &mut self.members.get_mut(&to)?.told;
         let size = |set: &BTreeSet<u64>| set.len() as u64;
         match event {
+            // 1 when its locomotion state changed for this client, 0 when it holds it already.
+            WorldEvent::MobMoved {
+                mob,
+                yaw,
+                look,
+                velocity,
+                ..
+            }
+            | WorldEvent::MobSteered {
+                mob,
+                yaw,
+                look,
+                velocity,
+            } => {
+                let state = protocol::mob_locomotion(*yaw, *look, *velocity);
+                let was = told.locomotion.insert(mob.0, state);
+                Some(u64::from(was != Some(state)))
+            }
             WorldEvent::CooldownStarted { started, .. } => {
                 told.cooldowns.insert(started.path.clone());
                 Some(told.cooldowns.len() as u64)

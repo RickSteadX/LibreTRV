@@ -239,7 +239,7 @@ impl WorldHost {
             .to_owned(),
             offered: (self.registry.inventory(trader.session))
                 .and_then(|held| held.container(ContainerKind::Escrow))
-                .map_or(0, |escrow| escrow.slots().iter().flatten().count())
+                .map_or(0, |escrow| escrow.slots().flatten().count())
                 .try_into()
                 .unwrap_or(u32::MAX),
         };

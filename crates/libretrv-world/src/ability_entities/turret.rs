@@ -220,11 +220,11 @@ impl Sim {
             .and_then(|prefab| prefab.sequences.first())
             .and_then(|sequence| sequence.abilities.first());
         let used = ability.and_then(|ability| content.prefabs.get(ability));
-        let shooter = used.and_then(|used| used.shooter.as_ref());
+        let shooter = used.and_then(|used| used.shooter.as_deref());
         let times = creature
             .zip(ability)
             .and_then(|(creature, ability)| content.shots.get(creature, ability));
-        let thrower = used.and_then(|used| used.thrower.as_ref());
+        let thrower = used.and_then(|used| used.thrower.as_deref());
         let thrown = (creature.zip(thrower)).and_then(|(creature, thrown)| {
             Some((thrown, content.keys.get(creature, &thrown.state)?))
         });
@@ -334,7 +334,7 @@ impl Sim {
                 .content
                 .prefabs
                 .get(bullet)
-                .and_then(|prefab| prefab.projectile.as_ref())
+                .and_then(|prefab| prefab.projectile.as_deref())
                 .is_some_and(|projectile| projectile.faces_flight);
             let spawn = EntitySpawn {
                 yaw: Some(shot_yaw(faces_flight, yaw, velocity)),

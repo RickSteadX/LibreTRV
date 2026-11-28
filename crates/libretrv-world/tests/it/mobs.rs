@@ -37,6 +37,83 @@ fn kinds(events: &[WorldEvent]) -> Vec<&'static str> {
         .collect()
 }
 
+/// The mob ids of the births among `events` to `session`.
+fn births_to(events: &[libretrv_world::Outgoing], session: u64) -> Vec<EntityId> {
+    let born = to(events, session)
+        .into_iter()
+        .filter_map(|event| match event {
+            WorldEvent::MobSpawned(view) => Some(view.entity),
+            _ => None,
+        });
+    born.collect()
+}
+
+#[test]
+fn players_are_shown_the_mobs_near_them_alone() {
+    let world = tuning().world;
+    let (enter, leave) = (world.mob_view_enter, world.mob_view_leave);
+    let mut t = Harness::new();
+    let (alice, bob, carol) = (t.account("Alice"), t.account("Bob"), t.account("Carol"));
+    t.join(1, alice);
+    t.join(2, bob);
+    let now = Instant::now();
+    let step = |t: &mut Harness, session: u64, x: f32, z: f32| {
+        let at = Position::new(x, 32.0, z);
+        let moved = t
+            .registry
+            .move_player(SessionId(session), at, Rotation::default(), [0.0; 3]);
+        moved.unwrap();
+    };
+    step(&mut t, 1, 1.5, -0.5);
+    step(&mut t, 2, 151.5, -0.5);
+    // A mob born beside Alice is told to her alone, one beside Bob to him alone.
+    let ours = t.registry.spawn_mobs(SessionId(1), fae(), 1, now).unwrap();
+    let mob = ours.mobs[0].entity;
+    assert_eq!(recipients(&ours.events), [1].into());
+    let his = t.registry.spawn_mobs(SessionId(2), fae(), 1, now).unwrap();
+    assert_eq!(recipients(&his.events), [2].into());
+    // Carol, who comes in at the spawn beside Alice, is shown Alice's mob alone.
+    t.join(3, carol);
+    let shown = t.registry.show_mobs(SessionId(3), now).unwrap();
+    assert_eq!(births_to(&shown, 3), [mob]);
+    // Alice's hit on it goes to those shown it.
+    let x = ours.mobs[0].position[0];
+    step(&mut t, 1, x - 1.5, ours.mobs[0].position[2]);
+    let everyone = |_: EntityId| true;
+    let hit = t
+        .registry
+        .strike(SessionId(1), Strike::Ability, None, now, &everyone);
+    let hit = hit.unwrap();
+    assert_eq!(hit.hits, 1);
+    let told = hit
+        .events
+        .iter()
+        .filter(|out| matches!(out.event, WorldEvent::MobHit { .. }));
+    assert_eq!(
+        recipients(&told.cloned().collect::<Vec<_>>()),
+        [1, 3].into()
+    );
+    // Bob, coming near, is shown it within the enter radius and told it is gone past the leave
+    // radius, but not in the band between, whichever way he comes.
+    let z = ours.mobs[0].position[2];
+    let band = (enter + leave) / 2.0;
+    let mut tick = 0;
+    let mut walk = |t: &mut Harness, away: f32| {
+        step(t, 2, x + away, z);
+        tick += 1;
+        let told = t.registry.tick(now + TICK * tick);
+        let gone = to(&told, 2).into_iter().filter(
+            |event| matches!(event, WorldEvent::MobRemoved { mob: gone, .. } if *gone == mob),
+        );
+        (births_to(&told, 2).contains(&mob), gone.count())
+    };
+    assert_eq!(walk(&mut t, band), (false, 0), "not yet in sight");
+    assert_eq!(walk(&mut t, enter - 1.0), (true, 0), "in sight");
+    assert_eq!(walk(&mut t, band), (false, 0), "still in sight");
+    assert_eq!(walk(&mut t, leave + 1.0), (false, 1), "out of sight");
+    assert_eq!(walk(&mut t, band), (false, 0), "not yet in sight again");
+}
+
 #[test]
 fn spawned_mobs_reach_the_world_and_later_arrivals_until_despawned() {
     let (offsets, combat, ai) = (&tuning().admin_spawn.offsets, &tuning().combat, tuning().ai);
@@ -1820,23 +1897,23 @@ fn a_titans_compound_shapes_take_bullets_swings_and_blasts_where_its_box_would_n
         ..Default::default()
     };
     let mut shot = prefab(bullet, vec![0x2E, 0xAE]);
-    shot.projectile = Some(Projectile::default());
+    shot.projectile = Some(Box::new(Projectile::default()));
     shot.projectile.as_mut().unwrap().hit = hit.clone();
     let mut ends = prefab(ending, vec![0x2E, 0xAE, 0x146]);
-    ends.projectile = Some(Projectile::default());
+    ends.projectile = Some(Box::new(Projectile::default()));
     ends.projectile.as_mut().unwrap().impact_at_end = true;
-    ends.spawner = Some(Spawner::default());
+    ends.spawner = Some(Box::new(Spawner::default()));
     ends.spawner.as_mut().unwrap().prefab = blast.into();
     let mut bursts = prefab(blast, vec![0x2E, 0xB2]);
     let shape = Some(MeleeShape::Sphere { radius: 1.0 });
     let (offset, max_targets) = ([0.0; 3], 100);
-    bursts.explosion = Some(Explosion {
+    bursts.explosion = Some(Box::new(Explosion {
         hit,
         shape,
         offset,
         max_targets,
         removes: true,
-    });
+    }));
     // The second's life ends √2 blocks along its way.
     let shooter = |life: f32, bullet: &str| AbilityUse {
         path: format!("{bullet}_shooter"),
@@ -1960,7 +2037,7 @@ fn a_titans_shapes_follow_what_it_plays_so_its_dropped_eye_takes_the_hit() {
         path: bullet.into(),
         components: vec![0x2E, 0xAE],
         gravity: Some(0.0),
-        projectile: Some(flies),
+        projectile: Some(Box::new(flies)),
         ..Default::default()
     };
     let shooter = AbilityUse {
@@ -2050,7 +2127,7 @@ fn a_titans_torso_capsule_lies_centred_on_its_bone() {
         path: bullet.into(),
         components: vec![0x2E, 0xAE],
         gravity: Some(0.0),
-        projectile: Some(flies),
+        projectile: Some(Box::new(flies)),
         ..Default::default()
     };
     let shooter = AbilityUse {
@@ -3234,7 +3311,7 @@ fn a_titans_parts_come_off_below_their_shares_with_their_shapes_and_a_later_play
         let mut projectile = Projectile::default();
         projectile.hit.hit.health_share = shot.0;
         projectile.hit.hit.damage_type = 0;
-        let (projectile, gravity) = (Some(projectile), Some(0.0));
+        let (projectile, gravity) = (Some(Box::new(projectile)), Some(0.0));
         let (path, components) = (path(shot), vec![0x2E, 0xAE]);
         let bullet = Prefab {
             path,
@@ -4030,7 +4107,7 @@ fn a_titans_pinfae_hang_back_back_off_retarget_and_fire_a_bullet_a_use() {
     // `movespeed_50` at half its run or walk (or standing), from its `movespeed_0` standing, and
     // from its `movespeed_100` at its whole pace again.
     let charge = content.prefabs.get("abilities/NPC/frostfae_chargeupshot");
-    let shooter = charge.and_then(|charge| charge.shooter.as_ref()).unwrap();
+    let shooter = charge.and_then(|charge| charge.shooter.as_deref()).unwrap();
     let winter_fae = "npc/shadowtitan/pinatagod_minion_pinfae_winter";
     let keys = content.keys.get(winter_fae, &shooter.state);
     let key = |event| keys.and_then(|keys| keys.first(event)).unwrap() + TICK.as_secs_f32();
@@ -4562,10 +4639,10 @@ fn ml1_melee(
         path: path.into(),
         hits: vec![(0x6C, 0, hit)],
         melee: Some(MeleeVolume { shape, bone: None }),
-        swing: Some(BrainSwing {
+        swing: Some(Box::new(BrainSwing {
             state: "melee".into(),
             ..BrainSwing::default()
-        }),
+        })),
         ..Prefab::default()
     }
 }
@@ -4826,7 +4903,7 @@ fn a_firefly_holds_fire_while_no_line_finds_its_target_and_gives_up_on_time() {
     let shoot = Prefab {
         path: "abilities/npc/firefly_shoot".into(),
         brain_use: Some("Shoot".into()),
-        shooter: Some(libretrv_world::mobs::firefly_shooter()),
+        shooter: Some(Box::new(libretrv_world::mobs::firefly_shooter())),
         ..Prefab::default()
     };
     let prefabs = Prefabs::from_prefabs([libretrv_world::mobs::firefly_bullet(), shoot]);

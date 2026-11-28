@@ -6,9 +6,11 @@
 //! With [`MapStream`] given at [`WorldHost::start`], every column the host sends is the hub's
 //! instance's ([`libretrv_world::Instance::column`]), the world's edits baked in. libretrv-world decides
 //! which columns go to whom ([`Registry::columns_due`]); the host gives it no budget while the
-//! map-data outbox is past [`MAP_STREAM_LOW_WATER_BYTES`] or [`MAP_STREAM_LOW_WATER_FRAMES`]. A
-//! column that leaves the circle is forgotten and goes again when it comes back, as the official
-//! server sent its columns (OBSERVED, docs/research/protocol-map/world.md section 2.4).
+//! map-data outbox is past [`MAP_STREAM_LOW_WATER_BYTES`] or [`MAP_STREAM_LOW_WATER_FRAMES`]. The
+//! radius follows the client's draw distance, and a held column is forgotten only once the client
+//! may have dropped it ([`libretrv_world::stream`]); it goes again when it comes back. The host
+//! asks with every movement update and, while a player's columns still wait (the ground pool had
+//! not made them, or the pacing or its outbox held them back), at every think.
 //!
 //! # The protection switch
 //!
@@ -59,6 +61,17 @@ pub(crate) struct MapStream {
     pub(crate) block_entities: columns::BlockEntities,
     /// The radius; `None` streams nothing past the entry's columns.
     pub(crate) settings: Option<MapStreamSettings>,
+}
+
+/// Whether map streaming may send a player columns now ([`WorldHost::stream_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// Paced out: held after its join, or within the period after its last batch.
+    Paced,
+    /// Its map-data outbox is past the streaming low-water marks, or it has none.
+    Full,
+    /// At most this many columns.
+    Open(usize),
 }
 
 /// The forms libretrv-world's garden plant events go out in ([`WorldHost::plant_changes`]).
@@ -198,19 +211,6 @@ impl WorldHost {
         )
     }
 
-    /// The map-data connection of `entity`'s player in `world` sent the entry's map data in the
-    /// variant `open` names without the host, having given up waiting for the store thread
-    /// ([`Registry::entry_columns_sent`]).
-    pub(crate) fn entry_map_data_sent(&mut self, world: WorldId, entity: EntityId, open: bool) {
-        if let Some(session) = self.registry.entry_columns_sent(world, entity, open) {
-            debug!(
-                session = %session,
-                "the player's entry went out in the variant not in force; its columns go again"
-            );
-            self.send_resent(session);
-        }
-    }
-
     /// How many map columns the player of `session` may be sent now, the host's flow control:
     /// [`columns::COLUMNS_PER_FRAME`] while its map-data outbox is below the
     /// streaming low-water marks, none while it is above them or without a map-data connection.
@@ -264,29 +264,55 @@ impl WorldHost {
         }
     }
 
-    /// Sends the player of `session` what map streaming has due for it now
-    /// ([`Registry::columns_due`]), paced as the official server paced its columns
-    /// ([`columns::StreamPacing`]; faster streaming crashed the real client).
-    pub(super) fn send_streamed(&mut self, session: SessionId) {
+    /// The client of `entity`'s player in `world` reported its draw distance, `draw` blocks
+    /// ([`Registry::set_draw_distance`]): a player in the world gets the new ring, or forgets
+    /// the columns its client drops, at once.
+    pub(crate) fn draw_distance(&mut self, world: WorldId, entity: EntityId, draw: u32) {
+        self.registry.set_draw_distance(world, entity, draw);
+        if let Some(&session) = self.by_entity.get(&entity) {
+            self.send_streamed(session);
+        }
+    }
+
+    /// Whether map streaming may send the player of `session` columns at `now`, paced as the
+    /// official server paced its columns ([`columns::StreamPacing`]; faster streaming crashed the
+    /// real client) and as its map-data outbox has room ([`WorldHost::map_budget`]); `None` for no
+    /// member.
+    fn stream_turn(&self, session: SessionId, now: Instant) -> Option<Turn> {
         let pacing = self.stream_pacing;
-        let now = Instant::now();
-        let Some(member) = self.members.get(&session) else {
-            return;
-        };
+        let member = self.members.get(&session)?;
         let held = now.saturating_duration_since(member.joined) < pacing.hold;
         let early = member
             .streamed_at
             .is_some_and(|at| now.saturating_duration_since(at) < pacing.period);
-        if held || early {
+        Some(if held || early {
+            Turn::Paced
+        } else if self.map_budget(session) == 0 {
+            Turn::Full
+        } else {
+            Turn::Open(pacing.batch)
+        })
+    }
+
+    /// Sends the player of `session` what map streaming has due for it now
+    /// ([`Registry::columns_due`]), as its turn allows ([`WorldHost::stream_turn`]). Called with
+    /// every movement update: a call out of turn still forgets the columns the client may have
+    /// dropped (budget 0), so that no position goes unseen ([`libretrv_world::stream`]).
+    pub(super) fn send_streamed(&mut self, session: SessionId) {
+        let now = Instant::now();
+        let Some(turn) = self.stream_turn(session, now) else {
             return;
+        };
+        if turn == Turn::Full
+            && let Some(member) = self.members.get_mut(&session)
+        {
+            member.held_back += u64::from(member.map.is_some());
         }
-        if self.map_budget(session) == 0 {
-            if let Some(member) = self.members.get_mut(&session) {
-                member.held_back += u64::from(member.map.is_some());
-            }
-            return;
-        }
-        let events = self.registry.columns_due(session, pacing.batch);
+        let budget = match turn {
+            Turn::Open(batch) => batch,
+            Turn::Paced | Turn::Full => 0,
+        };
+        let events = self.registry.columns_due(session, budget);
         if let Some((columns, _)) = columns_in(&events) {
             trace!(session = %session, columns, "map columns streamed");
             if let Some(member) = self.members.get_mut(&session) {
@@ -295,6 +321,25 @@ impl WorldHost {
             }
         }
         self.route_columns(events);
+    }
+
+    /// At a think, streams to every player whose turn it is and whose columns still wait
+    /// ([`Registry::stream_waits`]): those the ground pool made after its last movement update,
+    /// the rest of a batch past its budget, those its pacing or full outbox held back then. They
+    /// go without waiting for it to move again, and the pool, which drops a column no longer asked
+    /// for (`libretrv_world::ground_pool`), sees them still asked for. Streaming still starts with
+    /// a player's first movement update. A player out of turn waits for a later think: it has not
+    /// moved since its last call, so nothing is to be forgotten.
+    pub(super) fn stream_waiting(&mut self) {
+        let now = Instant::now();
+        let mut waiting: Vec<SessionId> = (self.members.keys().copied())
+            .filter(|&session| matches!(self.stream_turn(session, now), Some(Turn::Open(_))))
+            .filter(|&session| self.registry.stream_waits(session))
+            .collect();
+        waiting.sort_unstable();
+        for session in waiting {
+            self.send_streamed(session);
+        }
     }
 
     /// The cells the players of `world` should see at `positions`, as the world shows them

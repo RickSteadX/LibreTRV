@@ -193,6 +193,11 @@ pub(crate) struct Chests {
 }
 
 impl Chests {
+    /// Whether a slot waits to be written.
+    pub(crate) fn is_unsaved(&self) -> bool {
+        !self.unsaved.is_empty()
+    }
+
     /// No chest loaded yet, a community chest of `slots` slots
     /// ([`crate::WorldContent::chest_slots`]).
     pub(crate) fn new(slots: usize) -> Self {

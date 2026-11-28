@@ -41,6 +41,8 @@ use crate::sessions::Registry;
 use crate::store_actor::{StoreActor, StoreHandle};
 use crate::telemetry::{Telemetry, TelemetrySettings};
 use crate::token::Token;
+use crate::traffic::Traffic;
+pub use crate::traffic::{Budget, BudgetPeriod};
 use crate::world::classes::ClassNumbering;
 use crate::world::columns::{
     self, CapturedColumns, ColumnsError, ColumnsSummary, HubModel, MapBeyond, MapStreamSettings,
@@ -49,7 +51,7 @@ use crate::world::columns::{
 use crate::world::content::{
     CLASS_PAGE, Catalog, ClassPage, HubEntry, MobCatalog, ProductBooks, SpawnTemplates, StoreData,
 };
-use crate::world::host::{AdventureGrounds, Contests, HostRecipe, MapStream};
+use crate::world::host::{AdventureGrounds, Contests, HostRecipe, MapStream, Relaying};
 use crate::world::ops::WorldOps;
 use crate::world::stamp::Blueprints;
 use crate::world::{BindError, WorldManager, WorldNet, tables};
@@ -116,12 +118,16 @@ impl Default for Limits {
     }
 }
 
+/// The file beside `store.db_path` that keeps the byte accounting's day totals
+/// (`crate::traffic`).
+pub(crate) const TRAFFIC_FILE: &str = "traffic.json";
+
 /// How long a send may wait for a client that stopped reading when `timeouts.idle` is off:
 /// P1 gives up on a connection after 60 s without data (p1-message-layer.md section 4.9).
 pub(crate) const SEND_TIMEOUT_WITHOUT_IDLE: Duration = Duration::from_secs(60);
 
-/// Timeouts and the keepalive and ping cadences (`timeouts` in `trvd.yaml`; the map-data ping
-/// and world time timings are not configurable there).
+/// Timeouts and the keepalive and ping cadences (`timeouts` in `trvd.yaml`; the first map-data
+/// ping and the world time timings are not configurable there).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// From connect until the handshake and login are done.
@@ -133,7 +139,8 @@ pub struct Timeouts {
     /// peer's TCP stack leaves unacknowledged this long ends the connection (`TCP_USER_TIMEOUT`).
     pub dead_peer: Duration,
     /// Interval of trvd's `NET_KEEPALIVE` messages on the AS connection, the only one the
-    /// official server sends them on: 2 s (OBSERVED, s1-capture-results section 4.2).
+    /// official server sends them on (it sent one every 2 s, OBSERVED, s1-capture-results section
+    /// 4.2; `timeouts.keepalive` is 30 s by default, the tests' 2 s).
     pub keepalive: Duration,
     /// When the first map-data ping goes out after `WORLD_POST_LOGIN_ACK`
     /// ([`crate::protocol::MAPDATA_FIRST_PING`]).
@@ -280,16 +287,26 @@ pub struct ServerBuilder {
     tower: Option<Arc<Tower>>,
     adventure_stream: MapStreamSettings,
     ore_scale: Option<libretrv_world::adventure::ore::NodeScale>,
+    column_level: u32,
     stream_pacing: StreamPacing,
     player_death: bool,
     void_rescue: libretrv_world::void_rescue::VoidRescue,
+    /// `world.shed_on_rest`: a world that falls asleep lets go of its ground's caches.
+    pub(crate) shed_on_rest: bool,
     contests: bool,
     world_lifetime: Option<Duration>,
+    world_idle_stop: Option<Duration>,
     live_events: Arc<[String]>,
     telemetry: TelemetrySettings,
+    /// Whether the map-data frames after the entry go compressed (`world.map_deflate`).
+    pub(crate) map_deflate: bool,
     /// The dungeon archive's `poi` folder the coin games' maps are read from
     /// (`world.dungeon_archive`).
     minigame_archive: Option<PathBuf>,
+    relaying: Relaying,
+    budget: Option<Budget>,
+    /// Where the accounting keeps its day totals (beside `store.db_path`); `None` keeps none.
+    traffic_file: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -360,13 +377,20 @@ impl ServerBuilder {
             tower: None,
             adventure_stream: MapStreamSettings::default(),
             ore_scale: None,
+            column_level: libretrv_content::kiwi::COLUMN_DEFLATE_LEVEL,
             stream_pacing: StreamPacing::OFFICIAL,
             player_death: true,
             void_rescue: libretrv_world::void_rescue::VoidRescue::default(),
+            shed_on_rest: false,
             contests: true,
             world_lifetime: None,
+            world_idle_stop: None,
             live_events: Arc::new([]),
             telemetry: TelemetrySettings::default(),
+            map_deflate: true,
+            relaying: Relaying::default(),
+            budget: None,
+            traffic_file: None,
             minigame_archive: None,
         }
     }
@@ -422,21 +446,38 @@ impl ServerBuilder {
         });
         builder = builder.map_beyond(config.world.beyond());
         builder.ore_scale = config.world.ore_node_scale;
+        builder.column_level = config.world.column_deflate_level;
         builder = builder.player_death(config.world.player_death == PlayerDeath::Experimental);
         builder.void_rescue = config.world.void_rescue;
+        builder.shed_on_rest = config.world.shed_on_rest;
         builder.contests = config.leaderboards.contests;
         builder = builder.world_lifetime(
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
         );
+        builder = builder.world_idle_stop(
+            (config.world.idle_stop > 0).then(|| Duration::from_secs(config.world.idle_stop * 60)),
+        );
         builder.live_events = config.world.live_events.clone().into();
+        builder.map_deflate = config.world.map_deflate;
         builder.build_profile = build_profile;
         builder.telemetry = config.telemetry_settings();
+        builder = builder.network(&config.network);
+        builder.traffic_file = Some(config.store.db_path.with_file_name(TRAFFIC_FILE));
         if config.world.content == ContentSource::Install {
             builder
                 .minigame_archive
                 .clone_from(&config.world.dungeon_archive);
         }
         Ok(builder)
+    }
+
+    /// How trvd frames and relays what it sends, and the budget its byte accounting warns about
+    /// (`network`); trvd.yaml's defaults by default.
+    #[must_use]
+    pub fn network(mut self, network: &crate::config::NetworkConfig) -> Self {
+        self.relaying = network.relaying();
+        self.budget = network.budget();
+        self
     }
 
     /// How the telemetry runs (`telemetry`); on, with its records in memory, by default.
@@ -675,6 +716,15 @@ impl ServerBuilder {
         self
     }
 
+    /// How long an adventure world, the Sky Realm or the Shadow Tower's lobby may stay empty
+    /// before it stops (`world.idle_stop`, `crate::travel::end_idle_worlds`). `None`, the
+    /// default, keeps them.
+    #[must_use]
+    pub fn world_idle_stop(mut self, idle: Option<Duration>) -> Self {
+        self.world_idle_stop = idle;
+        self
+    }
+
     /// Connection-safety limits.
     #[must_use]
     pub fn limits(mut self, limits: Limits) -> Self {
@@ -861,6 +911,7 @@ impl ServerBuilder {
         let player_health = entry.player_health();
         let player_death = self.player_death;
         let void_rescue = self.void_rescue;
+        let shed_on_rest = self.shed_on_rest;
         // The entry's map columns give the hub its terrain and the cells block edits put back;
         // with streaming they are needed, without it they are used when they decode. They are
         // read into libretrv-world's model of them, which every column trvd sends comes from, and
@@ -1042,6 +1093,7 @@ impl ServerBuilder {
             live_events: Arc::clone(&self.live_events),
             stream: self.adventure_stream,
             ore_scale: self.ore_scale,
+            column_level: self.column_level,
             pool: Some(ground_pool()?),
         };
         info!("other players see each player's built entity, less what only its owner gets");
@@ -1049,6 +1101,7 @@ impl ServerBuilder {
         let (trips, trips_asked) = tokio::sync::mpsc::unbounded_channel();
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
+        let world_idle_stop = self.world_idle_stop;
         let served = libretrv_world::ServedWorlds::default();
         // Once, so its warnings are logged once. The coin games run only on the archive's maps.
         let minigames = self.minigame_archive.as_ref().map(|root| {
@@ -1088,9 +1141,11 @@ impl ServerBuilder {
             ids: host_ids,
             lifetime: world_lifetime,
             stream_pacing,
+            relaying: self.relaying,
             player_health,
             player_death,
             void_rescue,
+            shed_on_rest,
             contests,
             admins,
             catalog: host_catalog,
@@ -1105,6 +1160,7 @@ impl ServerBuilder {
             minigames: minigames.clone(),
             telemetry: Arc::clone(&telemetry),
         };
+        let checkpoints = db_path.clone();
         let threads = WorldThreads::new(db_path, recipe.clone());
         let threaded = threads.threaded();
         let (worlds, column_world, hub) = store
@@ -1234,6 +1290,7 @@ impl ServerBuilder {
         let daemon_uid = libretrv_admin::access::current_euid().unwrap_or(u32::MAX);
         let resp2_constant = Token::positive_i63()
             .map_err(|error| StartError::Invalid(format!("no session value: {error}")))?;
+        let traffic = Arc::new(Traffic::new(self.budget, self.traffic_file.clone()));
         let shared = Arc::new(Shared {
             conn: ConnSettings {
                 keys: self.keys.clone(),
@@ -1241,7 +1298,10 @@ impl ServerBuilder {
                 max_login_frame: self.limits.max_login_frame,
                 max_anomalies: self.limits.max_anomalies,
                 send_timeout: self.timeouts.idle.unwrap_or(SEND_TIMEOUT_WITHOUT_IDLE),
+                traffic: Some(Arc::clone(&traffic)),
             },
+            relaying: self.relaying,
+            traffic,
             version_check: self.version_check.clone(),
             build_profile: self.build_profile.clone(),
             resp2_constant,
@@ -1272,7 +1332,9 @@ impl ServerBuilder {
             daemon_uid,
             world_content,
             hub_columns: column_world.is_some(),
+            map_deflate: self.map_deflate,
             world_lifetime,
+            world_idle_stop,
             live_events: Arc::clone(&self.live_events),
             minigames,
             schedule,
@@ -1281,6 +1343,7 @@ impl ServerBuilder {
             assignments: Mutex::new(std::collections::HashMap::new()),
             next_conn: AtomicU64::new(1),
             entity_ids,
+            engine_abilities: std::sync::OnceLock::new(),
         });
 
         let mut as_addrs = Vec::with_capacity(as_listeners.len());
@@ -1298,6 +1361,10 @@ impl ServerBuilder {
         crate::tower::serve(&shared, asked);
         crate::travel::serve_trips(&shared, trips_asked);
         crate::telemetry::serve(&shared);
+        crate::traffic::serve(&shared);
+        if let Some(path) = checkpoints.filter(|_| threaded) {
+            crate::world_threads::serve_checkpoints(&shared, path);
+        }
 
         let (admin_path, admin_task) = match (self.admin, admin_listener) {
             (Some(admin), Some(listener)) => {
@@ -1449,6 +1516,10 @@ async fn watch_admin(
 /// State every task shares.
 pub(crate) struct Shared {
     pub(crate) conn: ConnSettings,
+    /// How movement is relayed and world events handed out (`network`; `crate::world::host`).
+    pub(crate) relaying: Relaying,
+    /// The byte and link accounting (`crate::traffic`, `trvctl net`).
+    pub(crate) traffic: Arc<Traffic>,
     pub(crate) version_check: String,
     pub(crate) build_profile: Option<String>,
     /// `AUTH_RESP2` field 2, one value per process ([`crate::protocol::auth_resp2`]).
@@ -1499,8 +1570,14 @@ pub(crate) struct Shared {
     /// world host for the entry's map data (`crate::world::host::WorldHost::entry_map_data`),
     /// whose columns go out in the variant the hub's protection switch puts in force.
     pub(crate) hub_columns: bool,
+    /// Whether the map-data frames after the entry go compressed (`world.map_deflate`,
+    /// `crate::world::mapdata`).
+    pub(crate) map_deflate: bool,
     /// How long a hub or an adventure world lives (`world.lifetime`; [`crate::travel`]).
     pub(crate) world_lifetime: Option<Duration>,
+    /// How long an adventure world, the Sky Realm or the lobby may stay empty before it stops
+    /// (`world.idle_stop`; [`crate::travel::end_idle_worlds`]).
+    pub(crate) world_idle_stop: Option<Duration>,
     /// The live events (`world.live_events`), in force in the adventure worlds' zones
     /// (`libretrv_world::worlds::Recipe::with_events`).
     pub(crate) live_events: Arc<[String]>,
@@ -1516,6 +1593,9 @@ pub(crate) struct Shared {
     assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,
     next_conn: AtomicU64,
     entity_ids: EntityIds,
+    /// The abilities the engine runs, of [`Shared::world_content`]: one for every connection
+    /// ([`Shared::engine_abilities`]).
+    engine_abilities: std::sync::OnceLock<Arc<crate::world::actions::EngineAbilities>>,
 }
 
 /// What the connections count for `server.metrics`, each on its own task.
@@ -1552,6 +1632,19 @@ impl Shared {
         )
     }
 
+    /// The abilities the engine runs, of [`Shared::world_content`], made at the first call.
+    pub(crate) fn engine_abilities(&self) -> Arc<crate::world::actions::EngineAbilities> {
+        let content = &self.world_content;
+        let made = self.engine_abilities.get_or_init(|| {
+            Arc::new(crate::world::actions::EngineAbilities::of(
+                &content.abilities,
+                &content.prefabs,
+                &content.items,
+            ))
+        });
+        Arc::clone(made)
+    }
+
     pub(crate) fn next_conn_id(&self) -> u64 {
         self.next_conn.fetch_add(1, Ordering::Relaxed)
     }
@@ -1573,19 +1666,19 @@ impl Shared {
         };
     }
 
-    /// The instance `account`'s login goes to: the world `world.assign` gave it while that world
-    /// is served, else the hub, made anew when it has expired ([`crate::travel::live_hub`]).
+    /// The instance `account`'s login goes to: the world `world.assign` gave it while trvd serves
+    /// it, served now when it is a club's or stopped idle ([`crate::travel::serve_named`]), else
+    /// the hub, made anew when it has expired ([`crate::travel::live_hub`]). The caller holds the
+    /// idle lock to read until the login is assigned there.
     pub(crate) async fn assigned(
         self: &Arc<Self>,
         account: AccountId,
     ) -> Option<Arc<crate::world::Instance>> {
         let world = lock(&self.assignments).get(&account).copied();
-        let assigned = world.and_then(|world| {
-            self.worlds
-                .all()
-                .into_iter()
-                .find(|instance| instance.world.id == world)
-        });
+        let assigned = match world {
+            Some(world) => crate::travel::serve_named(self, world).await.ok().flatten(),
+            None => None,
+        };
         match assigned {
             Some(instance) => Some(instance),
             None => crate::travel::live_hub(self).await,
@@ -1816,6 +1909,7 @@ impl RunningServer {
         // Last, once the connections' tallies ended with them and each world thread gave its
         // last second, the leaves queued at the stop among it.
         crate::telemetry::finish(&shared).await;
+        crate::traffic::finish(&shared).await;
         info!("trvd stopped");
     }
 }

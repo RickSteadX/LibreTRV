@@ -16,10 +16,22 @@ when you are done.
    `--refuse-if-busy` it will not start while the game or another trvd runs (your own server too); without it, it
    only warns.
 3. `tools/bench.sh large --yes` goes up to 64 worlds and 512 players and takes up to 3 hours.
+4. `tools/bench.sh fight` runs one tier world from 16 players up, the players walking within 64 blocks of the spawn
+   round 8 visible puppets that fight fae they spawn beside them: the combat path and what it sends.
+5. `tools/bench.sh potato` runs on a small machine itself (docs/runbooks/potato.md): one tier world from 2 players
+   up, with `--split 3+1` (or `1+1` on a dual-core).
+
+Two flags change how the players walk in any profile: `--ground` puts their feet on the land under them instead of
+32 blocks above the spawn, so trvd reads the cells round their feet as a real player's; `--fresh` sends them on rays
+past the pre-explore grid, out to the world's edge, each on a bearing no ray took before, so trvd keeps making new
+ground.
 
 The bench runs on CPU threads 5, 6, 7, 13, 14 and 15 at idle priority and nice 19, with at most 5 GiB for its trvd
 and 3 GiB for the players, and no swap. It will not start with under 12 GiB of memory available or 20 GiB of disk
-free, and it stops early under 6 GiB or 10 GiB. Its trvd listens only on 127.0.0.2 (ports 26560 and 26601 to 26700)
+free, and it stops early under 6 GiB or 10 GiB. On a potato's split (`3+1`: trvd on CPUs 0 to 2, the players on 3;
+`1+1`: CPU 0 and 1) trvd gets 2 GiB at most and the players 1 GiB, and the guards are 1 GiB and 2 GiB to start,
+256 MiB and 1 GiB to stop. `TRV_BENCH_BIN` names a folder of trvd and trv-bench built elsewhere, which bench.sh then
+uses as they are. Its trvd listens only on 127.0.0.2 (ports 26560 and 26601 to 26700)
 with its own config, database and log, and never touches your trvd or the game. The players' sockets take local
 ports from the same range as your trvd's world ports (37001 up); a world your trvd opens meanwhile skips a port
 that is taken.

@@ -1343,3 +1343,118 @@ fn a_rooted_mob_stops_once_heads_nowhere_and_walks_the_course_it_meant_after() {
         "{after:?}"
     );
 }
+
+/// With tuning.yaml's `ai.transform_on_steer` off, a chasing mob's steers leave its transform to
+/// its own timer, which goes on every `transform_period` through them (OBSERVED, the official
+/// chases' 1.05 s); with it on, each steer restarts the timer, as each carried a transform.
+#[test]
+fn a_chasers_transform_keeps_its_period_through_its_steers() {
+    let period = ai().transform_period.as_secs_f32();
+    let chase = |transform_on_steer: bool| {
+        let start = Instant::now();
+        let mut seed = seed();
+        seed.ai.transform_on_steer = transform_on_steer;
+        let mut brain = Brain::new(MOB, [0.5, 85.0, 0.5], 0.0, &seed, start - ai().wake);
+        // The player circles the mob's home 9 blocks out, so that the chase steers all along.
+        let (mut steers, mut positions) = (0, Vec::new());
+        for step in 1..=100u32 {
+            let now = start + TICK * step;
+            let turn = step as f32 * 0.05;
+            let player = [0.5 + 9.0 * turn.cos(), 85.0, 0.5 + 9.0 * turn.sin()];
+            let moving = brain.moving();
+            for act in think(&mut brain, now, &[(PLAYER, player)], &flat()) {
+                match act {
+                    Act::Move { velocity, .. } if moving && ground_speed(velocity) > 0.0 => {
+                        steers += 1;
+                    }
+                    Act::Position { .. } => positions.push((now - start).as_secs_f32()),
+                    _ => {}
+                }
+            }
+        }
+        (steers, positions)
+    };
+    let (steers, positions) = chase(false);
+    assert!(steers >= 10, "{steers} steers");
+    assert!(positions.len() >= 2, "{positions:?}");
+    for pair in positions.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= period - 1e-3 && gap <= period + 0.1, "{positions:?}");
+    }
+    let (steers, positions) = chase(true);
+    assert!(steers >= 10, "{steers} steers");
+    assert!(positions.len() < 2, "{positions:?}");
+}
+
+#[test]
+fn a_crowd_read_by_its_squares_pushes_as_one_read_whole() {
+    // Mobs on a lattice dense enough to crowd, at uneven heights, with some on square edges.
+    let mut x = 0x2545_f491_u32;
+    let mut unit = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x % 10_000) as f32 / 10_000.0
+    };
+    let live: Vec<(usize, [f32; 3])> = (0..300)
+        .map(|i| {
+            (
+                i,
+                [unit() * 24.0 - 12.0, unit() * 3.0, unit() * 24.0 - 12.0],
+            )
+        })
+        .chain([
+            (300, [2.0, 0.0, 4.0]),
+            (301, [4.0, 0.0, 2.0]),
+            (302, [0.0, 0.0, 0.0]),
+        ])
+        .collect();
+    let squares = CrowdSquares::new(&live);
+    for &(me, here) in &live {
+        let whole = live.iter().filter(|(id, _)| *id != me).map(|&(_, at)| at);
+        let near = squares.near(here).map(|index| live[index]);
+        let near = near.filter(|&(id, _)| id != me).map(|(_, at)| at);
+        let (whole, near) = (crowding(here, whole), crowding(here, near));
+        assert_eq!(whole.map(f32::to_bits), near.map(f32::to_bits), "{me}");
+    }
+}
+
+#[test]
+fn a_leg_swept_on_from_where_it_was_ends_as_one_swept_whole_each_tick() {
+    // Walking east into a wall two high at x 10, and north-east over open ground: the same acts
+    // and course with the sweep carried on from tick to tick as with each tick's sweep from the
+    // leg's start.
+    let wall = Ground {
+        top: 85,
+        blocks: (-3..=3).flat_map(|z| [[10, 85, z], [10, 86, z]]).collect(),
+    };
+    for to in [[30.0, 85.0, 0.5], [21.5, 85.0, 20.5]] {
+        let start = Instant::now();
+        let set_off = |brain: &mut Brain| {
+            let here = brain.position(start);
+            brain.head_for(start, here, to, ai().walk_speed, &mut Vec::new());
+            brain.state = State::Walk;
+            brain.next_think = start + Duration::from_secs(60);
+        };
+        let (mut carried, mut whole) = (
+            brain([1.5, 85.0, 0.5], start),
+            brain([1.5, 85.0, 0.5], start),
+        );
+        set_off(&mut carried);
+        set_off(&mut whole);
+        let mut carried_on = false;
+        for step in 1..=100 {
+            let now = start + TICK * step;
+            carried_on |= carried.swept.is_some();
+            whole.swept = None;
+            let acts = (carried.think(now, &[], &wall), whole.think(now, &[], &wall));
+            assert_eq!(acts.0, acts.1, "{to:?} at tick {step}");
+            assert_eq!(
+                carried.position(now),
+                whole.position(now),
+                "{to:?} at tick {step}"
+            );
+        }
+        assert!(carried_on, "{to:?}: the sweep was carried on");
+    }
+}
