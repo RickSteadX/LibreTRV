@@ -28,6 +28,11 @@
 //! | [`Source::DailyBonus`] | `dailybonusstats` | the day's stat rows of the weekday Daily Bonus, twice a Patron's ([`Granted::DailyBonus`]) | `FUN_140662a30` |
 //! | [`Source::Effect`] | the effect's own (`iceward`, `icemagebasic`) | an effect's 0x110 or 0x106 mods while it holds ([`crate::effects`]), added plainly, never merged: each names a source entity, its f4, and the adder's merge takes only modifiers without one ([`merged`]) | `FUN_14079d470`, `FUN_1408f17e0`, docs/research/abilities-icemage.md sections 3.6 and 4.4 |
 //!
+//! The conveyance its player rides adds the movement modifiers of the kind it moves as
+//! ([`conveyance_modifiers`]) in its own client's field 6, which is never sent (FACT
+//! `FUN_1407717f0`, `FUN_1408f21a0`): the sheet holds them untold ([`StatSheet::ride`]), so that its
+//! values are the client's, a Knight's ride Nullify of `ground_movespeed` among them.
+//!
 //! The rest of the rules:
 //! - A held stat transmutation (0x3E6) adds untold copies ([`transmuted`],
 //!   [`StatSheet::transmute`]; FACT the rule, `FUN_1407b4a10`; INFERRED that the client runs it on
@@ -287,6 +292,8 @@ pub struct StatSheet {
     /// The held stat transmutations by effect id, each with the copies it makes now (module
     /// docs).
     transmutes: BTreeMap<u64, (Transmute, Vec<Modifier>)>,
+    /// The movement modifiers of the conveyance its player rides ([`StatSheet::ride`]).
+    conveyance: Vec<Modifier>,
 }
 
 impl StatSheet {
@@ -303,6 +310,7 @@ impl StatSheet {
             next_key: 0,
             context: Self::DEFAULT_CONTEXT,
             transmutes: BTreeMap::new(),
+            conveyance: Vec::new(),
         }
     }
 
@@ -402,10 +410,23 @@ impl StatSheet {
         keys.filter_map(|key| self.modifiers.get(key))
     }
 
-    /// Every modifier that counts in the values: the keyed map's, then the transmutations'.
+    /// Every modifier that counts in the values: the keyed map's, the transmutations', then the
+    /// conveyance's.
     fn counting(&self) -> impl Iterator<Item = &Modifier> {
         let copies = self.transmutes.values().flat_map(|(_, copies)| copies);
-        self.modifiers.values().chain(copies)
+        self.modifiers
+            .values()
+            .chain(copies)
+            .chain(&self.conveyance)
+    }
+
+    /// Holds `modifiers` as those of the conveyance its player rides ([`conveyance_modifiers`]),
+    /// in place of the ones held, none on foot: its own client adds them to its field 6 and tells
+    /// no one (FACT `FUN_1407717f0`, `FUN_1408f21a0`), so they count in the values as the
+    /// recompute counts field 6 (a Set the smallest, dropped by a Nullify of their label; FACT
+    /// `FUN_1408f35b0`) and are no change to tell.
+    pub fn ride(&mut self, modifiers: Vec<Modifier>) {
+        self.conveyance = modifiers;
     }
 
     /// Drops every effect's modifiers ([`Source::Effect`]) and transmutations, the other sources'
@@ -968,6 +989,27 @@ pub fn chosen_modifiers(
         .unwrap_or_default()
 }
 
+/// The movement modifiers the conveyance `def` gives the client of its rider moving as `moving`
+/// (the ride's conveyance kind: 2 through a glide, 3 on a boat), as that client picks them every
+/// frame (FACT `FUN_1406f9af0`, `FUN_140773030`): the kind is `moving` when it is 2 or 3 and the
+/// conveyance lists it (0xA0 s1 f5), else 1 when it lists 1 but not 0, else 0, and the modifiers
+/// are f6's element of that kind, none without one. The client's glide also needs the air and its
+/// boat the water, and its magrider's 1 a flag with 0 listed (INFERRED: the ride's kind follows
+/// them, from `EnableWingsMovement` and the boat's mount).
+#[must_use]
+pub fn conveyance_modifiers(def: &ItemDef, moving: i64) -> Vec<Modifier> {
+    let lists = |kind: i64| def.conveyance_kinds.contains(&kind);
+    let kind = match moving {
+        2 | 3 if lists(moving) => moving,
+        _ if lists(1) && !lists(0) => 1,
+        _ => 0,
+    };
+    let element = def.movement.iter().find(|element| element.kind == kind);
+    element
+        .map(|element| element.modifiers.clone())
+        .unwrap_or_default()
+}
+
 /// The armor stat's label (FACT, `FUN_140647fc0`).
 pub const ARMOR_LABEL: &str = "ArmorMods";
 
@@ -1457,6 +1499,15 @@ impl Registry {
     #[must_use]
     pub fn stats(&self, session: SessionId) -> Option<&StatSheet> {
         self.player(session).map(|player| &player.stats)
+    }
+
+    /// `session`'s player rides with its conveyance's movement `modifiers`
+    /// ([`conveyance_modifiers`]), none on foot: its sheet holds them untold
+    /// ([`StatSheet::ride`]); nothing for a player in no world.
+    pub fn ride_stats(&mut self, session: SessionId, modifiers: Vec<Modifier>) {
+        if let Some(player) = self.player_mut(session) {
+            player.stats.ride(modifiers);
+        }
     }
 }
 

@@ -5029,7 +5029,7 @@ fn the_installs_firefly_is_born_at_three_quarters_of_its_levels_health() {
 fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() {
     use libretrv_world::AdventureGround;
     use libretrv_world::mobs::MobRole;
-    use libretrv_world::spawner::{OpenGround, populate};
+    use libretrv_world::spawner::{Laying, OpenGround, populate};
     use libretrv_world::worlds::{Biome, TierWorld};
     let content = crate::common::content();
     let data = libretrv_world::data::Data::builtin();
@@ -5049,7 +5049,7 @@ fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() 
         }
     }
     let births: Vec<MobSeed> = (0..4_000)
-        .map(|key| content.resident_seed(giant, 4, key))
+        .map(|key| content.resident_seed(giant, 4, MobRole::Normal, key))
         .collect();
     let affixed = births.iter().filter(|seed| seed.scale == 1.5).count();
     assert!((1_600..=2_000).contains(&affixed), "{affixed}");
@@ -5087,8 +5087,14 @@ fn a_radiant_giant_carries_its_fixed_numbers_and_stands_alone_on_island_grass() 
                     biome(origin[0] + x, origin[1] + z) == Some(Biome::RadiantIslands);
                 islands += 16 * usize::from(islands_here);
             }
-            let spawn = [64.0, 100.0, -64.0];
-            let residents = populate(0x5eed, origin, &open, spawn, data, &|_| true);
+            let laying = Laying {
+                seed: 0x5eed,
+                spawn: [64.0, 100.0, -64.0],
+                level: 4,
+                data,
+                search: &|_| Some(14.0),
+            };
+            let residents = populate(origin, &open, &laying);
             assert!(residents.len() <= 1);
             homes.extend(residents.into_iter().map(|resident| {
                 assert_eq!(resident.kind, giant);

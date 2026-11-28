@@ -1,12 +1,13 @@
 //! The spawn shrines of an adventure world (docs/worldgen.md section 6, "The spawn shrines"):
 //! the official server's outposts, one in each starting zone (INFERRED: every official adventure
-//! world's 8 starting zones each name a `target_outpost_<biome>` list, OBSERVED in 6 of 6 worlds,
-//! and s1 shows two whole shrines).
+//! world's 8 starting zones each name a `target_outpost_<word>` list, OBSERVED in 12 of 12 worlds
+//! and 6 of 6 goldens, and s1 shows two whole shrines).
 //!
 //! - **The pads** are the dungeon archive's `shrine/<folder>/spawn_pad_01` blueprints, read in
-//!   place as one-piece kits ([`ShrinePads::load`]), a zone's pad by data/kits.yaml's
-//!   `spawn_shrines` ([`SpawnShrines::pad_of`]). The install ships none (FACT): like a lair, a
-//!   shrine is the server's.
+//!   place as one-piece kits ([`ShrinePads::load`]), a zone's pad its outpost's by data/kits.yaml's
+//!   `spawn_shrines` ([`SpawnShrines::pad_of`]); a starting zone of trvd's own recipes takes its
+//!   tier's official outpost ([`crate::worlds::official::AdventureWorlds::outpost`]). The install
+//!   ships none (FACT): like a lair, a shrine is the server's.
 //! - **Where it stands**: the world spawn's shrine with its plug on the spawn's column, turned the
 //!   data's `turns` (OBSERVED 180°), its floor the spawn's plateau; each other starting hex's on
 //!   its site (else its centre), turned by a draw (ours; OBSERVED, another world's second shrine
@@ -52,7 +53,8 @@ use crate::dungeons::{
 use crate::geom::BlockPos;
 use crate::objects::ObjectSpec;
 use crate::worldgen::mix;
-use crate::worlds::{Biome, ZoneRole};
+use crate::worlds::ZoneRole;
+use crate::worlds::official::AdventureWorlds;
 use crate::zones::{Hex, Placement};
 
 /// The archive's spawn pads data/kits.yaml names, read as one-piece kits, with where their cells
@@ -203,16 +205,19 @@ impl AdventureGround {
         if self.sky.is_some() {
             return self;
         }
-        let starts: Vec<(Hex, Biome)> = (self.recipe.zones.iter())
+        let tier_outpost = AdventureWorlds::builtin().outpost(self.world.tier);
+        let starts: Vec<(Hex, Option<&str>)> = (self.recipe.zones.iter())
             .filter(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
-            .map(|zone| (Hex::new(zone.rule.a, zone.rule.b), zone.biome))
+            .map(|zone| (Hex::new(zone.rule.a, zone.rule.b), zone.outpost()))
             .collect();
         let mut shrines = Shrines {
             digest: FNV_START,
             ..Shrines::default()
         };
-        for (hex, biome) in starts {
-            let pad = pads.data.pad_of(self.world.tier, biome);
+        for (hex, outpost) in starts {
+            let pad = pads
+                .data
+                .pad_of(outpost.or(tier_outpost).unwrap_or_default());
             let Some(kit) = pads.kit(pad) else {
                 continue;
             };
@@ -258,7 +263,7 @@ impl AdventureGround {
     /// `kit` placed as the shrine of the starting hex `hex` (module docs), if it fits there.
     fn shrine_at(&self, hex: Hex, kit: &Arc<Kit>, spawn_turns: u8) -> Option<PlacedDungeon> {
         let shape = &kit.pieces.first()?.shape;
-        let spawn = hex == Hex::ORIGIN;
+        let spawn = hex == self.spawn_hex;
         let draw = mix(self.seed ^ mix(0x5A_1E00 ^ mix(hex.q as u64 ^ mix(hex.r as u64))));
         // Two bits: the conversion is exact.
         let turns = if spawn {

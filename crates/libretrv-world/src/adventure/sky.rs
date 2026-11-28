@@ -59,8 +59,8 @@ use crate::objects::ObjectSpec;
 use crate::worldgen::{TintField, mix};
 use land::Land;
 
-/// The sky ground's version, in its profile id (`sky/4`): a change to what it makes bumps it.
-pub const SKY_VERSION: u32 = 4;
+/// The sky ground's version, in its profile id (`sky/5`): a change to what it makes bumps it.
+pub const SKY_VERSION: u32 = 5;
 
 /// The air current (FACT, the exe's block 159, "Air Current"): what [`lift`] fills above a source.
 pub const AIR_CURRENT: u16 = 159;

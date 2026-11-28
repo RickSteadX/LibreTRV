@@ -52,8 +52,10 @@ pub const HUB_CENTRE_LABEL: &str = "hub centre";
 /// Hub bounds, inclusive (minimum and maximum block). Ours.
 pub const HUB_BOUNDS: ([i32; 3], [i32; 3]) = ([-256, 0, -256], [255, 255, 255]);
 
-/// Adventure world bounds, inclusive. Ours; the real worlds are larger and streamed by map column.
-pub const ADVENTURE_BOUNDS: ([i32; 3], [i32; 3]) = ([-1024, 0, -1024], [1023, 255, 1023]);
+/// Adventure world bounds, inclusive: ±8,192, the client's clamp of its seed warm-up box (FACT,
+/// w2 section 1), around the official worlds' land, which reaches some 5,900 blocks from the
+/// origin before the Sea of Regret (OBSERVED, the sea ring at hex ring 30 of 115-block hexes).
+pub const ADVENTURE_BOUNDS: ([i32; 3], [i32; 3]) = ([-8192, 0, -8192], [8191, 255, 8191]);
 
 /// Top layer of the flat ground (inclusive) of adventure worlds. Ours: flat
 /// terrain (H13 says no terrain rules ship client-side, so

@@ -1336,6 +1336,43 @@ pub const ACTION_EVENTS: [&str; 18] = [
     RESYNC_RNG,
 ];
 
+/// A minigame's lobby line, `Waiting (int players short, double auto start, bool)` on each
+/// player's own entity: "Waiting for {0} more players... auto starting in {1}" (OBSERVED every
+/// 5 s, the count the capacity less the players in, the start on the world's clock; INFERRED
+/// the text, `$Scorecard_WaitingForPlayers_AutoStart`).
+pub const WAITING: &str = "Waiting";
+/// A minigame's "GET READY", on each player's own entity (OBSERVED, just after the lobby).
+pub const ANNOUNCE_PREPARE: &str = "AnnouncePrepare";
+/// A minigame's countdown number, `UpdateCountdown (int)` on each player's own entity
+/// (OBSERVED: 3, 2, 1 a second apart).
+pub const UPDATE_COUNTDOWN: &str = "UpdateCountdown";
+/// A minigame's player at its spawn, on that player's entity, to every player (OBSERVED).
+pub const PLAYER_SPAWNED: &str = "PlayerSpawned";
+/// A minigame's "BEGIN!", on each player's entity, to every player (OBSERVED).
+pub const BEGIN_GAME: &str = "BeginGame";
+/// A minigame's 30 s left, on each player's own entity (OBSERVED).
+pub const TIME_WARNING: &str = "TimeWarning";
+/// A minigame's end, `TeamVictory (int64 team)` on each player's entity, to every player
+/// (OBSERVED).
+pub const TEAM_VICTORY: &str = "TeamVictory";
+/// Field 4 of the minigame announcer's events: its component on the player's entity, 0x2B2's
+/// index (FACT, the set's component of `Waiting`).
+pub const ANNOUNCER_COMPONENT_ID: u32 = component(WAITING);
+/// A minigame's clock, `SyncTimer (int timer, double world time)` on the scoreboard service
+/// (OBSERVED about every second while the game runs).
+pub const SYNC_TIMER: &str = "SyncTimer";
+/// `SetShowFlagScores (bool)` on the scoreboard service (OBSERVED false at a coin game's join).
+pub const SET_SHOW_FLAG_SCORES: &str = "SetShowFlagScores";
+/// Field 4 of the scoreboard's events: 335, its index (OBSERVED; the set gives the events no one
+/// component).
+pub const SCOREBOARD_COMPONENT_ID: u32 = 335;
+/// `SetStatRescaler (int)` on the own player: 2 makes the client read the minigame's stat ranges
+/// (OBSERVED 2 at a coin game's join; FACT `FUN_14081cb20` loads
+/// `prefabs/pvp/data/stats/minigame_statranges`).
+pub const SET_STAT_RESCALER: &str = "SetStatRescaler";
+/// Field 4 of `SetStatRescaler` (FACT, the set's component).
+pub const STAT_RESCALER_COMPONENT_ID: u32 = component(SET_STAT_RESCALER);
+
 #[cfg(test)]
 mod tests {
     use super::*;

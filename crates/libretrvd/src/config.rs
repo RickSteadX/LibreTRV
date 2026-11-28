@@ -207,8 +207,14 @@ pub struct WorldConfig {
     /// trvd's own lairs. Read as untrusted data, within limits. Absent (the default), none.
     #[serde(default)]
     pub lairs: Option<PathBuf>,
-    /// The live events (`snowfest`, ...; data/kits.yaml `events`): an event's dungeons are drawn
-    /// only while it is listed. Empty (the default), none is.
+    /// A folder of props `trvcap props` cut from captures (the peaceful hills' giant sunflowers),
+    /// `{name}.blueprint` each with its family in `props.jsonl`: placed where data/harvest.yaml's
+    /// `props` say. Read as untrusted data, within limits. Absent (the default), none.
+    #[serde(default)]
+    pub props: Option<PathBuf>,
+    /// The live events (`snowfest`, `turkeytopia`, ...; data/kits.yaml `events` and
+    /// data/adventure_worlds.yaml `events`): an event's dungeons are drawn, and its zone layers in
+    /// force, only while it is listed. Empty (the default), none is.
     #[serde(default)]
     pub live_events: Vec<String>,
     /// A product-book file written by `trvcap product-books`
@@ -955,12 +961,22 @@ impl Config {
                 &world.lairs,
                 "a folder written by trvcap lairs",
             ),
+            (
+                "world.props",
+                &world.props,
+                "a folder written by trvcap props",
+            ),
         ]);
-        let events = &libretrv_world::data::KitData::builtin().events;
+        let kits = &libretrv_world::data::KitData::builtin().events;
+        let zones = &libretrv_world::worlds::official::AdventureWorlds::builtin().events;
         for event in &world.live_events {
-            if !events.contains_key(event) {
-                let known: Vec<&str> = events.keys().map(String::as_str).collect();
-                let known = known.join(", ");
+            if !kits.contains_key(event) && !zones.contains_key(event) {
+                let known: std::collections::BTreeSet<&str> = kits
+                    .keys()
+                    .chain(zones.keys())
+                    .map(String::as_str)
+                    .collect();
+                let known = known.into_iter().collect::<Vec<_>>().join(", ");
                 issues.push(
                     "world.live_events",
                     format!("{event:?} is not an event trvd knows ({known})"),

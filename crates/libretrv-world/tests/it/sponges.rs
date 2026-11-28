@@ -112,7 +112,8 @@ fn generated(content: Arc<WorldContent>) -> Harness {
         if let Some(world) = spec.tier.filter(|_| spec.kind == WorldKind::Adventure) {
             let ground = AdventureGround::new(world, crate::worlds::template())?;
             let spawn = ground.spawn_column();
-            let set = ColumnSet::adventure(ground, [spawn])?;
+            let set =
+                ColumnSet::adventure(ground, [libretrv_world::column_origin(spawn[0], spawn[1])])?;
             setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
             setup.config.bounds =
                 libretrv_store::Aabb::from_corners([-WIDE, 0, -WIDE], [WIDE, 255, WIDE]);
@@ -147,7 +148,9 @@ fn a_sponge_thrown_into_water_takes_its_top_block_into_the_build_bag_and_at_dry_
     }
     // The sea east of the spawn, two deep at least.
     let mut east = x..WIDE - 16;
-    let sx = east.find(|&sx| ground.height(sx, z) < SEA_LEVEL - 1);
+    let sea =
+        |sx: i32| ground.height(sx, z) < SEA_LEVEL - 1 && ground.water_top(sx, z) == SEA_LEVEL;
+    let sx = east.find(|&sx| sea(sx));
     let surface = BlockPos::new(sx.expect("the sea"), SEA_LEVEL, z);
     let shown = t.instance(world);
     let sea = shown.cell_at(surface, false).map(|cell| cell.kind);

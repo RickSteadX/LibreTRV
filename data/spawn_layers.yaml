@@ -1,0 +1,160 @@
+# The open ground's mobs of the official adventure zones (libretrv_world::spawner; docs/worldgen.md section 9), by the
+# spawn layers each zone template lists (data/adventure_worlds.yaml `layers`, WORLD_DATA f9), a layer's name here under
+# biome/gen/. Mob names are mobs.yaml's.
+# Each value's source is the comment beside it: OBSERVED (the aw capture, client 103-473, zone levels 0 to 10 and 13),
+# FACT (install 103-457), INFERRED or ours. A zone whose layers name no row here has no open-ground mobs; a zone of
+# trvd's own recipes or of the Sky Realm takes its biome's `open_ground` (data/biomes.yaml) instead.
+#
+# OBSERVED, how the official open ground gets its mobs: spawn points laid over the ground, one mob each, the share of
+# points naming a prefab the share of its births; a point births its mob when a player comes within about 64 blocks
+# (data/tuning.yaml `spawner.wake_radius`), on the ground's top (flyers too) or, for a sea-floor layer, on the sea
+# floor; every birth carries its zone's tags (f17). A killed open-ground mob never came back while watched (0 of 88,
+# up to 101 s); trvd's never comes back until the world is reset (the owner's rule).
+
+# Where points stand. `gap`: the least blocks between two (OBSERVED: the nearest-neighbour least was 6.0 to 7.3 in the
+# candy, fae, dragon and isles zones). `arrival_clear`: none stands nearer the world's spawn than this, or than its mob
+# searches for a target (0x56 f6) if farther (INFERRED: no birth came within 34 blocks of the arrival in 4 worlds).
+# `clear`: none stands within this many blocks of a dungeon's footprint (ours). `tries`: the spots a point tries before
+# it is left out (ours).
+points: {gap: 6, arrival_clear: 32, clear: 8, tries: 6}
+
+# One row a spawn layer. `density`: points per 16 x 16 map column of the zones that list it (OBSERVED: open-ground mobs
+# per column of the zones' area within 60 to 64 blocks of the player's path; levels pooled, no level differed beyond
+# its sample). `mobs`: the weights, each prefab's spawn points plus births (OBSERVED, both counts pooled; the same
+# prefabs at every level a zone was seen, only the stats change). `place`: `ground` (left out) or `sea_floor`, the
+# ground under the water. `band`: the lowest and past-the-highest y a point may stand at; where the ground's top is out
+# of it the canopy's top is tried. `same_as`: a layer no capture shows, as another's row (INFERRED).
+layers:
+  spawns_peacefulhills:            # OBSERVED: 50 mobs on 1,942 columns, levels 0 to 8
+    density: 0.026
+    mobs: {fae: 1}
+  highlands_firefly_spawns:        # OBSERVED: 73 on 694 columns, levels 0, 4 and 5
+    density: 0.105
+    mobs: {firefly: 55, bee: 42, fae: 21}
+  highlands_shroomspider_spawns:   # OBSERVED: 45 on 395 columns, level 0
+    density: 0.114
+    mobs: {mushroom: 33, spider: 28, fae: 13}
+  highlands_skeleton_spawns:       # OBSERVED: 101 on 899 columns, levels 2, 8 and 10
+    density: 0.112
+    mobs: {skeleton: 93, skeleton_knight: 19, wraith_boneblade: 13, fae: 8}
+  highlands_viking_spawns:         # OBSERVED: 62 on 718 columns, levels 2, 3 and 8
+    density: 0.086
+    mobs: {viking_skeleton: 51, skeleton_viking_king: 22, wraith_boneblade: 15, fae: 9}
+  spires01_spawns:                 # OBSERVED: 486 on 2,012 columns, levels 0, 5 and 9; the dragoni and the giant terracotta are world bosses by their prefab
+    density: 0.24
+    mobs: {terracotta: 339, jade_beetle: 159, triceratops_ramwhite: 129, foxspirit_smoky: 73, soulthief_jade: 46, fae: 40,
+           tail_dragoni_green: 8, tail_dragoni_purple: 7, giant_terracotta: 4}
+  spires02_spawns:                 # OBSERVED: 67 on 466 columns, level 2
+    density: 0.144
+    mobs: {terracotta: 77, jade_beetle: 26, triceratops_ramwhite: 26, foxspirit_smoky: 11, fae: 7, tail_dragoni_blue: 5}
+  tundra_undead_spawns:            # OBSERVED: 124 on 1,525 columns, levels 1, 2 and 9
+    density: 0.081
+    mobs: {wraith_strangler: 68, wight: 47, wraith_rimetalon: 40, wight_caster: 29, wight_king: 19, fae: 12}
+  tundra_frostfae_spawns:          # OBSERVED: 9 on 156 columns, level 1 (a small sample)
+    density: 0.058
+    mobs: {fae_frostfae_fwarrior: 6, frostfae: 5, fae_frostfae_fcaster: 3, pitchplant_tenterror: 2, fae_frostfae_mcaster: 1}
+  tundra_yeti_spawns:              # OBSERVED: 3 on 32 columns, level 1 (a tiny sample)
+    density: 0.094
+    mobs: {icebeetle: 2, caterpillar_polarworm_large: 2, pitchplant_tenterror: 1, yeti: 1}
+  frontier_waspider_spawns:        # OBSERVED: 64 on 713 columns, level 3
+    density: 0.090
+    mobs: {bee_waspider: 50, cactusman: 16, miner_drudge: 12, iguana_gila: 12, fae: 3}
+  frontier_boneyard_spawns:        # OBSERVED: 70 on 651 columns, levels 3, 4 and 7
+    density: 0.108
+    mobs: {miner_drudge: 62, crab_desert: 11, bat_shearwing: 10, wraith_boneblade: 7, fae: 5}
+  isletreasure_underwaterspawns:   # OBSERVED: 187 on 2,273 columns (87 % water), levels 0 to 10 and 13, every birth on the sea floor 17 to 39 under the water's top
+    density: 0.082
+    place: sea_floor
+    mobs: {pirate_undead_melee: 137, crab_blue: 96, crab_coralshell: 91}
+  # isletreasure_oceanspawns_lesser: no row. INFERRED its sharks (y 46 to 69), but none was born in view (11 seen, all
+  # alive already), so neither their density nor their birth is known.
+  fae_spawns:                      # OBSERVED: 164 on 1,227 columns, levels 4 and 6
+    density: 0.134
+    mobs: {fae_spider: 72, caterpillar_large: 47, pitcher_plant: 36, bat_faewing: 27, fae: 20}
+  candy_spawns:                    # OBSERVED: 275 on 1,013 columns, levels 5 and 13
+    density: 0.27
+    mobs: {candy_lollipop_red: 130, caterpillar_candy_large: 109, candy_muffin_man: 97, candy_icecream_man: 74,
+           punchbot_candy_cake: 72, pitchplant_candy: 50, candy_lollipop_blue: 41, crab_candy_muffinmaker: 19, fae: 17}
+  neoncity_biped_spawns:           # OBSERVED: 112 on 775 columns, level 6 (Data Spires)
+    density: 0.145
+    mobs: {spider_robot: 27, robot: 22, bee_cyberdrone: 21, bee_taseroid: 12, robot_cannon_biped: 10, robot_cannon_flying: 8, fae: 5}
+  neoncity_luminopolis_spawns:     # OBSERVED: 95 on 466 columns, levels 6 to 8
+    density: 0.204
+    mobs: {golem_ampcannon: 18, bee_amperiumdrone: 15, amperiumbot: 15, punchbot_amperium: 14, crab_amplauncher: 12,
+           robowraith_amperium: 6, robot_cannon_biped_amperium: 6, spider_amperium: 3, fae: 2}
+  dinosaur_swamp_spawns:           # OBSERVED: 210 on 762 columns, levels 7 and 10; the t-rex a world boss by its prefab
+    density: 0.276
+    mobs: {triceratops_basic: 52, iguana_sarcosuchus: 52, archeoceratops_basic: 46, dimetrodon_basic: 46, dragonfly_jade: 45,
+           trog_frog: 43, trog_dino: 39, fae: 33, trex_basic: 3}
+  # The forest's two layers: 65 mobs on 132 columns (OBSERVED, level 7), on the ground (y about 66) and on the canopy's top
+  # (y 98 to 110); the density split by the two rosters' shares, the shadow fae halved between them (INFERRED).
+  dinosaur_forest_spawns_lower:    # OBSERVED the roster
+    density: 0.204
+    band: [0, 90]
+    mobs: {diatryma_basic: 16, trog: 16, triceratops_basic: 14, scissorhand_basic: 6, archeoceratops_basic: 4, trex_basic: 2, fae: 7}
+  dinosaur_forest_spawns_upper:    # OBSERVED the roster
+    density: 0.286
+    band: [90, 256]
+    mobs: {quetzalcoatlus_basic: 51, beetle_sabretooth: 23, trog_bird: 10, fae: 7}
+  dragon_spawns:                   # OBSERVED: 15 on 162 columns of the starting zone, level 8 (a small sample; the other dragon zones ran Turkeytopia)
+    density: 0.093
+    mobs: {bat_dragonwhelp: 6, crab_lava: 5, firebug: 5, bee_stingdrake: 4, lava_skeleton: 3}
+  dragon_turkeytopia_spawns:       # OBSERVED: 153 on 1,583 columns, levels 8 and 13 (the event's layer, data/adventure_worlds.yaml `events`)
+    density: 0.097
+    mobs: {crab_lava: 69, bat_dragonwhelp: 61, turkey_shadow: 50, fae: 20, firebug: 19}
+  # The giantlands' layers: 1,006 mobs on 2,397 columns (OBSERVED, levels 10 and 13), the ashen ones on the lower level
+  # (y under 100), the radiant ones on the upper; the density split by the two rosters' shares, the shadow fae halved
+  # (INFERRED). lower01 and lower02 cannot be told apart in the capture: lower01 holds both, lower02 has no row.
+  giantlands_spawns_lower01:       # OBSERVED the roster
+    density: 0.224
+    band: [0, 100]
+    mobs: {beetle_ashen: 243, blastflower_ashen: 239, crab_ashen: 227, clam_ashen: 227, caterpillar_ashen_large: 147,
+           golem_ashen_caster: 65, golem_ashen_basic: 59, hellbug_ashen: 14, fae: 51}
+  giantlands_spawns_upper:         # OBSERVED the roster; the airfish only alive already (30), never born in view
+    density: 0.196
+    band: [100, 256]
+    mobs: {golem_radiant: 205, pentapod_radiant: 182, boot_radiant: 167, tripod_radiant: 164, lobber_radiant_airmine: 162,
+           robot_cannon_biped_radiant: 137, airfish_radiant: 30, giant_radiant_admiral: 12, fae: 51}
+  # The Shadows' Eve layers (data/adventure_worlds.yaml `events.shadowseve`), which no capture shows: the base rosters
+  # (INFERRED), the event's own mobs UNKNOWN.
+  fae_spawns_october2026: {same_as: fae_spawns}
+  dragon_spawns_october2026: {same_as: dragon_spawns}
+  spires01_spawns_october2026: {same_as: spires01_spawns}
+  spires02_spawns_october2026: {same_as: spires02_spawns}
+  tundra_undead_spawns_october2026: {same_as: tundra_undead_spawns}
+  tundra_frostfae_spawns_october2026: {same_as: tundra_frostfae_spawns}
+  tundra_yeti_spawns_october2026: {same_as: tundra_yeti_spawns}
+  highlands_skeleton_spawns_oct2026: {same_as: highlands_skeleton_spawns}
+  highlands_viking_spawns_oct2026: {same_as: highlands_viking_spawns}
+
+# Ordinary layer births promoted at birth (WORLD_DATA service worldnpctags_boss_random, OBSERVED from Elite): `shares`
+# [lowest level, highest level, share]. A world boss: world_boss's role factors, drawn `scale` times as large, `tags`
+# added (OBSERVED their lengths, 7 5 9 10 9 15 29 with `affixes`; FACT the names, the dragoni prefab's own set of those
+# lengths). A mob whose prefab carries the tag `worldboss` (the dragoni, the giant terracotta, the t-rex; FACT) is born a
+# world boss whatever the draw (OBSERVED: 3.8 health and 0.85 damage every time, drawn 1.5 times as large at level 0).
+# A quest elite: mini_boss's factors and `affixes killquest quest` (OBSERVED lengths 7 9 5).
+ranks:
+  world_boss:
+    role: world_boss
+    scale: 1.5                     # OBSERVED: the level 0 dragoni, 0.975 = its prefab's 0.65 x 1.5
+    tags: [elite, worldboss, smallchest, lairchest, bindingdarkness, constellation_dragon_fragment]
+    shares: [[2, 3, 0.017], [4, 15, 0.035]]   # OBSERVED: 6 of 364 ordinary births at 2 and 3, 79 of 2,280 at 4 to 13 (2.3 to 5.6 % a level); none at 0 and 1
+  quest_elite:
+    role: mini_boss
+    scale: 1.0
+    tags: [killquest, quest]
+    shares: [[4, 15, 0.032]]       # OBSERVED: 72 of 2,280 at 4 to 13; none at 0 to 3
+# A promoted or prefab world boss and a quest elite are affixed from level `from`: drawn `scale` times larger again and
+# tagged `affixes` first (OBSERVED: 116 of 116 world bosses at 4 to 13 and the level 2 dragoni at 2.25 times their
+# prefab, the level 0 dragoni at 1.5; every quest elite at 1.5). The affixes' own effects (0x102) are not made.
+affixes: {from: 2, scale: 1.5, tags: [affixes]}
+
+# The shadow invasion (WORLD_DATA service invasion_standard, OBSERVED from Elite), in every zone that has open-ground
+# mobs: packs of shadow fae and lone shadow knights, laid like the layers' points. `density` per map column; `sizes` the
+# weights of a pack of 1 to 5 (OBSERVED: 172 packs, the fae within 10 blocks of another one pack, and 104 knights on
+# 11,176 columns at levels 4 to 13). Their three added tags are UNKNOWN (masked; lengths 8 14 11 on the fae, 8 14 18 on
+# the knights beside the prefab's `elite`), so `tags` is empty.
+invasion:
+  from: 2                          # OBSERVED: the service is listed from Elite
+  packs: {mob: fae, role: normal, density: 0.0154, sizes: [140, 20, 2, 7, 3], tags: []}
+  elites: {mob: shadow_knight, role: elite, density: 0.0093, tags: []}   # OBSERVED: 2.0 health, 1.25 damage, 119 of 119

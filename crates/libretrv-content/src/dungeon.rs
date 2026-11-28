@@ -964,6 +964,41 @@ pub fn load_lone(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
     Ok(lair_kit(shape))
 }
 
+/// Reads the lone POI blueprint at `path` as a one-piece kit, as [`load_lone`] does, rooted at
+/// the blueprint's own origin when it holds no plug (ours: a minigame map has none, and the game
+/// stamps it at an offset from that origin).
+///
+/// # Errors
+///
+/// [`KitError`] when the file does not read within `limits`, or holds a plug of a number other
+/// than 0 ([`KitError::NoRoot`]).
+pub fn load_poi(path: &Path, limits: &KitLimits) -> Result<Kit, KitError> {
+    let stem = path.file_stem().unwrap_or_default();
+    let Some(name) = stem.to_str() else {
+        return Err(KitError::Name(stem.to_string_lossy().into_owned()));
+    };
+    let name = name.to_ascii_lowercase();
+    let mut blueprint = read_blueprint(path, &name, limits)?;
+    if !blueprint
+        .voxels
+        .iter()
+        .any(|voxel| voxel.block_type == PLUG)
+    {
+        let origin = blueprint::Voxel {
+            pos: [0, 0, 0],
+            block_type: PLUG,
+            colour: blueprint::Colour { r: 0, g: 0, b: 0 },
+            flags: 0,
+        };
+        blueprint.voxels.insert(0, origin);
+    }
+    let shape = piece_shape(&name, path, &blueprint)?;
+    if shape.plug.number != 0 {
+        return Err(KitError::NoRoot);
+    }
+    Ok(lair_kit(shape))
+}
+
 /// The one-piece lair kit of `shape`, its bounds the piece's box about its plug under every
 /// quarter turn.
 fn lair_kit(shape: PieceShape) -> Kit {

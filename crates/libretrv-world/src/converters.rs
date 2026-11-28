@@ -57,13 +57,15 @@ pub(crate) struct Revert {
 /// 12 Adventure, 15 Storage): a run, the tower's lobby and the Sky Realm are served as adventure
 /// worlds (`WORLD_DATA` mode 12, OBSERVED the Sky Realm's); a club's world is Home, the type the files' club rules name (FACT:
 /// fishing refuses it, `$FishFail_InClubWorld`), and a vault club's Storage; a
-/// cornerstone world is a player's own (INFERRED; never an instance). So a piñata, of "Hub and Club
+/// cornerstone world is a player's own (INFERRED; never an instance); a minigame's world is
+/// Minigame, 14 (OBSERVED its `WORLD_DATA` mode). So a piñata, of "Hub and Club
 /// worlds" and Home in its 0x1DE, may be thrown in a club's world.
 pub(crate) fn world_type(kind: WorldKind) -> i64 {
     match kind {
         WorldKind::Hub => 10,
         WorldKind::Cornerstone | WorldKind::Club => 11,
         WorldKind::Adventure | WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm => 12,
+        WorldKind::Minigame => 14,
         WorldKind::VaultClub => 15,
     }
 }

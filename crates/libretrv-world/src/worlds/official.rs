@@ -1,0 +1,388 @@
+//! The official adventure worlds, data/adventure_worlds.yaml (docs/worldgen.md section 6): the grid
+//! every world of a tier shares, the zone templates by their keys and each zone level's zone list
+//! in the client's order, as the official worlds' `WORLD_DATA` holds them (OBSERVED), which the
+//! newest recipe copies ([`super::Recipe::of`]). The lists and templates are the base, every event
+//! off; a live event (config `world.live_events`) swaps its layers in ([`super::Recipe::with_events`]).
+//!
+//! A template's ground is a trvd [`Biome`]: its path's family's ([`Biome::of_official_path`]), else
+//! the data's for its path: the sea's for the Sea of Regret. Where the official ground of a path
+//! differs from its family's, the path has a row of its own ([`super::BiomeGen::of_path`]).
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use serde::Deserialize;
+
+use super::{Biome, ZoneLevel, ZoneLook, official_biome_word};
+use crate::data::DataError;
+use crate::zones::{Placement, ZoneRule};
+
+const ADVENTURE_WORLDS_YAML: &str = include_str!("../../../../data/adventure_worlds.yaml");
+
+/// The tag of a starting zone (OBSERVED, f17 of every official starting zone).
+pub const STARTING_TAG: &str = "startingzone";
+
+/// Where a layer or dungeon list name without a slash lies (OBSERVED, the official zones' f8 and
+/// f9 paths).
+const GEN: &str = "biome/gen/";
+
+/// The dungeon list of a starting zone: its outpost, by the word after it (OBSERVED).
+const OUTPOST_LIST: &str = "biome/gen/target_outpost_";
+
+/// The grid every official adventure world shares (scenario f3, f5, f7, f12) and where players
+/// arrive.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grid {
+    /// The hex size in blocks, x and z.
+    pub hex_size: [f32; 2],
+    /// The jitter factor of the cells' sites.
+    pub jitter_factor: f32,
+    /// The scale of the weighted zones' noise.
+    pub noise_scale: [f32; 2],
+    /// Whether ring zones share a ring by a random draw.
+    pub ring_random: bool,
+    /// The ring whose starting hexes players arrive on.
+    pub arrival_ring: i32,
+}
+
+/// A zone as an official world's `WORLD_DATA` holds it beyond its placement: a template of
+/// data/adventure_worlds.yaml, or one of the Sky Realm's zones ([`super::SKY_ZONES`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfficialZone {
+    /// Its key (f24), `adventure/<template>`.
+    pub key: String,
+    /// Its biome path (f1), which the client only prints.
+    pub path: String,
+    /// trvd's biome whose ground, mobs and growth it takes (module docs).
+    pub biome: Biome,
+    /// What the client shows of it (f0, f5, f6, f11, f13, f15, f18).
+    pub look: ZoneLook,
+    /// Whether the map labels and marks it (f14).
+    pub on_map: bool,
+    /// Its `biome/gen/...` dungeon list (f8), or empty.
+    pub dungeon_list: String,
+    /// Its loot tables (f10).
+    pub loot: Vec<String>,
+    /// Its tags (f17).
+    pub tags: Vec<String>,
+    /// Its generation layers (f9), every event off.
+    pub layers: Vec<String>,
+    /// f22, UNKNOWN (the client's default is 2).
+    pub f22: i32,
+    /// f26, UNKNOWN (the client's default is 0.0; 1.0 on the starting zones but Novice's).
+    pub f26: f32,
+    /// Whether the map draws its dungeons with a marker per level (f29).
+    pub two_levels: bool,
+}
+
+impl OfficialZone {
+    /// Whether it is a starting zone ([`STARTING_TAG`]).
+    #[must_use]
+    pub fn is_start(&self) -> bool {
+        self.tags.iter().any(|tag| tag == STARTING_TAG)
+    }
+
+    /// The word of its outpost, `target_outpost_<word>` (`death`, `neoncity`), if its dungeon
+    /// list is one.
+    #[must_use]
+    pub fn outpost(&self) -> Option<&str> {
+        self.dungeon_list.strip_prefix(OUTPOST_LIST)
+    }
+}
+
+/// What a live event changes in the zones (data/adventure_worlds.yaml `events`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    /// The keys (f24) of the zones it changes; every zone when empty.
+    #[serde(default)]
+    pub zones: Vec<String>,
+    /// What it appends to those zones' keys, or nothing.
+    #[serde(default)]
+    pub key: String,
+    /// The layers it replaces in them, each by another or by none.
+    pub swap: BTreeMap<String, Option<String>>,
+}
+
+/// One zone of a zone level's list: its template, by index, and its placement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Listed {
+    template: usize,
+    rule: ZoneRule,
+}
+
+/// data/adventure_worlds.yaml, read and checked ([`AdventureWorlds::builtin`]).
+#[derive(Debug)]
+pub struct AdventureWorlds {
+    /// The grid.
+    pub grid: Grid,
+    templates: Vec<OfficialZone>,
+    /// Each zone level's list, by level.
+    lists: Vec<Vec<Listed>>,
+    /// The live events, by name.
+    pub events: BTreeMap<String, Event>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    grid: Grid,
+    biomes: BTreeMap<String, Biome>,
+    templates: BTreeMap<String, Template>,
+    events: BTreeMap<String, Event>,
+    tiers: BTreeMap<u8, Tier>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Template {
+    path: String,
+    look: ZoneLook,
+    #[serde(default = "shown")]
+    on_map: bool,
+    #[serde(default)]
+    dungeons: String,
+    #[serde(default)]
+    loot: Vec<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default = "client_f22")]
+    f22: i32,
+    #[serde(default)]
+    f26: f32,
+    #[serde(default)]
+    two_levels: bool,
+    #[serde(default)]
+    layers: Vec<String>,
+}
+
+fn shown() -> bool {
+    true
+}
+
+fn client_f22() -> i32 {
+    2
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Tier {
+    List(Vec<(String, Mode, i32, i32)>),
+    Same { same_as: u8 },
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Ring,
+    Fixed,
+    Weighted,
+}
+
+impl Mode {
+    fn placement(self) -> Placement {
+        match self {
+            Self::Ring => Placement::Ring,
+            Self::Fixed => Placement::Fixed,
+            Self::Weighted => Placement::Weighted,
+        }
+    }
+}
+
+/// A layer or dungeon list's whole path: a name without a slash lies under [`GEN`].
+fn whole(name: &str) -> String {
+    if name.is_empty() || name.contains('/') {
+        name.to_owned()
+    } else {
+        format!("{GEN}{name}")
+    }
+}
+
+/// A template's key (f24).
+fn zone_key(template: &str) -> String {
+    format!("adventure/{template}")
+}
+
+impl AdventureWorlds {
+    /// The data file built into the binary.
+    ///
+    /// # Panics
+    ///
+    /// Never: the data's test reads it.
+    #[must_use]
+    pub fn builtin() -> &'static Self {
+        static BUILTIN: LazyLock<AdventureWorlds> = LazyLock::new(|| {
+            AdventureWorlds::parse(ADVENTURE_WORLDS_YAML).expect("built-in adventure worlds data")
+        });
+        &BUILTIN
+    }
+
+    /// The data of the file's text.
+    ///
+    /// # Errors
+    ///
+    /// A [`DataError`] for a text that does not parse, a template whose path gives no biome, a
+    /// zone level without a list or whose list names a template the file lacks, or an event that
+    /// names a zone or a layer no template holds.
+    pub fn parse(text: &str) -> Result<Self, DataError> {
+        let refuse = |why: String| DataError(format!("adventure_worlds.yaml: {why}"));
+        let file: File = serde_norway::from_str(text).map_err(|e| refuse(e.to_string()))?;
+        let mut index = BTreeMap::new();
+        let mut templates = Vec::new();
+        for (name, template) in file.templates {
+            let last = template.path.rsplit('/').next().unwrap_or_default();
+            let word = official_biome_word(&template.path).unwrap_or(last);
+            let biome = Biome::of_official_path(&template.path)
+                .or_else(|| file.biomes.get(word).copied())
+                .ok_or_else(|| {
+                    refuse(format!("templates.{name}: {} is no biome", template.path))
+                })?;
+            index.insert(name.clone(), templates.len());
+            templates.push(OfficialZone {
+                key: zone_key(&name),
+                path: template.path,
+                biome,
+                look: template.look,
+                on_map: template.on_map,
+                dungeon_list: whole(&template.dungeons),
+                loot: template.loot,
+                tags: template.tags,
+                layers: template.layers.iter().map(|layer| whole(layer)).collect(),
+                f22: template.f22,
+                f26: template.f26,
+                two_levels: template.two_levels,
+            });
+        }
+        let mut lists = Vec::new();
+        for level in ZoneLevel::all() {
+            let mut at = level.get();
+            // A list is its own or another level's, at most one step per level.
+            for _ in ZoneLevel::all() {
+                match file.tiers.get(&at) {
+                    Some(Tier::Same { same_as }) => at = *same_as,
+                    _ => break,
+                }
+            }
+            let Some(Tier::List(rows)) = file.tiers.get(&at) else {
+                return Err(refuse(format!("tiers.{}: no zone list", level.get())));
+            };
+            let listed = rows.iter().map(|(name, mode, a, b)| {
+                let template = *index
+                    .get(name)
+                    .ok_or_else(|| refuse(format!("tiers.{at}: {name} is no template")))?;
+                let rule = ZoneRule::new(mode.placement(), *a, *b);
+                Ok(Listed { template, rule })
+            });
+            lists.push(listed.collect::<Result<Vec<_>, DataError>>()?);
+        }
+        let mut events = file.events;
+        for (name, event) in &mut events {
+            for zone in &mut event.zones {
+                if !index.contains_key(zone.as_str()) {
+                    return Err(refuse(format!("events.{name}: {zone} is no template")));
+                }
+                *zone = zone_key(zone);
+            }
+            let swap = std::mem::take(&mut event.swap);
+            for (from, to) in swap {
+                let from = whole(&from);
+                if !templates.iter().any(|t| t.layers.contains(&from)) {
+                    return Err(refuse(format!("events.{name}: no template holds {from}")));
+                }
+                event.swap.insert(from, to.map(|to| whole(&to)));
+            }
+        }
+        Ok(Self {
+            grid: file.grid,
+            templates,
+            lists,
+            events,
+        })
+    }
+
+    /// The zones of `level`'s list in the client's order: each one's template and placement.
+    pub fn zones(&self, level: ZoneLevel) -> impl Iterator<Item = (&OfficialZone, ZoneRule)> {
+        let list = &self.lists[usize::from(level.get())];
+        list.iter()
+            .map(|listed| (&self.templates[listed.template], listed.rule))
+    }
+
+    /// The outpost word of `level`'s first starting zone (`highlands` at Novice, `tundra` at
+    /// Adept): the spawn shrine a starting zone of trvd's own recipes of the level takes.
+    #[must_use]
+    pub fn outpost(&self, level: ZoneLevel) -> Option<&str> {
+        let mut starts = self.zones(level).filter(|(zone, _)| zone.is_start());
+        starts.find_map(|(zone, _)| zone.outpost())
+    }
+
+    /// The events of `live` trvd knows, in the data's order.
+    #[must_use]
+    pub fn live(&self, live: &[String]) -> Vec<&Event> {
+        (self.events.iter())
+            .filter(|(name, _)| live.contains(name))
+            .map(|(_, event)| event)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_data_lays_out_every_zone_level() {
+        let data = AdventureWorlds::builtin();
+        let level = |n| ZoneLevel::new(n).unwrap();
+        // OBSERVED: Novice's 26 zones, Uber-5's 74; the levels not captured take Uber-10's.
+        assert_eq!(data.zones(ZoneLevel::NOVICE).count(), 26);
+        assert_eq!(data.zones(level(8)).count(), 74);
+        let list = |n| -> Vec<(String, ZoneRule)> {
+            (data
+                .zones(level(n))
+                .map(|(zone, rule)| (zone.key.clone(), rule)))
+            .collect()
+        };
+        for uncaptured in [11, 14, 15] {
+            assert_eq!(list(uncaptured), list(13));
+        }
+        assert_eq!(list(13), list(10));
+        let (sea, rule) = data.zones(ZoneLevel::NOVICE).next().unwrap();
+        assert_eq!(
+            (sea.key.as_str(), sea.biome),
+            ("adventure/seaofregret", Biome::Sea)
+        );
+        assert_eq!(rule, ZoneRule::new(Placement::Ring, 30, 30));
+        // Each tier's outpost; the Lost Isles' and Neon City's own biomes.
+        let outposts: Vec<&str> = ZoneLevel::all().filter_map(|l| data.outpost(l)).collect();
+        assert_eq!(outposts.len(), 16);
+        assert_eq!(&outposts[..4], ["highlands", "tundra", "death", "frontier"]);
+        let template = |key: &str| {
+            let mut all = ZoneLevel::all().flat_map(|l| data.zones(l));
+            all.find(|(zone, _)| zone.key == key).unwrap().0
+        };
+        assert_eq!(template("adventure/isletreasure").biome, Biome::Isles);
+        assert_eq!(
+            template("adventure/neoncity_luminopolis").biome,
+            Biome::NeonCity
+        );
+        let fae = template("adventure/fae_spellboundthicket");
+        assert_eq!(
+            (fae.biome, fae.look.objective.as_str()),
+            (Biome::Fae, "$Objective_FaeForest")
+        );
+        assert!(fae.layers.iter().all(|layer| layer.starts_with(GEN)));
+        assert!(!data.events["turkeytopia"].swap.is_empty());
+        // A list naming a template the file lacks, or a level without a list, is refused.
+        let typo =
+            ADVENTURE_WORLDS_YAML.replacen("[peaceful_outpost, fixed", "[zq_outpost, fixed", 1);
+        let refused = AdventureWorlds::parse(&typo).unwrap_err();
+        assert_eq!(
+            refused.0,
+            "adventure_worlds.yaml: tiers.0: zq_outpost is no template"
+        );
+        let gone = ADVENTURE_WORLDS_YAML.replacen("15: {same_as: 13}", "15: {same_as: 16}", 1);
+        let refused = AdventureWorlds::parse(&gone).unwrap_err();
+        assert_eq!(refused.0, "adventure_worlds.yaml: tiers.15: no zone list");
+    }
+}

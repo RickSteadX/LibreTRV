@@ -43,16 +43,17 @@ admin_spawn:
 
 # Every world's mobs: the spawner's, the dungeons' and !spawn's together.
 world:
-  max_mobs: 64                # the most one world keeps; ours
+  max_mobs: 160               # the most one world keeps; ours: the spawner's awake_cap and the dungeons' woken mobs
   titan_summons: 100          # and of the mobs a Titan's zone spawns bear, counted apart; ours
 
-# The columns' residents (libretrv_world::spawner); where they live stays in Rust beside RECIPE_VERSION.
+# The columns' residents (libretrv_world::spawner); where they live is data/spawn_layers.yaml's and biomes.yaml's.
 spawner:
   check_ms: 2000              # the players are looked at this often; ours
-  wake_radius: 56.0           # a resident wakes with a player this near its home; OBSERVED: 48 to 64
-  sleep_radius: 88.0          # and sleeps with none this near; OBSERVED: mobs left view at 80 to 93
+  wake_radius: 64.0           # a resident wakes with a player this near its home (3D); OBSERVED: births q90 63, q95 65, q99 67 blocks from the player
+  sleep_radius: 88.0          # and sleeps with none this near on the ground plane; OBSERVED: mobs left view at 80 to 120, median 92
   sleep_after_ms: 15000       # for this long; ours
-  awake_cap: 40               # the most awake in one world; ours
+  awake_per_player: 24        # the most awake a living player, the nearest first; ours: a lone player in the densest zones (0.42 to 0.49 points a column) has about 24 points within the wake radius
+  awake_cap: 128              # the most awake in one world; ours: a few players in the densest zones, the mobs' AI cost bounded
 
 # Where a hex's lairs may stand (libretrv_world::adventure::dungeons), the dungeons' runs
 # (libretrv_world::dungeon_runs), and the cells of them a ground keeps.
@@ -63,15 +64,14 @@ dungeons:
   site_spread: 16             # the most the natural ground may rise and fall under a lair and in the ring around it; ours
   recipe_most: 2              # the most recipe lairs in a hex; OBSERVED: no official hex held more
   wake_reach: 32              # a player this near a dungeon's pieces wakes it; ours
-  standing_reach: 64          # a dungeon whose spots stand no mob (the Sky Realm's lairs) wakes this near, its teleporters in sight; ours, at most 64 (adventure::dungeons::NEAR_MARGIN)
+  standing_reach: 64          # a dungeon's teleporters stand once a player comes this near, and one whose spots stand no mob (the Sky Realm's lairs) wakes; ours, at most 64 (adventure::dungeons::NEAR_MARGIN)
   sleep_after_ms: 60000       # an awake dungeon with no player near sleeps after this; ours
   check_ms: 500               # the dungeons are looked at this often; ours
   enemies: 8                  # the most mobs at its enemy spots; ours
   elites: 2                   # the most elites at its other quest spots; ours
-  portals: 2                  # the most completion portals; ours; S1's lair showed 2
   break_removal_ms: 80        # a broken chest goes this long after its last hit; OBSERVED: 74 ms in S1
-  portal_reach: 6.0           # a player this near a portal uses it; ours: about a loot cube's 7 (the Loot key)
-  teleporters: 4              # the most teleporter pairs; ours
+  portal_reach: 5.0           # a player this near a dungeon's portal uses it; FACT the portal's CanInteract, distance squared under 25 (FUN_140783140)
+  interact_reach: 6.0         # a player this near a Cursed Skulls totem, a Dark Heart or a Shadow Tower station uses it; ours: about a loot cube's 7 (the Loot key)
   cells_budget: 4000000       # the cells of its placed dungeons a ground keeps, and always the one being read; ours
 
 # A Sky Realm lair's Dark Heart (libretrv_world::dark_hearts): the prism quest the Loot key or a hit starts.
@@ -104,13 +104,15 @@ player:
     3: 100.0                  # MaxEnergy; ours
     4: 10.0                   # HealthRegen; ours
     5: 50.0                   # EnergyRegen; ours
-    8: 80.0                   # MovementSpeed; ours
-    9: 1.0                    # one air jump; ours
+    8: 40.0                   # MovementSpeed; OBSERVED, the hub-world golden's base (4 blocks a second on foot)
+    9: 2.0                    # Jump; OBSERVED, the golden's
     14: 1000.0                # Lasermancy; ours: at 0 the block tool broke no block
     15: 100.0                 # AttackSpeed; ours
     17: 100.0                 # CraftingSpeed; ours: crafts at their recipes' time, a Patron's +100 at twice the speed
     18: 100.0                 # CooldownSpeed; ours
-    26: 100.0                 # Glide; ours
+    19: 40.0                  # Acceleration, of wing flight; OBSERVED, the golden's
+    20: 1.0                   # TurningRate, of wing flight; OBSERVED, the golden's
+    26: 100.0                 # Glide; OBSERVED, the golden's
     27: 1.0                   # ShootProjectileSpeedMultiplier; ours
     37: 1.0                   # a multiplier; ours
   jump_effects: [abilities/stop_energy_regen]   # put on the jumper at each jump; FACT FUN_140687230, OBSERVED 176 of 178 jumps
@@ -145,7 +147,7 @@ loot:
 # own: times its experience boosts, divided by `slowdown`, rounded, at least 1.
 xp:
   slowdown: 3     # ours: every kill and clear grant is divided by this; 1 is the official fit
-  kill: [6, 13, 21, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0, 3, 5
+  kill: [6, 12, 19, 28, 41, 54, 67, 81, 94, 110, 126, 144, 163, 163, 163, 163]   # by zone level; INFERRED fit, OBSERVED at 0 to 3 (aw) and 5
   lair: [24, 108, 192, 276, 516, 756, 1050, 1344, 1638, 2457, 3276, 3276, 3276, 3276, 3276, 3276]  # ours, OBSERVED at 0, 3, 5
   dungeon_factor: 3.5   # a dungeon clear is this many lair clears; ours, OBSERVED ratios 2 and 4.5
   boss: {lair: 1, dungeon: 1.5}   # a boss's kill experience, in kills; OBSERVED

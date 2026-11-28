@@ -881,6 +881,30 @@ fn every_class_hangs_its_gear_on_its_attach_points() {
     assert_eq!(light.map(|m| m.amount).sum::<f32>(), 140.0);
 }
 
+/// A mount moves on the ground and wings glide, each with its speed per kind (0xA0 s1 f5, f6).
+#[test]
+fn conveyances_carry_their_movement_speeds() {
+    let install = require_install!();
+    let read = |path: &str| install.read(&format!("prefabs/{path}.binfab")).expect(path);
+    let item = |path| tables::item_def(path, &read(path)).unwrap();
+    let speeds = |def: &tables::ItemDef| -> Vec<(i64, i64, f32, String)> {
+        let kinds = def.movement.iter();
+        let each = kinds.flat_map(|kind| kind.modifiers.iter().map(move |m| (kind.kind, m)));
+        each.map(|(kind, m)| (kind, m.stat, m.amount, m.label.clone()))
+            .collect()
+    };
+    let raptor = item("collections/mount/raptor_birdgold");
+    assert_eq!(raptor.conveyance_kinds, [0]);
+    assert_eq!(speeds(&raptor), [(0, 8, 90.0, "ground_movespeed".into())]);
+    let wings = item("collections/wings/dragonfly");
+    assert_eq!(wings.conveyance_kinds, [2]);
+    let glide = [
+        (2, 8, 100.0, "wing_movespeed".into()),
+        (2, 26, 100.0, "glide_movespeed".into()),
+    ];
+    assert_eq!(speeds(&wings), glide);
+}
+
 /// Gardening's tables read, the cans and the waterer and harvester mounts'
 /// abilities say how they tend, the mounts list them, the upkeep interactive's requirements let
 /// anyone tend outside a Home world, and the Water Sponge takes water.

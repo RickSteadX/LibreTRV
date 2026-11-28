@@ -117,6 +117,7 @@ pub mod loot;
 pub mod loot_tags;
 pub mod lootbox;
 pub mod market;
+pub mod minigame;
 pub mod mobs;
 pub mod motion;
 mod moves;

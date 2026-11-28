@@ -1,7 +1,7 @@
 # Messages of the types the 103-457 exe registers that p1-103-455 does not name: names proposed from
 # the client's code (INFERRED, see types.yaml) or EXE_<type id>. Field numbers and kinds are FACT from the
 # exe (protocol/seeds/exe-103-457/messages.json); every field is `unknown_<n>` and optional, since the
-# exe's writers leave out a field equal to its default. Written by spikes/protomap/export_schema.py.
+# exe's writers leave out a field equal to its default. Written by the protocol map's export_schema.py.
 # Since condense C38 the notes and cite each message had are said once here: each layout was read from the
 # reader, writer and descriptors of the type in Trove_x64.exe of STABLE-103-457-A-339204 (FACT); meanings are
 # UNKNOWN, so strings, bytes and results are marked personal until a meaning is known. See

@@ -8,12 +8,10 @@
 //!   covered air is mostly dark).
 //! - **Ore** is the install's resource block, kind 27 ([`ORE_KIND`]), its value the ore's model
 //!   (FACT, the client registers the models of 34 ores by value, `FUN_140454310`), in nodes on
-//!   the ground, buried and on the caves' walls by each biome's layers ([`super::ore`]), its
-//!   value drawn by tier and biome ([`ore_values`]) where the biome names none, some fire ore.
-//! - **Souls** are rare mix-ins to the ore ([`SOUL_CHANCE`], [`SOUL_CHAIN`]).
+//!   the ground and on the caves' floors by the ore layers each zone lists ([`super::ore`]).
 //!
-//! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.6 to 10 % of
-//! the land biomes' ground, mostly at light 0; ore cells number 0.006 to 0.018 per block column.
+//! OBSERVED in the official worlds (docs/worldgen.md section 8): covered air holds 0.2 to 5 % of
+//! the land paths' ground, mostly at light 0; ore cells number 0.0002 to 0.019 per land column.
 //!
 //! [`BiomeGen::caves`]: crate::worlds::BiomeGen::caves
 
@@ -21,7 +19,6 @@ use libretrv_content::kiwi::Cell;
 
 use crate::columns::SOLID_LIGHT;
 use crate::worldgen::{mix, smoothstep};
-use crate::worlds::{Biome, ZoneLevel};
 
 /// The resource block's kind (FACT, the exe's `$Block_Resource_name` type; the install's
 /// `placeable/block/resource/ore_common` is kind 27, value 0).
@@ -93,10 +90,6 @@ pub(crate) const CAVE_PILLAR_REACH: i32 = CAVE_ROOF + CAVE_MOUTH_DROP;
 /// deep keeps them, so that a tunnel that only grazes the hillside leaves no dent in it.
 pub(crate) const CAVE_MOUTH_LEAST: i32 = 3;
 
-/// How far past a tunnel's radius its wall reaches, as a factor of the radius (ours): a wall
-/// node's cells are ore only there.
-pub(crate) const CAVE_WALL: f64 = 1.2;
-
 /// Covered air: a carved cell, no block and no light (OBSERVED: light 0 in 89 % of the official
 /// caves' cells).
 pub(crate) const CAVE_AIR: Cell = Cell {
@@ -146,33 +139,15 @@ pub const ORE_MODELS: [(u32, &str); 34] = [
     (33, "maxuber3"),
 ];
 
-/// The golden soul's ore, value 4 (INFERRED: the install's Golden Soul is "found rarely within
-/// ore nodes in most biomes" and "can appear rarely in any ore vein in Trovian adventure worlds",
-/// FACT, its item's and a quest's texts; the official worlds above Novice hold value 4 as single
-/// cells mixed into 2.4 to 3.9 % of their ore clusters, OBSERVED, and the client's metrics count
-/// "GoldenSouls Mined" beside the mined ores, FACT).
+/// The golden soul's ore, value 4 (OBSERVED: 6 cells of value 4 mined in the aw capture gave 6
+/// `item/crafting/goldensoul` cubes; FACT, the install's Golden Soul is "found rarely within ore
+/// nodes in most biomes").
 pub(crate) const GOLDEN_SOUL: u32 = 4;
 
 /// The somber soul's ore, value 7 (FACT, the model `ore_darksoul_face`; the install's Somber Soul,
-/// item `crafting/darksoul`, is "found in ore veins in the Cursed Vale biome", found "rarely when
-/// mining ores", FACT, its item's and its guide's texts; no golden holds the biome).
+/// item `crafting/darksoul`, is "found in ore veins in the Cursed Vale biome"; OBSERVED, 4 cells of
+/// value 7 mined gave 4 of it).
 pub(crate) const SOMBER_SOUL: u32 = 7;
-
-/// The value of fire ore, which veins the others (FACT, the models `FUN_140454310` registers).
-pub(crate) const FIRE_ORE: u32 = 3;
-
-/// The chance that an ore node above Novice holds a soul (ours;
-/// OBSERVED, 2.4 to 3.9 % of the official clusters above Novice, 1 of 3,777 in three Novice
-/// worlds).
-pub const SOUL_CHANCE: f64 = 0.02;
-
-/// The chance of each further soul beside the last one in a node (ours, a chain; OBSERVED, 3 of
-/// the 46 official clusters with a soul hold two, none more).
-pub const SOUL_CHAIN: f64 = 0.5;
-
-/// The most souls a node holds (ours): the chain stops there, where one node with a soul in 32
-/// would run on.
-pub(crate) const SOUL_MOST: usize = 6;
 
 /// The name of the ore model of value `value`.
 #[must_use]
@@ -191,34 +166,6 @@ pub(crate) const fn ore_cell(value: u32) -> Cell {
         data: value,
         light: SOLID_LIGHT,
     }
-}
-
-/// The ore values of a node in a world of `tier` in `biome`, with their weights; fire ore
-/// comes inside the nodes (data/biomes.yaml `ore.fire`). The install holds no table of ore by tier
-/// (its item and guide texts name biomes only, FACT), so the tiers' mixes are what the goldens
-/// show (OBSERVED: a Novice world's ore is common but for some cinnabar; the Master, Adept 5 and
-/// Uber 9 worlds' about two thirds common, a fifth uncommon, then rare and fire; the tundra
-/// adds ice, FACT "found only within Permafrost zones", and the two-level biome its upper and
-/// lower ores; cinnabar lies in one Novice world's second highlands at 5 %, not in another's, so
-/// trvd's one highlands holds 3 %). The Adept and Expert tiers, which no golden holds, step
-/// from the Novice mix to the Master one (ours). The star of those worlds is the golden soul,
-/// which comes as a mix-in (data/biomes.yaml `ore.soul`).
-#[must_use]
-pub fn ore_values(tier: ZoneLevel, biome: Biome) -> Vec<(u32, u32)> {
-    let novice = tier == ZoneLevel::NOVICE;
-    let mut values = match tier.get() {
-        0 => vec![(0, 97)],
-        1 => vec![(0, 85), (1, 15)],
-        2 => vec![(0, 75), (1, 20), (2, 5)],
-        _ => vec![(0, 70), (1, 22), (2, 8)],
-    };
-    match biome {
-        Biome::Highlands => values.push((9, 3)),
-        Biome::Tundra if !novice => values.push((6, 7)),
-        Biome::Giantlands if !novice => values.extend([(29, 4), (30, 8)]),
-        _ => {}
-    }
-    values
 }
 
 /// A fraction in 0 to 1 from a hash: its top 53 bits, exact in an `f64`.

@@ -17,23 +17,24 @@ folders:                             # a land word (an archive path's second par
   dino: dino                         # INFERRED by name: no capture
   giantlands: giantlands             # OBSERVED; world.dungeons' giantlands folder too (larvaeparty, supplyship)
   radiant: [radiant, radiant01]      # OBSERVED: the Radiant Ruins' 45 fitted lairs are the six lair/radiant kits, in the islands' zones; the land radiant ours
-  isletreasure: peaceful             # ours: the Lost Isles through a table
-  neoncity: radiant                  # ours; Radiant is in no tier
-  luminopolis: radiant               # as neoncity (OBSERVED: a Neon City sub-zone)
-  ncn: radiant                       # as neoncity; INFERRED a Luminopolis cut
+  isletreasure: pirate               # INFERRED by name: the Lost Isles (adventure/isletreasure, OBSERVED)
+  neoncity: neoncity                 # INFERRED by name
+  luminopolis: neoncity              # OBSERVED: a Neon City sub-zone
+  ncn: neoncity                      # as neoncity; INFERRED a Luminopolis cut
+  spires: spires                     # INFERRED by name: the Forbidden Spires (their zones' lists dungeonlist_spires01 and 02, OBSERVED)
 name_words:                          # a world.dungeons kit's biome by a word its name holds, the first that matches winning ("candy" before "ice"); ours: the download names no biome
   [[snowfest, tundra], [candy, candy], [muffin, candy], [lollipop, candy], [bunfest, candy], [dino, dino],
   [alligator, dino], [tarpit, dino], [fae, fae], [thorvian, fae], [natura, fae], [frog, fae], [dragon, dragon],
-  [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, dragon], [frigid, tundra],
+  [lava, dragon], [volcano, dragon], [forge, dragon], [ashen, dragon], [spires, spires], [frigid, tundra],
   [ice, tundra], [frozen, tundra], [lich, undead], [catacomb, undead], [bone, undead], [haunted, undead],
   [darktemple, undead], [nighttemple, undead], [ziggurat, undead], [thorn, undead],
   [cactus, frontier], [desert, frontier], [gulch, frontier], [pueblo, frontier], [wildwest, frontier],
   [sandworm, frontier], [ancient, frontier], [cityofstone, frontier], [kingtomb, frontier], [castle, highlands],
   [highlands, highlands], [regal, highlands], [mansion, highlands], [hedgemaze, highlands], [bathhouse, highlands],
   [cottage, highlands], [coliseum, highlands], [colosseum, highlands], [treefort, peaceful], [rainbow, peaceful],
-  [cloud, peaceful], [skystones, peaceful], [lighthouse, peaceful], [cove, peaceful], [pirate, peaceful],
-  [luminopolis, radiant], [luminsquare, radiant], [arcanium, radiant], [cybercore, radiant], [giantlands, giantlands]]
-lair_words: [[pirate, peaceful], [neoncity, radiant], [spires, dragon]]  # ours: a captured lair's first word that names no biome of trvd's: the Lost Isles, Neon City, the Forbidden Spires
+  [cloud, peaceful], [skystones, peaceful], [lighthouse, peaceful], [cove, peaceful], [pirate, pirate],
+  [luminopolis, neoncity], [luminsquare, neoncity], [arcanium, neoncity], [cybercore, neoncity], [giantlands, giantlands]]
+lair_words: []                      # a captured lair's first word that names no biome of trvd's, with the biome it stands in (ours); none today
 classes:                             # an archive path: its class
   - {path: "shrine/*/recipe*", class: recipe}     # OBSERVED: map type 3 records are these
   - {path: "shrine/unity", class: crowd}          # OBSERVED: type 5
@@ -77,15 +78,10 @@ cut_lairs:                           # how a lair of world.lairs finds the kit i
   same: [[21, 23, 24], [1, 50], [3, 51]]  # OBSERVED: kinds compared as one: trvcap lairs writes 23 as 21, kit dirt and stone stand hard
 spawn_shrines:                       # each starting zone's outpost (libretrv_world::adventure::shrines; docs/worldgen.md section 6)
   turns: 2                           # OBSERVED: the world spawn's shrine turned 180° in 6 of 6 worlds; the other starting zones' turn is drawn (ours)
-  peaceful:                          # a peaceful starting zone's pad by the lowest tier it applies from (trvd's starting zones are always peaceful)
-    0: highlands                     # OBSERVED: Novice worlds' starting zones hold target_outpost_highlands (3 goldens); Adept and Elite INFERRED
-    3: frontier                      # OBSERVED: a Master world's starting zones are frontier02 with target_outpost_frontier (hub-world golden)
-    4: candy                         # OBSERVED: an Uber world's are candy03 with target_outpost_candy (c1); Uber 9's mixed eight biomes INFERRED as candy
-  fallback: highlands                # ours: the pad of a zone whose biome names none
-  pads:                              # a starting zone's biome: its pad, the archive's poi/<path>.blueprint, read in place (FACT, one per biome)
+  fallback: highlands                # ours: the pad of an outpost without its own
+  pads:                              # a starting zone's outpost, its dungeon list target_outpost_<word> (OBSERVED, data/adventure_worlds.yaml): its pad, the archive's poi/<path>.blueprint, read in place (FACT, one per folder)
     highlands: shrine/highlands/spawn_pad_01
-    peaceful: shrine/peaceful/spawn_pad_01     # FACT: no adventure giver and no workbench on it
-    undead: shrine/death/spawn_pad_01
+    death: shrine/death/spawn_pad_01         # the Cursed Vale's
     fae: shrine/fae/spawn_pad_01
     frontier: shrine/frontier/spawn_pad_01
     tundra: shrine/tundra/spawn_pad_01
@@ -93,7 +89,8 @@ spawn_shrines:                       # each starting zone's outpost (libretrv_wo
     dragon: shrine/dragon/spawn_pad_01
     dino: shrine/dino/spawn_pad_01
     giantlands: shrine/giantlands/spawn_pad_01 # FACT: the starting zone's buff merchant in the giver's place
-    radiant: shrine/neoncity/spawn_pad_01      # ours: as the folders' neoncity
+    neoncity: shrine/neoncity/spawn_pad_01
+    spires: shrine/spires/spawn_pad_01
   left_out:                          # a pad's objects not placed, by pattern
     - sign_tutorial_tip              # FACT: a sign record (title and text keys), no prefab
     - "npc/events/*"                 # ours: an event's NPC

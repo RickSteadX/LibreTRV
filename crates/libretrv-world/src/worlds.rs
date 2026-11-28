@@ -5,11 +5,13 @@
 //! docs/research/w1-world-change-and-atlas.md section 4). There is one adventure world per tier,
 //! made on first need and kept until an admin makes it anew
 //! ([`crate::Registry::tier_world`], [`crate::Registry::admin_regenerate`]).
-//! A world is its [`TierWorld`], and a [`Recipe`] is trvd's own: the sea's ring from
-//! [`EDGE_RING`], the starting region of [`START_OBJECTIVE`] around [`Recipe::spawn`], and a
-//! weighted zone for each of the tier's biomes ([`biomes_of`]); the names and assets are the game's
-//! ([`Biome`], FACT from the install), every number ours. A change to a built-in recipe takes a new
-//! [`RECIPE_VERSION`], and [`Recipe::of`] builds every version a world may hold.
+//! A world is its [`TierWorld`], and its [`Recipe`] the official world's of its tier from version 4
+//! ([`official`], data/adventure_worlds.yaml: the official grid, the sea ring at 30 and the tier's
+//! zone list, OBSERVED), players arriving on a starting hex of its arrival ring drawn by the seed
+//! ([`Recipe::spawn_hex`]). The recipes of versions 1 to 3 were trvd's own: the sea's ring from
+//! [`EDGE_RING`], the starting region of [`START_OBJECTIVE`] around the origin, and a weighted zone
+//! for each of the tier's biomes, every number ours. A change to a built-in recipe
+//! takes a new [`RECIPE_VERSION`], and [`Recipe::of`] builds every version a world may hold.
 //!
 //! The Sky Realm, the Radiant Ruins ([`Realm::Sky`]), is made the same way from its own recipe,
 //! the official world's layout and zones ([`Recipe::sky`], OBSERVED), at zone level [`SKY_LEVEL`].
@@ -21,6 +23,10 @@ use std::sync::LazyLock;
 use crate::adventure::BiomeGround;
 use crate::adventure::decorations::{Growth, Plant};
 use crate::zones::{CellSeeds, Hex, Placement, ScenarioSpec, ZoneLayout, ZoneRule};
+
+pub mod official;
+
+pub use official::OfficialZone;
 
 /// A zone level: the tier of an adventure world, 0 (Novice) to 15 (Uber 12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -196,8 +202,7 @@ impl fmt::Display for ZoneLevel {
 }
 
 /// The family word of an official zone's biome path, by the longest prefix of the path's last part
-/// (OBSERVED in the captures' zones): [`Biome::name`]'s words, and their own for the Lost Isles,
-/// Neon City and the Forbidden Spires.
+/// (OBSERVED in the captures' zones): [`Biome::name`]'s words.
 pub const BIOME_WORDS: &[(&str, &str)] = &[
     ("highlands", "highlands"),
     ("highlands_undead", "undead"),
@@ -263,6 +268,16 @@ pub enum Biome {
     /// Sundered Uplands: an upper level over a lower one, its sub-biome (docs/worldgen.md section
     /// 6).
     Giantlands,
+    /// The Treasure Isles, `biome/pirate01` (the map's "The Lost Isles"): an ocean of small
+    /// islands (OBSERVED, the adventure worlds' capture).
+    #[serde(rename = "pirate")]
+    Isles,
+    /// The Forbidden Spires, `biome/spires01` and `biome/spires02` (Ancient Heights and Restless
+    /// Range).
+    Spires,
+    /// Neon City, `biome/neoncity01`, its Data Spires and Luminopolis zones.
+    #[serde(rename = "neoncity")]
+    NeonCity,
     /// The Sky Realm's islands, `biome/radiant01` (OBSERVED, the Radiant Ruins capture): the
     /// floating islands and the arrival's hex. Radiant Ruins land ([`Biome::Radiant`]) stays the
     /// adventure worlds'.
@@ -275,7 +290,7 @@ pub enum Biome {
 
 impl Biome {
     /// Every biome.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Sea,
         Self::Highlands,
         Self::Peaceful,
@@ -288,6 +303,9 @@ impl Biome {
         Self::Radiant,
         Self::Dino,
         Self::Giantlands,
+        Self::Isles,
+        Self::Spires,
+        Self::NeonCity,
         Self::RadiantIslands,
         Self::RadiantBigIsland,
     ];
@@ -301,7 +319,8 @@ impl Biome {
         Self::SKY.contains(&self)
     }
 
-    /// A short name, for zone keys and logs (ours); a Sky Realm biome's is its official path's.
+    /// A short name, for zone keys and logs: its official paths' family word ([`BIOME_WORDS`]),
+    /// a Sky Realm biome's its official path's.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -317,6 +336,9 @@ impl Biome {
             Self::Radiant => "radiant",
             Self::Dino => "dino",
             Self::Giantlands => "giantlands",
+            Self::Isles => "pirate",
+            Self::Spires => "spires",
+            Self::NeonCity => "neoncity",
             Self::RadiantIslands => "radiant01",
             Self::RadiantBigIsland => "radiant_bigisland",
         }
@@ -324,8 +346,7 @@ impl Biome {
 
     /// The biome an official biome path names (`biome/highlands01`, `biome/faewilds_tombs`), by
     /// its family word ([`official_biome_word`]) taken as a [`Biome::name`]; `None` for a word
-    /// trvd has no biome of (Neon City, the Lost Isles, the Forbidden Spires) or a path it
-    /// lacks.
+    /// trvd has no biome of or a path it lacks.
     #[must_use]
     pub fn of_official_path(path: &str) -> Option<Self> {
         let word = official_biome_word(path)?;
@@ -348,30 +369,82 @@ impl Biome {
                 at += 1;
             }
         };
-        static ROWS: LazyLock<[BiomeGen; Biome::ALL.len()]> = LazyLock::new(|| {
-            #[derive(serde::Deserialize)]
-            struct File {
-                worldgen: BTreeMap<String, serde_norway::Mapping>,
-            }
-            let file: File = serde_norway::from_str(crate::data::BIOMES_YAML).expect("biomes.yaml");
-            let default = &file.worldgen["default"];
-            let row = |biome: Biome| {
-                let mut row = file.worldgen[biome.name()].clone();
-                for (key, value) in default {
-                    let held = row.entry(key.clone()).or_insert_with(|| value.clone());
-                    // A block the row gives in part takes the rest from the default's.
-                    if let (Some(held), Some(value)) = (held.as_mapping_mut(), value.as_mapping()) {
-                        for (key, value) in value {
-                            held.entry(key.clone()).or_insert_with(|| value.clone());
-                        }
+        &rows().biomes[self as usize]
+    }
+}
+
+/// data/biomes.yaml's `worldgen` rows, read ([`rows`]).
+struct Rows {
+    /// Each biome's, in [`Biome::ALL`]'s order.
+    biomes: Vec<BiomeGen>,
+    /// Each biome path's, by its path's last part, with its family's biome.
+    paths: BTreeMap<String, (Biome, BiomeGen)>,
+}
+
+/// data/biomes.yaml's `worldgen` rows: each biome's over the `default` row, and each biome
+/// path's (a key naming no biome: `dinosaur_forest_01`) over its family's biome's, a block's keys
+/// one by one at every depth.
+fn rows() -> &'static Rows {
+    static ROWS: LazyLock<Rows> = LazyLock::new(|| {
+        use serde_norway::{Mapping, Value};
+        #[derive(serde::Deserialize)]
+        struct File {
+            worldgen: BTreeMap<String, Mapping>,
+        }
+        /// `row` with what `under` holds that it leaves out, block by block.
+        fn over(mut row: Mapping, under: &Mapping) -> Mapping {
+            for (key, value) in under {
+                match (row.get_mut(key), value) {
+                    (None, _) => {
+                        row.insert(key.clone(), value.clone());
                     }
+                    (Some(Value::Mapping(held)), Value::Mapping(value)) => {
+                        *held = over(std::mem::take(held), value);
+                    }
+                    (Some(_), _) => {}
                 }
-                serde_norway::from_value(serde_norway::Value::Mapping(row))
-                    .unwrap_or_else(|error| panic!("biomes.yaml: {biome}: {error}"))
-            };
-            Biome::ALL.map(row)
-        });
-        &ROWS[self as usize]
+            }
+            row
+        }
+        let read = |name: &str, row: Mapping| -> BiomeGen {
+            serde_norway::from_value(Value::Mapping(row))
+                .unwrap_or_else(|error| panic!("biomes.yaml: {name}: {error}"))
+        };
+        let file: File = serde_norway::from_str(crate::data::BIOMES_YAML).expect("biomes.yaml");
+        let default = &file.worldgen["default"];
+        let own = |biome: Biome| over(file.worldgen[biome.name()].clone(), default);
+        let biomes = Biome::ALL
+            .map(|biome| read(biome.name(), own(biome)))
+            .to_vec();
+        let mut paths = BTreeMap::new();
+        for (key, row) in &file.worldgen {
+            if key == "default" || Biome::ALL.iter().any(|biome| biome.name() == key) {
+                continue;
+            }
+            let family = Biome::of_official_path(key)
+                .unwrap_or_else(|| panic!("biomes.yaml: {key} is no biome and no biome's path"));
+            let row = read(key, over(row.clone(), &own(family)));
+            paths.insert(key.clone(), (family, row));
+        }
+        Rows { biomes, paths }
+    });
+    &ROWS
+}
+
+impl BiomeGen {
+    /// The row of data/biomes.yaml's `worldgen` for the official biome path `path`
+    /// (`biome/dinosaur_forest_01`): its own, by the path's last part, where the official ground
+    /// of the path differs from its family's (docs/worldgen.md section 6), with its biome; `None`
+    /// for a path that has none, which takes its biome's.
+    #[must_use]
+    pub fn of_path(path: &str) -> Option<(Biome, &'static BiomeGen)> {
+        let last = path.rsplit('/').next().unwrap_or(path);
+        rows().paths.get(last).map(|(biome, row)| (*biome, row))
+    }
+
+    /// Every biome path's row ([`BiomeGen::of_path`]), by its key.
+    pub fn paths() -> impl Iterator<Item = (&'static str, Biome, &'static BiomeGen)> {
+        (rows().paths.iter()).map(|(key, (biome, row))| (key.as_str(), *biome, row))
     }
 }
 
@@ -394,8 +467,9 @@ pub struct BiomeGen {
     pub growth: Growth,
     /// How wide its caves run: the radius of its tunnels in the fields' units, 0 for none.
     pub caves: f64,
-    /// Its ore ([`crate::adventure::ore`]).
-    pub ore: crate::adventure::ore::OreRow,
+    /// The ore layers of a zone of trvd's own recipes (data/ore_layers.yaml,
+    /// [`crate::adventure::ore`]); an official zone's own layers name its ore.
+    pub ore: Vec<String>,
     /// A Sky Realm biome's natural ground ([`crate::adventure::sky::land`]); `None` elsewhere.
     #[serde(default)]
     pub sky: Option<crate::adventure::sky::land::SkyLand>,
@@ -428,25 +502,30 @@ impl fmt::Display for Biome {
     }
 }
 
-/// The newest version of the built-in recipes, the one a world of a tier is made with.
-pub const RECIPE_VERSION: u32 = 3;
+/// The newest version of the built-in recipes, the one a world of a tier is made with: 4, the
+/// official worlds' ([`official`]).
+pub const RECIPE_VERSION: u32 = 4;
 
-/// The ring of hexes from which the sea takes every hex outward: the world's edge (ours).
+/// Salt of the arrival hex's draw ([`Recipe::spawn_hex`], ours).
+const ARRIVAL_SALT: u64 = 0xA5_5171_0000_0008;
+
+/// The ring of hexes from which the sea takes every hex outward in trvd's own recipes (versions 1
+/// to 3): the world's edge (ours).
 pub const EDGE_RING: i32 = 9;
 
-/// The rings of the starting region around the spawn's hex (ours): the hex and its six
-/// neighbours.
+/// The rings of trvd's own recipes' starting region around the origin's hex (ours): the hex and
+/// its six neighbours.
 pub const START_RINGS: i32 = 1;
 
-/// The starting zone's name, an `$Objective_*` key of the install ("Journey's Beginning"; FACT,
-/// the key; the choice ours).
+/// The starting zone's name in trvd's own recipes, an `$Objective_*` key of the install
+/// ("Journey's Beginning"; FACT, the key; the choice ours).
 pub const START_OBJECTIVE: &str = "$Objective_JourneysBeginning";
 
-/// The starting zone's tags (OBSERVED, the tags an official starting zone carries,
-/// research/w2-zone-layout-and-map.md section 2).
-const START_TAGS: [&str; 2] = ["startingzone", "peaceful"];
+/// The starting zone's tags in trvd's own recipes (OBSERVED, the tags an official Novice starting
+/// zone carries, research/w2-zone-layout-and-map.md section 2).
+const START_TAGS: [&str; 2] = [official::STARTING_TAG, "peaceful"];
 
-/// The hex size of a recipe's grid in blocks, x and z (ours).
+/// The hex size of trvd's own recipes' grid, and the club worlds', in blocks, x and z (ours).
 pub(crate) const HEX_SIZE: [f32; 2] = [128.0, 128.0];
 
 /// The jitter factor of its cells' sites (ours).
@@ -459,10 +538,9 @@ pub(crate) const NOISE_SCALE: [f32; 2] = [256.0, 256.0];
 /// take one less and one more, [`Recipe::of`]).
 const BIOME_WEIGHT: i32 = 2;
 
-/// The tier's biomes in the newest recipes, in the order a recipe lists them (ours): those of
-/// version 2 but the radiant ruins, which belong to the Radiant Ruins world alone.
-#[must_use]
-pub fn biomes_of(tier: ZoneLevel) -> &'static [Biome] {
+/// The tier's biomes in the recipes of version 3, in the order a recipe lists them (ours): those
+/// of version 2 but the radiant ruins, which belong to the Radiant Ruins world alone.
+fn biomes_of_version_3(tier: ZoneLevel) -> &'static [Biome] {
     use Biome as B;
     match tier.get() {
         0..=2 => biomes_of_version_1(tier),
@@ -554,9 +632,10 @@ fn start_region() -> impl Iterator<Item = Hex> {
 pub enum ZoneRole {
     /// The sea from the edge ring outward.
     Edge,
-    /// A hex of the starting region.
+    /// A starting zone: a fixed hex of an official world's starting zones, or of trvd's own
+    /// recipes' starting region.
     Start,
-    /// A biome's weighted zone.
+    /// Any other zone: a biome's, weighted or a ring.
     Biome,
 }
 
@@ -567,40 +646,87 @@ pub struct ZoneRecipe {
     pub role: ZoneRole,
     /// Its placement (scenario zone f3, f4, f19).
     pub rule: ZoneRule,
-    /// Its biome: its ground, lighting, weather and colour.
+    /// Its biome: its ground, mobs and growth, and, in trvd's own recipes, what the client shows.
     pub biome: Biome,
-    /// Its name, an `$Objective_*` key (f0): the biome's, or [`START_OBJECTIVE`].
+    /// Its name, an `$Objective_*` key (f0): an official zone's own, else the biome's, or
+    /// [`START_OBJECTIVE`].
     pub name: &'static str,
     /// Its tags (f17).
-    pub tags: &'static [&'static str],
+    pub tags: Vec<&'static str>,
     /// Its own zone level (f2): the recipe's tier, as every zone of an official world of a tier
     /// holds it (OBSERVED, research/w2-zone-layout-and-map.md section 7).
     pub level: ZoneLevel,
-    /// What an official zone it copies holds beyond the rest (the Sky Realm's, [`SKY_ZONES`]);
-    /// `None` for a zone of trvd's own recipes, which leaves those fields at the client's defaults.
+    /// The official zone it copies ([`official`], the Sky Realm's [`SKY_ZONES`]); `None` for a zone
+    /// of trvd's own recipes, which leaves the fields it holds beyond the rest at the client's
+    /// defaults. What the client does with f8, f9, f10, f22 and f26 is UNKNOWN, so they go as the
+    /// official server sent them.
     pub official: Option<&'static OfficialZone>,
-}
-
-/// What a zone copied from an official world holds that trvd's own recipes leave at the client's
-/// defaults (OBSERVED, the Radiant Ruins capture's `WORLD_DATA`; what the client does with f8, f9,
-/// f22 and f26 is UNKNOWN, so they go as the official server sent them).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OfficialZone {
-    /// The zone's key (f24).
-    pub key: &'static str,
-    /// Whether the map labels and marks the zone (f14).
-    pub on_map: bool,
-    /// A `biome/gen/...` dungeon list (f8), or empty.
-    pub dungeon_list: &'static str,
-    /// Its `biome/gen/...` generation layers (f9).
-    pub layers: &'static [&'static str],
-    /// f22, UNKNOWN (the client's default is 2).
-    pub f22: i32,
-    /// f26, UNKNOWN (the client's default is 0.0).
-    pub f26: f32,
+    /// Its generation layers (f9): the official zone's, with the live events' swaps
+    /// ([`Recipe::with_events`]).
+    pub layers: Vec<&'static str>,
+    /// What a live event appends to its key ([`Recipe::with_events`]), or nothing.
+    pub key_suffix: &'static str,
 }
 
 impl ZoneRecipe {
+    /// A zone of trvd's own recipes, or of the Sky Realm's when `official` is given.
+    fn new(
+        (role, rule, biome): (ZoneRole, ZoneRule, Biome),
+        name: &'static str,
+        tags: &[&'static str],
+        level: ZoneLevel,
+        official: Option<&'static OfficialZone>,
+    ) -> Self {
+        Self {
+            role,
+            rule,
+            biome,
+            name,
+            tags: tags.to_vec(),
+            level,
+            official,
+            layers: (official.into_iter())
+                .flat_map(|official| official.layers.iter().map(String::as_str))
+                .collect(),
+            key_suffix: "",
+        }
+    }
+
+    /// Its row of data/biomes.yaml's `worldgen`: its ground, what grows there and its caves; an
+    /// official zone's path's where it has one ([`BiomeGen::of_path`]), else its biome's.
+    #[must_use]
+    pub fn row(&self) -> &'static BiomeGen {
+        self.path_row()
+            .map_or_else(|| self.biome.row(), |(_, row)| row)
+    }
+
+    /// Its row's name, which seeds its noises: its path's last part where its path has a row,
+    /// else its biome's name.
+    #[must_use]
+    pub fn row_name(&self) -> &str {
+        match self.path_row() {
+            Some((path, _)) => path,
+            None => self.biome.name(),
+        }
+    }
+
+    /// Its official path's row and its key, if it has one.
+    fn path_row(&self) -> Option<(&'static str, &'static BiomeGen)> {
+        let official = self.official?;
+        let last = official.path.rsplit('/').next()?;
+        let (key, (biome, row)) = rows().paths.get_key_value(last)?;
+        (*biome == self.biome).then_some((key.as_str(), row))
+    }
+
+    /// What the client shows of the zone: an official zone's own look, else its biome's.
+    #[must_use]
+    pub fn look(&self) -> &'static ZoneLook {
+        match self.official {
+            Some(official) => &official.look,
+            None => &self.biome.row().look,
+        }
+    }
+
     /// Whether the map labels and marks the zone (f14): an official zone's own flag; every other
     /// zone of a recipe but the sea at its edge, as the official sea zones are not (OBSERVED).
     #[must_use]
@@ -611,24 +737,43 @@ impl ZoneRecipe {
         }
     }
 
-    /// The zone's biome path (f1), which the client only prints (FACT, its `getbiome` debug
-    /// command): `biome/<name>` (ours).
+    /// Whether the map draws the zone's dungeons with a marker per level (f29): an official
+    /// zone's own flag, else its biome's.
     #[must_use]
-    pub fn biome_path(&self) -> String {
-        format!("biome/{}", self.biome)
+    pub fn two_levels(&self) -> bool {
+        self.official
+            .map_or(self.biome.row().two_levels, |official| official.two_levels)
     }
 
-    /// The zone's key (f24): an official zone's own; `adventure/<biome>`, `adventure/start` for
-    /// the starting zone (ours, in the official form).
+    /// The zone's biome path (f1), which the client only prints (FACT, its `getbiome` debug
+    /// command): an official zone's own, else `biome/<name>` (ours).
+    #[must_use]
+    pub fn biome_path(&self) -> String {
+        match self.official {
+            Some(official) => official.path.clone(),
+            None => format!("biome/{}", self.biome),
+        }
+    }
+
+    /// The zone's key (f24): an official zone's own, with what a live event appends;
+    /// `adventure/<biome>`, `adventure/start` for the starting zone (ours, in the official form).
     #[must_use]
     pub fn key(&self) -> String {
         if let Some(official) = self.official {
-            return official.key.to_owned();
+            return format!("{}{}", official.key, self.key_suffix);
         }
         match self.role {
             ZoneRole::Start => "adventure/start".to_owned(),
             ZoneRole::Edge | ZoneRole::Biome => format!("adventure/{}", self.biome),
         }
+    }
+
+    /// The word of a starting zone's outpost, its dungeon list `target_outpost_<word>`: the
+    /// spawn shrine it holds ([`crate::adventure::shrines`]); `None` for a zone of trvd's own
+    /// recipes.
+    #[must_use]
+    pub fn outpost(&self) -> Option<&'static str> {
+        self.official?.outpost()
     }
 }
 
@@ -670,13 +815,14 @@ pub enum RecipeError {
     /// The grid's size, jitter or noise scale is not a positive finite number.
     #[error("the recipe's grid is not positive and finite")]
     Grid,
-    /// The recipe has not exactly one ring zone, the edge, or its ring is not one ring from
-    /// [`EDGE_RING`] past the starting region.
+    /// The recipe has not exactly one sea ring zone, the edge, past every other zone's ring,
+    /// fixed hex and least distance.
     #[error("the recipe's edge is not one sea ring past its land")]
     Edge,
-    /// The spawn's hex or a hex of the starting region is not a fixed starting zone, or the
-    /// starting region holds another zone.
-    #[error("the starting region is not the spawn's hex and its neighbours")]
+    /// A starting zone is not a fixed hex or a fixed hex not a starting zone; trvd's own recipes:
+    /// the starting region is not the origin's hex and its neighbours; the official ones: no
+    /// starting hex lies on the arrival ring.
+    #[error("the starting zones are not fixed hexes around the arrival")]
     Start,
     /// Two fixed zones take one hex.
     #[error("zone {zone} takes a hex another fixed zone takes")]
@@ -684,14 +830,15 @@ pub enum RecipeError {
         /// The zone's index.
         zone: usize,
     },
-    /// A weighted zone without a positive weight, or one placed inside the starting region.
+    /// A weighted zone without a positive weight, or one placed inside trvd's own starting
+    /// region.
     #[error("zone {zone} has no positive weight or lies inside the starting region")]
     Weight {
         /// The zone's index.
         zone: usize,
     },
-    /// No zone takes the hexes at this distance from the spawn.
-    #[error("no zone takes the hexes {distance} from the spawn")]
+    /// No zone takes the hexes at this distance from the origin.
+    #[error("no zone takes the hexes {distance} from the origin")]
     Gap {
         /// The hex distance.
         distance: i32,
@@ -731,6 +878,9 @@ pub struct Recipe {
     pub ring_random: bool,
     /// The zones (scenario f2).
     pub zones: Vec<ZoneRecipe>,
+    /// The ring whose starting hexes players arrive on, one drawn by the world's seed
+    /// ([`Recipe::spawn_hex`]); `None` for trvd's own recipes, whose players arrive at the origin.
+    pub arrival_ring: Option<i32>,
 }
 
 impl Recipe {
@@ -743,7 +893,8 @@ impl Recipe {
         match version {
             1 => Ok(Self::made(tier, 1, biomes_of_version_1(tier))),
             2 => Ok(Self::made(tier, 2, biomes_of_version_2(tier))),
-            3 => Ok(Self::made(tier, 3, biomes_of(tier))),
+            3 => Ok(Self::made(tier, 3, biomes_of_version_3(tier))),
+            4 => Ok(Self::official(tier, 4)),
             _ => Err(RecipeError::UnknownVersion { tier, version }),
         }
     }
@@ -751,7 +902,78 @@ impl Recipe {
     /// The newest built-in recipe for `tier` ([`RECIPE_VERSION`]).
     #[must_use]
     pub fn newest(tier: ZoneLevel) -> Self {
-        Self::made(tier, RECIPE_VERSION, biomes_of(tier))
+        Self::official(tier, RECIPE_VERSION)
+    }
+
+    /// The official world's recipe for `tier` ([`official`]): its grid and its zone list, each
+    /// zone its template's; a zone tagged [`official::STARTING_TAG`] a starting zone, the
+    /// outermost ring zone the edge, every other zone a biome's.
+    fn official(tier: ZoneLevel, version: u32) -> Self {
+        let data = official::AdventureWorlds::builtin();
+        let edge = (data.zones(tier))
+            .filter(|(_, rule)| rule.placement == Placement::Ring)
+            .map(|(_, rule)| rule.b)
+            .max();
+        let zones = data.zones(tier).map(|(template, rule)| {
+            let role = if template.is_start() {
+                ZoneRole::Start
+            } else if rule.placement == Placement::Ring && Some(rule.b) == edge {
+                ZoneRole::Edge
+            } else {
+                ZoneRole::Biome
+            };
+            let tags: Vec<&'static str> = template.tags.iter().map(String::as_str).collect();
+            let name = template.look.objective.as_str();
+            ZoneRecipe::new(
+                (role, rule, template.biome),
+                name,
+                &tags,
+                tier,
+                Some(template),
+            )
+        });
+        let grid = &data.grid;
+        Self {
+            realm: Realm::Adventure,
+            version,
+            tier,
+            hex_size: grid.hex_size,
+            jitter_factor: grid.jitter_factor,
+            noise_scale: grid.noise_scale,
+            ring_random: grid.ring_random,
+            zones: zones.collect(),
+            arrival_ring: Some(grid.arrival_ring),
+        }
+    }
+
+    /// The recipe with the events of `live` trvd knows (data/adventure_worlds.yaml `events`) in
+    /// force: each, in the data's order, swaps its layers in the zones it changes and appends its
+    /// key to theirs.
+    #[must_use]
+    pub fn with_events(mut self, live: &[String]) -> Self {
+        let events = official::AdventureWorlds::builtin().live(live);
+        for zone in &mut self.zones {
+            let Some(template) = zone.official else {
+                continue;
+            };
+            for event in &events {
+                if !event.zones.is_empty() && !event.zones.contains(&template.key) {
+                    continue;
+                }
+                let swapped = zone
+                    .layers
+                    .iter()
+                    .filter_map(|&layer| match event.swap.get(layer) {
+                        Some(to) => to.as_deref(),
+                        None => Some(layer),
+                    });
+                zone.layers = swapped.collect();
+                if !event.key.is_empty() {
+                    zone.key_suffix = event.key.as_str();
+                }
+            }
+        }
+        self
     }
 
     /// The recipe of `version` for `tier` with the biomes `biomes`: the sea from ring
@@ -759,14 +981,8 @@ impl Recipe {
     /// biome, from the first ring past the region. The versions differ in their biomes and, from
     /// version 2, their weights.
     fn made(tier: ZoneLevel, version: u32, biomes: &[Biome]) -> Self {
-        let zone = |role, rule, biome: Biome, name, tags| ZoneRecipe {
-            role,
-            rule,
-            biome,
-            name,
-            tags,
-            level: tier,
-            official: None,
+        let zone = |role, rule, biome: Biome, name, tags: &[&'static str]| {
+            ZoneRecipe::new((role, rule, biome), name, tags, tier, None)
         };
         let mut zones = vec![zone(
             ZoneRole::Edge,
@@ -812,6 +1028,7 @@ impl Recipe {
             noise_scale: NOISE_SCALE,
             ring_random: false,
             zones,
+            arrival_ring: None,
         }
     }
 
@@ -830,20 +1047,44 @@ impl Recipe {
         }
     }
 
-    /// Where players arrive, x and z in blocks: the centre of the spawn's hex, the origin; in the
-    /// Sky Realm, its arrival's column ([`SKY_SPAWN`]).
+    /// The hex players arrive in: for an official recipe a draw of the world's `seed` among its
+    /// starting hexes on [`Recipe::arrival_ring`] (OBSERVED, the ring; the draw ours), else the
+    /// origin.
     #[must_use]
-    pub fn spawn(&self) -> [f32; 2] {
+    pub fn spawn_hex(&self, seed: u32) -> Hex {
+        let Some(ring) = self.arrival_ring.filter(|_| self.realm == Realm::Adventure) else {
+            return Hex::ORIGIN;
+        };
+        let starts: Vec<Hex> = (self.zones.iter())
+            .filter(|zone| zone.role == ZoneRole::Start && zone.rule.placement == Placement::Fixed)
+            .map(|zone| Hex::new(zone.rule.a, zone.rule.b))
+            .filter(|hex| hex.distance(Hex::ORIGIN) == ring)
+            .collect();
+        let draw = crate::worldgen::mix(u64::from(seed) ^ ARRIVAL_SALT);
+        // Fewer than 2^32 hexes: the conversions are exact.
+        let pick = |len: usize| (draw % len as u64) as usize;
+        starts
+            .get(pick(starts.len().max(1)))
+            .copied()
+            .unwrap_or(Hex::ORIGIN)
+    }
+
+    /// Where players arrive in the world of `seed`, x and z in blocks: the centre of the spawn's
+    /// hex ([`Recipe::spawn_hex`]); in the Sky Realm, its arrival's column ([`SKY_SPAWN`]).
+    #[must_use]
+    pub fn spawn(&self, seed: u32) -> [f32; 2] {
         match self.realm {
-            Realm::Adventure => Hex::ORIGIN.centre(self.hex_size),
+            Realm::Adventure => self.spawn_hex(seed).centre(self.hex_size),
             Realm::Sky => SKY_SPAWN,
         }
     }
 
-    /// Checks that the recipe makes a world: a positive grid; one sea ring at the edge, past the
-    /// land; the spawn's hex and its neighbours fixed starting zones, and no other zone among
-    /// them; weighted zones with positive weights outside the region; a zone for every ring of
-    /// hexes inside the edge; names, lightings and weathers of their kinds, at the recipe's level.
+    /// Checks that the recipe makes a world: a positive grid; one sea ring at the edge, past every
+    /// other zone; the starting zones fixed hexes and every fixed hex a starting zone, distinct;
+    /// weighted zones with positive weights; a zone for every ring of hexes inside the edge;
+    /// names, lightings and weathers of their kinds, at the recipe's level. trvd's own recipes:
+    /// the starting region the origin's hex and its neighbours, the weighted zones outside it; an
+    /// official one: a starting hex on its arrival ring.
     ///
     /// # Errors
     ///
@@ -862,69 +1103,94 @@ impl Recipe {
         {
             return Err(RecipeError::Grid);
         }
-        let rings: Vec<&ZoneRecipe> = self
-            .zones
-            .iter()
-            .filter(|zone| zone.rule.placement == Placement::Ring)
+        let edges: Vec<&ZoneRecipe> = (self.zones.iter())
+            .filter(|zone| zone.role == ZoneRole::Edge)
             .collect();
-        let edge_ok = matches!(rings.as_slice(), [edge]
-            if edge.role == ZoneRole::Edge
-                && edge.rule.a == edge.rule.b
-                && edge.rule.a > START_RINGS + 1
-                && edge.biome == Biome::Sea);
-        if !edge_ok {
-            return Err(RecipeError::Edge);
-        }
-        let edge = rings[0].rule.a;
+        let edge = match edges.as_slice() {
+            [edge]
+                if edge.rule.placement == Placement::Ring
+                    && edge.rule.a == edge.rule.b
+                    && edge.biome == Biome::Sea =>
+            {
+                edge.rule.a
+            }
+            _ => return Err(RecipeError::Edge),
+        };
+        // trvd's own recipes: the start region, rings 0 and 1, and nothing weighted in it.
+        let least = if self.arrival_ring.is_some() {
+            0
+        } else {
+            START_RINGS + 1
+        };
         let mut fixed = Vec::new();
         for (index, zone) in self.zones.iter().enumerate() {
-            match zone.rule.placement {
-                Placement::Ring => {}
+            let rule = zone.rule;
+            let reach = match rule.placement {
+                Placement::Ring if zone.role == ZoneRole::Edge => 0,
+                Placement::Ring => rule.b,
                 Placement::Fixed => {
-                    let hex = Hex::new(zone.rule.a, zone.rule.b);
+                    let hex = Hex::new(rule.a, rule.b);
                     if fixed.contains(&hex) {
                         return Err(RecipeError::Fixed { zone: index });
                     }
-                    let inside = hex.distance(Hex::ORIGIN) <= START_RINGS;
-                    if inside != (zone.role == ZoneRole::Start) {
-                        return Err(RecipeError::Start);
-                    }
                     fixed.push(hex);
+                    hex.distance(Hex::ORIGIN)
                 }
                 Placement::Weighted => {
-                    if zone.rule.a <= 0
-                        || zone.rule.b <= START_RINGS
-                        || zone.role != ZoneRole::Biome
-                    {
+                    if rule.a <= 0 || rule.b < least || zone.role != ZoneRole::Biome {
                         return Err(RecipeError::Weight { zone: index });
                     }
+                    rule.b
                 }
                 Placement::Scattered | Placement::Other(_) => {
                     return Err(RecipeError::Placement { zone: index });
                 }
+            };
+            if reach >= edge || (rule.placement == Placement::Ring && rule.a > rule.b) {
+                return Err(RecipeError::Edge);
             }
-            let row = &zone.biome.row().look;
-            let weather = row.weather.as_ref();
+            if (rule.placement == Placement::Fixed) != (zone.role == ZoneRole::Start) {
+                return Err(RecipeError::Start);
+            }
+            let look = zone.look();
+            let weather = look.weather.as_ref();
             let weather_ok = weather.is_none_or(|path| path.starts_with("prefabs/zonefx/"));
             if !zone.name.starts_with("$Objective_")
-                || !row.lighting.starts_with("prefabs/zonelighting/")
+                || !look.lighting.starts_with("prefabs/zonelighting/")
                 || !weather_ok
                 || zone.level != self.tier
             {
                 return Err(RecipeError::Asset { zone: index });
             }
         }
-        for hex in start_region() {
-            if !fixed.contains(&hex) {
-                return Err(RecipeError::Start);
+        let arrives = match self.arrival_ring {
+            Some(ring) => fixed.iter().any(|hex| hex.distance(Hex::ORIGIN) == ring),
+            None => {
+                let region: Vec<Hex> = start_region().collect();
+                region.iter().all(|hex| fixed.contains(hex))
+                    && fixed.iter().all(|hex| region.contains(hex))
             }
+        };
+        if !arrives {
+            return Err(RecipeError::Start);
         }
-        for distance in START_RINGS + 1..edge {
-            let weighted = self
-                .zones
-                .iter()
-                .any(|zone| zone.rule.placement == Placement::Weighted && zone.rule.b <= distance);
-            if !weighted {
+        for distance in 0..edge {
+            let ring = |d: i32| {
+                if d == 0 {
+                    vec![Hex::ORIGIN]
+                } else {
+                    Hex::ORIGIN.ring(d.unsigned_abs())
+                }
+            };
+            let taken = self.zones.iter().any(|zone| {
+                let rule = zone.rule;
+                match rule.placement {
+                    Placement::Weighted => rule.b <= distance,
+                    Placement::Ring => (rule.a..=rule.b).contains(&distance),
+                    _ => false,
+                }
+            });
+            if !taken && !ring(distance).iter().all(|hex| fixed.contains(hex)) {
                 return Err(RecipeError::Gap { distance });
             }
         }
@@ -973,50 +1239,72 @@ pub const SKY_TAGS: [&str; 1] = ["radiant"];
 /// The fishing pools' layer, twice in the islands' zone (OBSERVED).
 const FISHING_LAYER: &str = "biome/gen/fishingpools_water_levelbanded";
 
-/// The Sky Realm's three zones beyond their biome and placement, in the client's order: the big
-/// island, the islands, the arrival's hex (OBSERVED, the Radiant Ruins capture's `WORLD_DATA`).
-pub static SKY_ZONES: [OfficialZone; 3] = [
-    OfficialZone {
-        key: "adventure/radiant_homeisland",
-        on_map: true,
-        dungeon_list: "",
-        layers: &[
-            "biome/gen/cornerstones08",
-            "biome/gen/radiant01",
-            "biome/gen/radiant01_harvesting",
-            FISHING_LAYER,
-            "biome/gen/radiant_generic_event_empty",
-        ],
-        f22: 2,
-        f26: 0.0,
-    },
-    OfficialZone {
-        key: "adventure/radiant01",
-        on_map: false,
-        dungeon_list: "",
-        layers: &[
-            "biome/gen/empty_event_overland_harvests",
-            "biome/gen/ore_sky",
-            "biome/gen/radiant_spawns",
-            "biome/gen/radiant01",
-            "biome/gen/lair_radiant",
-            "biome/gen/radiant01_harvesting",
-            FISHING_LAYER,
-            FISHING_LAYER,
-            "biome/gen/radiant_generic_event_empty",
-        ],
-        f22: 2,
-        f26: 0.0,
-    },
-    OfficialZone {
-        key: "adventure/startingzone_radiant",
-        on_map: true,
-        dungeon_list: "biome/gen/target_adventure_radiant",
-        layers: &["biome/gen/radiant_spawns", "biome/gen/radiant01"],
-        f22: 1,
-        f26: 1.0,
-    },
-];
+/// The Sky Realm's three zones, in the client's order: the big island, the islands, the
+/// arrival's hex (OBSERVED, the Radiant Ruins capture's `WORLD_DATA`), each showing its biome's
+/// look (data/biomes.yaml).
+pub static SKY_ZONES: LazyLock<[OfficialZone; 3]> = LazyLock::new(|| {
+    let zone = |key: &str, biome: Biome, on_map, dungeon_list: &str, layers: &[&str], f22, f26| {
+        OfficialZone {
+            key: key.to_owned(),
+            path: format!("biome/{biome}"),
+            biome,
+            look: biome.row().look.clone(),
+            on_map,
+            dungeon_list: dungeon_list.to_owned(),
+            loot: Vec::new(),
+            tags: SKY_TAGS.map(str::to_owned).to_vec(),
+            layers: layers.iter().map(|&layer| layer.to_owned()).collect(),
+            f22,
+            f26,
+            two_levels: biome.row().two_levels,
+        }
+    };
+    [
+        zone(
+            "adventure/radiant_homeisland",
+            Biome::RadiantBigIsland,
+            true,
+            "",
+            &[
+                "biome/gen/cornerstones08",
+                "biome/gen/radiant01",
+                "biome/gen/radiant01_harvesting",
+                FISHING_LAYER,
+                "biome/gen/radiant_generic_event_empty",
+            ],
+            2,
+            0.0,
+        ),
+        zone(
+            "adventure/radiant01",
+            Biome::RadiantIslands,
+            false,
+            "",
+            &[
+                "biome/gen/empty_event_overland_harvests",
+                "biome/gen/ore_sky",
+                "biome/gen/radiant_spawns",
+                "biome/gen/radiant01",
+                "biome/gen/lair_radiant",
+                "biome/gen/radiant01_harvesting",
+                FISHING_LAYER,
+                FISHING_LAYER,
+                "biome/gen/radiant_generic_event_empty",
+            ],
+            2,
+            0.0,
+        ),
+        zone(
+            "adventure/startingzone_radiant",
+            Biome::RadiantIslands,
+            true,
+            "biome/gen/target_adventure_radiant",
+            &["biome/gen/radiant_spawns", "biome/gen/radiant01"],
+            1,
+            1.0,
+        ),
+    ]
+});
 
 impl Recipe {
     /// The Sky Realm's recipe of `version` (OBSERVED, the Radiant Ruins capture): its grid, its
@@ -1034,16 +1322,16 @@ impl Recipe {
                 version,
             });
         }
-        let zone = |role, rule, biome, official| ZoneRecipe {
-            role,
-            rule,
-            biome,
-            name: SKY_OBJECTIVE,
-            tags: &SKY_TAGS[..],
-            level: SKY_LEVEL,
-            official: Some(official),
+        let zone = |role, rule, biome, official| {
+            ZoneRecipe::new(
+                (role, rule, biome),
+                SKY_OBJECTIVE,
+                &SKY_TAGS,
+                SKY_LEVEL,
+                Some(official),
+            )
         };
-        let [big, islands, arrival] = &SKY_ZONES;
+        let [big, islands, arrival] = LazyLock::force(&SKY_ZONES);
         Ok(Self {
             realm: Realm::Sky,
             version,
@@ -1072,6 +1360,7 @@ impl Recipe {
                     arrival,
                 ),
             ],
+            arrival_ring: None,
         })
     }
 
@@ -1104,7 +1393,7 @@ impl Recipe {
                     return Err(RecipeError::Placement { zone: index });
                 }
             }
-            let row = &zone.biome.row().look;
+            let row = zone.look();
             let weather_ok =
                 (row.weather.as_ref()).is_none_or(|p| p.starts_with("prefabs/zonefx/"));
             if !zone.name.starts_with("$Objective_")

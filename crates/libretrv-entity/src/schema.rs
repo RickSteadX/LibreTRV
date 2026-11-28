@@ -159,7 +159,7 @@ impl FieldDef {
 #[serde(deny_unknown_fields)]
 pub struct ElementDef {
     /// The element's serializer type: a plain array's the tag its constructor passes to the array
-    /// property's (FACT, `spikes/protomap/arraytags.py`), `object` in an objectarray or a map;
+    /// property's (FACT, the protocol-map pipeline's `arraytags.py`), `object` in an objectarray or a map;
     /// `unknown` where the exe did not tell.
     #[serde(rename = "type")]
     pub kind: FieldType,
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn every_container_has_its_element_type() {
         // Every plain array and format string of the committed schema has the element type its
-        // constructor gives (FACT, spikes/protomap/arraytags.py), every objectarray and map holds
+        // constructor gives (FACT, the protocol-map pipeline's arraytags.py), every objectarray and map holds
         // objects, so no empty container needs a guessed tag (BuildError::UnknownElement).
         let schema = Schema::get();
         let mut arrays = 0;

@@ -3590,15 +3590,17 @@ mod tests {
         let (terrain, ground) = adventure_terrain();
         // The spawn stands on the plateau.
         let plateau = ground.plateau();
+        let [x, z] = ground.spawn_column();
         assert_eq!(
             terrain.spawn(),
-            Position::standing_on(BlockPos::new(0, plateau, 0))
+            Position::standing_on(BlockPos::new(x, plateau, z))
         );
         assert_eq!(terrain.beyond_top(), Some(plateau));
         assert!(
-            terrain
-                .profile_id()
-                .contains(" beyond=adventure/17 tier=3 seed=77 recipe=3 decor="),
+            terrain.profile_id().contains(&format!(
+                " beyond=adventure/{} tier=3 seed=77 recipe=4 decor=",
+                crate::adventure::ADVENTURE_VERSION
+            )),
             "{}",
             terrain.profile_id()
         );
@@ -3643,11 +3645,11 @@ mod tests {
         let (terrain, ground) = adventure_terrain_of(11);
         let block = Block::Palette(BlockId(1));
         let (mut cave, mut ore, mut opening) = (None, None, None);
-        for i in 0..100 {
+        for i in 0..400 {
             if cave.is_some() && ore.is_some() && opening.is_some() {
                 break;
             }
-            let origin = [(i % 10) * 128 - 640, (i / 10) * 128 - 640];
+            let origin = [(i % 20) * 128 - 1_280, (i / 20) * 128 - 1_280];
             let column = ground.column(origin).unwrap();
             for x in 0..16usize {
                 for z in 0..16usize {

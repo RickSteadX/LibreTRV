@@ -429,3 +429,46 @@ fn a_chosen_collectable_adds_its_power_rank_under_its_bar_slot_types_name() {
     assert_eq!(emblem[0].amount, 50.0);
     assert!(chosen_modifiers(&collectable(0), &ranks, slot_type::FLASK).is_empty());
 }
+
+#[test]
+fn a_conveyance_s_speed_counts_untold_for_the_kind_it_moves_as() {
+    use libretrv_content::tables::MountMovement;
+    let movement = |kind, modifiers| MountMovement { kind, modifiers };
+    let set = |stat, amount, label| modifier(stat, op::SET, amount, label, 3);
+    let mut mount = ItemDef::new("collections/mount/zq");
+    mount.conveyance_kinds = vec![0];
+    mount.movement = vec![movement(0, vec![set(8, 70.0, "zq_ground")])];
+    let mut wings = ItemDef::new("collections/wings/zq");
+    wings.conveyance_kinds = vec![2];
+    let glide = vec![set(8, 60.0, "zq_wing"), set(26, 55.0, "zq_glide")];
+    wings.movement = vec![movement(2, glide.clone())];
+    let mut base = [0.0; STAT_COUNT];
+    (base[8], base[26]) = (30.0, 20.0);
+    let mut sheet = StatSheet::new(base);
+    sheet.set_context(context(true));
+    // A swing's slow holds the speed on foot; riding, the mount's Set wins over it, untold.
+    let slow = modifier(8, op::MULTIPLY, 0.5, "", 3);
+    sheet.set(Source::Cast(7), vec![slow]);
+    assert_eq!(sheet.value(8), 15.0);
+    let held = sheet.modifiers().clone();
+    sheet.ride(conveyance_modifiers(&mount, 0));
+    assert_eq!((sheet.value(8), sheet.modifiers()), (70.0, &held));
+    // A ride Nullify of the conveyance's label and its own Set, as a Knight's.
+    let knight = vec![
+        modifier(8, op::NULLIFY, 0.0, "zq_ground", 3),
+        set(8, 90.0, "zq_knight"),
+    ];
+    sheet.set(Source::Effect(9), knight);
+    assert_eq!(sheet.value(8), 90.0);
+    sheet.set(Source::Effect(9), Vec::new());
+    // A mount gliding moves as its ground kind, which it lists alone.
+    sheet.ride(conveyance_modifiers(&mount, 2));
+    assert_eq!(sheet.value(8), 70.0);
+    // Wings give their speeds in a glide only; on foot nothing is held.
+    assert_eq!(conveyance_modifiers(&wings, 2), glide);
+    assert!(conveyance_modifiers(&wings, 0).is_empty());
+    sheet.ride(conveyance_modifiers(&wings, 2));
+    assert_eq!((sheet.value(8), sheet.value(26)), (60.0, 55.0));
+    sheet.ride(Vec::new());
+    assert_eq!((sheet.value(8), sheet.value(26)), (15.0, 20.0));
+}

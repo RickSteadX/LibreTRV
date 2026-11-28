@@ -8,7 +8,7 @@ This sets up trvd as a hardened systemd service on this host (CachyOS, systemd 2
 cargo build --release -p libretrvd -p libretrvctl -p libretrv-tools
 ```
 
-This produces `target/release/trvd`, `target/release/trvctl` and `target/release/trvcap` (the capture tool used by `tools/capture.sh`).
+This produces `target/release/trvd`, `target/release/trvctl` and `target/release/trvcap` (capture decryption, redaction and the content cuts trvd reads).
 
 To have the telemetry export name the commit trvd was built from, build it with `TRVD_COMMIT` set:
 
@@ -118,9 +118,7 @@ trvctl account list
 
 `account pending` shows the refused logins with masked Glyph ids and a token for each. `allow-pending` allows the account behind a token. `trvctl account allow <glyph-account-id> --name <display name>` does the same when you already know the id; keep that id out of chats, issues and commit messages. `trvctl --help` lists every verb. trvctl needs membership in `trvd-admin` (or root), and `--socket` or `TRVD_ADMIN_SOCK` points it at another socket.
 
-An allowed account's first entrance runs through the relay import. Before that login, fill `relay.upstream_as` from a capture's endpoint table and install `deploy/relay-import.conf` as its header describes. Remove the drop-in again when the import is done. Re-imports are admin-only: `trvctl import arm <account>`, one normal login, then `trvctl import apply <account>`.
-
-trvd has no relay yet: it refuses a first entrance and logs why. For a test account, or to reach the hub without the relay, `trvctl import skip <account> --yes` marks the account imported with an empty profile; a real import can follow later through `import arm` and `import apply`, whose merge policy keeps what was played locally in between.
+An allowed account's first entrance is meant to run through a relay import of its official profile, but this build has no relay: trvd refuses the first entrance and logs why (`relay.upstream_as` and `deploy/relay-import.conf` are for that relay). `trvctl import skip <account> --yes` marks the account imported with an empty profile, so its next login reaches the hub; a real import can follow later through `trvctl import arm` and `import apply`, whose merge policy keeps what was played locally in between.
 
 trvd builds every player from the install's class files and its own records, into the hub entry of `world.entry_content`; a new player owns one starter class, `world.starter_class` (the knight by default). `trvctl account reset-profile <account> --yes` wipes an account's characters, inventory, collections and owned classes, after saving a snapshot in the database; its cornerstone stays. trvd refuses it while the account is online. The account's next login starts from the starter class again.
 
@@ -130,7 +128,7 @@ No timeout needs changing for the real client. trvd never drops a client for say
 
 ## 8. The friend
 
-The friend runs Steam and Proton on their own Linux machine and points the same 12 names at an address of this host that trvd listens on. `world.public_world_address` must be reachable by every client, this host's own included. The LAN address `10.0.1.12` works for all three cases below.
+The friend runs Steam and Proton on their own Linux machine and points the same names (`dns/hostnames.txt`) at an address of this host that trvd listens on. `world.public_world_address` must be reachable by every client, this host's own included. The LAN address `10.0.1.12` works for all three cases below.
 
 On the same LAN:
 
@@ -155,7 +153,7 @@ Then allow the friend's account as in step 7. Importing the friend's profile thr
 ## 9. Switching redirection
 
 - Before playing on TRV, and for relay imports: `tools/redirect.sh on`.
-- Before any official session, S1 captures included: `tools/redirect.sh off`, then `tools/redirect.sh status`.
+- Before any official session, captures included: `tools/redirect.sh off`, then `tools/redirect.sh status`.
 - Switch while the game is closed. The friend switches on their own machine the same way.
 
 dns/README.md explains how Proton picks up `/etc/hosts` and how to check every name with getent.
@@ -168,7 +166,7 @@ dns/README.md explains how Proton picks up `/etc/hosts` and how to check every n
 
 ## Optional: an automatic backstop for raw captures
 
-`tools/capture.sh purge` deletes raw captures in-session. As a per-user backstop for the 48 h rule:
+Raw captures and unredacted session files are deleted in the sitting that processes them. `trvcap extract` writes its unredacted output only to a tmpfs, `$XDG_RUNTIME_DIR/trvcap/<session>/`. As a per-user backstop for the 48 h rule:
 
 ```sh
 install -D -m 0644 deploy/user-tmpfiles.d/trvcap.conf ~/.config/user-tmpfiles.d/trvcap.conf

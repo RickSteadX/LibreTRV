@@ -49,6 +49,7 @@ const MIGRATIONS: &[Migration] = &[
     migration!(21, "0021_club_chests.sql"),
     migration!(22, "0022_trading_market.sql"),
     migration!(23, "0023_sky_realm.sql"),
+    migration!(24, "0024_minigame.sql"),
 ];
 
 /// Schema version produced by the newest embedded migration.

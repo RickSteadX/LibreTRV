@@ -1,4 +1,4 @@
-# Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
+# Copied from p1-103-455 and extended from the 103-457 exe by the protocol map's export_schema.py.
 # Types p1-103-455 does not name come from the 103-457 exe: EXE_<type id>, or a name proposed
 # from the client's code (INFERRED, in their notes); their exe_hits are the 103-457 counts, which
 # profiles/STABLE-103-457-A-339204.yaml listed once, and a rerun

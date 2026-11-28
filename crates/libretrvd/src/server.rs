@@ -285,7 +285,11 @@ pub struct ServerBuilder {
     void_rescue: libretrv_world::void_rescue::VoidRescue,
     contests: bool,
     world_lifetime: Option<Duration>,
+    live_events: Arc<[String]>,
     telemetry: TelemetrySettings,
+    /// The dungeon archive's `poi` folder the coin games' maps are read from
+    /// (`world.dungeon_archive`).
+    minigame_archive: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for ServerBuilder {
@@ -361,7 +365,9 @@ impl ServerBuilder {
             void_rescue: libretrv_world::void_rescue::VoidRescue::default(),
             contests: true,
             world_lifetime: None,
+            live_events: Arc::new([]),
             telemetry: TelemetrySettings::default(),
+            minigame_archive: None,
         }
     }
 
@@ -422,8 +428,14 @@ impl ServerBuilder {
         builder = builder.world_lifetime(
             (config.world.lifetime > 0).then(|| Duration::from_secs(config.world.lifetime * 60)),
         );
+        builder.live_events = config.world.live_events.clone().into();
         builder.build_profile = build_profile;
         builder.telemetry = config.telemetry_settings();
+        if config.world.content == ContentSource::Install {
+            builder
+                .minigame_archive
+                .clone_from(&config.world.dungeon_archive);
+        }
         Ok(builder)
     }
 
@@ -1027,6 +1039,7 @@ impl ServerBuilder {
             }),
             marker: self.sky_marker.clone(),
             shrines: self.spawn_shrines.clone(),
+            live_events: Arc::clone(&self.live_events),
             stream: self.adventure_stream,
             ore_scale: self.ore_scale,
             pool: Some(ground_pool()?),
@@ -1037,10 +1050,26 @@ impl ServerBuilder {
         let host_tower = self.tower.clone();
         let world_lifetime = self.world_lifetime;
         let served = libretrv_world::ServedWorlds::default();
-        // Once, so its warnings are logged once.
+        // Once, so its warnings are logged once. The coin games run only on the archive's maps.
+        let minigames = self.minigame_archive.as_ref().map(|root| {
+            let data = crate::world::content::MinigamesData::builtin();
+            let made = crate::world::content::Minigames::new(
+                data,
+                root,
+                &content.challenges,
+                &self.live_events,
+            );
+            Arc::new(made)
+        });
+        let plays = |key: &str| minigames.as_ref().is_some_and(|games| games.plays(key));
         let data = crate::world::content::ChallengesData::builtin();
-        let schedule =
-            crate::world::content::Schedule::new(data, &content.challenges, &content.claims);
+        let schedule = Arc::new(crate::world::content::Schedule::new(
+            data,
+            &content.challenges,
+            &content.claims,
+            &plays,
+        ));
+        let challenge_override: Arc<Mutex<crate::world::content::Override>> = Arc::default();
         let telemetry = Telemetry::new(self.telemetry.clone(), self.build_profile.clone());
         // The live clubs, one book for the club service and every world host (crate::clubs).
         let club_data = content.data.clubs().clone();
@@ -1071,8 +1100,9 @@ impl ServerBuilder {
             logs: libretrv_world::deconstruct::SharedLogs::default(),
             served: served.clone(),
             clubs: Arc::clone(&clubs),
-            schedule: Arc::new(schedule),
-            challenge_override: Arc::default(),
+            schedule: Arc::clone(&schedule),
+            challenge_override: Arc::clone(&challenge_override),
+            minigames: minigames.clone(),
             telemetry: Arc::clone(&telemetry),
         };
         let threads = WorldThreads::new(db_path, recipe.clone());
@@ -1243,6 +1273,11 @@ impl ServerBuilder {
             world_content,
             hub_columns: column_world.is_some(),
             world_lifetime,
+            live_events: Arc::clone(&self.live_events),
+            minigames,
+            schedule,
+            challenge_override,
+            open_minigame: Mutex::new(None),
             assignments: Mutex::new(std::collections::HashMap::new()),
             next_conn: AtomicU64::new(1),
             entity_ids,
@@ -1466,6 +1501,16 @@ pub(crate) struct Shared {
     pub(crate) hub_columns: bool,
     /// How long a hub or an adventure world lives (`world.lifetime`; [`crate::travel`]).
     pub(crate) world_lifetime: Option<Duration>,
+    /// The live events (`world.live_events`), in force in the adventure worlds' zones
+    /// (`libretrv_world::worlds::Recipe::with_events`).
+    pub(crate) live_events: Arc<[String]>,
+    /// The coin games trvd plays, `None` without the dungeon archive, the hourly schedule and the
+    /// admin's hold on it, which the hub portal's way in reads, and the game whose lobby takes the
+    /// next player (`crate::travel`).
+    pub(crate) minigames: Option<Arc<crate::world::content::Minigames>>,
+    pub(crate) schedule: Arc<crate::world::content::Schedule>,
+    pub(crate) challenge_override: Arc<Mutex<crate::world::content::Override>>,
+    pub(crate) open_minigame: Mutex<Option<WorldId>>,
     /// The worlds `world.assign` sends accounts' logins to, in memory only
     /// ([`Shared::assigned`]).
     assignments: Mutex<std::collections::HashMap<AccountId, WorldId>>,

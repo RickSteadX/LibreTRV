@@ -213,7 +213,7 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
     ] {
         a.world.send(&message).await;
     }
-    // The rider: 0xA2 kind 0 without the slot and the mask 1, then the mask, then the
+    // The rider: the mask 1 without a kind (its client picks its own), then the mask, then the
     // mount's CooldownComplete 0.6 s after the use; the world host's update taking the sword
     // off its rig, from its key, comes between them in either order.
     let (updates, rigs) = updates_and_rigs(&mut a.world, 2, 1).await;
@@ -221,7 +221,7 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
         updates[0],
         ActionUpdate {
             entity: a.entity,
-            conveyance: Some((0, None)),
+            conveyance: None,
             hide_mask: Some(1),
         }
     );
@@ -282,7 +282,8 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
         )
     );
 
-    // Dismounting: on foot (-1), the mask cleared, to both, and the sword back at its key.
+    // Dismounting: the mask cleared, to both, the other also on foot (-1), and the sword back
+    // at its key.
     a.world
         .send(&client_event(
             a.entity,
@@ -291,14 +292,14 @@ async fn a_mount_is_shown_to_the_rider_and_the_other_player() {
             Some(81),
         ))
         .await;
-    let off = ActionUpdate {
+    let off = |conveyance| ActionUpdate {
         entity: a.entity,
-        conveyance: Some((-1, None)),
+        conveyance,
         hide_mask: Some(0),
     };
-    for conn in [&mut a.world, &mut b.world] {
+    for (conn, told) in [(&mut a.world, None), (&mut b.world, Some((-1, None)))] {
         let (updates, rigs) = updates_and_rigs(conn, 1, 1).await;
-        assert_eq!(updates, [off]);
+        assert_eq!(updates, [off(told)]);
         assert_eq!(rigs, [(vec![], vec![0])]);
     }
     a.world.stays_open(Duration::from_millis(200)).await;
@@ -368,7 +369,8 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
         )
     );
 
-    // A glide: the wings' conveyance kind 2 to A; to B the wing event, then kind 2 with slot 13.
+    // A glide: A is told no kind, its client picks its own; B gets the wing event, then kind
+    // 2 with slot 13.
     a.world
         .send(&client_event(
             a.entity,
@@ -377,10 +379,7 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
             Some(294),
         ))
         .await;
-    assert_eq!(
-        expect_action_update(&mut a.world).await.conveyance,
-        Some((2, None))
-    );
+    assert_eq!(expect_action_update(&mut a.world).await.conveyance, None);
     assert_eq!(
         expect_event(&mut b.world).await,
         (
@@ -403,10 +402,7 @@ async fn jumps_glides_and_facing_are_relayed_to_the_other_player() {
             Some(294),
         ))
         .await;
-    assert_eq!(
-        expect_action_update(&mut a.world).await.conveyance,
-        Some((-1, None))
-    );
+    assert_eq!(expect_action_update(&mut a.world).await.conveyance, None);
     assert_eq!(
         expect_event(&mut b.world).await.1,
         "DisableWingsMovement".to_owned()

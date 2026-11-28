@@ -73,6 +73,7 @@ mod mapdata;
 mod market;
 mod merchants;
 mod metrics;
+pub mod minigames;
 mod new_player;
 pub mod objectives;
 mod progression;

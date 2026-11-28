@@ -973,12 +973,12 @@ pub fn entity_update(entity: u64, components: &[Vec<u8>]) -> RawMessage {
 }
 
 /// The answer to a conveyance change (`SetClientMounted`, and the wing events while gliding):
-/// `WORLD_ENTITY_UPDATE {0: rider, 1: <0xA2> <0x84>}`, to the rider without the slot and to the
-/// other players with it (OBSERVED: 88 to 162 ms after the request, the same set to the others;
-/// s7-net-events sections 8 and 15 item 1). The official answer also changes 0x50 (the weapon's
-/// attachment), 0x102 (the mount's harvesting ability), 0x0E (speed) and sometimes 0x194; their
-/// forms come from the player's own entity, which trvd does not build (INFERRED: the conveyance
-/// shows without them; UNKNOWN whether the client waits for them).
+/// `WORLD_ENTITY_UPDATE {0: rider, 1: <0xA2> <0x84>}`, to the other players with the slot
+/// (OBSERVED: 88 to 162 ms after the request, the same set to the rider without the slot;
+/// s7-net-events sections 8 and 15 item 1). trvd tells the rider's own client the 0x84 alone
+/// (`crate::world::actions`: a kind told to it can land before its own kind pass and leave the
+/// conveyance's speed out). The riding abilities in 0x102 come from the effect engine; a plain
+/// mount changes no 0x0E (OBSERVED: the rider's client adds the conveyance's speed itself).
 #[must_use]
 pub fn conveyance_update(rider: u64, kind: i64, slot: Option<i64>, hide_mask: i64) -> RawMessage {
     entity_update(

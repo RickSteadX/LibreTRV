@@ -129,9 +129,10 @@ impl Default for StreamPacing {
 /// The hub's bounds while streaming is on, inclusive: wide enough to walk out; ours.
 pub const HUB_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 255, 4095]);
 
-/// An adventure world's bounds, inclusive: its land within some 1,200 blocks of the spawn
-/// (libretrv-world's recipes, an edge ring of 9 hexes of 128 blocks) and the sea well past it; ours.
-pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) = HUB_STREAM_BOUNDS;
+/// An adventure world's bounds, inclusive: libretrv-world's, ±8,192 around the official worlds'
+/// land, which reaches some 5,900 blocks from the origin before the Sea of Regret.
+pub const ADVENTURE_STREAM_BOUNDS: ([i32; 3], [i32; 3]) =
+    libretrv_world::provisional::ADVENTURE_BOUNDS;
 
 /// The Sky Realm's bounds, inclusive: ±8,192, the client's clamp of its seed warm-up box (FACT,
 /// w2 section 1). Its layout has no edge, and the official server streamed columns past ±4,096

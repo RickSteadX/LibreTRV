@@ -1,0 +1,39 @@
+# The hourly challenge's minigames trvd runs: the coin collection games of the install's challenge table
+# (prefabs/challenge/challenge.binfab, FACT: 28 `minigame` challenges, each naming its portal placeable and its POI
+# map). A game is played on its map from the dungeon archive (world.dungeon_archive), so the games join the hourly
+# rotation only when the archive is configured and holds the map (owner's decision). src per row: FACT | OBSERVED |
+# INFERRED | ours. OBSERVED rows are the captured FountainIsland game (client 103-473).
+
+# The coin games: the table's `minigame` challenges of this key prefix (FACT, 19 keys and the 4 egg hunts; the
+# race and target games come later).
+collect_prefix: minigame_collect_
+# A coin game whose key ends so is a live event's, in the rotation only while world.live_events names the event
+# (FACT: the four `*_eggs` games pay Bunfest's claims, bunfest_minigame_challenge_level_N).
+events: {_eggs: bunfest}
+# Keys taken out of the rotation (ours; none).
+off: []
+
+# A game's course, from the first player's join (OBSERVED; the service minigame_pickup, 0x286).
+lobby_s: 20          # OBSERVED f6 20.0: the lobby waits this long for players, then the game starts (owner: configurable)
+waiting_every_s: 5   # OBSERVED: the lobby's Waiting event every 5 s
+capacity: 10         # OBSERVED: NM_WORLD_INFO f7 10, and Waiting's count 8 with 2 players in
+announce_s: 0.03     # OBSERVED: AnnouncePrepare this long after the start
+spawn_s: 1.5         # OBSERVED: the players at a spawn and the countdown's first number this long after the start
+countdown_s: 3       # OBSERVED f2 3.0: UpdateCountdown 3, 2, 1, a second apart, then BeginGame
+play_s: 105          # OBSERVED f3 105.0
+warning_s: 30        # OBSERVED: TimeWarning 75 s into the game, 30 s before its end
+exit_s: 60           # INFERRED f17 60.0: after the end, a player still in goes back to the hub (OBSERVED: the clients left after ~10 s)
+linger_s: 30         # ours: a game's world goes this long after its last player left (a player on its way in renews it)
+sync_every_s: 1      # OBSERVED: SyncTimer about every 1.01 s while the game runs
+
+# The points of a pickup, by its value (FACT: "worth 1 point", "worth 5 points"; OBSERVED: 117 of 117 pickups).
+points: {2: 1, 3: 5}
+# How near a player's feet come to a coin to take it, in blocks (OBSERVED, 68 pickups: at most 1.34 across from the
+# cell's centre, feet from 1.53 below to 1.24 above its bottom; the margins ours, for the movement updates' spacing).
+reach: {across: 1.5, below: 1.75, above: 1.5}
+
+# Where a map stands: the archive blueprint unturned, its own origin at this cell (OBSERVED: 196 of 196 coins of
+# the captured map at this offset).
+offset: [64, 90, 64]
+# The cell of the hub's portal while a coin game's challenge runs (OBSERVED: its spawn at (63.5, 85, 56.5)).
+portal_at: [63, 85, 56]

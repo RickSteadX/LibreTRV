@@ -3942,6 +3942,42 @@ impl Instance {
     }
 }
 
+impl Instance {
+    /// [`Registry::ride_abilities`] for `session`'s player, a player of the instance.
+    pub(crate) fn ride_abilities(
+        &mut self,
+        session: SessionId,
+        abilities: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        let Some(player) = self.player_mut(session) else {
+            return Vec::new();
+        };
+        if player.riding.0 == abilities {
+            return Vec::new();
+        }
+        let holder = player.entity;
+        let (_, held) = std::mem::replace(&mut player.riding, (abilities.clone(), Vec::new()));
+        let mut events = self.sim.end_effects(held, true);
+        let mut put = Vec::new();
+        for path in &abilities {
+            // Cast by the rider, as a class's own worn ability (OBSERVED: the harvester's 0x0C
+            // {the rider, 1, the rider}).
+            let applied = self.sim.apply_class_worn(holder, path, now);
+            put.extend(applied.steps.iter().filter_map(|step| match step.outcome {
+                Outcome::Added(id) if step.depth == 0 => Some(id),
+                _ => None,
+            }));
+            events.extend(applied.events);
+            events.extend(self.run_spawns(applied.spawns, now));
+        }
+        if let Some(player) = self.player_mut(session) {
+            player.riding.1 = put;
+        }
+        events
+    }
+}
+
 /// An item a player wears ([`Registry::wear`]): its id, the path of its 0x12A ability, and the
 /// effects it put on, which its take-off ends (FACT `FUN_1406cf620`, `FUN_1406cf860`); or its
 /// class's own, [`CLASS_WORN`] and the class file stem.
@@ -4091,6 +4127,24 @@ impl Registry {
     ) -> Vec<Outgoing> {
         self.located_mut(session)
             .map(|instance| instance.wear(session, worn, bar, (now, false, true)))
+            .unwrap_or_default()
+    }
+
+    /// `session`'s player rides with `abilities`, the riding abilities of its conveyance (0xA0 s1
+    /// f3), none on foot: what the ones before put on ends and these go on as effects it holds
+    /// while it rides, cast by it (OBSERVED: `mount_block_harvester` added to the rider's 0x102 f1
+    /// at every raptor and dragon mount and removed at the dismount, the rider's and the others'
+    /// copies; a raptor's `mount_block_air_gold` too). A block converter among them acts as any
+    /// held one (`crate::converters`); a destroyer's wear is the host's. The same list changes
+    /// nothing.
+    pub fn ride_abilities(
+        &mut self,
+        session: SessionId,
+        abilities: Vec<String>,
+        now: Instant,
+    ) -> Vec<Outgoing> {
+        self.located_mut(session)
+            .map(|instance| instance.ride_abilities(session, abilities, now))
             .unwrap_or_default()
     }
 

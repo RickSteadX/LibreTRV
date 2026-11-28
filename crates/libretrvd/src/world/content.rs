@@ -23,6 +23,7 @@ mod dungeon_map;
 mod entry;
 mod lines;
 mod look;
+mod minigames;
 mod mobs;
 mod player;
 pub(crate) mod products;
@@ -74,6 +75,7 @@ pub use self::look::{
     GearLooks, HELMET_HIDES_FACE, Head, ItemLook, Look, POLE_HIDES_WEAPON, POLE_POINT, Part,
     Restyle, STYLE_SLOTS, Style, Worn, default_appearance_type,
 };
+pub use self::minigames::{Game, Minigames, MinigamesData, levels_reached};
 #[cfg(test)]
 pub(crate) use self::mobs::plain_view;
 pub use self::mobs::{

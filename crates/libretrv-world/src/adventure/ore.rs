@@ -1,114 +1,310 @@
-//! One ore generator for every biome (docs/worldgen.md section 8): ore lies in nodes, each grown
-//! from a seed cell by a star walk of pairs, placed by layers each biome's row of data/biomes.yaml
-//! names (`ore`, [`OreRow`]). The land worlds and the Sky Realm share it; only where a seed may
-//! stand ([`OreGround::anchor`]) and which cells of a node show differ.
+//! One ore generator for every adventure zone and the Sky Realm (docs/worldgen.md section 8): ore
+//! lies in nodes, each grown from a seed cell by a star walk of pairs, laid by the ore layers its
+//! zone lists ([`OreTable`], data/ore_layers.yaml, keyed by the official layers' names, WORLD_DATA
+//! zone f9). The land worlds and the Sky Realm share it; only where a seed may stand
+//! ([`OreGround::anchor`]) and which cells of a node show differ.
 //!
+//! - **Kinds**: a layer is a list of node kinds ([`NodeKind`]), each its own values, shape, place
+//!   and rate (OBSERVED, the official nodes: big mounds of one value with a hard cap, small ones of
+//!   the fire and ice ores apart, a single cell of a soul or of fire ore in some big ones). No tier
+//!   changes a layer; a mix-in may start at a zone level ([`MixIn::from`]).
 //! - **Growth** (ours, fitted to the Radiant Ruins capture's 975 nodes, OBSERVED: 460 of exactly
 //!   35 cells, none above, 3 or 4 layers, built of horizontal pairs): from the seed, walks of
-//!   [`NodeLayer::walk`] steps start at the layer [`NodeLayer::start`]; each step stamps its cell
-//!   and one of its four horizontal neighbours, then moves to one of its 18 face-or-edge
-//!   neighbours inside the band [`NodeLayer::band`]. It stops at the node's cap of cells or after
-//!   its budget of stamps ([`NodeLayer::budget`] stamps a cell of the cap), so about half the
-//!   nodes stop short of the cap, as the official ones do.
-//! - **Size**: a fixed cap ([`NodeSize::Cap`], the sky's 35, OBSERVED) or a geometric one of a
-//!   mean ([`NodeSize::Mean`], the land's, INFERRED through this model from docs/worldgen.md
-//!   section 8's 6-connected clusters).
-//! - **Placement**: per 64-block square, candidate seeds at random block columns, a count of a
-//!   mean set so that, once a candidate within [`NodeLayer::spacing`] of one of higher priority
-//!   is dropped, [`NodeLayer::rate`] nodes stand per 1,000 eligible columns (OBSERVED for the sky:
-//!   no two nodes' centres within 11). The result depends on no order. A seed stands only
-//!   where its column's biome is the layer's and the ground takes it ([`OreGround::anchor`]).
-//! - **Values**: the row's own, or the tier's mix ([`super::underground::ore_values`]); fire ore
-//!   mixed into a share of the cells and souls into a few nodes, never in a Novice world
-//!   (OBSERVED).
+//!   [`Shape::walk`] steps start at a layer of [`Shape::start`]; each step stamps its cell and one of
+//!   its four horizontal neighbours, then moves to one of its 18 face-or-edge neighbours inside the
+//!   band [`Shape::band`]. It stops at the node's cap of cells or after its budget of stamps
+//!   ([`Shape::budget`] stamps a cell of the cap), so some nodes stop short of the cap, as the
+//!   official ones do.
+//! - **Size**: a fixed cap, or a geometric draw of a mean up to it ([`NodeSize`]).
+//! - **Placement** (the spaced sampler, [`super::spaced`], which the harvest layers share): per
+//!   64-block square, candidate seeds at random block columns, a count of a
+//!   mean set so that, once a candidate within [`NodeKind::spacing`] of one of higher priority is
+//!   dropped, [`NodeKind::rate`] nodes stand per 1,000 eligible columns (OBSERVED for the sky: no
+//!   two nodes' centres within 11). The result depends on no order. A seed stands only where its
+//!   column's zone lists the layer and the ground takes it ([`OreGround::anchor`]); a layer's
+//!   candidates are the same in every zone that lists it, so nodes keep their spacing across a
+//!   border.
+//! - **Values**: one per node by weight ([`NodeKind::values`]), then the mix-ins' cells, each a
+//!   chain of neighbours from a cell of the node ([`NodeKind::mix`]).
 //! - **Node size option** ([`NodeScale`], data/tuning.yaml `ore.node_scale`, a world's
-//!   `world.ore_node_scale`): at a scale `s` a cap becomes `s` times as many cells, a mean `s`
-//!   times as large; the walks, the band and the spacing grow by the cube root of `s`, each
-//!   rounded up by the chance of its fraction, so the shape stays the official one (ours). Nodes
-//!   stand as often per area as at the official size, up to the most their spacing leaves room
-//!   for, so ore per column grows with `s`.
+//!   `world.ore_node_scale`): at a scale `s` a cap and a mean become `s` times as large; the
+//!   walks, the band and the spacing grow by the cube root of `s`, each rounded up by the chance
+//!   of its fraction, so the shape stays the official one (ours). Nodes stand as often per area as
+//!   at the official size, up to the most their spacing leaves room for, so ore per column grows
+//!   with `s`.
 //!
 //! Every draw is an integer hash and every number an `f64` operation exact under IEEE 754, so
 //! the ore is the same on every machine.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use super::underground::{FIRE_ORE, SOUL_CHAIN, SOUL_CHANCE, SOUL_MOST, ore_values, unit};
+use super::spaced::{MOST_SPACING, Spaced};
+use super::underground::{ore_name, unit};
 use crate::worldgen::mix;
-use crate::worlds::{Biome, ZoneLevel};
+use crate::worlds::{ZoneLevel, ZoneRecipe};
 
-/// A biome's ore (data/biomes.yaml `ore`): its values, mix-ins and node layers.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OreRow {
-    /// Its nodes' values with their weights; none for the tier's mix
-    /// ([`super::underground::ore_values`]).
-    #[serde(default)]
-    pub values: Option<Vec<(u32, u32)>>,
-    /// The share of a node's cells that are fire ore, value 3, above Novice.
-    pub fire: f64,
-    /// The soul mixed into its nodes above Novice ([`SOUL_CHANCE`]), if any.
-    pub soul: Option<u32>,
-    /// Its layers of nodes; none for no ore.
-    pub nodes: Vec<NodeLayer>,
-}
+/// data/ore_layers.yaml.
+const ORE_LAYERS_YAML: &str = include_str!("../../../../data/ore_layers.yaml");
 
-/// Where a layer's seeds stand.
+/// Where a layer name without a slash lies (OBSERVED, the official zones' f9 paths).
+const GEN: &str = "biome/gen/";
+
+/// Where a node kind's seeds stand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
     /// On the ground's top cell: a mound sunk into it.
     Surface,
-    /// Under the surface, by [`NodeLayer::depth`]; its cells only in solid ground.
-    Buried,
-    /// On a cave's wall, by [`NodeLayer::depth`]; its cells only on the wall.
-    Wall,
+    /// On a cave's floor: a mound sunk into it, its cells in the cave's air only standing on the
+    /// floor or on more of the node.
+    Floor,
 }
 
-/// How many cells a node holds at most: data/biomes.yaml's `{cap: n}` or `{mean: m}`.
+/// How many cells a node holds at most: data/ore_layers.yaml's `{cap: n}` or `{cap: n, mean: m}`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-pub enum NodeSize {
-    /// The same cap for every node.
-    Cap {
-        /// The cap.
-        cap: u32,
-    },
-    /// A cap drawn per node, geometric of this mean.
-    Mean {
-        /// The mean.
-        mean: f64,
-    },
+#[serde(deny_unknown_fields)]
+pub struct NodeSize {
+    /// The most cells a node holds.
+    pub cap: u32,
+    /// The mean of a geometric draw of each node's cap, up to [`NodeSize::cap`]; none for the cap
+    /// itself.
+    #[serde(default)]
+    pub mean: Option<f64>,
 }
 
-/// One layer of a biome's ore nodes (module docs). data/biomes.yaml gives each value's source.
+/// How a node kind's nodes grow (module docs). data/ore_layers.yaml gives each value's source.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NodeLayer {
-    /// Where its seeds stand.
-    pub place: Place,
-    /// Nodes per 1,000 eligible block columns.
-    pub rate: f64,
-    /// How near a seed of higher priority drops a seed, in blocks; at most 64.
-    pub spacing: f64,
+pub struct Shape {
     /// Its nodes' caps.
     pub size: NodeSize,
     /// The stamps a node takes at most, per cell of its cap.
     pub budget: f64,
     /// The layers below and above the seed's that its cells take, `[-depth, rise]`.
     pub band: [i32; 2],
-    /// The layer its walks start from, from the seed's.
-    pub start: i32,
+    /// The layers its walks start from, from the seed's, least and most: one drawn a node.
+    pub start: [i32; 2],
     /// The steps of a walk.
     pub walk: f64,
-    /// How deep under the surface a buried or wall seed lies, least and most, in blocks.
-    #[serde(default)]
-    pub depth: Option<[i32; 2]>,
+    /// How near a seed of higher priority drops a seed, in blocks; at most 64; a kind may set
+    /// its own ([`NodeKind::spacing`]).
+    pub spacing: f64,
     /// Whether its cells above the ground may hang over air; else each stands on the ground or
     /// on more ore.
     #[serde(default)]
     pub hang: bool,
+}
+
+/// Cells of another value mixed into a node (data/ore_layers.yaml `mix`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixIn {
+    /// Their value.
+    pub value: u32,
+    /// The chance a node holds them.
+    pub chance: f64,
+    /// How many cells, with their weights.
+    #[serde(default = "one_cell")]
+    pub cells: BTreeMap<u32, u32>,
+    /// The least zone level whose nodes hold them.
+    #[serde(default)]
+    pub from: u8,
+}
+
+fn one_cell() -> BTreeMap<u32, u32> {
+    BTreeMap::from([(1, 1)])
+}
+
+/// One kind of a layer's ore nodes (module docs). data/ore_layers.yaml gives each value's source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeKind {
+    /// How its nodes grow.
+    pub shape: Shape,
+    /// Where its seeds stand.
+    pub place: Place,
+    /// Nodes per 1,000 eligible block columns.
+    pub rate: f64,
+    /// How near a seed of higher priority drops a seed, in blocks: its own, else its shape's.
+    pub spacing: f64,
+    /// Its nodes' values with their weights.
+    pub values: Vec<(u32, u32)>,
+    /// The ground tops its seeds stand on, least and past the most; none for any.
+    pub heights: Option<[i32; 2]>,
+    /// The cells mixed into its nodes.
+    pub mix: Vec<MixIn>,
+}
+
+/// An ore layer: its name under `biome/gen/` and its node kinds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OreLayer {
+    /// Its name, `ore_standard`.
+    pub name: String,
+    /// Its node kinds.
+    pub kinds: Vec<NodeKind>,
+}
+
+/// data/ore_layers.yaml: every ore layer's node kinds, by the layer's name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OreTable {
+    layers: BTreeMap<String, OreLayer>,
+}
+
+/// data/ore_layers.yaml as written.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OreFile {
+    shapes: BTreeMap<String, Shape>,
+    layers: BTreeMap<String, Vec<KindRow>>,
+}
+
+/// A node kind as written: its shape by name.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KindRow {
+    shape: String,
+    place: Place,
+    rate: f64,
+    #[serde(default)]
+    spacing: Option<f64>,
+    values: BTreeMap<u32, u32>,
+    #[serde(default)]
+    heights: Option<[i32; 2]>,
+    #[serde(default)]
+    mix: Vec<MixIn>,
+}
+
+impl OreTable {
+    /// data/ore_layers.yaml, read once.
+    ///
+    /// # Panics
+    ///
+    /// Never: the built-in table is read by the tests.
+    #[must_use]
+    pub fn builtin() -> &'static Self {
+        static BUILTIN: LazyLock<OreTable> = LazyLock::new(|| {
+            OreTable::parse(ORE_LAYERS_YAML)
+                .unwrap_or_else(|error| panic!("ore_layers.yaml: {error}"))
+        });
+        &BUILTIN
+    }
+
+    /// The table `text` holds.
+    ///
+    /// # Errors
+    ///
+    /// Its first fault: an unknown shape, a value without an ore model, or a number out of its
+    /// range.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: OreFile = serde_norway::from_str(text).map_err(|error| error.to_string())?;
+        for (name, shape) in &file.shapes {
+            shape_fault(shape).map_or(Ok(()), |fault| Err(format!("shapes.{name}: {fault}")))?;
+        }
+        let mut layers = BTreeMap::new();
+        for (name, rows) in file.layers {
+            let mut kinds = Vec::with_capacity(rows.len());
+            for (at, row) in rows.into_iter().enumerate() {
+                let fault = |fault: String| format!("{name}[{at}]: {fault}");
+                let shape = file.shapes.get(&row.shape).cloned();
+                let shape = shape.ok_or_else(|| fault(format!("no shape {}", row.shape)))?;
+                let kind = NodeKind {
+                    spacing: row.spacing.unwrap_or(shape.spacing),
+                    shape,
+                    place: row.place,
+                    rate: row.rate,
+                    values: row.values.into_iter().collect(),
+                    heights: row.heights,
+                    mix: row.mix,
+                };
+                kind_fault(&kind).map_or(Ok(()), |error| Err(fault(error)))?;
+                kinds.push(kind);
+            }
+            layers.insert(name.clone(), OreLayer { name, kinds });
+        }
+        Ok(Self { layers })
+    }
+
+    /// The layer a zone's layer path names (`biome/gen/ore_standard`, or the bare name), if it has
+    /// a row.
+    #[must_use]
+    pub fn layer(&self, path: &str) -> Option<&OreLayer> {
+        self.layers.get(path.strip_prefix(GEN).unwrap_or(path))
+    }
+
+    /// Every layer, by name.
+    pub fn layers(&self) -> impl Iterator<Item = &OreLayer> {
+        self.layers.values()
+    }
+
+    /// The layers `zone` lists that have a row, each once, by name: an official zone's own (f9),
+    /// else its row's (data/biomes.yaml `ore`).
+    #[must_use]
+    pub fn of_zone(&'static self, zone: &ZoneRecipe) -> Vec<&'static OreLayer> {
+        let mut found: Vec<&'static OreLayer> = match zone.official {
+            Some(_) => (zone.layers.iter())
+                .filter_map(|path| self.layer(path))
+                .collect(),
+            None => (zone.row().ore.iter())
+                .filter_map(|name| self.layer(name))
+                .collect(),
+        };
+        found.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        found.dedup_by(|a, b| a.name == b.name);
+        found
+    }
+}
+
+/// A shape's first fault.
+fn shape_fault(shape: &Shape) -> Option<String> {
+    let NodeSize { cap, mean } = shape.size;
+    let [low, high] = shape.band;
+    if cap == 0 || mean.is_some_and(|mean| !(1.0..=f64::from(cap)).contains(&mean)) {
+        return Some(format!("a size of {cap} cells, mean {mean:?}"));
+    }
+    if !(shape.budget > 0.0 && shape.walk >= 1.0) {
+        return Some("a budget above 0 and a walk of a step or more".to_owned());
+    }
+    let [first, last] = shape.start;
+    if low > 0 || high < 0 || first > last || first < low || last > high {
+        return Some(format!(
+            "a band {:?} and a start {:?}",
+            shape.band, shape.start
+        ));
+    }
+    if !(shape.spacing > 0.0 && shape.spacing <= MOST_SPACING) {
+        return Some(format!("a spacing above 0 to {MOST_SPACING}"));
+    }
+    None
+}
+
+/// A node kind's first fault.
+fn kind_fault(kind: &NodeKind) -> Option<String> {
+    let model = |value: u32| ore_name(value).is_some();
+    if kind.values.is_empty() || kind.values.iter().any(|&(v, w)| w == 0 || !model(v)) {
+        return Some("values of ore models, each weighed above 0".to_owned());
+    }
+    if !(kind.rate >= 0.0 && kind.rate.is_finite()) {
+        return Some(format!("a rate of {}", kind.rate));
+    }
+    if !(kind.spacing > 0.0 && kind.spacing <= MOST_SPACING) {
+        return Some(format!("a spacing above 0 to {MOST_SPACING}"));
+    }
+    if kind.heights.is_some_and(|[low, high]| low >= high) {
+        return Some(format!("heights {:?}", kind.heights));
+    }
+    if kind.place == Place::Floor && kind.shape.hang {
+        return Some("a floor node that hangs".to_owned());
+    }
+    for mix in &kind.mix {
+        let cells = mix.cells.iter().all(|(&n, &w)| n >= 1 && w > 0) && !mix.cells.is_empty();
+        if !model(mix.value) || !(0.0..=1.0).contains(&mix.chance) || !cells {
+            return Some(format!("a mix-in of value {}", mix.value));
+        }
+        if mix.from > ZoneLevel::MAX.get() {
+            return Some(format!("a mix-in from zone level {}", mix.from));
+        }
+    }
+    None
 }
 
 /// The size of a world's ore nodes against the official size, 0.25 to 8 (module docs).
@@ -176,21 +372,6 @@ impl std::fmt::Display for NodeScale {
     }
 }
 
-/// The edge of the squares seeds are drawn in, in blocks.
-const SQUARE: i32 = 64;
-
-/// The slots a square's candidates are drawn in: each holds one by a chance, so a square holds a
-/// binomial count, near enough a Poisson one.
-const SLOTS: u64 = 128;
-
-/// The farthest a spacing reaches, in blocks: the squares around a square hold every candidate
-/// that may drop one of its own.
-const MOST_SPACING: f64 = SQUARE as f64;
-
-/// The longest cap a geometric draw gives, as a factor of its mean (ours: the tail past it holds
-/// a share of e⁻¹⁰).
-const MEAN_TAIL: f64 = 10.0;
-
 /// The four horizontal neighbours a stamp's pair takes.
 const H4: [[i32; 3]; 4] = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]];
 
@@ -216,7 +397,7 @@ const R18: [[i32; 3]; 18] = [
     [0, -1, -1],
 ];
 
-/// A cell's six neighbours, which a chain of souls steps by.
+/// A cell's six neighbours, which a mix-in's chain steps by.
 const N6: [[i32; 3]; 6] = [
     [1, 0, 0],
     [-1, 0, 0],
@@ -256,9 +437,9 @@ impl Draws {
     }
 }
 
-/// A node's growth, its layer's numbers at the world's scale.
+/// A node's growth, its shape's numbers at the world's scale.
 #[derive(Debug, Clone, Copy)]
-struct Shape {
+struct Growth {
     cap: usize,
     budget: usize,
     low: i32,
@@ -267,15 +448,15 @@ struct Shape {
     walk: f64,
 }
 
-impl Shape {
-    /// The shape of a node of `layer` at `scale`, drawn from `draws`.
-    fn draw(layer: &NodeLayer, scale: NodeScale, draws: &mut Draws) -> Self {
+impl Growth {
+    /// The growth of a node of `shape` at `scale`, drawn from `draws`.
+    fn draw(shape: &Shape, scale: NodeScale, draws: &mut Draws) -> Self {
         let k = scale.root;
-        let cap = match layer.size {
-            NodeSize::Cap { cap } => (f64::from(cap) * scale.scale).round().max(1.0),
-            NodeSize::Mean { mean } => {
+        let most = (f64::from(shape.size.cap) * scale.scale).round().max(1.0);
+        let cap = match shape.size.mean {
+            None => most,
+            Some(mean) => {
                 let mean = (mean * scale.scale).max(1.0);
-                let most = (mean * MEAN_TAIL).ceil();
                 let mut cap = 1.0;
                 while cap < most && unit(draws.draw()) >= 1.0 / mean {
                     cap += 1.0;
@@ -283,21 +464,27 @@ impl Shape {
                 cap
             }
         };
-        let low = -draws.round(f64::from(-layer.band[0].min(0)) * k);
-        let high = draws.round(f64::from(layer.band[1].max(0)) * k);
-        let start = draws.round(f64::from(layer.start) * k).clamp(low, high);
+        let low = -draws.round(f64::from(-shape.band[0].min(0)) * k);
+        let high = draws.round(f64::from(shape.band[1].max(0)) * k);
+        let [first, last] = shape.start;
+        // A few layers: the conversions are exact.
+        let start = match last - first {
+            0 => first,
+            span => first + draws.below(span as usize + 1) as i32,
+        };
+        let start = draws.round(f64::from(start) * k).clamp(low, high);
         // Small whole numbers after the rounding: the conversions are exact.
         Self {
             cap: cap as usize,
-            budget: (layer.budget * cap * k).round().max(1.0) as usize,
+            budget: (shape.budget * cap * k).round().max(1.0) as usize,
             low,
             high,
             start,
-            walk: layer.walk * k,
+            walk: shape.walk * k,
         }
     }
 
-    /// The cells a node of this shape grows, offsets from its seed, in the order stamped (module
+    /// The cells a node of this growth takes, offsets from its seed, in the order stamped (module
     /// docs).
     fn grow(&self, draws: &mut Draws) -> Vec<[i32; 3]> {
         let mut cells: Vec<[i32; 3]> = Vec::with_capacity(self.cap);
@@ -308,7 +495,6 @@ impl Shape {
                 cells.push(at);
             }
         };
-        let moves: Vec<[i32; 3]> = R18.to_vec();
         while cells.len() < self.cap && stamps < self.budget {
             let mut at = [0, self.start, 0];
             let steps = draws.round(self.walk).max(1);
@@ -320,7 +506,7 @@ impl Shape {
                 if stamps >= self.budget || cells.len() >= self.cap || step + 1 == steps {
                     break;
                 }
-                let inside: Vec<[i32; 3]> = moves
+                let inside: Vec<[i32; 3]> = R18
                     .iter()
                     .filter(|d| band.contains(&(at[1] + d[1])))
                     .copied()
@@ -332,24 +518,14 @@ impl Shape {
         cells
     }
 
-    /// The farthest along x or z a cell of this layer's nodes lies from the seed, at most, its
-    /// souls aside.
-    fn reach(layer: &NodeLayer, scale: NodeScale) -> i32 {
+    /// The farthest along x or z a cell of a node of `shape` lies from its seed, at most.
+    fn reach(shape: &Shape, scale: NodeScale) -> i32 {
         // A few blocks: the conversion is exact.
-        (layer.walk * scale.root).ceil() as i32 + 1
+        (shape.walk * scale.root).ceil() as i32 + 1
     }
 }
 
-/// The souls mixed into a node: their ore and their cells, each beside the last.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Souls {
-    /// Their ore's value.
-    pub value: u32,
-    /// Their cells, a chain of neighbours from the node's cell nearest its middle.
-    pub cells: Vec<[i32; 3]>,
-}
-
-/// An ore node: its seed, its layer's rules for which cells show, and its cells.
+/// An ore node: its seed, its kind's rules for which cells show, and its cells.
 #[derive(Debug, Clone)]
 pub struct OreNode {
     /// Its seed's cell.
@@ -358,10 +534,10 @@ pub struct OreNode {
     pub place: Place,
     /// Whether its cells above the ground may hang over air.
     pub hang: bool,
+    /// Its value, which its cells hold but the mixed-in ones.
+    pub value: u32,
     /// Its cells with their values, by x, then z, then y.
     cells: Vec<([i32; 3], u32)>,
-    /// Its souls.
-    pub souls: Souls,
     /// Its footprint's box, x and z.
     low: [i32; 2],
     high: [i32; 2],
@@ -416,30 +592,22 @@ impl OreNode {
 
 /// What the ore asks of the ground it lies in.
 pub trait OreGround {
-    /// The world's tier, which sets the values, fire and souls.
+    /// The world's tier, from which a mix-in may start ([`MixIn::from`]).
     fn tier(&self) -> ZoneLevel;
 
-    /// The biome of the block column `(x, z)`, if it lies in a zone.
-    fn biome_at(&self, x: i32, z: i32) -> Option<Biome>;
+    /// Whether the zone of the block column `(x, z)` lists `layer`.
+    fn lists(&self, layer: &OreLayer, x: i32, z: i32) -> bool;
 
-    /// Every biome a block column within some hundred blocks of `(x, z)` may lie in.
-    fn biomes_near(&self, x: i32, z: i32) -> Vec<Biome>;
+    /// Every ore layer a zone within some hundred blocks of `(x, z)` lists.
+    fn layers_near(&self, x: i32, z: i32) -> Vec<&'static OreLayer>;
 
-    /// The `y` of a seed of `layer` in the block column `(x, z)`, if one may stand there; `draw`
-    /// for its depth.
-    fn anchor(&self, layer: &NodeLayer, draw: u64, x: i32, z: i32) -> Option<i32>;
+    /// The `y` of a seed of `kind` in the block column `(x, z)`, if one may stand there; `draw`
+    /// to choose among its places.
+    fn anchor(&self, kind: &NodeKind, draw: u64, x: i32, z: i32) -> Option<i32>;
 }
 
-/// A candidate seed: its block column, its priority and its seed.
-#[derive(Debug, Clone, Copy)]
-struct Candidate {
-    at: [i32; 2],
-    priority: u64,
-    seed: u64,
-}
-
-/// The nodes of each square worked out, by biome, layer and square.
-type SquareMemo = HashMap<(Biome, usize, i32, i32), Arc<[Arc<OreNode>]>>;
+/// The nodes of each square worked out, by layer, kind and square.
+type SquareMemo = HashMap<(&'static str, usize, i32, i32), Arc<[Arc<OreNode>]>>;
 
 /// The squares of each of [`OreField`]'s memo's generations (ours): some thousands around the
 /// players.
@@ -487,30 +655,30 @@ impl OreField {
         }
     }
 
-    /// The highest any cell of a node of `layers` stands above its seed's layer, at most.
+    /// The highest any cell of a node of `kinds` stands above its seed's layer, at most.
     #[must_use]
-    pub fn rise(&self, layers: &[NodeLayer]) -> i32 {
-        layers
-            .iter()
+    pub fn rise<'a>(&self, kinds: impl IntoIterator<Item = &'a NodeKind>) -> i32 {
+        kinds
+            .into_iter()
             // A few blocks: the conversion is exact.
-            .map(|layer| (f64::from(layer.band[1].max(0)) * self.scale.root).ceil() as i32)
+            .map(|kind| (f64::from(kind.shape.band[1].max(0)) * self.scale.root).ceil() as i32)
             .max()
             .unwrap_or(0)
     }
 
-    /// The deepest any cell of a node of `layers` lies under its seed's layer, at most.
+    /// The deepest any cell of a node of `kinds` lies under its seed's layer, at most.
     #[must_use]
-    pub fn sink(&self, layers: &[NodeLayer]) -> i32 {
-        layers
-            .iter()
+    pub fn sink<'a>(&self, kinds: impl IntoIterator<Item = &'a NodeKind>) -> i32 {
+        kinds
+            .into_iter()
             // A few blocks: the conversion is exact.
-            .map(|layer| (f64::from(-layer.band[0].min(0)) * self.scale.root).ceil() as i32)
+            .map(|kind| (f64::from(-kind.shape.band[0].min(0)) * self.scale.root).ceil() as i32)
             .max()
             .unwrap_or(0)
     }
 
     /// The nodes of `ground` whose cells may lie in the box from `low` to `high` (block columns,
-    /// both inclusive), by biome, layer and square.
+    /// both inclusive), by layer, kind and square.
     pub fn nodes_near(
         &self,
         ground: &impl OreGround,
@@ -519,19 +687,13 @@ impl OreField {
     ) -> Vec<Arc<OreNode>> {
         let middle = [low[0] / 2 + high[0] / 2, low[1] / 2 + high[1] / 2];
         let mut found = Vec::new();
-        for biome in ground.biomes_near(middle[0], middle[1]) {
-            // A chain of souls may step past a small node's cells, a cell a soul.
-            let souls = if biome.row().ore.soul.is_some() {
-                SOUL_MOST as i32
-            } else {
-                0
-            };
-            for (index, layer) in biome.row().ore.nodes.iter().enumerate() {
-                let reach = Shape::reach(layer, self.scale) + souls;
-                let square = |v: i32| v.div_euclid(SQUARE);
+        for layer in ground.layers_near(middle[0], middle[1]) {
+            for (index, kind) in layer.kinds.iter().enumerate() {
+                let reach = Growth::reach(&kind.shape, self.scale);
+                let square = Spaced::square_of;
                 for gx in square(low[0] - reach)..=square(high[0] + reach) {
                     for gz in square(low[1] - reach)..=square(high[1] + reach) {
-                        let nodes = self.square(ground, biome, index, gx, gz);
+                        let nodes = self.square(ground, layer, index, gx, gz);
                         found.extend(nodes.iter().filter(|n| n.meets(low, high)).cloned());
                     }
                 }
@@ -540,16 +702,16 @@ impl OreField {
         found
     }
 
-    /// The nodes of `biome`'s layer `index` seeded in the square `(gx, gz)`.
+    /// The nodes of `layer`'s kind `index` seeded in the square `(gx, gz)`.
     fn square(
         &self,
         ground: &impl OreGround,
-        biome: Biome,
+        layer: &'static OreLayer,
         index: usize,
         gx: i32,
         gz: i32,
     ) -> Arc<[Arc<OreNode>]> {
-        let key = (biome, index, gx, gz);
+        let key = (layer.name.as_str(), index, gx, gz);
         let lock = || self.memo.lock().unwrap_or_else(PoisonError::into_inner);
         {
             let memo = lock();
@@ -557,27 +719,13 @@ impl OreField {
                 return Arc::clone(found);
             }
         }
-        let layer = &biome.row().ore.nodes[index];
-        let salt = mix(self.seed ^ mix(super::salt_of(biome) ^ mix(index as u64)));
-        let spacing = (layer.spacing * self.scale.root).min(MOST_SPACING);
-        let density = candidate_density(layer.rate / 1_000.0, spacing);
-        let mut around = Vec::new();
-        for ax in gx - 1..=gx + 1 {
-            for az in gz - 1..=gz + 1 {
-                around.extend(candidates(salt, density, ax, az));
-            }
-        }
-        let spacing2 = spacing * spacing;
-        let nodes: Arc<[Arc<OreNode>]> = candidates(salt, density, gx, gz)
-            .into_iter()
-            .filter(|c| {
-                !around.iter().any(|o| {
-                    let (dx, dz) = (f64::from(o.at[0] - c.at[0]), f64::from(o.at[1] - c.at[1]));
-                    o.priority > c.priority && dx * dx + dz * dz < spacing2
-                })
-            })
-            .filter(|c| ground.biome_at(c.at[0], c.at[1]) == Some(biome))
-            .filter_map(|c| self.node(ground, biome, layer, c))
+        let kind = &layer.kinds[index];
+        let salt = mix(self.seed ^ mix(super::salt_of(&layer.name) ^ mix(index as u64)));
+        let spacing = (kind.spacing * self.scale.root).min(MOST_SPACING);
+        let spaced = Spaced::new(salt, kind.rate / 1_000.0, spacing);
+        let nodes: Arc<[Arc<OreNode>]> = (spaced.kept(gx, gz).into_iter())
+            .filter(|c| ground.lists(layer, c.at[0], c.at[1]))
+            .filter_map(|c| self.node(ground, kind, c))
             .map(Arc::new)
             .collect();
         let mut memo = lock();
@@ -588,45 +736,31 @@ impl OreField {
         nodes
     }
 
-    /// The node of `biome`'s `layer` from the candidate `c`, if the ground takes its seed.
+    /// The node of `kind` from the candidate `c`, if the ground takes its seed.
     fn node(
         &self,
         ground: &impl OreGround,
-        biome: Biome,
-        layer: &NodeLayer,
-        c: Candidate,
+        kind: &NodeKind,
+        c: super::spaced::Candidate,
     ) -> Option<OreNode> {
-        let row = &biome.row().ore;
         let [x, z] = c.at;
-        let y = ground.anchor(layer, mix(c.seed ^ 0xDE), x, z)?;
+        let y = ground.anchor(kind, mix(c.seed ^ 0xDE), x, z)?;
         let mut draws = Draws::new(mix(c.seed ^ 0x6E0));
-        let shape = Shape::draw(layer, self.scale, &mut draws);
-        let offsets = shape.grow(&mut draws);
-        let tier = ground.tier();
-        let novice = tier == ZoneLevel::NOVICE;
-        let values = row
-            .values
-            .clone()
-            .unwrap_or_else(|| ore_values(tier, biome));
-        let value = pick(&values, mix(c.seed ^ 0x7A1));
-        let fire = if novice { 0.0 } else { row.fire };
-        let mut cells: Vec<([i32; 3], u32)> = offsets
-            .iter()
-            .map(|&[dx, dy, dz]| {
-                let at = [x + dx, y + dy, z + dz];
-                let cell = mix(c.seed ^ mix(at[0] as u64 ^ mix(at[1] as u64 ^ mix(at[2] as u64))));
-                let value = if unit(mix(cell ^ 0xF1)) < fire {
-                    FIRE_ORE
-                } else {
-                    value
-                };
-                (at, value)
-            })
+        let growth = Growth::draw(&kind.shape, self.scale, &mut draws);
+        let value = pick(&kind.values, mix(c.seed ^ 0x7A1));
+        let mut cells: Vec<([i32; 3], u32)> = (growth.grow(&mut draws).into_iter())
+            .map(|[dx, dy, dz]| ([x + dx, y + dy, z + dz], value))
             .collect();
-        let souls = match row.soul.filter(|_| !novice) {
-            Some(soul) => souls(&mut cells, soul, soul_count(mix(c.seed ^ 0x5001))),
-            None => Souls::default(),
-        };
+        let level = ground.tier().get();
+        for (at, mixed) in kind.mix.iter().enumerate() {
+            let draw = mix(c.seed ^ mix(0x5001 ^ at as u64));
+            if level < mixed.from || unit(draw) >= mixed.chance {
+                continue;
+            }
+            let counts: Vec<(u32, u32)> = mixed.cells.iter().map(|(&n, &w)| (n, w)).collect();
+            let count = pick(&counts, mix(draw ^ 1)) as usize;
+            mix_in(&mut cells, value, mixed.value, count, mix(draw ^ 2));
+        }
         cells.sort_unstable_by_key(|&([cx, cy, cz], _)| (cx, cz, cy));
         let xs = cells.iter().map(|(at, _)| at[0]);
         let zs = cells.iter().map(|(at, _)| at[2]);
@@ -634,10 +768,10 @@ impl OreField {
         let high = [xs.max().unwrap_or(x), zs.max().unwrap_or(z)];
         Some(OreNode {
             seed: [x, y, z],
-            place: layer.place,
-            hang: layer.hang,
+            place: kind.place,
+            hang: kind.shape.hang,
+            value,
             cells,
-            souls,
             low,
             high,
         })
@@ -657,118 +791,33 @@ fn pick(values: &[(u32, u32)], draw: u64) -> u32 {
     values.first().map_or(0, |&(value, _)| value)
 }
 
-/// How many souls a node whose draw is `draw` holds: none but by [`SOUL_CHANCE`], then one more
-/// by [`SOUL_CHAIN`] each, at most [`SOUL_MOST`].
-fn soul_count(draw: u64) -> usize {
-    if unit(draw) >= SOUL_CHANCE {
-        return 0;
+/// `count` cells of `value` mixed into a node's `cells` of `main`: from one of its cells `draw`
+/// picks, each next one a neighbour of the last that the node holds and nothing has mixed into,
+/// until none is left (ours; OBSERVED, a soul lies inside its node, 43 of 46 golden ones, and
+/// the somber soul's two or three cells side by side).
+fn mix_in(cells: &mut [([i32; 3], u32)], main: u32, value: u32, count: usize, draw: u64) {
+    let free: Vec<usize> = (0..cells.len()).filter(|&i| cells[i].1 == main).collect();
+    if free.is_empty() {
+        return;
     }
-    let mut count = 1;
-    while count < SOUL_MOST && unit(mix(draw ^ count as u64)) < SOUL_CHAIN {
-        count += 1;
-    }
-    count
-}
-
-/// `count` souls of `value` mixed into a node's `cells`: from its cell nearest its middle, each
-/// next one a neighbour of the last, a cell of the node where one is free, else the cell beside
-/// (ours; OBSERVED, a golden soul lies inside a cluster of other ore in 43 of 46 cases).
-fn souls(cells: &mut Vec<([i32; 3], u32)>, value: u32, count: usize) -> Souls {
-    if count == 0 || cells.is_empty() {
-        return Souls::default();
-    }
-    let n = cells.len() as i64;
-    let sum = |axis: usize| cells.iter().map(|(at, _)| i64::from(at[axis])).sum::<i64>();
-    let middle = [sum(0), sum(1), sum(2)];
-    // Distances times the count, to stay whole.
-    let away = |at: [i32; 3]| -> i64 {
-        (0..3)
-            .map(|k| (i64::from(at[k]) * n - middle[k]).pow(2))
-            .sum()
-    };
-    let first = cells
-        .iter()
-        .map(|&(at, _)| at)
-        .min_by_key(|&at| (away(at), at))
-        .unwrap_or([0, 0, 0]);
-    let mut chain = vec![first];
-    while chain.len() < count {
-        let [x, y, z] = chain[chain.len() - 1];
-        let free = |at: &[i32; 3]| !chain.contains(at);
-        let beside: Vec<[i32; 3]> = N6
+    // Draws are reduced below a few dozen: the conversions are exact.
+    let mut at = free[(draw % free.len() as u64) as usize];
+    cells[at].1 = value;
+    for step in 1..count {
+        let [x, y, z] = cells[at].0;
+        let beside: Vec<usize> = N6
             .iter()
-            .map(|d| [x + d[0], y + d[1], z + d[2]])
-            .filter(free)
+            .filter_map(|d| {
+                let next = [x + d[0], y + d[1], z + d[2]];
+                cells
+                    .iter()
+                    .position(|&(cell, v)| cell == next && v == main)
+            })
             .collect();
-        let held = beside
-            .iter()
-            .find(|at| cells.iter().any(|(cell, _)| cell == *at));
-        let Some(&next) = held.or_else(|| beside.first()) else {
+        if beside.is_empty() {
             break;
-        };
-        chain.push(next);
-    }
-    for &at in &chain {
-        match cells.iter_mut().find(|(cell, _)| *cell == at) {
-            Some(cell) => cell.1 = value,
-            None => cells.push((at, value)),
         }
+        at = beside[(mix(draw ^ step as u64) % beside.len() as u64) as usize];
+        cells[at].1 = value;
     }
-    Souls {
-        value,
-        cells: chain,
-    }
-}
-
-/// The candidates of the square `(gx, gz)`, `density` per block column.
-fn candidates(salt: u64, density: f64, gx: i32, gz: i32) -> Vec<Candidate> {
-    let square = mix(salt ^ mix((gx as u64) ^ mix(gz as u64 ^ 0x5C)));
-    let area = f64::from(SQUARE * SQUARE);
-    let chance = (density * area / SLOTS as f64).min(1.0);
-    (0..SLOTS)
-        .map(|slot| mix(square ^ mix(slot ^ 0x5107)))
-        .filter(|&seed| unit(seed) < chance)
-        .map(|seed| {
-            // Within the square: the conversions are exact.
-            let along = |salt: u64| (mix(seed ^ salt) % SQUARE as u64) as i32;
-            Candidate {
-                at: [gx * SQUARE + along(1), gz * SQUARE + along(2)],
-                priority: mix(seed ^ 3),
-                seed,
-            }
-        })
-        .collect()
-}
-
-/// The candidates' density per block column that leaves `kept` per block column once a candidate
-/// within `spacing` of one of higher priority is dropped: `(1 - e^(-λA)) / A = kept` for `A` the
-/// disc of `spacing`, solved by bisection with a series for the exponential, so every machine
-/// gets the same density. Past the most a spacing leaves, the most.
-fn candidate_density(kept: f64, spacing: f64) -> f64 {
-    let area = std::f64::consts::PI * spacing * spacing;
-    if area <= 0.0 || kept <= 0.0 {
-        return kept.max(0.0);
-    }
-    // The mean of the candidates near one, x = λA, solves 1 - e^(-x) = kept A.
-    let target = (kept * area).min(0.999_99);
-    let (mut low, mut high) = (0.0, 12.0);
-    for _ in 0..64 {
-        let middle = (low + high) / 2.0;
-        if 1.0 - 1.0 / exp(middle) < target {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    high / area
-}
-
-/// `e^x` for `x` in 0 to 12 by its series, in exact operations.
-fn exp(x: f64) -> f64 {
-    let (mut sum, mut term) = (1.0, 1.0);
-    for n in 1..80 {
-        term *= x / f64::from(n);
-        sum += term;
-    }
-    sum
 }

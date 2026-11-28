@@ -1,7 +1,7 @@
 //! Schema set exe-103-457 against the FACT record it was written from: every type and field of the
 //! exe seed with the exe's kind, every net event of it, and the types and kinds it adds to or changes
 //! from p1-103-455. The seed, protocol/seeds/exe-103-457/kinds.txt, is cut from messages.json and
-//! netevents.json (`git show 7d24e254:protocol/seeds/exe-103-457/<file>`).
+//! netevents.json (`git show b002672c:protocol/seeds/exe-103-457/<file>`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -581,11 +581,11 @@ fn param_word(word: &str) -> &'static str {
 /// 103-463 capture and the goldens), with the parameter lists of its handlers and senders;
 /// `component` where one component handles the event (its wire id halved, the registry index) or,
 /// for an event the client only sends, where the S7 catalogue shows field 4 (OBSERVED); the owners
-/// of the others in the notes. Three have the exe's
-/// own read (`spikes/protomap/export_schema.py`): `DetachPart` two strings where the seed has one and
-/// no handler, `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int
-/// and two bools where the seed's handler has none; the four leaderboard requests are sent on 0x2D4
-/// (362) as their senders write them.
+/// of the others in the notes. Three have the exe's own read (the protocol-map pipeline's
+/// `export_schema.py`): `DetachPart` two strings where the seed has one and no handler,
+/// `SetPositionTarget` two vec3f where the seed has one, and `OnDeconstructFailed` an int and two
+/// bools where the seed's handler has none; the four leaderboard requests are sent on 0x2D4 (362)
+/// as their senders write them.
 #[test]
 fn net_events() {
     let catalog = catalog();

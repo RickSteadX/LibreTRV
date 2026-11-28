@@ -35,6 +35,14 @@ const QUEST: &str = "quest";
 /// The schema's class of a `quest` status, its kind under the category `ChallengeStatus`.
 pub const QUEST_STATUS: &str = "ChallengeStatus.quest";
 
+/// The kind a coin game's status is registered as, and its class in the schema (FACT, the same
+/// registry; every `minigame` challenge's key starts with [`MINIGAME_PREFIX`], FACT the table).
+const MINIGAME: &str = "minigame";
+/// See [`MINIGAME`].
+const MINIGAME_STATUS: &str = "ChallengeStatus.minigame";
+/// See [`MINIGAME`].
+const MINIGAME_PREFIX: &str = "minigame_";
+
 /// A status as the client shows it: the base status's three fields (FACT, `FUN_140636f50`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusShown {
@@ -78,13 +86,18 @@ pub struct RunShown {
 }
 
 /// The f0 element of `status`: `{0: "quest", 1: the status}`, the status with its class's two
-/// sections, the second empty (OBSERVED form).
+/// sections, the second empty (OBSERVED form); a coin game's `minigame` alike.
 fn status_record(status: &StatusShown) -> Result<Val, BuildError> {
-    let mut held = ObjectBuilder::new(QUEST_STATUS)?;
+    let (kind, class) = if status.key.starts_with(MINIGAME_PREFIX) {
+        (MINIGAME, MINIGAME_STATUS)
+    } else {
+        (QUEST, QUEST_STATUS)
+    };
+    let mut held = ObjectBuilder::new(class)?;
     held.set_in(0, 0, Val::Str(status.key.clone()))?;
     held.set_in(0, 1, Val::Int(status.progress))?;
     held.set_in(0, 2, Val::Int(status.level))?;
-    let record = Obj::new().with(0, Val::Str(QUEST.to_owned()));
+    let record = Obj::new().with(0, Val::Str(kind.to_owned()));
     Ok(Val::Obj(record.with(1, held.into_val())))
 }
 

@@ -38,16 +38,28 @@ gem_boxes: {4: tier2_generic, 5: tier2_generic, 6: tier3_generic, 7: tier4_gener
 # What a broken block gives beside its own item (libretrv_world::drops::of_break): loot_tags.yaml rolls, dropped as
 # cubes that fly to the breaker, trampled and bombed blocks alike.
 blocks:
-  # A plant of these kinds rolls the row of the biome it grew in; a biome left out gives nothing until a capture shows
-  # its rate. FACT Glim's text: "breaking plants in the world".
-  plant_kinds: [8]                    # OBSERVED: the 89 plants broken were kind 8, values 11 to 13
+  # A plant of these kinds rolls the row of the adventure biome it grew in, else `plants_elsewhere`; none off the
+  # adventure worlds. FACT Glim's text: "breaking plants in the world".
+  plant_kinds: [8, 34, 106]           # OBSERVED: the Radiant Ruins' 89 plants broken were kind 8; the adventure worlds' 183 kinds 8, 34 and 106
   plants:
     radiant01: &glim [{chance: 44, items: {item/crafting/warpseed: [1, 1]}}]   # OBSERVED 39 of 89 (by value 47, 35, 40 %)
     radiant_bigisland: *glim                                                    # INFERRED: the same radiant plants
+  # OBSERVED (aw): Glim from 66 of 183 small plants in 11 biomes (kind 8 37 of 87, 34 23 of 78, 106 6 of 18; per biome
+  # samples small, so one rate); the earlier goldens 41 of 127.
+  plants_elsewhere: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]
   # An ore by its model's name, beside its own item. FACT the fragment's text: "obtained rarely when mining Crystalized
-  # Cloud"; OBSERVED 1 of 139 Sky ore cells, the rate ours from that one.
+  # Cloud"; OBSERVED 1 of 139 Sky ore cells, the rate ours from that one. The Iridescent and Wrathflame fragments (FACT
+  # "rarely when MINING Infinium Ore", "even less often when MINING Primordial Flame") are left out until a capture
+  # shows their rates (none in 32 rare and 7 fire cells mined, OBSERVED).
   ores:
     sky: [{chance: 0.72, items: {item/dragon/egg/bird_notrade_fragment: [1, 1]}}]
+    # OBSERVED (aw): 9 Glacial Shard cells mined gave 20 of it, so a cell gives 2 and 2 of 9 gave 3, and 2 Ice Dragon
+    # Egg Fragments (FACT the fragment's text: "obtained rarely when MINING Glacial Shards").
+    ice: [{chance: 100, items: {item/crafting/ore_ice: [1, 1]}}, {chance: 22, items: {item/crafting/ore_ice: [1, 1]}},
+          {chance: 22, items: {item/dragon/egg/ice_notrade_fragment_new: [1, 1]}}]
+  # Every ore's rolls beside its model's: OBSERVED (aw), a Miner's Trove (FACT, item/lootbox/mining) twice in 502 ore
+  # cells mined.
+  any_ore: [{chance: 0.4, items: {item/lootbox/mining: [1, 1]}}]
 vault:
   # The Gearcrafter's Vault's Lucky! piece. official: by the opener's Gearcrafting tier
   # and power rank, Radiant 3 to 5 at Brightforge and 1,850+ (FACT trees). souls: the vault

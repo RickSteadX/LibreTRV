@@ -165,7 +165,7 @@ impl Rig {
                 let template = ShellTemplate::from_shells(&[column.shell()]);
                 let ground = crate::AdventureGround::new(world, template)?;
                 let spawn = ground.spawn_column();
-                let set = ColumnSet::adventure(ground, [spawn])?;
+                let set = ColumnSet::adventure(ground, [crate::column_origin(spawn[0], spawn[1])])?;
                 setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
             }
             Ok(setup)
@@ -2053,18 +2053,18 @@ fn fuel_world_type_and_zone_tag_conditions_gate_effects_on_their_holder() {
     assert_eq!(on(&mut rig, alice, "abroad").outcome(), Some(&refused));
     on(&mut rig, alice, "clear");
     added(on(&mut rig, alice, "abroad").outcome());
-    // The spawn stands in the starting region, tagged `startingzone`; a biome's zone is not.
+    // The spawn stands in a starting zone, tagged `startingzone`; a biome's zone is not.
     let zoned = |rig: &mut Rig| {
         ["start", "elsewhere"].map(|name| on(rig, alice, name).outcome() != Some(&refused))
     };
     assert_eq!(zoned(&mut rig), [true, false]);
     let ground = rig.view().adventure_ground().unwrap();
     let [x, z] = ground.spawn_column();
-    let untagged = (1..16).map(|step| [x + step * 64, z]).find(|&[x, z]| {
+    let elsewhere = (1..16).map(|step| [x + step * 64, z]).find(|&[x, z]| {
         let zone = ground.zone_at(x, z);
-        zone.is_some_and(|zone| ground.recipe().zones[zone].tags.is_empty())
+        zone.is_some_and(|zone| ground.recipe().zones[zone].role == crate::worlds::ZoneRole::Biome)
     });
-    let [x, z] = untagged.expect("a biome's zone east of the spawn");
+    let [x, z] = elsewhere.expect("a biome's zone east of the spawn");
     let y = rig.view().player(SessionId(2)).unwrap().position.y;
     let there = Position::new(x as f32 + 0.5, y, z as f32 + 0.5);
     let registry = &mut rig.registry;

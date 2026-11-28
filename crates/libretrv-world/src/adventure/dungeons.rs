@@ -33,7 +33,7 @@ use crate::columns::{AIR_CELL, COLUMN_EDGE, FNV_START, column_origin, fnv};
 use crate::data::{self, Data, DungeonRow};
 use crate::dungeons::{DungeonCells, KitClass, Kits, Layout, PlacedDungeon, assemble};
 use crate::worldgen::{mix, smoothstep};
-use crate::worlds::{Biome, ZoneRole};
+use crate::worlds::{Biome, Realm, ZoneRole};
 use crate::zones::Hex;
 
 /// The seeds an assembly takes before the hex holds no dungeon (ours).
@@ -442,8 +442,10 @@ impl AdventureGround {
         let zone = &self.recipe.zones[zone];
         let (biome, plan) = (zone.biome, &*self.dungeons);
         let air = plan.rows[&biome].air;
+        // The Sky Realm's land dungeons keep off its arrival's neighbours (ours).
         let start = if air.is_some() { 0 } else { 1 };
-        if zone.role != ZoneRole::Biome || hex.distance(Hex::ORIGIN) <= start {
+        let sky = self.recipe.realm == Realm::Sky;
+        if zone.role != ZoneRole::Biome || (sky && hex.distance(Hex::ORIGIN) <= start) {
             return Vec::new();
         }
         let draw = |salt: u64| {
@@ -609,7 +611,7 @@ impl AdventureGround {
         let kit = drawn_kit(all, &kits, &unused, draw(2), draw(3 + ASSEMBLY_TRIES))?;
         let [sx, sz] = self.layout.site(hex);
         let (x, z) = (sx.floor() as i32, sz.floor() as i32);
-        if self.unpadded_height(x, z) <= SEA_LEVEL + 1 {
+        if self.wet(x, z) {
             return None;
         }
         let layout = (0..ASSEMBLY_TRIES).find_map(|n| assemble(kit, draw(3 + n)))?;
@@ -627,7 +629,8 @@ impl AdventureGround {
     pub(super) fn on_ground(&self, placed: PlacedDungeon) -> Option<(PlacedDungeon, Vec<i32>)> {
         let around = self.ground_around(&placed);
         let floor = *around.get(around.len() / 2)?;
-        if floor <= SEA_LEVEL + 1 {
+        let [x, _, z] = placed.origin;
+        if floor <= SEA_LEVEL.max(self.water_top(x, z)) + 1 {
             return None;
         }
         // Sorted: the largest step is to the lowest or the highest.
@@ -711,7 +714,7 @@ impl AdventureGround {
         others: &[PlacedDungeon],
         large: Option<[i32; 3]>,
     ) -> Result<PlacedDungeon, Refusal> {
-        if self.unpadded_height(x, z) <= SEA_LEVEL + 1 {
+        if self.wet(x, z) {
             return Err(Refusal::Sea);
         }
         let lair = PlacedDungeon::new(Arc::clone(kit), layout.clone(), [x, 0, z])
@@ -946,13 +949,7 @@ impl AdventureGround {
     #[must_use]
     pub fn mapped_dungeons(&self) -> Vec<(Hex, Arc<PlacedDungeon>)> {
         (0..=MAP_RINGS)
-            .flat_map(|ring| {
-                if ring == 0 {
-                    vec![Hex::ORIGIN]
-                } else {
-                    Hex::ORIGIN.ring(ring)
-                }
-            })
+            .flat_map(|ring| self.spawn_hex.ring(ring))
             .flat_map(|hex| {
                 let found = self.dungeons_of(hex);
                 found

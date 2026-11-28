@@ -485,6 +485,7 @@ impl WorldHost {
             spawn,
             level: None,
             services: Vec::new(),
+            map: None,
         })
     }
 
@@ -561,7 +562,7 @@ impl WorldHost {
                 hex
             }
             None => (2..=4)
-                .flat_map(|ring| Hex::ORIGIN.ring(ring))
+                .flat_map(|ring| ground.spawn_hex().ring(ring))
                 .find(|&hex| fits(hex))
                 .ok_or_else(|| {
                     WorldError::InvalidConfig(format!("{kit} fits in no hex near the spawn"))
@@ -621,6 +622,7 @@ impl WorldHost {
             spawn,
             level: None,
             services: Vec::new(),
+            map: None,
         })
     }
 
@@ -681,6 +683,7 @@ impl WorldHost {
             spawn,
             level: None,
             services: Vec::new(),
+            map: None,
         })
     }
 
@@ -834,7 +837,7 @@ impl WorldHost {
     }
 
     /// The loaded world `id`, its entry's columns encoded, as trvd serves it.
-    fn hosted(&self, store: &mut Store, id: WorldId) -> Result<HostedWorld, WorldError> {
+    pub(super) fn hosted(&self, store: &mut Store, id: WorldId) -> Result<HostedWorld, WorldError> {
         let world = store
             .worlds()
             .get(id)?
@@ -850,6 +853,7 @@ impl WorldHost {
             dungeon_map: None,
             level: None,
             services: self.club_chest_services(id),
+            map: None,
         })
     }
 
@@ -894,7 +898,9 @@ impl WorldHost {
         now: Instant,
         linger: Duration,
     ) -> Vec<WorldId> {
-        let ended = self.registry.end_idle_runs(store, now, linger);
+        let ended = self
+            .registry
+            .end_idle_runs(store, now, linger, WorldKind::Run);
         for world in &ended {
             self.clocks.remove(world);
             self.forget_challenge(*world);
@@ -964,7 +970,7 @@ impl WorldHost {
     }
 
     /// The closed station of `tower` nearest `account`'s player in the lobby within the dungeons'
-    /// portal reach, and its difficulty (`!floor`, [`crate::tower::floor_line`]).
+    /// interact reach, and its difficulty (`!floor`, [`crate::tower::floor_line`]).
     pub(crate) fn station_near(
         &self,
         account: AccountId,
@@ -972,7 +978,13 @@ impl WorldHost {
     ) -> Option<(BlockPos, Difficulty)> {
         let (world, at) = self.locate(account)?;
         let instance = self.registry.instance(world)?;
-        let reach = self.registry.content().data.tuning().dungeons.portal_reach;
+        let reach = self
+            .registry
+            .content()
+            .data
+            .tuning()
+            .dungeons
+            .interact_reach;
         let lobby = instance.world().kind == WorldKind::TowerLobby;
         let stations = tower.stations().iter();
         let closed = stations.filter(|station| self.registry.portal(world, station.cell).is_none());
@@ -1012,6 +1024,7 @@ impl WorldHost {
             spawn,
             level: None,
             services: Vec::new(),
+            map: None,
         })
     }
 

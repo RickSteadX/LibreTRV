@@ -315,6 +315,9 @@ pub(crate) struct Player {
     /// What it rides from its last ride heard ([`crate::abilities::AbilityInput::Rode`]): on
     /// foot at its join.
     pub(crate) ride: crate::abilities::Ride,
+    /// Its conveyance's riding abilities while it rides and the effects they put on
+    /// ([`crate::Registry::ride_abilities`]): none at its join.
+    pub(crate) riding: (Vec<String>, Vec<EntityId>),
     /// Its 0x5A unfires heard in the air that wait for its landing, each with when it came
     /// (`crate::effects` trigger docs).
     pub(crate) landing: Vec<(EntityId, Instant)>,
@@ -512,6 +515,25 @@ impl From<ProtectedArea> for Protection {
 /// The dungeon clears a world keeps until trvd takes them, once a second (ours).
 const CLEARS_KEPT: usize = 64;
 
+/// How far from a wild plant's cell a player harvesting it may stand, in blocks (ours: the
+/// client's own interaction reach is shorter).
+const WILD_REACH: f32 = 12.0;
+
+/// The placed object a harvest layer's `object` is shown as: a fixture's id (the negative of its
+/// entity id, which the store holds nothing of), the server's.
+fn harvest_view(object: &crate::adventure::harvest::HarvestObject) -> ObjectView {
+    let [x, y, z] = object.cell;
+    let entity = EntityId(object.entity);
+    ObjectView {
+        id: cornerstone::fixture_id(entity),
+        path: object.path.clone(),
+        cell: BlockPos::new(x, y, z),
+        rotation: object.rotation,
+        owner: None,
+        entity: Some(entity),
+    }
+}
+
 /// One loaded world.
 pub struct Instance {
     world: World,
@@ -598,6 +620,19 @@ impl fmt::Debug for Instance {
 
 fn pair(a: SessionId, b: SessionId) -> (SessionId, SessionId) {
     if a <= b { (a, b) } else { (b, a) }
+}
+
+/// The salts of a dungeon spot's draws of its boss, its mini boss and its mob (ours).
+const BOSS_DRAW: u64 = 0xb055;
+const MINI_BOSS_DRAW: u64 = 0x313b;
+const ENEMY_DRAW: u64 = 0xe4e3;
+
+/// A draw from 0 to below 1 for the dungeon spot `at` with `salt` ([`crate::data::MobDraw`]):
+/// the same for the same spot, so a dungeon woken again holds the same mobs.
+fn spot_draw(at: [i32; 3], salt: u64) -> f64 {
+    let [x, y, z] = at.map(|value| u64::from(value as u32));
+    let bits = crate::worldgen::mix(crate::worldgen::mix(x | z << 32) ^ y ^ salt) >> 11;
+    bits as f64 / (1u64 << 53) as f64
 }
 
 /// The adventure ground `generator`'s terrain is made of, if it is.
@@ -1453,6 +1488,7 @@ impl Instance {
             previewed: None,
             mode: 0,
             ride: crate::abilities::Ride::FOOT,
+            riding: (Vec::new(), Vec::new()),
             landing: Vec::new(),
             footing: crate::void_rescue::Footing::default(),
         };
@@ -2332,6 +2368,86 @@ impl Instance {
         upkeep.map(shown).collect()
     }
 
+    /// [`WorldEvent::ObjectPlaced`] for the player of `session` of the objects the harvest layers
+    /// show in the map columns at `origins` (crate::adventure::harvest): each wild plant's
+    /// interactive and each harvesting entity whose cell no edit changed, its entity id its cell's
+    /// own ([`crate::adventure::harvest::wild_entity`]).
+    fn show_harvest_in(&self, session: SessionId, origins: &[[i32; 2]]) -> Vec<Outgoing> {
+        let Some(ground) = self.adventure_ground() else {
+            return Vec::new();
+        };
+        let objects = origins
+            .iter()
+            .flat_map(|&origin| ground.harvest_objects(origin));
+        let standing = objects.filter(|object| {
+            let [x, y, z] = object.cell;
+            self.edits.get(BlockPos::new(x, y, z)).is_none()
+        });
+        let shown = |object: crate::adventure::harvest::HarvestObject| {
+            Outgoing::new(session, WorldEvent::ObjectPlaced(harvest_view(&object)))
+        };
+        standing.map(shown).collect()
+    }
+
+    /// The player of `session` used the object `entity` a harvest layer shows: a wild plant's
+    /// interactive harvests the plant once (crate::adventure::harvest; OBSERVED: the cell goes to
+    /// air in the same frame and never grows back), an edit of the world's, and the interactive
+    /// goes for every player present. Returns its cell, its harvest tag and its plant beside
+    /// that; `None` for any other entity, a plant gone, or a player farther than
+    /// [`WILD_REACH`] from it.
+    pub(crate) fn harvest_wild(
+        &mut self,
+        session: SessionId,
+        entity: EntityId,
+    ) -> Option<(BlockPos, String, String, Vec<Outgoing>)> {
+        use crate::adventure::harvest::{Form, wild_cell};
+        let [x, y, z] = wild_cell(entity.0)?;
+        let pos = BlockPos::new(x, y, z);
+        let ground = self.adventure_ground()?;
+        let grown = ground.harvest_in([x, z], [x, z]);
+        let plant = grown.into_iter().find(|grown| grown.at == [x, y, z])?;
+        let Form::Wild { tag, .. } = &plant.plant.form else {
+            return None;
+        };
+        let feet = self.sim.players.get(&session)?.position;
+        let (dx, dy, dz) = (
+            feet.x - x as f32 - 0.5,
+            feet.y - y as f32,
+            feet.z - z as f32 - 0.5,
+        );
+        let near = dx * dx + dy * dy + dz * dz <= WILD_REACH * WILD_REACH;
+        if !near || self.edits.get(pos).is_some() || Some(ground.cell(x, y, z)) != plant.cell() {
+            return None;
+        }
+        let permit = guard::authorize_stamp(&self.rules(), pos).ok()?;
+        if !self.edits.apply(&permit, Block::Air) {
+            return None;
+        }
+        let change = BlockChange {
+            pos,
+            block: Block::Air,
+        };
+        let mut events = self.tell_changes(vec![change], None);
+        events.extend(self.to_all(&WorldEvent::ObjectRemoved {
+            id: cornerstone::fixture_id(entity),
+            cell: pos,
+            entity: Some(entity),
+        }));
+        Some((pos, tag.clone(), plant.plant.path.clone(), events))
+    }
+
+    /// The loot tag of the generated plant at `pos` whose cell no edit changed: a harvest layer's
+    /// resource plant or a prop's (crate::adventure::harvest), which its break gives
+    /// (`prefabs/blocks/plants` f5).
+    pub(crate) fn generated_plant_tag(&self, pos: BlockPos) -> Option<String> {
+        if self.edits.get(pos).is_some() {
+            return None;
+        }
+        let plant = self.adventure_ground()?.plant_at(pos.x, pos.y, pos.z)?;
+        let tag = &self.content.plants.plant(&plant)?.tag;
+        (!tag.is_empty()).then(|| tag.clone())
+    }
+
     /// The plots and placed objects the player of `session` is shown when it enters, after its
     /// join ([`crate::Registry::show_objects`]): those in the columns it holds, the garden plants'
     /// upkeep entities among them.
@@ -2345,6 +2461,12 @@ impl Instance {
         let holds = |[x, z]: [i32; 2]| self.has_column(session, BlockPos::new(x, 0, z));
         let mut events = self.show_plots_where(session, holds);
         events.extend(self.show_upkeep_where(session, holds));
+        let columns = if self.keeps_views() {
+            self.views.held(session)
+        } else {
+            Vec::new()
+        };
+        events.extend(self.show_harvest_in(session, &columns));
         events.extend(self.show_objects_where(session, |object| held.contains(&object.id)));
         events
     }
@@ -2447,7 +2569,8 @@ impl Instance {
     }
 
     /// [`WorldEvent::ColumnsDue`] of `origins` for the player of `session`, in the variant in
-    /// force, then the plots and placed objects in them; nothing for no origins.
+    /// force, then the plots, placed objects and dungeon portals ([`Instance::portal_shown`]) in
+    /// them; nothing for no origins.
     fn columns_shown(&mut self, session: SessionId, origins: Vec<[i32; 2]>) -> Vec<Outgoing> {
         if origins.is_empty() {
             return Vec::new();
@@ -2462,9 +2585,21 @@ impl Instance {
         )];
         events.extend(self.show_plots_where(session, |origin| due.contains(&origin)));
         events.extend(self.show_upkeep_where(session, |origin| due.contains(&origin)));
+        let due_origins: Vec<[i32; 2]> = due.iter().copied().collect();
+        events.extend(self.show_harvest_in(session, &due_origins));
         events.extend(self.show_objects_where(session, |object| {
             due.contains(&column_origin(object.cell.x, object.cell.z))
         }));
+        let props = self.props_by_run().into_iter();
+        let portals = props.filter(|(_, prop)| prop.prop.is_portal());
+        let in_due = |id: &EntityId| {
+            let place = self.sim.ents.place.get(id);
+            let at = place.map(|place| place.at.map(|v| v.floor() as i32));
+            at.is_some_and(|[x, _, z]| due.contains(&column_origin(x, z)))
+        };
+        let shown = portals.filter(|(id, _)| in_due(id));
+        let shown = shown.filter_map(|(id, _)| self.prop_shown(id));
+        events.extend(shown.map(|event| Outgoing::new(session, event)));
         events
     }
 
@@ -2778,15 +2913,25 @@ impl Instance {
             .filter(|player| player.death.is_none())
             .map(|player| player.position.to_array())
             .collect();
-        // Woken by a player near: within the wake reach, or a mob-less dungeon's standing reach.
-        let farthest = tuning.wake_reach.max(self.standing_reach());
+        // Woken by a player near: within the wake reach, or a mob-less dungeon's standing reach;
+        // its teleporters standing from the first time a player comes within the standing reach,
+        // whether it wakes or not.
+        let standing = self.standing_reach();
+        let farthest = tuning.wake_reach.max(standing);
         for at in &near {
             let (x, z) = (at[0].floor() as i32, at[2].floor() as i32);
-            let dungeons = ground
+            let mut covering = Vec::new();
+            let nearby = ground
                 .iter()
-                .flat_map(|ground| ground.dungeons_covering(x, z, farthest))
-                .filter(|dungeon| dungeon.covers(x, z, self.reach_of(ground.as_deref(), dungeon)));
-            let mut covering: Vec<_> = dungeons.map(|dungeon| (dungeon, None)).collect();
+                .flat_map(|ground| ground.dungeons_covering(x, z, farthest));
+            for dungeon in nearby {
+                if dungeon.covers(x, z, standing) {
+                    events.extend(self.stand_teleporters(&dungeon));
+                }
+                if dungeon.covers(x, z, self.reach_of(ground.as_deref(), &dungeon)) {
+                    covering.push((dungeon, None));
+                }
+            }
             // A run's rooms, not the lobby's.
             if let Some(pads) = &pads {
                 let rooms = pads.rooms().iter().take(pads.runs().len()).enumerate();
@@ -2794,6 +2939,7 @@ impl Instance {
                 covering.extend(rooms.map(|(pad, room)| (Arc::clone(room), Some(pad))));
             }
             for (dungeon, room) in covering {
+                events.extend(self.stand_teleporters(&dungeon));
                 if !self.runs.runs.contains_key(&dungeon.origin) {
                     events.extend(self.wake(ground.as_deref(), dungeon, room, now));
                 }
@@ -2839,8 +2985,65 @@ impl Instance {
         events
     }
 
-    /// The standing reach of a mob-less dungeon (tuning.yaml's `dungeons.standing_reach`), within
-    /// what a ground keeps of the dungeons near a column.
+    /// The teleporters of `dungeon` stand, once while the world lasts, each leading to its next
+    /// ([`crate::dungeon_runs::PortalPlan`]), shown as [`Instance::portal_shown`] says.
+    fn stand_teleporters(&mut self, dungeon: &crate::dungeons::PlacedDungeon) -> Vec<Outgoing> {
+        if !self.runs.teleporters.insert(dungeon.origin) {
+            return Vec::new();
+        }
+        let plan = crate::dungeon_runs::PortalPlan::of(dungeon);
+        if !plan.teleporters.is_empty() {
+            let ring: Vec<[f32; 3]> = plan.teleporters.iter().map(|portal| portal.at).collect();
+            debug!(world = %self.world.id, kit = %dungeon.kit.name, ?ring, "a dungeon's teleporters stand");
+        }
+        self.stand_portals(dungeon.origin, &plan.teleporters)
+    }
+
+    /// `portals` of the dungeon at `origin` come into being, each leading where its plan says,
+    /// shown as [`Instance::portal_shown`] says.
+    fn stand_portals(
+        &mut self,
+        origin: [i32; 3],
+        portals: &[crate::dungeon_runs::Portal],
+    ) -> Vec<Outgoing> {
+        let mut shown = Vec::new();
+        for portal in portals {
+            let id = self.sim.ids.next();
+            let prop = crate::dungeon_runs::RunProp {
+                prop: portal.prop,
+                run: origin,
+                partner: Some(portal.to),
+            };
+            self.spawn_prop(id, prop, portal.at);
+            shown.extend(self.portal_shown(id));
+        }
+        shown
+    }
+
+    /// The dungeon portal `id` shown to the players who hold its map column, as a placed object
+    /// is ([`Instance::add_object`]): it stands until the world goes, and a client drops what
+    /// stands in a column it forgets, so it goes again with its column
+    /// ([`Instance::columns_shown`]; OBSERVED on the real client, a cleared dungeon's portal gone
+    /// from view once its player came back from 400 blocks away, and the official server's
+    /// portals spawned again with their ids on view re-entry).
+    fn portal_shown(&self, id: EntityId) -> Vec<Outgoing> {
+        let Some(event) = self.prop_shown(id) else {
+            return Vec::new();
+        };
+        let holders = self.sessions().filter(|&to| self.holds_prop(to, id));
+        Outgoing::each(holders, &event).collect()
+    }
+
+    /// Whether the player of `session` holds the map column the prop `id` stands in.
+    fn holds_prop(&self, session: SessionId, id: EntityId) -> bool {
+        self.sim.ents.place.get(&id).is_some_and(|place| {
+            let [x, _, z] = place.at.map(|v| v.floor() as i32);
+            self.has_column(session, BlockPos::new(x, 0, z))
+        })
+    }
+
+    /// The standing reach of a dungeon (tuning.yaml's `dungeons.standing_reach`), within what a
+    /// ground keeps of the dungeons near a column.
     fn standing_reach(&self) -> i32 {
         let reach = self.content.data.tuning().dungeons.standing_reach;
         reach.min(crate::adventure::dungeons::NEAR_MARGIN)
@@ -2885,7 +3088,7 @@ impl Instance {
         room: Option<usize>,
         now: Instant,
     ) -> Vec<Outgoing> {
-        use crate::dungeon_runs::{Prop, Roster, Run, RunProp, stand};
+        use crate::dungeon_runs::{Prop, Roster, Run, stand};
         use crate::dungeons::Spot;
         use crate::mobs::MobRole;
         let origin = dungeon.origin;
@@ -2922,11 +3125,13 @@ impl Instance {
             }
         }
         let cleared = self.runs.cleared.contains(&origin);
-        let (mut enemies, mut chest) = (vec![kinds.dungeon_mob], Prop::Chest(biome, dungeon.class));
+        let mut chest = Prop::Chest(biome, dungeon.class);
+        // A run room's mobs in turn, else each spot's draw of the biome's (biomes.yaml).
+        let mut run_mobs = None;
         if let Some(run) = room.and_then(|room| pads.as_ref()?.runs().get(room)) {
             let data = &self.content.data;
             let kinds = run.mobs.iter().filter_map(|mob| data.by_prefab(mob));
-            enemies = kinds.collect();
+            run_mobs = Some(kinds.collect::<Vec<_>>());
             (roster.boss, roster.elites, level) = (None, Vec::new(), run.level);
             if cleared {
                 roster.enemies.clear();
@@ -2935,28 +3140,35 @@ impl Instance {
             chest = last.map_or(Prop::ShadowChest, |_| Prop::Vault);
         }
         // Each with the kind of spot it stands at for its role.
+        let large = dungeon.class == crate::dungeons::KitClass::Large;
+        let bosses = if large {
+            kinds.large_bosses.or(&kinds.bosses)
+        } else {
+            &kinds.bosses
+        };
+        let mini_bosses = kinds.mini_bosses.or(&kinds.dungeon_mobs);
         let mut wanted: Vec<(MobSeed, [i32; 3], Spot)> = Vec::new();
-        if let Some(at) = roster.boss.filter(|_| !cleared) {
-            wanted.push((
-                (self.content).mob_seed(kinds.boss, level, MobRole::boss_of(dungeon.class)),
-                at,
-                Spot::Boss,
-            ));
+        let boss = roster.boss.filter(|_| !cleared);
+        let boss = boss.and_then(|at| Some((bosses.pick(spot_draw(at, BOSS_DRAW))?, at)));
+        if let Some((kind, at)) = boss {
+            let role = MobRole::boss_of(dungeon.class);
+            wanted.push((self.content.mob_seed(kind, level, role), at, Spot::Boss));
         }
         for &at in &roster.elites {
-            wanted.push((
-                self.content
-                    .mob_seed(kinds.dungeon_mob, level, MobRole::MiniBoss),
-                at,
-                Spot::Quest,
-            ));
+            let Some(kind) = mini_bosses.pick(spot_draw(at, MINI_BOSS_DRAW)) else {
+                continue;
+            };
+            let seed = self.content.mob_seed(kind, level, MobRole::MiniBoss);
+            wanted.push((seed, at, Spot::Quest));
         }
-        for (&at, &kind) in roster.enemies.iter().zip(enemies.iter().cycle()) {
-            wanted.push((
-                self.content.mob_seed(kind, level, MobRole::Normal),
-                at,
-                Spot::Enemy,
-            ));
+        for (index, &at) in roster.enemies.iter().enumerate() {
+            let kind = match &run_mobs {
+                Some(mobs) => mobs.get(index % mobs.len().max(1)).copied(),
+                None => kinds.dungeon_mobs.pick(spot_draw(at, ENEMY_DRAW)),
+            };
+            let Some(kind) = kind else { break };
+            let seed = self.content.mob_seed(kind, level, MobRole::Normal);
+            wanted.push((seed, at, Spot::Enemy));
         }
         let max = self.content.data.tuning().world.max_mobs;
         let room_left = max.saturating_sub(self.sim.mobs_held(false));
@@ -2983,22 +3195,7 @@ impl Instance {
             mind.boss_of = Some(dungeon.class);
         }
         debug!(world = %self.world.id, kit = %dungeon.kit.name, mobs = mobs.len(), boss = boss.is_some(), "a dungeon woke");
-        // Its teleporters, each end taking a player to the other (crate::dungeon_runs).
         let mut shown = Vec::new();
-        for &(a, b) in &roster.teleporters {
-            for (here, there) in [(a, b), (b, a)] {
-                let id = self.sim.ids.next();
-                let [x, y, z] = stand(there);
-                let partner = Some([x + 1.5, y, z]);
-                let end = RunProp {
-                    prop: Prop::Teleporter,
-                    run: origin,
-                    partner,
-                };
-                self.spawn_prop(id, end, stand(here));
-                shown.extend(self.prop_shown(id));
-            }
-        }
         for at in dungeon.stationary_targets() {
             self.sim.mark(at, crate::entities::Marked::Run(origin));
         }
@@ -3047,17 +3244,17 @@ impl Instance {
         events
     }
 
-    /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): for a
-    /// completion portal its partner else the exit of its dungeon, for a teleporter its partner,
-    /// for a run's room's open next portal the next room's arrival; the portal `named` within
-    /// tuning.yaml's `dungeons.portal_reach`, or without one the nearest within that reach; `None`
-    /// when there is none.
+    /// Where a dungeon's portal takes the player of `session` ([`crate::dungeon_runs`]): its next
+    /// one's place ([`crate::dungeon_runs::PortalPlan`]), a run's room's completion portal the
+    /// room's exit or arrival, a run's room's open next portal the next room's arrival; the portal
+    /// `named` within tuning.yaml's `dungeons.portal_reach`, or without one the nearest within that
+    /// reach; `None` when there is none.
     pub(crate) fn portal_use(
         &self,
         session: SessionId,
         named: Option<EntityId>,
     ) -> Option<[f32; 3]> {
-        use crate::dungeon_runs::{Prop, stand};
+        use crate::dungeon_runs::stand;
         let reach = self.content.data.tuning().dungeons.portal_reach;
         let player = self.sim.players.get(&session)?;
         if player.death.is_some() {
@@ -3073,13 +3270,8 @@ impl Instance {
         };
         let props = props
             .into_iter()
-            .filter(|(_, prop)| matches!(prop.prop, Prop::Completion | Prop::Teleporter))
-            .filter_map(|(id, prop)| Some((self.sim.ents.place.get(&id)?.at, prop)))
-            .filter_map(|(position, prop)| match (prop.prop, prop.partner) {
-                (_, Some(to)) => Some((position, to)),
-                (Prop::Teleporter, None) => Some((position, position)),
-                _ => Some((position, self.exit_of_run(self.runs.runs.get(&prop.run)?))),
-            });
+            .filter(|(_, prop)| prop.prop.is_portal())
+            .filter_map(|(id, prop)| Some((self.sim.ents.place.get(&id)?.at, prop.partner?)));
         // A run's room's next portal once open, to the next room's arrival.
         let runs = self.pads().map_or(&[][..], |pads| pads.runs());
         let pairs = runs.iter().zip(runs.iter().skip(1));
@@ -3112,12 +3304,13 @@ impl Instance {
     }
 
     /// The end of the quest of the awake dungeon at `origin`, a mob-less one's (the Sky Realm's
-    /// Dark Heart; [`crate::dungeon_runs::end_marks`]), once: its completion portals stand at its
-    /// completion spots, and its ground's quest marker is stamped over it as one change, kept in
-    /// the world's edits. Every player present learns of both. Nothing for a dungeon not awake or
-    /// whose quest already ended.
+    /// Dark Heart; [`crate::dungeon_runs::end_marks`]), once: its quest portals stand
+    /// ([`crate::dungeon_runs::PortalPlan`], shown as [`Instance::portal_shown`] says), and its
+    /// ground's quest marker is stamped over it as one change, kept in the world's edits, which
+    /// every player present learns of. Nothing for a dungeon not awake or whose quest already
+    /// ended.
     pub(crate) fn end_lair_quest(&mut self, origin: [i32; 3]) -> Vec<Outgoing> {
-        use crate::dungeon_runs::{Prop, RunProp, end_marks};
+        use crate::dungeon_runs::{PortalPlan, end_marks};
         let Some(run) = self.runs.runs.get(&origin) else {
             return Vec::new();
         };
@@ -3127,19 +3320,8 @@ impl Instance {
         let dungeon = Arc::clone(&run.dungeon);
         let ground = self.adventure_ground();
         let marker = ground.as_ref().and_then(|ground| ground.quest_marker());
-        let (portals, cells) = end_marks(&dungeon, marker, &self.content.blocks);
-        let mut shown = Vec::new();
-        for at in portals {
-            let id = self.sim.ids.next();
-            let prop = RunProp {
-                prop: Prop::Completion,
-                run: origin,
-                partner: None,
-            };
-            self.spawn_prop(id, prop, at);
-            shown.extend(self.prop_shown(id));
-        }
-        let mut events: Vec<Outgoing> = shown.iter().flat_map(|event| self.to_all(event)).collect();
+        let cells = end_marks(&dungeon, marker, &self.content.blocks);
+        let mut events = self.stand_portals(origin, &PortalPlan::of(&dungeon).quest);
         let check = self.check_stamp(&cells);
         debug!(world = %self.world.id, kit = %dungeon.kit.name, marked = check.changes(), "a dungeon's quest ended");
         events.extend(self.apply_stamp(check).1);
@@ -3155,9 +3337,9 @@ impl Instance {
     /// The spawner's part of the tick ([`crate::spawner`]): the residents killed are gone for
     /// good; every spawner `check` (tuning.yaml) the columns new to a living player's stream
     /// circle are populated, the awake residents no living player has been near for long enough
-    /// go back to sleep, and the sleeping ones a living player came near wake.
+    /// go back to sleep, and the sleeping ones a living player came near wake, the nearest first.
     fn tick_spawner(&mut self, now: Instant) -> Vec<Outgoing> {
-        use crate::spawner::{State, populate};
+        use crate::spawner::{Laying, State, populate};
         let tuning = self.content.data.tuning().spawner;
         let max_mobs = self.content.data.tuning().world.max_mobs;
         // A resident whose mob is gone, not put to sleep, was killed (or taken away).
@@ -3194,8 +3376,10 @@ impl Instance {
             .filter(|player| player.death.is_none())
             .map(|player| player.position.to_array())
             .collect();
-        // On the ground plane: a player underground has the mobs of the ground above it.
+        // A resident sleeps by the ground plane, so that a player underground keeps the mobs of the
+        // ground above it, and wakes in 3D (OBSERVED: births within about 64 blocks of the player).
         let flat = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+        let away = |a: [f32; 3], b: [f32; 3]| flat(a, b).hypot(a[1] - b[1]);
         // The columns new to a player's stream circle get their residents.
         let radius = self
             .config
@@ -3206,10 +3390,22 @@ impl Instance {
             ground: &ground,
             bounds: &self.config.bounds,
         };
-        let spawn = self.generator.spawn().to_array();
         let seed = u64::from(ground.world().seed);
-        let (data, known) = (&self.content.data, &self.content.mob_kinds);
-        let is_known = |kind| known.is_empty() || known.contains_key(&kind);
+        let level = ground.world().tier.get();
+        let known = &self.content.mob_kinds;
+        // A kind the world knows searches as its prefab says; every kind is known where the
+        // content holds none (tests without the install).
+        let search = |kind| match known.get(&kind) {
+            Some(kind) => Some(kind.prefab.search.unwrap_or(crate::mobs::ROSTER_SEARCH)),
+            None => known.is_empty().then_some(crate::mobs::ROSTER_SEARCH),
+        };
+        let laying = Laying {
+            seed,
+            spawn: self.generator.spawn().to_array(),
+            level,
+            data: &self.content.data,
+            search: &search,
+        };
         let mut fresh = 0;
         for at in &near {
             let here = column_origin(at[0].floor() as i32, at[2].floor() as i32);
@@ -3218,7 +3414,7 @@ impl Instance {
                 if self.spawner.columns.contains_key(&origin) {
                     continue;
                 }
-                let residents = populate(seed, origin, &open, spawn, data, &is_known);
+                let residents = populate(origin, &open, &laying);
                 self.spawner.settle_column(origin, residents);
                 fresh += 1;
             }
@@ -3245,10 +3441,10 @@ impl Instance {
             self.sim.remove_mob(mob, now);
             events.extend(self.to_all(&WorldEvent::MobRemoved { mob, position }));
         }
-        // The sleeping ones a player came near wake, the nearest columns first.
-        let level = ground.world().tier.get();
+        // The sleeping ones a player came near wake, the nearest first, up to `awake_per_player`
+        // a living player and `awake_cap` in all.
         let reach = (tuning.wake_radius / COLUMN_EDGE as f32).ceil() as i32 + 1;
-        let mut waking: Vec<([i32; 2], usize)> = Vec::new();
+        let mut waking: BTreeMap<([i32; 2], usize), f32> = BTreeMap::new();
         for at in &near {
             let here = column_origin(at[0].floor() as i32, at[2].floor() as i32);
             for dx in -reach..=reach {
@@ -3259,21 +3455,23 @@ impl Instance {
                     };
                     for (index, (resident, state)) in column.iter().enumerate() {
                         let home = resident.home.map(|v| v as f32);
-                        let home = [home[0] + 0.5, home[1], home[2] + 0.5];
-                        if *state == State::Asleep
-                            && flat(*at, home) <= tuning.wake_radius
-                            && !waking.contains(&(origin, index))
-                        {
-                            waking.push((origin, index));
+                        let distance = away(*at, [home[0] + 0.5, home[1], home[2] + 0.5]);
+                        if *state == State::Asleep && distance <= tuning.wake_radius {
+                            let nearest = waking.entry((origin, index)).or_insert(distance);
+                            *nearest = nearest.min(distance);
                         }
                     }
                 }
             }
         }
+        let mut waking: Vec<_> = waking.into_iter().collect();
+        waking.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let cap = tuning.awake_cap.min(tuning.awake_per_player * near.len());
+        let content = Arc::clone(&self.content);
+        let layers = content.data.spawn_layers();
         let mut born = Vec::new();
-        for (origin, index) in waking {
-            if self.spawner.awake.len() >= tuning.awake_cap || self.sim.mobs_held(false) >= max_mobs
-            {
+        for ((origin, index), _) in waking {
+            if self.spawner.awake.len() >= cap || self.sim.mobs_held(false) >= max_mobs {
                 break;
             }
             let Some((resident, _)) = self
@@ -3285,19 +3483,28 @@ impl Instance {
             else {
                 continue;
             };
-            // Its affixes by its world and home, the same at every waking; its zone's tags where
-            // its biome's rule gives them (biomes.yaml's `residents`).
+            // Its rank's role, size and tags (a world boss's by its prefab too), its affixes by its
+            // world and home, the same at every waking; then its zone's tags, an official zone's
+            // always, another's where its biome's rule gives them (biomes.yaml's `residents`).
             let [x, y, z] = resident.home.map(|v| u64::from(v.cast_unsigned()));
             let key = seed ^ crate::worldgen::mix(x ^ (y << 21) ^ (z << 42));
-            let mut mob = self.content.resident_seed(resident.kind, level, key);
+            let own = content.mob_prefab(resident.kind);
+            let own: &[String] = own.map_or(&[], |prefab| &prefab.tags);
+            let named = |tag: &str| own.iter().any(|own| own.eq_ignore_ascii_case(tag));
+            let birth = layers.birth(resident.rank, named(crate::spawner::WORLD_BOSS_TAG), level);
+            let mut mob =
+                (content.resident_seed(resident.kind, level, birth.role, key)).drawn(birth.scale);
             let zone = ground.zone_at(resident.home[0], resident.home[2]);
             let zone = zone.map(|zone| &ground.recipe().zones[zone]);
             let tagged = |zone: &&crate::worlds::ZoneRecipe| {
-                self.content.data.biome(zone.biome).residents.zone_tags
+                crate::spawner::layered(ground.recipe(), zone)
+                    || content.data.biome(zone.biome).residents.zone_tags
             };
-            if let Some(zone) = zone.filter(tagged) {
-                mob.tags
-                    .extend(zone.tags.iter().map(|tag| (*tag).to_owned()));
+            let zone_tags = zone.filter(tagged).map_or(&[][..], |zone| &zone.tags[..]);
+            for tag in birth.tags.into_iter().chain(zone_tags.iter().copied()) {
+                if !named(tag) && !mob.tags.iter().any(|held| held == tag) {
+                    mob.tags.push(tag.to_owned());
+                }
             }
             let view = self.born(
                 &mob,
@@ -3498,7 +3705,7 @@ impl Instance {
 
     /// Clears the woken dungeon at `origin` when its boss died, or a run's room once the quest of
     /// its boss spot's skulls has ended ([`crate::skulls`]): its chest where the boss fell or at
-    /// that quest's rewards, its completion portals, a dungeon's clear experience for those in it
+    /// that quest's rewards, its quest portals, a dungeon's clear experience for those in it
     /// (`Sim::clear_experience`), its traps off ([`Instance::clear_traps`]), and the room's next
     /// portal to open.
     fn clear_if_won(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
@@ -3527,17 +3734,40 @@ impl Instance {
         let (traps, room, class) = (run.traps.clone(), run.room, run.dungeon.class);
         let kit = run.dungeon.kit.name.clone();
         let room_run = room.and_then(|room| self.pads()?.runs().get(room));
-        let quiet = |at| {
+        let quiet = |at: &[i32; 3]| {
             room_run
                 .filter(|run| run.quiet.contains(at))
                 .map(|run| run.arrival)
         };
         let mut props = vec![(run.chest, fell, None)];
-        if roster.completions.is_empty() {
-            props.push((Prop::Completion, [fell[0] + 3.0, fell[1], fell[2]], None));
+        if room.is_some() {
+            // A run's room: its completion portals to the room's exit, in a quiet part its
+            // arrival; with none, one beside where its boss fell (ours).
+            let exit = self.exit_of_run(run);
+            let spots = run.dungeon.spots().into_iter();
+            let completions: Vec<[i32; 3]> = spots
+                .filter(|(spot, _)| *spot == crate::dungeons::Spot::Completion)
+                .map(|(_, at)| at)
+                .collect();
+            if completions.is_empty() {
+                props.push((
+                    Prop::Completion,
+                    [fell[0] + 3.0, fell[1], fell[2]],
+                    Some(exit),
+                ));
+            }
+            let to = |at: &[i32; 3]| Some(quiet(at).unwrap_or(exit));
+            props.extend(
+                completions
+                    .iter()
+                    .map(|at| (Prop::Completion, stand(*at), to(at))),
+            );
+        } else {
+            // Its quest portals, each to its next (crate::dungeon_runs::PortalPlan).
+            let plan = crate::dungeon_runs::PortalPlan::of(&run.dungeon);
+            let quest = plan.quest.iter();
+            props.extend(quest.map(|portal| (portal.prop, portal.at, Some(portal.to))));
         }
-        let completions = roster.completions.iter();
-        props.extend(completions.map(|at| (Prop::Completion, stand(*at), quiet(at))));
         self.runs.cleared.insert(origin);
         self.runs.opened.extend(next);
         let mut events = Vec::new();
@@ -3553,8 +3783,12 @@ impl Instance {
                 self.lock_vault(id);
             }
             debug!(world = %self.world.id, ?prop, ?at, "a dungeon's prop");
-            let shown = self.prop_shown(id);
-            events.extend(shown.iter().flat_map(|event| self.to_all(event)));
+            if prop.is_portal() {
+                events.extend(self.portal_shown(id));
+            } else {
+                let shown = self.prop_shown(id);
+                events.extend(shown.iter().flat_map(|event| self.to_all(event)));
+            }
         }
         events.extend(self.to_all(&WorldEvent::DungeonsCleared));
         if self.dungeon_clears.len() < CLEARS_KEPT {
@@ -3609,8 +3843,9 @@ impl Instance {
         }
     }
 
-    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props go, a vault's lock
-    /// with it.
+    /// Puts the woken dungeon at `origin` to sleep: its live mobs and its props but its portals go,
+    /// a vault's lock with it ([`crate::dungeon_runs::PortalPlan`]: the portals stand until the
+    /// world goes).
     fn sleep(&mut self, origin: [i32; 3], now: Instant) -> Vec<Outgoing> {
         let Some(run) = self.runs.runs.remove(&origin) else {
             return Vec::new();
@@ -3631,7 +3866,8 @@ impl Instance {
             }
         }
         let props = self.props_by_run().into_iter();
-        for (entity, _) in props.filter(|(_, prop)| prop.run == origin) {
+        let props = props.filter(|(_, prop)| prop.run == origin && !prop.prop.is_portal());
+        for (entity, _) in props {
             self.runs.vaults.remove(&entity);
             if let Some(position) = self.sim.remove_prop(entity) {
                 gone.push(WorldEvent::PropRemoved { entity, position });
@@ -3656,9 +3892,13 @@ impl Instance {
         self.runs.cleared.contains(&origin)
     }
 
-    /// The props of the woken dungeons and their ended quests, for a player who comes later.
+    /// The props of the woken dungeons and their ended quests, for a player who comes later: the
+    /// portals in the columns it holds ([`Instance::portal_shown`]), every other.
     fn show_props(&self, session: SessionId) -> Vec<Outgoing> {
-        let props = self.props_by_run().into_iter();
+        let shown_to = |&(id, prop): &(EntityId, crate::dungeon_runs::RunProp)| {
+            !prop.prop.is_portal() || self.holds_prop(session, id)
+        };
+        let props = self.props_by_run().into_iter().filter(shown_to);
         let mut shown: Vec<Outgoing> = props
             .flat_map(|(id, _)| self.shown_with_quest(id))
             .chain(self.ended_quests_shown())

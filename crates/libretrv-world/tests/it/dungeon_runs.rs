@@ -1,6 +1,6 @@
 //! A dungeon comes alive (`libretrv_world::dungeon_runs`): a player near wakes its boss and mobs, the
-//! boss's death leaves a chest and a completion portal, and a dungeon nobody is near sleeps; a
-//! cleared one wakes without its boss. Made-up kits.
+//! boss's death leaves a chest and its quest portals, and a dungeon nobody is near sleeps, keeping
+//! its portals; a cleared one wakes without its boss. Made-up kits.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,8 +10,9 @@ use libretrv_content::blueprint::BoundingBox;
 use libretrv_content::dungeon::{Joint, Kit, KitKind, KitPiece, PieceCell, PieceCells, PieceShape};
 use libretrv_content::tables::DamageInfo;
 use libretrv_store::{Store, WorldId, WorldKind};
-use libretrv_world::dungeon_runs::{Prop, stand, start_of};
+use libretrv_world::dungeon_runs::{Prop, stand};
 use libretrv_world::dungeons::{KitClass, Kits, MemoryPieces, Spot};
+use libretrv_world::stream::StreamSettings;
 use libretrv_world::worlds::{Biome, TierWorld, ZoneLevel};
 use libretrv_world::{
     AdventureGround, ColumnSet, ColumnTerrain, EntityId, PlayerSeed, Position, Rotation, SessionId,
@@ -25,8 +26,9 @@ fn all_kinds() -> std::collections::BTreeSet<&'static str> {
     let data = libretrv_world::data::Data::builtin();
     let open = Biome::ALL
         .into_iter()
-        .flat_map(|b| &data.biome(b).open_ground);
-    open.map(|&id| data.mob(id).name.as_str()).collect()
+        .flat_map(|b| data.biome(b).open_ground.iter().copied());
+    let laid = open.chain(data.spawn_layers().mobs());
+    laid.map(|id| data.mob(id).name.as_str()).collect()
 }
 
 /// The room's traps, by its edges, with their voxels' data, value and quarter turn (bits 27 and
@@ -45,8 +47,9 @@ const TRAPS: [([i32; 3], u16, u32); 7] = [
 /// The room's vanishing block, by its west wall, with no record.
 const VANISHING: [i32; 3] = [0, 1, 4];
 
-/// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs and the
-/// completion portal's spot around it, its [`TRAPS`] with bare records and its [`VANISHING`].
+/// A one-room lair in every biome: a 9 × 9 floor, its boss in the middle, two mobs, two
+/// teleporters and its quest portals' spots around it, its [`TRAPS`] with bare records and its
+/// [`VANISHING`].
 fn kits() -> Kits {
     kits_of(KitKind::Lair)
 }
@@ -91,6 +94,7 @@ fn kits_of(kind: KitKind) -> Kits {
             tag(1, [2, 1, 2]),
             tag(1, [6, 1, 6]),
             tag(8, [4, 1, 7]),
+            tag(11, [6, 1, 3]),
             tag(7, [1, 1, 1]),
             tag(7, [7, 1, 1]),
         ],
@@ -296,6 +300,16 @@ fn harness_of(
     content: Arc<libretrv_world::WorldContent>,
     kits: fn() -> Kits,
 ) -> Harness {
+    harness_streamed(store, content, kits, None)
+}
+
+/// [`harness_of`], its adventure worlds' map columns streamed as `stream` says.
+fn harness_streamed(
+    store: Store,
+    content: Arc<libretrv_world::WorldContent>,
+    kits: fn() -> Kits,
+    stream: Option<StreamSettings>,
+) -> Harness {
     let flat = flat_worlds(&content.blocks);
     let blocks = content.blocks.clone();
     let factory: Box<dyn WorldFactory> = Box::new(move |spec: &WorldSpec<'_>| {
@@ -305,8 +319,10 @@ fn harness_of(
         {
             let ground = ground_of(world, kits());
             let spawn = ground.spawn_column();
-            let set = ColumnSet::adventure(ground, [spawn])?;
+            let set =
+                ColumnSet::adventure(ground, [libretrv_world::column_origin(spawn[0], spawn[1])])?;
             setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
+            setup.config.stream = stream;
         }
         Ok(setup)
     });
@@ -356,7 +372,7 @@ fn a_large_dungeons_boss_in_an_uber_9_world_is_born_at_its_roles_share_of_the_le
     step(&mut t, stand(boss_at));
     let woke = to(&t.registry.tick(Instant::now() + Duration::from_secs(1)), 1);
     let boss = woke.iter().find_map(|event| match event {
-        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_") => Some(view),
+        WorldEvent::MobSpawned(view) if view.home == boss_at => Some(view),
         _ => None,
     });
     let boss = boss.expect("the boss is born");
@@ -368,8 +384,10 @@ fn a_large_dungeons_boss_in_an_uber_9_world_is_born_at_its_roles_share_of_the_le
     assert_eq!(told, wanted.into());
 }
 
+/// A dungeon's boss falls leaving its chest and its quest portals, each leading to the other; its
+/// teleporters lead to each other; asleep, it keeps its portals, and wakes without its boss.
 #[test]
-fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
+fn a_boss_falls_leaving_its_chest_and_quest_portals_which_outlast_its_sleep() {
     let (removal, sleep_after) = (
         tuning().dungeons.break_removal,
         tuning().dungeons.sleep_after,
@@ -383,14 +401,19 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
         .unwrap();
-    let (_, dungeon) = ground(tier_world).mapped_dungeons().remove(0);
+    let ground = ground(tier_world);
+    let (_, dungeon) = ground.mapped_dungeons().remove(0);
+    let zone = ground
+        .zone_at(dungeon.origin[0], dungeon.origin[2])
+        .unwrap();
+    let biome = ground.recipe().zones[zone].biome;
     let spots = dungeon.spots();
     let (_, boss_at) = spots.iter().find(|(s, _)| *s == Spot::Boss).unwrap();
     let start = Instant::now();
     // Far from it: nothing of it wakes (the open ground's mobs may come).
     assert!(!to(&t.registry.tick(start), 1).iter().any(|event| matches!(
         event,
-        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_")
+        WorldEvent::MobSpawned(view) if view.home == *boss_at
     )));
     // Beside the boss's spot: the boss and two mobs, activated a moment later.
     let here = stand(*boss_at);
@@ -411,15 +434,27 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
     assert_eq!(born.len(), 3, "{woke:?}");
     let boss = born
         .iter()
-        .find(|view| view.kind.starts_with("boss_"))
+        .find(|view| view.home == *boss_at)
         .unwrap()
         .clone();
+    // Its biome's (biomes.yaml): a lair boss, and its mobs' and mini bosses'.
     let data = libretrv_world::data::Data::builtin();
-    assert!(
-        Biome::ALL
-            .iter()
-            .any(|&b| data.mob(data.biome(b).boss).name == boss.kind)
-    );
+    let mobs = data.biome(biome);
+    let names = |draw: &libretrv_world::data::MobDraw| -> Vec<String> {
+        draw.mobs().map(|id| data.mob(id).name.clone()).collect()
+    };
+    assert!(names(&mobs.bosses).contains(&boss.kind), "{}", boss.kind);
+    let others = [
+        names(&mobs.dungeon_mobs),
+        names(mobs.mini_bosses.or(&mobs.dungeon_mobs)),
+    ];
+    for view in born.iter().filter(|view| view.home != *boss_at) {
+        assert!(
+            others.iter().flatten().any(|name| *name == view.kind),
+            "{}",
+            view.kind
+        );
+    }
     // A lair's boss of the tier: 3.8 times an ordinary mob of its level (mob_tiers.yaml).
     assert_eq!(boss.max_health, data.mob_tier(adept).health * 3.8);
     let later = to(&t.registry.tick(start + Duration::from_millis(1_100)), 1);
@@ -461,7 +496,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         now += Duration::from_millis(10);
     }
     assert!(fell, "the boss died");
-    // The chest where it fell, the portal at the completion spot: the world ticks every 40 ms,
+    // The chest where it fell, the quest portals at their spots: the world ticks every 40 ms,
     // and the boss goes 80 ms after its death, before the dungeons are looked at again.
     let mut cleared = Vec::new();
     for step in 1..=25 {
@@ -477,7 +512,7 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
             _ => None,
         })
         .collect();
-    assert_eq!(props.len(), 2, "{cleared:?}");
+    assert_eq!(props.len(), 3, "{cleared:?}");
     // The world map's marks go again (its cleared dungeon marked).
     assert!(
         cleared
@@ -491,47 +526,48 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
             .dungeon_cleared(dungeon.origin)
     );
     assert!(matches!(props[0].0, Prop::Chest(_, KitClass::Lair)));
-    let (_, completion) = spots.iter().find(|(s, _)| *s == Spot::Completion).unwrap();
-    assert_eq!(props[1], (Prop::Completion, stand(*completion)));
-    // A player who comes now is shown them, and the dungeon's teleporter pair.
-    let shown = t.registry.show_mobs(SessionId(1), now).unwrap();
+    let spot = |wanted| stand(spots.iter().find(|(s, _)| *s == wanted).unwrap().1);
+    let (completion, outside) = (spot(Spot::Completion), spot(Spot::Exit));
     assert_eq!(
-        to(&shown, 1)
-            .iter()
-            .filter(|event| matches!(event, WorldEvent::PropSpawned { .. }))
-            .count(),
-        4
+        props[1..],
+        [(Prop::Completion, completion), (Prop::Outside, outside)]
     );
-    // Each end of the pair takes a player beside the other.
+    // A player who comes now is shown them, and the dungeon's teleporters, which stood since she
+    // came near.
+    let shown_props = |t: &Harness, now| {
+        let shown = t.registry.show_mobs(SessionId(1), now).unwrap();
+        let props = to(&shown, 1).into_iter().filter_map(|event| match event {
+            WorldEvent::PropSpawned { entity, prop, .. } => Some((entity, prop)),
+            _ => None,
+        });
+        props.collect::<Vec<_>>()
+    };
+    assert_eq!(shown_props(&t, now).len(), 5);
+    // Each teleporter takes a player to the other's place exactly.
     let ends: Vec<[f32; 3]> = spots
         .iter()
         .filter(|(s, _)| *s == Spot::Teleporter)
         .map(|&(_, at)| stand(at))
         .collect();
     assert_eq!(ends.len(), 2);
-    step(&mut t, [ends[0][0] + 0.5, ends[0][1], ends[0][2]]);
-    let to_other = t.registry.portal_use(SessionId(1), None).unwrap();
-    assert!(
-        (to_other[0] - (ends[1][0] + 1.5)).abs() < 1e-3 && (to_other[2] - ends[1][2]).abs() < 1e-3
-    );
-    // The chest stands with its health; the portal takes a player near it to the dungeon's start
-    // (no exit spot here: above its root's plug), and does nothing for one away from it.
+    for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+        step(&mut t, [from[0] + 0.5, from[1], from[2]]);
+        assert_eq!(t.registry.portal_use(SessionId(1), None), Some(to));
+    }
+    // The chest stands with its health; each quest portal takes a player near it to the other,
+    // and does nothing for one away from it.
     let chest_at = props[0].1;
     assert!(cleared.iter().any(|event| matches!(
         event,
         // The stand-in prefab's MaxHealth.
         WorldEvent::PropSpawned { prop: Prop::Chest(..), health, .. } if *health == 3
     )));
-    let start_cell = start_of(&dungeon);
-    assert_eq!(
-        start_cell,
-        stand([dungeon.origin[0], dungeon.origin[1] + 1, dungeon.origin[2]])
-    );
     step(&mut t, [here[0] + 60.0, here[1], here[2]]);
     assert_eq!(t.registry.portal_use(SessionId(1), None), None);
-    let portal_at = props[1].1;
-    step(&mut t, [portal_at[0] + 1.0, portal_at[1], portal_at[2]]);
-    assert_eq!(t.registry.portal_use(SessionId(1), None), Some(start_cell));
+    for (from, to) in [(completion, outside), (outside, completion)] {
+        step(&mut t, [from[0], from[1], from[2] + 1.0]);
+        assert_eq!(t.registry.portal_use(SessionId(1), None), Some(to));
+    }
     // Three hits break the chest, whatever their damage; it goes a moment later.
     step(&mut t, [chest_at[0] + 0.5, chest_at[1], chest_at[2]]);
     let mut left = Vec::new();
@@ -563,17 +599,11 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         event,
         WorldEvent::PropRemoved { position, .. } if *position == chest_at
     )));
-    let shown = t.registry.show_mobs(SessionId(1), broke).unwrap();
-    assert_eq!(
-        to(&shown, 1)
-            .iter()
-            .filter(|event| matches!(event, WorldEvent::PropSpawned { .. }))
-            .count(),
-        3,
-        "the portal and the teleporters"
-    );
+    let portals = shown_props(&t, broke);
+    assert_eq!(portals.len(), 4, "the quest portals and the teleporters");
+    assert!(portals.iter().all(|(_, prop)| prop.is_portal()));
     let now = broke + Duration::from_millis(200);
-    // Far away for long enough: its mobs and props go.
+    // Far away for long enough: its mobs go, its portals stay.
     step(&mut t, [here[0] + 400.0, here[1] + 40.0, here[2] + 400.0]);
     let away = now + Duration::from_secs(2);
     t.registry.tick(away);
@@ -585,25 +615,98 @@ fn a_boss_falls_leaving_its_chest_and_portal_and_a_dungeon_sleeps() {
         .iter()
         .filter(|event| matches!(event, WorldEvent::PropRemoved { .. }))
         .count();
-    assert_eq!(removed, 3, "the portal and the teleporters: {slept:?}");
-    // Back again: its mobs, not its boss.
+    assert_eq!(removed, 0, "{slept:?}");
+    // Back again: its mobs, not its boss, and the same portals, none stood again.
     step(&mut t, [here[0] + 1.5, here[1], here[2]]);
     let again = to(
         &t.registry.tick(away + sleep_after + Duration::from_secs(3)),
         1,
     );
-    let kinds: Vec<String> = again
+    assert!(
+        !again
+            .iter()
+            .any(|event| matches!(event, WorldEvent::PropSpawned { .. }))
+    );
+    assert_eq!(shown_props(&t, away + sleep_after), portals);
+    let homes: Vec<[i32; 3]> = again
         .iter()
         .filter_map(|event| match event {
-            WorldEvent::MobSpawned(view) if in_dungeon(view.position) => Some(view.kind.clone()),
+            WorldEvent::MobSpawned(view) if in_dungeon(view.position) => Some(view.home),
             _ => None,
         })
         .collect();
-    assert_eq!(kinds.len(), 2, "{again:?}");
-    assert!(kinds.iter().all(|kind| !kind.starts_with("boss_")));
+    assert_eq!(homes.len(), 2, "{again:?}");
+    assert!(!homes.contains(boss_at));
 }
 
-/// A dungeon whose boss finds the world full stays asleep and wakes with it once there is room.
+/// A dungeon's teleporters stand once and go with their map columns, as placed objects do: a
+/// player who left their columns behind and comes back is shown them again, with their ids.
+#[test]
+fn a_dungeons_teleporters_go_again_with_their_columns_and_their_ids() {
+    let stream = Some(StreamSettings { radius: 64 });
+    let store = Store::open_in_memory().unwrap();
+    let mut t = harness_streamed(store, content_with_chest(), kits, stream);
+    let adept = ZoneLevel::new(1).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let row = t.store.worlds().get(world).unwrap().unwrap();
+    let alice = t.account("Alice");
+    t.registry
+        .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
+        .unwrap();
+    let (_, dungeon) = ground(TierWorld::of_row(&row).unwrap())
+        .mapped_dungeons()
+        .remove(0);
+    let ends: Vec<[f32; 3]> = (dungeon.spots().into_iter())
+        .filter(|(spot, _)| *spot == Spot::Teleporter)
+        .map(|(_, at)| stand(at))
+        .collect();
+    // Its teleporters as `events` show them to her, sorted.
+    let shown = |events: &[_]| {
+        let mut shown: Vec<_> = (to(events, 1).into_iter())
+            .filter_map(|event| match event {
+                WorldEvent::PropSpawned {
+                    entity,
+                    prop: Prop::Teleporter,
+                    position,
+                    ..
+                } if ends.contains(&position) => Some((entity, position)),
+                _ => None,
+            })
+            .collect();
+        shown.sort_by_key(|(entity, _)| *entity);
+        shown
+    };
+    // Every column due where she stands.
+    let streamed = |t: &mut Harness| {
+        let mut events = Vec::new();
+        for _ in 0..64 {
+            let batch = t.registry.columns_due(SessionId(1), 64);
+            if batch.is_empty() {
+                return events;
+            }
+            events.extend(batch);
+        }
+        panic!("streaming never settled");
+    };
+    let here = ends[0];
+    step(&mut t, here);
+    assert!(shown(&streamed(&mut t)).is_empty());
+    let start = Instant::now();
+    let stood = shown(&t.registry.tick(start));
+    assert_eq!(stood.len(), 2);
+    // Far off, its columns forgotten; back, they go again with the same teleporters, none made
+    // anew.
+    step(&mut t, [here[0] + 400.0, here[1], here[2]]);
+    assert!(shown(&streamed(&mut t)).is_empty());
+    let check = tuning().dungeons.check;
+    t.registry.tick(start + check);
+    step(&mut t, here);
+    assert!(shown(&t.registry.tick(start + check * 2)).is_empty());
+    assert_eq!(shown(&streamed(&mut t)), stood);
+}
+
+/// A dungeon whose boss finds the world full stays asleep, its teleporters standing, and wakes with
+/// it once there is room.
 #[test]
 fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() {
     let mut t = harness();
@@ -631,11 +734,23 @@ fn a_dungeon_whose_boss_finds_the_world_full_wakes_with_it_once_there_is_room() 
         {}
     }
     let boss_born = |events: &[_]| {
-        to(events, 1).iter().any(
-            |event| matches!(event, WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_")),
-        )
+        to(events, 1)
+            .iter()
+            .any(|event| matches!(event, WorldEvent::MobSpawned(view) if view.home == *boss_at))
     };
-    assert!(!boss_born(&t.registry.tick(start)));
+    // Its teleporters stand all the same.
+    let full = t.registry.tick(start);
+    assert!(!boss_born(&full));
+    let teleporters = to(&full, 1).into_iter().filter(|event| {
+        matches!(
+            event,
+            WorldEvent::PropSpawned {
+                prop: Prop::Teleporter,
+                ..
+            }
+        )
+    });
+    assert_eq!(teleporters.count(), 2);
     t.registry.despawn_mobs(SessionId(1), start).unwrap();
     let later = start + tuning().dungeons.check;
     assert!(boss_born(&t.registry.tick(later)));
@@ -665,8 +780,12 @@ fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
         phases: None,
         wander: None,
     });
-    for biome in Biome::ALL {
-        let kind = data.biome(biome).dungeon_mob;
+    // Every biome's dungeon mobs and mini bosses.
+    let kinds = Biome::ALL.into_iter().flat_map(|biome| {
+        let mobs = data.biome(biome);
+        mobs.dungeon_mobs.mobs().chain(mobs.mini_bosses.mobs())
+    });
+    for kind in kinds {
         let seed = content.mob_seed(kind, 0, MobRole::Normal);
         let mob = MobKind {
             attack: seed.attack,
@@ -709,7 +828,7 @@ fn a_dungeons_mobs_draw_by_their_kinds_plan_never_its_zone_plan() {
         ) {
             match event {
                 WorldEvent::MobSpawned(view)
-                    if in_dungeon(view.position) && !view.kind.starts_with("boss_") =>
+                    if in_dungeon(view.position) && view.home != *boss_at =>
                 {
                     mobs.push(view.entity);
                 }
@@ -979,7 +1098,9 @@ fn opened(
 #[test]
 fn a_blue_line_turret_looks_again_after_ten_seconds_then_shoots_on_its_slot() {
     use libretrv_world::{BlockPos, HitForm, HitKind};
-    let mut t = harness_with(Store::open_in_memory().unwrap(), content_with_fireball());
+    // No open-ground mob comes between Alice and the turrets.
+    let content = without_open_ground(Arc::unwrap_or_clone(content_with_fireball()));
+    let mut t = harness_with(Store::open_in_memory().unwrap(), Arc::new(content));
     let adept = ZoneLevel::new(1).unwrap();
     let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
@@ -1108,6 +1229,31 @@ fn without_open_ground(mut content: libretrv_world::WorldContent) -> libretrv_wo
     content
 }
 
+/// `content` with every roster mob a chaser ([`libretrv_world::mobs::MobAttack::Chase`]): they
+/// come round a player and never swing at her.
+fn chasers_only(mut content: libretrv_world::WorldContent) -> libretrv_world::WorldContent {
+    use libretrv_world::mobs::{MobAttack, MobKind, MobRole};
+    let data = libretrv_world::data::Data::builtin();
+    for (mob, _) in data.roster() {
+        let seed = content.mob_seed(mob, 0, MobRole::Boss);
+        let kind = MobKind {
+            attack: MobAttack::Chase,
+            bounds: seed.bounds,
+            gravity: seed.gravity,
+            reach: seed.reach,
+            moves: Vec::new(),
+            plan: None,
+            zone_plan: None,
+            prefab: Arc::default(),
+            body: None,
+            hit: None,
+            walks: true,
+        };
+        content.mob_kinds.insert(mob, kind);
+    }
+    content
+}
+
 #[test]
 fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_round_her() {
     use libretrv_content::tables::{
@@ -1186,8 +1332,9 @@ fn a_red_mortar_lobs_at_the_player_8_blocks_off_and_its_blast_spares_the_mobs_ro
     };
     let prefabs = Prefabs::from_prefabs([bomb, blast, noaggro]);
     let uses = AbilityUses::from_uses([charm]).with_readiness(&prefabs);
-    // No mob of the open ground walks down the room's edge into her hit window.
-    let content = without_open_ground(Arc::unwrap_or_clone(content())).with_prefabs(prefabs);
+    // Its mobs come round her but never swing, so no mob's hit opens her hit window before the
+    // blast.
+    let content = chasers_only(Arc::unwrap_or_clone(content())).with_prefabs(prefabs);
     let mut t = harness_with(
         Store::open_in_memory().unwrap(),
         Arc::new(content.with_abilities(uses)),
@@ -2415,7 +2562,7 @@ fn lair_cleared(
     }
     let woke = t.registry.tick(start);
     let boss = woke.iter().find_map(|outgoing| match &outgoing.event {
-        WorldEvent::MobSpawned(view) if view.kind.starts_with("boss_") => Some(view.entity),
+        WorldEvent::MobSpawned(view) if view.home == *boss_at => Some(view.entity),
         _ => None,
     });
     let boss = boss.expect("the lair wakes");
@@ -2605,12 +2752,14 @@ fn residents_over(
 
 #[test]
 fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
-    use libretrv_world::spawner::SPAWN_CLEAR;
+    let clear = libretrv_world::data::Data::builtin()
+        .spawn_layers()
+        .arrival_clear();
     let spawner = tuning().spawner;
     let (spawn_check, sleep_after) = (spawner.check, spawner.sleep_after);
     let mut t = harness();
-    let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let uber = ZoneLevel::new(4).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -2630,7 +2779,7 @@ fn each_column_gets_its_residents_once_and_they_sleep_and_wake_as_themselves() {
         let away = (dx * dx + dz * dz).sqrt();
         assert!(away <= spawner.wake_radius + 1.0, "{view:?}");
         assert!(
-            away >= SPAWN_CLEAR - 1.0,
+            away >= clear - 1.0,
             "the spawn's ring stays clear: {view:?}"
         );
     }
@@ -2683,6 +2832,18 @@ fn kill(t: &mut Harness, world: WorldId, victim: &MobView, mut now: Instant) -> 
     now
 }
 
+/// The first of `born` with no other within a strike's reach, which a kill takes alone.
+fn lone(born: &[MobView]) -> MobView {
+    let apart = |a: &MobView, b: &MobView| {
+        let [dx, dz] = [a.position[0] - b.position[0], a.position[2] - b.position[2]];
+        a.entity == b.entity || dx.hypot(dz) > 12.0
+    };
+    let lone = born
+        .iter()
+        .find(|view| born.iter().all(|other| apart(view, other)));
+    lone.expect("a resident alone").clone()
+}
+
 /// The home and kind of each of `views`, sorted.
 fn homes(views: &[MobView]) -> Vec<([i32; 3], String)> {
     let mut homes: Vec<([i32; 3], String)> = views
@@ -2697,8 +2858,9 @@ fn homes(views: &[MobView]) -> Vec<([i32; 3], String)> {
 fn a_killed_resident_never_comes_back() {
     let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
     let mut t = harness();
-    let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    // An Uber world: residents, one alone among them, stand within the wake radius of its spawn.
+    let uber = ZoneLevel::new(4).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -2712,7 +2874,7 @@ fn a_killed_resident_never_comes_back() {
         .position;
     let start = Instant::now();
     let (born, _) = residents_over(&mut t, start, 2, &[]);
-    let victim = born.first().expect("a resident").clone();
+    let victim = lone(&born);
     let now = kill(&mut t, world, &victim, start + spawn_check * 2);
     // Away until the others sleep, then back: the others wake, the killed one does not.
     let far = Position::new(spawn.x + 400.0, spawn.y, spawn.z);
@@ -2737,9 +2899,10 @@ fn a_killed_resident_never_comes_back() {
 #[test]
 fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() {
     let spawn_check = tuning().spawner.check;
-    let adept = ZoneLevel::new(1).unwrap();
+    // An Uber world: residents, one alone among them, stand within the wake radius of its spawn.
+    let uber = ZoneLevel::new(4).unwrap();
     let mut t = harness();
-    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber).unwrap();
     let alice = t.account("Alice");
     let enter = |t: &mut Harness| {
         t.registry
@@ -2749,7 +2912,7 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
     enter(&mut t);
     let start = Instant::now();
     let (born, _) = residents_over(&mut t, start, 2, &[]);
-    let victim = born.first().expect("a resident").clone();
+    let victim = lone(&born);
     let now = kill(&mut t, world, &victim, start + spawn_check * 2);
     // trvd's timer writes the kill; then trvd stops.
     t.registry.flush_due(&mut t.store, now).unwrap();
@@ -2765,7 +2928,7 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
     // Started anew on the same database: the same residents but the killed one.
     let mut t = harness_with(store, content_with_chest());
     assert_eq!(
-        t.registry.fixed_tier_world(&mut t.store, adept).unwrap(),
+        t.registry.fixed_tier_world(&mut t.store, uber).unwrap(),
         world
     );
     enter(&mut t);
@@ -2790,8 +2953,8 @@ fn a_killed_resident_stays_dead_across_a_restart_until_the_world_is_made_anew() 
 fn a_world_reset_brings_the_killed_residents_back() {
     let (spawn_check, sleep_after) = (tuning().spawner.check, tuning().spawner.sleep_after);
     let mut t = harness();
-    let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let uber = ZoneLevel::new(4).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber).unwrap();
     let alice = t.account("Alice");
     t.registry
         .join(&mut t.store, world, SessionId(1), PlayerSeed::new(alice))
@@ -2836,22 +2999,23 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
     use libretrv_world::adventure::dungeons::CLEAR_MARGIN;
     let spawn_check = tuning().spawner.check;
     let mut t = harness();
-    let adept = ZoneLevel::new(1).unwrap();
-    let world = t.registry.fixed_tier_world(&mut t.store, adept).unwrap();
+    let uber = ZoneLevel::new(4).unwrap();
+    let world = t.registry.fixed_tier_world(&mut t.store, uber).unwrap();
     let row = t.store.worlds().get(world).unwrap().unwrap();
     let ground = ground(TierWorld::of_row(&row).unwrap());
     // The cave open to the sky nearest the spawn, and a floor well under its ground.
+    let [sx, sz] = ground.spawn_column();
     let mut grid: Vec<(i32, i32)> = (-400..400)
         .step_by(3)
-        .flat_map(|x| (-400..400).step_by(3).map(move |z| (x, z)))
+        .flat_map(|x| (-400..400).step_by(3).map(move |z| (sx + x, sz + z)))
         .collect();
-    grid.sort_by_key(|&(x, z)| x * x + z * z);
+    grid.sort_by_key(|&(x, z)| (x - sx).pow(2) + (z - sz).pow(2));
     let cave = grid.into_iter().find_map(|(x, z)| {
         if !ground.open(x, z) {
             return None;
         }
         let top = ground.height(x, z);
-        (0..top - 6)
+        (0..top - 12)
             .rev()
             .find(|&y| {
                 ground.solid(x, y - 1, z) && !ground.solid(x, y, z) && !ground.solid(x, y + 1, z)
@@ -2899,7 +3063,7 @@ fn a_player_in_a_cave_wakes_the_residents_of_the_ground_above_and_none_lives_in_
             view.home[1] > ground.height(bx, bz),
             "on the ground's top: {view:?}"
         );
-        assert!(view.home[1] > y + 4, "not in the cave: {view:?}");
+        assert!(view.home[1] > y, "not in the cave: {view:?}");
     }
 }
 
@@ -3077,7 +3241,8 @@ fn sky_harness(content: Arc<libretrv_world::WorldContent>) -> Harness {
         };
         let ground = ground_of(world, sky_kits()).with_quest_marker(marker());
         let spawn = ground.spawn_column();
-        let set = ColumnSet::adventure(ground, [spawn])?;
+        let set =
+            ColumnSet::adventure(ground, [libretrv_world::column_origin(spawn[0], spawn[1])])?;
         let mut config = libretrv_world::InstanceConfig::adventure();
         config.bounds =
             libretrv_store::Aabb::from_corners([-8_192, 0, -8_192], [8_192, 255, 8_192]);
@@ -3353,7 +3518,13 @@ fn the_sky_realms_giants_plants_and_ore_give_its_loot() {
     let glim = breaks(plant, Biome::RadiantIslands)[GLIM];
     assert!((1_640..=1_880).contains(&glim), "{glim} Glim in 4,000");
     assert_eq!(breaks(plant, Biome::RadiantBigIsland).len(), 1);
-    assert!(breaks(plant, Biome::Highlands).is_empty());
+    // A biome without a row of its own: the adventure worlds' one rate (data/loot.yaml
+    // `plants_elsewhere`, 36 %).
+    let elsewhere = breaks(plant, Biome::Highlands)[GLIM];
+    assert!(
+        (1_320..=1_560).contains(&elsewhere),
+        "{elsewhere} Glim in 4,000"
+    );
     let ore = Cell {
         kind: libretrv_world::adventure::ORE_KIND,
         data: 8,

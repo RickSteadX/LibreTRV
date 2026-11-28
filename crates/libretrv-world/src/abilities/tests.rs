@@ -2875,3 +2875,26 @@ fn a_toggles_press_while_its_effects_are_held_is_free_and_its_end_removes_them()
     assert!(told(&rig.begin(4_600, TOGGLE_ITEM, 7, TOGGLE)).is_empty());
     assert_eq!(told(&rig.end(4_610, 7, TOGGLE)), ["-0x5C", "-haste"]);
 }
+
+/// A conveyance's riding abilities go on its rider at the ride, told to everyone, stay through a
+/// ride with the same list and end on foot.
+#[test]
+fn a_conveyances_riding_abilities_hold_while_its_player_rides() {
+    let mut rig = Rig::new(100.0);
+    let riding = || vec![CHARM_EFFECT.to_owned()];
+    let told = |events: &[Outgoing], session, added: bool| {
+        to(events, session).iter().any(|event| match event {
+            WorldEvent::EffectAdded { caster, .. } => added && *caster == OWNER_ENTITY,
+            WorldEvent::EffectRemoved { .. } => !added,
+            _ => false,
+        })
+    };
+    let on = rig.registry.ride_abilities(OWNER, riding(), rig.at(10));
+    assert!(told(&on, OWNER, true) && told(&on, VIEWER, true));
+    assert_eq!(rig.held(), [prefab_key(CHARM_EFFECT)]);
+    let again = rig.registry.ride_abilities(OWNER, riding(), rig.at(20));
+    assert!(again.is_empty());
+    let off = rig.registry.ride_abilities(OWNER, Vec::new(), rig.at(30));
+    assert!(told(&off, OWNER, false) && told(&off, VIEWER, false));
+    assert!(rig.held().is_empty());
+}

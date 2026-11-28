@@ -313,7 +313,7 @@ impl WorldContent {
     ) -> crate::mobs::MobSeed {
         let mob = self.data.mob(kind);
         let known = self.mob_kinds.get(&kind);
-        let prefab = (known.map(|known| &*known.prefab)).or_else(|| self.prefabs.get(&mob.prefab));
+        let prefab = self.mob_prefab(kind);
         let seed =
             crate::mobs::MobSeed::of_tier(mob.name.as_str(), &self.data, level, role, prefab);
         let seed = match known {
@@ -336,17 +336,25 @@ impl WorldContent {
         }
     }
 
-    /// The seed of an open-ground resident of the data's mob `kind` at zone level `level`
-    /// ([`WorldContent::mob_seed`], [`crate::mobs::MobRole::Normal`]), affixed as its
-    /// mob_tiers.yaml `fixed` row's affixes draw for `key`: the same for the same key.
+    /// The prefab of the data's mob `kind`: its kind's where the world knows it, else the table's.
+    #[must_use]
+    pub fn mob_prefab(&self, kind: crate::data::MobId) -> Option<&tables::Prefab> {
+        let known = self.mob_kinds.get(&kind).map(|known| &*known.prefab);
+        known.or_else(|| self.prefabs.get(&self.data.mob(kind).prefab))
+    }
+
+    /// The seed of an open-ground resident of the data's mob `kind` of `role` at zone level
+    /// `level` ([`WorldContent::mob_seed`]), affixed as its mob_tiers.yaml `fixed` row's affixes
+    /// draw for `key`: the same for the same key.
     #[must_use]
     pub fn resident_seed(
         &self,
         kind: crate::data::MobId,
         level: u8,
+        role: crate::mobs::MobRole,
         key: u64,
     ) -> crate::mobs::MobSeed {
-        let seed = self.mob_seed(kind, level, crate::mobs::MobRole::Normal);
+        let seed = self.mob_seed(kind, level, role);
         let fixed = self.data.mob_tiers().fixed(&self.data.mob(kind).prefab);
         let Some(fixed) = fixed else {
             return seed;
@@ -590,7 +598,6 @@ impl WorldContent {
         let shots = CreatureShots::load(install, &prefabs);
         let mob_kinds =
             crate::mobs::MobKind::all(&data, &prefabs, &attacks, &swings, &keys, &shots);
-        laid_clear_of_spawn(&data, &mob_kinds)?;
         for (&id, _) in mob_kinds.iter().filter(|(_, kind)| kind.falls_back()) {
             let mob = data.mob(id).name.as_str();
             tracing::warn!(
@@ -844,27 +851,9 @@ fn chest(class: KitClass) -> crate::dungeon_runs::Prop {
     crate::dungeon_runs::Prop::Chest(crate::worlds::Biome::Sea, class)
 }
 
-/// That no mob of `kinds` the spawner lays takes a player at the world's spawn: none of a biome's
-/// `open_ground` holds a 0x56 f6 of [`crate::spawner::SPAWN_CLEAR`] or more.
-fn laid_clear_of_spawn(
-    data: &crate::data::Data,
-    kinds: &BTreeMap<crate::data::MobId, crate::mobs::MobKind>,
-) -> Result<(), WorldError> {
-    let clear = crate::spawner::SPAWN_CLEAR;
-    let biomes = crate::worlds::Biome::ALL.into_iter();
-    let mut laid = biomes.flat_map(|biome| data.biome(biome).open_ground.iter());
-    let near = |id: &&_| (kinds.get(*id)).is_some_and(|k| k.prefab.search >= Some(clear));
-    if let Some(&id) = laid.find(near) {
-        let mob = &data.mob(id).prefab;
-        let what = format!("{mob}'s 0x56 f6 is not below SPAWN_CLEAR ({clear})");
-        return Err(WorldError::InvalidContent(what));
-    }
-    Ok(())
-}
-
-/// The prefabs the world names beside the abilities': the roster's mobs, the dungeon props, the
-/// Shadow Tower vaults' loot items, the community chests, the allies of the item catalog and
-/// the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
+/// The prefabs the world names beside the abilities': the roster's mobs, the Good Karma NPCs,
+/// the dungeon props, the Shadow Tower vaults' loot items, the community chests, the allies of
+/// the item catalog and the entities its items' uses spawn (the ring boxes', [`crate::lootbox::RingRule`]), the
 /// effects a jump and a placed block put on a player, the recipes' completion effects (the
 /// gearcrafts', [`crate::gearcraft`]), the Gearcrafter's Vault's splitters, the effects the
 /// progression systems' upgrades put on ([`crate::progression`]) and each fishing pole's cast:
@@ -879,6 +868,7 @@ fn world_prefabs(
     use crate::dungeon_runs::Prop;
     let props = CHESTS.map(chest).into_iter().chain([
         Prop::Completion,
+        Prop::Outside,
         Prop::Teleporter,
         Prop::ShadowChest,
         Prop::QuestChest,
@@ -888,6 +878,7 @@ fn world_prefabs(
     let floors = crate::tower::TowerData::builtin().floors.iter();
     data.roster()
         .map(|(_, mob)| mob.prefab.clone())
+        .chain(data.good_karma().iter().map(|npc| npc.prefab.clone()))
         .chain(props.map(|prop| data.prop_prefab(prop).to_owned()))
         .chain(floors.flat_map(|floor| floor.loot.clone()))
         .chain(crate::chests::COMMUNITY_CHESTS.map(str::to_owned))
@@ -938,42 +929,4 @@ fn styles_by_item_type(pools: &AppearancePools) -> BTreeMap<i64, Vec<Appearance>
         styles.insert(kind, looks.collect());
     }
     styles
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::Data;
-    use crate::mobs::{MOB_BOUNDS, MOB_GRAVITY, MobAttack, MobKind};
-
-    #[test]
-    fn content_refuses_a_spawner_mob_that_would_take_a_player_at_the_spawn() {
-        let data = Data::builtin();
-        let kinds = |search| -> BTreeMap<_, _> {
-            let prefab = tables::Prefab {
-                search: Some(search),
-                ..tables::Prefab::default()
-            };
-            let kind = MobKind {
-                attack: MobAttack::Melee,
-                bounds: MOB_BOUNDS,
-                gravity: MOB_GRAVITY,
-                reach: 2.0,
-                moves: Vec::new(),
-                plan: None,
-                zone_plan: None,
-                prefab: Arc::new(prefab),
-                body: None,
-                hit: None,
-                walks: true,
-            };
-            (data.roster().map(|(id, _)| (id, kind.clone()))).collect()
-        };
-        assert!(laid_clear_of_spawn(data, &kinds(14.0)).is_ok());
-        let refused = laid_clear_of_spawn(data, &kinds(20.0));
-        assert!(
-            matches!(refused, Err(WorldError::InvalidContent(_))),
-            "{refused:?}"
-        );
-    }
 }

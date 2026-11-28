@@ -96,6 +96,8 @@ pub struct Decoration {
     /// The block column offsets of its lowest layer, at most [`BASE_PROBES`] of them spread
     /// over it.
     base: Vec<(i32, i32)>,
+    /// The block entity bodies of its cells that carry one, by offset: a prop's plants'.
+    bodies: BTreeMap<[i32; 3], Arc<[u8]>>,
 }
 
 /// The most block columns of a decoration's lowest layer its placing reads the ground under
@@ -145,7 +147,52 @@ impl Decoration {
             columns,
             cells: count,
             base,
+            bodies: BTreeMap::new(),
         }
+    }
+
+    /// A prop cut from captures (trvcap props): every voxel of `blueprint` as the cell it was,
+    /// its type the kind, its colour and flags the data word (red the high byte, the flags from
+    /// bit 24), plants under the sky's light and the rest at a solid cell's, and each record the
+    /// block entity body of its cell (a plant's, [`prefab_body`]).
+    #[must_use]
+    pub fn from_prop(name: impl Into<String>, blueprint: &Blueprint) -> Self {
+        let cells = blueprint.voxels.iter().map(|voxel| {
+            let colour = voxel.colour;
+            let rgb = u32::from(colour.r) << 16 | u32::from(colour.g) << 8 | u32::from(colour.b);
+            let plant = crate::block_kinds::PLANTS.contains(&voxel.block_type)
+                || voxel.block_type == super::harvest::RESOURCE_KIND;
+            let light = if plant {
+                crate::columns::SKY_LIGHT
+            } else {
+                SOLID_LIGHT
+            };
+            let data = rgb | u32::from(voxel.flags) << 24;
+            let cell = Cell {
+                kind: voxel.block_type,
+                data,
+                light,
+            };
+            (voxel.pos, cell)
+        });
+        let mut prop = Self::new(name, cells);
+        let held = |pos: [i32; 3]| {
+            prop.column(pos[0], pos[2])
+                .iter()
+                .any(|&(y, _)| y == pos[1])
+        };
+        let bodies: BTreeMap<[i32; 3], Arc<[u8]>> = (blueprint.entities.iter())
+            .filter(|record| held(record.pos))
+            .map(|record| (record.pos, Arc::from(record.data.as_slice())))
+            .collect();
+        prop.bodies = bodies;
+        prop
+    }
+
+    /// The block entity body its cell at the offset `at` carries, if it carries one.
+    #[must_use]
+    pub fn body(&self, at: [i32; 3]) -> Option<&[u8]> {
+        self.bodies.get(&at).map(|body| &body[..])
     }
 
     /// The decoration of the blueprint `blueprint`, named `name`: the cells of its voxels of
@@ -241,6 +288,12 @@ impl Decoration {
                 fnv(digest, &cell.data.to_le_bytes());
             }
         }
+        for (at, body) in &self.bodies {
+            for value in at {
+                fnv(digest, &value.to_le_bytes());
+            }
+            fnv(digest, body);
+        }
     }
 }
 
@@ -248,12 +301,15 @@ impl Decoration {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Decorations {
     by_name: BTreeMap<String, Arc<Decoration>>,
+    /// The props cut from captures, by family (data/harvest.yaml `props`).
+    props: BTreeMap<String, Vec<Arc<Decoration>>>,
 }
 
 impl fmt::Debug for Decorations {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Decorations")
             .field("decorations", &self.by_name.len())
+            .field("props", &self.props.values().map(Vec::len).sum::<usize>())
             .finish()
     }
 }
@@ -273,10 +329,82 @@ impl Decorations {
                 .filter(|decoration| !decoration.is_empty())
                 .map(|decoration| (decoration.name.clone(), Arc::new(decoration)))
                 .collect(),
+            props: BTreeMap::new(),
         }
     }
 
-    /// Every decoration a biome's growth names
+    /// The decorations with the props `props` too, each with its family; the empty ones left
+    /// out.
+    #[must_use]
+    pub fn with_props(mut self, props: impl IntoIterator<Item = (String, Decoration)>) -> Self {
+        for (family, prop) in props.into_iter().filter(|(_, prop)| !prop.is_empty()) {
+            self.props.entry(family).or_default().push(Arc::new(prop));
+        }
+        self
+    }
+
+    /// The props of the family `family`, in the order given.
+    #[must_use]
+    pub fn props(&self, family: &str) -> &[Arc<Decoration>] {
+        self.props.get(family).map_or(&[], Vec::as_slice)
+    }
+
+    /// The props of a folder `trvcap props` wrote (config `world.props`): each line of its index
+    /// [`PROPS_INDEX`] names a prop and its family, its blueprint `{name}.blueprint` beside it.
+    /// Read as untrusted data: a blueprint past [`PROP_LIMITS`] or that does not decode is left
+    /// out and named in the second list with why.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] when the index cannot be read or a line of it is not an
+    /// entry.
+    pub fn load_props(dir: &std::path::Path) -> Result<LoadedProps, WorldError> {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            name: String,
+            family: String,
+        }
+        let index = dir.join(PROPS_INDEX);
+        let text = std::fs::read_to_string(&index)
+            .map_err(|error| WorldError::InvalidContent(format!("{}: {error}", index.display())))?;
+        let (mut props, mut failed) = (Vec::new(), Vec::new());
+        for (n, line) in text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+        {
+            let entry: Entry = serde_json::from_str(line).map_err(|error| {
+                WorldError::InvalidContent(format!("{} line {}: {error}", index.display(), n + 1))
+            })?;
+            let safe = |part: &str| {
+                !part.is_empty()
+                    && part.len() <= 64
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            };
+            if !safe(&entry.name) || !safe(&entry.family) {
+                failed.push((entry.name, "not a prop's name".to_owned()));
+                continue;
+            }
+            let path = dir.join(format!("{}.blueprint", entry.name));
+            let read = std::fs::metadata(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|meta| {
+                    (meta.len() <= PROP_LIMITS.bytes)
+                        .then_some(())
+                        .ok_or_else(|| format!("over {} bytes", PROP_LIMITS.bytes))
+                })
+                .and_then(|()| std::fs::read(&path).map_err(|error| error.to_string()))
+                .and_then(|bytes| blueprint::decode(&bytes).map_err(|error| error.to_string()))
+                .and_then(|read| PROP_LIMITS.check(&read).map(|()| read));
+            match read {
+                Ok(read) => props.push((entry.family, Decoration::from_prop(entry.name, &read))),
+                Err(why) => failed.push((entry.name, why)),
+            }
+        }
+        Ok((props, failed))
+    }
+
+    /// Every decoration a biome's or a biome path's growth names
     /// ([`BiomeGen::growth`](crate::worlds::BiomeGen::growth)), read from the install's
     /// `blueprints/<name>.blueprint`. A name the install lacks, or whose blueprint keeps no cell,
     /// is left out, and the biomes grow without it.
@@ -318,7 +446,7 @@ impl Decorations {
         self.by_name.len()
     }
 
-    /// Whether there are none.
+    /// Whether there are none, props aside.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
@@ -332,12 +460,72 @@ impl Decorations {
         for decoration in self.by_name.values() {
             decoration.digest(&mut digest);
         }
+        for (family, props) in &self.props {
+            fnv(&mut digest, family.as_bytes());
+            for prop in props {
+                prop.digest(&mut digest);
+            }
+        }
         digest
     }
 }
 
 /// The body of a plant's block entity: the empty binfab object (OBSERVED, module docs).
 pub const PLANT_BODY: [u8; 1] = [0x1E];
+
+/// The props a props folder holds, each with its family, and those it does not read, each with
+/// why ([`Decorations::load_props`]).
+pub type LoadedProps = (Vec<(String, Decoration)>, Vec<(String, String)>);
+
+/// The index of a props folder (`trvcap props`), a line a prop: `{"name", "family", "seen"}`.
+pub const PROPS_INDEX: &str = "props.jsonl";
+
+/// What a prop read from a props folder may hold at most (ours: a giant sunflower is some 26 by
+/// 26 blocks, 42 high and 15,000 cells).
+pub const PROP_LIMITS: PropLimits = PropLimits {
+    bytes: 4 << 20,
+    cells: 100_000,
+    reach: 48,
+    height: 128,
+};
+
+/// The limits a prop is read within ([`PROP_LIMITS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropLimits {
+    /// Its file's bytes.
+    pub bytes: u64,
+    /// Its voxels and records.
+    pub cells: usize,
+    /// How far from its origin along x or z a voxel lies.
+    pub reach: i32,
+    /// Its voxels' `y` from its origin, 0 up to this.
+    pub height: i32,
+}
+
+impl PropLimits {
+    /// Whether `blueprint` lies within them.
+    ///
+    /// # Errors
+    ///
+    /// What it passes.
+    pub fn check(&self, blueprint: &Blueprint) -> Result<(), String> {
+        if blueprint.voxels.len() + blueprint.entities.len() > self.cells {
+            return Err(format!("over {} cells", self.cells));
+        }
+        let within = |[x, y, z]: [i32; 3]| {
+            x.abs() <= self.reach && z.abs() <= self.reach && (0..self.height).contains(&y)
+        };
+        let positions = (blueprint.voxels.iter().map(|voxel| voxel.pos))
+            .chain(blueprint.entities.iter().map(|record| record.pos));
+        if !positions.into_iter().all(within) {
+            return Err(format!(
+                "a cell past {} blocks or {} high",
+                self.reach, self.height
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// A plant: a model cell of `kind` and material value `value` on the surface of a share of a
 /// biome's block columns, its block entity's body [`PLANT_BODY`] or its prefab's. data/biomes.yaml
@@ -401,24 +589,41 @@ impl Plant {
     /// Radiant Ruins carry `plant/bulb_moon` so).
     #[must_use]
     pub fn body(&self) -> Vec<u8> {
-        let Some(prefab) = &self.prefab else {
-            return PLANT_BODY.to_vec();
-        };
-        let mut body = vec![0x08];
-        let mut length = prefab.len();
-        loop {
-            // Seven bits a byte, the high bit for more: the conversion is exact.
-            let byte = (length & 0x7F) as u8;
-            length >>= 7;
-            if length == 0 {
-                body.push(byte);
-                break;
-            }
-            body.push(byte | 0x80);
+        self.prefab
+            .as_deref()
+            .map_or_else(|| PLANT_BODY.to_vec(), prefab_body)
+    }
+}
+
+/// The block entity body of a resource plant or a prop's plant naming its prefab `prefab`: `08`,
+/// the path's length and bytes, `10 00 1E` (OBSERVED: every kind-63 cell of the adventure worlds'
+/// capture, its length 1 + 1 + the path's + 3; 38 of 38 moon bulbs of the Radiant Ruins).
+#[must_use]
+pub fn prefab_body(prefab: &str) -> Vec<u8> {
+    let mut body = vec![0x08];
+    let mut length = prefab.len();
+    loop {
+        // Seven bits a byte, the high bit for more: the conversion is exact.
+        let byte = (length & 0x7F) as u8;
+        length >>= 7;
+        if length == 0 {
+            body.push(byte);
+            break;
         }
-        body.extend_from_slice(prefab.as_bytes());
-        body.extend_from_slice(&[0x10, 0x00, 0x1E]);
-        body
+        body.push(byte | 0x80);
+    }
+    body.extend_from_slice(prefab.as_bytes());
+    body.extend_from_slice(&[0x10, 0x00, 0x1E]);
+    body
+}
+
+/// The prefab a resource plant's body ([`prefab_body`]) names.
+#[must_use]
+pub fn body_prefab(body: &[u8]) -> Option<&str> {
+    let doc = libretrv_content::binfab::parse_sections(body);
+    match doc.sections.first()?.get(0)? {
+        libretrv_content::binfab::Value::Bytes(path) => std::str::from_utf8(path).ok(),
+        _ => None,
     }
 }
 
@@ -448,18 +653,12 @@ pub struct Growth {
     pub kinds: Vec<(String, u32)>,
 }
 
-/// Every name of every biome's growth, sorted, once each.
+/// Every name of every biome's and biome path's growth, sorted, once each.
 pub(super) fn growth_names() -> Vec<&'static str> {
-    let mut names: Vec<&'static str> = Biome::ALL
-        .iter()
-        .flat_map(|biome| {
-            biome
-                .row()
-                .growth
-                .kinds
-                .iter()
-                .map(|(name, _)| name.as_str())
-        })
+    let rows = (Biome::ALL.iter().map(|biome| biome.row()))
+        .chain(crate::worlds::BiomeGen::paths().map(|(_, _, row)| row));
+    let mut names: Vec<&'static str> = rows
+        .flat_map(|row| row.growth.kinds.iter().map(|(name, _)| name.as_str()))
         .collect();
     names.sort_unstable();
     names.dedup();

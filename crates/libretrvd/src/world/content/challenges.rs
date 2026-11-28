@@ -1,8 +1,9 @@
 //! data/challenges.yaml and the hourly schedule it makes of the install's challenges.
 //!
 //! The rotation is every `quest` challenge of the table whose biome paths name a trvd biome
-//! ([`Biome::of_official_path`]), in the table's order, less the file's `off` keys: those trvd
-//! can score, a dungeon cleared in one of its biomes. A run starts every `period_s`, `starts_s`
+//! ([`Biome::of_official_path`]), and every coin game trvd plays (`super::Minigames`, only with
+//! the dungeon archive, whose maps they are played on), in the table's order, less the file's
+//! `off` keys: those trvd can score, a dungeon cleared in one of its biomes or a game's points. A run starts every `period_s`, `starts_s`
 //! past the hour, and lasts `lasts_s`; each period's key is drawn from the keys that fit the
 //! world's tier by the period's number alone, so every world and every restart agrees with no
 //! shared state ([`Schedule::run_at`]).
@@ -103,6 +104,8 @@ struct Rotating {
     biomes: Vec<Biome>,
     /// The zone levels of the worlds it runs in, from and to; `None` for every world.
     tiers: Option<[u8; 2]>,
+    /// Whether it is a coin game, played in its own world through the hub's portal.
+    minigame: bool,
 }
 
 impl Rotating {
@@ -171,10 +174,16 @@ impl Schedule {
     }
 
     /// The schedule of `data` over the table `challenges`: every `quest` whose biome paths name a
-    /// trvd biome, its levels' claims templates of `claims`, and not `off`, in the table's order.
-    /// Each quest left out, and each `off` or `tiers` key the table lacks, is logged once.
+    /// trvd biome and every `minigame` that `plays` takes (a coin game whose map trvd has), its
+    /// levels' claims templates of `claims`, and not `off`, in the table's order. Each quest left
+    /// out, and each `off` or `tiers` key the table lacks, is logged once.
     #[must_use]
-    pub fn new(data: &ChallengesData, challenges: &Challenges, claims: &Claims) -> Self {
+    pub fn new(
+        data: &ChallengesData,
+        challenges: &Challenges,
+        claims: &Claims,
+        plays: &dyn Fn(&str) -> bool,
+    ) -> Self {
         let off = |key: &str| data.off.iter().any(|off| off.eq_ignore_ascii_case(key));
         let tiers = |key: &str| {
             let row = data
@@ -190,8 +199,30 @@ impl Schedule {
         }
         let mut rotation = Vec::new();
         let mut other_kinds = 0;
+        let template = |claim: &str| claims.get(claim).is_some_and(|c| !c.object.is_empty());
         for challenge in &challenges.list {
             let key = challenge.key.as_str();
+            let paid = !challenge.levels.is_empty()
+                && challenge.levels.iter().all(|level| template(&level.claim));
+            if matches!(challenge.goal, ChallengeGoal::Minigame { .. }) && plays(key) {
+                if off(key) {
+                    warn!(%key, "a challenge taken off by data/challenges.yaml, left out");
+                } else if !paid {
+                    warn!(%key, "a coin game whose tiers pay no template claim, left out");
+                } else {
+                    let tiers = tiers(key);
+                    let key = key.to_owned();
+                    let biomes = Vec::new();
+                    let minigame = true;
+                    rotation.push(Rotating {
+                        key,
+                        biomes,
+                        tiers,
+                        minigame,
+                    });
+                }
+                continue;
+            }
             let ChallengeGoal::Quest { biomes: paths } = &challenge.goal else {
                 other_kinds += 1;
                 continue;
@@ -202,9 +233,6 @@ impl Schedule {
                 .collect();
             biomes.sort_unstable();
             biomes.dedup();
-            let template = |claim: &str| claims.get(claim).is_some_and(|c| !c.object.is_empty());
-            let paid = !challenge.levels.is_empty()
-                && challenge.levels.iter().all(|level| template(&level.claim));
             if off(key) {
                 warn!(%key, "a challenge taken off by data/challenges.yaml, left out");
             } else if biomes.is_empty() && !paths.is_empty() {
@@ -214,12 +242,20 @@ impl Schedule {
             } else {
                 let tiers = tiers(key);
                 let key = key.to_owned();
-                rotation.push(Rotating { key, biomes, tiers });
+                let minigame = false;
+                rotation.push(Rotating {
+                    key,
+                    biomes,
+                    tiers,
+                    minigame,
+                });
             }
         }
         info!(
             rotation = rotation.len(),
-            other_kinds, "the hourly challenges trvd runs (kill and minigame not run)"
+            games = rotation.iter().filter(|r| r.minigame).count(),
+            other_kinds,
+            "the hourly challenges trvd runs (kill challenges and the games trvd lacks not run)"
         );
         Self {
             data: data.clone(),
@@ -306,20 +342,31 @@ impl Schedule {
     }
 
     /// The biomes a dungeon cleared counts in for the rotation's `key`, empty for any; `None`
-    /// for a key not in the rotation.
+    /// for a key not in the rotation, and for a coin game, where no dungeon counts.
     #[must_use]
     pub fn biomes(&self, key: &str) -> Option<&[Biome]> {
         let rotating = self
             .rotation
             .iter()
-            .find(|r| r.key.eq_ignore_ascii_case(key))?;
+            .find(|r| r.key.eq_ignore_ascii_case(key) && !r.minigame)?;
         Some(&rotating.biomes)
     }
 
-    /// The bonus classes each player draws a run.
+    /// The bonus classes each player draws a run of `key`: none for a coin game (OBSERVED: 0x250
+    /// f1 empty at its start, where a dungeon run's holds 2).
     #[must_use]
-    pub fn bonus_classes(&self) -> usize {
-        self.data.bonus_classes
+    pub fn bonus_classes(&self, key: &str) -> usize {
+        if self.is_minigame(key) {
+            0
+        } else {
+            self.data.bonus_classes
+        }
+    }
+
+    /// Whether the rotation's `key` is a coin game.
+    #[must_use]
+    pub fn is_minigame(&self, key: &str) -> bool {
+        (self.rotation.iter()).any(|r| r.minigame && r.key.eq_ignore_ascii_case(key))
     }
 
     /// What a bonus class multiplies the points by.
@@ -402,7 +449,7 @@ mod tests {
             list: table,
             ..Challenges::default()
         };
-        Schedule::new(&data, &challenges, &claims())
+        Schedule::new(&data, &challenges, &claims(), &|_| false)
     }
 
     /// 2025-11-24 (a Monday) at `hh:mm` UTC, Unix ms.
@@ -420,7 +467,7 @@ mod tests {
                     &["biome/highlands01", "biome/highlands_oxbow"],
                 ),
                 quest("tundra_quest", &["biome/tundra01"]),
-                quest("neon_quest", &["biome/neoncity01"]),
+                quest("lunar_quest", &["biome/lunar01"]),
                 quest("dragon_quest", &["biome/dragon01"]),
             ]
         };
@@ -456,11 +503,11 @@ mod tests {
     }
 
     #[test]
-    fn the_installs_rotation_is_nine_dungeon_challenges() {
+    fn the_installs_rotation_is_ten_dungeon_challenges() {
         let Some(install) = install() else { return };
         let challenges = Challenges::load(&install).expect("the table reads");
         let claims = Claims::load(&install).expect("the claims read");
-        let built = Schedule::new(ChallengesData::builtin(), &challenges, &claims);
+        let built = Schedule::new(ChallengesData::builtin(), &challenges, &claims, &|_| false);
         let keys: Vec<_> = built.keys().collect();
         let want = [
             "highlands_quest",
@@ -470,6 +517,7 @@ mod tests {
             "tundra_quest",
             "candy_quest",
             "dragon_quest",
+            "neon_quest",
             "dino_quest",
             "giantlands_quest",
         ];
@@ -484,8 +532,10 @@ mod tests {
         for key in keys {
             let biomes = built.biomes(key).expect("in the rotation");
             let stands = ZoneLevel::all().any(|tier| {
-                let there = libretrv_world::worlds::biomes_of(tier);
-                biomes.iter().any(|biome| there.contains(biome))
+                let recipe = libretrv_world::worlds::Recipe::newest(tier);
+                biomes
+                    .iter()
+                    .any(|&biome| recipe.zones.iter().any(|zone| zone.biome == biome))
             });
             assert!(stands, "{key}'s biomes stand in no tier");
         }

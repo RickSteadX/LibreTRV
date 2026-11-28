@@ -21,7 +21,7 @@ gates: {3: 7, 4: 9}
 bonus_classes: 2
 bonus_factor: 3
 # The rotation is every quest challenge of the table whose biome paths name a trvd biome, in the table's order
-# (FACT the table's biome lists; neon_quest drops out, trvd has no Neon City). One key a run, drawn by the period's
+# (FACT the table's biome lists; all ten of the 103-457 install's, neon_quest with Neon City's own ground). One key a run, drawn by the period's
 # start, the same in every world (OBSERVED: the same run in the hub and in worlds of four tiers; the draw is ours).
 # Overrides, both empty by default: `off` takes keys out; `tiers: {key: [from, to]}` keeps a key to worlds of those
 # zone levels (a key with a tiers row never runs in the hub).

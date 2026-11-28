@@ -883,7 +883,7 @@ mod tests {
     #[test]
     fn an_empty_array_of_an_unknown_element_is_refused() {
         // A plain array the schema gives no element type, as the export listed 319 before the
-        // element tags were read out of the exe (spikes/protomap/arraytags.py).
+        // element tags were read out of the exe (the protocol-map pipeline's arraytags.py).
         let array = |element: FieldType, kind: FieldType| FieldDef {
             num: 4,
             kind,

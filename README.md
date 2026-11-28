@@ -45,7 +45,7 @@ Check a configuration without starting the server:
 trvd check-config --config /etc/trvd/trvd.yaml
 ```
 
-Logging follows `RUST_LOG`, for example `RUST_LOG=info,libretrvd::relay=debug`.
+Logging follows `RUST_LOG`, for example `RUST_LOG=info,libretrvd::auth=debug`.
 
 ## Usage
 

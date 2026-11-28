@@ -1,4 +1,4 @@
-# Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
+# Copied from p1-103-455 and extended from the 103-457 exe by the protocol map's export_schema.py.
 # NetEventParams entry kinds (blobs.yaml).
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.

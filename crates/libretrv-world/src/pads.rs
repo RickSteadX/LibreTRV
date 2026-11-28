@@ -78,6 +78,8 @@ pub struct Pads {
     difficulty: Option<Difficulty>,
     class_bonus: Vec<u8>,
     vault: Option<crate::locks::VaultKit>,
+    /// Where players appear when no room run says it ([`Pads::poi`]).
+    arrival: Option<[f32; 3]>,
 }
 
 impl fmt::Debug for Pads {
@@ -122,7 +124,75 @@ impl Pads {
             difficulty: None,
             class_bonus: Vec::new(),
             vault: None,
+            arrival: None,
         })
+    }
+
+    /// The POI `kit`, a one-piece kit unturned ([`libretrv_content::dungeon::load_poi`]), stamped
+    /// with its root at `origin`, as a minigame's map stands: on pad 0, its cells as
+    /// [`PlacedDungeon::poi_cells`] writes them with their records as `record` gives them, and its
+    /// objects; its players appear at `arrival`.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] for a kit of more than one piece, a map that leaves pad 0 or
+    /// the column's height, or a piece whose cells cannot be read.
+    pub fn poi(
+        kit: Arc<Kit>,
+        origin: [i32; 3],
+        source: &dyn PieceSource,
+        record: impl Fn(u16, &[u8]) -> Vec<u8>,
+    ) -> Result<Self, WorldError> {
+        if kit.pieces.len() != 1 {
+            return Err(WorldError::InvalidContent(format!(
+                "{} is no one-piece kit",
+                kit.name
+            )));
+        }
+        let layout = Layout {
+            placed: vec![Placed {
+                piece: 0,
+                turns: 0,
+                offset: [0, 0, 0],
+            }],
+            queries: 0,
+        };
+        let room = PlacedDungeon::new(kit, layout, origin);
+        let (low, high) = room.layout.bounds(&room.kit);
+        let inside = (0..3).all(|axis| {
+            let (low, high) = (low[axis] + origin[axis], high[axis] + origin[axis]);
+            let top = if axis == 1 { COLUMN_HEIGHT } else { PAD };
+            low >= 0 && high < top
+        });
+        if !inside {
+            return Err(WorldError::InvalidContent(format!(
+                "{} stamped at {origin:?} leaves its pad",
+                room.kit.name
+            )));
+        }
+        let cells = room.poi_cells(source, record)?;
+        let objects = room.objects(source)?;
+        Ok(Self {
+            rooms: vec![Arc::new(room)],
+            cells: vec![Arc::new(cells)],
+            objects: vec![objects],
+            stations: Vec::new(),
+            runs: Vec::new(),
+            floor: None,
+            difficulty: None,
+            class_bonus: Vec::new(),
+            vault: None,
+            arrival: None,
+        })
+    }
+
+    /// These rooms with their players appearing at `at`, where no room run says otherwise.
+    #[must_use]
+    pub fn arriving_at(self, at: [f32; 3]) -> Self {
+        Self {
+            arrival: Some(at),
+            ..self
+        }
     }
 
     /// These rooms with the switchable portals of room `from` and those after it standing as cells
@@ -337,8 +407,9 @@ impl Pads {
     /// Where players appear: the first room's arrival ([`RoomRun::arrival`], else [`start_of`]).
     #[must_use]
     pub fn spawn(&self) -> [f32; 3] {
-        let run = self.runs.first();
-        run.map_or_else(|| start_of(&self.rooms[0]), |run| run.arrival)
+        let run = self.runs.first().map(|run| run.arrival);
+        let arrival = run.or(self.arrival);
+        arrival.unwrap_or_else(|| start_of(&self.rooms[0]))
     }
 
     /// The arrival a player at `at` in a run's room marks ([`TowerArrival`]), its pieces' cells

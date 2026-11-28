@@ -25,7 +25,7 @@ pub struct Walk {
     pub interval: Duration,
     /// How much shorter or longer each interval may be drawn.
     pub jitter: Duration,
-    /// The disc around the spawn, in blocks, clipped to [`ADVENTURE_BOUNDS`] (±1024) less 8
+    /// The disc around the spawn, in blocks, clipped to [`ADVENTURE_BOUNDS`] (±8,192) less 8
     /// blocks: trvd refuses a step far past a world's bounds.
     pub radius: f32,
     /// How far above the spawn the players walk, in blocks.
@@ -52,9 +52,9 @@ pub fn ray_bearing(index: usize) -> f32 {
     (index as f32 * golden).rem_euclid(TAU)
 }
 
-/// How far from its corners trvd's tier worlds let a ray go: their bounds, ±4,096 blocks
+/// How far from its corners trvd's tier worlds let a ray go: their bounds, [`ADVENTURE_BOUNDS`]
 /// (trvd's `ADVENTURE_STREAM_BOUNDS`), less [`EDGE`].
-const RAY_BOUNDS: f32 = 4096.0 - EDGE;
+const RAY_BOUNDS: f32 = (ADVENTURE_BOUNDS.1[0] + 1) as f32 - EDGE;
 
 /// How far the ray on `bearing` from `from` goes before it reaches the world's edge: the first
 /// point, in steps of 8 blocks, in the zone of the sea from the edge ring outward
@@ -401,11 +401,11 @@ mod tests {
             radius: 1024.0,
             ..Walk::default()
         };
-        let mut walker = Walker::new(walk, 7, 0, Vec3::new(900.0, 40.0, -900.0));
+        let mut walker = Walker::new(walk, 7, 0, Vec3::new(8_000.0, 40.0, -8_000.0));
         for _ in 0..3_000 {
             walker.advance(Duration::from_millis(205));
             let at = walker.movement(0).position;
-            assert!(at.x.abs() <= 1016.0 && at.z.abs() <= 1016.0, "{at:?}");
+            assert!(at.x.abs() <= 8_184.0 && at.z.abs() <= 8_184.0, "{at:?}");
         }
     }
 }

@@ -168,6 +168,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
                 two_levels: zone.int::<i64>(29)? == crate::protocol::TWO_LEVELS,
                 dungeon_list: zone.text(8).unwrap_or_default(),
                 layers: zone.texts(9),
+                loot: zone.texts(10),
                 clouds: zone.text(18).unwrap_or_default(),
                 unknown: (zone.has(22) || zone.has(26)).then(|| {
                     let f26 = match zone.get(26) {
@@ -200,6 +201,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
         spawn: world.ints(15)?,
         requirement_level: world.int(25)?,
         club: world.int64(17)?,
+        map: world.text(26).unwrap_or_default(),
         scenario: Scenario {
             name: scenario.text(0).unwrap_or_default(),
             loot_tables: scenario.texts(1),
@@ -222,6 +224,7 @@ pub fn parse_world_data(message: &RawMessage) -> Option<WorldDefinition> {
             noise_scale: scenario.floats(7)?,
             ring_random: scenario.flag(3)?,
             zones,
+            combat: scenario.int(18).unwrap_or_default(),
         },
     })
 }

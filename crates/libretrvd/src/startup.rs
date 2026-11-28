@@ -590,7 +590,8 @@ pub fn load_mobs(config: &Config, content: &WorldContent) -> Option<Arc<MobCatal
 }
 
 /// Step 6: the decorations the adventure worlds' ground grows, read from the install's
-/// environment blueprints; `None` on the placeholder content, which has none.
+/// environment blueprints, and the props of `world.props`; `None` on the placeholder content,
+/// which has none.
 ///
 /// # Errors
 ///
@@ -606,7 +607,21 @@ pub fn load_decorations(config: &Config) -> Result<Option<Arc<Decorations>>, Sta
         ))
     };
     let install = Install::open(&config.install.path).map_err(|error| unreadable(&error))?;
-    let decorations = Decorations::load(&install).map_err(|error| unreadable(&error))?;
+    let mut decorations = Decorations::load(&install).map_err(|error| unreadable(&error))?;
+    if let Some(folder) = &config.world.props {
+        let (props, failed) = Decorations::load_props(folder).map_err(|error| {
+            StartupError::Decorations(format!("world.props {}: {error}", folder.display()))
+        })?;
+        for (name, why) in &failed {
+            warn!(prop = name, why, "a prop of world.props did not read");
+        }
+        info!(
+            props = props.len(),
+            unreadable = failed.len(),
+            "the adventure worlds place the props of world.props"
+        );
+        decorations = decorations.with_props(props);
+    }
     Ok(Some(Arc::new(decorations)))
 }
 

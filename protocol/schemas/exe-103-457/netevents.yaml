@@ -5,7 +5,7 @@
 # events and never refuse one. component is field 4 of WORLD_NET_EVENT, the registry index of the
 # component that handles the event (INFERRED, docs/research/protocol-map/net-events.md): given where one
 # component's vtable holds the handlers, and for an event the client only sends, where the S7 catalogue
-# shows it (OBSERVED). Written by spikes/protomap/export_schema.py.
+# shows it (OBSERVED). Written by the protocol map's export_schema.py.
 AcceptOffer: {component: 113, params_handled: [[]], params_sent: [[]]}
 AddExternalVelocityLocal: {component: 23, params_handled: [[vec3f]], params_sent: [[vec3f]]}
 AddFavorite: {component: 362, params_handled: [[int64]], params_sent: [[int64]]}

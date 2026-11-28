@@ -4,8 +4,7 @@
 #   tools/dev-checks.sh [--quick]
 #
 # Runs, in order: cargo fmt --check, clippy and rustdoc with warnings as errors, the whole test
-# suite, a release build of the binaries and tools/ops-selftest.sh (which uses that release
-# trvcap). --quick stops after the tests.
+# suite, a release build of the binaries and tools/ops-selftest.sh. --quick stops after the tests.
 # CARGO_TARGET_DIR moves the builds out of target/; never point it at /tmp (a RAM tmpfs).
 # Stops at the first failing step and exits non-zero.
 set -euo pipefail

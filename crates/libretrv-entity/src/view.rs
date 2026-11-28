@@ -1822,7 +1822,7 @@ mod tests {
         // The protocol map's mockups: a made-up body for every component class the exe
         // registers, from its field visitor (owner-only fields in, never-sent ones out).
         let fixtures =
-            include_str!("../../libretrv-content/tests/fixtures/protomap/components.txt");
+            include_str!("../../libretrv-content/tests/fixtures/protocol-map/components.txt");
         let mut noted = Vec::new();
         let mut read = 0;
         for line in fixtures

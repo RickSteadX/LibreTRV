@@ -1,4 +1,4 @@
-# Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
+# Copied from p1-103-455 and extended from the 103-457 exe by the protocol map's export_schema.py.
 # Chat lines and channel joins, which travel inside both AS envelopes and, for CHAT_MESSAGE, at top level
 # on the world connection and as an embedded struct.
 # One message per key, sorted by name; fields in ascending number. Example values are fake.

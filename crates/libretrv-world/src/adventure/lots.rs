@@ -258,7 +258,7 @@ impl AdventureGround {
             })
             .map_or(0, |slab| slab.lot_sink);
         let floor = median(ground) - sink;
-        if floor <= SEA_LEVEL + 2 {
+        if floor <= SEA_LEVEL.max(self.water_top(x + middle, z + middle)) + 2 {
             return None;
         }
         let outside = |facing: u8| {

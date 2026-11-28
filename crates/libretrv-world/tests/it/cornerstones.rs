@@ -855,7 +855,8 @@ fn lotted() -> Harness {
             let ground = AdventureGround::new(world, crate::worlds::template())?
                 .with_lots(libretrv_world::data::Data::builtin());
             let spawn = ground.spawn_column();
-            let set = ColumnSet::adventure(ground, [spawn])?;
+            let set =
+                ColumnSet::adventure(ground, [libretrv_world::column_origin(spawn[0], spawn[1])])?;
             setup.generator = Box::new(ColumnTerrain::from_set(set, &blocks, spawn)?);
         }
         Ok(setup)

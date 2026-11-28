@@ -1,4 +1,4 @@
-# Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
+# Copied from p1-103-455 and extended from the 103-457 exe by the protocol map's export_schema.py.
 # Messages of the auth server (AS) connection, which also carries the lobby stage.
 # One message per key, sorted by name; fields in ascending number. Example values are fake.
 # S1 means the golden 20261019T153155Z_s1 of STABLE-103-455-A-339046; OBSERVED notes come from it.

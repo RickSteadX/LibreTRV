@@ -21,6 +21,16 @@ use libretrvd::world::content::{BIRTH_COMPONENTS, HUB_TAG, MobCatalog};
 
 use support::*;
 
+/// What `!help` and an unknown name say `!spawn` takes: every mob of the built-in roster, in its
+/// order.
+fn spawn_names() -> String {
+    let names: Vec<&str> = Data::builtin()
+        .roster()
+        .map(|(_, mob)| mob.name.as_str())
+        .collect();
+    format!("!spawn takes {}.", names.join(", "))
+}
+
 const EMAIL_A: &str = "admin.a@example.invalid";
 const EMAIL_B: &str = "player.b@example.invalid";
 const EMAIL_C: &str = "player.c@example.invalid";
@@ -158,29 +168,15 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
     let help = command(&mut admin.as_conn, "!help").await;
     assert_eq!(
         help,
-        "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, \
+        format!(
+            "Commands: !help, !where, !spawn <name> [count 1-5], !despawn, \
          !titan <floor> [normal|hard|ultra] [health %], !floor <1-6>, \
          !dungeon [kit] [normal|hard|ultra], !arrival [list|drop <kit>], !pvp [on|off], \
          !protection [on|off], !probe <kind> <hi> <light>, !stamp <blueprint> [0|90|180|270], \
          !unstamp, !blueprints <prefix>, !pickup, !give <prefab> [count], \
-         !drop <prefab> [count]. \
-         !spawn takes fae, \
-         spider, tortoise, tortoise_small, hoppet, howlug, trex, firefly, boss_highlands, \
-         boss_peaceful, boss_undead, boss_fae, boss_frontier, boss_tundra, boss_candy, \
-         boss_dragon, boss_radiant, boss_dino, boss_giantlands, mushroom, skeleton, ladybug, bee, \
-         skeleton_knight, skeleton_noble, wildfae, wildfae_fighter, fae_spider, scarab, frostfae, \
-         icebeetle, tundra_bee, candy_beetle, candy_bee, lava_skeleton, firebug, radiant_fae, \
-         crystal_spider, trog, jade_beetle, viking_skeleton, shadow_drone, shadow_spider, \
-         shadow_boot, shadow_crab, shadow_king_crab, shadowshroom_knight, shadowshroom_wizard, \
-         shadowshroom_rogue, shadow_spectre, stingshot, shocksting, shadow_bat, shadow_knight, \
-         shredclaw_shadow, shadowshroom_king, shadowshroom_queen, shadow_slugger, \
-         shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, pinata_god, \
-         shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, prophet_eye, \
-         primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, shadow_pinman, \
-         winter_pinman, hydrasnek, moon_pistol, moon_disk, spring_pinata, summer_pinata, \
-         autumn_pinata, winter_pinata, party_animal, crystal_pinata, romancing_pinata, \
-         shamrockin_pinata, bobble_pod, bobble_pod_a, bobble_pod_b, bobble_pod_c, bobble_pod_d, \
-         bobble_pod_e, bobble_pod_f, bobble_pod_g, bobble_pod_h, radiant_giant."
+         !drop <prefab> [count]. {}",
+            spawn_names()
+        )
     );
     let here = command(&mut admin.as_conn, "!where").await;
     let world = harness.server().worlds()[0].id;
@@ -276,24 +272,7 @@ async fn an_admin_spawns_mobs_for_everyone_in_its_world() {
         ),
         (
             "!spawn nobody",
-            "Nothing is called nobody; !spawn takes fae, spider, tortoise, tortoise_small, \
-             hoppet, howlug, trex, firefly, boss_highlands, boss_peaceful, boss_undead, \
-             boss_fae, boss_frontier, boss_tundra, boss_candy, boss_dragon, boss_radiant, \
-             boss_dino, boss_giantlands, mushroom, skeleton, ladybug, bee, skeleton_knight, \
-             skeleton_noble, wildfae, wildfae_fighter, fae_spider, scarab, frostfae, icebeetle, \
-             tundra_bee, candy_beetle, candy_bee, lava_skeleton, firebug, radiant_fae, \
-             crystal_spider, trog, jade_beetle, viking_skeleton, shadow_drone, shadow_spider, \
-             shadow_boot, shadow_crab, shadow_king_crab, shadowshroom_knight, \
-             shadowshroom_wizard, shadowshroom_rogue, shadow_spectre, stingshot, shocksting, \
-             shadow_bat, shadow_knight, shredclaw_shadow, shadowshroom_king, shadowshroom_queen, \
-             shadow_slugger, shadow_skyscourge, dream_monster, spike_walker, weeping_prophet, \
-             pinata_god, shadow_hydrakken, dreadnought, daughter_of_the_moon, spikebot, \
-             prophet_eye, primordial_pinman, autumn_pinman, spring_pinman, summer_pinman, \
-             shadow_pinman, winter_pinman, hydrasnek, moon_pistol, moon_disk, spring_pinata, \
-             summer_pinata, autumn_pinata, winter_pinata, party_animal, crystal_pinata, \
-             romancing_pinata, shamrockin_pinata, bobble_pod, bobble_pod_a, bobble_pod_b, \
-             bobble_pod_c, bobble_pod_d, bobble_pod_e, bobble_pod_f, bobble_pod_g, bobble_pod_h, \
-             radiant_giant.",
+            format!("Nothing is called nobody; {}", spawn_names()).as_str(),
         ),
         ("!where now", "Usage: !where"),
         ("!give", "Usage: !give <prefab> [count]"),
@@ -634,7 +613,7 @@ async fn an_admin_brings_a_floors_titan_with_its_slots_tags_and_level() {
     harness.allow_and_skip(ADMIN, "Admin").await;
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
     // A roster boss whose first sequence is not the basic attack: that sequence's slam in slot 0.
-    command(&mut admin.as_conn, "!spawn boss_radiant").await;
+    command(&mut admin.as_conn, "!spawn punchbot_boss").await;
     let radiant = expect_births(&mut admin.world, 1).await.remove(0);
     assert_eq!(
         slot_paths(&radiant)[0],
@@ -756,7 +735,7 @@ async fn a_titan_is_on_the_world_health_list_from_its_birth_to_its_removal() {
     let mut admin = enter(&harness, ADMIN, EMAIL_A, 1).await;
     // The entry's service after the own entity; then a roster boss, which adds nothing.
     admin.world.expect(wire::WorldServiceState::TYPE_ID).await;
-    command(&mut admin.as_conn, "!spawn boss_radiant").await;
+    command(&mut admin.as_conn, "!spawn punchbot_boss").await;
     expect_births(&mut admin.world, 1).await;
     expect_activations(&mut admin.world, 1).await;
     command(&mut admin.as_conn, "!titan 1").await;

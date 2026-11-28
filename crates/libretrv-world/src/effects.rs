@@ -2207,8 +2207,10 @@ pub(crate) fn lives_one_period(found: &libretrv_content::tables::Effect) -> bool
 
 /// `stats` without any effect's mods ([`crate::stats::Source::Effect`]), and `vitals` within the
 /// maximum they then give when they held any: a player takes its stats and health to its next
-/// world without the effects it left behind (module docs).
+/// world without the effects it left behind (module docs), and on foot, as its client arrives
+/// ([`StatSheet::ride`]).
 pub(crate) fn without_effects(mut stats: StatSheet, mut vitals: Vitals) -> (StatSheet, Vitals) {
+    stats.ride(Vec::new());
     if stats.clear_effects() {
         vitals.follow(stats.max_health());
     }

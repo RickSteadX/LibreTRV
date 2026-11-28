@@ -11295,14 +11295,12 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     let wires = |components: &[(u64, Vec<u8>)]| -> Vec<u64> {
         components.iter().map(|(wire, _)| *wire).collect()
     };
-    assert_eq!(
-        wires(&components),
-        [0x194, 0x84, protocol::CONVEYANCE_COMPONENT]
-    );
-    // The others get the same, gliding without a slot: they keep the mount.
+    // Her own client is told no kind: it picks its own.
+    assert_eq!(wires(&components), [0x194, 0x84]);
+    // The others get the conveyance too, gliding without a slot: they keep the mount.
     let gliding = protocol::conveyance_body(protocol::WINGS_KIND, None);
     let told = update_components(&theirs);
-    assert_eq!(wires(&told), wires(&components));
+    assert_eq!(wires(&told), [0x194, 0x84, protocol::CONVEYANCE_COMPONENT]);
     assert_eq!(told[2].1, gliding);
     let (added, _) = map_patches(&drain(&mut to_alice), 41, 0);
     let [(on, prefab, _)] = &added[..] else {
@@ -11322,7 +11320,6 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     let global = 400 + i64::try_from(*slot).unwrap();
     let entries = bound(&components[1].1).unwrap().entries;
     assert_eq!(entries, [(29, Change::Update(Val::Int(global)))]);
-    assert_eq!(components[2].1, gliding);
     // While she flies, the launcher's begin and shot fire.
     push(&f, begin(cannon, 1, CANNON), t0);
     let (origin, direction) = ([103.5, 86.0, 64.5], [1.0, 0.0, 0.0]);
@@ -11353,7 +11350,7 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     assert_eq!(bar.patch(0, 0).unwrap().entries, [(*slot, empty)]);
     let entries = bound(&components[1].1).unwrap().entries;
     assert_eq!(entries, [(29, Change::Update(Val::Int(-1)))]);
-    assert_eq!(components[2].1, protocol::conveyance_body(0, None));
+    assert_eq!(components.len(), 2);
     // Touchdown's landing in its client's order. A glide's fold before its
     // landing move waits for the ground, so that the block trigger it laid runs.
     let path = |name: &str| prefab_key(&format!("abilities/zq/gl4_{name}"));
@@ -11490,10 +11487,10 @@ fn a_conveyance_fires_glides_swims_and_sails_as_its_rider_plays_it() {
     let seat = Seat::Puppet { visible: true };
     let (mut to_alice, _) = f.join_seat(1, alice, 41, seat);
     let (mut to_bob, _) = f.join_seat(2, bob, 42, seat);
-    // Above the sea past the world's edge, in its top cell, a layer down, back up, out.
+    // Above the Sea of Regret past the world's edge, in its top cell, a layer down, back up, out.
     let sea_level = SEA_LEVEL as f32;
     for y in [3.0, 0.4, -0.6, 0.4, 2.0] {
-        f.moved(1, [3_000.5, sea_level + y, 40.5]);
+        f.moved(1, [7_000.5, sea_level + y, 40.5]);
     }
     for told in [drain(&mut to_alice), drain(&mut to_bob)] {
         let field = |state: &ComponentView<'_>, num| match state.get(0, num) {
@@ -14011,7 +14008,8 @@ fn a_no_ride_ends_the_ride_once_refuses_rides_and_clears_at_the_off_press_and_de
     };
     let mount = |state| [Param::Uint(state), Param::Int(12)];
     let on_foot = protocol::conveyance_update(41, protocol::ON_FOOT, None, 0);
-    let alone = vec![vec![on_foot.clone()]];
+    // Her own client is told the hide mask alone (`ride_on`).
+    let alone = vec![vec![protocol::hide_mask_update(41, 0)]];
     client.answer(&mut f, net_event::SET_CLIENT_MOUNTED, &mount(1));
     drain(&mut to_bob);
     f.host.think(&mut f.store, client.base + ms(100));
@@ -21835,7 +21833,12 @@ fn challenge_fixture_with(more: &[(&str, &str)]) -> Fixture {
         level_rewards: vec![Vec::new(); 12],
         ..MasteryTable::default()
     };
-    let schedule = Schedule::new(ChallengesData::builtin(), &content.challenges, &claims);
+    let schedule = Schedule::new(
+        ChallengesData::builtin(),
+        &content.challenges,
+        &claims,
+        &|_| false,
+    );
     content.claims = claims;
     let content = Arc::new(content);
     let mut f = Fixture::start_with_content(None, Arc::new(entry), None, FIRST_ID, content);

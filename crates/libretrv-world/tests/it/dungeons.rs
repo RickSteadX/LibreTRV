@@ -211,25 +211,22 @@ fn private_dungeon_kits_assemble_and_stand_in_the_worlds() {
     }
 }
 
-/// trvd's own lairs from the install, when `TRV_INSTALL` names one: both read, assemble and
-/// stand in a world's biomes.
-/// A peaceful starting zone takes its tier's outpost, each with an adventure giver: Highlands up to
-/// Elite, Frontier for Master, Candy for the Uber tiers (OBSERVED in Novice, Master and Uber worlds).
+/// A starting zone takes its outpost's pad, as the official worlds' starting zones name theirs
+/// (OBSERVED): the Highlands' at Novice, the Cursed Vale's at Elite, Neon City's at Uber 3, the
+/// Sundered Uplands' from Uber 7; trvd's own recipes' starting zones their tier's.
 #[test]
-fn a_starting_zone_takes_its_tiers_outpost() {
-    use libretrv_world::worlds::{Biome, ZoneLevel};
+fn a_starting_zone_takes_its_outposts_pad() {
+    use libretrv_world::worlds::ZoneLevel;
+    use libretrv_world::worlds::official::AdventureWorlds;
     let data = &KitData::builtin().spawn_shrines;
     let pad = |tier| {
-        data.pad_of(ZoneLevel::new(tier).unwrap(), Biome::Peaceful)
-            .to_owned()
+        let outpost = AdventureWorlds::builtin().outpost(ZoneLevel::new(tier).unwrap());
+        data.pad_of(outpost.unwrap()).to_owned()
     };
     assert_eq!(pad(0), "shrine/highlands/spawn_pad_01");
-    assert_eq!(pad(2), "shrine/highlands/spawn_pad_01");
-    assert_eq!(pad(3), "shrine/frontier/spawn_pad_01");
-    assert_eq!(pad(4), "shrine/candy/spawn_pad_01");
-    assert_eq!(pad(15), "shrine/candy/spawn_pad_01");
-    let tundra = data.pad_of(ZoneLevel::new(9).unwrap(), Biome::Tundra);
-    assert_eq!(tundra, "shrine/tundra/spawn_pad_01");
+    assert_eq!(pad(2), "shrine/death/spawn_pad_01");
+    assert_eq!(pad(6), "shrine/neoncity/spawn_pad_01");
+    assert_eq!(pad(15), "shrine/giantlands/spawn_pad_01");
 }
 
 /// The archive's spawn pads, when `TRV_DUNGEON_ARCHIVE` names its `poi` folder: every pad
@@ -267,6 +264,97 @@ fn private_spawn_pads_read_with_their_objects() {
     assert!(!placed.contains("sign_tutorial_tip"));
 }
 
+/// The portals of every kit of the dungeons, the archive and the cut lairs, when `TRV_DUNGEONS`,
+/// `TRV_DUNGEON_ARCHIVE` and `TRV_LAIRS` name them, over 8 layouts a kit (libretrv_world::dungeon_runs::PortalPlan): a
+/// layout of 2 or more teleporter spots stands one teleporter on each, its quest portals one on
+/// each completion and outside spot; each ring is one cycle over all of its portals, each
+/// leading to another's place, never its own (a lone quest portal its own), no two on one cell.
+/// Counts only.
+#[test]
+fn private_kits_portals_ring_and_each_lands_on_its_partner() {
+    use libretrv_world::dungeon_runs::{Portal, PortalPlan, Prop};
+    use libretrv_world::dungeons::PlacedDungeon;
+    let mut kits: Vec<Arc<Kit>> = Vec::new();
+    if let Ok(dir) = std::env::var("TRV_DUNGEONS") {
+        let (dungeons, _) = load_kits(Path::new(&dir), &KitLimits::DEFAULT).unwrap();
+        kits.extend(dungeons.into_iter().map(Arc::new));
+    }
+    if let Ok(root) = std::env::var("TRV_DUNGEON_ARCHIVE") {
+        let kinds = &KitData::builtin().kinds;
+        let (archive, _) = load_archive(Path::new(&root), kinds, &KitLimits::DEFAULT).unwrap();
+        kits.extend(archive.into_iter().map(Arc::new));
+    }
+    if let Ok(folder) = std::env::var("TRV_LAIRS") {
+        let (lairs, _) = load_lairs(Path::new(&folder), &KitLimits::DEFAULT).unwrap();
+        kits.extend(lairs.into_iter().map(Arc::new));
+    }
+    if kits.is_empty() {
+        return;
+    }
+    // Following `ring` from its first portal: the places met before coming back.
+    let cycle = |ring: &[Portal]| {
+        let mut met: Vec<[f32; 3]> = ring.iter().take(1).map(|portal| portal.at).collect();
+        while let Some(next) = ring.iter().find(|portal| Some(&portal.at) == met.last()) {
+            if next.to == met[0] || met.len() > ring.len() {
+                break;
+            }
+            met.push(next.to);
+        }
+        met.len()
+    };
+    let (mut layouts, mut teleporters, mut quest) = (0, 0, 0);
+    for kit in &kits {
+        for seed in 0..8 {
+            let Some(layout) = assemble(kit, seed) else {
+                continue;
+            };
+            layouts += 1;
+            let dungeon = PlacedDungeon::new(Arc::clone(kit), layout, [0, 64, 0]);
+            let spots = dungeon.spots();
+            let count = |wanted| spots.iter().filter(|(spot, _)| *spot == wanted).count();
+            let plan = PortalPlan::of(&dungeon);
+            let ends = count(Spot::Teleporter);
+            let label = format!("{} seed {seed}", kit.name);
+            assert_eq!(
+                plan.teleporters.len(),
+                if ends < 2 { 0 } else { ends },
+                "{label}"
+            );
+            let (done, out) = (count(Spot::Completion), count(Spot::Exit));
+            assert_eq!(plan.quest.len(), done + out, "{label}");
+            let props = plan.quest.iter().map(|portal| portal.prop);
+            let wanted = [(Prop::Completion, done), (Prop::Outside, out)];
+            let wanted = wanted
+                .into_iter()
+                .flat_map(|(prop, n)| std::iter::repeat_n(prop, n));
+            assert!(props.eq(wanted), "{label}");
+            for ring in [&plan.teleporters, &plan.quest] {
+                assert_eq!(cycle(ring), ring.len(), "{label}");
+                let cells: BTreeSet<[i64; 3]> = ring
+                    .iter()
+                    .map(|p| p.at.map(|v| v.floor() as i64))
+                    .collect();
+                assert_eq!(cells.len(), ring.len(), "{label}: two on a cell");
+                for portal in ring.iter() {
+                    assert!(ring.iter().any(|other| other.at == portal.to), "{label}");
+                    assert!(ring.len() == 1 || portal.to != portal.at, "{label}");
+                }
+            }
+            (teleporters, quest) = (
+                teleporters + plan.teleporters.len(),
+                quest + plan.quest.len(),
+            );
+        }
+    }
+    println!(
+        "{} kits, {layouts} layouts: {teleporters} teleporters, {quest} quest portals",
+        kits.len()
+    );
+    assert!(layouts > 0);
+}
+
+/// trvd's own lairs from the install, when `TRV_INSTALL` names one: both read, assemble and
+/// stand in a world's biomes.
 #[test]
 fn trvds_own_lairs_stand_in_a_world() {
     let Some(root) = crate::common::install_root() else {
@@ -329,7 +417,7 @@ fn made_up_archive(root: &Path, more: &[(&str, &str)]) {
         ("lair/luminopolis/combat/blimp", "blimp"),
         ("shrine/fae/recipe", "recipe"),
         ("shrine/unity", "unity_shrine"),
-        ("lair/spires/hideout", "hideout"),
+        ("lair/test/hideout", "hideout"),
         ("geode/x", "x"),
     ];
     for (folder, manifest) in kits.iter().chain(more) {
@@ -364,8 +452,8 @@ fn an_archives_kits_load_by_path_into_their_draws_and_an_admin_places_one() {
             "lair/candy/cookie [Candy] Lair None",
             "lair/highlands/keep [Highlands] Lair None",
             "lair/highlands/tomb [Highlands] Lair None",
-            "lair/luminopolis/combat/blimp [Radiant] Lair None",
-            "lair/spires/hideout [] Lair Some(NoBiome)",
+            "lair/luminopolis/combat/blimp [NeonCity] Lair None",
+            "lair/test/hideout [] Lair Some(NoBiome)",
             "lair/undead/crypt [Undead] Lair Some(PieceMissing)",
             "shrine/fae/recipe [Fae] Recipe None",
             "shrine/unity [] Crowd Some(NoBiome)",
@@ -428,7 +516,7 @@ fn an_archives_lairs_stand_in_their_biomes_and_an_events_kits_only_while_it_is_l
     let tree = Path::new("dungeons/snowfest_tree_candy");
     kit(root.path(), tree, "snowfest_tree_candy", "room");
     std::fs::write(root.path().join(tree).join("room.blueprint"), piece(0x31)).unwrap();
-    // Each biome and kit standing in the map's rings of an Uber 1 world, which holds Candy,
+    // Each biome and kit standing in the map's rings of an Uber 2 world, which holds Candy,
     // Highlands and Frontier, the events `live` on.
     let stands = |live: &[String]| {
         let files = || Arc::new(FilePieces::new(KitLimits::DEFAULT));
@@ -437,7 +525,7 @@ fn an_archives_lairs_stand_in_their_biomes_and_an_events_kits_only_while_it_is_l
         let kinds = &KitData::builtin().kinds;
         let (archive, _) = load_archive(root.path(), kinds, limits).unwrap();
         let kits = Kits::new(dungeons, files(), live).join(Kits::archive(archive, files(), live));
-        let world = TierWorld::new(ZoneLevel::new(4).unwrap(), 42);
+        let world = TierWorld::new(ZoneLevel::new(5).unwrap(), 42);
         let ground = AdventureGround::new(world, crate::worlds::template())
             .unwrap()
             .with_dungeons(kits);
@@ -453,7 +541,7 @@ fn an_archives_lairs_stand_in_their_biomes_and_an_events_kits_only_while_it_is_l
     assert!(has(&off, Biome::Highlands, "lair/highlands/tomb"));
     let never = [
         "shrine/unity",
-        "lair/spires/hideout",
+        "lair/test/hideout",
         "lair/undead/crypt",
         "lair/candy/cakecandle",
         "lair/frontier/shadowseve_pumpkin",

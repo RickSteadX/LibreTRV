@@ -21,6 +21,7 @@ mod flask;
 mod flow;
 mod gear;
 mod ground_rules;
+mod harvest;
 mod hub_layout;
 mod inventory;
 mod light;

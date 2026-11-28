@@ -28,8 +28,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use libretrv_content::kiwi::Cell;
 
-use super::super::ore::{NodeLayer, OreGround, Place};
-use super::super::{BiomeGround, biomes_around, fractal};
+use super::super::ore::{NodeKind, OreGround, OreLayer, OreTable, Place};
+use super::super::{BiomeGround, fractal, layers_around};
 use crate::columns::{FNV_START, fnv};
 use crate::worldgen::mix;
 use crate::worlds::{Biome, Recipe, SKY_LEVEL, ZoneLevel, ZoneRole};
@@ -216,6 +216,8 @@ pub struct Land {
     layout: ZoneLayout,
     recipe: Recipe,
     zones: Vec<ZoneLand>,
+    /// Per zone index, the ore layers it lists; none for a bare zone.
+    ore: Vec<Vec<&'static OreLayer>>,
     seed: u64,
     /// A digest of its zones' numbers, for the profile id.
     digest: u64,
@@ -245,10 +247,17 @@ impl Land {
             .collect::<Vec<_>>();
         let mut digest = FNV_START;
         fnv(&mut digest, format!("{zones:?}").as_bytes());
+        let ore = (recipe.zones.iter().zip(&zones))
+            .map(|(zone, land)| match land {
+                ZoneLand::Bare => Vec::new(),
+                _ => OreTable::builtin().of_zone(zone),
+            })
+            .collect();
         Self {
             layout,
             recipe: recipe.clone(),
             zones,
+            ore,
             seed: mix(seed ^ 0x5C7_1A4D),
             digest,
             hex_zones: Mutex::default(),
@@ -478,19 +487,20 @@ impl OreGround for Land {
         SKY_LEVEL
     }
 
-    fn biome_at(&self, x: i32, z: i32) -> Option<Biome> {
-        Land::biome_at(self, x, z)
+    fn lists(&self, layer: &OreLayer, x: i32, z: i32) -> bool {
+        self.zone_at(x, z)
+            .is_some_and(|zone| (self.ore[zone].iter()).any(|held| std::ptr::eq(*held, layer)))
     }
 
-    fn biomes_near(&self, x: i32, z: i32) -> Vec<Biome> {
+    fn layers_near(&self, x: i32, z: i32) -> Vec<&'static OreLayer> {
         let home = Hex::at(x as f32, z as f32, self.layout.hex_size());
-        biomes_around(home, |hex| self.zone_of(hex), &self.recipe)
+        layers_around(home, |hex| self.zone_of(hex), &self.ore)
     }
 
     /// A surface seed on a column's top natural cell where it is grass or dirt: no other seed
     /// stands on the islands (OBSERVED, every node on a top surface).
-    fn anchor(&self, layer: &NodeLayer, _draw: u64, x: i32, z: i32) -> Option<i32> {
-        if layer.place != Place::Surface {
+    fn anchor(&self, kind: &NodeKind, _draw: u64, x: i32, z: i32) -> Option<i32> {
+        if kind.place != Place::Surface {
             return None;
         }
         let (y, natural) = self.natural_top(x, z)?;

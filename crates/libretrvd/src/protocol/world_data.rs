@@ -32,14 +32,19 @@
 //! | zone | f0, f1, f2, f6, f11, f14, f15, f17, f24 | name, biome, level, lighting, colour, map flag, effects, tags, key | FACT and OBSERVED, as the schema marks each |
 //! | zone | f5, f13 | music, map sprite | FACT, the exe's tables; OBSERVED forms |
 //! | zone | f29 | 1 for a zone whose dungeons stand on two levels | FACT; OBSERVED in the two-level biome |
-//! | zone | f8, f9, f18, f22, f26 | the Sky Realm's: its dungeon list, layers, clouds and two UNKNOWN numbers; left out elsewhere | OBSERVED |
+//! | zone | f8, f9, f10, f18, f22, f26 | an official zone's: its dungeon list, layers, loot tables, clouds and two UNKNOWN numbers; left out in trvd's own recipes | OBSERVED |
 //! | scenario | f0, f1, f6 | the Sky Realm's: its name, the global loot tables and its respawn service; left out elsewhere | OBSERVED |
+//! | scenario | f18 | a coin game's combat mode, 2 Minigame; left out elsewhere | FACT, OBSERVED |
+//! | world | f26 | a coin game's map; left out elsewhere | OBSERVED |
 //!
 //! An adventure world of a tier gets its definition from its recipe
 //! ([`WorldDefinition::adventure`]), in the forms the official worlds of a tier hold (OBSERVED,
 //! a capture of three worlds of levels 0, 3 and 12): its name key
 //! `<the level's key> $AdventureWorld`, the scenario's name `adventureportal_zonelevel_<level>`,
 //! the display key `$AdventureWorld`, mode 12, the level in f14 and f25 and the spawn's `y` -1.
+//! From recipe version 4 its zones are the official world's of its tier, each with every field
+//! of its template (data/adventure_worlds.yaml) and the live events' layers
+//! ([`libretrv_world::worlds::Recipe::with_events`]).
 //!
 //! The Shadow Tower's lobby and a run's world get one zone over the whole world
 //! ([`WorldDefinition::tower`]): mode 12, which the client takes (OBSERVED), the tower's keys
@@ -53,6 +58,12 @@
 //! `SkyRealm` the scenario's f0, the five global loot tables in f1, the respawn service
 //! `respawn_releasable` in f6, mode 12, level 4, and each zone's f8, f9, f18, f22 and f26
 //! ([`libretrv_world::worlds::SKY_ZONES`]).
+//!
+//! A coin game's world ([`WorldDefinition::minigame`]) is the official one's (OBSERVED, the
+//! captured game's whole `WORLD_DATA`): `$Minigame` in f7 and the display key, the portal key
+//! `minigame_pickup` its scenario name, `Minigame` the scenario's f0, the global loot tables, its
+//! five services, mode 14, level 0 with no requirement level, hexes of 200, its three empty zones,
+//! combat mode 2 and its map in f26.
 //!
 //! A club's world ([`WorldDefinition::club`]) names its club in f17,
 //! which the client's club checks compare (FACT); its mode is its world type, 11 Home or 15
@@ -137,6 +148,75 @@ const GLOBAL_LOOT_TABLES: [&str; 5] = [
 /// is `respawn_hub`).
 pub const SKY_RESPAWN: (&str, &str) = ("respawn_controller", "respawn_releasable");
 
+/// A coin game's name and display key, world definition f7 and scenario f19 (OBSERVED).
+pub const MINIGAME_DISPLAY: &str = "$Minigame";
+
+/// A coin game's scenario name, world definition f10 and the world change's portal key
+/// (OBSERVED: `WORLD_TRANSFER` f6 and the portal's 0x134 f20).
+pub const MINIGAME_SCENARIO: &str = "minigame_pickup";
+
+/// A coin game's scenario f0 (OBSERVED).
+const MINIGAME_SCENARIO_NAME: &str = "Minigame";
+
+/// Scenario f10 of a coin game's world, the world type Minigame (OBSERVED 14).
+pub const MINIGAME_MODE: i32 = 14;
+
+/// Scenario f18 of a coin game: the combat mode Minigame (FACT: the scenario visitor
+/// `FUN_140948080` keeps it as the combat mode, 0 None, 1 PVP, 2 Minigame; OBSERVED 2).
+const MINIGAME_COMBAT: i32 = 2;
+
+/// A coin game's scenario f6: its services by name and kind (OBSERVED).
+const MINIGAME_SERVICES: [(&str, &str); 5] = [
+    ("respawn_controller", "respawn_minigame"),
+    ("minigame_pickup", "minigame_pickup"),
+    ("minigame_rules_pickup", "minigame_rules_pickup"),
+    ("minigame_arena_pickup", "minigame_arena_pickup"),
+    ("scoreboard", "scoreboard"),
+];
+
+/// A coin game's zones: name, placement mode, its numbers, map sprite and key (OBSERVED: the
+/// centre a ring zone, two plains of one hex each, all `biome/empty` with the battle lighting
+/// and clouds, the coin music and the tag `pvp`).
+const MINIGAME_ZONES: [(&str, ZoneRule, i32, &str); 3] = [
+    (
+        "$Objective_CTFBattlefield",
+        ZoneRule::new(Placement::Fixed, 0, 0),
+        36,
+        "minigame/minigame_center",
+    ),
+    (
+        "$Objective_OpenPlains",
+        ZoneRule::new(Placement::Ring, 1, 1),
+        10,
+        "minigame/minigame_plains",
+    ),
+    (
+        "$Objective_OpenPlains",
+        ZoneRule::new(Placement::Ring, 2, 2),
+        10,
+        "minigame/minigame_plains",
+    ),
+];
+
+/// A coin game's zones' look: biome, lighting, music, clouds, map colour (`0xRRGGBBAA`) and tag
+/// (OBSERVED).
+const MINIGAME_LOOK: [&str; 5] = [
+    "biome/empty",
+    "prefabs/zonelighting/battle",
+    "Set_state_music_type_minigame_coin",
+    "prefabs/zoneclouds/battle",
+    "pvp",
+];
+
+/// See [`MINIGAME_LOOK`].
+const MINIGAME_COLOUR: u32 = 0x45B7_BF00;
+
+/// A coin game's zones' f22 and f26 (OBSERVED 1 and 0.0, UNKNOWN meaning).
+const MINIGAME_ZONE_UNKNOWN: (i32, f32) = (1, 0.0);
+
+/// A coin game's grid: hexes of 200, noise of 300, no jitter, ring zones drawn (OBSERVED).
+const MINIGAME_GRID: (f32, f32) = (200.0, 300.0);
+
 /// The world service class of scenario f6's elements (FACT, the exe's name).
 const SERVICE_CLASS: &str = "ScenarioService";
 
@@ -166,6 +246,8 @@ pub struct WorldDefinition {
     pub requirement_level: i32,
     /// f17: a club's world's club, 0 for none (and left out).
     pub club: i64,
+    /// f26: a coin game's map, empty for none (and left out).
+    pub map: String,
     /// f8: the scenario.
     pub scenario: Scenario,
 }
@@ -194,6 +276,8 @@ pub struct Scenario {
     pub ring_random: bool,
     /// f2: the zones, in the order the layout takes them.
     pub zones: Vec<Zone>,
+    /// f18: the combat mode, 0 for none (and left out).
+    pub combat: i32,
 }
 
 /// A zone: its placement and how the client shows it.
@@ -231,6 +315,8 @@ pub struct Zone {
     pub dungeon_list: String,
     /// f9: `biome/gen/...` generation layers, or none (left out).
     pub layers: Vec<String>,
+    /// f10: loot tables (`LootTable_Biome_*`), or none (left out).
+    pub loot: Vec<String>,
     /// f18: a `prefabs/zoneclouds/...` path, or empty (left out).
     pub clouds: String,
     /// f22 and f26, UNKNOWN: an official zone's values, left out for trvd's own.
@@ -257,6 +343,7 @@ impl Zone {
             two_levels: false,
             dungeon_list: String::new(),
             layers: Vec::new(),
+            loot: Vec::new(),
             clouds: String::new(),
             unknown: None,
         }
@@ -274,7 +361,7 @@ impl WorldDefinition {
             .zones
             .iter()
             .map(|zone| {
-                let look = &zone.biome.row().look;
+                let look = zone.look();
                 let official = zone.official;
                 Zone {
                     rule: zone.rule,
@@ -289,11 +376,10 @@ impl WorldDefinition {
                     effects: look.weather.clone().unwrap_or_default(),
                     tags: zone.tags.iter().map(|&tag| tag.to_owned()).collect(),
                     key: zone.key(),
-                    two_levels: zone.biome.row().two_levels,
-                    dungeon_list: official.map_or("", |o| o.dungeon_list).to_owned(),
-                    layers: (official.map_or(&[][..], |o| o.layers).iter())
-                        .map(|&layer| layer.to_owned())
-                        .collect(),
+                    two_levels: zone.two_levels(),
+                    dungeon_list: official.map_or("", |o| &o.dungeon_list).to_owned(),
+                    layers: zone.layers.iter().map(|&layer| layer.to_owned()).collect(),
+                    loot: official.map_or(Vec::new(), |o| o.loot.clone()),
                     clouds: look.clouds.clone().unwrap_or_default(),
                     unknown: official.map(|o| (o.f22, o.f26)),
                 }
@@ -318,6 +404,7 @@ impl WorldDefinition {
             spawn: [spawn[0], -1, spawn[1]],
             requirement_level: level,
             club: 0,
+            map: String::new(),
             scenario: Scenario {
                 name: if sky { SKY_SCENARIO_NAME } else { "" }.to_owned(),
                 loot_tables: (GLOBAL_LOOT_TABLES.iter())
@@ -334,6 +421,7 @@ impl WorldDefinition {
                 noise_scale: recipe.noise_scale,
                 ring_random: recipe.ring_random,
                 zones,
+                combat: 0,
             },
         }
     }
@@ -370,6 +458,7 @@ impl WorldDefinition {
             spawn: [spawn[0], -1, spawn[1]],
             requirement_level: level.unwrap_or(NO_ZONE_LEVEL),
             club: 0,
+            map: String::new(),
             scenario: Scenario {
                 name: String::new(),
                 loot_tables: Vec::new(),
@@ -382,6 +471,7 @@ impl WorldDefinition {
                 noise_scale: [1.0; 2],
                 ring_random: false,
                 zones: vec![zone],
+                combat: 0,
             },
         })
     }
@@ -422,6 +512,7 @@ impl WorldDefinition {
             spawn: [spawn[0], -1, spawn[1]],
             requirement_level: 0,
             club,
+            map: String::new(),
             scenario: Scenario {
                 name: String::new(),
                 loot_tables: Vec::new(),
@@ -433,6 +524,58 @@ impl WorldDefinition {
                 noise_scale: layout.noise_scale,
                 ring_random: layout.ring_random,
                 zones: vec![zone],
+                combat: 0,
+            },
+        }
+    }
+
+    /// The definition of a coin game's world, whose id on the wire is `id` and seed `seed`, on the
+    /// map `map` (the table's path), its spawn's column at `spawn` (module docs).
+    #[must_use]
+    pub fn minigame(id: i64, seed: u32, map: &str, spawn: [i32; 2]) -> Self {
+        let [biome, lighting, music, clouds, tag] = MINIGAME_LOOK;
+        let zones = MINIGAME_ZONES
+            .iter()
+            .map(|&(name, rule, sprite, key)| Zone {
+                biome: biome.to_owned(),
+                lighting: lighting.to_owned(),
+                music: music.to_owned(),
+                colour: MINIGAME_COLOUR,
+                sprite,
+                on_map: true,
+                tags: vec![tag.to_owned()],
+                key: key.to_owned(),
+                clouds: clouds.to_owned(),
+                unknown: Some(MINIGAME_ZONE_UNKNOWN),
+                ..Zone::bare(rule, name.to_owned())
+            })
+            .collect();
+        let (hex, noise) = MINIGAME_GRID;
+        Self {
+            id,
+            name: MINIGAME_DISPLAY.to_owned(),
+            scenario_name: MINIGAME_SCENARIO.to_owned(),
+            seed,
+            cell_seeds: CellSeeds::Integer,
+            level: 0,
+            spawn: [spawn[0], -1, spawn[1]],
+            requirement_level: NO_ZONE_LEVEL,
+            club: 0,
+            map: map.to_owned(),
+            scenario: Scenario {
+                name: MINIGAME_SCENARIO_NAME.to_owned(),
+                loot_tables: GLOBAL_LOOT_TABLES.iter().map(|&t| t.to_owned()).collect(),
+                services: (MINIGAME_SERVICES.iter())
+                    .map(|&(name, kind)| (name.to_owned(), kind.to_owned()))
+                    .collect(),
+                display: MINIGAME_DISPLAY.to_owned(),
+                mode: MINIGAME_MODE,
+                hex_size: [hex; 2],
+                jitter_factor: 0.0,
+                noise_scale: [noise; 2],
+                ring_random: true,
+                zones,
+                combat: MINIGAME_COMBAT,
             },
         }
     }
@@ -487,6 +630,9 @@ impl WorldDefinition {
         if self.club != 0 {
             world.set(17, Val::I64(self.club)).expect(IN_SCHEMA);
         }
+        if !self.map.is_empty() {
+            world.set(26, Val::Str(self.map.clone())).expect(IN_SCHEMA);
+        }
         world.encode()
     }
 }
@@ -517,6 +663,11 @@ impl Scenario {
                 })
                 .collect();
             scenario.set(6, Val::List(services)).expect(IN_SCHEMA);
+        }
+        if self.combat != 0 {
+            scenario
+                .set(18, Val::Int(i64::from(self.combat)))
+                .expect(IN_SCHEMA);
         }
         scenario
             .set(2, Val::List(zones))
@@ -580,6 +731,10 @@ impl Zone {
         if !self.layers.is_empty() {
             let layers = self.layers.iter().cloned().map(Val::Str).collect();
             zone.set(9, Val::List(layers)).expect(IN_SCHEMA);
+        }
+        if !self.loot.is_empty() {
+            let loot = self.loot.iter().cloned().map(Val::Str).collect();
+            zone.set(10, Val::List(loot)).expect(IN_SCHEMA);
         }
         if !self.clouds.is_empty() {
             zone.set(18, Val::Str(self.clouds.clone()))

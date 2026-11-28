@@ -421,7 +421,7 @@ mod tests {
         // The protocol map's mockups: a made-up body for every component class the exe
         // registers, owner-only fields in (view.rs reads them all as their classes).
         let fixtures =
-            include_str!("../../libretrv-content/tests/fixtures/protomap/components.txt");
+            include_str!("../../libretrv-content/tests/fixtures/protocol-map/components.txt");
         let schema = Schema::get();
         let (mut mocked, mut changed, mut shrunk) = (Vec::new(), Vec::new(), 0);
         for line in fixtures

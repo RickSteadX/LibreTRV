@@ -328,7 +328,7 @@ impl Instance {
 
     /// The Loot key or an interaction of the player of `session` at `now`: the waves
     /// of the totem `named`, or without one of the nearest, that may start within the dungeons'
-    /// `portal_reach` begin, else a Dark Heart's quest so ([`Instance::use_heart`]); `None` when
+    /// `interact_reach` begin, else a Dark Heart's quest so ([`Instance::use_heart`]); `None` when
     /// none does (or the player is dead), so that a portal in reach takes the key.
     pub(crate) fn use_skulls(
         &mut self,
@@ -336,7 +336,7 @@ impl Instance {
         named: Option<EntityId>,
         now: Instant,
     ) -> Option<Vec<Outgoing>> {
-        let reach = self.content().data.tuning().dungeons.portal_reach;
+        let reach = self.content().data.tuning().dungeons.interact_reach;
         let player = self.sim.players.get(&session)?;
         let at = player.position.to_array();
         if player.death.is_some() {

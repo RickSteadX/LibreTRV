@@ -1988,6 +1988,22 @@ impl Registry {
         pads: Pads,
         label: &str,
     ) -> Result<WorldId, WorldError> {
+        self.open_pads(store, pads, label, WorldKind::Run)
+    }
+
+    /// [`Registry::open_run`] for a world of `kind`: a run's, or a minigame's
+    /// ([`WorldKind::Minigame`], its map on pad 0, [`Pads::poi`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Registry::open_run`].
+    pub fn open_pads(
+        &mut self,
+        store: &mut Store,
+        pads: Pads,
+        label: &str,
+        kind: WorldKind,
+    ) -> Result<WorldId, WorldError> {
         let mut n = 1u32;
         let name = loop {
             let name = format!("{label}-{n}");
@@ -1999,7 +2015,7 @@ impl Registry {
         let pads = Arc::new(pads);
         let spec = WorldSpec {
             pads: Some(&pads),
-            ..WorldSpec::new(&name, WorldKind::Run, None)
+            ..WorldSpec::new(&name, kind, None)
         };
         let mut setup = self.factory.setup(&spec)?;
         setup.initial_objects.extend(pads.objects());
@@ -2019,19 +2035,20 @@ impl Registry {
         made
     }
 
-    /// Ends the run's worlds that have had no player for `linger` at `now`, counted from the
-    /// first call that finds one empty since it was made or its last player left: each is
-    /// unloaded and deleted with its rows (`libretrv_store::Worlds::delete`, audited with
-    /// [`RegistryOptions::server`]). Returns them.
+    /// Ends the worlds of `kind` (a run's or a minigame's) that have had no player for `linger`
+    /// at `now`, counted from the first call that finds one empty since it was made or its last
+    /// player left: each is unloaded and deleted with its rows (`libretrv_store::Worlds::delete`,
+    /// audited with [`RegistryOptions::server`]). Returns them.
     pub fn end_idle_runs(
         &mut self,
         store: &mut Store,
         now: Instant,
         linger: std::time::Duration,
+        kind: WorldKind,
     ) -> Vec<WorldId> {
         let mut ended = Vec::new();
         for (&world, instance) in &self.instances {
-            if instance.world().kind != WorldKind::Run {
+            if instance.world().kind != kind {
                 continue;
             }
             let since = *self.vacant.entry(world).or_insert(now);
@@ -3564,6 +3581,70 @@ impl Registry {
         events
     }
 
+    /// An object of `spec` stands in `world` for the server where none does yet, past the guard
+    /// (a gameplay write, not audited), shown to every player who holds its column: the hub's
+    /// minigame portal while its challenge runs. A store that refuses is logged and nothing stands.
+    pub fn stand_object(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        spec: &ObjectSpec,
+    ) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let valid = crate::objects::check_object(&spec.path, spec.rotation).is_ok();
+        if !valid || instance.object_at(spec.cell).is_some() {
+            return Vec::new();
+        }
+        let new = NewObject {
+            path: spec.path.clone(),
+            pos: spec.cell.to_array(),
+            rotation: spec.rotation,
+            owner: None,
+            item: None,
+        };
+        match store.objects().place(world, &new) {
+            Ok(placed) => instance.add_object(ObjectView::from(placed)).1,
+            Err(error) => {
+                warn!(world = %world, %error, "a server's object is left out");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The server's objects of `world` whose prefab `of` takes go from the store and the world
+    /// (a gameplay write, not audited), taken from every player's view. A store that refuses is
+    /// logged and the object stays.
+    pub fn take_objects(
+        &mut self,
+        store: &mut Store,
+        world: WorldId,
+        of: impl Fn(&str) -> bool,
+    ) -> Vec<Outgoing> {
+        let Some(instance) = self.instances.get_mut(&world) else {
+            return Vec::new();
+        };
+        let ids: Vec<ObjectId> = (instance.objects())
+            .filter(|object| object.owner.is_none() && !object.is_fixture() && of(&object.path))
+            .map(|object| object.id)
+            .collect();
+        let mut events = Vec::new();
+        for id in ids {
+            if let Err(error) = store.objects().remove(id) {
+                warn!(world = %world, %error, "a server's object stays");
+                continue;
+            }
+            events.extend(
+                instance
+                    .take_object(id)
+                    .into_iter()
+                    .flat_map(|(_, gone)| gone),
+            );
+        }
+        events
+    }
+
     /// The object at `cell` of `world` goes from the store and the world, and one of `path`
     /// stands in its cell in its turn, the server's, shown to every player who holds its column.
     /// A store that refuses is logged, the object left, or gone.
@@ -3696,7 +3777,7 @@ impl Registry {
 
     /// The Loot key or an interaction of the player of `session` at `now` at a run's room's Cursed
     /// Skulls ([`crate::skulls`]): the waves of the totem `named`, or without one of the nearest,
-    /// that may start within tuning.yaml's `dungeons.portal_reach` begin, their mobs told to every
+    /// that may start within tuning.yaml's `dungeons.interact_reach` begin, their mobs told to every
     /// player there; `None` when none does (or the player is in no world, or dead).
     pub fn use_skulls(
         &mut self,
@@ -3995,7 +4076,8 @@ impl Registry {
                 let instance = self.located_mut(session)?;
                 let cell = instance.cell_at(pos, instance.is_open());
                 let seed = instance.own_sprout(session, pos);
-                let tag = instance.own_grown(session, pos);
+                let tag = (instance.own_grown(session, pos))
+                    .or_else(|| instance.generated_plant_tag(pos));
                 (cell, seed, tag, instance.break_block(session, pos, tool))
             };
             if let (
@@ -4269,6 +4351,41 @@ impl Registry {
             let tags = [&[plant.tag][..], item.map_or(&[][..], |def| &def.tags)].concat();
             events.extend(self.drop_tags(world, session, plant.pos, &tags, now, "a harvest's"));
         }
+        Some(events)
+    }
+
+    /// `session`'s player used the object `entity` a harvest layer shows at `now`
+    /// (crate::adventure::harvest): a wild plant's interactive whose requirements it meets
+    /// harvests it (`Instance::harvest_wild`), its harvest tag's rolls and its plant item's
+    /// tags' (0xD4) falling for the player at its cell, as a garden plant's harvest. `None` for any
+    /// other entity, a plant gone or a requirement unmet.
+    pub fn harvest_wild(
+        &mut self,
+        session: SessionId,
+        entity: EntityId,
+        now: Instant,
+    ) -> Option<Vec<Outgoing>> {
+        use crate::adventure::harvest::{Form, wild_cell};
+        let world = self.world_of(session)?;
+        // Its interactive's interaction requirements (0x1DE), as a garden plant's harvest tests
+        // them (`Registry::upkeep_met`; the client's usable check, FACT `FUN_14067f520`).
+        let [x, y, z] = wild_cell(entity.0)?;
+        let ground = self.instance(world)?.adventure_ground()?;
+        let grown = ground.harvest_in([x, z], [x, z]);
+        let plant = grown.into_iter().find(|plant| plant.at == [x, y, z])?;
+        let Form::Wild { interactive, .. } = &plant.plant.form else {
+            return None;
+        };
+        let upkeep = self.content.plants.upkeep(interactive);
+        if upkeep.is_some_and(|upkeep| !self.meets(session, &upkeep.requirements, &|_| None, 0)) {
+            return None;
+        }
+        let instance = self.instances.get_mut(&world)?;
+        let (pos, tag, plant, mut events) = instance.harvest_wild(session, entity)?;
+        let content = Arc::clone(&self.content);
+        let item = content.items.get(&plant);
+        let tags = [&[tag][..], item.map_or(&[][..], |def| &def.tags)].concat();
+        events.extend(self.drop_tags(world, session, pos, &tags, now, "a wild plant's"));
         Some(events)
     }
 

@@ -171,7 +171,7 @@ impl Instance {
     }
 
     /// The Loot key of the player of `session` at `now` at the nearest Dark Heart that may start
-    /// within the dungeons' `portal_reach`, or the one `named`: its quest starts; `None` when none
+    /// within the dungeons' `interact_reach`, or the one `named`: its quest starts; `None` when none
     /// may (or the player is dead).
     pub(crate) fn use_heart(
         &mut self,
@@ -179,7 +179,7 @@ impl Instance {
         named: Option<EntityId>,
         now: Instant,
     ) -> Option<Vec<Outgoing>> {
-        let reach = self.content().data.tuning().dungeons.portal_reach;
+        let reach = self.content().data.tuning().dungeons.interact_reach;
         let player = self.sim.players.get(&session)?;
         if player.death.is_some() {
             return None;

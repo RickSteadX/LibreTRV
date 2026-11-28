@@ -1,8 +1,8 @@
 //! Destination guard: every TCP connection this crate opens goes to a loopback or private address.
 //!
-//! The runbooks promise that `trv-hc` never talks to the official servers
-//! (`docs/runbooks/S1-official-capture.md` "Never"). This module keeps that promise in code. It is hard-coded on purpose: there is no flag, environment variable,
-//! configuration field or feature that widens it.
+//! `trv-hc` never talks to the official servers. This module keeps that promise in code. It is
+//! hard-coded on purpose: there is no flag, environment variable, configuration field or feature
+//! that widens it.
 //!
 //! Allowed, judged on the address itself:
 //!

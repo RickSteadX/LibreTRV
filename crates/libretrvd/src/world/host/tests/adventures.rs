@@ -353,7 +353,8 @@ fn a_spawn_shrines_giver_gives_its_adventure() {
         ..
     } = shrine_world(vec![(ID.into(), 1.0)]);
     let session = SessionId(1);
-    assert_eq!(all, 7);
+    // The official Novice world's eight starting hexes.
+    assert_eq!(all, 8);
     let giver = givers[0];
 
     f.host.world_interaction(&mut f.store, session, giver, 5);

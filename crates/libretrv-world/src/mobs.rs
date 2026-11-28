@@ -1124,8 +1124,10 @@ fn cast_ends(keys: &CreatureKeys, creature: &Prefab, cast: &SelfCast) -> Option<
 
 /// What a mob is where it is born, which its tier's stats scale by (mob_tiers.yaml's `roles`,
 /// [`TierStats::of`]). The official server's rule for a spawn's role was not found (UNKNOWN);
-/// trvd's is each caller's, from the births' tags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// trvd's is each caller's, from the births' tags. Data names a role as mob_tiers.yaml's `roles`
+/// do (`mini_boss`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MobRole {
     /// An ordinary mob: a column's resident, a dungeon's or a run room's.
     Normal,
@@ -1141,10 +1143,14 @@ pub enum MobRole {
     /// A large dungeon's boss (INFERRED from the births' tags: `elite boss dungeon killquest
     /// quest` and a trophy tag).
     DungeonBoss,
-    /// A world boss (`affixes elite worldboss`); unused, as trvd has no world boss.
+    /// A world boss (`affixes elite worldboss`): an open-ground mob promoted or of a world boss's
+    /// prefab ([`crate::spawner::SpawnLayers::birth`]).
     WorldBoss,
     /// A boss's clone (`clone noaffix nokillcredit noloot`, its `spawnclonemultiple`).
     Clone,
+    /// An elite of the shadow invasion, a `shadow_knight` (its prefab's tag `elite` and three the
+    /// invasion adds).
+    Elite,
 }
 
 impl MobRole {
@@ -1170,6 +1176,7 @@ impl MobRole {
             Self::DungeonBoss => &roles.dungeon_boss,
             Self::WorldBoss => &roles.world_boss,
             Self::Clone => &roles.clone,
+            Self::Elite => &roles.elite,
         }
     }
 
@@ -1470,6 +1477,17 @@ impl MobSeed {
         if scale.is_finite() && scale > 0.0 {
             self.scale = scale;
             self.bounds = self.bounds.map(|side| side * scale);
+        }
+        self
+    }
+
+    /// This seed drawn `factor` times larger again, its box with it (an open-ground world boss's or
+    /// quest elite's, [`crate::spawner::Birth`]).
+    #[must_use]
+    pub fn drawn(mut self, factor: f32) -> Self {
+        if factor.is_finite() && factor > 0.0 {
+            self.scale *= factor;
+            self.bounds = self.bounds.map(|side| side * factor);
         }
         self
     }

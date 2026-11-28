@@ -13,11 +13,16 @@ adventurine: item/currency/adventurine_01
 boost_base: 100
 
 # The zone tags of an adventure's `zonetag` requirement that name a trvd biome by another word (ours, after the
-# biome's display name); every other tag is matched against the biome's own name (`highlands`, `tundra`, ...).
-# Neon City, the Forbidden Spires, Luminopolis, the Treasure Isles and the Delve have no trvd biome, so their
-# adventures cannot progress in play (an admin's `adventure.complete` still pays them).
+# biome's display name; the tags OBSERVED on the official zones, data/adventure_worlds.yaml); every other tag is
+# matched against the biome's own name (`highlands`, `tundra`, ...). Luminopolis matches all of Neon City, its biome
+# (ours). The Delve has no trvd biome, so its adventures cannot progress in play (an admin's `adventure.complete`
+# still pays them).
 zone_aliases:
   Jurassic Jungle: dino
+  Forbidden Spires: spires
+  Treasure Isles: pirate
+  neon city: neoncity
+  luminopolis: neoncity
 
 # The objective types whose progress trvd sees, each with the hook that moves it (ours). A type not listed is
 # accepted and tracked but never progresses in play: adventurecompleted counts other adventures' completions;

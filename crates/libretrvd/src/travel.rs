@@ -13,6 +13,9 @@
 //! - a placed portal's interaction (`BeginOrQueueInteraction` naming it, which the client sends
 //!   with its checks passed, FACT `FUN_1408cc970`), where its 0x134 leads to a world trvd serves
 //!   ([`portal_destination`]): the world host asks for it ([`Trip`], [`serve_trips`]);
+//! - the hub's coin game portal while its challenge runs: a game's world, the open one whose
+//!   lobby has a seat for the run, else one made now ([`serve_minigame`]), gone once its players
+//!   have ([`end_idle_minigames`]);
 //! - the club window's ENTER CLUB, on the AS: `SD_JOIN_WORLD {0: 4, 2: the club's world}` (FACT
 //!   `FUN_14030c970`), into the club's own world, served on its first entry ([`serve_club`]) and
 //!   unloaded once it has had nobody in it for data/clubs.yaml's `world.linger_s`
@@ -74,6 +77,8 @@ pub(crate) enum Destination {
     Club(ClubId),
     /// The Sky Realm, the Radiant Ruins, made on its first visit ([`serve_sky`]).
     SkyRealm,
+    /// The coin game of the hub's run ([`serve_minigame`]).
+    Minigame,
 }
 
 /// `SD_ATLAS_JOIN` field 0: the chosen item's id, `portalmapitem` f2 (FACT, the atlas's builder
@@ -437,6 +442,59 @@ pub(crate) async fn serve_run(
     .await
 }
 
+/// The game of the coin game the hub's run is now, for a player on its way in: the open one while
+/// its lobby has a seat for it, else one made now ([`WorldHost::serve_minigame`]) and open from
+/// then on; either way a fresh linger. `Err` holds the refusal's code: no coin game runs, or its
+/// world cannot be made.
+async fn serve_minigame(shared: &Arc<Shared>) -> Result<Arc<Instance>, i32> {
+    let Some(minigames) = &shared.minigames else {
+        return Err(protocol::WORLD_NOT_FOUND);
+    };
+    let held = shared
+        .challenge_override
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let run = shared
+        .schedule
+        .run_with(&held, crate::tower::now_ms(), None);
+    let Some(run) = run.filter(|run| minigames.plays(&run.key)) else {
+        return Err(protocol::WORLD_NOT_FOUND);
+    };
+    let _creating = shared.worlds.creation_lock().lock().await;
+    let open = *shared
+        .open_minigame
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(instance) = open.and_then(|world| served(shared, world)) {
+        let (world, wanted) = (instance.world.id, run.clone());
+        let seat = move |_: &mut Store, host: &mut WorldHost| host.minigame_seat(world, &wanted);
+        if instance.host.call_world(seat).await.unwrap_or(false) {
+            instance
+                .host
+                .post_world(move |_, host| host.keep_minigame(world));
+            return Ok(instance);
+        }
+    }
+    let (key, wanted) = (run.key.clone(), run.clone());
+    let instance = serve_made(shared, "a coin game", move |store, host| {
+        host.serve_minigame(store, &key, run)
+    })
+    .await?;
+    let world = instance.world.id;
+    let seat = move |_: &mut Store, host: &mut WorldHost| {
+        host.keep_minigame(world);
+        host.minigame_seat(world, &wanted)
+    };
+    let _ = instance.host.call_world(seat).await;
+    *shared
+        .open_minigame
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(world);
+    info!(world = %world, port = instance.port, "a coin game's world is served");
+    Ok(instance)
+}
+
 /// The world `make` makes on the world host, served on the next free world port; `what` names it
 /// in the log. The caller holds the creation lock. `Err` holds the refusal's code.
 async fn serve_made<F>(shared: &Arc<Shared>, what: &str, make: F) -> Result<Arc<Instance>, i32>
@@ -531,6 +589,34 @@ where
     }
 }
 
+/// Ends the coin games' worlds that have had no player for data/minigames.yaml's `linger_s` at
+/// the instant `now` gives ([`WorldHost::end_idle_minigames`]): their rows deleted, their ports
+/// freed.
+pub(crate) async fn end_idle_minigames<F>(shared: &Shared, now: F)
+where
+    F: Fn() -> Instant + Clone + Send + 'static,
+{
+    if shared.minigames.is_none() {
+        return;
+    }
+    let ended = {
+        // Never between a game's making and its serving, which hold the lock.
+        let _creating = shared.worlds.creation_lock().lock().await;
+        let ends = shared.worlds.hosts().into_iter().map(|host| {
+            let now = now.clone();
+            async move {
+                host.call_world(move |store, host| host.end_idle_minigames(store, now()))
+                    .await
+                    .unwrap_or_default()
+            }
+        });
+        futures::future::join_all(ends).await
+    };
+    for world in ended.into_iter().flatten() {
+        shared.worlds.stop(world).await;
+    }
+}
+
 /// Ends the hubs and adventure worlds that have expired at the Unix second `now` and have no
 /// player ([`WorldHost::end_expired_worlds`]): their rows deleted, their ports and slots freed.
 pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
@@ -552,7 +638,7 @@ pub(crate) async fn end_expired_worlds(shared: &Shared, now: i64) {
     }
 }
 
-/// Runs [`end_idle_runs`], [`end_idle_club_worlds`] and [`end_expired_worlds`] every
+/// Runs [`end_idle_runs`], [`end_idle_minigames`], [`end_idle_club_worlds`] and [`end_expired_worlds`] every
 /// [`RUN_CHECK`] until trvd shuts down.
 pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
     let watched = Arc::clone(shared);
@@ -563,6 +649,7 @@ pub(crate) fn watch_worlds(shared: &Arc<Shared>) {
                 () = watched.shutdown.cancelled() => break,
                 _ = check.tick() => {
                     end_idle_runs(&watched, Instant::now).await;
+                    end_idle_minigames(&watched, Instant::now).await;
                     end_idle_club_worlds(&watched, Instant::now).await;
                     end_expired_worlds(&watched, unix_now()).await;
                 }
@@ -630,6 +717,7 @@ async fn change(shared: &Arc<Shared>, session: &Arc<Session>, to: Destination) -
         Destination::Run(world) => {
             served(shared, world).filter(|instance| instance.world.kind == WorldKind::Run)
         }
+        Destination::Minigame => Some(serve_minigame(shared).await?),
         Destination::Club(club) => {
             if !crate::clubs::admits(shared, session, club) {
                 return Err(protocol::WORLD_NOT_FOUND);

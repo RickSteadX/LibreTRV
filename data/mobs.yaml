@@ -36,41 +36,196 @@ roster:
       walk_slow: 0.4                                           # OBSERVED: round or away from its target
       cast_ms: 850                                             # OBSERVED: each shot's slow
       cast_slow: 0.6                                           # OBSERVED
-  # The dungeons' bosses: a _boss prefab of the install whose name fits the biome.
-  - {name: boss_highlands, prefab: npc/biped_death_knight_boss}        # ours
-  - {name: boss_peaceful, prefab: npc/biped_mushroom_boss}             # ours
-  - {name: boss_undead, prefab: npc/biped_wight_king_boss}             # ours
-  - {name: boss_fae, prefab: npc/biped_mushroom_cave_boss}             # ours
-  - {name: boss_frontier, prefab: npc/biped_cactusking_boss}           # ours
-  - {name: boss_tundra, prefab: npc/biped_yeti_boss}                   # ours
-  - {name: boss_candy, prefab: npc/biped_candy_muffin_king_boss}       # ours
-  - {name: boss_dragon, prefab: npc/biped_lavaman_boss}                # ours
-  - {name: boss_radiant, prefab: npc/punchbot_boss}                    # ours
-  - {name: boss_dino, prefab: npc/trog_dinoboss}                       # ours
-  - {name: boss_giantlands, prefab: npc/biped_baleking_boss}           # ours
-  # The open ground's mobs: prefabs of the install whose names fit the biome.
-  - {name: mushroom, prefab: npc/biped_mushroom}               # OBSERVED in S1's highlands; the prefab ours
-  - {name: skeleton, prefab: npc/biped_skeleton_bare}          # OBSERVED in S1's highlands; the prefab ours
+  # The dungeons' bosses (biomes.yaml's bosses), FACT prefabs, OBSERVED (aw capture, levels 0 to 13) as bosses but where
+  # the comment says ours.
+  - {name: death_knight_boss, prefab: npc/biped_death_knight_boss}     # OBSERVED aw: undead lair and large dungeon boss
+  - {name: mushroom_boss, prefab: npc/biped_mushroom_boss}             # OBSERVED aw: a highlands large dungeon's boss
+  - {name: wight_king_boss, prefab: npc/biped_wight_king_boss}         # OBSERVED aw: tundra lair boss
+  - {name: mushroom_cave_boss, prefab: npc/biped_mushroom_cave_boss, attack_state: throwattack}  # OBSERVED aw: highlands and undead lair boss; FACT throwerBasic
+  - {name: cactusking_boss, prefab: npc/biped_cactusking_boss}         # ours: not seen
+  - {name: yeti_boss, prefab: npc/biped_yeti_boss}                     # ours: not seen
+  - {name: candy_muffin_king_boss, prefab: npc/biped_candy_muffin_king_boss}  # OBSERVED aw: one birth in candy
+  - {name: lavaman_boss, prefab: npc/biped_lavaman_boss}               # OBSERVED aw: dragon lair and large dungeon boss
+  - {name: punchbot_boss, prefab: npc/punchbot_boss}                   # OBSERVED aw: neon city lair boss
+  - {name: trog_dinoboss, prefab: npc/trog_dinoboss}                   # OBSERVED aw: dino lair mini boss
+  - {name: baleking_boss, prefab: npc/biped_baleking_boss}             # ours: not seen
+  - {name: wraith_boneblade_boss, prefab: npc/wraith_boneblade_boss}   # OBSERVED aw: undead lair boss
+  - {name: wraith_rimetalon_boss, prefab: npc/wraith_rimetalon_boss}   # OBSERVED aw: tundra lair boss
+  - {name: dragon_ice_boss, prefab: npc/dragon_ice_boss}               # OBSERVED aw: tundra large dungeon boss
+  - {name: punchbot_saloonbot_boss, prefab: npc/punchbot_saloonbot_boss}  # OBSERVED aw: frontier lair boss
+  - {name: golem_minebot_boss, prefab: npc/golem_minebot_boss}         # OBSERVED aw: frontier large dungeon boss
+  - {name: beetle_jade_boss, prefab: npc/beetle_jade_boss}             # OBSERVED aw: spires lair boss
+  - {name: pirate_captain_boss, prefab: npc/biped_pirate_captain_boss} # OBSERVED aw: isles large dungeon boss
+  - {name: tail_shark_caster_boss, prefab: npc/biped_tail_shark_caster_boss, attack_state: shootattack}  # OBSERVED aw: isles large dungeon boss; FACT shooterBasic
+  - {name: fae_darkfae_queen_boss, prefab: npc/fae_darkfae_queen_boss, attack_state: shootattack}  # OBSERVED aw: fae lair boss; FACT shooterBasic
+  - {name: fae_darkfae_king_boss, prefab: npc/fae_darkfae_king_boss, attack_state: shootattack}    # OBSERVED aw: fae lair boss; FACT shooterBasic
+  - {name: fae_wildfae_king_boss, prefab: npc/fae_wildfae_king_boss, attack_state: shootattack}    # OBSERVED aw: fae large dungeon boss; FACT shooterBasic
+  - {name: pitcher_plant_boss, prefab: npc/pitcher_plant_boss}         # OBSERVED aw: fae lair boss
+  - {name: wraith_emberdrake_boss, prefab: npc/wraith_emberdrake_boss} # OBSERVED aw: dragon lair and large dungeon boss
+  - {name: robowraith_boss, prefab: npc/robowraith_boss}               # OBSERVED aw: neon city large dungeon boss
+  - {name: punchbot_amperium_boss, prefab: npc/punchbot_amperium_boss} # OBSERVED aw: neon city large dungeon boss
+  - {name: quetzalcoatlus_amperium, prefab: npc/quetzalcoatlus_amperium}  # OBSERVED aw: neon city large dungeon boss
+  - {name: dragonboss_eggkeeper_candy_world, prefab: npc/dragonboss_eggkeeper_candy_world}  # OBSERVED aw: candy, a world boss and a boss (FACT tag worldboss)
+  # The dungeons' mini bosses (biomes.yaml's mini_bosses), FACT prefabs, OBSERVED aw as quest mini bosses.
+  - {name: skeleton_viking_king, prefab: npc/biped_skeleton_viking_king}  # OBSERVED aw: undead viking open ground and mini boss
+  - {name: dragon_ice, prefab: npc/dragon_ice}                         # OBSERVED aw: tundra "Dracolich"
+  - {name: dragon_red, prefab: npc/dragon_red}                         # OBSERVED aw: dragon mini boss and boss
+  - {name: pirate_captain, prefab: npc/biped_pirate_captain}           # OBSERVED aw: isles
+  - {name: pirate_undead_captain, prefab: npc/biped_pirate_undead_captain}  # OBSERVED aw: isles
+  - {name: cactusking, prefab: npc/biped_cactusking}                   # OBSERVED aw: frontier
+  - {name: steambot_overseer, prefab: npc/biped_steambot_overseer}     # OBSERVED aw: frontier
+  - {name: beetle_golden, prefab: npc/beetle_golden}                   # OBSERVED aw: frontier and highlands
+  - {name: candy_icecream_priest, prefab: npc/biped_candy_icecream_priest}  # OBSERVED aw: candy
+  - {name: candy_muffin_king, prefab: npc/biped_candy_muffin_king}     # OBSERVED aw: candy
+  - {name: trog_apeboss, prefab: npc/trog_apeboss}                     # OBSERVED aw: dino
+  - {name: trog_birdboss, prefab: npc/trog_birdboss}                   # OBSERVED aw: dino
+  - {name: trog_frogboss, prefab: npc/trog_frogboss}                   # OBSERVED aw: dino
+  # The open ground's and the dungeons' mobs, FACT prefabs: OBSERVED aw where the comment names the biome they were seen in
+  # (open ground: its spawn layers' births; dungeon: its lairs' residents).
+  - {name: mushroom, prefab: npc/biped_mushroom}               # OBSERVED: S1's and aw's highlands
+  - {name: skeleton, prefab: npc/biped_skeleton_bare}          # OBSERVED: S1's and aw's highlands and undead
   - {name: ladybug, prefab: npc/beetle_ladybug}                # ours
-  - {name: bee, prefab: npc/bee}                               # ours
-  - {name: skeleton_knight, prefab: npc/biped_skeleton_knight} # ours
-  - {name: skeleton_noble, prefab: npc/biped_skeleton_noble}   # ours
-  - {name: wildfae, prefab: npc/fae_wildfae_mwarrior}          # ours
-  - {name: wildfae_fighter, prefab: npc/fae_wildfae_fwarrior}  # ours
-  - {name: fae_spider, prefab: npc/spider_fae}                 # ours
+  - {name: bee, prefab: npc/bee}                               # OBSERVED aw: highlands
+  - {name: skeleton_knight, prefab: npc/biped_skeleton_knight} # OBSERVED aw: undead
+  - {name: skeleton_noble, prefab: npc/biped_skeleton_noble}   # OBSERVED aw: undead dungeon
+  - {name: wildfae, prefab: npc/fae_wildfae_mwarrior}          # OBSERVED aw: fae dungeon
+  - {name: wildfae_fighter, prefab: npc/fae_wildfae_fwarrior}  # OBSERVED aw: fae dungeon
+  - {name: fae_spider, prefab: npc/spider_fae}                 # OBSERVED aw: fae
   - {name: scarab, prefab: npc/beetle_scarab}                  # ours
-  - {name: frostfae, prefab: npc/fae_frostfae_mwarrior}        # ours
-  - {name: icebeetle, prefab: npc/beetle_icebeetle}            # ours
+  - {name: frostfae, prefab: npc/fae_frostfae_mwarrior}        # OBSERVED aw: tundra
+  - {name: icebeetle, prefab: npc/beetle_icebeetle}            # OBSERVED aw: tundra
   - {name: tundra_bee, prefab: npc/bee_tundra}                 # ours
-  - {name: candy_beetle, prefab: npc/beetle_candy}             # ours
-  - {name: candy_bee, prefab: npc/bee_candy}                   # ours
-  - {name: lava_skeleton, prefab: npc/biped_skeleton_drak_lava} # ours
-  - {name: firebug, prefab: npc/beetle_firebug}                # ours
+  - {name: candy_beetle, prefab: npc/beetle_candy}             # OBSERVED aw: candy dungeon
+  - {name: candy_bee, prefab: npc/bee_candy}                   # OBSERVED aw: candy dungeon
+  - {name: lava_skeleton, prefab: npc/biped_skeleton_drak_lava} # OBSERVED aw: dragon
+  - {name: firebug, prefab: npc/beetle_firebug}                # OBSERVED aw: dragon
   - {name: radiant_fae, prefab: npc/fae_radiant_melee}         # ours
-  - {name: crystal_spider, prefab: npc/spider_crystal}         # ours
-  - {name: trog, prefab: npc/trog_ape}                         # ours
-  - {name: jade_beetle, prefab: npc/beetle_jade}               # ours
-  - {name: viking_skeleton, prefab: npc/biped_skeleton_viking} # ours
+  - {name: crystal_spider, prefab: npc/spider_crystal}         # OBSERVED aw: tundra dungeon
+  - {name: trog, prefab: npc/trog_ape}                         # OBSERVED aw: dino
+  - {name: jade_beetle, prefab: npc/beetle_jade}               # OBSERVED aw: spires
+  - {name: viking_skeleton, prefab: npc/biped_skeleton_viking} # OBSERVED aw: undead
+  - {name: wraith, prefab: npc/wraith}                         # OBSERVED aw: highlands and undead dungeon
+  - {name: wraith_boneblade, prefab: npc/wraith_boneblade}     # OBSERVED aw: undead and frontier
+  - {name: beetle_cave, prefab: npc/beetle_cave}               # OBSERVED aw: undead dungeon
+  - {name: bat_shearwing, prefab: npc/bat_shearwing}           # OBSERVED aw: frontier, fae waves
+  - {name: bat_gloomwing, prefab: npc/bat_gloomwing}           # OBSERVED aw: fae waves
+  - {name: bat_faewing, prefab: npc/bat_faewing}               # OBSERVED aw: fae
+  - {name: caterpillar_large, prefab: npc/caterpillar_large}   # OBSERVED aw: fae
+  - {name: caterpillar_small, prefab: npc/caterpillar_small}   # OBSERVED aw: a large caterpillar's split
+  - {name: pitcher_plant, prefab: npc/pitcher_plant}           # OBSERVED aw: fae
+  - {name: fae_darkfae_mwarrior, prefab: npc/fae_darkfae_mwarrior}  # OBSERVED aw: fae dungeon
+  - {name: fae_darkfae_fwarrior, prefab: npc/fae_darkfae_fwarrior}  # OBSERVED aw: fae dungeon
+  - {name: fae_darkfae_mcaster, prefab: npc/fae_darkfae_mcaster, attack_state: shootattack}  # OBSERVED aw: fae dungeon; FACT shooterBasic
+  - {name: fae_darkfae_frogue, prefab: npc/fae_darkfae_frogue}      # OBSERVED aw: fae dungeon
+  - {name: fae_wildfae_mrogue, prefab: npc/fae_wildfae_mrogue}      # OBSERVED aw: fae dungeon
+  - {name: fae_wildfae_fcaster, prefab: npc/fae_wildfae_fcaster, attack_state: shootattack}  # OBSERVED aw: fae dungeon; FACT shooterBasic
+  - {name: candy_lollipop_red, prefab: npc/biped_candy_lollipop_red}    # OBSERVED aw: candy
+  - {name: candy_lollipop_blue, prefab: npc/biped_candy_lollipop_blue}  # OBSERVED aw: candy
+  - {name: candy_muffin_man, prefab: npc/biped_candy_muffin_man}        # OBSERVED aw: candy
+  - {name: candy_icecream_man, prefab: npc/biped_candy_icecream_man}    # OBSERVED aw: candy
+  - {name: candy_ginger_man, prefab: npc/biped_candy_ginger_man}        # OBSERVED aw: candy dungeon
+  - {name: candy_ginger_cultist, prefab: npc/biped_candy_ginger_cultist}  # OBSERVED aw: candy dungeon
+  - {name: caterpillar_candy_large, prefab: npc/caterpillar_candy_large}  # OBSERVED aw: candy
+  - {name: caterpillar_candy_small_green, prefab: npc/caterpillar_candy_small_green}  # OBSERVED aw: a large one's split
+  - {name: caterpillar_candy_small_red, prefab: npc/caterpillar_candy_small_red}      # OBSERVED aw: a large one's split
+  - {name: punchbot_candy_cake, prefab: npc/punchbot_candy_cake}        # OBSERVED aw: candy
+  - {name: pitchplant_candy, prefab: npc/pitchplant_candy}              # OBSERVED aw: candy
+  - {name: crab_candy_muffinmaker, prefab: npc/crab_candy_muffinmaker, attack_state: throwattack}  # OBSERVED aw: candy; FACT throwerBasic
+  - {name: bat_candy, prefab: npc/bat_candy}                            # OBSERVED aw: candy dungeon
+  - {name: terracotta, prefab: npc/biped_terracotta}                    # OBSERVED aw: spires
+  - {name: triceratops_ramwhite, prefab: npc/triceratops_ramwhite}      # OBSERVED aw: spires
+  - {name: foxspirit_smoky, prefab: npc/foxspirit_smoky}                # OBSERVED aw: spires
+  - {name: soulthief_jade, prefab: npc/soulthief_jade}                  # OBSERVED aw: spires
+  - {name: tail_dragoni_green, prefab: npc/biped_tail_dragoni_green}    # OBSERVED aw: spires world boss (FACT tag worldboss)
+  - {name: tail_dragoni_purple, prefab: npc/biped_tail_dragoni_purple, attack_state: shootattack}  # OBSERVED aw: spires world boss; FACT shooterBasic
+  - {name: tail_dragoni_blue, prefab: npc/biped_tail_dragoni_blue}      # OBSERVED aw: spires world boss
+  - {name: tail_dragoni_red, prefab: npc/biped_tail_dragoni_red}        # OBSERVED aw: spires large dungeon boss
+  - {name: giant_terracotta, prefab: npc/giant_terracotta}              # OBSERVED aw: spires world boss (FACT tag worldboss)
+  - {name: spider_robot, prefab: npc/spider_robot}                      # OBSERVED aw: neon city
+  - {name: robot, prefab: npc/biped_robot}                              # OBSERVED aw: neon city
+  - {name: bee_cyberdrone, prefab: npc/bee_cyberdrone}                  # OBSERVED aw: neon city
+  - {name: bee_taseroid, prefab: npc/bee_taseroid}                      # OBSERVED aw: neon city
+  - {name: robot_cannon_biped, prefab: npc/robot_cannon_biped, attack_state: shootattack}  # OBSERVED aw: neon city; FACT shooterBasic
+  - {name: robot_cannon_flying, prefab: npc/robot_cannon_flying, attack_state: shootattack}  # OBSERVED aw: neon city; FACT shooterBasic
+  - {name: robowraith, prefab: npc/robowraith}                          # OBSERVED aw: neon city dungeon
+  - {name: punchbot, prefab: npc/punchbot}                              # OBSERVED aw: neon city dungeon
+  - {name: golem_ampcannon, prefab: npc/golem_ampcannon}                # OBSERVED aw: neon city
+  - {name: bee_amperiumdrone, prefab: npc/bee_amperiumdrone}            # OBSERVED aw: neon city
+  - {name: amperiumbot, prefab: npc/biped_amperiumbot}                  # OBSERVED aw: neon city
+  - {name: punchbot_amperium, prefab: npc/punchbot_amperium}            # OBSERVED aw: neon city
+  - {name: crab_amplauncher, prefab: npc/crab_amplauncher, attack_state: throwattack}  # OBSERVED aw: neon city; FACT throwerBasic
+  - {name: robowraith_amperium, prefab: npc/robowraith_amperium}        # OBSERVED aw: neon city
+  - {name: robot_cannon_biped_amperium, prefab: npc/robot_cannon_biped_amperium, attack_state: shootattack}  # OBSERVED aw: neon city; FACT shooterBasic
+  - {name: spider_amperium, prefab: npc/spider_amperium}                # OBSERVED aw: neon city
+  - {name: triceratops_basic, prefab: npc/triceratops_basic}            # OBSERVED aw: dino
+  - {name: iguana_sarcosuchus, prefab: npc/iguana_sarcosuchus}          # OBSERVED aw: dino
+  - {name: archeoceratops_basic, prefab: npc/archeoceratops_basic}      # OBSERVED aw: dino
+  - {name: dimetrodon_basic, prefab: npc/dimetrodon_basic}              # OBSERVED aw: dino
+  - {name: dragonfly_jade, prefab: npc/dragonfly_jade, attack_state: shootattack}  # OBSERVED aw: dino; FACT shooterBasic
+  - {name: trog_frog, prefab: npc/trog_frog}                            # OBSERVED aw: dino
+  - {name: trog_dino, prefab: npc/trog_dino}                            # OBSERVED aw: dino
+  - {name: trog_bird, prefab: npc/trog_bird}                            # OBSERVED aw: dino
+  - {name: trex_basic, prefab: npc/trex_basic}                          # OBSERVED aw: dino world boss (FACT tag worldboss)
+  - {name: diatryma_basic, prefab: npc/diatryma_basic}                  # OBSERVED aw: dino
+  - {name: scissorhand_basic, prefab: npc/scissorhand_basic}            # OBSERVED aw: dino
+  - {name: quetzalcoatlus_basic, prefab: npc/quetzalcoatlus_basic}      # OBSERVED aw: dino
+  - {name: beetle_sabretooth, prefab: npc/beetle_sabretooth}            # OBSERVED aw: dino
+  - {name: crab_lava, prefab: npc/crab_lava, attack_state: throwattack} # OBSERVED aw: dragon; FACT throwerBasic
+  - {name: bat_dragonwhelp, prefab: npc/bat_dragonwhelp}                # OBSERVED aw: dragon
+  - {name: bee_stingdrake, prefab: npc/bee_stingdrake}                  # OBSERVED aw: dragon
+  - {name: wraith_emberdrake, prefab: npc/wraith_emberdrake}            # OBSERVED aw: dragon dungeon
+  - {name: skeleton_drak, prefab: npc/biped_skeleton_drak}              # OBSERVED aw: dragon dungeon
+  - {name: lavaman, prefab: npc/biped_lavaman}                          # OBSERVED aw: dragon dungeon
+  - {name: bee_magmito, prefab: npc/bee_magmito, attack_state: shootattack}  # OBSERVED aw: dragon dungeon; FACT shooterBasic
+  - {name: beetle_ashen, prefab: npc/giantlands/beetle_ashen}           # OBSERVED aw: giantlands
+  - {name: blastflower_ashen, prefab: npc/giantlands/blastflower_ashen} # OBSERVED aw: giantlands; FACT a turret
+  - {name: crab_ashen, prefab: npc/giantlands/crab_ashen, attack_state: throwattack}  # OBSERVED aw: giantlands; FACT throwerBasic
+  - {name: clam_ashen, prefab: npc/giantlands/clam_ashen, attack_state: throwattack}  # OBSERVED aw: giantlands; FACT throwerBasic
+  - {name: caterpillar_ashen_large, prefab: npc/giantlands/caterpillar_ashen_large}  # OBSERVED aw: giantlands
+  - {name: caterpillar_ashen_small, prefab: npc/giantlands/caterpillar_ashen_small}  # OBSERVED aw: a large one's split
+  - {name: golem_ashen_caster, prefab: npc/giantlands/biped_golem_ashen_caster, attack_state: shootattack}  # OBSERVED aw: giantlands; FACT shooterBasic
+  - {name: golem_ashen_basic, prefab: npc/giantlands/biped_golem_ashen_basic}  # OBSERVED aw: giantlands
+  - {name: hellbug_ashen, prefab: npc/giantlands/hellbug_ashen}         # OBSERVED aw: giantlands
+  - {name: golem_radiant, prefab: npc/giantlands/golem_radiant}         # OBSERVED aw: giantlands
+  - {name: pentapod_radiant, prefab: npc/giantlands/pentapod_radiant, attack_state: shootattack}  # OBSERVED aw: giantlands; FACT shooterBasic
+  - {name: boot_radiant, prefab: npc/giantlands/boot_radiant}           # OBSERVED aw: giantlands
+  - {name: tripod_radiant, prefab: npc/giantlands/tripod_radiant}       # OBSERVED aw: giantlands
+  - {name: lobber_radiant_airmine, prefab: npc/giantlands/lobber_radiant_airmine}  # OBSERVED aw: giantlands; FACT a turret
+  - {name: robot_cannon_biped_radiant, prefab: npc/giantlands/robot_cannon_biped_radiant, attack_state: shootattack}  # OBSERVED aw: giantlands; FACT shooterBasic
+  - {name: giant_radiant_admiral, prefab: npc/giantlands/giant_radiant_admiral}  # OBSERVED aw: giantlands
+  - {name: airfish_radiant, prefab: npc/giantlands/airfish_radiant, attack_state: shootattack}  # OBSERVED aw: giantlands; FACT shooterBasic
+  - {name: crab_blue, prefab: npc/crab_blue}                            # OBSERVED aw: isles sea floor
+  - {name: crab_coralshell, prefab: npc/crab_coralshell}                # OBSERVED aw: isles sea floor
+  - {name: pirate_undead_melee, prefab: npc/biped_pirate_undead_melee}  # OBSERVED aw: isles sea floor
+  - {name: pirate_melee, prefab: npc/biped_pirate_melee}                # OBSERVED aw: isles dungeon
+  - {name: pirate_cannoneer, prefab: npc/biped_pirate_cannoneer, attack_state: shootattack}  # OBSERVED aw: isles dungeon; FACT shooterBasic
+  - {name: pirate_undead_cannoneer, prefab: npc/biped_pirate_undead_cannoneer, attack_state: shootattack}  # OBSERVED aw: isles dungeon; FACT shooterBasic
+  - {name: tail_shark_basic, prefab: npc/biped_tail_shark_basic}        # OBSERVED aw: isles
+  - {name: tail_shark_caster, prefab: npc/biped_tail_shark_caster, attack_state: shootattack}  # OBSERVED aw: isles; FACT shooterBasic
+  - {name: miner_drudge, prefab: npc/biped_miner_drudge}                # OBSERVED aw: frontier
+  - {name: crab_desert, prefab: npc/crab_desert}                        # OBSERVED aw: frontier
+  - {name: bee_waspider, prefab: npc/bee_waspider}                      # OBSERVED aw: frontier
+  - {name: cactusman, prefab: npc/biped_cactusman}                      # OBSERVED aw: frontier
+  - {name: iguana_gila, prefab: npc/iguana_gila}                        # OBSERVED aw: frontier
+  - {name: steambot, prefab: npc/biped_steambot}                        # OBSERVED aw: frontier dungeon
+  - {name: miner_foreman, prefab: npc/biped_miner_foreman}              # OBSERVED aw: frontier dungeon
+  - {name: wraith_strangler, prefab: npc/wraith_strangler}              # OBSERVED aw: tundra
+  - {name: wight, prefab: npc/biped_wight}                              # OBSERVED aw: tundra
+  - {name: wight_caster, prefab: npc/biped_wight_caster}                # OBSERVED aw: tundra
+  - {name: wight_king, prefab: npc/biped_wight_king}                    # OBSERVED aw: tundra
+  - {name: wraith_rimetalon, prefab: npc/wraith_rimetalon}              # OBSERVED aw: tundra
+  - {name: fae_frostfae_fwarrior, prefab: npc/fae_frostfae_fwarrior}    # OBSERVED aw: tundra
+  - {name: fae_frostfae_fcaster, prefab: npc/fae_frostfae_fcaster, attack_state: shootattack}  # OBSERVED aw: tundra; FACT shooterBasic
+  - {name: fae_frostfae_mcaster, prefab: npc/fae_frostfae_mcaster, attack_state: shootattack}  # OBSERVED aw: tundra; FACT shooterBasic
+  - {name: pitchplant_tenterror, prefab: npc/pitchplant_tenterror}      # OBSERVED aw: tundra
+  - {name: caterpillar_polarworm_large, prefab: npc/caterpillar_polarworm_large}  # OBSERVED aw: tundra
+  - {name: yeti, prefab: npc/biped_yeti}                                # OBSERVED aw: tundra (a spawner)
+  # An affix's summons and the event layers' turkeys (world.live_events), FACT prefabs.
+  - {name: affix_spider_brown, prefab: npc/affix_spider_brown}          # OBSERVED aw
+  - {name: affix_chicken_shadow, prefab: npc/affix_chicken_shadow}      # OBSERVED aw
+  - {name: affix_fae_shadow_caster, prefab: npc/affix_fae_shadow_caster, attack_state: shootattack}  # OBSERVED aw; FACT shooterBasic
+  - {name: turkey, prefab: npc/turkey}                                  # OBSERVED aw: Turkeytopia
+  - {name: turkey_shadow, prefab: npc/turkey_shadow}                    # OBSERVED aw: Turkeytopia's dragon layer
   # The Shadow Tower's floor types' mobs (shadow_tower.yaml): WIKI names, INFERRED prefabs.
   - {name: shadow_drone, prefab: npc/biped_shadow}
   - {name: shadow_spider, prefab: npc/spider_shadow}
@@ -134,3 +289,18 @@ roster:
   # The Sky Realm's islands' one hostile mob (OBSERVED, 51 seen; FACT the prefab, a meleeBasic with a 5-block search and
   # three moves); its numbers are mob_tiers.yaml's `fixed` row.
   - {name: radiant_giant, prefab: npc/giant_radiant}
+# The Good Karma NPCs, not mobs a player fights and not `!spawn`'s: FACT their tags noaggro, noxp and noaffix, their
+# brains wanderer or immobile, team 1 and an adventure source (0x336). OBSERVED aw: born at their tier's health and
+# level like the open ground's mobs, 1 to 5 births in their zones' `*_goodkarma_spawns` layers (the comment's).
+good_karma:
+  - {name: monkey_martialarts_ore_common, prefab: npc/goodkarma/monkey_martialarts_ore_common}  # OBSERVED aw: highlands
+  - {name: monkey_martialarts_ore_ice, prefab: npc/goodkarma/monkey_martialarts_ore_ice}        # OBSERVED aw: tundra
+  - {name: monkey_martialarts_ore_fire, prefab: npc/goodkarma/monkey_martialarts_ore_fire}      # OBSERVED aw: dragon
+  - {name: monkey_martialarts_ore_rare, prefab: npc/goodkarma/monkey_martialarts_ore_rare}      # OBSERVED aw: candy
+  - {name: monkey_martialarts_bulb_moon, prefab: npc/goodkarma/monkey_martialarts_bulb_moon}    # OBSERVED aw: spires
+  - {name: monkey_martialarts_plasma, prefab: npc/goodkarma/monkey_martialarts_plasma}          # OBSERVED aw: neon city
+  - {name: monkey_martialarts_gl_ashen_fern, prefab: npc/goodkarma/monkey_martialarts_gl_ashen_fern}  # OBSERVED aw: giantlands' lower level
+  - {name: monkey_martialarts_gl_irradiant_powercell, prefab: npc/goodkarma/monkey_martialarts_gl_irradiant_powercell}  # OBSERVED aw: giantlands' upper level
+  - {name: pebble_piratehat, prefab: npc/goodkarma/pebble_piratehat}                            # OBSERVED aw: isles sea floor
+  - {name: pebble_snowman_head, prefab: npc/goodkarma/pebble_snowman_head}                      # OBSERVED aw: tundra
+  - {name: pebble_snowman_body, prefab: npc/goodkarma/pebble_snowman_body}                      # OBSERVED aw: tundra

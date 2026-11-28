@@ -54,7 +54,7 @@ world:
   entry_content: /var/lib/trvd/hub.world-shared.jsonl
   # The class a new player owns and starts in, a class file stem (knight, gunslinger, icemage,
   # ...); knight by default. Classes are owned: a player gets the others by buying them on the
-  # store's class page, which trvd builds from its class table with every class at 0 credits.
+  # store's class page, which trvd builds from its class table at data/store.yaml's class_page price.
   starter_class: knight
   # The base stats every player gets (its stats component's base array), the trv-base-stats/1
   # file `trvcap base-stats` cut from a redacted capture: the one array the official server gave
@@ -80,7 +80,8 @@ world:
   # never redistributed. trvd reads their pieces again while it runs, so moving the folder
   # leaves their dungeons bare until a restart. The Sky Realm takes its arrival island, its Dark
   # Heart lairs (lair/radiant) and the red X a lair's end stamps (red_x) from it too; without it
-  # the Sky Realm has a stand-in island and no lair.
+  # the Sky Realm has a stand-in island and no lair. The hourly challenge's coin games are played
+  # on its minigame maps (data/minigames.yaml); without it they never run.
   # dungeon_archive: /var/lib/trvd/dungeon-archive/v2.06/blueprints/poi
   # The size of every ore node in the adventure worlds and the Sky Realm against the official one,
   # 0.25 to 8: at 2 a Crystallized Cloud mound holds up to 70 cells instead of 35 and a land node

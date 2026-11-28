@@ -85,8 +85,8 @@ pub use catalog::{
     AUGMENT_COMPONENT, Appearance, Booster, CLUB_CARD_COMPONENT, COIN_COMPONENT,
     COLLECTABLE_COMPONENT, ClubType, CollectionBonus, DECAY_COMPONENT, DecayRule, Equip, Gear, Gem,
     IDENTITY_COMPONENT, ItemCatalog, ItemDef, LOCKBOX_COMPONENT, Lockbox, MOUNT_DATA_COMPONENT,
-    Modifier, MountAccessory, RandomUnlock, StatRoll, StoreItem, TOME_COMPONENT, TomeDef,
-    UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
+    Modifier, MountAccessory, MountMovement, RandomUnlock, StatRoll, StoreItem, TOME_COMPONENT,
+    TomeDef, UNLOCKER_COMPONENT, UnlockRule, WeightedStat, item_def,
 };
 pub use catalog::{BADGE_COMPONENT, CONSUMABLE_COMPONENT, DRAGON_SOUL_COMPONENT};
 pub use challenges::{

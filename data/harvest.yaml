@@ -1,0 +1,153 @@
+# The harvest layers of the adventure worlds (libretrv_world::adventure::harvest; docs/worldgen.md section 7): the
+# resource plants (kind 63), the wild plants (kind 64) and the harvesting entities a zone's generation layers (WORLD_DATA
+# zone f9, data/adventure_worlds.yaml `layers`) lay, keyed by the official layers' names. Counts and rates from the
+# adventure worlds' capture (client 103-473, 12 worlds, Novice to zone level 13; research aw/plants), natural plants
+# only: those within 4 blocks of a structure stand in kits and props, which carry their own. Rates do not depend on the
+# zone level (OBSERVED: bulb_sun 13 to 20 per 10,000 at levels 0 to 8, the highlands mushroom 2.1 to 2.4 at 0 to 10).
+#
+# `plants`: every plant a layer names, by its prefab path (FACT, the install's `plant/*` items and
+# `prefabs/harvesting/*`):
+#   kind 63   a resource plant: the cell's value 0 and a quarter turn, its block entity the item's body naming it
+#             (OBSERVED, every kind-63 cell); its break rolls its plants.binfab tag (data/loot_tags.yaml).
+#   kind 64   a wild plant: the cell holds state 2 (ready) and `value`, its block entity the garden form naming its
+#             `interactive` and holding its harvest `tag` (OBSERVED, 3,953 mana and 1,251 weeds; the paths and tags
+#             FACT, the install's gardening and upkeep rows); its interactive is shown as an object, and using it
+#             harvests the plant once, its tag rolled for the player and the cell to air (OBSERVED: no regrowth, 0 of 73).
+#   entity    a harvesting entity shown as an object at its cell (OBSERVED: the Lost Isles' buoys, kind-78 records).
+#   heights   the cells it stands in, least and past the most (the two-level biome's levels).
+#   group     a plant standing in groups of this many, least and most, within `reach` blocks of the first.
+# `layers`: `place` top (on the ground, or on the canopy where the zone's ground has one), canopy (on the canopy
+# only), cave_floor (on a cave's covered floor) or sea (at the sea's top over water); `rate` plants per 10,000
+# eligible block columns (land, or water for sea), per 1,000 covered floors for cave_floor; `rates` a biome path's own
+# (its last part); `spacing` how near two plants of the layer stand at most (default 6: OBSERVED, the least
+# nearest-neighbour distance of every spaced layer is 6.0, plants of two layers overlap); `plants` each with its weight,
+# its share of the layer's plants. A layer a zone lists without a row lays nothing: `empty_event_overland_harvests`,
+# `frontier_bones`, the `*_inactive` and `harvesting_uber12_*_levelbanded` ones but the isles' (OBSERVED: nothing
+# below Long Shade; INFERRED, the materials' FACT texts name Long Shade (15) for theirs, which waits for a capture).
+# `props`: props cut from captures (trvcap props) placed from the config key world.props, by family, in the zones of
+# the paths named, `density` per 10,000 land columns, no two within `spacing`.
+plants:
+  plant/harvesting_mushroom: {kind: 63}
+  plant/harvesting_mushroom_highlands: {kind: 63}
+  plant/harvesting_enchantedwood: {kind: 63}
+  plant/bulb_moon: {kind: 63}
+  plant/bulb_sun: {kind: 63, group: [1, 5], reach: 5}   # OBSERVED: loose groups of up to 8, the nearest a median 11 away
+  plant/peaceful_sunshrine: {kind: 63}
+  plant/mushroom_dark: {kind: 63}
+  plant/harvesting_bottle: {kind: 63}
+  plant/harvesting_cupcake: {kind: 63}
+  plant/harvesting_dragonskull: {kind: 63}
+  plant/harvesting_meteor_fragment: {kind: 63}
+  plant/harvesting_ashen_fern: {kind: 63}
+  plant/harvesting_irradiant_powercell: {kind: 63, heights: [100, 256]}   # OBSERVED: 97 % on the upper level's grass
+  plant/harvesting_ashen_device: {kind: 63}
+  plant/wild_trovian_mana: {kind: 64, value: 20, interactive: plant/wild_trovian_mana_interactive, tag: harvestingwildtrovianmana}
+  plant/harvesting_good_karma_weeds: {kind: 64, value: 0, interactive: plant/meta/harvesting_good_karma_weeds_interactive, tag: harvesting_good_karma_weeds}
+  harvesting/buoy_flux: {entity: true}
+  harvesting/buoy_shell: {entity: true}
+  harvesting/buoy_glim: {entity: true}
+layers:
+  # OBSERVED: mushrooms 1.2 to 2.3 per 1,000 floors by path, moon bulbs 0.03 to 0.16; not spaced (the least 1).
+  caves01_harvesting:
+    place: cave_floor
+    rate: 1.7
+    rates: {frontier01: 2.3, frontier02: 1.5, peacefulhills_falltrees_caves: 1.5, highlands_undead: 1.8, tundra02: 1.4, dragon03: 1.25}
+    spacing: 0
+    plants: [[plant/harvesting_mushroom, 95], [plant/bulb_moon, 5]]
+  # OBSERVED: highlands02 mushroom 2.36, stump 0.73, moon 0.24; Frigga's Fjord 2.21, 0.69, 0.13.
+  highlands01_harvesting:
+    place: top
+    rate: 3.33
+    rates: {highlands_oxbow: 3.03}
+    plants: [[plant/harvesting_mushroom_highlands, 236], [plant/harvesting_enchantedwood, 73], [plant/bulb_moon, 24]]
+  # OBSERVED: the loose bulbs 17.8 (the giant sunflowers' 77 % of them are props), moon 4.87, sunshrine 0.43.
+  peaceful_harvesting:
+    place: top
+    rate: 23.1
+    plants: [[plant/bulb_sun, 178], [plant/bulb_moon, 49], [plant/peaceful_sunshrine, 4]]
+  # OBSERVED: weeds 2.37, mushroom 1.94 (on the grass), stump 1.68, moon 0.17, dark mushroom 0.08.
+  highlands_undead_harvesting:
+    place: top
+    rate: 6.24
+    plants: [[plant/harvesting_good_karma_weeds, 237], [plant/harvesting_mushroom, 194], [plant/harvesting_enchantedwood, 168],
+      [plant/bulb_moon, 17], [plant/mushroom_dark, 8]]
+  # OBSERVED: faewilds01 weeds 4.09, stump 1.46, moon 0.26; 02 4.46, 0.92, 0.34; 03 3.91, 1.40, 0.41.
+  harvesting_fae:
+    place: top
+    rate: 5.75
+    plants: [[plant/harvesting_good_karma_weeds, 415], [plant/harvesting_enchantedwood, 126], [plant/bulb_moon, 34]]
+  # OBSERVED: bottle 2.76 and 2.84, moon 0.38 and 0.44.
+  frontier01_harvesting:
+    place: top
+    rate: 3.2
+    plants: [[plant/harvesting_bottle, 280], [plant/bulb_moon, 41]]
+  # OBSERVED: tundra01 bottle 2.11, moon 0.68; tundra02 1.31, 0.49; tundra03 bottle 1.08. The winter flowers (0.04 to 0.15
+  # each, most on props) are left out.
+  tundra01_harvesting:
+    place: top
+    rate: 2.79
+    rates: {tundra02: 1.8, tundra03: 1.08}
+    plants: [[plant/harvesting_bottle, 160], [plant/bulb_moon, 55]]
+  # OBSERVED: cupcake 1.04 to 1.50, moon 0.57.
+  candy_harvesting:
+    place: top
+    rate: 1.85
+    plants: [[plant/harvesting_cupcake, 128], [plant/bulb_moon, 57]]
+  # OBSERVED: skull 2.41 (dragon01), 4.25 (02), 3.29 (03), moon 0.36 and 0.37.
+  dragon_harvesting:
+    place: top
+    rate: 3.65
+    rates: {dragon01: 2.41, dragon02: 4.61}
+    plants: [[plant/harvesting_dragonskull, 330], [plant/bulb_moon, 33]]
+  # OBSERVED: weeds 2.95, moon 0.25.
+  dinosaur_swamp_harvesting:
+    place: top
+    rate: 3.2
+    plants: [[plant/harvesting_good_karma_weeds, 295], [plant/bulb_moon, 25]]
+  # OBSERVED: meteor fragment 2.90, moon 0.56, all on the canopy, none on the forest floor.
+  dinosaur_harvesting:
+    place: canopy
+    rate: 3.46
+    plants: [[plant/harvesting_meteor_fragment, 290], [plant/bulb_moon, 56]]
+  # OBSERVED: spires01 weeds 4.44, moon 0.37; spires02 2.23, 0.11.
+  spires_harvesting:
+    place: top
+    rate: 4.81
+    rates: {spires02: 2.34}
+    plants: [[plant/harvesting_good_karma_weeds, 444], [plant/bulb_moon, 37]]
+  # OBSERVED: moon 0.27 (its neon flowers stand on props only).
+  neon_harvesting:
+    place: top
+    rate: 0.27
+    plants: [[plant/bulb_moon, 1]]
+  # OBSERVED: fern 2.80 on both levels, powercell 1.29 on the upper, device 0.12; which of the biome's four tagged
+  # layers lays them INFERRED.
+  giantlands_tag_placeable_00:
+    place: top
+    rate: 4.21
+    plants: [[plant/harvesting_ashen_fern, 280], [plant/harvesting_irradiant_powercell, 129], [plant/harvesting_ashen_device, 12]]
+  # Wild Trovian Mana: the layer a live event's swap brings into a biome's zones (data/adventure_worlds.yaml `events`
+  # wild_mana_*, config world.live_events; FACT text: it "migrates its way across all Trovian ADVENTURE WORLD biomes",
+  # OBSERVED in the dinosaur, dragon and spires zones in November and the frontier, fae and undead ones in October). A
+  # pass of its own (OBSERVED: mana stands 0 to 1 block from the other layers' plants). OBSERVED per 10,000: dragon01
+  # 7.76, dragon02 12.5, dragon03 9.14, the swamp 12.2, the Primal Preserve 14.3 (on its canopy), spires01 16.8, spires02
+  # 10.3; elsewhere the mean of those, ours.
+  mana_active:
+    place: top
+    rate: 11.9
+    rates: {dragon01: 7.76, dragon02: 12.5, dragon03: 9.14, dinosaur_swamp_01: 12.2, dinosaur_forest_01: 14.3, spires01: 16.8,
+      spires02: 10.3}
+    plants: [[plant/wild_trovian_mana, 1]]
+  # The Lost Isles' buoys: OBSERVED flux 34, shell 32, glim 26 kind-78 records at the sea's top, 0.46 per 10,000 water
+  # columns, at every zone level 0 to 13; which layer lays them INFERRED (the isles' only harvesting layer).
+  harvesting_uber12_isletreasure_levelbanded:
+    place: sea
+    rate: 0.46
+    spacing: 12                # ours
+    plants: [[harvesting/buoy_flux, 34], [harvesting/buoy_shell, 32], [harvesting/buoy_glim, 26]]
+props:
+  # The giant sunflowers of the peaceful hills: OBSERVED 77 on the peaceful hills of 9 worlds, 0.58 per 10,000 columns at
+  # every zone level, each some 26 by 26 blocks and 42 high, 11 to 209 Sunlight Bulbs on it (FACT text: Sunlight Bulbs
+  # come from "Giant Sunflowers that pepper the Peaceful Hills"); no install blueprint holds them (OBSERVED), so they are
+  # cut from captures (trvcap props). The spacing ours.
+  - {family: peaceful_sunflower, paths: [peacefulhills_falltrees_caves], density: 0.58, spacing: 48}

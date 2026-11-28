@@ -15,7 +15,7 @@
 //!   stays in the lobby. The flux comes back when the run cannot be made. A refusal is a system
 //!   line: [`NO_FLUX`] short of the flux, else [`NO_FLOOR`];
 //! - an entry: the Loot key or an interaction at an open station's object within the dungeons'
-//!   portal reach, or `InteractWithBlock` at its cell, takes the player into its run free, a
+//!   interact reach, or `InteractWithBlock` at its cell, takes the player into its run free, a
 //!   member or while it has fewer than `party` members (WIKI: one pays, at most 8 go in).
 //!
 //! A station stands open until its run's world ends: `linger` after its last

@@ -279,12 +279,13 @@ impl WorldHost {
     }
 
     /// The run on at `wall` in `world` by the admin's hold, else the shared schedule: its tier's
-    /// in an adventure world, the hub's in the hub, none in any other (ours: the Shadow
-    /// Tower's lobby and runs and the cornerstone worlds show the idle service).
-    fn run_in(&self, world: WorldId, wall: i64) -> Option<Run> {
+    /// in an adventure world, the hub's in the hub and in a coin game's world (OBSERVED: the
+    /// game's world shows the hub's run), none in any other (ours: the Shadow Tower's lobby and
+    /// runs and the cornerstone worlds show the idle service).
+    pub(super) fn run_in(&self, world: WorldId, wall: i64) -> Option<Run> {
         let world = self.registry.instance(world)?.world();
         let tier = match world.kind {
-            WorldKind::Hub => None,
+            WorldKind::Hub | WorldKind::Minigame => None,
             WorldKind::Adventure => world.tier.and_then(ZoneLevel::new),
             _ => return None,
         };
@@ -329,12 +330,12 @@ impl WorldHost {
     /// The bonus classes `account`'s player draws for the run `run`: [`Schedule::bonus_classes`]
     /// distinct ones among the classes trvd serves, the same at each draw (ours; the exe
     /// draws among class ids 0 to 17 less a list not read).
-    fn bonus_classes(&self, account: AccountId, run: i64) -> Vec<i64> {
+    fn bonus_classes(&self, account: AccountId, run: &Run) -> Vec<i64> {
         let mut pool: Vec<i64> = self.classes.iter().map(|(wire, _)| wire).collect();
         pool.sort_unstable();
-        let mut seed = account.0.cast_unsigned().rotate_left(32) ^ run.cast_unsigned();
+        let mut seed = account.0.cast_unsigned().rotate_left(32) ^ run.starts_ms.cast_unsigned();
         let mut drawn = Vec::new();
-        while drawn.len() < self.schedule.bonus_classes() && !pool.is_empty() {
+        while drawn.len() < self.schedule.bonus_classes(&run.key) && !pool.is_empty() {
             seed = splitmix64(seed);
             let at = usize::try_from(seed % pool.len() as u64).unwrap_or(0);
             drawn.push(pool.remove(at));
@@ -359,7 +360,7 @@ impl WorldHost {
         if mastery < self.schedule.min_mastery() {
             return None;
         }
-        let bonus = self.bonus_classes(account, run.starts_ms);
+        let bonus = self.bonus_classes(account, run);
         Some(challenger.begin(run, self.levels_of(&run.key), bonus))
     }
 
@@ -591,8 +592,7 @@ impl WorldHost {
     /// `session`'s player scores `points` in `run` in a world of zone level `tier` at `wall`, times
     /// [`Schedule::bonus_factor`] in one of its bonus classes (FACT, `FUN_1406369b0`): when it
     /// plays the run, its status is not done and its level counts at the tier (FACT,
-    /// `FUN_140635940`). Below a tier the gain is stored and told; each tier reached is paid
-    /// ([`WorldHost::tier_reached`]).
+    /// `FUN_140635940`), as [`WorldHost::progress`] gains it.
     fn score_challenge(
         &mut self,
         store: &mut Store,
@@ -611,8 +611,7 @@ impl WorldHost {
         let Some(member) = self.members.get(&session) else {
             return;
         };
-        let (account, own) = (member.account, member.entity.0);
-        let Some(mut challenger) = member.challenger.clone() else {
+        let Some(challenger) = member.challenger.clone() else {
             return;
         };
         let plays =
@@ -632,6 +631,31 @@ impl WorldHost {
             points.saturating_mul(self.schedule.bonus_factor())
         } else {
             points
+        };
+        self.progress(store, session, challenger, at, &run.key, points, wall);
+    }
+
+    /// `session`'s player of the record `challenger` gains `points` on its status at `at` of the
+    /// challenge `key` at `wall`: below a tier the gain is stored and told; each tier reached is
+    /// paid ([`WorldHost::tier_reached`]).
+    #[allow(clippy::too_many_arguments)] // the gain's parts, each a separate input
+    fn progress(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        mut challenger: Challenger,
+        at: usize,
+        key: &str,
+        points: i64,
+        wall: i64,
+    ) {
+        let content = Arc::clone(self.registry.content());
+        let Some(challenge) = content.challenges.get(key) else {
+            return;
+        };
+        let Some((account, own)) = (self.members.get(&session)).map(|m| (m.account, m.entity.0))
+        else {
+            return;
         };
         let rolled = challenger.roll_day(wall);
         let status = &mut challenger.statuses[at];
@@ -657,14 +681,57 @@ impl WorldHost {
         };
         // Each tier commits with its claims, the record after it as their mark; a refused one
         // leaves the member's record as the last paid left it.
-        while let Some(mut paid) =
-            self.tier_reached(store, session, challenger, at, &run.key, &tier)
-        {
+        while let Some(mut paid) = self.tier_reached(store, session, challenger, at, key, &tier) {
             match paid.next_tier(at, &challenge.levels) {
                 Some(next) => (challenger, tier) = (paid, next),
                 None => break,
             }
         }
+    }
+
+    /// A coin game of the run `run` ended for `session`'s player with `reached` of its levels'
+    /// thresholds met: its status of the run's key gains a level for each one past those it
+    /// holds, each paid at once ([`WorldHost::progress`]; FACT: a minigame level's goal is 1, its
+    /// threshold in the goal; OBSERVED: the levels paid in one frame at the end). No zone level
+    /// gates it (OBSERVED: levels 3 and 4 paid in the game's world, which has none), and a run
+    /// that ended while the game ran still pays (OBSERVED once); a player who holds no status of
+    /// the run gets one (ours). Only from TRV mastery [`Schedule::min_mastery`].
+    pub(super) fn pay_minigame(
+        &mut self,
+        store: &mut Store,
+        session: SessionId,
+        run: &Run,
+        reached: usize,
+    ) {
+        let wall = self.registry.wall_ms(Instant::now());
+        let levels = self.levels_of(&run.key);
+        let Some(member) = self.members.get(&session) else {
+            return;
+        };
+        if member.mastery.level < self.schedule.min_mastery() {
+            return;
+        }
+        let Some(mut challenger) = member.challenger.clone() else {
+            return;
+        };
+        let of_run = |challenger: &Challenger| {
+            (challenger.statuses.iter()).position(|status| {
+                status.key.eq_ignore_ascii_case(&run.key) && status.run == run.starts_ms
+            })
+        };
+        if of_run(&challenger).is_none() {
+            challenger.begin(run, levels, Vec::new());
+        }
+        let Some(at) = of_run(&challenger) else {
+            return;
+        };
+        let held = usize::try_from(challenger.statuses[at].level - 1).unwrap_or(0);
+        let gain = reached.min(levels).saturating_sub(held);
+        if gain == 0 {
+            return;
+        }
+        let gain = i64::try_from(gain).unwrap_or(0);
+        self.progress(store, session, challenger, at, &run.key, gain, wall);
     }
 
     /// `session`'s player reached `tier` of the challenge `key` (FACT, `FUN_1406392b0`), its

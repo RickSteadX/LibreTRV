@@ -19,7 +19,7 @@
 //! | 0x100 gear | 1 level requirement, 3 secondary stats, 7 level, 8 rolls (0 stat, 3 operation, 7 boosts, 8 value, 9 top), 9 effects, 11 bound | [`Gear`] |
 //! | 0x1BA appearance | 0 the look the item was made with | [`Appearance`] |
 //! | 0x9A ally | 0 the NPC prefab | `ally_npc` |
-//! | 0xA0 conveyance (s1) | 3 the abilities its rider gets, 4 the accessories | `riding_abilities`, [`MountAccessory`] |
+//! | 0xA0 conveyance (s1) | 3 the abilities its rider gets, 4 the accessories, 5 the conveyance kinds it moves as, 6 its movement modifiers per kind | `riding_abilities`, [`MountAccessory`], `conveyance_kinds`, [`MountMovement`] |
 //! | 0xD4 tags | 0 and 1 | `tags` |
 //! | 0x2E2 collection bonus | 0 modifiers, 1 power rank key and label | [`CollectionBonus`] |
 //! | 0x2D2 gem | 0 tier, 1 colours, 2 class, 3 the stats it may roll, 4 level | [`Gem`] |
@@ -284,6 +284,17 @@ pub struct MountAccessory {
     /// Field 4 (default −1): the conveyance kind it works in, −1 for any (INFERRED from the
     /// install's values: 2 on dragons, −1 on boats and cannon mounts).
     pub kind: i64,
+}
+
+/// The movement modifiers a conveyance gives for one conveyance kind: the exe's `MountMovementMods`,
+/// an element of 0xA0 s1 field 6 (FACT, the layout and `FUN_140773030`; the install's raptor
+/// `{0: [Set 8 = 90 ground_movespeed]}`, the dragonfly wings' `{2: [Set 8 = 100, Set 26 = 100]}`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MountMovement {
+    /// Field 0: the conveyance kind (0 on the ground, 1 a magrider's, 2 a glide, 3 afloat).
+    pub kind: i64,
+    /// Field 1: the modifiers (`ModData`), which the rider's own client adds to its stats.
+    pub modifiers: Vec<Modifier>,
 }
 
 /// What owning a collectable grants: component 0x2E2 (index 369; FACT, `FUN_14064c000`,
@@ -551,6 +562,11 @@ pub struct ItemDef {
     pub riding_abilities: Vec<String>,
     /// 0xA0 section 1 field 4: a conveyance's accessories, in file order.
     pub accessories: Vec<MountAccessory>,
+    /// 0xA0 section 1 field 5: the conveyance kinds it moves as (`[0]` on a mount, `[2]` on
+    /// wings; FACT `FUN_140771060` reads it).
+    pub conveyance_kinds: Vec<i64>,
+    /// 0xA0 section 1 field 6: its movement modifiers, per conveyance kind.
+    pub movement: Vec<MountMovement>,
     /// 0xD4 fields 0 and 1: its tags (a hull's `galleon` or `clipper`).
     pub tags: Vec<String>,
     /// 0x2E2: what owning the collectable grants.
@@ -635,6 +651,8 @@ impl ItemDef {
             ally_npc: None,
             riding_abilities: Vec::new(),
             accessories: Vec::new(),
+            conveyance_kinds: Vec::new(),
+            movement: Vec::new(),
             tags: Vec::new(),
             collection_bonus: None,
             gem: None,
@@ -739,6 +757,24 @@ pub fn item_def(path: &str, prefab: &[u8]) -> Option<ItemDef> {
         riding_abilities: conveyance
             .as_ref()
             .map(|conveyance| strings(conveyance, 3))
+            .unwrap_or_default(),
+        conveyance_kinds: conveyance
+            .as_ref()
+            .and_then(|conveyance| conveyance.items(5))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_zigzag)
+            .collect(),
+        movement: conveyance
+            .as_ref()
+            .map(|conveyance| {
+                objects(conveyance, 6)
+                    .map(|kind| MountMovement {
+                        kind: int(kind, 0).unwrap_or_default(),
+                        modifiers: Modifier::read_list(kind, 1),
+                    })
+                    .collect()
+            })
             .unwrap_or_default(),
         accessories: conveyance
             .map(|conveyance| {
@@ -1294,12 +1330,18 @@ mod tests {
     #[test]
     fn reads_a_conveyances_accessories() {
         // Section 1, field 3: its rider's ability; field 4: a sail slot with no prefab, no slot
-        // it stands in for and no kind, then a gun that works in flight. Its tag in 0xD4.
+        // it stands in for and no kind, then a gun that works in flight; field 5 the kinds it
+        // moves as and field 6 its movement modifiers per kind. Its tag in 0xD4.
         use crate::tables::effects::tests::strings_of;
         let sail = obj(vec![int(0, 26), string(1, "zq_ap")]);
         let gun = obj(vec![int(0, 29), string(2, "zq/Gun"), int(3, 17), int(4, 2)]);
         let f4 = field(4, list(vec![sail, gun], Element::Composite(2)));
-        let fields = vec![strings_of(3, &["zq/rider"]), f4];
+        let kinds = [0, 2].map(|kind| Value::Varint(zigzag(kind))).to_vec();
+        let f5 = field(5, list(kinds, Element::Scalar(0)));
+        let mods = list(vec![modifier(8, 37.0, "zq_fast")], Element::Composite(2));
+        let glide = obj(vec![int(0, 2), field(1, mods)]);
+        let f6 = field(6, list(vec![glide], Element::Composite(2)));
+        let fields = vec![strings_of(3, &["zq/rider"]), f4, f5, f6];
         let conveyance = encode_sections(&[Object::default(), Object { fields }]);
         let mut components = vec![(IDENTITY_COMPONENT, identity()), (0xa0, conveyance)];
         components.push((TAGS_COMPONENT, body(vec![strings_of(0, &["zqhull"])])));
@@ -1316,6 +1358,18 @@ mod tests {
         );
         assert_eq!((gun.slot_type, gun.stands_for, gun.kind), (29, 17, 2));
         assert_eq!(gun.prefab, "zq/Gun");
+        assert_eq!(boat.conveyance_kinds, [0, 2]);
+        let [glide] = &boat.movement[..] else {
+            panic!("{:?}", boat.movement);
+        };
+        let [set] = &glide.modifiers[..] else {
+            panic!("{:?}", glide.modifiers);
+        };
+        assert_eq!(glide.kind, 2);
+        assert_eq!(
+            (set.stat, set.amount, set.label.as_str()),
+            (8, 37.0, "zq_fast")
+        );
     }
 
     #[test]

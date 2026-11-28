@@ -168,8 +168,7 @@ impl Instance {
         spawn: [i32; 3],
         dungeon_map: Option<&[u8]>,
     ) {
-        *lock(&self.entry) =
-            adventure_entry(&shared.hub_entry, world, spawn, dungeon_map, None, None);
+        *lock(&self.entry) = adventure_entry(shared, world, spawn, dungeon_map, None, None);
         *lock(&self.spawn) = spawn;
     }
 
@@ -180,8 +179,7 @@ impl Instance {
         let Some(club) = crate::clubs::world_shown(shared, &self.world) else {
             return;
         };
-        let (hub, spawn) = (&shared.hub_entry, self.spawn());
-        let entry = adventure_entry(hub, &self.world, spawn, None, None, Some(&club));
+        let entry = adventure_entry(shared, &self.world, self.spawn(), None, None, Some(&club));
         *lock(&self.entry) = with_services(entry, &self.services);
     }
 }
@@ -385,24 +383,28 @@ impl WorldManager {
             dungeon_map,
             level,
             services,
+            map,
             ..
         } = hosted;
         let club = crate::clubs::world_shown(shared, &world);
-        let entry = adventure_entry(
-            &shared.hub_entry,
-            &world,
-            spawn,
-            dungeon_map.as_deref(),
-            level,
-            club.as_ref(),
-        );
+        let entry = match &map {
+            Some(map) => minigame_entry(&shared.hub_entry, &world, spawn, map),
+            None => adventure_entry(
+                shared,
+                &world,
+                spawn,
+                dungeon_map.as_deref(),
+                level,
+                club.as_ref(),
+            ),
+        };
         let entry = with_services(entry, &services);
         let columns = (shared.hub_columns && world.kind == WorldKind::Hub)
             || world.tier.is_some()
             || world.kind.is_club()
             || matches!(
                 world.kind,
-                WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm
+                WorldKind::Run | WorldKind::TowerLobby | WorldKind::SkyRealm | WorldKind::Minigame
             );
         let portal_key = entry
             .descriptor()
@@ -480,19 +482,20 @@ impl WorldManager {
 }
 
 /// The entry of `world`, whose players appear on `spawn`: for an adventure world of a tier or the
-/// Sky Realm, the entry made from the hub entry `hub` ([`content::HubEntry::adventure`]) with its
-/// world's definition and the columns around the spawn, the Sky Realm's with its own respawn
-/// service ([`content::HubEntry::with_respawn`]); for the Shadow Tower's worlds the same with the
-/// tower's definition, and for a club's world, shown as `club` says, its club's; for any other
-/// world, `hub` itself.
+/// Sky Realm, the entry made from `shared`'s hub entry ([`content::HubEntry::adventure`]) with its
+/// world's definition, the live events in force, and the columns around the spawn, the Sky
+/// Realm's with its own respawn service ([`content::HubEntry::with_respawn`]); for the Shadow
+/// Tower's worlds the same with the tower's definition, and for a club's world, shown as `club`
+/// says, its club's; for any other world, the hub entry itself.
 pub(crate) fn adventure_entry(
-    hub: &Arc<content::HubEntry>,
+    shared: &Shared,
     world: &World,
     spawn: [i32; 3],
     dungeon_map: Option<&[u8]>,
     level: Option<ZoneLevel>,
     club: Option<&crate::clubs::WorldShown>,
 ) -> Arc<content::HubEntry> {
+    let hub = &shared.hub_entry;
     let id = crate::protocol::wire_world_id(world.id.0);
     let column = [spawn[0], spawn[2]];
     let tier = libretrv_world::worlds::TierWorld::of_row(world);
@@ -507,6 +510,7 @@ pub(crate) fn adventure_entry(
         ),
         (None, Some(tier_world)) => match tier_world.recipe() {
             Ok(recipe) => {
+                let recipe = recipe.with_events(&shared.live_events);
                 crate::protocol::WorldDefinition::adventure(id, &tier_world, &recipe, column)
             }
             Err(error) => {
@@ -532,6 +536,43 @@ pub(crate) fn adventure_entry(
     if world.kind == WorldKind::SkyRealm {
         let (_, kind) = crate::protocol::SKY_RESPAWN;
         return Arc::new(entry.with_respawn(kind, SKY_RESPAWN_RULE));
+    }
+    Arc::new(entry)
+}
+
+/// The entry of the coin game's world `world` on the map `map` (the table's path), whose players
+/// appear on `spawn`: the hub entry with the game's definition
+/// ([`crate::protocol::WorldDefinition::minigame`]), the columns around the spawn, its one team
+/// and its respawn rule (`crate::protocol::minigames`); the game's own services come with its
+/// hosted world.
+pub(crate) fn minigame_entry(
+    hub: &Arc<content::HubEntry>,
+    world: &World,
+    spawn: [i32; 3],
+    map: &str,
+) -> Arc<content::HubEntry> {
+    use crate::protocol::minigames::{RESPAWN_COMPONENT, RESPAWN_KIND, TEAMS_COMPONENT};
+    let id = crate::protocol::wire_world_id(world.id.0);
+    let column = [spawn[0], spawn[2]];
+    let seed = u32::try_from(world.id.0).unwrap_or_default();
+    let definition = crate::protocol::WorldDefinition::minigame(id, seed, map, column);
+    let descriptor = wire::WorldData {
+        world_id: Some(id),
+        world: definition.encode().into(),
+        ..Default::default()
+    };
+    let mut entry =
+        hub.adventure_with_dungeons(descriptor, &columns::adventure_entry(column), None);
+    // An entry without the service gets the game's own (`WorldHost::serve_minigame`).
+    if hub.service_holding(TEAMS_COMPONENT).is_some() {
+        match crate::protocol::minigames::teams_body() {
+            Ok(teams) => entry = entry.with_service_body(TEAMS_COMPONENT, &teams),
+            Err(error) => tracing::error!(%error, "a coin game's team could not be built"),
+        }
+    }
+    match crate::protocol::minigames::respawn_body() {
+        Ok(rule) => entry = entry.with_respawn_rule(RESPAWN_KIND, RESPAWN_COMPONENT, &rule),
+        Err(error) => tracing::error!(%error, "a coin game's respawn rule could not be built"),
     }
     Arc::new(entry)
 }

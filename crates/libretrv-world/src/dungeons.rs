@@ -31,7 +31,7 @@ use libretrv_content::dungeon::{
 use libretrv_content::kiwi::Cell;
 
 use crate::block_kinds;
-use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, SOLID_LIGHT};
+use crate::columns::{HARD_PLAZA_KIND, NO_ITEM_CELL_BIT, PROTECTED_CELL_BIT, SOLID_LIGHT};
 use crate::data::KitData;
 use crate::error::WorldError;
 use crate::geom::BlockPos;
@@ -957,25 +957,30 @@ fn lair_name(name: &str) -> Option<(&str, &str)> {
 /// block-tag table; INFERRED that a server entity stood at it).
 pub const STATIONARY_TAG: u8 = 63;
 
-/// A tag's meaning to trvd (the stub's numbers, w11 section 1, INFERRED; 5 and 6 are FACT
-/// collision volumes and mean nothing here; 10 the Radiant Ruins', OBSERVED).
+/// A tag's meaning to trvd: the exe's `KBlockTag` names (FACT, the table at `0x14135a220`: 0
+/// Lighting, 1 NPC, 2 Treasure, 3 Quest, 4 BossQuest, 5 SmallBlocker, 6 LargeBlocker, 7 Teleporter,
+/// 8 QuestTeleporter, 9 Sign, 10 QuestSpawnLocation, 11 QuestTeleporterOutside); 5 and 6 are
+/// collision volumes and mean nothing here. A tag's number is its voxel's blue byte, red and green
+/// 0 (OBSERVED, all 1,283 tag-7 voxels of the archive): a portal's link comes from the layout
+/// ([`crate::dungeon_runs::PortalPlan`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Spot {
-    /// 1: a mob stands here.
+    /// 1 (NPC): a mob stands here.
     Enemy,
-    /// 3: a lesser boss (the stub's "quest").
+    /// 3 (Quest): a lesser boss.
     Quest,
-    /// 4: the dungeon's boss.
+    /// 4 (BossQuest): the dungeon's boss.
     Boss,
-    /// 7: one end of a teleporter pair.
+    /// 7 (Teleporter): a teleporter stands here.
     Teleporter,
-    /// 8: the completion portal comes here.
+    /// 8 (QuestTeleporter): the "Dungeon Exit Portal" comes here at the quest's end.
     Completion,
-    /// 10: a Radiant Ruins prism stands here while its Dark Heart runs (OBSERVED: 680 of the 680
-    /// prism cells in fitted lair pieces lay on tag 10, and each Dark Heart's prisms were as many
-    /// as its layout's tag 10).
+    /// 10 (QuestSpawnLocation): a Radiant Ruins prism stands here while its Dark Heart runs
+    /// (OBSERVED: 680 of the 680 prism cells in fitted lair pieces lay on tag 10, and each Dark
+    /// Heart's prisms were as many as its layout's tag 10).
     Prism,
-    /// 11: the way out.
+    /// 11 (QuestTeleporterOutside): the "Dungeon Complete Portal" comes here at the quest's end,
+    /// outside the dungeon.
     Exit,
 }
 
@@ -1298,6 +1303,69 @@ impl PlacedDungeon {
             }
         }
         Ok(switches)
+    }
+
+    /// Its cells in the world as a POI's stamp writes them, by block column with their records:
+    /// every voxel of its own kind and colour, turned with its piece, with the no-item and
+    /// protected bits (OBSERVED: a minigame map's 776 columns hold the archive blueprint's kinds
+    /// unchanged, each cell with bits 29 and 30), its tags left out, a carve's air kept, and a
+    /// record as `record` gives it from the cell's kind and its blueprint body.
+    ///
+    /// # Errors
+    ///
+    /// [`WorldError::InvalidContent`] when a piece's cells cannot be read.
+    pub fn poi_cells(
+        &self,
+        source: &dyn PieceSource,
+        record: impl Fn(u16, &[u8]) -> Vec<u8>,
+    ) -> Result<DungeonCells, WorldError> {
+        let mut columns: HashMap<(i32, i32), HashMap<i32, Option<Cell>>> = HashMap::new();
+        let mut records: HashMap<(i32, i32), HashMap<i32, Vec<u8>>> = HashMap::new();
+        for placed in &self.layout.placed {
+            let cells = source.cells(&self.kit.pieces[placed.piece].shape)?;
+            for carve in &cells.carves {
+                let [x, y, z] = self.world(placed.at(*carve));
+                columns.entry((x, z)).or_default().entry(y).or_insert(None);
+            }
+            for cell in &cells.cells {
+                let [x, y, z] = self.world(placed.at(cell.pos));
+                if !(0..256).contains(&y) {
+                    continue;
+                }
+                let turn = ((cell.data >> 27) + u32::from(placed.turns)) & 3;
+                let data = (cell.data & !(3 << 27)) | turn << 27;
+                let stamped = Cell {
+                    kind: cell.kind,
+                    data: data | NO_ITEM_CELL_BIT | PROTECTED_CELL_BIT,
+                    light: SOLID_LIGHT,
+                };
+                columns.entry((x, z)).or_default().insert(y, Some(stamped));
+                let column = records.entry((x, z)).or_default();
+                match cells.records.get(&cell.pos) {
+                    Some(body) => column.insert(y, record(cell.kind, body)),
+                    None => column.remove(&y),
+                };
+            }
+        }
+        Ok(DungeonCells {
+            traps: Vec::new(),
+            columns: (columns.into_iter())
+                .map(|(at, cells)| (at, rising(cells)))
+                .collect(),
+            records: (records.into_iter())
+                .filter(|(_, column)| !column.is_empty())
+                .map(|(at, column)| (at, rising(column)))
+                .collect(),
+        })
+    }
+
+    /// Where its tags of `number` stand in the world, in placing order.
+    #[must_use]
+    pub fn tagged(&self, number: u8) -> Vec<[i32; 3]> {
+        (self.layout.tags(&self.kit).into_iter())
+            .filter(|(tag, _)| *tag == number)
+            .map(|(_, at)| self.world(at))
+            .collect()
     }
 
     /// Its cells in the world by block column, with their records and where its traps stand, in

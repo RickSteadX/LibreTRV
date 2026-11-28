@@ -1,72 +1,79 @@
 # A tiered mob's strength by its zone level, its role and its prefab (libretrv_world::mobs::TierStats).
-# Each value with its source: FACT (exe or install 103-457), OBSERVED (the goldens, game-wide values only),
-# WIKI (fandom, its era), INFERRED or ours. No file or exe table holds any of it (FACT: the
-# only modifier scaling of mobs is Delve depth); the goldens hold the official births at zone levels 0, 3, 5 and 12.
+# Each value with its source: FACT (exe or install 103-457), OBSERVED (the captures, game-wide values only),
+# INFERRED or ours. No file or exe table holds any of it (FACT: the only modifier scaling of mobs is Delve depth); the
+# aw capture holds the official births at zone levels 0 to 10 and 13, the goldens at 0, 3, 5 and 12.
 #
 # A mob's health (stat 2, MaxHealth) = its level's health x (its prefab's health + its role's health_add); its stat
 # 12 (outgoing) = its level's outgoing x its prefab's damage x its role's damage (OBSERVED: health factors add, a
 # robot cannon of 0.75 as a mini boss 2.55, 2 of 2; damage factors multiply). Its stats 0 and 1 (physical = spell),
 # 6 (stability) and 40 (Dark) are its level's alone. Its birth tells all of them (0x0E f0), Dark where it is not 0.
 
-# One row a zone level, 0 Novice to 15 Uber 12.
-# - health: the ordinary mob's MaxHealth. Levels 1 and 2 take x2 a level between the OBSERVED 0 and 3, not WIKI
-#   2020's Adept 3,800 and Elite 5,500: WIKI's Novice row is twice the OBSERVED 1,100, so its low rows are suspect.
-#   Levels 4 and 6 to 11 take WIKI 2020's melee row (Mob Stats rev 108458, 2020-01), which meets the OBSERVED points
-#   from level 4 up within 11 % (WIKI Master 8,800, U2 18,000, U9 14,000,000). Levels 13 to 15 carry the 5-to-12
-#   rate, x2.523 a level (INFERRED), not WIKI's "Geode U10" 16,000,000, a Geode figure of another world kind.
-# - outgoing: stat 12, which scales the mob's every hit (FACT FUN_1408bfb90); log-linear between the OBSERVED
-#   points (x2.073 a level from 3 to 5, x2.108 from 5 to 12, carried on past 12), INFERRED.
-# - stability: stat 6, which takes from a knockback; the fit 3.4 + 17.3 x level, within 4 of the four OBSERVED
-#   points, INFERRED between them.
-# - physical: stats 0 and 1, physical and spell damage, the same (OBSERVED at every level seen); they go from 6 to
-#   12 between levels 1 and 3 (OBSERVED), and level 2's 12 is ours.
+# One row a zone level, 0 Novice to 15 Uber 12, each the mode of the level's ordinary mobs' births (0x56 f10 the
+# level on every tiered birth).
+# - health: the ordinary mob's MaxHealth. Level 11 (no capture) takes the geometric mean of 10 and 12; levels 14 and
+#   15 carry on 12 to 13's x1.5 a level (INFERRED).
+# - outgoing: stat 12, which scales the mob's every hit (FACT FUN_1408bfb90); 11, 14 and 15 as health (INFERRED).
+# - stability: stat 6, which takes from a knockback: a step, not a fit (OBSERVED 123 at 7 and 8, 212 from 9 to 13);
+#   11, 14 and 15 take 212 (INFERRED).
+# - physical: stats 0 and 1, physical and spell damage, the same (OBSERVED: 6 at 0, 12 from 1 on).
 # - dark: stat 40, Dark, which the hit's light factor sets against the player's Light (FACT FUN_140931e50). No mob
-#   up to level 12 carries any (OBSERVED: none in 4,806 births at levels 0, 3, 5 and 12, nor in any adventure mob
-#   prefab, FACT). Levels 13 to 15 are ours until a capture shows them: the level's Light minimum (FACT
-#   DAT_1411692b0), so a player at the minimum deals and takes about full damage (WIKI Sunrise 2022: "Beginning in
-#   Uber-10, all adventure worlds now benefit from Light"). Bosses carry the same (ours; WIKI's "over 8000 to even
-#   damage bosses" at Uber 11 would mean a boss Dark near 18,000).
+#   up to level 12 carries any (OBSERVED: none in the aw capture to 10 nor in 4,806 golden births to 12). Level 13's
+#   7,620 is OBSERVED (163 births; older ones 1 % more, bosses 7 % more, cause UNKNOWN), 3.586 times the level's
+#   Light minimum (FACT DAT_1411692b0, 2,125); 14 and 15 take that ratio of theirs, 6,100 and 10,000 (INFERRED).
 levels:
-  - {level: 0, health: 1100, outgoing: 0.95, stability: 5, physical: 6, dark: 0, source: "OBSERVED, 164 births"}
-  - {level: 1, health: 2200, outgoing: 1.90, stability: 21, physical: 6, dark: 0, source: "INFERRED: health and outgoing x2 a level, stability the fit, physical level 0's, no Dark below 12"}
-  - {level: 2, health: 4400, outgoing: 3.79, stability: 38, physical: 12, dark: 0, source: "INFERRED: health and outgoing x2 a level, stability the fit, no Dark below 12; physical ours"}
-  - {level: 3, health: 8794, outgoing: 7.56, stability: 56, physical: 12, dark: 0, source: "OBSERVED, 36 births"}
-  - {level: 4, health: 12500, outgoing: 15.7, stability: 73, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 5, health: 20000, outgoing: 32.5, stability: 86, physical: 12, dark: 0, source: "OBSERVED, 119 births"}
-  - {level: 6, health: 34000, outgoing: 68.5, stability: 107, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 7, health: 85000, outgoing: 144, stability: 125, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 8, health: 230000, outgoing: 304, stability: 142, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 9, health: 440000, outgoing: 641, stability: 159, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 10, health: 1000000, outgoing: 1351, stability: 176, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 11, health: 3500000, outgoing: 2847, stability: 194, physical: 12, dark: 0, source: "health WIKI 2020; outgoing and stability INFERRED; physical INFERRED, 12 from 3 up; no Dark below 12"}
-  - {level: 12, health: 13000000, outgoing: 6000, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 268 births"}
-  - {level: 13, health: 32800000, outgoing: 12650, stability: 228, physical: 12, dark: 2125, source: "INFERRED: the 5-to-12 rates carried on, stability the fit, physical level 12's; Dark ours, a capture settles: the level's Light minimum"}
-  - {level: 14, health: 82750000, outgoing: 26650, stability: 246, physical: 12, dark: 6100, source: "INFERRED: the 5-to-12 rates carried on, stability the fit, physical level 12's; Dark ours, a capture settles: the level's Light minimum"}
-  - {level: 15, health: 208800000, outgoing: 56170, stability: 263, physical: 12, dark: 10000, source: "INFERRED: the 5-to-12 rates carried on, stability the fit, physical level 12's; Dark ours, a capture settles: the level's Light minimum"}
+  - {level: 0, health: 1100, outgoing: 0.95, stability: 5, physical: 6, dark: 0, source: "OBSERVED, 362 births (aw) and 164 (goldens)"}
+  - {level: 1, health: 3794, outgoing: 1.5, stability: 26, physical: 12, dark: 0, source: "OBSERVED, 338 births (aw)"}
+  - {level: 2, health: 5480, outgoing: 5.52, stability: 41, physical: 12, dark: 0, source: "OBSERVED, 409 births (aw)"}
+  - {level: 3, health: 8794, outgoing: 7.56, stability: 56, physical: 12, dark: 0, source: "OBSERVED, 258 births (aw) and 36 (goldens)"}
+  - {level: 4, health: 12500, outgoing: 17.3, stability: 71, physical: 12, dark: 0, source: "OBSERVED, 329 births (aw)"}
+  - {level: 5, health: 20000, outgoing: 32.5, stability: 86, physical: 12, dark: 0, source: "OBSERVED, 439 births (aw) and 119 (goldens)"}
+  - {level: 6, health: 40000, outgoing: 57.24, stability: 101, physical: 12, dark: 0, source: "OBSERVED, 334 births (aw)"}
+  - {level: 7, health: 93000, outgoing: 130, stability: 123, physical: 12, dark: 0, source: "OBSERVED, 371 births (aw)"}
+  - {level: 8, health: 250000, outgoing: 180, stability: 123, physical: 12, dark: 0, source: "OBSERVED, 496 births (aw)"}
+  - {level: 9, health: 450000, outgoing: 415, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 458 births (aw)"}
+  - {level: 10, health: 1125000, outgoing: 1000, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 961 births (aw)"}
+  - {level: 11, health: 3824000, outgoing: 2449, stability: 212, physical: 12, dark: 0, source: "INFERRED: health and outgoing the geometric mean of 10 and 12, stability the step's, no Dark below 13"}
+  - {level: 12, health: 13000000, outgoing: 6000, stability: 212, physical: 12, dark: 0, source: "OBSERVED, 268 births (goldens)"}
+  - {level: 13, health: 19500000, outgoing: 9000, stability: 212, physical: 12, dark: 7620, source: "OBSERVED, 190 births (aw)"}
+  - {level: 14, health: 29250000, outgoing: 13500, stability: 212, physical: 12, dark: 21875, source: "INFERRED: health and outgoing x1.5 a level as from 12 to 13, stability the step's, Dark 3.586 x the level's Light minimum"}
+  - {level: 15, health: 43875000, outgoing: 20250, stability: 212, physical: 12, dark: 35860, source: "INFERRED: health and outgoing x1.5 a level as from 12 to 13, stability the step's, Dark 3.586 x the level's Light minimum"}
 
 # A role's factors (libretrv_world::mobs::MobRole): what it adds to its prefab's health factor and what it multiplies its
 # stat 12 by. OBSERVED, each the birth's value over the level's ordinary mob's, the same at every level where it was
 # seen. Which spawn gets which role is trvd's (libretrv_world::mobs::MobRole); the official server's
 # table was not found (UNKNOWN, a capture settles its source).
 roles:
-  normal: {health_add: 0, damage: 1, source: "OBSERVED: an ordinary resident, about 170 births at 0, 3, 5 and 12"}
-  wave: {health_add: 0, damage: 0.5, source: "OBSERVED: a lair or assault wave's mob, 25 births at 0, 3, 5 and 12"}
-  mini_boss: {health_add: 1.8, damage: 0.85, source: "OBSERVED: a lair mini boss, 3 births at 0, 5 and 12; the robot cannon's 2.55 = 0.75 + 1.8"}
-  boss: {health_add: 2.8, damage: 1.1, source: "OBSERVED: a lair's boss, 10 births at 0, 5 and 12"}
-  dungeon_boss: {health_add: 4.8, damage: 1.2, source: "OBSERVED: a large dungeon's boss, biped_mushroom_boss and biped_robot_boss at level 12, 2 of 2"}
-  world_boss: {health_add: 2.8, damage: 0.85, source: "OBSERVED: a world boss, 2 births at 5 and 12"}
+  normal: {health_add: 0, damage: 1, source: "OBSERVED: an ordinary mob, 4,016 births at 4 to 13 and every one at 0 to 3 (aw), about 170 at 0, 3, 5 and 12 (goldens)"}
+  wave: {health_add: 0, damage: 0.5, source: "OBSERVED: a lair or assault wave's mob, 25 births at 0, 3, 5 and 12 (goldens), 7 at 4 to 13 (aw)"}
+  mini_boss: {health_add: 1.8, damage: 0.85, source: "OBSERVED: a lair mini boss or a quest elite, 3 births at 0, 5 and 12 (goldens), 121 at 4 to 13 (aw); the robot cannon's 2.55 = 0.75 + 1.8"}
+  boss: {health_add: 2.8, damage: 1.1, source: "OBSERVED: a lair's boss, 10 births at 0, 5 and 12 (goldens), 107 at 4 to 13 (aw)"}
+  dungeon_boss: {health_add: 4.8, damage: 1.2, source: "OBSERVED: a large dungeon's boss, 2 births at 12 (goldens), 25 at 4 to 13 (aw)"}
+  world_boss: {health_add: 2.8, damage: 0.85, source: "OBSERVED: a world boss, 2 births at 5 and 12 (goldens), 116 at 4 to 13 (aw)"}
   clone: {health_add: 1.0, damage: 1.25, source: "OBSERVED: a boss's clone (spawnclonemultiple), 3 births at 12"}
+  elite: {health_add: 1.0, damage: 1.25, source: "OBSERVED: the shadow invasion's shadow_knight (FACT tag elite), 182 births at 0 to 13 (aw)"}
 
 # A prefab's factors, the first row that fits a mob's prefab (by its path, `*` any text, or by its behaviour host's
 # class, 0xDE f0); every other prefab's are 1 and 1. `untiered` takes the level 0 row whatever the world's level.
 # The robot cannons as quest minions (2.75 and 0.6, 2 births) fit no rule and are left out.
 prefabs:
-  - {prefab: "npc/affix_*", health: 0.4, damage: 0.35, source: "OBSERVED: an affix's summon, 5 births at 12"}
-  - {prefab: "npc/caterpillar_candy_small_*", health: 0.25, damage: 0.6, source: "OBSERVED: 4 births at 5"}
+  - {prefab: "npc/affix_chicken_shadow", health: 1, damage: 1, source: "OBSERVED: an affix's summon at an ordinary mob's numbers, 10 births at 13 (aw)"}
+  - {prefab: "npc/affix_fae_shadow_caster", health: 1, damage: 1, source: "OBSERVED: as the chicken, a shooter at 1, 1 birth at 13 (aw)"}
+  - {prefab: "npc/affix_*", health: 0.4, damage: 0.35, source: "OBSERVED: an affix's summon, 5 births at 12 and 3 at 4 to 13 (aw)"}
+  - {prefab: "npc/*caterpillar*small*", health: 0.25, damage: 0.6, source: "OBSERVED: a large caterpillar's split, 4 births at 5 (goldens) and 10 at 4 to 13 (aw)"}
+  - {prefab: "npc/turkey*", health: 2.8, damage: 0.6, source: "OBSERVED: the Turkeytopia turkeys, 40 births at 8 to 13 (aw), drawn 1.5 times as large"}
+  - {prefab: "npc/giantlands/biped_golem_ashen_basic", health: 4.5, source: "OBSERVED: 134 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/biped_golem_ashen_caster", health: 3.5, source: "OBSERVED: 102 births at 10 and 13 (aw), a shooter"}
+  - {prefab: "npc/giantlands/tripod_radiant", health: 3.5, source: "OBSERVED: 75 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/hellbug_ashen", health: 6.0, source: "OBSERVED: 4 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/giant_radiant_admiral", health: 4.5, source: "OBSERVED: 2 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/pentapod_radiant", health: 1, source: "OBSERVED: a shooter at 1, 156 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/airfish_radiant", health: 1, source: "OBSERVED: a shooter at 1, 30 births at 10 and 13 (aw)"}
+  - {prefab: "npc/giantlands/robot_cannon_biped_radiant", health: 1, source: "OBSERVED: a shooter at 1, 25 births at 10 and 13 (aw)"}
+  - {prefab: "npc/biped_pirate_*cannoneer", health: 1, source: "OBSERVED: the pirate cannoneers, shooters at 1, 5 births at 4 to 13 (aw)"}
   - {prefab: "npc/outpost/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
   - {prefab: "npc/noncombat/*", untiered: true, source: "OBSERVED: born at the Novice values at every level"}
   - {prefab: "npc/*merchant*", untiered: true, source: "OBSERVED: the merchants, born at the Novice values at every level"}
-  - {host: shooterBasic, health: 0.75, source: "INFERRED: 40 OBSERVED births of shooters and cannons at 0.75, at 0, 5 and 12; WIKI: ranged about 0.75"}
+  - {host: shooterBasic, health: 0.75, source: "OBSERVED: 40 births of shooters and cannons at 0.75 at 0, 5 and 12 (goldens), about 150 at 4 to 13 (aw); WIKI: ranged about 0.75"}
 
 # A mob born at its own numbers whatever its world's level, in place of its tier's: the level its birth tells (0x56
 # f10), its MaxHealth and the stats by index it tells (0x0E f0). Of its births, `affixes.share` are born affixed:

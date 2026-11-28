@@ -1,4 +1,4 @@
-# Schema set exe-103-457: metadata. Written by spikes/protomap/export_schema.py from
+# Schema set exe-103-457: metadata. Written by the protocol map's export_schema.py from
 # protocol/seeds/exe-103-457/ and a copy of p1-103-455.
 # Derived from NepoOwen/trove-network-client @ aa286acc11c8436e4ac7015558404b04848be644
 # (MIT, Copyright (c) 2026 NepoOwen) via protocol/seeds/p1-messages.yaml; see THIRD_PARTY_NOTICES.md.
@@ -7,7 +7,7 @@ description: 'Message layer of build STABLE-103-457-A-339204 as its exe defines 
   18 inner, with the field numbers and kinds read from Trove_x64.exe, the names, notes, examples and marks of p1-103-455,
   and the net events.'
 status: provisional
-source: protocol/seeds/exe-103-457/ (the exe extraction, FACT; spikes/protomap) and p1-103-455 (prior art P1 and the S1 capture
+source: protocol/seeds/exe-103-457/ (the exe extraction, FACT; docs/research/protocol-map) and p1-103-455 (prior art P1 and the S1 capture
   of STABLE-103-455-A-339046, see its schema.yaml); names of unnamed types proposed from the client's code (INFERRED); net-event
   components from the handlers' vtables (FACT) and the S7 catalogue (OBSERVED).
 notes: 'Ids, names and every p1-103-455 entry are kept; the fields the exe has and p1-103-455 lacks are added as unknown_<n>,

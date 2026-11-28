@@ -1679,6 +1679,7 @@ mod tests {
         // What docs/research/s7-mob-assets.md section 5.4 found in the seven prefabs: 16 empty
         // slots {f0 a null pointer, f1 an int}, 47 floats, a name and an attack list, and no state
         // machine. Counts only.
+        let mut own = Vec::new();
         for (id, mob) in Data::builtin().roster() {
             // Its ability sequences (`boss_tests`), its team
             // (`every_mob_of_the_table_is_born_on_the_mobs_team`), its brain and its size aside.
@@ -1695,16 +1696,29 @@ mod tests {
                 "{}",
                 mob.name
             );
-            // Its body, reach and attack, its kind's: the defaults' (meleeBasic's f1 is the
-            // constructor's 2 in every prefab that has one), the firefly's from afar; a Titan's
-            // own (meleeBoss, a box of its own) and its minions' aside.
+            // Its body, reach and attack, its kind's: the defaults' (a meleeBasic's reach its f1,
+            // the constructor's 2, and a mob's fall -29 in every prefab but `own`'s), the
+            // firefly's from afar; a Titan's own (meleeBoss, a box of its own) and its minions'
+            // aside.
             let kind = &content.mob_kinds[&id];
             let attack = mob.shot.as_ref().map_or(MobAttack::Melee, |shot| {
                 let basic = ShooterBasic::FIREFLY;
                 let ranged = Ranged::of(&mob.ability, shot, &basic, &firefly_shooter());
                 MobAttack::Ranged(ranged.unwrap())
             });
-            let body = (MOB_BOUNDS, MOB_GRAVITY, Behaviour::DEFAULT.reach, attack);
+            let prefab = content.prefabs.get(&mob.prefab);
+            let brain = prefab.and_then(|prefab| prefab.behaviour.as_ref());
+            let melee = brain.filter(|brain| brain.is("meleeBasic"));
+            let reach = melee.map_or(Behaviour::DEFAULT.reach, |melee| melee.reach);
+            let gravity = prefab
+                .and_then(|prefab| prefab.gravity)
+                .unwrap_or(MOB_GRAVITY);
+            let titan =
+                titans.contains(&libretrv_content::tables::prefab_key(&mob.prefab).as_str());
+            if !titan && (reach, gravity) != (Behaviour::DEFAULT.reach, MOB_GRAVITY) {
+                own.push((mob.name.as_str(), reach, gravity));
+            }
+            let body = (MOB_BOUNDS, gravity, reach, attack);
             if !titans.contains(&libretrv_content::tables::prefab_key(&mob.prefab).as_str()) {
                 assert_eq!(
                     (kind.bounds, kind.gravity, kind.reach, kind.attack.clone()),
@@ -1780,6 +1794,14 @@ mod tests {
                 stats.items(0).unwrap().len()
             );
         }
+        // FACT, their prefabs: a reach of their own, and a transform without f3 (the schema's -10).
+        let wanted = [
+            ("dragonboss_eggkeeper_candy_world", 10.0, MOB_GRAVITY),
+            ("hellbug_ashen", 2.5, MOB_GRAVITY),
+            ("lobber_radiant_airmine", 2.0, -10.0),
+            ("affix_chicken_shadow", 2.0, -10.0),
+        ];
+        assert_eq!(own, wanted);
     }
 
     /// The strings of a list the schema reads.
@@ -1956,19 +1978,25 @@ mod tests {
             assert_eq!(born, Some(Val::I64(protocol::MOB_TEAM)), "{}", mob.name);
         }
         eprintln!("the mob prefabs' teams (0x0C f1: prefabs): {census:?}");
-        // The Spikebot's and the eye's prefabs hold 0, which their spawns hand on (INFERRED).
+        // The Spikebot's, the eye's and the affix chicken's prefabs hold 0, which their spawns
+        // hand on (INFERRED).
         let spikebot = "npc/shadowtitan/spikewalker_minion_spikebot";
         let eye = "npc/shadowtitan/prophet_minion_eye";
-        assert_eq!(
-            given,
-            ["npc/hoppet_greybox", "npc/howlug_greybox", spikebot, eye]
-        );
+        let chicken = "npc/affix_chicken_shadow";
+        let wanted = [
+            "npc/hoppet_greybox",
+            "npc/howlug_greybox",
+            chicken,
+            spikebot,
+            eye,
+        ];
+        assert_eq!(given, wanted);
         assert_eq!(
             census,
             BTreeMap::from([
-                (0, 2),
+                (0, 3),
                 (1, 2),
-                (protocol::MOB_TEAM, Data::builtin().roster().count() - 4)
+                (protocol::MOB_TEAM, Data::builtin().roster().count() - 5)
             ])
         );
     }
@@ -2198,7 +2226,7 @@ mod boss_tests {
             .collect();
         // The Death Knight (FACT, its prefab): the basic attack (5), slam, wind-up punch and spike
         // bomb (1 each); the last one thrown.
-        let knight = &kinds["boss_highlands"];
+        let knight = &kinds["death_knight_boss"];
         assert_eq!(knight.moves.len(), 4, "{:?}", knight.moves);
         let weights: Vec<u32> = knight.moves.iter().map(|mv| mv.weight).collect();
         assert_eq!(weights, [5, 1, 1, 1]);
@@ -2212,7 +2240,7 @@ mod boss_tests {
         );
         // One whose first sequence is not the basic attack keeps that sequence as its basic move:
         // the Super Punchbot's slam (5), at its melee reach and power 1.
-        let punchbot = &kinds["boss_radiant"];
+        let punchbot = &kinds["punchbot_boss"];
         let slam = punchbot.moves[0];
         assert_eq!(
             (slam.weight, slam.reach, slam.power),
@@ -2220,7 +2248,7 @@ mod boss_tests {
         );
         // An ordinary mob has one sequence and no moves.
         assert!(kinds["spider"].moves.is_empty());
-        let mob = Data::builtin().find("boss_highlands").unwrap();
+        let mob = Data::builtin().find("death_knight_boss").unwrap();
         assert_eq!(
             catalog.slot_ability(mob, 3).as_deref(),
             Some("abilities/npc/spike_bomb")

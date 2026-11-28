@@ -33,12 +33,12 @@
 //! The objects officially give their block entity's item; trvd keeps none on a cell, so they take
 //! step 2's (ours). A full bag loses the item (FACT). An ore ([`of_ore`]) falls as a loot cube of
 //! `item/crafting/ore_<name>` of its model (FACT both names,
-//! [`crate::adventure::underground::ORE_MODELS`]; INFERRED that a model gives its item; OBSERVED
-//! one cube a block, docs/research/gear-inventory.md section 5.5); the somber soul gives
-//! `item/crafting/darksoul` (FACT, the install's Somber Soul is that item and is "found in ore
-//! veins") and the golden soul `item/crafting/goldensoul` (INFERRED). Beside it, [`of_break`]
-//! rolls loot.yaml's `blocks` rows of its model (the Sky ore's egg fragment), and a broken
-//! plant those of the biome it grew in (the Sky Realm's Glim), as cubes for the breaker.
+//! [`crate::adventure::underground::ORE_MODELS`]; OBSERVED, every ore cell mined in the aw capture
+//! gave one cube of its model's item); the somber soul gives `item/crafting/darksoul` and the
+//! golden soul `item/crafting/goldensoul` (OBSERVED, the same). Beside it, [`of_break`] rolls
+//! loot.yaml's `blocks` rows of its model (the ice ore's second and third shard and its egg
+//! fragment, the Sky ore's egg fragment) and every ore's (the Miner's Trove), and a broken plant
+//! those of the biome it grew in (the Sky Realm's Glim), as cubes for the breaker.
 
 use libretrv_content::kiwi::Cell;
 
@@ -57,7 +57,7 @@ use libretrv_content::tables::{ItemCatalog, ItemDef, LootSpec};
 /// The somber soul ore's item (FACT, module docs).
 const SOMBER_SOUL_ITEM: &str = "item/crafting/darksoul";
 
-/// The golden soul ore's item (INFERRED, module docs).
+/// The golden soul ore's item (OBSERVED, module docs).
 const GOLDEN_SOUL_ITEM: &str = "item/crafting/goldensoul";
 
 /// The kinds that give the primal of their colour (FACT, the mask 0x10_01A0_0000 of
@@ -268,8 +268,8 @@ pub fn of_ore(cell: Cell, items: &ItemCatalog) -> Vec<ItemStack> {
 }
 
 /// What breaking `cell`, which stood in `biome`, gives as cubes beside its block (module docs):
-/// an ore's item ([`of_ore`]) and its model's `blocks.ores` rolls, or a plant's of its biome's
-/// `blocks.plants`, drawn from a seed `seed` gives when there are rolls.
+/// an ore's item ([`of_ore`]), its model's `blocks.ores` rolls and the `blocks.any_ore` ones, or a
+/// plant's of its biome's `blocks.plants`, drawn from a seed `seed` gives when there are rolls.
 #[must_use]
 pub fn of_break(
     cell: Cell,
@@ -279,15 +279,23 @@ pub fn of_break(
 ) -> Vec<ItemStack> {
     let blocks = &content.data.loot().blocks;
     let mut items = of_ore(cell, &content.items);
-    let rolls = if cell.kind == ORE_KIND {
+    let rolls: Vec<&crate::loot_tags::Roll> = if cell.kind == ORE_KIND {
         let model = ore_name(block_kinds::variant(cell.data));
-        model.and_then(|model| blocks.ores.get(model))
+        let own = model.and_then(|model| blocks.ores.get(model));
+        own.into_iter().flatten().chain(&blocks.any_ore).collect()
     } else if blocks.plant_kinds.contains(&cell.kind) {
-        biome.and_then(|biome| blocks.plants.get(&biome))
+        // An adventure world's biome's own, or the rest's; none off the adventure worlds.
+        let rolls = biome.map(|biome| {
+            blocks
+                .plants
+                .get(&biome)
+                .unwrap_or(&blocks.plants_elsewhere)
+        });
+        rolls.into_iter().flatten().collect()
     } else {
-        None
+        Vec::new()
     };
-    if let Some(rolls) = rolls.filter(|rolls| !rolls.is_empty()) {
+    if !rolls.is_empty() {
         let at = crate::loot_tags::RollAt::new(0, 0);
         items.extend(crate::loot_tags::LootTags::roll_each(rolls, at, seed(), content).items);
     }
@@ -351,6 +359,43 @@ mod tests {
         assert!(of_ore(ore_cell(5)).is_empty());
         assert!(of_ore(ore_cell(99)).is_empty());
         assert!(of_ore(cell(3, 0)).is_empty());
+    }
+
+    /// An ice cell gives two of its shards and a third about one time in five, and its egg
+    /// fragment as often; every ore cell sometimes a Miner's Trove (data/loot.yaml `blocks`).
+    #[test]
+    fn an_ore_cell_rolls_its_models_rows_and_every_ores() {
+        use crate::ClassCatalog;
+        use crate::content::WorldContent;
+        use libretrv_content::tables::ClassInfo;
+        const ICE: &str = "item/crafting/ore_ice";
+        const FRAGMENT: &str = "item/dragon/egg/ice_notrade_fragment_new";
+        const TROVE: &str = "item/lootbox/mining";
+        let items = ["common", "ice"].map(|ore| ItemDef::new(&format!("item/crafting/ore_{ore}")));
+        let class = ClassInfo {
+            id: "zq".into(),
+            display_key: None,
+            display_name: None,
+            is_variant: false,
+        };
+        let content = WorldContent::new(catalog(), ClassCatalog::from_classes(&[class]).unwrap())
+            .with_items(ItemCatalog::from_items(items.to_vec()));
+        let given = |value: u32| {
+            let mut given = std::collections::BTreeMap::new();
+            for seed in 0..4_000_u64 {
+                for item in of_break(ore_cell(value), None, &content, || seed) {
+                    *given.entry(item.prefab).or_insert(0) += item.count;
+                }
+            }
+            given
+        };
+        let ice = given(6);
+        assert!((8_600..=9_160).contains(&ice[ICE]), "{ice:?}");
+        assert!((760..=1_000).contains(&ice[FRAGMENT]), "{ice:?}");
+        let common = given(0);
+        assert_eq!(common["item/crafting/ore_common"], 4_000);
+        assert!((4..=32).contains(&common[TROVE]), "{common:?}");
+        assert!(!common.contains_key(FRAGMENT));
     }
 
     #[test]

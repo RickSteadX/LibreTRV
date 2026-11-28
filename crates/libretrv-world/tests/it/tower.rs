@@ -326,13 +326,13 @@ fn a_titans_normal_and_ultra_numbers_follow_the_zone_curve_and_its_hard_row_hold
         (at.health, at.stats[&OUTGOING_DAMAGE])
     };
     assert_eq!(at(row.level), (row.health, row.outgoing));
-    // Its row is level 9's (440,000 health, 641 outgoing): Normal's level 4 is 12,500 and 15.7,
+    // Its row is level 9's (450,000 health, 415 outgoing): Normal's level 4 is 12,500 and 17.3,
     // Ultra's level 12 13,000,000 and 6,000.
     let near = |(health, outgoing): (f64, f32), want: (f64, f32)| {
         (health - want.0).abs() <= 1.0 && (outgoing - want.1).abs() < 1e-2
     };
-    assert!(near(at(4), (5_963_778.0, 22.23)), "{:?}", at(4));
-    assert!(near(at(12), (6_202_329_545.0, 8_494.54)), "{:?}", at(12));
+    assert!(near(at(4), (5_831_250.0, 37.83)), "{:?}", at(4));
+    assert!(near(at(12), (6_064_500_000.0, 13_120.48)), "{:?}", at(12));
 }
 
 /// Whether the cell of `at` in room `room` of `pads`, and the one above it, hold no solid block.
@@ -690,8 +690,7 @@ fn a_cleared_tower_room_opens_its_next_portal_to_the_next_rooms_arrival() {
     assert_eq!(joined, at(&t, world, 0, ARRIVAL), "beside the hall's end");
     let at = |room, cell| at(&t, world, room, cell).to_array();
     let (arrival0, arrival1, exit0) = (at(0, ARRIVAL), at(1, ARRIVAL), at(0, HALL_EXIT));
-    let [x, y, z] = at(0, ROOM_END);
-    let down = [x + 1.5, y, z];
+    let down = at(0, ROOM_END);
     let completions =
         [ROOM_COMPLETION, HALL_COMPLETION].map(|cell| (Prop::Completion, at(0, cell)));
     let [on_room, on_hall] = [[3, 1, 5], [2, 1, 11]].map(|cell| [0, 1].map(|room| at(room, cell)));

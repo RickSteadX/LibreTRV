@@ -1,4 +1,4 @@
-# Copied from p1-103-455 and extended from the 103-457 exe by spikes/protomap/export_schema.py.
+# Copied from p1-103-455 and extended from the 103-457 exe by the protocol map's export_schema.py.
 # Inner message types of schema set p1-103-455, carried inside envelopes (AUTH_SESSION_DATA, NET_NM) or as
 # embedded structs (wire 23), and never seen at top level. Same id space as types.yaml. Ids that S1 also
 # shows at top level, or that P1 named at top level, have one entry there instead, listed in the envelopes'

@@ -436,15 +436,15 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     let alice = t.account("Alice");
     t.join(1, alice);
     let start = Instant::now();
-    // A fae of zone level 2: its swing is its stat 0 times 1 times its stat 12 (12 × 1 × 3.79,
-    // whole), then her side (her incoming factor 1, no Light or Dark): 45 a hit.
+    // A fae of zone level 2: its swing is its stat 0 times 1 times its stat 12 (12 × 1 × 5.52,
+    // whole), then her side (her incoming factor 1, no Light or Dark): 66 a hit.
     let spawned = t
         .registry
         .spawn_mobs(SessionId(1), fae_of(2), 1, start)
         .unwrap();
     let (mob, at) = (spawned.mobs[0].entity, spawned.mobs[0].position);
     step(&mut t, 1, [at[0] - 1.0, at[1], at[2]]);
-    // Three seconds next to it: it swings, and each hit costs 45 (the health comes back a little
+    // Three seconds next to it: it swings, and each hit costs 66 (the health comes back a little
     // between two swings).
     let mut now = start;
     let mut healths = Vec::new();
@@ -463,13 +463,13 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
             {
                 assert_eq!((victim, attacker, kind), (EntityId(1), mob, HitKind::Mob));
                 assert!(!critical);
-                assert_eq!(amount, 45.0);
+                assert_eq!(amount, 66.0);
                 healths.push(health_after);
             }
         }
     }
     assert!(healths.len() >= 2, "{healths:?}");
-    assert_eq!(healths[0], 955.0);
+    assert_eq!(healths[0], 934.0);
     assert!(healths.windows(2).all(|pair| pair[1] < pair[0]));
     // Far away, health comes back by 1 % every regen_period up to the maximum, then rests.
     step(&mut t, 1, [at[0] + 200.0, at[1], at[2]]);
@@ -492,7 +492,8 @@ fn a_mobs_hits_cost_a_player_health_that_comes_back() {
     }
     assert!(regen.windows(2).all(|pair| pair[1] > pair[0]), "{regen:?}");
     assert_eq!(regen.last(), Some(&1000.0));
-    assert!(regen.len() <= 10);
+    // Full once, then it rests.
+    assert_eq!(regen.iter().filter(|health| **health == 1000.0).count(), 1);
     assert_eq!(t.registry.player_health(SessionId(1)).unwrap().now, 1000.0);
 }
 

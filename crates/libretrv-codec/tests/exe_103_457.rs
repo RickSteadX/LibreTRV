@@ -26,10 +26,10 @@ use libretrv_codec::{
 };
 use proptest::prelude::*;
 
-const MOCKUPS: &str = include_str!("fixtures/protomap/messages.txt");
+const MOCKUPS: &str = include_str!("fixtures/protocol-map/messages.txt");
 
-/// What the mockup generator (spikes/protomap/mockgen.py) puts in every Class field: an empty
-/// WORLD_READY, a registered type without fields.
+/// What the mockup generator (protocol-map pipeline, outside this repository) puts in every Class
+/// field: an empty WORLD_READY, a registered type without fields.
 const PLACEHOLDER: u32 = 0x01FD_6115;
 
 /// WORLD_ZONE_STATE: its field 0 is a list of structs that name no type, so each item is laid out by

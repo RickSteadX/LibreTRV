@@ -5,7 +5,7 @@
 //! hub-world golden (`20261026T041406Z_hub-world`, from its class switch at 04:21:35 UTC): its
 //! field sets, kinds and counts are in docs/research/abilities-icemage.md ("the note") sections 3.4
 //! to 3.8, and
-//! `git show 7d24e254:crates/libretrv-tools/tests/private_abilities.rs` checked each encoder's shape
+//! `git show b002672c:crates/trove-tools/tests/private_abilities.rs` checked each encoder's shape
 //! against the golden; the counts below are that check's, over the ice mage's window from its
 //! class switch on. The encoders take plain values (ids as `u64`, positions as `[f32; 3]`, paths
 //! as `&str`) and the small structs below; libretrv-world decides what happens, and the world host's

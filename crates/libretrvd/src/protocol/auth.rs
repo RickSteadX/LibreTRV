@@ -85,6 +85,10 @@ const WORLD_INFO_SKY_FIELD_6: i32 = libretrv_world::worlds::SKY_LEVEL.get() as i
 /// `NM_WORLD_INFO` field 7, 32 in all three S1 assignments (OBSERVED); perhaps a capacity.
 const WORLD_INFO_FIELD_7: u32 = 32;
 
+/// `NM_WORLD_INFO` field 7 of a coin game's world (OBSERVED 10, INFERRED its capacity:
+/// data/minigames.yaml's `capacity`).
+const WORLD_INFO_MINIGAME_FIELD_7: u32 = 10;
+
 /// Prefix of a world's chat channel, followed by the world id: `$Channel_World#-81498` in S1
 /// (OBSERVED, s2b-s7a section 3.2). It is also the channel's class key, without the `#`.
 pub const WORLD_CHANNEL: &str = "$Channel_World";
@@ -120,7 +124,8 @@ pub struct WorldInfo {
 /// Shadow Tower's worlds (ours: the client knows type 12 works) and the Sky Realm (OBSERVED, the
 /// Radiant Ruins capture's 12), 11 Home for a club's world and
 /// 15 Storage for a vault club's (FACT the exe's world types, `0x1413455C0`; no capture shows
-/// one); `None`, and the field left out, for the cornerstone kind, which no player enters.
+/// one), 14 for a coin game's world (OBSERVED, its `WORLD_TRANSFER` and `NM_WORLD_INFO`); `None`,
+/// and the field left out, for the cornerstone kind, which no player enters.
 #[must_use]
 pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
     match kind {
@@ -129,6 +134,7 @@ pub fn world_kind_number(kind: WorldKind) -> Option<u32> {
             Some(12)
         }
         WorldKind::Club => Some(11),
+        WorldKind::Minigame => Some(14),
         WorldKind::VaultClub => Some(15),
         WorldKind::Cornerstone => None,
     }
@@ -161,7 +167,10 @@ pub fn world_info(info: &WorldInfo) -> wire::NmWorldInfo {
             WorldKind::SkyRealm => Some(WORLD_INFO_SKY_FIELD_6),
             _ => None,
         },
-        unknown_7: Some(WORLD_INFO_FIELD_7),
+        unknown_7: Some(match info.kind {
+            WorldKind::Minigame => WORLD_INFO_MINIGAME_FIELD_7,
+            _ => WORLD_INFO_FIELD_7,
+        }),
         ..wire::NmWorldInfo::default()
     }
 }

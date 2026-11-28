@@ -142,6 +142,7 @@ mod lootbox;
 mod mapdata;
 mod market;
 mod merchants;
+mod minigame;
 mod new_player;
 mod outbox;
 mod plots;
@@ -311,6 +312,9 @@ pub(crate) struct AdventureGrounds {
     /// The spawn pads of its starting zones (`libretrv_world::adventure::shrines`); without
     /// them no shrine stands.
     pub(crate) shrines: Option<Arc<libretrv_world::adventure::shrines::ShrinePads>>,
+    /// The live events (`world.live_events`), in force in its zones
+    /// ([`AdventureGround::with_events`]).
+    pub(crate) live_events: Arc<[String]>,
     /// Its columns past the entry's go to a player as it walks, within this radius.
     pub(crate) stream: StreamSettings,
     /// The size of its ore nodes, the config's in place of data/tuning.yaml's.
@@ -332,6 +336,7 @@ impl AdventureGrounds {
             arrival: None,
             marker: None,
             shrines: None,
+            live_events: Arc::new([]),
             stream: StreamSettings::default(),
             ore_scale: None,
             pool: None,
@@ -359,7 +364,9 @@ impl AdventureGrounds {
         content: &WorldContent,
     ) -> Result<ColumnTerrain, WorldError> {
         let scale = (self.ore_scale).unwrap_or(content.data.tuning().ore.node_scale);
-        let mut ground = AdventureGround::new(world, self.template.clone())?.with_ore_scale(scale);
+        let mut ground = AdventureGround::new(world, self.template.clone())?
+            .with_ore_scale(scale)
+            .with_events(&self.live_events);
         if let Some((kit, source)) = self.arrival.as_ref().filter(|_| world.realm == Realm::Sky) {
             ground = match ground
                 .clone()
@@ -477,6 +484,8 @@ pub(crate) struct HostRecipe {
     /// cell for every host.
     pub(crate) schedule: Arc<Schedule>,
     pub(crate) challenge_override: Arc<Mutex<Override>>,
+    /// The coin games trvd plays, `None` without the dungeon archive.
+    pub(crate) minigames: Option<Arc<crate::world::content::Minigames>>,
     /// The server's telemetry, which each host counts into ([`WorldHost::set_telemetry`]).
     pub(crate) telemetry: Arc<crate::telemetry::Telemetry>,
 }
@@ -515,6 +524,7 @@ impl HostRecipe {
         host.registry.share_served(self.served.clone());
         host.set_schedule(Arc::clone(&self.schedule));
         host.share_challenge_override(Arc::clone(&self.challenge_override));
+        host.set_minigames(self.minigames.clone());
         host.set_telemetry(Arc::clone(&self.telemetry));
         host.set_clubs(Arc::clone(&self.clubs));
         Ok(host)
@@ -570,8 +580,11 @@ pub(crate) struct HostedWorld {
     /// (`crate::protocol::WorldDefinition::tower`).
     pub(crate) level: Option<ZoneLevel>,
     /// The world services its entry adds to the hub's: a club's world's chests
-    /// ([`WorldHost::club_chest_services`]).
+    /// ([`WorldHost::club_chest_services`]), a coin game's game and scoreboard.
     pub(crate) services: Vec<crate::world::content::ServiceEntity>,
+    /// For a coin game's world, its map (the table's path), which its entry's definition gives
+    /// ([`crate::world::minigame_entry`]).
+    pub(crate) map: Option<String>,
 }
 
 /// The key of `profile_meta`'s `extra` under which trvd keeps a player's chosen collectables:
@@ -1061,6 +1074,12 @@ pub(crate) struct WorldHost {
     schedule: Arc<Schedule>,
     challenge_override: Arc<Mutex<Override>>,
     challenge_runs: HashMap<WorldId, challenges::Told>,
+    /// The coin games trvd plays, `None` without the dungeon archive
+    /// ([`WorldHost::set_minigames`]), the game of each coin game's world here, and the portal
+    /// the hub here stands for its challenge (`minigame`).
+    minigames: Option<Arc<crate::world::content::Minigames>>,
+    games: HashMap<WorldId, minigame::Game>,
+    minigame_portal: Option<Option<String>>,
     /// The server's telemetry and what this host counted for it since the last metrics copy,
     /// `None` while it is off ([`WorldHost::merge_telemetry`]).
     telemetry: Arc<crate::telemetry::Telemetry>,
@@ -1521,6 +1540,9 @@ impl WorldHost {
             schedule: Arc::new(Schedule::empty()),
             challenge_override: Arc::default(),
             challenge_runs: HashMap::new(),
+            minigames: None,
+            games: HashMap::new(),
+            minigame_portal: None,
             telemetry: Arc::clone(crate::telemetry::Telemetry::off()),
             tally: None,
             clubs: None,
@@ -1544,8 +1566,8 @@ impl WorldHost {
         let mut worlds = Vec::new();
         let mut tier_worlds = Vec::new();
         for world in store.worlds().list()? {
-            // A run does not outlive trvd: what is left of one goes.
-            if world.kind == WorldKind::Run {
+            // A run or a coin game does not outlive trvd: what is left of one goes.
+            if matches!(world.kind, WorldKind::Run | WorldKind::Minigame) {
                 if let Err(error) = store.worlds().delete(Actor::server(), world.id) {
                     warn!(world = %world.id, %error, "a run's world left from before stays");
                 }
@@ -1594,6 +1616,7 @@ impl WorldHost {
                 dungeon_map,
                 level: None,
                 services: Vec::new(),
+                map: None,
             });
         }
         for world in tier_worlds.into_iter().filter(|_| warm) {
@@ -2180,6 +2203,12 @@ impl WorldHost {
             self.route(events, None);
             return;
         }
+        // A wild plant's interactive harvests it (libretrv_world::adventure::harvest).
+        let wild = named.and_then(|plant| self.registry.harvest_wild(session, plant, now));
+        if let Some(events) = wild {
+            self.route(events, None);
+            return;
+        }
         // A trading post lists the player, its window the client's (`trade`); a refused use is
         // cancelled.
         if let Some(post) = self.trading_post_at(session, subject) {
@@ -2242,6 +2271,13 @@ impl WorldHost {
         // (`adventures`).
         if self.giver_at(session, subject).is_some() {
             trace!(session = %session, "an adventure giver's dialog opened");
+            return;
+        }
+        // The hub's coin game portal: the game's world (`minigame`).
+        if self.minigame_portal_use(session, subject)
+            && self.take_trip(session, crate::travel::Destination::Minigame)
+        {
+            debug!(session = %session, "through the coin game's portal");
             return;
         }
         // A placed portal trvd serves the world of: the world change, which ends the interaction
@@ -2581,7 +2617,7 @@ impl WorldHost {
 
     /// The Shadow Tower's open station at hand for `session`'s player, in the lobby or a run's
     /// Pinnacle, the placed object `named` or the nearest of the stations' open portals within the
-    /// dungeons' portal reach: an entry there ([`crate::tower`]).
+    /// dungeons' interact reach: an entry there ([`crate::tower`]).
     fn tower_portal(&self, session: SessionId, named: Option<EntityId>) {
         let world = self.registry.world_of(session);
         let Some(world) = world.filter(|&world| self.registry.has_portals(world)) else {
@@ -2592,7 +2628,13 @@ impl WorldHost {
         else {
             return;
         };
-        let reach = self.registry.content().data.tuning().dungeons.portal_reach;
+        let reach = self
+            .registry
+            .content()
+            .data
+            .tuning()
+            .dungeons
+            .interact_reach;
         let portals = instance
             .objects()
             .filter(|object| named.is_none_or(|e| object.entity == Some(e)));
@@ -2654,7 +2696,7 @@ impl WorldHost {
         let Some(entity) = self.members.get(&session).map(|member| member.entity.0) else {
             return;
         };
-        debug!(session = %session, "through a dungeon's exit portal");
+        debug!(session = %session, ?to, "through a dungeon's portal");
         self.deliver_frame(
             session,
             vec![protocol::teleport_to(entity, to)],
@@ -3119,6 +3161,7 @@ impl WorldHost {
         self.keep_boosts(store, session, Instant::now());
         self.keep_bait(store, session, Instant::now());
         self.keep_flask(store, session);
+        self.minigame_left(session);
         let Some(mut member) = self.members.remove(&session) else {
             return;
         };
@@ -3227,6 +3270,7 @@ impl WorldHost {
             }
         }
         self.tend_by_riding(session, position, rotation.yaw, arrived);
+        self.minigame_moved(session, [position.x, position.y, position.z]);
         let period = self.transform_period;
         let actual = [position.x, position.y, position.z];
         let Some(member) = self.members.get_mut(&session) else {
@@ -3387,7 +3431,10 @@ impl WorldHost {
     /// (`libretrv_world::Registry::client_loaded`).
     pub(crate) fn client_loaded(&mut self, session: SessionId) {
         match self.registry.client_loaded(session) {
-            Ok(true) => debug!(session = %session, "the player is in play: its client has loaded"),
+            Ok(true) => {
+                debug!(session = %session, "the player is in play: its client has loaded");
+                self.minigame_joined(session);
+            }
             Ok(false) => {}
             Err(error) => trace!(session = %session, %error, "loaded, but in no world"),
         }
@@ -4271,6 +4318,7 @@ impl WorldHost {
         self.new_star_days(now);
         self.new_bonus_days(now);
         self.follow_challenges(now);
+        self.follow_minigames(store, now);
         let decayed = self.registry.decay(now);
         self.route(decayed, None);
         self.tell_flash(now);
@@ -5266,6 +5314,12 @@ impl WorldHost {
         let events = self.registry.ability_input(session, ride, now);
         self.route_engine(store, events, now);
         let conveyance = self.ridden(store, session);
+        let speed = (conveyance.as_ref())
+            .map(|def| libretrv_world::stats::conveyance_modifiers(def, riding.kind));
+        self.registry.ride_stats(session, speed.unwrap_or_default());
+        let abilities = (conveyance.as_ref()).map(|def| def.riding_abilities.clone());
+        let events = (self.registry).ride_abilities(session, abilities.unwrap_or_default(), now);
+        self.route_engine(store, events, now);
         let content = Arc::clone(self.registry.content());
         let converters = conveyance
             .iter()
@@ -5327,8 +5381,8 @@ impl WorldHost {
                 .joins
                 .then_some((protocol::CONVEYANCE_COMPONENT, body))
         };
-        let (mut own, mut others) = (changes.own, changes.others);
-        own.extend(conveyance(None));
+        // The rider's own client is told no kind ([`actions`]' `ride_on`).
+        let (own, mut others) = (changes.own, changes.others);
         others.extend(conveyance(riding.shown));
         Some([
             class_switch_update(entity.0, own),

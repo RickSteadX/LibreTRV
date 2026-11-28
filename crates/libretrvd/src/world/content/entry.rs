@@ -452,6 +452,16 @@ fn with_component(
     wire: u64,
     body: &[u8],
 ) -> Option<Part<ServiceEntity>> {
+    with_component_as(service, wire, wire, body)
+}
+
+/// [`with_component`] with the component `into`, of `body`, in the place of `wire`'s.
+fn with_component_as(
+    service: &Part<ServiceEntity>,
+    wire: u64,
+    into: u64,
+    body: &[u8],
+) -> Option<Part<ServiceEntity>> {
     let entity = &service.part.entity;
     let view = libretrv_entity::EntityView::parse(entity).ok()?;
     view.component(wire)?;
@@ -462,11 +472,10 @@ fn with_component(
     let rebuilt = |ours: Option<&[u8]>| {
         let mut builder = libretrv_entity::EntityBuilder::new(view.kind(), view.id());
         for component in view.components() {
-            let body = match ours {
-                Some(ours) if component.wire() == wire => ours.to_vec(),
-                _ => component.body().to_vec(),
+            match ours {
+                Some(ours) if component.wire() == wire => builder.push_raw(into, ours.to_vec()),
+                _ => builder.push_raw(component.wire(), component.body().to_vec()),
             };
-            builder.push_raw(component.wire(), body);
         }
         builder.assemble()
     };
@@ -987,7 +996,7 @@ impl HubEntry {
     /// ground replaces the captured ground behind the plaza, so the captured entities standing
     /// there would float or sink: trvd leaves them out (docs/worldgen.md section 1; 107 of the
     /// hub capture's 385, OBSERVED with `private_plaza_measurements`, now in
-    /// `git show 7d24e254:crates/libretrvd/src/world/columns.rs`). An entity's column is that
+    /// `git show b002672c:crates/troved/src/world/columns.rs`). An entity's column is that
     /// of its cell, `WORLD_SPAWN_ENTITY` fields 3 and 5, each 0 when left out (OBSERVED: the cell
     /// is the 16-block cell of the entity's position, docs/research/s7-spawn-and-chat.md section
     /// 3.1). Every other message stays where it is; so do the plots in kept columns.
@@ -1193,12 +1202,19 @@ impl HubEntry {
     /// in `kind` where the hub's ends in `respawn_hub`, and its rule is `rule` (f0) at the origin.
     /// A service that does not hold the hub's path or rule stays as captured, with an error.
     #[must_use]
-    pub fn with_respawn(mut self, kind: &str, rule: i64) -> Self {
+    pub fn with_respawn(self, kind: &str, rule: i64) -> Self {
         let mut body = libretrv_entity::Body::new(RESPAWN_RULE).expect("in the schema");
         body.set(0, Val::Int(rule))
             .and_then(|body| body.set(3, Val::Floats(vec![0.0; 3])))
             .expect("the rule's fields");
-        let body = body.encode();
+        self.with_respawn_rule(kind, RESPAWN_RULE, &body.encode())
+    }
+
+    /// The entry with its respawn service made the one `kind` names, its rule the component
+    /// `wire` of `body` in the place of the hub's ([`HubEntry::with_respawn`]; a coin game's rule
+    /// is another component, OBSERVED).
+    #[must_use]
+    pub fn with_respawn_rule(mut self, kind: &str, wire: u64, body: &[u8]) -> Self {
         for service in &mut self.services {
             if service.part.name.as_deref() != Some(RESPAWN_SERVICE) {
                 continue;
@@ -1208,7 +1224,7 @@ impl HubEntry {
                 .and_then(|own| renamed_path(&own, HUB_RESPAWN, kind));
             let swapped = own
                 .and_then(|own| with_component(service, 0, &own))
-                .and_then(|swapped| with_component(&swapped, RESPAWN_RULE, &body));
+                .and_then(|swapped| with_component_as(&swapped, RESPAWN_RULE, wire, body));
             match swapped {
                 Some(swapped) => *service = swapped,
                 None => error!(
@@ -1216,6 +1232,27 @@ impl HubEntry {
                     "the entry's respawn service is not the hub's form; it stays the hub's"
                 ),
             }
+        }
+        self
+    }
+
+    /// The entry with `body` in place of the component `wire` of the service that holds it, as
+    /// captured otherwise; with an error and as it was when no service holds it in the hub's form.
+    #[must_use]
+    pub fn with_service_body(mut self, wire: u64, body: &[u8]) -> Self {
+        let holds = |service: &Part<ServiceEntity>| {
+            let view = libretrv_entity::EntityView::parse(&service.part.entity).ok();
+            view.is_some_and(|view| view.component(wire).is_some())
+        };
+        let Some(at) = self.services.iter().position(holds) else {
+            error!(
+                wire = format_args!("{wire:#x}"),
+                "the entry holds no such service"
+            );
+            return self;
+        };
+        if let Some(swapped) = with_component(&self.services[at], wire, body) {
+            self.services[at] = swapped;
         }
         self
     }

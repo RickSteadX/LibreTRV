@@ -77,11 +77,11 @@ fn from_uber_10_a_tiered_mob_carries_its_levels_dark_and_tells_it() {
     let dark = crate::combat::DARK;
     let seed = |level| MobSeed::of_tier("spider", data, level, MobRole::Boss, None);
     let uber_10 = seed(13).with_kind(&kind);
-    assert_eq!(uber_10.stats.stat(dark), 2_125.0);
+    assert_eq!(uber_10.stats.stat(dark), 7_620.0);
     assert!(uber_10.told.contains(&dark));
     assert_eq!(
         uber_10.stats.stat(crate::combat::OUTGOING_DAMAGE),
-        12_650.0 * 1.1
+        9_000.0 * 1.1
     );
     let uber_9 = seed(12).with_kind(&kind);
     assert_eq!(uber_9.stats.stat(dark), 0.0);

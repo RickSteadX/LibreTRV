@@ -1,0 +1,81 @@
+# The ore of the official adventure zones (libretrv_world::adventure::ore; docs/worldgen.md section 8), by the ore
+# layers each zone template lists (data/adventure_worlds.yaml `layers`, WORLD_DATA f9), a layer's name here under
+# biome/gen/. A zone whose layers name no row here holds no ore: peaceful but its Novice outpost, the Lost Isles, the
+# sea and the dino swamp's and the giantlands' starting zones (OBSERVED). A zone of trvd's own recipes takes the rows
+# its biome names (data/biomes.yaml `ore`).
+# Each value's source is the comment beside it: OBSERVED (the aw capture, client 103-473, zone levels 0 to 10 and 13,
+# 2026-11; the Radiant Ruins capture for the sky), FACT (install 103-457), INFERRED or ours.
+#
+# OBSERVED, what the official ore is: nodes of one value each (26-connected parts of kind-27 cells), mounds of 3 or 4
+# layers sunk a block or two into the ground or into a cave's floor, with a hard cap of cells; big nodes of the common,
+# uncommon and rare ores (and cinnabar, the giantlands' two ores) and small ones of the fire and ice ores apart; some
+# big nodes hold a single cell of a soul or of fire ore. No tier changes a layer from Adept (1) on: the Novice zones
+# list their own layer, `ore_commononly`. Not made (owner's decisions): the recipe ore (value 5, one cell in about 1 %
+# of the nodes, no item in the install), the somber and cinnabar nodes lying 16 to 96 blocks past their own biomes'
+# zones (about 0.3 % of the nodes), and the `ore_uber12_*_levelbanded` layers, which add nothing at levels 0 to 13 and
+# wait for a Long Shade (15) capture.
+
+# How a node grows (libretrv_world::adventure::ore): `size` its cap of cells, or a geometric draw of a `mean` up to
+# it; `budget` the stamps it takes at most per cell of the cap; `band` the layers below and above its seed's that its
+# cells take; `start` the layers its walks start from, least and most, one drawn a node; `walk` a walk's steps;
+# `spacing` the least blocks between two seeds of a kind (a kind's own `spacing` overrides it); `hang` whether a cell
+# above the ground may hang over air. The caps OBSERVED (the histograms: none above it but merged neighbours); the
+# rest tuned so that trvd's nodes measure as the official ones do (docs/worldgen.md section 8).
+shapes:
+  mound20: {size: {cap: 20}, budget: 0.85, band: [-2, 1], start: [-1, 0], walk: 3, spacing: 12}     # cap OBSERVED; 3 layers 57 %, 4 layers 42 %, a footprint of a median 13 columns, cells against the column's top -2 8 %, -1 23 %, +1 38 %, +2 16 %, +3 7 %, 24 to 55 % at the cap, no two seeds within 12 in a Novice world (OBSERVED)
+  mound15: {size: {cap: 15, mean: 12}, budget: 0.95, band: [-2, 1], start: [-1, 0], walk: 3, spacing: 12}     # cap OBSERVED (Novice common, cinnabar); 3 or 4 layers, a footprint of 8 to 13, cells p10 1, median 7 to 10, 20 to 23 % at the cap (OBSERVED)
+  mound12: {size: {cap: 12, mean: 4.5}, budget: 1.3, band: [-1, 1], start: [0, 0], walk: 3, spacing: 8}   # cap OBSERVED (Irradium, gl_upper); cells p10 1, median 4, p90 10 (OBSERVED)
+  small5: {size: {cap: 5, mean: 2.2}, budget: 1.3, band: [-1, 0], start: [0, 0], walk: 2, spacing: 4}     # cap OBSERVED (fire, ice, Emberslag); cells median 2, 6 to 12 % at the cap, 2 layers, apart from the big nodes (OBSERVED)
+  sky35: {size: {cap: 35}, budget: 1.2, band: [-2, 1], start: [-1, -1], walk: 3, spacing: 12, hang: true}  # the Radiant Ruins' (OBSERVED: 460 of 975 nodes at exactly 35, 3 or 4 layers, no two centres within 11; 241 of 894 overhang an edge)
+
+# One row an ore layer: its node kinds. A kind: its `shape`; `place` surface (a mound on the ground's top) or floor (a
+# mound on a cave's floor, its cells filling the cave's air only standing on the floor or on more of it); `rate` nodes
+# per 1,000 block columns a seed may stand on (tuned so that trvd's nodes per 1,000 land columns measure as the
+# official ones, which is the comment's number; a floor kind's seeds stand 4 apart at least, ours, so that the few
+# columns over a cave hold their share); `values` its nodes' values with their weights (the share of the
+# official nodes of each main value); `heights` the ground tops its seeds stand on, least and past the most; `mix` the
+# single cells mixed into a node: `value`, `chance` a node, `cells` how many with their weights (1), `from` the least
+# zone level (0).
+layers:
+  ore_commononly:            # OBSERVED: Novice; common only, no soul (0 of 648 nodes)
+    - {shape: mound15, place: surface, rate: 0.81, values: {0: 1}}         # 0.84 per 1,000 land columns
+    - {shape: mound15, place: floor, rate: 6.8, spacing: 4, values: {0: 1}}           # 0.96
+  ore_standard:
+    - {shape: mound20, place: surface, rate: 0.325, values: {0: 68, 1: 25, 2: 7}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.34; golden in 10.4 % of the big nodes
+    - {shape: mound20, place: floor, rate: 4.0, spacing: 4, values: {0: 68, 1: 25, 2: 7}, mix: [{value: 4, chance: 0.10, from: 1}]}      # 0.53
+    - {shape: small5, place: surface, rate: 0.09, values: {3: 1}}          # fire 0.085
+    - {shape: small5, place: floor, rate: 0.9, spacing: 4, values: {3: 1}}             # fire 0.111
+  ore_standard_reduced:
+    - {shape: mound20, place: surface, rate: 0.42, values: {0: 76, 1: 22, 2: 2}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.43; golden in 9 to 14 %
+    - {shape: mound20, place: floor, rate: 2.3, spacing: 4, values: {0: 76, 1: 22, 2: 2}, mix: [{value: 4, chance: 0.10, from: 1}]}      # 0.24
+    - {shape: small5, place: surface, rate: 0.01, values: {3: 1}}          # fire 0.01
+    - {shape: small5, place: floor, rate: 0.68, spacing: 4, values: {3: 1}}            # fire 0.057
+  ore_spires:                # OBSERVED: no cave node (the spires hold few caves)
+    - {shape: mound20, place: surface, rate: 0.13, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.135; golden in 9 % of them
+    - {shape: mound15, place: surface, rate: 0.147, values: {9: 1}}        # cinnabar 0.150
+  ore_ice:                   # OBSERVED: common and ice only
+    - {shape: mound20, place: surface, rate: 0.18, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.19; golden in 8 to 10 %
+    - {shape: mound20, place: floor, rate: 1.4, spacing: 4, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}      # 0.21
+    - {shape: small5, place: surface, rate: 0.285, values: {6: 1}}           # ice 0.29
+    - {shape: small5, place: floor, rate: 2.0, spacing: 4, values: {6: 1}}             # ice 0.28
+  ore_dark:                  # OBSERVED: the somber soul and fire ore as cells in the nodes, the golden rarely
+    - {shape: mound20, place: surface, rate: 0.42, values: {0: 73, 1: 21, 2: 7}, mix: &dark [{value: 7, chance: 0.30, cells: {1: 77, 2: 20, 3: 3}}, {value: 3, chance: 0.24}, {value: 4, chance: 0.015, from: 1}]}   # 0.44; somber in 26 to 58 %, fire in 22 to 50 %, golden in 0 to 4 %
+    - {shape: mound20, place: floor, rate: 2.37, spacing: 4, values: {0: 73, 1: 21, 2: 7}, mix: *dark}                     # 0.44
+  ore_fire:                  # OBSERVED: the Dragonfire Peaks, common and fire only
+    - {shape: mound20, place: surface, rate: 0.27, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.28; golden in 7 to 10 %
+    - {shape: mound20, place: floor, rate: 1.35, spacing: 4, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}      # 0.46
+    - {shape: small5, place: surface, rate: 0.26, values: {3: 1}}          # fire 0.24
+    - {shape: small5, place: floor, rate: 1.33, spacing: 4, values: {3: 1}}            # fire 0.44
+  ore_fire_cryptic:          # OBSERVED: Neon City; no cryptic ore (value 10) at all, no cave node
+    - {shape: mound20, place: surface, rate: 0.165, values: {0: 1}, mix: [{value: 4, chance: 0.10, from: 1}]}  # 0.17; golden in 11 %
+    - {shape: small5, place: surface, rate: 0.2, values: {3: 1}}           # fire 0.21
+  ore_giantlands:            # OBSERVED: Irradium (29) on the upper level, the other ores on the lower one; trvd's lower level is open, the official under an overhang
+    - {shape: mound12, place: surface, rate: 0.45, values: {29: 1}, heights: [100, 256]}     # 0.34 per 1,000 land columns
+    - {shape: mound20, place: surface, rate: 0.41, values: {0: 72, 1: 18, 2: 10}, heights: [0, 100], mix: [{value: 7, chance: 0.13}, {value: 4, chance: 0.08, from: 1}]}   # 0.12; somber in 13 to 25 %, golden in 8 %
+    - {shape: small5, place: surface, rate: 4.35, values: {30: 1}, heights: [0, 100]}         # Emberslag 1.22
+    - {shape: small5, place: surface, rate: 0.165, values: {3: 1}, heights: [0, 100]}         # fire 0.045
+  dinosaur_forest_lower01:   # INFERRED: the Primal Preserve's ore comes from one of its own layers (it lists no ore_ layer); OBSERVED its nodes, no cave node
+    - {shape: mound20, place: surface, rate: 0.61, values: {0: 66, 1: 26, 2: 8}, mix: [{value: 4, chance: 0.10, from: 1}]}   # 0.65 (the cinnabar beside it left out, a spill); golden in 5 to 15 %
+    - {shape: small5, place: surface, rate: 0.15, values: {3: 1}}          # fire 0.145
+  ore_sky:                   # OBSERVED: the Radiant Ruins' islands, all of value 8, no fire and no soul
+    - {shape: sky35, place: surface, rate: 1.34, values: {8: 1}}           # 1.41 nodes of 20 cells or more per 1,000 natural tops (tuned, private_sky_of_the_official_worlds)

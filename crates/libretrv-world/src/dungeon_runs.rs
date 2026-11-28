@@ -1,31 +1,32 @@
-//! Dungeons come alive: the mobs of a dungeon a player comes near, its boss, and the chest and
-//! completion portal its boss leaves. All of it is ours until a capture shows a dungeon's run.
+//! Dungeons come alive: the mobs of a dungeon a player comes near, its boss, the chest its boss
+//! leaves and its portals ([`PortalPlan`]). The runs are ours until a capture shows a dungeon's run.
 //!
 //! A dungeon wakes when a living player comes within `wake_reach` blocks of its pieces
-//! ([`crate::AdventureGround::dungeons_covering`]), standing its boss ([`boss_of`]), elites and
-//! mobs; when its boss dies it is cleared, with a chest ([`Prop::Chest`]) and completion portals
-//! ([`Prop::Completion`]), and it sleeps after `sleep_after` without a player near. The dungeons
-//! are looked at every `check`, not every tick (data/tuning.yaml's `dungeons`). The props live on
-//! the instance's component stores (`entities.rs`). A dungeon whose biome's row stands no mob at
-//! its spots (biomes.yaml `dungeons.mobs`, the Sky Realm's lairs, whose boss spot holds a Dark
-//! Heart) wakes `standing_reach` away, so that its teleporters stand wherever a player sees it
-//! (OBSERVED: the Radiant Ruins' teleporters are standing world entities), with its pieces'
-//! stations ([`crate::dungeons::PlacedDungeon::objects`]); its end comes from its quest
-//! ([`end_marks`]). The sources of the rules:
+//! ([`crate::AdventureGround::dungeons_covering`]), standing its boss ([`boss_of`]), mini bosses
+//! and mobs, each drawn by weight from its biome's lists with a seed of its spot (biomes.yaml
+//! `bosses`, `large_bosses`, `mini_bosses`, `dungeon_mobs`; [`crate::data::MobDraw`]); when its
+//! boss dies it is cleared, with a chest ([`Prop::Chest`]) and its quest portals, and it sleeps
+//! after `sleep_after` without a player near. The dungeons are looked at every `check`, not every
+//! tick (data/tuning.yaml's `dungeons`). The props live on the instance's component stores
+//! (`entities.rs`). A dungeon whose biome's row stands no mob at its spots (biomes.yaml
+//! `dungeons.mobs`, the Sky Realm's lairs, whose boss spot holds a Dark Heart) wakes
+//! `standing_reach` away, with its pieces' stations
+//! ([`crate::dungeons::PlacedDungeon::objects`]); its end comes from its quest ([`end_marks`]).
+//! The sources of the rules:
 //! - A chest takes `chest_per_hit` of its MaxHealth a hit (ours, INFERRED), plays its death at 0
 //!   and goes `break_removal` later (OBSERVED, S1's chest: `SetHealthLocal` 2, 1, 0 at three hits,
 //!   its removal 74 ms after the last); bullets meet its prefab's box (`sweep::Aabb`, FACT kind 2,
 //!   mask 209).
-//! - A dungeon's teleporters (tag 7, [`Prop::Teleporter`]) pair in order of height (ours: 100 of
-//!   the 172 assembled layouts hold exactly two, OBSERVED; INFERRED the pairing, the PS4
-//!   stub's "teleporter pair").
-//! - A completion portal is the "Dungeon Exit Portal": "Press `[HK:Loot]` to teleport to the start
-//!   of this dungeon" (FACT, the install's text for its sign), to the dungeon's start
-//!   ([`start_of`]).
+//! - A dungeon's portals are a plan of its layout ([`PortalPlan`], the exe's rules, FACT): its
+//!   teleporters stand from the first time a player comes within `standing_reach` of it, whether
+//!   it wakes or not, its quest portals from its quest's end; neither goes when it sleeps
+//!   (OBSERVED: the same ids on view re-entry, the portals of dungeons cleared earlier standing).
+//!   A portal takes a player standing within `portal_reach` to its next one's place exactly.
 //! - A Shadow Tower room ([`crate::pads::RoomRun`]) wakes with its floor's mobs and its
 //!   Cursed Skulls ([`crate::skulls`]), and is cleared with its boss spot's quest: a shadow chest
-//!   ([`Prop::ShadowChest`]), a floor's last room its vault ([`crate::locks`]), the run's floor
-//!   cleared at its last room ([`crate::WorldEvent::FloorCleared`]).
+//!   ([`Prop::ShadowChest`]), its completion portals to the room's exit or, in a quiet part, its
+//!   arrival (ours), a floor's last room its vault ([`crate::locks`]), the run's floor cleared at
+//!   its last room ([`crate::WorldEvent::FloorCleared`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -47,9 +48,11 @@ pub(crate) const ACTIVATE_AFTER: Duration = Duration::from_millis(40);
 pub enum Prop {
     /// The boss's chest, of the dungeon's biome and class.
     Chest(Biome, KitClass),
-    /// The completion portal.
+    /// The "Dungeon Exit Portal" (`portal_questcompleted`), on a completion spot (tag 8).
     Completion,
-    /// One end of a teleporter pair.
+    /// The "Dungeon Complete Portal" (`portal_questoutside`), on an outside spot (tag 11).
+    Outside,
+    /// A teleporter (`portal_dungeonbasic`), on a teleporter spot (tag 7).
     Teleporter,
     /// A Shadow Tower room's chest.
     ShadowChest,
@@ -78,6 +81,12 @@ impl Prop {
         self.is_chest() || matches!(self, Self::Prism)
     }
 
+    /// Whether it is a portal, which stands until the world goes ([`PortalPlan`]).
+    #[must_use]
+    pub const fn is_portal(self) -> bool {
+        matches!(self, Self::Completion | Self::Outside | Self::Teleporter)
+    }
+
     /// Whether the Loot key or a hit starts its quest: a Cursed Skulls totem or a Dark Heart.
     #[must_use]
     pub const fn triggers(self) -> bool {
@@ -103,9 +112,12 @@ impl Prop {
             Self::ShadowChest => Some(ChestRole::ShadowChest),
             Self::QuestChest => Some(ChestRole::QuestChest),
             Self::Vault => Some(ChestRole::Vault),
-            Self::Completion | Self::Teleporter | Self::Skulls | Self::DarkHeart | Self::Prism => {
-                None
-            }
+            Self::Completion
+            | Self::Outside
+            | Self::Teleporter
+            | Self::Skulls
+            | Self::DarkHeart
+            | Self::Prism => None,
         }
     }
 }
@@ -130,9 +142,9 @@ pub enum ChestRole {
     Vault,
 }
 
-/// Where a dungeon starts, which its completion portals take a player to (module docs): its exit
-/// spot (tag 11) when it has one, else the cell above its root's plug, its entrance (ours: the
-/// exit tag's meaning is the PS4 stub's, INFERRED).
+/// Where a dungeon starts, a Shadow Tower room's exit and the admin's start: its outside spot
+/// (tag 11, FACT `QuestTeleporterOutside`) when it has one, else the cell above its root's plug,
+/// its entrance (ours).
 #[must_use]
 pub fn start_of(dungeon: &PlacedDungeon) -> [f32; 3] {
     let at = dungeon
@@ -160,27 +172,119 @@ fn first_boss(spots: &[(Spot, [i32; 3])]) -> Option<(Spot, [i32; 3])> {
     first(Spot::Boss).or_else(|| first(Spot::Quest)).copied()
 }
 
-/// What the end of `dungeon`'s quest puts in the world ([`crate::Registry::end_dungeon_quest`]): a
-/// completion portal on each of its completion spots (tag 8), where each stands; and, with the
-/// quest marker blueprint `marker`, its voxels as the nearest blocks of `catalog`
-/// ([`crate::block::BlockCatalog::nearest`]), unturned, its origin on top of the dungeon's box,
-/// centred in x and z, a cell above its highest. OBSERVED, the Radiant Ruins: the refuge's 4
-/// portals stood on its 4 tag-8 cells at the first Dark Heart's end, and both ends built the
-/// archive's `poi/red_x` (29 × 29 × 6, upright, 1,120 cells) in one change, kept, the first
-/// centred on its quest's box, its base on the box's top. INFERRED: the box (0xC0 f9) is the
-/// layout's, its top just over the highest cell; the marker's kind-21 colours stand as the
-/// palette's nearest, which a world's edits hold.
+/// A dungeon's portals, from its layout: where each stands and where it takes a player
+/// ([`crate::dungeons::Spot`]'s tags; the exe's rules, FACT, docs/worldgen.md section 9).
+///
+/// - Teleporters (`portal_dungeonbasic`): every teleporter spot (tag 7) in placing order, shuffled
+///   by the exe's swap rule (`FUN_1407e3170`: for each `i` from 1, `j` = a draw modulo `i + 1`,
+///   swap `i` and `j`) with draws of the dungeon's own (ours: [`portal_seed`]), each leading to the
+///   next and the last to the first; none for a layout of fewer than two (`FUN_1407e32a0`). OBSERVED:
+///   every teleporter's partner mutual in pairs, three consecutive ones in a ring of three.
+/// - Quest portals (`FUN_14093d310`): "Dungeon Exit Portal" (`portal_questcompleted`) on every
+///   completion spot (tag 8), then "Dungeon Complete Portal" (`portal_questoutside`) on every
+///   outside spot (tag 11), in placing order, in a ring the same way, a lone one leading to itself;
+///   none for a layout with neither tag (INFERRED: the list holds the layout's cells alone).
+///   OBSERVED: the official quests' lists, tag-8 cells first, and the Radiant refuge's 4 portals
+///   on its 4 tag-8 cells at its first Dark Heart's end.
+/// - Each stands on its cell's centre ([`stand`]) and takes a player to the next one's place
+///   exactly (OBSERVED: `TeleportTo` the linked portal's position, 9 of 9).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PortalPlan {
+    /// Its teleporters, in their ring's order.
+    pub teleporters: Vec<Portal>,
+    /// Its quest portals, in their ring's order.
+    pub quest: Vec<Portal>,
+}
+
+/// One of a dungeon's portals ([`PortalPlan`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Portal {
+    /// What it is: [`Prop::Teleporter`], [`Prop::Completion`] or [`Prop::Outside`].
+    pub prop: Prop,
+    /// Where it stands.
+    pub at: [f32; 3],
+    /// Where it takes a player: its next one's place.
+    pub to: [f32; 3],
+}
+
+impl PortalPlan {
+    /// The portals of `dungeon` (type docs).
+    #[must_use]
+    pub fn of(dungeon: &PlacedDungeon) -> Self {
+        let spots = dungeon.spots();
+        let of = |wanted: Spot| {
+            let spots = spots.iter().filter(move |(spot, _)| *spot == wanted);
+            spots.map(|&(_, at)| at)
+        };
+        let mut ends: Vec<[i32; 3]> = of(Spot::Teleporter).collect();
+        if ends.len() < 2 {
+            ends.clear();
+        }
+        shuffle(&mut ends, portal_seed(dungeon));
+        let teleporters = ring(ends.into_iter().map(|at| (Prop::Teleporter, at)));
+        let completions = of(Spot::Completion).map(|at| (Prop::Completion, at));
+        let outside = of(Spot::Exit).map(|at| (Prop::Outside, at));
+        Self {
+            teleporters,
+            quest: ring(completions.chain(outside)),
+        }
+    }
+}
+
+/// `portals` standing on their cells, each leading to the next, the last to the first.
+fn ring(portals: impl Iterator<Item = (Prop, [i32; 3])>) -> Vec<Portal> {
+    let stood: Vec<(Prop, [f32; 3])> = portals.map(|(prop, at)| (prop, stand(at))).collect();
+    let next = |i: usize| stood[(i + 1) % stood.len()].1;
+    let portals = stood.iter().enumerate();
+    portals
+        .map(|(i, &(prop, at))| Portal {
+            prop,
+            at,
+            to: next(i),
+        })
+        .collect()
+}
+
+/// `items` shuffled by the exe's swap rule ([`PortalPlan`]) with the draws of `seed`
+/// (splitmix64, ours).
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut state = seed;
+    for i in 1..items.len() {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let j = crate::worldgen::mix(state) % (i as u64 + 1);
+        items.swap(i, usize::try_from(j).unwrap_or(0));
+    }
+}
+
+/// The seed of `dungeon`'s teleporters' shuffle: its kit's name and its root's plug (ours: the
+/// official draws are the layout's RNG, not ported).
+#[must_use]
+pub fn portal_seed(dungeon: &PlacedDungeon) -> u64 {
+    use crate::worldgen::mix;
+    let name = dungeon.kit.name.bytes();
+    let name = name.fold(0xCBF2_9CE4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+    });
+    let [x, y, z] = dungeon.origin.map(|v| u64::from(v.cast_unsigned()));
+    mix(name ^ mix(x ^ mix(y ^ mix(z))))
+}
+
+/// What the end of `dungeon`'s quest stamps over it ([`crate::Registry::end_dungeon_quest`]; its
+/// quest portals are its [`PortalPlan`]'s): with the quest marker blueprint `marker`, its voxels as
+/// the nearest blocks of `catalog` ([`crate::block::BlockCatalog::nearest`]), unturned, its origin
+/// on top of the dungeon's box, centred in x and z, a cell above its highest. OBSERVED, the Radiant
+/// Ruins: both ends built the archive's `poi/red_x` (29 × 29 × 6, upright, 1,120 cells) in one
+/// change, kept, the first centred on its quest's box, its base on the box's top. INFERRED: the box
+/// (0xC0 f9) is the layout's, its top just over the highest cell; the marker's kind-21 colours
+/// stand as the palette's nearest, which a world's edits hold.
 #[must_use]
 pub fn end_marks(
     dungeon: &PlacedDungeon,
     marker: Option<&libretrv_content::blueprint::Blueprint>,
     catalog: &crate::block::BlockCatalog,
-) -> (Vec<[f32; 3]>, Vec<crate::events::BlockChange>) {
-    let portals = dungeon.spots().into_iter();
-    let portals = portals.filter(|(spot, _)| *spot == Spot::Completion);
-    let portals = portals.map(|(_, at)| stand(at)).collect();
+) -> Vec<crate::events::BlockChange> {
     let Some(marker) = marker else {
-        return (portals, Vec::new());
+        return Vec::new();
     };
     let (low, high) = dungeon.bounds();
     let anchor = [
@@ -202,7 +306,7 @@ pub fn end_marks(
             });
         }
     }
-    (portals, cells)
+    cells
 }
 
 /// Where a dungeon's mobs stand: its boss, its elites and its enemies, as spots of the world
@@ -215,10 +319,6 @@ pub struct Roster {
     pub elites: Vec<[i32; 3]>,
     /// The enemies' spots, spread over its enemy spots.
     pub enemies: Vec<[i32; 3]>,
-    /// Its completion spots.
-    pub completions: Vec<[i32; 3]>,
-    /// Its teleporter pairs (module docs).
-    pub teleporters: Vec<([i32; 3], [i32; 3])>,
 }
 
 impl Roster {
@@ -244,23 +344,10 @@ impl Roster {
         // Spread over the dungeon's spots in their order.
         let n = all.len().min(dungeons.enemies);
         let enemies = (0..n).map(|i| all[i * all.len() / n]).collect();
-        let mut completions = of(Spot::Completion);
-        completions.truncate(dungeons.portals);
-        let mut ends = of(Spot::Teleporter);
-        ends.sort_by_key(|at| (std::cmp::Reverse(at[1]), at[0], at[2]));
-        let teleporters = ends
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .take(dungeons.teleporters)
-            .map(|&[a, b]| (a, b))
-            .collect();
         Self {
             boss: boss.map(|(_, at)| at),
             elites: quests,
             enemies,
-            completions,
-            teleporters,
         }
     }
 }
@@ -304,14 +391,14 @@ pub(crate) struct Gated {
 }
 
 /// A dungeon's prop, its prop store entry (`entities.rs`): what it is, its run and where a
-/// teleporter takes a player. Its place and a chest's vitals are on the stores.
+/// portal takes a player. Its place and a chest's vitals are on the stores.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct RunProp {
     pub(crate) prop: Prop,
     /// Its run, by the cell of its root's plug ([`Runs`]).
     pub(crate) run: [i32; 3],
-    /// Where a teleporter takes a player, its partner's spot, or a run's room's completion portal
-    /// in a quiet part, the room's arrival.
+    /// Where a portal takes a player: its next one's place ([`PortalPlan`]), or a run's room's
+    /// exit, in a quiet part its arrival; `None` for any other prop.
     pub(crate) partner: Option<[f32; 3]>,
 }
 
@@ -320,6 +407,8 @@ pub(crate) struct RunProp {
 pub(crate) struct Runs {
     pub(crate) runs: BTreeMap<[i32; 3], Run>,
     pub(crate) cleared: BTreeSet<[i32; 3]>,
+    /// The dungeons whose teleporters stand ([`PortalPlan`]), by the cell of their root's plug.
+    pub(crate) teleporters: BTreeSet<[i32; 3]>,
     /// The spots whose quests ended: a totem's, at its last wave's end ([`crate::skulls`]), or in
     /// an adventure world an elite's, once it is gone ([`crate::traps`]).
     pub(crate) ended: BTreeSet<[i32; 3]>,
@@ -435,7 +524,6 @@ mod tests {
         assert_eq!(roster.enemies.len(), caps().enemies);
         assert_eq!(roster.enemies[0], [90, 71, -43]);
         assert_eq!(roster.enemies[1], [92, 71, -43]);
-        assert_eq!(roster.completions, [[105, 71, -50]]);
         // A lair's boss is its first quest spot.
         let roster = Roster::of(
             &dungeon(&[(3, [1, 1, 1]), (3, [2, 1, 1]), (1, [0, 1, 4])]),
@@ -452,23 +540,71 @@ mod tests {
         assert_eq!(arena.stationary_targets(), [[100.5, 73.0, -49.5]]);
     }
 
+    /// The places met following `portals` from the first back to it (more than all of them when
+    /// it never comes back).
+    fn cycle(portals: &[Portal]) -> Vec<[f32; 3]> {
+        let mut at: Vec<[f32; 3]> = portals.iter().take(1).map(|portal| portal.at).collect();
+        while let Some(next) = portals.iter().find(|p| Some(&p.at) == at.last()) {
+            if next.to == at[0] || at.len() > portals.len() {
+                break;
+            }
+            at.push(next.to);
+        }
+        at
+    }
+
     #[test]
-    fn teleporter_ends_pair_from_the_highest_down() {
-        let tags = [
-            (7, [0, 1, 0]),
-            (7, [3, 9, 0]),
-            (7, [5, 5, 0]),
-            (7, [1, 20, 0]),
-            (7, [2, 0, 0]),
-        ];
-        let roster = Roster::of(&dungeon(&tags), caps());
+    fn teleporters_ring_every_end_and_quest_portals_ring_tag_8_then_tag_11() {
+        let ends = |n: i32| (0..n).map(|i| (7, [i, 1 + i, 2 * i])).collect::<Vec<_>>();
+        for n in [2, 3, 5] {
+            let placed = dungeon(&ends(n));
+            let plan = PortalPlan::of(&placed);
+            assert_eq!(plan.teleporters.len(), n as usize);
+            // One cycle over all of them, each on its cell's centre.
+            assert_eq!(cycle(&plan.teleporters).len(), n as usize, "{plan:?}");
+            let cells: Vec<[f32; 3]> = ends(n)
+                .iter()
+                .map(|&(_, [x, y, z])| stand([100 + x, 70 + y, z - 50]))
+                .collect();
+            assert!(plan.teleporters.iter().all(|p| cells.contains(&p.at)));
+            assert!(plan.teleporters.iter().all(|p| p.prop == Prop::Teleporter));
+            // The same dungeon, the same ring.
+            assert_eq!(PortalPlan::of(&placed), plan);
+            assert!(plan.quest.is_empty());
+        }
+        let two = PortalPlan::of(&dungeon(&ends(2))).teleporters;
+        assert_eq!((two[0].to, two[1].to), (two[1].at, two[0].at));
+        assert_eq!(PortalPlan::of(&dungeon(&ends(1))), PortalPlan::default());
+
+        // Tag 8 then tag 11, in placing order whatever the tags' order.
+        let (a, b, c) = ([1, 1, 1], [2, 1, 2], [3, 1, 3]);
+        let quest = |tags: &[(u8, [i32; 3])]| {
+            let portals = PortalPlan::of(&dungeon(tags)).quest;
+            portals
+                .iter()
+                .map(|p| (p.prop, p.at, p.to))
+                .collect::<Vec<_>>()
+        };
+        let at = |[x, y, z]: [i32; 3]| stand([100 + x, 70 + y, z - 50]);
+        let (done, out) = (Prop::Completion, Prop::Outside);
         assert_eq!(
-            roster.teleporters,
+            quest(&[(11, b), (8, a)]),
+            [(done, at(a), at(b)), (out, at(b), at(a))]
+        );
+        assert_eq!(
+            quest(&[(8, a), (11, b), (11, c)]),
             [
-                ([101, 90, -50], [103, 79, -50]),
-                ([105, 75, -50], [100, 71, -50])
+                (done, at(a), at(b)),
+                (out, at(b), at(c)),
+                (out, at(c), at(a))
             ]
         );
+        assert_eq!(
+            quest(&[(8, a), (8, b)]),
+            [(done, at(a), at(b)), (done, at(b), at(a))]
+        );
+        assert_eq!(quest(&[(8, a)]), [(done, at(a), at(a))]);
+        assert_eq!(quest(&[(4, a), (1, b)]), []);
     }
 
     #[test]

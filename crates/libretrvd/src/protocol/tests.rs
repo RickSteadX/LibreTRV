@@ -1818,6 +1818,11 @@ fn made_up_world() -> WorldDefinition {
         } else {
             Vec::new()
         },
+        loot: if name == "Start" {
+            vec!["LootTable_Zq".to_owned()]
+        } else {
+            Vec::new()
+        },
         clouds: if name == "Forest" {
             "prefabs/zoneclouds/zq"
         } else {
@@ -1836,6 +1841,7 @@ fn made_up_world() -> WorldDefinition {
         spawn: [12, -1, -30],
         requirement_level: 2,
         club: 0,
+        map: String::new(),
         scenario: Scenario {
             name: "ZqWorld".to_owned(),
             loot_tables: vec!["LootTable_Zq".to_owned()],
@@ -1860,6 +1866,7 @@ fn made_up_world() -> WorldDefinition {
                     0xffd0_b060,
                 ),
             ],
+            combat: 0,
         },
     }
 }
@@ -2007,7 +2014,7 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
     use libretrv_world::worlds::{Biome, TierWorld, ZoneLevel};
     use libretrv_world::zones::ZoneLayout;
 
-    // An Uber 9 world, whose recipe holds the two-level biome.
+    // An Uber 9 world, the official one's eight mixed starting zones and the two-level biome.
     let world = TierWorld::new(ZoneLevel::new(12).unwrap(), 0x8000_0007);
     let recipe = world.recipe().unwrap();
     let definition = WorldDefinition::adventure(wire_world_id(9), &world, &recipe, [3, -4]);
@@ -2019,20 +2026,36 @@ fn an_adventure_world_of_a_tier_is_defined_by_its_recipe() {
     assert_eq!((definition.level, definition.requirement_level), (12, 12));
     assert_eq!(definition.spawn, [3, -1, -4]);
     assert_eq!(definition.seed, world.seed);
-    // The zones are the recipe's, in its order; f29 marks the two-level biome's alone.
+    assert_eq!(definition.scenario.hex_size, [115.0; 2]);
+    // The zones are the recipe's, in its order, each with every field of its official template.
     assert_eq!(definition.scenario.zones.len(), recipe.zones.len());
     for (zone, made) in recipe.zones.iter().zip(&definition.scenario.zones) {
+        let official = zone.official.unwrap();
         assert_eq!(made.rule, zone.rule);
-        assert_eq!(made.name, zone.name);
-        assert_eq!(made.level, 12);
+        assert_eq!((made.name.as_str(), made.level), (zone.name, 12));
+        assert_eq!((&made.key, &made.biome), (&official.key, &official.path));
         assert_eq!(made.two_levels, zone.biome == Biome::Giantlands);
-        // The map's colour, sprite and label, and the music, are the biome's; the sea's zones
-        // stay off the map's labels and sprites.
-        assert_eq!(made.colour, zone.biome.row().look.colour);
-        assert_eq!(made.sprite, zone.biome.row().look.sprite);
-        assert_eq!(made.music, zone.biome.row().look.music);
-        assert_eq!(made.on_map, zone.biome != Biome::Sea);
+        assert_eq!(
+            (made.colour, made.sprite),
+            (official.look.colour, official.look.sprite)
+        );
+        assert_eq!(
+            (&made.music, &made.lighting),
+            (&official.look.music, &official.look.lighting)
+        );
+        assert_eq!(
+            (&made.loot, &made.layers),
+            (&official.loot, &official.layers)
+        );
+        assert_eq!(made.on_map, official.on_map);
+        assert_eq!(made.unknown, Some((official.f22, official.f26)));
     }
+    let sea = &definition.scenario.zones[0];
+    assert_eq!(
+        (sea.key.as_str(), sea.on_map),
+        ("adventure/seaofregret", false)
+    );
+    assert_eq!(sea.loot, ["LootTable_Biome_Highlands"]);
     assert!(definition.scenario.zones.iter().any(|zone| zone.two_levels));
     // The layout the client computes is the recipe's, and the message reads back whole.
     assert_eq!(definition.layout(), recipe.layout());

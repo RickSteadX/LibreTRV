@@ -1449,18 +1449,16 @@ impl Actions {
         answer
     }
 
-    /// The player rides `ride` now: the conveyance and the hide mask to the player, without the
-    /// slot, and to the others, with it.
+    /// The player rides `ride` now: the hide mask to the player, and the conveyance with its slot
+    /// and the hide mask to the others. The player's client is told no kind: it picks its own
+    /// every frame and adds the conveyance's speed when the kind it picks changes (FACT
+    /// `FUN_1406f9af0`, `FUN_1407717f0`), so a kind told before that pass leaves the speed out
+    /// (the rig's A/B, docs/flows.md: a mount begun during an attack, every glide from foot).
     fn ride_on(&mut self, entity: u64, ride: Ride) -> Answer {
         self.ride = ride;
         self.mounted &= ride != Ride::ON_FOOT;
         Answer {
-            own: vec![vec![protocol::conveyance_update(
-                entity,
-                ride.kind,
-                None,
-                self.hide_mask,
-            )]],
+            own: vec![vec![protocol::hide_mask_update(entity, self.hide_mask)]],
             others: vec![(
                 vec![protocol::conveyance_update(
                     entity,
@@ -3467,16 +3465,18 @@ mod tests {
     fn mounting_gliding_and_dismounting_follow_the_conveyance_component() {
         let mut f = Fixture::new();
         let update = |kind, slot, mask| protocol::conveyance_update(ENTITY, kind, slot, mask);
-        // A mount (slot 12): kind 0 and the hide mask with reason 1; the slot to the others only.
+        // The rider's client is told the hide mask alone: it picks its kind itself.
+        let mask = |mask| own(protocol::hide_mask_update(ENTITY, mask));
+        // A mount (slot 12): to the others kind 0, the slot and the hide mask with reason 1.
         let mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
-        assert_eq!(mounted.own, own(update(0, None, 1)));
+        assert_eq!(mounted.own, mask(1));
         assert_eq!(
             mounted.others,
             [(vec![update(0, Some(12), 1)], Delivery::Reliable)]
         );
         // Gliding: kind 2, the mount's slot kept; the others see the wing event first.
         let glide = f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
-        assert_eq!(glide.own, own(update(2, None, 1)));
+        assert_eq!(glide.own, mask(1));
         assert_eq!(
             glide.others,
             [
@@ -3490,7 +3490,7 @@ mod tests {
         // Enabled twice, the glide still ends on the mount.
         f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
         let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
-        assert_eq!(landed.own, own(update(0, None, 1)));
+        assert_eq!(landed.own, mask(1));
         assert_eq!(
             landed.others,
             [
@@ -3503,7 +3503,7 @@ mod tests {
         );
         // Dismounting: on foot, reason 1 cleared, no slot.
         let off = f.on(net_event::SET_CLIENT_MOUNTED, &mount(0, 12)).unwrap();
-        assert_eq!(off.own, own(update(-1, None, 0)));
+        assert_eq!(off.own, mask(0));
         assert_eq!(
             off.others,
             [(vec![update(-1, None, 0)], Delivery::Reliable)]
@@ -3511,15 +3511,17 @@ mod tests {
         // A glide on foot ends on foot.
         f.on(net_event::ENABLE_WINGS_MOVEMENT, &[]).unwrap();
         let landed = f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
-        assert_eq!(landed.own, own(update(-1, None, 0)));
+        let foot = (vec![update(-1, None, 0)], Delivery::Reliable);
+        assert_eq!((landed.own, &landed.others[1]), (mask(0), &foot));
         // The magrider (slot 22) is kind 1, the boat (14) kind 3, the slot ridden kept by the
         // world host; a slot S1 did not show changes nothing.
         let cart = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 22)).unwrap();
-        assert_eq!(cart.own, own(update(1, None, 1)));
+        let magrider = (vec![update(1, Some(22), 1)], Delivery::Reliable);
+        assert_eq!((cart.own, &cart.others[0]), (mask(1), &magrider));
         let boat = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 14)).unwrap();
         assert_eq!(
-            (boat.own, boat.riding.map(|riding| riding.slot)),
-            (own(update(3, None, 1)), Some(Some(14)))
+            (&boat.others[0].0[0], boat.riding.map(|riding| riding.slot)),
+            (&update(3, Some(14), 1), Some(Some(14)))
         );
         let unknown = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 99)).unwrap();
         assert!(unknown.own.is_empty() && unknown.others.is_empty());
@@ -3551,7 +3553,8 @@ mod tests {
         // A mount changes the hide mask: a launcher it puts on comes after.
         let mut mounted = f.on(net_event::SET_CLIENT_MOUNTED, &mount(2, 12)).unwrap();
         place(&mut mounted);
-        assert_eq!(mounted.own, [vec![update(0, None, 1)], vec![mine.clone()]]);
+        let mask = |mask| vec![protocol::hide_mask_update(ENTITY, mask)];
+        assert_eq!(mounted.own, [mask(1), vec![mine.clone()]]);
         let others = [reliable(&update(0, Some(12), 1)), reliable(&theirs)];
         assert_eq!(mounted.others, others);
         // A take-off leaves the mask as it was: the bar's update takes the conveyance's place,
@@ -3568,7 +3571,7 @@ mod tests {
         f.on(net_event::DISABLE_WINGS_MOVEMENT, &[]).unwrap();
         let mut off = f.on(net_event::SET_CLIENT_MOUNTED, &mount(0, 12)).unwrap();
         place(&mut off);
-        assert_eq!(off.own, [vec![mine.clone()], vec![update(-1, None, 0)]]);
+        assert_eq!(off.own, [vec![mine.clone()], mask(0)]);
         let others = [reliable(&theirs), reliable(&update(-1, None, 0))];
         assert_eq!(off.others, others);
     }

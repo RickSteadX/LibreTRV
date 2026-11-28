@@ -158,6 +158,12 @@ impl ColumnViews {
         self.views.contains_key(&session)
     }
 
+    /// The columns the player of `session` holds, where columns stream and it has a view.
+    pub(crate) fn held(&self, session: SessionId) -> Vec<[i32; 2]> {
+        let view = self.views.get(&session).filter(|_| self.stream.is_some());
+        view.map_or_else(Vec::new, |view| view.held.iter().copied().collect())
+    }
+
     /// Whether the player of `session` holds the column at `origin`: always without streaming,
     /// and for a player without a view.
     pub(crate) fn holds(&self, session: SessionId, origin: [i32; 2]) -> bool {

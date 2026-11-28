@@ -154,8 +154,8 @@ impl ClubTemplate {
     }
 }
 
-/// Every club world's bounds in blocks, inclusive: the adventure worlds' streamed bounds (trvd's
-/// `ADVENTURE_STREAM_BOUNDS`); ours.
+/// Every club world's bounds in blocks, inclusive: the hub's streamed bounds (trvd's
+/// `HUB_STREAM_BOUNDS`); ours.
 pub const BOUNDS: ([i32; 3], [i32; 3]) = ([-4096, 0, -4096], [4095, 255, 4095]);
 
 /// Whether the zone `key` names (the client's `/zonerestrict`, FACT `FUN_140953270`) is one of a

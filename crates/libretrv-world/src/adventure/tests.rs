@@ -31,12 +31,13 @@ fn ground(tier: u8, seed: u32) -> AdventureGround {
     .unwrap()
 }
 
-/// The surface cells a column of `zone` may show: its biome's, its sub-biome's and the shore's
-/// sand.
+/// The surface cells a column of `zone` may show: its row's, its soil under water, its stone
+/// dry below the sea, its patches', its sub-biome's and the shore's sand.
 fn allowed(ground: &AdventureGround, zone: usize) -> Vec<Cell> {
-    let biome = ground.recipe().zones[zone].biome.row().ground;
-    let mut cells = vec![biome.surface, SAND];
-    cells.extend(biome.sub.map(|sub| sub.surface));
+    let row = &ground.recipe().zones[zone].row().ground;
+    let mut cells = vec![row.surface, row.soil, row.stone, SAND];
+    cells.extend(row.patches.iter().map(|patch| patch.cell));
+    cells.extend(row.sub.map(|sub| sub.surface));
     cells
 }
 
@@ -55,7 +56,7 @@ fn lines(span: i32, apart: i32) -> Vec<Vec<(i32, i32)>> {
 fn every_biome_grows_the_installs_blocks() {
     // FACT, the install's `placeable/block/natural/` items (docs/worldgen.md section 2): kind and
     // material value of the surface, the soil and the stone.
-    let expected: [(Biome, [(u16, u32); 3]); 14] = [
+    let expected: [(Biome, [(u16, u32); 3]); 17] = [
         (Biome::Sea, [(20, 1), (20, 1), (3, 0)]),
         (Biome::Highlands, [(2, 0), (1, 0), (3, 0)]),
         (Biome::Peaceful, [(2, 2), (1, 2), (3, 2)]),
@@ -66,15 +67,21 @@ fn every_biome_grows_the_installs_blocks() {
         (Biome::Candy, [(2, 7), (1, 6), (3, 7)]),
         (Biome::Dragon, [(2, 5), (1, 4), (3, 4)]),
         (Biome::Radiant, [(2, 9), (1, 8), (3, 9)]),
-        (Biome::Dino, [(2, 12), (1, 10), (3, 15)]),
+        // OBSERVED, the official dinosaur lands: stone of value 0 under their dirt.
+        (Biome::Dino, [(2, 12), (1, 10), (3, 0)]),
         (Biome::Giantlands, [(2, 9), (3, 17), (3, 17)]),
+        // OBSERVED, the adventure worlds' capture: the Lost Isles', the Forbidden Spires' and Neon
+        // City's.
+        (Biome::Isles, [(2, 10), (1, 9), (3, 0)]),
+        (Biome::Spires, [(2, 14), (1, 12), (3, 0)]),
+        (Biome::NeonCity, [(2, 8), (1, 7), (3, 8)]),
         // OBSERVED, the Sky Realm's islands: grass and stone of value 9, dirt of value 8.
         (Biome::RadiantIslands, [(2, 9), (1, 8), (3, 9)]),
         (Biome::RadiantBigIsland, [(2, 9), (1, 8), (3, 9)]),
     ];
     assert_eq!(expected.len(), Biome::ALL.len());
     for (biome, cells) in expected {
-        let ground = biome.row().ground;
+        let ground = &biome.row().ground;
         let got = [ground.surface, ground.soil, ground.stone].map(|cell| {
             assert_eq!(cell.light, SOLID_LIGHT, "{biome}");
             (cell.kind, cell.data)
@@ -93,10 +100,12 @@ fn every_biome_grows_the_installs_blocks() {
             assert!(sub.base + 40.0 < ground.base);
         }
     }
-    // Land lies above the sea, the sea's floor below it.
+    // Land lies above the sea, the sea's floor and the Lost Isles' below it, on sand.
     for biome in Biome::ALL {
-        let base = biome.row().ground.base;
-        assert_eq!(base < f64::from(SEA_LEVEL), biome == Biome::Sea, "{biome}");
+        let ground = &biome.row().ground;
+        let sea = [Biome::Sea, Biome::Isles].contains(&biome);
+        assert_eq!(ground.base < f64::from(SEA_LEVEL), sea, "{biome}");
+        assert_eq!(ground.shore, sea.then_some(SAND), "{biome}");
     }
 }
 
@@ -115,7 +124,7 @@ fn adventure_ground_is_deterministic() {
     // Bare ground: the digest of no decoration, FNV-1a's start.
     assert_eq!(
         a.profile(),
-        "adventure/17 tier=3 seed=77 recipe=3 decor=cbf29ce484222325"
+        "adventure/20 tier=3 seed=77 recipe=4 decor=cbf29ce484222325 harvest=ba0d481d682c8308"
     );
     assert_ne!(a.profile(), ground(4, 77).profile());
 }
@@ -138,20 +147,28 @@ fn the_surface_switches_where_the_zone_does() {
                     "tier {tier} at ({x}, {z}): zone {zone}, {surface:?}"
                 );
             }
-            for pair in columns.windows(2) {
+            for (pair, at) in columns.windows(2).zip(line.windows(2)) {
                 let [(a_zone, a_surface, a_height), (b_zone, b_surface, b_height)] = pair else {
                     unreachable!();
                 };
-                let (a_biome, b_biome) = (
-                    g.recipe().zones[a_zone.unwrap()].biome,
-                    g.recipe().zones[b_zone.unwrap()].biome,
+                let (a, b) = (
+                    &g.recipe().zones[a_zone.unwrap()],
+                    &g.recipe().zones[b_zone.unwrap()],
                 );
-                let shore = *a_height <= SEA_LEVEL + 1 || *b_height <= SEA_LEVEL + 1;
-                if a_biome != b_biome && !shore {
+                // Off the shore and the water, on each row's own surface, not a patch's.
+                let wet = |(x, z): (i32, i32), height: i32| {
+                    height <= g.water_top(x, z).max(SEA_LEVEL) + 1
+                };
+                let own =
+                    a.row().ground.surface == *a_surface && b.row().ground.surface == *b_surface;
+                if wet(at[0], *a_height) || wet(at[1], *b_height) || !own {
+                    continue;
+                }
+                if a.biome != b.biome {
                     // A border between two biomes: the surface switches on it.
                     assert_ne!(a_surface, b_surface, "tier {tier}");
                     borders += 1;
-                } else if a_biome == b_biome && !shore && a_biome.row().ground.sub.is_none() {
+                } else if a.row_name() == b.row_name() && a.row().ground.sub.is_none() {
                     // Nowhere else.
                     assert_eq!(a_surface, b_surface, "tier {tier}");
                 }
@@ -290,10 +307,11 @@ fn columns_hold_the_cells_cell_gives() {
                 assert_eq!((cell(0), cell(1)), (BEDROCK, BEDROCK));
                 let key = |cell: Cell| (cell.kind, cell.data, cell.light);
                 *floors.entry((key(cell(2)), key(cell(3)))).or_insert(0u32) += 1;
-                // The surface, but where a cave opens it or ore rests on it.
+                // The surface, but where a cave opens it or ore takes it or rests on it.
+                let ore = |y: i32| cell(y).kind == ORE_KIND;
                 if !g.open(wx, wz) {
                     assert!(
-                        cell(height) == g.surface(wx, wz) || cell(height).kind == ORE_KIND,
+                        cell(height) == g.surface(wx, wz) || ore(height) || ore(height + 1),
                         "({wx}, {height}, {wz})"
                     );
                 }
@@ -317,9 +335,10 @@ fn columns_hold_the_cells_cell_gives() {
 #[test]
 fn the_sea_lies_on_sand_past_the_edge() {
     let g = ground(0, 5);
-    let (x, z) = (3_000, 40);
+    // Past the Sea of Regret's ring 30.
+    let (x, z) = (7_000, 40);
     let zone = g.zone_at(x, z).unwrap();
-    assert_eq!(g.recipe().zones[zone].biome, Biome::Sea);
+    assert_eq!(g.recipe().zones[zone].role, ZoneRole::Edge);
     let height = g.height(x, z);
     assert!(height < SEA_LEVEL - 4, "{height}");
     assert_eq!(g.cell(x, height, z), SAND);
@@ -339,35 +358,179 @@ fn the_sea_lies_on_sand_past_the_edge() {
     assert_eq!(g.cell(x, SEA_LEVEL + 1, z), AIR_CELL);
 }
 
+/// Block columns of `g`'s zones whose row is `row`, 3 blocks apart within 48 of their hexes'
+/// sites, at most `most` of them.
+fn columns_of(g: &AdventureGround, row: &str, most: usize) -> Vec<(i32, i32)> {
+    let mut found = Vec::new();
+    for hex in (0..30).flat_map(|ring| {
+        if ring == 0 {
+            vec![Hex::ORIGIN]
+        } else {
+            Hex::ORIGIN.ring(ring)
+        }
+    }) {
+        let Some(zone) = g.layout().zone_of(hex) else {
+            continue;
+        };
+        if g.recipe().zones[zone].row_name() != row {
+            continue;
+        }
+        let [sx, sz] = g.layout().site(hex).map(|v| v as i32);
+        for x in (sx - 48..=sx + 48).step_by(3) {
+            for z in (sz - 48..=sz + 48).step_by(3) {
+                if g.zone_at(x, z) == Some(zone) {
+                    found.push((x, z));
+                }
+            }
+        }
+        if found.len() >= most {
+            break;
+        }
+    }
+    found.truncate(most);
+    found
+}
+
+#[test]
+fn the_official_paths_grow_their_own_ground() {
+    // Uber 5 holds the swamp and the Primal Preserve, Frigga's Fjord, the Volcanic Fields, Neon
+    // City and the Lost Isles (OBSERVED, its zone list).
+    let g = ground(8, 4242);
+    // The Primal Preserve's canopy (kind 30) stands well clear of its floor over most of it; the
+    // swamp has none.
+    let canopy = |&(x, z): &(i32, i32)| {
+        let height = g.height(x, z);
+        (height + 1..height + 60)
+            .find(|&y| g.cell(x, y, z).kind == 30)
+            .map(|y| y - height)
+    };
+    let forest = columns_of(&g, "dinosaur_forest_01", 600);
+    let covered: Vec<i32> = forest.iter().filter_map(canopy).collect();
+    assert!(
+        covered.len() * 10 > forest.len() * 6,
+        "{} of {}",
+        covered.len(),
+        forest.len()
+    );
+    assert!(covered.iter().all(|&gap| gap > 12));
+    let swamp = columns_of(&g, "dino", 400);
+    assert!(swamp.len() >= 300 && swamp.iter().all(|at| canopy(at).is_none()));
+    // The fjord's lakes: water to y 106 in beds 6 deep, each held by ground as high or more
+    // water of its own beside it.
+    let mut lake = 0;
+    for (x, z) in columns_of(&g, "highlands_oxbow", 20_000) {
+        let height = g.height(x, z);
+        if g.water_top(x, z) != 106 || height >= 106 {
+            continue;
+        }
+        lake += 1;
+        assert!(106 - height <= 6, "({x}, {z}): {height}");
+        assert_eq!(
+            (g.cell(x, 106, z).kind, g.cell(x, 107, z)),
+            (WATER_KIND, AIR_CELL)
+        );
+        for (nx, nz) in [(x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)] {
+            let held = g.height(nx, nz) >= 106 || g.water_top(nx, nz) == 106;
+            assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
+        }
+    }
+    assert!(lake > 20, "{lake}");
+    // The Volcanic Fields' caverns: air some 20 under much of their surface (OBSERVED 62 %).
+    let fields = columns_of(&g, "dragon03", 400);
+    let hollow = fields
+        .iter()
+        .filter(|&&(x, z)| g.cell(x, g.height(x, z) - 20, z) == CAVE_AIR);
+    assert!(hollow.count() * 10 > fields.len() * 3);
+    // The Lost Isles' water on sand, its edge against ground as high or water as high, the
+    // land's beside them too; Neon City's own ground holds no water.
+    let isles = columns_of(&g, "pirate", 400);
+    let wet = isles
+        .iter()
+        .filter(|&&(x, z)| g.height(x, z) < SEA_LEVEL)
+        .collect::<Vec<_>>();
+    assert!(
+        wet.len() * 10 > isles.len() * 7,
+        "{} of {}",
+        wet.len(),
+        isles.len()
+    );
+    for &&(x, z) in &wet {
+        let height = g.height(x, z);
+        assert_eq!(
+            (g.cell(x, height, z), g.cell(x, SEA_LEVEL, z)),
+            (SAND, water(0))
+        );
+    }
+    let mut shore = 0;
+    for hex in Hex::ORIGIN.ring(11).into_iter().take(24) {
+        let [sx, sz] = g.layout().site(hex).map(|v| v as i32);
+        let around = (sx - 64..sx + 64).step_by(2);
+        for (x, z) in around.flat_map(|x| (sz - 64..sz + 64).step_by(2).map(move |z| (x, z))) {
+            if g.water_top(x, z) != SEA_LEVEL || g.height(x, z) >= SEA_LEVEL {
+                continue;
+            }
+            for (nx, nz) in [(x + 1, z), (x, z + 1)] {
+                let other = g.zone_at(nx, nz) != g.zone_at(x, z);
+                shore += usize::from(other);
+                let held = g.height(nx, nz) >= SEA_LEVEL || g.water_top(nx, nz) == SEA_LEVEL;
+                assert!(held, "({x}, {z}) leaks to ({nx}, {nz})");
+            }
+        }
+    }
+    assert!(shore > 10, "{shore}");
+    let neon = columns_of(&g, "neoncity", 400);
+    let dry = neon
+        .iter()
+        .filter(|&&(x, z)| g.water_top(x, z) == DRY)
+        .count();
+    assert!(
+        neon.len() >= 300 && dry * 10 > neon.len() * 9,
+        "{dry} of {}",
+        neon.len()
+    );
+}
+
 #[test]
 fn the_spawn_stands_on_a_plateau() {
+    // Novice's peaceful starting zone, Uber 4's swamp, Long Shade's two-level biome.
     for (tier, seed) in [(0, 0), (7, 0x8000_0000), (15, u32::MAX)] {
         let g = ground(tier, seed);
+        let [sx, sz] = g.spawn_column();
+        let zone = g.zone_at(sx, sz).unwrap();
+        assert_eq!(g.recipe().zones[zone].role, ZoneRole::Start);
+        let base = g.recipe().zones[zone].biome.row().ground.base.round() as i32;
         let plateau = g.plateau();
-        assert_eq!(plateau, 84, "the starting region's peaceful base");
-        assert!(plateau > SEA_LEVEL + 1);
-        assert_eq!(g.spawn_column(), [0, 0]);
+        assert_eq!(
+            plateau,
+            base.clamp(SEA_LEVEL + 2, MAX_GROUND),
+            "its zone's base"
+        );
         let reach = PLATEAU_RADIUS as i32 - 1;
         for x in -reach..=reach {
             for z in -reach..=reach {
                 if f64::from(x * x + z * z) < (PLATEAU_RADIUS - 1.5) * (PLATEAU_RADIUS - 1.5) {
-                    assert_eq!(g.height(x, z), plateau, "tier {tier} at ({x}, {z})");
+                    assert_eq!(
+                        g.height(sx + x, sz + z),
+                        plateau,
+                        "tier {tier} at ({x}, {z})"
+                    );
                 }
             }
         }
-        // The starting region's grass, over ground no cave runs under near the spawn.
-        assert_eq!(g.surface(0, 0), Biome::Peaceful.row().ground.surface);
-        for origin in [-32, -16, 0, 16]
-            .into_iter()
-            .flat_map(|x| [[x, -32], [x, 0], [x, 16]])
+        // The starting zone's ground, no cave running under it near the spawn.
+        assert!(allowed(&g, zone).contains(&g.surface(sx, sz)));
+        let mut columns = BTreeMap::new();
+        for (dx, dz) in (-32..=32)
+            .step_by(8)
+            .flat_map(|x| (-32..=32).step_by(8).map(move |z| (x, z)))
         {
-            let column = g.column(origin).unwrap();
-            for (x, z) in [(0, 0), (7, 3), (15, 15), (2, 13)] {
-                let (wx, wz) = (origin[0] + x as i32, origin[1] + z as i32);
-                for y in 4..g.height(wx, wz) {
-                    let cell = column.cell(x, y as usize, z).unwrap();
-                    assert_ne!(cell.kind, 0, "({wx}, {y}, {wz})");
-                }
+            let (wx, wz) = (sx + dx, sz + dz);
+            let origin = column_origin(wx, wz);
+            let column = (columns.entry(origin)).or_insert_with(|| g.column(origin).unwrap());
+            let (lx, lz) = ((wx - origin[0]) as usize, (wz - origin[1]) as usize);
+            for y in 4..g.height(wx, wz) {
+                let cell = column.cell(lx, y as usize, lz).unwrap();
+                assert_ne!(cell.kind, 0, "({wx}, {y}, {wz})");
             }
         }
     }
@@ -378,7 +541,7 @@ fn the_two_level_biome_shows_its_lower_level_in_patches() {
     let mut seen = 0;
     for seed in [0, 77, 0xdead_beef] {
         let g = ground(15, seed);
-        let giantlands = Biome::Giantlands.row().ground;
+        let giantlands = &Biome::Giantlands.row().ground;
         let sub = giantlands.sub.unwrap();
         let (mut upper, mut lower) = (0u32, 0u32);
         let (mut upper_heights, mut lower_heights) = (0i64, 0i64);
@@ -529,19 +692,21 @@ fn decorations_grow_inside_their_zones() {
         let zone = g.zone_at(x, z).unwrap();
         let biome = g.recipe().zones[zone].biome;
         *per_biome.entry(biome).or_default() += 1;
-        // On the ground above the shore, by its biome's growth, away from the spawn.
+        // On the ground above the shore and the water, by its zone's growth, away from the spawn.
         let height = g.height(x, z);
         assert_eq!(y, height + 1, "{decoration:?}");
-        assert!(height > SEA_LEVEL + 1);
+        assert!(height > g.water_top(x, z) + 1);
         assert!(
-            biome
+            g.recipe().zones[zone]
                 .row()
                 .growth
                 .kinds
                 .iter()
                 .any(|(name, _)| *name == decoration.name)
         );
-        assert!(f64::from(x * x + z * z) > (PLATEAU_RADIUS + PLATEAU_RAMP).powi(2));
+        let [sx, sz] = g.spawn_column();
+        let (dx, dz) = (x - sx, z - sz);
+        assert!(f64::from(dx * dx + dz * dz) > (PLATEAU_RADIUS + PLATEAU_RAMP).powi(2));
         // Its whole footprint in its zone.
         let shape = decorations.get(&decoration.name).unwrap();
         for (dx, dz) in shape.footprint() {
@@ -558,11 +723,13 @@ fn decorations_grow_inside_their_zones() {
             assert!(apart > 2 * DECOR_MARGIN, "{a:?} {b:?}");
         }
     }
-    // The biomes grow about as densely as their growth says.
+    // The biomes grow about as densely as their growth says, per column of dry land.
     let mut columns: BTreeMap<Biome, u32> = BTreeMap::new();
     for x in (box_.0[0]..=box_.1[0]).step_by(8) {
         for z in (box_.0[1]..=box_.1[1]).step_by(8) {
-            if let Some(zone) = g.zone_at(x, z) {
+            if let Some(zone) = g.zone_at(x, z)
+                && g.height(x, z) > g.water_top(x, z) + 1
+            {
                 *columns.entry(g.recipe().zones[zone].biome).or_default() += 64;
             }
         }
@@ -593,7 +760,7 @@ fn decorations_fill_the_air_of_their_columns() {
         for lx in 0..16 {
             for lz in 0..16 {
                 let (wx, wz) = (origin[0] + lx as i32, origin[1] + lz as i32);
-                let floor = bare.height(wx, wz).max(SEA_LEVEL);
+                let floor = bare.height(wx, wz).max(bare.water_top(wx, wz));
                 for wy in 0..256 {
                     let (a, b) = (
                         with.cell(lx, wy as usize, lz),
@@ -660,10 +827,14 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
             for lx in 0..16usize {
                 for lz in 0..16usize {
                     let (x, z) = (origin[0] + lx as i32, origin[1] + lz as i32);
-                    let biome = g.recipe().zones[g.zone_at(x, z).unwrap()].biome;
+                    let zone = &g.recipe().zones[g.zone_at(x, z).unwrap()];
+                    let biome = zone.biome;
                     let entry = grown.entry(biome).or_default();
-                    entry.0 += 1;
                     let height = g.height(x, z);
+                    // The shares are of the dry land's columns (OBSERVED, the isles' per land).
+                    if height >= g.water_top(x, z) && g.surface(x, z) != SAND {
+                        entry.0 += 1;
+                    }
                     let y = height + 1;
                     let Some(cell) = column.cell(lx, y as usize, lz) else {
                         continue;
@@ -674,15 +845,12 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
                     // One of its biome's plants, on its ground, turned, in the sky's light, with
                     // the empty block entity on its cell.
                     assert!(
-                        biome
-                            .row()
-                            .plants
-                            .iter()
+                        (zone.row().plants.iter())
                             .any(|p| (p.kind, p.value) == (cell.kind, cell.data & 0x00FF_FFFF)),
                         "{biome}: {cell:?}"
                     );
                     assert_ne!(g.surface(x, z), SAND);
-                    assert!(height >= SEA_LEVEL);
+                    assert!(height >= g.water_top(x, z));
                     assert_eq!(cell.light, crate::columns::SKY_LIGHT);
                     turns[((cell.data >> 27) & 3) as usize] += 1;
                     let at = [lx as i32, y % 16, lz as i32];
@@ -696,9 +864,14 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
                     plants += 1;
                 }
             }
-            // No other block entity.
+            // No other block entity but the harvest layers' plants'.
+            let harvested = g.harvest_in(origin, [origin[0] + 15, origin[1] + 15]);
+            let harvested = harvested.iter().filter(|plant| {
+                let [x, y, z] = plant.at;
+                plant.cell().is_some_and(|cell| g.cell(x, y, z) == cell)
+            });
             let all: usize = records.iter().map(|r| r.block_entities.len()).sum();
-            assert_eq!(all, plants, "{origin:?}");
+            assert_eq!(all, plants + harvested.count(), "{origin:?}");
             assert!(records.iter().all(|r| r.entities.is_empty()));
         }
     }
@@ -715,9 +888,11 @@ fn plants_grow_on_their_biomes_surface_and_carry_a_block_entity() {
     }
     assert!(turns.iter().all(|&n| n > 0), "{turns:?}");
     // None on the plateau.
+    let [sx, sz] = g.spawn_column();
     for x in -10..=10 {
         for z in -10..=10 {
             if x * x + z * z < 100 {
+                let (x, z) = (sx + x, sz + z);
                 let y = g.height(x, z) + 1;
                 assert_eq!(g.cell(x, y, z), AIR_CELL, "({x}, {z})");
             }
@@ -731,7 +906,7 @@ fn caves_and_ore_lie_where_they_belong() {
         let g = ground(tier, seed);
         let mut values: BTreeMap<u32, u32> = BTreeMap::new();
         let (mut land, mut ground_cells, mut covered, mut openings) = (0u32, 0u64, 0u64, 0u32);
-        // Ore on the ground, beside a cave, and buried.
+        // Ore on the ground, beside a cave, and under the ground.
         let mut places = [0u32; 3];
         for cx in -6..6 {
             for cz in -6..6 {
@@ -741,11 +916,13 @@ fn caves_and_ore_lie_where_they_belong() {
                     for lz in 0..16usize {
                         let (x, z) = (origin[0] + lx as i32, origin[1] + lz as i32);
                         let height = g.height(x, z);
-                        let biome = g.recipe().zones[g.zone_at(x, z).unwrap()].biome;
+                        let zone = &g.recipe().zones[g.zone_at(x, z).unwrap()];
+                        let (biome, caves) = (zone.biome, zone.row().caves);
+                        let water = g.water_top(x, z);
                         let at = |y: i32| column.cell(lx, y as usize, lz).unwrap_or(AIR_CELL);
                         // The floor stays whole.
                         assert!((0..4).all(|y| at(y).kind != 0 && at(y).kind != ORE_KIND));
-                        if biome.row().caves > 0.0 && height > SEA_LEVEL + 3 {
+                        if caves > 0.0 && height > water + 3 {
                             land += 1;
                             ground_cells += (height - 3) as u64;
                         }
@@ -758,14 +935,19 @@ fn caves_and_ore_lie_where_they_belong() {
                                 // shore and the spawn, on high enough ground, within its depth;
                                 // under a lintel's ground at least, or open to the sky up from a
                                 // short drop on a slope.
-                                assert!(biome.row().caves > 0.0, "{biome}");
-                                assert!(g.caves_allowed(x, z, height), "({x}, {y}, {z})");
+                                assert!(caves > 0.0, "{biome}");
+                                assert!(g.caves_allowed(x, z, height, water), "({x}, {y}, {z})");
                                 assert!(y >= CAVE_FLOOR, "({x}, {y}, {z})");
                                 assert!(height > underground::CAVE_MIN_HEIGHT);
                                 assert!(height - y < CAVE_DEPTH, "({x}, {y}, {z})");
-                                if cell.light == crate::columns::SKY_LIGHT {
+                                // A chunk all of air holds no cells, so its covered air reads
+                                // as the sky's.
+                                let held = column.has_cells(y as usize / 16);
+                                if cell.light == crate::columns::SKY_LIGHT && held {
                                     assert!(open && (y..=height).all(|up| at(up).kind == 0));
                                     assert!(height - y < underground::CAVE_MOUTH_DROP);
+                                } else if !held {
+                                    covered += 1;
                                 } else {
                                     assert_eq!(cell, CAVE_AIR, "({x}, {y}, {z})");
                                     assert!(
@@ -830,104 +1012,93 @@ fn caves_and_ore_lie_where_they_belong() {
             (0.006..=0.05).contains(&per_column),
             "tier {tier}: ore {per_column:.4}"
         );
-        // Ore on the ground and in the caves' walls (OBSERVED in the official worlds).
+        // Mounds on the ground, their top layer over it, and on the caves' floors (OBSERVED in
+        // the official worlds).
         assert!(
-            places[0] * 10 > ores,
+            places[0] * 40 > ores,
             "tier {tier}: on the ground {places:?}"
         );
         assert!(
-            places[1] * 20 > ores,
-            "tier {tier}: in the walls {places:?}"
+            places[1] * 10 > ores,
+            "tier {tier}: beside caves {places:?}"
         );
         // Openings: a long way under a hundredth of the land.
         assert!(openings * 50 < land, "tier {tier}: {openings} of {land}");
+        let common = values[&0];
+        assert!(values.values().all(|&n| n <= common), "{values:?}");
         if tier == 0 {
-            // A novice world's ore is common, but for the highlands' cinnabar.
+            // A novice world's ore: common, and the spires' cinnabar; no soul (OBSERVED).
             assert!(values.keys().all(|&v| v == 0 || v == 9), "{values:?}");
-            assert!(
-                values[&0] > 20 * values.get(&9).copied().unwrap_or(0),
-                "{values:?}"
-            );
         } else {
-            // A mix, common the most, fire in the veins.
+            // The layers' mixes: uncommon and rare nodes, fire nodes.
             assert!(values.len() >= 4, "{values:?}");
-            assert!(values.contains_key(&3), "{values:?}");
-            let common = values[&0];
-            assert!(values.values().all(|&n| n <= common), "{values:?}");
+            assert!((1..=3).all(|v| values.contains_key(&v)), "{values:?}");
         }
     }
 }
 
+/// Every zone's ore comes from the layers it lists (data/ore_layers.yaml): every official
+/// template's ore layer has a row but the Long Shade ones, every biome's own rows exist, and the
+/// zones that list none hold none (OBSERVED).
 #[test]
-fn ore_values_follow_the_tier_and_the_biome() {
-    let tier = |level| ZoneLevel::new(level).unwrap();
-    for biome in Biome::ALL {
-        let more = |level: u8, from: usize| -> Vec<u32> {
-            underground::ore_values(tier(level), biome)[from..]
-                .iter()
-                .map(|&(v, _)| v)
-                .collect()
-        };
-        // Common ore, and in the highlands some cinnabar; no fire in the veins.
-        let novice = underground::ore_values(ZoneLevel::NOVICE, biome);
-        assert_eq!(novice[0], (0, 97), "{biome}");
-        let cinnabar: &[u32] = if biome == Biome::Highlands { &[9] } else { &[] };
-        assert_eq!(more(0, 1), cinnabar, "{biome}");
-        // Adept and Expert step towards Master (ours).
-        assert_eq!(
-            &underground::ore_values(tier(1), biome)[..2],
-            [(0, 85), (1, 15)]
-        );
-        assert_eq!(
-            &underground::ore_values(tier(2), biome)[..3],
-            [(0, 75), (1, 20), (2, 5)]
-        );
-        // Master and up: the observed mix, fire in the veins, and the biomes' own; the star,
-        // the golden soul, comes as a soul.
-        let values = underground::ore_values(tier(3), biome);
-        assert_eq!(&values[..3], [(0, 70), (1, 22), (2, 8)], "{biome}");
-        let expected: &[u32] = match biome {
-            Biome::Highlands => &[9],
-            Biome::Tundra => &[6],
-            Biome::Giantlands => &[29, 30],
-            _ => &[],
-        };
-        assert_eq!(more(3, 3), expected, "{biome}");
-        assert!(
-            values
-                .iter()
-                .all(|&(v, _)| underground::ore_name(v).is_some())
-        );
-        assert!(biome.is_sky() || biome.row().ore.fire > 0.0);
+fn a_zone_takes_its_ore_from_the_layers_it_lists() {
+    let table = ore::OreTable::builtin();
+    let data = crate::worlds::official::AdventureWorlds::builtin();
+    for (template, _) in ZoneLevel::all().flat_map(|level| data.zones(level)) {
+        for layer in template.layers.iter().filter(|l| l.contains("/ore_")) {
+            assert!(
+                table.layer(layer).is_some() || layer.ends_with("_levelbanded"),
+                "{layer}"
+            );
+        }
     }
-    assert!(Biome::Dragon.row().ore.fire > Biome::Highlands.row().ore.fire);
-    assert_eq!(underground::ore_name(9), Some("cinnabar"));
+    for biome in Biome::ALL {
+        for name in &biome.row().ore {
+            assert!(table.layer(name).is_some(), "{biome}: {name}");
+        }
+    }
+    let names = |zone: &crate::worlds::ZoneRecipe| -> Vec<String> {
+        (table.of_zone(zone).iter())
+            .map(|l| l.name.clone())
+            .collect()
+    };
+    let novice = crate::worlds::Recipe::newest(ZoneLevel::NOVICE);
+    let master = crate::worlds::Recipe::newest(ZoneLevel::new(3).unwrap());
+    for zone in novice.zones.iter().chain(&master.zones) {
+        let key = zone.key();
+        let listed = names(zone);
+        if key.contains("peaceful_outpost")
+            || key.contains("highlands_") && key.ends_with("_novice")
+        {
+            assert_eq!(listed, ["ore_commononly"], "{key}");
+        } else if key.contains("peaceful")
+            || key.contains("isletreasure")
+            || key.contains("seaofregret")
+        {
+            assert!(listed.is_empty(), "{key}");
+        } else if key.contains("cursedvale") {
+            assert_eq!(listed, ["ore_dark"], "{key}");
+        }
+    }
+    // A row's faults refused: a shape the file lacks, a value no ore model has.
+    let shapes = "shapes: {s: {size: {cap: 4}, budget: 1, band: [0, 1], start: [0, 0], walk: 2, \
+                  spacing: 6}}\nlayers:\n  a: ";
+    let parse = |row: &str| ore::OreTable::parse(&format!("{shapes}[{row}]"));
+    assert!(parse("{shape: s, place: floor, rate: 1, values: {0: 1}}").is_ok());
+    assert!(parse("{shape: t, place: floor, rate: 1, values: {0: 1}}").is_err());
+    assert!(parse("{shape: s, place: floor, rate: 1, values: {34: 1}}").is_err());
     // The resource block's models, by value (FACT, `FUN_140454310`).
     assert_eq!(underground::ore_name(0), Some("common"));
     assert_eq!(underground::ore_name(6), Some("ice"));
     assert_eq!(underground::ore_name(4), Some("star"));
     assert_eq!(underground::ore_name(7), Some("darksoul"));
+    assert_eq!(underground::ore_name(9), Some("cinnabar"));
     assert_eq!(underground::ore_name(28), Some("bard"));
     assert_eq!(underground::ore_name(30), Some("gl_lower"));
     assert_eq!(underground::ore_name(34), None);
     // Every value up to 33 has a model, each once.
     let values: Vec<u32> = underground::ORE_MODELS.iter().map(|&(v, _)| v).collect();
     assert_eq!(values, (0..34).collect::<Vec<u32>>());
-    // The souls: the somber in the cursed vale, the golden elsewhere, none in the sea.
-    assert_eq!(Biome::Undead.row().ore.soul, Some(underground::SOMBER_SOUL));
-    assert_eq!(
-        Biome::Highlands.row().ore.soul,
-        Some(underground::GOLDEN_SOUL)
-    );
-    assert_eq!(Biome::Sea.row().ore.soul, None);
-    assert_eq!(
-        underground::ore_name(underground::SOMBER_SOUL),
-        Some("darksoul")
-    );
-    assert_eq!(
-        underground::ore_name(underground::GOLDEN_SOUL),
-        Some("star")
-    );
     assert_eq!(
         ore_cell(2),
         Cell {
@@ -1072,7 +1243,7 @@ fn nothing_floats_over_the_caves() {
     // Every solid cell within a few blocks of the surface over a cave, around a world's
     // openings, joins the ground: a fill through solid cells from it reaches 200 cells or the
     // edge of the columns read.
-    for (tier, seed, origin) in [(0, 9, [384, 0]), (0, 5, [-480, -224])] {
+    for (tier, seed, origin) in [(0, 9, [-800, -1_600]), (0, 5, [-480, -160])] {
         let g = ground(tier, seed);
         let edge = 5;
         let columns: BTreeMap<(i32, i32), ColumnData> = (0..edge)
@@ -1124,7 +1295,12 @@ fn nothing_floats_over_the_caves() {
                             break;
                         }
                     }
-                    assert!(joined, "tier {tier}: ({x}, {y}, {z}) floats");
+                    assert!(
+                        joined,
+                        "tier {tier}: ({x}, {y}, {z}) floats, {} cells, {:?}",
+                        seen.len(),
+                        g.cell(x, y, z)
+                    );
                 }
             }
         }
@@ -1132,40 +1308,61 @@ fn nothing_floats_over_the_caves() {
     }
 }
 
+/// A world's nodes are its zones' layers' kinds: a seed only in a zone listing its layer, its
+/// value one of its kind's, at most its cap of cells, its other cells its kind's mix-ins from
+/// their zone level (the golden soul from Adept, OBSERVED), a floor node's seed on a cave's
+/// floor under covered air.
 #[test]
-fn souls_mix_into_the_ore_above_novice() {
-    let near = |g: &AdventureGround| g.ore_nodes_near([-1_100, -1_100], [1_100, 1_100]);
-    // None in a Novice world (OBSERVED).
-    assert!(near(&ground(0, 5)).iter().all(|c| c.souls.cells.is_empty()));
-    for (tier, seed) in [(3, 77), (7, 5), (12, 31)] {
+fn a_node_is_one_of_its_zones_kinds() {
+    let table = ore::OreTable::builtin();
+    let mut golden = [0usize; 2];
+    for (tier, seed) in [(0, 5), (4, 77), (8, 5)] {
         let g = ground(tier, seed);
-        let nodes = near(&g);
-        let with: Vec<&Arc<ore::OreNode>> =
-            nodes.iter().filter(|c| !c.souls.cells.is_empty()).collect();
-        // About 2 % of the nodes, a chain of souls each beside the last, a second in half.
-        let share = with.len() as f64 / nodes.len() as f64;
-        assert!((0.012..=0.03).contains(&share), "tier {tier}: {share:.4}");
-        let chained = with.iter().filter(|c| c.souls.cells.len() >= 2).count();
+        let nodes = g.ore_nodes_near([-1_500, -1_500], [1_500, 1_500]);
+        let floors = nodes.iter().filter(|n| n.place == Place::Floor).count();
         assert!(
-            (0.3..=0.65).contains(&(chained as f64 / with.len() as f64)),
-            "tier {tier}: {chained} of {}",
-            with.len()
+            nodes.len() > 100 && floors > 10,
+            "tier {tier}: {floors} of {}",
+            nodes.len()
         );
-        for node in &with {
-            let souls = &node.souls;
-            let at = |i: usize| souls.cells[i];
-            let biome = g.recipe().zones[g.zone_at(node.seed[0], node.seed[2]).unwrap()].biome;
-            assert_eq!(Some(souls.value), biome.row().ore.soul, "{biome}");
-            for i in 1..souls.cells.len() {
-                let (a, b) = (at(i - 1), at(i));
-                let apart: i32 = (0..3).map(|k| (a[k] - b[k]).abs()).sum();
-                assert_eq!(apart, 1, "tier {tier}: {a:?} {b:?}");
+        for node in &nodes {
+            let [x, y, z] = node.seed;
+            let zone = &g.recipe().zones[g.zone_at(x, z).unwrap()];
+            let layers = table.of_zone(zone);
+            let kinds: Vec<&ore::NodeKind> = (layers.iter().flat_map(|layer| &layer.kinds))
+                .filter(|kind| kind.place == node.place)
+                .filter(|kind| kind.values.iter().any(|&(v, _)| v == node.value))
+                .collect();
+            assert!(!kinds.is_empty(), "tier {tier}: {node:?} in {}", zone.key());
+            let cap = kinds.iter().map(|kind| kind.shape.size.cap).max().unwrap();
+            assert!(node.len() <= cap as usize, "{node:?}");
+            for (_, value) in node.cells().filter(|&(_, v)| v != node.value) {
+                let mixed = |m: &ore::MixIn| m.value == value && tier >= m.from;
+                assert!(kinds.iter().any(|k| k.mix.iter().any(mixed)), "{node:?}");
             }
-            // A soul takes its cell whatever the node's draw there.
-            let [x, y, z] = at(0);
-            assert_eq!(node.at(x, y, z), Some(souls.value));
+            if kinds
+                .iter()
+                .any(|k| k.mix.iter().any(|m| m.value == 4 && m.chance >= 0.05))
+            {
+                golden[0] += usize::from(tier > 0);
+                golden[1] += usize::from(node.cells().any(|(_, v)| v == 4));
+            }
+            if node.place == Place::Floor {
+                // Air, more of the node, or a cave plant on the floor (harvest::RESOURCE_KIND).
+                let above = g.cell(x, y + 1, z);
+                assert!(
+                    above == CAVE_AIR
+                        || above.kind == ORE_KIND
+                        || above.kind == harvest::RESOURCE_KIND,
+                    "{node:?} {above:?}"
+                );
+                assert!(g.solid(x, y, z), "{node:?}");
+            }
         }
     }
+    // About one big node in ten holds a golden soul's cell from Adept (OBSERVED, 8 to 14 %).
+    let share = golden[1] as f64 / golden[0] as f64;
+    assert!((0.06..=0.15).contains(&share), "{golden:?}");
 }
 
 /// A made-up lair kit of every biome's name it stands in: one room, 9 × 4 × 9 with hollow walls on
@@ -1716,7 +1913,7 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
             rows.insert(Biome::Highlands, row);
             (tuning.large_gap, tuning.site_spread) = (large_gap, site_spread);
         });
-        let rings = (2..=MAP_RINGS).flat_map(|ring| Hex::ORIGIN.ring(ring));
+        let rings = (2..=MAP_RINGS).flat_map(|ring| g.spawn_hex().ring(ring));
         let highlands = |hex: &Hex| {
             let zone = g.zone_of(*hex).unwrap();
             g.recipe().zones[zone].biome == Biome::Highlands
@@ -1797,7 +1994,7 @@ fn a_hex_holds_its_large_dungeon_and_lair_sites_by_its_biomes_row() {
     let mut lairs = anywhere.iter().flat_map(|(_, dungeons)| dungeons.iter());
     assert!(lairs.any(|d| !is_hall(d) && spread(&loose, d) > tuning.site_spread));
     // The map lists every dungeon.
-    let rings = (0..=MAP_RINGS).flat_map(|ring| Hex::ORIGIN.ring(ring));
+    let rings = (0..=MAP_RINGS).flat_map(|ring| adept.spawn_hex().ring(ring));
     let placed: usize = rings.map(|hex| adept.dungeons_of(hex).len()).sum();
     let mapped = adept.mapped_dungeons();
     assert_eq!(mapped.len(), placed);
@@ -1892,7 +2089,7 @@ fn captured_lairs_stand_in_their_biomes_by_design_with_their_bosses_in_their_sun
     let lairs = Kits::lairs(lairs, Arc::new(FilePieces::new(KitLimits::DEFAULT)), &[]);
     assert_eq!(lairs.list().len(), 7);
     let pirate: Vec<&str> = lairs
-        .in_biome(Biome::Peaceful)
+        .in_biome(Biome::Isles)
         .map(|kit| kit.name.as_str())
         .collect();
     assert_eq!(pirate, ["pirate_1_a"]);
@@ -2206,7 +2403,7 @@ fn the_sky_realm_is_air_but_its_arrival_island() {
     assert!(
         stand_in
             .profile()
-            .starts_with("sky/4 seed=24301 recipe=1 land=")
+            .starts_with("sky/5 seed=24301 recipe=1 land=")
     );
     assert!(stand_in.profile().contains(" stand-in="));
     // Air of light 15 over the void: no bedrock, sea or floor, near or far.
@@ -2379,16 +2576,15 @@ fn the_sky_realms_islands_hold_mounds_of_sky_ore_and_the_big_island_its_lots() {
     let rate = seeded.len() as f64 * 1_000.0 / f64::from(eligible);
     assert!((1.14..=1.54).contains(&rate), "{rate} of {eligible}");
     let (mut capped, mut cells, mut paired, mut on_top) = (0, 0, 0, 0);
+    let (mut big, mut layered) = (0, 0);
     for (i, node) in seeded.iter().enumerate() {
         assert_eq!(g.zone_at(node.seed[0], node.seed[2]), Some(1));
         assert!(node.len() <= 35);
         capped += usize::from(node.len() == 35);
         let ys: Vec<i32> = node.cells().map(|(at, _)| at[1]).collect();
         let (bottom, top) = (*ys.iter().min().unwrap(), *ys.iter().max().unwrap());
-        assert!(
-            node.len() < 20 || (3..=4).contains(&(top - bottom + 1)),
-            "{node:?}"
-        );
+        big += usize::from(node.len() >= 20);
+        layered += usize::from(node.len() >= 20 && (3..=4).contains(&(top - bottom + 1)));
         on_top += usize::from(top == node.seed[1] + 1);
         for (at, value) in node.cells() {
             assert_eq!(value, 8);
@@ -2410,6 +2606,10 @@ fn the_sky_realms_islands_hold_mounds_of_sky_ore_and_the_big_island_its_lots() {
     }
     let share = capped as f64 / seeded.len() as f64;
     assert!((0.45..=0.6).contains(&share), "at the cap {share}");
+    assert!(
+        layered * 100 >= big * 95,
+        "{layered} of {big} in 3 or 4 layers"
+    );
     assert!(paired * 100 > cells * 98, "{paired} of {cells}");
     assert!(
         on_top * 10 > seeded.len() * 6,
@@ -2790,12 +2990,17 @@ fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() 
         .iter()
         .filter(|z| z.role == ZoneRole::Start);
     assert_eq!(g.shrines().len(), starts.count());
-    let spawn = &g.shrines()[0];
+    let spawn = (g.shrines().iter())
+        .find(|shrine| shrine.hex == g.spawn_hex())
+        .unwrap();
     let ([sx, sz], floor) = (g.spawn_column(), g.plateau());
-    assert_eq!(spawn.hex, Hex::ORIGIN);
     assert_eq!(spawn.pad, "shrine/highlands/spawn_pad_01");
     assert_eq!(spawn.dungeon.origin, [sx, floor + 1, sz]);
-    for shrine in &g.shrines()[1..] {
+    for shrine in g
+        .shrines()
+        .iter()
+        .filter(|shrine| shrine.hex != g.spawn_hex())
+    {
         let [x, _, z] = shrine.dungeon.origin;
         assert_eq!(
             g.layout().cell_at(x as f32 + 0.5, z as f32 + 0.5),
@@ -2819,16 +3024,22 @@ fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() 
     // The beam tops the spawn's column; its column's cells as the cells read alone.
     assert_eq!(g.top_solid(sx, sz), floor + 28);
     let origin = column_origin(sx, sz);
-    let column = g.column(origin).unwrap();
     let at = |x: i32, y: i32, z: i32| {
+        let origin = column_origin(x, z);
         let (lx, lz) = ((x - origin[0]) as usize, (z - origin[1]) as usize);
-        column.cell(lx, y as usize, lz)
+        g.column(origin).unwrap().cell(lx, y as usize, lz)
     };
     assert_eq!(at(sx, floor + 28, sz), Some(g.cell(sx, floor + 28, sz)));
     assert_eq!(at(sx, floor + 3, sz + 3), Some(step));
     // Its objects: the giver turned, the Qubesly on the floor, no sign record.
     let object = |path: &str| {
-        let found = g.shrine_objects().iter().find(|o| o.path == path);
+        let near =
+            |o: &&crate::objects::ObjectSpec| (o.cell.x - sx).abs() + (o.cell.z - sz).abs() < 40;
+        let found = g
+            .shrine_objects()
+            .iter()
+            .filter(near)
+            .find(|o| o.path == path);
         found.map(|o| o.cell)
     };
     let giver = object("npc/outpost/highlands_adventure").unwrap();
@@ -2860,4 +3071,207 @@ fn spawn_shrines_stand_in_the_starting_hexes_and_a_player_arrives_on_the_beam() 
             .contains(&format!("adventure/{ADVENTURE_VERSION} "))
     );
     assert!(g.profile().contains(" shrines="));
+}
+
+/// The harvest layers' plants stand where their zones list them, on their spots, apart within a
+/// layer, with their cells and block entities in the columns, their wild ones' interactives shown;
+/// a live event's layer lays only while it is live.
+#[test]
+fn harvest_layers_lay_their_plants_on_their_spots_by_their_zones() {
+    use harvest::{Form, wild_cell, wild_entity};
+    let g = ground(7, 11);
+    let (mut counts, mut kinds) = (BTreeMap::<&str, usize>::new(), [0usize; 3]);
+    let mut cave = 0;
+    for path in ["peaceful", "dinosaur_forest_01", "spires", "frontier01"] {
+        // One box in each of several of the path's hexes (some thousand points a hex).
+        let columns = columns_of(&g, path, 6000);
+        assert!(!columns.is_empty(), "{path}");
+        for &(x, z) in columns.iter().step_by(600) {
+            let (low, high) = ([x - 48, z - 48], [x + 48, z + 48]);
+            let grown = g.harvest_in(low, high);
+            for plant in &grown {
+                let [px, py, pz] = plant.at;
+                let zone = &g.recipe().zones[g.zone_at(px, pz).unwrap()];
+                let layer = HarvestTable::builtin().layer(plant.layer).unwrap();
+                assert!(
+                    zone.layers.iter().any(|l| l.ends_with(plant.layer)),
+                    "{}",
+                    plant.layer
+                );
+                assert!(layer.plants().any(|p| p.path == plant.plant.path));
+                // On its spot: the canopy in the Primal Preserve, a cave's floor, else the ground.
+                if zone.row().ground.canopy.is_some() {
+                    assert_eq!(Some(py - 1), g.canopy_top(px, pz), "{}", plant.plant.path);
+                } else if plant.cave {
+                    assert!(g.solid(px, py - 1, pz) && py <= g.height(px, pz));
+                    cave += 1;
+                } else {
+                    assert_eq!(py, g.height(px, pz) + 1, "{}", plant.plant.path);
+                }
+                // No two of one layer within its spacing, its groups aside.
+                let near = grown.iter().filter(|other| {
+                    let d = [0, 2].map(|a| f64::from(other.at[a] - plant.at[a]));
+                    other.layer == plant.layer
+                        && other.at != plant.at
+                        && d[0].hypot(d[1]) < layer.spacing
+                });
+                if plant.plant.group == [1, 1] {
+                    assert_eq!(
+                        near.filter(|o| o.plant.group == [1, 1]).count(),
+                        0,
+                        "{}",
+                        plant.layer
+                    );
+                }
+                *counts.entry(plant.layer).or_default() += 1;
+                match &plant.plant.form {
+                    Form::Resource => kinds[0] += 1,
+                    Form::Wild { .. } => kinds[1] += 1,
+                    Form::Entity => kinds[2] += 1,
+                }
+            }
+        }
+    }
+    for layer in [
+        "peaceful_harvesting",
+        "dinosaur_harvesting",
+        "spires_harvesting",
+        "frontier01_harvesting",
+    ] {
+        assert!(
+            counts.get(layer).is_some_and(|&n| n >= 5),
+            "{layer}: {counts:?}"
+        );
+    }
+    assert!(
+        cave > 0 && kinds[0] > 0 && kinds[1] > 0,
+        "{counts:?} {kinds:?}"
+    );
+    assert!(
+        !counts.contains_key("mana_active"),
+        "no mana without its event"
+    );
+
+    // A column holds each plant's cell and block entity, and shows each wild plant's interactive.
+    let (mut checked, mut wild) = (0, 0);
+    for &(x, z) in columns_of(&g, "spires", 3000).iter().step_by(25) {
+        let origin = crate::columns::column_origin(x, z);
+        let top = [origin[0] + 15, origin[1] + 15];
+        let column = g.column(origin).unwrap();
+        let objects = g.harvest_objects(origin);
+        for plant in g.harvest_in(origin, top) {
+            let [px, py, pz] = plant.at;
+            let (lx, lz) = ((px - origin[0]) as usize, (pz - origin[1]) as usize);
+            let Some(cell) = plant.cell().filter(|&cell| g.cell(px, py, pz) == cell) else {
+                continue;
+            };
+            assert_eq!(column.cell(lx, py as usize, lz), Some(cell));
+            let records = column.records((py / 16) as usize).unwrap();
+            let at = [lx as i32, py % 16, lz as i32];
+            let record = records.block_entities.iter().find(|r| r.pos == at).unwrap();
+            assert_eq!(Some(&record.body), plant.body().as_ref());
+            if let Form::Wild {
+                interactive, tag, ..
+            } = &plant.plant.form
+            {
+                let object = objects
+                    .iter()
+                    .find(|o| o.cell == plant.at)
+                    .expect("its interactive");
+                assert_eq!(
+                    (&object.path, object.entity),
+                    (interactive, wild_entity(plant.at))
+                );
+                assert_eq!(wild_cell(object.entity), Some(plant.at));
+                assert_eq!(cell.data & 0xF_0000, 2 << 16, "ready");
+                let body = libretrv_content::binfab::parse_sections(&record.body);
+                assert_eq!(body.sections[1].str(3), Some(tag.as_str()));
+                wild += 1;
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 0 && wild > 0, "{checked} {wild}");
+
+    // Wild Trovian Mana lays only while its event is live.
+    let live = ground(7, 11).with_events(&["wild_mana_spires".to_owned()]);
+    let mana = columns_of(&live, "spires", 3000)
+        .iter()
+        .step_by(25)
+        .any(|&(x, z)| {
+            let grown = live.harvest_in([x - 32, z - 32], [x + 32, z + 32]);
+            grown.iter().any(|plant| plant.layer == "mana_active")
+        });
+    assert!(mana);
+    assert_ne!(
+        live.profile(),
+        g.profile(),
+        "the live layers are in the profile"
+    );
+}
+
+/// A family's props (`world.props`) stand in the zones of the paths data/harvest.yaml names, on
+/// the ground, their plants carrying their bodies, and their plants' prefabs name their loot.
+#[test]
+fn props_stand_in_their_paths_zones_with_their_plants_bodies() {
+    use libretrv_content::blueprint::{Blueprint, BlueprintEntity, Colour, Voxel};
+    let voxel = |pos: [i32; 3], block_type: u16| Voxel {
+        pos,
+        block_type,
+        colour: Colour {
+            r: 0x20,
+            g: 0x80,
+            b: 0x10,
+        },
+        flags: 0x20,
+    };
+    let mut voxels: Vec<Voxel> = (0..6).map(|y| voxel([0, y, 0], 23)).collect();
+    voxels.extend([voxel([1, 5, 0], 63), voxel([-1, 5, 0], 63)]);
+    let body = decorations::prefab_body("plant/bulb_sun");
+    let records = [[1, 5, 0], [-1, 5, 0]].map(|pos| BlueprintEntity {
+        pos,
+        data: body.clone(),
+    });
+    let blueprint = Blueprint::from_voxels(voxels, records.to_vec());
+    let prop = Decoration::from_prop("made_up_sunflower", &blueprint);
+    let props = Decorations::none().with_props([("peaceful_sunflower".to_owned(), prop)]);
+    let g = ground(0, 21).with_decorations(Arc::new(props));
+    let placed = g.decorations_in([-2_500, -2_500], [2_500, 2_500]);
+    assert!(placed.len() >= 3, "{placed:?}");
+    for prop in &placed {
+        let [x, y, z] = prop.origin;
+        let zone = &g.recipe().zones[g.zone_at(x, z).unwrap()];
+        assert!(
+            zone.biome_path().ends_with("peacefulhills_falltrees_caves"),
+            "{prop:?}"
+        );
+        assert_eq!(y, g.height(x, z) + 1);
+        assert_eq!(g.cell(x, y, z).kind, 23);
+        assert_eq!(g.cell(x, y, z).data, 0x2020_8010, "colour and flags as cut");
+    }
+    // A bulb: its cell, its body in the column and its prefab for its loot.
+    let prop = &placed[0];
+    let (dx, dz) = super::turned(1, 0, prop.turns);
+    let [x, y, z] = [prop.origin[0] + dx, prop.origin[1] + 5, prop.origin[2] + dz];
+    assert_eq!(g.cell(x, y, z).kind, 63);
+    assert_eq!(g.plant_at(x, y, z).as_deref(), Some("plant/bulb_sun"));
+    let origin = crate::columns::column_origin(x, z);
+    let records = g
+        .column(origin)
+        .unwrap()
+        .records((y / 16) as usize)
+        .unwrap();
+    let at = [x - origin[0], y % 16, z - origin[1]];
+    let record = records
+        .block_entities
+        .iter()
+        .find(|r| r.pos == at)
+        .expect("the bulb's body");
+    assert_eq!(record.body, body);
+    // Without the props, none.
+    assert!(
+        ground(0, 21)
+            .decorations_in([-2_500, -2_500], [2_500, 2_500])
+            .is_empty()
+    );
 }

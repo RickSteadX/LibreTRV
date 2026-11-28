@@ -38,6 +38,9 @@ text_enum! {
         /// The Sky Realm, the Radiant Ruins: generated from its seed and recipe version as a world
         /// of a tier is, with no tier, and gone once it expired and its players left.
         SkyRealm => "sky_realm",
+        /// One game of the hourly coin collection challenge, made per game and gone with its rows
+        /// when the game ends, as a run's world ([`Worlds::delete`]).
+        Minigame => "minigame",
     }
 }
 
@@ -532,7 +535,7 @@ impl Worlds<'_> {
         Ok(removed)
     }
 
-    /// Deletes `world`, a run's world, or a hub, an adventure world or the Sky Realm that has
+    /// Deletes `world`, a run's or a minigame's world, or a hub, an adventure world or the Sky Realm that has
     /// expired (trvd's `world.lifetime`), and every row of its own: its edits, placed objects and what they hold,
     /// protected areas, placed dungeons and killed residents. Audited as `world.delete`. The
     /// Shadow Tower's lobby, a cornerstone world and a club's world are refused: they never go.
@@ -541,7 +544,11 @@ impl Worlds<'_> {
         let row = load_world(&tx, world)?;
         if !matches!(
             row.kind,
-            WorldKind::Run | WorldKind::Hub | WorldKind::Adventure | WorldKind::SkyRealm
+            WorldKind::Run
+                | WorldKind::Minigame
+                | WorldKind::Hub
+                | WorldKind::Adventure
+                | WorldKind::SkyRealm
         ) {
             return Err(StoreError::InvalidInput(format!(
                 "world {world} is a {} world, which is never deleted",

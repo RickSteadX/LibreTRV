@@ -169,6 +169,24 @@ harvesting_popper_01: [{items: {item/consumable/gardening_popper_01: [1, 1]}}]
 harvestingmushroom: [{items: {item/crafting/mushroomparts: [2, 2]}}]
 harvestingstump: [{items: {item/crafting/enchwood: [1, 1]}}]
 harvestingbottle: [{items: {item/crafting/bottle: [1, 2]}}]
+# The adventure worlds' plants (OBSERVED, aw: a loot cube at the broken cell's centre, one item each): a Sunlight Bulb
+# from each bulb_sun (36 of 36), a Moonlight Bulb from each bulb_moon (6 of 6), a Bleached Bone from each dragon skull
+# (3 of 3), an Ashen Fern from the fern (1 of 1). The meteor fragment, the irradiant powercell and the ashen device were
+# never broken: one of the item each names (FACT, the install's items), INFERRED.
+harvestingsun: [{items: {item/crafting/bulb_sun: [1, 1]}}]
+harvestingmoon: [{items: {item/crafting/bulb_moon: [1, 1]}}]
+harvestingskull: [{items: {item/crafting/bones: [1, 1]}}]
+harvestingfern: [{items: {item/crafting/gl_ashen_fern: [1, 1]}}]
+harvestingmeteorfragment: [{items: {item/crafting/meteor_fragment: [1, 1]}}]
+harvestingpowercell: [{items: {item/crafting/gl_irradiant_powercell: [1, 1]}}]
+harvestingdevice: [{items: {item/crafting/gl_ashen_device: [1, 1]}}]
+# The plants whose tag is commondrop (FACT: the wisps, flowers, cacti, the sunshrine): Glim, the small plants' one rate
+# (OBSERVED 66 of 183 small plants, 36 %; the commondrop plants themselves 1 of 3 of 7).
+commondrop: [{chance: 36, items: {item/crafting/warpseed: [1, 1]}}]
+# The wild plants' harvests (OBSERVED, aw): two Wild Trovian Mana from a mana plant (1 of 1, both cubes), a Good Karma
+# from the weeds 2 of 3 times.
+harvestingwildtrovianmana: [{items: {item/currency/mysticism/wild_trovian_mana: [2, 2]}}]
+harvesting_good_karma_weeds: [{chance: 67, items: {item/currency/martialarts/karma_positive: [1, 1]}}]
 # FACT texts, one each (WIKI one Steed Feed); the fertilizers' and primal blocks' texts name the item, the count ours.
 harvestingmushroomsmall: [{items: {item/crafting/mushroomparts: [1, 1]}}]
 harvestingcupcake: [{items: {item/crafting/cupcake: [1, 1]}}]
